@@ -1388,11 +1388,11 @@ animation saved as picture files.) Agents set a field scene's `hardcopy` (`every
 
 #### The HTML report
 
-**File > Create HTML report…** (also under Tools) writes one page with the results, every setting
-with where it comes from, the plots, the scenes and a QA stamp, and opens it in the browser. Its
+**File > Create HTML report…** (also under Tools) writes one page with the results, the scenes, every
+setting with where it comes from, the plots and a QA stamp, and opens it in the browser. Its
 window ticks the **Scenes** the page draws: each field scene and velocity plane of the case, drawn
 as `scene.render` draws it, 1600 × 900 pixels, from the run's saved fields at **Scenes at** (the
-latest saved step, or any step the run saved). A scene you untick stays out of the report until
+latest saved, or any step or iteration the run saved). A scene you untick stays out of the report until
 you tick it again; that is kept with the case and undone like any change. The **Plots** list ticks
 each plot the same way (a plot's `in_report`): reports, residuals, XY plots and histograms.
 **Title** and
@@ -1400,12 +1400,20 @@ each plot the same way (a plot's `in_report`): reports, residuals, XY plots and 
 `report.html` with `run`, `step`, `scenes`, `title` and `lang`, and set a scene's `in_report`
 (or a plot's) with `object.set`.
 
+The page opens with how far to trust the run, and why: *Rough answer* (a Draft or a coarse mesh, a
+run that was stopped, or a value that has not settled) or *Not verified* (every value has settled,
+but one case alone does not tell how far they are from the truth). A line under it counts the errors
+and warnings, which stand at the end of the page. Then come the values, first the one Studio answers
+the run with, each with whether it has settled in the words of the Report values table, and right
+after them the pictures. A report with *a value for each surface* has a row for each under its own.
+The page shows your home folder as `~`, as it is made to be passed on.
+
 The page's **Run** section says how the run went: the mesh (its cells and its check), the
 numerics with each value marked *yours* or *automatic*, the iterations or time steps, the total
-wall time and the time per iteration, the peak memory, what ended the run (a stopping criterion,
-stopped by hand, or diverged) and how many orders of magnitude each residual fell. Time per
-iteration and memory are what the case's system reports measured (Reports > New report > System);
-without them the page says *not measured* rather than guess.
+wall time and the time per iteration, the peak memory, what ended the run (a stopping criterion and
+what it asks for, stopped by hand, or diverged) and how many orders of magnitude each residual fell.
+Time per iteration and memory are what the case's system reports measured (Reports > New report >
+System); without them the page says *not measured* rather than guess.
 
 #### Help: F1 and the glossary
 
@@ -1573,7 +1581,7 @@ commands FluidCraft Studio uses, so an agent can do what a person can do:
 | `scene_show_state {state}`, `scene_animate {scene, path}` | show a saved state of a run in every field scene (view state: no undo step); write a scene over the saved steps as numbered PNG pictures and an MP4 when ffmpeg is installed |
 | `scene_blender` | a field scene over every saved time step, rendered photo-realistically by Blender (Cycles) to an MP4 video or PNG, with colour bars and time; the `.blend` file stays to adjust by hand |
 | `export_ensight {path, run?, steps?, fields?}` | the flow field as an EnSight Gold case (C Binary): `.case`, geometry and one file per variable, one value per cell. With `run`, the saved states of that run (`steps`: "all", "latest" or a list) as a time set; without, the live run's fields now. Studio: File > Export flow field (EnSight) |
-| `export_results`, `export_vtk`, `export_forces {path, run?}` | forces.csv, PNG slices, VTK for ParaView; `export_vtk` writes the run in memory or any saved state of any run (`run`, `step`; `"all"` for a time series with a `.pvd` file); `export_forces` writes every report's history to a CSV file with units in the headings ("Drag force [N]"), as Studio's File > Export reports (CSV) does, from the session's run or a stored one |
+| `export_results`, `export_vtk`, `export_forces {path, run?}` | forces.csv, PNG slices, VTK for ParaView; `export_vtk` writes the run in memory or any saved state of any run (`run`, `step`; `"all"` for a time series with a `.pvd` file); `export_forces` writes every report's history to a CSV file with units in the headings ("Drag force [N]"), as Studio's File > Export reports (CSV) does, from the session's run or a stored one (a report with a value for each surface has a column for each after its own) |
 
 Runs use the same engine as Studio (`fluidcraft_api::run`): initialisation, stopping criteria
 and reports behave the same whoever starts the run.
@@ -1968,8 +1976,8 @@ does the same for agents, making the mesh when it is not generated.
 when it ends. Over every field scene and velocity plane a **time bar** shows the saved states of
 the run: **|<**, **<**, **Play** / **Pause**, **>** and **>|** step and play, the slider goes to
 any state, **Loop** starts again after the last, and the speed is in states per second. All field
-scenes follow the same state, and its time and step are the drawing's (the picture's title shows
-them). **Live** closes the state and shows the run's own fields again; it is the same state File >
+scenes follow the same state, and its step and time are the drawing's (the picture's title shows
+them; a steady run has iterations and no time). **Live** closes the state and shows the run's own fields again; it is the same state File >
 Saved states… opens, read-only, and changes nothing in the case. `scene.show_state {state}` (a
 number, or first, last, next, previous; or `step`) does it for agents. **Tools > Export animation…**
 (`scene.animate {scene, from, to, every, fps, width, height, path}`) draws a scene at the saved

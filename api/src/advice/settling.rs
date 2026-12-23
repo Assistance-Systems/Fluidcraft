@@ -40,12 +40,14 @@ fn load_of(r: &Report) -> Option<Load> {
 
 /// How each report settles; `values` holds the series `(time or step, value)` of each of
 /// `reports`, in their order, and `start` is the temperature the flow starts at, K. A report with
-/// too few values or a mean of zero has no entry.
+/// too few values or a mean of zero has no entry, nor has one of the run itself (its elapsed time
+/// grows to the end).
 pub(crate) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>], start: Option<f64>) -> Vec<Settling> {
     let own: Vec<Option<Settling>> = reports
         .iter()
         .zip(values)
         .map(|(r, v)| match start.filter(|_| r.unit() == "K") {
+            _ if r.of_the_run() => None,
             Some(t) => Settling::of_temperature(&r.name, v, t),
             None => Settling::of(&r.name, v),
         })
@@ -119,6 +121,15 @@ mod tests {
         // so neither a steady nor a transient run is told to run longer
         assert!(settled_warnings(true, s.clone()).is_empty(), "{s:?}");
         assert!(settled_warnings(false, s).is_empty());
+    }
+
+    #[test]
+    fn the_time_a_run_takes_has_nothing_to_settle() {
+        let elapsed = Report::new("Elapsed time", ReportKind::System { quantity: fluidcraft::reports::SystemQuantity::ElapsedTime });
+        let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), elapsed];
+        let s = settling(&reports, &[series(100, 1e-4, 1e-7, 0.0), series(100, 0.0, 0.0, 0.25)], None);
+        assert_eq!(s.iter().map(|s| s.report.as_str()).collect::<Vec<_>>(), ["Drag force"]);
+        assert!(settled_warnings(true, s).is_empty(), "nobody is told to run longer until the clock stops");
     }
 
     #[test]

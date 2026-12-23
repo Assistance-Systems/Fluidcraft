@@ -97,13 +97,13 @@ fn xy_plots_draw_fields_along_lines_across_planes_and_on_boundaries() {
     let d = data(&mut s, "Plane by distance");
     assert!(d["notes"].to_string().contains("plotted against X"), "{d}");
 
-    // the saved steps, a series each
+    // the saved steps, a series each: iterations, as the run is steady
     let mut m = execute(&mut s, "object.get", json!({"kind": "monitor", "name": "Wake line plot"})).unwrap().json["object"].clone();
     m["xy"]["steps"] = json!([10, 20]);
     execute(&mut s, "object.set", json!({"kind": "monitor", "name": "Wake line plot", "object": m})).unwrap();
     let d = data(&mut s, "Wake line plot");
     let names: Vec<&str> = d["series"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Velocity, step 10", "Velocity, step 20"], "{d}");
+    assert_eq!(names, ["Velocity, iteration 10", "Velocity, iteration 20"], "{d}");
     assert_eq!(d["steps"][1]["step"], 20, "{d}");
     // the last saved step is the flow as it is (to the precision it is saved with)
     let saved = numbers(&d["series"][1]["y"]);
