@@ -441,6 +441,7 @@ impl Studio {
             None => None,
         };
         crate::unitswindow::load(cc.storage);
+        crate::preflight::load_speeds(cc.storage);
         // Use a 2x raster for the 40-point start page icon.
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../site/assets/app-80.png")).expect("invalid embedded Studio header icon");
         let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
@@ -824,6 +825,10 @@ impl Studio {
         self.paste_into = None;
         self.strip_term = None;
         self.solution.show_numerics = false;
+        // plots and quick scenes have the same names in every case, so the tabs of the case before
+        // would stay, with nothing in them yet
+        self.tabs.clear();
+        self.active = 0;
     }
 
     /// Open a case file (`case.open`, as an agent would) and show it.
@@ -838,6 +843,9 @@ impl Studio {
                 self.selected = crate::setuptree::home(&self.session.case);
                 // the tabs, selection, folders and layout the case had when it was last open
                 self.restore_view();
+                if self.tabs.is_empty() {
+                    self.show_geometry();
+                }
                 self.recent.push(p);
                 self.start_page = false;
                 self.info(format!("opened case {}", p.display()));
@@ -7060,11 +7068,12 @@ impl eframe::App for Studio {
         }
     }
 
-    /// Keep the recent cases for the next session.
+    /// Keep the recent cases, the settings and how fast runs go here for the next session.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.recent.store(storage);
         self.recent_macros.store(storage);
         crate::unitswindow::store(storage);
+        crate::preflight::store_speeds(storage);
         self.store_views(storage);
         self.prefs.store(storage);
     }

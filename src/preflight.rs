@@ -568,6 +568,11 @@ pub fn record_throughput(gpu: bool, collision: Collision, mlups: f64) {
     }
 }
 
+/// The throughputs measured so far, each as [`record_throughput`] takes it.
+pub fn throughputs() -> Vec<(bool, Collision, f64)> {
+    measured().lock().map(|m| m.iter().map(|((class, collision), mlups)| (*class == DeviceClass::Gpu, *collision, *mlups)).collect()).unwrap_or_default()
+}
+
 /// Throughput, MLUPS, and whether it was measured here.
 pub fn throughput(gpu: Option<&GpuInfo>, collision: Collision) -> (f64, bool) {
     let class = if gpu.is_some() { DeviceClass::Gpu } else { DeviceClass::Cpu };

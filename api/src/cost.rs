@@ -5,6 +5,7 @@
 //! where the mesh stands ([`crate::mesh::status`]).
 //!
 //! The speeds are rough figures until a run on this computer has measured its own ([`record`]).
+//! Studio keeps those for its next sessions ([`speeds`], [`use_speeds`]).
 
 use crate::mesh::MeshStatus;
 use fluidcraft::case::{applicable, limits_run, step_limit, Basis, Case, Logic, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
@@ -15,7 +16,7 @@ use fluidcraft_case::outlet::Backflow;
 use fluidcraft_case::periodic::{PeriodicPair, PeriodicTransform};
 use fluidcraft_case::rotation::WallMotion;
 use fluidcraft_case::setup::{BoundaryKind, Continuum, DesBase, Phases, SubgridModel, Time, Turbulence};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -437,7 +438,7 @@ fn model_on_cpu(p: &Continuum) -> Option<String> {
 // --------------------------------------------------------------------------------------- the speed
 
 /// The kinds of runs whose speeds are not alike.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 struct Kind {
     gpu: bool,
     density_based: bool,
@@ -475,6 +476,40 @@ pub fn record(case: &Case, gpu: bool, threads: usize, cells: usize, steps: usize
     }
     if let Ok(mut m) = measured().lock() {
         m.insert(Kind::of(case, gpu), (rate, threads));
+    }
+}
+
+/// What the runs on this computer have measured.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Speeds {
+    /// As [`measured`] has them.
+    finite_volume: Vec<(Kind, f64, usize)>,
+    /// As [`fluidcraft::preflight::record_throughput`] takes them.
+    lattice: Vec<(bool, fluidcraft::solver::Collision, f64)>,
+}
+
+/// The speeds that runs on this computer have measured, of both solvers, as text for a later
+/// session's [`use_speeds`].
+pub fn speeds() -> String {
+    let finite_volume = measured().lock().map(|m| m.iter().map(|(kind, (rate, threads))| (*kind, *rate, *threads)).collect()).unwrap_or_default();
+    serde_json::to_string(&Speeds { finite_volume, lattice: fluidcraft::preflight::throughputs() }).unwrap_or_default()
+}
+
+/// Go by the speeds an earlier session on this computer measured ([`speeds`]), until runs of this
+/// one measure them again. A text that is something else changes nothing.
+pub fn use_speeds(text: &str) {
+    let earlier: Speeds = serde_json::from_str(text).unwrap_or_default();
+    if let Ok(mut m) = measured().lock() {
+        for (kind, rate, threads) in earlier.finite_volume.into_iter().filter(|(_, rate, threads)| *rate > 0.0 && *threads > 0) {
+            m.entry(kind).or_insert((rate, threads));
+        }
+    }
+    let known = fluidcraft::preflight::throughputs();
+    for (gpu, collision, mlups) in earlier.lattice {
+        if !known.iter().any(|(g, c, _)| (*g, *c) == (gpu, collision)) {
+            fluidcraft::preflight::record_throughput(gpu, collision, mlups);
+        }
     }
 }
 
@@ -624,6 +659,43 @@ mod tests {
         measured().lock().unwrap().insert(kind, (1e6, 1));
         assert_eq!(speed(kind, None, 1), Some((1e6, true)));
         assert!((speed(kind, None, 8).unwrap().0 / 1e6 - 8f64.powf(0.6)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_speed_measured_in_one_session_is_known_in_the_next() {
+        use fluidcraft::preflight::throughput;
+        use fluidcraft::solver::Collision;
+        // (a kind of run that no other test here measures; one in time has no rough figure)
+        let kind = Kind { gpu: true, density_based: true, free_surface: true, in_time: true };
+        let set = |rate: Option<f64>| {
+            let mut m = measured().lock().unwrap();
+            m.remove(&kind);
+            m.extend(rate.map(|r| (kind, (r, 1))));
+        };
+        set(Some(2.5e6));
+        let kept = speeds();
+        set(None);
+        assert_eq!(speed(kind, None, 1), None);
+        use_speeds(&kept);
+        assert_eq!(speed(kind, None, 1), Some((2.5e6, true)));
+        // what this session measures itself stands
+        set(Some(4e6));
+        use_speeds(&kept);
+        assert_eq!(speed(kind, None, 1), Some((4e6, true)));
+        // a run on the lattice, on the graphics card
+        let on_card = || throughput(Some(&card().unwrap()), Collision::Cumulant);
+        assert!(!on_card().1);
+        use_speeds(r#"{"lattice": [[true, "cumulant", 812.0]]}"#);
+        assert_eq!(on_card(), (812.0, true));
+        assert!(speeds().contains("812"), "{}", speeds());
+        // a text that is something else, or speeds nothing can run at
+        set(None);
+        let nothing = kept.replace("2500000.0", "0.0");
+        assert_ne!(nothing, kept);
+        for text in ["", "[]", r#"{"finite_volume": 3}"#, &nothing] {
+            use_speeds(text);
+            assert_eq!(speed(kind, None, 1), None, "{text}");
+        }
     }
 
     #[test]
