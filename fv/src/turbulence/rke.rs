@@ -483,8 +483,8 @@ fn invariants(flow: &FlowState) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     (s2, w2, w3)
 }
 
-/// The cells next to walls and what the wall law gives there, averaged over each cell's wall
-/// faces (cells of other kinds keep zeros).
+/// The cells next to walls and what the wall law gives there, averaged over the wall faces that
+/// govern each cell ([`super::wall::WallFace::governs`]; cells of other kinds keep zeros).
 pub(super) struct WallCells {
     pub(super) cells: Vec<usize>,
     pub(super) is_wall: Vec<bool>,
@@ -507,7 +507,7 @@ impl WallCells {
         let (mut shear, mut inv_ky) = (vec![0.0; n], vec![0.0; n]);
         let (mut p_all, mut p_log) = (vec![0.0; n], vec![0.0; n]);
         let c_mu4 = C_MU.powf(0.25);
-        for (i, f) in w.faces.iter().enumerate() {
+        for (i, f) in w.faces.iter().enumerate().filter(|(_, f)| f.governs(flow.y)) {
             let ut = w.u_tau[i];
             let c = f.cell;
             // rough faces: from the virtual origin (d + y₀, the speed u_P + u_τ ΔB)

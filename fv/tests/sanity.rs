@@ -15,13 +15,13 @@ use fluidcraft_mesh::PatchKind;
 use serde_json::json;
 
 /// A cylinder in a channel of water that comes in at 0.2 m/s and 300 K, steady.
-fn cylinder() -> FvSolver {
+fn cylinder(turbulence: &str) -> FvSolver {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dfg_h010.msh");
     let mesh = fluidcraft_mesh::gmsh::read(std::path::Path::new(path), 0.01).unwrap();
     let mut setup: Setup = serde_json::from_value(json!({
         "materials": [{"name": "Test fluid", "density": 1000.0, "viscosity": 1.0,
                        "thermal": {"specific_heat": 1000.0, "conductivity": 1000.0, "expansion": 3e-3}}],
-        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Test fluid"}, "time": "steady", "turbulence": "laminar",
+        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Test fluid"}, "time": "steady", "turbulence": turbulence,
                      "gravity": null, "initial": {"type": "uniform", "velocity": [0.2, 0.0, 0.0]}}],
         "regions": [{"name": "Channel", "physics": "Flow",
                      "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
@@ -38,7 +38,7 @@ fn cylinder() -> FvSolver {
 
 #[test]
 fn a_speed_no_flow_can_have_stops_the_run() {
-    let mut s = cylinder();
+    let mut s = cylinder("laminar");
     step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
     // finite, and far from where the numbers end: a run used to go on like this for tens of iterations
     s.flow.u[0].cells[1000] = 1e12;
@@ -50,7 +50,7 @@ fn a_speed_no_flow_can_have_stops_the_run() {
 
 #[test]
 fn a_temperature_that_is_no_number_stops_the_run() {
-    let mut s = cylinder();
+    let mut s = cylinder("laminar");
     step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
     // the water does not feel its temperature: the flow stays sound, and only the temperature is lost
     s.flow.scalars[0].field.cells[1000] = f64::NAN;
@@ -58,6 +58,19 @@ fn a_temperature_that_is_no_number_stops_the_run() {
     assert_eq!(e.message, "the temperature diverged");
     assert!(e.hint.as_ref().unwrap().contains("Energy under-relaxation"), "{e}");
     assert_eq!(e.fix.unwrap().params["field"], "energy_relaxation");
+}
+
+/// The flow stays sound without its turbulence, and a run went on to a drag that had nothing of it: a simple car with
+/// Spalart–Allmaras, which had no wall distance in a few of its crushed cells.
+#[test]
+fn a_turbulence_equation_without_a_solution_stops_the_run() {
+    let mut s = cylinder("spalart_allmaras");
+    step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+    s.flow.turbulence.as_mut().unwrap().y[1000] = 1e-300;
+    let e = step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap_err();
+    assert_eq!(e.message, "the turbulence diverged: the equation for nu_tilde has no solution");
+    assert!(e.hint.as_ref().unwrap().contains("Turbulence under-relaxation (now 0."), "{e}");
+    assert_eq!(e.fix.unwrap().params["field"], "turbulence_relaxation");
 }
 
 /// A column of water about to fall in a tank.
@@ -117,7 +130,7 @@ fn a_two_fluid_run_that_runs_away_stops() {
 /// that a bad cell drives is told with the place.
 #[test]
 fn a_steady_flow_with_more_energy_than_comes_in_is_told() {
-    let mut s = cylinder();
+    let mut s = cylinder("laminar");
     for i in 0..150 {
         step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
         // nor while it settles

@@ -114,10 +114,10 @@ fn k_ke_inv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     oc[c] = w3;
 }
 
-// What the wall law gives in the cells next to walls, the mean over each cell's wall faces (WallCells::new of rke.rs):
+// What the wall law gives in the cells next to walls, the mean over the wall faces that govern each cell (WallCells::new of rke.rs):
 // oa 1 in those cells (0 elsewhere), ob |dU/dy| of Spalding's law at the cell centre, oc 1 / (kappa d), od the production per sqrt(k) with the wall law
-// through the whole wall layer (all y+), oe that of the standard wall function. cst, cfc, sf, dlt; ia 1 on wall faces,
-// ib u_tau, ic the speed along the wall (boundary arrays); sc [nu, exp(-kappa B), _, _, C_mu^(1/4)].
+// through the whole wall layer (all y+), oe that of the standard wall function. cst, cfc, sf, dlt; ia 1 on those faces
+// (WallFace::governs), ib u_tau, ic the speed along the wall (boundary arrays); sc [nu, exp(-kappa B), _, _, C_mu^(1/4)].
 @compute @workgroup_size(256)
 fn k_ke_wall(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);

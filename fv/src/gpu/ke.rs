@@ -90,6 +90,8 @@ pub struct GpuKe {
     pub wall_u_t: GpuArray,
     /// 1 on the faces of wall patches, 0 on the others (one number per boundary face).
     pub wall_mask: GpuArray,
+    /// 1 on the wall faces that say what the turbulence of their cell is ([`WallFace::governs`](crate::turbulence::WallFace::governs)), 0 on the others.
+    governs: GpuArray,
     /// The controls of the linear solves of k and ε (the CPU's: a tenth of the initial residual, at most 200 iterations).
     pub controls: Controls,
     /// The initial residuals of the last k and ε solves.
@@ -153,6 +155,7 @@ impl GpuKe {
         let w3 = dev.cell_scalar("strain-invariant")?;
         let boundary = |label: &str| GpuArray::new(&ctx, prec, label, nb, 1);
         let wall_mask = boundary("wall-mask")?;
+        let governs = boundary("wall-governs")?;
         let wall_u_tau = boundary("wall-u-tau")?;
         let wall_y_plus = boundary("wall-y-plus")?;
         let wall_nu = boundary("wall-nu")?;
@@ -193,6 +196,7 @@ impl GpuKe {
             wall_nu,
             wall_u_t,
             wall_mask,
+            governs,
             controls: crate::turbulence::TRANSPORT_CONTROLS,
             residuals: [0.0; 2],
             solves: [None; 2],
@@ -265,7 +269,7 @@ impl GpuKe {
             let op = dev.op(
                 "k_ke_wall",
                 &[Cst, Cfc, Sf, Dlt],
-                &[(Ia, &tb.wall_mask.buf), (Ib, &tb.wall_u_tau.buf), (Ic, &tb.wall_u_t.buf), (Oa, &held.buf), (Ob, &shear.buf), (Oc, &inv_ky.buf), (Od, &p_all.buf), (Oe, &p_log.buf)],
+                &[(Ia, &tb.governs.buf), (Ib, &tb.wall_u_tau.buf), (Ic, &tb.wall_u_t.buf), (Oa, &held.buf), (Ob, &shear.buf), (Oc, &inv_ky.buf), (Od, &p_all.buf), (Oe, &p_log.buf)],
                 &consts,
                 &[],
                 n,
@@ -502,6 +506,7 @@ impl GpuKe {
         self.lambda.upload(&ke.lambda)?;
         let nb = self.wall_mask.len;
         let mut mask = vec![0.0; nb];
+        let mut governs = vec![0.0; nb];
         let mut u_tau = vec![0.0; nb];
         let mut y_plus = vec![0.0; nb];
         let mut nu_w = vec![self.nu; nb];
@@ -509,12 +514,14 @@ impl GpuKe {
         for (i, w) in t.wall.faces.iter().enumerate() {
             let b = w.face - ni;
             mask[b] = 1.0;
+            governs[b] = if w.governs(&t.y) { 1.0 } else { 0.0 };
             u_tau[b] = t.wall.u_tau[i];
             y_plus[b] = t.wall.y_plus[i];
             nu_w[b] = t.wall.nu_w[i];
             u_t[b] = t.wall.u_t[i];
         }
         self.wall_mask.upload(&mask)?;
+        self.governs.upload(&governs)?;
         self.wall_u_tau.upload(&u_tau)?;
         self.wall_y_plus.upload(&y_plus)?;
         self.wall_nu.upload(&nu_w)?;

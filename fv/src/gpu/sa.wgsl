@@ -122,7 +122,7 @@ fn k_sa_wall_state(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_wor
 }
 
 // The cells next to walls of a wall treatment with a wall law: nu~ = kappa u_tau d, the mean over the cell's wall
-// faces (SpalartAllmaras::wall_cells), held there. cst, cfc, sf, dlt; ia 1 on wall faces, ib u_tau (boundary arrays);
+// faces that govern it (SpalartAllmaras::wall_cells), held there. cst, cfc, sf, dlt; ia 1 on those faces, ib u_tau (boundary arrays);
 // oa 1 in the held cells (0 elsewhere), ob nu~ (cells; written in the held cells only).
 @compute @workgroup_size(256)
 fn k_sa_nw_cell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {

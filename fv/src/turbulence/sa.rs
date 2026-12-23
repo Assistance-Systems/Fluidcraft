@@ -443,7 +443,8 @@ impl SpalartAllmaras {
     }
 
     /// With a wall law (`WallFunctions`, `AllYPlus`), the cells next to walls and their ν̃ =
-    /// κ u_τ d, the mean over the cell's wall faces; `None` with a resolved sublayer.
+    /// κ u_τ d, the mean over the cell's wall faces that govern it
+    /// ([`super::wall::WallFace::governs`]); `None` with a resolved sublayer.
     /// Rough faces take the wall law on any mesh, with ν̃ = κ u_τ (d + y₀) from the virtual
     /// origin ([`super::rough`]).
     fn wall_cells(&self, flow: &FlowState) -> Option<(Vec<bool>, Vec<f64>)> {
@@ -455,7 +456,7 @@ impl SpalartAllmaras {
         let mut sum = vec![0.0f64; n];
         let mut count = vec![0usize; n];
         for (i, (w, &u_tau)) in flow.wall.faces.iter().zip(&flow.wall.u_tau).enumerate() {
-            if flow.wall.treatment_at(i) == WallTreatment::LowYPlus {
+            if flow.wall.treatment_at(i) == WallTreatment::LowYPlus || !w.governs(flow.y) {
                 continue;
             }
             fixed[w.cell] = true;
