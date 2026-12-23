@@ -16,7 +16,7 @@ command-line tool (see [parts](parts.md)).
 
 ## FluidCraft Studio (desktop app)
 
-![FluidCraft Studio running a case live](images/studio-run-dark.png)
+![FluidCraft Studio after a run: the answer above the simulation tree, and a scene of the wake](images/studio-run-dark.png)
 
 FluidCraft Studio is the desktop front end. The ribbon groups tools by task. The browser holds
 the simulation tree with geometry, regions and boundaries, physics, meshes, solvers, stopping
@@ -117,10 +117,11 @@ to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth
 part that makes heat, ask for how hot it gets: right-click it under *Solids* and pick **Report its
 highest temperature**, and that comes first. Each report also has its latest value after its name in
 the tree. Click the numbers for the **Report values** table, whose *At the end of the run* column
-says the same for every report. After a Draft, **Run at Standard** runs the same case with cells half
-the size, and says what that costs. When you change the set-up after a run, the box says that its
-numbers are from before the change. When a run fails, the box says why, with a button for the change
-to try when there is one.
+says the same for every report. When the forces still changed at the end, the box says to run longer,
+with a button that goes on from there (**Run 200 more iterations**). After a Draft, **Run at Standard**
+runs the same case with cells half the size, and says what that costs. When you change the set-up
+after a run, the box says that its numbers are from before the change. When a run fails, the box says
+why, with a button for the change to try when there is one.
 
 **Run after a run.** After a run you stopped, **Run** goes on where it stopped. After one that ended by
 itself Studio asks what you want: the same case at the next fidelity, more iterations, or to start
@@ -263,7 +264,7 @@ samples with their definitions as they are now. Clearing the solution starts the
 Agents read the same run, or any stored run with `run`, in `report_get`, `report_history`,
 `report_export`, `export_forces` and the plot commands; `from_run` in the answer says which.
 
-![A field scene: vortices in the wake of a sphere (a Q-criterion isosurface coloured by velocity)](images/studio-vortices-dark.png)
+![A field scene: vortices in the wake of a ball (a Q-criterion isosurface coloured by speed)](images/studio-vortices-dark.png)
 ![A monitor plot of the drag coefficient, with the advisor's next step above the tree](images/studio-drag-plot-dark.png)
 
 The finite-volume solver (steady or transient, on an automated mesh with prism layers, a block

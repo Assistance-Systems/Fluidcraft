@@ -3068,10 +3068,15 @@ impl Studio {
             None => {}
             Some(Next::At(l)) => self.run_at(ctx, l),
             Some(Next::StartOver) => self.solution_act(ctx, Act::StartOver),
-            Some(Next::More(n)) => match self.exec("run.more", serde_json::json!({"steps": n})) {
-                Ok(r) => self.going_on(r["step_limit"].as_u64().map(|n| n as usize)),
-                Err(e) => self.error(format!("cannot run: {e}")),
-            },
+            Some(Next::More(n)) => self.run_longer(n),
+        }
+    }
+
+    /// Go on with the finished run for `n` steps, whatever its stopping criteria say.
+    fn run_longer(&mut self, n: usize) {
+        match self.exec("run.more", serde_json::json!({"steps": n})) {
+            Ok(r) => self.going_on(r["step_limit"].as_u64().map(|n| n as usize)),
+            Err(e) => self.error(format!("cannot run: {e}")),
         }
     }
 
@@ -7230,7 +7235,9 @@ impl Studio {
         let right = self.prefs.workspace.dock_right(full);
         if self.prefs.workspace != crate::prefs::Workspace::Focus {
             let widest = (full * 0.35).max(290.0);
-            egui::Panel::left("tree").resizable(true).default_size(290.0).min_size(215.0).max_size(widest).frame(dock(ui.visuals())).show(ui, |ui| {
+            // room for the names of a new case's models, where the window has it
+            let width = (full * 0.23).clamp(290.0, 330.0);
+            egui::Panel::left("tree").resizable(true).default_size(width).min_size(215.0).max_size(widest).frame(dock(ui.visuals())).show(ui, |ui| {
                 // Let the user resize the browser, not a long node name or a property row.
                 clipped(ui, ui.available_width(), |ui| {
                     (cmds, carried) = self.tree_card(ui, &ctx, !right);
@@ -7499,6 +7506,7 @@ impl Studio {
         let mut level = None;
         let mut go_finer = false;
         let mut fix_run = false;
+        let mut longer = None;
         let mut open_values = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -7534,6 +7542,8 @@ impl Studio {
                         if ui.button(&f.label).clicked() {
                             fix = Some((i.rule.clone(), i.node.0.clone()));
                         }
+                    } else if i.rule == crate::solution::RUN_LONGER && stand == Some(Stand::Done) {
+                        longer = crate::solution::longer_button(ui, &self.solution_state(None));
                     }
                 } else if stand.is_none() {
                     ui.colored_label(crate::preflight::ok_text(ui), "Ready: press Run.");
@@ -7599,6 +7609,9 @@ impl Studio {
         }
         if fix_run {
             self.run_fix_and_again(&ctx);
+        }
+        if let Some(n) = longer {
+            self.run_longer(n);
         }
         if import {
             self.import_dialog();

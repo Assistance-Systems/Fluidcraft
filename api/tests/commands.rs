@@ -414,6 +414,28 @@ fn a_length_scale_you_set_gives_the_inflow_after_a_new_speed() {
     assert!(r["source"].to_string().contains("3 m/s"), "{r}");
 }
 
+/// `case.set {device}` says where the case runs, and the case keeps its solver: a finite-volume case
+/// got the lattice Boltzmann solver with it, without a word.
+#[test]
+fn a_device_leaves_the_solver_alone() {
+    let d = tmp("device-and-solver");
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": ball(&d, 0.5)})).unwrap();
+    // the solver after `set`, and where it runs
+    let mut after = |command: &str, set: Value| {
+        let solver = execute(&mut s, command, set).unwrap().json["solver"]["method"].clone();
+        let device = execute(&mut s, "value.explain", json!({"node": "solvers/solver", "field": "device"})).unwrap().json["value"].clone();
+        (solver, device)
+    };
+    assert_eq!(after("case.set", json!({"device": "cpu"})), (json!("lbm"), json!("cpu")));
+    after("solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}));
+    for to in ["cpu", "gpu"] {
+        assert_eq!(after("case.set", json!({"device": to, "speed": 3.0})), (json!("fv_rans"), json!(to)));
+    }
+    // the collision model is the lattice's, and brings its solver
+    assert_eq!(after("case.set", json!({"collision": "cumulant", "device": "cpu"})), (json!("lbm"), json!("cpu")));
+}
+
 /// `case.set` answers with the setup as the new settings make it, and names what did not
 /// follow them. The tunnel's speed is its inlet's: an inlet you changed otherwise (its
 /// direction) takes the new speed, keeps your change, and is named.

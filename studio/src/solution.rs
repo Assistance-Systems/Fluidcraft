@@ -248,6 +248,21 @@ fn more_steps(st: &State) -> usize {
     n / unit * unit
 }
 
+/// The advisor's rule for a finished run whose forces still change: "Run longer", it says.
+pub const RUN_LONGER: &str = "bp.convergence.settled";
+
+/// The button beside the advice to run longer: it goes on with the finished run, whatever the
+/// criterion that ended it says. Returns for how many steps, once pressed; there is none when Run
+/// would not go on from this solution.
+pub fn longer_button(ui: &mut egui::Ui, st: &State) -> Option<usize> {
+    if st.running || !st.goes_on() {
+        return None;
+    }
+    let n = more_steps(st);
+    let tip = format!("Go on from {} {}, whatever the stopping criteria say", st.what, st.step);
+    ui.button(format!("Run {n} more {}", st.words(n))).on_hover_text(tip).clicked().then_some(n)
+}
+
 /// The question what to do with a finished run while it is open: Run was pressed, and its
 /// stopping criterion is met. `finer` is the next fidelity up with what it costs, when the case
 /// has one. Returns what was picked.
@@ -423,6 +438,25 @@ mod tests {
             assert!(t.contains(want), "{want}: {t}");
         }
         assert!(!texts(None).contains("Run at"));
+    }
+
+    /// The advice to run longer has the button that does it, where Run would go on from the solution.
+    #[test]
+    fn the_advice_to_run_longer_has_its_button() {
+        let advice = fluidcraft_advisor::plain(RUN_LONGER).expect("a rule of the advisor");
+        assert!(advice.ends_with("Run longer."), "{advice}");
+        let shown = |st: State| {
+            let ctx = egui::Context::default();
+            let mut shown = ctx.run_ui(egui::RawInput::default(), |ui| assert_eq!(longer_button(ui, &st), None));
+            let out = texts(&std::mem::take(&mut shown.shapes));
+            shown.drop_without_applying_deltas();
+            out
+        };
+        assert_eq!(shown(state(true, None)), "Run 200 more iterations");
+        assert_eq!(shown(State { step: 5160, what: "step", ..state(true, None) }), "Run 1000 more steps");
+        for st in [State { running: true, ..state(true, None) }, state(true, Some("the mesh changed since run 2 started")), state(false, None)] {
+            assert_eq!(shown(st), "");
+        }
     }
 
     #[test]

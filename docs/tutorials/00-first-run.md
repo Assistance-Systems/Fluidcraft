@@ -46,7 +46,8 @@ While the case runs the scenes update, and when it ends they show the last resul
 
 The box above the tree has it: the drag coefficient and the force in newtons, and a line that says
 whether they have settled. The wake of a ball swings, and so does its drag, so expect "It swings"
-or "Not settled" here.
+or "Not settled" here. When the box says to run longer, the button beside it, **Run 1000 more steps**,
+goes on from where the run ended.
 
 For more, open the **Reports** folder in the tree, where each report has its value after its name.
 Double-click the folder: the **Report values** tab shows each report's latest value, how it stood at

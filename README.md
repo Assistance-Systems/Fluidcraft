@@ -225,16 +225,16 @@ Use Workspace to switch between Model, Inspect and Focus.
 
 ![The wing example in Studio's Model workspace with the part framed in the geometry view](docs/images/studio-workspace.png)
 
-The earlier dark-theme screenshots show the sphere example at Draft fidelity on four CPU cores,
+The dark-theme pictures show the example *Wind past a ball* at Draft fidelity on four CPU cores,
 so the numbers are indicative.
 
-![FluidCraft Studio running the sphere example, sped up](docs/images/sphere-run.gif)
+![From the start page to the wake of a ball in FluidCraft Studio, sped up](docs/images/sphere-run.gif)
 
-![The finished run in Studio: velocity on a plane through the wake, the results ribbon and the simulation tree](docs/images/studio-run-dark.png)
+![The finished run in Studio: the speed on a plane through the ball and its wake, the answer above the simulation tree, and the results ribbon](docs/images/studio-run-dark.png)
 
 | | |
 |---|---|
-| ![Vortices in the wake of the sphere: a Q-criterion isosurface coloured by velocity](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
+| ![Vortices in the wake of the ball: a Q-criterion isosurface coloured by speed](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
 
 The start page has ready-to-run examples (supersonic flow around Santa and Rudolph, the wake of a
 ball, the tip vortices of a wing), each with its pictures already set up, and a new case starts from
@@ -244,7 +244,7 @@ a template:
 
 Before a run, Studio says what it will do and how long it should take, and checks the setup:
 
-![The Before you run dialog: grid size, memory, time, and the advisor's warning that the grid is coarse for this flow](docs/images/studio-before-you-run-dark.png)
+![The Before you run dialog: fidelity, grid, memory, device and time, and advice that forces from the quick lattice solver are indicative at this speed, with a button that switches to the finite-volume solver](docs/images/studio-before-you-run-dark.png)
 
 ## AI agents (MCP)
 
@@ -252,10 +252,11 @@ Before a run, Studio says what it will do and how long it should take, and check
 
 <p align="center"><sub>A recorded session, shortened. The tool calls and the advisor's answers are FluidCraft's own output; the agent's first and last lines were written by a script.</sub></p>
 
-When Studio is open, the agent drives that window. Here a script plays the agent over MCP, at the
-Draft fidelity on four CPU cores, sped up and cut before the run ends:
+When Studio is open, the agent drives that window. Here a script plays the agent over MCP. It
+imports a ball from an STL file, sets the speed, asks the advisor and what a run costs, runs the case
+at Draft fidelity and reads the drag. That took a minute on four CPU cores; the film is sped up:
 
-![An agent imports a ball, sets up the case and starts the run in Studio, with each command shown under Output, Agent](docs/images/agent-in-studio.gif)
+![An agent imports a ball, sets up the case, runs it in Studio and reads the drag, with each command shown under Output, Agent](docs/images/agent-in-studio.gif)
 
 `fluidcraft-mcp`, in every package, is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code or another MCP client to it
