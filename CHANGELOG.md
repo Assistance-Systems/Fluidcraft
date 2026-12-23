@@ -248,6 +248,9 @@ format or the command layer. The Windows package carries the newest version's no
   new case, so water at 1 m/s started ten times too fast, which can make a run diverge. A starting velocity you set yourself stays.
 - **A case file no longer names the folder it was made in** when its part lies beside it. It gave the part's full path in
   `[[setup.parts]]`, so a case you passed on told where on your computer it had been.
+- **Pictures of a part that conducts heat are no longer flecked.** The part's surface was drawn twice in the same place, from the air's
+  side and from its own: now once, in the colours of the solid where it has the field (the temperature), and of the fluid where it does
+  not (the pressure). Streamlines seeded on such a part all start in the fluid.
 - **A restart of a transient run with the density-based solver continues with the right Runge–Kutta step count.** The checkpoint stored the number of time steps the run had taken
   where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
   continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`
