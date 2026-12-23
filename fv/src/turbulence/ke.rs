@@ -25,10 +25,9 @@
 //!   In weak strain (η < η0) R raises the dissipation of ε, as the standard model's larger C2
 //!   does; in rapid strain (η > η0) it turns into a source of ε, which takes k and ν_t down where
 //!   the standard model overproduces them (stagnation points, separating and reattaching flow,
-//!   strongly curved streamlines). C2* < 0 (η beyond about 6.6) puts the term on the right-hand
-//!   side, explicitly. The model runs in its high-Reynolds-number form (ν_t = C_μ k²/ε): the
-//!   two-layer treatment takes the place of the theory's differential viscosity relation near
-//!   walls, and the swirl modification of some codes is not included.
+//!   strongly curved streamlines). The model runs in its high-Reynolds-number form (ν_t = C_μ
+//!   k²/ε): the two-layer treatment takes the place of the theory's differential viscosity relation
+//!   near walls, and the swirl modification of some codes is not included.
 //!
 //! Both satisfy the log law with κ² = σ_ε (C2* − C1) √C_μ: κ = 0.433 for the standard model,
 //! 0.398 for RNG (C2* = 2.176 at the log layer's η = 1/√C_μ = 3.44). In decaying homogeneous
@@ -70,7 +69,23 @@
 //!
 //! As the realizable model's: bounded convection, the dissipation in the k equation linearised
 //! about the current k with dε/dk of the near-wall layer, λ under-relaxed between updates.
-//! The production of ε takes the P of the k equation (the old ν_t); the sink of ε is implicit.
+//!
+//! The k equation is solved first, with the production of the last ν_t. Where a run starts, or a
+//! stream meets a shear its turbulence is not used to, that production is far above ε, and k grows
+//! many times over in one iteration. The ε equation then takes both its production, C1 C_μ k S², and
+//! its sink, C2 ε²/k, at the k just solved. With the P that the k equation had, as until 2026-12-23,
+//! ε stayed an iteration behind: ν_t = C_μ k²/ε grew with the square of k, k with ν_t, and round a
+//! car ν_t reached 10⁹ ν and the air 1200 m/s.
+//!
+//! The new k alone sends ε too far the other way, since the sink is linear in the new ε. At a given
+//! k the two balance at ε_e = k S √(C1 C_μ/C2), and the solve gave ε_e²/ε, as far above ε_e as the ε
+//! before it was below: turbulence died out along a plate that RNG had turbulent. Their sum is
+//! C2 (ε_e + ε)(ε_e − ε)/k; with the first bracket of the last iteration the solve goes to ε_e and
+//! never past it. That is the plain sink and C2 ε_e/k = S √(C1 C2 C_μ) more on the diagonal, with the
+//! same times the last ε on the other side. It holds ε back as a time step of 1/(S √(C1 C2 C_μ))
+//! would (a time-dependent run needs only what its own step leaves of it), and nothing of it is left
+//! once the run has converged. Of RNG's C2* the sink, C2 + C_μ η³/(1 + β η³), is implicit and the
+//! source, η/η0 times the second part, explicit.
 //!
 //! # Literature
 //!
@@ -163,16 +178,19 @@ impl Variant {
     /// C2* of the sink of ε at the strain parameter η = S k/ε: C2 for the standard model,
     /// C2 + C_μ η³ (1 − η/η0) / (1 + β η³) for RNG.
     pub fn c2_eff(self, eta: f64) -> f64 {
-        let c = self.constants();
+        self.constants().c2 + self.strain_term(eta) * (1.0 - eta / RNG_ETA0)
+    }
+
+    /// C_μ η³ / (1 + β η³) of RNG's C2*, 0 for the standard model.
+    fn strain_term(self, eta: f64) -> f64 {
+        let c_mu = self.constants().c_mu;
         match self {
-            Variant::Standard => c.c2,
+            Variant::Standard => 0.0,
             // above η = 1 divided through by η³, so that no η overflows
-            Variant::Rng if eta > 1.0 => {
-                c.c2 + c.c_mu * (1.0 - eta / RNG_ETA0) / (eta.powi(-3) + RNG_BETA)
-            }
+            Variant::Rng if eta > 1.0 => c_mu / (eta.powi(-3) + RNG_BETA),
             Variant::Rng => {
                 let e3 = eta * eta * eta;
-                c.c2 + c.c_mu * e3 * (1.0 - eta / RNG_ETA0) / (1.0 + RNG_BETA * e3)
+                c_mu * e3 / (1.0 + RNG_BETA * e3)
             }
         }
     }
@@ -360,7 +378,8 @@ impl RansModel for KEpsilon {
             };
         }
 
-        // ε equation: production C1 (ε/k) P, sink C2* ε²/k (a source where RNG's C2* < 0).
+        // ε equation: production C1 (ε/k) P and sink C2* ε²/k, with the k just solved in both, and ε
+        // held back at the rate `d` (see the module doc).
         let ge0 = grad::least_squares(m, &self.epsilon);
         self.epsilon.update_boundary(m, Some(&ge0));
         let ge = grad::least_squares(m, &self.epsilon);
@@ -368,15 +387,16 @@ impl RansModel for KEpsilon {
         let gam_ef = ops::interpolate(m, &gam_e);
         let mut su = vec![0.0; n];
         let mut sp = vec![0.0; n];
+        // what the time derivative of a time-dependent run holds back already
+        let held = flow.time.map_or(0.0, |(dt, _)| 1.0 / dt);
         for c in 0..n {
             let (k, e) = (self.k.cells[c].max(K_FLOOR), self.epsilon.cells[c]);
-            su[c] = cst.c1 * e / k * prod[c];
-            let c2 = self.variant.c2_eff(s2[c].sqrt() * k / e);
-            if c2 >= 0.0 {
-                sp[c] = c2 * e / k;
-            } else {
-                su[c] -= c2 * e * e / k;
-            }
+            let nut = lambda[c] * cmu * k * k / e + (1.0 - lambda[c]) * nut_2l[c];
+            let s = s2[c].sqrt();
+            let r = self.variant.strain_term(s * k / e);
+            let d = ((cst.c1 * cst.c2 * cmu * shear[c]).sqrt() - held).max(0.0);
+            su[c] = cst.c1 * e / k * nut * shear[c] + r * s * e / RNG_ETA0 + d * e;
+            sp[c] = (cst.c2 + r) * e / k + d;
         }
         for p in &self.canopies {
             p.add_epsilon(flow.u, &self.k.cells, &self.epsilon.cells, &mut su, &mut sp);
@@ -480,23 +500,10 @@ fn solve_epsilon(
     a.add(&ops::laplacian(m, gamma_f, phi, Some(grad)));
     let mut plain = ops::convection(m, flow.flux, phi, Convection::Upwind, None);
     plain.add(&ops::laplacian(m, gamma_f, phi, None));
-    for c in 0..m.n_cells() {
-        let loss = plain.source[c] - a.source[c];
-        if loss > 0.0 && phi.cells[c] > 0.0 {
-            a.source[c] += loss;
-            a.diag[c] += loss / phi.cells[c];
-        }
-    }
+    let mut own_diag = a.diag.clone();
+    super::implicit_losses(&mut a, &plain, &phi.cells);
     if let Some((dt, sch)) = flow.time {
-        a.add(&ops::ddt_moving(
-            m,
-            phi,
-            dt,
-            sch,
-            1.0,
-            flow.old_volumes.0,
-            flow.old_volumes.1,
-        ));
+        super::add_ddt(&mut a, &mut own_diag, &ops::ddt_moving(m, phi, dt, sch, 1.0, flow.old_volumes.0, flow.old_volumes.1));
     }
     for c in 0..m.n_cells() {
         a.source[c] += vol[c] * su[c];
@@ -513,6 +520,7 @@ fn solve_epsilon(
         }
     }
     a.relax(m, &phi.cells, alpha);
+    a.tame_rows(m, &own_diag, super::ROW_LIMIT);
     a.freeze(m, fixed, &phi.cells);
     let ctl = Controls {
         tolerance: 1e-14,
@@ -762,6 +770,63 @@ mod tests {
                 assert!((model.nut[c] - c_mu * k * k / e).abs() <= 1e-12 * c_mu * k * k / e);
             }
             assert_eq!(BETA_STAR, C_MU);
+        }
+    }
+
+    /// A stream meets a shear far stronger than its turbulence is used to, S k/ε = 100, as the cells
+    /// round a body do when a run starts: the eddy viscosity goes to where it settles, and is at no
+    /// iteration far above it.
+    #[test]
+    fn a_sudden_shear_does_not_make_the_eddy_viscosity_run_away() {
+        let (n, shear, nu) = (50, 5.0, 1e-6);
+        let mesh = BlockMesh::new_2d(n, 1, [0.0, 0.0], [1.0, 0.1], 0.1)
+            .side(0, "inlet", PatchKind::Patch)
+            .side(1, "outlet", PatchKind::Patch)
+            .side(2, "bottom", PatchKind::Symmetry)
+            .side(3, "top", PatchKind::Symmetry)
+            .build()
+            .unwrap();
+        let m = FvMesh::new(mesh);
+        let flux: Vec<f64> = m.mesh.face_areas().iter().map(|s| s[0]).collect();
+        let vel = [1.0, 0.0, 0.0].map(|x| ScalarField::uniform(&m, "u", x, Bc::Fixed));
+        let grad_u = vec![vec![[0.0, shear, 0.0]; n], vec![[0.0; 3]; n], vec![[0.0; 3]; n]];
+        let y = vec![1.0; n];
+        let wall = WallState::new(&m, vec![], WallTreatment::AllYPlus, nu);
+        let flow = FlowState {
+            m: &m,
+            flux: &flux,
+            u: &vel,
+            grad_u: &grad_u,
+            nu,
+            nu_cells: None,
+            time: None,
+            old_volumes: (None, None),
+            y: &y,
+            wall: &wall,
+            curvature: None,
+            convection: crate::ops::Convection::Upwind,
+        };
+        for v in [Variant::Standard, Variant::Rng] {
+            let k = 1e-5;
+            let inflow = Inflow { k, omega: shear * k / 100.0 / (v.constants().c_mu * k) };
+            let bcs: Vec<TurbBc> = (m.mesh.patches().iter())
+                .map(|p| match p.name.as_str() {
+                    "inlet" => TurbBc::Inlet(inflow),
+                    _ if p.kind == PatchKind::Empty => TurbBc::Empty,
+                    _ => TurbBc::ZeroGradient,
+                })
+                .collect();
+            let mut model = KEpsilon::new(&m, &bcs, inflow, v, false);
+            let largest: Vec<f64> = (0..300)
+                .map(|_| {
+                    model.update(&flow);
+                    model.nut.iter().fold(0.0, |a, b| b.max(a))
+                })
+                .collect();
+            assert!(model.residuals.iter().all(|r| *r < 1e-9), "{v:?}: {:?}", model.residuals);
+            let (at, most) = largest.iter().enumerate().fold((0, 0.0), |a, (i, x)| if *x > a.1 { (i, *x) } else { a });
+            println!("{v:?}: at most {most:.3e} m²/s after {} updates, {:.3e} settled", at + 1, largest[299]);
+            assert!(most < 2.0 * largest[299], "{v:?}: {most} m²/s after {} updates, {} settled", at + 1, largest[299]);
         }
     }
 

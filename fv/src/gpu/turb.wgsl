@@ -1,6 +1,6 @@
 // Kernels of the k-omega SST model on the device (turb.rs), after the operators of fv.wgsl, whose head
-// (precision, roles, the parameter block, helpers) and the math library of turb.rs (rexp, rlog, rtanh,
-// SPALD_TOL) are in front of this source. The arithmetic is written in the order of
+// (precision, roles, the parameter block, helpers), LOSS_LIMIT of turbulence/mod.rs and the math library
+// of turb.rs (rexp, rlog, rtanh, SPALD_TOL) are in front of this source. The arithmetic is written in the order of
 // turbulence/sst.rs, turbulence/wall.rs and turbulence/mod.rs (`solve_transport`).
 //
 // Role convention as in fv.wgsl. "nb" below is the number of boundary faces (p.nf - p.ni); a
@@ -434,16 +434,18 @@ fn k_t_nwsrc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 
 // The explicit parts of the scheme that take more out of a cell than they put in are linearised in the
 // cell value: where the plain (upwind, no non-orthogonal part) matrix's source is larger than the
-// scheme's, the difference moves to the diagonal.
-// ia the plain matrix's source, ib the field; oa the matrix's source, ob its diagonal.
+// scheme's, the difference moves to the diagonal, at most LOSS_LIMIT times what is there already
+// (`implicit_losses`).
+// ia the plain matrix's source, ib the field; oa the matrix's source, ob its diagonal, oc the diagonal as it came (k_tame_rows).
 @compute @workgroup_size(256)
 fn k_t_loss(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     let loss = ia[c] - oa[c];
+    oc[c] = ob[c];
     if (loss > real(0) && ib[c] > real(0)) {
         oa[c] = oa[c] + loss;
-        ob[c] = ob[c] + loss / ib[c];
+        ob[c] = ob[c] + min(loss / ib[c], LOSS_LIMIT * abs(ob[c]));
     }
 }
 

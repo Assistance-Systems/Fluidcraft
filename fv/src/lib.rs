@@ -194,6 +194,10 @@ impl Neighbours {
     }
 }
 
+fn lopsided_faces(weight: &[f64]) -> Vec<usize> {
+    (0..weight.len()).filter(|&f| ops::lopsided(weight[f])).collect()
+}
+
 fn rough_cells(mesh: &PolyMesh, delta: &[V3]) -> Vec<bool> {
     let (sf, own, nb) = (mesh.face_areas(), mesh.owner(), mesh.neighbour());
     let ni = mesh.n_internal_faces();
@@ -356,10 +360,6 @@ impl FvMesh {
         }
         self.mesh.face_areas()[f]
     }
-}
-
-fn lopsided_faces(weight: &[f64]) -> Vec<usize> {
-    (0..weight.len()).filter(|&f| ops::lopsided(weight[f])).collect()
 }
 
 /// Face interpolation weights and centre-to-centre vectors, those to the boundary faces as

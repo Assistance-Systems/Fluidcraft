@@ -63,7 +63,7 @@ use crate::simple::Simple;
 use crate::solve::{Controls, SolveInfo};
 use crate::turbulence::rke::RealizableKEpsilon;
 use crate::turbulence::wall::B;
-use crate::turbulence::{Turbulence, WallTreatment, C_MU, KAPPA};
+use crate::turbulence::{Turbulence, WallTreatment, C_MU, KAPPA, ROW_LIMIT};
 
 /// Realizable k-ε on the device: the fields, the wall state and the plans of one update.
 pub struct GpuKe {
@@ -164,6 +164,9 @@ impl GpuKe {
         let k_matrix = dev.matrix()?;
         let epsilon_matrix = dev.matrix()?;
         let plain = dev.cell_scalar("plain-source")?;
+        // the coefficients of the equation being made without its sinks, and what its rows are scaled by (`tame_rows`)
+        let own = dev.cell_scalar("own-coefficients")?;
+        let share = dev.cell_scalar("row-shares")?;
         let gam_k = dev.cell_scalar("gamma-k")?;
         let gam_e = dev.cell_scalar("gamma-epsilon")?;
         let gam_kf = dev.face_scalar("gamma-k-face")?;
@@ -284,9 +287,12 @@ impl GpuKe {
             dev.convection(plan, &tb.k_matrix, flux, &tb.k, scheme, Some(&tb.grad_k))?;
             dev.laplacian(plan, &tb.k_matrix, &gam_kf, &tb.k, Some(&tb.grad_k))?;
             dev.plain_boundary_source(plan, &plain, flux, &gam_kf, &tb.k)?;
-            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf)], &[], &[], n))?;
+            step(
+                plan,
+                dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf), (Oc, &own.buf)], &[], &[], n),
+            )?;
             if transient {
-                ddts.push(dev.ddt(plan, &tb.k_matrix, &tb.k)?);
+                ddts.push(dev.ddt_own(plan, &tb.k_matrix, &tb.k, &own)?);
             }
             let op = dev.op(
                 "k_ke_src_k",
@@ -299,6 +305,7 @@ impl GpuKe {
             nu_ops.push(op.clone());
             plan.push(Step::Dispatch(op));
             let relax_k = dev.relax(plan, &tb.k_matrix, &tb.k.cells, tb.alpha)?;
+            dev.tame_rows(plan, &tb.k_matrix, &own, &share, ROW_LIMIT)?;
             tb.relax.push(relax_k);
         }
         {
@@ -323,8 +330,9 @@ impl GpuKe {
             dev.zero_matrix(plan, &tb.epsilon_matrix);
             dev.convection(plan, &tb.epsilon_matrix, flux, &tb.epsilon, scheme, Some(&tb.grad_epsilon))?;
             dev.laplacian(plan, &tb.epsilon_matrix, &gam_ef, &tb.epsilon, Some(&tb.grad_epsilon))?;
+            dev.copy(plan, &tb.epsilon_matrix.diag, &own)?;
             if transient {
-                ddts.push(dev.ddt(plan, &tb.epsilon_matrix, &tb.epsilon)?);
+                ddts.push(dev.ddt_own(plan, &tb.epsilon_matrix, &tb.epsilon, &own)?);
             }
             let op = dev.op(
                 "k_ke_src_e",
@@ -341,6 +349,7 @@ impl GpuKe {
                 step(plan, dev.op("k_ke_blend_cells", &[], &[(Ia, &lambda_new.buf), (Ib, &eps_2l.buf), (Oa, &tb.epsilon_matrix.diag.buf), (Ob, &tb.epsilon_matrix.source.buf)], &[], &[], n))?;
             }
             let relax_e = dev.relax(plan, &tb.epsilon_matrix, &tb.epsilon.cells, tb.alpha)?;
+            dev.tame_rows(plan, &tb.epsilon_matrix, &own, &share, ROW_LIMIT)?;
             tb.relax.push(relax_e);
             step(
                 plan,

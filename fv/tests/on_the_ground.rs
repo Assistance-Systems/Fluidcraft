@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! A block on the ground of a wind tunnel, meshed as the case would be: at the foot of its walls the
 //! mesh keeps the points of its own lines, so the walls slope over the lowest cells and the wall
 //! layers on them end on the ground at a slant.
