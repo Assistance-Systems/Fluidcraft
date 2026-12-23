@@ -1045,6 +1045,9 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
     }
     case.set_probes(fluidcraft::case::probe_specs(&reports));
     case.set_surface_reports(specs);
+    for w in &case.warnings {
+        sink(RunEvent::Note(w.clone()));
+    }
     if named {
         for n in surface_notes(&reports, Some(case.surface_names())) {
             sink(RunEvent::Note(n));

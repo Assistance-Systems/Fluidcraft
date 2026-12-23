@@ -4,7 +4,7 @@
 //! ([`run`]) and the desktop app drive the same code. [`TunnelOpts`] is also the on-disk case
 //! file (TOML, `*.fluidcraft.toml`).
 
-use crate::geometry::{Grid, TriMesh};
+use crate::geometry::{Grid, Shape, TriMesh};
 use crate::lattice::{D3Q19, D3Q27};
 use crate::meshview::LatticeMesh;
 use crate::output;
@@ -711,6 +711,8 @@ pub struct TunnelCase {
     pub cells_across: usize,
     /// How the flow field was initialised (text for the output window).
     pub init_note: String,
+    /// What the user has to know before trusting the results: parts too thin for the cells.
+    pub warnings: Vec<String>,
     speed: f64,
     rho: f64,
     force_scale: f64,
@@ -783,6 +785,61 @@ impl From<SetupError> for String {
     }
 }
 
+/// The parts of a mesh, to see which of them the lattice has no cells for.
+struct ThinParts {
+    cover: fluidcraft_mesh::coverage::Coverage,
+    names: Vec<String>,
+    /// For each triangle its part, an index into `names`.
+    part: Vec<usize>,
+}
+
+impl ThinParts {
+    fn of(mesh: &TriMesh, dx: f64) -> ThinParts {
+        let mut names: Vec<String> = vec![];
+        // the surfaces of a part ("Part/surface") together: they are one solid
+        let mut index = |name: &str| {
+            let name = name.split('/').next().unwrap_or(name);
+            names.iter().position(|n| n == name).unwrap_or_else(|| {
+                names.push(name.into());
+                names.len() - 1
+            })
+        };
+        let of_surface: Vec<usize> = mesh.surface_names().iter().map(|n| index(n)).collect();
+        if of_surface.is_empty() {
+            index("the part");
+        }
+        let part = (0..mesh.tris.len()).map(|t| mesh.group_of(t).map_or(0, |g| of_surface[g])).collect();
+        ThinParts { cover: fluidcraft_mesh::coverage::Coverage::new(&mesh.tris, |_| dx), names, part }
+    }
+
+    /// What `solver`, the finest grid level, lost of the parts, in words. An error when it lost all
+    /// of them: the run would go on without the part. `cells` is across the part.
+    fn lost(self, solver: &Solver, cells: usize) -> Result<Vec<String>, String> {
+        let grid = &solver.grid;
+        let in_flow: Vec<bool> = self
+            .cover
+            .within()
+            .iter()
+            .map(|p| {
+                let c = [0, 1, 2].map(|a| ((p[a] - grid.origin[a]) / grid.dx).round());
+                let held = (0..3).all(|a| c[a] >= 0.0 && c[a] < grid.dims()[a] as f64);
+                held && !crate::solver::is_solid(solver.flags[grid.idx(c[0] as usize, c[1] as usize, c[2] as usize)])
+            })
+            .collect();
+        let lost = self.cover.lost(&in_flow, |t| self.part[t]);
+        // cells as large as it is thick leave holes in a plate that is not along the grid: two across
+        let fix = |thickness: f64| {
+            let across = (2.0 * grid.dx / thickness * cells as f64).ceil();
+            format!("It takes {across} cells across the body to have it in the mesh; the finite-volume solver can have finer cells on it alone (a surface control)")
+        };
+        let words: Vec<String> = lost.iter().map(|l| l.say(&self.names[l.group], fix)).collect();
+        if !lost.is_empty() && lost.len() == self.names.len() && lost.iter().all(|l| l.whole()) {
+            return Err(words.join("; "));
+        }
+        Ok(words)
+    }
+}
+
 impl TunnelCase {
     pub fn from_stl(o: &TunnelOpts, gpu: bool) -> Result<TunnelCase, String> {
         TunnelCase::new(read_part_whole(o)?.mesh(), o, gpu)
@@ -835,6 +892,7 @@ impl TunnelCase {
         // the same reference area as every solver's coefficients (crate::reference)
         let area = crate::reference::projected_area(&mesh.tris, crate::reference::DRAG);
         let (mesh_lo, mesh_hi) = mesh.aabb();
+        let thin = re_cap.is_none().then(|| ThinParts::of(&mesh, dx_fine));
 
         let re_full = o.speed * l / o.nu;
         let re = re_cap.map_or(re_full, |c| re_full.min(c));
@@ -885,6 +943,7 @@ impl TunnelCase {
             }
             Refined::new(setup, &regions, || faces.velocity_fn(&grid, to_lattice))?
         };
+        let warnings = thin.map_or(Ok(vec![]), |t| t.lost(solver.finest(), o.cells))?;
         // no damping layer where a wind profile comes in ([`TunnelFaces::damped`])
         if faces.damped() != faces.kinds {
             solver.levels[0].solver.set_sponge(faces.damped(), sponge, SPONGE_VISCOSITY);
@@ -936,6 +995,7 @@ impl TunnelCase {
             regrids: vec![],
             is_precursor: re_cap.is_some(),
             init_note,
+            warnings,
             cells_across: o.cells,
             speed: o.speed,
             rho: o.rho,
@@ -1615,6 +1675,9 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     let named = !part.groups.is_empty();
     drop(part);
     case.set_surface_reports(specs);
+    for w in &case.warnings {
+        eprintln!("warning: {w}");
+    }
     if named {
         for n in crate::case::surface_load_notes(&c.reports, Some(case.surface_names())) {
             eprintln!("warning: {n}");

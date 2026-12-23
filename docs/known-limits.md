@@ -36,6 +36,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
   internal flow, import a volume mesh or use a block mesh.
 * The automatic mesher stops above 20 million cells. The mesh's cell estimate says when the plan
   comes near the limit; a larger base size keeps it under.
+* A part, or a piece of one, that is thinner than the cells around it is not in the mesh. The mesh
+  and the lattice say so: a part that is gone altogether is refused, and a piece that is (a mast, an
+  aerial, a sheet) is a warning with the place, its thickness and the cell size that puts it in.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.

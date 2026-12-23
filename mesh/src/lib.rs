@@ -27,6 +27,7 @@
 //!   two cells sees the face in its own place ([`periodic`] and [`interface`] make them)
 //! * [`solid`]   – meshes of the inside of a closed part, for heat conduction in solids
 //! * [`shells`]  – which way the triangles of a surface from a file face, and whether it is closed
+//! * [`coverage`] – the parts of a surface that a mesh lost, being thinner than its cells
 
 pub mod agglomerate;
 pub mod airfoil;
@@ -34,6 +35,7 @@ pub mod block;
 pub mod build;
 pub mod clip;
 pub mod coupled;
+pub mod coverage;
 pub mod features;
 pub mod foam;
 pub mod geom;
