@@ -220,6 +220,22 @@ fn mesh_and_steps(s: &mut Session, base: &str, surface: &str, layers: u32, steps
     ok(execute(s, "stopping.add", json!({"criterion": {"name": "Steps", "type": "steps", "steps": steps}})));
 }
 
+/// End the run before its most steps, when `report` moves by no more than `share` of its value over
+/// `window` iterations.
+fn until_settled(s: &mut Session, report: &str, window: u32, share: f64) {
+    let settled = json!({"name": "Settled", "type": "asymptotic", "report": report, "window": window, "start": window, "tolerance": share, "relative": true, "basis": "iterations"});
+    ok(execute(s, "stopping.add", json!({"criterion": settled})));
+}
+
+/// Keep the example without thin cells along its walls, so that it ends in a few minutes, and say in
+/// the case what that costs: the advice to add them then shows as accepted, with the reason.
+fn without_layers(s: &mut Session, reason: &str) {
+    let advice = ok(execute(s, "advice.list", json!({})));
+    let missing: Vec<&Value> = advice["advice"].as_array().unwrap().iter().filter(|a| a["rule"] == "bp.mesh.prism_layers").collect();
+    assert_eq!(missing.len(), 1, "{advice}");
+    ok(execute(s, "advice.accept", json!({"rule": missing[0]["rule"], "node": missing[0]["node"], "reason": reason})));
+}
+
 fn add_scenes(s: &mut Session, scenes: &[Value]) -> Vec<String> {
     for sc in scenes {
         ok(execute(s, "scene.add", json!({"scene": sc})));
@@ -278,7 +294,9 @@ fn house_and_trees(s: &mut Session, dir: &Path) -> Vec<String> {
     for a in advice["advice"].as_array().unwrap().iter().filter(|a| a["rule"].as_str().is_some_and(|r| r.starts_with("bp.vegetation"))) {
         ok(execute(s, a["fix"]["command"].as_str().unwrap(), a["fix"]["params"].clone()));
     }
-    mesh_and_steps(s, "3 m", "0.75 m", 0, 200);
+    mesh_and_steps(s, "3 m", "0.75 m", 0, 500);
+    until_settled(s, "Drag coefficient", 100, 0.01);
+    without_layers(s, "A quick example of the wind around a house. Thin cells along its walls give it about a fifth more drag, and take more steps to settle.");
     let speed = json!({"map": "blue_red", "title": "Wind"});
     let field = json!({"name": "Velocity", "component": "magnitude"});
     let walls = json!({"name": "House", "shape": {"type": "surfaces", "names": []}, "color": {"type": "solid", "rgb": [0.80, 0.76, 0.68]}});
@@ -314,6 +332,7 @@ fn chip_cooling(s: &mut Session, dir: &Path) -> Vec<String> {
     ok(execute(s, "solid.add", json!({"solid": {"name": "Heat sink", "shape": {"type": "part", "part": "Heat sink"}, "material": "Aluminium"}})));
     ok(execute(s, "solid.contact", json!({"solids": ["Chip", "Heat sink"], "contact": {"type": "layer", "thickness": 1e-4, "conductivity": 1.0}})));
     mesh_and_steps(s, "16 mm", "1 mm", 0, 200);
+    without_layers(s, "A quick example of heat from a chip into the air. With thin cells along the walls the chip gets 32 K warmer than the air, without them 35 K.");
     let warm = json!({"map": "plasma", "title": "Temperature"});
     let eye = json!({"type": "custom", "eye": [-0.0866, -0.0978, 0.0757], "target": [0.002, 0.0, -0.006], "up": [0.0, 0.0, 1.0]});
     let scenes = [
