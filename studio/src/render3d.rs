@@ -1599,7 +1599,10 @@ pub struct Render3d {
     bounds: Option<(V3, V3)>,
     /// Only the geometry view knows the bounds of the part without the wind tunnel.
     pub part_bounds: Option<(V3, V3)>,
-    /// Last automatic framing and its target (Fit or Part). A manual camera move cancels it.
+    /// Where a view starts when the body is hardly to be seen in the drawing ([`Drawing::focus`]).
+    focus: Option<(V3, V3)>,
+    /// Last automatic framing and its target (Fit, Part, or View when that starts at the body). A
+    /// manual camera move cancels it.
     fitted: Option<(Camera, Pending)>,
     camera: Camera,
     /// The view kept with Save view; R comes back to it.
@@ -1646,6 +1649,7 @@ impl Render3d {
             overlay: None,
             bounds: None,
             part_bounds: None,
+            focus: None,
             fitted: None,
             camera: Camera::default(),
             saved_view: None,
@@ -1680,6 +1684,7 @@ impl Render3d {
             return;
         }
         self.bounds = bounds_of(&d);
+        self.focus = d.focus;
         // Updating a preview can change the depth range without moving the camera.
         if let Some((lo, hi)) = self.bounds {
             let framed = self.fitted.filter(|(camera, _)| *camera == self.camera);
@@ -1720,10 +1725,16 @@ impl Render3d {
         self.pending = Pending::Fit;
     }
 
-    /// Look from `v` (a preset fits everything in), from the next frame on.
+    /// Look from `v` (a preset fits everything in, or the body when that is tiny), from the next
+    /// frame on.
     pub fn set_view(&mut self, v: &View) {
         self.view = *v;
         self.pending = Pending::View;
+    }
+
+    /// What Fit part frames: the part of the geometry view, or the body a view starts at.
+    fn part_box(&self) -> Option<(V3, V3)> {
+        self.part_bounds.or(self.focus)
     }
 
     /// Fit everything in, keeping the direction ("Fit", F, double-click).
@@ -1755,15 +1766,19 @@ impl Render3d {
         let free = (size[1] - self.bars_height(size[0])).max(0.5 * size[1]);
         let fitted = match self.pending {
             Pending::View => {
-                c.look(&self.view, lo, hi, size[0], free);
-                preset_direction(&self.view).is_some()
+                let preset = preset_direction(&self.view).is_some();
+                // a wing section in a domain 200 chords across: start at the wing (Fit shows all)
+                let (a, b) = self.focus.filter(|_| preset).unwrap_or((lo, hi));
+                c.look(&self.view, a, b, size[0], free);
+                c.enclose(lo, hi);
+                preset
             }
             Pending::Fit => {
                 c.fit(lo, hi, size[0], free);
                 true
             }
             Pending::Part | Pending::PartView => {
-                let (a, b) = self.part_bounds.unwrap_or((lo, hi));
+                let (a, b) = self.part_box().unwrap_or((lo, hi));
                 if self.pending == Pending::PartView {
                     c.look(&self.view, a, b, size[0], free);
                 } else {
@@ -1987,6 +2002,7 @@ impl Render3d {
             self.fitted = match self.pending {
                 Pending::Part | Pending::PartView => Some((self.camera, Pending::Part)),
                 Pending::View if preset_direction(&self.view).is_none() => None,
+                Pending::View if self.focus.is_some() => Some((self.camera, Pending::View)),
                 Pending::View | Pending::Fit => Some((self.camera, Pending::Fit)),
                 Pending::None => None,
             };
@@ -2045,7 +2061,7 @@ impl Render3d {
             if ui.button("Fit").on_hover_text(help("Fit")).clicked() {
                 self.fit();
             }
-            if self.part_bounds.is_some() && ui.button("Fit part").on_hover_text("Frame the part without changing the tunnel. F fits the entire view.").clicked() {
+            if self.part_box().is_some() && ui.button("Fit part").on_hover_text("Frame the part without changing the tunnel. F fits the entire view.").clicked() {
                 self.pending = Pending::Part;
             }
             if ui.button("Iso").on_hover_text(PRESETS[0].2).clicked() {
@@ -2620,6 +2636,46 @@ mod tests {
             assert_eq!(full.target, [2.; 3]);
             assert!(full.scale(480.) < fitted.scale(480.));
         }
+    }
+
+    /// A wing section in a domain 200 chords across: its scenes start at the wing, Fit shows
+    /// everything, and Fit part comes back.
+    #[test]
+    fn a_view_starts_at_a_body_that_is_tiny_in_the_drawing() {
+        let (all, wing) = (([-100., -100., 0.], [100., 100., 0.01]), ([-1., -1., 0.], [2., 1., 0.01]));
+        let mut r = Render3d::new();
+        r.size = [900., 500.];
+        r.set_drawing(Arc::new(Drawing { bounds: Some(all), focus: Some(wing), ..Default::default() }));
+        r.set_view(&View::Top);
+        r.update_camera(false);
+        let start = r.camera;
+        assert_eq!(start.target, [0.5, 0., 0.005]);
+        assert!(start.scene_radius > 140., "the whole domain is in the depth range");
+        let across = start.project([2., 0., 0.], 900., 500.).unwrap()[0] - start.project([-1., 0., 0.], 900., 500.).unwrap()[0];
+        assert!(across > 300., "the box round the wing fills the view: {across}");
+        // a narrower window frames the same, and so does a drawing of newer fields
+        r.size = [400., 500.];
+        r.update_camera(true);
+        assert_eq!(r.camera.target, start.target);
+        r.set_drawing(Arc::new(Drawing { bounds: Some(all), focus: Some(wing), ..Default::default() }));
+        r.update_camera(false);
+        assert_eq!(r.camera.target, start.target);
+        r.fit();
+        r.update_camera(false);
+        assert_eq!(r.camera.target, [0., 0., 0.005]);
+        r.pending = Pending::Part;
+        r.update_camera(false);
+        assert_eq!(r.camera.target, start.target);
+        // a view of your own is taken as it is, as in a drawing without such a body
+        let mine = View::Custom { eye: [0., 0., 300.], target: [0., 0., 0.], up: [0., 1., 0.] };
+        let mut plain = Render3d::new();
+        plain.size = r.size;
+        plain.set_drawing(Arc::new(Drawing { bounds: Some(all), ..Default::default() }));
+        for x in [&mut r, &mut plain] {
+            x.set_view(&mine);
+            x.update_camera(false);
+        }
+        assert_eq!((r.camera, r.camera.target), (plain.camera, [0.; 3]));
     }
 
     #[test]

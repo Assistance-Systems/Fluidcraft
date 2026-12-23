@@ -498,7 +498,7 @@ fn options(scene: &FieldScene, p: &Picture) -> RenderOptions {
 
 /// The camera of the CPU picture `p` of `d`: the scene's view, turned, zoomed and panned.
 fn camera(d: &Drawing, scene: &FieldScene, p: &Picture, opts: &RenderOptions) -> Camera {
-    let mut cam = Camera::fit(&scene.view, bounds(d), opts.scene_aspect(d));
+    let mut cam = Camera::fit(&scene.view, d.focus.unwrap_or_else(|| bounds(d)), opts.scene_aspect(d));
     cam.orbit(p.turn.yaw, -p.turn.pitch);
     cam.zoom(p.turn.zoom);
     let h = p.size[1].max(1) as f32 / p.pixels_per_point;
