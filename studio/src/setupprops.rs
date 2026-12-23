@@ -4008,7 +4008,7 @@ mod tests {
         let (air, region) = (tunnel.case.setup.physics.0[0].name.clone(), tunnel.case.setup.regions.0[0].name.clone());
         let mut run = |id: &str, p: Value| fluidcraft_api::execute(&mut tunnel, id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {}", e.message));
         run("physics.set", json!({"name": air, "turbulence": "k_omega_sst"}));
-        run("boundary.set", json!({"region": region, "name": "Tunnel sides", "type": "no_slip_wall"}));
+        run("boundary.type", json!({"region": region, "name": "Tunnel sides", "type": "wall"}));
         for (_, z) in crate::setuptree::new_zones([0.0; 3], 1.0) {
             run("zone.add", json!({"region": region, "zone": z}));
         }

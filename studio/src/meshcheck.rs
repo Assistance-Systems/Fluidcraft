@@ -215,7 +215,8 @@ mod tests {
         let mut run = |id: &str, p: Value| fluidcraft_api::execute(&mut s, id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {}", e.message));
         run("geometry.import", serde_json::json!({"path": stl, "unit": "m"}));
         run("case.set", serde_json::json!({"speed": 10.0, "out": dir.join("out")}));
-        run("solver.set", serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}, "fidelity": "draft"}));
+        run("solver.set", serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}));
+        run("case.level", serde_json::json!({"level": "draft"}));
         let result = fluidcraft_api::meshcheck::check(&s.case, None, "Automated mesh", None, 5).unwrap();
         let mut checks = MeshChecks::default();
         checks.by_name.insert("Automated mesh".into(), Checked { key: "then".into(), result });

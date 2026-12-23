@@ -303,9 +303,11 @@ name with an underscore (`case_level`). The server takes either. A name that is 
 error that names the tools it is close to (`case_levl`: did you mean `case_level`?), and a
 parameter error (a value of the wrong shape, a missing or unknown field; also in a step of
 `case_batch`) ends with where the full schema is: `see tool_schema {tool: "case_set"} for the
-full schema`. A nested object or array that an agent sends as a string of JSON, also in the
-steps of a batch, is taken as the object or array it spells; a string where a string is valid
-stays a string.
+full schema`. A field that a tool does not have is not left out in silence: nothing is done, and
+the error says where the field stands, also inside an object, and which one it may have meant
+(``unknown field `no_prism_layer` in `mesh.controls` (did you mean `no_prism_layers`?)``). A
+nested object or array that an agent sends as a string of JSON, also in the steps of a batch, is
+taken as the object or array it spells; a string where a string is valid stays a string.
 
 ### Paths and the working folder
 
