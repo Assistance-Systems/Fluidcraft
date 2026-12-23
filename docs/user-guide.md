@@ -406,26 +406,39 @@ size FluidCraft chooses for you starts at the value it has now. The ƒx box says
 expression comes to in the field's own unit (`= 15°` for a part's turn).
 
 **Given as.** Right-click a number and pick **Given as**: **Number**, **Expression** (the ƒx
-box above) or **Table (time)**. A table in time makes the number follow a table of the case
-(Tools > Tables: a file table with a time column and a value column, or an extracted one): the
-value is linear between its rows and held at the first value before them and at the last after
-them. The row shows the table and its two columns, where the value starts, and **Number**, which
-stops following it and keeps the value it has. A velocity inlet's speed and a temperature wall's
-temperature of the finite-volume solver can follow a table; on every other number the entry is
-greyed with the reason (a lattice Boltzmann run, an outlet, a wall without a given temperature, an
-inlet with a profile). A run in time takes the value of the time each step ends at; a steady run
-takes the value at time 0, and the case check says so. Units of the table's columns are honoured
-(a time in min, a temperature in °C). A table that is gone, a column that is not there, a table
-without rows, a negative speed or a temperature at or below 0 K stop the run before it starts, with
-the reason. An expression and a table exclude each other: giving one takes the other off. Commands:
+box above), **Function (x, y, z, t)** (below) or **Table (time)**. A table in time makes the
+number follow a table of the case (Tools > Tables: a file table with a time column and a value
+column, or an extracted one): the value is linear between its rows and held at the first value
+before them and at the last after them. The row shows the table and its two columns, where the
+value starts, and **Number**, which stops following it and keeps the value it has. A velocity
+inlet's speed and a temperature wall's temperature of the finite-volume solver can follow a table;
+on every other number the entry is greyed with the reason (a lattice Boltzmann run, an outlet, a
+wall without a given temperature, an inlet with a profile). A run in time takes the value of the
+time each step ends at; a steady run takes the value at time 0, and the case check says so. Units
+of the table's columns are honoured (a time in min, a temperature in °C). A table that is gone, a
+column that is not there, a table without rows, a negative speed or a temperature at or below 0 K
+stop the run before it starts, with the reason. An expression and a table exclude each other:
+giving one takes the other off. Commands:
 `boundary_table {region, name, quantity: speed|temperature, table: {name, time, value} | null}`;
 `boundary_set` and `boundary_thermal` take `{"table": {...}}` in place of the speed or the
 temperature, which then is the table's value at time 0.
 
+**Function (x, y, z, t).** The same menu lets a boundary's number vary over its surface and in time
+by a formula: `2 * value * (1 - (2 * radius / width)^2)` is the developed flow in a round pipe,
+`value * (1 + 0.5 * sin(2 * pi * 1 Hz * t))` a pulsating one. A row opens under the number, with
+**Examples** to start from and what is wrong with the function as you type it. It is for the speed, the
+flow rate and the total pressure of an inlet, the pressure of an outlet, the temperature or heat flux
+of a wall and the passive scalars, in the pressure-based finite-volume solver; on other numbers the
+entry is greyed with the reason. `value` is the number itself, which stays what the mesh, the Reynolds
+number and the turbulence go by. The variables, more examples and the limits are in
+[Boundary values as functions](models/boundary-functions.md). Command:
+`boundary_function {region, name, field, expression | null}`.
+
 An expression has numbers with units (`12 m/s`, `60 km/h`, `20 °C`, `5 %`), `+ - * / ^`,
 brackets, the functions `sqrt exp ln log10 abs sin cos tan asin acos atan atan2 min max pow
 floor ceil round`, `pi` and `e`, and parameters as `${Name}`, or `Name` when the name is one
-word. The units are checked through the arithmetic, so a speed cannot go where a pressure
+word. A condition chooses between two values, `U_inf > 20 m/s ? 2 mm : 5 mm`, with the comparisons
+`< <= > >= == !=` and `&& || !` between them. The units are checked through the arithmetic, so a speed cannot go where a pressure
 belongs; a plain number counts in SI units. A unit belongs to the number right before it:
 `2 m / t` divides by the parameter `t`, while `2 m/t` is metres per tonne.
 
@@ -660,6 +673,8 @@ cases set up for each and what they will compare.
 
 * [Internal flow](models/internal-flow.md): the flow inside a pipe, a duct, a valve or a tank, from the
   part as it is drawn: lids on its openings, a mesh of its hollow, and the pressure drop.
+* [Boundary values as functions](models/boundary-functions.md): speeds, flow rates, pressures,
+  temperatures, heat fluxes and scalars that vary over the surface and in time by a formula.
 * [Large-eddy and detached-eddy simulation](models/les-des.md): LES subgrid models, DES, DDES
   and IDDES, time statistics and synthetic inflow turbulence.
 * [Non-Newtonian fluids](models/non-newtonian.md): viscosity laws for blood, polymer

@@ -25,6 +25,17 @@ format or the command layer. The Windows package carries the newest version's no
 - **Laminar or turbulent by the pipe's own Reynolds number.** With the fluid inside the parts the
   automatic turbulence model is laminar below a Reynolds number of 2300 at the narrowest opening and
   k-ω SST above it, and advice (`bp.physics.passage_regime`) says when a model you picked does not fit.
+- **Boundary values as functions of position and time.** Right-click a boundary's number and pick
+  **Given as > Function (x, y, z, t)**: `2 * value * (1 - (2 * radius / width)^2)` is the developed flow
+  of a round pipe, `value * (1 + 0.5 * sin(2 * pi * 1 Hz * t))` a pulsating one, `t < 1 s ? value : 0 *
+  value` one that stops. For the speed, flow rate and total pressure of an inlet, the pressure of an
+  outlet, the temperature or heat flux of a wall and the passive scalars, in the pressure-based solver.
+  Units are checked as you type, a set of examples is one click away, and `radius`, `edge` and `width`
+  measure the opening wherever it lies. Agents have `boundary.function`. Pulsating flow between two
+  plates (Womersley's) comes within 0.7 % of the exact one, and a swinging wall temperature within 0.3 %
+  (`fv-boundary-functions`). See [Boundary values as functions](docs/models/boundary-functions.md).
+- **Conditions in expressions.** An expression of the parameters, a parameter and a function choose between
+  values: `U_inf > 20 m/s ? 2 mm : 5 mm`, with `< <= > >= == !=`, `&&`, `||` and `!`.
 
 ## [0.13.0] – 2026-12-22
 

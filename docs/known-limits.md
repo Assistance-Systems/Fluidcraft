@@ -84,6 +84,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
   meshes, waves and surface tension still require the CPU. Compressible GPU cases have
   separate restrictions. The pressure-based ideal gas solver has no shock capturing.
   Use the density-based solver for shocks and check validation for your flow regime.
+* Boundary values that follow a [function](models/boundary-functions.md) of the position and time are
+  for the pressure-based finite-volume solver. One that changes with time runs on the CPU, and so do
+  total pressures and scalars. The other solvers take one value for each boundary, and the case check
+  says so.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 
