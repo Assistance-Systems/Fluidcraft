@@ -32,6 +32,8 @@ pub struct Value {
 struct Key {
     run: u64,
     samples: usize,
+    /// How many times the run has given changed reports their values ([`fluidcraft_api::run::Progress::reports_taken`]).
+    reports_taken: usize,
     going: bool,
     commands: u64,
 }
@@ -54,12 +56,12 @@ impl Answers {
     /// a case opened again that has not run since, from its newest stored run.
     pub fn update(&mut self, s: &Session, stored: Option<&StoredRun>, ctx: &egui::Context) {
         let stored = stored.filter(|_| s.run.is_none());
-        let (run, samples, going) = match (stored, s.run.as_ref()) {
-            (Some(st), _) => (st.manifest.run as u64, st.samples.len(), false),
-            (None, Some(r)) => r.progress(|p| (s.run_id, p.samples.len(), p.state.active())),
-            (None, None) => (0, 0, false),
+        let (run, samples, reports_taken, going) = match (stored, s.run.as_ref()) {
+            (Some(st), _) => (st.manifest.run as u64, st.samples.len(), 0, false),
+            (None, Some(r)) => r.progress(|p| (s.run_id, p.samples.len(), p.reports_taken, p.state.active())),
+            (None, None) => (0, 0, 0, false),
         };
-        let key = Key { run, samples, going, commands: s.history.last_seq() };
+        let key = Key { run, samples, reports_taken, going, commands: s.history.last_seq() };
         if self.key == Some(key) {
             return;
         }
@@ -90,7 +92,7 @@ fn value(r: &Row, going: bool, what: &str) -> Option<Value> {
     let Some(step) = r.step else {
         return Some(Value { text, tip: "From the part and the flow alone: it needs no run.".into(), unsettled: false });
     };
-    let mean = r.mean.map(|m| format!("\nMean over the last quarter of the run: {}", report_table::number(m))).unwrap_or_default();
+    let mean = r.mean.filter(|_| !r.made_after).map(|m| format!("\nMean over the last quarter of the run: {}", report_table::number(m))).unwrap_or_default();
     let tip = format!("From {} at {what} {step}. {}{mean}", r.source, report_table::in_words(r, going));
     Some(Value { text, tip, unsettled: !going && r.trend == Some(Trend::Changing) })
 }

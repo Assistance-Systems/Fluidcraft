@@ -165,7 +165,8 @@ fn run_one(r: &Run) -> u64 {
 /// 0x6e72f549f9d804ee, 0x40fdfaad676d84a7 and 0x659741afff14960d, SAS 0x7ed9d17825937862, the DES runs 0x599b5b78f2ab0177 and
 /// 0x29eaacb7fd035da2); the runs with Spalart–Allmaras, the k-ε models, Wilcox's k-ω, EARSM, the Reynolds stress model, LES and laminar
 /// flow kept theirs. On 2026-12-23 the runs with the standard and the RNG k-ε model were taken again, when their ε equation took the k just
-/// solved (they were 0x5fdfc72534f9b674 and 0x7a223261f2c4b237); all others kept theirs.
+/// solved (they were 0x5fdfc72534f9b674 and 0x7a223261f2c4b237), and when their eddy viscosity got a bound where the strain is strong
+/// (0x70f5c5188d1a455b and 0xfef1db9fcfcb5f6b); all others kept theirs.
 const BEFORE: [u64; 27] = [
     0x6dd88a95fe6dee15,
     0xfb4e9ad2aa97c6e9,
@@ -180,8 +181,8 @@ const BEFORE: [u64; 27] = [
     0xd5de4bfb3dab82a1,
     0x8937b23a25746641,
     0xbe481b8ccc94e862,
-    0x70f5c5188d1a455b,
-    0xfef1db9fcfcb5f6b,
+    0xa527d649aa88a902,
+    0xbfeccb42ae4012b,
     0x8ecf83273f20608b,
     0x4c128625fe9f6df1,
     0x6eed606bcb02678c,

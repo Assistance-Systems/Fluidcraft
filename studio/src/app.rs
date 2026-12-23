@@ -123,8 +123,41 @@ struct Run {
     /// The one-click fix of the error that ended the run (a lower under-relaxation, a shorter
     /// time step), as a button in the Output window until it is used.
     fix: Option<fluidcraft::case::Fix>,
-    /// Criteria and reports the run has, to send it changes.
-    sent: (ObjectList<StopCriterion>, ObjectList<Report>, ObjectList<fluidcraft::case::Scene>),
+    /// What of the case the run has, to send it changes.
+    sent: Sent,
+}
+
+/// What a run takes of its case as it goes, and its reports after it has ended.
+struct Sent {
+    stopping: ObjectList<StopCriterion>,
+    reports: ObjectList<Report>,
+    scenes: ObjectList<fluidcraft::case::Scene>,
+    /// What the reports are taken on.
+    derived_parts: ObjectList<fluidcraft_case::scene::DerivedPart>,
+    field_functions: ObjectList<fluidcraft_case::scene::FieldFunction>,
+    parameters: ObjectList<fluidcraft_case::params::Parameter>,
+}
+
+impl Sent {
+    fn of(c: &Case) -> Sent {
+        Sent {
+            stopping: c.stopping.clone(),
+            reports: c.reports.clone(),
+            scenes: c.scenes.clone(),
+            derived_parts: c.derived_parts.clone(),
+            field_functions: c.field_functions.clone(),
+            parameters: c.parameters.clone(),
+        }
+    }
+
+    fn is_of(&self, c: &Case) -> bool {
+        self.stopping == c.stopping
+            && self.reports == c.reports
+            && self.scenes == c.scenes
+            && self.derived_parts == c.derived_parts
+            && self.field_functions == c.field_functions
+            && self.parameters == c.parameters
+    }
 }
 
 impl Run {
@@ -1632,7 +1665,7 @@ impl Studio {
             met: vec![],
             table: Default::default(),
             fix: None,
-            sent: (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone()),
+            sent: Sent::of(&self.session.case),
         });
         // the picture or plot in front stays there; from the geometry or the mesh a picture opens
         if self.tabs.get(self.active).is_some_and(|n| n.shows_a_run(&self.session.case)) {
@@ -1644,17 +1677,16 @@ impl Studio {
         }
     }
 
-    /// Send changed stopping criteria and reports to a running case.
+    /// Send the run what it takes of its case when that has changed. One that has ended gives the
+    /// reports made or changed since their values, from the solution it keeps.
     fn sync_run(&mut self, ctx: &egui::Context) {
-        // wait until a typed number is finished, so "450" is not sent as "4" first
-        if ctx.egui_wants_keyboard_input() {
+        // wait until a typed number is finished, so "450" is not sent as "4" first, and until one
+        // that is dragged is let go
+        if ctx.egui_wants_keyboard_input() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
-        let Some(r) = self.run.as_mut() else { return };
-        if r.finished.is_some() || (r.sent.0 == self.session.case.stopping && r.sent.1 == self.session.case.reports && r.sent.2 == self.session.case.scenes) {
-            return;
-        }
-        r.sent = (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone());
+        let Some(r) = self.run.as_mut().filter(|r| !r.sent.is_of(&self.session.case)) else { return };
+        r.sent = Sent::of(&self.session.case);
         self.session.push_criteria();
     }
 
@@ -1747,6 +1779,7 @@ impl Studio {
                     run.mlups = mlups;
                     run.status = status;
                 }
+                FromWorker::Reports(changed) => fluidcraft_api::run::take_reports(&mut run.samples, changed),
                 // the time step the run picked: the physics' automatic time step shows it
                 FromWorker::TimeStep(_) => {
                     // the automatic time step follows the run: not a field's edit
@@ -3123,7 +3156,7 @@ impl Studio {
     /// it is going again, counting on from its latest step, with the case's criteria and reports.
     fn going_on(&mut self, total: Option<usize>) {
         let from = self.session.run.as_ref().map_or(0, |r| r.progress(|p| p.first_step));
-        let sent = (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone());
+        let sent = Sent::of(&self.session.case);
         if let Some(run) = self.run.as_mut() {
             run.finished = None;
             run.total = total;
@@ -6025,6 +6058,7 @@ impl Studio {
                     match r.trend {
                         Some(Trend::Changing) if !going => ui.colored_label(crate::preflight::warning_text(ui), trend_words(r)).on_hover_text(in_words(r, going)),
                         Some(_) => ui.label(trend_words(r)).on_hover_text(in_words(r, going)),
+                        None if r.made_after => ui.weak(trend_words(r)).on_hover_text(in_words(r, going)),
                         None => ui.weak(""),
                     };
                     match r.samples {
@@ -8169,8 +8203,6 @@ fn with_draft(kind: &ReportKind, draft: &ReportKind) -> ReportKind {
     }
 }
 
-/// What a report's "starts at the next sample" or "takes effect when the run restarts or
-/// resumes" means, on hover.
 /// The first clause of a long message, for the one-line "Next:" box: up to its first ": ", ". "
 /// or "; " when that says enough, else its first words. A short message stays whole.
 fn headline(msg: &str) -> String {
@@ -8188,11 +8220,14 @@ fn headline(msg: &str) -> String {
     }
 }
 
+/// What it means that a report "starts at the next sample", is "being worked out from the run's
+/// solution" or "takes effect when the run restarts or resumes", on hover.
 fn pending_hint(p: &str) -> &'static str {
-    if p == fluidcraft_api::report_table::NEXT_RUN {
-        "The running solver cannot take this report as it goes (a force on named surfaces in a lattice Boltzmann run that started without any, or a surface statistic on a derived part made since the run started): it gets values in the next run (Solution > Start over), or when a run resumes from a restart file"
-    } else {
-        "Added or changed while the run goes: the run samples it from its next sample on, and its curves in the plots start there"
+    use fluidcraft_api::report_table::{FROM_SOLUTION, NEXT_RUN};
+    match p {
+        NEXT_RUN => "The running solver cannot take this report as it goes (a force on named surfaces in a lattice Boltzmann run that started without any): it gets values in the next run (Solution > Start over), or when a run resumes from a restart file",
+        FROM_SOLUTION => "Added or changed after the run: it gets its value from the flow the run ended with, in a moment",
+        _ => "Added or changed since the run started: the run samples it from its next sample on, and its curves in the plots start there",
     }
 }
 
@@ -8382,6 +8417,80 @@ mod headline_tests {
         assert_eq!(headline("Ready: press Run."), "Ready: press Run.");
         let no_stop = "word ".repeat(40);
         assert!(headline(&no_stop).chars().count() <= 110);
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Studio's fields change the case itself. What a run that has ended takes of it reaches the
+    /// run once the mouse is let go, and the values come back to the plots and the tree.
+    #[test]
+    fn a_report_made_after_a_run_gets_its_value_and_follows_its_plane() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-studio-reports-after-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stl = dir.join("ball.stl");
+        fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        studio.start_page = false;
+        for (command, params) in [
+            ("geometry.import", json!({"path": stl, "unit": "m"})),
+            ("case.set", json!({"speed": 1.0, "out": dir.join("out")})),
+            ("mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}})),
+            ("solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}})),
+            ("solver.use_mesh", json!({"mesh": "Block"})),
+            ("physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"})),
+            ("object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 5}})),
+        ] {
+            studio.exec(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        }
+        studio.start(&ctx);
+        let wait = |studio: &mut Studio, what: &str, there: &dyn Fn(&Studio) -> bool| {
+            let from = std::time::Instant::now();
+            while !there(studio) {
+                assert!(from.elapsed().as_secs() < 120, "{what} did not come");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                studio.poll(&ctx);
+            }
+        };
+        wait(&mut studio, "the end of the run", &|s| s.run.as_ref().is_some_and(|r| r.finished.is_some()));
+
+        let c = &mut studio.session.case;
+        let plane = |x: f64| serde_json::from_value(json!({"name": "Across", "shape": {"type": "plane", "origin": [x, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}})).unwrap();
+        c.derived_parts.add(plane(1.0));
+        let report: Report =
+            serde_json::from_value(json!({"name": "Mean speed", "type": "surface", "statistic": "area_average", "field": "Velocity", "parts": ["Across"]})).unwrap();
+        let key = report.solver_key().unwrap();
+        c.reports.add(report);
+        // its values in the plots, a sample each
+        let values = |s: &Studio| s.run.as_ref().unwrap().samples.iter().map(|x| x.surface_stat(key)).collect::<Vec<_>>();
+        studio.sync_run(&ctx);
+        wait(&mut studio, "the value", &|s| values(s).last().is_some_and(|v| v.is_finite()));
+        let first = values(&studio);
+        assert!(first.len() == 5 && first[..4].iter().all(|v| v.is_nan()), "{first:?}");
+        wait(&mut studio, "the value in the tree", &|s| {
+            s.answers.values.get("Mean speed").is_some_and(|v| v.text.ends_with(" m/s") && v.tip.contains("Made or changed after the run"))
+        });
+
+        // the plane is dragged: sent when the mouse is let go, not at every place on the way
+        let given = |s: &Studio| s.session.run.as_ref().unwrap().progress(|p| p.reports_given);
+        let before = given(&studio);
+        let mut drag = |studio: &mut Studio, x: f64, pressed: bool| {
+            studio.session.case.derived_parts.0[0] = plane(x);
+            let pos = egui::pos2(5.0, 5.0);
+            let events = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| studio.sync_run(&ctx)).drop_without_applying_deltas();
+        };
+        drag(&mut studio, 1.5, true);
+        assert_eq!(given(&studio), before);
+        drag(&mut studio, 2.0, false);
+        assert_eq!(given(&studio), before + 1);
+        wait(&mut studio, "the value on the moved plane", &|s| values(s).last().is_some_and(|v| v.is_finite() && *v != first[4]));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

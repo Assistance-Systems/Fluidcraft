@@ -109,9 +109,10 @@ fn fingerprints() -> [u64; 2] {
 /// The channel is turbulent with a density that varies: its turbulence model now takes the
 /// molecular viscosity of each cell (mu/rho of the mixture), not one reference value, so its
 /// fingerprint was renewed with the local-viscosity change. The laminar room is untouched. The
-/// channel was taken again on 2026-12-23 (it was 6523626640501148257), when the ε equation of its
-/// standard k-ε model took the k just solved.
-const BEFORE: [u64; 2] = [2335355248016412054, 16715669686988764550];
+/// channel was taken again on 2026-12-23, when the ε equation of its standard k-ε model took the k
+/// just solved (it was 6523626640501148257), and when its eddy viscosity got a bound where the strain
+/// is strong (16715669686988764550).
+const BEFORE: [u64; 2] = [2335355248016412054, 4675330955460890367];
 
 /// Species runs without reactions give the same results as before, bit for bit.
 #[test]

@@ -8,6 +8,7 @@
 
 use crate::run::{Progress, RunSpec};
 use crate::session::Session;
+use crate::surface_reports::Slot;
 use fluidcraft::case::{Case, ObjectList, ReferenceValues, Report, ReportContext, ReportKind, RunKind};
 use fluidcraft::tunnel::Sample;
 pub use fluidcraft_advisor::Trend;
@@ -52,17 +53,23 @@ pub struct Row {
     /// The same for a temperature, in K.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved: Option<f64>,
-    /// When a report the run does not sample yet gets values: [`NEXT_SAMPLE`] or [`NEXT_RUN`].
+    /// Made or changed after the run: its one value is that of the flow the run ended with.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub made_after: bool,
+    /// When a report the run does not sample yet gets values: [`NEXT_SAMPLE`], [`FROM_SOLUTION`]
+    /// or [`NEXT_RUN`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<&'static str>,
 }
 
-/// When a report added or changed while the run goes (or waits with its solution) gets values:
-/// the run samples it from its next sample on, and its plots start there.
+/// When a report added or changed while the run goes gets values: the run samples it from its next
+/// sample on, and its plots start there.
 pub const NEXT_SAMPLE: &str = "starts at the next sample";
+/// … one added or changed after a finite-volume run has ended: at once, from the solution the run
+/// keeps, which takes a moment on a large mesh.
+pub const FROM_SOLUTION: &str = "being worked out from the run's solution";
 /// … or, what the run's solver cannot take as it goes (a force on named surfaces in a lattice
-/// run that started without any, a surface statistic on a derived part made since the run
-/// started), once the case runs again.
+/// run that started without any), once the case runs again.
 pub const NEXT_RUN: &str = "takes effect when the run restarts or resumes";
 
 fn finite(v: f64) -> Option<f64> {
@@ -74,6 +81,7 @@ fn finite(v: f64) -> Option<f64> {
 /// whatever the samples.
 pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&ReportContext>, source: &str, kind: RunKind) -> Vec<Row> {
     let q = samples.len() * 3 / 4;
+    let slots = crate::surface_reports::slots(reports);
     // every report's values through the run: statistics and running averages need them all
     let series = ctx.map(|c| fluidcraft::reports::Series::new(reports, samples, c));
     let settled = series.as_ref().map(|all| {
@@ -103,6 +111,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                 trend: None,
                 moves: None,
                 moved: None,
+                made_after: false,
                 pending: None,
             };
             match ctx {
@@ -136,6 +145,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                         trend: end.map(|s| s.trend(kind == RunKind::Steady)),
                         moves: end.map(|s| s.spread),
                         moved: end.and_then(|s| Some(s.spread * s.change?)),
+                        made_after: made_after(reports, &slots, i, samples, 0),
                         ..base
                     }
                 }
@@ -143,6 +153,18 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
             }
         })
         .collect()
+}
+
+/// Whether report `i` was made or changed after the run that `samples` are of: of all of them, only
+/// the last was taken for it, or for one that it uses.
+fn made_after(reports: &ObjectList<Report>, slots: &[Option<Slot>], i: usize, samples: &[Sample], depth: usize) -> bool {
+    // a loop of reports has no values at all; the case check says why
+    let Some((last, before)) = samples.split_last().filter(|(_, before)| !before.is_empty() && depth < 16) else { return false };
+    let r = &reports.0[i];
+    if matches!(r.kind, ReportKind::Statistic { .. } | ReportKind::Expression { .. }) {
+        return fluidcraft::reports::needs(r).iter().filter_map(|n| reports.find(n)).any(|o| made_after(reports, slots, o, samples, depth + 1));
+    }
+    slots[i].is_some_and(|s| s.held(last).is_some_and(f64::is_finite) && before.iter().all(|x| s.held(x).is_none()))
 }
 
 /// A sample with nothing in it, for reports that need none.
@@ -191,49 +213,58 @@ pub fn kind_of(spec: &RunSpec) -> RunKind {
 }
 
 /// The rows of the session's reports from its run (`spec`, as far as `p` has gone), each that
-/// has no value yet saying when it gets one ([`pending`]).
+/// has no value yet saying when it gets one ([`Waiting::pending`]).
 pub fn run_rows(s: &Session, spec: &RunSpec, p: &Progress) -> Vec<Row> {
     let reports = s.case.reports_with_parameters();
     let ctx = context_for(&s.case.reports, p.ctx, s.report_context());
     let mut v = rows(&reports, &p.samples, ctx.as_ref(), &run_label(s), kind_of(spec));
-    for (row, r) in v.iter_mut().zip(reports.iter()) {
+    let waiting = Waiting { slots: crate::surface_reports::slots(&reports), reports: &reports, spec, p };
+    for (i, row) in v.iter_mut().enumerate() {
         if row.latest.is_none() {
-            row.pending = pending(&reports, &s.case, spec, p, r);
+            row.pending = waiting.pending(i, 0);
         }
+        // while the run goes, it is the first sample of a report added now
+        row.made_after &= !p.state.active();
     }
     v
 }
 
-/// When report `r` (one of `reports`, of `case`) gets values from the run `spec` that has gone
-/// as far as `p`, while the run does not sample it yet: it was added or changed since the run
-/// last took the case's reports, or since its latest sample ([`NEXT_SAMPLE`]), or the run's
-/// solver cannot take it as it goes ([`NEXT_RUN`]). A statistic or an expression waits for what
-/// it uses. None when the run samples it, or needs not (a force on the whole part, worked out
-/// from the force the run samples at every step), or has no solution.
-pub fn pending(reports: &ObjectList<Report>, case: &fluidcraft::case::Case, spec: &RunSpec, p: &Progress, r: &Report) -> Option<&'static str> {
-    pending_at(reports, case, spec, p, r, 0)
+/// The reports of the session's run that have no value yet.
+struct Waiting<'a> {
+    reports: &'a ObjectList<Report>,
+    /// Where a sample keeps the value of each.
+    slots: Vec<Option<Slot>>,
+    spec: &'a RunSpec,
+    p: &'a Progress,
 }
 
-fn pending_at(reports: &ObjectList<Report>, case: &fluidcraft::case::Case, spec: &RunSpec, p: &Progress, r: &Report, depth: usize) -> Option<&'static str> {
-    // a loop of reports has no values at all; the case check says why
-    let last = p.samples.last().filter(|_| depth < 16 && (p.state.active() || p.can_go_on()))?;
-    if matches!(r.kind, ReportKind::Statistic { .. } | ReportKind::Expression { .. }) {
-        let waits: Vec<&str> = fluidcraft::reports::needs(r).iter().filter_map(|n| reports.by_name(n)).filter_map(|o| pending_at(reports, case, spec, p, o, depth + 1)).collect();
-        return waits.iter().find(|w| **w == NEXT_RUN).or(waits.first()).copied();
-    }
-    let key = crate::run::sample_key(r)?;
-    match &spec.fv {
-        // the lattice gives no values on boundary faces (the report's panel says so), and finds
-        // the part's named surfaces as a run starts that has reports on them
-        None if r.needs_finite_volume() => return None,
-        None if r.surface_load().is_some() && fluidcraft::case::surface_load_specs(&spec.reports).is_empty() => return Some(NEXT_RUN),
-        // the finite-volume run takes the derived parts as they were when it started
-        Some(job) if r.parts().iter().any(|n| case.derived_parts.find(n).is_some() && job.case.derived_parts.find(n).is_none()) => return Some(NEXT_RUN),
-        _ => {}
-    }
-    match p.sampled.get(&key) {
-        Some(from) if last.step > *from => None,
-        _ => Some(NEXT_SAMPLE),
+impl Waiting<'_> {
+    /// When report `i` gets values from the run, while its latest sample was not taken for it: it
+    /// was added or changed since ([`NEXT_SAMPLE`], or [`FROM_SOLUTION`] once the run has ended), or
+    /// the run's solver cannot take it as it goes ([`NEXT_RUN`]). A statistic or an expression waits
+    /// for what it uses. None when the run samples it, or needs not (a force on the whole part,
+    /// worked out from the force the run samples at every step), or has no solution.
+    fn pending(&self, i: usize, depth: usize) -> Option<&'static str> {
+        let (p, r) = (self.p, self.reports.get(i)?);
+        // a loop of reports has no values at all; the case check says why
+        let last = p.samples.last().filter(|_| depth < 16 && (p.state.active() || p.can_go_on()))?;
+        if matches!(r.kind, ReportKind::Statistic { .. } | ReportKind::Expression { .. }) {
+            let waits: Vec<&str> = fluidcraft::reports::needs(r).iter().filter_map(|n| self.reports.find(n)).filter_map(|o| self.pending(o, depth + 1)).collect();
+            return waits.iter().find(|w| **w == NEXT_RUN).or(waits.first()).copied();
+        }
+        let slot = self.slots[i]?;
+        match &self.spec.fv {
+            // the lattice gives no values on boundary faces (the report's panel says so), and finds
+            // the part's named surfaces as a run starts that has reports on them
+            None if r.needs_finite_volume() => return None,
+            None if r.surface_load().is_some() && fluidcraft::case::surface_load_specs(&self.spec.reports).is_empty() => return Some(NEXT_RUN),
+            _ => {}
+        }
+        match slot.held(last) {
+            Some(_) => None,
+            None if p.can_go_on() && p.reports_taken < p.reports_given => Some(FROM_SOLUTION),
+            None => Some(NEXT_SAMPLE),
+        }
     }
 }
 
@@ -272,14 +303,15 @@ fn percent(x: f64) -> String {
     }
 }
 
-/// Where a report stands, in a word or two: "settled", "swings by 9 %", "still changing"; empty
-/// when there is nothing to judge by.
+/// Where a report stands, in a word or two: "settled", "swings by 9 %", "still changing", "made
+/// after the run"; empty when there is nothing to judge by.
 pub fn trend_words(r: &Row) -> String {
     match (r.trend, moves_by(r)) {
         (Some(Trend::Settled), _) => "settled".into(),
         (Some(Trend::Swings), Some(by)) => format!("swings by {by}"),
         (Some(Trend::Swings), None) => "swings".into(),
         (Some(Trend::Changing), _) => "still changing".into(),
+        (None, _) if r.made_after => "made after the run".into(),
         (None, _) => String::new(),
     }
 }
@@ -330,6 +362,7 @@ pub fn in_words(r: &Row, going: bool) -> String {
         Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
         Some(Trend::Changing) => format!("Not settled: it still moved by {moves} over the last fifth of the run."),
         None if constant(r) => "The same at every step.".into(),
+        None if r.made_after => "Made or changed after the run: this is its value in the flow the run ended with.".into(),
         None => "Too few steps to tell whether it has settled.".into(),
     }
 }
@@ -553,6 +586,55 @@ mod tests {
             [words(Some(Trend::Settled), Some(0.001)), words(Some(Trend::Swings), Some(0.094)), words(Some(Trend::Changing), Some(0.2)), words(None, None)],
             ["settled", "swings by 9.4 %", "still changing", ""]
         );
+    }
+
+    /// A report whose values are of the last sample alone was made after the run; one that needs a
+    /// number of samples before it has a value was not.
+    #[test]
+    fn a_report_made_after_the_run_says_so() {
+        let probe = |name: &str, x: f64| serde_json::from_value::<Report>(serde_json::json!({"name": name, "type": "probe", "at": [x, 0.0, 0.0], "quantity": "speed"})).unwrap();
+        let of = |name: &str, of: &str, from: usize| {
+            serde_json::from_value::<Report>(serde_json::json!({"name": name, "type": "statistic", "of": of, "statistic": "mean", "window": {"since_step": from}})).unwrap()
+        };
+        let reports = ObjectList(vec![
+            probe("Before", 1.0),
+            probe("After", 2.0),
+            probe("Outside", 3.0),
+            of("Mean of it", "After", 1),
+            of("Mean at the end", "Before", 5),
+            serde_json::from_value(serde_json::json!({"name": "Ratio", "type": "expression", "expression": "${After} / ${Before}"})).unwrap(),
+        ]);
+        let keys: Vec<u64> = reports.iter().take(3).map(|r| Slot::of(r).unwrap().key()).collect();
+        let samples: Vec<Sample> = (1..=5)
+            .map(|k| {
+                let mut s = sample(k, 1.0);
+                (s.probes[0], s.probes[1]) = ((keys[0], 2.0), (keys[2], f64::NAN));
+                if k == 5 {
+                    s.probes[2] = (keys[1], 3.0);
+                }
+                s
+            })
+            .collect();
+        let ctx = ReportContext::new(2.0, 1.0, 10.0, 1.0);
+        let v = rows(&reports, &samples, Some(&ctx), "run 1", RunKind::Steady);
+        assert_eq!(
+            v.iter().map(|r| (r.name.as_str(), r.latest, r.made_after)).collect::<Vec<_>>(),
+            [
+                ("Before", Some(2.0), false),
+                ("After", Some(3.0), true),
+                ("Outside", None, false),
+                ("Mean of it", Some(3.0), true),
+                ("Mean at the end", Some(2.0), false),
+                ("Ratio", Some(1.5), true),
+            ]
+        );
+        assert!(in_words(&v[1], false).starts_with("Made or changed after the run"), "{:?}", v[1]);
+        assert_eq!((trend_words(&v[1]).as_str(), trend_words(&v[0]).as_str()), ("made after the run", ""));
+        // told to agents only where it is so
+        let told = |r: &Row| serde_json::to_value(r).unwrap().get("made_after").cloned();
+        assert_eq!((told(&v[0]), told(&v[1])), (None, Some(true.into())));
+        // the run's only sample: it says nothing of when the report was made
+        assert!(rows(&reports, &samples[4..], Some(&ctx), "run 1", RunKind::Steady).iter().all(|r| !r.made_after));
     }
 
     #[test]

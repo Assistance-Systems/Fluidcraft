@@ -18,6 +18,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A run says how far its mesh has come**, and **Stop** works while the mesh is made. The mesh stays in memory, so the next run of the same mesh starts at once.
 - **New case takes 3MF and STEP files as well as STL**, and shows how large the part becomes in the unit you pick before the case is made. A part that cannot be read is told there.
 - **How hot a part gets, in one click.** Right-click a solid that conducts heat and pick **Report its highest temperature**. When the solid makes heat, as a chip does, that temperature leads the answer of the run, before the drag, and the advice before a run offers the report when there is none.
+- **A report added after a run has its value at once.** A finite-volume run keeps the flow it ended with, and a probe, the flow through a plane or the force on one of the surfaces is read from it as soon as you add the report. Before, the run had to go on for it, and a report on a plane made after the run had to wait for a new run.
 - Agents: `run.preflight` and `case.level` give the cost of a finite-volume run (`estimate`, `levels`, `time`), `run.status` gives `meshing` and `answer`, reports give `trend` and `moves`, and `template.apply` and `geometry.import` take 3MF and STEP files.
 - **The flow inside your parts: pipes, ducts, valves, manifolds and tanks.** Set a region's **Where the
   fluid is** to *Inside the parts* and FluidCraft finds the openings of the part as it is drawn, wall
@@ -125,6 +126,11 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
   dissipation now goes with the turbulence it belongs to. Flows that had settled are the same (speeds within 2·10⁻⁵, both models come to
   rest where they kept moving in the last digits), and RNG k-ε on a flat plate settles in 328 iterations where it took 468.
+- **Standard and RNG k-ε come to rest round a body.** Nothing held their eddy viscosity back where the strain is strong, and on the automated
+  mesh single cells came to 5·10⁷ times the viscosity of the air. The drag coefficient of a wing went between 0.29 and 1.14 for 400
+  iterations, without a warning. The eddy viscosity now stays below k/(√3 S), as in the elliptic-blending k-ε: with more, a normal stress of
+  the model could be negative (Durbin 1996). The wing settles at 0.254, as with k-ω SST. Both models make less turbulence where a stream runs
+  into a body: the friction of a flat plate comes out 0.6 to 0.8 % lower.
 - **Walls and sharp edges between the lines of the automated mesh get whole cells.** Where the cells change size along a flat wall, both ends of
   the step between them could be given the same place on it. The cells there came out a millionth the size of the ones beside them, the prism
   layers round them were crushed, and a plain building that stood half a cell off the lines diverged. Sharp edges as far off the lines were cut
@@ -172,6 +178,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A line of text on a picture no longer lies over the title when the picture is saved, nor under the colour bar on the screen. It goes below the title and above the bar, and a light panel behind it makes it readable over a part, as in saved pictures.
 - **A building in a wind profile gets the k-ω SST model, not a transition model.** FluidCraft's own choice of turbulence model, and its advice on yours, took the 1 % turbulence of a smooth stream, which a wind profile does not use: the wind over open land has 11 %. The transition model also asked for a much finer mesh at the walls. A case whose model you picked keeps it.
 - What a run says about the first cells at the wall goes by the parts, not by the road under them. A moving road has cells as large as the air around it and no layer to make thinner, and it alone could give a car's run "make the first prism layer thinner".
+- **A report on a plane you move follows it.** It kept the values from where the plane was when the run started, also when the run went on. Undo brings back the plane and its values from there. A report on a field function you change follows that too.
+- A point probe or a force on named surfaces that you add while a run goes is kept with the run. When the case was opened again, it had no values.
 - **An agent that picks the CPU or the GPU keeps the case's solver.** `case.set {device}` on a finite-volume case, as new cases are, changed its solver to the lattice Boltzmann one without a word.
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
 - Physics zones stay in a wind tunnel when its speed, fluid or part changes. Porous media, fans, propellers and

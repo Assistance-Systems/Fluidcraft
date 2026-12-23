@@ -116,7 +116,11 @@ fn cases() -> Vec<(Option<Model>, WallTreatment)> {
 /// 18385682452746430351 and 16958687667512172262). Both forms get to the same flow: after 5000
 /// iterations the velocities agree within 2·10⁻⁵ and the eddy viscosity within 10⁻³. The new form is
 /// at rest by then; the old one kept moving, next to the plate's leading edge by a fifth of the eddy
-/// viscosity an iteration.
+/// viscosity an iteration. They were taken once more later that day, when the two models got a bound on
+/// the eddy viscosity where the strain is strong (they were 7150588509518888371, 18285028924382379096 and
+/// 1105914270357433511): settled, it lowers the eddy viscosity in some cells over the leading edge, by a
+/// seventh at most, and the friction of this plate stays within 10⁻⁵ (0.6 to 0.8 % at x = 0.97 on the
+/// finer one of `turbulence_zoo.rs`).
 const BEFORE: [u64; 13] = [
     1582699626617226232,
     16062528363270395587,
@@ -126,9 +130,9 @@ const BEFORE: [u64; 13] = [
     469971543309937464,
     5085444992619926039,
     16496068012731083939,
-    7150588509518888371,
-    18285028924382379096,
-    1105914270357433511,
+    9603704193137117296,
+    9807006488699513033,
+    8824617809141126658,
     6981560425617651350,
     4529191327192353220,
 ];
