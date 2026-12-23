@@ -110,7 +110,7 @@ impl Panel<'_> {
             if let Some(x) = self.num_box(ui, key, label, Some(v), "", Dim::NONE, 90.0, "") {
                 self.change(key, json!(x));
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
         });
         ui.end_row();
     }
@@ -127,7 +127,7 @@ impl Panel<'_> {
         let b = blades.unwrap_or_default();
         let json = serde_json::to_value(&b).unwrap_or_default();
         crate::app::field(ui, "Start from");
-        ui.horizontal_wrapped(|ui| {
+        crate::app::in_row(ui, |ui| {
             for p in presets() {
                 if ui.small_button(p.label).on_hover_text(p.source).clicked() {
                     self.out.commands.push(Command::Exec("zone.blade_preset".into(), json!({"region": region, "zone": z.name, "preset": p.id})));
