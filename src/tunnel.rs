@@ -1848,9 +1848,10 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
         );
         // statistics and running averages take their values from every sample so far
         let series = c.reports.iter().any(|r| r.needs_history()).then(|| crate::reports::Series::new(&bound, &samples, &ctx));
-        for (i, r) in c.reports.iter().enumerate() {
+        for r in c.reports.iter() {
             let v = match &series {
-                Some(se) if r.needs_history() => se.at(i).last().copied().unwrap_or(f64::NAN),
+                // (by name: `bound` also has one for each surface of a report split by surface)
+                Some(se) if r.needs_history() => se.of(&r.name).and_then(|v| v.last().copied()).unwrap_or(f64::NAN),
                 _ => r.value(&s, &ctx),
             };
             csv += &format!(",{v:.6e}");
@@ -1916,13 +1917,13 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     );
     let mut reports = vec![];
     let series = crate::reports::Series::new(&bound, &samples, &ctx);
-    for (i, r) in c.reports.iter().enumerate() {
+    for r in c.reports.iter() {
         let u = if r.unit().is_empty() {
             String::new()
         } else {
             format!(" {}", r.unit())
         };
-        let all = series.at(i);
+        let Some(all) = series.of(&r.name) else { continue };
         let last = &all[samples.len() * 3 / 4..];
         let v = last.iter().sum::<f64>() / last.len().max(1) as f64;
         println!("  {}: {:.5e}{u}", r.name, v);

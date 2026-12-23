@@ -1385,11 +1385,17 @@ impl Report {
         Some(h.finish().max(1))
     }
 
+    /// What the run tells of itself (its time, its memory, its cells): no result of the flow, so
+    /// there is nothing in it to settle.
+    pub fn of_the_run(&self) -> bool {
+        matches!(self.kind, ReportKind::System { .. })
+    }
+
     /// Whether the report needs the finite-volume solver: the lattice gives no values on
     /// boundary faces and derived parts, no field at a point, no volume statistics, and only the
     /// total force.
     pub fn needs_finite_volume(&self) -> bool {
-        self.solver_key().is_some() && !matches!(self.kind, ReportKind::System { .. })
+        self.solver_key().is_some() && !self.of_the_run()
     }
 
     /// The load of this report from a sample: the recorder's, the sample's on named surfaces, or
@@ -1890,6 +1896,14 @@ impl StopKind {
             }
             StopKind::MaxInnerIterations { iterations } => format!("at most {iterations} inner iterations a time step"),
             StopKind::InnerResiduals { below } => format!("a time step's inner iterations end when its residuals are below {below:e}"),
+        }
+    }
+
+    /// [`StopKind::describe`] for a run of `kind`: the steps of a steady run are iterations.
+    pub fn describe_for(&self, kind: RunKind) -> String {
+        match self {
+            StopKind::Steps { steps } if kind == RunKind::Steady => format!("{steps} iterations"),
+            _ => self.describe(),
         }
     }
 

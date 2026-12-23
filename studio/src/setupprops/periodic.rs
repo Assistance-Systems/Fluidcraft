@@ -199,7 +199,7 @@ impl Panel<'_> {
                     self.change(key, json!(n));
                 }
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
             self.auto_or_set(ui, key, v.is_some(), why);
         });
         ui.end_row();

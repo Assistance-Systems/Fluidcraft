@@ -137,7 +137,6 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
                         let e = number(ui, id(&format!("size.{a}")), was[a], "m", Dim::LENGTH, true, Some(SHOWN[a]), None, "", &mut out);
                         note(e, format!("size.{}", AXES[a]), &mut values, &mut editing);
                     }
-                    ui.weak("m");
                 });
                 ui.end_row();
             }

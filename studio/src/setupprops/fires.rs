@@ -369,7 +369,7 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, key, label, Some(r.value), unit, dim, 90.0, "") {
                 self.change(key, json!(v));
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
             let explain = r.explain(label.trim());
             if r.is_auto() && !r.locked {
                 ui.weak("Auto").on_hover_text(explain);

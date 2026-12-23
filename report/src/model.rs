@@ -19,10 +19,11 @@ pub enum Lang {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Fidelity {
-    /// Coarse, quick look: trends only.
+    /// A rough answer: a coarse mesh, or a run that did not get to its answer. Trends only.
     #[default]
     Preview,
-    /// Converged on a reasonable mesh, single case, no uncertainty estimate.
+    /// Converged on a reasonable mesh, single case, no uncertainty estimate: "Not verified" on the
+    /// page (Draft is the name of a run's fidelity).
     Draft,
     /// Mesh and time-step study done; uncertainty stated for the main goals.
     Verified,
@@ -135,12 +136,39 @@ pub struct Goal {
     /// convergence verdict on the mean does not apply.
     #[serde(default)]
     pub transient: bool,
+    /// The value on one surface of the goal above it, which is split by surface: a row in the
+    /// table, without a card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detail: bool,
+    /// What the run found and where it stands at its end, as the program shows them; without it,
+    /// the mean over the window, what the light says and the rule behind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+}
+
+/// A goal's value and where it stands at the end of the run, in the report's language.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Standing {
+    /// The value to quote, with its unit: "103.4 Pa", "1.139 ± 0.052".
+    pub value: String,
+    /// In a word or two: "settled", "swings by 9 %".
+    pub short: String,
+    /// In a sentence: "Settled: it moved by 0.2 % over the last fifth of the run."
+    pub sentence: String,
 }
 
 impl Goal {
     /// A goal of a steady (or statistically steady) run: the window mean is quoted.
     pub fn steady(name: &str, unit: &str, definition: &str, t: &[f64], y: &[f64]) -> Goal {
-        Goal { name: name.into(), unit: unit.into(), definition: definition.into(), stats: crate::goals::GoalStats::of(t, y, Default::default()), transient: false }
+        Goal {
+            name: name.into(),
+            unit: unit.into(),
+            definition: definition.into(),
+            stats: crate::goals::GoalStats::of(t, y, Default::default()),
+            transient: false,
+            detail: false,
+            standing: None,
+        }
     }
 
     /// A goal of a transient event: the peak over the whole record is quoted.
@@ -149,7 +177,7 @@ impl Goal {
         let mut stats = crate::goals::GoalStats::of(t, y, rule);
         stats.light = Light::Grey;
         stats.drift = None;
-        Goal { name: name.into(), unit: unit.into(), definition: definition.into(), stats, transient: true }
+        Goal { name: name.into(), unit: unit.into(), definition: definition.into(), stats, transient: true, detail: false, standing: None }
     }
 }
 
@@ -215,6 +243,10 @@ pub struct RunInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub steps: usize,
+    /// It counted iterations towards a steady flow, not time steps: it has no simulated time, and
+    /// what a value passes through on the way is no peak of the flow.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steady: bool,
     pub simulated_time_s: f64,
     pub wall_time_s: f64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -246,6 +278,16 @@ pub struct RunRow {
     /// `Some(true)`: yours; `Some(false)`: chosen automatically; `None`: not a setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yours: Option<bool>,
+}
+
+/// Advice set aside on purpose, with the reason given for it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Accepted {
+    /// What the advice is about ("Cells across the part").
+    pub advice: String,
+    /// The object of the case it was given for.
+    pub at: String,
+    pub reason: String,
 }
 
 /// Who made the report, from what, and when (QA-01).
@@ -291,6 +333,9 @@ pub struct Report {
     pub figures: Vec<Figure>,
     #[serde(default)]
     pub findings: Vec<Finding>,
+    /// Advice set aside on purpose, each with its reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted: Vec<Accepted>,
     /// Hull pressure panels.
     pub panels: Option<crate::sections::PanelSection>,
     /// Numerical health checks (VOF mass error, interface CFL).

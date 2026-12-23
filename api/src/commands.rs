@@ -4965,14 +4965,15 @@ pub fn column_heading(name: &str, unit: &str) -> String {
 }
 
 /// The history of every report through `samples` (a run's, with its reference values `ctx`),
-/// every `every`th sample and the last.
+/// every `every`th sample and the last. A report split by surface has a column for each surface
+/// after its own.
 fn history_rows(s: &Session, samples: &[fluidcraft::tunnel::Sample], ctx: Option<&fluidcraft::case::ReportContext>, every: usize) -> (Vec<String>, Vec<Vec<f64>>) {
     let mut cols: Vec<String> = vec!["step".into(), column_heading("time", "s"), column_heading("Fx", "N"), column_heading("Fy", "N"), column_heading("Fz", "N")];
-    // each report in its display unit
-    cols.extend(s.case.reports.iter().map(|r| column_heading(&r.name, &r.shown_unit())));
-    let factors: Vec<f64> = s.case.reports.iter().map(|r| r.shown_factor()).collect();
-    let n = samples.len();
     let reports = s.case.reports_with_parameters();
+    // each report in its display unit
+    cols.extend(reports.iter().map(|r| column_heading(&r.name, &r.shown_unit())));
+    let factors: Vec<f64> = reports.iter().map(|r| r.shown_factor()).collect();
+    let n = samples.len();
     let series = ctx.map(|c| fluidcraft::reports::Series::new(&reports, samples, c));
     let rows = samples
         .iter()
@@ -5559,14 +5560,25 @@ fn run_data<'a>(p: &'a crate::run::Progress) -> crate::report::RunData<'a> {
         RunState::Failed => "failed",
         _ => "running",
     };
-    crate::report::RunData { state: state.into(), reason: p.reason.clone().or_else(|| p.error.clone()), samples: &p.samples, ctx: p.ctx, wall_s: p.elapsed_s, device: p.device.clone(), stored: None, panels: None, residuals: &p.residuals }
+    crate::report::RunData {
+        state: state.into(),
+        reason: p.reason.clone().or_else(|| p.error.clone()),
+        samples: &p.samples,
+        ctx: p.ctx,
+        wall_s: p.elapsed_s,
+        device: p.device.clone(),
+        stored: None,
+        panels: None,
+        residuals: &p.residuals,
+        summary: &p.summary,
+    }
 }
 
 fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
     let lang = p.lang.unwrap_or_default();
     let nb = lang == fluidcraft_report::Lang::Nb;
     let part_size = s.part.as_ref().map(|p| p.size);
-    let unc = s.study.as_ref().and_then(|h| h.progress(crate::study::grid_uncertainty).ok()).unwrap_or_default();
+    let uncertainty = s.study.as_ref().and_then(|h| h.progress(crate::study::grid_uncertainty).ok()).unwrap_or_default();
     // One source: a run that has ended is read back from its run folder, like any stored run.
     let live_active = s.run.as_ref().is_some_and(|r| r.progress(|p| p.state.active()));
     let stored = match p.run {
@@ -5592,17 +5604,13 @@ fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
     let same_part = |c: &fluidcraft::case::Case| c.tunnel_opts().stl == s.case.tunnel_opts().stl;
     // the plots unticked for the report (in the case as it is now)
     let hidden_plots: Vec<String> = s.case.monitors.iter().filter(|m| !m.in_report).map(|m| m.name.clone()).collect();
-    let report = match (&stored, s.run.as_ref()) {
-        (Some(st), _) => {
-            let ps = part_size.filter(|_| same_part(&st.case));
-            crate::report::build(crate::report::Inputs { case: &st.case, case_path: s.case_path.as_deref(), part_size: ps, run: Some(st.run_data()), figures, lang, title: p.title.clone(), hidden_plots: hidden_plots.clone() })
-        }
-        (None, Some(r)) => r.progress(|pr| {
-            crate::report::build(crate::report::Inputs { case: &s.case, case_path: s.case_path.as_deref(), part_size, run: Some(run_data(pr)), figures, lang, title: p.title.clone(), hidden_plots: hidden_plots.clone() })
-        }),
-        (None, None) => crate::report::build(crate::report::Inputs { case: &s.case, case_path: s.case_path.as_deref(), part_size, run: None, figures, lang, title: p.title.clone(), hidden_plots: hidden_plots.clone() }),
+    use crate::report::{build, Inputs};
+    let of = Inputs { case: &s.case, case_path: s.case_path.as_deref(), part_size, run: None, figures, lang, title: p.title.clone(), hidden_plots, uncertainty };
+    let mut report = match (&stored, s.run.as_ref()) {
+        (Some(st), _) => build(Inputs { case: &st.case, part_size: part_size.filter(|_| same_part(&st.case)), run: Some(st.run_data()), ..of }),
+        (None, Some(r)) => r.progress(|pr| build(Inputs { run: Some(run_data(pr)), ..of })),
+        (None, None) => build(of),
     };
-    let mut report = fluidcraft_report::Report { uncertainty: unc, ..report };
     // the measured resolution, when the report is on the session's own run and its flow is at hand
     let own = stored.as_ref().is_none_or(|st| s.run_dir.as_deref() == Some(st.dir.as_path()));
     if own {

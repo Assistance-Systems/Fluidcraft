@@ -70,54 +70,65 @@ pub fn duration(s: f64) -> String {
 
 pub const CSS: &str = r#"
 :root{--bg:#fbfbfa;--fg:#1d2125;--muted:#5d6670;--line:#dfe2e5;--card:#fff;--accent:#1f6feb;
---green:#1a7f37;--yellow:#b58100;--red:#cf222e;--grey:#8c959f;
---c0:#1f6feb;--c1:#d1420b;--c2:#1a7f37;--c3:#8250df;--c4:#bf3989;--c5:#0a7f8c;color-scheme:light dark}
+--green:#1a7f37;--yellow:#b58100;--red:#cf222e;--grey:#8c959f;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--bg:#111418;--fg:#e6e8ea;--muted:#9aa4ad;--line:#2d333b;--card:#181c21;--accent:#58a6ff;
---green:#3fb950;--yellow:#d29922;--red:#f85149;--grey:#6e7681;--c0:#58a6ff;--c1:#ff8a4c;--c2:#3fb950;--c3:#bc8cff;--c4:#ff7eb6;--c5:#39c5cf}}
+--green:#3fb950;--yellow:#d29922;--red:#f85149;--grey:#6e7681}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{max-width:980px;margin:0 auto;padding:24px 16px 64px}h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 10px;padding-bottom:4px;border-bottom:1px solid var(--line)}
+a{color:var(--accent)}main{max-width:980px;margin:0 auto;padding:24px 16px 64px}h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 10px;padding-bottom:4px;border-bottom:1px solid var(--line)}
 h3{font-size:15px;margin:18px 0 6px}.muted{color:var(--muted)}.small{font-size:13px}
 .software-icon{vertical-align:-3px;margin-right:4px}
 .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:600;font-size:13px;border:1px solid currentColor}
-.b-preview{color:var(--yellow)}.b-draft{color:var(--accent)}.b-verified{color:var(--green)}
+.b-preview{color:var(--yellow)}.b-draft{color:var(--accent)}.b-verified{color:var(--green)}.b-failed{color:var(--red)}
 .notice{margin:12px 0;padding:10px 14px;border-left:4px solid var(--yellow);background:var(--card);border-radius:4px}.notice.warn{border-left-color:var(--red)}.bar{height:6px;background:var(--line);border-radius:3px;margin-top:6px;max-width:260px}.bar i{display:block;height:100%;border-radius:3px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;margin:12px 0}
 .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}.card .k{font-size:12px;color:var(--muted)}.card .v{font-size:20px;font-weight:600}
 table{border-collapse:collapse;width:100%;background:var(--card);font-size:14px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--muted)}th.nc{text-transform:none}td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--muted)}th.nc{text-transform:none}th.n,td.n{text-align:right}td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+td.under{padding-left:24px}.kv th{width:32%}.kv td.who{width:16%}.set th{width:22%}.set th:first-child{width:40%}
 .wrap{overflow-x:auto}.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:baseline}
 .l-green{background:var(--green)}.l-yellow{background:var(--yellow)}.l-red{background:var(--red)}.l-grey{background:var(--grey)}
 .src{font-size:12px;padding:1px 7px;border-radius:4px;border:1px solid var(--line);white-space:nowrap}.src.auto{color:var(--accent);border-color:var(--accent)}
 .rule{font-size:12px;color:var(--muted)}.sev-error{color:var(--red);font-weight:600}.sev-warning{color:var(--yellow);font-weight:600}
 svg.plot{width:100%;height:auto;background:var(--card);border:1px solid var(--line);border-radius:6px}
 svg .grid{stroke:var(--line);stroke-width:1}svg .frame{fill:none;stroke:var(--muted);stroke-width:1}svg .tick,svg .axis{fill:var(--muted);font-size:12px}
-svg .line{fill:none;stroke-width:1.6;stroke-linejoin:round}svg .pt{fill:var(--card);stroke-width:2}.c0{stroke:var(--c0);background:var(--c0)}.c1{stroke:var(--c1);background:var(--c1)}.c2{stroke:var(--c2);background:var(--c2)}
-.c3{stroke:var(--c3);background:var(--c3)}.c4{stroke:var(--c4);background:var(--c4)}.c5{stroke:var(--c5);background:var(--c5)}
+svg .line{fill:none;stroke-width:1.6;stroke-linejoin:round}svg .pt{fill:var(--card);stroke-width:2}
 .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;margin:6px 0 0}.sw{display:inline-block;width:14px;height:3px;margin-right:6px;vertical-align:middle}
 figure{margin:12px 0}figure img{max-width:100%;border:1px solid var(--line);border-radius:6px}figcaption{font-size:13px;color:var(--muted)}
-nav.toc{font-size:14px;margin:16px 0}nav.toc a{color:var(--accent);margin-right:14px;text-decoration:none}
+nav.toc{font-size:14px;margin:16px 0}nav.toc a{margin-right:14px;text-decoration:none}
 tr.hl td{background:color-mix(in srgb,var(--red) 10%,transparent)}code{font-size:12px;word-break:break-all}
 @media print{:root{--bg:#fff;--card:#fff}body{font-size:12px}nav.toc{display:none}h2{break-after:avoid}figure,svg.plot,table{break-inside:avoid}}
 "#;
 
-fn light_cell(lang: Lang, l: Light) -> String {
+/// The curves' colours, light and dark: those of a plot drawn as a picture.
+fn curve_colours() -> String {
+    use crate::plot::{PALETTE, PALETTE_DARK};
+    let vars = |p: &[[u8; 3]]| p.iter().enumerate().map(|(i, c)| format!("--c{i}:{};", fluidcraft_case::plotstyle::colour_hex(*c))).collect::<String>();
+    let classes: String = (0..PALETTE.len()).map(|i| format!(".c{i}{{stroke:var(--c{i});background:var(--c{i})}}")).collect();
+    format!(":root{{{}}}\n@media (prefers-color-scheme:dark){{:root{{{}}}}}\n{classes}\n", vars(&PALETTE), vars(&PALETTE_DARK))
+}
+
+fn dot(l: Light) -> String {
     let c = match l {
         Light::Green => "green",
         Light::Yellow => "yellow",
         Light::Red => "red",
         Light::Grey => "grey",
     };
-    format!("<span class=\"dot l-{c}\"></span>{}", text::light(lang, l))
+    format!("<span class=\"dot l-{c}\"></span>")
+}
+
+fn light_cell(lang: Lang, l: Light) -> String {
+    dot(l) + text::light(lang, l)
 }
 
 fn health_cell(lang: Lang, l: Light) -> String {
-    let (c, k) = match l {
-        Light::Green => ("green", "ok"),
-        Light::Yellow => ("yellow", "near_limit"),
-        Light::Red => ("red", "over_limit"),
-        Light::Grey => ("grey", "no_data"),
+    let k = match l {
+        Light::Green => "ok",
+        Light::Yellow => "near_limit",
+        Light::Red => "over_limit",
+        Light::Grey => "no_data",
     };
-    format!("<span class=\"dot l-{c}\"></span>{}", t(lang, k))
+    dot(l) + t(lang, k)
 }
 
 fn with_unit(v: &str, u: &str) -> String {
@@ -128,11 +139,19 @@ fn with_unit(v: &str, u: &str) -> String {
     }
 }
 
+/// A time stamp to the minute, to read: "2026-12-23 12:12 UTC" (the QA stamp has it whole).
+fn minute(generated: &str) -> String {
+    match (generated.split_once('T'), generated.ends_with('Z')) {
+        (Some((day, time)), true) => format!("{day} {} UTC", time.get(..5).unwrap_or(time)),
+        _ => generated.into(),
+    }
+}
+
 /// The opening of a report page: doctype, title and styles.
 pub fn head(title: &str, lang: Lang) -> String {
     let l = if lang == Lang::Nb { "nb" } else { "en" };
     let icon = icon_data_url();
-    format!("<!doctype html><html lang=\"{l}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"generator\" content=\"FluidCraft\"><link rel=\"icon\" type=\"image/svg+xml\" sizes=\"16x16\" href=\"{icon}\"><title>{}</title><style>{CSS}</style></head><body><main>", esc(title))
+    format!("<!doctype html><html lang=\"{l}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"generator\" content=\"FluidCraft\"><link rel=\"icon\" type=\"image/svg+xml\" sizes=\"16x16\" href=\"{icon}\"><title>{}</title><style>{CSS}{}</style></head><body><main>", esc(title), curve_colours())
 }
 
 pub const FOOT: &str = "</main></body></html>\n";
@@ -163,14 +182,14 @@ fn source_cell(lang: Lang, r: &Resolved<String>) -> String {
 fn run_html(lang: Lang, d: &RunDetails) -> String {
     let mut o = format!("<h2 id=\"run\">{}</h2>", t(lang, "run"));
     for g in d.groups.iter().filter(|g| !g.rows.is_empty()) {
-        o += &format!("<h3>{}</h3><div class=\"wrap\"><table>", esc(&g.title));
+        o += &format!("<h3>{}</h3><div class=\"wrap\"><table class=\"kv\">", esc(&g.title));
         for row in &g.rows {
             let who = match row.yours {
-                Some(true) => format!("<td><span class=\"src\">{}</span></td>", t(lang, "yours")),
-                Some(false) => format!("<td><span class=\"src auto\">{}</span></td>", t(lang, "automatic")),
-                None => "<td></td>".into(),
+                Some(true) => format!("<td class=\"who\"><span class=\"src\">{}</span></td>", t(lang, "yours")),
+                Some(false) => format!("<td class=\"who\"><span class=\"src auto\">{}</span></td>", t(lang, "automatic")),
+                None => String::new(),
             };
-            o += &format!("<tr><th>{}</th><td class=\"n\">{}</td>{who}</tr>", esc(&row.name), esc(&row.value));
+            o += &format!("<tr><th>{}</th><td>{}</td>{who}</tr>", esc(&row.name), esc(&row.value));
         }
         o += "</table></div>";
     }
@@ -182,25 +201,34 @@ pub fn render(r: &Report) -> String {
     let lang = r.lang;
     let mut o = head(&r.title, lang);
     let (fname, fnote) = text::fidelity(lang, r.fidelity);
-    let fclass = match r.fidelity {
-        Fidelity::Preview => "b-preview",
-        Fidelity::Draft => "b-draft",
-        Fidelity::Verified => "b-verified",
+    // how far to trust the results: nothing to say of a case that has none
+    let badge = match r.fidelity {
+        _ if r.goals.is_empty() => String::new(),
+        _ if r.run.state == "failed" => format!("<span class=\"badge b-failed\">{}</span> ", t(lang, "run_failed")),
+        f => {
+            let class = match f {
+                Fidelity::Preview => "b-preview",
+                Fidelity::Draft => "b-draft",
+                Fidelity::Verified => "b-verified",
+            };
+            format!("<span class=\"badge {class}\" title=\"{}\">{}</span> ", esc(fnote), esc(fname))
+        }
     };
     o += &format!("<h1>{}</h1>", esc(&r.title));
-    o += &format!(
-        "<p><span class=\"badge {fclass}\" title=\"{}\">{}</span> <span class=\"muted small\">{} · {} {} · {}</span></p>",
-        esc(fnote),
-        esc(fname),
-        esc(fnote),
-        software_attribution(&r.stamp.software),
-        esc(&r.stamp.version),
-        esc(&r.stamp.generated)
-    );
+    o += &format!("<p>{badge}<span class=\"muted small\">{} {} · {}</span></p>", software_attribution(&r.stamp.software), esc(&r.stamp.version), esc(&minute(&r.stamp.generated)));
     for n in &r.notices {
         o += &format!("<div class=\"notice\">{}</div>", esc(n));
     }
+    // what is wrong stands at the end of the page, and is told here
+    let count = |s: Severity| r.findings.iter().filter(|f| f.severity == s).count();
+    let (errors, warnings) = (count(Severity::Error), count(Severity::Warning));
+    if errors + warnings > 0 {
+        o += &format!("<div class=\"notice warn\"><a href=\"#findings\">{}</a></div>", text::problems(lang, errors, warnings));
+    }
     let mut toc = vec![("results", t(lang, "results"))];
+    if !r.figures.is_empty() {
+        toc.push(("scenes", t(lang, "scenes")));
+    }
     if r.panels.is_some() {
         toc.push(("panels", t(lang, "panels")));
     }
@@ -221,9 +249,6 @@ pub fn render(r: &Report) -> String {
     if !r.plots.is_empty() {
         toc.push(("convergence", t(lang, "convergence")));
     }
-    if !r.figures.is_empty() {
-        toc.push(("scenes", t(lang, "scenes")));
-    }
     toc.push(("findings", t(lang, "findings")));
     toc.push(("qa", t(lang, "qa")));
     o += "<nav class=\"toc\">";
@@ -237,57 +262,59 @@ pub fn render(r: &Report) -> String {
     if r.goals.is_empty() {
         o += &format!("<p class=\"muted\">{}</p>", t(lang, "no_goals"));
     } else {
+        // when in the run: a steady run counts iterations, and what a value passes through on the
+        // way to the answer is no peak
+        let at = |v: Option<f64>| if r.run.steady { format!("{} {}", t(lang, "iteration"), opt(v)) } else { format!("{} s", opt(v)) };
         o += "<div class=\"cards\">";
-        for g in &r.goals {
-            let (v, sub) =
-                if g.transient { (opt(g.stats.peak), format!("{} @ {} s", t(lang, "peak"), opt(g.stats.peak_at))) } else { (opt(g.stats.mean), light_cell(lang, g.stats.light)) };
-            o += &format!("<div class=\"card\"><div class=\"k\">{}</div><div class=\"v\">{}</div><div class=\"small\">{sub}</div></div>", esc(&g.name), with_unit(&v, &g.unit));
+        for g in r.goals.iter().filter(|g| !g.detail) {
+            let (v, sub) = match &g.standing {
+                _ if g.transient => (with_unit(&opt(g.stats.peak), &g.unit), format!("{} @ {}", t(lang, "peak"), at(g.stats.peak_at))),
+                Some(s) => (esc(&s.value), dot(g.stats.light) + &esc(&s.short)),
+                None => (with_unit(&opt(g.stats.mean), &g.unit), light_cell(lang, g.stats.light)),
+            };
+            o += &format!("<div class=\"card\"><div class=\"k\">{}</div><div class=\"v\">{v}</div><div class=\"small\">{sub}</div></div>", esc(&g.name));
         }
         o += "</div>";
-        o += &format!("<p class=\"muted small\">{}</p>", t(lang, "goals_note"));
-        o += &format!(
-            "<div class=\"wrap\"><table><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr>",
-            t(lang, "goal"),
-            t(lang, "mean"),
-            t(lang, "range"),
-            t(lang, "peak"),
-            t(lang, "drift"),
-            t(lang, "status")
-        );
+        let peaks = !r.run.steady || r.goals.iter().any(|g| g.transient);
+        o += &format!("<div class=\"wrap\"><table><tr><th>{}</th>", t(lang, "result"));
+        for k in ["value", "mean", "range"].into_iter().chain(peaks.then_some("peak")) {
+            o += &format!("<th class=\"n\">{}</th>", t(lang, k));
+        }
+        o += &format!("<th>{}</th></tr>", t(lang, "status"));
         for g in &r.goals {
             let s = &g.stats;
-            let range = match (s.min, s.max) {
-                (Some(a), Some(b)) => format!("{} … {}", num(a), num(b)),
+            let peak = match (s.peak, s.peak_at) {
+                (Some(p), Some(_)) => format!("{} @ {}", num(p), at(s.peak_at)),
                 _ => "–".into(),
             };
-            let peak = match (s.peak, s.peak_at) {
-                (Some(p), Some(at)) => format!("{} @ {} s", num(p), num(at)),
-                _ => "–".into(),
+            let (mean, range) = match (s.min, s.max) {
+                (Some(a), Some(b)) if !g.transient => (opt(s.mean), format!("{} … {}", num(a), num(b))),
+                _ => ("–".into(), "–".into()),
+            };
+            let (value, status) = match &g.standing {
+                _ if g.transient => (with_unit(&opt(s.peak), &g.unit), t(lang, "transient_goal").to_string()),
+                Some(x) => (esc(&x.value), dot(s.light) + &esc(&x.sentence)),
+                None => (with_unit(&opt(s.mean), &g.unit), format!("{}<div class=\"rule\">{}</div>", light_cell(lang, s.light), esc(&s.rule.describe(lang == Lang::Nb)))),
             };
             let def = if g.definition.is_empty() { String::new() } else { format!("<div class=\"rule\">{}</div>", esc(&g.definition)) };
-            if g.transient {
-                o += &format!(
-                    "<tr><td>{}{def}</td><td class=\"n\">–</td><td class=\"n\">–</td><td class=\"n\"><b>{}</b></td><td class=\"n\">–</td><td>{}</td></tr>",
-                    esc(&g.name),
-                    esc(&peak),
-                    t(lang, "transient_goal")
-                );
-                continue;
+            let under = if g.detail { " class=\"under\"" } else { "" };
+            o += &format!("<tr><td{under}>{}{def}</td><td class=\"n\"><b>{value}</b></td><td class=\"n\">{}</td><td class=\"n\">{}</td>", esc(&g.name), esc(&mean), esc(&range));
+            if peaks {
+                o += &format!("<td class=\"n\">{}</td>", esc(&peak));
             }
-            o += &format!(
-                "<tr><td>{}{def}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td class=\"n\">{}</td><td>{}<div class=\"rule\">{}</div></td></tr>",
-                esc(&g.name),
-                with_unit(&opt(s.mean), &g.unit),
-                esc(&range),
-                esc(&peak),
-                s.drift.map(|d| format!("{} %", num(d * 100.0))).unwrap_or_else(|| "–".into()),
-                light_cell(lang, s.light),
-                esc(&s.rule.describe(lang == Lang::Nb))
-            );
+            o += &format!("<td>{status}</td></tr>");
         }
-        o += "</table></div>";
+        o += &format!("</table></div><p class=\"muted small\">{}</p>", t(lang, "goals_note"));
     }
 
+    // the pictures belong to what was found
+    if !r.figures.is_empty() {
+        o += &format!("<h2 id=\"scenes\">{}</h2>", t(lang, "scenes"));
+        for f in &r.figures {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&f.png);
+            o += &format!("<figure><img alt=\"{0}\" src=\"data:image/png;base64,{b64}\"><figcaption>{0}</figcaption></figure>", esc(&f.caption));
+        }
+    }
     if let Some(p) = &r.panels {
         o += &panels_html(lang, p);
     }
@@ -319,17 +346,21 @@ pub fn render(r: &Report) -> String {
     if !r.uncertainty.is_empty() {
         o += &uncertainty_html(lang, &r.uncertainty);
     }
-    o += &format!("<h2 id=\"setup\">{}</h2><div class=\"wrap\"><table>", t(lang, "setup"));
+    o += &format!("<h2 id=\"setup\">{}</h2><div class=\"wrap\"><table class=\"kv\">", t(lang, "setup"));
     for (k, v) in &r.summary {
         o += &format!("<tr><th>{}</th><td>{}</td></tr>", esc(k), esc(v));
     }
     let run = &r.run;
-    o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "state"), esc(&run.state));
+    o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "state"), esc(text::state(lang, &run.state)));
     if let Some(why) = &run.reason {
         o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "reason"), esc(why));
     }
-    o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "steps"), run.steps);
-    o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "sim_time"), duration(run.simulated_time_s));
+    if run.steady {
+        o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "iterations"), run.steps);
+    } else {
+        o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "steps"), run.steps);
+        o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "sim_time"), duration(run.simulated_time_s));
+    }
     o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "wall_time"), duration(run.wall_time_s));
     if let Some(f) = &run.stored {
         o += &format!("<tr><th>{}</th><td><code>{}</code></td></tr>", t(lang, "stored_run"), esc(f));
@@ -351,7 +382,13 @@ pub fn render(r: &Report) -> String {
         }
     }
     for g in groups {
-        o += &format!("<h3>{}</h3><div class=\"wrap\"><table><tr><th>{}</th><th>{}</th><th>{}</th></tr>", esc(g), t(lang, "setting"), t(lang, "value"), t(lang, "source"));
+        o += &format!(
+            "<h3>{}</h3><div class=\"wrap\"><table class=\"set\"><tr><th>{}</th><th class=\"n\">{}</th><th>{}</th></tr>",
+            esc(g),
+            t(lang, "setting"),
+            t(lang, "value"),
+            t(lang, "source")
+        );
         for s in r.settings.iter().filter(|s| s.group == g) {
             let help = if s.help.is_empty() { String::new() } else { format!("<div class=\"rule\">{}</div>", esc(&s.help)) };
             o += &format!("<tr><td>{}{help}</td><td class=\"n\">{}</td><td>{}</td></tr>", esc(&s.name), with_unit(&s.value.value, &s.unit), source_cell(lang, &s.value));
@@ -363,13 +400,6 @@ pub fn render(r: &Report) -> String {
         o += &format!("<h2 id=\"convergence\">{}</h2>", t(lang, "convergence"));
         for p in &r.plots {
             o += &format!("<h3>{}</h3>{}", esc(&crate::plot::title(p)), crate::plot::svg(p));
-        }
-    }
-    if !r.figures.is_empty() {
-        o += &format!("<h2 id=\"scenes\">{}</h2>", t(lang, "scenes"));
-        for f in &r.figures {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&f.png);
-            o += &format!("<figure><img alt=\"{0}\" src=\"data:image/png;base64,{b64}\"><figcaption>{0}</figcaption></figure>", esc(&f.caption));
         }
     }
 
@@ -391,9 +421,16 @@ pub fn render(r: &Report) -> String {
         }
         o += "</ul>";
     }
+    if !r.accepted.is_empty() {
+        o += &format!("<h3>{}</h3><ul>", t(lang, "accepted"));
+        for a in &r.accepted {
+            o += &format!("<li>{} ({}): {}</li>", esc(&a.advice), esc(&a.at), esc(&a.reason));
+        }
+        o += "</ul>";
+    }
 
     let st = &r.stamp;
-    o += &format!("<h2 id=\"qa\">{}</h2><div class=\"wrap\"><table>", t(lang, "qa"));
+    o += &format!("<h2 id=\"qa\">{}</h2><div class=\"wrap\"><table class=\"kv\">", t(lang, "qa"));
     o += &format!("<tr><th>{}</th><td>{} {}</td></tr>", t(lang, "software"), esc(&st.software), esc(&st.version));
     o += &format!("<tr><th>{}</th><td>{}</td></tr>", t(lang, "generated"), esc(&st.generated));
     if let Some(c) = &st.case_file {
@@ -447,15 +484,6 @@ pub fn resolution_html(lang: Lang, r: &crate::resolution::Resolution) -> String 
     }
     o += "</table></div>";
     if let Some(f) = &r.field {
-        let dot = |l: Light| {
-            let c = match l {
-                Light::Green => "green",
-                Light::Yellow => "yellow",
-                Light::Red => "red",
-                Light::Grey => "grey",
-            };
-            format!("<span class=\"dot l-{c}\"></span>")
-        };
         o += &format!("<h3>{}</h3><div class=\"notice\">{}{}</div><p class=\"muted small\">{}</p>", t(lang, "res_field"), dot(f.light), esc(&f.verdict), esc(&f.rule));
         o += &format!(
             "<div class=\"wrap\"><table><tr><th>{}</th><th class=\"nc\">Δx</th><th>{}</th><th class=\"nc\">Δx/η p50</th><th class=\"nc\">p90</th><th class=\"nc\">p99</th><th class=\"nc\">{}</th></tr>",
@@ -602,6 +630,83 @@ mod tests {
         assert!(attribution.contains(favicon));
         assert!(attribution.ends_with("alt=\"\">FluidCraft"));
         assert_eq!(software_attribution("Other & Co."), "Other &amp; Co.");
+    }
+
+    /// A page with one result split by surface, a picture, a warning and a setting.
+    fn page(steady: bool, lang: Lang) -> Report {
+        let (t, y): (Vec<f64>, Vec<f64>) = (0..100).map(|i| (i as f64, 2.0 + (-(i as f64) / 5.0).exp())).unzip();
+        let mut drag = Goal::steady("Drag", "N", "", &t, &y);
+        drag.standing = Some(Standing { value: "2.000 N".into(), short: "settled".into(), sentence: "Settled: it moved by less than 0.1 %.".into() });
+        let front = Goal { name: "Drag: Front".into(), detail: true, ..drag.clone() };
+        Report {
+            title: "Two balls".into(),
+            lang,
+            run: RunInfo { state: "finished".into(), steps: 100, steady, simulated_time_s: 75.0, ..Default::default() },
+            settings: vec![Setting::new("Physics", "Speed", "10", "m/s", Source::User)],
+            goals: vec![drag, front],
+            figures: vec![Figure { caption: "The wake".into(), png: vec![1, 2, 3] }],
+            findings: vec![Finding { severity: Severity::Warning, message: "A coarse wall".into(), fix: None }],
+            accepted: vec![Accepted { advice: "Thicker layers".into(), at: "Wall".into(), reason: "a trend is enough".into() }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn what_was_found_comes_first_and_what_is_wrong_is_told_at_the_top() {
+        let html = render(&page(true, Lang::En));
+        let at = |what: &str| html.find(what).unwrap_or_else(|| panic!("no {what:?}"));
+        // one line under the title leads to the warnings at the end of the page
+        assert!(at("<a href=\"#findings\">1 warning</a></div>") < at("id=\"results\""));
+        assert!(at("id=\"results\"") < at("The wake") && at("The wake") < at("id=\"setup\"") && at("id=\"setup\"") < at("id=\"findings\""));
+        assert!(html.contains("Advice set aside, with the reason</h3><ul><li>Thicker layers (Wall): a trend is enough</li>"));
+        // with nothing wrong, no such line
+        let clean = render(&Report { findings: vec![], ..page(true, Lang::En) });
+        assert!(!clean.contains("notice warn"));
+    }
+
+    #[test]
+    fn a_steady_run_counts_iterations_and_has_no_time_or_peak() {
+        let (steady, in_time) = (render(&page(true, Lang::En)), render(&page(false, Lang::En)));
+        assert!(steady.contains("<th>Iterations</th><td>100</td>") && !steady.contains("Simulated time") && !steady.contains(">Peak<"), "{steady}");
+        assert!(in_time.contains("<th>Time steps</th><td>100</td>") && in_time.contains("<th>Simulated time</th><td>1 min 15 s</td>") && in_time.contains(">Peak<"));
+        assert!(in_time.contains("2.135 @ 10.00 s"), "the largest value after the start-up, and when it was");
+        let nb = render(&page(true, Lang::Nb));
+        assert!(nb.contains("<th>Iterasjoner</th><td>100</td>") && nb.contains("<td>ferdig</td>") && nb.contains(">1 advarsel</a>"));
+    }
+
+    #[test]
+    fn a_value_on_one_surface_is_a_row_under_its_report_and_no_card() {
+        let html = render(&page(true, Lang::En));
+        let (cards, table) = html.split_once("<table>").unwrap();
+        assert_eq!(cards.matches("class=\"card\"").count(), 1);
+        assert!(cards.contains("<div class=\"k\">Drag</div><div class=\"v\">2.000 N</div><div class=\"small\"><span class=\"dot l-green\"></span>settled</div>"));
+        assert!(table.contains("<td class=\"under\">Drag: Front</td>") && table.contains("Settled: it moved by less than 0.1 %."));
+    }
+
+    #[test]
+    fn the_badge_tells_how_far_to_trust_the_results() {
+        let badge = |r: &Report| render(r).split_once("<h1>").unwrap().1.split_once("</p>").unwrap().0.to_string();
+        let r = page(true, Lang::En);
+        assert!(badge(&r).contains("b-preview") && badge(&r).contains(">Rough answer</span>"));
+        // Draft is the name of a run's fidelity, which this is not
+        assert!(badge(&Report { fidelity: Fidelity::Draft, ..r.clone() }).contains(">Not verified</span>"));
+        assert!(badge(&Report { run: RunInfo { state: "failed".into(), ..r.run.clone() }, ..r.clone() }).contains("b-failed\">The run failed</span>"));
+        assert!(!badge(&Report { goals: vec![], ..r }).contains("badge"), "nothing to trust in a case that was not run");
+    }
+
+    #[test]
+    fn every_curve_has_a_colour_of_its_own() {
+        let page = head("Curves", Lang::En);
+        for i in 0..crate::plot::PALETTE.len() {
+            assert!(page.contains(&format!(".c{i}{{stroke:var(--c{i});background:var(--c{i})}}")), "curve {i}");
+            assert_eq!(page.matches(&format!("--c{i}:#")).count(), 2, "curve {i}, in light and in dark");
+        }
+    }
+
+    #[test]
+    fn a_time_stamp_reads_to_the_minute() {
+        assert_eq!(minute("2026-12-23T12:12:41Z"), "2026-12-23 12:12 UTC");
+        assert_eq!(minute("some day"), "some day");
     }
 
     #[test]
