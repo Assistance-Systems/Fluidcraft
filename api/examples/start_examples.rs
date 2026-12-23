@@ -120,7 +120,7 @@ fn card_text(name: &str) -> (&'static str, &'static str) {
         ),
         "pipe-bend" => ("Water through a pipe bend", "The flow inside a part: the swirl after the bend and the pressure lost in it. About 137 000 cells on the CPU, a few minutes."),
         "house-and-trees" => ("A house behind trees", "Wind over a house in the shelter of three trees. About 169 000 cells on the CPU, a few minutes."),
-        _ => ("Cooling a chip", "A chip on a circuit board with a heat sink on it, in a stream of air: how warm they get. About 136 000 cells on the CPU, a few minutes."),
+        _ => ("Cooling a chip", "A chip on a circuit board with a heat sink on it, in a stream of air: how hot the chip gets. About 195 000 cells on the CPU, a few minutes."),
     }
 }
 
@@ -220,10 +220,11 @@ fn mesh_and_steps(s: &mut Session, base: &str, surface: &str, layers: u32, steps
     ok(execute(s, "stopping.add", json!({"criterion": {"name": "Steps", "type": "steps", "steps": steps}})));
 }
 
-/// End the run before its most steps, when `report` moves by no more than `share` of its value over
-/// `window` iterations.
-fn until_settled(s: &mut Session, report: &str, window: u32, share: f64) {
-    let settled = json!({"name": "Settled", "type": "asymptotic", "report": report, "window": window, "start": window, "tolerance": share, "relative": true, "basis": "iterations"});
+/// End the run before its most steps, when `report` moves by no more than `within` over `window`
+/// iterations: a share of its value, or (`relative` off) in its unit.
+fn until_settled(s: &mut Session, report: &str, window: u32, within: f64, relative: bool) {
+    let settled =
+        json!({"name": "Settled", "type": "asymptotic", "report": report, "window": window, "start": window, "tolerance": within, "relative": relative, "basis": "iterations"});
     ok(execute(s, "stopping.add", json!({"criterion": settled})));
 }
 
@@ -262,11 +263,11 @@ fn pipe_bend(s: &mut Session, dir: &Path) -> Vec<String> {
         json!({"name": "Speed through the bend", "type": "field", "view": eye, "outline": false, "displayers": [
             {"name": "Mid plane", "shape": {"type": "section", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0]},
              "color": {"type": "field", "field": field, "scale": speed}}
-        ], "annotations": [{"text": "Water through a bend: fast on the inside, then a slow zone after it", "y": 0.94}]}),
+        ], "annotations": [{"text": "Water through a bend: fast on the inside, then a slow zone after it"}]}),
         json!({"name": "Pressure on the wall", "type": "field", "view": eye, "outline": false, "displayers": [
             {"name": "Wall", "shape": {"type": "surfaces", "names": []},
              "color": {"type": "field", "field": {"name": "Pressure"}, "scale": {"map": "blue_red", "title": "Pressure"}}}
-        ], "annotations": [{"text": "The pressure of the water on the pipe's wall", "y": 0.94}]}),
+        ], "annotations": [{"text": "The pressure of the water on the pipe's wall"}]}),
     ];
     add_scenes(s, &scenes)
 }
@@ -295,7 +296,7 @@ fn house_and_trees(s: &mut Session, dir: &Path) -> Vec<String> {
         ok(execute(s, a["fix"]["command"].as_str().unwrap(), a["fix"]["params"].clone()));
     }
     mesh_and_steps(s, "3 m", "0.75 m", 0, 500);
-    until_settled(s, "Drag coefficient", 100, 0.01);
+    until_settled(s, "Drag coefficient", 100, 0.01, true);
     without_layers(s, "A quick example of the wind around a house. Thin cells along its walls give it about a fifth more drag, and take more steps to settle.");
     let speed = json!({"map": "blue_red", "title": "Wind"});
     let field = json!({"name": "Velocity", "component": "magnitude"});
@@ -308,8 +309,7 @@ fn house_and_trees(s: &mut Session, dir: &Path) -> Vec<String> {
             {"name": "Wind 5 m above the ground", "shape": {"type": "section", "origin": [0.0, 0.0, 5.0], "normal": [0.0, 0.0, 1.0]},
              "color": {"type": "field", "field": field.clone(), "scale": speed.clone()}},
             crowns.clone()
-        ], "annotations": [{"text": "The wind 5 m above the ground: the house stands in the lee of the trees", "y": 0.94}]}),
-    ];
+        ], "annotations": [{"text": "The wind 5 m above the ground: the house stands in the lee of the trees"}]})];
     add_scenes(s, &scenes)
 }
 
@@ -331,15 +331,17 @@ fn chip_cooling(s: &mut Session, dir: &Path) -> Vec<String> {
     ok(execute(s, "solid.add", json!({"solid": {"name": "Chip", "shape": {"type": "part", "part": "Chip"}, "material": "Copper", "heat_source": {"type": "total", "value": 10.0}}})));
     ok(execute(s, "solid.add", json!({"solid": {"name": "Heat sink", "shape": {"type": "part", "part": "Heat sink"}, "material": "Aluminium"}})));
     ok(execute(s, "solid.contact", json!({"solids": ["Chip", "Heat sink"], "contact": {"type": "layer", "thickness": 1e-4, "conductivity": 1.0}})));
-    mesh_and_steps(s, "16 mm", "1 mm", 0, 200);
-    without_layers(s, "A quick example of heat from a chip into the air. With thin cells along the walls the chip gets 32 K warmer than the air, without them 35 K.");
+    mesh_and_steps(s, "16 mm", "1 mm", 3, 400);
+    let hottest = "Highest temperature of Chip";
+    let report = json!({"name": hottest, "type": "volume", "statistic": "maximum", "field": "Temperature", "parts": ["Chip"]});
+    ok(execute(s, "report.add", json!({"report": report})));
+    until_settled(s, hottest, 50, 0.2, false);
     let warm = json!({"map": "plasma", "title": "Temperature"});
     let eye = json!({"type": "custom", "eye": [-0.0866, -0.0978, 0.0757], "target": [0.002, 0.0, -0.006], "up": [0.0, 0.0, 1.0]});
     let scenes = [
         json!({"name": "How warm they get", "type": "field", "view": eye, "outline": false, "displayers": [
             {"name": "Parts", "shape": {"type": "surfaces", "names": []}, "color": {"type": "field", "field": {"name": "Temperature"}, "scale": warm}}
-        ], "annotations": [{"text": "10 W from the chip: through the paste into the heat sink, and into the air", "y": 0.94}]}),
-    ];
+        ], "annotations": [{"text": "10 W from the chip: through the paste into the heat sink, and into the air"}]})];
     add_scenes(s, &scenes)
 }
 
