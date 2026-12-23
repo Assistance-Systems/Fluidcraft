@@ -707,16 +707,15 @@ fn columns(reports: &ObjectList<Report>) -> Vec<(u64, fluidcraft_case::results::
 /// Keep the values of the surface statistics of `reports` at `sample` in the run folder
 /// (`reports.csv`); nothing when there are none. Like the run's other files, a failure does not
 /// stop the run.
-pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, sample: &fluidcraft::tunnel::Sample) {
+pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, sample: &fluidcraft::tunnel::Sample, sink: &dyn Fn(crate::run::RunEvent)) {
     let cols = columns(reports);
     if cols.is_empty() {
         return;
     }
     let values: Vec<f64> = cols.iter().map(|c| sample.surface_stat(c.0)).collect();
     let cols: Vec<(fluidcraft_case::results::Column, serde_json::Value)> = cols.into_iter().map(|(_, c, d)| (c, d)).collect();
-    if let Err(e) = w.report_values(sample.step as u64, sample.time, &cols, &values) {
-        eprintln!("fluidcraft: writing reports.csv failed: {e}");
-    }
+    let r = w.report_values(sample.step as u64, sample.time, &cols, &values);
+    crate::run::written(w, "reports.csv", r, sink);
 }
 
 /// Put the values of the surface statistics a run kept in its folder `dir` (`reports.csv`) on

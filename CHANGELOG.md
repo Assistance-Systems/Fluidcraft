@@ -28,6 +28,35 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
 
 ### Fixed
+- **A car or another blunt part on the default mesh no longer diverges.** Where the prism layers were crushed against the wall (at a
+  wheel arch, a sharp edge, a step in the surface) a thin prism lay next to a cell hundreds of times larger, and the pressure
+  between them was taken half from each. A simple car with the wind tunnel's own settings had a drag coefficient of 360 000 after the
+  first iteration and of 10¹⁵⁰ when the run gave up; it now runs steadily.
+  Faces between such cells take each side for the share of the way it covers, the pressure at the walls follows every pressure solve on
+  meshes that have them, and the flow a run starts from no longer keeps the wall values from before it was made. On the CPU and the GPU.
+  Results on meshes without crushed layers are the same to the last bit.
+- **Parts that overlap are one solid, and a surface with a hole still holds.** The inside was found by counting how many surfaces a ray
+  meets, so it was hollow where two solids overlap, and on the lattice a box that lacked its front had no drag at all. Both solvers now ask
+  how often the surface winds round a point: on the lattice a cube without its front has the drag of the whole cube, and one without its back
+  or its top is within 1 % of it.
+- **A part too thin for the mesh is told.** A plate thinner than a cell was left out, and the run went on without it. A part that is gone
+  altogether stops the mesh, and a piece that is gone is a warning with where it is, how thick it is and the cell size that puts it in.
+- **A grid too large for the computer is refused before it is made.** It ended the program, with every open case. The message says how
+  much memory it takes, how much is left and what fits, for the lattice, the mesher and both finite-volume solvers.
+- **An internal error ends the run it happened in, not the program.** A fault in a run, a command, a picture, a mesh job or one of
+  Studio's background jobs comes back as an error with where in the source it was, the case is put back as it was before the command, and the
+  other runs go on. Studio still writes its crash file. On a graphics card that runs out of memory the lattice goes on with the CPU.
+- **A run that cannot be right stops, or says so.** A flow that reached speeds no flow has went on for tens of iterations, until its numbers were
+  infinite, and a free-surface run whose velocities were no numbers any more did not notice at all. Both now stop at once with the place. A
+  temperature that is no number stops the run too, a run that ends with temperatures below 0 K says where, and so does a steady
+  flow that holds more energy than comes in with it.
+- **Results that could not be written are told.** On a full disk the run went on in silence and its folder lacked samples, fields or restart
+  files. The run now says what is missing and why, a mooring's tension record ends at the first row it could not write, and Studio says when the
+  copies for recovery cannot be kept. A run that goes on from an earlier restart file, because the latest one is damaged, names the damaged one.
+- **A failed save keeps the old case file.** Saving wrote straight into the file, so a full disk or a lost network folder left half a case that no
+  longer opened. The case, the copies of its tables and your material library are written beside the file and moved over it once they are whole.
+- **Damaged mesh and STL files are refused instead of ending the program.** Gmsh and OpenFOAM files whose counts do not fit their lines, and
+  STL files that are cut short or have corners that are no numbers, now get an error that names the line, the triangle or the file.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
 - **Generate mesh** right after **Cancel** makes the mesh. It joined the one that was being cancelled, and ended with it.

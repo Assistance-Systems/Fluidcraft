@@ -228,6 +228,9 @@ pub fn plan_with(
     if let Some(e) = controls.problem() {
         return Err(e);
     }
+    if prism_layers > MOST_LAYERS {
+        return Err(format!("the automated mesh makes at most {MOST_LAYERS} prism layers, not {prism_layers}: 5 to 30 are usual"));
+    }
     let (lo, hi) = bounds(parts).ok_or("the automated mesh is made around the part: import the part first")?;
     let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let l = ext[0].max(ext[1]).max(ext[2]);
@@ -372,6 +375,8 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, (min, max): (V3, V3), l: f64, bas
     }
 }
 
+/// Most prism layers there can be: far more than a boundary layer takes.
+const MOST_LAYERS: usize = 200;
 /// Most prism layers chosen automatically, and the layer ratios allowed.
 const MAX_LAYERS: usize = 12;
 /// Most prism layers chosen automatically when the wall must stay resolved ([`Flow::resolve_wall`]).
@@ -956,15 +961,38 @@ pub fn generate_observed(
     mut observe: impl FnMut(TrimmedStage, &PolyMesh),
 ) -> Result<AutoMesh, String> {
     let spec = plan.spec();
-    if plan.controls.mesher != Mesher::Trimmed {
-        return generate_cut(plan, &spec, progress);
+    let mut made = if plan.controls.mesher != Mesher::Trimmed {
+        generate_cut(plan, &spec, progress)?
+    } else if plan.controls.adaptive_quality {
+        adaptive::generate(plan, &spec, progress, &mut observe)?
+    } else {
+        let out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
+        let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        trimmed(plan, out, relax, &mut adaptive::Trial::default(), progress, &mut observe)?
+    };
+    // first, since it changes the forces
+    made.warnings.splice(0..0, thin_parts(plan, &made.mesh)?);
+    Ok(made)
+}
+
+/// What the mesh lost of the parts because they are thinner than its cells, in words. An error
+/// when it lost all of them: a run would go on without the part.
+fn thin_parts(plan: &MeshPlan, mesh: &PolyMesh) -> Result<Vec<String>, String> {
+    use fluidcraft_mesh::coverage::{in_cells, Coverage};
+    let tris: Vec<[V3; 3]> = plan.parts.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+    let surface: Vec<usize> = plan.parts.iter().enumerate().flat_map(|(i, (_, t))| std::iter::repeat_n(i, t.len())).collect();
+    // the surfaces of a part together: they are one solid
+    let part = |i: usize| plan.parts[i].0.split('/').next().unwrap_or_default();
+    let first: Vec<usize> = (0..plan.parts.len()).map(|i| (0..i).find(|&k| part(k) == part(i)).unwrap_or(i)).collect();
+    let cover = Coverage::new(&tris, |t| plan.surfaces.get(surface[t]).map_or(plan.surface_size.value, |s| s.size));
+    let lost = cover.lost(&in_cells(mesh, &cover.within()), |t| first[surface[t]]);
+    // cells as large as it is thick leave holes in a plate that is not along the grid: two across
+    let fix = |thickness: f64| format!("A surface size of {} or less on it (a surface control) puts it in the mesh", m(0.5 * thickness));
+    let words: Vec<String> = lost.iter().map(|l| l.say(part(l.group), fix)).collect();
+    if lost.iter().all(|l| l.whole()) && first.iter().all(|&i| lost.iter().any(|l| l.group == i)) {
+        return Err(format!("automated mesh: {}", words.join("; ")));
     }
-    if plan.controls.adaptive_quality {
-        return adaptive::generate(plan, &spec, progress, &mut observe);
-    }
-    let out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
-    let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-    trimmed(plan, out, relax, &mut adaptive::Trial::default(), progress, &mut observe)
+    Ok(words)
 }
 
 fn trimmed(
@@ -1966,6 +1994,38 @@ mod tests {
         // the cube is cut out
         let fluid = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]) * (p.max[2] - p.min[2]) - 0.16;
         assert!((a.mesh.volume() - fluid).abs() < 0.05, "{} vs {fluid}", a.mesh.volume());
+    }
+
+    /// What is thinner than the cells is not in the mesh, and the flow goes through it: an error
+    /// when that is all there is, else a warning that names it and the size that has it in.
+    #[test]
+    fn a_part_thinner_than_the_cells_is_told() {
+        let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 30.0, resolve_wall: false, inviscid: true };
+        let made = |parts: &[(String, Vec<[V3; 3]>)]| generate(&plan(parts, &domain(), 0.5, 0, flow).unwrap());
+        let plate = ("Plate/front".to_string(), cube([0.1; 3], [0.103, 1.1, 1.1]));
+        let e = made(std::slice::from_ref(&plate)).err().unwrap_or_default();
+        assert!(e.contains("Plate is not in the mesh") && e.contains("3.00 mm thick") && e.contains("size of 1.50 mm or less"), "{e}");
+
+        let body = ("Box".to_string(), cube([0.0; 3], [1.0; 3]));
+        let mast = |half: f64| ("Mast".to_string(), cube([0.5 - half, 0.5 - half, 1.0], [0.5 + half, 0.5 + half, 2.0]));
+        let thin = made(&[body.clone(), mast(0.005)]).unwrap();
+        assert!(thin.warnings[0].contains("Mast is not in the mesh"), "{:?}", thin.warnings);
+        let told = |m: &AutoMesh| m.warnings.iter().any(|w| w.contains("the mesh ("));
+        assert!(told(&thin), "{:?}", thin.warnings);
+        // four cells across it: nothing to say, nor for a box alone
+        for parts in [vec![body.clone(), mast(0.0625)], vec![body]] {
+            let whole = made(&parts).unwrap();
+            assert!(!told(&whole), "{:?}", whole.warnings);
+        }
+    }
+
+    #[test]
+    fn far_too_many_prism_layers_are_refused() {
+        let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 30.0, resolve_wall: false, inviscid: false };
+        let parts = [("Box".to_string(), cube([0.0; 3], [1.0; 3]))];
+        assert_eq!(plan(&parts, &domain(), 0.5, 200, flow).unwrap().prism_layers.value, 200);
+        let e = plan(&parts, &domain(), 0.5, usize::MAX, flow).err().unwrap_or_default();
+        assert!(e.contains("at most 200 prism layers"), "{e}");
     }
 
     #[test]

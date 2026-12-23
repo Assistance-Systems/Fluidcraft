@@ -10,6 +10,7 @@ use crate::states::Asked;
 use eframe::egui::{self, Color32, RichText};
 use fluidcraft::case::{Case, SceneKind};
 use fluidcraft_api::animation::{self, Request};
+use fluidcraft_api::guard;
 use fluidcraft_api::session::OpenedState;
 use fluidcraft_api::states::{self, SavedState};
 use fluidcraft_api::Session;
@@ -120,7 +121,7 @@ impl TimeBar {
         std::thread::Builder::new()
             .name("time bar".into())
             .spawn(move || {
-                let _ = tx.send(states::load(&st, case.as_ref(), &|_| {}));
+                let _ = tx.send(guard::attempt(|| states::load(&st, case.as_ref(), &|_| {})));
                 repaint.request_repaint();
             })
             .expect("time bar thread");
@@ -540,7 +541,8 @@ impl ExportWindow {
         std::thread::Builder::new()
             .name("export animation".into())
             .spawn(move || {
-                let r = states::list(&output).map_err(|e| e.to_string()).and_then(|l| {
+                let r = guard::attempt(|| {
+                    let l = states::list(&output).map_err(|e| e.to_string())?;
                     animation::export(&case, &l, &req, &mut |a, b| {
                         count.store(a, Ordering::Relaxed);
                         let _ = tx.send(Msg::Progress(a, b));

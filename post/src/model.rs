@@ -78,13 +78,13 @@ fn modified(path: &Path) -> Option<SystemTime> {
 /// The model in `path`, read once and kept until the file changes. Err with a reason for people.
 pub fn load(path: &Path) -> Result<Arc<Model>, String> {
     let stamp = modified(path);
-    if let Some((t, m)) = cache().lock().unwrap().get(path) {
+    if let Some((t, m)) = cache().lock().unwrap_or_else(|e| e.into_inner()).get(path) {
         if *t == stamp && stamp.is_some() {
             return Ok(m.clone());
         }
     }
     let m = Arc::new(read(path)?);
-    cache().lock().unwrap().insert(path.to_path_buf(), (stamp, m.clone()));
+    cache().lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (stamp, m.clone()));
     Ok(m)
 }
 

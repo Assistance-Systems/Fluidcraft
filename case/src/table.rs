@@ -367,7 +367,7 @@ impl Table {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, self.to_csv())
+        crate::restart::write_atomic(&path, self.to_csv().as_bytes())
     }
 
     /// Read the rows from the copy in `folder` (when the case opens), or from the source when

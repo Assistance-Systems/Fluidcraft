@@ -632,6 +632,10 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
         return Err(MeshError::Topology("the base size must be positive".into()));
     }
     let lat = Lattice::new(spec);
+    // before the first cube is made: this many would end the program for want of memory
+    if lat.n0.iter().fold(1, |n: u64, &k| n.saturating_mul(k)) > spec.max_cells as u64 {
+        return Err(too_many(spec));
+    }
     let sources = Sources {
         spec,
         surf: spec

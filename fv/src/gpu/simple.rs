@@ -255,6 +255,9 @@ pub struct GpuSimple {
     /// [`GpuSimple::coefficients_plan`]) the divergence, the face coefficient and the pressure to start from.
     coefficients: Plan,
     coefficients_tail: Plan,
+    /// The pressure's boundary values from the last solve, before the matrix of the next corrector
+    /// ([`Settings::fresh_boundary`](crate::simple::Settings::fresh_boundary); nothing without it).
+    fresh_boundary: Plan,
     pressure_matrix: Plan,
     pressure_flux: Plan,
     finish: Plan,
@@ -287,6 +290,18 @@ fn view(f: &GpuField, cells: &GpuArray, boundary: &GpuArray) -> GpuField {
         has_old: false,
         has_old_old: false,
     }
+}
+
+/// Append `r_at_f`, the pressure's coefficient on the faces: `r_at` interpolated, and at the lopsided
+/// faces of the mesh the one of both cells' shares of the way, which `flux_hbya` follows
+/// (`pressure_coefficient` of the CPU). `gp`: the pressure gradient HbyA was made with.
+fn pressure_coefficient(dev: &FvDevice, plan: &mut Plan, r_at: &GpuArray, gp: &GpuArray, flux_hbya: &GpuArray, r_at_f: &GpuArray) -> Result<(), String> {
+    dev.interpolate(plan, r_at, r_at_f)?;
+    if dev.geom.lopsided {
+        let op = dev.op("k_lopsided", &[Own, Nbr, Wt, Sf], &[(Ia, &r_at.buf), (Ie, &gp.buf), (Oa, &r_at_f.buf), (Ob, &flux_hbya.buf)], &[], &[], dev.n_internal())?;
+        plan.push(Step::Dispatch(op));
+    }
+    Ok(())
 }
 
 impl GpuSimple {
@@ -524,10 +539,10 @@ impl GpuSimple {
         {
             let plan = &mut coefficients_tail;
             match gas.as_mut() {
-                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &r_at_f, &div_hbya)?,
+                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &gp, &r_at_f, &div_hbya)?,
                 None => {
+                    pressure_coefficient(&dev, plan, &r_at, &gp, &flux_hbya, &r_at_f)?;
                     dev.divergence(plan, &flux_hbya, &div_hbya)?;
-                    dev.interpolate(plan, &r_at, &r_at_f)?;
                 }
             }
             dev.copy(plan, &p.cells, &p_old)?;
@@ -606,6 +621,10 @@ impl GpuSimple {
         }
 
         // 3. one corrector of the pressure equation, and the flux of the last
+        let mut fresh_boundary = Plan::new();
+        if st.fresh_boundary {
+            dev.update_boundary(&mut fresh_boundary, &p, Some(&gpk))?;
+        }
         let mut pressure_matrix = Plan::new();
         {
             let plan = &mut pressure_matrix;
@@ -636,6 +655,7 @@ impl GpuSimple {
             }
             prelax = dev.op("k_prelax", &[], &[(Ia, &p_old.buf), (Oa, &p.cells.buf)], &[st.alpha_p], &[], n)?;
             plan.push(Step::Dispatch(prelax.clone()));
+            plan.extend(&fresh_boundary);
             dev.grad_least_squares(plan, &p, &gtmp)?;
             dev.update_boundary(plan, &p, Some(&gtmp))?;
             dev.grad_least_squares(plan, &p, &gp)?;
@@ -707,6 +727,7 @@ impl GpuSimple {
             assemble,
             coefficients,
             coefficients_tail,
+            fresh_boundary,
             pressure_matrix,
             pressure_flux,
             finish,
@@ -1155,11 +1176,11 @@ impl GpuSimple {
         ctx.guarded(|| self.iterate_inner())
     }
 
-    /// The pressure solve of corrector `k`, with its matrix's assembly before it and, after the last
-    /// one, the corrected flux, pressure and velocity and the residual sums after it, in the
+    /// The pressure solve of one corrector, with its matrix's assembly `matrix` before it and, after
+    /// the last one, the corrected flux, pressure and velocity and the residual sums after it, in the
     /// submissions of the solve (`merged`; the plans are idempotent: see [`SolveAround`]).
     /// `Some(sums)` when the correction has been made.
-    fn solve_pressure(&mut self, last: bool, merged: bool) -> Result<(SolveInfo, Option<Vec<f64>>), String> {
+    fn solve_pressure(&mut self, matrix: &Plan, last: bool, merged: bool) -> Result<(SolveInfo, Option<Vec<f64>>), String> {
         let c = self.linear.pressure;
         // a gas's pressure matrix is not symmetric: BiCGStab, and the residual sums wait for the energy equation
         let gas = self.gas.is_some();
@@ -1170,7 +1191,7 @@ impl GpuSimple {
         } else {
             self.options.pressure
         };
-        let mut before = self.pressure_matrix.clone();
+        let mut before = matrix.clone();
         before.extend(&self.save_p);
         let around = SolveAround { before: merged.then_some(&before), after: (merged && last).then_some(&self.after_pressure), read: if merged && last && !gas { &[(&self.res, &self.res_stage)] } else { &[] } };
         let job = |m| SolveJob { a: &self.ap, x: &self.p.cells, method: m, c };
@@ -1232,12 +1253,13 @@ impl GpuSimple {
         let last = self.non_orth_correctors.min(7);
         let mut sums = None;
         for k in 0..=last {
+            let mut matrix = if k > 0 { self.fresh_boundary.clone() } else { Plan::new() };
+            matrix.extend(&self.pressure_matrix);
             if !merged {
-                let plan = self.pressure_matrix.clone();
-                self.dev.run(&plan);
+                self.dev.run(&matrix);
                 self.phase(&mut t, |x| &mut x.pressure_assembly, &mut times);
             }
-            let (r, s) = self.solve_pressure(k == last, merged)?;
+            let (r, s) = self.solve_pressure(&matrix, k == last, merged)?;
             sums = s;
             info.pressure_iterations[k] = r.iterations;
             info.pressure_solves += 1;

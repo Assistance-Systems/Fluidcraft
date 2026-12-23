@@ -7,7 +7,7 @@
 //! FluidCraft computed it (grid, cell size, time step, Reynolds number, LES switch).
 
 use fluidcraft::case::{Case, Logic, RefArea, ReportContext, ReportKind, SolverMethod, XAxis};
-use fluidcraft::tunnel::{bytes_per_cell, collision_name, lattice_speed, layout, InitMode, Sample, TunnelOpts, U_LAT};
+use fluidcraft::tunnel::{bytes_per_cell, cells_in, collision_name, lattice_speed, layout, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
 use fluidcraft_case::results::PanelRecord;
 use fluidcraft_motion::panels::{Panel, PanelHistory};
 use fluidcraft_report::sections::PanelSection;
@@ -251,7 +251,7 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     let size = size.map(|x| x * o.scale);
     let l = size[1].max(size[2]);
     let (dims, dx) = layout(size, o.cells, o.domain.as_ref());
-    let cells: usize = dims.iter().product();
+    let cells = cells_in(dims);
     let re = o.speed * l / o.nu;
     let u_lat = lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
@@ -296,7 +296,7 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     v.push(Setting::new(
         mesh,
         if nb { "Minne" } else { "Memory" },
-        num((cells * bytes_per_cell(o.collision, o.precision)) as f64 / 1e9),
+        num(memory_of(cells, &o) as f64 / 1e9),
         "GB",
         source::auto(
             "lbm.memory",

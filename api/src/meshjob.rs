@@ -185,17 +185,14 @@ pub(crate) fn start_on(name: &str, recipe: Arc<Recipe>, threads: Option<usize>) 
     let j = job.clone();
     let spawned = std::thread::Builder::new().name("mesher".into()).spawn(move || {
         let report = |s: Stage, f: f64| *j.at.lock().unwrap_or_else(|e| e.into_inner()) = (s, f);
-        // a mesher that panics still ends its job, so nobody waits for it for ever
+        // a mesher that meets a fault still ends its job, so nobody waits for it for ever
         let make = || recipe.make_with(&Progress::new(&report, &j.cancel));
         let pool = threads.and_then(|n| rayon::ThreadPoolBuilder::new().num_threads(n.max(1)).build().ok());
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &pool {
+        let made = crate::guard::attempt(|| match &pool {
             Some(p) => p.install(make),
             None => make(),
-        }));
-        let r = match made {
-            Ok(r) => r.map(Arc::new),
-            Err(p) => Err(format!("the mesher failed: {}", p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default())),
-        };
+        });
+        let r = made.map(Arc::new);
         if let Ok(m) = &r {
             crate::mesh::remember(m.clone());
         }

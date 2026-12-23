@@ -11,8 +11,11 @@ have to find them by trial. Each one is checked against the code or the docs of 
   be installed. OBJ, IGES and other CAD formats are not read: export the part as STL or 3MF.
 * An STL file has no unit. Studio guesses one from the size and shows it; check it.
 * On import FluidCraft counts the open edges of an STL surface and says "Surface has N open edges".
-  It does not repair the surface. Repair it in your CAD program or mesh tool first, or the mesher
-  may leak.
+  It does not repair the surface. Both solvers find the inside by the winding number, which holds
+  with cracks, small holes, doubled triangles, triangles that face the wrong way and shells that
+  overlap. A larger hole is closed by a rough surface across it, not by the shape that is missing,
+  so repair the surface in your CAD program or mesh tool first where the shape there matters. A
+  surface that is mostly open, or a sheet without thickness, has no inside.
 
 ## Importing a volume mesh
 
@@ -37,6 +40,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
   cells were within 30 % on the six parts they were measured on (Draft and Standard); refinement by
   curvature or narrow gaps is not counted. The time follows the speed of the runs since Studio
   started, and a rough figure before the first of them.
+* A part, or a piece of one, that is thinner than the cells around it is not in the mesh. The mesh
+  and the lattice say so: a part that is gone altogether is refused, and a piece that is (a mast, an
+  aerial, a sheet) is a warning with the place, its thickness and the cell size that puts it in.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
@@ -87,6 +93,11 @@ have to find them by trial. Each one is checked against the code or the docs of 
   meshes, waves and surface tension still require the CPU. Compressible GPU cases have
   separate restrictions. The pressure-based ideal gas solver has no shock capturing.
   Use the density-based solver for shocks and check validation for your flow regime.
+* A grid that needs more memory than the computer has left, page file included, is refused before it
+  is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
+  is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to
+  3.8 kB for the density-based one, from steady k-ω SST runs: many species or scalars take more.
+  macOS does not tell how much is left, so there is no check there.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 

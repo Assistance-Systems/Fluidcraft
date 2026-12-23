@@ -12,6 +12,7 @@
 
 use crate::geometry::{cross, dot, sub, V3};
 use crate::parts::Surface;
+use fluidcraft_mesh::shells::weld;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -183,30 +184,6 @@ fn split(head: &str, s: &mut Surface, gi: &usize, name: &str, angle: Option<f64>
         *g = pos[*g as usize];
     }
     Ok(names)
-}
-
-/// The corners of `tris` welded: the id of each corner, by position (to a tenth of a millionth of
-/// the part's size).
-fn weld(tris: &[[V3; 3]]) -> Vec<[u32; 3]> {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in tris.iter().flatten() {
-        for a in 0..3 {
-            lo[a] = lo[a].min(v[a]);
-            hi[a] = hi[a].max(v[a]);
-        }
-    }
-    let diag = (0..3).map(|a| (hi[a] - lo[a]).max(0.0).powi(2)).sum::<f64>().sqrt();
-    let q = if diag.is_finite() && diag > 0.0 { diag * 1e-7 } else { 1e-9 };
-    let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
-    tris.iter()
-        .map(|t| {
-            t.map(|v| {
-                let key = v.map(|x| (x / q).round() as i64);
-                let n = ids.len() as u32;
-                *ids.entry(key).or_insert(n)
-            })
-        })
-        .collect()
 }
 
 /// Triangle adjacency of an STL-like soup: for each edge (a pair of welded corners, low first),

@@ -141,16 +141,39 @@ pub fn writer(step: u64, time: f64) -> Writer {
 }
 
 /// Write `bytes` to `path` so that `path` is either the old file or the whole new one, never
-/// half of it: write a temporary file next to it, flush it to the disk, rename it over.
+/// half of it: write a temporary file next to it, flush it to the disk, rename it over. When the
+/// disk is full or the program is closed on the way, the old file is still there. A link is
+/// followed (the file it names is replaced, not the link), and a file that is there keeps its
+/// permissions; a read-only one is refused, as it is when written into.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_with(path, |f| f.write_all(bytes))
+}
+
+fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = real.as_path();
+    let old = std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions());
+    if old.as_ref().is_some_and(|p| p.readonly()) {
+        return Err(Error::new(ErrorKind::PermissionDenied, "the file is read-only"));
+    }
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = path.with_file_name(format!(".{name}.partial"));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+    let mut f = match std::fs::File::create(&tmp) {
+        // the folder takes no new files, but the file itself may still be written into
+        Err(e) if e.kind() == ErrorKind::PermissionDenied && old.is_some() => return write(&mut std::fs::File::create(path)?),
+        f => f?,
+    };
+    let whole = write(&mut f).and_then(|()| f.sync_all()).and_then(|()| {
+        drop(f);
+        old.map_or(Ok(()), |p| std::fs::set_permissions(&tmp, p))?;
+        replace(&tmp, path)
+    });
+    if whole.is_err() {
+        // half a file is of no use, and takes room on a disk that may be full
+        let _ = std::fs::remove_file(&tmp);
+        return whole;
     }
-    std::fs::rename(&tmp, path)?;
     // the rename itself reaches the disk with the folder (not possible on Windows, where
     // rename is already durable enough for this)
     #[cfg(unix)]
@@ -160,6 +183,22 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Rename `tmp` over `path`. On Windows a virus scanner or a sync program (OneDrive) can hold a
+/// file for a moment after it was written, and the rename fails while it does: it is tried again
+/// for half a second.
+fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    let mut left = if cfg!(windows) { 20 } else { 0 };
+    loop {
+        match std::fs::rename(tmp, path) {
+            Err(_) if left > 0 => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            r => return r,
+        }
+    }
 }
 
 impl RestartDir {
@@ -268,6 +307,48 @@ mod tests {
         let d = std::env::temp_dir().join(format!("fluidcraft-restart-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// A disk that fills up half-way through a save must not cost the file that was there.
+    #[test]
+    fn a_write_that_fails_leaves_the_old_file() {
+        let d = tmp("atomic");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("wing.fluidcraft.toml");
+        write_atomic(&p, b"first").unwrap();
+        write_atomic(&p, b"second").unwrap();
+        let full = write_atomic_with(&p, |f| {
+            f.write_all(b"th")?;
+            Err(std::io::Error::other("no space left on device"))
+        });
+        assert_eq!(full.unwrap_err().to_string(), "no space left on device");
+        assert_eq!(std::fs::read(&p).unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temporary file is left behind");
+        // a new file is not left half-written either
+        let new = d.join("new.toml");
+        assert!(write_atomic_with(&new, |_| Err(std::io::Error::other("gone"))).is_err());
+        assert!(!new.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_and_the_permissions_stay_and_a_read_only_file_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("link");
+        std::fs::create_dir_all(d.join("store")).unwrap();
+        let (file, link) = (d.join("store/case.toml"), d.join("case.toml"));
+        std::fs::write(&file, b"old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o440)).unwrap();
+        assert_eq!(write_atomic(&link, b"newer").unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

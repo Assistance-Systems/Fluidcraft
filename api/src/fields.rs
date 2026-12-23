@@ -222,9 +222,9 @@ pub fn mesh_set(case: &Case, case_file: Option<&Path>, part_box: Option<([f64; 3
 // ---------------------------------------------------------------- post files
 
 /// Save `set` as a post file of the run that `w` writes (`post/<step>.fcpf`) and list it in the
-/// run's manifest, keeping the newest `keep` (0: all). Like the run's other result files, a
-/// failure is reported on stderr and does not stop the run.
-pub fn save_post(w: &mut RunWriter, set: &FieldSet, keep: usize) {
+/// run's manifest, keeping the newest `keep` (0: all). Like for the run's other result files, a
+/// failure is told in the output window (through `sink`) and does not stop the run.
+pub fn save_post(w: &mut RunWriter, set: &FieldSet, keep: usize, sink: &dyn Fn(crate::run::RunEvent)) {
     let r = fluidcraft_post::io::write(&w.dir.join("post"), set, ValueType::F32).and_then(|p| {
         if let Some(r) = &set.particles {
             crate::particles::save(&crate::particles::beside(&p), r).map_err(std::io::Error::other)?;
@@ -232,9 +232,7 @@ pub fn save_post(w: &mut RunWriter, set: &FieldSet, keep: usize) {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         w.add_post_keeping(set.step, set.time, format!("post/{name}"), keep)
     });
-    if let Err(e) = r {
-        eprintln!("fluidcraft: writing the fields of step {} failed: {e}", set.step);
-    }
+    crate::run::written(w, &format!("the fields of step {}", set.step), r, sink);
 }
 
 /// The folder of run `run` in the output folder `output`.

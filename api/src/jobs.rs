@@ -355,7 +355,8 @@ pub fn work(dir: &Path) -> usize {
         j.pid = Some(std::process::id());
         j.started_ms = Some(fluidcraft_case::results::now_ms());
         let _ = write(dir, &j);
-        let (state, reason) = run_one(dir, &mut j);
+        // a job that meets a fault of the program has failed, and the next one runs
+        let (state, reason) = crate::guard::caught(|| run_one(dir, &mut j)).unwrap_or_else(|e| ("failed".into(), Some(e.to_string())));
         j.state = state;
         j.reason = reason;
         j.finished_ms = Some(fluidcraft_case::results::now_ms());
