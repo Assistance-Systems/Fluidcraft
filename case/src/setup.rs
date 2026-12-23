@@ -1993,6 +1993,11 @@ pub struct Boundary {
     /// ([`crate::given`]; none in most files).
     #[serde(default, skip_serializing_if = "crate::given::BoundaryTables::is_empty")]
     pub tables: crate::given::BoundaryTables,
+    /// Values that follow a function of the position and the time: an inlet's speed over its
+    /// surface, a pressure that grows with the depth, a wall's temperature along it
+    /// ([`crate::function`]; none in most files).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<crate::function::ValueFunction>,
     /// Thermal radiation at this boundary, for physics with radiation: a wall's emissivity, the
     /// radiation temperature of an inlet or outlet (None: a black wall, surroundings at the
     /// boundary's temperature).
@@ -2089,6 +2094,8 @@ impl Boundary {
         if !same {
             self.tables.speed = None;
         }
+        // (a function goes with the number it is of: it is written with that number, `value`)
+        self.drop_lost_functions();
     }
 
     /// The values it last had as type `ty` ([`Boundary::earlier`]).
@@ -2166,6 +2173,7 @@ impl Boundary {
             wind: None,
             profile: None,
             tables: Default::default(),
+            functions: vec![],
             radiation: None,
             solar: None,
             motion: None,
@@ -5354,6 +5362,21 @@ pub enum SetupEdit {
     /// value is a plain number again, the one it has. Replaces an expression the number followed.
     #[serde(rename = "boundary.table")]
     SetBoundaryTable { region: String, name: String, quantity: crate::given::Timed, table: Option<crate::given::TimeTable> },
+    /// Make a number of a boundary follow a function of the position and the time ("Given as:
+    /// Function"; a field function in STAR-CCM+, an expression profile or UDF in Fluent). `field` is
+    /// `speed` (a velocity inlet), `pressure` (an outlet), `total_pressure`, `mass_flow_rate` or
+    /// `volume_flow_rate` (time only), `thermal.value` (a wall's temperature or heat flux, an
+    /// inlet's temperature) or `scalars.<name>.value`. `expression` is a formula of the variables x,
+    /// y, z (m), t (s), radius (m from the middle of the surface), edge (m from its edge along the
+    /// walls), width (its hydraulic diameter, m) and value (the number itself, which stays), with
+    /// the case's parameters as ${Name}, units, functions and choices `condition ? a : b`: "2 *
+    /// value * (1 - (2 * radius / width)^2)" is the developed laminar flow in a round pipe, "value *
+    /// (max(z, 0 m) / 10 m)^0.16" a wind, "value * min(t / 1 s, 1)" a ramp. Its unit is checked
+    /// against the number's. A run in time takes the value at the end of each time step, a steady
+    /// run t = 0. It takes the place of a table or profile of the same number. None: the number
+    /// alone again.
+    #[serde(rename = "boundary.function")]
+    SetBoundaryFunction { region: String, name: String, field: String, expression: Option<String> },
     /// Give a temperature wall its temperature from a table of the case over its surface (None:
     /// the wall's own temperature): `{"table": {"name": "Outlet", "x": "X", "y": "Y", "z": "Z",
     /// "value": ["T"]}, "method": "nearest"}`; the columns are the table's, in its units.
@@ -5864,6 +5887,7 @@ impl SetupEdit {
             SetupEdit::SetBoundaryWind { .. } => "boundary.wind",
             SetupEdit::SetBoundaryProfile { .. } => "boundary.profile",
             SetupEdit::SetBoundaryTable { .. } => "boundary.table",
+            SetupEdit::SetBoundaryFunction { .. } => "boundary.function",
             SetupEdit::SetBoundaryTemperatureProfile { .. } => "boundary.temperature_profile",
             SetupEdit::SetBoundaryTurbulenceProfile { .. } => "boundary.turbulence_profile",
             SetupEdit::SetBoundaryRoughness { .. } => "boundary.roughness",
@@ -6318,6 +6342,7 @@ impl Setup {
                 for r in self.regions.0.iter_mut().filter(|r| r.physics == physics) {
                     for b in r.boundaries.0.iter_mut() {
                         b.scalars.retain(|s| s.scalar != name);
+                        b.drop_lost_functions();
                     }
                 }
                 NodePath::new(&["physics", &physics])
@@ -6343,6 +6368,11 @@ impl Setup {
                 }
                 if !matches!(thermal, Some(ThermalBc::Temperature { .. })) {
                     b.tables.temperature_profile = None;
+                }
+                // a function of a temperature is none of a heat flux
+                let kind = |t: Option<ThermalBc>| t.map(|t| std::mem::discriminant(&t));
+                if kind(b.thermal) != kind(thermal) {
+                    b.set_function("thermal.value", None);
                 }
                 b.thermal = thermal;
                 b.provenance.touch();
@@ -6403,6 +6433,9 @@ impl Setup {
                 if wind.is_some() && b.profile.is_some() {
                     return Err(format!("inlet \"{name}\" takes its velocity from a profile file: remove it (boundary.profile with profile null) before using a wind profile"));
                 }
+                if wind.is_some() {
+                    b.set_function("speed", None);
+                }
                 b.wind = wind;
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
@@ -6421,6 +6454,9 @@ impl Setup {
                 }
                 if profile.is_some() && b.wind.is_some() {
                     return Err(format!("inlet \"{name}\" has an atmospheric wind profile: remove it (boundary.wind with wind null) before using a profile file"));
+                }
+                if profile.is_some() {
+                    b.set_function("speed", None);
                 }
                 b.profile = profile;
                 b.provenance.touch();
@@ -6445,6 +6481,9 @@ impl Setup {
                         if let (Some(v), BoundaryKind::Inlet { speed, .. }) = (table.as_ref().and_then(|t| t.at(0.0)), &mut b.kind) {
                             *speed = v;
                         }
+                        if table.is_some() {
+                            b.set_function("speed", None);
+                        }
                         b.tables.speed = table;
                     }
                     Timed::Temperature => {
@@ -6456,10 +6495,29 @@ impl Setup {
                         }
                         if table.is_some() {
                             b.tables.temperature_profile = None;
+                            b.set_function("thermal.value", None);
                         }
                         b.tables.temperature = table;
                     }
                 }
+                b.provenance.touch();
+                NodePath::new(&["regions", &region, &name])
+            }
+            SetupEdit::SetBoundaryFunction { region, name, field, expression } => {
+                let r = find(&mut self.regions, &region, "region")?;
+                let b = find(&mut r.boundaries, &name, "boundary")?;
+                if expression.is_some() && b.takes_function(&field).is_none() {
+                    let takes = b.function_fields();
+                    let takes = if takes.is_empty() { "none of its numbers does".to_string() } else { format!("it can be {}", takes.join(", ")) };
+                    return Err(format!("{field} of boundary \"{name}\" takes no function: {takes}"));
+                }
+                if expression.as_ref().is_some_and(|e| e.trim().is_empty()) {
+                    return Err("write the function, e.g. value * (z / 10 m)^0.16".into());
+                }
+                if expression.is_none() && b.function_of(&field).is_none() {
+                    return Err(format!("{field} of boundary \"{name}\" follows no function"));
+                }
+                b.set_function(&field, expression.as_deref());
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
             }
@@ -6474,6 +6532,7 @@ impl Setup {
                 }
                 if profile.is_some() {
                     b.tables.temperature = None;
+                    b.set_function("thermal.value", None);
                 }
                 b.tables.temperature_profile = profile;
                 b.provenance.touch();
@@ -6511,7 +6570,12 @@ impl Setup {
                 }
                 let r = find(&mut self.regions, &region, "region")?;
                 let b = find(&mut r.boundaries, &name, "boundary")?;
+                let was = b.scalars.iter().find(|s| s.scalar == scalar).map(|s| s.flux);
                 b.scalars.retain(|s| s.scalar != scalar);
+                if value.is_none() || was != Some(flux) {
+                    // a function of a value is none of a flux
+                    b.functions.retain(|f| f.field != crate::function::scalar_field(&scalar));
+                }
                 if let Some(v) = value {
                     if !v.is_finite() {
                         return Err("the value must be a number".into());
@@ -6923,6 +6987,11 @@ impl Setup {
                     b.backflow = src.backflow;
                     b.target_mass_flow = src.target_mass_flow;
                     b.direction_frame = src.direction_frame.clone();
+                    // the functions its values follow, in place of the ones (and the tables) here
+                    b.functions.clear();
+                    for f in &src.functions {
+                        b.set_function(&f.field, Some(&f.expression));
+                    }
                     b.provenance.touch();
                 }
                 NodePath::new(&["regions", &region, &to[0]])
@@ -7372,6 +7441,7 @@ pub mod templates {
             wind: None,
             profile: None,
             tables: Default::default(),
+            functions: vec![],
             radiation: None,
             solar: None,
             motion: None,
@@ -7518,6 +7588,7 @@ pub mod templates {
             wind: None,
             profile: None,
             tables: Default::default(),
+            functions: vec![],
             radiation: None,
             solar: None,
             motion: None,

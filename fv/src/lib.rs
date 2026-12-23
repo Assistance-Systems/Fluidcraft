@@ -70,6 +70,7 @@ pub mod density;
 pub mod eulerian;
 pub mod field;
 pub mod film;
+pub mod functions;
 pub mod fire;
 #[cfg(feature = "gpu")]
 pub mod gpu;

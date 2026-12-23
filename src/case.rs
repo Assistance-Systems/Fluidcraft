@@ -2908,6 +2908,7 @@ impl Case {
             );
         }
         v.extend(self.table_value_issues());
+        v.extend(self.function_issues());
         for m in &self.monitors.0 {
             for ts in &m.tables {
                 let ok = self.tables.by_name(&ts.table).is_some_and(|t| t.column(&ts.x).is_some() && t.column(&ts.y).is_some());
@@ -4098,6 +4099,9 @@ impl Case {
                 for b in &mut self.bindings {
                     b.expression = rename_reference(&b.expression, &old, &n);
                 }
+                for f in self.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).flat_map(|b| b.functions.iter_mut()) {
+                    f.rename_reference(&old, &n);
+                }
                 for r in &mut self.reports.0 {
                     if let ReportKind::Expression { expression, .. } = &mut r.kind {
                         *expression = rename_reference(expression, &old, &n);
@@ -4406,6 +4410,85 @@ impl Case {
                         v.push(CaseIssue::warning(node.clone(), format!("boundary \"{}\": the {what} follows table \"{}\", which this solver does not follow in time: it runs with the value at time 0, {first}", b.name, t.name)).rule("boundary.table_ignored"));
                     } else if !in_time {
                         v.push(CaseIssue::warning(node.clone(), format!("boundary \"{}\": the {what} follows table \"{}\" but the run is steady: it uses the value at time 0, {first} {}", b.name, t.name, if what == "speed" { "m/s" } else { "K" })).rule("boundary.table_steady").hint("Switch the physics to transient for the value to follow the table."));
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    /// Read the functions the boundaries' values follow (Given as: Function) with the case's
+    /// parameters, as a run starts. The first one that gives no value is the error.
+    pub fn read_functions(&mut self) -> Result<(), String> {
+        let values = self.parameter_values();
+        for r in self.setup.regions.0.iter_mut() {
+            for b in r.boundaries.0.iter_mut().filter(|b| !b.functions.is_empty()) {
+                b.read_functions(&values).map_err(|e| format!("boundary \"{}\" of region \"{}\": {e}", b.name, r.name))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a run of this case does not follow a function at the number `field` of a boundary of
+    /// `region`, and what to do about it; `None` when it does (see [`fluidcraft_case::function`]).
+    pub fn no_function(&self, region: &fluidcraft_case::setup::Region, b: &fluidcraft_case::setup::Boundary, field: &str) -> Option<(String, &'static str)> {
+        let phys = self.setup.physics.by_name(&region.physics);
+        // who follows them: the pressure-based finite-volume solver of one fluid
+        let solver = match (&self.solver.method, phys) {
+            (SolverMethod::FvRans { .. }, Some(p)) if p.free_surface() => Some("the free-surface solver"),
+            (SolverMethod::FvRans { .. }, Some(p)) if p.eulerian.is_some() => Some("the Eulerian multiphase solver"),
+            (SolverMethod::FvRans { .. }, _) => None,
+            (SolverMethod::FvDensity { .. }, _) => Some("the density-based solver"),
+            _ => Some("the lattice Boltzmann solver"),
+        };
+        let thermal = field == "thermal.value";
+        let wall = matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. });
+        if let Some(s) = solver {
+            Some((format!("{s} takes one value of {field} for all of the surface"), "The finite-volume solver of a single fluid follows functions (solver.set, method fv_rans)."))
+        } else if thermal && b.thermal.is_some_and(|t| t.outside_resistance(b.thin_wall).is_some()) {
+            Some(("a temperature behind a thin wall follows no function".into(), "Take the thin wall off (boundary.thin_wall), or use one temperature."))
+        } else if thermal && wall && phys.is_some_and(|p| p.film.is_some()) {
+            Some(("the heat of a wall with a liquid film follows no function".into(), "Use one temperature or heat flux for the wall."))
+        } else if field == "pressure" && b.target_mass_flow.is_some() {
+            Some(("the outlet's target mass flow sets its pressure".into(), "Take the target mass flow off (boundary.target_mass_flow), or use one pressure."))
+        } else {
+            None
+        }
+    }
+
+    /// Problems of the boundaries whose values follow functions: one that does not hold, a run that
+    /// does not follow it, and a steady run of one that changes with time.
+    fn function_issues(&self) -> Vec<CaseIssue> {
+        use fluidcraft_case::setup::Time;
+        let mut v = vec![];
+        if self.setup.regions.iter().all(|r| r.boundaries.iter().all(|b| b.functions.is_empty())) {
+            return v;
+        }
+        let values = self.parameter_values();
+        for r in self.setup.regions.iter() {
+            let steady = self.setup.physics.by_name(&r.physics).is_some_and(|p| p.time != Time::Transient);
+            for b in r.boundaries.iter() {
+                let node = NodePath::new(&["regions", &r.name, &b.name]);
+                for f in &b.functions {
+                    let wrong = |why: String, rule: &'static str, hint: &str| {
+                        let off = json!({"region": r.name, "name": b.name, "field": f.field, "expression": null});
+                        CaseIssue::error(node.clone(), format!("boundary \"{}\": {why}", b.name)).rule(rule).hint(hint).fix("Use the number", "boundary.function", off)
+                    };
+                    let made = match b.check_function(&f.field, &f.expression, &values) {
+                        Ok(made) => made,
+                        Err(e) => {
+                            v.push(wrong(e, "boundary.function", "Change the function (boundary.function), or let the number stand alone."));
+                            continue;
+                        }
+                    };
+                    if let Some((why, hint)) = self.no_function(r, b, &f.field) {
+                        v.push(wrong(format!("{} follows a function, but {why}", f.field), "boundary.function_ignored", hint));
+                    } else if made.in_time() && steady {
+                        v.push(
+                            CaseIssue::warning(node.clone(), format!("boundary \"{}\": the function of {} changes with time but the run is steady: it uses its value at time 0", b.name, f.field))
+                                .rule("boundary.function_steady")
+                                .hint("Switch the physics to transient (physics.set_time) for the value to follow the time."),
+                        );
                     }
                 }
             }

@@ -223,6 +223,10 @@ pub fn fix_interface_walls(setup: &Setup, initial: f64, boundaries: &mut [(Strin
         for surface in s.interface_surfaces(setup) {
             for (_, b) in boundaries.iter_mut().filter(|(p, _)| *p == surface) {
                 b.thermal = Some(ThermalBc::Temperature { value: t0 });
+                // (nothing else sets it: no table, no function)
+                b.tables.temperature = None;
+                b.tables.temperature_profile = None;
+                b.set_function("thermal.value", None);
             }
         }
     }
