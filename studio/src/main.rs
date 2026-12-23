@@ -61,6 +61,7 @@ mod ribbon;
 mod ribbon_icons;
 mod scene_editor;
 mod importdialog;
+mod insideview;
 mod keys;
 mod selection;
 mod setupdialogs;

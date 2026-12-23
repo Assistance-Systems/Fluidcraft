@@ -16,7 +16,7 @@ use fluidcraft::case::Case;
 use fluidcraft_api::values::field_dim;
 use fluidcraft_case::rheology::{label_of, NonNewtonian, ViscosityLaw};
 use fluidcraft_case::fsi::{Acceleration, BeamSpec, CouplingScheme, Structure, Transport};
-use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
+use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, FluidSide, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
 use crate::quantity::{sig6, with_fx, Num, Out, Range, Typed};
 use fluidcraft_case::units::{parse_unit, Dim};
 use serde_json::{json, Value};
@@ -251,8 +251,15 @@ pub fn lbm_init_edit(init: &fluidcraft::tunnel::InitOpts, key: &str, new: Value)
 /// `z_max`), or `ground` (on: `z_min` 0, the floor at the parts' lowest point; off: as far as
 /// `z_max`). Any change but `automatic` on and `ground` of an automatic domain makes the lengths
 /// yours: the ground of an automatic domain moves only its floor (the other sides stay each
-/// solver's own).
+/// solver's own). `fluid` moves the fluid `inside` the parts, where there are no lengths, or back
+/// `around` them, in an automatic domain.
 pub fn domain_edit(d: &Domain, key: &str, new: &Value, size: Option<[f64; 3]>) -> Option<Domain> {
+    if key == "fluid" {
+        return Some(match serde_json::from_value(new.clone()).ok()? {
+            FluidSide::Inside => Domain::inside(),
+            FluidSide::Around => Domain::automatic(),
+        });
+    }
     if key == "ground" && d.automatic {
         return Some(if new.as_bool()? { Domain::automatic_on_ground() } else { Domain::automatic() });
     }
@@ -2588,6 +2595,14 @@ impl Panel<'_> {
     /// each side, and the floor at the parts' lowest point. An automatic domain shows the
     /// lengths of the solver that runs.
     fn domain(&mut self, ui: &mut egui::Ui, r: &fluidcraft_case::setup::Region) {
+        if self.s.regions.get(0).is_some_and(|first| first.name == r.name) {
+            let no_part = self.size.is_none().then(|| "import the pipe, the valve or the tank first".to_string());
+            let sides = vec![("around".to_string(), "Around the parts".to_string(), None), ("inside".to_string(), "Inside the parts".to_string(), no_part)];
+            self.pick(ui, "domain.fluid", "Where the fluid is", if r.domain.is_inside() { "inside" } else { "around" }, &sides);
+        }
+        if r.domain.is_inside() {
+            return self.fluid_inside(ui, &r.name);
+        }
         let d = shown_domain(self.c, r, self.size);
         let own = if lattice_region(self.c, &r.name) {
             "the lattice Boltzmann tunnel's own: 2 frontal sizes towards −X, 5 towards +X, 1.5 towards ±Y and ±Z"
@@ -2660,6 +2675,47 @@ impl Panel<'_> {
                 ui.end_row();
             }
         }
+    }
+
+    /// The fluid inside the parts: the openings it goes through, each with its boundary, and how much
+    /// room it has.
+    fn fluid_inside(&mut self, ui: &mut egui::Ui, region: &str) {
+        let made = fluidcraft_api::inside::describe(self.c);
+        if let Some(e) = made["error"].as_str() {
+            ui.label("");
+            ui.add(egui::Label::new(RichText::new(e).color(ui.visuals().warn_fg_color)).wrap());
+            ui.end_row();
+            return;
+        }
+        let size = |v: &Value, unit: &str| v.as_f64().and_then(|x| fluidcraft_case::units::Quantity::format(x, unit).ok()).unwrap_or("–".into());
+        crate::app::field(ui, "Openings");
+        ui.vertical(|ui| {
+            let openings = made["openings"].as_array().map_or(&[][..], |a| a);
+            if openings.is_empty() {
+                ui.add(egui::Label::new(RichText::new("none: every surface of the parts is a wall. A surface becomes an opening when you put it on an inlet or an outlet").weak()).wrap());
+            }
+            for o in openings {
+                ui.horizontal_wrapped(|ui| {
+                    let surface = o["surface"].as_str().unwrap_or_default();
+                    match o["boundary"].as_str().and_then(|b| Some((b, boundary(self.s, region, b)?))) {
+                        Some((b, bd)) => {
+                            if ui.link(b).on_hover_text(surface).clicked() {
+                                self.go(SetupNode::Boundary(region.into(), b.into()));
+                            }
+                            ui.weak(format!("{}, {} wide", boundary_type(bd).word.to_lowercase(), size(&o["hydraulic_diameter_m"], "m")));
+                        }
+                        None => {
+                            ui.label(surface);
+                            ui.weak("on no boundary: a wall");
+                        }
+                    }
+                });
+            }
+        });
+        ui.end_row();
+        text(ui, "Volume of the fluid", size(&made["volume_m3"], "m³"));
+        text(ui, "Wall area", size(&made["wall_area_m2"], "m²"));
+        text(ui, "Hydraulic diameter", size(&made["hydraulic_diameter_m"], "m"));
     }
 
     /// The free length a domain side's field `o` handed over, in the domain's unit: a length
@@ -4516,6 +4572,11 @@ mod tests {
             "Turbulence intensity",
             "Turbulent viscosity ratio",
             "Physics",
+            "Where the fluid is",
+            "Openings",
+            "Volume of the fluid",
+            "Wall area",
+            "Hydraulic diameter",
             "Domain size",
             "Automatic domain",
             "Domain unit",

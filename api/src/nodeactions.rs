@@ -1236,8 +1236,24 @@ fn tunnel_part(case: &Case, path: &str, name: &str, st: State) -> Vec<NodeAction
         v.push(NodeAction { params: Some(json!({ "target": format!("{name}/{var}") })), ..study.locked(st.busy) });
     }
     v.extend(part_items(&case.setup, Some(name), st.busy));
+    v.extend(lids(p).map(|a| a.locked(st.busy)));
     v.push(show_in_scene(case, path));
     v
+}
+
+/// Closing the openings of part `p` with lids, or taking them off again. None for a shape or
+/// buildings, which have no openings.
+fn lids(p: &fluidcraft::parts::Part) -> Option<NodeAction> {
+    use fluidcraft::parts::PartSource;
+    if p.surface_ops.iter().any(|o| matches!(o, fluidcraft::surfaceops::SurfaceOp::CloseOpenings { .. })) {
+        let a = NodeAction::kind("Take the lids off").run("part.surface.close_openings", json!({"part": p.name, "remove": true}));
+        return Some(a.hint("The openings of the part are open again, and the lids are no surfaces of it"));
+    }
+    matches!(p.source, PartSource::Discrete { .. } | PartSource::Parametric { .. }).then(|| {
+        NodeAction::kind("Close the openings with lids")
+            .run("part.surface.close_openings", json!({ "part": p.name }))
+            .hint("A flat lid on each end of a pipe and each port of a valve or a tank, a surface of its own that the flow inside comes in or goes out through (STAR-CCM+: Fill Holes)")
+    })
 }
 
 /// The surfaces of part `part` of the wind tunnel, or of the case's one STL part (which the
@@ -1377,6 +1393,18 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
             v.extend(group_items(case, &format!("regions/{r}/boundaries"), "setup.group", json!({"region": r, "names": [name]}), name, busy));
             v.push(show_in_scene(case, path));
             v.push(extract_to_table(case, name));
+        }
+        SetupKind::Region if s.regions.get(0).is_some_and(|r| r.name == name && r.sea_mesh.is_none()) => {
+            let inside = case.fluid_inside();
+            let side = |label: &str, domain: Value, on: bool, hint: &str| NodeAction::kind(label).run("region.set", json!({"name": name, "domain": domain})).checked(on).hint(hint);
+            v.push(
+                NodeAction::kind("Where the fluid is")
+                    .items(vec![
+                        side("Around the parts", json!({"fluid": "around", "automatic": true}), !inside, "In a box around the parts, as in a wind tunnel"),
+                        side("Inside the parts", json!({"fluid": "inside"}), inside, "In a pipe, a duct, a valve or a tank: its openings get lids, which become the inlet and the outlets"),
+                    ])
+                    .locked(busy),
+            );
         }
         SetupKind::Material => v.push(save_to_library(name)),
         SetupKind::Physics => {

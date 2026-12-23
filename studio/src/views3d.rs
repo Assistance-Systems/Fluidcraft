@@ -3,8 +3,10 @@
 //! tunnel, with what is selected in the tree highlighted: surfaces of the part, sides of the
 //! tunnel, derived parts) and the render test (Tools > Render test), a made-up scene that shows
 //! what the 3D view draws and how fast. Without a GPU the geometry scene is painted the old way,
-//! by [`crate::viewport::Viewport`].
+//! by [`crate::viewport::Viewport`]. A fluid inside the parts is shown instead of the tunnel
+//! ([`crate::insideview`]).
 
+use crate::insideview::InsideView;
 use crate::pick::{Highlight, Hit, Outline};
 use crate::render3d::Render3d;
 use crate::viewport::{Preview, PICK, PREVIEW};
@@ -72,6 +74,9 @@ pub struct Views3d {
     part: Option<PartTris>,
     bounds: (V3, V3),
     tunnel: (V3, V3),
+    /// The fluid inside the parts, when it is there: drawn in place of the tunnel, whose box is then
+    /// the parts'.
+    inside: Option<Arc<InsideView>>,
     /// The see-through preview drawn with it (a refinement zone picked in the tree).
     preview: Option<Preview>,
     /// The part's triangles ready to be picked, built once per part on a thread of its own.
@@ -94,6 +99,7 @@ impl Views3d {
             part: None,
             bounds: ([0.0; 3], [0.0; 3]),
             tunnel: ([0.0; 3], [0.0; 3]),
+            inside: None,
             preview: None,
             bvh: None,
             making_bvh: None,
@@ -112,21 +118,29 @@ impl Views3d {
     /// Draw the geometry scene on the GPU, with what `highlight` covers in the pick colour,
     /// `preview` see-through over the part and the case's derived parts over it, and find what
     /// the mouse is on; None when there is no GPU (paint it the old way). The tunnel is drawn as
-    /// the case's domain says ([`tunnel_box`]) and follows when you change it.
+    /// the case's domain says ([`tunnel_box`]) and follows when you change it. A fluid inside the
+    /// parts has no tunnel: what is around it is drawn, and picked, in place of the part.
     pub fn geometry(&mut self, ui: &mut egui::Ui, part: &PartShown, highlight: &Highlight, case: &Case, preview: Option<&Preview>) -> Option<GeometryView> {
         let rs = self.rs.clone()?;
-        let new_part = !self.part.as_ref().is_some_and(|p| Arc::ptr_eq(p, &part.tris));
+        let inside = InsideView::of(case, self.inside.as_ref());
+        let shown = inside.as_ref().map_or(part, |f| &f.shown);
+        let new_part = !self.part.as_ref().is_some_and(|p| Arc::ptr_eq(p, &shown.tris));
         if new_part {
             self.bounds = part_bounds(&part.tris);
             self.geometry.part_bounds = Some(self.bounds);
         }
         let tunnel = tunnel_box(case, self.bounds);
-        if new_part || self.preview.as_ref() != preview || self.tunnel != tunnel {
+        let same = match (&inside, &self.inside) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if new_part || !same || self.preview.as_ref() != preview || self.tunnel != tunnel {
             let again = self.part.is_some() && new_part;
-            self.part = Some(part.tris.clone());
+            self.part = Some(shown.tris.clone());
             self.tunnel = tunnel;
+            self.inside = inside.clone();
             self.preview = preview.cloned();
-            let mut d = geometry_drawing(part, tunnel);
+            let mut d = inside.as_ref().map_or_else(|| geometry_drawing(part, tunnel), |f| f.drawing(part));
             d.primitives.extend(preview.map(preview_primitives).into_iter().flatten());
             self.geometry.set_drawing(Arc::new(d));
             if again {
@@ -134,7 +148,7 @@ impl Views3d {
                 self.geometry.fit();
             }
             if new_part {
-                self.make_bvh(ui.ctx(), &part.tris);
+                self.make_bvh(ui.ctx(), &shown.tris);
             }
         }
         if let Some(b) = self.making_bvh.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -143,14 +157,28 @@ impl Views3d {
             self.last_hover = None;
         }
         let weak = ui.visuals().weak_text_color();
-        let names = part.names(case);
-        self.geometry.set_overrides(&geometry_overrides(highlight, &names, weak));
+        let mut names = part.names(case);
+        match &inside {
+            Some(f) => {
+                self.geometry.set_overrides(&f.overrides(highlight, &names));
+                names = shown.names(case);
+            }
+            None => {
+                let mut o = geometry_overrides(highlight, &names, weak);
+                if case.fluid_inside() {
+                    // it cannot be made yet: the parts alone
+                    o.retain(|(k, _)| *k >= SURFACES);
+                    o.extend([(EDGES, [0.0; 4]), (ARROW, [0.0; 4])]);
+                }
+                self.geometry.set_overrides(&o);
+            }
+        }
         let resp = self.geometry.show(ui, Some(&rs));
         self.sync_derived(case);
         self.paint_derived(ui, &resp, highlight, weak);
         let busy = resp.dragged() || resp.is_pointer_button_down_on();
         let hover = match resp.hover_pos() {
-            Some(p) if !busy || resp.clicked() || resp.secondary_clicked() => self.hover(p, resp.rect, part, &names),
+            Some(p) if !busy || resp.clicked() || resp.secondary_clicked() => self.hover(p, resp.rect, shown, &names, !case.fluid_inside()),
             _ => None,
         };
         Some(GeometryView { resp, hover })
@@ -173,7 +201,7 @@ impl Views3d {
     }
 
     /// What the mouse at `pos` is on, kept while the mouse and the camera stay where they are.
-    fn hover(&mut self, pos: egui::Pos2, rect: egui::Rect, part: &PartShown, names: &[String]) -> Option<Hit> {
+    fn hover(&mut self, pos: egui::Pos2, rect: egui::Rect, part: &PartShown, names: &[String], tunnel: bool) -> Option<Hit> {
         let s = [pos.x - rect.min.x, pos.y - rect.min.y];
         let cam = *self.geometry.camera();
         if let Some((p, c, h)) = &self.last_hover {
@@ -181,7 +209,7 @@ impl Views3d {
                 return h.clone();
             }
         }
-        let h = self.hit_at(s, rect.width(), rect.height(), part, names);
+        let h = self.hit_at(s, rect.width(), rect.height(), part, names, tunnel);
         self.last_hover = Some((s, cam, h.clone()));
         h
     }
@@ -189,8 +217,8 @@ impl Views3d {
     /// What is at screen point `s` (points from the view's top-left corner) of the geometry scene
     /// `w` × `h` points: a derived line or point within a few points of it, else the nearest
     /// surface of the part or of a derived part along the ray from the eye, else the side of the
-    /// tunnel the ray leaves through (the wall seen from inside).
-    fn hit_at(&self, s: [f32; 2], w: f32, h: f32, part: &PartShown, names: &[String]) -> Option<Hit> {
+    /// tunnel, when there is one, the ray leaves through (the wall seen from inside).
+    fn hit_at(&self, s: [f32; 2], w: f32, h: f32, part: &PartShown, names: &[String], tunnel: bool) -> Option<Hit> {
         const NEAR: f32 = 6.0;
         let cam = self.geometry.camera();
         let at = |p: V3| cam.project(p, w, h);
@@ -222,7 +250,7 @@ impl Views3d {
             return Some(h);
         }
         let (lo, hi) = self.tunnel;
-        crate::pick::exit_side(o, d, lo, hi).map(|(k, _)| Hit::Side(k))
+        crate::pick::exit_side(o, d, lo, hi).filter(|_| tunnel).map(|(k, _)| Hit::Side(k))
     }
 
     /// Make the derived parts' shapes again when they, the tunnel or the case's unit changed.
@@ -321,15 +349,32 @@ const ARROW: usize = ALL_EDGES + 1;
 const SURFACES: usize = ARROW + 1;
 
 /// The part's colour, as the CPU view paints it.
-const PART_COLOR: [u8; 3] = [150, 170, 190];
-const ARROW_COLOR: [u8; 3] = [90, 160, 255];
+pub const PART_COLOR: [u8; 3] = [150, 170, 190];
+pub const ARROW_COLOR: [u8; 3] = [90, 160, 255];
 
-fn rgba(c: [u8; 3], alpha: f32) -> [f32; 4] {
+pub fn rgba(c: [u8; 3], alpha: f32) -> [f32; 4] {
     [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, alpha]
 }
 
-fn lines(positions: Vec<[f32; 3]>, strips: Vec<u32>, color: [f32; 4], width: f32) -> Primitive {
+pub fn lines(positions: Vec<[f32; 3]>, strips: Vec<u32>, color: [f32; 4], width: f32) -> Primitive {
     Primitive::Lines(LineSet { positions, strips, values: vec![], scale: None, color, width })
+}
+
+/// A primitive for each surface of `part`, in the colour `color` gives it.
+pub fn surface_primitives(part: &PartShown, color: impl Fn(usize) -> [f32; 4]) -> Vec<Primitive> {
+    let mut counts = vec![0usize; part.surfaces.len().max(1)];
+    for i in 0..part.tris.len() {
+        counts[part.surface_of(i)] += 1;
+    }
+    let mut positions: Vec<Vec<[f32; 3]>> = counts.iter().map(|c| Vec::with_capacity(3 * c)).collect();
+    for (i, t) in part.tris.iter().enumerate() {
+        positions[part.surface_of(i)].extend(t.iter().map(|p| p.map(|v| v as f32)));
+    }
+    let made = positions.into_iter().enumerate().map(|(s, positions)| {
+        let indices = (0..positions.len() as u32).collect();
+        Primitive::Triangles(TriSurface { positions, normals: vec![], indices, values: vec![], scale: None, color: color(s) })
+    });
+    made.collect()
 }
 
 /// The box around the part's finite corners (a unit box about the origin when there are none).
@@ -354,8 +399,11 @@ fn part_bounds(tris: &[[[f64; 3]; 3]]) -> (V3, V3) {
 /// side, and while the domain is automatic the solver's own: the lattice's tunnel (2 part sizes
 /// towards −X, 5 towards +X, 1.5 to the other sides, a part size being the larger of its sizes
 /// along Y and Z) or the finite-volume mesh's. A case without a wind tunnel region gets the
-/// lattice's.
+/// lattice's. A fluid inside the parts has none: the part's box.
 fn tunnel_box(case: &Case, (lo, hi): (V3, V3)) -> (V3, V3) {
+    if case.fluid_inside() {
+        return (lo, hi);
+    }
     let l = (hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-30);
     let own = ([lo[0] - 2.0 * l, lo[1] - 1.5 * l, lo[2] - 1.5 * l], [hi[0] + 5.0 * l, hi[1] + 1.5 * l, hi[2] + 1.5 * l]);
     // metres per drawing unit, and the part's box in metres
@@ -377,21 +425,7 @@ fn tunnel_box(case: &Case, (lo, hi): (V3, V3)) -> (V3, V3) {
 /// part, with the tunnel faces and edges a highlight shows (hidden until then) and the inflow
 /// arrow.
 pub fn geometry_drawing(part: &PartShown, tunnel: (V3, V3)) -> Drawing {
-    let tris = &part.tris;
-    let n = part.surfaces.len().max(1);
-    let mut counts = vec![0usize; n];
-    for i in 0..tris.len() {
-        counts[part.surface_of(i)] += 1;
-    }
-    let mut positions: Vec<Vec<[f32; 3]>> = counts.iter().map(|c| Vec::with_capacity(3 * c)).collect();
-    for (i, t) in tris.iter().enumerate() {
-        positions[part.surface_of(i)].extend(t.iter().map(|p| p.map(|v| v as f32)));
-    }
-    let surfaces = positions.into_iter().map(|positions| {
-        let indices = (0..positions.len() as u32).collect();
-        Primitive::Triangles(TriSurface { positions, normals: vec![], indices, values: vec![], scale: None, color: rgba(PART_COLOR, 1.0) })
-    });
-    let (lo, hi) = part_bounds(tris);
+    let (lo, hi) = part_bounds(&part.tris);
     let l = (hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-30);
     let (c1, c2) = (0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]));
     let (blo, bhi) = tunnel;
@@ -433,7 +467,7 @@ pub fn geometry_drawing(part: &PartShown, tunnel: (V3, V3)) -> Drawing {
     primitives.push(lines(edge_points, pairs, rgba(PICK, 0.0), 2.5));
     primitives.push(lines(arrow, (0..=5).map(|k| 2 * k).collect(), rgba(ARROW_COLOR, 1.0), 2.0));
     debug_assert_eq!(primitives.len(), SURFACES);
-    primitives.extend(surfaces);
+    primitives.extend(surface_primitives(part, |_| rgba(PART_COLOR, 1.0)));
     let mut d = Drawing { primitives, ..Default::default() };
     d.fit_bounds();
     d

@@ -35,6 +35,8 @@ pub struct Context<'a> {
     pub reports: &'a [(String, String)],
     /// The domain sides the setup makes symmetry boundaries: the axis, and whether it is the + side.
     pub symmetry: &'a [(MirrorAxis, bool)],
+    /// With the fluid inside the parts, the surfaces it comes in through.
+    pub inlets_inside: Option<&'a [String]>,
 }
 
 /// The scene's light: presets, then how much light every surface gets whichever way it faces
@@ -478,6 +480,25 @@ fn colored(name: &str, component: Component, map: Colormap) -> ColorBy {
     ColorBy::Field { field: FieldRef::component(name, component), scale: ColorScaleSpec { map, ..Default::default() } }
 }
 
+/// The preset with streamlines, by where they start ([`stream_seeds`]).
+const STREAMLINES: &str = "Streamlines from a seed line on the −X side of the part";
+const STREAMLINES_INSIDE: &str = "Streamlines from the inlets";
+
+/// Where streamlines start: on a line across the flow on the −X side of the part, or spread over the
+/// inlets when the fluid is inside the parts.
+fn stream_seeds(cx: &Context) -> Seeds {
+    let (c, l) = (cx.centre, cx.size.max(1e-6));
+    match cx.inlets_inside {
+        None => {
+            let x = c[0] - 0.75 * l;
+            Seeds::Line { from: [x, c[1] - 0.75 * l, c[2]], to: [x, c[1] + 0.75 * l, c[2]], count: 20 }
+        }
+        // a closed tank
+        Some([]) => Seeds::Sphere { centre: c, radius: 0.35 * l, count: 50 },
+        Some(inlets) => Seeds::Surfaces { names: inlets.to_vec(), count: 50 },
+    }
+}
+
 type Preset<'a> = (&'static str, Box<dyn Fn() -> Displayer + 'a>);
 
 /// Ready-made displayers, placed around the part: what most scenes start from.
@@ -498,12 +519,11 @@ fn presets<'a>(cx: &'a Context) -> Vec<Preset<'a>> {
             Box::new(move || Displayer::new("Pressure on the part", Shape::Surfaces { names: vec![] }, colored(pressure, Component::Magnitude, Colormap::CoolWarm))),
         ),
         (
-            "Streamlines from a seed line on the −X side of the part",
+            if cx.inlets_inside.is_some() { STREAMLINES_INSIDE } else { STREAMLINES },
             Box::new(move || {
-                let x = c[0] - 0.75 * l;
                 let shape = Shape::Streamlines {
                     field: "Velocity".into(),
-                    seeds: Seeds::Line { from: [x, c[1] - 0.75 * l, c[2]], to: [x, c[1] + 0.75 * l, c[2]], count: 20 },
+                    seeds: stream_seeds(cx),
                     direction: StreamDirection::Both,
                     max_length: 0.0,
                     step: 0.0,
@@ -717,7 +737,7 @@ impl Starter {
             Starter::Scalar => "Scalar: section coloured by velocity",
             Starter::Pressure => "Scalar: part coloured by pressure",
             Starter::Vector => "Vector: velocity arrows on a section",
-            Starter::Streamlines => "Streamlines from a seed line",
+            Starter::Streamlines => "Streamlines from a seed line or the inlets",
             Starter::SurfaceStreamlines => "Constrained streamlines on the part (oil film)",
             Starter::Vortices => "Vortices (Q-criterion isosurface)",
             Starter::FreeSurface => "Free surface (water fraction 0.5)",
@@ -757,13 +777,13 @@ impl Starter {
         }
     }
 
-    /// The preset it starts from (see [`presets`]).
-    fn preset(self) -> Option<&'static str> {
+    /// The preset it starts from (see [`presets`]), with the fluid `inside` the parts or around them.
+    fn preset(self, inside: bool) -> Option<&'static str> {
         match self {
             Starter::Scalar => Some("Section plane coloured by velocity"),
             Starter::Pressure => Some("Part surfaces coloured by pressure"),
             Starter::Vector => Some("Velocity arrows on a plane"),
-            Starter::Streamlines => Some("Streamlines from a seed line on the −X side of the part"),
+            Starter::Streamlines => Some(if inside { STREAMLINES_INSIDE } else { STREAMLINES }),
             Starter::SurfaceStreamlines => Some("Constrained streamlines on the part (oil film)"),
             Starter::Vortices => Some("Vortices (Q-criterion isosurface)"),
             Starter::FreeSurface => Some("Free surface (water fraction 0.5)"),
@@ -813,7 +833,6 @@ pub fn new_scene(cx: &Context, starter: Starter) -> FieldScene {
     if starter.is_generic() {
         // on the first derived surface (a plane, grid, isosurface, sphere…), else on the walls
         let part: Vec<String> = cx.parts.iter().find(|p| p.2).map(|p| vec![p.0.clone()]).unwrap_or_default();
-        let (c, l) = (cx.centre, cx.size.max(1e-6));
         let speed = colored("Velocity", Component::Magnitude, Colormap::BlueRed);
         let d = match starter {
             Starter::ScalarScene => {
@@ -832,29 +851,24 @@ pub fn new_scene(cx: &Context, starter: Starter) -> FieldScene {
                 Displayer::new("Vector", shape, colored("Velocity", Component::Magnitude, Colormap::Viridis))
             }
             _ => {
-                let x = c[0] - 0.75 * l;
-                let seeds = if part.is_empty() {
-                    Seeds::Line { from: [x, c[1] - 0.75 * l, c[2]], to: [x, c[1] + 0.75 * l, c[2]], count: 20 }
-                } else {
-                    Seeds::Surfaces { names: part.clone(), count: 50 }
-                };
+                let seeds = if part.is_empty() { stream_seeds(cx) } else { Seeds::Surfaces { names: part.clone(), count: 50 } };
                 let shape = Shape::Streamlines { field: "Velocity".into(), seeds, direction: StreamDirection::Both, max_length: 0.0, step: 0.0, max_steps: 0 };
                 Displayer::new("Streamlines", shape, speed)
             }
         };
         // the part in grey beside it, unless the displayer is on the part
         if !matches!(&d.shape, Shape::Surfaces { names } if names.is_empty()) {
-            f.displayers.push(Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] }));
+            f.displayers.push(fluidcraft_api::scenes::grey_part(cx.inlets_inside.is_some()));
         }
         f.displayers.push(d);
         return f;
     }
-    let Some(label) = starter.preset() else {
+    let Some(label) = starter.preset(cx.inlets_inside.is_some()) else {
         return f;
     };
     // a room's walls would hide its sections
     if starter != Starter::Pressure && starter.ventilation().is_none() {
-        f.displayers.push(Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] }));
+        f.displayers.push(fluidcraft_api::scenes::grey_part(cx.inlets_inside.is_some()));
     }
     if let Some((_, make)) = presets(cx).into_iter().find(|(l, _)| *l == label) {
         f.displayers.push(make());
@@ -1536,7 +1550,7 @@ mod tests {
     #[test]
     fn presets_are_placed_around_the_part_and_named_apart() {
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector), info("Water fraction", Origin::Solver, FieldKind::Scalar)];
-        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [1.0, 2.0, 3.0], size: 2.0, speed: 10.0, domain: None, reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [1.0, 2.0, 3.0], size: 2.0, speed: 10.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
         let ps = presets(&cx);
         assert!(ps.iter().any(|(l, _)| l.starts_with("Free surface")), "water fraction gives the free-surface preset");
         let mut ds: Vec<Displayer> = vec![];
@@ -1559,6 +1573,28 @@ mod tests {
     }
 
     #[test]
+    fn the_flow_inside_a_part_is_seen_through_its_walls_from_its_inlets() {
+        let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector)];
+        let inlets = ["Pipe/Opening 1".to_string()];
+        let around = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+        for (inlets_inside, opacity) in [(None, 1.0), (Some(&inlets[..]), 0.15), (Some(&[][..]), 0.15)] {
+            let cx = Context { inlets_inside, ..around };
+            for s in [Starter::Streamlines, Starter::StreamlineScene] {
+                let f = new_scene(&cx, s);
+                let [part, lines] = &f.displayers[..] else { panic!("{s:?}: {f:?}") };
+                assert_eq!(part.opacity, opacity);
+                let Shape::Streamlines { seeds, .. } = &lines.shape else { panic!("{lines:?}") };
+                match inlets_inside {
+                    None => assert!(matches!(seeds, Seeds::Line { .. })),
+                    Some([]) => assert!(matches!(seeds, Seeds::Sphere { .. })),
+                    Some(i) => assert!(matches!(seeds, Seeds::Surfaces { names, .. } if names == i)),
+                }
+            }
+            assert_eq!(new_scene(&cx, Starter::Scalar).displayers[0].opacity, opacity);
+        }
+    }
+
+    #[test]
     fn every_new_field_scene_starts_from_its_preset_with_the_part_beside_it() {
         let mut catalog = vec![
             info("Velocity", Origin::Solver, FieldKind::Vector),
@@ -1567,7 +1603,7 @@ mod tests {
             info("Schlieren", Origin::Solver, FieldKind::Scalar),
         ];
         catalog.extend(VENTILATION_SECTIONS.iter().map(|v| info(v.0, Origin::Solver, FieldKind::Scalar)));
-        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: Some(([0.0; 3], [4.0, 3.0, 2.7])), reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: Some(([0.0; 3], [4.0, 3.0, 2.7])), reports: &[], symmetry: &[], inlets_inside: None };
         for s in Starter::ALL {
             let f = new_scene(&cx, s);
             match s {
@@ -1600,7 +1636,7 @@ mod tests {
     fn ticking_a_part_gives_it_its_own_displayer_and_unticking_takes_it_away() {
         let catalog = [info("Pressure", Origin::Solver, FieldKind::Scalar)];
         let surfaces = vec!["Hull".to_string(), "Deck".to_string()];
-        let cx = Context { catalog: &catalog, surfaces: &surfaces, parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &catalog, surfaces: &surfaces, parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
         let mut f = FieldScene::default();
         f.displayers.push(Displayer::new("Walls", Shape::Surfaces { names: vec![] }, colored("Pressure", Component::Magnitude, Colormap::CoolWarm)));
         let names = |f: &FieldScene, i: usize| match &f.displayers[i].shape {
@@ -1623,7 +1659,7 @@ mod tests {
     #[test]
     fn a_melting_run_offers_its_melt_front() {
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector), info("Liquid fraction", Origin::Solver, FieldKind::Scalar)];
-        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 0.1, speed: 0.01, domain: None, reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 0.1, speed: 0.01, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
         let ps = presets(&cx);
         let (_, make) = ps.iter().find(|(l, _)| l.starts_with("Melt front")).expect("the melt front");
         let Shape::Isosurface { field, value } = make().shape else { panic!() };
@@ -1637,7 +1673,7 @@ mod tests {
     #[test]
     fn a_mixing_plane_offers_its_bands() {
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector)];
-        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
         assert!(!presets(&cx).iter().any(|(l, _)| l.starts_with("Mixing plane")));
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector), info("Mixing plane band", Origin::Solver, FieldKind::Scalar)];
         let cx = Context { catalog: &catalog, ..cx };

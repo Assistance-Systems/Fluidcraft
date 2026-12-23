@@ -246,7 +246,6 @@ pub fn value_rows(ui: &mut egui::Ui, mesh: &str, plan: &Plan, fx: &Fx, more: &mu
             return;
         }
     };
-    // (the fluid inside the parts has no choice of mesher, and no adaptive quality)
     let trimmed = rows.iter().any(|r| r.field == "mesher" && r.word.as_deref() == Some(fluidcraft_case::setup::Mesher::Trimmed.word()));
     let wake_off = rows.iter().any(|r| r.field == "wake" && r.word.as_deref() == Some("off"));
     // the everyday rows, then "More settings", then the advanced ones (those you set stay shown)

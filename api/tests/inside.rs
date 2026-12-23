@@ -131,6 +131,68 @@ fn lids_go_on_a_part_and_come_off_again() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The menu entry `label` of the node at `path`, and the command it runs.
+fn menu(s: &mut Session, path: &str, label: &str) -> Option<(String, Value)> {
+    fn find(items: &Value, label: &str) -> Option<(String, Value)> {
+        items.as_array()?.iter().find_map(|a| match a["label"] == label {
+            true => Some((a["command"].as_str().unwrap_or_default().to_string(), a["params"].clone())),
+            false => find(&a["items"], label),
+        })
+    }
+    find(&run(s, "node.actions", json!({ "path": path }))["actions"], label)
+}
+
+#[test]
+fn the_menus_close_a_pipe_and_put_the_fluid_in_it() {
+    let d = folder("menus");
+    let stl = pipe_stl(&d, "pipe.stl", 1.0, 0.06, 0.05);
+    let mut s = Session::default();
+    run(&mut s, "parts.add", json!({"name": "Pipe", "source": {"type": "discrete", "file": stl, "unit": "m"}}));
+    run(&mut s, "parts.add", json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.02}, "placement": {"translate": [0.5, 0, 0]}}));
+    let (close, open) = ("Close the openings with lids", "Take the lids off");
+    // a ball has no openings
+    assert!(menu(&mut s, "geometry/parts/Ball", close).is_none() && menu(&mut s, "geometry/parts/Pipe", open).is_none());
+    for (label, lids) in [(close, 1), (open, 0)] {
+        let (id, p) = menu(&mut s, "geometry/parts/Pipe", label).unwrap_or_else(|| panic!("{label}"));
+        run(&mut s, &id, p);
+        assert_eq!(s.case.tunnel.parts[0].surface_ops.len(), lids, "{label}");
+    }
+    for (label, inside) in [("Inside the parts", true), ("Around the parts", false)] {
+        let (id, p) = menu(&mut s, "regions/Tunnel", label).unwrap_or_else(|| panic!("{label}"));
+        run(&mut s, &id, p);
+        assert_eq!(s.case.fluid_inside(), inside, "{label}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_part_that_is_the_fluid_opens_where_a_boundary_says_so() {
+    let mut s = Session::default();
+    run(&mut s, "parts.add", json!({"name": "Duct", "source": {"type": "box", "size": [2.0, 1.0, 1.0]}}));
+    let out = run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "inside"}}));
+    // its six sides are walls until you say otherwise
+    assert_eq!(out["inside"]["openings"], json!([]));
+    let sides = s.case.tunnel.parts[0].surface_names(Path::new(".")).unwrap();
+    assert_eq!(sides.len(), 6);
+    let end = |x: f64| {
+        let made = s.case.inside().unwrap().unwrap();
+        let at = |p: &fluidcraft::inside::Piece| p.tris.iter().flatten().all(|v| (v[0] - x).abs() < 1e-9);
+        made.pieces.iter().find(|p| at(p)).unwrap().name.clone()
+    };
+    let (a, b) = (end(-1.0), end(1.0));
+    let walls = s.case.setup.regions.get(0).unwrap().boundary_for(&a).unwrap().name.clone();
+    run(&mut s, "boundary.split", json!({"region": "Tunnel", "name": walls}));
+    let piece = |s: &Session, name: &str| s.case.setup.regions.get(0).unwrap().boundary_for(name).unwrap().name.clone();
+    let (a, b) = (piece(&s, &a), piece(&s, &b));
+    run(&mut s, "boundary.type", json!({"region": "Tunnel", "name": a, "type": "inlet"}));
+    run(&mut s, "boundary.type", json!({"region": "Tunnel", "name": b, "type": "outlet"}));
+    let i = run(&mut s, "region.inside", json!({}));
+    let of: Vec<_> = i["openings"].as_array().unwrap().iter().map(|o| (o["boundary"].as_str().unwrap(), o["type"].as_str().unwrap(), o["hydraulic_diameter_m"].as_f64().unwrap().round(), o["normal_out"][0].as_f64().unwrap().round())).collect();
+    assert_eq!(of, [(a.as_str(), "inlet", 1.0, -1.0), (b.as_str(), "outlet", 1.0, 1.0)], "{i}");
+    // four walls of 2 m² around 2 m³
+    assert!((i["hydraulic_diameter_m"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{i}");
+}
+
 /// Water in a pipe 0.1 m long and 20 mm wide with a wall 2 mm thick, at 0.02 m/s (Re 400), its
 /// fluid inside it.
 fn water_pipe(tag: &str) -> (Session, PathBuf) {
@@ -147,6 +209,25 @@ fn water_pipe(tag: &str) -> (Session, PathBuf) {
 /// The advice and the checks now, by rule.
 fn told(s: &Session, rule: &str) -> Option<fluidcraft_case::issue::Issue> {
     s.issues().into_iter().find(|i| i.rule == rule)
+}
+
+#[test]
+fn the_turbulence_model_follows_the_reynolds_number_of_the_passage() {
+    let (mut s, d) = water_pipe("turbulence");
+    let model = |s: &Session| (s.case.setup.physics.get(0).unwrap().turbulence.id(), s.case.solver.method.clone());
+    // the model you pick stays
+    run(&mut s, "case.set", json!({"speed": 1.0}));
+    assert_eq!(model(&s).0, "laminar");
+    // the automatic one is laminar at Re 400 and k-ω SST at Re 20 000, for the solver too
+    run(&mut s, "value.reset", json!({"node": "physics/Fluid", "field": "turbulence_choice"}));
+    let (fast, by) = model(&s);
+    assert_eq!(fast, "k_omega_sst");
+    let why = run(&mut s, "value.explain", json!({"node": "physics/Fluid", "field": "turbulence_choice"})).to_string();
+    assert!(why.contains("Reynolds number of the passages"), "{why}");
+    run(&mut s, "case.set", json!({"speed": 0.02}));
+    let (slow, then) = model(&s);
+    assert!(slow == "laminar" && then != by, "{slow}: {then:?}");
+    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]

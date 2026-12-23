@@ -6,7 +6,7 @@
 
 use fluidcraft::case::{Case, SceneKind};
 use fluidcraft_case::motion::Transform;
-use fluidcraft_case::scene::{DerivedPart, FieldFunction, FieldScene, PartShape};
+use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, DerivedPart, Displayer, FieldFunction, FieldRef, FieldScene, PartShape, RangeSpec, Shape, View};
 use fluidcraft_post::scene::{Geometry, Parts};
 use fluidcraft_post::{render_view, Drawing, Evaluator, FieldKind, FieldSet, Image, Origin, RenderOptions};
 use serde_json::{json, Value};
@@ -27,14 +27,34 @@ pub fn field_scene<'a>(case: &'a Case, name: &str) -> Result<&'a FieldScene, Str
     Err(format!("scene \"{name}\" is a {what} scene, not a field scene: it has no displayers to draw"))
 }
 
+/// The walls of the parts in plain grey, beside what a scene colours. With the fluid `inside` them
+/// they are see-through: they would hide all of it.
+pub fn grey_part(inside: bool) -> Displayer {
+    let mut d = Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] });
+    if inside {
+        d.opacity = 0.15;
+    }
+    d
+}
+
+/// The surfaces the flow comes in through when the fluid is inside the parts, where its streamlines
+/// start: those of the inlets, else those of every opening. `None` with the fluid around them.
+pub fn inlets_inside(case: &Case) -> Option<Vec<String>> {
+    use fluidcraft_case::setup::BoundaryKind as K;
+    let region = case.setup.regions.get(0).filter(|_| case.fluid_inside())?;
+    let of = |pick: &dyn Fn(&K) -> bool| -> Vec<String> { region.boundaries.iter().filter(|b| pick(&b.kind)).flat_map(|b| b.surfaces.iter().cloned()).collect() };
+    let inlets = of(&|k| matches!(k, K::Inlet { .. } | K::MassFlowInlet { .. } | K::VolumeFlowInlet { .. } | K::TotalPressureInlet { .. } | K::FreeStream { .. }));
+    Some(if inlets.is_empty() { of(&|k| !matches!(k, K::Wall { .. } | K::Symmetry)) } else { inlets })
+}
+
 /// The field scene a velocity-plane scene ("Velocity, Z section", "Velocity, Y section") stands
 /// for, placed in the solution `set`: a section through the middle of the domain
-/// coloured by velocity magnitude over the range on the plane, with the part's surfaces, seen square on (from above for the
+/// coloured by velocity magnitude over the range on the plane, with the part's surfaces ([`grey_part`],
+/// with the fluid `inside` them or not), seen square on (from above for the
 /// horizontal plane, x to the right and y up; from the side for the vertical one, x to the right
 /// and z up). It draws every solver's fields, live or saved, the same way; None for other kinds
 /// or fields with no extent.
-pub fn velocity_plane(kind: &SceneKind, set: &FieldSet) -> Option<FieldScene> {
-    use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Displayer, FieldRef, RangeSpec, Shape, View};
+pub fn velocity_plane(kind: &SceneKind, set: &FieldSet, inside: bool) -> Option<FieldScene> {
     let (normal, view, name) = match kind {
         SceneKind::VelocityHorizontal => ([0.0, 0.0, 1.0], View::Top, "Plane across Z"),
         SceneKind::VelocityVertical => ([0.0, 1.0, 0.0], View::Right, "Plane across Y"),
@@ -42,13 +62,12 @@ pub fn velocity_plane(kind: &SceneKind, set: &FieldSet) -> Option<FieldScene> {
     };
     let (lo, hi) = set.bounds()?;
     let origin = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
-    let part = Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] });
     let plane = Displayer::new(
         name,
         Shape::Section { origin, normal },
         ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec { range: RangeSpec::Visible, ..ColorScaleSpec::default() } },
     );
-    Some(FieldScene { displayers: vec![part, plane], view, outline: true, axes: true, ..Default::default() })
+    Some(FieldScene { displayers: vec![grey_part(inside), plane], view, outline: true, axes: true, ..Default::default() })
 }
 
 /// The parts' triangles in metres, so part surfaces can be drawn on lattice zones (which have no
@@ -529,10 +548,10 @@ pub fn displayer_showing(
     case: &Case,
     scene: Option<&FieldScene>,
     items: &[String],
-    color: Option<fluidcraft_case::scene::ColorBy>,
+    color: Option<ColorBy>,
     name: Option<String>,
 ) -> Result<fluidcraft_case::scene::Displayer, String> {
-    use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Colormap, Displayer, FieldRef, RangeSpec, Shape};
+    use fluidcraft_case::scene::Colormap;
     let (surfaces, names) = shown_surfaces(case, items)?;
     let derived: Vec<&DerivedPart> = surfaces.iter().filter_map(|n| case.derived_parts.by_name(n)).collect();
     let color = match (color, scene.and_then(|f| f.displayers.first())) {
@@ -567,11 +586,10 @@ pub fn displayer_showing(
 /// displayer [`displayer_showing`] makes, over the walls in grey when it shows derived parts
 /// alone.
 pub fn scene_showing(case: &Case, items: &[String]) -> Result<fluidcraft::case::Scene, String> {
-    use fluidcraft_case::scene::{ColorBy, Displayer, Shape};
     let d = displayer_showing(case, None, items, None, None)?;
     let mut f = FieldScene::default();
     if d.surface_names().iter().all(|n| case.derived_parts.by_name(n).is_some()) {
-        f.displayers.push(Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] }));
+        f.displayers.push(grey_part(case.fluid_inside()));
     }
     let name = case.scenes.unique_name(&d.name);
     f.add_displayer(d);
