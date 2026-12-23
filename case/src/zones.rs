@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Physics zones: volumes of a fluid region where extra physics acts on the flow, such as a
-//! porous medium, a propeller modelled as a disk of forces, or a rotating frame around a rotor
+//! porous medium, a propeller modelled as a disk of forces, a rotating frame around a rotor or
+//! the crown of a tree
 //! ("Cell zone conditions" in Fluent; a region's "Porous" physics, "Virtual disk" and "Motion:
 //! rotation / moving reference frame" in STAR-CCM+).
 //!
@@ -60,6 +61,10 @@ pub enum ZoneModel {
     /// drag in the flow it meets (the "actuator line model"; transient runs only;
     /// [`crate::blades::ActuatorLine`]).
     ActuatorLine(crate::blades::ActuatorLine),
+    /// Trees, hedges and other plants the wind blows through: their leaves slow the flow, make
+    /// turbulence and can cool the air (a "canopy" or "vegetation" model;
+    /// [`crate::vegetation::Vegetation`]).
+    Vegetation(crate::vegetation::Vegetation),
 }
 
 impl ZoneModel {
@@ -72,6 +77,7 @@ impl ZoneModel {
             ZoneModel::Net(_) => "net",
             ZoneModel::Fan(_) => "fan",
             ZoneModel::ActuatorLine(_) => "actuator_line",
+            ZoneModel::Vegetation(_) => "vegetation",
         }
     }
 
@@ -84,6 +90,7 @@ impl ZoneModel {
             ZoneModel::Net(_) => "Net or screen",
             ZoneModel::Fan(_) => "Fan",
             ZoneModel::ActuatorLine(_) => "Actuator line",
+            ZoneModel::Vegetation(_) => "Vegetation",
         }
     }
 
@@ -96,6 +103,7 @@ impl ZoneModel {
             ZoneModel::Net(n) => n.problem(),
             ZoneModel::Fan(f) => f.problem(),
             ZoneModel::ActuatorLine(l) => l.problem(),
+            ZoneModel::Vegetation(v) => v.problem(),
         }
     }
 }
@@ -811,7 +819,7 @@ impl PhysicsZone {
 
 /// Zones a free-surface (volume-of-fluid) run does not take, in region `r` (tree node `node`)
 /// whose physics has a free surface when `free_surface`: actuator lines. Porous zones, nets,
-/// propeller disks and fans act in free-surface runs (`fluidcraft_fv::vof::zones`), and so do
+/// vegetation, propeller disks and fans act in free-surface runs (`fluidcraft_fv::vof::zones`), and so do
 /// rotating zones, frozen rotors and sliding meshes alike (`fluidcraft_fv::vof::rotation`).
 pub fn free_surface_issues(r: &crate::setup::Region, free_surface: bool, node: &crate::issue::NodePath) -> Vec<crate::issue::Issue> {
     if !free_surface {

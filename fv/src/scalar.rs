@@ -179,6 +179,10 @@ pub struct Transported {
     /// A source per unit volume and time in every cell (kinematic, like the spec's), set from
     /// outside between iterations (a gas release that starts and stops); None: no such source.
     pub cell_source: Option<Vec<f64>>,
+    /// A source per unit volume and time in every cell (kinematic, like the spec's) that the
+    /// physics zones put in and that stays as it is: the heat plants take from the air
+    /// ([`crate::vegetation`]); None: no such source.
+    pub zone_source: Option<Vec<f64>>,
     /// A compressible gas's pressure work and viscous heating per unit volume and time (K/s for
     /// the temperature), set by the solver itself every outer iteration
     /// ([`Simple::set_energy_source`]); None: no such source.
@@ -345,6 +349,7 @@ impl Simple {
             residual: 0.0,
             backflow,
             cell_source: None,
+            zone_source: None,
             work_source: None,
             solved_elsewhere: false,
             linear_source: None,
@@ -639,7 +644,7 @@ impl Simple {
                     a.source[own[ni + b]] += q * norm(sf[ni + b]);
                 }
             }
-            if let Some(cs) = &s.cell_source {
+            for cs in s.cell_source.iter().chain(&s.zone_source) {
                 for c in 0..m.n_cells() {
                     a.source[c] += cs[c] * vol[c];
                 }

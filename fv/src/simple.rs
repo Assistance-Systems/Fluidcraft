@@ -609,7 +609,7 @@ impl Simple {
             no(sc.flux_in.iter().any(|f| f.is_some()), "a given heat flux on the gas's temperature (values and zero gradients are on the device)");
             no(sc.robin.iter().any(|f| f.is_some()), "a convective heat transfer condition on the gas's temperature");
             no(sc.backflow.iter().any(|f| f.is_some()), "a backflow temperature on an outlet");
-            no(sc.cell_source.is_some() || sc.linear_source.is_some() || sc.solved_elsewhere || sc.first_order_time, "a temperature source set from outside, or a temperature that steps in time by Euler's formula");
+            no(sc.cell_source.is_some() || sc.zone_source.is_some() || sc.linear_source.is_some() || sc.solved_elsewhere || sc.first_order_time, "a temperature source set from outside, or a temperature that steps in time by Euler's formula");
         }
         v
     }
