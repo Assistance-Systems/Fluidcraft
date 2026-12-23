@@ -783,7 +783,7 @@ pub struct SeaFacts {
 pub struct InletFacts {
     pub region: String,
     pub boundary: String,
-    /// u′/U (0.01 = 1 %).
+    /// u′/U (0.01 = 1 %); in a wind profile, at its reference height.
     pub intensity: f64,
     /// ν_t/ν.
     pub viscosity_ratio: f64,
