@@ -2051,6 +2051,10 @@ Delete an imported mesh and the boundaries on its surfaces alone go with it. For
 mesh, import that one first and delete the old one afterwards: boundaries go by the names of the
 surfaces, so they keep their settings.
 
+**Reports follow the mesh too.** On an imported mesh a force or a moment is taken on that mesh's
+walls, by the names they have in the file, and a pressure drop goes from its inlets to its outlets
+unless you name others.
+
 **On a 2D mesh the flow is in X and Y**, and the reports of a new case turn with it: *Drag force*
 and *Drag coefficient* are along the flow that comes in, *Lift force* and *Lift coefficient* square
 to it (along Y when the flow comes in along X), and *Side force*, out of the plane, is zero. On a
