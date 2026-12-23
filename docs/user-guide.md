@@ -34,13 +34,16 @@ Use the **Workspace** button at the start of the ribbon or **View > Workspace** 
 
 Studio remembers the workspace between sessions. **View > Layout** still controls split views.
 
-Import an STL part (or drop it on the window),
-pick units, fluid, speed and grid size, and press Run. **Import part** takes one or more STL,
+Start with **File > New case**, or a card on the start page: pick the part (an STL, 3MF or STEP
+file), the speed and the fluid, and press **Create**. The dialog shows how large the part becomes,
+so a file in millimetres read as metres is seen before the case is made. Then pick a
+[fidelity](#a-run-from-start-to-answer) and press **Run**. **Import part** (or a file dropped on the
+window) adds parts later. It takes one or more STL,
 3MF or STEP files at once: each starts in the unit FluidCraft guesses (mm for a part larger than
 20 of the file's units, else m), which you change per file (m, cm, mm, µm, in, ft) while the
 dialog shows the size it makes, and each becomes a part, or each solid of an STL file one with
-*One part per solid*. One STL file takes the place of the case's part. The solver runs on the GPU in the
-background, and the velocity field and drag coefficient update live while it runs. Cases are
+*One part per solid*. A 3MF or STEP file carries its own unit. One STL file takes the place of the case's part. The solver runs in the
+background, and the flow field and the drag update live while it runs. Cases are
 saved as small TOML files (`*.fluidcraft.toml`). The command-line tool runs lattice Boltzmann
 cases from them (`fluidcraft run case.fluidcraft.toml`), so a case set up in the app can go to
 a bigger machine. Finite-volume and density-based cases run in Studio or through the MCP server
@@ -56,7 +59,7 @@ Each ribbon tab groups the tools for one part of the work.
 | **Geometry** | Import part, show the geometry, new derived parts (plane, sphere, line, point, isosurface) |
 | **Mesh** | Generate, import, check and clear a mesh |
 | **Physics** | The models, materials, boundaries and initial conditions, field functions, units |
-| **Solve** | Initialize, Step, Start over, Continue, Clear solution, Jobs; the Step count, **Fidelity** and **Run on** GPU or CPU |
+| **Solve** | Initialize, Step, Start over, Continue, Clear solution, Jobs; the Step count, **Fidelity** with the cells and the time it takes, and **Run on** GPU or CPU |
 | **Results** | New scenes (section, pressure on the part, streamlines, vectors, vortices), the plots, the report values, HTML report, export, animation, Render in Blender, saved states |
 | **Study** | Parameter study, parameters, best practice, compare, versions, history |
 | **Scene** | Split or one view, light or dark, the user guide and the keyboard shortcuts |
@@ -77,6 +80,49 @@ strip, Output panel), *3D views and mouse* (mouse style, layout, linked cameras)
 *Keyboard* (every shortcut). They are kept on this computer between sessions, not in the case;
 only the units can be saved with a case, on the Units page.
 
+### A run from start to answer
+
+The box above the simulation tree follows a case from its set-up to its result. Before a run it
+says what to do **Next**, how accurate the run will be and what that costs. Afterwards it says what
+the run found and how far it has settled.
+
+**Fidelity** trades run time for accuracy. It is in the box, on the **Solve** tab and in the
+**Before you run** window, and sets both the grid and when the run stops:
+
+| Fidelity | For | Finite volume, automated mesh | Lattice Boltzmann |
+|---|---|---|---|
+| **Draft** | a rough answer in minutes: check the set-up and see trends | cells twice the Standard size; a steady run stops when the drag stays within 1 % over 100 iterations, after 500 at most | 16 cells across the part, 2 flow-throughs |
+| **Standard** | a usable answer | a base size of a quarter of the part's length; within 0.5 %, after 2000 at most | 32 cells across the part, 3 flow-throughs |
+| **Final** | numbers you hand over | cells half the Standard size; within 0.2 %, after 2000 at most | 48 cells across the part, 4 flow-throughs |
+
+A finite-volume run in time takes as many flow-throughs as the lattice's. With a base size, cells
+or a run length of your own the fidelity reads *Custom*. A block mesh or an imported mesh has the
+cells it was given, so it has none. (STAR-CCM+: base size and stopping criteria; Fluent: mesh sizing
+and number of iterations.)
+
+**What it costs** stands beside the fidelity: the cells, the time and the device, such as "about
+54 k cells, 2 to 16 min on the CPU". The span is for a steady run that stops when its answer has
+settled: from the first iteration at which that can be told to the most it may take. The mouse on
+it shows the memory, the time of an iteration and what ends the run. The speed is a rough figure
+until a run on your computer has measured it. When a run could use the graphics card but stays on
+the CPU, it says why: some models, such as the γ transition model, do not run there yet.
+
+**While it runs** the box shows the drag so far. A finite-volume run without an up-to-date mesh
+makes one first, and the box says how far that has come. **Stop** works then too. The mesh stays in
+memory, so the next run of the same mesh starts at once.
+
+**The answer** is there when the run ends: the drag coefficient and the drag force, and whether
+to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth of the run"). Each
+report also has its latest value after its name in the tree. Click the numbers for the **Report
+values** table, whose *At the end of the run* column says the same for every report. After a Draft,
+**Run at Standard** runs the same case with cells half the size, and says what that costs. When you
+change the set-up after a run, the box says that its numbers are from before the change. When a run
+fails, the box says why, with a button for the change to try when there is one.
+
+**Run after a run.** After a run you stopped, **Run** goes on where it stopped. After one that ended by
+itself Studio asks what you want: the same case at the next fidelity, more iterations, or to start
+over.
+
 ### The simulation tree
 
 Every object of a case is a node in the tree, and you right-click a folder or a node for what
@@ -84,7 +130,7 @@ you can do with it:
 
 | Right-click | What you get |
 |---|---|
-| **Parts** (under Geometry) | Import an STL part, or add parts: a box, sphere or cylinder, an STL, 3MF or STEP file, or a parametric [SolidCraft](parts.md) design. A part's panel sets its sizes or design parameters, its file's unit (m, cm, mm, µm, in, ft; also for the case's one STL part in a case of the setup tree made from the wind tunnel) and where it sits, and lists its named surfaces, and sets its **Feature angle** (automatic 30°: the angle between neighbouring triangles above which an edge is a sharp edge; pick the part to see these feature curves in the Geometry view; `part.feature_curves` lists them). Under a part, the **Surfaces** folder lists each surface; right-click one: **Rename** (F2), **Split by angle…** (cut where neighbouring triangles bend by more than an angle, 89° to start with, or the part's feature angle; **Preview** counts the surfaces it would make), **Split apart** (one surface for each piece that touches no other) and **Combine with**. These are kept on the part and replayed when its file is imported again; boundaries, bodies and reports on a surface follow (`part.surface.rename`, `part.surface.split`, `part.surface.combine`). Where it sits: scaled, then turned about X, then Y, then Z, then moved along X, Y and Z, as the panel says; **Turn about** picks the part's centre (what a new part takes: it turns in place) or the origin of its file or shape (what a part saved before keeps), and **90° about X**, **Y** or **Z** turns it a quarter through that point after the turns it has. The case's one STL part has the same placement, also in a case of the setup tree made from the wind tunnel: placed, it becomes a part of its own. A lifeboat's hull stays where its file puts it, as its body's mass properties are given in the file's coordinates. On a part: vary one of its values in a parameter study |
+| **Parts** (under Geometry) | Import part (STL, 3MF or STEP files), or add parts: a box, sphere or cylinder, an STL, 3MF or STEP file, or a parametric [SolidCraft](parts.md) design. A part's panel sets its sizes or design parameters, its file's unit (m, cm, mm, µm, in, ft; also for the case's one STL part in a case of the setup tree made from the wind tunnel) and where it sits, and lists its named surfaces, and sets its **Feature angle** (automatic 30°: the angle between neighbouring triangles above which an edge is a sharp edge; pick the part to see these feature curves in the Geometry view; `part.feature_curves` lists them). Under a part, the **Surfaces** folder lists each surface; right-click one: **Rename** (F2), **Split by angle…** (cut where neighbouring triangles bend by more than an angle, 89° to start with, or the part's feature angle; **Preview** counts the surfaces it would make), **Split apart** (one surface for each piece that touches no other) and **Combine with**. These are kept on the part and replayed when its file is imported again; boundaries, bodies and reports on a surface follow (`part.surface.rename`, `part.surface.split`, `part.surface.combine`). Where it sits: scaled, then turned about X, then Y, then Z, then moved along X, Y and Z, as the panel says; **Turn about** picks the part's centre (what a new part takes: it turns in place) or the origin of its file or shape (what a part saved before keeps), and **90° about X**, **Y** or **Z** turns it a quarter through that point after the turns it has. The case's one STL part has the same placement, also in a case of the setup tree made from the wind tunnel: placed, it becomes a part of its own. A lifeboat's hull stays where its file puts it, as its body's mass properties are given in the file's coordinates. On a part: vary one of its values in a parameter study |
 | **Materials** | New material, or *Add from library…* (right-click the folder: a search over about twenty fluids with their temperature and source, the built-in materials and your own; *Save to library* on a material keeps it for later cases, in `materials.json` in your config folder). Its panel sets the density and viscosity (or a non-Newtonian law); with heat in the physics, a *Method* per property (constant, Sutherland's law, polynomial in T, table in T) makes it follow the temperature. The wind tunnel's fluid is its physics' material: change it and both solvers, the Reynolds number and the report follow |
 | **Physics** | New physics. Its panel picks the material (one fluid, or a liquid and a gas with a free surface) and the models: steady or transient, turbulence, gravity and initial conditions (a uniform velocity, *From the inlets*, *Expressions of x, y, z* or calm water, with an initial pressure and turbulence; see [Initial conditions](#initial-conditions); a region's panel gives it a start of its own). A lattice Boltzmann run takes the material and the start of the flow from here; its own settings (collision model, cells) are on the lattice mesh and the solver |
 | **Regions** | Right-click Regions > **New region** (the first region's physics, an automatic domain, its six sides one no-slip wall boundary, *Domain sides*, to change or split), or **Assign parts to a region…**. Right-click a part under Geometry > Parts > **Assign to region…**: tick the parts, pick an existing region or name a new one, and get one boundary for each surface (named after the part and the surface) or one for all; the surfaces leave the boundaries they were in and keep their conditions (else they are no-slip walls), in one undo step. The solvers run the first region only, so far. A region's panel picks the physics, lists its parts and sets the domain: the free length from the parts towards each side (−X, +X, −Y, +Y, −Z, +Z) in part lengths (the largest size of the parts' box; a length typed, `3 m`, is converted to them) or metres, and *Ground at the part's lowest point* (the wind tunnel of New case offers it too: tick it for a car or a building that stands on the ground, leave it off for a ball or a wing that floats in the tunnel; the panel says so when the floor is far from the part). Until you set it the domain is automatic: the finite-volume mesh takes 2 part lengths towards −X, 6 towards +X and 2 to the other sides, the lattice Boltzmann tunnel 2 frontal sizes towards −X, 5 towards +X and 1.5 to the other sides. *Ground* on an automatic domain moves only its floor to the part: the other sides stay each solver's own. A domain you set is both solvers' |
@@ -779,9 +825,10 @@ advisor is rule-based and runs locally, with no AI service.
 Advice never blocks a run. When you deviate on purpose, accept the deviation with your reason;
 it is kept in the case file (`[[accepted]]`) and shown as accepted; only advice that is firing can
 be accepted, at the node it fires at. The **validity ladder**
-under the tree's "Next" box shows where the case stands: *Cannot run*, *Against best
-practice*, *Ready to run*, *Valid simulation* (the run converged and its checks pass) and
-*Verified* (a grid study gives the uncertainty). Open it with Tools > Best practice…; agents
+in the box above the tree shows where the case stands: *Cannot run*, *Against best
+practice*, *Ready to run* (*Rough answer* once a Draft has run), *Valid simulation* (the run
+converged and its checks pass) and *Verified* (a grid study gives the uncertainty). Open it with
+Tools > Best practice…; agents
 use `advice.list`, `advice.rules`, `advice.accept` and `advice.revoke`. The rules live in
 `advisor/` (fluidcraft-advisor).
 
@@ -1227,7 +1274,7 @@ of the window with **Open results** (the case's plots; for a job, its saved stat
 log** (what the run wrote; for a job, the job queue with why it ended). When Studio is not the
 window in front, its taskbar button asks for attention too, so a long run that ends while you
 work in another program is not missed. A run you stop yourself, or a job you cancel, gives no
-notice.
+notice, and a run's notice goes when the next run starts.
 
 Each row of **Tools > Jobs** has **Show log** (the job's output in a window: its notes, the
 iteration table and how it ended, kept as the job runs), **Run again** (the same case and
@@ -1811,8 +1858,9 @@ runs, Generate mesh and the mesh scene show the same cells and the same surface 
 shows the stage the mesher is at (planning, reading a mesh file, refining, snapping, adding prism
 layers, checking) and how far it has got ("Meshing Auto: snapping 60 %"), with **Cancel**,
 which stops it within about a second: nothing is kept and the case does not change. A run that
-needs the same mesh waits for it instead of meshing twice. The automated mesher stops with an
-error rather than make more than 20 million cells (the **Cell limit** row of the mesh's panel; in
+needs the same mesh waits for it instead of meshing twice. The mesh a run made stays in memory: the
+next run of the same settings starts on it, and the mesh scene shows it. The automated mesher stops
+with an error rather than make more than 20 million cells (the **Cell limit** row of the mesh's panel; in
 the warning colour when the cells planned come near it, and `mesh.plan` gives `planned_cells`,
 `cell_limit` and `cell_limit_text`); a larger base size or larger refinement sizes keep a mesh
 under it. Agents call `mesh.make` with `wait_s`: the answer comes after at most that many

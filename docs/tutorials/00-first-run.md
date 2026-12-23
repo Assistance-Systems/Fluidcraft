@@ -13,8 +13,9 @@ AI agent. The example is a ball in a 10 m/s wind.
    `Documents\FluidCraft examples`, so your changes never touch the original.
 
 **You should see** the ball in its wind tunnel. Choose **Model** from the **Workspace** button
-to see the tree with properties underneath. Above the tree, a box says what to do **Next**, with a
-row of dots, the validity ladder. It shows where the case stands, from *Cannot run* to *Verified*.
+to see the tree with properties underneath. The box above the tree says "Ready: press Run.", how
+accurate the run will be (**Fidelity**) and about how long it takes. The row of dots in it, the
+validity ladder, shows where the case stands, from *Cannot run* to *Verified*.
 
 ## 2. Press Run
 
@@ -23,8 +24,9 @@ read it: it says how many cells the grid has, how much memory it needs, whether 
 GPU or the CPU and about how long it takes, and warns if something is off. Press **Run** in it
 to go on.
 
-While it runs, the picture updates, the track under the views shows how far the run is, and the
-status bar shows its speed. **Stop** ends it early; you do not need to.
+While it runs, the picture updates and the box above the tree shows the drag so far. The track
+under the views shows how far the run is, and the status bar its speed and the time left. **Stop**
+ends it early; you do not need to, and **Run** goes on from where it stopped.
 
 ## 3. Look at the flow
 
@@ -42,10 +44,14 @@ While the case runs the scenes update, and when it ends they show the last resul
 
 ## 4. Read the drag
 
-In the tree, open the **Reports** folder. The example has **Drag force** and
-**Drag coefficient** there. Double-click the **Reports** folder: the **Report values** tab shows
-each report's latest value, and its mean, minimum and maximum over the last quarter of the run.
-The plot **Drag coefficient monitor** under **Plots** shows how the drag settled during the run.
+The box above the tree has it: the drag coefficient and the force in newtons, and a line that says
+whether they have settled. The wake of a ball swings, and so does its drag, so expect "It swings"
+or "Not settled" here.
+
+For more, open the **Reports** folder in the tree, where each report has its value after its name.
+Double-click the folder: the **Report values** tab shows each report's latest value, how it stood at
+the end of the run, and its mean, minimum and maximum over the last quarter of the run. The plot
+**Drag coefficient monitor** under **Plots** shows how the drag settled during the run.
 
 Read the number as a first look. This is a coarse grid, and turbulent lattice Boltzmann flow is
 not validated yet (see [VALIDATION.md](../../VALIDATION.md)); the advisor says so when it
@@ -54,12 +60,13 @@ a difference.
 
 ## 5. Change the fidelity and run again
 
-Open the **Solve** tab of the ribbon. **Fidelity** trades run time for accuracy: **Draft** is a
-rough answer in minutes, **Standard** a usable answer on a medium grid, and **Final** a fine
-grid and a longer run, for numbers you hand over. Hover a choice to see the cells across the
-part and the flow-throughs it sets. Pick another one, and press **Run** again: the **Before you
-run** numbers change with it, and so does the drag. Comparing the two tells you how much the grid
-matters, which is the first thing to learn in CFD.
+**Fidelity**, in the box above the tree and on the **Solve** tab, trades run time for accuracy:
+**Draft** is a rough answer in minutes, **Standard** a usable answer on a medium grid, and **Final**
+a fine grid and a longer run, for numbers you hand over. The list says what each one costs on your
+computer; hover a choice to see the cells across the part and the flow-throughs it sets. Pick
+another one, and press **Run** again: the **Before you run** numbers change with it, and so does the
+drag. Comparing the two tells you how much the grid matters, which is the first thing to learn in
+CFD.
 
 ## 6. What the advisor colours mean
 
@@ -72,13 +79,14 @@ above the tree:
 | Red | **Cannot run** | something must be fixed first |
 | Orange | **Against best practice** | it runs, but the result may not be trustworthy |
 | Blue | **Ready to run** | the setup follows best practice |
+| Blue | **Rough answer** | a Draft has run: run at Standard for a result to use |
 | Green | **Valid simulation**, **Verified** | the run converged and its checks pass; a grid study gives the uncertainty |
 
-The text after **Next:** says the one thing to do now. Click the ladder to open **Best
-practice**, which lists each piece of advice with the reason and its source, and often a button
-that fixes it. If you disagree on purpose, you can accept the deviation and give a reason. The dots on
-the ribbon tabs and tree nodes use the same colours: red for an error, orange for a warning,
-green when there is neither.
+The text after **Next:** in the box says the one thing to do now, when something needs doing.
+Click the ladder to open **Best practice**, which lists each piece of advice with the reason and its
+source, and often a button that fixes it. If you disagree on purpose, you can accept the deviation
+and give a reason. The dots on the ribbon tabs and tree nodes use the same colours: red for an
+error, orange for a warning, green when there is neither.
 
 ## Where next
 

@@ -9,6 +9,30 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+From a part to an answer in fewer steps, on the finite-volume solver that Studio's new cases use.
+
+### Added
+- **Fidelity sizes finite-volume runs too.** Draft, Standard and Final set the cell sizes of an automated mesh and when a steady run stops: when the drag stays within 1, 0.5 or 0.2 % over 100 iterations, after 500 iterations at most for a Draft. Before, the choice was there for the lattice only, and a steady run went on to 2000 iterations unless its residuals fell below 1e-5. A new wind tunnel starts at Draft. A mesh with a base size of your own reads *Custom* and keeps it. (STAR-CCM+: base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
+- **What a finite-volume run costs, before you press Run.** Cells, memory, time and device stand beside the fidelity, in the list of fidelities and in *Before you run*: "about 73 k cells, 45 s to 2 min on the CPU". The time runs from the first iteration at which the answer can have settled to the most it may take, on the speed of earlier runs on your computer. When a run stays on the CPU although its mesh is large enough for the graphics card, it says why.
+- **The answer above the simulation tree.** The box shows the drag so far while a run goes, and when it ends the drag coefficient, the force and whether they have settled ("Settled: it moved by 0.2 % over the last fifth of the run"). After a Draft it offers **Run at Standard**, with what that costs. Each report has its value after its name in the tree, and *Report values* has a column that says how each stood at the end of the run. A change to the set-up after a run is told there too, and why a run failed.
+- **A run says how far its mesh has come**, and **Stop** works while the mesh is made. The mesh stays in memory, so the next run of the same mesh starts at once.
+- **New case takes 3MF and STEP files as well as STL**, and shows how large the part becomes in the unit you pick before the case is made. A part that cannot be read is told there.
+- Agents: `run.preflight` and `case.level` give the cost of a finite-volume run (`estimate`, `levels`, `time`), `run.status` gives `meshing` and `answer`, reports give `trend` and `moves`, and `template.apply` and `geometry.import` take 3MF and STEP files.
+
+### Changed
+- **Run after a finished run asks what you want**: the same case at the next fidelity, more iterations, or to start over. Before, it gave an error about the stopping criterion.
+- **The cells a mesh will have are estimated from the mesher's own grid**: within 30 % on the six parts measured, at Draft and Standard. On a slender part the old estimate was seven times too low.
+- The advice after a run agrees with its answer. A Draft that has settled is sent on to Standard and not told off for its residuals, a small side force that still moves does not hold back a settled drag, and a run you stop during its start-up is not judged at all.
+- A run that has ended by itself reads "iteration 250", not "250 / 500 (50 %)", and has the number of its result folder everywhere in Studio.
+- Text fields, lists and buttons have an edge in light mode, where a field was white on white.
+- **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
+
+### Fixed
+- The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
+- A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
+- **Generate mesh** right after **Cancel** makes the mesh. It joined the one that was being cancelled, and ended with it.
+- "Run failed" no longer stands in the corner of the window while the next run goes.
+
 ## [0.13.0] – 2026-12-22
 
 ### Available in this alpha

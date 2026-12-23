@@ -141,21 +141,25 @@ or, with your own part:
 
 A good session goes like this:
 
-1. **Set up.** The agent imports the part (`geometry_import`), sets the speed and the fluid
-   (`case_set`), and reads the case back (`case_get`): the Reynolds number, the Mach number, the
-   grid size and the memory it will need.
+1. **Set up.** The agent imports the part (`geometry_import`: an STL, 3MF or STEP file), sets the
+   speed and the fluid (`case_set`), and reads the case back (`case_get`): the Reynolds number, the
+   Mach number, the grid size and the memory it will need.
 2. **Check.** It asks the advisor (`advice_list`). The advisor answers with where the case
    stands on the validity ladder, the next step, and each piece of advice with its reason, its
    source and a fix as a command.
 3. **Fix or ask.** The agent applies the fixes it agrees with and asks you about the rest. A
    deliberate deviation is accepted with a reason (`advice_accept`), which the case and its
    reports keep.
-4. **Run.** It starts the run (`run_start`) and waits for it (`run_status {wait_s: 50,
-   until_end: true}`, again while the run is still going). The run goes on in the background; you
-   can watch it in Studio.
-5. **Read and judge.** It reads the forces (`report_get`), looks at the drag plot and a section
-   of the flow as pictures (`plot_render`, `scene_render`), and asks the advisor again: after a
-   run it also checks the residuals, whether the forces have settled and, on walls, y⁺.
+4. **Run.** It asks what the run will cost (`run_preflight`: the cells, the memory, the device and
+   the time, at each fidelity) and picks one (`case_level`). It starts the run (`run_start`) and
+   waits for it (`run_status {wait_s: 50, until_end: true}`, again while the run is still going).
+   The run goes on in the background; you can watch it in Studio. While a finite-volume run makes
+   its mesh, `meshing` in the status says how far that is.
+5. **Read and judge.** The status of a finished run has its `answer`: the drag coefficient, the
+   force, and a line that says whether they have settled. The agent reads the other reports
+   (`report_get`, each with its `trend`: settled, swings or changing), looks at the drag plot and a
+   section of the flow as pictures (`plot_render`, `scene_render`), and asks the advisor again:
+   after a run it also checks the residuals, whether the forces have settled and, on walls, y⁺.
 6. **Explain.** It tells you the result, where the case stands on the ladder, and what
    FluidCraft has and has not validated for this kind of flow ([VALIDATION.md](../VALIDATION.md)).
    An agent in a client such as Claude Desktop cannot read that file, so the server's instructions
@@ -239,6 +243,7 @@ The advisor places every case on a ladder:
 | Cannot run | something must be fixed before the case can run |
 | Against best practice | the case runs, but the result may not be trustworthy where it goes against best practice |
 | Ready to run | the setup follows best practice; the run will show whether the result does too |
+| Rough answer | the setup follows best practice, and its Draft run gave a rough answer on a coarse mesh (`stage` is `ready_to_run` still) |
 | Valid simulation | the run converged and its checks pass: the result is a valid simulation of this setup |
 | Verified | valid, and a grid study gives the numerical uncertainty of the results |
 
@@ -259,9 +264,11 @@ more cells (`case_level`) make the grid nearer the flow but not yet a number to 
 checks of a finished run (residuals, settled forces, wall y+) belong to the setup that made it:
 new stopping criteria, more flow-throughs and `run_more` keep them, a change of the physics, mesh,
 solver, reports or flow takes them away (`run_checked` is then false) and the next step says that
-the case changed since the run and to run it again. A force or moment about zero, such as the lift
-of a symmetric body, is judged for settling against the largest force or moment of its kind in
-the case, not against its own mean.
+the case changed since the run and to run it again. A run you stop during its start-up is not judged
+either: `run_checked` is false until `run_more` has taken it further. The start-up is the first 300
+iterations of a steady run, and the first flow-through (at least 100 time steps) of a run in time.
+A force or moment about zero, such as the lift of a symmetric body, is judged for settling against
+the largest force or moment of its kind in the case, not against its own mean.
 
 The same advisor runs in Studio: the box above the simulation tree shows the next step and the
 ladder, and the nodes the advice is about get a yellow or red dot in the tree. An agent and a
