@@ -730,21 +730,20 @@ mod tests {
                 prism_layers: SurfaceLayers::Same,
             })
             .collect();
-        let mut rows: Vec<(String, Box<dyn FnMut(&mut egui::Ui) + '_>)> = vec![(
-            "the mesh".into(),
-            Box::new(|ui| {
-                value_rows(ui, "Automated mesh", &plan, &fx, &mut true, &mut vec![], &mut vec![]);
-                zones_row(ui, &zones, &plan);
-                controls_row(ui, &controls);
-            }),
-        )];
-        rows.extend(zones.iter().map(|z| (z.name.clone(), Box::new(|ui: &mut egui::Ui| zone_rows(ui, "Automated mesh", z, &plan, &mut vec![])) as Box<dyn FnMut(&mut egui::Ui)>)));
-        rows.extend(
-            controls.iter().map(|c| (c.name.clone(), Box::new(|ui: &mut egui::Ui| control_rows(ui, "Automated mesh", c, &plan, &mut vec![])) as Box<dyn FnMut(&mut egui::Ui)>)),
-        );
-        for (what, mut draw) in rows {
+        let fits = |what: &str, draw: &mut dyn FnMut(&mut egui::Ui)| {
             let past = crate::app::past_the_edge(|ui| crate::app::grid(ui, &mut *draw));
             assert!(past.is_empty(), "{what}: cut off in a narrow panel: {past:#?}");
+        };
+        fits("the mesh", &mut |ui| {
+            value_rows(ui, "Automated mesh", &plan, &fx, &mut true, &mut vec![], &mut vec![]);
+            zones_row(ui, &zones, &plan);
+            controls_row(ui, &controls);
+        });
+        for z in &zones {
+            fits(&z.name, &mut |ui| zone_rows(ui, "Automated mesh", z, &plan, &mut vec![]));
+        }
+        for c in &controls {
+            fits(&c.name, &mut |ui| control_rows(ui, "Automated mesh", c, &plan, &mut vec![]));
         }
         assert_eq!(binding_field("surface_size", true), "controls.surface_size.percent_of_base");
         assert_eq!(binding_field("y_plus", false), "controls.y_plus");
