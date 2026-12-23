@@ -59,6 +59,15 @@ fn finite(x: real) -> bool { return abs(x) < BIG; }
 fn bc_kind(f: u32) -> u32 { return u32(ic[2u * fpat[f - p.ni]]); }
 fn bc_grad(f: u32) -> real { return ic[2u * fpat[f - p.ni] + 1u]; }
 
+// whether the inner face with interpolation weight w lies between a crushed cell and a much larger one (ops::lopsided)
+fn lopsided(w: real) -> bool { return w < real(0.05) || w > real(0.95); }
+
+// the weight of the owner's gradient in a non-orthogonal correction (ops::way_weight)
+fn way_weight(w: real) -> real {
+    if (lopsided(w)) { return real(1) - w; }
+    return w;
+}
+
 // the cap of the non-orthogonal correction on a poor mesh (ops::limited)
 fn limited(corr: real, orth: real, poor: bool) -> real {
     if (!poor) { return corr; }
@@ -487,7 +496,7 @@ fn k_lap_int(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     if (p.i0 != 0u) {
         let r = ss / ds;
         let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
-        let w = wt[f];
+        let w = way_weight(wt[f]);
         let gp = gr_at(po);
         let gn = gr_at(q);
         let gf = V(w * gp.x + (real(1) - w) * gn.x, w * gp.y + (real(1) - w) * gn.y, w * gp.z + (real(1) - w) * gn.z);
@@ -531,9 +540,10 @@ fn k_lap_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     oe[f] = src;
 }
 
-// the face fluxes of a Laplacian term (ops::laplacian_flux), all faces; thread f is face f.  ia phi,
-// ib boundary values, ic conditions, id gamma, ie gradient (p.i0 = 1), p.i1 = 1 on a poor mesh; oa
-// the flux, positive out of the owner.
+// the face fluxes of a Laplacian term (ops::laplacian_flux_after), all faces; thread f is face f.  ia phi,
+// ib boundary values, ic conditions, id gamma, ie gradient (p.i0 = 1), p.i1 = 1 on a poor mesh; ig the
+// cell values the matrix was made with (phi itself where nothing was solved); oa the flux, positive out
+// of the owner.
 @compute @workgroup_size(256)
 fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -551,11 +561,11 @@ fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
         if (p.i0 != 0u) {
             let r = ss / ds;
             let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
-            let w = wt[f];
+            let w = way_weight(wt[f]);
             let gp = gr_at(po);
             let gn = gr_at(q);
             let gf = V(w * gp.x + (real(1) - w) * gn.x, w * gp.y + (real(1) - w) * gn.y, w * gp.z + (real(1) - w) * gn.z);
-            fl = fl + limited(id[f] * dotv(k, gf), fl, p.i1 != 0u);
+            fl = fl + limited(id[f] * dotv(k, gf), coef * (ig[q] - ig[po]), p.i1 != 0u);
         }
     } else {
         let kind = bc_kind(f);
@@ -567,7 +577,7 @@ fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
             if (p.i0 != 0u) {
                 let r = ss / ds;
                 let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
-                fl = fl + limited(id[f] * dotv(k, gr_at(po)), fl, p.i1 != 0u);
+                fl = fl + limited(id[f] * dotv(k, gr_at(po)), coef * (ib[f - p.ni] - ig[po]), p.i1 != 0u);
             }
         } else if (kind == K_GRAD) {
             fl = id[f] * bc_grad(f) * sqrt(ss);
@@ -874,6 +884,21 @@ fn k_ddt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) n
     ob[c] = ob[c] + s;
 }
 
+// k_ddt, with what it adds to the diagonal added to oc too: the coefficients without the sinks (k_tame_rows).
+@compute @workgroup_size(256)
+fn k_ddt_own(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let k = sc[0] * vol[c] / sc[1];
+    var s = sc[3] * k * ia[c];
+    if (sc[5] != real(0)) {
+        s = s - sc[4] * k * ib[c];
+    }
+    oa[c] = oa[c] + sc[2] * k;
+    ob[c] = ob[c] + s;
+    oc[c] = oc[c] + sc[2] * k;
+}
+
 // zero the array oa (p.n entries): a compute kernel instead of a buffer clear, which is slow on
 // some D3D12-backed drivers (measured: most of a step's non-solver time on dzn).
 @compute @workgroup_size(256)
@@ -911,4 +936,21 @@ fn k_relax(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
     let d = max(abs(d0), off) / sc[0];
     ob[c] = ob[c] + (d - d0) * ic[c];
     oa[c] = d;
+}
+
+// the rows whose diagonal is over sc[0] times the one without their sinks count less in the solve (LduMatrix::tame_rows): scaled
+// down by the square of how far over it is, at most by 10^30 for the range of 32-bit numbers.
+// ia the diagonal without the sinks; oa diagonal, ob source, oc what the row is scaled by (k_ke_blend_faces does its couplings).
+@compute @workgroup_size(256)
+fn k_tame_rows(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let over = abs(oa[c]) / (sc[0] * abs(ia[c]));
+    oc[c] = real(1);
+    if (over > real(1) && finite(over)) {
+        let o = min(over, real(1e15));
+        oc[c] = real(1) / (o * o);
+        oa[c] = oa[c] * oc[c];
+        ob[c] = ob[c] * oc[c];
+    }
 }

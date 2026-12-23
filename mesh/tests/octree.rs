@@ -465,6 +465,9 @@ fn the_cell_limit_says_what_to_do() {
     s.cells_per_cube = 2300.0;
     let e = generate(&s).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(e.contains("more than 2.3 million cells, the mesher's limit"), "{e}");
+    // a part of a kilometre with cells of a millimetre: told at once, before the cubes are made
+    let e = generate(&OctreeSpec::new([0.0; 3], [1000.0; 3], 1e-3)).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.contains("more than 20 million cells, the mesher's limit"), "{e}");
 }
 
 // Count the exposed coarse owners independently on the legacy mesh. Pure

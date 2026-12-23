@@ -7,6 +7,7 @@
 use crate::preflight::{OK, WARN};
 use eframe::egui;
 use fluidcraft::case::{Case, MeshState};
+use fluidcraft_api::guard;
 use fluidcraft_api::mesh::MeshStatus;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -168,7 +169,11 @@ impl MeshStatuses {
                     self.job = None;
                 }
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => self.job = None,
+                Err(TryRecvError::Disconnected) => {
+                    // the check met a fault: not again until something changes
+                    self.sig = Some(*sig);
+                    self.job = None;
+                }
             }
         }
         if self.looked.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
@@ -182,9 +187,13 @@ impl MeshStatuses {
         let (tx, rx) = channel();
         let (case, file, ctx) = (case.clone(), case_file.map(Path::to_path_buf), ctx.clone());
         let spawned = std::thread::Builder::new().name("mesh status".into()).spawn(move || {
-            let part_box = fluidcraft_api::mesh::part_box_of(&case);
-            let all = case.meshes.iter().filter_map(|m| fluidcraft_api::mesh::status(&case, file.as_deref(), part_box, &m.name).ok().map(|s| (m.name.clone(), s))).collect();
-            let _ = tx.send(all);
+            let all = guard::caught(|| {
+                let part_box = fluidcraft_api::mesh::part_box_of(&case);
+                case.meshes.iter().filter_map(|m| fluidcraft_api::mesh::status(&case, file.as_deref(), part_box, &m.name).ok().map(|s| (m.name.clone(), s))).collect()
+            });
+            if let Ok(all) = all {
+                let _ = tx.send(all);
+            }
             ctx.request_repaint();
         });
         if spawned.is_ok() {

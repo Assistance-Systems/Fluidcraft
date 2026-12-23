@@ -86,7 +86,7 @@ use crate::ops::{Convection, TimeScheme};
 use crate::simple::Simple;
 use crate::solve::{Controls, SolveInfo};
 use crate::turbulence::wall::B;
-use crate::turbulence::{Turbulence, WallTreatment, KAPPA};
+use crate::turbulence::{Turbulence, WallTreatment, KAPPA, ROW_LIMIT};
 
 /// The mathematical functions the kernels need, per precision: `rexp`, `rlog`, `rtanh` and the stopping
 /// tolerance of the Newton iteration of the wall law, `SPALD_TOL`. 32-bit shaders use the builtins. A
@@ -228,6 +228,8 @@ pub struct GpuTurbulence {
     pub wall_u_t: GpuArray,
     /// 1 on the faces of wall patches, 0 on the others (one number per boundary face).
     pub wall_mask: GpuArray,
+    /// 1 on the wall faces that say what the turbulence of their cell is ([`WallFace::governs`](crate::turbulence::WallFace::governs)), 0 on the others.
+    governs: GpuArray,
     /// The controls of the linear solves of k and ω (the CPU's: a tenth of the initial residual, at most
     /// 200 iterations).
     pub controls: Controls,
@@ -377,6 +379,7 @@ impl GpuTurbulence {
         let s2 = dev.cell_scalar("strain-squared")?;
         let boundary = |label: &str| GpuArray::new(&ctx, prec, label, nb, 1);
         let wall_mask = boundary("wall-mask")?;
+        let governs = boundary("wall-governs")?;
         let wall_u_tau = boundary("wall-u-tau")?;
         let wall_y_plus = boundary("wall-y-plus")?;
         let wall_nu = boundary("wall-nu")?;
@@ -389,6 +392,9 @@ impl GpuTurbulence {
         let omega_matrix = dev.matrix()?;
         // the source of the plain (upwind, no non-orthogonal part) matrix the linearisation of the explicit parts compares with
         let plain = dev.cell_scalar("plain-source")?;
+        // the coefficients of the equation being made without its sinks, and what its rows are scaled by (`tame_rows`)
+        let own = dev.cell_scalar("own-coefficients")?;
+        let share = dev.cell_scalar("row-shares")?;
         let gam_k = dev.cell_scalar("gamma-k")?;
         let gam_w = dev.cell_scalar("gamma-omega")?;
         let gam_kf = dev.face_scalar("gamma-k-face")?;
@@ -420,6 +426,7 @@ impl GpuTurbulence {
             wall_nu,
             wall_u_t,
             wall_mask,
+            governs,
             controls: crate::turbulence::TRANSPORT_CONTROLS,
             residuals: [0.0; 2],
             solves: [None; 2],
@@ -538,7 +545,7 @@ impl GpuTurbulence {
                 dev.op(
                     "k_t_nw_cell",
                     &[Cst, Cfc],
-                    &[(Ia, &tb.wall_mask.buf), (Ib, &nw_omega_face.buf), (Ic, &nw_weight_face.buf), (Id, &nw_prod_face.buf), (Oa, &held.buf), (Ob, &tb.omega.cells.buf), (Oc, &nw_weight.buf), (Od, &nw_prod.buf)],
+                    &[(Ia, &tb.governs.buf), (Ib, &nw_omega_face.buf), (Ic, &nw_weight_face.buf), (Id, &nw_prod_face.buf), (Oa, &held.buf), (Ob, &tb.omega.cells.buf), (Oc, &nw_weight.buf), (Od, &nw_prod.buf)],
                     &[],
                     &[],
                     n,
@@ -628,10 +635,13 @@ impl GpuTurbulence {
             dev.convection(plan, &tb.k_matrix, flux, &tb.k, scheme, Some(&tb.grad_k))?;
             dev.laplacian(plan, &tb.k_matrix, &gam_kf, &tb.k, Some(&tb.grad_k))?;
             dev.plain_boundary_source(plan, &plain, flux, &gam_kf, &tb.k)?;
-            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf)], &[], &[], n))?;
+            step(
+                plan,
+                dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf), (Oc, &own.buf)], &[], &[], n),
+            )?;
             // the time term comes after the linearisation of the explicit parts (`solve_transport`)
             if transient {
-                ddts.push(dev.ddt(plan, &tb.k_matrix, &tb.k)?);
+                ddts.push(dev.ddt_own(plan, &tb.k_matrix, &tb.k, &own)?);
             }
             match &tb.des {
                 Some(d) => step(
@@ -641,15 +651,26 @@ impl GpuTurbulence {
                 None => step(plan, dev.op("k_t_srck", &[Vol], &[(Ia, &prod.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.k_matrix.diag.buf), (Ob, &tb.k_matrix.source.buf)], &[], &[], n))?,
             }
             let relax_k = dev.relax(plan, &tb.k_matrix, &tb.k.cells, tb.alpha)?;
+            dev.tame_rows(plan, &tb.k_matrix, &own, &share, ROW_LIMIT)?;
 
             // ω: the same, with the held cells frozen
             dev.zero_matrix(plan, &tb.omega_matrix);
             dev.convection(plan, &tb.omega_matrix, flux, &tb.omega, scheme, Some(&tb.grad_omega))?;
             dev.laplacian(plan, &tb.omega_matrix, &gam_wf, &tb.omega, Some(&tb.grad_omega))?;
             dev.plain_boundary_source(plan, &plain, flux, &gam_wf, &tb.omega)?;
-            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.source.buf), (Ob, &tb.omega_matrix.diag.buf)], &[], &[], n))?;
+            step(
+                plan,
+                dev.op(
+                    "k_t_loss",
+                    &[],
+                    &[(Ia, &plain.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.source.buf), (Ob, &tb.omega_matrix.diag.buf), (Oc, &own.buf)],
+                    &[],
+                    &[],
+                    n,
+                ),
+            )?;
             if transient {
-                ddts.push(dev.ddt(plan, &tb.omega_matrix, &tb.omega)?);
+                ddts.push(dev.ddt_own(plan, &tb.omega_matrix, &tb.omega, &own)?);
             }
             step(
                 plan,
@@ -663,6 +684,7 @@ impl GpuTurbulence {
                 ),
             )?;
             let relax_w = dev.relax(plan, &tb.omega_matrix, &tb.omega.cells, tb.alpha)?;
+            dev.tame_rows(plan, &tb.omega_matrix, &own, &share, ROW_LIMIT)?;
             step(
                 plan,
                 dev.op(
@@ -862,6 +884,7 @@ impl GpuTurbulence {
         }
         let nb = self.wall_mask.len;
         let mut mask = vec![0.0; nb];
+        let mut governs = vec![0.0; nb];
         let mut u_tau = vec![0.0; nb];
         let mut y_plus = vec![0.0; nb];
         let mut nu_w = vec![self.nu; nb];
@@ -870,6 +893,7 @@ impl GpuTurbulence {
         for (i, w) in t.wall.faces.iter().enumerate() {
             let b = w.face - ni;
             mask[b] = 1.0;
+            governs[b] = if w.governs(&t.y) { 1.0 } else { 0.0 };
             u_tau[b] = t.wall.u_tau[i];
             y_plus[b] = t.wall.y_plus[i];
             nu_w[b] = t.wall.nu_w[i];
@@ -880,6 +904,7 @@ impl GpuTurbulence {
             var.nu_mol.upload(&nu_mol)?;
         }
         self.wall_mask.upload(&mask)?;
+        self.governs.upload(&governs)?;
         self.wall_u_tau.upload(&u_tau)?;
         self.wall_y_plus.upload(&y_plus)?;
         self.wall_nu.upload(&nu_w)?;

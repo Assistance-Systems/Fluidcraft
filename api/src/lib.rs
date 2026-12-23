@@ -27,6 +27,7 @@ pub mod histogram;
 pub mod glossary;
 pub mod hardcopy;
 pub mod groups;
+pub mod guard;
 pub mod jobs;
 pub mod journal;
 pub mod labels;

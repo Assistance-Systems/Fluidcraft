@@ -1,7 +1,7 @@
 //! Snapping an octree mesh's stepped wall onto the true surface.
 
 use fluidcraft_mesh::geom::{norm, sub};
-use fluidcraft_mesh::octree::{generate, OctreeSpec, Surface};
+use fluidcraft_mesh::octree::{generate, OctreeSpec, RefinementBox, Surface};
 use fluidcraft_mesh::snap::{closest_on_triangle, snap};
 use fluidcraft_mesh::V3;
 
@@ -171,4 +171,33 @@ fn the_edges_and_corners_of_a_box_get_wall_points_on_them() {
     // along most of each, not a chamfer cut across it
     assert!(on >= 150, "{on} wall points on the edges");
     assert_eq!(corners, 8);
+}
+
+#[test]
+fn a_box_gets_whole_wall_faces_and_all_its_edges_wherever_it_stands_on_the_grid() {
+    // The cells are half as large behind the middle of the box, so where a wall lies between the lines
+    // of the coarse cells and those of the fine ones it has a step there. Until 2026-12-23 both ends of
+    // the step had their place on one point of the wall, and the faces on it came out a five hundredth
+    // of a face wide, with 181 points held back; and a wall half a cell off the lines lost its edges.
+    let (h, fine) = (0.125, 0.0625);
+    for i in 0..16 {
+        let s = h * i as f64 / 16.0;
+        let (lo, hi) = ([-0.53 + 0.3 * s, -0.75 + s, -0.5 + s], [0.61 + 0.3 * s, 0.5 + s, 0.38 + s]);
+        let tris = cuboid(lo, hi);
+        let mut spec = OctreeSpec::new([-2.0; 3], [2.0; 3], 0.5);
+        spec.surfaces.push(Surface { name: "box".into(), triangles: tris.clone(), size: Some(h), remove_inside: true });
+        spec.boxes.push(RefinementBox { min: [0.05, -1.0, -1.0], max: [1.5, 1.0, 1.0], size: fine });
+        let mut m = generate(&spec).unwrap().mesh;
+        let rep = fluidcraft_mesh::snap::snap_features(&mut m, &[("box", &tris)], 3, 10, 40.0, &fluidcraft_mesh::progress::Progress::NONE).unwrap();
+        let q = fluidcraft_mesh::quality::check(&m);
+        let (on, corners) = on_edges(&m, "box", lo, hi);
+        let smallest = m.patch("box").unwrap().faces().map(|f| norm(m.face_areas()[f])).fold(f64::INFINITY, f64::min);
+        println!("{s:.4}: {rep:?}, {on} points on the edges, {corners} corners");
+        println!("  smallest cell {:.3} and wall face {:.3} of a fine one", q.min_volume / fine.powi(3), smallest / fine.powi(2));
+        assert!(q.ok() && q.n_negative_volumes == 0 && q.max_non_orthogonality < 70.0, "{s}: {q}");
+        // a few stay a little off where such a step meets an edge of the box
+        assert!(rep.held_back <= 12 && rep.max_gap < 0.1 * h, "{s}: {rep:?}");
+        assert!(q.min_volume > 0.15 * fine.powi(3) && smallest > 0.05 * fine.powi(2), "{s}: {:e} m3, {smallest:e} m2", q.min_volume);
+        assert!(corners >= 7 && on >= 130, "{s}: {on} points on the edges, {corners} corners");
+    }
 }

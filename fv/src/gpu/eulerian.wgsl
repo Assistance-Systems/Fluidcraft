@@ -903,7 +903,9 @@ fn k_eu_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     od[c] = vx;
     oe[c] = vy;
     og[c] = vz;
-    let ok = finite(id[c]) && finite(ux) && finite(uy) && finite(uz) && finite(vx) && finite(vy) && finite(vz);
+    // numbers, and speeds a flow can have (RUNAWAY^2)
+    let ok = finite(id[c]) && finite(ux) && finite(uy) && finite(uz) && finite(vx) && finite(vy) && finite(vz)
+        && ux * ux + uy * uy + uz * uz < real(1e12) && vx * vx + vy * vy + vz * vz < real(1e12);
     oh[c] = select(real(1), real(0), ok);
 }
 
