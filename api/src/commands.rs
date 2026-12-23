@@ -912,7 +912,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "report.get",
                 true,
-                "The Report values table: every report of the case (forces, moments, coefficients, probes, frontal areas) with its latest value, the mean, minimum and maximum over the last quarter of the run (over its window, *_over_window, for a report with average_over), unit, number of samples, source (run 3, or geometry for reports that need no run), what it did over the last fifth of the run (`trend`: settled, swings or changing; `moves`: by how much, as a share of its mean) and, for coefficients, the reference values used and where each came from. By name under reports, in order under table. Values are in each report's display unit (si_unit says what they are kept in when it differs). From the session's run; with run, from a stored run of results.list; in a case opened again that has not run since, from its newest stored run (from_run says which run was read). Without a run only reports that need no run have values.",
+                "The Report values table: every report of the case (forces, moments, coefficients, probes, frontal areas) with its latest value, the mean, minimum and maximum over the last quarter of the run (over its window, *_over_window, for a report with average_over), unit, number of samples, source (run 3, or geometry for reports that need no run), what it did over the last fifth of the run (`trend`: settled, swings or changing; `moves`: by how much, as a share of its mean, for a temperature of how far it has gone from the one the flow starts at, with `moved`: the same in K) and, for coefficients, the reference values used and where each came from. By name under reports, in order under table. Values are in each report's display unit (si_unit says what they are kept in when it differs). From the session's run; with run, from a stored run of results.list; in a case opened again that has not run since, from its newest stored run (from_run says which run was read). Without a run only reports that need no run have values.",
                 report_get,
             ),
             cmd(
@@ -4238,6 +4238,10 @@ fn report_map(s: &Session, rows: &[crate::report_table::Row]) -> Value {
         if let Some(t) = row.trend {
             v["trend"] = json!(t);
             v["moves"] = json!(row.moves);
+            // (a temperature: also in K)
+            if let Some(k) = row.moved {
+                v["moved"] = json!(k);
+            }
         }
         // added while the run goes: when it gets values
         if let Some(w) = row.pending {

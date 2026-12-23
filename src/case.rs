@@ -1089,6 +1089,8 @@ pub struct ReportContext {
     pub length: f64,
     /// Values of reports that need no run (Frontal area), by report name.
     pub statics: Statics,
+    /// The temperature the flow starts at, K; None without heat ([`Case::start_temperature`]).
+    pub start: Option<f64>,
 }
 
 /// Reports with a value from the geometry one context carries.
@@ -1143,7 +1145,7 @@ impl Statics {
 impl ReportContext {
     /// A context without values of reports that need no run.
     pub fn new(rho: f64, speed: f64, frontal_area: f64, length: f64) -> ReportContext {
-        ReportContext { rho, speed, frontal_area, length, statics: Statics::default() }
+        ReportContext { rho, speed, frontal_area, length, statics: Statics::default(), start: None }
     }
 
     /// This context with the values of the reports that need no run, by name (see
@@ -1151,6 +1153,11 @@ impl ReportContext {
     pub fn with_statics<'a>(mut self, values: impl IntoIterator<Item = (&'a str, f64)>) -> ReportContext {
         self.statics = Statics::of(values);
         self
+    }
+
+    /// This context for a flow that starts at `temperature` (K; None without heat).
+    pub fn starting_at(self, temperature: Option<f64>) -> ReportContext {
+        ReportContext { start: temperature, ..self }
     }
 }
 
@@ -1272,6 +1279,15 @@ impl Report {
 
     pub fn moment(name: &str, axis: [f64; 3], about: [f64; 3]) -> Report {
         Report::new(name, ReportKind::Moment { axis, about })
+    }
+
+    /// How hot the solid `solid` gets: the highest temperature of its cells.
+    pub fn highest_temperature(solid: &str) -> Report {
+        let field = fluidcraft_case::scene::FieldRef::new("Temperature");
+        Report::new(
+            &format!("Highest temperature of {solid}"),
+            ReportKind::Volume { statistic: crate::reports::VolumeStat::Maximum, field, parts: vec![solid.into()], field_unit: "K".into() },
+        )
     }
 
     /// What the solver computes for this report when it is on named surfaces; None on the
@@ -2784,6 +2800,20 @@ impl Case {
     pub fn headline_report(&self) -> Option<&Report> {
         let along = |r: &&Report| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9);
         self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
+    }
+
+    /// The reports of how warm the solids are, each with whether one of its solids makes heat: for a
+    /// chip in the wind that is what the run is made for, and what it found leads with it.
+    pub fn solid_temperatures(&self) -> Vec<(&Report, bool)> {
+        let solids = |r: &Report| r.parts().iter().map(|n| self.setup.solids.by_name(n)).collect::<Option<Vec<_>>>().filter(|v| !v.is_empty());
+        let of = self.reports.iter().filter(|r| matches!(r.kind, ReportKind::Volume { .. }) && r.unit() == "K");
+        of.filter_map(|r| Some((r, solids(r)?.iter().any(|s| s.makes_heat())))).collect()
+    }
+
+    /// The temperature the flow of the case's first region starts at, K; None without heat.
+    pub fn start_temperature(&self) -> Option<f64> {
+        let region = self.setup.regions.get(0)?;
+        Some(self.setup.physics.by_name(&region.physics)?.energy.as_ref()?.initial_temperature)
     }
 
     /// Cells across the part of the active lattice mesh.

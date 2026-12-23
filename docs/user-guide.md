@@ -113,12 +113,14 @@ makes one first, and the box says how far that has come. **Stop** works then too
 memory, so the next run of the same mesh starts at once.
 
 **The answer** is there when the run ends: the drag coefficient and the drag force, and whether
-to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth of the run"). Each
-report also has its latest value after its name in the tree. Click the numbers for the **Report
-values** table, whose *At the end of the run* column says the same for every report. After a Draft,
-**Run at Standard** runs the same case with cells half the size, and says what that costs. When you
-change the set-up after a run, the box says that its numbers are from before the change. When a run
-fails, the box says why, with a button for the change to try when there is one.
+to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth of the run"). For a
+part that makes heat, ask for how hot it gets: right-click it under *Solids* and pick **Report its
+highest temperature**, and that comes first. Each report also has its latest value after its name in
+the tree. Click the numbers for the **Report values** table, whose *At the end of the run* column
+says the same for every report. After a Draft, **Run at Standard** runs the same case with cells half
+the size, and says what that costs. When you change the set-up after a run, the box says that its
+numbers are from before the change. When a run fails, the box says why, with a button for the change
+to try when there is one.
 
 **Run after a run.** After a run you stopped, **Run** goes on where it stopped. After one that ended by
 itself Studio asks what you want: the same case at the next fidelity, more iterations, or to start

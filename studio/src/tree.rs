@@ -967,6 +967,10 @@ fn new_report_menu(ui: &mut egui::Ui, case: &Case, out: &mut Vec<Command>) {
             let kind = ReportKind::Volume { statistic: stat, field: fluidcraft_case::scene::FieldRef::new(field), parts: regions.clone(), field_unit: String::new() };
             edit(ui, stat.label(), Edit::AddReport { report: Report::new(&name, kind) }, out);
         }
+        for s in case.setup.solids.iter().filter(|s| s.part_name().is_some()) {
+            let report = Report::highest_temperature(&s.name);
+            edit(ui, &report.name.clone(), Edit::AddReport { report }, out);
+        }
     })
     .response
     .on_hover_text(VOLUME_HINT);
