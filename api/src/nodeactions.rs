@@ -1236,22 +1236,29 @@ fn tunnel_part(case: &Case, path: &str, name: &str, st: State) -> Vec<NodeAction
         v.push(NodeAction { params: Some(json!({ "target": format!("{name}/{var}") })), ..study.locked(st.busy) });
     }
     v.extend(part_items(&case.setup, Some(name), st.busy));
-    v.extend(lids(p).map(|a| a.locked(st.busy)));
+    v.extend(lids(case, p).map(|a| a.locked(st.busy)));
     v.push(show_in_scene(case, path));
     v
 }
 
 /// Closing the openings of part `p` with lids, or taking them off again. None for a shape or
-/// buildings, which have no openings.
-fn lids(p: &fluidcraft::parts::Part) -> Option<NodeAction> {
+/// buildings, which have no openings; greyed for a part that is seen to have no hollow.
+fn lids(case: &Case, p: &fluidcraft::parts::Part) -> Option<NodeAction> {
     use fluidcraft::parts::PartSource;
     if p.surface_ops.iter().any(|o| matches!(o, fluidcraft::surfaceops::SurfaceOp::CloseOpenings { .. })) {
         let a = NodeAction::kind("Take the lids off").run("part.surface.close_openings", json!({"part": p.name, "remove": true}));
         return Some(a.hint("The openings of the part are open again, and the lids are no surfaces of it"));
     }
+    let own = || {
+        let Some(g) = crate::session::case_part_geometry(case) else { return vec![] };
+        let of: Vec<bool> = g.groups.iter().map(|n| n.strip_prefix(&p.name).is_some_and(|r| r.starts_with('/'))).collect();
+        g.tris.iter().zip(&g.tri_group).filter(|(_, k)| of.get(**k as usize) == Some(&true)).map(|(t, _)| *t).collect()
+    };
     matches!(p.source, PartSource::Discrete { .. } | PartSource::Parametric { .. }).then(|| {
+        let none = fluidcraft::inside::has_hollow(p, std::path::Path::new("."), own) == Some(false);
         NodeAction::kind("Close the openings with lids")
             .run("part.surface.close_openings", json!({ "part": p.name }))
+            .unless(none.then(|| "It has no hollow to close: an opening is a hole in a flat face, such as the end of a pipe, or the free edge of a sheet".to_string()))
             .hint("A flat lid on each end of a pipe and each port of a valve or a tank, a surface of its own that the flow inside comes in or goes out through (STAR-CCM+: Fill Holes)")
     })
 }

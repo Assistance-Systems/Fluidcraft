@@ -245,6 +245,33 @@ pub fn wants_lids(part: &Part, base: &Path) -> Result<bool, String> {
     Ok(!largest.openings.is_empty() || hollow > crate::parts::volume(&s.tris).abs())
 }
 
+/// The most triangles [`has_hollow`] looks for a hollow among: more take longer than a menu may.
+const AT_ONCE: usize = 60_000;
+
+/// Whether `part` has a hollow that lids can close, for a menu that offers them; `tris` are its
+/// triangles in any place. Remembered until the part or its file changes. None when it is not known:
+/// the part has more than [`AT_ONCE`] triangles, or `tris` gives none.
+pub fn has_hollow(part: &Part, base: &Path, tris: impl FnOnce() -> Vec<[V3; 3]>) -> Option<bool> {
+    static SEEN: OnceLock<Mutex<std::collections::HashMap<String, Option<bool>>>> = OnceLock::new();
+    let key = part.names_key(base);
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(known) = seen.lock().ok().and_then(|s| s.get(&key).copied()) {
+        return known;
+    }
+    let tris = tris();
+    if tris.is_empty() {
+        return None;
+    }
+    let has = (tris.len() <= AT_ONCE).then(|| !fluidcraft_mesh::hollow::find(&tris).hollows.is_empty());
+    if let Ok(mut s) = seen.lock() {
+        if s.len() > 256 {
+            s.clear();
+        }
+        s.insert(key, has);
+    }
+    has
+}
+
 /// The surfaces that enclose the material of `part`: all of them but the lids on its openings. What a
 /// solid that conducts heat is meshed from when the fluid is inside the parts.
 pub fn material(part: &Part, base: &Path) -> Result<Vec<(String, Vec<[V3; 3]>)>, String> {
