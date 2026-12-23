@@ -1277,17 +1277,22 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
             crate::groupui::grouped(ui, case, st0, out0, "reports", &entries, &|n| NodeId::obj(Kind::Report, n), &mut |ui, st, out, name| {
                 let Some(r) = case.reports.by_name(name) else { return };
                 let node = NodeId::obj(Kind::Report, &r.name);
+                // (one the filter hides takes no line)
                 let value = VALUES.with(|c| c.borrow().get(&r.name).cloned()).filter(|_| st.shows(&node));
-                let drawn = ui
-                    .horizontal(|ui| {
-                        let resp = leaf(ui, node.clone(), RichText::new(&r.name), st, out);
-                        // (its name being typed takes the room)
-                        if let Some(v) = value.filter(|_| resp.is_some()) {
-                            crate::answer::beside(ui, &v);
-                        }
-                        resp
-                    })
-                    .inner;
+                let drawn = match value {
+                    Some(v) => {
+                        ui.horizontal(|ui| {
+                            let resp = leaf(ui, node.clone(), RichText::new(&r.name), st, out);
+                            // (its name being typed takes the room)
+                            if resp.is_some() {
+                                crate::answer::beside(ui, &v);
+                            }
+                            resp
+                        })
+                        .inner
+                    }
+                    None => leaf(ui, node.clone(), RichText::new(&r.name), st, out),
+                };
                 if let Some(resp) = drawn {
                     let (sta, o) = (state(st), &mut *out);
                     resp.context_menu(|ui| {
