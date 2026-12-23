@@ -235,8 +235,9 @@ pub fn run_live(
     // binds to the boundary that names it
     fluidcraft::parts::forget_failed_surface_names();
     case.sync_setup_parts();
-    // the tables boundaries follow (Given as: Table, profiles from tables), read from the case's tables
-    if let Err(e) = case.bake_tables() {
+    // the tables boundaries follow (Given as: Table, profiles from tables), read from the case's tables,
+    // and the functions, read with its parameters
+    if let Err(e) = case.bake_tables().and_then(|_| case.read_functions()) {
         return fail(&mut rec, e);
     }
     // Single precision for the finite-volume solver is mixed precision: the linear solves of
@@ -421,6 +422,8 @@ pub fn run_live(
         // the structure on the coupled walls; mode files are taken from the case file's folder
         // when it was read
         fluidcraft_fsi::setup::build(&case.setup, &region, mesh, std::path::Path::new(".")).map(|mut s| {
+            // what the functions the boundaries' values follow come to
+            s.fv.function_notes().iter().for_each(|n| sink(RunEvent::Note(n.clone())));
             // the liquid film on the walls: the droplets join it, a steady run settles it at the end
             film = s.fv.film().cloned();
             if let (Some(p), Some(f)) = (particles.as_mut(), film.clone()) {
@@ -446,6 +449,8 @@ pub fn run_live(
     } else {
         FvSolver::with_solids(&case.setup, &region, mesh, solid_meshes).map(|mut s| {
             notes.extend(s.solid_notes().iter().cloned());
+            // what the functions the boundaries' values follow come to
+            s.function_notes().iter().for_each(|n| sink(RunEvent::Note(n.clone())));
             // the GPU: yours, or by the numerics' automatic rule. What keeps a case on the CPU is said in the device
             // the run starts with ("CPU (GPU not used: why)"), and the case runs on the CPU as it always did.
             if case.solver.numerics.wants_gpu(cells) {
