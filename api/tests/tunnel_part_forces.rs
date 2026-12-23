@@ -118,6 +118,7 @@ fn the_whole_part_leaves_out_the_tunnels_own_no_slip_floor() {
         ("Both balls", json!({"surfaces": ["*/Surface"]})),
         ("Floor", json!({"surfaces": ["domain/z-"]})),
         ("Drag by surface", json!({"per_surface": true})),
+        ("Lift", json!({"direction": [0, 0, 1]})),
     ] {
         let mut r = json!({"name": name, "type": "force", "direction": [1, 0, 0]});
         r.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -141,6 +142,31 @@ fn the_whole_part_leaves_out_the_tunnels_own_no_slip_floor() {
     let table = execute(&mut s, "report.get", json!({})).unwrap().json["table"].as_array().unwrap().clone();
     let names: Vec<&str> = table.iter().map(|r| r["name"].as_str().unwrap()).collect();
     assert!(!names.iter().any(|n| n.starts_with("Drag by surface: domain/")), "{names:?}");
+
+    // the report after the one split by surface has its own values wherever they are read, not
+    // those of a surface: the history, the file of forces, what a study compares and the page
+    let (lift, front) = (v("Lift"), v("Drag by surface: Front/Surface"));
+    assert!((lift - front).abs() > 1e-3 * front.abs(), "the two can be told apart: {lift} and {front}");
+    let last = |columns: Vec<String>, row: Vec<f64>, what: &str| {
+        assert_eq!(columns.len(), row.len(), "{what}: {columns:?}");
+        let x = row[columns.iter().position(|c| c == "Lift [N]").unwrap_or_else(|| panic!("{what}: {columns:?}"))];
+        assert!((x - lift).abs() <= 1e-6 * lift.abs(), "{what}: {x} against {lift}");
+    };
+    let h = execute(&mut s, "report.history", json!({})).unwrap().json;
+    let row = h["rows"].as_array().unwrap().last().unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    last(h["columns"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect(), row, "report.history");
+    execute(&mut s, "export.forces", json!({"path": dir.join("forces.csv")})).unwrap();
+    let csv = std::fs::read_to_string(dir.join("forces.csv")).unwrap();
+    let row = csv.lines().last().unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+    last(csv.lines().next().unwrap().split(',').map(String::from).collect(), row, "export.forces");
+    let folder = execute(&mut s, "results.get", json!({})).unwrap().json["folder"].as_str().unwrap().to_string();
+    let means = fluidcraft_api::report::StoredRun::load(std::path::Path::new(&folder)).unwrap().goal_means();
+    let mean = table.iter().find(|r| r["name"] == "Lift").unwrap()["mean"].as_f64().unwrap();
+    assert!((means["Lift"] - mean).abs() <= 1e-6 * mean.abs(), "a study: {means:?} against {mean}");
+    execute(&mut s, "report.html", json!({"path": dir.join("report.html"), "scenes": false})).unwrap();
+    let html = std::fs::read_to_string(dir.join("report.html")).unwrap();
+    let cell = html.split("<tr><td>Lift<").nth(1).expect("a row for the lift").split("</tr>").next().unwrap();
+    assert!(cell.contains(&format!("<td class=\"n\">{} N</td>", fluidcraft_report::html::num(mean))), "{mean}: {cell}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

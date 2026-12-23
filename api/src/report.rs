@@ -169,9 +169,9 @@ impl StoredRun {
         self.case
             .reports
             .iter()
-            .enumerate()
-            .filter_map(|(i, rep)| {
-                let y = series.at(i);
+            .filter_map(|rep| {
+                // (by name: `reports` also has one for each surface of a report split by surface)
+                let y = series.of(&rep.name)?;
                 GoalStats::of(&t, &y, ConvergenceRule::default()).mean.map(|m| (rep.name.clone(), m))
             })
             .collect()
@@ -539,10 +539,12 @@ pub fn build(i: Inputs) -> Report {
             let tt: Vec<f64> = r.samples.iter().map(|s| s.time).collect();
             let reports = c.reports_with_parameters();
             let series = fluidcraft::reports::Series::new(&reports, r.samples, &ctx);
-            for (i, rep) in c.reports.iter().enumerate() {
+            for rep in c.reports.iter() {
+                // (by name: `reports` also has one for each surface of a report split by surface)
+                let Some(own) = series.of(&rep.name) else { continue };
                 // in the report's display unit (the convergence light is relative)
                 let f = rep.shown_factor();
-                let y: Vec<f64> = series.at(i).iter().map(|v| v / f).collect();
+                let y: Vec<f64> = own.iter().map(|v| v / f).collect();
                 goals.push(Goal { name: rep.name.clone(), unit: rep.shown_unit(), definition: definition(rep, nb), stats: GoalStats::of(&tt, &y, rule), transient: false });
             }
             // the plots as Studio and plot.render draw them: their style, a second axis for a
@@ -696,10 +698,8 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
         let reports = c.reports_with_parameters();
         let series = fluidcraft::reports::Series::new(&reports, r.samples, &ctx);
         let mut all = vec![];
-        for (i, rep) in c.reports.iter().enumerate() {
-            if matches!(&rep.kind, ReportKind::System { quantity } if *quantity == q) {
-                all.extend(series.at(i).iter().copied().filter(|v| v.is_finite()));
-            }
+        for rep in c.reports.iter().filter(|r| matches!(&r.kind, ReportKind::System { quantity } if *quantity == q)) {
+            all.extend(series.of(&rep.name).iter().flat_map(|v| v.iter().copied()).filter(|v| v.is_finite()));
         }
         all
     };

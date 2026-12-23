@@ -372,6 +372,16 @@ impl Case {
         s
     }
 
+    /// [`Case::wind_tunnel_setup`] for these settings to compare this case's setup with: the tunnel
+    /// has the name you gave it, so that what is made of it finds it.
+    fn template_setup(&self, o: &TunnelOpts) -> Setup {
+        let mut s = Case::wind_tunnel_setup(o);
+        if let (Some(t), Some(yours)) = (s.regions.0.first_mut(), self.setup.regions.get(0).filter(|r| from_tunnel(&r.provenance))) {
+            t.name = yours.name.clone();
+        }
+        s
+    }
+
     /// Bring the setup in step with the tunnel settings after they changed. Returns conflicts:
     /// objects you changed that the template would now make differently, and values you locked
     /// that could not be kept.
@@ -600,8 +610,8 @@ impl Case {
         }
         let (made_of_parts, was_parts) = (!now.parts.is_empty(), !self.template_inputs.parts.is_empty());
         let before = self.setup.surfaces();
-        let mut old = Case::wind_tunnel_setup(&self.template_inputs);
-        let fresh = Case::wind_tunnel_setup(&now);
+        let mut old = self.template_setup(&self.template_inputs);
+        let fresh = self.template_setup(&now);
         // From the one STL part to parts (also when a case is read: its parts are not in the
         // template's inputs then), `old` is the STL part's setup, not the one the setup was
         // made from: the parts' wall takes their surfaces below instead, and a wall you changed
@@ -632,8 +642,8 @@ impl Case {
     fn follow_the_parts(&mut self, now: &TunnelOpts) {
         let (made_of_parts, was_parts) = (!now.parts.is_empty(), !self.template_inputs.parts.is_empty());
         let before = self.setup.surfaces();
-        let mut old = Case::wind_tunnel_setup(&self.template_inputs);
-        let fresh = Case::wind_tunnel_setup(now);
+        let mut old = self.template_setup(&self.template_inputs);
+        let fresh = self.template_setup(now);
         // from the one STL part to parts (also when a case is read: its parts are not in the
         // template's inputs then), a wall you changed is not compared with the STL part's: the
         // parts' wall takes their surfaces below

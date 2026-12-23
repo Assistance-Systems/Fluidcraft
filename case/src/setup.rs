@@ -2059,6 +2059,13 @@ pub struct Boundary {
 }
 
 impl Boundary {
+    /// Turbulence intensity of what comes in here (0.01 = 1 %): a wind profile brings its own, and
+    /// the inlet's value is not used then. None where there is neither.
+    pub fn inflow_intensity(&self) -> Option<f64> {
+        let wind = self.wind.filter(|w| w.problem().is_none()).map(|w| w.intensity());
+        wind.or_else(|| self.turbulence.as_ref().map(|t| t.intensity.value))
+    }
+
     /// Make it `kind`. Changed to another type, it keeps the values of the old one in
     /// [`Boundary::earlier`]; a wind profile, an inlet's, goes when it is no longer an inlet.
     pub fn set_kind(&mut self, kind: BoundaryKind) {
@@ -4085,7 +4092,7 @@ impl Setup {
     /// Recompute every automatic value that is not locked (after its inputs changed, or after
     /// the user handed a value back to FluidCraft).
     /// Turbulence intensity of the flow coming into the regions with the physics `name`: the
-    /// first inlet's, or the automatic 1 % before an inlet has its own.
+    /// first inlet's ([`Boundary::inflow_intensity`]), or the automatic 1 % before one has its own.
     pub fn inflow_intensity(&self, physics: &str) -> f64 {
         self.regions
             .0
@@ -4093,7 +4100,7 @@ impl Setup {
             .filter(|r| r.physics == physics)
             .flat_map(|r| r.boundaries.0.iter())
             .filter(|b| matches!(b.kind, BoundaryKind::Inlet { .. }))
-            .find_map(|b| b.turbulence.as_ref().map(|t| t.intensity.value))
+            .find_map(|b| b.inflow_intensity())
             .unwrap_or(InletTurbulence::INTENSITY)
     }
 
