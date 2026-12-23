@@ -297,7 +297,7 @@ fn house_and_trees(s: &mut Session, dir: &Path) -> Vec<String> {
     }
     mesh_and_steps(s, "3 m", "0.75 m", 0, 500);
     until_settled(s, "Drag coefficient", 100, 0.01, true);
-    without_layers(s, "A quick example of the wind around a house. Thin cells along its walls give it about a fifth more drag, and take more steps to settle.");
+    without_layers(s, "A quick example of the wind around a house. Thin cells along its walls give it about a sixth more drag, and take longer to compute.");
     let speed = json!({"map": "blue_red", "title": "Wind"});
     let field = json!({"name": "Velocity", "component": "magnitude"});
     let walls = json!({"name": "House", "shape": {"type": "surfaces", "names": []}, "color": {"type": "solid", "rgb": [0.80, 0.76, 0.68]}});
