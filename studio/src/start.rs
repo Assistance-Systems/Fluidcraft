@@ -109,6 +109,67 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                     ui.add_space(8.0);
                     ui.colored_label(crate::preflight::ERR, e);
                 }
+                // one's own work before the examples: what a crash left, then the cases used last
+                if !recovered.is_empty() {
+                    section(ui, "Recovered work");
+                    ui.weak("Unsaved work from a session that stopped unexpectedly.");
+                    ui.add_space(4.0);
+                    for (id, what) in recovered {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(what);
+                            if ui.button("Restore").on_hover_text("Open the autosaved case").clicked() {
+                                act = Some(StartAct::Restore(id.clone()));
+                            }
+                            if ui.button("Discard").on_hover_text("Throw the autosaved work away").clicked() {
+                                act = Some(StartAct::Discard(id.clone()));
+                            }
+                        });
+                    }
+                }
+                if !recent.is_empty() {
+                    section(ui, "Recent cases");
+                    for e in recent.entries() {
+                        let (p, there) = (e.path.clone(), e.there);
+                        let (name, dir) = split(&p);
+                        let r = ui
+                            .horizontal_wrapped(|ui| {
+                                if e.pinned {
+                                    crate::icons::pin(ui);
+                                }
+                                let t = if there { RichText::new(&name).strong() } else { RichText::new(&name).weak() };
+                                let r = ui.add(egui::Button::new(t).frame(false));
+                                ui.label(RichText::new(&dir).weak().small());
+                                if !there {
+                                    ui.label(RichText::new("not found").color(crate::preflight::WARN).small());
+                                }
+                                r
+                            })
+                            .inner;
+                        let r = if there {
+                            r.on_hover_text(format!("{}\nClick to open", e.hover()))
+                        } else {
+                            r.on_hover_text(format!("{}\nRight-click to remove it from the list.", e.hover()))
+                        };
+                        if r.clicked() && there {
+                            act = Some(StartAct::OpenRecent(p.clone()));
+                        }
+                        r.context_menu(|ui| {
+                            if ui.add_enabled(there, egui::Button::new("Open")).clicked() {
+                                act = Some(StartAct::OpenRecent(p.clone()));
+                                ui.close();
+                            }
+                            if ui.button(if e.pinned { "Unpin" } else { "Pin to the top" }).on_hover_text("A pinned case stays on top of the list and does not drop off").clicked()
+                            {
+                                act = Some(StartAct::Pin(p.clone(), !e.pinned));
+                                ui.close();
+                            }
+                            if ui.button("Remove from list").clicked() {
+                                act = Some(StartAct::Forget(p.clone()));
+                                ui.close();
+                            }
+                        });
+                    }
+                }
 
                 if !examples.is_empty() {
                     section(ui, "Try an example");
@@ -146,64 +207,6 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                         act = Some(StartAct::New(None));
                     }
                 });
-
-                section(ui, "Recent cases");
-                if recent.is_empty() {
-                    ui.weak("Cases you open or save show up here.");
-                }
-                for e in recent.entries() {
-                    let (p, there) = (e.path.clone(), e.there);
-                    let (name, dir) = split(&p);
-                    let r = ui
-                        .horizontal(|ui| {
-                            if e.pinned {
-                                crate::icons::pin(ui);
-                            }
-                            let t = if there { RichText::new(&name).strong() } else { RichText::new(&name).weak() };
-                            let r = ui.add(egui::Button::new(t).frame(false));
-                            ui.label(RichText::new(&dir).weak().small());
-                            if !there {
-                                ui.label(RichText::new("not found").color(crate::preflight::WARN).small());
-                            }
-                            r
-                        })
-                        .inner;
-                    let r = if there { r.on_hover_text(format!("{}\nClick to open", e.hover())) } else { r.on_hover_text(format!("{}\nRight-click to remove it from the list.", e.hover())) };
-                    if r.clicked() && there {
-                        act = Some(StartAct::OpenRecent(p.clone()));
-                    }
-                    r.context_menu(|ui| {
-                        if ui.add_enabled(there, egui::Button::new("Open")).clicked() {
-                            act = Some(StartAct::OpenRecent(p.clone()));
-                            ui.close();
-                        }
-                        if ui.button(if e.pinned { "Unpin" } else { "Pin to the top" }).on_hover_text("A pinned case stays on top of the list and does not drop off").clicked() {
-                            act = Some(StartAct::Pin(p.clone(), !e.pinned));
-                            ui.close();
-                        }
-                        if ui.button("Remove from list").clicked() {
-                            act = Some(StartAct::Forget(p.clone()));
-                            ui.close();
-                        }
-                    });
-                }
-
-                if !recovered.is_empty() {
-                    section(ui, "Recovered work");
-                    ui.weak("Unsaved work from a session that stopped unexpectedly.");
-                    ui.add_space(4.0);
-                    for (id, what) in recovered {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(what);
-                            if ui.button("Restore").on_hover_text("Open the autosaved case").clicked() {
-                                act = Some(StartAct::Restore(id.clone()));
-                            }
-                            if ui.button("Discard").on_hover_text("Throw the autosaved work away").clicked() {
-                                act = Some(StartAct::Discard(id.clone()));
-                            }
-                        });
-                    }
-                }
                 ui.add_space(30.0);
             });
         });
@@ -215,9 +218,9 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
 mod tests {
     use super::*;
 
-    /// All the cards are in sight: more examples than a window has room for in a row go on below.
-    #[test]
-    fn the_cards_go_on_below_where_the_window_ends() {
+    /// What the page of a window `wide` pixels wide shows and what of it ends past the window, with
+    /// seven examples and these cases of one's own.
+    fn page(wide: f32, recent: &RecentCases, recovered: &[(String, String)]) -> (Vec<(String, egui::Pos2)>, Vec<String>) {
         let mut s = fluidcraft_api::Session::default();
         let forms = crate::newcase::forms(&fluidcraft_api::execute(&mut s, "template.list", serde_json::json!({})).unwrap().json);
         let example = |k: usize| Example {
@@ -228,22 +231,52 @@ mod tests {
             preview: None,
         };
         let examples: Vec<Example> = (1..8).map(example).collect();
+        let draw = |ui: &mut egui::Ui| {
+            show(ui, egui::TextureId::default(), &forms, &examples, recent, recovered, true, None);
+        };
+        (crate::app::texts_on(wide, draw), crate::app::past_the_window(wide, draw))
+    }
+
+    /// Where the page has the text `t` (its first place), from the top.
+    fn top(texts: &[(String, egui::Pos2)], t: &str) -> f32 {
+        texts.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("no {t:?} on the page: {texts:?}")).1.y
+    }
+
+    /// All the cards are in sight: more examples than a window has room for in a row go on below.
+    #[test]
+    fn the_cards_go_on_below_where_the_window_ends() {
         for wide in [600.0, 900.0, 1440.0] {
-            let page = |ui: &mut egui::Ui| {
-                show(ui, egui::TextureId::default(), &forms, &examples, &RecentCases::default(), &[], true, None);
-            };
-            let past = crate::app::past_the_window(wide, page);
+            let (texts, past) = page(wide, &RecentCases::default(), &[]);
             assert!(past.is_empty(), "{wide} wide: {past:?}");
             // each row right below the one before, with no empty screen between them
-            let texts = crate::app::texts_on(wide, page);
             let mut tops: Vec<i32> = texts.iter().filter(|t| t.0.starts_with("Example ")).map(|t| t.1.y as i32).collect();
             tops.dedup();
             assert!(tops.len() > 1 && tops.windows(2).all(|t| (200..300).contains(&(t[1] - t[0]))), "{wide} wide: {tops:?}");
             // a case of one's own is started or opened above them, without scrolling
             for b in ["New case…", "Open case…"] {
-                let at: Vec<i32> = texts.iter().filter(|t| t.0 == b).map(|t| t.1.y as i32).collect();
-                assert!(at.len() == 1 && at[0] < tops[0], "{wide} wide: {b} at {at:?}, the examples from {}", tops[0]);
+                assert!(top(&texts, b) < tops[0] as f32, "{wide} wide: {b}, the examples from {}", tops[0]);
             }
+        }
+    }
+
+    /// One's own work stands above the examples, where it is seen without scrolling: what a crash
+    /// left, then the cases used last. A page with none of it goes straight to the examples.
+    #[test]
+    fn ones_own_work_comes_before_the_examples() {
+        let mut recent = RecentCases::default();
+        let folder = PathBuf::from("a folder with a rather long name").join("under another folder with a long name").join("and a third one");
+        for name in ["car", "wing"] {
+            recent.push(&folder.join(format!("{name}.fluidcraft.toml")));
+        }
+        let recovered = [("1".to_string(), "car.fluidcraft.toml, 5 min ago".to_string())];
+        for wide in [600.0, 900.0, 1440.0] {
+            let (texts, past) = page(wide, &recent, &recovered);
+            assert!(past.is_empty(), "{wide} wide: {past:?}");
+            let order = ["Open case…", "Recovered work", "Restore", "Recent cases", "wing.fluidcraft.toml", "car.fluidcraft.toml", "Try an example"];
+            let tops = order.map(|t| top(&texts, t));
+            assert!(tops.windows(2).all(|t| t[0] < t[1]) && tops[6] < 500.0, "{wide} wide: {tops:?}");
+            let (texts, _) = page(wide, &RecentCases::default(), &[]);
+            assert!(!texts.iter().any(|t| t.0 == "Recovered work" || t.0 == "Recent cases"), "{texts:?}");
         }
     }
 }

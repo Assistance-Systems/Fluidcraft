@@ -4092,7 +4092,7 @@ impl Studio {
             if let Some(r) = &threads_row {
                 threads_pick = crate::solution::threads_row(ui, r);
             }
-            save_fields_pick = save_fields_row(ui, self.session.case.solver.save_fields());
+            save_fields_pick = save_fields_row(ui, self.session.case.solver.save_fields(), self.session.case.solver.method.run_kind() == RunKind::Steady);
             autosave_pick = autosave_row(ui, self.session.case.solver.autosave());
             if let Some(r) = &self.run {
                 field(ui, "Running on");
@@ -5429,6 +5429,7 @@ impl Studio {
             return;
         }
         let meshes: Vec<String> = self.session.case.meshes.iter().map(|m| m.name.clone()).collect();
+        let steady = self.session.case.solver.method.run_kind() == RunKind::Steady;
         let mut open = false;
         grid(ui, &mut |ui| {
             let s = self.session.case.scenes.get_mut(i).unwrap();
@@ -5462,8 +5463,11 @@ impl Studio {
                     let speed = if u.unit == UpdateUnit::Steps { 1.0 } else { 0.1 };
                     let min = if u.unit == UpdateUnit::Steps { 1.0 } else { 0.0 };
                     ui.add(egui::DragValue::new(&mut u.every).speed(speed).range(min..=f64::MAX));
-                    ui.selectable_value(&mut u.unit, UpdateUnit::Steps, "steps").on_hover_text("time steps (iterations)");
-                    ui.selectable_value(&mut u.unit, UpdateUnit::SimSeconds, "s simulated").on_hover_text("seconds of physical time in the simulation");
+                    ui.selectable_value(&mut u.unit, UpdateUnit::Steps, steps_word(steady));
+                    // a steady run has no time to simulate; a case that counts it all the same shows it
+                    if !steady || u.unit == UpdateUnit::SimSeconds {
+                        ui.selectable_value(&mut u.unit, UpdateUnit::SimSeconds, "s simulated").on_hover_text("seconds of physical time in the simulation");
+                    }
                     ui.selectable_value(&mut u.unit, UpdateUnit::WallSeconds, "s real time").on_hover_text("seconds on the clock");
                     if u.unit == UpdateUnit::Steps {
                         u.every = u.every.round().max(1.0);
@@ -5695,8 +5699,9 @@ impl Studio {
     /// A field scene's Save a picture every, set through `object.set` (also while the case runs).
     fn scene_pictures(&mut self, ui: &mut egui::Ui, i: usize, name: &str) {
         let Some(mut sc) = self.session.case.scenes.get(i).cloned() else { return };
+        let steady = self.session.case.solver.method.run_kind() == RunKind::Steady;
         let SceneKind::Field(f) = &mut sc.kind else { return };
-        if let Some(h) = crate::pictures::ui(ui, name, f.hardcopy) {
+        if let Some(h) = crate::pictures::ui(ui, name, f.hardcopy, steady) {
             f.hardcopy = h;
             self.exec_command("object.set", serde_json::json!({ "kind": Kind::Scene, "name": name, "object": sc }), false);
         }
@@ -7685,11 +7690,18 @@ fn mesh_highlight(n: &NodeId, case: &Case) -> Option<Highlight> {
     }
 }
 
-/// Restart files ("Autosave"): on or off, how often (minutes of wall-clock time) and how many to
-/// keep. Returns the new settings when the user changed them.
+/// What a run counts its steps as: a steady one goes on in iterations, the others in time steps.
+pub(crate) fn steps_word(steady: bool) -> &'static str {
+    if steady {
+        "iterations"
+    } else {
+        "steps"
+    }
+}
+
 /// "Save fields every [10] [min wall-clock] keep [10]": the saved states a run writes, to open
-/// later (File > Saved states…).
-fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSettings) -> Option<fluidcraft_case::results::SaveFieldsSettings> {
+/// later (File > Saved states…). A `steady` run is not asked about simulated time.
+fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSettings, steady: bool) -> Option<fluidcraft_case::results::SaveFieldsSettings> {
     use fluidcraft_case::results::SaveUnit;
     let mut b = a;
     field(ui, "Save fields").on_hover_text(
@@ -7707,9 +7719,12 @@ fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSet
             ui.label("every");
             let speed = if b.unit == SaveUnit::SimSeconds { 0.01 } else { 1.0 };
             ui.add(egui::DragValue::new(&mut b.every).range(0.0..=1e9).speed(speed));
-            egui::ComboBox::from_id_salt("save_fields_unit").selected_text(b.unit.label()).show_ui(ui, |ui| {
+            let word = |u: SaveUnit| if u == SaveUnit::Steps { steps_word(steady) } else { u.label() };
+            egui::ComboBox::from_id_salt("save_fields_unit").selected_text(word(b.unit)).show_ui(ui, |ui| {
                 for u in SaveUnit::ALL {
-                    ui.selectable_value(&mut b.unit, u, u.label());
+                    if !steady || u != SaveUnit::SimSeconds {
+                        ui.selectable_value(&mut b.unit, u, word(u));
+                    }
                 }
             });
             keep_together(ui, 90.0);
@@ -7721,6 +7736,8 @@ fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSet
     (b != a).then_some(b)
 }
 
+/// Restart files ("Autosave"): on or off, how often (minutes of wall-clock time) and how many to
+/// keep. Returns the new settings when the user changed them.
 fn autosave_row(ui: &mut egui::Ui, a: fluidcraft_case::restart::AutosaveSettings) -> Option<fluidcraft_case::restart::AutosaveSettings> {
     let mut b = a;
     field(ui, "Autosave").on_hover_text(
@@ -8335,6 +8352,16 @@ mod headline_tests {
 #[cfg(test)]
 mod row_tests {
     use super::*;
+
+    /// A steady run saves its fields every so many iterations: it has no time to simulate.
+    #[test]
+    fn a_steady_run_saves_its_fields_by_the_iteration() {
+        use fluidcraft_case::results::{SaveFieldsSettings, SaveUnit};
+        let a = SaveFieldsSettings { every: 50.0, unit: SaveUnit::Steps, keep: 10 };
+        let says = |steady: bool, word: &str| texts_on(300.0, |ui| grid(ui, &mut |ui| assert_eq!(save_fields_row(ui, a, steady), None))).iter().any(|t| t.0 == word);
+        assert!(says(true, "iterations") && !says(true, "steps"));
+        assert!(says(false, "steps") && !says(false, "iterations"));
+    }
 
     /// The tests of the panels go by [`past_the_edge`]: it finds the faults that cut nothing off too.
     #[test]

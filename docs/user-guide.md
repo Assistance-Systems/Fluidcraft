@@ -1342,8 +1342,8 @@ Extract and Export; Fluent: File > Export > Solution Data, ASCII.) Agents use `t
 
 A field scene can save a picture of itself as the case runs, to make a film of a run or to look
 back at how the flow grew: select the scene in the tree and tick **Save a picture every**, with a
-number of **steps** (iterations of a steady run) or **s simulated** (seconds of physical time),
-and the **Size** of each picture in pixels (1280 × 720 at first). Each picture is a PNG file in
+number of **steps** or **s simulated** (seconds of physical time), or of **iterations** for a steady
+run, and the **Size** of each picture in pixels (1280 × 720 at first). Each picture is a PNG file in
 the run's folder, `pictures/<scene>/<step>.png` (`runs/003/pictures/Mid plane/000400.png`), drawn
 from the fields of that step with the scene's stored view, colour bars and title, as agents'
 `scene.render` draws it. The setting may change while the case runs; the next picture follows
