@@ -73,7 +73,8 @@ fn section(ui: &mut egui::Ui, title: &str) {
 pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], examples: &[Example], recent: &RecentCases, recovered: &[(String, String)], has_case: bool, last_error: Option<&str>) -> Option<StartAct> {
     let mut act = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let width = ui.available_width().min(840.0);
+        // three examples to a row, where the window has room for them
+        let width = ui.available_width().min(880.0);
         let pad = ((ui.available_width() - width) / 2.0).max(0.0);
         ui.horizontal_top(|ui| {
             ui.add_space(pad);
@@ -99,7 +100,7 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
 
                 if !examples.is_empty() {
                     section(ui, "Try an example");
-                    ui.weak("Ready to run at Draft quality (a few minutes), with the pictures already set up. Press Run, then open the scenes.");
+                    ui.weak("Ready to run in a few minutes, with the pictures already set up. Press Run, then open the scenes.");
                     ui.add_space(6.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);

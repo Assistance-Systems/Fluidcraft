@@ -76,6 +76,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A condition for the outside of a solid** (**Where nothing touches it**, `solid.outside`): convection, a
   temperature or a heat flux wherever neither the fluid nor another solid touches it, such as the outer side
   of a pipe with the flow inside it. Without one no heat crosses there, as before.
+- **Three more examples on the start page.** Water through a pipe bend, with the profile of a long pipe at its
+  inlet, a house behind trees in the wind, and a chip with a heat sink on a circuit board. Each has its pictures
+  set up and runs on the CPU in a few minutes.
 
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
@@ -131,6 +134,15 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
 - Physics zones stay in a wind tunnel when its speed, fluid or part changes. Porous media, fans, propellers and
   nets that a command had put there vanished without a word.
+- A case file no longer names the folder it was made in when its part lies beside it. It gave the part's full path
+  in `[[setup.parts]]`, so a case you passed on told where on your computer it had been.
+- The flow starts at the wind tunnel's speed also when you picked the turbulence model or the fluid first, gave the
+  physics a name of your own, or changed the fluid and the speed in one command. The starting velocity stayed at the
+  speed before the change, 10 m/s in a new case, so water at 1 m/s started ten times too fast, which made a run
+  through a pipe bend diverge. A starting velocity you set yourself stays.
+- Pictures of a part that conducts heat are no longer flecked. The part's surface was drawn twice in the same place, from the
+  air's side and from its own: now once, in the colours of the solid where it has the field (the temperature), and of the
+  fluid where it does not (the pressure). Streamlines seeded on such a part all start in the fluid.
 
 ## [0.13.0] – 2026-12-22
 
