@@ -152,7 +152,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
     };
     let inlet_speed = inlet.map_or(0.0, |i| i.2);
     let inlet = inlet.and_then(|(r, b, _)| {
-        b.turbulence.as_ref().map(|t| InletFacts { region: r.name.clone(), boundary: b.name.clone(), intensity: t.intensity.value, viscosity_ratio: t.viscosity_ratio.value, wind: b.wind.is_some() })
+        let intensity = b.inflow_intensity()?;
+        b.turbulence.as_ref().map(|t| InletFacts { region: r.name.clone(), boundary: b.name.clone(), intensity, viscosity_ratio: t.viscosity_ratio.value, wind: b.wind.is_some() })
     });
     let user_dt = phys.filter(|p| p.time_step.locked && p.time_step.value > 0.0).map(|p| p.time_step.value);
     let flow_throughs = c.stopping.iter().filter(|s| s.enabled && s.logic == Logic::Or).find_map(|s| match s.kind {
