@@ -2649,6 +2649,11 @@ impl Mesher {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AutoMeshControls {
+    /// The fidelity the mesh is sized for (`case.level`): at Draft the automatic base size, and
+    /// with it every size made from it, is twice the Standard one, at Final half of it. A base
+    /// size you set is used as it is.
+    #[serde(default, skip_serializing_if = "MeshLevel::is_standard")]
+    pub level: MeshLevel,
     /// The kind of cells (automatic: trimmed hexahedra).
     #[serde(default, skip_serializing_if = "Mesher::is_default")]
     pub mesher: Mesher,
@@ -2959,6 +2964,11 @@ pub enum MeshLevel {
 }
 
 impl MeshLevel {
+    /// Standard: what a mesh is sized for unless its case says otherwise.
+    pub fn is_standard(&self) -> bool {
+        *self == MeshLevel::Standard
+    }
+
     /// Factor on cell sizes.
     pub fn cell_factor(self) -> f64 {
         match self {
@@ -7566,6 +7576,16 @@ mod tests {
         for mesher in [Mesher::Tet, Mesher::Polyhedral] {
             assert!(AutoMeshControls { mesher, ..on.clone() }.problem().unwrap().contains("trimmed"));
         }
+    }
+
+    #[test]
+    fn a_mesh_is_standard_until_its_fidelity_is_set() {
+        let old: AutoMeshControls = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.level, MeshLevel::Standard);
+        assert!(old.is_auto() && serde_json::to_value(&old).unwrap().get("level").is_none(), "a case that never set it keeps its file as it was");
+        let draft = AutoMeshControls { level: MeshLevel::Draft, ..old };
+        assert_eq!(serde_json::to_value(&draft).unwrap()["level"], "draft");
+        assert_eq!(serde_json::from_str::<AutoMeshControls>(&serde_json::to_string(&draft).unwrap()).unwrap(), draft);
     }
 
     #[test]

@@ -2778,6 +2778,14 @@ impl Case {
         Some(TwoD { thickness, chord })
     }
 
+    /// The report a run of the case is mostly made for, as far as its reports tell: the drag
+    /// coefficient (a force coefficient along +X), else the first force coefficient. The run
+    /// stops when it settles ([`crate::preflight::set_level`]), and what a run found leads with it.
+    pub fn headline_report(&self) -> Option<&Report> {
+        let along = |r: &&Report| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9);
+        self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
+    }
+
     /// Cells across the part of the active lattice mesh.
     pub fn lattice_cells(&self) -> Option<usize> {
         match self.active_mesh()?.kind {
@@ -4711,6 +4719,7 @@ impl Case {
             Edit::SetSolver { method } => {
                 let was_fv = matches!(self.solver.method, SolverMethod::FvRans { .. });
                 let kind_before = self.solver.method.run_kind();
+                let (family, level, steady) = (self.solver.method.is_fv(), crate::preflight::level_of(self), crate::preflight::steady_level(self));
                 let fits = self.active_mesh().is_some_and(|m| m.kind.fits(&method));
                 if !fits {
                     let i = match self.meshes.iter().position(|m| m.kind.fits(&method)) {
@@ -4725,7 +4734,16 @@ impl Case {
                             self.meshes.add(MeshSpec::new(kind.default_name(), kind))
                         }
                     };
-                    self.solver.mesh = self.meshes.get(i).unwrap().name.clone();
+                    let now = self.meshes.get(i).unwrap().name.clone();
+                    let before = std::mem::replace(&mut self.solver.mesh, now.clone());
+                    // a scene of the mesh the runs used shows the one they use from now on
+                    for s in self.scenes.0.iter_mut() {
+                        if let SceneKind::Mesh { mesh, also } = &mut s.kind {
+                            if *mesh == before && also.is_empty() {
+                                *mesh = now.clone();
+                            }
+                        }
+                    }
                 }
                 self.solver.method = method;
                 // the physics is what the run uses: give it the solver's model and time scheme.
@@ -4789,9 +4807,13 @@ impl Case {
                     self.setup.resolve();
                     self.setup.refresh_auto();
                 }
+                // the fidelity you picked comes along to the other solver's mesh
+                if let Some(l) = level.filter(|_| self.solver.method.is_fv() != family) {
+                    crate::preflight::carry_level(self, l);
+                }
                 self.sync_solver_from_physics();
                 // a steady run stops at its residuals and maximum steps, a transient one in time
-                self.adapt_criteria(kind_before);
+                self.adapt_criteria(kind_before, steady);
                 Touched { kind: None, index: 0, name: self.solver.method.describe() }
             }
             Edit::UseMesh { mesh } => {
@@ -5318,6 +5340,23 @@ mod tests {
         assert!(limits_run(&list, RunKind::Steady));
         assert_eq!(StopKind::Steps { steps: 1 }.not_applicable(RunKind::Steady), None);
         assert!(time.not_applicable(RunKind::Steady).unwrap().contains("iterations"));
+    }
+
+    /// The Mesh scene shows the mesh the runs use, also when another solver brings another one. A
+    /// scene of a mesh they did not use, and one that shows several, stay as they are.
+    #[test]
+    fn the_mesh_scene_follows_the_solvers_mesh() {
+        let shown = |c: &Case, scene: &str| match &c.scenes.by_name(scene).unwrap().kind {
+            SceneKind::Mesh { mesh, .. } => mesh.clone(),
+            k => panic!("{k:?}"),
+        };
+        let mut c = Case::starting(TunnelOpts::default());
+        assert_eq!((c.solver.mesh.as_str(), shown(&c, "Mesh").as_str()), ("Automated mesh", "Automated mesh"));
+        c.scenes.add(Scene::new("The lattice", SceneKind::Mesh { mesh: "Lattice".into(), also: vec![] }));
+        c.scenes.add(Scene::new("Both", SceneKind::Mesh { mesh: "Automated mesh".into(), also: vec!["Lattice".into()] }));
+        c.apply(Edit::SetSolver { method: SolverMethod::Lbm { collision: Collision::Trt, gpu: true } }).unwrap();
+        assert_eq!((c.solver.mesh.as_str(), shown(&c, "Mesh").as_str()), ("Lattice", "Lattice"));
+        assert_eq!((shown(&c, "The lattice").as_str(), shown(&c, "Both").as_str()), ("Lattice", "Automated mesh"));
     }
 
     /// Switching to a steady finite-volume solver brings its residual limit and maximum steps,
