@@ -252,7 +252,7 @@ impl FvMesh {
         owner.push(cells.saturating_sub(1));
         let end = fluidcraft_mesh::Patch { name: "end".into(), kind: PatchKind::Patch, start: ni, len: 1 };
         let mesh = PolyMesh::new(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![vec![0, 1, 2]; ni + 1], owner, neighbour, vec![end])?;
-        Ok(FvMesh { mesh, weight: vec![], delta: vec![], face_patch: vec![0], rough: vec![], poor: false, inside: false, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() })
+        Ok(FvMesh { mesh, weight: vec![], delta: vec![], face_patch: vec![0], rough: vec![], poor: false, lopsided: vec![], inside: false, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() })
     }
 
     /// `mesh`, made again from the one this was prepared from (a sliding zone turned on).

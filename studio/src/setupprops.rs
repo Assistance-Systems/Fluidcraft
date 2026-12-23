@@ -4179,6 +4179,8 @@ mod tests {
         for (_, z) in crate::setuptree::new_zones([0.0; 3], 1.0) {
             run("zone.add", json!({"region": region, "zone": z}));
         }
+        // a value given as a function: a long formula
+        run("boundary.function", json!({"region": region, "name": "Inlet", "field": "speed", "expression": "value * (1 + 0.5 * sin(2 * pi * 1 Hz * t)) * (1 - (2 * radius / width)^2)"}));
         nothing_is_cut_off(&tunnel.case);
     }
 
@@ -4993,6 +4995,7 @@ mod tests {
             fluidcraft_api::execute(&mut s, id, p).unwrap();
             assert_eq!(joint(&s.case.setup, "Base", "Ball"), Some(want), "{key}");
             text(&s.case);
+            nothing_is_cut_off(&s.case);
         }
         assert_eq!(s.case.setup.solid_contacts.len(), 1);
         assert!(edit_for(&s.case.setup, &n, "joint.value:Base", json!(1.0)).is_none());
