@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Meshes that fill closed volumes (the flow inside a pipe, a duct or a tank) instead of the box
 //! around a body.
 
