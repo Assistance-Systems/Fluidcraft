@@ -127,29 +127,12 @@ pub fn plan(fluid: &Fluid, base_size: f64, prism_layers: usize, controls: &AutoM
 /// The hydraulic diameter of an opening (m): four times the area of the flat surface over the length
 /// of its rim, the edges only one of its triangles has.
 fn width(tris: &[[V3; 3]]) -> f64 {
-    let (area, rim) = area_and_rim(tris);
+    let (area, rim) = fluidcraft_mesh::geom::area_and_rim(tris);
     if rim > 0.0 {
         4.0 * area / rim
     } else {
         0.0
     }
-}
-
-/// The area of the triangles (m²) and the length of the edges only one of them has (m).
-fn area_and_rim(tris: &[[V3; 3]]) -> (f64, f64) {
-    let mut edges: std::collections::HashMap<[[u64; 3]; 2], (f64, usize)> = Default::default();
-    let mut area = 0.0;
-    for t in tris {
-        let (u, v) = ([0, 1, 2].map(|a| t[1][a] - t[0][a]), [0, 1, 2].map(|a| t[2][a] - t[0][a]));
-        area += 0.5 * fluidcraft_mesh::geom::norm(fluidcraft_mesh::geom::cross(u, v));
-        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            // (0 and −0 are one place)
-            let mut ends = [a, b].map(|p| p.map(|x| (x + 0.0).to_bits()));
-            ends.sort_unstable();
-            edges.entry(ends).or_insert((fluidcraft_mesh::geom::norm([0, 1, 2].map(|k| b[k] - a[k])), 0)).1 += 1;
-        }
-    }
-    (area, edges.values().filter(|e| e.1 == 1).map(|e| e.0).sum())
 }
 
 impl Within {

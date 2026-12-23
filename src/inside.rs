@@ -16,6 +16,7 @@
 use crate::geometry::{add, cross, dot, sub, V3};
 use crate::parts::{Part, PartSource, Side};
 use fluidcraft_case::setup::{Boundary, BoundaryKind};
+use fluidcraft_mesh::geom::area_and_rim;
 use fluidcraft_mesh::search::SurfaceIndex;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -162,21 +163,6 @@ fn middle(tris: &[[V3; 3]]) -> (V3, V3, f64) {
     }
     let l = dot(normal, normal).sqrt();
     (scale(centre, if area > 0.0 { 1.0 / area } else { 0.0 }), scale(normal, if l > 0.0 { 1.0 / l } else { 0.0 }), area)
-}
-
-/// The length of the edges only one of the triangles has.
-fn rim(tris: &[[V3; 3]]) -> f64 {
-    let mut edges: std::collections::HashMap<[[u64; 3]; 2], (f64, usize)> = Default::default();
-    for t in tris {
-        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            // (0 and −0 are one place)
-            let mut ends = [a, b].map(|p| p.map(|x| (x + 0.0).to_bits()));
-            ends.sort_unstable();
-            let d = sub(b, a);
-            edges.entry(ends).or_insert((dot(d, d).sqrt(), 0)).1 += 1;
-        }
-    }
-    edges.values().filter(|(_, n)| *n == 1).map(|(l, _)| l).sum()
 }
 
 fn scale(a: V3, k: f64) -> V3 {
@@ -336,7 +322,7 @@ fn work_out(parts: &[Part], base: &Path) -> Result<Inside, String> {
     joints(&mut out);
     in_order(&mut out);
     for p in &mut out.pieces {
-        (p.area, p.rim) = (middle(&p.tris).2, rim(&p.tris));
+        (p.area, p.rim) = area_and_rim(&p.tris);
     }
     out.sheets = made.iter().filter(|m| !m.closed).map(|m| m.part.name.clone()).collect();
     let bodies: f64 = out.solids.iter().filter(|s| out.is_body(s)).map(|s| out.closed_by(s)).sum();
