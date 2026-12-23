@@ -234,7 +234,7 @@ fn the_turbulence_model_follows_the_reynolds_number_of_the_passage() {
 fn the_advice_and_the_values_are_those_of_a_passage() {
     let (mut s, d) = water_pipe("facts");
     let f = s.advice_facts();
-    let p = f.passage.clone().unwrap();
+    let p = f.passage.unwrap();
     assert!((p.speed - 0.02).abs() < 1e-12 && (p.diameter / 0.02 - 1.0).abs() < 0.01 && (350.0..450.0).contains(&p.re()), "{p:?}");
     assert!(f.flow.is_none() && f.domain.is_none(), "there is no body in a stream and no box");
     // laminar at Re 400, turbulent at 50 times the speed

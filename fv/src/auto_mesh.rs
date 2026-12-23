@@ -811,7 +811,7 @@ impl MeshPlan {
         // each part against its own surface cell size (a surface control may have changed it)
         let coarse = |i: usize| self.surfaces.get(i).map_or(self.surface_size.value, |p| p.size);
         let top = (0..self.parts.len()).map(coarse).fold(0.0, f64::max);
-        let faces = self.inside.as_ref().map_or(std::borrow::Cow::Borrowed(&self.parts), |w| w.in_the_fluid(&self.parts));
+        let faces = self.inside.as_ref().map_or(std::borrow::Cow::Borrowed(&self.parts[..]), |w| w.in_the_fluid(&self.parts));
         let ask = crate::surface_size::LocalAsk { points, cells, coarse: top, floor, wound: self.inside.is_some() };
         let sizes = crate::surface_size::local_sizes(&faces, &ask);
         sizes.iter().enumerate().map(|(i, s)| crate::surface_size::bins(s, coarse(i), floor)).collect()

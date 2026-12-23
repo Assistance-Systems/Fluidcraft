@@ -221,13 +221,13 @@ impl Shape {
             members[b].push(t);
         }
         let surface: Vec<Option<SurfaceIndex>> = (0..n).map(|b| (self.closed[b] && n > 1).then(|| SurfaceIndex::from_triangles(members[b].iter().map(|&t| self.triangle(t)).collect(), None))).collect();
-        for b in 0..n {
+        for (b, of) in members.iter().enumerate() {
             if !self.closed[b] {
                 continue;
             }
-            let at = scale(self.triangle(members[b][0]).iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / 3.0);
+            let at = scale(self.triangle(of[0]).iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / 3.0);
             let around = surface.iter().enumerate().filter(|(o, s)| *o != b && s.as_ref().is_some_and(|s| s.inside(at))).count();
-            let v = volume(&members[b].iter().map(|&t| self.triangle(t)).collect::<Vec<_>>(), self.middle);
+            let v = volume(&of.iter().map(|&t| self.triangle(t)).collect::<Vec<_>>(), self.middle);
             if (v < 0.0) != (around % 2 == 1) {
                 self.flip(b);
             }

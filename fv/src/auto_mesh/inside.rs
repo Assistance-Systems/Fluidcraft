@@ -184,7 +184,7 @@ impl Within {
     }
 
     /// The sides of a plan with only those that bound the fluid: the others without triangles.
-    pub(super) fn in_the_fluid<'a>(&self, parts: &'a Vec<(String, Vec<[V3; 3]>)>) -> Cow<'a, Vec<(String, Vec<[V3; 3]>)>> {
+    pub(super) fn in_the_fluid<'a>(&self, parts: &'a [(String, Vec<[V3; 3]>)]) -> Cow<'a, [(String, Vec<[V3; 3]>)]> {
         if !self.bounds.contains(&Bound::Hidden) {
             return Cow::Borrowed(parts);
         }
