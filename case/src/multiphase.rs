@@ -21,7 +21,7 @@
 //! and its sources.
 
 use crate::issue::{Issue, NodePath};
-use crate::setup::{BodyMotion, BoundaryKind, Continuum, Initial, Phases, Setup};
+use crate::setup::{Body, BodyMotion, BoundaryKind, Continuum, Initial, Phases, Setup};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -229,10 +229,11 @@ pub fn issues(setup: &Setup, c: &Continuum) -> Vec<Issue> {
     let used = setup.regions.iter().any(|r| r.physics == c.name);
     if used {
         if let Some(b) = setup.bodies.iter().find(|b| matches!(b.motion, BodyMotion::Free { .. })) {
+            let fixed = Body { motion: BodyMotion::Fixed, provenance: Default::default(), ..b.clone() };
             v.push(
                 Issue::error(NodePath::new(&["bodies", &b.name]), format!("body {} is free to move, which more fluids do not support yet (the mesh would move with it)", b.name))
                     .rule("multiphase.moving_body")
-                    .fix("Hold the body fixed", "body.set", json!({"name": b.name, "motion": {"type": "fixed"}})),
+                    .fix("Hold the body fixed", "body.set", json!({"body": fixed})),
             );
         }
     }
@@ -328,6 +329,15 @@ mod tests {
         apply_fix(&mut s, "multiphase.start_none");
         apply_fix(&mut s, "multiphase.start_none");
         assert!(rules(&s).is_empty(), "{:?}", rules(&s));
+        // a body that is free to move is held where it is, the rest of it as it was
+        let hull = json!({"name": "Hull", "surfaces": ["tank/hull"], "mass": 10.0, "cg": [0.0, 0.0, 0.5], "inertia": [1.0, 1.0, 1.0],
+                          "motion": {"type": "free", "dofs": [false, false, true, false, true, false]}});
+        s.apply(serde_json::from_value(json!({"command": "body.add", "body": hull})).unwrap()).unwrap();
+        assert_eq!(rules(&s), ["multiphase.moving_body"]);
+        apply_fix(&mut s, "multiphase.moving_body");
+        assert!(rules(&s).is_empty(), "{:?}", rules(&s));
+        let b = s.bodies.by_name("Hull").unwrap();
+        assert_eq!((b.motion.clone(), b.mass, b.cg), (BodyMotion::Fixed, 10.0, [0.0, 0.0, 0.5]));
         // bad settings are refused with the reason; off keeps the free surface
         assert!(s.apply(set(Some(Multiphase::layer("Oil", 1.0, 0.0)))).unwrap_err().contains("lower height"));
         s.apply(set(None)).unwrap();

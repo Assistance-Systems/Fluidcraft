@@ -27,6 +27,7 @@ pub fn commands() -> Vec<CommandSpec> {
 
 /// `zone.blade_preset`'s parameters.
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BladePreset {
     /// The region and the zone: a propeller disk or an actuator line in a cylinder.
     pub region: String,

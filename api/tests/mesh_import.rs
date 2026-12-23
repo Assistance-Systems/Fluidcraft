@@ -3,8 +3,10 @@
 //! asked, a size that does not fit the part or the flow caught at once, the unit and the
 //! thickness changed later with `value.set`, undone like any edit, and old case files read as
 //! before (metres, 10 mm). Each of its surfaces gets a boundary named after it, its type guessed
-//! from its name, and one no boundary takes is caught before a run.
+//! from its name, and one no boundary takes is caught before a run. The inlets and the length of a
+//! steady run follow the mesh the solver runs on, and a deleted mesh takes its boundaries with it.
 
+use fluidcraft::case::StopKind;
 use fluidcraft_api::{execute, Session};
 use fluidcraft_case::setup::{BoundaryKind, InletGiven};
 use serde_json::{json, Value};
@@ -192,6 +194,183 @@ fn each_surface_gets_a_boundary_and_one_without_is_caught_before_a_run() {
     assert_eq!((&inlet["boundary"], &inlet["type"]), (&json!("Channel inlet"), &json!("inlet")), "{r}");
     let cylinder = rows.iter().find(|b| b["surface"] == "cylinder").unwrap();
     assert_eq!(cylinder["type"], "slip_wall", "{r}");
+}
+
+/// A wind tunnel round a ball on the finite-volume solver, and the channel as another mesh of it.
+fn tunnel_and_channel(dir: &Path) -> (Session, PathBuf) {
+    let mut s = Session::default();
+    let ball = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&ball, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    execute(&mut s, "geometry.import", json!({"path": ball, "unit": "m"})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 12.0})).unwrap();
+    (s, Path::new(env!("CARGO_MANIFEST_DIR")).join("../mesh/tests/data/channel_2d_v22.msh"))
+}
+
+fn boundary_names(s: &Session) -> Vec<String> {
+    s.case.setup.regions.get(0).unwrap().boundaries.iter().map(|b| b.name.clone()).collect()
+}
+
+/// What the check says of the tunnel's sides and the boundaries' surfaces.
+fn about_surfaces(s: &Session) -> Vec<String> {
+    s.issues().into_iter().filter(|i| ["boundary.side_open", "boundary.surface_missing", "boundary.default_wall"].contains(&i.rule.as_str())).map(|i| i.message).collect()
+}
+
+/// The wind tunnel's inlet is on a side of a domain an imported mesh does not have, so it is put
+/// aside while the solver runs on that mesh, with what you set in it. It is back when the solver
+/// runs on a mesh made here again, and the imported mesh's inlet is put aside then: the flow
+/// comes in on every mesh, at the case's speed.
+#[test]
+fn the_inlet_follows_the_mesh_and_comes_back() {
+    let dir = temp("mesh-import-inlet");
+    let (mut s, channel) = tunnel_and_channel(&dir);
+    let auto = s.case.solver.mesh.clone();
+    let region = s.case.setup.regions.get(0).unwrap().name.clone();
+    let inlet = |s: &Session, n: &str| s.case.setup.regions.get(0).unwrap().boundaries.by_name(n).cloned();
+    execute(&mut s, "value.set", json!({"node": format!("regions/{region}/Inlet/turbulence"), "field": "intensity", "value": 0.07})).unwrap();
+    let before = boundary_names(&s);
+    let was = inlet(&s, "Inlet").unwrap();
+    assert_eq!(before[0], "Inlet");
+
+    // the imported mesh has its own: the tunnel's is put aside, and that is said, as is what a 2D
+    // mesh does to the case's lift
+    let r = execute(&mut s, "mesh.import", json!({"path": channel})).unwrap().json;
+    let aside = |n: &str| format!("\"{n}\" is not on this mesh: it is put aside with its settings, and comes back with the mesh it is on");
+    assert_eq!(r["notes"], json!([aside("Inlet"), "\"Lift force\" is along Y now", "\"Side force\" is along Z now, which a 2D flow has none of"]), "{r}");
+    assert!(inlet(&s, "Inlet").is_none() && inlet(&s, "inlet").is_some());
+    assert_eq!(s.case.setup.other_inlets, [was.clone()]);
+    assert_eq!(about_surfaces(&s), Vec::<String>::new());
+    // the plan of the automated mesh has the tunnel's inlet all the same
+    let auto_case = fluidcraft_api::automesh::automated_case(&s.case, Some(&auto)).unwrap();
+    assert_eq!(auto_case.setup.regions.get(0).unwrap().boundaries.0[0], was);
+
+    // a new speed there is the case's; saved and read again, the inlet put aside is still there
+    execute(&mut s, "boundary.set", json!({"region": region, "name": "inlet", "kind": {"type": "inlet", "speed": 20.0, "direction": [1.0, 0.0, 0.0]}})).unwrap();
+    let file = dir.join("case.toml");
+    execute(&mut s, "case.save", json!({"path": file})).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "case.open", json!({"path": file})).unwrap();
+    assert_eq!(s.case.setup.other_inlets, [was.clone()]);
+
+    // back on the automated mesh: the tunnel's inlet as you had it, at the case's speed
+    let r = execute(&mut s, "solver.use_mesh", json!({"mesh": auto})).unwrap().json;
+    assert_eq!(r["notes"], json!(["\"Inlet\" is back as the inlet, at 20 m/s", aside("inlet"), "\"Lift force\" is along Z now", "\"Side force\" is along Y now"]), "{r}");
+    let now = inlet(&s, "Inlet").unwrap();
+    assert!(matches!(now.kind, BoundaryKind::Inlet { speed: 20.0, .. }), "{now:?}");
+    assert_eq!((&now.surfaces, now.turbulence.as_ref().map(|t| t.intensity.value)), (&was.surfaces, Some(0.07)), "{now:?}");
+    assert_eq!(boundary_names(&s)[0], "Inlet");
+    assert!(inlet(&s, "inlet").is_none());
+    assert_eq!(about_surfaces(&s), Vec::<String>::new());
+    assert_eq!(s.case.tunnel.speed, 20.0);
+    // nothing more happens on the same mesh
+    let r = execute(&mut s, "solver.use_mesh", json!({"mesh": auto})).unwrap().json;
+    assert!(r.get("notes").is_none(), "{r}");
+
+    // the imported mesh again, and undo; then the lattice Boltzmann solver, on a mesh made here
+    let r = execute(&mut s, "solver.use_mesh", json!({"mesh": "channel_2d_v22"})).unwrap().json;
+    assert_eq!(r["notes"][0], "\"inlet\" is back as the inlet, at 20 m/s", "{r}");
+    assert!(inlet(&s, "Inlet").is_none() && inlet(&s, "inlet").is_some());
+    execute(&mut s, "case.undo", json!({})).unwrap();
+    assert!(inlet(&s, "Inlet").is_some() && inlet(&s, "inlet").is_none());
+    execute(&mut s, "case.redo", json!({})).unwrap();
+    let r = execute(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant", "gpu": false}})).unwrap().json;
+    assert_eq!(r["notes"][0], "\"Inlet\" is back as the inlet, at 20 m/s", "{r}");
+    assert!(inlet(&s, "Inlet").is_some());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// An imported mesh has the cells it was given, so it has no fidelity: a steady run on it does not
+/// stop at the first look a Draft of the wind tunnel takes, but goes on until the drag settles as
+/// closely as FluidCraft suggests. Back on the automated mesh it is a Draft again. A length of
+/// your own stays.
+#[test]
+fn a_steady_run_is_as_long_as_its_mesh_asks() {
+    let dir = temp("mesh-import-length");
+    let (mut s, channel) = tunnel_and_channel(&dir);
+    let auto = s.case.solver.mesh.clone();
+    let length = |s: &Session| {
+        let kinds = || s.case.stopping.iter().map(|c| &c.kind);
+        let within = kinds().find_map(|k| if let StopKind::Asymptotic { tolerance, .. } = k { Some(*tolerance) } else { None });
+        (within, kinds().find_map(|k| if let StopKind::Steps { steps } = k { Some(*steps) } else { None }))
+    };
+    let said = |r: &Value| r["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|n| n.starts_with("the run")).map(String::from);
+    let stops =
+        |within: &str, most: usize| Some(format!("the run stops when \"Drag coefficient\" stays within {within} % over 100 iterations, at the latest after {most} iterations"));
+    execute(&mut s, "case.level", json!({"level": "draft"})).unwrap();
+    assert_eq!(length(&s), (Some(0.01), Some(500)));
+
+    let r = execute(&mut s, "mesh.import", json!({"path": channel})).unwrap().json;
+    assert_eq!((length(&s), said(&r)), ((Some(0.002), Some(2000)), stops("0.2", 2000)), "{r}");
+    // it is FluidCraft's choice there, as the Draft's is on its mesh, not one of yours
+    let yours = |s: &mut Session| execute(s, "value.list", json!({"changed_only": true})).unwrap().json["values"].to_string().contains("stopping/");
+    assert!(!yours(&mut s));
+    let r = execute(&mut s, "solver.use_mesh", json!({"mesh": auto})).unwrap().json;
+    assert_eq!((length(&s), said(&r)), ((Some(0.01), Some(500)), stops("1", 500)), "{r}");
+    assert!(!yours(&mut s));
+
+    execute(&mut s, "value.set", json!({"node": "stopping/Drag coefficient converged", "field": "tolerance", "value": 0.004})).unwrap();
+    let r = execute(&mut s, "solver.use_mesh", json!({"mesh": "channel_2d_v22"})).unwrap().json;
+    assert_eq!((length(&s), said(&r)), ((Some(0.004), Some(2000)), stops("0.4", 2000)), "{r}");
+    execute(&mut s, "object.delete", json!({"kind": "mesh", "name": "channel_2d_v22"})).unwrap();
+    assert_eq!(length(&s), (Some(0.004), Some(500)));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A number of the inlet that is put aside keeps its expression, and is not said to be missing.
+#[test]
+fn an_inlet_put_aside_still_follows_its_parameter() {
+    let dir = temp("mesh-import-bound");
+    let (mut s, channel) = tunnel_and_channel(&dir);
+    let auto = s.case.solver.mesh.clone();
+    let region = s.case.setup.regions.get(0).unwrap().name.clone();
+    let missing = |s: &Session| s.issues().iter().filter(|i| i.rule == "binding.target_missing").count();
+    execute(&mut s, "parameter.add", json!({"name": "Climb", "value": "0.1"})).unwrap();
+    execute(&mut s, "value.bind", json!({"node": format!("regions/{region}/Inlet"), "field": "direction.2", "expression": "${Climb}"})).unwrap();
+    execute(&mut s, "mesh.import", json!({"path": channel})).unwrap();
+    assert_eq!((s.case.setup.other_inlets.len(), missing(&s)), (1, 0));
+    execute(&mut s, "parameter.set", json!({"name": "Climb", "value": "0.2"})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": auto})).unwrap();
+    let BoundaryKind::Inlet { direction, .. } = s.case.setup.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().kind else { panic!() };
+    assert_eq!(direction[2], 0.2);
+    // an inlet you delete does not come back: its number is let go
+    execute(&mut s, "setup.delete", json!({"kind": "boundary", "region": region, "name": "Inlet"})).unwrap();
+    assert!(s.case.bindings.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A boundary on a surface nothing has stops a run. So the boundaries that are on a deleted mesh
+/// alone go with it, which is said, and undo brings all of it back.
+#[test]
+fn a_deleted_mesh_takes_its_boundaries_with_it() {
+    let dir = temp("mesh-import-delete");
+    let (mut s, channel) = tunnel_and_channel(&dir);
+    let before = boundary_names(&s);
+    execute(&mut s, "mesh.import", json!({"path": channel})).unwrap();
+    // one of its walls is taken by the ball's boundary too, which keeps the ball
+    let region = s.case.setup.regions.get(0).unwrap().name.clone();
+    let ball = s.case.setup.regions.get(0).unwrap().boundaries.0.iter().find(|b| b.surfaces.iter().any(|x| !x.starts_with("domain/") && x.contains('/'))).unwrap().clone();
+    execute(&mut s, "setup.delete", json!({"kind": "boundary", "region": region, "name": "cylinder"})).unwrap();
+    let mut both = ball.surfaces.clone();
+    both.push("cylinder".into());
+    execute(&mut s, "boundary.set", json!({"region": region, "name": ball.name, "surfaces": both})).unwrap();
+    assert_eq!(about_surfaces(&s), Vec::<String>::new());
+    // a second mesh with the same surfaces: they stay when the first goes
+    execute(&mut s, "mesh.import", json!({"path": channel, "name": "Second"})).unwrap();
+    let r = execute(&mut s, "object.delete", json!({"kind": "mesh", "name": "channel_2d_v22"})).unwrap().json;
+    assert!(r.get("notes").is_none(), "{r}");
+    let kept = boundary_names(&s);
+    assert!(["inlet", "outlet", "wall"].iter().all(|n| kept.iter().any(|k| k == n)), "{kept:?}");
+    // with the last one they go, the tunnel's inlet is back, and nothing is wrong with the case
+    let r = execute(&mut s, "object.delete", json!({"kind": "mesh", "name": "Second"})).unwrap().json;
+    let turned = ["\"Lift force\" is along Z now", "\"Side force\" is along Y now"];
+    assert_eq!(r["notes"], json!(["\"Inlet\" is back as the inlet, at 12 m/s", "\"wall\", \"inlet\" and \"outlet\" went with the mesh they were on", turned[0], turned[1]]), "{r}");
+    assert_eq!(boundary_names(&s), before);
+    assert_eq!(s.case.setup.regions.get(0).unwrap().boundaries.by_name(&ball.name).unwrap().surfaces, ball.surfaces);
+    assert!(s.case.setup.other_inlets.is_empty());
+    assert_eq!(about_surfaces(&s), Vec::<String>::new());
+    execute(&mut s, "case.undo", json!({})).unwrap();
+    assert_eq!(boundary_names(&s), kept);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// The tunnel template's "Tunnel sides" takes the sides of the domain it lays out; an imported

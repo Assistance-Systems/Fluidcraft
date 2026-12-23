@@ -90,6 +90,9 @@ pub(crate) fn split(s: &mut Session, id: &str, v: &mut Value) -> Result<Option<S
         _ => return Ok(None),
     };
     let Some(given) = v.pointer(path).filter(|g| g.is_object()).cloned() else { return Ok(None) };
+    if let Some(e) = crate::names::unknown_in("boundary.table", "table", &given["table"]) {
+        return Err(bad(format!("{id}: a value given as a table: {e}")));
+    }
     let t: TimeTable = serde_json::from_value(given.get("table").cloned().unwrap_or(Value::Null))
         .map_err(|e| bad(format!("{id}: a value given as a table is {{\"table\": {{\"name\": ..., \"time\": ..., \"value\": ...}}}}: {e}")))?;
     if let Some(p) = t.problem() {

@@ -574,7 +574,7 @@ pub fn expert(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serde_j
 
 fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serde_json::Value], sol: &mut SolutionUi, expert: bool) -> Option<(String, Option<serde_json::Value>)> {
     let mut out = None;
-    let at = if expert { None } else { sol.show_numerics.take() };
+    let at = if expert { None } else { sol.show_numerics };
     let (title, id) = if expert { ("Linear solvers (expert)", "fv_expert") } else { ("Numerics", "fv_numerics") };
     egui::CollapsingHeader::new(title).id_salt(id).open(at.map(|_| true)).show(ui, |ui| {
         if expert {
@@ -598,13 +598,18 @@ fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serd
                 ui.label(coupling).on_hover_text(how);
                 ui.end_row();
             }
+            // the first time the rows are drawn is to measure them: they are not yet where they will be
+            let placed = !ui.is_sizing_pass();
+            if placed && !expert {
+                sol.show_numerics = None;
+            }
             for r in rows {
                 let field = r["field"].as_str().unwrap_or("").to_string();
                 let count = r["value"].is_u64();
                 let now = r["value"].as_f64().unwrap_or(0.0);
                 let explain = r["explain"].as_str().unwrap_or("");
                 let label = crate::app::field(ui, r["label"].as_str().unwrap_or(&field)).on_hover_text(explain);
-                if at == Some(field.as_str()) {
+                if placed && at == Some(field.as_str()) {
                     label.scroll_to_me(Some(egui::Align::Center));
                 }
                 let used = r["used"] != false;

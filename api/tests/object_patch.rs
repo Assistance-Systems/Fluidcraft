@@ -66,7 +66,8 @@ fn a_bad_pointer_or_value_is_refused_with_the_reason_and_changes_nothing() {
     for (path, value, word) in [
         ("passes", json!(1.0), "JSON pointer"),
         ("/pases", json!(1.0), "not a setting"),
-        ("/a/b/c", json!(1.0), "there is no"),
+        ("/a/b/c", json!(1.0), "not a setting"),
+        ("/passes/more", json!(1.0), "is not an object"),
         ("/name", json!("x"), "rename"),
         ("/passes", json!("fast"), "parameter"),
         ("/enabled", json!(3), "object"),
@@ -96,12 +97,43 @@ fn reports_plots_scenes_field_functions_and_meshes_take_patches() {
     // a setting that is not there yet (an optional one) is put in
     ok(&mut s, "object.patch", json!({"kind": "scene", "name": scene, "path": "/group", "value": "Views"}));
     assert_eq!(s.case.scenes.by_name(&scene).unwrap().group.as_deref(), Some("Views"));
+    // a place in a list that has no such place
+    let e = err(&mut s, "object.patch", json!({"kind": "report", "name": "Fx", "path": "/direction/3", "value": 1.0}));
+    assert!(e.contains("\"/direction\" is a list of 3"), "{e}");
+    ok(&mut s, "object.patch", json!({"kind": "report", "name": "Fx", "path": "/direction/2", "value": 1.0}));
+    assert_eq!(ok(&mut s, "object.get", json!({"kind": "report", "name": "Fx"}))["object"]["direction"], json!([0.0, 1.0, 1.0]));
     let mesh = s.case.meshes.get(0).unwrap().name.clone();
     let kind = ok(&mut s, "object.get", json!({"kind": "mesh", "name": mesh}))["object"].clone();
     if kind["type"] == "lattice" {
         ok(&mut s, "object.patch", json!({"kind": "mesh", "name": mesh, "path": "/cells", "value": 48}));
         assert_eq!(ok(&mut s, "object.get", json!({"kind": "mesh", "name": mesh}))["object"]["cells"], 48);
     }
+}
+
+#[test]
+fn a_setting_can_go_back_to_its_default_and_a_misspelled_one_is_no_setting() {
+    let mut s = Session::default();
+    ok(&mut s, "mesh.add", json!({"mesh": {"name": "M", "type": "polyhedral", "source": "automated", "base_size": 0.1, "controls": {"no_prism_layers": true}}}));
+    let layers = |s: &mut Session, off: bool| {
+        ok(s, "object.patch", json!({"kind": "mesh", "name": "M", "path": "/controls/no_prism_layers", "value": off}));
+        ok(s, "object.get", json!({"kind": "mesh", "name": "M"}))["object"].clone()
+    };
+    // the object leaves out a setting that is off, and with it the group it is alone in: it is a
+    // setting of the mesh all the same, to switch off again or on
+    assert_eq!(layers(&mut s, false).get("controls"), None);
+    assert_eq!(layers(&mut s, false).get("controls"), None);
+    assert_eq!(layers(&mut s, true)["controls"], json!({"no_prism_layers": true}));
+    let mesh = layers(&mut s, false);
+    let before = s.case.clone();
+    let e = err(&mut s, "object.patch", json!({"kind": "mesh", "name": "M", "path": "/controls/no_prism_layer", "value": true}));
+    assert!(e.contains("not a setting of this mesh: unknown field `no_prism_layer` in `controls` (did you mean `no_prism_layers`?)"), "{e}");
+    // object.set takes what object.get gives, and says which name it does not know
+    ok(&mut s, "object.set", json!({"kind": "mesh", "name": "M", "object": mesh}));
+    let mut wrong = mesh;
+    wrong["growth_ratio"] = json!(1.2);
+    let e = err(&mut s, "object.set", json!({"kind": "mesh", "name": "M", "object": wrong}));
+    assert!(e.contains("unknown field `growth_ratio`") && e.contains("`base_size`"), "{e}");
+    assert_eq!(s.case, before);
 }
 
 #[test]

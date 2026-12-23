@@ -2809,6 +2809,9 @@ impl Panel<'_> {
         let mut keys: Vec<String> = kind.as_object().map(|o| o.keys().filter(|k| *k != "type" && !own(k.as_str())).cloned().collect()).unwrap_or_default();
         keys.sort_by_key(|k| (KIND_ORDER.iter().position(|x| x == k).unwrap_or(KIND_ORDER.len()), k.clone()));
         let damping = SetupNode::Damping(region.into(), name.into()).path();
+        if !self.c.on_mesh(b) {
+            ui.weak(format!("Not used now: the solver runs on mesh \u{201c}{}\u{201d}, which has none of its surfaces.", self.c.solver.mesh));
+        }
         self.grid(ui, "boundary", |me, ui| {
             me.name(ui);
             me.pick(ui, "type", "Boundary type", t.key, &types);
@@ -4173,7 +4176,7 @@ mod tests {
         let (air, region) = (tunnel.case.setup.physics.0[0].name.clone(), tunnel.case.setup.regions.0[0].name.clone());
         let mut run = |id: &str, p: Value| fluidcraft_api::execute(&mut tunnel, id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {}", e.message));
         run("physics.set", json!({"name": air, "turbulence": "k_omega_sst"}));
-        run("boundary.set", json!({"region": region, "name": "Tunnel sides", "type": "no_slip_wall"}));
+        run("boundary.type", json!({"region": region, "name": "Tunnel sides", "type": "wall"}));
         for (_, z) in crate::setuptree::new_zones([0.0; 3], 1.0) {
             run("zone.add", json!({"region": region, "zone": z}));
         }

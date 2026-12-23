@@ -160,6 +160,7 @@ impl Case {
         match r {
             Root::Setup => {
                 let mut s: fluidcraft_case::setup::Setup = serde_json::from_value(v)?;
+                s.meshes_as_in(&self.setup);
                 s.refresh_auto();
                 self.setup = s;
             }
@@ -386,6 +387,13 @@ impl Case {
         node_in(root, &mut j, rest, node).is_ok()
     }
 
+    /// Whether `node` is, or is in, an inlet that waits for the solver to run on its mesh again
+    /// ([`Case::inlets_follow_the_mesh`]).
+    pub fn is_put_aside(&self, node: &str) -> bool {
+        let (node, region) = (NodePath::from(node.trim_matches('/')), self.setup.regions.get(0).map_or("", |r| r.name.as_str()));
+        self.setup.other_inlets.iter().any(|b| node.starts_with(&NodePath::new(&["regions", region, &b.name])))
+    }
+
     /// Problems of the parameters and the bindings, each at its tree node.
     pub(crate) fn parameter_issues(&self) -> Vec<CaseIssue> {
         if self.parameters.is_empty() && self.bindings.is_empty() {
@@ -414,6 +422,10 @@ impl Case {
         for b in &self.bindings {
             let Err(e) = self.check_in(&values, b, &mut roots) else { continue };
             let node = binding_tree_node(self, b);
+            // an inlet put aside with its mesh comes back with its numbers
+            if e.rule == "binding.target_missing" && self.is_put_aside(&b.node) {
+                continue;
+            }
             let i = if e.rule == "binding.target_missing" {
                 CaseIssue::warning(node, format!("{} follows {}, but {}", b.field, b.expression, e.message))
             } else {

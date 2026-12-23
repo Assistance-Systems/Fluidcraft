@@ -257,31 +257,61 @@ fn settled(report: &str, level: Level) -> StopKind {
 /// has one, takes the level's iterations. A criterion that is switched off stays off. Returns
 /// when the run stops, in words; `None` when neither of the two does.
 fn iterate_for(case: &mut Case, level: Level) -> Option<String> {
-    let mut says: Vec<String> = watch_the_answer(case, level).into_iter().collect();
+    watch_the_answer(case, level);
     if let Some(c) = case.stopping.0.iter_mut().find(|c| c.logic == Logic::Or && matches!(c.kind, StopKind::Steps { .. })) {
         c.kind = StopKind::Steps { steps: level.iterations() };
-        if c.enabled {
-            says.push(format!("{} after {} iterations", if says.is_empty() { "stops" } else { "at the latest" }, level.iterations()));
-        }
     }
-    (!says.is_empty()).then(|| says.join(", "))
+    steady_length(case)
+}
+
+/// When a steady run stops, in words: the criterion on the case's headline coefficient and the
+/// step limit. `None` when neither of the two stops it.
+pub(crate) fn steady_length(case: &Case) -> Option<String> {
+    let headline = case.headline_report().map(|r| &r.name);
+    let on = || case.stopping.iter().filter(|c| c.enabled && c.logic == Logic::Or);
+    let settles = on().find_map(|c| match &c.kind {
+        StopKind::Asymptotic { report, window, tolerance, relative: true, basis: Basis::Iterations, .. } if headline == Some(report) => {
+            Some(format!("stops when \"{report}\" stays within {} % over {window} iterations", (tolerance * 1e6).round() / 1e4))
+        }
+        _ => None,
+    });
+    let most = on().find_map(|c| match c.kind {
+        StopKind::Steps { steps } => Some(format!("after {steps} iterations")),
+        _ => None,
+    });
+    match (settles, most) {
+        (Some(s), Some(m)) => Some(format!("{s}, at the latest {m}")),
+        (None, Some(m)) => Some(format!("stops {m}")),
+        (s, None) => s,
+    }
+}
+
+/// The solver of a steady run has moved from a mesh at fidelity `was` to another: what that
+/// fidelity made of the run's length becomes the new mesh's. A mesh whose cells are given has no
+/// fidelity, and its run goes on as long as FluidCraft suggests for any: until the drag settles as
+/// closely as at Final. Criteria you made or changed stay, and one that is off stays off.
+pub(crate) fn length_follows_the_mesh(case: &mut Case, was: Option<Level>) {
+    let (was, now) = (was.unwrap_or(Level::Final), steady_level(case).unwrap_or(Level::Final));
+    let headline = case.headline_report().map(|r| r.name.clone());
+    for c in case.stopping.0.iter_mut().filter(|c| c.logic == Logic::Or) {
+        c.kind = match &c.kind {
+            StopKind::Steps { steps } if *steps == was.iterations() => StopKind::Steps { steps: now.iterations() },
+            StopKind::Asymptotic { report, .. } if headline.as_ref() == Some(report) && c.kind == settled(report, was) => settled(report, now),
+            _ => continue,
+        };
+    }
 }
 
 /// The first half of [`iterate_for`]: the criterion that watches what the run is mostly made for.
-pub(crate) fn watch_the_answer(case: &mut Case, level: Level) -> Option<String> {
-    let report = case.headline_report()?.name.clone();
+pub(crate) fn watch_the_answer(case: &mut Case, level: Level) {
+    let Some(report) = case.headline_report().map(|r| r.name.clone()) else { return };
     let mine = |c: &StopCriterion| c.logic == Logic::Or && matches!(&c.kind, StopKind::Asymptotic { report: r, relative: true, basis: Basis::Iterations, .. } if *r == report);
-    let on = match case.stopping.0.iter_mut().find(|c| mine(c)) {
-        Some(StopCriterion { kind: StopKind::Asymptotic { tolerance, .. }, enabled, .. }) => {
-            *tolerance = level.settles_within();
-            *enabled
-        }
+    match case.stopping.0.iter_mut().find(|c| mine(c)) {
+        Some(StopCriterion { kind: StopKind::Asymptotic { tolerance, .. }, .. }) => *tolerance = level.settles_within(),
         _ => {
             case.stopping.add(StopCriterion::new(settled(&report, level)));
-            true
         }
-    };
-    on.then(|| format!("stops when \"{report}\" stays within {} % over 100 iterations", level.settles_within() * 100.0))
+    }
 }
 
 /// The fidelity that gave the steady finite-volume run of `case` its length: its automated mesh's,

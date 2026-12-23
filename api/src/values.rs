@@ -226,6 +226,7 @@ pub fn change(setup: &Setup, node: &str, field: &str, new: Option<&Value>) -> Re
         }
     }
     let mut s: Setup = serde_json::from_value(j).map_err(|e| format!("the value does not fit: {e}"))?;
+    s.meshes_as_in(setup);
     s.refresh_auto();
     Ok(s)
 }
@@ -1420,10 +1421,18 @@ fn file_change(case: &mut fluidcraft::case::Case, name: &str, field: &str, new: 
             let m = fluidcraft::model::poly_mesh(&PolySource::File { path: p.clone(), unit: *unit, thickness_2d: *thickness_2d, surfaces: vec![] }, None, None)?;
             *path = p;
             let surfaces = crate::meshimport::surfaces_of(&m, *unit);
+            let (before, was) = (case.clone(), case.before_the_mesh_changes());
             crate::meshimport::keep_surfaces(case, name, surfaces.clone());
             let added = crate::meshimport::map_surfaces(case, &surfaces).into_iter().filter(|r| r["added"] == true);
             let text = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
-            return Ok(added.map(|r| format!("surface \"{}\" got boundary \"{}\" ({}, from its name)", text(&r, "surface"), text(&r, "boundary"), text(&r, "type").replace('_', " "))).collect());
+            let mut notes: Vec<String> = added
+                .map(|r| format!("surface \"{}\" got boundary \"{}\" ({}, from its name)", text(&r, "surface"), text(&r, "boundary"), text(&r, "type").replace('_', " ")))
+                .collect();
+            if case.solver.mesh == name {
+                case.follow_the_mesh(was);
+                notes.extend(case.followed_the_mesh(&before));
+            }
+            return Ok(notes);
         }
         ("file", Some(v)) => return Err(format!("{v} is not a file: give the mesh file's path")),
         ("file", None) => return Err("an imported mesh is read from its file: give another file instead (value.set)".into()),
