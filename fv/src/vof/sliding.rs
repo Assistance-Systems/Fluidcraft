@@ -66,7 +66,7 @@
 use super::inter::TwoPhase;
 use crate::interface::case::SlidingZone;
 use crate::interface::SlidingMesh;
-use crate::{FvMesh, V3};
+use crate::V3;
 use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::rotation::Spin;
 use fluidcraft_case::rotation::{NOTE_SLIDING_COURANT, NOTE_SURFACE_AT_SLIDING};
@@ -87,7 +87,7 @@ const CUT: f64 = 0.01;
 pub fn advance(sliding: &mut SlidingMesh, s: &mut TwoPhase, dt: f64, inside: &[bool], wall: &dyn Fn(usize, V3, bool) -> V3) -> Result<(), MeshError> {
     let angle = sliding.angle() + sliding.omega * dt;
     let t = sliding.turn(angle)?;
-    let m = FvMesh::new(t.mesh);
+    let m = s.m.again(t.mesh);
     let (fc, own) = (m.mesh.face_centres(), m.mesh.owner());
     let mut walls = vec![];
     for &k in s.wall_patches() {
@@ -255,7 +255,7 @@ impl VofSliding {
         self.fresh = !r.has("sliding.angle");
         let angle = if self.fresh { 0.0 } else { r.f64("sliding.angle")? };
         let mesh = self.zone.mesh.place(angle).map_err(|e| CheckpointError::Mismatch(format!("sliding zone {}: {e}", self.zone.name)))?;
-        s.restore_mesh(FvMesh::new(mesh));
+        s.restore_mesh(s.m.again(mesh));
         if r.has("flux") {
             s.flux = vec![0.0; r.f64s("flux")?.len()];
         }

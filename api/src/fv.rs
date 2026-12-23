@@ -728,16 +728,15 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     let along = case.setup.free_stream(region).map(|f| f.velocity).or_else(|| fluidcraft::model::main_inlet(region).and_then(|b| b.inflow_direction()));
     // the user's zones with cells of their own size, the physics zones' and the other settings
     // go into whichever plan the parts make
-    let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| {
-        plan_with(faces, domain, base, layers, &controls, flow).map(|mut p| {
-            p.zones = zones.clone();
-            p.refine_physics_zones(&physics);
-            if let Some(d) = along {
-                p.flow_along(d);
-            }
-            p
-        })
+    let settled = |mut p: fluidcraft_fv::auto_mesh::MeshPlan| {
+        p.zones = zones.clone();
+        p.refine_physics_zones(&physics);
+        if let Some(d) = along {
+            p.flow_along(d);
+        }
+        p
     };
+    let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| plan_with(faces, domain, base, layers, &controls, flow).map(settled);
     let phys = case.setup.physics.by_name(&region.physics);
     let inlet = case.setup.inflow_speed(region);
     let initial = phys.and_then(|p| match p.initial {
@@ -769,6 +768,12 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         // the density-based solver's inviscid flow has no boundary layer: no prism layers
         inviscid: phys.is_some_and(|p| p.turbulence == fluidcraft_case::setup::Turbulence::Inviscid),
     };
+    // the fluid inside the parts: its walls and openings instead of a box around them
+    if let Some(made) = case.inside() {
+        let fluid = crate::inside::fluid(&case, region, made?.as_ref());
+        let speed = crate::inside::fastest(&case, region, &fluid.sides).map_or(speed, |f| f.0);
+        return fluidcraft_fv::auto_mesh::inside::plan(&fluid, base_size, prism_layers, &controls, Flow { speed, ..flow }).map(settled);
+    }
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
     // "Sting/Side"), which the setup names in the parts' wall, so a report can take one part
     // or some of its surfaces

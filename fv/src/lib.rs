@@ -129,6 +129,8 @@ pub struct FvMesh {
     /// are then limited everywhere (limiting only around the rough cells let the default
     /// sphere diverge); a better mesh keeps the unlimited second-order schemes.
     pub poor: bool,
+    /// Whether the fluid is inside the parts ([`FvMesh::inside`]).
+    inside: bool,
     /// The factored least-squares gradient matrices (see `grad::least_squares`).
     pub(crate) lsq: std::sync::Mutex<grad::LsqCache>,
     /// Per face the geometry of a diffusive flux (see `ops::diffusion_geometry`).
@@ -221,7 +223,27 @@ fn over_face(s: V3, d: V3) -> bool {
 
 impl FvMesh {
     pub fn new(mesh: PolyMesh) -> FvMesh {
-        let (weight, delta) = geometry(&mesh);
+        FvMesh::prepared(mesh, false)
+    }
+
+    /// The mesh of a fluid inside the parts, whose wall layers end on openings that cut them at any
+    /// angle: the values on those openings come from straight behind the face (see [`to_opening`]).
+    pub fn inside(mesh: PolyMesh) -> FvMesh {
+        FvMesh::prepared(mesh, true)
+    }
+
+    /// The mesh of a region of the case.
+    pub fn of_region(mesh: PolyMesh, region: &fluidcraft_case::setup::Region) -> FvMesh {
+        FvMesh::prepared(mesh, region.domain.fluid == fluidcraft_case::setup::FluidSide::Inside)
+    }
+
+    /// `mesh`, made again from the one this was prepared from (a sliding zone turned on).
+    pub fn again(&self, mesh: PolyMesh) -> FvMesh {
+        FvMesh::prepared(mesh, self.inside)
+    }
+
+    fn prepared(mesh: PolyMesh, inside: bool) -> FvMesh {
+        let (weight, delta) = geometry(&mesh, inside);
         let ni = mesh.n_internal_faces();
         let mut face_patch = vec![0; mesh.n_faces() - ni];
         for (k, p) in mesh.patches().iter().enumerate() {
@@ -231,14 +253,14 @@ impl FvMesh {
         }
         let rough = rough_cells(&mesh, &delta);
         let poor = rough.iter().any(|&r| r);
-        FvMesh { mesh, weight, delta, face_patch, rough, poor, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
+        FvMesh { mesh, weight, delta, face_patch, rough, poor, inside, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
     }
 
     /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow
     /// solve use [`simple::Simple::move_mesh`], which also books the swept volumes.
     pub fn set_points(&mut self, points: Vec<V3>) {
         self.mesh.set_points(points);
-        let (weight, delta) = geometry(&self.mesh);
+        let (weight, delta) = geometry(&self.mesh, self.inside);
         self.weight = weight;
         self.rough = rough_cells(&self.mesh, &delta);
         self.poor = self.rough.iter().any(|&r| r);
@@ -334,8 +356,9 @@ impl FvMesh {
     }
 }
 
-/// Face interpolation weights and centre-to-centre vectors.
-fn geometry(mesh: &PolyMesh) -> (Vec<f64>, Vec<V3>) {
+/// Face interpolation weights and centre-to-centre vectors, those to the openings of a fluid
+/// `inside` the parts as [`to_opening`] has them.
+fn geometry(mesh: &PolyMesh, inside: bool) -> (Vec<f64>, Vec<V3>) {
     let ni = mesh.n_internal_faces();
     let (cc, fc, sf) = (mesh.cell_centres(), mesh.face_centres(), mesh.face_areas());
     let (own, nb) = (mesh.owner(), mesh.neighbour());
@@ -362,5 +385,92 @@ fn geometry(mesh: &PolyMesh) -> (Vec<f64>, Vec<V3>) {
             delta.push(sub(fc[f], cc[own[f]]));
         }
     }
+    for p in mesh.patches().iter().filter(|p| inside && p.kind == PatchKind::Patch) {
+        for f in p.faces() {
+            delta[f] = to_opening(mesh, f, delta[f]);
+        }
+    }
     (weight, delta)
+}
+
+/// How thin a cell is, its thickness over the size of its largest face, when it counts as a cell
+/// of a wall layer to [`to_opening`].
+const LAYER_CELL: f64 = 0.2;
+
+/// The vector `d` from the centre of a boundary cell to the centre of its face `f` on an opening
+/// (an inlet, an outlet); in a cell of a wall layer whose face lies off to the side of its centre,
+/// only the part along the face's normal.
+///
+/// What an outlet does not give (the velocity, the temperature) is the cell's own value, carried
+/// over to the centre of the face with the cell's gradient. In a layer along a curved wall that
+/// gradient is wrong along the wall: seen from a cell 16 µm high in a 100 mm pipe its neighbour 9 mm
+/// away sits 0.8 mm lower, 50 cells further into the flow, and the fit through both gives a slope
+/// along the wall of a tenth of the slope across it. Times the 5 mm to the face that turned the
+/// outflow of a few cells round: they drew in what they let out, and turbulent flow through a pipe
+/// at 10° to the axes diverged from the second iteration. The part along the normal alone leaves the
+/// cell its own value there. Every other face has `d` as it is.
+fn to_opening(mesh: &PolyMesh, f: usize, d: V3) -> V3 {
+    let sf = mesh.face_areas();
+    let c = mesh.owner()[f];
+    let largest = mesh.cell_faces(c).iter().map(|&g| sf[g]).fold([0.0; 3], |a, b| if dot(b, b) > dot(a, a) { b } else { a });
+    let area = fluidcraft_mesh::geom::norm(largest);
+    let thickness = mesh.cell_volumes()[c] / area.max(1e-300);
+    if thickness >= LAYER_CELL * area.sqrt() {
+        return d;
+    }
+    let size = fluidcraft_mesh::geom::norm(sf[f]).max(1e-300);
+    let n = sf[f].map(|v| v / size);
+    // a flat cell that lies on the opening
+    if dot(largest, n).abs() > 0.7 * area {
+        return d;
+    }
+    let along = n.map(|v| v * dot(d, n));
+    let side = sub(d, along);
+    if dot(side, side) <= (0.25 * thickness).powi(2) {
+        return d;
+    }
+    along
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft_mesh::block::BlockMesh;
+
+    /// A row of cells `height` high and `h` long along x between an inlet and an outlet, with the
+    /// points at the outlet moved up by `up`: the wall layer of a pipe whose outlet cuts it askew.
+    fn layer(h: f64, height: f64, up: f64) -> PolyMesh {
+        let mut m = BlockMesh::new([3, 1, 1], [0.0; 3], [3.0 * h, h, height]).build().unwrap();
+        let points = m.points().iter().map(|p| if p[0] > 2.5 * h { [p[0], p[1], p[2] + up] } else { *p }).collect();
+        m.set_points(points);
+        m
+    }
+
+    #[test]
+    fn an_opening_takes_what_is_straight_behind_it_in_a_skewed_layer_cell_only() {
+        let at = |m: &PolyMesh, name: &str| m.patches().iter().position(|p| p.name == name).map(|k| m.patches()[k].start).unwrap();
+        // 10 µm high, 5 mm long: the outlet's face lies 0.1 mm above the middle of its cell
+        let skewed = layer(5e-3, 1e-5, 2e-4);
+        let out = at(&skewed, "xmax");
+        assert_eq!(skewed.patches()[skewed.patch_of_face(out).unwrap()].kind, PatchKind::Patch, "the ends of a block are openings");
+        let plain = sub(skewed.face_centres()[out], skewed.cell_centres()[skewed.owner()[out]]);
+        assert!(plain[2] > 5e-5, "{plain:?}");
+        let (new, inside) = (FvMesh::new(skewed.clone()), FvMesh::inside(skewed.clone()));
+        assert_eq!(new.delta[out], plain, "around the parts nothing changes");
+        assert!(inside.delta[out][2].abs() < 1e-12 && (inside.delta[out][0] - plain[0]).abs() < 1e-12, "{:?}", inside.delta[out]);
+        // every other face is as it was, the inlet the layer meets at a right angle too
+        for f in (0..skewed.n_faces()).filter(|&f| f != out) {
+            assert_eq!(inside.delta[f], new.delta[f], "face {f}");
+        }
+        // a cell as high as it is long carries its gradient sideways well
+        let thick = layer(5e-3, 5e-3, 2e-3);
+        assert_eq!(FvMesh::inside(thick.clone()).delta, FvMesh::new(thick.clone()).delta);
+        // the mesh keeps its side when it moves and when it is made again
+        let mut moved = FvMesh::inside(layer(5e-3, 1e-5, 0.0));
+        assert_eq!(moved.delta, FvMesh::new(layer(5e-3, 1e-5, 0.0)).delta);
+        moved.set_points(skewed.points().to_vec());
+        assert_eq!(moved.delta, inside.delta);
+        assert_eq!(moved.again(skewed.clone()).delta, inside.delta);
+        assert_eq!(new.again(skewed).delta, new.delta);
+    }
 }

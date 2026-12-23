@@ -6,9 +6,11 @@
 
 use crate::commands::{bad, cmd, keep_stl_part, ApiError, CommandSpec, NoParams};
 use crate::session::Session;
-use fluidcraft::case::{Edit, RansModel, SolverMethod, TimeScheme};
+use fluidcraft::case::{Case, Edit, RansModel, SolverMethod, TimeScheme};
+use fluidcraft::inside::{Inside, Role};
 use fluidcraft::surfaceops::SurfaceOp;
-use fluidcraft_case::setup::{BoundaryKind, SetupEdit};
+use fluidcraft_case::setup::{BoundaryKind, Region, SetupEdit};
+use fluidcraft_fv::auto_mesh::inside::{area_and_rim, Bound, Fluid, Side};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -19,6 +21,75 @@ pub fn commands() -> Vec<CommandSpec> {
         "The fluid inside the case's parts, when its region's domain says it is there (region.set, domain {\"fluid\": \"inside\"}): the openings the flow comes in and goes out through, each with its boundary, its middle (m), the normal out of the fluid, its area (m²) and its hydraulic diameter (m), and the fluid's volume, its wall area and its mean hydraulic diameter 4 V / A.",
         |s, _: NoParams| Ok(describe(s).into()),
     )]
+}
+
+/// What surface `name` of the fluid is to its mesh, by the boundary `region` gives it.
+fn bound(region: &Region, name: &str) -> Bound {
+    if region.joins(name) {
+        return Bound::Opening;
+    }
+    match region.boundary_for(name).map(|b| &b.kind) {
+        None | Some(BoundaryKind::Wall { slip: false }) => Bound::Wall,
+        Some(BoundaryKind::Wall { slip: true } | BoundaryKind::Symmetry) => Bound::Slip,
+        Some(_) => Bound::Opening,
+    }
+}
+
+/// The fluid inside the case's parts (`made`) as the automated mesh takes it: each surface with what
+/// its boundary in `region` makes of it, and how wide the passages are.
+pub(crate) fn fluid(case: &Case, region: &Region, made: &Inside) -> Fluid {
+    let mut order: Vec<(usize, Bound)> = made.pieces.iter().map(|p| if matches!(p.role, Role::Outside | Role::Joint) { Bound::Hidden } else { bound(region, &p.name) }).enumerate().collect();
+    // the walls first, then the planes the flow slides along, then the openings; those of one name
+    // stay together
+    let place = |k: usize| made.pieces.iter().enumerate().filter(|(_, p)| p.name == made.pieces[k].name).map(|(i, _)| order[i].1).map(|b| [Bound::Slip, Bound::Opening].iter().position(|x| *x == b).map_or(0, |i| i + 1)).max();
+    let places: Vec<Option<usize>> = (0..order.len()).map(place).collect();
+    order.sort_by_key(|&(k, _)| places[k]);
+    let to: std::collections::HashMap<usize, usize> = order.iter().enumerate().map(|(new, &(old, _))| (old, new)).collect();
+    let moved = |v: &[Vec<usize>]| v.iter().map(|g| g.iter().map(|k| to[k]).collect()).collect();
+    let sides: Vec<Side> = order.iter().map(|&(k, bound)| Side { name: made.pieces[k].name.clone(), tris: made.pieces[k].tris.clone(), bound }).collect();
+    let area = |of: Bound| -> f64 { sides.iter().filter(|s| s.bound == of).map(|s| area_and_rim(&s.tris).0).sum() };
+    let volume = made.fluid_volume();
+    // without a wall the flow sticks to the slip walls count, and without any the volume's own size
+    let wall = [area(Bound::Wall), area(Bound::Slip)].into_iter().find(|a| *a > 0.0);
+    let diameter = wall.map_or(volume.cbrt(), |a| 4.0 * volume / a);
+    let throat = fastest(case, region, &sides).map_or(diameter, |f| f.1);
+    Fluid { volumes: moved(&made.volumes), solids: moved(&made.solids), sides, diameter, throat }
+}
+
+/// The mean speed (m/s) at the openings where the flow is fastest, by what its inlets let in, and
+/// their hydraulic diameter (m). `None` when nothing says how much comes in.
+pub(crate) fn fastest(case: &Case, region: &Region, sides: &[Side]) -> Option<(f64, f64)> {
+    let density = case.setup.physics.by_name(&region.physics).and_then(|p| match &p.phases {
+        fluidcraft_case::setup::Phases::Single { material } | fluidcraft_case::setup::Phases::FreeSurface { liquid: material, .. } => case.setup.material(material),
+    }).map_or(1.0, |m| m.density);
+    // the area and the rim of the sides each boundary has
+    let mut inlets: Vec<(f64, f64)> = vec![];
+    let (mut flow, mut out) = (0.0, (0.0, 0.0));
+    for b in region.boundaries.iter() {
+        let of_it = sides.iter().filter(|s| s.bound == Bound::Opening && region.boundary_for(&s.name).is_some_and(|x| x.name == b.name));
+        let (area, rim) = of_it.map(|s| area_and_rim(&s.tris)).fold((0.0, 0.0), |a, s| (a.0 + s.0, a.1 + s.1));
+        if area <= 0.0 || rim <= 0.0 {
+            continue;
+        }
+        let speed = match b.kind {
+            BoundaryKind::Inlet { speed, .. } => speed,
+            BoundaryKind::MassFlowInlet { mass_flow_rate, .. } => mass_flow_rate / density / area,
+            BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => volume_flow_rate / area,
+            // Bernoulli, with all of it as speed
+            BoundaryKind::TotalPressureInlet { total_pressure, .. } => (2.0 * total_pressure.max(0.0) / density).sqrt(),
+            BoundaryKind::Outlet { .. } | BoundaryKind::Outflow { .. } => {
+                out = (out.0 + area, out.1 + rim);
+                continue;
+            }
+            _ => continue,
+        };
+        flow += speed.abs() * area;
+        inlets.push((speed.abs(), 4.0 * area / rim));
+    }
+    if out.0 > 0.0 {
+        inlets.push((flow / out.0, 4.0 * out.0 / out.1));
+    }
+    inlets.into_iter().filter(|f| f.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// The openings and the size of the fluid inside the parts.
@@ -40,15 +111,15 @@ pub fn describe(s: &Session) -> Value {
             })
         })
         .collect();
-    let wall = made.wall_area();
+    let fluid = region.map(|r| fluid(&s.case, r, &made));
     json!({
         "inside": true,
         "openings": openings,
         "volumes": made.volumes.len(),
         "bodies": made.bodies(),
-        "volume_m3": made.volume,
-        "wall_area_m2": wall,
-        "hydraulic_diameter_m": (wall > 0.0).then(|| 4.0 * made.volume / wall),
+        "volume_m3": made.fluid_volume(),
+        "wall_area_m2": fluid.as_ref().map(|f| f.sides.iter().filter(|s| s.bound == Bound::Wall).map(|s| area_and_rim(&s.tris).0).sum::<f64>()),
+        "hydraulic_diameter_m": fluid.as_ref().map(|f| f.diameter),
     })
 }
 

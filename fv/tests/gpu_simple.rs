@@ -435,6 +435,33 @@ fn convection_schemes_limiter_and_correctors_are_the_cpus() {
     });
 }
 
+/// The pressure's boundary values made again after every solve (what the flow inside the parts takes:
+/// `Settings::fresh_boundary`), with the plans in the submissions of the solves and apart from them.
+#[test]
+fn boundary_values_that_follow_every_pressure_solve_are_the_cpus() {
+    let Some(ctx) = device() else { return };
+    let fresh = |correctors: usize| {
+        let mut s = channel_2d(8, CellShape::Hex, 0.3);
+        s.settings.fresh_boundary = true;
+        s.settings.non_orth_correctors = correctors;
+        s
+    };
+    for p in precisions(&ctx) {
+        for correctors in [0, 1, 3] {
+            compare(&format!("distorted channel, fresh boundary, {correctors} correctors"), &ctx, &|| fresh(correctors), p, 15);
+        }
+        compare_with("distorted channel, fresh boundary, timed", &ctx, &|| fresh(2), p, 10, |_, g| g.profile = true);
+    }
+    // it is another iteration than without
+    let (mut with, mut without) = (fresh(1), fresh(1));
+    without.settings.fresh_boundary = false;
+    for _ in 0..5 {
+        cpu_iterate(&mut with);
+        cpu_iterate(&mut without);
+    }
+    assert!(maxdiff(&with.p.cells, &without.p.cells) > 1e-4);
+}
+
 #[test]
 fn the_pressure_can_be_solved_with_jacobi_cg() {
     let Some(ctx) = device() else { return };

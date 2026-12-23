@@ -120,10 +120,12 @@ impl Inside {
         self.solids.iter().filter(|s| s.iter().all(|&k| self.pieces[k].role == Role::Wall)).count()
     }
 
-    /// The area of the walls around the fluid, m² (of the volumes one by one; not of bodies in it).
-    pub fn wall_area(&self) -> f64 {
-        let walls: std::collections::BTreeSet<usize> = self.volumes.iter().flatten().copied().filter(|&k| self.pieces[k].role == Role::Wall).collect();
-        walls.into_iter().map(|k| middle(&self.pieces[k].tris).2).sum()
+    /// The volume of the fluid, m³: that of its volumes less the bodies in them. What volumes share
+    /// counts twice, and so does a body's part outside them.
+    pub fn fluid_volume(&self) -> f64 {
+        let body = |s: &&Vec<usize>| s.iter().all(|&k| self.pieces[k].role == Role::Wall);
+        let bodies: f64 = self.solids.iter().filter(body).map(|s| crate::parts::volume(&s.iter().flat_map(|&k| self.pieces[k].tris.iter().copied()).collect::<Vec<_>>()).abs()).sum();
+        (self.volume - bodies).max(0.0)
     }
 }
 
@@ -147,7 +149,8 @@ fn rim(tris: &[[V3; 3]]) -> f64 {
     let mut edges: std::collections::HashMap<[[u64; 3]; 2], (f64, usize)> = Default::default();
     for t in tris {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            let mut ends = [a, b].map(|p| p.map(f64::to_bits));
+            // (0 and −0 are one place)
+            let mut ends = [a, b].map(|p| p.map(|x| (x + 0.0).to_bits()));
             ends.sort_unstable();
             let d = sub(b, a);
             edges.entry(ends).or_insert((dot(d, d).sqrt(), 0)).1 += 1;
