@@ -3829,7 +3829,7 @@ impl Case {
     /// name: `old/…` becomes `new/…`. For a part that was renamed.
     pub fn rename_part_surfaces(&mut self, old: &str, new: &str) {
         let (old, new) = (format!("{old}/"), format!("{new}/"));
-        let boundaries = self.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).map(|b| &mut b.surfaces);
+        let boundaries = self.setup.every_boundary_mut().map(|b| &mut b.surfaces);
         for list in self.reports.0.iter_mut().map(|r| &mut r.surfaces).chain(boundaries) {
             for p in list.iter_mut().filter(|p| p.starts_with(&old)) {
                 *p = format!("{new}{}", &p[old.len()..]);
@@ -3957,7 +3957,7 @@ impl Case {
     /// Point the reports, the setup's boundaries and the tables on surface `old` (`Part/surface`)
     /// at `new`.
     pub fn rename_surface(&mut self, old: &str, new: &str) {
-        let boundaries = self.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).map(|b| &mut b.surfaces);
+        let boundaries = self.setup.every_boundary_mut().map(|b| &mut b.surfaces);
         let tables = self.tables.0.iter_mut().filter_map(|t| t.extraction_mut()).map(|x| &mut x.parts);
         for list in self.reports.0.iter_mut().map(|r| &mut r.surfaces).chain(boundaries).chain(tables) {
             for p in list.iter_mut().filter(|p| p.as_str() == old) {
@@ -4097,7 +4097,7 @@ impl Case {
                     }
                 }
                 // boundaries that follow the table or read a profile from it
-                for b in self.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()) {
+                for b in self.setup.every_boundary_mut() {
                     b.rename_table(&old, &n);
                 }
             }
@@ -4327,7 +4327,7 @@ impl Case {
             c.setup = v;
             // an inlet's profile file is written beside the case file: made absolute here
             if let Some(base) = base {
-                for b in c.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()) {
+                for b in c.setup.every_boundary_mut() {
                     if let Some(p) = &mut b.profile {
                         p.resolve(base);
                     }
@@ -4781,10 +4781,15 @@ impl Case {
                         return Err(format!("parameter \"{name}\" is used by {}: unbind {them} (value.unbind) or change {them} first", users.join(", ")));
                     }
                 }
+                let was = self.before_the_mesh_changes();
+                if kind == Kind::Mesh {
+                    self.boundaries_leave_with(i);
+                }
                 self.remove(kind, i);
                 if kind == Kind::Mesh && self.solver.mesh == name {
                     let m = self.meshes.iter().find(|m| m.kind.fits(&self.solver.method)).or(self.meshes.get(0)).map(|m| m.name.clone());
                     self.solver.mesh = m.unwrap_or_default();
+                    self.follow_the_mesh(was);
                 }
                 Touched { kind: Some(kind), index: i, name }
             }
@@ -4798,6 +4803,7 @@ impl Case {
                 let kind_before = self.solver.method.run_kind();
                 let (family, level, steady) = (self.solver.method.is_fv(), crate::preflight::level_of(self), crate::preflight::steady_level(self));
                 let fits = self.active_mesh().is_some_and(|m| m.kind.fits(&method));
+                let was = self.before_the_mesh_changes();
                 if !fits {
                     let i = match self.meshes.iter().position(|m| m.kind.fits(&method)) {
                         Some(i) => i,
@@ -4823,6 +4829,9 @@ impl Case {
                     }
                 }
                 self.solver.method = method;
+                if !fits {
+                    self.follow_the_mesh(was);
+                }
                 // the physics is what the run uses: give it the solver's model and time scheme.
                 // Coming over from the lattice Boltzmann solver with the default model (what the
                 // solver menu sends) keeps a model you picked earlier, or leaves the choice to
@@ -4895,7 +4904,9 @@ impl Case {
             }
             Edit::UseMesh { mesh } => {
                 let i = self.index_of(Kind::Mesh, &mesh)?;
+                let was = self.before_the_mesh_changes();
                 self.solver.mesh = mesh;
+                self.follow_the_mesh(was);
                 self.touched(Kind::Mesh, i)
             }
             Edit::EnableStop { name, enabled } => {
@@ -5036,7 +5047,7 @@ impl CaseFile {
             }
         }
         if let Some(setup) = &mut self.setup {
-            for p in setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).filter_map(|b| b.profile.as_mut()) {
+            for p in setup.every_boundary_mut().filter_map(|b| b.profile.as_mut()) {
                 into_folder(folders, &mut p.file);
             }
             for f in &mut setup.fsi.0 {

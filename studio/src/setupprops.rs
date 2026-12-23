@@ -2703,6 +2703,9 @@ impl Panel<'_> {
         let mut keys: Vec<String> = kind.as_object().map(|o| o.keys().filter(|k| *k != "type" && !own(k.as_str())).cloned().collect()).unwrap_or_default();
         keys.sort_by_key(|k| (KIND_ORDER.iter().position(|x| x == k).unwrap_or(KIND_ORDER.len()), k.clone()));
         let damping = SetupNode::Damping(region.into(), name.into()).path();
+        if !self.c.on_mesh(b) {
+            ui.weak(format!("Not used now: the solver runs on mesh \u{201c}{}\u{201d}, which has none of its surfaces.", self.c.solver.mesh));
+        }
         self.grid(ui, "boundary", |me, ui| {
             me.name(ui);
             me.pick(ui, "type", "Boundary type", t.key, &types);

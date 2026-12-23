@@ -1840,6 +1840,27 @@ mod tests {
         assert!(t.iter().any(|s| s == "Copy conditions to…"), "{t:?}");
     }
 
+    /// An imported mesh has none of the wind tunnel's sides, so the tunnel's boundaries are "not
+    /// used" while the solver runs on it, and its inlet is put aside. On a mesh of the tunnel it is
+    /// the other way round.
+    #[test]
+    fn a_boundary_the_mesh_does_not_have_is_not_used() {
+        let mut s = fluidcraft_api::Session::default();
+        fluidcraft_api::execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let has = |t: &[String], x: &str| t.iter().any(|s| s == x);
+        let t = painted(&s.case);
+        for x in ["inlet  (inlet)", "outlet  (outlet)", "wall_airfoil  (wall)", "Outlet  (not used)", "Tunnel sides  (not used)"] {
+            assert!(has(&t, x), "{x} not in {t:?}");
+        }
+        assert!(!t.iter().any(|x| x.starts_with("Inlet")), "{t:?}");
+        fluidcraft_api::execute(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant", "gpu": false}})).unwrap();
+        let t = painted(&s.case);
+        for x in ["Inlet  (inlet)", "Outlet  (outlet)", "outlet  (not used)", "wall_airfoil  (not used)"] {
+            assert!(has(&t, x), "{x} not in {t:?}");
+        }
+        assert!(!t.iter().any(|x| x.starts_with("inlet")), "{t:?}");
+    }
+
     /// A group is a sub-folder of its folder: drawn with its objects inside, before the objects of
     /// no group, with the menu of a folder; the objects' own paths stay as they are.
     #[test]

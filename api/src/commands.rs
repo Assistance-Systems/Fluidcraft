@@ -214,8 +214,15 @@ fn edit_commands() -> Vec<CommandSpec> {
             if let Edit::AddReport { report } = &mut e {
                 crate::surface_reports::complete(&s.case, report, None).map_err(bad)?;
             }
+            // the inlets and the standard reports follow the mesh, which is said
+            let another_mesh = matches!(e, Edit::UseMesh { .. } | Edit::SetSolver { .. } | Edit::Delete { kind: Kind::Mesh, .. });
+            let before = another_mesh.then(|| s.case.clone());
             let t = s.apply(e).map_err(bad)?;
-            Ok(json!({"touched": t, "issues": issues(s)}).into())
+            let mut r = json!({"touched": t, "issues": issues(s)});
+            if let Some(notes) = before.map(|b| s.case.followed_the_mesh(&b)).filter(|n| !n.is_empty()) {
+                r["notes"] = json!(notes);
+            }
+            Ok(r.into())
         },
     )
 }
@@ -331,7 +338,7 @@ fn edit_summary(id: &str) -> &'static str {
         "object.delete" => "Delete an object.",
         "object.move" => "Move an object up (by -1) or down (by +1) in its list, or further (by 3: three places later), the others closing up.",
         "solver.set" => "Switch the solver method (LBM with a collision model and device, FV RANS, or density-based FV for compressible flow: method fv_density with a flux; its physics is inviscid, laminar or k-omega SST).",
-        "solver.use_mesh" => "Pick the mesh the solver runs on.",
+        "solver.use_mesh" => "Pick the mesh the solver runs on. An inlet that is not on it is put aside with its settings and comes back with the mesh it is on; the drag, lift and side force of the case's own reports turn into the plane of a 2D mesh, and a steady run gets the length of the mesh's fidelity (that of Final on a mesh whose cells are given). `notes` says what moved.",
         "stopping.enable" => "Switch a stopping criterion on or off.",
         "stopping.enable_all" => "Switch every stopping criterion on (enabled true) or off at once, as one undo step: the Stopping criteria folder's Enable all / Disable all.",
         "monitor.set_reports" => "Set the reports a monitor plot shows.",
@@ -475,13 +482,13 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "mesh.import",
                 false,
-                "Import a volume mesh: a Gmsh `.msh` file (2.2 or 4.1, ASCII) or an OpenFOAM case or `polyMesh` folder becomes a mesh object of the case, read in `unit` (STAR-CCM+'s Scale Mesh, Fluent's Mesh Was Created In: m, cm, mm, µm, in or ft; m when left out); a 2D Gmsh mesh is extruded one cell `thickness_2d` thick along Z (0.01 m when left out). The file is read now, so one that cannot be read changes nothing. Each of its surfaces that no boundary of the first region takes (by its name or in its surfaces) gets a boundary named after it, its type guessed from its name: inlet (\"inlet\", \"inflow\", \"in\"), outlet (\"outlet\", \"outflow\", \"exit\", \"out\"), symmetry (\"symmetry\", \"sym\"), else a wall; the empty front and back of a 2D mesh get none. Returns its cells, faces and points, its extents in metres, its surfaces with their face counts (`patches`), the boundary each goes to (`boundaries`: surface, boundary, type, added) and `warnings` when its size does not fit the part or the flow (\"the domain is 3200 m long: is the unit mm?\"); value.set on node \"meshes/<name>\" changes `unit`, `thickness_2d` or `file` later. Undo takes it out again, with its boundaries.",
+                "Import a volume mesh: a Gmsh `.msh` file (2.2 or 4.1, ASCII) or an OpenFOAM case or `polyMesh` folder becomes a mesh object of the case, read in `unit` (STAR-CCM+'s Scale Mesh, Fluent's Mesh Was Created In: m, cm, mm, µm, in or ft; m when left out); a 2D Gmsh mesh is extruded one cell `thickness_2d` thick along Z (0.01 m when left out). The file is read now, so one that cannot be read changes nothing. Each of its surfaces that no boundary of the first region takes (by its name or in its surfaces) gets a boundary named after it, its type guessed from its name: inlet (\"inlet\", \"inflow\", \"in\"), outlet (\"outlet\", \"outflow\", \"exit\", \"out\"), symmetry (\"symmetry\", \"sym\"), else a wall; the empty front and back of a 2D mesh get none. Returns its cells, faces and points, its extents in metres, its surfaces with their face counts (`patches`), the boundary each goes to (`boundaries`: surface, boundary, type, added) and `warnings` when its size does not fit the part or the flow (\"the domain is 3200 m long: is the unit mm?\"); `notes` says what moved with the solver to this mesh, as solver.use_mesh does; value.set on node \"meshes/<name>\" changes `unit`, `thickness_2d` or `file` later. Undo takes it out again, with its boundaries.",
                 mesh_import,
             ),
             cmd(
                 "mesh.airfoil",
                 false,
-                "Make a 2D mesh around a NACA four-digit airfoil (\"0012\", \"2412\") and make it the case's 2D region: an O-grid of quadrilaterals around the wall (`wall_airfoil`) out to a circle `radius_chords` chords away, whose upstream half is `inlet` and downstream half `outlet`, one cell `thickness` thick along Z with empty front and back (a Gmsh file written next to the case, imported as by mesh.import). The airfoil lies along X with its leading edge at the origin; `alpha_deg` turns the flow at the inlet, not the airfoil. The first cell is `first_cell`, or from `y_plus` (1 when left out) and the Reynolds number: `reynolds` (which also sets the inlet speed from the fluid's viscosity and the chord) or the case's own. `chord` (1 m), `growth` (1.15), `points_around` (240), `sharp` (NASA's Turbulence Modeling Resource sharp trailing edge instead of the original formula's, 0.25 % of the chord thick, which an O-grid meshes much better) and `name` are optional. The finite-volume solver takes the mesh (steady k-omega SST if the case did not have it) and the coefficients of the 2D case divide by chord × thickness, so Cd and Cl are those of the section for any thickness. Returns what mesh.import returns, plus the file, the first cell, layers, chord and Reynolds number.",
+                "Make a 2D mesh around a NACA four-digit airfoil (\"0012\", \"2412\") and make it the case's 2D region: an O-grid of quadrilaterals around the wall (`wall_airfoil`) out to a circle `radius_chords` chords away, whose upstream half is `inlet` and downstream half `outlet`, one cell `thickness` thick along Z with empty front and back (a Gmsh file written next to the case, imported as by mesh.import). The airfoil lies along X with its leading edge at the origin; `alpha_deg` turns the flow at the inlet, not the airfoil. The first cell is `first_cell`, or from `y_plus` (1 when left out) and the Reynolds number: `reynolds` (which also sets the inlet speed from the fluid's viscosity and the chord) or the case's own. `chord` (1 m), `growth` (1.15), `points_around` (240), `sharp` (NASA's Turbulence Modeling Resource sharp trailing edge instead of the original formula's, 0.25 % of the chord thick, which an O-grid meshes much better) and `name` are optional. The finite-volume solver takes the mesh (steady k-omega SST if the case did not have it). The reports \"Drag coefficient\", along the flow, and \"Lift coefficient\", square to it, are there, and divide by chord × thickness, so they are those of the section for any thickness. Returns what mesh.import returns, plus the file, the first cell, layers, chord and Reynolds number.",
                 mesh_airfoil,
             ),
             cmd(
@@ -1591,7 +1598,14 @@ fn imported_name(path: &Path) -> String {
 }
 
 fn mesh_import(s: &mut Session, p: MeshImport) -> Result<Output, ApiError> {
+    import_mesh(s, p, None)
+}
+
+/// [`mesh_import`], with the flow at the mesh's `inlet` when it is known: its speed (m/s) and
+/// direction.
+fn import_mesh(s: &mut Session, p: MeshImport, flow: Option<(f64, [f64; 3])>) -> Result<Output, ApiError> {
     use fluidcraft::case::{MeshKind, MeshSpec, PolySource, THICKNESS_2D};
+    use fluidcraft_case::setup::BoundaryKind;
     let path = resolve(s, &p.path);
     if !path.exists() {
         return Err(bad(format!("there is no file or folder {}", path.display())));
@@ -1613,27 +1627,33 @@ fn mesh_import(s: &mut Session, p: MeshImport) -> Result<Output, ApiError> {
     let name = c.meshes.get(i).map(|m| m.name.clone()).unwrap_or_default();
     // read now, and kept in memory for the scene and the run: a file that cannot be read changes nothing
     let (made, _, _) = crate::mesh::obtain(&c, s.case_path.as_deref(), false, &name, s.part_box()).map_err(state)?;
-    // each of its surfaces gets a boundary, unless one takes it already
     let surfaces = crate::meshimport::surfaces_of(&made.mesh, unit);
     crate::meshimport::keep_surfaces(&mut c, &name, surfaces.clone());
-    let boundaries = crate::meshimport::map_surfaces(&mut c, &surfaces);
-    // the tunnel's own inlet (on the domain's X- side) means nothing to a mesh with an inlet of its
-    // own, and would be taken for the case's main inlet: it goes
-    if let Some(r) = c.setup.regions.0.first_mut() {
-        let of_mesh = |b: &fluidcraft_case::setup::Boundary| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Inlet { .. }) && !b.surfaces.iter().any(|x| x.starts_with("domain/"));
-        if r.boundaries.iter().any(of_mesh) {
-            while let Some(i) = r.boundaries.iter().position(|b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Inlet { .. }) && !b.surfaces.is_empty() && b.surfaces.iter().all(|x| x.starts_with("domain/"))) {
-                r.boundaries.remove(i);
-            }
-        }
-    }
-    s.case = c;
     // an imported mesh is for the finite-volume solver: it takes it, so the case runs as it is
     // (steady, k-omega SST when the case was a lattice one), with no part needed
-    if !s.case.solver.method.is_fv() {
-        s.case.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: fluidcraft::case::TimeScheme::Steady, turbulence: fluidcraft::case::RansModel::KOmegaSst } }).map_err(bad)?;
+    if !c.solver.method.is_fv() {
+        c.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: fluidcraft::case::TimeScheme::Steady, turbulence: fluidcraft::case::RansModel::KOmegaSst } })
+            .map_err(bad)?;
     }
-    s.case.solver.mesh = name.clone();
+    let was = c.before_the_mesh_changes();
+    c.solver.mesh = name.clone();
+    // the run starts from the case's own speed: the same as the inlet's
+    if let Some((speed, _)) = flow {
+        c.tunnel.speed = speed;
+    }
+    // each of its surfaces gets a boundary, unless one takes it already (an inlet put aside with
+    // another mesh that has a surface of the same name comes back for it); then the tunnel's own
+    // inlet, on a side of a domain this mesh does not have, makes way for the mesh's
+    c.inlets_follow_the_mesh();
+    let boundaries = crate::meshimport::map_surfaces(&mut c, &surfaces);
+    if let Some((speed, direction)) = flow {
+        if let Some(b) = c.setup.regions.0.first_mut().and_then(|r| r.boundaries.0.iter_mut().find(|b| b.name == "inlet")) {
+            b.kind = BoundaryKind::inlet(speed, direction);
+        }
+    }
+    c.follow_the_mesh(was);
+    let notes = c.followed_the_mesh(&s.case);
+    s.case = c;
     let two_d = crate::meshimport::is_2d(&path, &made.mesh);
     let seen = crate::meshimport::Preview::of(&made.mesh, two_d);
     let mut warnings = crate::meshimport::size_warnings(&s.case, s.part_box(), seen.longest() / unit.metres(), unit);
@@ -1655,6 +1675,9 @@ fn mesh_import(s: &mut Session, p: MeshImport) -> Result<Output, ApiError> {
     });
     if two_d {
         r["thickness_2d"] = json!(thickness_2d.unwrap_or(THICKNESS_2D));
+    }
+    if !notes.is_empty() {
+        r["notes"] = json!(notes);
     }
     Ok(r.into())
 }
@@ -1703,7 +1726,6 @@ pub struct MeshAirfoil {
 }
 
 fn mesh_airfoil(s: &mut Session, p: MeshAirfoil) -> Result<Output, ApiError> {
-    use fluidcraft_case::setup::{BoundaryKind, InletGiven};
     let length = |v: &Value| -> Result<f64, ApiError> {
         let m = crate::values::mesh_length(v, false).map_err(bad)?.metres(0.0);
         if m > 0.0 && m.is_finite() { Ok(m) } else { Err(bad("a length must be above 0 m")) }
@@ -1762,20 +1784,18 @@ fn mesh_airfoil(s: &mut Session, p: MeshAirfoil) -> Result<Output, ApiError> {
     let part = file.with_extension(format!("tmp{}-{}", std::process::id(), WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     std::fs::write(&part, &made.msh).and_then(|_| std::fs::rename(&part, &file)).map_err(|e| state(format!("cannot write {}: {e}", file.display())))?;
     let name = p.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("NACA {code}"));
-    let mut r = mesh_import(s, MeshImport { path: file.clone(), unit: None, thickness_2d: p.thickness.clone(), name: Some(name.clone()) })?.json;
-    // the flow comes in along the angle of attack at the speed the Reynolds number asks for
+    // the flow comes in along the angle of attack at the speed the Reynolds number asks for; the
+    // case's drag and lift are along it and square to it (Case::follow_the_mesh)
     let alpha = spec.alpha_deg.to_radians();
-    // the run starts from the case's own speed: the same as the inlet's
-    s.case.tunnel.speed = speed;
-    if let Some(reg) = s.case.setup.regions.0.first_mut() {
-        if let Some(i) = reg.boundaries.find("inlet") {
-            if let Some(b) = reg.boundaries.get_mut(i) {
-                b.kind = BoundaryKind::Inlet { speed, direction: [alpha.cos(), alpha.sin(), 0.0], given: InletGiven::SpeedAndDirection };
-            }
-        }
+    let flow = [alpha.cos(), alpha.sin(), 0.0];
+    let mut r = import_mesh(s, MeshImport { path: file.clone(), unit: None, thickness_2d: p.thickness.clone(), name: Some(name.clone()) }, Some((speed, flow)))?.json;
+    // a section is run for its drag and its lift: a new case has only the lift's force
+    if s.case.reports.find("Lift coefficient").is_none() {
+        s.case.reports.add(Report::coefficient("Lift coefficient", s.case.standard_directions()[1]));
+        s.case.monitors.add(Monitor::of("Lift coefficient monitor", &["Lift coefficient"]));
     }
     r["airfoil"] = json!({"naca": code, "file": file, "chord": chord, "alpha_deg": spec.alpha_deg, "reynolds": re, "inlet_speed": speed, "first_cell": first, "y_plus": y_plus, "growth": spec.growth, "layers": made.layers, "cells": made.cells, "radius_chords": spec.radius});
-    r["next"] = json!("run.start runs it; the Cd and Cl reports divide by chord × thickness (set the Drag and Lift coefficient reports up with report.add); a 2D case has no Z flow, so keep the front and back empty");
+    r["next"] = json!("run.start runs it. The reports Drag coefficient (along the flow) and Lift coefficient (square to it) divide by chord × thickness; a 2D case has no Z flow, so keep the front and back empty");
     Ok(r.into())
 }
 
@@ -4074,7 +4094,8 @@ fn run_preflight(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
                 r["accuracy_note"] = json!("The grid is coarse for this Reynolds number: a turbulence model (LES) is switched on and the result is indicative. A finer level gives a more reliable answer.");
             }
         }
-        None if s.part.is_none() => r["next_step"] = json!("import a part (geometry.import)"),
+        // a mesh read from a file holds the geometry: a run on one needs no part
+        None if s.part.is_none() && s.missing_for_run().is_some() => r["next_step"] = json!("import a part (geometry.import)"),
         None => {
             let mesh = crate::mesh::status(&s.case, s.case_path.as_deref(), s.part_box(), &s.case.solver.mesh).ok();
             match s.fv_estimate(mesh.as_ref()) {

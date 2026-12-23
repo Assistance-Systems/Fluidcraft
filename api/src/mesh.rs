@@ -226,6 +226,7 @@ pub fn recipe(case: &Case, name: &str, part_box: Option<PartBox>) -> Result<Reci
             // the automated mesher meshes the solver's mesh: make it this one
             let mut c = case.clone();
             c.solver.mesh = name.to_string();
+            c.inlets_follow_the_mesh();
             c.sync_setup();
             if c.meshes_from_sea_plan() {
                 if crate::fv::meshes_overset(&c) {
