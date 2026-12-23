@@ -192,14 +192,14 @@ fn heat_with_nowhere_to_go_stops_a_steady_run_before_it_starts() {
         let mut st = setup(time, &[("Chip", BOX, 10.0), ("Board", BOX, 10.0)]);
         st.apply(SetupEdit::SetSolidHeatSource { name: "Chip".into(), heat_source: Some(HeatSource::Total { value: 2.0 }) }).unwrap();
         change(&mut st);
-        FvSolver::with_solids(&st, "Gap", gap("sides"), SolidMeshes::Surfaces([chip(), board(x)].concat()))
+        FvSolver::with_solids(&st, "Gap", gap("sides"), SolidMeshes::Surfaces([chip(), board(x)].concat())).map_err(|e| e.message)
     };
     // the chip touches the board, and neither touches anything else
     let e = make("steady", 1.01, &|_| {}).err().unwrap();
-    assert!(e.message.contains("solids Chip, Board touch each other, take up 2.0000 W") && e.message.contains("solid.outside"), "{e}");
+    assert!(e.contains("solids Chip, Board touch each other, take up 2.0000 W") && e.contains("solid.outside"), "{e}");
     // apart, it is the chip alone
     let e = make("steady", 1.05, &|_| {}).err().unwrap();
-    assert!(e.message.contains("solid Chip takes up 2.0000 W"), "{e}");
+    assert!(e.contains("solid Chip takes up 2.0000 W"), "{e}");
     // in time it warms, and with a way out for the board there is a steady state
     assert!(make("transient", 1.01, &|_| {}).is_ok());
     let cooled = |st: &mut Setup| hold(st, "Board", None, SolidBc::Temperature { value: 300.0 });

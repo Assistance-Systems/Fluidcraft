@@ -135,9 +135,9 @@ fn speed(u: &[ScalarField; 3], c: usize) -> f64 {
 /// taken at the centres of those: 192 points in a hexahedron.
 pub fn share_out(m: &FvMesh, shape: &ZoneShape, value: impl Fn(V3) -> f64) -> Vec<(usize, f64, f64)> {
     let (mesh, (lo, hi)) = (&m.mesh, shape.bounds());
-    let (points, cc, fc) = (mesh.points(), mesh.cell_centres(), mesh.face_centres());
+    let (points, fc) = (mesh.points(), mesh.face_centres());
     let mut out = vec![];
-    for c in 0..m.n_cells() {
+    for (c, &centre) in mesh.cell_centres().iter().enumerate() {
         let (mut a, mut b, mut inside) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], true);
         for p in mesh.cell_face_points(c).map(|p| points[p]) {
             for k in 0..3 {
@@ -150,14 +150,14 @@ pub fn share_out(m: &FvMesh, shape: &ZoneShape, value: impl Fn(V3) -> f64) -> Ve
             continue;
         }
         if inside {
-            out.push((c, 1.0, value(cc[c])));
+            out.push((c, 1.0, value(centre)));
             continue;
         }
         let (mut whole, mut share, mut sum) = (0.0, 0.0, 0.0);
         for &f in mesh.cell_faces(c) {
             let corners = mesh.face(f);
             for (i, &p) in corners.iter().enumerate() {
-                let tet = [cc[c], fc[f], points[p], points[corners[(i + 1) % corners.len()]]];
+                let tet = [centre, fc[f], points[p], points[corners[(i + 1) % corners.len()]]];
                 let volume = tet_volume(&tet);
                 whole += volume;
                 for w in &EIGHTHS {
