@@ -237,8 +237,8 @@ so the numbers are indicative.
 | ![Vortices in the wake of the sphere: a Q-criterion isosurface coloured by velocity](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
 
 The start page has ready-to-run examples (supersonic flow around Santa and Rudolph, the wake of a
-ball, the tip vortices of a wing), each with its pictures already set up, and a new case starts from
-a template:
+ball, the tip vortices of a wing, water through a pipe bend, a house behind trees, a chip with a heat
+sink), each with its pictures already set up, and a new case starts from a template:
 
 ![Studio's start page](docs/images/studio-start-page-dark.png)
 

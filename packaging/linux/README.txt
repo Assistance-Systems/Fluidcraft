@@ -20,10 +20,11 @@ the runs use the CPU; they are slower, and the Fidelity box shows the time to ex
 
 Try an example
 --------------
-Studio's start page shows "Try an example": click a card (a ball in the wind, a wing, Santa
-at Mach 3.5), then press Run. The examples open at Draft quality, a few minutes on an
-ordinary PC. Raise Fidelity for a finer picture. Studio opens a copy in
-Documents/FluidCraft examples, so your changes are kept and the package stays as it is.
+Studio's start page shows "Try an example": click a card (a ball in the wind, a wing, water
+through a pipe bend, a house behind trees, a chip with a heat sink, Santa at Mach 3.5), then
+press Run: a few minutes on an ordinary PC. The ball and the wing open at Draft quality; raise
+Fidelity for a finer picture. Studio opens a copy in Documents/FluidCraft examples, so your
+changes are kept and the package stays as it is.
 Where they are: examples/ beside the programs in the tar.gz; in the AppImage they sit inside
 the image (usr/share/fluidcraft/examples) and Studio finds them there. After --appimage-extract
 they are in squashfs-root/usr/share/fluidcraft/examples.

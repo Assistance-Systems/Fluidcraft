@@ -139,9 +139,9 @@ printf 'Santa, his sleigh and Rudolph at Mach 3.5 (density-based solver).\r\nOpe
 # the examples on Studio's start page: a folder with example.txt (title, one-line description) and preview.png
 printf 'Supersonic: Santa and Rudolph at Mach 3.5\nShock waves around Santa, his sleigh and Rudolph, and why Rudolph'"'"'s nose glows red. About 380 000 cells on the CPU: the run takes a while.\n' > "$STAGE/examples/santa/example.txt"
 cp packaging/windows/example-previews/santa.png "$STAGE/examples/santa/preview.png"
-# the ball and the wing: generated through the command layer too (they need no outside file)
+# the others: generated through the command layer too (they need no outside file)
 cargo run -q --release ${SANTA_TARGET:+--target "$SANTA_TARGET"} -p fluidcraft-api --example start_examples -- --out "$STAGE/examples" >/dev/null
-for e in sphere-wake wing-vortices; do cp "packaging/windows/example-previews/$e.png" "$STAGE/examples/$e/preview.png"; done
+for e in sphere-wake wing-vortices pipe-bend house-and-trees chip-cooling; do cp "packaging/windows/example-previews/$e.png" "$STAGE/examples/$e/preview.png"; done
 # the reference cases: their programs, and the data files the programs read from the working folder
 REF="$STAGE/examples/reference-cases"
 mkdir -p "$REF/programs"

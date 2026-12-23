@@ -64,6 +64,9 @@ format or the command layer. The Windows package carries the newest version's no
 - **A condition for the outside of a solid** (**Where nothing touches it**, `solid.outside`): convection, a
   temperature or a heat flux wherever neither the fluid nor another solid touches it, such as the outer side
   of a pipe with the flow inside it. Without one no heat crosses there, as before.
+- **Three more examples on the start page.** Water through a pipe bend, with the profile of a long pipe at its
+  inlet, a house behind trees in the wind, and a chip with a heat sink on a circuit board. Each has its pictures
+  set up and runs on the CPU in a few minutes.
 
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
