@@ -1089,6 +1089,8 @@ pub struct ReportContext {
     pub length: f64,
     /// Values of reports that need no run (Frontal area), by report name.
     pub statics: Statics,
+    /// The temperature the flow starts at, K; None without heat ([`Case::start_temperature`]).
+    pub start: Option<f64>,
 }
 
 /// Reports with a value from the geometry one context carries.
@@ -1143,7 +1145,7 @@ impl Statics {
 impl ReportContext {
     /// A context without values of reports that need no run.
     pub fn new(rho: f64, speed: f64, frontal_area: f64, length: f64) -> ReportContext {
-        ReportContext { rho, speed, frontal_area, length, statics: Statics::default() }
+        ReportContext { rho, speed, frontal_area, length, statics: Statics::default(), start: None }
     }
 
     /// This context with the values of the reports that need no run, by name (see
@@ -1151,6 +1153,11 @@ impl ReportContext {
     pub fn with_statics<'a>(mut self, values: impl IntoIterator<Item = (&'a str, f64)>) -> ReportContext {
         self.statics = Statics::of(values);
         self
+    }
+
+    /// This context for a flow that starts at `temperature` (K; None without heat).
+    pub fn starting_at(self, temperature: Option<f64>) -> ReportContext {
+        ReportContext { start: temperature, ..self }
     }
 }
 
@@ -1272,6 +1279,15 @@ impl Report {
 
     pub fn moment(name: &str, axis: [f64; 3], about: [f64; 3]) -> Report {
         Report::new(name, ReportKind::Moment { axis, about })
+    }
+
+    /// How hot the solid `solid` gets: the highest temperature of its cells.
+    pub fn highest_temperature(solid: &str) -> Report {
+        let field = fluidcraft_case::scene::FieldRef::new("Temperature");
+        Report::new(
+            &format!("Highest temperature of {solid}"),
+            ReportKind::Volume { statistic: crate::reports::VolumeStat::Maximum, field, parts: vec![solid.into()], field_unit: "K".into() },
+        )
     }
 
     /// What the solver computes for this report when it is on named surfaces; None on the
@@ -2791,6 +2807,20 @@ impl Case {
         self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
     }
 
+    /// The reports of how warm the solids are, each with whether one of its solids makes heat: for a
+    /// chip in the wind that is what the run is made for, and what it found leads with it.
+    pub fn solid_temperatures(&self) -> Vec<(&Report, bool)> {
+        let solids = |r: &Report| r.parts().iter().map(|n| self.setup.solids.by_name(n)).collect::<Option<Vec<_>>>().filter(|v| !v.is_empty());
+        let of = self.reports.iter().filter(|r| matches!(r.kind, ReportKind::Volume { .. }) && r.unit() == "K");
+        of.filter_map(|r| Some((r, solids(r)?.iter().any(|s| s.makes_heat())))).collect()
+    }
+
+    /// The temperature the flow of the case's first region starts at, K; None without heat.
+    pub fn start_temperature(&self) -> Option<f64> {
+        let region = self.setup.regions.get(0)?;
+        Some(self.setup.physics.by_name(&region.physics)?.energy.as_ref()?.initial_temperature)
+    }
+
     /// Cells across the part of the active lattice mesh.
     pub fn lattice_cells(&self) -> Option<usize> {
         match self.active_mesh()?.kind {
@@ -3567,6 +3597,23 @@ impl Case {
                 ReportKind::Surface { parts, .. } if parts.is_empty() => {
                     v.push(CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on no part: pick boundaries or derived parts", r.name)).rule("report.no_parts"));
                 }
+                ReportKind::Volume { parts, .. } => {
+                    let known = self.volume_part_choices();
+                    if parts.is_empty() {
+                        v.push(CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on no part: pick one of {}", r.name, known.join(", "))).rule("report.no_parts"));
+                    }
+                    // (the free-surface solver calls its one region "Fluid")
+                    let two_phase = self.setup.regions.get(0).and_then(|r| self.setup.physics.by_name(&r.physics)).is_some_and(|p| p.free_surface());
+                    let is = |p: &str| known.iter().any(|k| k == p) || (two_phase && p == "Fluid");
+                    for p in parts.iter().filter(|p| !is(p)) {
+                        v.push(
+                            CaseIssue::warning(node.clone(), format!("report \"{}\": the case has no region, solid or derived part with a volume called \"{p}\"", r.name))
+                                .rule("report.part_unknown")
+                                .hint(format!("It can be taken on {}, or on a derived part that holds cells: a box, a sphere, a cylinder or a threshold.", known.join(", "))),
+                        );
+                    }
+                    continue;
+                }
                 ReportKind::PressureDrop { from, to, .. } => {
                     let (a, b) = self.pressure_drop_sides(from, to);
                     for (side, list, what) in [("from", a, "inlets"), ("to", b, "outlets")] {
@@ -3718,10 +3765,12 @@ impl Case {
         v
     }
 
-    /// What a Volume report can be taken on, as pickers list it: every region, and every derived
-    /// part that selects cells (a box, a sphere, a cylinder or a threshold).
+    /// What a Volume report can be taken on, as pickers list it: every region, every solid that
+    /// conducts heat in a mesh of its own (a thin wall has none), and every derived part that selects
+    /// cells (a box, a sphere, a cylinder or a threshold).
     pub fn volume_part_choices(&self) -> Vec<String> {
         let mut v: Vec<String> = self.setup.regions.iter().map(|r| r.name.clone()).collect();
+        v.extend(self.setup.solids.iter().filter(|s| s.part_name().is_some()).map(|s| s.name.clone()));
         v.extend(self.derived_parts.iter().filter(|p| matches!(p.shape, fluidcraft_case::scene::PartShape::Cuboid { .. } | fluidcraft_case::scene::PartShape::Sphere { .. } | fluidcraft_case::scene::PartShape::Cylinder { .. } | fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
         v
     }
@@ -3746,6 +3795,15 @@ impl Case {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Point the Volume reports and histograms on the region or solid `old` at its new name.
+    fn rename_volume(&mut self, old: &str, new: &str) {
+        let reports = self.reports.0.iter_mut().filter_map(|r| if let ReportKind::Volume { parts, .. } = &mut r.kind { Some(parts) } else { None });
+        let plots = self.monitors.0.iter_mut().filter_map(|m| m.histogram.as_mut().map(|h| &mut h.parts));
+        for p in reports.chain(plots).flatten().filter(|p| *p == old) {
+            *p = new.to_string();
         }
     }
 
@@ -3850,7 +3908,7 @@ impl Case {
         }
     }
 
-    /// Follow a part, boundary or region of the setup renamed from `old` to `new` everywhere
+    /// Follow a part, boundary, region or solid of the setup renamed from `old` to `new` everywhere
     /// outside the setup that names it (the setup's own references follow its rename,
     /// `fluidcraft_api::setupedit::rename`): reports, scenes and tables on its surfaces (a part's
     /// `old/…`, and on a lattice the part itself; a boundary by its name, as an imported mesh
@@ -3858,8 +3916,9 @@ impl Case {
     /// surface controls, and the numbers bound to parameters and the accepted deviations at its
     /// tree node and below. `region` is a boundary's. Surface statistics, pressure drops and XY
     /// plots on a part's surfaces, on a boundary (by its name or as `<region>/<boundary>`) or on
-    /// a region's boundaries follow too, and field scenes that draw a physics zone. Derived parts
-    /// name no part, boundary or region; plots of reports follow reports, which keep their names.
+    /// a region's boundaries follow too, and so do volume reports and histograms on a region or a
+    /// solid, and field scenes that draw a physics zone. Derived parts name no part, boundary or
+    /// region; plots of reports follow reports, which keep their names.
     pub fn follow_setup_rename(&mut self, kind: fluidcraft_case::setup::SetupKind, region: Option<&str>, old: &str, new: &str) {
         use fluidcraft_case::setup::SetupKind;
         if old == new {
@@ -3918,7 +3977,11 @@ impl Case {
                 }
             }
             SetupKind::Boundary => self.rename_report_parts(region.unwrap_or_default(), Some(old), new),
-            SetupKind::Region => self.rename_report_parts(old, None, new),
+            SetupKind::Region => {
+                self.rename_report_parts(old, None, new);
+                self.rename_volume(old, new);
+            }
+            SetupKind::Solid => self.rename_volume(old, new),
             _ => {}
         }
         if kind == SetupKind::Part {

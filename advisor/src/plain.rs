@@ -216,6 +216,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.cht.biot", "The solid conducts heat so well that it stays at one temperature. You could skip modelling its inside."),
     ("bp.cht.interface_wall_law", "Heat between fluid and solid comes from a shortcut. Use a finer wall mesh for accuracy."),
     ("bp.cht.time_scales", "A solid takes much longer to heat up than the flow takes to settle. Your run is too short to see it."),
+    ("bp.cht.temperature_report", "Nothing tells you how hot the solid gets. Add a report of its highest temperature."),
     ("bp.cht.material_values", "The solid's properties are outside the range of real solids. Check the numbers."),
     ("bp.cht.perfect_contact", "Parts that touch are taken as one piece. If they are only pressed or glued together, give the joint a resistance."),
     ("bp.particles.volume_fraction", "The amount of particles doesn't match the coupling. If there are many, switch to two-way coupling."),

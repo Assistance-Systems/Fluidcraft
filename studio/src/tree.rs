@@ -866,7 +866,7 @@ fn asymptotic_item(ui: &mut egui::Ui, case: &Case, text: &str, report: &str, out
 const PRESSURE_FORCE_HINT: &str = "Only the force the pressure puts on the surfaces, along the walls' normals (STAR-CCM+: force report, pressure; Fluent: pressure force). Finite-volume runs; the lattice solver gives the total only";
 const SHEAR_FORCE_HINT: &str = "Only the force the flow's friction puts on the surfaces, along the walls (STAR-CCM+: force report, shear; Fluent: viscous force). Finite-volume runs; the lattice solver gives the total only";
 const PROBE_SET_HINT: &str = "The value of a field at a point over the run. Any field of the solution, a derived field or a field function works, a point can follow a point probe part, and a probe set takes the points of a CSV file (STAR-CCM+: point probe parts, monitors; Fluent: point surfaces, surface monitors)";
-const VOLUME_HINT: &str = "A statistic of a field over the cells of regions and derived parts: volume or mass average, integral, extremes, the volume or mass itself (STAR-CCM+: volume average, volume integral, mass average reports; Fluent: volume integrals). Finite-volume runs";
+const VOLUME_HINT: &str = "A statistic of a field over the cells of regions, solids and derived parts: volume or mass average, integral, extremes, the volume or mass itself (STAR-CCM+: volume average, volume integral, mass average reports; Fluent: volume integrals). Finite-volume runs";
 const COP_HINT: &str = "The point on a plane where the moment of a force vanishes: where it acts, from the force and its moment (STAR-CCM+: centre of pressure report; Fluent: center of pressure in the force report)";
 const SYSTEM_HINT: &str = "What the run reports about itself at every sample: its cell count, the time a step takes, the time elapsed, the memory it holds, the million cell updates per second. They plot like any report";
 
@@ -966,6 +966,10 @@ fn new_report_menu(ui: &mut egui::Ui, case: &Case, out: &mut Vec<Command>) {
             let name = if stat.uses_field() { format!("{} of {}", stat.label(), field.to_lowercase()) } else { stat.label().to_string() };
             let kind = ReportKind::Volume { statistic: stat, field: fluidcraft_case::scene::FieldRef::new(field), parts: regions.clone(), field_unit: String::new() };
             edit(ui, stat.label(), Edit::AddReport { report: Report::new(&name, kind) }, out);
+        }
+        for s in case.setup.solids.iter().filter(|s| s.part_name().is_some()) {
+            let report = Report::highest_temperature(&s.name);
+            edit(ui, &report.name.clone(), Edit::AddReport { report }, out);
         }
     })
     .response

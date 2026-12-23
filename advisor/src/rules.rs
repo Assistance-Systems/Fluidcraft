@@ -683,7 +683,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.convergence.settled",
         category: Category::Convergence,
         title: "Forces settled at the end of the run",
-        why: "A force still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle.",
+        why: "A force still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
         source: ERCOFTAC,
     },
     RuleInfo {
@@ -1133,6 +1133,13 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "A transient run shorter than the solid's heating time",
         why: "A solid heats through by conduction in about L²/α (a Fourier number α t / L² of 1) and takes ρ c_p L / h to follow its surroundings, often minutes to hours, while the flow settles in seconds. A transient run much shorter than that ends with the solid still close to its starting temperature; for the settled state run steady, where the solid needs no time steps.",
         source: "Incropera & DeWitt, §5.5 (Fourier number); Verstraete & Scholl (2016), Int. J. Heat Mass Transfer 101, 852–869 (time scales of coupled fluid and solid)",
+    },
+    RuleInfo {
+        id: "bp.cht.temperature_report",
+        category: Category::Convergence,
+        title: "A solid that makes heat, and no report of its temperature",
+        why: "How hot a solid that makes heat gets is most often what its run is for. A report follows it from the first iteration: its plot shows whether it has settled, a stopping criterion can wait for it, and it stands first in what the run found. Without one it is only in the run's log and in the pictures.",
+        source: ERCOFTAC,
     },
     RuleInfo {
         id: "bp.cht.material_values",
@@ -2368,9 +2375,13 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
         if r.steady && r.finished && p.time == Time::Steady {
             if let Some(s) = r.settled.iter().find(|s| s.swings() && !hardly_counts(f, s)) {
                 // a force about zero swings against the case's largest load, not its own mean
-                let of = s.scale.as_ref().map_or(String::new(), |(load, _)| format!(" of \"{load}\""));
+                let by = match (&s.scale, s.change) {
+                    (Some((load, _)), _) => format!("{:.0} % of \"{load}\"", 100.0 * s.spread),
+                    (None, Some(_)) => s.moves_by(s.spread),
+                    (None, None) => format!("{:.0} %", 100.0 * s.spread),
+                };
                 v.push(
-                    Issue::warning(node, format!("{} keeps swinging by {:.0} %{of} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report, 100.0 * s.spread))
+                    Issue::warning(node, format!("{} keeps swinging by {by} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report))
                         .rule("bp.physics.unsteady_flow")
                         .fix("Make the run transient", "physics.set", json!({"name": p.name, "time": "transient"}))
                         .hint("then average the forces over several swings"),
@@ -3181,6 +3192,14 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                     .rule("bp.cht.material_values"),
             );
         }
+        if s.unwatched {
+            let report = json!({"name": format!("Highest temperature of {}", s.name), "type": "volume", "statistic": "maximum", "field": "Temperature", "parts": [s.name]});
+            v.push(Issue::info(node.clone(), format!("solid \"{}\" makes heat, and no report says how hot it gets", s.name)).rule("bp.cht.temperature_report").fix(
+                "Report its highest temperature",
+                "report.add",
+                json!({ "report": report }),
+            ));
+        }
         // a part that stays at one temperature
         if let (false, Some(l), Some(h)) = (s.thin_wall, s.length, s.h) {
             let bi = h * l / s.conductivity.max(1e-300);
@@ -3790,14 +3809,17 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
                 v.push(Issue::info(node, text).rule("bp.convergence.settled"));
             }
         } else if r.steady && trend != Trend::Settled {
+            // a temperature is judged by how far it has gone, not by its value
+            let flat = s.change.map_or("1 %".to_string(), |c| format!("{}, 1 % of how far it has gone", crate::kelvin(0.01 * c)));
             let text =
-                format!("{}{of} still moves by {:.1} % over the last fifth of the run; a converged steady run ends flat (within 1 %)", s.report, 100.0 * s.spread.max(s.drift));
+                format!("{}{of} still moves by {} over the last fifth of the run; a converged steady run ends flat (within {flat})", s.report, s.moves_by(s.spread.max(s.drift)));
             v.push(if r.draft {
                 Issue::info(node, text).rule("bp.convergence.settled").hint("a Draft is a quick look: run at Standard for a result to use")
             } else {
                 Issue::warning(node, text).rule("bp.convergence.settled").hint("run more iterations, or add a stopping criterion that waits for it to settle")
             });
-        } else if !r.steady && trend == Trend::Changing {
+        } else if !r.steady && trend == Trend::Changing && s.change.is_none() {
+            // (a temperature that rises through a run in time is most often what the run is for)
             v.push(
                 Issue::warning(node, format!("the mean of {}{of} still drifts by {:.1} % over the last fifth of the run: run longer before averaging", s.report, 100.0 * s.drift))
                     .rule("bp.convergence.settled"),

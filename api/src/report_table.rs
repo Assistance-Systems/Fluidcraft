@@ -45,9 +45,13 @@ pub struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trend: Option<Trend>,
     /// How far apart its largest and smallest value there are, as a share of its mean (of the
-    /// case's largest load for a force about zero, such as the lift of a symmetric body).
+    /// case's largest load for a force about zero, such as the lift of a symmetric body; for a
+    /// temperature, of how far it has gone from the one the flow starts at).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moves: Option<f64>,
+    /// The same for a temperature, in K.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<f64>,
     /// When a report the run does not sample yet gets values: [`NEXT_SAMPLE`] or [`NEXT_RUN`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<&'static str>,
@@ -74,7 +78,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
     let series = ctx.map(|c| fluidcraft::reports::Series::new(reports, samples, c));
     let settled = series.as_ref().map(|all| {
         let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| samples.iter().zip(all.at(i).iter()).map(|(x, v)| (x.time, *v)).collect()).collect();
-        crate::advice::settling::settling(&reports.0, &values)
+        crate::advice::settling::settling(&reports.0, &values, ctx.and_then(|c| c.start))
     });
     reports
         .iter()
@@ -98,6 +102,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                 reference,
                 trend: None,
                 moves: None,
+                moved: None,
                 pending: None,
             };
             match ctx {
@@ -130,6 +135,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                         source: source.into(),
                         trend: end.map(|s| s.trend(kind == RunKind::Steady)),
                         moves: end.map(|s| s.spread),
+                        moved: end.and_then(|s| Some(s.spread * s.change?)),
                         ..base
                     }
                 }
@@ -269,13 +275,18 @@ fn percent(x: f64) -> String {
 /// Where a report stands, in a word or two: "settled", "swings by 9 %", "still changing"; empty
 /// when there is nothing to judge by.
 pub fn trend_words(r: &Row) -> String {
-    match (r.trend, r.moves) {
+    match (r.trend, moves_by(r)) {
         (Some(Trend::Settled), _) => "settled".into(),
-        (Some(Trend::Swings), Some(m)) => format!("swings by {}", percent(m)),
+        (Some(Trend::Swings), Some(by)) => format!("swings by {by}"),
         (Some(Trend::Swings), None) => "swings".into(),
         (Some(Trend::Changing), _) => "still changing".into(),
         (None, _) => String::new(),
     }
+}
+
+/// How much a report still moves at the end of the run: "1.2 %", for a temperature "0.93 K".
+fn moves_by(r: &Row) -> Option<String> {
+    r.moved.map(fluidcraft_advisor::kelvin).or_else(|| r.moves.map(percent))
 }
 
 /// A report's value to read at a glance: "1.139", "12.31 N"; for one that swings its mean with how
@@ -306,7 +317,7 @@ fn two_digits(v: f64) -> (String, Option<usize>) {
 
 /// Where a report stands at the end of the run, in a sentence; `going`: the run is not there yet.
 pub fn in_words(r: &Row, going: bool) -> String {
-    let moves = percent(r.moves.unwrap_or(0.0));
+    let moves = moves_by(r).unwrap_or_else(|| percent(0.0));
     match r.trend {
         _ if going => "So far: the run is not at its end yet.".into(),
         Some(Trend::Settled) => format!("Settled: it moved by {moves} over the last fifth of the run."),
@@ -327,7 +338,8 @@ pub struct Found {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Answer {
     /// The report the run is mostly made for ([`Case::headline_report`]), then the force behind
-    /// it: the drag coefficient and the drag force.
+    /// it: the drag coefficient and the drag force. Then how warm the solids are, or first of all
+    /// when one of them makes heat ([`Case::solid_temperatures`]).
     pub values: Vec<Found>,
     /// Where the first of them stands at the end of the run.
     pub trend: Option<Trend>,
@@ -345,17 +357,26 @@ impl Answer {
 /// What the run behind `rows` (of `case`'s reports) found; `going`: it is not at its end yet.
 /// None before it has a value.
 pub fn answer(case: &Case, rows: &[Row], going: bool) -> Option<Answer> {
-    let head = case.headline_report().or_else(|| case.reports.iter().find(|r| r.needs_run()))?;
-    let row = |name: &str| rows.iter().find(|r| r.name == name);
-    let found = |r: &Row| Some(Found { report: r.name.clone(), value: at_a_glance(r)? });
-    let first = row(&head.name)?;
-    let mut values = vec![found(first)?];
-    // the force a coefficient stands for: the same load on the same surfaces, in newtons
-    if let ReportKind::ForceCoefficient { direction, .. } = &head.kind {
-        let same = |r: &&Report| matches!(&r.kind, ReportKind::Force { direction: d, .. } if d == direction) && r.surfaces == head.surfaces && r.part == head.part;
-        values.extend(case.reports.iter().find(same).and_then(|f| found(row(&f.name)?)));
+    const TEMPERATURES: usize = 2;
+    let mut names: Vec<&str> = vec![];
+    if let Some(head) = case.headline_report() {
+        names.push(&head.name);
+        // the force a coefficient stands for: the same load on the same surfaces, in newtons
+        if let ReportKind::ForceCoefficient { direction, .. } = &head.kind {
+            let same = |r: &&Report| matches!(&r.kind, ReportKind::Force { direction: d, .. } if d == direction) && r.surfaces == head.surfaces && r.part == head.part;
+            names.extend(case.reports.iter().find(same).map(|r| r.name.as_str()));
+        }
     }
-    Some(Answer { values, trend: first.trend, in_words: in_words(first, going) })
+    let warm = case.solid_temperatures();
+    let hot = warm.iter().filter(|w| w.1).chain(warm.iter().filter(|w| !w.1)).take(TEMPERATURES).map(|w| w.0.name.as_str());
+    let at = if warm.iter().any(|w| w.1) { 0 } else { names.len() };
+    names.splice(at..at, hot);
+    if names.is_empty() {
+        names.extend(case.reports.iter().find(|r| r.needs_run()).map(|r| r.name.as_str()));
+    }
+    let mut found = names.iter().filter_map(|n| rows.iter().find(|r| r.name == *n)).filter_map(|r| Some((r, Found { report: r.name.clone(), value: at_a_glance(r)? }))).peekable();
+    let first = found.peek()?.0;
+    Some(Answer { trend: first.trend, in_words: in_words(first, going), values: found.map(|f| f.1).collect() })
 }
 
 /// [`answer`] for the session's run as far as it has gone.
@@ -478,6 +499,40 @@ mod tests {
         assert_eq!((a.trend, a.in_words.as_str()), (None, "Too few steps to tell whether it has settled."));
         assert!(get(after(300, settled), true).unwrap().in_words.starts_with("So far"));
         assert!(get(after(0, settled), false).is_none(), "no value before the first step");
+    }
+
+    /// A chip in the wind: how hot it gets leads what the run found, and is told in kelvin; without
+    /// heat of its own the solid's temperature follows the drag.
+    #[test]
+    fn a_solid_that_makes_heat_is_what_the_run_is_for() {
+        let mut case = Case::starting(Default::default());
+        case.setup.solids.add(
+            serde_json::from_value(
+                serde_json::json!({"name": "Chip", "shape": {"type": "part", "part": "Chip"}, "material": "Copper", "heat_source": {"type": "total", "value": 5.0}}),
+            )
+            .unwrap(),
+        );
+        case.reports.add(Report::highest_temperature("Chip"));
+        let key = case.reports.by_name("Highest temperature of Chip").and_then(Report::solver_key).unwrap();
+        // it warms up from 20 °C, by 30 K for a time constant of 25 iterations
+        let warm = |k: usize| 325.0 - 31.85 * (-(k as f64) / 25.0).exp();
+        let ctx = ReportContext::new(2.0, 1.0, 10.0, 1.0).starting_at(Some(293.15));
+        let at = |case: &Case, n: usize| {
+            let samples: Vec<Sample> = (1..=n).map(|k| Sample { step: k, time: k as f64, force: [11.39, 0.0, 0.0], surface_stats: vec![(key, warm(k))], ..EMPTY }).collect();
+            answer(case, &rows(&case.reports, &samples, Some(&ctx), "run 1", RunKind::Steady), false).unwrap()
+        };
+        let names = |a: &Answer| a.values.iter().map(|f| f.report.clone()).collect::<Vec<_>>();
+        let a = at(&case, 80);
+        assert_eq!((names(&a), a.values[0].value.as_str()), (vec!["Highest temperature of Chip".to_string(), "Drag coefficient".into(), "Drag force".into()], "323.7 K"));
+        assert_eq!((a.trend, a.in_words.as_str()), (Some(Trend::Changing), "Not settled: it still moved by 1.1 K over the last fifth of the run."));
+        let a = at(&case, 200);
+        assert_eq!((a.trend, a.in_words.as_str()), (Some(Trend::Settled), "Settled: it moved by 0.04 K over the last fifth of the run."));
+        // not heated: the drag leads
+        case.setup.solids.0[0].heat_source = None;
+        assert_eq!(names(&at(&case, 200)), ["Drag coefficient", "Drag force", "Highest temperature of Chip"]);
+        // a report of something else in the solid, or of a temperature in the air, is not among them
+        case.reports.0.last_mut().unwrap().kind = Report::highest_temperature("Tunnel").kind;
+        assert_eq!(names(&at(&case, 200)), ["Drag coefficient", "Drag force"]);
     }
 
     #[test]

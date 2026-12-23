@@ -468,6 +468,33 @@ fn a_conducting_ball_gets_its_biot_number_from_the_flow_around_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A solid that makes heat is there for its temperature: the advice asks for a report of it until
+/// there is one, its menu makes the same report, and the case knows what that is taken on.
+#[test]
+fn a_solid_that_makes_heat_gets_a_report_of_how_hot_it_gets() {
+    use fluidcraft_api::nodeactions::{actions, State};
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-hot-{}", std::process::id()));
+    let mut s = ball(&dir, 10.0);
+    execute(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}})).unwrap();
+    let part = s.case.setup.parts.get(0).unwrap().name.clone();
+    execute(&mut s, "solid.add", json!({"solid": {"name": "Ball", "shape": {"type": "part", "part": part}, "material": "Copper"}})).unwrap();
+    let rule = "bp.cht.temperature_report";
+    assert!(find(&advice(&mut s), rule).is_none(), "it makes no heat");
+    execute(&mut s, "solid.heat_source", json!({"name": "Ball", "heat_source": {"type": "total", "value": 50.0}})).unwrap();
+    let item = |s: &Session| actions(&s.case, "solids/Ball", State::of(s)).unwrap().into_iter().find(|a| a.label == "Report its highest temperature").unwrap();
+    let offered = item(&s);
+    assert!(offered.enabled, "{offered:?}");
+    let fix = find(&advice(&mut s), rule).expect("nothing reports how hot it gets")["fix"].clone();
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    let r = s.case.reports.iter().last().unwrap().clone();
+    assert_eq!((r.name.as_str(), r.unit().as_ref()), ("Highest temperature of Ball", "K"));
+    assert_eq!(serde_json::to_value(&r).unwrap(), offered.params.unwrap()["report"], "the menu makes the same report");
+    assert!(find(&advice(&mut s), rule).is_none());
+    assert!(!s.case.issues().iter().any(|i| i.rule == "report.part_unknown"), "{:?}", s.case.issues());
+    assert_eq!(item(&s).why_not.as_deref(), Some("Report \"Highest temperature of Ball\" gives it"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn more_fluids_are_set_through_the_commands_and_advised() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-advice-multiphase-{}", std::process::id()));
