@@ -177,6 +177,9 @@ pub struct Cht {
     pub rho_cp: f64,
     /// Index of the fluid's temperature among its scalars.
     pub scalar: usize,
+    /// Whether the fluid is inside the parts, so that each of their walls has a side the fluid does
+    /// not reach, and ends ([`Cht::connect`]).
+    pub fluid_inside: bool,
     time: Option<(f64, TimeScheme)>,
 }
 
@@ -232,6 +235,7 @@ impl Cht {
             thin_walls: vec![],
             rho_cp,
             scalar,
+            fluid_inside: false,
             time: None,
         }
     }
@@ -315,11 +319,10 @@ impl Cht {
     ) -> Result<Connected, String> {
         let n = self.solids.len();
         let open: Vec<contact::Open> = self.solids.iter().map(contact::Open::of).collect();
-        // (with the fluid inside the parts a wall has two sides, and the ends between them)
         let exposed: Vec<bool> = self
             .solids
             .iter()
-            .map(|s| flow.m.inside || !matches!(s.outside, SolidBc::Adiabatic | SolidBc::Interface))
+            .map(|s| self.fluid_inside || !matches!(s.outside, SolidBc::Adiabatic | SolidBc::Interface))
             .collect();
         let look: Vec<bool> = (0..n)
             .map(|k| exposed[k] || (0..n).any(|o| o != k && contact::near(&open[k], &open[o])))

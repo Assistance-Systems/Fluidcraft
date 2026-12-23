@@ -76,7 +76,7 @@ fn a_pipe_at_any_angle_gets_a_mesh_the_full_schemes_run_on() {
             .filter(|n| **n > 1)
             .count();
         assert!(shared < 50, "{deg}°: {shared} cells have more than one face on an opening");
-        let fv = FvMesh::inside(made.mesh.clone());
+        let fv = FvMesh::new(made.mesh.clone());
         assert!(!fv.poor, "{deg}°: {} rough cells", fv.rough.iter().filter(|r| **r).count());
     }
 }
@@ -114,7 +114,7 @@ fn flow_through_a_pipe_at_45_degrees_does_not_grow() {
     let made = meshed(45.0, 2.0, speed, nu);
     let bcs = [("wall", FlowBc::Wall([0.0; 3])), ("inlet", FlowBc::inlet(move |_| scale(along, speed))), ("outlet", FlowBc::Outlet(0.0))];
     let settings = Settings { nu, alpha_p: 0.7, fresh_boundary: true, ..Default::default() };
-    let mut s = Simple::new(FvMesh::inside(made.mesh), &bcs, settings).unwrap();
+    let mut s = Simple::new(FvMesh::new(made.mesh), &bcs, settings).unwrap();
     s.set_velocity(|_| scale(along, speed));
     s.potential_start();
     let fastest = |s: &Simple| (0..s.m.n_cells()).map(|c| norm([0, 1, 2].map(|k| s.u[k].cells[c]))).fold(0.0, f64::max);

@@ -436,7 +436,7 @@ impl GasSolver {
             })
             .collect();
         let refs: Vec<(&str, GasBc)> = bcs.iter().map(|(n, b)| (n.as_str(), *b)).collect();
-        let mut euler = Euler::new(FvMesh::of_region(mesh, reg), gas, &refs, init)
+        let mut euler = Euler::new(FvMesh::new(mesh), gas, &refs, init)
             .map_err(|e| at(e.to_string(), &node, "check the mesh patches"))?;
         euler.settings.flux = flux;
         euler.viscous = viscous;

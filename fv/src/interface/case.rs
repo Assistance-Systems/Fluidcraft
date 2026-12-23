@@ -93,7 +93,7 @@ use super::{region_of, SlidingMesh};
 use crate::periodic::{DisplayMesh, RegionJoin};
 use crate::simple::Simple;
 use crate::turbulence::{wall_distance, WallState};
-use crate::V3;
+use crate::{FvMesh, V3};
 use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::rotation::{spin_of, RotatingMode, Spin};
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, Region, Time};
@@ -551,7 +551,7 @@ impl SlidingZone {
         self.fresh = !r.has("sliding.angle");
         let angle = if self.fresh { 0.0 } else { r.f64("sliding.angle")? };
         let mesh = self.mesh.place(angle).map_err(|e| CheckpointError::Mismatch(format!("sliding zone {}: {}", self.name, mesh_message(e))))?;
-        flow.restore_mesh(flow.m.again(mesh));
+        flow.restore_mesh(FvMesh::new(mesh));
         // the face data are read into vectors of their own length (the mesh's now; another
         // run's, which are then replaced, for a start from it)
         if r.has("flux") {
