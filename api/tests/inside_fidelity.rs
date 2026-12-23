@@ -40,17 +40,19 @@ fn run(s: &mut Session, id: &str, p: Value) -> Value {
     execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")).json
 }
 
-/// A new case with water at 0.02 m/s inside a pipe of that bore.
-fn water(tag: &str, bore: &[(f64, f64)]) -> (Session, PathBuf) {
+/// A Draft around a pipe of that bore, at 0.02 m/s.
+fn around(tag: &str, bore: &[(f64, f64)]) -> (Session, PathBuf) {
     let dir = std::env::temp_dir().join(format!("fluidcraft-inside-fidelity-{tag}-{}", std::process::id()));
     let stl = pipe(&dir, bore);
     let mut s = Session::default();
     s.case = Case::starting(Default::default());
     run(&mut s, "parts.add", json!({"name": "Pipe", "source": {"type": "discrete", "file": stl, "unit": "m"}}));
     run(&mut s, "case.set", json!({"speed": 0.02, "out": dir.join("out")}));
+    run(&mut s, "case.level", json!({"level": "draft"}));
     (s, dir)
 }
 
+/// Water inside it instead.
 fn inside(s: &mut Session) {
     let region = s.case.setup.regions.get(0).unwrap().name.clone();
     run(s, "region.set", json!({"name": region, "domain": {"fluid": "inside"}}));
@@ -64,7 +66,7 @@ fn watched(s: &Session) -> Vec<(String, f64)> {
 
 #[test]
 fn the_fidelity_goes_with_the_fluid_and_the_answer_is_the_pressure_drop() {
-    let (mut s, dir) = water("goes", &[(0.0, 0.01), (0.1, 0.01)]);
+    let (mut s, dir) = around("goes", &[(0.0, 0.01), (0.1, 0.01)]);
     assert_eq!(watched(&s), [("Drag coefficient".to_string(), 0.01)]);
     inside(&mut s);
     // nothing of the flow around the part is left to watch
@@ -98,7 +100,7 @@ fn the_cells_told_for_the_inside_are_about_the_cells_made() {
     // a straight pipe, and one with a throat a third as wide, where the narrow passage has finer cells
     let throat = [(0.0, 0.01), (0.04, 0.01), (0.055, 0.0033), (0.065, 0.0033), (0.08, 0.01), (0.12, 0.01)];
     for (tag, bore) in [("straight", &[(0.0, 0.01), (0.1, 0.01)][..]), ("throat", &throat[..])] {
-        let (mut s, dir) = water(tag, bore);
+        let (mut s, dir) = around(tag, bore);
         inside(&mut s);
         let mut before = 0.0;
         for level in ["draft", "standard"] {
@@ -116,7 +118,7 @@ fn the_cells_told_for_the_inside_are_about_the_cells_made() {
 
 #[test]
 fn a_plate_in_the_pipe_too_thin_for_the_mesh_is_told() {
-    let (mut s, dir) = water("plate", &[(0.0, 0.01), (0.1, 0.01)]);
+    let (mut s, dir) = around("plate", &[(0.0, 0.01), (0.1, 0.01)]);
     let plate = |thick: f64| json!({"name": "Plate", "source": {"type": "box", "size": [thick, 0.008, 0.008]}, "placement": {"translate": [0.05, 0.0, 0.0]}});
     run(&mut s, "parts.add", plate(1e-4));
     inside(&mut s);
