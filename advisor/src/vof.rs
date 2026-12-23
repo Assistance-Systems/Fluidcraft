@@ -17,6 +17,7 @@ use serde_json::json;
 pub enum SurfaceZoneKind {
     Porous,
     Net,
+    Vegetation,
     Disk,
     Fan,
 }
@@ -150,6 +151,10 @@ fn zones(f: &Facts, v: &mut Vec<Issue>) {
                 )
                 .hint("move the fan clear of the surface, all in the fluid it should drive")
             }
+            SurfaceZoneKind::Vegetation => Issue::info(
+                node,
+                format!("the plants of zone \"{}\" {}: they hold back the water and the wind, each by its own density, and their force is the sum", z.zone, span.replacen("reaches", "reach", 1)),
+            ),
             SurfaceZoneKind::Porous | SurfaceZoneKind::Net => {
                 let what = if z.kind == SurfaceZoneKind::Net { "net" } else { "porous zone" };
                 Issue::info(

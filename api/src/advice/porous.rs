@@ -10,6 +10,23 @@ use fluidcraft_case::porous::{screen_coefficients, twine_reynolds};
 use fluidcraft_case::setup::{BoundaryKind, Phases, ZoneShape};
 use fluidcraft_case::zones::ZoneModel;
 
+/// The automated mesh's base cell size, m: the case's, or the automatic one for a part of size
+/// `part` (m). None without an automated mesh.
+pub(super) fn base_size(case: &Case, part: Option<[f64; 3]>) -> Option<f64> {
+    let Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, .. } }) = case.active_mesh().map(|m| &m.kind) else { return None };
+    if *base_size > 0.0 {
+        return Some(*base_size);
+    }
+    part.map(|s| 0.25 * s[0].max(s[1]).max(s[2]))
+}
+
+/// The automated mesh's cell size at `x`, m: the base size, or a refinement zone's.
+pub(super) fn cell_at(case: &Case, part: Option<[f64; 3]>, x: [f64; 3]) -> Option<f64> {
+    let Some(MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } }) = case.active_mesh().map(|m| &m.kind) else { return None };
+    let base = base_size(case, part)?;
+    Some(zones.iter().filter(|z| z.shape.contains(x)).map(|z| z.cell_size(base)).fold(base, f64::min))
+}
+
 /// The porous zones and nets of `case`'s first region; `part` is the part's size (m), for the
 /// automated mesh's automatic base size.
 pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFacts> {
@@ -38,12 +55,6 @@ pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFac
             _ => None,
         })
         .fold((0.0, [1.0, 0.0, 0.0]), |a, b| if b.0 > a.0 { b } else { a });
-    // the automated mesh's cells: the base size, or a refinement zone's
-    let cell_at = |x: [f64; 3]| -> Option<f64> {
-        let Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, .. } }) = case.active_mesh().map(|m| &m.kind) else { return None };
-        let base = if *base_size > 0.0 { *base_size } else { 0.25 * part.map(|s| s[0].max(s[1]).max(s[2]))? };
-        Some(zones.iter().filter(|z| z.shape.contains(x)).map(|z| z.cell_size(base)).fold(base, f64::min))
-    };
     r.zones
         .iter()
         .filter_map(|z| {
@@ -57,7 +68,7 @@ pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFac
                 zone: z.name.clone(),
                 net: false,
                 across: None,
-                cell: cell_at(centre),
+                cell: cell_at(case, part, centre),
                 loss: None,
                 typed: None,
                 mu: nu * rho,
