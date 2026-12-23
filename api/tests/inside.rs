@@ -130,3 +130,104 @@ fn lids_go_on_a_part_and_come_off_again() {
     assert_eq!(s.case.tunnel.parts[0].surface_ops.len(), 1, "the wall keeps its name");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Water in a pipe 0.1 m long and 20 mm wide with a wall 2 mm thick, at 0.02 m/s (Re 400), its
+/// fluid inside it.
+fn water_pipe(tag: &str) -> (Session, PathBuf) {
+    let d = folder(tag);
+    let stl = pipe_stl(&d, "pipe.stl", 0.1, 0.012, 0.01);
+    let mut s = Session::default();
+    run(&mut s, "parts.add", json!({"name": "Pipe", "source": {"type": "discrete", "file": stl, "unit": "m"}}));
+    run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "inside"}}));
+    run(&mut s, "case.set", json!({"speed": 0.02, "out": d.join("out")}));
+    run(&mut s, "physics.set", json!({"name": "Fluid", "turbulence": "laminar", "phases": {"type": "single", "material": "Water"}}));
+    (s, d)
+}
+
+/// The advice and the checks now, by rule.
+fn told(s: &Session, rule: &str) -> Option<fluidcraft_case::issue::Issue> {
+    s.issues().into_iter().find(|i| i.rule == rule)
+}
+
+#[test]
+fn the_advice_and_the_values_are_those_of_a_passage() {
+    let (mut s, d) = water_pipe("facts");
+    let f = s.advice_facts();
+    let p = f.passage.clone().unwrap();
+    assert!((p.speed - 0.02).abs() < 1e-12 && (p.diameter / 0.02 - 1.0).abs() < 0.01 && (350.0..450.0).contains(&p.re()), "{p:?}");
+    assert!(f.flow.is_none() && f.domain.is_none(), "there is no body in a stream and no box");
+    // laminar at Re 400, turbulent at 50 times the speed
+    assert!(told(&s, "bp.physics.passage_regime").is_none());
+    run(&mut s, "case.set", json!({"speed": 1.0}));
+    let i = told(&s, "bp.physics.passage_regime").unwrap();
+    assert!(i.message.contains("turbulent"), "{}", i.message);
+    let fix = i.fix.unwrap();
+    run(&mut s, &fix.command, fix.params.clone());
+    assert!(told(&s, "bp.physics.passage_regime").is_none());
+    // no sides of a box to size, and none to set
+    let rows = run(&mut s, "value.list", json!({}));
+    let of_box = |v: &&Value| v["field"].as_str().is_some_and(|f| f.starts_with("domain."));
+    assert_eq!(rows["values"].as_array().unwrap().iter().filter(of_box).count(), 0);
+    let e = execute(&mut s, "value.set", json!({"node": "regions/Tunnel", "field": "domain.x_min", "value": 3.0})).unwrap_err();
+    assert!(e.message.contains("inside the parts"), "{}", e.message);
+    // the plan: no box and no wake, the passage's own size, and the openings
+    let plan = run(&mut s, "mesh.plan", json!({}));
+    assert!(plan.get("wake").is_none() && plan["inside"]["openings"] == json!(["Pipe/Opening 1", "Pipe/Opening 2"]), "{plan}");
+    assert!((plan["hydraulic_diameter"].as_f64().unwrap() / 0.02 - 1.0).abs() < 0.01, "{plan}");
+    let fields: Vec<&str> = plan["sizes"].as_array().unwrap().iter().filter_map(|v| v["field"].as_str()).collect();
+    assert!(fields.contains(&"base_size") && !fields.iter().any(|f| f.contains("wake")), "{fields:?}");
+    // a new refinement zone is as wide as the pipe
+    let z = run(&mut s, "mesh.zone.add", json!({}));
+    assert!((z["zone"]["shape"]["radius"].as_f64().unwrap() / 0.01 - 1.0).abs() < 0.01, "{z}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_mesher_that_only_works_around_the_parts_is_told_with_a_fix() {
+    let (mut s, d) = water_pipe("mesher");
+    let mesh = format!("meshes/{}", s.case.solver.mesh);
+    let set = |s: &mut Session, field: &str, v: Value| run(s, "value.set", json!({"node": mesh, "field": field, "value": v}));
+    for (field, value, rule) in [("mesher", json!("polyhedral"), "mesh.inside_mesher"), ("adaptive_quality", json!(true), "mesh.inside_adaptive")] {
+        assert!(told(&s, rule).is_none());
+        set(&mut s, field, value);
+        let fix = told(&s, rule).unwrap().fix.unwrap();
+        run(&mut s, &fix.command, fix.params);
+        assert!(told(&s, rule).is_none());
+    }
+    // chosen for the flow around the pipe, it goes when the fluid moves inside
+    run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "around", "automatic": true}}));
+    set(&mut s, "mesher", json!("polyhedral"));
+    let out = run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "inside"}}));
+    assert!(out["notes"].to_string().contains("trimmed hexahedra now"), "{out}");
+    assert!(told(&s, "mesh.inside_mesher").is_none());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_heat_made_in_a_pipes_wall_leaves_with_the_water() {
+    // 50 W in the wall and nothing through its outside: the water takes all of it, and warms by
+    // Q / (ρ U A c_p)
+    let (mut s, d) = water_pipe("heat");
+    run(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}}));
+    run(&mut s, "solid.add", json!({"solid": {"name": "Wall", "shape": {"type": "part", "part": "Pipe"}, "material": "Copper", "heat_source": {"type": "total", "value": 50.0}}}));
+    let mesh = format!("meshes/{}", s.case.solver.mesh);
+    run(&mut s, "value.set", json!({"node": mesh, "field": "base_size", "value": "2.5 mm"}));
+    run(&mut s, "value.set", json!({"node": mesh, "field": "prism_layers", "value": 2}));
+    run(&mut s, "report.add", json!({"report": {"name": "Heat", "type": "surface", "statistic": "integral", "field": "Wall heat flux", "parts": ["Pipe/Surface"]}}));
+    run(&mut s, "report.add", json!({"report": {"name": "Warm", "type": "surface", "statistic": "mass_flow_average", "field": "Temperature", "parts": ["Outlet"]}}));
+    run(&mut s, "stopping.add", json!({"criterion": {"name": "Enough", "type": "steps", "steps": 150}}));
+    let errors: Vec<_> = s.issues().into_iter().filter(|i| i.is_error()).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    run(&mut s, "run.start", json!({}));
+    let st = run(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    assert_eq!(st["state"], "finished", "{st}");
+    let latest = |r: &str| st["reports"][r]["latest"].as_f64().unwrap();
+    assert!((latest("Heat") / 50.0 - 1.0).abs() < 1e-3, "{} W go into the water", latest("Heat"));
+    let area = 0.5 * N as f64 * (std::f64::consts::TAU / N as f64).sin() * 0.01 * 0.01;
+    let water = s.case.setup.material("Water").unwrap();
+    let warmer = 50.0 / (water.density * 0.02 * area * water.thermal.unwrap().specific_heat);
+    assert!(((latest("Warm") - 293.15) / warmer - 1.0).abs() < 0.01, "{} K warmer, not {warmer}", latest("Warm") - 293.15);
+    // the outside of the pipe, on the same surface as its bore, takes none of it
+    assert!(st["summary"].as_str().unwrap().contains("found no face on the other side"), "{st}");
+    let _ = std::fs::remove_dir_all(&d);
+}

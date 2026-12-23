@@ -48,7 +48,7 @@ fn section(r: f64) -> f64 {
 fn meshed(deg: f64, long: f64, speed: f64, nu: f64) -> AutoMesh {
     let d = 0.1;
     let [wall, inlet, outlet] = pipe("", [0.0; 3], tilted(deg), long * d, 0.5 * d);
-    let fluid = Fluid { sides: vec![wall, inlet, outlet], volumes: vec![vec![0, 1, 2]], solids: vec![], diameter: d, throat: d };
+    let fluid = Fluid { sides: vec![wall, inlet, outlet], volumes: vec![vec![0, 1, 2]], solids: vec![], volume: section(0.5 * d) * long * d, diameter: d, throat: d };
     let flow = Flow { speed, nu, y_plus: 1.0, resolve_wall: false, inviscid: false };
     generate(&plan(&fluid, 0.0, 0, &AutoMeshControls::default(), flow).unwrap()).unwrap()
 }
@@ -90,7 +90,7 @@ fn a_small_opening_into_a_wide_space_gets_cells_of_its_own() {
     // the tank's own near end is wall, and the feed ends inside it
     sides[1].bound = Bound::Wall;
     sides[5].bound = Bound::Hidden;
-    let fluid = Fluid { sides, volumes: vec![vec![0, 1, 2], vec![3, 4, 5]], solids: vec![], diameter: 0.3, throat: 0.04 };
+    let fluid = Fluid { sides, volumes: vec![vec![0, 1, 2], vec![3, 4, 5]], solids: vec![], volume: section(0.2) * 0.4, diameter: 0.3, throat: 0.04 };
     let flow = Flow { speed: 1.0, nu: 1e-6, y_plus: 100.0, resolve_wall: false, inviscid: false };
     let plan = plan(&fluid, 0.0, 2, &AutoMeshControls::default(), flow).unwrap();
     assert!((plan.base_size.value - 0.3 / 16.0).abs() < 1e-12);

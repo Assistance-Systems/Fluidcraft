@@ -703,6 +703,19 @@ impl MeshPlan {
         self.shear().wall_distance(self.flow, y_plus)
     }
 
+    /// The surfaces the mesh is made of, by number in `parts` and name: every one around the parts,
+    /// and of those around the fluid inside them the ones that bound it, each name once.
+    pub fn named(&self) -> Vec<(usize, &str)> {
+        let mut out: Vec<(usize, &str)> = vec![];
+        for (i, (name, _)) in self.parts.iter().enumerate() {
+            let inside = self.inside.as_ref();
+            if inside.is_none_or(|w| w.bounds_the_fluid(i) && out.iter().all(|(_, n)| n != name)) {
+                out.push((i, name));
+            }
+        }
+        out
+    }
+
     /// The box around the parts, m.
     pub fn part_bounds(&self) -> (V3, V3) {
         bounds(&self.parts).unwrap_or((self.min, self.max))

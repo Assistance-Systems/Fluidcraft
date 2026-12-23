@@ -6,11 +6,11 @@
 
 use crate::commands::{bad, cmd, keep_stl_part, ApiError, CommandSpec, NoParams};
 use crate::session::Session;
-use fluidcraft::case::{Case, Edit, RansModel, SolverMethod, TimeScheme};
+use fluidcraft::case::{Case, Edit, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::inside::{Inside, Role};
 use fluidcraft::surfaceops::SurfaceOp;
 use fluidcraft_case::setup::{BoundaryKind, Region, SetupEdit};
-use fluidcraft_fv::auto_mesh::inside::{area_and_rim, Bound, Fluid, Side};
+use fluidcraft_fv::auto_mesh::inside::{Bound, Fluid, Side};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -35,10 +35,45 @@ fn bound(region: &Region, name: &str) -> Bound {
     }
 }
 
+/// What surface `k` of the fluid inside the parts is to its mesh.
+fn bound_of(region: &Region, made: &Inside, k: usize) -> Bound {
+    match made.pieces[k].role {
+        Role::Outside | Role::Joint => Bound::Hidden,
+        Role::Wall | Role::Opening => bound(region, &made.pieces[k].name),
+    }
+}
+
+/// How wide the passages of the fluid inside the parts are, and how fast it flows there.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Passages {
+    /// The volume of the fluid, m³.
+    pub volume: f64,
+    /// The area of the walls the flow sticks to, or without any of those it slips along, m².
+    pub walls: f64,
+    /// Their mean hydraulic diameter 4 V / A, m (without walls, the edge of a cube of that volume).
+    pub diameter: f64,
+    /// The mean speed (m/s) at the openings where the flow is fastest, by what the inlets let in, and
+    /// the hydraulic diameter of those openings (m). `None` when nothing says how much comes in.
+    pub fastest: Option<(f64, f64)>,
+}
+
+/// The passages of the fluid inside the case's parts (`made`), in its region.
+pub(crate) fn passages(case: &Case, region: &Region, made: &Inside) -> Passages {
+    let area = |of: Bound| -> f64 { (0..made.pieces.len()).filter(|&k| bound_of(region, made, k) == of).map(|k| made.pieces[k].area).sum() };
+    let walls = [area(Bound::Wall), area(Bound::Slip)].into_iter().find(|a| *a > 0.0);
+    let diameter = walls.map_or(made.volume.cbrt(), |a| 4.0 * made.volume / a);
+    Passages { volume: made.volume, walls: walls.unwrap_or(0.0), diameter, fastest: fastest(case, region, made) }
+}
+
+/// [`Passages`] of the case's first region, when its fluid is inside the parts and can be made.
+pub(crate) fn passages_of(case: &Case) -> Option<Passages> {
+    Some(passages(case, case.setup.regions.get(0)?, case.inside()?.ok()?.as_ref()))
+}
+
 /// The fluid inside the case's parts (`made`) as the automated mesh takes it: each surface with what
 /// its boundary in `region` makes of it, and how wide the passages are.
 pub(crate) fn fluid(case: &Case, region: &Region, made: &Inside) -> Fluid {
-    let mut order: Vec<(usize, Bound)> = made.pieces.iter().map(|p| if matches!(p.role, Role::Outside | Role::Joint) { Bound::Hidden } else { bound(region, &p.name) }).enumerate().collect();
+    let mut order: Vec<(usize, Bound)> = (0..made.pieces.len()).map(|k| (k, bound_of(region, made, k))).collect();
     // the walls first, then the planes the flow slides along, then the openings; those of one name
     // stay together
     let place = |k: usize| made.pieces.iter().enumerate().filter(|(_, p)| p.name == made.pieces[k].name).map(|(i, _)| order[i].1).map(|b| [Bound::Slip, Bound::Opening].iter().position(|x| *x == b).map_or(0, |i| i + 1)).max();
@@ -47,27 +82,22 @@ pub(crate) fn fluid(case: &Case, region: &Region, made: &Inside) -> Fluid {
     let to: std::collections::HashMap<usize, usize> = order.iter().enumerate().map(|(new, &(old, _))| (old, new)).collect();
     let moved = |v: &[Vec<usize>]| v.iter().map(|g| g.iter().map(|k| to[k]).collect()).collect();
     let sides: Vec<Side> = order.iter().map(|&(k, bound)| Side { name: made.pieces[k].name.clone(), tris: made.pieces[k].tris.clone(), bound }).collect();
-    let area = |of: Bound| -> f64 { sides.iter().filter(|s| s.bound == of).map(|s| area_and_rim(&s.tris).0).sum() };
-    let volume = made.fluid_volume();
-    // without a wall the flow sticks to the slip walls count, and without any the volume's own size
-    let wall = [area(Bound::Wall), area(Bound::Slip)].into_iter().find(|a| *a > 0.0);
-    let diameter = wall.map_or(volume.cbrt(), |a| 4.0 * volume / a);
-    let throat = fastest(case, region, &sides).map_or(diameter, |f| f.1);
-    Fluid { volumes: moved(&made.volumes), solids: moved(&made.solids), sides, diameter, throat }
+    let p = passages(case, region, made);
+    Fluid { volumes: moved(&made.volumes), solids: moved(&made.solids), sides, volume: p.volume, diameter: p.diameter, throat: p.fastest.map_or(p.diameter, |f| f.1) }
 }
 
-/// The mean speed (m/s) at the openings where the flow is fastest, by what its inlets let in, and
-/// their hydraulic diameter (m). `None` when nothing says how much comes in.
-pub(crate) fn fastest(case: &Case, region: &Region, sides: &[Side]) -> Option<(f64, f64)> {
+/// [`Passages::fastest`].
+fn fastest(case: &Case, region: &Region, made: &Inside) -> Option<(f64, f64)> {
     let density = case.setup.physics.by_name(&region.physics).and_then(|p| match &p.phases {
         fluidcraft_case::setup::Phases::Single { material } | fluidcraft_case::setup::Phases::FreeSurface { liquid: material, .. } => case.setup.material(material),
     }).map_or(1.0, |m| m.density);
-    // the area and the rim of the sides each boundary has
+    let openings: Vec<usize> = (0..made.pieces.len()).filter(|&k| bound_of(region, made, k) == Bound::Opening).collect();
     let mut inlets: Vec<(f64, f64)> = vec![];
     let (mut flow, mut out) = (0.0, (0.0, 0.0));
     for b in region.boundaries.iter() {
-        let of_it = sides.iter().filter(|s| s.bound == Bound::Opening && region.boundary_for(&s.name).is_some_and(|x| x.name == b.name));
-        let (area, rim) = of_it.map(|s| area_and_rim(&s.tris)).fold((0.0, 0.0), |a, s| (a.0 + s.0, a.1 + s.1));
+        // the area and the rim of the openings the boundary has
+        let of_it = openings.iter().map(|&k| &made.pieces[k]).filter(|p| region.boundary_for(&p.name).is_some_and(|x| x.name == b.name));
+        let (area, rim) = of_it.fold((0.0, 0.0), |a, p| (a.0 + p.area, a.1 + p.rim));
         if area <= 0.0 || rim <= 0.0 {
             continue;
         }
@@ -92,6 +122,17 @@ pub(crate) fn fastest(case: &Case, region: &Region, sides: &[Side]) -> Option<(f
     inlets.into_iter().filter(|f| f.0 > 0.0).max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+/// The surfaces around the material of the parts that conduct heat, by name, when the fluid is
+/// inside the parts (`None`: it is not).
+#[allow(clippy::type_complexity)]
+pub(crate) fn materials(case: &Case) -> Option<Result<Vec<(String, Vec<[[f64; 3]; 3]>)>, String>> {
+    let conducts = |name: &str| case.setup.solids.iter().any(|s| s.part_name() == Some(name));
+    case.fluid_inside().then(|| {
+        let made = case.tunnel.parts.iter().filter(|p| conducts(&p.name)).map(|p| fluidcraft::inside::material(p, Path::new(".")));
+        Ok(made.collect::<Result<Vec<_>, _>>()?.concat())
+    })
+}
+
 /// The openings and the size of the fluid inside the parts.
 pub fn describe(s: &Session) -> Value {
     let made = match s.case.inside() {
@@ -111,15 +152,15 @@ pub fn describe(s: &Session) -> Value {
             })
         })
         .collect();
-    let fluid = region.map(|r| fluid(&s.case, r, &made));
+    let passages = region.map(|r| passages(&s.case, r, &made));
     json!({
         "inside": true,
         "openings": openings,
         "volumes": made.volumes.len(),
         "bodies": made.bodies(),
-        "volume_m3": made.fluid_volume(),
-        "wall_area_m2": fluid.as_ref().map(|f| f.sides.iter().filter(|s| s.bound == Bound::Wall).map(|s| area_and_rim(&s.tris).0).sum::<f64>()),
-        "hydraulic_diameter_m": fluid.as_ref().map(|f| f.diameter),
+        "volume_m3": made.volume,
+        "wall_area_m2": passages.map(|p| p.walls),
+        "hydraulic_diameter_m": passages.map(|p| p.diameter),
     })
 }
 
@@ -164,6 +205,14 @@ fn enter(s: &mut Session) -> Result<Vec<String>, ApiError> {
         let method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
         s.case.apply(Edit::SetSolver { method }).map_err(bad)?;
         told.push("the solver is the finite-volume solver now: the lattice Boltzmann solver runs the flow around the parts only".into());
+    }
+    // what an automated mesh has only around the parts
+    for m in s.case.meshes.0.iter_mut() {
+        let MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } } = &mut m.kind else { continue };
+        if !controls.mesher.is_default() || controls.adaptive_quality {
+            (controls.mesher, controls.adaptive_quality) = Default::default();
+            told.push(format!("mesh \"{}\" is made of trimmed hexahedra now, without adaptive quality: the inside of the parts is meshed in no other way so far", m.name));
+        }
     }
     Ok(told)
 }

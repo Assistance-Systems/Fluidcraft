@@ -135,12 +135,14 @@ pub fn reshape(shape: &ZoneShape, kind: ShapeKind) -> ZoneShape {
     }
 }
 
-/// Where a new zone goes and its cells' size: the parts' centre, a radius of a fifth of their length,
-/// with the mesh's surface cell size; none before the mesh can be planned.
+/// Where a new zone goes and its cells' size: the parts' centre, a radius of a fifth of their length
+/// (as wide as the passages, when the fluid is inside them), with the mesh's surface cell size; none
+/// before the mesh can be planned.
 fn new_zone_place(case: &Case, mesh: &str) -> Result<([f64; 3], f64, f64), String> {
     let p = automated_case(case, Some(mesh)).and_then(|c| crate::fv::automated_plan(&c))?;
     let (lo, hi) = p.part_bounds();
-    Ok(([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])), 0.2 * p.body_length, p.surface_size.value))
+    let radius = if p.inside.is_some() { 0.5 } else { 0.2 } * p.body_length;
+    Ok(([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])), radius, p.surface_size.value))
 }
 
 /// A cell size inside a zone, m.

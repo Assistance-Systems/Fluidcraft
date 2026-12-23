@@ -26,6 +26,9 @@ pub struct Facts {
     pub solver: SolverKind,
     /// The free stream and the body (None until a part is loaded).
     pub flow: Option<Flow>,
+    /// The passages, when the fluid is inside the parts (`flow` and `domain` are then None).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage: Option<crate::PassageFacts>,
     pub physics: Option<Physics>,
     /// The lattice Boltzmann grid, when that is the solver.
     pub lattice: Option<Lattice>,

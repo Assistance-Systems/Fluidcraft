@@ -33,7 +33,8 @@ pub struct Planned {
     /// control's.
     pub base: f64,
     pub surface: f64,
-    /// The parts' largest extent, m: the drag step of a zone's numbers comes from it.
+    /// The parts' largest extent, or the width of the passages when the fluid is inside them, m: the
+    /// drag step of a zone's numbers comes from it.
     pub body_length: f64,
     /// The parts' surfaces, by the names surface controls cover them by ("Ball/Surface").
     pub surfaces: Vec<String>,
@@ -65,7 +66,7 @@ impl Planned {
             base: p.base_size.value,
             surface: p.surface_size.value,
             body_length: p.body_length,
-            surfaces: p.parts.iter().map(|(n, _)| n.clone()).collect(),
+            surfaces: p.named().into_iter().map(|(_, n)| n.to_string()).collect(),
             prism_layers: p.prism_layers.value,
             wake: p.wake_boxes(),
             wake_axis: p.wake.direction.value.axis(),
@@ -245,6 +246,7 @@ pub fn value_rows(ui: &mut egui::Ui, mesh: &str, plan: &Plan, fx: &Fx, more: &mu
             return;
         }
     };
+    // (the fluid inside the parts has no choice of mesher, and no adaptive quality)
     let trimmed = rows.iter().any(|r| r.field == "mesher" && r.word.as_deref() == Some(fluidcraft_case::setup::Mesher::Trimmed.word()));
     let wake_off = rows.iter().any(|r| r.field == "wake" && r.word.as_deref() == Some("off"));
     // the everyday rows, then "More settings", then the advanced ones (those you set stay shown)

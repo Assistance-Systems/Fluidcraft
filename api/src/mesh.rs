@@ -316,6 +316,12 @@ impl Recipe {
                 let mut b = Digest::default();
                 b.point(p.min).point(p.max);
                 i.digest("fluid box", &b);
+                // which of the surfaces are walls and openings of the fluid inside the parts
+                if let Some(w) = &p.inside {
+                    let mut d = Digest::default();
+                    d.text(&format!("{:?} {:?} {:?}", w.bounds, w.volumes, w.solids));
+                    i.digest("walls and openings", &d);
+                }
                 i.length("base size", p.base_size.value);
                 i.length("surface cell size", p.surface_size.value);
                 i.length("wake cell size", p.wake_size.value);
@@ -525,6 +531,10 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     // each surface at its own cell size (a surface control's, or the mesh's), with its layers
     let (mut shell, mut prisms) = (0.0, 0.0);
     for (i, (_, tris)) in p.parts.iter().enumerate() {
+        // (the outside of a pipe is no surface of the fluid in it)
+        if p.inside.as_ref().is_some_and(|w| !w.bounds_the_fluid(i)) {
+            continue;
+        }
         let a = area(tris);
         let own = p.surfaces.get(i);
         let s = cell(own.map_or(p.surface_size.value, |o| o.size));
@@ -537,7 +547,7 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
             prisms += a / (s * s) * p.prism_layers.value as f64;
         }
     }
-    let far = vol(p.min, p.max) / (b * b * b);
+    let far = p.inside.as_ref().map_or_else(|| vol(p.min, p.max), |w| w.volume) / (b * b * b);
     let w = cell(p.wake_size.value);
     let wake: f64 = p.wake_boxes().into_iter().map(|(lo, hi)| vol(lo, hi)).sum::<f64>() / (w * w * w);
     let zones: f64 = p.all_zones().map(|z| z.volume() / z.cell_size(b).powi(3)).sum();

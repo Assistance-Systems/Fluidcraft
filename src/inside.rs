@@ -45,6 +45,10 @@ pub struct Piece {
     pub name: String,
     pub tris: Vec<[V3; 3]>,
     pub role: Role,
+    /// m².
+    pub area: f64,
+    /// The length of the edges only one of its triangles has, m.
+    pub rim: f64,
 }
 
 /// The fluid inside the parts.
@@ -56,11 +60,14 @@ pub struct Inside {
     pub volumes: Vec<Vec<usize>>,
     /// The solids in and around the fluid, each the pieces that close it.
     pub solids: Vec<Vec<usize>>,
-    /// m³, of the volumes one by one (what they share counts twice, a body in them too).
+    /// The volume of the fluid, m³: that of its volumes less the bodies in them. What volumes share
+    /// counts twice, and so does a body's part outside them.
     pub volume: f64,
     /// Whether the parts are the fluid itself. Any of their surfaces can then be where the flow
     /// comes in or goes out, as you name it; in the hollows of a part only its lids can.
     pub of_fluid: bool,
+    /// The parts that are sheets around the fluid, without a thickness.
+    pub sheets: Vec<String>,
 }
 
 /// Where the flow comes in or goes out.
@@ -85,8 +92,8 @@ impl Inside {
     pub fn openings(&self) -> Vec<Opening> {
         let mut out: Vec<Opening> = vec![];
         for p in self.pieces.iter().filter(|p| p.role == Role::Opening) {
-            let (centre, out_of, area) = middle(&p.tris);
-            let rim = rim(&p.tris);
+            let (centre, out_of, _) = middle(&p.tris);
+            let (area, rim) = (p.area, p.rim);
             match out.iter_mut().find(|o| o.name == p.name) {
                 // lids of two hollows on one surface
                 Some(o) => {
@@ -115,17 +122,24 @@ impl Inside {
         (lo, hi)
     }
 
-    /// How many bodies stand in the fluid.
-    pub fn bodies(&self) -> usize {
-        self.solids.iter().filter(|s| s.iter().all(|&k| self.pieces[k].role == Role::Wall)).count()
+    /// Whether part `part` is the fluid itself, not a solid in or around it.
+    pub fn is_fluid(&self, part: &str) -> bool {
+        self.of_fluid && self.volumes.iter().flatten().any(|&k| self.pieces[k].name.strip_prefix(part).is_some_and(|s| s.starts_with('/')))
     }
 
-    /// The volume of the fluid, m³: that of its volumes less the bodies in them. What volumes share
-    /// counts twice, and so does a body's part outside them.
-    pub fn fluid_volume(&self) -> f64 {
-        let body = |s: &&Vec<usize>| s.iter().all(|&k| self.pieces[k].role == Role::Wall);
-        let bodies: f64 = self.solids.iter().filter(body).map(|s| crate::parts::volume(&s.iter().flat_map(|&k| self.pieces[k].tris.iter().copied()).collect::<Vec<_>>()).abs()).sum();
-        (self.volume - bodies).max(0.0)
+    /// How many bodies stand in the fluid.
+    pub fn bodies(&self) -> usize {
+        self.solids.iter().filter(|s| self.is_body(s)).count()
+    }
+
+    /// Whether the solid of the pieces `v` stands in the fluid, with all of its surface.
+    fn is_body(&self, v: &[usize]) -> bool {
+        v.iter().all(|&k| self.pieces[k].role == Role::Wall)
+    }
+
+    /// The volume the pieces `v` close together, m³.
+    fn closed_by(&self, v: &[usize]) -> f64 {
+        v.iter().map(|&k| crate::parts::volume(&self.pieces[k].tris)).sum::<f64>().abs()
     }
 }
 
@@ -225,6 +239,26 @@ pub fn wants_lids(part: &Part, base: &Path) -> Result<bool, String> {
     Ok(!largest.openings.is_empty() || hollow > crate::parts::volume(&s.tris).abs())
 }
 
+/// The surfaces that enclose the material of `part`: all of them but the lids on its openings. What a
+/// solid that conducts heat is meshed from when the fluid is inside the parts.
+pub fn material(part: &Part, base: &Path) -> Result<Vec<(String, Vec<[V3; 3]>)>, String> {
+    let s = part.whole(base)?;
+    let mut of: Vec<Vec<[V3; 3]>> = vec![vec![]; s.groups.len()];
+    for (t, g) in s.tri_group.iter().enumerate().filter(|(t, _)| !matches!(s.sides.get(*t), Some(Side::Lid(_)))) {
+        of[*g as usize].push(s.tris[t]);
+    }
+    let own: Vec<_> = s.groups.into_iter().zip(of).filter(|(_, t)| !t.is_empty()).collect();
+    if crate::surfaceops::closure(&own.iter().flat_map(|(_, t)| t.iter().copied()).collect::<Vec<_>>()).open_edges > 0 {
+        return Err(no_thickness(&part.name));
+    }
+    Ok(own)
+}
+
+/// Why heat cannot be conducted in a part that is a sheet.
+pub fn no_thickness(part: &str) -> String {
+    format!("part \"{part}\" is a sheet without a thickness: give its wall one as a thin wall on its surfaces instead")
+}
+
 /// One part, made.
 struct Made<'a> {
     part: &'a Part,
@@ -268,6 +302,12 @@ fn work_out(parts: &[Part], base: &Path) -> Result<Inside, String> {
     }
     joints(&mut out);
     in_order(&mut out);
+    for p in &mut out.pieces {
+        (p.area, p.rim) = (middle(&p.tris).2, rim(&p.tris));
+    }
+    out.sheets = made.iter().filter(|m| !m.closed).map(|m| m.part.name.clone()).collect();
+    let bodies: f64 = out.solids.iter().filter(|s| out.is_body(s)).map(|s| out.closed_by(s)).sum();
+    out.volume = (out.volumes.iter().map(|v| out.closed_by(v)).sum::<f64>() - bodies).max(0.0);
     Ok(out)
 }
 
@@ -279,7 +319,7 @@ fn pieces(out: &mut Inside, m: &Made, role: Role, keep: impl Fn(usize) -> Option
         of[*g as usize].extend(keep(t));
     }
     let first = out.pieces.len();
-    out.pieces.extend(s.groups.iter().zip(of).filter(|(_, t)| !t.is_empty()).map(|(name, tris)| Piece { name: name.clone(), tris, role }));
+    out.pieces.extend(s.groups.iter().zip(of).filter(|(_, t)| !t.is_empty()).map(|(name, tris)| Piece { name: name.clone(), tris, role, area: 0.0, rim: 0.0 }));
     (first..out.pieces.len()).collect()
 }
 
@@ -310,7 +350,6 @@ fn hollows(made: &[Made], out: &mut Inside) {
             out.solids.push(material);
         }
     }
-    out.volume = out.volumes.iter().map(|v| crate::parts::volume(&v.iter().flat_map(|&k| out.pieces[k].tris.iter().copied()).collect::<Vec<_>>()).abs()).sum();
 }
 
 /// The parts are the fluid itself, and those within others bodies in it.
@@ -328,7 +367,6 @@ fn fluid_parts(made: &[Made], out: &mut Inside) -> Result<(), String> {
         if within {
             out.solids.push(own);
         } else {
-            out.volume += volume.abs();
             out.volumes.push(own);
         }
     }
@@ -362,7 +400,7 @@ fn joints(out: &mut Inside) {
             let n = out.pieces.len();
             out.pieces[k].tris = free;
             let name = out.pieces[k].name.clone();
-            out.pieces.push(Piece { name, tris: closed, role: Role::Joint });
+            out.pieces.push(Piece { name, tris: closed, role: Role::Joint, area: 0.0, rim: 0.0 });
             for v in out.volumes.iter_mut().filter(|v| v.contains(&k)) {
                 v.push(n);
             }
@@ -455,6 +493,11 @@ pub(crate) mod tests {
         -crate::parts::volume(&v.iter().flat_map(|&k| i.pieces[k].tris.iter().copied()).collect::<Vec<_>>())
     }
 
+    /// The area of the walls, m².
+    fn wall_area(i: &Inside) -> f64 {
+        i.pieces.iter().filter(|p| p.role == Role::Wall).map(|p| p.area).sum()
+    }
+
     #[test]
     fn lids_close_a_pipe_for_the_flow_in_it_and_around_it() {
         let d = folder("pipe");
@@ -471,7 +514,7 @@ pub(crate) mod tests {
         let o = i.openings();
         assert_eq!(o.iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["Pipe/Opening 1", "Pipe/Opening 2"]);
         assert!(o.iter().zip([-1.0, 1.0]).all(|(o, x)| (o.normal[0] - x).abs() < 1e-6 && (o.area / circle(0.05) - 1.0).abs() < 1e-6), "{o:?}");
-        assert!((i.wall_area() / (32.0 * 2.0 * 0.05 * (PI / 32.0).sin()) - 1.0).abs() < 1e-6);
+        assert!((wall_area(&i) / (32.0 * 2.0 * 0.05 * (PI / 32.0).sin()) - 1.0).abs() < 1e-6);
         // closed twice is an error of the operation, which a part made again leaves out
         let mut s = p.whole(&d).unwrap();
         assert!(SurfaceOp::CloseOpenings { name: "Lid".into() }.apply("Pipe/", &mut s).unwrap_err().contains("closed already"));
@@ -486,7 +529,10 @@ pub(crate) mod tests {
         assert_eq!(i.volumes[0].len(), 6, "its six sides");
         assert!((volume_of(&i, &i.volumes[0]) - 2.0).abs() < 1e-12);
         assert!(volume_of(&i, &i.solids[0]) < 0.0, "the ball's normals point into the fluid");
-        assert!((i.wall_area() - 10.0).abs() < 1e-12);
+        // its walls are the duct's sides and the ball, and the ball takes its room
+        let ball: f64 = i.solids[0].iter().map(|&k| i.pieces[k].area).sum();
+        assert!((ball / (4.0 * PI * 0.01) - 1.0).abs() < 0.02 && (wall_area(&i) - 10.0 - ball).abs() < 1e-12);
+        assert!(((2.0 - i.volume) / (4.0 / 3.0 * PI * 1e-3) - 1.0).abs() < 0.03, "{}", i.volume);
         // a surface that is open has no inside
         let d = folder("open");
         let p = closed(&d, "Sheet", &pipe(1.0, 0.06, 0.05)[..64]);

@@ -71,6 +71,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Schlichting & Gersten, Boundary-Layer Theory",
     },
     RuleInfo {
+        id: "bp.physics.passage_regime",
+        category: Category::Physics,
+        title: "Laminar or turbulent flow in a passage",
+        why: "The flow in a pipe or duct is laminar below a Reynolds number (mean speed times hydraulic diameter over the kinematic viscosity) of about 2300, and turbulent from about 4000. A laminar run of a turbulent flow loses far too little pressure: at Re 10⁵ in a smooth pipe the friction factor is 0.018, where the laminar 64/Re gives 0.0006. A turbulence model in a laminar flow adds friction and mixing that are not there. Between the two the flow switches back and forth.",
+        source: "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, ch. 8; Moody (1944), Trans. ASME 66",
+    },
+    RuleInfo {
         id: "bp.physics.transitional",
         category: Category::Physics,
         title: "Much of the boundary layer is likely laminar",
@@ -1897,6 +1904,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     let mut v = vec![];
     compressibility(f, &mut v);
     physics(f, &mut v);
+    crate::passage::rules(f, &mut v);
     rheology(f, &mut v);
     crate::rotation::rules(f, &mut v);
     crate::roughness::rules(f, &mut v);
@@ -2110,7 +2118,7 @@ fn physics_node(name: &str) -> NodePath {
     NodePath::new(&["physics", name])
 }
 
-fn set_turbulence(name: &str, t: Turbulence) -> serde_json::Value {
+pub(crate) fn set_turbulence(name: &str, t: Turbulence) -> serde_json::Value {
     json!({"name": name, "turbulence": t.id()})
 }
 
@@ -3727,7 +3735,7 @@ fn verification(f: &Facts, v: &mut Vec<Issue>) {
     v.push(Issue::info("study", text).rule("bp.verification.grid_study").hint("Tools > Parameter study, varying the grid (cells); report.html then shows the uncertainty"));
 }
 
-fn sci(x: f64) -> String {
+pub(crate) fn sci(x: f64) -> String {
     if x >= 1e4 {
         let e = x.log10().floor();
         format!("{:.1}·10^{}", x / 10f64.powf(e), e as i32)
@@ -3736,7 +3744,7 @@ fn sci(x: f64) -> String {
     }
 }
 
-fn short(x: f64) -> String {
+pub(crate) fn short(x: f64) -> String {
     if x >= 0.1 {
         format!("{x:.2}")
     } else {

@@ -66,6 +66,8 @@ pub struct Fluid {
     pub volumes: Vec<Vec<usize>>,
     /// The solids in and around the fluid, each the sides that close it.
     pub solids: Vec<Vec<usize>>,
+    /// Its volume, m³.
+    pub volume: f64,
     /// Its hydraulic diameter 4 V / A, m.
     pub diameter: f64,
     /// The hydraulic diameter where the flow is fastest, m: the speed of the plan's [`Flow`] is the
@@ -83,6 +85,8 @@ pub struct Within {
     pub bounds: Vec<Bound>,
     /// The hydraulic diameter of each opening, m (0 for the other sides).
     pub widths: Vec<f64>,
+    /// The volume of the fluid, m³.
+    pub volume: f64,
     /// The hydraulic diameter where the flow is fastest, m.
     pub throat: f64,
 }
@@ -114,6 +118,7 @@ pub fn plan(fluid: &Fluid, base_size: f64, prism_layers: usize, controls: &AutoM
         solids: fluid.solids.clone(),
         bounds: fluid.sides.iter().map(|s| s.bound).collect(),
         widths: fluid.sides.iter().map(|s| if s.bound == Bound::Opening { width(&s.tris) } else { 0.0 }).collect(),
+        volume: fluid.volume,
         throat: fluid.throat,
     };
     plan_in(&parts, &Room { min, max, length: fluid.diameter, within: Some(&within) }, base_size, prism_layers, controls, flow)
@@ -131,7 +136,7 @@ fn width(tris: &[[V3; 3]]) -> f64 {
 }
 
 /// The area of the triangles (m²) and the length of the edges only one of them has (m).
-pub fn area_and_rim(tris: &[[V3; 3]]) -> (f64, f64) {
+fn area_and_rim(tris: &[[V3; 3]]) -> (f64, f64) {
     let mut edges: std::collections::HashMap<[[u64; 3]; 2], (f64, usize)> = Default::default();
     let mut area = 0.0;
     for t in tris {
@@ -156,6 +161,11 @@ impl Within {
             Some(&w) if w > 0.0 => size.min((w / PER_GAP).max(floor)),
             _ => size,
         }
+    }
+
+    /// Whether side `i` bounds the fluid by itself.
+    pub fn bounds_the_fluid(&self, i: usize) -> bool {
+        self.bounds.get(i).is_some_and(|b| *b != Bound::Hidden)
     }
 
     /// Whether the flow sticks to side `i`, so that it gets the prism layers.

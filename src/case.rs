@@ -3348,17 +3348,49 @@ impl Case {
                         .hint("Use an automated mesh, which fills the inside of the parts (mesh.add, then solver.use_mesh)."),
                 );
             }
+            Some(MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } }) => {
+                let mesh = NodePath::new(&["meshes", &self.solver.mesh]);
+                let set = |field: &str, value: serde_json::Value| json!({ "node": mesh, "field": field, "value": value });
+                if !controls.mesher.is_default() {
+                    v.push(
+                        CaseIssue::error(mesh.clone(), format!("the fluid of region \"{}\" is inside the parts, which is meshed with trimmed hexahedra only so far", r.name))
+                            .rule("mesh.inside_mesher")
+                            .fix("Use the trimmed mesher", "value.set", set("mesher", json!(Mesher::Trimmed.word()))),
+                    );
+                }
+                if controls.adaptive_quality {
+                    v.push(
+                        CaseIssue::error(mesh.clone(), "adaptive mesh quality is for the flow around the parts, not inside them")
+                            .rule("mesh.inside_adaptive")
+                            .fix("Switch it off", "value.set", set("adaptive_quality", json!(false))),
+                    );
+                }
+            }
             _ => {}
         }
         // while a study is planned its parts are not made
         if !crate::parts::is_planning() {
             // (a part that cannot be made has an issue of its own)
-            if let Some(Err(e)) = self.inside().filter(|_| self.tunnel.parts.iter().all(|p| p.problem(std::path::Path::new(".")).is_none())) {
-                v.push(
+            match self.inside().filter(|_| self.tunnel.parts.iter().all(|p| p.problem(std::path::Path::new(".")).is_none())) {
+                Some(Err(e)) => v.push(
                     CaseIssue::error(node, format!("the fluid of region \"{}\" is inside the parts, but {e}", r.name))
                         .rule("region.inside")
                         .hint("Import the part whose inside is the fluid (parts.add), or put the fluid around the parts (region.set, domain fluid \"around\")."),
-                );
+                ),
+                Some(Ok(made)) => {
+                    // what conducts heat is the material of a part, not the fluid in it
+                    for (s, part) in self.setup.solids.iter().filter_map(|s| Some((s, s.part_name()?))) {
+                        let why = if made.is_fluid(part) {
+                            format!("part \"{part}\" is the fluid itself, which conducts heat already: a solid is a part in or around it, or a thin wall on its surfaces")
+                        } else if made.sheets.iter().any(|p| p == part) {
+                            crate::inside::no_thickness(part)
+                        } else {
+                            continue;
+                        };
+                        v.push(CaseIssue::error(NodePath::new(&["solids", &s.name]), format!("solid \"{}\": {why}", s.name)).rule("solid.inside"));
+                    }
+                }
+                None => {}
             }
         }
         v

@@ -24,6 +24,7 @@ use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::{BodyMeshMotion, BodyMotion, Continuum, Initial, Setup, TimeStepping, Turbulence, WallTreatment};
 use fluidcraft_case::setup::{Phases, Time};
 use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver, SolverError};
+use fluidcraft_fv::cht::case::SolidMeshes;
 use fluidcraft_fv::compressible::solver::GasSolver;
 use fluidcraft_fv::compressible::FluxScheme;
 use fluidcraft_fv::solver::FvSolver;
@@ -303,11 +304,17 @@ pub fn run_live(
     let mut notes = made.warnings.clone();
     let mut sea_reference = None;
     // the parts' own surfaces, which the insides of conducting solid parts are meshed from
-    let mut part_surfaces = None;
+    let mut solid_meshes = SolidMeshes::FromFluidMesh;
     match &recipe {
         crate::mesh::Recipe::Auto(plan) => {
             notes.extend(plan_y_plus_note(plan.y_plus.value, phys));
-            part_surfaces = Some(plan.parts.clone());
+            if !case.setup.solids.is_empty() {
+                solid_meshes = match crate::inside::materials(&case) {
+                    None => SolidMeshes::Surfaces(plan.parts.clone()),
+                    Some(Ok(walls)) => SolidMeshes::Walls(walls),
+                    Some(Err(e)) => return fail(&mut rec, e),
+                };
+            }
         }
         crate::mesh::Recipe::Sea { reference, .. } => sea_reference = Some(*reference),
         _ => {}
@@ -437,12 +444,7 @@ pub fn run_live(
             Box::new(s) as Box<dyn Solver>
         })
     } else {
-        use fluidcraft_fv::cht::case::SolidMeshes;
-        let solids = match part_surfaces {
-            Some(p) if !case.setup.solids.is_empty() => SolidMeshes::Surfaces(p),
-            _ => SolidMeshes::FromFluidMesh,
-        };
-        FvSolver::with_solids(&case.setup, &region, mesh, solids).map(|mut s| {
+        FvSolver::with_solids(&case.setup, &region, mesh, solid_meshes).map(|mut s| {
             notes.extend(s.solid_notes().iter().cloned());
             // the GPU: yours, or by the numerics' automatic rule. What keeps a case on the CPU is said in the device
             // the run starts with ("CPU (GPU not used: why)"), and the case runs on the CPU as it always did.
@@ -770,8 +772,9 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     };
     // the fluid inside the parts: its walls and openings instead of a box around them
     if let Some(made) = case.inside() {
-        let fluid = crate::inside::fluid(&case, region, made?.as_ref());
-        let speed = crate::inside::fastest(&case, region, &fluid.sides).map_or(speed, |f| f.0);
+        let made = made?;
+        let fluid = crate::inside::fluid(&case, region, &made);
+        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0);
         return fluidcraft_fv::auto_mesh::inside::plan(&fluid, base_size, prism_layers, &controls, Flow { speed, ..flow }).map(settled);
     }
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
