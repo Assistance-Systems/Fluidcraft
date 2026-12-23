@@ -138,7 +138,7 @@ impl Panel<'_> {
                 let mut on = chosen.contains(x);
                 let missing = !known.contains(x);
                 let t = if missing { RichText::new(x).color(crate::preflight::ERR) } else { RichText::new(x) };
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let r = ui.checkbox(&mut on, t);
                     let r = if missing { r.on_hover_text("No part has this surface: import the part, or untick it") } else { r };
                     if let Some((_, owner)) = taken.iter().find(|(s, _)| s == x) {
@@ -160,7 +160,7 @@ impl Panel<'_> {
     fn bands(&mut self, ui: &mut egui::Ui, set: Option<u32>) {
         let (key, label) = ("bands", "Bands across the passage");
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(x) = self.num_box(ui, key, label, set.map(f64::from), "", Dim::NONE, 56.0, "auto") {
                 self.change(key, json!(x.round().max(0.0)));
             }
@@ -190,7 +190,7 @@ impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn auto_vec3(&mut self, ui: &mut egui::Ui, key: &str, label: &str, v: Option<[f64; 3]>, unit: &str, dim: Dim, why: &str) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             for i in 0..3 {
                 if let Some(x) = self.num_box(ui, &format!("{key}.{i}"), label, v.map(|v| v[i]), unit, dim, 56.0, "auto") {
@@ -210,7 +210,7 @@ impl Panel<'_> {
     fn auto_angle(&mut self, ui: &mut egui::Ui, angle: Option<f64>) {
         let (key, label) = ("transform.angle", "Periodic angle");
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(x) = self.num_box(ui, key, label, angle, "°", Dim::ANGLE, 70.0, "auto") {
                 self.change(key, json!(x));
             }
@@ -438,6 +438,7 @@ mod tests {
         assert_eq!((m.bands, m.averaging, m.upstream), (None, MixingAveraging::Area, None));
         assert!(interface_edit(s, &r, "Floor", "kind", json!("mixing_plane")).is_none(), "it is one already");
         // the panel draws its settings and the rotating zone without asking for anything
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 2000.0))), ..Default::default() };
         for _ in 0..2 {

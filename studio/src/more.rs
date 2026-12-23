@@ -30,7 +30,7 @@ pub fn row(ui: &mut egui::Ui, open: &mut bool, hidden: usize) {
     }
     crate::app::field(ui, "More settings");
     let text = if *open { "Show fewer".to_string() } else { format!("Show {hidden} more") };
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         if ui.small_button(text).on_hover_text("Rarely used fields; one you have set yourself stays shown. Ctrl+K finds any of them").clicked() {
             *open = !*open;
         }

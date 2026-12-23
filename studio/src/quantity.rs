@@ -531,7 +531,21 @@ impl<'a> Num<'a> {
 
         // the prefix, which is the drag handle when there is no unit after the box
         let unit_after = self.unit_label && !self.unit.is_empty();
+        let as_wide_as = |ui: &egui::Ui, text: &str| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            // with the room a text box keeps on both sides of its text, and that of the cursor
+            ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, egui::Color32::PLACEHOLDER).size().x) + 2.0 * ui.spacing().button_padding.x + 2.0
+        };
+        let width = if self.fit {
+            as_wide_as(ui, &buf).max(self.width)
+        } else if shown.is_empty() && !self.hint.is_empty() {
+            // with no value, the whole of what the box says instead
+            as_wide_as(ui, self.hint).min(crate::app::room(ui)).max(self.width)
+        } else {
+            self.width
+        };
         if let Some(p) = self.prefix {
+            crate::app::keep_together(ui, width + 32.0);
             let handle = !unit_after && self.drag.is_some() && ui.is_enabled();
             let r = ui.add(egui::Label::new(RichText::new(p).weak()).sense(if handle { egui::Sense::drag() } else { egui::Sense::hover() }));
             let r = match axis_tip(p) {
@@ -543,13 +557,6 @@ impl<'a> Num<'a> {
                 editing |= r.dragged();
             }
         }
-        let width = if self.fit {
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let w = ui.fonts_mut(|f| f.layout_no_wrap(buf.clone(), font, egui::Color32::PLACEHOLDER).size().x);
-            (w + 10.0).max(self.width)
-        } else {
-            self.width
-        };
         let mut te = egui::TextEdit::singleline(&mut buf).id(id).desired_width(width).hint_text(self.hint);
         if red {
             te = te.text_color(crate::preflight::ERR);
@@ -828,6 +835,28 @@ mod tests {
         let keep = find(&at, "Keep this value");
         frame(true, press(keep, PointerButton::Primary, true));
         assert_eq!(frame(true, press(keep, PointerButton::Primary, false)).0, Some(Typed::Keep));
+    }
+
+    /// A box that fits its number shows the whole of it, and an empty one the whole of its hint.
+    #[test]
+    fn a_box_shows_the_whole_of_its_number_and_of_its_hint() {
+        for (si, hint, text) in [(Some(-12.3456), "", "-12.3456"), (None, "none: the speed above", "none: the speed above")] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                let n = Num::new(egui::Id::unique("n"), si, "m", Dim::LENGTH).width(48.0).hint(hint);
+                if si.is_some() { n.fit() } else { n }.show(ui);
+            });
+            fn whole(s: &egui::Shape, clip: egui::Rect, text: &str) -> bool {
+                match s {
+                    egui::Shape::Text(t) => t.galley.text() == text && !t.galley.elided && t.pos.x + t.galley.rect.max.x <= clip.max.x,
+                    egui::Shape::Vec(v) => v.iter().any(|s| whole(s, clip, text)),
+                    _ => false,
+                }
+            }
+            assert!(out.shapes.iter().any(|s| whole(&s.shape, s.clip_rect, text)), "\"{text}\" is cut off");
+            out.drop_without_applying_deltas();
+        }
     }
 
     #[test]

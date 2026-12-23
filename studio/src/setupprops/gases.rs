@@ -7,6 +7,7 @@
 //! `boundary.mass_flow` command.
 
 use super::{text, Panel, SET};
+use crate::quantity::sig6;
 use eframe::egui;
 use fluidcraft_case::properties::{Diffusion, MixtureTransport};
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Component, Continuum, DensityModel, ReleaseZone, Species, ZoneShape};
@@ -260,7 +261,7 @@ impl Panel<'_> {
         let label = "   Diffusivity";
         let d = &comp.diffusivity;
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.num_box(ui, key, label, Some(d.value), "m²/s", Dim::KINEMATIC_VISCOSITY, 90.0, "") {
                 self.change(key, json!(v));
             }
@@ -321,7 +322,7 @@ impl Panel<'_> {
             // "Mass flow" alone is the periodic pairs' flow drive in the glossary
             let label = "Inlet mass flow";
             crate::app::field(ui, label);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = self.num_box(ui, "mass_flow", label, b.mass_flow, "kg/s", MASS_FLOW, 90.0, "none: the speed above") {
                     self.change("mass_flow", json!(v));
                 }
@@ -339,14 +340,14 @@ impl Panel<'_> {
             let key = format!("species.{}", comp.gas);
             let cond = b.species.iter().find(|x| comp.is(&x.gas)).map(|x| x.mass_fraction);
             let hint = if inlet {
-                format!("{} (starting value)", comp.initial)
+                format!("{} (start value)", sig6(comp.initial))
             } else if outlet {
-                format!("{} if flow comes back", comp.initial)
+                format!("{} for backflow", sig6(comp.initial))
             } else {
                 "none: no gas passes".to_string()
             };
             crate::app::field(ui, &label);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = self.num_box(ui, &key, &label, cond, "kg/kg", Dim::NONE, 90.0, &hint) {
                     self.change(&key, json!(v));
                 }
@@ -456,6 +457,7 @@ mod tests {
         ] {
             fluidcraft_api::execute(&mut session, id, params).unwrap();
         }
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
         let mut nodes = vec![SetupNode::Model(p.clone(), Model::Gases), SetupNode::Physics(p.clone())];

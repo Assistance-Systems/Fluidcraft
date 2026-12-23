@@ -92,7 +92,7 @@ pub fn results(ui: &mut egui::Ui, session: &Session) {
     ui.add_space(8.0);
     ui.separator();
     ui.strong("Far field");
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let running = v.job.is_some();
         let can = rec.is_some() && !running && !a.receivers.is_empty() && !a.sources.is_empty();
         let b = ui.add_enabled(can, egui::Button::new("Compute far field"));
@@ -165,7 +165,8 @@ pub fn results(ui: &mut egui::Ui, session: &Session) {
     });
     v.mic = mic;
     let m = &f.microphones[mic];
-    egui::Grid::new("far field levels").num_columns(2).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
+    let wide = ui.clip_rect().width();
+    egui::Grid::new("far field levels").num_columns(2).max_col_width(wide).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
         let row = |ui: &mut egui::Ui, k: &str, t: String| {
             crate::app::field(ui, k);
             ui.label(t);
@@ -176,7 +177,7 @@ pub fn results(ui: &mut egui::Ui, session: &Session) {
         row(ui, "Loudest line", format!("{:.1} Hz at {:.1} dB", m.peak_hz, m.peak_db));
         row(ui, "RMS pressure", format!("{:.4e} Pa", m.p_rms_pa));
     });
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         ui.selectable_value(&mut v.show, Show::Narrow, "Spectrum").on_hover_text("Narrow-band levels: the power in each line of the spectrum (Welch's method, Hann window)");
         ui.selectable_value(&mut v.show, Show::Bands, "Third octaves").on_hover_text("The spectrum in third-octave bands (IEC 61260)");
         ui.selectable_value(&mut v.show, Show::Pressure, "Pressure").on_hover_text("The acoustic pressure through time, with its thickness and loading parts");
