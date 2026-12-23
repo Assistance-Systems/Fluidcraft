@@ -119,10 +119,12 @@ pub enum TemplateInputs {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct WindTunnel {
-    /// The part to put in the tunnel (an STL file); import it later when left out.
+    /// The part to put in the tunnel: an STL file, or a 3MF or STEP file, which carries its own
+    /// unit (a STEP file is read by SolidCraft, when that is installed); import it later when left
+    /// out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<std::path::PathBuf>,
-    /// Factor from the file's units to metres (0.001 for millimetres); when left out, a part
+    /// Factor from an STL file's units to metres (0.001 for millimetres); when left out, a part
     /// larger than 20 units is taken to be in millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
@@ -699,7 +701,7 @@ impl Case {
             return;
         };
         let (t, time) = (c.turbulence, c.time);
-        let before = self.solver.method.run_kind();
+        let (before, level) = (self.solver.method.run_kind(), crate::preflight::steady_level(self));
         if let SolverMethod::FvDensity { time: st, .. } = &mut self.solver.method {
             *st = if time == fluidcraft_case::setup::Time::Steady { TimeScheme::Steady } else { TimeScheme::Transient };
         }
@@ -709,7 +711,7 @@ impl Case {
             }
             *st = if time == fluidcraft_case::setup::Time::Steady { TimeScheme::Steady } else { TimeScheme::Transient };
         }
-        self.adapt_criteria(before);
+        self.adapt_criteria(before, level);
     }
 
     /// Give the stopping criteria to a run of another kind than `before` (the solver or the
@@ -718,15 +720,18 @@ impl Case {
     /// the case lacks come ([`crate::case::automatic_criteria`]). Criteria you made or changed
     /// stay, but a convergence criterion with a window in seconds takes a steady run's default
     /// window in iterations ([`converged_default`]): a steady run counts iterations, not time.
+    /// What the fidelity `level` gave the steady run before goes with it
+    /// ([`crate::preflight::steady_level`]), and the new kind of run gets the length of the
+    /// fidelity the case has now ([`crate::preflight::set_level`]).
     /// Returns the names of the criteria added.
-    pub fn adapt_criteria(&mut self, before: RunKind) -> Vec<String> {
+    pub fn adapt_criteria(&mut self, before: RunKind, level: Option<crate::preflight::Level>) -> Vec<String> {
         let now = self.solver.method.run_kind();
         if now == before {
             return vec![];
         }
         let keep = automatic_criteria(now);
         let old = automatic_criteria(before);
-        self.stopping.0.retain(|c| !old.contains(c) || keep.contains(c));
+        self.stopping.0.retain(|c| keep.contains(c) || !(old.contains(c) || level.is_some_and(|l| crate::preflight::made_by(l, c))));
         if now == RunKind::Steady {
             for c in self.stopping.0.iter_mut() {
                 if let StopKind::Asymptotic { report, basis: Basis::Time, .. } = &c.kind {
@@ -734,7 +739,11 @@ impl Case {
                 }
             }
         }
-        self.add_automatic_criteria()
+        let mut added = self.add_automatic_criteria();
+        let n = self.stopping.len();
+        crate::preflight::follow_level(self);
+        added.extend(self.stopping.iter().skip(n).map(|c| c.name.clone()));
+        added
     }
 
     /// Add the automatic criteria of the case's kind of run that it lacks: for a steady run a

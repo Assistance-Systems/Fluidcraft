@@ -5,7 +5,7 @@
 //! the step picked here. The report itself is the `report.html` command, as an agent runs it.
 
 use eframe::egui::{self, RichText};
-use fluidcraft::case::{Case, Monitor, Scene, SceneKind};
+use fluidcraft::case::{Case, Monitor, RunKind, Scene, SceneKind};
 use fluidcraft_api::Session;
 use serde_json::{json, Value};
 
@@ -95,7 +95,8 @@ impl ReportWindow {
             ui.add_space(6.0);
             egui::Grid::new("report_window").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 ui.label("Scenes at").on_hover_text("The saved step of the run whose fields the scenes are drawn from");
-                let text = |s: Option<u64>| s.map_or_else(|| "The latest saved step".to_string(), |s| format!("Step {s}"));
+                let counted = if case.solver.method.run_kind() == RunKind::Steady { "Iteration" } else { "Step" };
+                let text = |s: Option<u64>| s.map_or_else(|| "The latest saved".to_string(), |s| format!("{counted} {s}"));
                 egui::ComboBox::from_id_salt("report_step").selected_text(text(self.step)).show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.step, None, text(None));
                     for s in self.steps.iter().rev() {

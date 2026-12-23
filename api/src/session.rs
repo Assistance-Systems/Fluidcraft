@@ -252,15 +252,31 @@ impl Session {
     }
 
     /// Send the case's stopping criteria and reports to a running case, how its residual plot
-    /// scales the residuals (which its Residual limit reads), and its numerics.
+    /// scales the residuals (which its Residual limit reads), and its numerics. A finite-volume run
+    /// that has ended gives the reports made or changed since their values from its solution
+    /// ([`Session::await_reports`] waits for them).
     pub fn push_criteria(&self) {
-        if let Some(r) = self.run.as_ref().filter(|r| r.progress(|p| p.state.active())) {
-            // expression reports with the parameters' values
-            r.request(RunRequest::Criteria(self.case.stopping.clone(), self.case.reports_with_parameters()));
-            r.request(RunRequest::Scenes(self.case.scenes.clone()));
-            r.request(RunRequest::Normalisation(self.case.residual_normalisation()));
+        if let Some(r) = self.run.as_ref() {
+            let active = r.progress(|p| p.state.active());
+            if active || r.can_go_on() {
+                r.request(RunRequest::ReportsOn(Box::new(crate::run::ReportsOn::of(&self.case))));
+                // expression reports with the parameters' values
+                r.request(RunRequest::Criteria(self.case.stopping.clone(), self.case.reports_with_parameters()));
+            }
+            if active {
+                r.request(RunRequest::Scenes(self.case.scenes.clone()));
+                r.request(RunRequest::Normalisation(self.case.residual_normalisation()));
+            }
         }
         self.push_numerics();
+    }
+
+    /// Before a command reads the values of the case's reports: wait until a run that has ended
+    /// has given those made or changed since theirs.
+    pub fn await_reports(&self) {
+        if let Some(r) = self.run.as_ref() {
+            r.await_reports();
+        }
     }
 
     /// Send the case's finite-volume numerics to its run, as STAR-CCM+ takes a changed
@@ -275,9 +291,9 @@ impl Session {
         let next = if self.case.solver.method.run_kind() == fluidcraft::case::RunKind::Transient { "time step" } else { "iteration" };
         if r.progress(|p| p.state.active()) {
             r.request(RunRequest::Numerics(self.case.solver.numerics.clone()));
-            Some(format!("run {} takes it from its next {next}", self.run_id))
+            Some(format!("run {} takes it from its next {next}", self.run_number()))
         } else if self.live_solution() && self.solution_outdated().is_none() {
-            Some(format!("run {} takes it from its first {next} when Run or Step goes on", self.run_id))
+            Some(format!("run {} takes it from its first {next} when Run or Step goes on", self.run_number()))
         } else {
             None
         }
@@ -326,6 +342,35 @@ impl Session {
         }
         let o = self.case.tunnel_opts();
         Some(fluidcraft::preflight::estimate(&o, &self.case.stopping, part.size.map(|v| v * o.scale), self.case.gpu()))
+    }
+
+    /// What a finite-volume run of the case as set up now will cost ([`crate::cost`]): cells,
+    /// memory, device, time. `status` is where the solver's mesh stands ([`crate::mesh::status`]);
+    /// without one it is worked out here. `None` for the lattice solver, and while the cells of
+    /// the mesh are not known.
+    pub fn fv_estimate(&self, status: Option<&crate::mesh::MeshStatus>) -> Option<crate::cost::FvEstimate> {
+        self.with_solver_mesh(status, |st| crate::cost::estimate(&self.case, st, self.part_size()))
+    }
+
+    /// [`Session::fv_estimate`] at each fidelity; empty for a case that has none to pick.
+    pub fn fv_levels(&self, status: Option<&crate::mesh::MeshStatus>) -> Vec<(fluidcraft::preflight::Level, crate::cost::FvEstimate)> {
+        self.with_solver_mesh(status, |st| Some(crate::cost::levels(&self.case, st, self.part_size()))).unwrap_or_default()
+    }
+
+    /// The part's size as the case scales it, m.
+    fn part_size(&self) -> Option<[f64; 3]> {
+        self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale))
+    }
+
+    /// `f` of where the finite-volume solver's mesh stands.
+    fn with_solver_mesh<T>(&self, status: Option<&crate::mesh::MeshStatus>, f: impl Fn(&crate::mesh::MeshStatus) -> Option<T>) -> Option<T> {
+        if !self.case.solver.method.is_fv() {
+            return None;
+        }
+        match status {
+            Some(st) => f(st),
+            None => f(&crate::mesh::status(&self.case, self.case_path.as_deref(), self.part_box(), &self.case.solver.mesh).ok()?),
+        }
     }
 
     /// What a run of the case still needs before it can start, in words; `None` when nothing is
@@ -461,6 +506,12 @@ impl Session {
 }
 
 impl Session {
+    /// What the latest run is called: its number in the output folder, as the folder, the list of
+    /// saved runs and the Report values table have it, else its number in this session.
+    pub fn run_number(&self) -> u64 {
+        self.run_dir.as_ref().and_then(|d| d.file_name()?.to_str()?.parse().ok()).unwrap_or(self.run_id)
+    }
+
     /// The latest run has ended with its solution still in memory, so Run and Step can go on
     /// with it ([`Session::continue_run`]).
     pub fn live_solution(&self) -> bool {
@@ -490,7 +541,7 @@ impl Session {
         if tunnel(then) != tunnel(now) {
             what.push("the part or the flow");
         }
-        (!what.is_empty()).then(|| format!("{} changed since run {} started", join_and(&what), self.run_id))
+        (!what.is_empty()).then(|| format!("{} changed since run {} started", join_and(&what), self.run_number()))
     }
 
     /// Go on with the latest run's solution, as far as `budget` says: Run (until the stopping
@@ -511,6 +562,8 @@ impl Session {
         }
         // the run's fields are what scenes show from now on
         self.opened = None;
+        // what its reports are taken on may have been changed outside the commands
+        self.push_criteria();
         let r = self.run.as_ref().expect("a live solution");
         r.more(budget, self.case.stopping.clone(), self.case.reports_with_parameters(), self.case.scenes.clone(), self.case.solver.numerics.clone(), self.case.residual_normalisation())
     }

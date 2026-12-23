@@ -5,7 +5,7 @@
 
 use crate::run::RunState;
 use crate::session::Session;
-use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, PolySource, ReportKind, RunKind, SolverMethod, StopCriterion, StopKind};
+use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, PolySource, RunKind, SolverMethod, StopCriterion, StopKind};
 use fluidcraft_advisor::{DomainFacts, Facts, Flow, FvMesh, FvSource, PlannedLayers, InletFacts, JoinFacts, Lattice, Physics, RheologyFacts, RunFacts, SeaFacts, SolidFacts, SolverKind, StaleRun, StoppingFacts, StreamFacts, StudyFacts, TimeFacts, WaveFacts, YPlus, ZoneFacts};
 use fluidcraft_advisor::{FsiFacts, FsiRecord};
 use fluidcraft_advisor::AcousticFacts;
@@ -22,7 +22,7 @@ mod mixture;
 mod porous;
 mod reactions;
 mod roughness;
-mod settling;
+pub(crate) mod settling;
 
 /// Free length of the lattice Boltzmann tunnel in frontal sizes towards −X, +X and the other
 /// sides, when it sizes its tunnel itself ([`fluidcraft::tunnel::extents`]).
@@ -167,12 +167,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         .filter_map(|s| s.kind.report().map(str::to_string))
         .collect();
     // the drag coefficient (or the first coefficient, else the first force) to watch
-    let pick = c
-        .reports
-        .iter()
-        .find(|r| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9))
-        .or_else(|| c.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
-        .or_else(|| c.reports.get(0));
+    let pick = c.headline_report().or_else(|| c.reports.get(0));
     let suggest = pick.map(|r| {
         // the advice is for steady runs, which count iterations: the shared default
         let kind = converged_default(&r.name, RunKind::Steady, None);
@@ -207,7 +202,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
     });
     let heat = phys.filter(|p| p.energy.is_some() || !p.scalars.is_empty()).map(|p| heat_facts(&c.setup, p, region, flow.as_ref(), part, inlet_speed));
     let scale_resolving = phys.filter(|_| solver == SolverKind::Fv).and_then(|p| scale_resolving_facts(&c, p, domain.as_ref(), part, inlet_speed));
-    let solids = solid_facts(&c.setup, phys, flow.as_ref(), part);
+    let solids = solid_facts(&c, phys, flow.as_ref(), part);
     // the structure coupled to the flow; a transient finite-volume run's time step is the
     // physics' own, or 1 ms when it has none
     let fsi = c.setup.fsi.iter().next().map(|x| {
@@ -1015,8 +1010,9 @@ fn radiation_facts(
 /// mean over a flat plate of the body's length: Nu = 0.664 Re^½ Pr^⅓ for a laminar boundary
 /// layer, (0.037 Re^0.8 − 871) Pr^⅓ with transition at Re 5·10⁵ (Incropera & DeWitt,
 /// *Fundamentals of Heat and Mass Transfer*, Eqs. 7.30 and 7.38).
-fn solid_facts(s: &fluidcraft_case::setup::Setup, p: Option<&fluidcraft_case::setup::Continuum>, flow: Option<&Flow>, part: Option<[f64; 3]>) -> Vec<SolidFacts> {
+fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Option<&Flow>, part: Option<[f64; 3]>) -> Vec<SolidFacts> {
     use fluidcraft_case::solid::SolidShape;
+    let s = &c.setup;
     if s.solids.is_empty() {
         return vec![];
     }
@@ -1033,6 +1029,7 @@ fn solid_facts(s: &fluidcraft_case::setup::Setup, p: Option<&fluidcraft_case::se
         _ => None,
     };
     let only_part = (s.parts.len() == 1).then(|| s.parts.get(0).map(|p| p.name.clone())).flatten();
+    let temperatures = c.reports.iter().any(|r| r.unit() == "K");
     s.solids
         .iter()
         .map(|x| {
@@ -1053,6 +1050,7 @@ fn solid_facts(s: &fluidcraft_case::setup::Setup, p: Option<&fluidcraft_case::se
                 length: length.filter(|l| l.is_finite() && *l > 0.0),
                 h,
                 coupled: !x.interface_surfaces(s).is_empty(),
+                unwatched: !thin_wall && x.makes_heat() && !temperatures,
             }
         })
         .collect()
@@ -1066,6 +1064,31 @@ fn alpha_substeps(p: &fluidcraft_case::setup::Continuum) -> Option<u32> {
         fluidcraft_case::setup::TimeStepping::Adaptive { max_alpha_substeps, .. } if max_alpha_substeps > 1 && p.free_surface() => u32::try_from(max_alpha_substeps).ok(),
         _ => None,
     }
+}
+
+/// How long a run is only starting: iterations of a steady run, time steps of a run in time. What
+/// it shows until then (a drag that swings, the wall y+) says little about what it settles to, so
+/// a run stopped before that is not judged. A run in time that is to last some flow-throughs is
+/// starting during the whole of the first: until the flow has crossed the domain once, it still
+/// holds what it was started with.
+const START_UP: (usize, usize) = (300, 100);
+
+/// The wall cells of `z` the advice goes by, each with its y+: those at the parts, where the
+/// mesher grows its layers. A wall on the sides of the region, such as the road under a car, has
+/// cells as large as the flow far away and no layer to change, so it counts only when there is no
+/// other wall. (A cell at both has the y+ of both in its own.)
+fn wall_cells(z: &fluidcraft_post::Zone) -> Vec<(usize, f64)> {
+    // the cell field holds each wall cell's y+, and nothing elsewhere
+    let Some(y) = z.field("Wall y+") else { return vec![] };
+    let walls: Vec<(usize, f64)> = y.values.iter().copied().enumerate().filter(|(_, y)| y.is_finite() && *y > 0.0).collect();
+    let fluidcraft_post::ZoneMesh::Poly(m) = &z.mesh else { return walls };
+    let (mut part, mut side) = (vec![false; m.n_cells()], vec![false; m.n_cells()]);
+    for p in m.patches() {
+        let at = if p.name.starts_with("domain/") { &mut side } else { &mut part };
+        p.faces().for_each(|f| at[m.owner()[f]] = true);
+    }
+    let of = |keep: &dyn Fn(usize) -> bool| -> Vec<(usize, f64)> { walls.iter().copied().filter(|(c, _)| keep(*c)).collect() };
+    [of(&|c| part[c] && !side[c]), of(&|c| part[c])].into_iter().find(|v| !v.is_empty()).unwrap_or(walls)
 }
 
 pub fn run_facts(s: &Session) -> Option<RunFacts> {
@@ -1093,6 +1116,13 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         }
     };
     let reports = s.case.reports_with_parameters();
+    let draft = fluidcraft::preflight::level_of(&s.case) == Some(fluidcraft::preflight::Level::Draft);
+    let start_up = match r.spec.fv.as_ref().map(|f| f.case.solver.method.run_kind()) {
+        Some(RunKind::Steady) => START_UP.0,
+        _ => START_UP.1,
+    };
+    // (a steady run has no flow-through time)
+    let crossing = s.timing().map(|(_, pass)| pass).filter(|_| fluidcraft::preflight::flow_throughs_of(&s.case.stopping).is_some());
     // a finite-volume run in time without a free surface whose time steps end at an inner
     // residual limit: whether they all took the most inner iterations they may (an FSI
     // coupling's own iterations are judged by its rules)
@@ -1102,7 +1132,11 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         c.solver.method.run_kind() == RunKind::Transient && !free_surface && c.setup.fsi.is_empty() && fluidcraft::case::inner_iterations(&c.stopping).1 > 0.0
     });
     r.progress(|p| {
-        let finished = matches!(p.state, RunState::Finished | RunState::Stopped);
+        // its own criteria ended it, not you (Stop, or the steps of Step and Initialize)
+        let by_criteria = p.state == RunState::Finished && !p.met.is_empty();
+        let ended = matches!(p.state, RunState::Finished | RunState::Stopped);
+        let started = p.step >= start_up;
+        let crossed = crossing.is_none_or(|pass| p.samples.last().is_some_and(|x| x.time >= pass));
         let failed = (p.state == RunState::Failed).then(|| p.error.clone().unwrap_or_else(|| "unknown error".into()));
         let mut residual_drop: Option<(String, f64)> = None;
         if let Some(last) = p.residuals.last() {
@@ -1120,31 +1154,32 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             Some(ctx) => {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
-                settling::settling(&reports.0, &values)
+                settling::settling(&reports.0, &values, ctx.start)
             }
             None => vec![],
         };
-        // the cell field holds each wall cell's y+ (and nothing elsewhere)
+        // enough to judge the result by: past the start-up, with values of its reports (if any)
+        let judged = by_criteria || (started && crossed && (reports.0.is_empty() || !settled.is_empty()));
+        let (finished, stopped_early) = (ended && judged, ended && !judged);
+        // what the fields show on the walls counts once the flow has started
+        let fields = p.fields.as_ref().filter(|_| finished || (p.state == RunState::Running && started));
         let wall_y_plus = phys_wall.and_then(|range| {
-            let f = p.fields.as_ref()?;
-            let v: Vec<f64> = f.zones.iter().filter_map(|z| z.field("Wall y+")).flat_map(|x| x.values.iter().copied()).collect();
+            let v: Vec<f64> = fields?.zones.iter().flat_map(|z| wall_cells(z).into_iter().map(|(_, y)| y)).collect();
             YPlus::of(&v, range)
         });
-        // laminar share of the wall cells (those with a wall y+) in a transition run
-        let laminar_share = p.fields.as_ref().and_then(|f| {
+        // laminar share of the wall cells in a transition run
+        let laminar_share = fields.and_then(|f| {
             let (mut wall, mut laminar) = (0usize, 0usize);
             for z in &f.zones {
-                let (Some(y), Some(g)) = (z.field("Wall y+"), z.field("Intermittency")) else { continue };
-                for (y, g) in y.values.iter().zip(g.values.iter()) {
-                    if y.is_finite() && *y > 0.0 && g.is_finite() {
-                        wall += 1;
-                        laminar += usize::from(*g < 0.5);
-                    }
+                let Some(g) = z.field("Intermittency") else { continue };
+                for g in wall_cells(z).into_iter().filter_map(|(c, _)| g.values.get(c)).filter(|g| g.is_finite()) {
+                    wall += 1;
+                    laminar += usize::from(*g < 0.5);
                 }
             }
             (wall > 0).then(|| laminar as f64 / wall as f64)
         });
-        let (viscosity_at_bounds, unyielded_share) = match (law, p.fields.as_ref()) {
+        let (viscosity_at_bounds, unyielded_share) = match (law, fields) {
             (Some(nn), Some(f)) => rheology_shares(f, &nn),
             _ => (None, None),
         };
@@ -1165,7 +1200,22 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
                 alpha_substeps: free_surface_substeps,
             }
         });
-        Some(RunFacts { finished, failed, steady, steps: p.step, residual_drop, settled, wall_y_plus, laminar_share, viscosity_at_bounds, unyielded_share, inner_at_max, courant })
+        Some(RunFacts {
+            finished,
+            stopped_early,
+            failed,
+            steady,
+            draft,
+            steps: p.step,
+            residual_drop,
+            settled,
+            wall_y_plus,
+            laminar_share,
+            viscosity_at_bounds,
+            unyielded_share,
+            inner_at_max,
+            courant,
+        })
     })
 }
 
@@ -1268,7 +1318,7 @@ impl Session {
         // a finished run of an earlier setup: its checks are left out, and the case says why
         if let (Some(what), Some(r)) = (changes.filter(|c| !c.is_empty()), self.run.as_ref()) {
             if r.progress(|p| matches!(p.state, RunState::Finished | RunState::Stopped)) {
-                f.stale_run = Some(StaleRun { run: self.run_id, changed: what.into_iter().map(String::from).collect() });
+                f.stale_run = Some(StaleRun { run: self.run_number(), changed: what.into_iter().map(String::from).collect() });
             }
         }
         // the Courant numbers where an LES or DES resolved the eddies
@@ -1519,4 +1569,33 @@ fn load_part_facts(c: &Case) -> Option<fluidcraft_advisor::LoadPartFacts> {
         total_only: loads.iter().filter(|r| r.surfaces.is_empty() && !r.per_surface).map(|r| r.name.clone()).collect(),
         loads: loads.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_walls_of_the_parts_are_judged_and_not_the_road_under_them() {
+        use fluidcraft_post::{Field, FieldKind, Zone, ZoneMesh};
+        // layers of three cells: the lowest on `below`, the highest on the road
+        let zone = |layers: usize, below: &str| {
+            let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, layers], [0.0; 3], [3.0, 1.0, 2.0]);
+            for (side, name) in b.sides.iter_mut().zip(["Car/Front", "Car/Back", "Car/Left", "Car/Right", below, "domain/z-"]) {
+                side.0 = name.into();
+            }
+            let y = [50.0, f64::NAN, 70.0, 9e4, 2e5, 0.0][6 - 3 * layers..].to_vec();
+            let y = Field::new("Wall y+", "", FieldKind::Scalar, y);
+            Zone { name: "Fluid".into(), mesh: ZoneMesh::Poly(std::sync::Arc::new(b.build().unwrap())), transform: Default::default(), mask: Default::default(), fields: vec![y] }
+        };
+        assert_eq!(wall_cells(&zone(2, "Car/Floor")), [(0, 50.0), (2, 70.0)]);
+        // cells that are at both when there are no others
+        assert_eq!(wall_cells(&zone(1, "Car/Floor")), [(0, 9e4), (1, 2e5)]);
+        // and a channel has no other walls than its sides
+        let mut channel = zone(2, "domain/z+");
+        let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, 2], [0.0; 3], [3.0, 1.0, 2.0]);
+        b.sides.iter_mut().for_each(|s| s.0 = format!("domain/{}", s.0));
+        channel.mesh = ZoneMesh::Poly(std::sync::Arc::new(b.build().unwrap()));
+        assert_eq!(wall_cells(&channel), [(0, 50.0), (2, 70.0), (3, 9e4), (4, 2e5)]);
+    }
 }

@@ -4,7 +4,7 @@
 //! picture of it drawn on the CPU. `scene.render`, reports and Studio without a GPU use it, so
 //! a scene looks the same everywhere.
 
-use fluidcraft::case::{Case, SceneKind};
+use fluidcraft::case::{Case, Scene, SceneKind};
 use fluidcraft_case::motion::Transform;
 use fluidcraft_case::scene::{DerivedPart, FieldFunction, FieldScene, PartShape};
 use fluidcraft_post::scene::{Geometry, Parts};
@@ -49,6 +49,29 @@ pub fn velocity_plane(kind: &SceneKind, set: &FieldSet) -> Option<FieldScene> {
         ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec { range: RangeSpec::Visible, ..ColorScaleSpec::default() } },
     );
     Some(FieldScene { displayers: vec![part, plane], view, outline: true, axes: true, ..Default::default() })
+}
+
+/// The scene that shows a run from its start: the first field scene of the case's own, as an
+/// example has or a user makes, else a velocity plane. That is the one from above, or the one from
+/// the side when only that goes through the part, whose box is `size`: on a road the middle of the
+/// domain lies far above a car, and the plane from above shows nothing of it.
+pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
+    let own = |s: &&Scene| matches!(&s.kind, SceneKind::Field(f) if f.displayers.iter().any(|d| d.visible));
+    if let Some(s) = case.scenes.iter().find(own) {
+        return Some(s);
+    }
+    let scene = |k: SceneKind| case.scenes.iter().find(|s| s.kind == k);
+    let sides = case.setup.regions.get(0).map(|r| &r.domain).zip(size).map(|(d, size)| {
+        let size = size.map(|v| v * case.tunnel.scale);
+        (d.metres(size), size)
+    });
+    let through = |a: usize| sides.is_none_or(|(d, size)| (d[a][1] - d[a][0]).abs() <= size[a]);
+    let (above, side) = (scene(SceneKind::VelocityHorizontal), scene(SceneKind::VelocityVertical));
+    if through(2) || !through(1) {
+        above.or(side)
+    } else {
+        side.or(above)
+    }
 }
 
 /// The parts' triangles in metres, so part surfaces can be drawn on lattice zones (which have no
@@ -1019,6 +1042,49 @@ mod tests {
 
     fn names(case: &Case) -> Vec<&'static str> {
         planned_fields(case).into_iter().map(|(n, _, _)| n).collect()
+    }
+
+    #[test]
+    fn a_run_opens_on_the_plane_that_goes_through_the_part() {
+        use fluidcraft_case::setup::Domain;
+        let mut case = Case::default();
+        let size = Some([4.2, 1.7, 1.4]);
+        let name = |c: &Case, size| live_scene(c, size).unwrap().name.clone();
+        assert_eq!(name(&case, size), "Velocity, Z section");
+        // on the road only the plane from the side does
+        case.setup.regions.0[0].domain = Domain::automatic_on_ground();
+        assert_eq!(name(&case, size), "Velocity, Y section");
+        assert_eq!(name(&case, None), "Velocity, Z section");
+        // a tower as high as the free air above it reaches the middle of the height
+        case.setup.regions.0[0].domain = Domain::part_lengths([2.0, 6.0, 2.0, 2.0, 0.0, 1.0]);
+        assert_eq!(name(&case, Some([1.0, 1.0, 9.0])), "Velocity, Z section");
+        // by a wall and on the ground neither does, and without the one from the side there is the other
+        case.setup.regions.0[0].domain = Domain::part_lengths([2.0, 6.0, 0.0, 2.0, 0.0, 2.0]);
+        assert_eq!(name(&case, size), "Velocity, Z section");
+        case.setup.regions.0[0].domain = Domain::automatic_on_ground();
+        case.scenes.0.retain(|s| s.kind != SceneKind::VelocityVertical);
+        assert_eq!(name(&case, size), "Velocity, Z section");
+        case.scenes.0.clear();
+        assert!(live_scene(&case, size).is_none());
+    }
+
+    #[test]
+    fn a_run_opens_on_the_first_picture_of_the_cases_own() {
+        use fluidcraft_case::scene::{ColorBy, Displayer, Shape};
+        let part = |visible| {
+            let d = Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] });
+            FieldScene::with(Displayer { visible, ..d })
+        };
+        let mut case = Case::default();
+        let mut opens_with = |name: &str, f: FieldScene| {
+            case.scenes.0.push(Scene::new(name, SceneKind::Field(f)));
+            live_scene(&case, None).unwrap().name.clone()
+        };
+        // a scene that draws nothing yet does not count
+        assert_eq!(opens_with("Empty", FieldScene::default()), "Velocity, Z section");
+        assert_eq!(opens_with("Hidden", part(false)), "Velocity, Z section");
+        assert_eq!(opens_with("Streamlines", part(true)), "Streamlines");
+        assert_eq!(opens_with("Vortices", part(true)), "Streamlines");
     }
 
     #[test]

@@ -69,7 +69,7 @@ impl Panel<'_> {
         let (share, why) = ZoneRefine::auto_rule(&z.model);
         let automated = self.meshed_automatically();
         crate::app::field(ui, "Refine the mesh here");
-        ui.horizontal_wrapped(|ui| {
+        crate::app::in_row(ui, |ui| {
             let now = match z.refine {
                 ZoneRefine::Auto => "auto",
                 ZoneRefine::Off => "off",

@@ -1198,6 +1198,7 @@ fn report_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
 /// is FluidCraft's suggestion; value.reset puts the suggestion back.
 pub fn stop_rows(case: &fluidcraft::case::Case, pass_time: Option<f64>, changed_only: bool) -> Vec<Value> {
     use fluidcraft::case::{converged_default, StopKind, INNER_RESIDUAL_LIMIT, MAX_INNER_ITERATIONS, RESIDUAL_LIMIT};
+    use fluidcraft::preflight::Level;
     let run = case.solver.method.run_kind();
     let steady = run == fluidcraft::case::RunKind::Steady;
     let mut out = vec![];
@@ -1218,7 +1219,21 @@ pub fn stop_rows(case: &fluidcraft::case::Case, pass_time: Option<f64>, changed_
                 } else {
                     "a report of a run in time settles within 1 % over half a flow-through, judged from the end of the first one".to_string()
                 };
-                push("tolerance", *tolerance, t, "", rule.clone());
+                // the case's fidelity has a say of its own in how closely its answer settles (at
+                // Standard a criterion as FluidCraft suggests it for any case is no setting of yours)
+                match fluidcraft::preflight::level_of_criterion(case, c).filter(|l| *l != Level::Standard || *tolerance != t) {
+                    Some(l) => {
+                        let within = l.settles_within();
+                        push(
+                            "tolerance",
+                            *tolerance,
+                            within,
+                            "",
+                            format!("at {} a steady run's report settles within {} % over 100 iterations, judged from iteration 200", l.label(), within * 100.0),
+                        );
+                    }
+                    None => push("tolerance", *tolerance, t, "", rule.clone()),
+                }
                 // a window or start over another count than the suggestion's is yours
                 let (w, s) = if *basis == b { (w, s) } else { (f64::NAN, f64::NAN) };
                 push("window", *window, w, basis.unit(), rule.clone());
@@ -1246,12 +1261,13 @@ fn stop_change(case: &mut fluidcraft::case::Case, pass_time: Option<f64>, node: 
         Ok(x) => x,
         Err(e) => return Some(Err(e)),
     };
+    let level = case.stopping.get(i).and_then(|c| fluidcraft::preflight::level_of_criterion(case, c));
     let c = case.stopping.get_mut(i)?;
     let r = match (&mut c.kind, field) {
         (StopKind::Asymptotic { report, window, tolerance, start, basis, .. }, "tolerance" | "window" | "start") => {
             let StopKind::Asymptotic { window: w, tolerance: t, start: s, basis: b, .. } = converged_default(report, run, pass_time) else { return None };
             match field {
-                "tolerance" => *tolerance = x.unwrap_or(t),
+                "tolerance" => *tolerance = x.unwrap_or(level.map_or(t, |l| l.settles_within())),
                 // the suggestion's window and start count what it counts
                 _ if x.is_none() && *basis != b => {
                     (*window, *start, *basis) = (w, s, b);

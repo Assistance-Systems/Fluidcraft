@@ -11,18 +11,20 @@ box-shaped test car with eight parts, so your numbers will be different.
 
 **The idea.** An STL file is a bag of triangles. To ask "how much of the drag is the wheels?" you
 first cut the car into named *surfaces*, then ask for a force report that gives one value for each
-surface. Two things follow. The lattice Boltzmann solver, which Studio starts with, gives only the
-total force, so the value for each surface needs the finite-volume solver (step 3). And a car needs
+surface. Two things follow. The value for each surface needs the finite-volume solver, which a new
+case starts with (step 3); the lattice Boltzmann solver gives only the total force. And a car needs
 a road that moves with the wind (step 4). Everything else is an ordinary wind-tunnel case.
 
 ## 1. Start a case and import the car
 
 1. **File > New case** (Ctrl+N; Studio asks first if you have unsaved changes). Pick **Wind
    tunnel**. Next to **Part** press **Browse…** and choose `car.stl`. Leave **Units** on *guess
-   from the part's size*, set **Velocity** to 30 m/s, leave the fluid on **Air**, tick **Ground
-   at the part's lowest point** (the car stands on the road) and press **Create**.
-2. Select **Geometry > Parts > Part** in the tree. Its panel shows the **Size** the unit guess
-   gave. If the car comes out 4 500 m long, set **Units** to mm.
+   from the part's size* and read the **Size** under it: "4.2 × 1.7 × 1.4 m, taken to be in mm" is a
+   car. If it comes out 4 500 m long, pick **mm** yourself. Set **Velocity** to 30 m/s, leave the
+   fluid on **Air**, tick **Ground at the part's lowest point** (the car stands on the road) and
+   press **Create**.
+2. The unit can be changed later too: select **Geometry > Parts > Part** in the tree, whose panel
+   has the **Size** and the **Units**.
 
 **You should see** the car in the Geometry view and, in the tree, **Part (car.stl)** with
 **Surfaces (N)** under it. If the file has each part as its own named solid (`solid Wheel_FL` and
@@ -58,20 +60,17 @@ The cuts and names are kept on the part and replayed if you import the file agai
 *Agent commands:* `part.surface.preview`, `part.surface.split`, `part.surface.rename`,
 `part.surface.combine`.
 
-## 3. Choose the solver
+## 3. Check the solver
 
-The value on each surface needs the finite-volume solver (FV).
-
-1. In the tree open **Solvers** and click **Flow solver**. Set **Solver** to *Finite volume RANS,
-   steady*.
+1. In the tree open **Solvers** and click **Flow solver**. A new case has *Flow solver (finite
+   volume, RANS)* with **Time** on *Steady*, which is what the value on each surface needs.
 2. Set **Turbulence** to *k-ω SST*. FluidCraft may have chosen *k-ω SST + γ transition* ("Chosen
    by: FluidCraft (automatic)"). The transition model needs the first cell next to the wall to be
    very thin, which the automatic mesh does not make by default, so for a car pick plain k-ω SST.
    "Chosen by" then reads *you (locked)*.
 
-You can also let Studio do the first part: once step 6 asks for a value for each surface while the
-lattice solver is on, the **Next** box above the tree says so and offers a button **Use the
-finite-volume solver**.
+In a case on the lattice solver, the box above the tree says so once step 6 asks for a value for
+each surface, and offers a button **Use the finite-volume solver**.
 
 ## 4. The tunnel, the road and the wheels
 
@@ -98,10 +97,15 @@ finite-volume solver**.
 
 ## 5. The mesh
 
-The finite-volume solver makes its mesh from **Meshes > Automated mesh**: a *Base size*, the cell
-size on the surfaces and the prism layers on the walls. The defaults give about 200 000 cells for the
-test car: quick and rough. Press **Generate** on the **Mesh** tab to look at it before you run
-(Run makes it anyway), and **Check** to find the worst cells.
+**Fidelity**, in the box above the tree and on the **Solve** tab, decides how fine the mesh is and
+when the run stops. A new case has **Draft**: some 40 000 cells for a simple car, and a rough answer
+in a minute or a few. **Standard** gave about 200 000 cells for the test car, and **Final** has about
+four times as many. The list says what each one costs on your computer. Stay on Draft until the
+set-up is right.
+
+The sizes themselves are under **Meshes > Automated mesh**: a *Base size*, the cell size on the
+surfaces and the prism layers on the walls. Press **Generate** on the **Mesh** tab to look at the
+mesh before you run (Run makes it anyway), and **Check** to find the worst cells.
 
 The advisor keeps a note that "the cells next to the wall are the wrong size for the wall
 treatment" on the default mesh. For a first run read it as "this drag is a rough number": thinner
@@ -129,16 +133,24 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
 
 ## 7. Run and read
 
-1. Press **Run** (Solve tab, or Ctrl+R). FluidCraft makes the mesh, then iterates. The bar at the
-   bottom shows the iteration, seconds per iteration, memory and time left. The plots and the
-   scenes update as it goes. The run stops at 2000 iterations or when the residuals reach 1e-5.
-   The test car (about 200 000 cells) takes 0.27 s per iteration on four CPU threads, a little
-   over nine minutes for 2000.
-2. **Results > Values** opens a table: the total drag, and under it each surface's drag and its
-   share in %. *Mean*, *Minimum* and *Maximum* are over the last quarter of the run.
+1. Press **Run** (Solve tab, or Ctrl+R). FluidCraft makes the mesh, then iterates. The box above
+   the tree says how far the mesh is, and then shows the drag so far. The bar at the bottom shows
+   the iteration, seconds per iteration, memory and the longest it can still take. The plots and
+   the scenes update as it goes.
+
+   The run stops when the drag coefficient has stayed within 1 % over 100 iterations (0.5 % at
+   Standard, 0.2 % at Final), when every residual is below 1e-5, or after 500 iterations at Draft
+   and 2000 at Standard and Final. The test car at Standard takes 0.27 s per iteration on four CPU
+   threads, so nine minutes at the most.
+2. When it ends, the box shows the drag coefficient and the force, and says whether they have
+   settled. After a Draft, **Run at Standard** beside them runs the same case with cells half the
+   size. That is the result to read on from here.
+3. **Results > Values** opens a table: the total drag, and under it each surface's drag and its
+   share in %. *At the end of the run* says whether each has settled; *Mean*, *Minimum* and
+   *Maximum* are over the last quarter of the run.
 
    ![The Report values table: the total and each surface's value and share](images/01-report-values.png)
-3. Look at the **Force monitor**: the total and each surface as lines. Check that the total has
+4. Look at the **Force monitor**: the total and each surface as lines. Check that the total has
    stopped moving before you believe the number. The first tenth of the run swings wildly, so the
    vertical axis leaves it out and the curves you care about fill the plot. Drag or zoom the plot
    to see the start or to look closer; a double-click gives the automatic range back. With more
@@ -146,7 +158,7 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
    the axis fits the lines that are left.
 
    ![The Force monitor with a line for each surface and their names beside it](images/01-force-per-surface.png)
-4. **Results > New scene > Pressure** shows where the pressure pushes on the car.
+5. **Results > New scene > Pressure** shows where the pressure pushes on the car.
 
 A steady run on a blunt car often never settles into one state, because the wake sheds vortices.
 The advisor then says so ("The flow never settles into one state …") and offers **Make the run
@@ -154,9 +166,9 @@ transient**: the run then follows the flow in time and the report gives its mean
 
 ## 8. Make it a number you can trust
 
-* Make the mesh finer and run again (**Meshes > Automated mesh**: halve the *Base size*, make the
-  prism layers thinner). A drag that moves more than a few percent between two meshes is not
-  converged in the mesh.
+* Make the mesh finer and run again: **Fidelity** on **Final**, or **Meshes > Automated mesh** with
+  a *Base size* of your own (Fidelity then reads *Custom*) and thinner prism layers. A drag that
+  moves more than a few percent between two meshes is not converged in the mesh.
 * **File > Create HTML report…** writes the setup, the plots and the advisor's remarks into one
   page.
 * **Tools > Macro > Start recording** keeps what you do as a macro that **Play…** runs on another

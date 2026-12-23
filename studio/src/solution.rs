@@ -1,12 +1,14 @@
 //! Solution control as in STAR-CCM+, on the ribbon: Initialize, Run (which goes on with a
 //! solution that exists), Step a few steps, Stop, and Start over from the initial conditions;
-//! and the Clear solution dialog. They are the commands `run.initialize`, `run.more`,
+//! the Clear solution dialog; and the question what to do instead when Run is pressed for a run
+//! that has met its stopping criterion. They are the commands `run.initialize`, `run.more`,
 //! `run.step` and `run.clear` of the command layer, so they are journaled and an agent can do
 //! the same.
 
 use crate::quantity::{Num, Range, Typed};
 use eframe::egui::{self, RichText};
 use fluidcraft::case::RunKind;
+use fluidcraft::preflight::Level;
 use fluidcraft_case::units::Dim;
 use serde_json::json;
 
@@ -187,11 +189,32 @@ impl State {
     }
 }
 
+/// A run that Run has nothing left to do for: it has met its stopping criterion.
+struct Done {
+    /// The criterion's name ("a and b" for criteria that end the run together).
+    why: String,
+    /// The steps that "Run more" goes on with.
+    more: usize,
+}
+
+/// What to do with a run that is done ([`done_dialog`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// Go on for this many steps, whatever the stopping criteria say.
+    More(usize),
+    /// Run the case at this fidelity.
+    At(Level),
+    /// Run it again from the initial conditions.
+    StartOver,
+}
+
 /// The solution's state in the window between frames.
 #[derive(Default)]
 pub struct SolutionUi {
     /// The Clear solution dialog, while it is open: (fields, history) ticked.
     clear: Option<(bool, bool)>,
+    /// The question what to do with a run that is done, while it is open.
+    done: Option<Done>,
     /// Open the Numerics section once (a run diverged and its hint points there).
     pub show_numerics: bool,
 }
@@ -202,10 +225,88 @@ impl SolutionUi {
         self.clear = Some((true, true));
     }
 
-    /// The Clear solution dialog is open: it has the keys.
-    pub fn asking(&self) -> bool {
-        self.clear.is_some()
+    /// Ask what to do with the run of `st`, which Run cannot go on with: its criterion `why` is
+    /// met already.
+    pub fn ask_next(&mut self, why: &str, st: &State) {
+        self.done = Some(Done { why: why.to_string(), more: more_steps(st) });
     }
+
+    /// One of the dialogs is open: it has the keys.
+    pub fn asking(&self) -> bool {
+        self.clear.is_some() || self.done.is_some()
+    }
+}
+
+/// How many steps "Run more" starts out with: 200 iterations, which is what a steady run settles
+/// over, or a fifth of the steps a run in time has taken (two digits).
+fn more_steps(st: &State) -> usize {
+    if st.what == step_word(RunKind::Steady) {
+        return 200;
+    }
+    let n = (st.step / 5).max(10);
+    let unit = 10usize.pow(n.ilog10() - 1);
+    n / unit * unit
+}
+
+/// The advisor's rule for a finished run whose forces still change: "Run longer", it says.
+pub const RUN_LONGER: &str = "bp.convergence.settled";
+
+/// The button beside the advice to run longer: it goes on with the finished run, whatever the
+/// criterion that ended it says. Returns for how many steps, once pressed; there is none when Run
+/// would not go on from this solution.
+pub fn longer_button(ui: &mut egui::Ui, st: &State) -> Option<usize> {
+    if st.running || !st.goes_on() {
+        return None;
+    }
+    let n = more_steps(st);
+    let tip = format!("Go on from {} {}, whatever the stopping criteria say", st.what, st.step);
+    ui.button(format!("Run {n} more {}", st.words(n))).on_hover_text(tip).clicked().then_some(n)
+}
+
+/// The question what to do with a finished run while it is open: Run was pressed, and its
+/// stopping criterion is met. `finer` is the next fidelity up with what it costs, when the case
+/// has one. Returns what was picked.
+pub fn done_dialog(ctx: &egui::Context, sol: &mut SolutionUi, st: &State, finer: Option<(Level, String)>) -> Option<Next> {
+    let done = sol.done.as_mut()?;
+    let (mut picked, mut cancel) = (None, false);
+    let m = crate::modal::new("run is finished").show(ctx, |ui| {
+        ui.set_width(520.0);
+        ui.heading(format!("Run {} is finished", st.run));
+        ui.add_space(4.0);
+        ui.label(format!("It has met its stopping criterion \"{}\" at {} {}. What next?", done.why, st.what, st.step));
+        ui.add_space(8.0);
+        egui::Grid::new("run is finished choices").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
+            let button = |ui: &mut egui::Ui, text: String| ui.add(egui::Button::new(text).min_size(egui::vec2(170.0, 0.0))).clicked();
+            if let Some((level, cost)) = &finer {
+                if button(ui, format!("Run at {}", level.label())) {
+                    picked = Some(Next::At(*level));
+                }
+                ui.label(format!("A new run on a finer mesh, for a better answer{}", if cost.is_empty() { ".".into() } else { format!(": {cost}.") }));
+                ui.end_row();
+            }
+            if button(ui, format!("Run {} more {}", done.more, st.words(done.more))) {
+                picked = Some(Next::More(done.more));
+            }
+            ui.horizontal(|ui| {
+                ui.label("Go on from here, whatever the criterion says. How many:");
+                ui.add(egui::DragValue::new(&mut done.more).range(1..=1_000_000).speed(5));
+            });
+            ui.end_row();
+            if button(ui, "Start over".into()) {
+                picked = Some(Next::StartOver);
+            }
+            ui.label("The same case again from its initial conditions, as a new run.");
+            ui.end_row();
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("To let Run itself go on further, change or switch off the criterion under Stopping criteria in the tree.").weak());
+        ui.add_space(8.0);
+        cancel = ui.button("Cancel").clicked();
+    });
+    if picked.is_some() || cancel || m.should_close() {
+        sol.done = None;
+    }
+    picked
 }
 
 /// The Clear solution dialog of run `run` while it is open (STAR-CCM+'s Clear Solution, with
@@ -276,6 +377,8 @@ mod tests {
                 used.push(p.command(goes_on));
             }
         }
+        // what the question about a finished run offers: Run more is run.more with steps, Start
+        // over an Act, and a finer level the level picker's
         // the run summary's and the level picker's buttons, and the Run on and CPU threads rows
         used.extend(["case.level", "case.set", "value.set", "value.reset", "mesh.make", "scene.add", "mesh.clear"]);
         for id in &used {
@@ -287,6 +390,73 @@ mod tests {
 
     fn state(live: bool, outdated: Option<&str>) -> State {
         State { running: false, live, outdated: outdated.map(String::from), step: 40, what: "iteration", blocker: None, step_size: 5, run: 2 }
+    }
+
+    #[test]
+    fn a_finished_run_goes_on_for_as_long_as_it_takes_to_settle() {
+        assert_eq!(more_steps(&state(true, None)), 200, "iterations of a steady run");
+        let in_time = |step: usize| more_steps(&State { step, what: "time step", ..state(true, None) });
+        assert_eq!([in_time(3), in_time(700), in_time(12_345)], [10, 140, 2400]);
+    }
+
+    /// The text in the shapes drawn.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> String {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+        out.join("\n")
+    }
+
+    #[test]
+    fn the_question_about_a_finished_run_offers_a_finer_one() {
+        let texts = |finer: Option<(Level, String)>| {
+            let st = State { step: 250, ..state(true, None) };
+            let mut sol = SolutionUi::default();
+            sol.ask_next("Drag coefficient converged", &st);
+            assert!(sol.asking());
+            let ctx = egui::Context::default();
+            let mut out = String::new();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() };
+                let mut shown = ctx.run_ui(input, |ui| assert_eq!(done_dialog(ui.ctx(), &mut sol, &st, finer.clone()), None));
+                out = texts(&std::mem::take(&mut shown.shapes));
+                shown.drop_without_applying_deltas();
+            }
+            assert!(sol.asking(), "it stays until it is answered");
+            out
+        };
+        let t = texts(Some((Level::Standard, "about 160 k cells, 2 to 16 min on the CPU".into())));
+        for want in
+            ["Run 2 is finished", "\"Drag coefficient converged\" at iteration 250", "Run at Standard", "2 to 16 min on the CPU", "Run 200 more iterations", "Start over", "Cancel"]
+        {
+            assert!(t.contains(want), "{want}: {t}");
+        }
+        assert!(!texts(None).contains("Run at"));
+    }
+
+    /// The advice to run longer has the button that does it, where Run would go on from the solution.
+    #[test]
+    fn the_advice_to_run_longer_has_its_button() {
+        let advice = fluidcraft_advisor::plain(RUN_LONGER).expect("a rule of the advisor");
+        assert!(advice.ends_with("Run longer."), "{advice}");
+        let shown = |st: State| {
+            let ctx = egui::Context::default();
+            let mut shown = ctx.run_ui(egui::RawInput::default(), |ui| assert_eq!(longer_button(ui, &st), None));
+            let out = texts(&std::mem::take(&mut shown.shapes));
+            shown.drop_without_applying_deltas();
+            out
+        };
+        assert_eq!(shown(state(true, None)), "Run 200 more iterations");
+        assert_eq!(shown(State { step: 5160, what: "step", ..state(true, None) }), "Run 1000 more steps");
+        for st in [State { running: true, ..state(true, None) }, state(true, Some("the mesh changed since run 2 started")), state(false, None)] {
+            assert_eq!(shown(st), "");
+        }
     }
 
     #[test]
@@ -331,7 +501,7 @@ pub fn threads_row(ui: &mut egui::Ui, r: &serde_json::Value) -> Option<(String, 
     let locked = r["locked"] == true;
     crate::app::field(ui, "CPU threads").on_hover_text(format!("How many threads of this computer the run uses. {explain} (STAR-CCM+: Compute Processes; Fluent: Solver Processes)"));
     let mut out = None;
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let n = Num::new(egui::Id::unique("fv threads"), Some(now), "", Dim::NONE).width(56.0).fit().source(!locked).whole().range(Range::between(1.0, 1024.0));
         let shown = ui.scope(|ui| n.show(ui));
         shown.response.on_hover_text(explain);
@@ -373,7 +543,9 @@ fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serd
         if running {
             ui.weak(format!("The running case takes a change from its next {}.", if transient { "time step" } else { "iteration" }));
         }
-        egui::Grid::new(if expert { "fv_expert_grid" } else { "fv_numerics_grid" }).num_columns(2).striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
+        // a width at all is what makes a note in the second column wrap at the edge of the panel
+        let wide = ui.clip_rect().width();
+        egui::Grid::new(if expert { "fv_expert_grid" } else { "fv_numerics_grid" }).num_columns(2).max_col_width(wide).striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
             if !expert {
                 crate::app::field(ui, "Pressure-velocity coupling");
                 let (coupling, how) = if transient {
@@ -395,7 +567,7 @@ fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serd
                 }
                 let used = r["used"] != false;
                 let locked = r["locked"] == true;
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if let Some(choices) = r["choices"].as_array() {
                         // an order: first or second
                         let id = r["value"].as_str().unwrap_or("");
