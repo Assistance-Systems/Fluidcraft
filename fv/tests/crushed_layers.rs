@@ -13,8 +13,10 @@ mod crushed;
 use crushed::{fastest, Stack, CELLS};
 use fluidcraft_case::species::{ideal_gas_density, library_gas};
 use fluidcraft_fv::density::{Gas, Law, Temperature, VariableDensity, ViscosityLaw};
+use fluidcraft_fv::ops;
 use fluidcraft_fv::scalar::{ScalarBc, ScalarSpec};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
+use fluidcraft_fv::solve::Controls;
 
 /// The flow after 200 iterations: the force on the floor, with the largest residual of the last one.
 fn settled(stack: Stack) -> ([f64; 3], f64) {
@@ -78,6 +80,43 @@ fn a_leaning_stack_under_a_rough_core_settles_too() {
         rough += shape(Some(1e-6)).mesh().poor as usize;
     }
     assert!(rough > 0, "no mesh had faces far off orthogonal");
+}
+
+/// What a pressure solve leaves goes out of every cell as it came in, at faces far off orthogonal too:
+/// the fluxes have the correction the equation was solved with.
+#[test]
+fn the_flow_closes_in_every_cell_of_a_rough_mesh() {
+    for (layer, pushed) in [(None, 0.45), (Some(1e-5), 0.3)] {
+        let mut s = Stack { layer, lean: 1.0, bump: 0.2, pushed }.channel();
+        assert!(s.m.poor, "layers of {layer:?} m: no face far off orthogonal");
+        s.linear.pressure = Controls { tolerance: 1e-16, rel_tol: 1e-12, max_iter: 10_000 };
+        for i in 1..=5 {
+            s.iterate();
+            let inflow: f64 = s.m.mesh.patches().iter().filter(|p| p.name == "inlet").flat_map(|p| p.faces()).map(|f| -s.flux[f]).sum();
+            let open = ops::divergence(&s.m, &s.flux).iter().fold(0.0f64, |a, d| a.max(d.abs())) / inflow;
+            println!("layers of {layer:?} m, iteration {i}: at most {open:.1e} of the inflow is lost or made in a cell");
+            assert!(open < 1e-9, "layers of {layer:?} m, iteration {i}: {open} of the inflow is lost or made in a cell");
+        }
+    }
+}
+
+/// Air of 300 K that walls of 400 K heat stays between the two, before the flow has settled too, when
+/// the pressure equation is not yet solved in the thinnest cells and the flow does not close there.
+#[test]
+fn heated_air_stays_between_the_inflow_and_the_walls_while_the_flow_settles() {
+    for (layer, pushed) in [(None, 0.45), (Some(1e-5), 0.3)] {
+        let mut s = Stack { layer, lean: 1.0, bump: 0.2, pushed }.channel();
+        assert!(s.m.poor, "layers of {layer:?} m: no face far off orthogonal");
+        s.linear.pressure = Controls { tolerance: 1e-16, rel_tol: 0.5, max_iter: 3 };
+        let spec = ScalarSpec::temperature(0.01, 0.7, 300.0).bc("inlet", ScalarBc::Value(300.0));
+        let t = s.add_scalar(spec.bc("floor", ScalarBc::Value(400.0)).bc("roof", ScalarBc::Value(400.0))).unwrap();
+        for i in 1..=30 {
+            s.iterate();
+            let (low, high) = s.scalars[t].field.cells.iter().fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+            println!("layers of {layer:?} m, iteration {i}: {low} to {high} K");
+            assert!(low > 299.0 && high < 403.0, "layers of {layer:?} m, iteration {i}: {low} to {high} K");
+        }
+    }
 }
 
 /// Air in a closed box, warmer above: the buoyancy reaches the face over the stack with the coefficient

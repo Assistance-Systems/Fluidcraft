@@ -969,9 +969,17 @@ impl FvDevice {
     /// out of the owner ([`ops::laplacian_flux`](crate::ops::laplacian_flux)); written to `out`
     /// (one number per face). With a cell gradient `grad` the non-orthogonal correction is included.
     pub fn laplacian_flux(&self, plan: &mut Plan, out: &GpuArray, gamma: &GpuArray, phi: &GpuField, grad: Option<&GpuArray>) -> Result<(), String> {
+        self.laplacian_flux_after(plan, out, gamma, phi, grad, &phi.cells)
+    }
+
+    /// [`FvDevice::laplacian_flux`] of the `phi` that a solve gave, where the matrix was made with the
+    /// cell values `before` ([`ops::laplacian_flux_after`](crate::ops::laplacian_flux_after)): the
+    /// fluxes close in every cell as far as the system was solved.
+    pub fn laplacian_flux_after(&self, plan: &mut Plan, out: &GpuArray, gamma: &GpuArray, phi: &GpuField, grad: Option<&GpuArray>, before: &GpuArray) -> Result<(), String> {
         self.expect_field(phi)?;
         self.expect("gamma", gamma, self.n_faces(), 1)?;
         self.expect("Laplacian flux", out, self.n_faces(), 1)?;
+        self.expect("values before the solve", before, self.n_cells(), 1)?;
         if let Some(g) = grad {
             self.expect("gradient", g, self.n_cells(), 3)?;
         }
@@ -980,7 +988,7 @@ impl FvDevice {
         let op = self.op(
             "k_lap_flux",
             &[Own, Nbr, Fpat, Sf, Dlt, Wt],
-            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &gamma.buf), (Ie, g), (Oa, &out.buf)],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &gamma.buf), (Ie, g), (Ig, &before.buf), (Oa, &out.buf)],
             &[],
             &flags,
             self.n_faces(),

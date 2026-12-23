@@ -381,6 +381,7 @@ impl GpuSimple {
         let div_hbya = dev.cell_scalar("div-hbya")?;
         let divc = dev.cell_scalar("div")?;
         let p_old = dev.cell_scalar("p-old")?;
+        let p_before = dev.cell_scalar("p-before")?;
         let corr = dev.face_scalar("flux-pressure")?;
         let groups = n.max(nf).div_ceil(256).max(1);
         let partial = GpuArray::new(&ctx, prec, "partial-sums", groups, 1)?;
@@ -628,6 +629,8 @@ impl GpuSimple {
         let mut pressure_matrix = Plan::new();
         {
             let plan = &mut pressure_matrix;
+            // what the explicit part of the matrix is made with
+            dev.copy(plan, &p.cells, &p_before)?;
             dev.grad_least_squares(plan, &p, &gpk)?;
             dev.zero_matrix(plan, &ap);
             dev.laplacian(plan, &ap, &r_at_f, &p, Some(&gpk))?;
@@ -642,7 +645,7 @@ impl GpuSimple {
             }
         }
         let mut pressure_flux = Plan::new();
-        dev.laplacian_flux(&mut pressure_flux, &corr, &r_at_f, &p, Some(&gpk))?;
+        dev.laplacian_flux_after(&mut pressure_flux, &corr, &r_at_f, &p, Some(&gpk), &p_before)?;
 
         // 4. the corrected flux, the relaxed pressure, the velocity and the residuals
         let mut finish = Plan::new();

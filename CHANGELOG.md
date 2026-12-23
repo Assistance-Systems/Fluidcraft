@@ -20,9 +20,14 @@ format or the command layer. The Windows package carries the newest version's no
 - **Turbulence is solved to the end on automated meshes.** The turbulence equations could stop being solved after some tens of iterations,
   in every cell and without a word: their residuals fell to about 10⁻¹⁴ and stayed there. One cell with next to no turbulence left was
   enough, because its row in the equations grew to 10¹⁶ times the others. For a simple car of 105 000 cells the drag coefficient with k-ω SST
-  was 0.708 and is now 0.742, and the lift was under half of what it is now. Every turbulence model could be hit, and with standard k-ε,
+  was 0.708 and is now 0.744, and the lift was under half of what it is now. Every turbulence model could be hit, and with standard k-ε,
   RNG k-ε and EARSM the run diverged. Runs that had the fault get other results now, and so can the Reynolds-stress model on any mesh, where
   the same rule kept shear stresses from changing sign. On the CPU and the GPU.
+- **Air no longer disappears in skewed cells.** On automated meshes the pressure equation was solved with one correction for the skew of a
+  cell and the flow corrected with another, so a strongly skewed cell lost or made air: round a simple car up to 95 % of what came into it.
+  With heat it showed as air of 10 K beside a heated car, in a wind of 293 K. The flow now closes in every cell as far as the pressure
+  equation is solved, and what the solve leaves no longer cools or heats the air. On the CPU and the GPU. Results on meshes without such
+  cells are the same to the last bit.
 - **Parts that overlap are one solid, and a surface with a hole still holds.** The inside was found by counting how many surfaces a ray
   meets, so it was hollow where two solids overlap, and on the lattice a box that lacked its front had no drag at all. Both solvers now ask
   how often the surface winds round a point: on the lattice a cube without its front has the drag of the whole cube, and one without its back

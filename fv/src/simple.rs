@@ -772,9 +772,10 @@ impl Simple {
             if !self.pressure_fixed {
                 a.diag[0] *= 2.0;
             }
+            let before = phi.cells.clone();
             solve::pcg(&a, m, &mut phi.cells, &ctl);
             if k == self.settings.non_orth_correctors.max(2) {
-                corr = ops::laplacian_flux(m, &ones, &phi, Some(&g));
+                corr = ops::laplacian_flux_after(m, &ones, &phi, Some(&g), &before);
             }
         }
         // the boundary values of the last solution, not of the round before: a cell 10 µm high makes a
@@ -1328,13 +1329,15 @@ impl Simple {
             if let Some(k) = &self.constraint {
                 a.freeze(m, k.frozen(), &self.p.cells);
             }
+            // what the explicit part of the equation was made with
+            let before = if k == passes { self.p.cells.clone() } else { Vec::new() };
             // the compressible gas's pressure equation is not symmetric
             let info = if compress { solve::bicgstab(&a, m, &mut self.p.cells, &ctl_p) } else { solve::pcg(&a, m, &mut self.p.cells, &ctl_p) };
             if k == 0 {
                 res_p = info.initial_residual;
             }
             if k == passes {
-                corr_flux = ops::laplacian_flux(m, &r_at_f, &self.p, Some(&gpk));
+                corr_flux = ops::laplacian_flux_after(m, &r_at_f, &self.p, Some(&gpk), &before);
             }
         }
         // 4. Corrected fluxes (divergence free), relaxed pressure, corrected velocities.
