@@ -38,13 +38,17 @@ Smoke runs (`fv/tests/turbulence_zoo.rs`), C_f at x = 0.97 against TMR's SST (0.
 
 | Mesh | y+ | Wall treatment | Production | C_f(0.97) | against SST | C_f(0.05) | Converged |
 |---|---|---|---|---|---|---|---|
-| TMR layout, 30 rows | 50 | WallFunctions | ν_t S² | 0.002825 | +3.9 % | 0.00436 | yes |
-| TMR layout, 30 rows | 40 | AllYPlus | Kato–Launder | 0.002809 | +3.4 % | 0.00456 | yes |
+| TMR layout, 30 rows | 50 | WallFunctions | ν_t S² | 0.002806 | +3.3 % | 0.00387 | yes |
+| TMR layout, 30 rows | 40 | AllYPlus | Kato–Launder | 0.002791 | +2.7 % | 0.00434 | yes |
 
-The boundary layer is turbulent from the leading edge (C_f at x = 0.05 more than 3 times the
+The boundary layer is turbulent from the leading edge (C_f at x = 0.05 about 3 times the
 laminar 0.664/√Re_x). The standard model's log layer has κ = 0.433 (κ² = σ_ε (C2 − C1) √C_μ),
-5 % above the 0.41 of the log law, and its C_f lands 3–4 % above SST here, where realizable
+5 % above the 0.41 of the log law, and its C_f lands about 3 % above SST here, where realizable
 k-ε lands 0–2 % below.
+
+Since 2026-12-23 ν_t is bounded where the strain is strong (Durbin 1996). Less turbulence comes
+off the leading edge with the bound: without it C_f was 0.6–0.7 % higher at x = 0.97, and 5–13 %
+at x = 0.05.
 
 ## Tolerances
 
@@ -74,6 +78,8 @@ treatments: the ignored `survey` test, e.g.
   Transfer 1(2), 131–137 (the constants).
 * M. Kato & B. E. Launder (1993), The modelling of turbulent flow around stationary and
   vibrating square cylinders, Proc. 9th Symposium on Turbulent Shear Flows, Kyoto, 10.4.
+* P. A. Durbin (1996), On the k-ε stagnation point anomaly, Int. J. Heat Fluid Flow 17(1), 89–90
+  (the bound on ν_t).
 * W. Rodi (1991), AIAA Paper 91-0216; M. Wolfstein (1969), Int. J. Heat Mass Transfer 12,
   301–318; T. Jongen (1998), PhD thesis, EPF Lausanne (the two-layer form).
 * Simcenter STAR-CCM+ User Guide, theory: Standard K-Epsilon Two-Layer; ANSYS Fluent Theory

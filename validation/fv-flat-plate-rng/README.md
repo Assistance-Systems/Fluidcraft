@@ -1,7 +1,7 @@
 # RNG k-ε (two-layer) on the zero-pressure-gradient flat plate (`fv-flat-plate-rng`)
 
 Status: **not validated.** A smoke test on TMR's coarse layout runs in seconds and sits within
-0.5 % of TMR's SST; the resolved-sublayer runs on the full meshes are still to do.
+1 % of TMR's SST; the resolved-sublayer runs on the full meshes are still to do.
 
 ## Purpose
 
@@ -36,11 +36,15 @@ Smoke runs (`fv/tests/turbulence_zoo.rs`), C_f at x = 0.97 against TMR's SST (0.
 
 | Mesh | y+ | Wall treatment | C_f(0.97) | against SST | C_f(0.05) | Converged |
 |---|---|---|---|---|---|---|
-| TMR layout, 30 rows | 50 | WallFunctions | 0.002731 | +0.5 % | 0.00438 | yes |
-| TMR layout, 30 rows | 40 | AllYPlus | 0.002712 | −0.2 % | 0.00458 | yes |
+| TMR layout, 30 rows | 50 | WallFunctions | 0.002710 | −0.3 % | 0.00389 | yes |
+| TMR layout, 30 rows | 40 | AllYPlus | 0.002693 | −0.9 % | 0.00432 | yes |
 
 The boundary layer is turbulent from the leading edge. The RNG model's log layer has κ = 0.398
 (κ² = σ_ε (C2* − C1) √C_μ with C2* = 2.18 at η = 3.44), close to the log law's 0.41.
+
+Since 2026-12-23 ν_t is bounded where the strain is strong (Durbin 1996). Less turbulence comes
+off the leading edge with the bound: without it C_f was 0.7–0.8 % higher at x = 0.97, and 6–13 %
+at x = 0.05.
 
 Where the boundary layer turns turbulent ε rises by orders of magnitude along the plate, and
 the bounded (TVD) convection then takes more ε out of a cell than it holds. The ε equation of
@@ -72,6 +76,8 @@ treatments: the ignored `survey` test, e.g.
 * V. Yakhot, S. A. Orszag, S. Thangam, T. B. Gatski & C. G. Speziale (1992), Development of
   turbulence models for shear flows by a double expansion technique, Phys. Fluids A 4(7),
   1510–1520.
+* P. A. Durbin (1996), On the k-ε stagnation point anomaly, Int. J. Heat Fluid Flow 17(1), 89–90
+  (the bound on ν_t).
 * S. V. Patankar (1980), Numerical Heat Transfer and Fluid Flow, Hemisphere (linearising a
   source so that the variable stays positive).
 * W. Rodi (1991), AIAA Paper 91-0216; M. Wolfstein (1969), Int. J. Heat Mass Transfer 12,

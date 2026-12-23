@@ -160,11 +160,13 @@ fn zoo_fingerprints() -> Vec<u64> {
 /// since 2026-12-19, so those two were taken again then (they were 0xcaa0_1f43_393b_e1cf and
 /// 0xab87_501c_f52e_c310); the other four kept their fingerprints. The first three, the standard and
 /// the RNG k-ε model, were taken again on 2026-12-23, when their ε equation took the k just solved (they
-/// were 0x1350_fa7a_9801_871a, 0xff2f_0f13_eecb_be82 and 0x3853_0d0c_0e78_3316).
+/// were 0x1350_fa7a_9801_871a, 0xff2f_0f13_eecb_be82 and 0x3853_0d0c_0e78_3316), and when their eddy
+/// viscosity got a bound where the strain is strong (0x8cd0_5d3b_7f81_a6af, 0x2b70_2211_e2fa_ab0e and
+/// 0x49e7_8f7b_0a94_556f).
 const ZOO_BEFORE: [u64; 6] = [
-    0x8cd0_5d3b_7f81_a6af,
-    0x2b70_2211_e2fa_ab0e,
-    0x49e7_8f7b_0a94_556f,
+    0xd3eb_38a0_7f36_3a4c,
+    0x629d_6ab8_23a5_9a38,
+    0x8ffd_d841_9f36_5a8c,
     0x7e0b_df51_3044_6aa6,
     0x9fb4_976a_791c_d214,
     0x19b8_c0de_04e9_a8b1,

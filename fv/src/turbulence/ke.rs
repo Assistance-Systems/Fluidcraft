@@ -34,6 +34,24 @@
 //! turbulence (no strain) k falls as t^(−n), n = 1/(C2 − 1): 1.09 standard, 1.47 RNG (grid
 //! turbulence measures 1.1 to 1.4; Mohamed & LaRue 1990).
 //!
+//! # The bound on the eddy viscosity
+//!
+//! ```text
+//! ν_t = C_μ k min(k/ε, 1/(√3 C_μ S))
+//! ```
+//!
+//! With ν_t > k/(√3 S) the normal stress 2k/3 − 2 ν_t S_ij, the mean of a square, can come out below
+//! zero (Schumann 1977). Durbin (1996) keeps the time scale of ν_t below that, as [`super::ebke`]
+//! does. Turbulence that has settled to its shear is not touched: S k/ε is 3.3 in the log layer and
+//! 4.8 in a homogeneous shear, and the bound begins at 6.4 (6.8 for RNG). It holds where a stream
+//! runs into a body, and in single cells on a mesh round a real part: where ε falls by orders of
+//! magnitude from one cell to the next, the convection can take more of it out of a cell than comes
+//! in. k²/ε then made such a cell the source of a cloud of turbulence. Round a wing on its automated
+//! mesh ν_t was 5·10⁷ ν at the nose, and the drag coefficient went between 0.29 and 1.14 for 400
+//! iterations and never came to rest; with the bound it does, at 0.254, as with k-ω SST. Realizable
+//! k-ε, k-ω and SST have limits of their own. The production of ε, C1 P/T with the time scale T that
+//! ν_t has, is C1 C_μ k S² with and without the bound.
+//!
 //! # Kato–Launder production
 //!
 //! With `kato_launder` the production is P = ν_t S Ω (Ω = √(2 W_ij W_ij) the vorticity
@@ -97,6 +115,9 @@
 //! * V. Yakhot, S. A. Orszag, S. Thangam, T. B. Gatski & C. G. Speziale (1992), Development of
 //!   turbulence models for shear flows by a double expansion technique, Phys. Fluids A 4(7),
 //!   1510–1520.
+//! * U. Schumann (1977), Realizability of Reynolds-stress turbulence models, Phys. Fluids 20(5),
+//!   721–725; P. A. Durbin (1996), On the k-ε stagnation point anomaly, Int. J. Heat Fluid Flow
+//!   17(1), 89–90.
 //! * M. Kato & B. E. Launder (1993), The modelling of turbulent flow around stationary and
 //!   vibrating square cylinders, Proc. 9th Symp. Turbulent Shear Flows, Kyoto, 10-4-1 to 10-4-6.
 //! * D. C. Wilcox (2006), Turbulence Modeling for CFD, 3rd ed., DCW Industries, ch. 4 (the log
@@ -404,10 +425,11 @@ impl RansModel for KEpsilon {
             &fixed,
         );
 
-        // Eddy viscosity.
+        // Eddy viscosity, bounded where the strain is strong.
         for c in 0..n {
             let (k, e) = (self.k.cells[c], self.epsilon.cells[c]);
-            self.nut[c] = lambda[c] * cmu * k * k / e + (1.0 - lambda[c]) * nut_2l[c];
+            let bound = lambda[c] * largest_nut(k, s2[c].sqrt());
+            self.nut[c] = (lambda[c] * cmu * k * k / e).min(bound) + (1.0 - lambda[c]) * nut_2l[c];
         }
         self.lambda = lambda;
         self.residuals = [rk, re];
@@ -527,6 +549,12 @@ pub fn production_per_nut(s2: f64, w2: f64, kato_launder: bool) -> f64 {
     } else {
         s2
     }
+}
+
+/// k/(√3 S), m²/s, with the strain rate `s` = √(2 S_ij S_ij): the largest eddy viscosity with which no
+/// normal stress 2k/3 − 2 ν_t S_ij of the model can be negative (see the module doc).
+pub fn largest_nut(k: f64, s: f64) -> f64 {
+    k / (3f64.sqrt() * s)
 }
 
 /// c_l = κ C_μ^(−3/4) of Wolfstein's lengths.
@@ -758,12 +786,10 @@ mod tests {
         }
     }
 
-    /// A stream meets a shear far stronger than its turbulence is used to, S k/ε = 100, as the cells
-    /// round a body do when a run starts: the eddy viscosity goes to where it settles, and is at no
-    /// iteration far above it.
-    #[test]
-    fn a_sudden_shear_does_not_make_the_eddy_viscosity_run_away() {
-        let (n, shear, nu) = (50, 5.0, 1e-6);
+    /// A stream that meets a shear far stronger than its turbulence is used to, S k/ε = 100, as the
+    /// cells round a body do when a run starts: 300 updates of the model, with `each` after every one.
+    fn into_a_shear(v: Variant, shear: f64, mut each: impl FnMut(&KEpsilon)) {
+        let (n, nu) = (50, 1e-6);
         let mesh = BlockMesh::new_2d(n, 1, [0.0, 0.0], [1.0, 0.1], 0.1)
             .side(0, "inlet", PatchKind::Patch)
             .side(1, "outlet", PatchKind::Patch)
@@ -791,27 +817,76 @@ mod tests {
             curvature: None,
             convection: crate::ops::Convection::Upwind,
         };
+        let k = 1e-5;
+        let inflow = Inflow { k, omega: shear * k / 100.0 / (v.constants().c_mu * k) };
+        let bcs: Vec<TurbBc> = (m.mesh.patches().iter())
+            .map(|p| match p.name.as_str() {
+                "inlet" => TurbBc::Inlet(inflow),
+                _ if p.kind == PatchKind::Empty => TurbBc::Empty,
+                _ => TurbBc::ZeroGradient,
+            })
+            .collect();
+        let mut model = KEpsilon::new(&m, &bcs, inflow, v, false);
+        for _ in 0..300 {
+            model.update(&flow);
+            each(&model);
+        }
+        assert!(model.residuals.iter().all(|r| *r < 1e-9), "{v:?}: {:?}", model.residuals);
+    }
+
+    /// The eddy viscosity goes to where it settles, and is at no iteration far above it. At the outlet
+    /// it comes to 1.9 times (RNG 2.5) that: the turbulence there grows in the shear until what comes
+    /// from the inlet has reached it. The limit was 2 until ν_t had its bound, and most of it settled at
+    /// the inlet, at 5 times as much as anywhere now; the outlet's 2.5 were there then too.
+    #[test]
+    fn a_sudden_shear_does_not_make_the_eddy_viscosity_run_away() {
         for v in [Variant::Standard, Variant::Rng] {
-            let k = 1e-5;
-            let inflow = Inflow { k, omega: shear * k / 100.0 / (v.constants().c_mu * k) };
-            let bcs: Vec<TurbBc> = (m.mesh.patches().iter())
-                .map(|p| match p.name.as_str() {
-                    "inlet" => TurbBc::Inlet(inflow),
-                    _ if p.kind == PatchKind::Empty => TurbBc::Empty,
-                    _ => TurbBc::ZeroGradient,
-                })
-                .collect();
-            let mut model = KEpsilon::new(&m, &bcs, inflow, v, false);
-            let largest: Vec<f64> = (0..300)
-                .map(|_| {
-                    model.update(&flow);
-                    model.nut.iter().fold(0.0, |a, b| b.max(a))
-                })
-                .collect();
-            assert!(model.residuals.iter().all(|r| *r < 1e-9), "{v:?}: {:?}", model.residuals);
+            let mut largest = vec![];
+            into_a_shear(v, 5.0, |model| largest.push(model.nut.iter().fold(0.0, |a: f64, b| a.max(*b))));
             let (at, most) = largest.iter().enumerate().fold((0, 0.0), |a, (i, x)| if *x > a.1 { (i, *x) } else { a });
             println!("{v:?}: at most {most:.3e} m²/s after {} updates, {:.3e} settled", at + 1, largest[299]);
-            assert!(most < 2.0 * largest[299], "{v:?}: {most} m²/s after {} updates, {} settled", at + 1, largest[299]);
+            assert!(most < 3.0 * largest[299], "{v:?}: {most} m²/s after {} updates, {} settled", at + 1, largest[299]);
+        }
+    }
+
+    /// No cell of it has at any iteration more than the largest eddy viscosity that leaves the normal
+    /// stresses above zero, though C_μ k²/ε asks for up to 10 times as much. Downstream the turbulence
+    /// settles to the shear, at the S k/ε of a homogeneous one, and there ν_t is C_μ k²/ε.
+    #[test]
+    fn the_eddy_viscosity_stays_below_its_bound() {
+        for v in [Variant::Standard, Variant::Rng] {
+            let (shear, c) = (5.0, v.constants());
+            // P/ε = (C2* − 1)/(C1 − 1) with P/ε = C_μ (S k/ε)²; RNG's η0 is that fixed point
+            let homogeneous = if v == Variant::Rng { RNG_ETA0 } else { ((c.c2 - 1.0) / (c.c1 - 1.0) / c.c_mu).sqrt() };
+            let (mut over, mut outlet) = (0.0f64, [0.0; 2]);
+            into_a_shear(v, shear, |model| {
+                for (i, nut) in model.nut.iter().enumerate() {
+                    let (k, e) = (model.k.cells[i], model.epsilon.cells[i]);
+                    let (plain, bound) = (c.c_mu * k * k / e, largest_nut(k, shear));
+                    assert!((nut / plain.min(bound) - 1.0).abs() < 1e-9, "{v:?}, cell {i}: {nut} m²/s, C_μ k²/ε {plain}, bound {bound}");
+                    over = over.max(plain / bound);
+                    outlet = [shear * k / e, plain / bound];
+                }
+            });
+            println!(
+                "{v:?}: C_μ k²/ε up to {over:.1} times the bound, {:.2} times at the outlet, S k/ε {:.2} there, {homogeneous:.2} in a homogeneous shear",
+                outlet[1], outlet[0]
+            );
+            assert!(over > 5.0 && outlet[1] < 1.0, "{v:?}: {over}, {outlet:?}");
+            assert!((outlet[0] / homogeneous - 1.0).abs() < 0.2, "{v:?}: S k/ε {} at the outlet, {homogeneous} in a homogeneous shear", outlet[0]);
+        }
+    }
+
+    /// The bound itself: in the strain that is hardest on it, a stretching along one axis with the
+    /// same squeeze across, the stress along that axis comes out as zero; in others all stay above.
+    #[test]
+    fn the_largest_eddy_viscosity_leaves_no_normal_stress_below_zero() {
+        for (strain, zero) in [([2.0, -1.0, -1.0], true), ([1.0, -1.0, 0.0], false), ([1.0, 1.0, -2.0], false), ([3.0, -1.0, -2.0], false)] {
+            let (k, rate) = (0.7, 40.0);
+            let s = (2.0 * strain.iter().map(|x| (rate * x) * (rate * x)).sum::<f64>()).sqrt();
+            let nut = largest_nut(k, s);
+            let least = strain.iter().map(|x| 2.0 / 3.0 * k - 2.0 * nut * rate * x).fold(f64::INFINITY, f64::min);
+            assert!(least > -1e-12 && (least < 1e-12) == zero, "{strain:?}: {least}");
         }
     }
 
