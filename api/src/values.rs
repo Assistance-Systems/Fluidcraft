@@ -1125,15 +1125,24 @@ pub fn report_rows(case: &fluidcraft::case::Case, ctx: Option<&fluidcraft::case:
         let node = format!("reports/{}", r.name);
         let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v));
         let shown = |x: Option<f64>, unit: &str| x.filter(|v| v.is_finite()).map_or_else(|| "(import a part to see it)".to_string(), |v| format!("{} {unit}", crate::labels::num(v)));
-        // the area: the part's frontal area along X, a number, or a Frontal area report's
+        // the area: the part's frontal area along X (a 2D section's chord × thickness), a number, or
+        // a Frontal area report's
+        let section = ctx.is_some_and(|c| c.section);
+        let (rule, why) = if section {
+            ("the section's chord × the mesh's thickness", "the coefficient is then the section's for any thickness")
+        } else {
+            ("the part's frontal area along X", "the same rule for every solver")
+        };
         let a = match area {
             RefArea::Value(v) => Some(*v),
             _ => used.as_ref().map(|u| u.area),
         };
         let (auto, explain) = match area {
-            RefArea::Auto => (true, format!("The reference area A in ½ ρ U² A, {}, is automatic: the part's frontal area along X, the same rule for every solver.", shown(a, "m²"))),
-            RefArea::Value(v) => (false, format!("The reference area, {} m², was set by you; reset it to take the part's frontal area along X again.", crate::labels::num(*v))),
-            RefArea::Report { report } => (false, format!("The reference area comes from the Frontal area report \"{report}\" ({}); reset it to take the part's frontal area along X again.", shown(a, "m²"))),
+            RefArea::Auto => (true, format!("The reference area A in ½ ρ U² A, {}, is automatic: {rule}, {why}.", shown(a, "m²"))),
+            RefArea::Value(v) => (false, format!("The reference area, {} m², was set by you; reset it to take {rule} again.", crate::labels::num(*v))),
+            RefArea::Report { report } => {
+                (false, format!("The reference area comes from the Frontal area report \"{report}\" ({}); reset it to take {rule} again.", shown(a, "m²")))
+            }
         };
         let mut rows = vec![row(&node, "reference_area", num(a), "m²", auto, true, explain)];
         let mut optional = |field: &str, set: &Option<f64>, now: Option<f64>, unit: &str, what: &str| {
@@ -1144,7 +1153,7 @@ pub fn report_rows(case: &fluidcraft::case::Case, ctx: Option<&fluidcraft::case:
             rows.push(row(&node, field, num(set.or(now)), unit, set.is_none(), true, explain));
         };
         if let Some(l) = length {
-            optional("reference_length", l, used.as_ref().and_then(|u| u.length), "m", "the part's larger extent along Y or Z");
+            optional("reference_length", l, used.as_ref().and_then(|u| u.length), "m", if section { "the section's chord" } else { "the part's larger extent along Y or Z" });
         }
         optional("reference_speed", speed, used.as_ref().map(|u| u.speed), "m/s", "the inlet's speed");
         optional("reference_density", density, used.as_ref().map(|u| u.density), "kg/m³", "the fluid's density");

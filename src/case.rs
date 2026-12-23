@@ -819,7 +819,8 @@ pub enum ReportKind {
 #[serde(untagged)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RefArea {
-    /// The part's frontal area along X, the same rule for every solver (null or left out).
+    /// The part's frontal area along X, the same rule for every solver, or a 2D section's chord ×
+    /// the mesh's thickness (null or left out).
     #[default]
     Auto,
     /// This area, m².
@@ -1083,10 +1084,14 @@ pub struct ReportContext {
     pub rho: f64,
     /// Reference speed, m/s: the inlet's.
     pub speed: f64,
-    /// Reference area, m²: the part's frontal area along X ([`crate::reference`]).
+    /// Reference area, m²: the part's frontal area along X ([`crate::reference`]); a 2D section's
+    /// chord × the mesh's thickness.
     pub frontal_area: f64,
-    /// The part's reference length (its larger extent along Y or Z), m.
+    /// The part's reference length (its larger extent along Y or Z), m; a 2D section's chord.
     pub length: f64,
+    /// Whether the body is the section of a 2D case ([`Case::section`]), whose area and length
+    /// follow a rule of their own.
+    pub section: bool,
     /// Values of reports that need no run (Frontal area), by report name.
     pub statics: Statics,
     /// The temperature the flow starts at, K; None without heat ([`Case::start_temperature`]).
@@ -1145,7 +1150,30 @@ impl Statics {
 impl ReportContext {
     /// A context without values of reports that need no run.
     pub fn new(rho: f64, speed: f64, frontal_area: f64, length: f64) -> ReportContext {
-        ReportContext { rho, speed, frontal_area, length, statics: Statics::default(), start: None }
+        ReportContext { rho, speed, frontal_area, length, section: false, statics: Statics::default(), start: None }
+    }
+
+    /// This context with its area and length said to be those of a 2D section, when `section`.
+    pub fn of_section(self, section: bool) -> ReportContext {
+        ReportContext { section, ..self }
+    }
+
+    /// What the automatic reference area is, in words.
+    pub fn area_rule(&self) -> &'static str {
+        if self.section {
+            "chord × thickness"
+        } else {
+            "frontal area along X"
+        }
+    }
+
+    /// What the automatic reference length is, in words.
+    pub fn length_rule(&self) -> &'static str {
+        if self.section {
+            "chord"
+        } else {
+            "reference length (larger extent along Y or Z)"
+        }
     }
 
     /// This context with the values of the reports that need no run, by name (see
@@ -1166,12 +1194,12 @@ impl ReportContext {
 pub struct ReferenceValues {
     /// m²
     pub area: f64,
-    /// "frontal area along X", "set" or "from report "…"".
+    /// "frontal area along X" ("chord × thickness" for a 2D section), "set" or "from report "…"".
     pub area_from: String,
     /// m; moment coefficients only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
-    /// "reference length (larger extent along Y or Z)" or "set".
+    /// "reference length (larger extent along Y or Z)" ("chord" for a 2D section) or "set".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub length_from: Option<String>,
     /// m/s
@@ -1477,12 +1505,13 @@ impl Report {
         let (density, density_from) = set(density, c.rho, "fluid");
         let (length, length_from) = match length {
             Some(l) => {
-                let (v, w) = set(l, c.length, "reference length (larger extent along Y or Z)");
+                let (v, w) = set(l, c.length, c.length_rule());
                 (Some(v), Some(w))
             }
             None => (None, None),
         };
-        Some(ReferenceValues { area: a, area_from: area.describe(), length, length_from, speed, speed_from, density, density_from })
+        let area_from = if area.is_auto() { c.area_rule().into() } else { area.describe() };
+        Some(ReferenceValues { area: a, area_from, length, length_from, speed, speed_from, density, density_from })
     }
 
     /// The report whose value this coefficient takes its reference area from, if it does.
@@ -2786,8 +2815,6 @@ impl Case {
             return None;
         }
         let thickness = thickness_2d.unwrap_or(THICKNESS_2D);
-        let region = self.setup.regions.get(0);
-        let walls = |s: &MeshSurface| region.and_then(|r| r.boundary_for(&s.name)).map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }));
         let reach = |l: &mut f64, h: &mut f64, e: [f64; 2]| {
             *l = l.min(e[0]);
             *h = h.max(e[1]);
@@ -2799,13 +2826,27 @@ impl Case {
             }
         }
         let (mut bl, mut bh) = (f64::INFINITY, f64::NEG_INFINITY);
-        for s in surfaces.iter().filter(|s| s.kind != "empty" && walls(s)) {
+        for s in surfaces.iter().filter(|s| s.kind != "empty" && self.is_wall(s)) {
             if let Some(e) = s.x_extent.filter(|e| e[1] - e[0] < 0.5 * (dh - dl)) {
                 reach(&mut bl, &mut bh, e);
             }
         }
         let chord = (bh > bl).then(|| (bh - bl) * unit.metres());
         Some(TwoD { thickness, chord })
+    }
+
+    /// Whether surface `s` of an imported mesh is a wall: its boundary is, or without one its name.
+    fn is_wall(&self, s: &MeshSurface) -> bool {
+        let taken = self.setup.regions.get(0).and_then(|r| r.boundary_for(&s.name));
+        taken.map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }))
+    }
+
+    /// The chord and the thickness of a 2D case's body, m, whose product its coefficients divide by:
+    /// they are then those of the section for any thickness. None in 3D, and where the chord is not
+    /// known.
+    pub fn section(&self) -> Option<(f64, f64)> {
+        let t = self.two_d()?;
+        Some((t.chord?, t.thickness))
     }
 
     /// The report a run of the case is mostly made for, as far as its reports tell: the drag
@@ -3457,8 +3498,9 @@ impl Case {
     }
 
     /// Reports on named surfaces: a pattern should match a surface the solver gives loads on
-    /// (the parts' surfaces; with the finite-volume solver also the domain's), and a sample
-    /// carries only so many of them. `synced` is this case with its setup brought up to date.
+    /// (the parts' surfaces; with the finite-volume solver also the domain's, and on an imported
+    /// mesh that mesh's), and a sample carries only so many of them. `synced` is this case with
+    /// its setup brought up to date.
     fn surface_report_issues(&self, synced: &Case) -> Vec<CaseIssue> {
         let mut v = vec![];
         // frontal areas are taken on the part's own surfaces
@@ -3466,22 +3508,30 @@ impl Case {
         if on_surfaces.is_empty() {
             return v;
         }
-        let parts: Vec<String> = synced.setup.parts.iter().flat_map(|p| p.surfaces.iter().map(move |s| format!("{}/{s}", p.name))).collect();
+        let (parts, loads) = (synced.part_surfaces(), synced.load_surfaces());
         // the lattice solver gives loads on the parts' walls only; the domain's patches are the finite-volume mesh's
         let known = if matches!(self.solver.method, SolverMethod::Lbm { .. }) { parts.clone() } else { synced.report_surfaces() };
         for r in &on_surfaces {
-            let known = if r.needs_run() { &known } else { &parts };
+            let (known, own) = if r.needs_run() { (&known, &loads) } else { (&parts, &parts) };
+            let (whose, hint) = if r.needs_run() && synced.known_mesh_file_surfaces().is_some() {
+                (
+                    "the mesh's walls",
+                    "On an imported mesh a surface has the name it has in the file; * stands for any run of characters, so wing* is every surface whose name starts with \"wing\".",
+                )
+            } else {
+                ("the part's surfaces", "Name surfaces as <part>/<surface>; * stands for any run of characters, so Part/* is every surface of the part \"Part\".")
+            };
             for p in r.surfaces.iter().filter(|p| !known.iter().any(|k| surface_matches(p, k))) {
-                let some = if parts.is_empty() {
+                let some = if own.is_empty() {
                     String::new()
                 } else {
-                    let shown: Vec<&str> = parts.iter().take(6).map(String::as_str).collect();
-                    format!(" (the part's surfaces are {}{})", shown.join(", "), if parts.len() > 6 { ", …" } else { "" })
+                    let shown: Vec<&str> = own.iter().take(6).map(String::as_str).collect();
+                    format!(" ({whose} are {}{})", shown.join(", "), if own.len() > 6 { ", …" } else { "" })
                 };
                 v.push(
                     CaseIssue::warning(node_path(Kind::Report, &r.name), format!("report \"{}\": no surface of the case is called \"{p}\"{some}", r.name))
                         .rule("report.surface_unknown")
-                        .hint("Name surfaces as <part>/<surface>; * stands for any run of characters, so Part/* is every surface of the part \"Part\"."),
+                        .hint(hint),
                 );
             }
         }
@@ -3566,6 +3616,15 @@ impl Case {
                     CaseIssue::warning(node.clone(), format!("report \"{}\": the case has no boundary, derived part or mesh surface called \"{p}\"", r.name))
                         .rule("report.part_unknown")
                         .hint("Name a boundary (Inlet, or <region>/<boundary>), a derived part, or a mesh surface (domain/x-; * stands for any run of characters)."),
+                );
+            }
+            // a boundary of a mesh that is not in use, such as the wind tunnel's outlet on an imported one
+            let elsewhere = |p: &str| self.setup.regions.iter().any(|g| g.boundaries.iter().any(|b| (b.name == p || format!("{}/{}", g.name, b.name) == p) && !self.on_mesh(b)));
+            for p in r.parts().into_iter().filter(|p| !lbm && elsewhere(p)) {
+                v.push(
+                    CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on \"{p}\", which the mesh in use does not have: it has no value on this mesh", r.name))
+                        .rule("report.part_not_on_mesh")
+                        .hint(format!("On this mesh it can be taken on {}.", self.report_part_choices().join(", "))),
                 );
             }
         }
@@ -3669,11 +3728,12 @@ impl Case {
     }
 
     /// The boundaries a pressure drop takes the pressure from and to: `from` and `to`, or
-    /// where they are empty the inlets and the outlets of the case ([`Case::boundary_ref`]).
+    /// where they are empty the inlets and the outlets of the mesh the solver runs on
+    /// ([`Case::boundary_ref`]).
     pub fn pressure_drop_sides(&self, from: &[String], to: &[String]) -> (Vec<String>, Vec<String>) {
         use fluidcraft_case::setup::BoundaryKind as B;
         let of = |pick: &dyn Fn(&B) -> bool| -> Vec<String> {
-            self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| pick(&b.kind)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect()
+            self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| pick(&b.kind) && self.on_mesh(b)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect()
         };
         let from = if from.is_empty() { of(&|k| matches!(k, B::Inlet { .. } | B::WaveInlet)) } else { from.to_vec() };
         let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::CalmSea { .. })) } else { to.to_vec() };
@@ -3694,7 +3754,8 @@ impl Case {
     /// What a Surface statistic or Pressure drop report can be taken on, as pickers list it:
     /// every boundary ([`Case::boundary_ref`]) and every derived part that is a surface.
     pub fn report_part_choices(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| self.boundary_ref(&r.name, &b.name))).collect();
+        let mut v: Vec<String> =
+            self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| self.on_mesh(b)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect();
         v.extend(self.derived_parts.iter().filter(|p| p.shape.is_surface()).map(|p| p.name.clone()));
         v
     }
@@ -3741,13 +3802,31 @@ impl Case {
         }
     }
 
+    /// The parts' named surfaces, "Part/surface".
+    pub fn part_surfaces(&self) -> Vec<String> {
+        self.setup.parts.iter().flat_map(|p| p.surfaces.iter().map(move |s| format!("{}/{s}", p.name))).collect()
+    }
+
+    /// The surfaces a force or a moment can be taken on, as lists offer them: the parts' named
+    /// surfaces, or the walls of the imported mesh the solver runs on.
+    pub fn load_surfaces(&self) -> Vec<String> {
+        match self.known_mesh_file_surfaces() {
+            Some(f) => f.iter().filter(|s| self.is_wall(s)).map(|s| s.name.clone()).collect(),
+            None => self.part_surfaces(),
+        }
+    }
+
     /// The names a report on named surfaces can match, as the finite-volume mesh names its
-    /// patches: the parts' surfaces and the domain's, the surfaces the boundaries list and,
-    /// with an imported mesh, the boundaries' own names.
+    /// patches: the parts' surfaces and the domain's, or those of an imported mesh's file, then the
+    /// surfaces the boundaries on that mesh list and, with an imported one, the boundaries' own names.
     pub fn report_surfaces(&self) -> Vec<String> {
-        let imported = matches!(self.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::File { .. } }));
-        let mut known = self.setup.surfaces();
-        for b in self.setup.regions.iter().flat_map(|r| r.boundaries.iter()) {
+        let imported = self.mesh_file_surfaces().is_some();
+        let mut known = match self.known_mesh_file_surfaces() {
+            // (the front and back of a 2D mesh hold no flow)
+            Some(f) => f.iter().filter(|s| s.kind != "empty").map(|s| s.name.clone()).collect(),
+            None => self.setup.surfaces(),
+        };
+        for b in self.setup.regions.iter().flat_map(|r| r.boundaries.iter()).filter(|b| self.on_mesh(b)) {
             if imported {
                 known.push(b.name.clone());
             }
@@ -3779,6 +3858,8 @@ impl Case {
         };
         match &r.kind {
             ReportKind::Force { .. } | ReportKind::ForceCoefficient { .. } | ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. } | ReportKind::CentreOfPressure { .. } => {
+                // an imported mesh has its loads on its walls
+                let known = if self.known_mesh_file_surfaces().is_some() { self.load_surfaces() } else { known };
                 // naming none is the whole part: its own surfaces, not the tunnel's sides (the
                 // solver's total leaves them out), unless the case has no others
                 let sides_count = !known.iter().any(|k| !k.starts_with("domain/"));

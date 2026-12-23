@@ -123,9 +123,12 @@ impl StoredRun {
         // the reference values the run kept; runs from before 0.10 kept none, and their
         // reference area is recovered from Fx/Cd = ½ ρ U² A
         let ctx = match &manifest.reference {
-            Some(r) => {
-                Some(ReportContext::new(r.density, r.speed, r.area, r.length).starting_at(case.start_temperature()).with_statics(r.reports.iter().map(|(n, v)| (n.as_str(), *v))))
-            }
+            Some(r) => Some(
+                ReportContext::new(r.density, r.speed, r.area, r.length)
+                    .of_section(case.section().is_some())
+                    .starting_at(case.start_temperature())
+                    .with_statics(r.reports.iter().map(|(n, v)| (n.as_str(), *v))),
+            ),
             None => {
                 let o = case.tunnel_opts();
                 let q = 0.5 * o.rho * o.speed * o.speed;
@@ -367,9 +370,10 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     v
 }
 
-/// What report `r` measures, in words, with the named surfaces it is taken on.
-fn definition(r: &fluidcraft::case::Report, nb: bool) -> String {
-    let base = kind_definition(&r.kind, nb);
+/// What report `r` measures, in words, with the named surfaces it is taken on (`section`: of the
+/// section of a 2D case, whose coefficients divide by chord × thickness).
+fn definition(r: &fluidcraft::case::Report, section: bool, nb: bool) -> String {
+    let base = kind_definition(&r.kind, section, nb);
     if r.surface_load().is_none() {
         return base;
     }
@@ -412,11 +416,12 @@ fn in_norwegian(label: &str) -> String {
     word.into()
 }
 
-fn kind_definition(k: &ReportKind, nb: bool) -> String {
+fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
     let word = |label: &str| if nb { in_norwegian(label) } else { label.to_lowercase() };
     let dir = |d: &[f64; 3]| fluidcraft::case::axis_name(*d).map(String::from).unwrap_or_else(|| format!("({}, {}, {})", num(d[0]), num(d[1]), num(d[2])));
     // the reference values a coefficient divides by: its own where it sets them
     let area = |a: &RefArea| match a {
+        RefArea::Auto if section => if nb { "A = korde × tykkelse" } else { "A = chord × thickness" }.to_string(),
         RefArea::Auto if nb => "A = frontareal langs X".to_string(),
         RefArea::Auto => "A = frontal area along X".to_string(),
         RefArea::Value(a) => format!("A = {} m²", num(*a)),
@@ -484,7 +489,13 @@ fn kind_definition(k: &ReportKind, nb: bool) -> String {
         ReportKind::MomentCoefficient { axis, about, reference_area, reference_length, reference_speed, reference_density } => {
             let p = format!("({}, {}, {}) m", num(about[0]), num(about[1]), num(about[2]));
             let a = area(reference_area);
-            let l = reference_length.map(|l| format!("L = {} m", num(l))).unwrap_or_else(|| if nb { "L = referanselengde".into() } else { "L = reference length".into() });
+            let l = match (reference_length, section, nb) {
+                (Some(l), ..) => format!("L = {} m", num(*l)),
+                (None, true, true) => "L = korden".into(),
+                (None, true, false) => "L = the chord".into(),
+                (None, false, true) => "L = referanselengde".into(),
+                (None, false, false) => "L = reference length".into(),
+            };
             let q = flow(reference_speed, reference_density);
             if nb {
                 format!("moment om {} gjennom {p} / (½ ρ U² A L), {a}, {l}{q}", dir(axis))
@@ -622,7 +633,7 @@ pub fn build(i: Inputs) -> Report {
                 let y: Vec<f64> = series.at(i).iter().map(|v| v / f).collect();
                 let (light, standing) = standing(rep, row, going, kind, nb);
                 let stats = GoalStats { latest: row.latest, mean: row.mean, min: row.min, max: row.max, light, ..GoalStats::of(&at, &y, ConvergenceRule::default()) };
-                let definition = if detail { String::new() } else { definition(rep, nb) };
+                let definition = if detail { String::new() } else { definition(rep, ctx.section, nb) };
                 found.push((place, Goal { name: rep.name.clone(), unit: rep.shown_unit(), definition, stats, transient: false, detail, standing: Some(standing) }));
             }
             found.sort_by_key(|(place, _)| *place);
@@ -1615,12 +1626,27 @@ mod page_tests {
     }
 
     #[test]
+    fn the_coefficients_of_a_2d_section_say_that_they_divide_by_its_chord() {
+        let pitch = ReportKind::MomentCoefficient {
+            axis: [0.0, 0.0, 1.0],
+            about: [0.0; 3],
+            reference_area: RefArea::Auto,
+            reference_length: None,
+            reference_speed: None,
+            reference_density: None,
+        };
+        let says = |section: bool, nb: bool| kind_definition(&pitch, section, nb);
+        assert!(says(true, false).ends_with("A = chord × thickness, L = the chord") && says(true, true).ends_with("A = korde × tykkelse, L = korden"), "{}", says(true, true));
+        assert!(says(false, false).ends_with("A = frontal area along X, L = reference length"), "{}", says(false, false));
+    }
+
+    #[test]
     fn a_norwegian_page_says_in_norwegian_what_a_value_is() {
         let drop = ReportKind::PressureDrop { from: vec![], to: vec![], pressure: PressureKind::Total, weighting: Weighting::MassFlow };
-        assert_eq!(kind_definition(&drop, true), "fall i totaltrykk fra innløpene til utløpene (massestrømsmiddel)");
-        assert_eq!(kind_definition(&drop, false), "drop in total pressure from the inlets to the outlets (mass flow average)");
+        assert_eq!(kind_definition(&drop, false, true), "fall i totaltrykk fra innløpene til utløpene (massestrømsmiddel)");
+        assert_eq!(kind_definition(&drop, false, false), "drop in total pressure from the inlets to the outlets (mass flow average)");
         let mean = ReportKind::Statistic { of: "Drag force".into(), statistic: SampleStat::Mean, window: Window::LastSamples(100), unit: String::new() };
-        assert_eq!(kind_definition(&mean, true), "middelverdi av \"Drag force\" over de siste 100 målingene");
+        assert_eq!(kind_definition(&mean, false, true), "middelverdi av \"Drag force\" over de siste 100 målingene");
         // each statistic has a word of its own, but those that are the same in both languages
         let labels = SurfaceStat::ALL.iter().map(|s| s.label()).chain(VolumeStat::ALL.iter().map(|s| s.label())).chain(SampleStat::ALL.iter().map(|s| s.label()));
         let labels = labels.chain(SystemQuantity::ALL.iter().map(|q| q.label())).chain([PressureKind::Total, PressureKind::Static].map(|p| p.label()));
