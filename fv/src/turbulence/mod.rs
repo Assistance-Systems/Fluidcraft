@@ -64,7 +64,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 pub use sst::KOmegaSst;
-pub use wall::{wall_distance, Spalding, WallFace, WallLaw, WallState, WallTreatment, WallValues};
+pub use wall::{wall_distance, Spalding, WallFace, WallLaw, WallState, WallTreatment, WallValues, NO_WALL};
 
 /// β* = C_μ of the k-ω family.
 pub const BETA_STAR: f64 = 0.09;

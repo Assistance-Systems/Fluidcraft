@@ -299,10 +299,12 @@ impl Earsm {
                 WallTreatment::WallFunctions if y_plus >= Y_PLUS_LAM => (w_log, w_log, 1.0),
                 WallTreatment::WallFunctions => (w_vis, 10.0 * w_vis, 0.0),
             };
-            nw.omega[c] = nw.omega[c].max(w_cell);
-            nw.fixed[c] = true;
-            nw.weight[c] = nw.weight[c].max(g);
-            nw.production[c] = nw.production[c].max(u_tau.powi(3) / (KAPPA * d));
+            if w.governs(flow.y) {
+                nw.omega[c] = nw.omega[c].max(w_cell);
+                nw.fixed[c] = true;
+                nw.weight[c] = nw.weight[c].max(g);
+                nw.production[c] = nw.production[c].max(u_tau.powi(3) / (KAPPA * d));
+            }
             self.omega.boundary[w.face - ni] = w_face;
             self.k.boundary[w.face - ni] = g * self.k.cells[c].max(0.0);
         }
@@ -315,10 +317,11 @@ impl Earsm {
         u: &[ScalarField; 3],
         grad_u: &[Vec<V3>],
         wall: &super::WallState,
+        y: &[f64],
         nu: f64,
     ) -> Vec<M3> {
         let mut g = stress::cell_gradients(grad_u, m.n_cells());
-        stress::wall_gradients(m, u, wall, nu, &mut g);
+        stress::wall_gradients(m, u, wall, y, nu, &mut g);
         g
     }
 }
@@ -344,7 +347,7 @@ impl RansModel for Earsm {
         self.omega.update_boundary(m, Some(&gw0));
         let gk = grad::least_squares(m, &self.k);
         let gw = grad::least_squares(m, &self.omega);
-        let g = Earsm::gradients(m, flow.u, flow.grad_u, flow.wall, flow.nu);
+        let g = Earsm::gradients(m, flow.u, flow.grad_u, flow.wall, flow.y, flow.nu);
 
         // Blending function, and the production per unit k from the anisotropy as it stands.
         let mut f = vec![0.0; n];
@@ -496,7 +499,7 @@ impl RansModel for Earsm {
         let grad_u: Vec<Vec<V3>> = (0..3)
             .map(|i| crate::periodic::velocity_gradient(m, s.u, i))
             .collect();
-        let g = Earsm::gradients(m, s.u, &grad_u, s.wall, s.nu);
+        let g = Earsm::gradients(m, s.u, &grad_u, s.wall, s.y, s.nu);
         let sym = stress::symmetry_axes(m, s.u, s.kinds);
         let mut t: Vec<M3> = (0..m.n_cells())
             .map(|c| {
