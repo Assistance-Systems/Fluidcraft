@@ -915,6 +915,17 @@ impl Solver {
         (rho, if uw > 0.0 { u.map(|v| v / uw) } else { [0.0; 3] })
     }
 
+    /// The eight cells [`Solver::sample_moments`] reads the flow at a physical point from.
+    pub fn cells_around(&self, p: V3) -> [usize; 8] {
+        let g = &self.grid;
+        let d = g.dims();
+        let first: [usize; 3] = std::array::from_fn(|a| (((p[a] - g.origin[a]) / g.dx).clamp(0.0, (d[a] - 1) as f64).floor() as usize).min(d[a].saturating_sub(2)));
+        std::array::from_fn(|n| {
+            let c: [usize; 3] = std::array::from_fn(|a| (first[a] + (n >> a & 1)).min(d[a] - 1));
+            g.idx(c[0], c[1], c[2])
+        })
+    }
+
     /// Density at a physical point by trilinear interpolation over fluid cells only.
     pub fn sample_rho(&self, p: V3) -> Option<f64> {
         let g = &self.grid;

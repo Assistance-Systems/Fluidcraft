@@ -35,6 +35,7 @@ pub mod linear_solver;
 pub mod meshview;
 pub mod model;
 pub mod output;
+pub mod mean_wind;
 pub mod parts;
 pub mod surfaceops;
 pub mod refine;

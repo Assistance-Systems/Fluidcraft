@@ -678,18 +678,16 @@ impl Refined {
 
     /// Velocity and density at a point from the finest level that contains it.
     pub fn sample_moments(&self, p: V3) -> (f64, [f64; 3]) {
-        for lv in self.levels.iter().rev() {
+        self.levels[self.level_read_at(p)].solver.sample_moments(p)
+    }
+
+    /// The level whose flow [`Refined::sample_moments`] reads at `p`: the finest that contains it.
+    pub fn level_read_at(&self, p: V3) -> usize {
+        let holds = |lv: &Level| {
             let g = lv.solver.grid;
-            let inside = (0..3).all(|a| {
-                let lo = g.origin[a] + g.dx;
-                let hi = g.origin[a] + (g.dims()[a] as f64 - 2.0) * g.dx;
-                lv.region.is_none() || (p[a] >= lo && p[a] <= hi)
-            });
-            if inside {
-                return lv.solver.sample_moments(p);
-            }
-        }
-        self.levels[0].solver.sample_moments(p)
+            lv.region.is_none() || (0..3).all(|a| p[a] >= g.origin[a] + g.dx && p[a] <= g.origin[a] + (g.dims()[a] as f64 - 2.0) * g.dx)
+        };
+        self.levels.iter().rposition(holds).unwrap_or(0)
     }
 
     /// Level whose interior holds point `p`, finest first.

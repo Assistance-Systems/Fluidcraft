@@ -11,6 +11,7 @@
 
 use crate::fields::{fields_due, save_post, Sent, Snapshots};
 use crate::run::{written, Budget, More, Normaliser, Requests, ResidualRow, RunEvent, RunRequest, StepStatus};
+use crate::wind_points::FvWind;
 use fluidcraft::case::PolySource;
 use fluidcraft::case::{
     applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
@@ -1238,6 +1239,8 @@ fn run_solver(
     let mut met: Vec<String> = vec![];
     // the time step of the latest step, for where the Courant number is largest at the end
     let mut last_dt = 0.0;
+    // the points the mean wind is measured at, when the run is asked to
+    let mut wind: Option<FvWind> = None;
     // the run goes in stretches: until its stopping criteria (or a Step's steps) end it, then it
     // keeps its solution and waits; More takes it on from where it is
     loop {
@@ -1274,6 +1277,7 @@ fn run_solver(
                         }
                         Some(RunRequest::Numerics(n)) => take_numerics(solver.as_mut(), &mut numerics, n, case, steps, sink),
                         Some(RunRequest::Normalisation(n)) => read = n,
+                        Some(RunRequest::MeasureWind(points)) => wind = Some(FvWind::new(points, !transient, total, steps, solver.time())),
                         _ => {}
                     },
                 }
@@ -1405,6 +1409,9 @@ fn run_solver(
                 surface_stats,
             };
             samples.push(sample.clone());
+            if let Some(w) = wind.as_mut() {
+                w.follow(&mut snaps, solver.fields(), steps, solver.time(), false);
+            }
             if let Some((w, save)) = rec.as_mut() {
                 let mut row = vec![force[0], force[1], force[2], sample.cd, moment[0], moment[1], moment[2]];
                 row.extend(columns.0.iter().map(|p| sample.probe(p.key())));
@@ -1486,6 +1493,10 @@ fn run_solver(
         // a steady run's liquid film settles under the final flow and the droplets' rates
         if let Some(f) = film.as_ref().filter(|_| !transient && steps > from) {
             f.lock().settle();
+        }
+        if let Some(w) = wind.as_mut() {
+            w.follow(&mut snaps, solver.fields(), steps, solver.time(), true);
+            w.mean().into_iter().for_each(|m| sink(RunEvent::Wind(Arc::new(m))));
         }
         // the final fields, for the scenes, the solution history and the advisor's checks of the
         // finished run (the wall y+ and the like), with a window or without one (an agent's

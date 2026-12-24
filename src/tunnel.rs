@@ -6,6 +6,7 @@
 
 use crate::geometry::{Grid, Shape, TriMesh};
 use crate::lattice::{D3Q19, D3Q27};
+use crate::mean_wind::{MeanWind, WindMean};
 use crate::meshview::LatticeMesh;
 use crate::output;
 use crate::refine::{Refined, Region};
@@ -14,11 +15,13 @@ use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_mesh::memory::{self, Fit, Left};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use crate::case::Precision;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -834,10 +837,21 @@ pub struct TunnelCase {
     surface_specs: Vec<crate::case::SurfaceLoadSpec>,
     /// Per report, the rows of the chunks' surface loads it takes in.
     surface_cover: Vec<Vec<u32>>,
+    /// Points whose mean wind the run measures (see [`TunnelCase::measure_wind`]).
+    wind: Option<WindPoints>,
     /// Regrids that changed the grid: step and what changed (for the output window).
     pub regrids: Vec<(usize, crate::refine::RegridReport)>,
     /// The physics zones in the flow.
     zones: crate::zones::TunnelZones,
+}
+
+/// Points whose mean wind a run measures.
+struct WindPoints {
+    mean: MeanWind,
+    /// Whether each point is in the flow, not in a solid or outside the tunnel.
+    in_flow: Vec<bool>,
+    /// Per level, the cells the points it holds are read from.
+    cells: Vec<Vec<u32>>,
 }
 
 /// A collected chunk: its sample, pictures and residuals.
@@ -1121,6 +1135,7 @@ impl TunnelCase {
             probes: vec![],
             surface_specs: vec![],
             surface_cover: vec![],
+            wind: None,
             regrids: vec![],
             zones,
             is_precursor: re_cap.is_some(),
@@ -1253,7 +1268,7 @@ impl TunnelCase {
     pub fn submit(&mut self, k: usize, planes: Planes) -> usize {
         let k = k.min(self.total_steps.saturating_sub(self.step));
         if k > 0 {
-            let probing = !self.probes.is_empty();
+            let probing = !self.probes.is_empty() || self.wind.is_some();
             // refined grids draw their pictures from all levels at collect time (CPU state)
             if (planes.any() || probing) && self.levels() == 1 {
                 let mut cells = vec![];
@@ -1265,11 +1280,15 @@ impl TunnelCase {
                 }
                 // after the planes, so the pictures find their cells where they expect them
                 cells.extend(self.probe_cells().swap_remove(0));
+                cells.extend(self.wind.iter().flat_map(|w| &w.cells[0]));
                 self.sim.submit_picking(k, Some(&cells[..]));
             } else if planes.any() || probing {
                 let mut picks = self.level_plane_cells(planes);
                 for (p, c) in picks.iter_mut().zip(self.probe_cells()) {
                     p.extend(c);
+                }
+                if let Some(w) = &self.wind {
+                    picks.iter_mut().zip(&w.cells).for_each(|(p, c)| p.extend(c));
                 }
                 self.sim.submit_level_picks(k, picks);
             } else {
@@ -1310,6 +1329,10 @@ impl TunnelCase {
             Ok(r) if r.any() => {
                 self.cell_counts = self.sim.levels_cached().cells();
                 self.regrids.push((self.collected, r));
+                if let Some(mut w) = self.wind.take() {
+                    (w.in_flow, w.cells) = self.wind_cells(w.mean.points());
+                    self.wind = Some(w);
+                }
             }
             Ok(_) => {}
             Err(e) => eprintln!("   refinement left as it was: {e}"),
@@ -1330,6 +1353,7 @@ impl TunnelCase {
         // lever arms are in finest cells
         let m = about_origin(self.moment_ref(), f, c.torque.map(|v| v / c.steps.max(1) as f64 * self.force_scale * self.sim.levels_cached().finest_dx()));
         let probes = self.probe_values();
+        self.sum_wind(c.steps);
         let loads = self.surface_values(&c);
         let mut pics = Pictures::default();
         if let Some((cells, pops)) = &c.picked {
@@ -1461,23 +1485,62 @@ impl TunnelCase {
     /// Per level, the cells the probes interpolate from (the eight around each point).
     fn probe_cells(&self) -> Vec<Vec<u32>> {
         let r = self.sim.levels_cached();
-        r.levels
+        r.levels.iter().map(|lv| self.probes.iter().flat_map(|s| lv.solver.cells_around(s.at)).map(|c| c as u32).collect()).collect()
+    }
+
+    /// Measure the mean wind at `points` (m, in the axes of the parts) from now on: how fast the air goes there,
+    /// whatever way, at the end of every chunk from [`TunnelCase::submit`]. [`TunnelCase::mean_wind`] gives it.
+    pub fn measure_wind(&mut self, points: Arc<Vec<[f64; 3]>>) {
+        let (in_flow, cells) = self.wind_cells(&points);
+        self.wind = Some(WindPoints { mean: MeanWind::new(points), in_flow, cells });
+    }
+
+    /// The mean wind at the points of [`TunnelCase::measure_wind`] over the last `share` of the run so far.
+    pub fn mean_wind(&self, share: f64) -> Option<WindMean> {
+        self.wind.as_ref()?.mean.over_last(share)
+    }
+
+    /// Which of `points` are in the flow, and per level the cells those it holds are read from, each once.
+    fn wind_cells(&self, points: &[[f64; 3]]) -> (Vec<bool>, Vec<Vec<u32>>) {
+        let r = self.sim.levels_cached();
+        let mut cells = vec![vec![]; r.levels.len()];
+        let in_flow = points
             .iter()
-            .map(|lv| {
-                let g = lv.solver.grid;
-                let d = g.dims();
-                let mut cells = vec![];
-                for s in &self.probes {
-                    let f: [f64; 3] = std::array::from_fn(|a| ((s.at[a] - g.origin[a]) / g.dx).clamp(0.0, (d[a] - 1) as f64));
-                    let i0: [usize; 3] = std::array::from_fn(|a| (f[a].floor() as usize).min(d[a].saturating_sub(2)));
-                    for n in 0..8 {
-                        let c: [usize; 3] = std::array::from_fn(|a| (i0[a] + (n >> a & 1)).min(d[a] - 1));
-                        cells.push(g.idx(c[0], c[1], c[2]) as u32);
-                    }
+            .map(|p| {
+                let l = r.level_read_at(*p);
+                let s = &r.levels[l].solver;
+                let (g, d) = (s.grid, s.grid.dims());
+                let near = [0, 1, 2].map(|a| ((p[a] - g.origin[a]) / g.dx).round());
+                let held = (0..3).all(|a| near[a] >= 0.0 && near[a] < d[a] as f64) && !crate::solver::is_solid(s.flags[g.idx(near[0] as usize, near[1] as usize, near[2] as usize)]);
+                if held {
+                    cells[l].extend(s.cells_around(*p).map(|c| c as u32));
                 }
-                cells
+                held
             })
-            .collect()
+            .collect();
+        for c in &mut cells {
+            c.sort_unstable();
+            c.dedup();
+        }
+        (in_flow, cells)
+    }
+
+    /// Add the wind at the points it is measured at, from the populations the last chunk of `steps` brought back.
+    fn sum_wind(&mut self, steps: usize) {
+        let Some(w) = self.wind.as_mut() else { return };
+        let r = self.sim.levels_cached();
+        let to_speed = self.speed / self.u_lat;
+        let speeds: Vec<f64> = w
+            .mean
+            .points()
+            .par_iter()
+            .zip(&w.in_flow)
+            .map(|(p, held)| {
+                let u = r.sample_moments(*p).1;
+                if *held { crate::geometry::dot(u, u).sqrt() * to_speed } else { f64::NAN }
+            })
+            .collect();
+        w.mean.add(steps as f64, speeds.into_iter());
     }
 
     /// The probes' values (physical units) from the populations the last chunk brought back.
