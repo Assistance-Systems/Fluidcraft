@@ -136,6 +136,7 @@ mod k64 {
     include!("solver/kernel.rs");
 }
 
+mod inlet;
 pub(crate) mod surface;
 pub use surface::{SurfLink, SurfLinks};
 pub(crate) mod zones;
@@ -303,8 +304,8 @@ pub struct Solver {
     pub(crate) bnd: Vec<u32>,
     pub(crate) qs: Vec<[f32; QMAX]>,
     pub(crate) bcs: Vec<Bc>,
-    /// per boundary cell and incoming direction: velocity of a velocity face, taken at the
-    /// midpoint of the link (where velocity bounce-back places the boundary)
+    /// per boundary cell and incoming direction: the velocity of a link through a velocity face
+    /// (inlet.rs; at the midpoint of the link where the flow through the face is even)
     pub(crate) uv: Vec<[[f32; 3]; QMAX]>,
     /// extra viscosity per cell (sponge layer); empty when there is no sponge
     pub(crate) nu_extra: Vec<f32>,
@@ -489,7 +490,8 @@ impl Solver {
         let (flags, owner) = classify(&g, &faces, &setup.obstacles);
         const NONE: u16 = NO_OWNER;
 
-        // 3. wall distances for every fluid→solid link
+        // 3. wall distances for every fluid→solid link, and velocities for those to velocity faces
+        let inlet = inlet::Inlet::of(&setup);
         let links: Vec<(usize, [f32; QMAX], [[f32; 3]; QMAX])> = (0..n)
             .into_par_iter()
             .filter_map(|idx| {
@@ -501,12 +503,10 @@ impl Solver {
                 let mut uv = [[0f32; 3]; QMAX];
                 let mut any = false;
                 for i in 1..lat.q {
-                    let (nb, _) = resolve(dims, &faces, p, lat.c[i], -1);
+                    let (nb, mirrored) = resolve(dims, &faces, p, lat.c[i], -1);
                     if flags[nb] == VEL {
                         any = true;
-                        let a = g.center(p[0], p[1], p[2]);
-                        let m = [0, 1, 2].map(|k| a[k] - 0.5 * lat.c[i][k] as f64 * g.dx);
-                        uv[i] = (setup.velocity)(m).map(|v| v as f32);
+                        uv[i] = inlet.link(p, g.coords3(nb), mirrored, lat.c[i]).map(|v| v as f32);
                         continue;
                     }
                     if !is_solid(flags[nb]) {

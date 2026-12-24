@@ -1662,7 +1662,7 @@ force is about twice the measurement), so the panel pressures are for informatio
 | Equilibrium | Incompressible model of He & Luo (1997), so density acts only as pressure |
 | Curved walls | Linear interpolated bounce-back (Bouzidi et al. 2001), using exact wall distances from the geometry |
 | Forces | Momentum exchange on every wall link |
-| Inlet / outlet | Velocity faces by velocity bounce-back (moving-wall form, exact mass flux per link); pressure outlet by regularised non-equilibrium extrapolation (Latt et al. 2008) |
+| Inlet / outlet | Velocity faces by velocity bounce-back (moving-wall form, exact mass flux per link). Where the speed changes along the face, a link lets in what the two cells it joins carry on, so a wind over land keeps its profile; pressure outlet by regularised non-equilibrium extrapolation (Latt et al. 2008) |
 | Atmospheric wind | An inlet's wind profile (`boundary.wind`) is the log law above the ground, on the inlet faces and in the starting field; the inlet's speed is the wind at its reference height. No turbulence comes in with it |
 | Other faces | Periodic, symmetry (free-slip mirror), no-slip wall; optional sponge layer that absorbs pressure waves (on by default in `tunnel`) |
 | Physics zones | [Trees, porous media, fans and propeller disks](models/lattice-zones.md) as forces in the cells they cover (Guo, Zheng & Shi 2002), with resistances solved for in the step (Guo & Zhao 2002) |

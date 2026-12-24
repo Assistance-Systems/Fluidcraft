@@ -129,6 +129,11 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   and a strip along an edge could count as the side round the corner: on a coarse mesh the area of a roof was up to 11 %
   off, and the force on it with it. The same box from an STL file, which is one surface, had its edges all along, and
   the two now get the same mesh. Forces on such parts change a little.
+- **A wind over land keeps its speed through the inlet of the lattice Boltzmann solver.** The air of the lowest cells lost
+  up to 40 % of its speed on the first few cells down the tunnel, so the wind on a low building was too weak. That solver
+  takes a rough ground as a mirror, and across the mirror the inlet let in the speed on the ground itself, which is none.
+  Now what comes in at an inlet is what the lattice carries on, also where the speed changes along it. The lowest cells
+  keep their speed within 2 %, and a flow that comes in at one speed is the same as before.
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
