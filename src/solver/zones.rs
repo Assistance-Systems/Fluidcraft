@@ -148,6 +148,8 @@ pub struct ForceZone {
     pub name: String,
     pub shape: ZoneShape,
     pub action: Action,
+    /// Measure the flow through it as well ([`ZoneLoad::inflow`]).
+    pub through: bool,
 }
 
 /// [`Act`] as the step takes it: 16 floats, the same on the GPU (`zones.wgsl`).
@@ -179,6 +181,11 @@ impl Law {
 
     fn act(&self) -> Act {
         Act { push: self.push.map(|v| v as f64), linear: self.linear.map(|v| v as f64), quadratic: self.quadratic.map(|v| v as f64) }
+    }
+
+    /// Whether it does anything to the fluid.
+    fn acts(&self) -> bool {
+        self.push.iter().chain(&self.linear).chain(&self.quadratic).any(|&v| v != 0.0)
     }
 
     /// `D + E s`.
@@ -293,6 +300,13 @@ pub(crate) struct ZoneCell {
     pub(crate) share: f32,
 }
 
+/// The part of a zone's surface in one cell that faces one way, as an area into the zone (cells²).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Opening {
+    pub(crate) cell: u32,
+    pub(crate) area: [f32; 3],
+}
+
 /// The law of cells that take the same part of a disk's load.
 struct Part {
     law: u32,
@@ -307,6 +321,9 @@ pub(crate) struct ZoneTable {
     pub(crate) zones: Arc<Vec<ForceZone>>,
     /// The grid's level: 0 the coarsest, each further one twice as fine.
     level: u32,
+    /// Where all the fluid begins and ends ([`Solver::room`] of the coarsest grid): a disk's load
+    /// goes to its cells in there, on whichever level they are.
+    pub(crate) room: (V3, V3),
     /// How hard each zone's disk pushes now (nothing for the other zones).
     loads: Vec<Load>,
     /// Per zone, the laws a disk's load sets.
@@ -319,6 +336,8 @@ pub(crate) struct ZoneTable {
     pub(crate) laws: Vec<Law>,
     /// Per zone, its cells.
     pub(crate) cells: Vec<Vec<ZoneCell>>,
+    /// Per zone, its surface when the flow through it is measured.
+    pub(crate) openings: Vec<Vec<Opening>>,
 }
 
 /// What a zone does to the flow, summed over its cells (lattice units).
@@ -331,6 +350,11 @@ pub struct ZoneLoad {
     pub speed: f64,
     /// The fluid's volume in the zone, cells.
     pub volume: f64,
+    /// ∫ f·u dV: the power the zone gives the fluid (what it takes is below zero), cells⁵ per step³.
+    pub power: f64,
+    /// The flow into the zone through its surface, cells³ per step, for a zone measured for it
+    /// ([`ForceZone::through`]).
+    pub inflow: f64,
 }
 
 impl ZoneLoad {
@@ -341,13 +365,23 @@ impl ZoneLoad {
         }
         self.speed += o.speed;
         self.volume += o.volume;
+        self.power += o.power;
+        self.inflow += o.inflow;
     }
 
     /// The load of a zone's part on a grid `levels` times refined, in the units of the coarsest.
     pub(crate) fn from_finer(&self, levels: u32) -> ZoneLoad {
-        // forces go with cells⁴/step², volumes with cells³
+        // forces go with cells⁴/step², volumes with cells³; power with cells⁵/step³ and flows with
+        // cells³/step, as forces do
         let (f, v) = (0.25f64.powi(levels as i32), 0.125f64.powi(levels as i32));
-        ZoneLoad { force: self.force.map(|x| x * f), velocity: self.velocity.map(|x| x * v), speed: self.speed * v, volume: self.volume * v }
+        ZoneLoad {
+            force: self.force.map(|x| x * f),
+            velocity: self.velocity.map(|x| x * v),
+            speed: self.speed * v,
+            volume: self.volume * v,
+            power: self.power * f,
+            inflow: self.inflow * f,
+        }
     }
 
     /// The mean velocity in the zone.
@@ -373,9 +407,10 @@ struct Cut {
 }
 
 impl ZoneTable {
-    /// Lay `zones` out on the fluid cells of `g`, a grid `level` times refined. `loads` are how
-    /// hard the disks push, when it is no longer what they started with.
-    pub(crate) fn new(g: &Grid, flags: &[u8], zones: Arc<Vec<ForceZone>>, level: u32, loads: Option<&[Load]>) -> ZoneTable {
+    /// Lay `zones` out on the fluid cells of `g`, a grid `level` times refined of a coarsest one whose
+    /// fluid fills `room`. `loads` are how hard the disks push, when it is no longer what they
+    /// started with.
+    pub(crate) fn new(g: &Grid, flags: &[u8], zones: Arc<Vec<ForceZone>>, level: u32, room: (V3, V3), loads: Option<&[Load]>) -> ZoneTable {
         if zones.is_empty() {
             return ZoneTable::default();
         }
@@ -390,11 +425,11 @@ impl ZoneTable {
             let i = g.idx(c[0] as usize, c[1] as usize, c[2] as usize);
             matches!(flags[i], FLUID | GHOST).then_some(i)
         };
-        let mut t = ZoneTable { level, of: vec![0; g.n()], ..Default::default() };
+        let mut t = ZoneTable { level, room, of: vec![0; g.n()], ..Default::default() };
         // cells in more than one zone, and the laws there
         let mut over: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
         for z in zones.iter() {
-            let cuts = z.cut(g);
+            let cuts = z.cut(g, room);
             let mut known: HashMap<Vec<u64>, u32> = HashMap::new();
             let mut parts = vec![];
             let mut list = Vec::with_capacity(cuts.len());
@@ -431,7 +466,9 @@ impl ZoneTable {
                     k.load
                 }
             };
-            for &(i, law, _) in &list {
+            // (a zone that only measures the flow leaves the step as it is)
+            let acts = |law: u32| matches!(z.action, Action::Disk(_)) || t.laws[law as usize].acts();
+            for &(i, law, _) in list.iter().filter(|c| acts(c.1)) {
                 if let Some(v) = over.get_mut(&i) {
                     v.push(law);
                 } else if t.of[i] != 0 {
@@ -443,6 +480,7 @@ impl ZoneTable {
             t.cells.push(list.into_iter().map(|(i, law, share)| ZoneCell { cell: i as u32, law, share: share as f32 }).collect());
             t.parts.push(parts);
             t.loads.push(load);
+            t.openings.push(if z.through { z.openings(g, room, fluid) } else { vec![] });
         }
         let mut known: HashMap<Vec<u32>, u32> = HashMap::new();
         for (i, laws) in over {
@@ -506,7 +544,8 @@ impl ZoneTable {
         const CHUNK: usize = 4096;
         self.cells
             .iter()
-            .map(|list| {
+            .zip(&self.openings)
+            .map(|(list, openings)| {
                 // in fixed chunks added in order: the same sum however the threads run
                 let parts: Vec<ZoneLoad> = list
                     .par_chunks(CHUNK)
@@ -516,13 +555,21 @@ impl ZoneTable {
                             let (rho, u) = state(c.cell as usize);
                             let share = c.share as f64;
                             let f = self.laws[c.law as usize].force(u);
-                            l.add(&ZoneLoad { force: f.map(|x| rho * x), velocity: u.map(|x| x * share), speed: share * dot(u, u).sqrt(), volume: share });
+                            l.add(&ZoneLoad {
+                                force: f.map(|x| rho * x),
+                                velocity: u.map(|x| x * share),
+                                speed: share * dot(u, u).sqrt(),
+                                volume: share,
+                                power: rho * dot(f, u),
+                                inflow: 0.0,
+                            });
                         }
                         l
                     })
                     .collect();
                 let mut sum = ZoneLoad::default();
                 parts.iter().for_each(|p| sum.add(p));
+                sum.inflow = openings.iter().filter(|o| counted(o.cell as usize)).map(|o| dot(state(o.cell as usize).1, o.area.map(f64::from)).max(0.0)).sum();
                 sum
             })
             .collect()
@@ -537,19 +584,21 @@ fn axis_of(s: &ZoneShape) -> (V3, V3) {
     }
 }
 
+/// Where the cells of `g` begin and end, m.
+pub(crate) fn ends(g: &Grid) -> (V3, V3) {
+    let d = g.dims();
+    (g.origin.map(|x| x - 0.5 * g.dx), std::array::from_fn(|a| g.origin[a] + (d[a] as f64 - 0.5) * g.dx))
+}
+
 impl ForceZone {
-    /// The cells of `g` the zone covers, and for a disk also the cells it would cover were the
-    /// grid larger: its load is spread over all of them.
-    fn cut(&self, g: &Grid) -> Vec<Cut> {
+    /// The cells of `g` the zone covers, and for a disk also the cells it would cover did the grid
+    /// fill all of `room`: its load is spread over all of them.
+    fn cut(&self, g: &Grid, room: (V3, V3)) -> Vec<Cut> {
         let (lo, hi) = self.shape.bounds();
-        let d = g.dims();
-        let disk = matches!(self.action, Action::Disk(_));
-        let mut first: [i64; 3] = std::array::from_fn(|a| ((lo[a] - g.origin[a]) / g.dx - 0.5).floor() as i64);
-        let mut last: [i64; 3] = std::array::from_fn(|a| ((hi[a] - g.origin[a]) / g.dx + 0.5).ceil() as i64);
-        if !disk {
-            first = first.map(|v| v.max(0));
-            last = std::array::from_fn(|a| last[a].min(d[a] as i64 - 1));
-        }
+        let (from, to) = if matches!(self.action, Action::Disk(_)) { room } else { ends(g) };
+        // (cells whose centres lie in there)
+        let first: [i64; 3] = std::array::from_fn(|a| (((lo[a] - g.origin[a]) / g.dx - 0.5).floor() as i64).max(((from[a] - g.origin[a]) / g.dx).ceil() as i64));
+        let last: [i64; 3] = std::array::from_fn(|a| (((hi[a] - g.origin[a]) / g.dx + 0.5).ceil() as i64).min(((to[a] - g.origin[a]) / g.dx).floor() as i64));
         if (0..3).any(|a| last[a] < first[a]) {
             return vec![];
         }
@@ -559,6 +608,22 @@ impl ForceZone {
         let n = if thin { 8 } else { 4 };
         let row = |y: i64, z: i64| (first[0]..=last[0]).filter_map(move |x| self.cut_cell(g, [x, y, z], n));
         (first[2]..=last[2]).into_par_iter().flat_map_iter(|z| (first[1]..=last[1]).flat_map(move |y| row(y, z)).collect::<Vec<_>>()).collect()
+    }
+
+    /// The surface on `g` of what `room` holds of the zone, cell by cell, where `fluid` gives the
+    /// place of a cell that is fluid. In one cell the sides of a thin zone face opposite ways, and
+    /// each has an entry.
+    fn openings(&self, g: &Grid, room: (V3, V3), fluid: impl Fn([i64; 3]) -> Option<usize>) -> Vec<Opening> {
+        let mut sum: BTreeMap<(usize, [i8; 3]), V3> = BTreeMap::new();
+        for (p, into) in self.shape.surface(g.dx, room, ends(g)) {
+            // the flow just inside: where the surface lies between two cells, that of the zone's
+            let step = 0.01 * g.dx / dot(into, into).sqrt();
+            let Some(i) = fluid(std::array::from_fn(|a| ((p[a] + step * into[a] - g.origin[a]) / g.dx).round() as i64)) else { continue };
+            let way = into.map(|x| if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 });
+            let area = sum.entry((i, way)).or_default();
+            (0..3).for_each(|a| area[a] += into[a] / (g.dx * g.dx));
+        }
+        sum.into_iter().map(|((i, _), area)| Opening { cell: i as u32, area: area.map(|x| x as f32) }).collect()
     }
 
     /// Cell `cell` of `g` as the zone covers it, None when it does not.
@@ -677,7 +742,7 @@ mod tests {
     }
 
     fn zone(shape: ZoneShape, action: Action) -> ForceZone {
-        ForceZone { name: "Zone".into(), shape, action }
+        ForceZone { name: "Zone".into(), shape, action, through: true }
     }
 
     fn holds(a: Act) -> Action {
@@ -697,7 +762,7 @@ mod tests {
         ];
         for (shape, limit) in shapes {
             let volume = shape.volume();
-            let t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(vec![zone(shape, holds(Act::even(0.1, 0.0)))]), 0, None);
+            let t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(vec![zone(shape, holds(Act::even(0.1, 0.0)))]), 0, ends(&g), None);
             let sum: f64 = t.cells[0].iter().map(|c| c.share as f64).sum();
             let got = sum * g.dx.powi(3);
             assert!((got / volume - 1.0).abs() < limit, "{:?}: {got}, not {volume}", t.zones[0].shape);
@@ -740,7 +805,7 @@ mod tests {
             let k = (1usize << level) as f64;
             let n = 28 << level;
             let g = Grid::new([n; 3], [-1.4 + 0.05 / k; 3], 0.1 / k);
-            let mut t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(vec![disk(load)]), level, None);
+            let mut t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(vec![disk(load)]), level, ends(&g), None);
             let (f, m) = push_of(&t, &g, centre);
             let (thrust, torque) = (load.thrust * 4f64.powi(level as i32), load.torque * 8f64.powi(level as i32));
             assert!((dot(f, axis) / thrust - 1.0).abs() < 1e-5, "level {level}: {f:?} for {thrust}");
@@ -755,10 +820,49 @@ mod tests {
         }
         // on a finer grid that holds only half of the disk, its cells push with half of the thrust
         let g = Grid::new([28, 56, 56], [centre[0] + 0.025, -1.375, -1.375], 0.05);
-        let t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(vec![disk(load)]), 1, None);
-        let (f, _) = push_of(&t, &g, centre);
-        let all = dot(f, axis) / (4.0 * load.thrust);
+        let half = |room| {
+            let t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(vec![disk(load)]), 1, room, None);
+            dot(push_of(&t, &g, centre).0, axis) / (4.0 * load.thrust)
+        };
+        let all = half(([-2.0; 3], [2.0; 3]));
         assert!((all - 0.5).abs() < 0.03, "{all} of the thrust on half of the disk");
+        // and with all of it when there is no more of the tunnel than that
+        let all = half(ends(&g));
+        assert!((all - 1.0).abs() < 1e-5, "{all} of the thrust on what the tunnel holds of the disk");
+    }
+
+    /// A zone in the wrong unit, a thousand times as large as the tunnel, takes no more time than the tunnel's cells.
+    #[test]
+    fn a_vast_zone_is_cut_where_the_grid_ends() {
+        let g = Grid::new([12; 3], [0.5; 3], 1.0);
+        let all = |k: usize| -> (V3, V3) { (std::array::from_fn(|a| if a == k { 3.0 } else { -1e9 }), [1e9; 3]) };
+        let (min, max) = all(0);
+        let load = Load { thrust: 1.0, ..Default::default() };
+        let axis = [1.0, 0.0, 0.0];
+        let vast = |r: f64| ZoneShape::Cylinder { centre: [6.0; 3], axis, radius: r, length: 2.0 };
+        let zones = vec![
+            zone(ZoneShape::Box { min, max }, holds(Act::even(0.1, 0.0))),
+            zone(vast(1e9), Action::Disk(Disk { hub: 0.0, shape: Box::new(|_| (1.0, 0.0)), load })),
+            zone(ZoneShape::Sphere { centre: [6.0; 3], radius: 1e9 }, holds(Act::even(0.1, 0.0))),
+        ];
+        let t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(zones), 0, ends(&g), None);
+        let l = t.act_on(|_| true, |_| (1.0, [0.05, 0.0, 0.0]));
+        assert!((l[0].volume - 9.0 * 144.0).abs() < 1e-6 && (l[1].volume - 288.0).abs() < 1e-3, "{l:?}");
+        // the stream comes in through what the tunnel holds of the zone's sides
+        assert!((l[0].inflow / (0.05 * 144.0) - 1.0).abs() < 1e-5 && (l[1].force[0] - 1.0).abs() < 1e-5, "{l:?}");
+        assert!((l[0].power / (-0.1 * 0.05 * 0.05 * l[0].volume) - 1.0).abs() < 1e-5, "{l:?}");
+        // and into one that reaches out of it on every side where the tunnel begins
+        assert!((l[2].volume - 1728.0).abs() < 1e-6 && (l[2].inflow / (0.05 * 144.0) - 1.0).abs() < 1e-5, "{l:?}");
+    }
+
+    #[test]
+    fn a_zone_that_only_measures_leaves_the_step_alone() {
+        let g = Grid::new([8; 3], [0.5; 3], 1.0);
+        let shape = ZoneShape::Box { min: [2.0; 3], max: [5.0; 3] };
+        let t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(vec![zone(shape, holds(Act::default()))]), 0, ends(&g), None);
+        assert!(t.of.iter().all(|&k| k == 0) && t.at(g.idx(3, 3, 3)).is_none());
+        let l = t.act_on(|_| true, |_| (1.0, [0.03, 0.04, 0.0]))[0];
+        assert!((l.mean_speed() - 0.05).abs() < 1e-9 && l.volume == 27.0 && l.force == [0.0; 3], "{l:?}");
     }
 
     #[test]
@@ -769,7 +873,7 @@ mod tests {
         let zones = vec![zone(slab(1.0, 6.0), holds(Act::even(0.1, 0.0))), zone(slab(4.0, 9.0), holds(Act::even(0.0, 2.0))), zone(slab(5.0, 7.0), holds(push))];
         let mut flags = vec![FLUID; g.n()];
         flags[g.idx(5, 0, 0)] = crate::solver::BODY;
-        let t = ZoneTable::new(&g, &flags, Arc::new(zones), 0, None);
+        let t = ZoneTable::new(&g, &flags, Arc::new(zones), 0, ends(&g), None);
         let u = [0.05, 0.02, 0.0];
         let speed = dot(u, u).sqrt();
         for x in 0..10 {

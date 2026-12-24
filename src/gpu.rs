@@ -1011,7 +1011,7 @@ mod tests {
                     });
                     if zones {
                         let shape = fluidcraft_case::setup::ZoneShape::Box { min: [0.0; 3], max: [2.0; 3] };
-                        s.set_zones(vec![ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(|_| Act::even(0.1, 1.0))) }]);
+                        s.set_zones(vec![ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(|_| Act::even(0.1, 1.0))), through: true }]);
                     }
                     let what = format!("{collision:?}, {precision:?}, zones {zones}");
                     let step = shader_source(&s, true);

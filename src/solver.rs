@@ -625,17 +625,25 @@ impl Solver {
         }
     }
 
+    /// Where the fluid begins and ends, m: the grid without the layers of its outer faces.
+    pub(crate) fn room(&self) -> (V3, V3) {
+        let (lo, hi) = zones::ends(&self.grid);
+        let layer = |a: usize, side: usize| if self.faces[a][side].is_layer() { self.grid.dx } else { 0.0 };
+        (std::array::from_fn(|a| lo[a] + layer(a, 0)), std::array::from_fn(|a| hi[a] - layer(a, 1)))
+    }
+
     /// Let `zones` act on the fluid from now on, in place of those that did. Their laws and loads
-    /// are in the lattice units of a grid `level` times coarser than this one (0: this one's), and
-    /// `loads` are how hard their disks push, when it is no longer what they started with.
-    pub(crate) fn lay_zones(&mut self, zones: std::sync::Arc<Vec<ForceZone>>, level: u32, loads: Option<&[Load]>) {
-        self.zones = ZoneTable::new(&self.grid, &self.flags, zones, level, loads);
+    /// are in the lattice units of a grid `level` times coarser than this one (0: this one's), whose
+    /// fluid fills `room`, and `loads` are how hard their disks push, when it is no longer what they
+    /// started with.
+    pub(crate) fn lay_zones(&mut self, zones: std::sync::Arc<Vec<ForceZone>>, level: u32, room: (V3, V3), loads: Option<&[Load]>) {
+        self.zones = ZoneTable::new(&self.grid, &self.flags, zones, level, room, loads);
     }
 
     /// Let `zones` act on the fluid from now on (their laws in this grid's lattice units), in
     /// place of those that did.
     pub fn set_zones(&mut self, zones: Vec<ForceZone>) {
-        self.lay_zones(std::sync::Arc::new(zones), 0, None);
+        self.lay_zones(std::sync::Arc::new(zones), 0, self.room(), None);
     }
 
     /// What each zone does to the flow now, over the cells `counted` says yes to.

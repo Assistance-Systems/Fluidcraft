@@ -6,11 +6,15 @@
 // per cell: 0 where nothing acts, else the place of its law in `laws` + 1
 @group(0) @binding(14) var<storage, read> zone_of: array<u32>;
 @group(0) @binding(15) var<storage, read> laws: array<array<f32, 16>>;
-// `zone_sums`: per cell of a zone the cell, the zone's own law there and the cell's share in it, each zone
-// filled up to whole workgroups with cells that have no share
+// `zone_sums`: per cell of a zone the cell, the zone's own law there and the cell's share in it; and per
+// piece of a surface the flow goes in through the cell, marked, and the piece's area into the zone. Each
+// list is filled up to whole workgroups with cells that have no share.
 @group(0) @binding(16) var<storage, read> zone_cells: array<vec4<u32>>;
-// per workgroup: the force on the fluid, and ∫ u dV with ∫ |u| dV
+// per workgroup of cells: the force on the fluid and its power, and ∫ u dV with ∫ |u| dV; of pieces: the
+// flow into the zone
 @group(0) @binding(17) var<storage, read_write> zone_sum: array<vec4<f32>>;
+
+const PIECE: u32 = 0x80000000u;
 
 // the velocity the fluid leaves cell idx with that came in with v
 fn leaving(idx: u32, v: vec3<real>) -> vec3<real> {
@@ -66,12 +70,14 @@ fn zone_sums(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
     var m = vec4<f32>(0.0);
     if (k < arrayLength(&zone_cells)) {
         let c = zone_cells[k];
+        let idx = c.x & ~PIECE;
+        let piece = c.x != idx;
         let share = bitcast<f32>(c.z);
-        if (share > 0.0) {
+        if (piece || share > 0.0) {
             var drho: real = 0.0;
             var v = vec3<real>(0.0);
             for (var i = 0u; i < Q; i++) {
-                let a = src[at(c.x, i)];
+                let a = src[at(idx, i)];
                 drho += a;
                 v += vec3<real>(real(CX[i]), real(CY[i]), real(CZ[i])) * a;
             }
@@ -80,9 +86,14 @@ fn zone_sums(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_ind
                 rho = 1.0 + drho;
                 v = v / rho;
             }
-            let u = shown(c.x, v);
-            f = vec4<f32>(vec3<f32>(rho * law_force(law_of(laws[c.y]), u)), 0.0);
-            m = share * vec4<f32>(vec3<f32>(u), f32(sqrt(dot(u, u))));
+            let u = shown(idx, v);
+            if (piece) {
+                f.x = max(dot(vec3<f32>(u), bitcast<vec3<f32>>(c.yzw)), 0.0);
+            } else {
+                let push = rho * law_force(law_of(laws[c.y]), u);
+                f = vec4<f32>(vec3<f32>(push), f32(dot(push, u)));
+                m = share * vec4<f32>(vec3<f32>(u), f32(sqrt(dot(u, u))));
+            }
         }
     }
     zf[li] = f;

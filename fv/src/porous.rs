@@ -38,6 +38,7 @@ use crate::sources::{MomentumSource, SourceContext};
 use crate::FvMesh;
 use fluidcraft_case::porous::{self as formula, ScreenModel};
 use fluidcraft_case::setup::{BoundaryKind, Region, ZoneShape};
+pub use fluidcraft_case::zones::report_lines;
 use fluidcraft_case::zones::{Net, PhysicsZone, Porous};
 
 type V3 = [f64; 3];
@@ -425,46 +426,6 @@ impl MomentumSource for NetSource {
         v.push(("net solidity".into(), self.sn, ""));
         v.push(("cells across the net layer".into(), self.layer.cells_across, ""));
         v
-    }
-}
-
-/// The figures the sources of a run report ([`crate::simple::Simple::source_report`]), one
-/// line per source, in SI units: the kinematic ones (per unit density) times the fluid's
-/// density `rho` (m²/s² → Pa, m⁴/s² → N, m⁵/s² → N·m).
-pub fn report_lines(report: &[(String, String, f64, &'static str)], rho: f64) -> Vec<String> {
-    let mut lines: Vec<(String, Vec<String>)> = vec![];
-    for (source, label, value, unit) in report {
-        let (v, u) = match *unit {
-            "m²/s²" => (value * rho, "Pa"),
-            "m⁴/s²" => (value * rho, "N"),
-            "m⁵/s²" => (value * rho, "N·m"),
-            u => (*value, u),
-        };
-        let item = if u.is_empty() {
-            format!("{label} {}", sig4(v))
-        } else if u == "%" {
-            format!("{label} {:.1} %", v)
-        } else {
-            format!("{label} {} {u}", sig4(v))
-        };
-        match lines.iter_mut().find(|l| l.0 == *source) {
-            Some(l) => l.1.push(item),
-            None => lines.push((source.clone(), vec![item])),
-        }
-    }
-    lines.into_iter().map(|(s, items)| format!("Zone {s}: {}", items.join(", "))).collect()
-}
-
-/// `x` to four significant digits.
-fn sig4(x: f64) -> String {
-    if x == 0.0 || !x.is_finite() {
-        return format!("{x}");
-    }
-    let digits = (3 - x.abs().log10().floor() as i32).max(0) as usize;
-    if x.abs() >= 1e6 || x.abs() < 1e-3 {
-        format!("{x:.3e}")
-    } else {
-        format!("{x:.digits$}")
     }
 }
 

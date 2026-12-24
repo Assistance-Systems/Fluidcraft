@@ -344,7 +344,7 @@ impl Refined {
         let od = og.dims();
         let off: [i64; 3] = std::array::from_fn(|k| ((g.origin[k] - og.origin[k]) / g.dx).round() as i64);
         // the same zones on the new cells, their disks pushing as they do now
-        s.lay_zones(old.zones.zones.clone(), l as u32, Some(old.zones.loads()));
+        s.lay_zones(old.zones.zones.clone(), l as u32, old.zones.room, Some(old.zones.loads()));
         let (lat, relax, q) = (s.lat, s.relax, s.lat.q);
         let (flags, zones) = (&s.flags, &s.zones);
         s.src.fill_cells(q, |idx, cell| {

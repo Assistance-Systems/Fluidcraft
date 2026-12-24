@@ -21,9 +21,20 @@ pub(crate) struct ZoneGpu {
     staging: Vec<wgpu::Buffer>,
     /// per slot: the map request of a chunk not yet read
     mapped: Vec<Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>>,
-    /// per zone: how many workgroups sum it up, and the fluid's volume in it (cells)
-    parts: Vec<(usize, f64)>,
+    parts: Vec<Part>,
 }
+
+/// How one zone is summed up.
+struct Part {
+    /// The workgroups over its cells, and those over its surface after them.
+    cells: usize,
+    openings: usize,
+    /// The fluid's volume in it, cells.
+    volume: f64,
+}
+
+/// Marks the cell of a piece of a zone's surface (`zones.wgsl`).
+const PIECE: u32 = 1 << 31;
 
 /// What the zone shaders add to the kernel of a run in which something acts on the fluid, and the functions
 /// that do nothing in their place in any other.
@@ -71,18 +82,24 @@ impl ZoneGpu {
                 limits.max_storage_buffers_per_shader_stage
             ));
         }
-        // each zone's cells, filled up to whole workgroups
+        // each zone's cells and the pieces of its surface, each filled up to whole workgroups
         let mut list: Vec<[u32; 4]> = vec![];
+        let fill = |list: &mut Vec<[u32; 4]>| {
+            list.resize(list.len().next_multiple_of(WG as usize), [0; 4]);
+            list.len() / WG as usize
+        };
         let mut parts = vec![];
-        for cells in &t.cells {
-            let first = list.len();
+        for (cells, openings) in t.cells.iter().zip(&t.openings) {
+            let first = fill(&mut list);
             let mut volume = 0.0;
             for c in cells.iter().filter(|c| counted(c.cell as usize)) {
                 list.push([c.cell, c.law, c.share.to_bits(), 0]);
                 volume += c.share as f64;
             }
-            list.resize(list.len().next_multiple_of(WG as usize), [0; 4]);
-            parts.push(((list.len() - first) / WG as usize, volume));
+            let middle = fill(&mut list);
+            list.extend(openings.iter().filter(|o| counted(o.cell as usize)).map(|o| [o.cell | PIECE, o.area[0].to_bits(), o.area[1].to_bits(), o.area[2].to_bits()]));
+            let last = fill(&mut list);
+            parts.push(Part { cells: middle - first, openings: last - middle, volume });
         }
         let cap = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
         let bytes = 16 * list.len() as u64;
@@ -133,7 +150,7 @@ impl ZoneGpu {
     /// At the end of a chunk: sum up what each zone does to the flow in the populations of buffer `cur`, and copy
     /// the sums to the read-back buffer of the chunk's `slot`.
     pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder, cur: usize, slot: usize) {
-        let groups: usize = self.parts.iter().map(|p| p.0).sum();
+        let groups: usize = self.parts.iter().map(|p| p.cells + p.openings).sum();
         if groups == 0 {
             return;
         }
@@ -164,15 +181,17 @@ impl ZoneGpu {
         {
             let view = self.staging[slot].slice(..).get_mapped_range().expect("mapped range");
             let mut rows = bytemuck::cast_slice::<u8, [f32; 8]>(&view).iter();
-            for &(groups, volume) in &self.parts {
-                let mut l = ZoneLoad { volume, ..Default::default() };
-                for r in rows.by_ref().take(groups) {
+            for p in &self.parts {
+                let mut l = ZoneLoad { volume: p.volume, ..Default::default() };
+                for r in rows.by_ref().take(p.cells) {
                     for a in 0..3 {
                         l.force[a] += r[a] as f64;
                         l.velocity[a] += r[4 + a] as f64;
                     }
+                    l.power += r[3] as f64;
                     l.speed += r[7] as f64;
                 }
+                l.inflow = rows.by_ref().take(p.openings).map(|r| r[0] as f64).sum();
                 out.push(l);
             }
         }

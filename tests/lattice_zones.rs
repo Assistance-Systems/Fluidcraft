@@ -29,7 +29,7 @@ fn setup(dims: [usize; 3], faces: [[Face; 2]; 3], nu: f64, (collision, smagorins
 
 /// A box in which `act` acts everywhere.
 fn block(min: V3, max: V3, act: Act) -> ForceZone {
-    ForceZone { name: "Zone".into(), shape: ZoneShape::Box { min, max }, action: Action::Law(Box::new(move |_| act)) }
+    ForceZone { name: "Zone".into(), shape: ZoneShape::Box { min, max }, action: Action::Law(Box::new(move |_| act)), through: true }
 }
 
 const ALL: ([f64; 3], [f64; 3]) = ([-1e3; 3], [1e3; 3]);
@@ -162,6 +162,31 @@ fn a_filter_takes_its_pressure_drop() {
             assert!((z.force[0] / -lost - 1.0).abs() < 1e-4, "{collision:?} {from}..{to}: force {:?} for a loss of {lost:.4e}", z.force);
             assert!((z.volume - (to - from)).abs() < 1e-6, "{}", z.volume);
             assert!((z.mean_speed() / through - 1.0).abs() < limit);
+            // and the power it takes over the flow into it is the pressure drop
+            assert!((z.inflow / through - 1.0).abs() < limit && (-z.power / z.inflow / want - 1.0).abs() < limit, "{collision:?} {from}..{to}: {z:?}");
+        }
+    }
+}
+
+/// The flow through a bed larger than the tunnel comes in where the tunnel begins.
+#[test]
+fn a_bed_that_fills_the_tunnel_has_the_tunnel_s_flow() {
+    // a layer of cells is the inlet and one the outlet; walls take one on either side, mirrors none. The
+    // corners between the inlet and a wall let in a sixth of a cell's flow less than the inlet's speed
+    // says, and the cumulant collision's fluid is up to a hundredth denser at the inlet than at the outlet
+    for (side, height, limit) in [(Face::Wall, 8.0, 0.06), (Face::Symmetry, 10.0, 0.01)] {
+        let faces = [[Face::Velocity, Face::Pressure], [side; 2], [Face::Periodic; 2]];
+        for collision in COLLISIONS {
+            let mut s = Solver::new(setup([24, 10, 3], faces, 0.05, collision, |_| [0.02, 0.0, 0.0]));
+            s.set_zones(vec![block(ALL.0, ALL.1, Act::even(2e-3, 0.09))]);
+            for _ in 0..4000 {
+                s.step();
+            }
+            let z = s.zone_loads()[0];
+            assert!((z.volume - 22.0 * height * 3.0).abs() < 1e-6, "{side:?}: {}", z.volume);
+            assert!((z.inflow / (0.02 * height * 3.0) - 1.0).abs() < limit, "{side:?} {collision:?}: {z:?}");
+            // what comes in goes out through every slice
+            assert!((z.velocity[0] / 22.0 / z.inflow - 1.0).abs() < limit, "{side:?} {collision:?}: {z:?}");
         }
     }
 }
@@ -263,7 +288,7 @@ mod gpu {
         let axis = [0.8, 0.6, 0.0];
         let frame = [axis, [-0.6, 0.8, 0.0], [0.0, 0.0, 1.0]];
         let uneven = Act::along(frame, [2e-3, 0.2, 0.05], [0.1, 3.0, 0.7]);
-        let law = |shape, act: Act| ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(move |p: V3| Act { linear: act.linear.map(|d| d * (1.0 + 0.1 * p[1])), ..act })) };
+        let law = |shape, act: Act| ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(move |p: V3| Act { linear: act.linear.map(|d| d * (1.0 + 0.1 * p[1])), ..act })), through: true };
         let slab = |centre| ZoneShape::Cylinder { centre, axis, radius: 4.3, length: 1.7 };
         r.set_zones(vec![
             law(ZoneShape::Sphere { centre: [9.0, 9.0, 8.0], radius: 3.4 }, Act::even(0.0, 0.4)),
@@ -272,6 +297,7 @@ mod gpu {
                 name: "Disk".into(),
                 shape: slab([14.0, 8.0, 8.0]),
                 action: Action::Disk(Disk { hub: 0.8, shape: Box::new(|r| (r, 1.0)), load: Load { thrust: 0.05, per_speed: 0.1, torque: 0.03 } }),
+                through: true,
             },
         ]);
         r
@@ -284,7 +310,12 @@ mod gpu {
         let near = |a: &ZoneLoad, b: &ZoneLoad, limit: f64| {
             // against the force and the flow a zone of this size can have
             let (f, v) = (0.05, U * a.volume.max(1.0));
-            (0..3).all(|k| (a.force[k] - b.force[k]).abs() < limit * f && (a.velocity[k] - b.velocity[k]).abs() < limit * v) && (a.speed - b.speed).abs() < limit * v && (a.volume - b.volume).abs() < 1e-4 * v
+            (0..3).all(|k| (a.force[k] - b.force[k]).abs() < limit * f && (a.velocity[k] - b.velocity[k]).abs() < limit * v)
+                && (a.speed - b.speed).abs() < limit * v
+                && (a.volume - b.volume).abs() < 1e-4 * v
+                && (a.power - b.power).abs() < limit * f * U
+                && a.inflow > 0.5 * U
+                && (a.inflow - b.inflow).abs() < limit * v
         };
         for levels in 1..=3 {
             for collision in COLLISIONS {

@@ -253,9 +253,9 @@ impl LeafProfile {
     }
 
     /// The leaf area density at a height, a share of the zone's, over its mean over the height.
-    pub fn relative(&self) -> impl Fn(f64) -> f64 + '_ {
-        let mean = self.mean();
-        move |s| if mean > 0.0 { self.raw(s) / mean } else { 0.0 }
+    pub fn relative(&self) -> impl Fn(f64) -> f64 + Send + Sync + 'static {
+        let (own, mean) = (self.clone(), self.mean());
+        move |s| if mean > 0.0 { own.raw(s) / mean } else { 0.0 }
     }
 }
 
@@ -400,7 +400,7 @@ impl Vegetation {
 
     /// C_d a at any point of zone shape `shape`, 1/m, with `up` the direction the plants grow
     /// in; the height runs from the shape's lowest point to its highest.
-    pub fn resistance_in(&self, shape: &ZoneShape, up: [f64; 3]) -> impl Fn([f64; 3]) -> f64 + '_ {
+    pub fn resistance_in(&self, shape: &ZoneShape, up: [f64; 3]) -> impl Fn([f64; 3]) -> f64 + Send + Sync + 'static {
         let up = crate::setup::unit(up).unwrap_or([0.0, 0.0, 1.0]);
         let (lo, hi) = shape.extent(up);
         let (mean, relative) = (self.resistance(), self.leaves.relative());

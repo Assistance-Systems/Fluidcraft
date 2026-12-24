@@ -18,6 +18,11 @@ use crate::provenance::Provenance;
 use crate::setup::ZoneShape;
 use serde::{Deserialize, Serialize};
 
+mod figures;
+mod surface;
+pub use figures::{advance_speed, operating_point, radial_shape, report_lines, settled_point, too_close, DiskOnMesh, Figure, OperatingPoint};
+pub use surface::SurfacePiece;
+
 /// A volume of a region with a physics model of its own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -619,6 +624,9 @@ pub const CELLS_ALONG_RADIUS: f64 = 10.0;
 pub const CELLS_THROUGH_THICKNESS: f64 = 3.0;
 /// A disk or fan with fewer cells than this has its force in a handful of cells.
 pub const FEW_CELLS: usize = 20;
+/// A disk or fan whose cells (outside the hub) fill less than this share of its cylinder is
+/// partly outside the fluid (in a hull or a wall, or larger than the duct it sits in).
+pub const LEAST_FILLED: f64 = 0.5;
 /// An inlet or outlet closer than this many diameters to a propeller disk: about 3 % of the
 /// disk's induced speed is left two diameters upstream, and the slipstream has 98.5 % of its
 /// final speed two diameters downstream (a uniformly loaded disk's vortex cylinder, on the axis).

@@ -404,8 +404,9 @@ impl Refined {
     /// laws and loads are in the coarsest level's lattice units.
     pub fn set_zones(&mut self, zones: Vec<ForceZone>) {
         let zones = std::sync::Arc::new(zones);
+        let room = self.levels[0].solver.room();
         for (l, lv) in self.levels.iter_mut().enumerate() {
-            lv.solver.lay_zones(zones.clone(), l as u32, None);
+            lv.solver.lay_zones(zones.clone(), l as u32, room, None);
         }
         self.recouple_state();
     }
