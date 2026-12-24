@@ -85,7 +85,10 @@ a step. A slipstream, a fan's jet, or a filter across the whole tunnel can there
 to a tenth of the usual one. The report says so beside **Time step**, and the time the preflight gives counts
 it in.
 
-A zone costs next to nothing in itself: only the cells it covers do more work.
+A zone costs next to nothing in itself: only the cells it covers do more work. A tree or a fan beside a part
+changed the time of a step by less than the 5 % it varies anyway. With a tree over every cell of the tunnel a
+step took 75 % longer on the processor with the two-relaxation-time collision and 14 % longer with the
+cumulant one. On the graphics card (one in software) that too stayed within the 5 %.
 
 ## How many cells
 
