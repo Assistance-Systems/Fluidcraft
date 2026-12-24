@@ -762,6 +762,8 @@ cases set up for each and what they will compare.
   Williams–Hawkings, Curle), with spectra, third octaves and dB(A), and broadband source fields.
 * [Propeller disks and fans](models/propeller-disk.md): a propeller or fan as a body force in a
   disk-shaped zone (thrust and torque, open-water curve, fan curve), without meshing the blades.
+* [Trees, filters, fans and propellers in the lattice Boltzmann solver](models/lattice-zones.md): the
+  same zones in a run on the lattice, also on the graphics card, and how many cells they need.
 * [Cavitation](models/cavitation.md): a liquid boiling where its pressure falls below the vapour
   pressure (Schnerr–Sauer, Zwart, Kunz, Merkle) on the VOF solver, with the cavitation number.
 * [More fluids](models/multiphase-vof.md): three or more immiscible fluids on a free surface, each
@@ -1658,6 +1660,7 @@ force is about twice the measurement), so the panel pressures are for informatio
 | Inlet / outlet | Velocity faces by velocity bounce-back (moving-wall form, exact mass flux per link); pressure outlet by regularised non-equilibrium extrapolation (Latt et al. 2008) |
 | Atmospheric wind | An inlet's wind profile (`boundary.wind`) is the log law above the ground, on the inlet faces and in the starting field; the inlet's speed is the wind at its reference height. No turbulence comes in with it |
 | Other faces | Periodic, symmetry (free-slip mirror), no-slip wall; optional sponge layer that absorbs pressure waves (on by default in `tunnel`) |
+| Physics zones | [Trees, porous media, fans and propeller disks](models/lattice-zones.md) as forces in the cells they cover (Guo, Zheng & Shi 2002), with resistances solved for in the step (Guo & Zhao 2002) |
 | Geometry | Analytic shapes and STL meshes (binary or ASCII). Voxelised by winding number, so parts, bodies and shells that overlap make their union and a surface with [small faults](known-limits.md#importing-geometry-parts) still holds, with wall distances from exact segment–triangle intersection |
 | Output | Force history (CSV), PNG slices, legacy VTK for ParaView; photo-realistic pictures and videos through Blender (Studio: Tools > Render in Blender) |
 | Parallelism | Multithreaded on the CPU (rayon), or on the GPU with wgpu (`--features gpu`) |

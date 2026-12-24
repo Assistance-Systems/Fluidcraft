@@ -70,6 +70,15 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   (`bp.vegetation.*`) speaks up about too few cells, too little room around the trees, a solver or a turbulence
   model that leaves them out and numbers that do not fit a plant. The wind in a deep forest comes within 0.14 % of the exact solution
   (`fv-vegetation-canopy`). See [Trees and other vegetation in the wind](docs/models/vegetation.md).
+- **Trees, filters, fans and propellers in the lattice Boltzmann solver, on the graphics card too.** A lattice run
+  blew through a case's physics zones as if they were not there. Now plants and porous media hold its flow back,
+  and fans and propeller disks push it, with the settings, the curves and the figures at the end of the run that
+  the finite volumes have. A hedge or a filter thinner than a cell keeps all of its resistance, zones may lie
+  across grids of different spacing, and a saved run goes on with the push its fans had. A filter takes its
+  pressure drop within 0.001 % in an exact flow and 0.05 % in the tunnel, a fan runs on its curve within 0.5 %, and
+  the graphics card gives the processor's flow (`lbm-zones-media`, `lbm-zones-disks`). The case check says which
+  zones the lattice still leaves out: nets, rotating zones, actuator lines and propeller disks on blade elements.
+  See [Zones in the lattice Boltzmann solver](docs/models/lattice-zones.md).
 - **Physics zones in the 3D views.** The geometry scene draws the trees, fans, propellers, porous media and
   rotating frames in outline; click one to select it. Right-click a zone > **Show in scene** puts its shape,
   see-through, into a picture of the flow, and the scene editor lists the zones beside the derived parts.

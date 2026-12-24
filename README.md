@@ -32,7 +32,8 @@ the ones that do not match the published data yet.
 * **Two solvers.** New cases use finite-volume RANS with an automated mesh. The finite-volume
   solver supports steady and transient RANS with k-ω SST, Spalart–Allmaras, realizable k-ε and
   Wilcox k-ω, plus γ transition, VOF free surface, energy and buoyancy. The lattice Boltzmann
-  solver runs on the GPU or CPU with TRT and cumulant collision and local refinement.
+  solver runs on the GPU or CPU with TRT and cumulant collision and local refinement, and takes
+  trees, filters, fans and propeller disks in the flow.
 * **Around your parts or inside them.** The automated mesh fills the space around a car or a
   building, or the hollows of a pipe, a valve or a tank. Boundary values can be functions of
   position and time, solids that touch pass heat to each other, and trees and hedges can stand
@@ -100,7 +101,7 @@ See the [changelog](CHANGELOG.md) for CPU improvements, GPU support and the Wind
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 230 cases. Of these, 54 are
+**What has been checked.** The [catalogue](validation/README.md) lists 232 cases. Of these, 56 are
 verified against exact or manufactured solutions, 19 are validated against published data,
 26 are partial matches and 131 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
