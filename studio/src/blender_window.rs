@@ -11,6 +11,7 @@
 use eframe::egui::{self, Color32, RichText};
 use fluidcraft::case::{Case, SceneKind};
 use fluidcraft_api::blender::{export_case, find_blender, render, Rendered, Request, Stage, Steps};
+use fluidcraft_api::guard;
 use fluidcraft_post::blender::{Look, Quality};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -271,7 +272,7 @@ impl BlenderWindow {
         std::thread::Builder::new()
             .name("render in blender".into())
             .spawn(move || {
-                let r = (|| -> Result<Outcome, String> {
+                let r = guard::attempt(|| {
                     let w = export_case(&case, &output, &req, &mut |a, b| send(Msg::Progress(format!("Drawing time step {a} of {b}"), 0.1 * a as f32 / b as f32)))?;
                     if stop.load(Ordering::Relaxed) {
                         return Err("stopped".into());
@@ -289,7 +290,7 @@ impl BlenderWindow {
                         _ => None,
                     };
                     Ok(Outcome { folder: w.dir, rendered })
-                })();
+                });
                 send(Msg::Done(r));
             })
             .expect("render thread");

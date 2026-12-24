@@ -7,7 +7,7 @@
 //! the hydraulic diameter 4 V / A of the fluid, its volume V over the area A of its walls: the
 //! diameter of a round pipe, and twice the distance between two plates.
 //!
-//! * **Base size**: a sixteenth of it, from wall to wall.
+//! * **Base size**: a sixteenth of it, from wall to wall (an eighth at the Draft fidelity, half a sixteenth at Final).
 //! * **Gap refinement**: 8 cells across a passage narrower than that.
 //! * **Openings**: 8 cells across each, also where a small one opens into a wide space.
 //! * **Prism layers**: on the walls the flow sticks to, the first one sized from the friction in a
@@ -121,7 +121,7 @@ pub fn plan(fluid: &Fluid, base_size: f64, prism_layers: usize, controls: &AutoM
         volume: fluid.volume,
         throat: fluid.throat,
     };
-    plan_in(&parts, &Room { min, max, length: fluid.diameter, within: Some(&within) }, base_size, prism_layers, controls, flow)
+    Ok(plan_in(parts, &Room { min, max, length: fluid.diameter, within: Some(&within) }, base_size, prism_layers, controls, flow))
 }
 
 /// The hydraulic diameter of an opening (m): four times the area of the flat surface over the length
@@ -172,6 +172,12 @@ impl Within {
             return Cow::Borrowed(parts);
         }
         Cow::Owned(parts.iter().zip(&self.bounds).map(|(p, b)| if *b == Bound::Hidden { (p.0.clone(), vec![]) } else { p.clone() }).collect())
+    }
+
+    /// The cells of the base size `base` in the box `min` to `max`, m along each axis: a little larger
+    /// or smaller than that, since they fit the box ([`fit`]).
+    pub fn cell(&self, min: V3, max: V3, base: f64) -> V3 {
+        [0, 1, 2].map(|a| base * fit((max[a] - min[a]) / base).1)
     }
 
     /// Make `spec`, the octree of the sizes of a plan with the base size `base`, the one that fills

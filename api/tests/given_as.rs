@@ -138,6 +138,9 @@ fn what_cannot_follow_a_table_is_refused_with_the_reason() {
     let e = refused(&mut s, "boundary.table", t("Empty", "t", "U"));
     assert!(e.contains("no column") || e.contains("no rows"), "{e}");
     // not an inlet; a wall without a given temperature
+    let speed = json!({"table": {"name": "Ramp", "tiem": "t", "value": "U"}});
+    let e = refused(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Inlet", "kind": {"type": "inlet", "speed": speed, "direction": [1.0, 0.0, 0.0]}}));
+    assert!(e.contains("a value given as a table: unknown field `tiem` (did you mean `time`?)"), "{e}");
     let e = refused(&mut s, "boundary.table", json!({"region": "Tunnel", "name": "Outlet", "quantity": "speed", "table": table_of("Ramp", "t", "U")}));
     assert!(e.contains("not a velocity inlet"), "{e}");
     let e = refused(&mut s, "boundary.table", json!({"region": "Tunnel", "name": "Outlet", "quantity": "temperature", "table": table_of("Ramp", "t", "T")}));

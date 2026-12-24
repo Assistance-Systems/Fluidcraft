@@ -630,6 +630,10 @@ impl Simple {
                 let time = self.transient.as_ref().map(|t| (t.dt, scheme(t)));
                 let cont = vd.continuity_error(m, flux, time, s.spec.kind != ScalarKind::Temperature);
                 vd.add_terms(m, &mut a, &s.field, time, &cont);
+            } else if m.poor && self.transient.is_none() {
+                // the same for a constant density: in the thinnest cells of a poor mesh the pressure solve
+                // leaves about as much as flows through them, which took their air far below the coldest
+                a.diag.iter_mut().zip(ops::divergence(m, flux)).for_each(|(d, open)| *d -= open);
             }
             if let Some(src) = &s.spec.source {
                 let cc = m.mesh.cell_centres();

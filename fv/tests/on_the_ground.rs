@@ -1,12 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! A block on the ground of a wind tunnel, meshed as the case would be: at the foot of its walls the
 //! mesh keeps the points of its own lines, so the walls slope over the lowest cells and the wall
 //! layers on them end on the ground at a slant.
 
+use fluidcraft_case::roughness::WallRoughness;
 use fluidcraft_case::setup::{AutoMeshControls, Domain, MeshLength, Setup};
 use fluidcraft_case::solver::Solver;
 use fluidcraft_fv::auto_mesh::{generate, plan_with, Flow};
+use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
 use fluidcraft_fv::solver::FvSolver;
-use fluidcraft_mesh::PolyMesh;
+use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
+use fluidcraft_fv::FvMesh;
+use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::{PatchKind, PolyMesh};
 use serde_json::json;
 
 type V3 = [f64; 3];
@@ -79,4 +85,57 @@ fn the_ground_beside_a_block_sees_the_wind_of_its_own_cells() {
     // before, the wall law carried the speed to the face's normal, far outside the thin cell, and
     // saw 25 m/s
     assert!(seen < 1.05 * fastest, "the wall law sees {seen} m/s, the fastest cell has {fastest} m/s");
+}
+
+/// Wind along a wall that stands on the ground, 8 m/s. The wall has thin layers of cells on it, the
+/// first 1.5 mm thick, and they end on the ground, whose own cells are 0.2 m high.
+fn beside_a_wall(model: Model, roughness_length: Option<f64>) -> Simple {
+    let mesh = BlockMesh::new(BESIDE, [0.0; 3], [8.0, 1.2, 0.6])
+        .grading([1.0, 1.0, 125.0])
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "ground", PatchKind::Wall)
+        .side(3, "top", PatchKind::Symmetry)
+        .side(4, "wall", PatchKind::Wall)
+        .side(5, "open", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let bcs = [("inlet", FlowBc::inlet(|_| [8.0, 0.0, 0.0])), ("outlet", FlowBc::Outlet(0.0)), ("ground", FlowBc::Wall([0.0; 3])), ("wall", FlowBc::Wall([0.0; 3]))];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: AIR, alpha_u: 0.7, alpha_p: 0.3, ..Default::default() }).unwrap();
+    s.set_velocity(|_| [8.0, 0.0, 0.0]);
+    s.enable_turbulence(model, WallTreatment::AllYPlus, Inflow::from_intensity(8.0, 0.05, 10.0, AIR), &[]).unwrap();
+    let on = s.m.mesh.patches().iter().position(|p| p.name == "ground").unwrap();
+    let t = s.turbulence.as_mut().unwrap();
+    let rough: Vec<_> = roughness_length.map(|z0| (on, WallRoughness::roughness_length(z0))).into_iter().collect();
+    t.wall.set_roughness(&s.m, &t.y, &rough);
+    s
+}
+
+/// Its kinematic viscosity, m²/s.
+const AIR: f64 = 1.46e-5;
+/// Cells along the wall, up it and away from it.
+const BESIDE: [usize; 3] = [8, 6, 14];
+
+/// Before, the lowest cells of the layers took their turbulence from the ground's wall law, 0.1 m off, with the
+/// wall a few mm beside them, and had up to 740 times the viscosity of the cells above them.
+#[test]
+fn the_wall_layers_that_end_on_the_ground_keep_their_own_turbulence() {
+    let k_epsilon = [Model::StandardKEpsilon { kato_launder: false }, Model::RngKEpsilon { kato_launder: false }, Model::RealizableKEpsilon];
+    let k_omega = [Model::KOmegaSst, Model::KOmegaSstGamma, Model::KOmega, Model::Earsm, Model::SsgLrrRsm];
+    let models = [Model::SpalartAllmaras].into_iter().chain(k_epsilon).chain(k_omega);
+    for (model, rough) in models.flat_map(|m| [(m, None), (m, Some(0.05))]) {
+        let mut s = beside_a_wall(model, rough);
+        for _ in 0..40 {
+            s.iterate();
+        }
+        let nut = s.turbulence.as_ref().unwrap().nut();
+        // half way down the wall, the lowest cell of each layer over the one above it: the viscosity the flow feels
+        let at = |row: usize, layer: usize| BESIDE[0] / 2 + BESIDE[0] * (row + BESIDE[1] * layer);
+        let close = (0..BESIDE[2]).filter(|&l| s.m.mesh.cell_centres()[at(0, l)][2] < 0.025);
+        let ratio: Vec<f64> = close.map(|l| (AIR + nut[at(0, l)]) / (AIR + nut[at(1, l)])).collect();
+        println!("{}, roughness length {rough:?}: {ratio:.2?}", model.label());
+        // rough ground slows the wind in the lowest cells, so theirs may be far lower
+        let fine = if rough.is_some() { 0.0..5.0 } else { 0.5..2.5 };
+        assert!(ratio.len() == 6 && ratio.iter().all(|r| fine.contains(r)), "{model:?}, roughness length {rough:?}: {ratio:.2?}");
+    }
 }

@@ -4,6 +4,8 @@
 //! link does the surface cut it. The second answer gives the exact wall distance `q` used by the
 //! interpolated bounce-back, which is what makes curved walls accurate on a cartesian grid.
 
+use fluidcraft_mesh::search::SurfaceIndex;
+use fluidcraft_mesh::shells::Shells;
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -46,9 +48,11 @@ impl Grid {
     pub fn new(dims: [usize; 3], origin: V3, dx: f64) -> Self {
         Grid { nx: dims[0], ny: dims[1], nz: dims[2], origin, dx }
     }
+    /// How many cells; the most a number holds when it is more, so that a grid far too large can
+    /// be told from one that fits.
     #[inline]
     pub fn n(&self) -> usize {
-        self.nx * self.ny * self.nz
+        self.nx.saturating_mul(self.ny).saturating_mul(self.nz)
     }
     #[inline]
     pub fn dims(&self) -> [usize; 3] {
@@ -262,9 +266,10 @@ impl Shape for HalfSpace {
     }
 }
 
-/// Closed triangle mesh (e.g. from STL). Voxelised by ray parity, wall distances by exact
-/// segment/triangle intersection. Triangles marked as solids ([`TriMesh::with_solids`]) are
-/// voxelised by winding number instead, so solids that overlap make their union.
+/// Triangle mesh of one or more solids (e.g. from STL). Voxelised along grid lines, counting each
+/// crossing with the way its triangle faces, so solids that overlap make their union; a surface
+/// with holes is closed over them as well as its grid lines and its winding number can tell
+/// ([`fluidcraft_mesh::shells`]). Wall distances by exact segment/triangle intersection.
 pub struct TriMesh {
     pub tris: Vec<[V3; 3]>,
     lo: V3,
@@ -275,6 +280,27 @@ pub struct TriMesh {
     group_names: Vec<String>,
     /// Per triangle whether it belongs to a solid ([`TriMesh::with_solids`]); empty: none does.
     solid: Vec<bool>,
+    /// The parts of the mesh ([`TriMesh::with_parts`]); empty: it is one part.
+    parts: Vec<Range<usize>>,
+    interior: OnceLock<Interior>,
+}
+
+/// Where the inside of a [`TriMesh`] is.
+struct Interior {
+    /// Per triangle the way it faces: 1 outwards as wound, −1 the other way, 0 for one that says
+    /// nothing or belongs to an open shell.
+    side: Vec<i8>,
+    /// The open shells, those of a part together.
+    open: Vec<OpenShells>,
+}
+
+/// A part's shells with holes.
+struct OpenShells {
+    /// Their triangles, facing outwards when `outwards`.
+    tris: Vec<[V3; 3]>,
+    /// Whether the way they face can be relied on.
+    outwards: bool,
+    index: SurfaceIndex,
 }
 
 struct Buckets {
@@ -295,7 +321,7 @@ impl TriMesh {
                 }
             }
         }
-        TriMesh { tris, lo, hi, buckets: OnceLock::new(), tri_group: vec![], group_names: vec![], solid: vec![] }
+        TriMesh { tris, lo, hi, buckets: OnceLock::new(), tri_group: vec![], group_names: vec![], solid: vec![], parts: vec![], interior: OnceLock::new() }
     }
 
     /// Names the mesh's surfaces: `tri_group[i]` is the index into `names` of triangle `i`'s surface.
@@ -310,8 +336,8 @@ impl TriMesh {
 
     /// Takes the triangles of `ranges` as solids of their own: each range is one or more closed,
     /// outward-wound solids, which may overlap each other or share faces (buildings from a map).
-    /// The inside of the solids is where the winding number is not zero, their union; the other
-    /// triangles stay under ray parity.
+    /// The inside of the solids is where the winding number is not zero, their union. They are
+    /// taken as they are, without looking for triangles to mend.
     pub fn with_solids(mut self, ranges: &[Range<usize>]) -> Self {
         if ranges.iter().all(|r| r.is_empty()) {
             self.solid.clear();
@@ -328,6 +354,48 @@ impl TriMesh {
         self.solid.get(triangle).copied().unwrap_or(false)
     }
 
+    /// Takes the triangles of each of `ranges` as a part of its own: what is wrong with one (a
+    /// hole, triangles that face inwards) does not change how the others are read. Triangles in no
+    /// range are one more part.
+    pub fn with_parts(mut self, ranges: &[Range<usize>]) -> Self {
+        self.parts = ranges.to_vec();
+        self
+    }
+
+    fn interior(&self) -> &Interior {
+        self.interior.get_or_init(|| {
+            let n = self.tris.len();
+            let mut part = vec![0u32; n];
+            for (k, r) in self.parts.iter().enumerate() {
+                part[r.clone()].fill(k as u32 + 1);
+            }
+            let mut members: Vec<Vec<usize>> = vec![vec![]; self.parts.len() + 1];
+            for t in (0..n).filter(|&t| !self.is_solid(t)) {
+                members[part[t] as usize].push(t);
+            }
+            let mut side: Vec<i8> = (0..n).map(|t| i8::from(self.is_solid(t))).collect();
+            let mut open = vec![];
+            for m in members.into_iter().filter(|m| !m.is_empty()) {
+                let shells = Shells::of(&m.iter().map(|&t| self.tris[t]).collect::<Vec<_>>());
+                for (&t, (&s, &o)) in m.iter().zip(shells.side.iter().zip(&shells.open)) {
+                    side[t] = if o { 0 } else { s };
+                }
+                if shells.has_open() {
+                    let mine = m.iter().zip(shells.side.iter().zip(&shells.open)).filter(|(_, (&s, &o))| o && s != 0);
+                    let tris: Vec<[V3; 3]> = mine.map(|(&t, (&s, _))| if s < 0 { [self.tris[t][0], self.tris[t][2], self.tris[t][1]] } else { self.tris[t] }).collect();
+                    let all = Shells { side: vec![1; tris.len()], open: vec![true; tris.len()], ..shells };
+                    open.push(OpenShells { index: SurfaceIndex::from_shells(tris.clone(), &all), tris, outwards: all.outwards });
+                }
+            }
+            Interior { side, open }
+        })
+    }
+
+    /// The surface of a triangle, an index into the names; `None` when the mesh has none.
+    pub fn group_of(&self, triangle: usize) -> Option<usize> {
+        self.tri_group.get(triangle).map(|&g| g as usize)
+    }
+
     /// The same mesh with no named surfaces.
     pub fn without_groups(mut self) -> Self {
         self.tri_group.clear();
@@ -337,12 +405,13 @@ impl TriMesh {
 
     /// Scale about the origin, then translate. Named surfaces are kept.
     pub fn transformed(self, scale: f64, offset: V3) -> Self {
-        let TriMesh { tris, tri_group, group_names, solid, .. } = self;
+        let TriMesh { tris, tri_group, group_names, solid, parts, .. } = self;
         let tris = tris.into_iter().map(|t| t.map(|v| [v[0] * scale + offset[0], v[1] * scale + offset[1], v[2] * scale + offset[2]])).collect();
         let mut m = TriMesh::new(tris);
         m.tri_group = tri_group;
         m.group_names = group_names;
         m.solid = solid;
+        m.parts = parts;
         m
     }
 
@@ -412,19 +481,141 @@ fn seg_tri(a: V3, d: V3, t: &[V3; 3]) -> Option<f64> {
     (-1e-9..=1.0 + 1e-9).contains(&tt).then_some(tt.clamp(0.0, 1.0))
 }
 
+/// The triangles over each cell of the plane of the grid's axes `b` and `c`, between the cells
+/// `lo` and `hi` (both included) along them: those whose bounds, `slack` cells wider, hold the grid
+/// line there.
+fn over_lines(tris: &[[V3; 3]], grid: &Grid, [b, c]: [usize; 2], lo: [usize; 2], hi: [usize; 2], slack: f64) -> Vec<Vec<u32>> {
+    let nb = hi[0] + 1 - lo[0];
+    let mut lines: Vec<Vec<u32>> = vec![vec![]; nb * (hi[1] + 1 - lo[1])];
+    for (ti, t) in tris.iter().enumerate() {
+        let of = |a: usize| t.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(v[a]), h.max(v[a])));
+        let ((bl, bh), (cl, ch)) = (of(b), of(c));
+        let (bl, bh, cl, ch) = (bl - slack * grid.dx, bh + slack * grid.dx, cl - slack * grid.dx, ch + slack * grid.dx);
+        let (Some((j0, j1)), Some((k0, k1))) = (grid.range(b, bl, bh), grid.range(c, cl, ch)) else { continue };
+        for k in k0.max(lo[1])..=k1.min(hi[1]) {
+            for j in j0.max(lo[0])..=j1.min(hi[0]) {
+                lines[j - lo[0] + nb * (k - lo[1])].push(ti as u32);
+            }
+        }
+    }
+    lines
+}
+
+/// How far a grid line is moved off the cell centres, in cells along the two other axes: a line
+/// through an edge or a corner would meet two triangles there, or none.
+const OFF_CENTRE: [f64; 2] = [1.234_567e-7, 2.345_678e-7];
+
+/// Bounds this many cells wider hold every triangle that a grid line meets, however far off the
+/// centres it is moved, also one whose edge lies on the centres but for rounding.
+const SLACK: f64 = 1e-3;
+
+/// How far from a cell's centre the winding number is taken, in cells along each axis.
+const BESIDE: f64 = 1e-4;
+
+impl OpenShells {
+    /// The cells whose centres are inside. The grid lines through a cell along the three axes
+    /// decide where they agree. A line that comes in or goes out through a hole says nothing; where
+    /// that leaves too few, or they disagree, the winding number decides.
+    fn cells(&self, grid: &Grid) -> Vec<usize> {
+        let b = self.index.bounds();
+        let [Some(rx), Some(ry), Some(rz)] = [0, 1, 2].map(|a| grid.range(a, b.lo[a], b.hi[a])) else { return vec![] };
+        let r = [rx, ry, rz];
+        let lines = [0, 1, 2].map(|a| self.lines(grid, a, &r));
+        let says = |a: usize, at: [usize; 3]| -> Option<bool> {
+            let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+            let along = &lines[a][at[b] - r[b].0 + (r[b].1 + 1 - r[b].0) * (at[c] - r[c].0)];
+            let inside = along.iter().flatten().flatten().any(|&(i0, i1)| (i0..=i1).contains(&at[a]));
+            (inside || along.iter().all(Option::is_some)).then_some(inside)
+        };
+        (rz.0..=rz.1)
+            .into_par_iter()
+            .flat_map_iter(|z| {
+                let mut v = vec![];
+                for y in ry.0..=ry.1 {
+                    for x in rx.0..=rx.1 {
+                        let said = [0, 1, 2].map(|a| says(a, [x, y, z]));
+                        let (yes, no) = (said.iter().filter(|s| **s == Some(true)).count(), said.iter().filter(|s| **s == Some(false)).count());
+                        let inside = match (yes, no) {
+                            (2 | 3, 0) => true,
+                            (0, 2 | 3) => false,
+                            _ => {
+                                let c = grid.center(x, y, z);
+                                // beside the centre, as no triangle goes right through there
+                                let depth = |side: f64| self.index.depth([c[0] + side * BESIDE * grid.dx, c[1] + BESIDE * grid.dx, c[2] + BESIDE * grid.dx]);
+                                match (depth(-1.0), depth(1.0)) {
+                                    // right on the lid of a hole
+                                    (Some(a), Some(b)) if (a.max(b) - 0.5).abs() < 0.01 => said[0].unwrap_or(true),
+                                    (Some(a), Some(b)) => a.max(b) > 0.5,
+                                    _ => self.index.inside(c),
+                                }
+                            }
+                        };
+                        if inside {
+                            v.push(grid.idx(x, y, z));
+                        }
+                    }
+                }
+                v
+            })
+            .collect()
+    }
+
+    /// For each grid line along axis `a` in the box `r` its stretches of cells inside, or `None`
+    /// when it goes through a hole. Where a closed shell ends along x right on the cell centres,
+    /// those cells are in the solid at both ends ([`Shape::voxelize`] goes along x): for the same
+    /// here, a line along y or z is taken twice, on either side of the centres along x.
+    #[allow(clippy::type_complexity)]
+    fn lines(&self, grid: &Grid, a: usize, r: &[(usize, usize); 3]) -> Vec<Vec<Option<Vec<(usize, usize)>>>> {
+        let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+        let nb = r[b].1 + 1 - r[b].0;
+        let sides: &[f64] = if a == 0 { &[1.0] } else { &[-1.0, 1.0] };
+        over_lines(&self.tris, grid, [b, c], [r[b].0, r[c].0], [r[b].1, r[c].1], SLACK)
+            .into_par_iter()
+            .enumerate()
+            .map(|(l, over)| {
+                let along = |side: f64| {
+                    let [ob, oc] = [(b, OFF_CENTRE[0]), (c, OFF_CENTRE[1])].map(|(axis, off)| if axis == 0 { side * off } else { off });
+                    let y = grid.origin[b] + ((r[b].0 + l % nb) as f64 + ob) * grid.dx;
+                    let z = grid.origin[c] + ((r[c].0 + l / nb) as f64 + oc) * grid.dx;
+                    let mut xs: Vec<(f64, i32)> = over.iter().filter_map(|&t| ray_x(&self.tris[t as usize].map(|v| [v[a], v[b], v[c]]), y, z)).collect();
+                    xs.sort_by(|p, q| p.0.total_cmp(&q.0).then(q.1.cmp(&p.1)));
+                    Some(self.spans(&xs)?.into_iter().filter_map(|(p, q)| grid.range(a, p, q)).collect())
+                };
+                sides.iter().map(|&s| along(s)).collect()
+            })
+            .collect()
+    }
+
+    /// The stretches inside of a line that crosses triangles at `xs`, each with the way it goes
+    /// through; `None` when it comes in or goes out through a hole.
+    fn spans(&self, xs: &[(f64, i32)]) -> Option<Vec<(f64, f64)>> {
+        if !self.outwards {
+            return xs.len().is_multiple_of(2).then(|| xs.chunks_exact(2).map(|p| (p[0].0, p[1].0)).collect());
+        }
+        let mut spans = vec![];
+        let (mut winding, mut start) = (0, 0.0);
+        for &(x, step) in xs {
+            if winding == 0 {
+                start = x;
+            }
+            winding += step;
+            if winding < 0 {
+                return None;
+            }
+            if winding == 0 {
+                spans.push((start, x));
+            }
+        }
+        (winding == 0).then_some(spans)
+    }
+}
+
 impl Shape for TriMesh {
     fn inside(&self, p: V3) -> bool {
         let (py, pz) = (p[1] + 1.234_567e-9, p[2] + 2.345_678e-9);
-        let (mut crossings, mut winding) = (0usize, 0i32);
-        for (i, t) in self.tris.iter().enumerate() {
-            let Some((_, step)) = ray_x(t, py, pz).filter(|&(x, _)| x > p[0]) else { continue };
-            if self.is_solid(i) {
-                winding += step;
-            } else {
-                crossings += 1;
-            }
-        }
-        crossings % 2 == 1 || winding != 0
+        let interior = self.interior();
+        let counts = |(t, &s): (&[V3; 3], &i8)| if s == 0 { None } else { ray_x(t, py, pz).filter(|&(x, _)| x > p[0]).map(|(_, step)| step * i32::from(s)) };
+        self.tris.iter().zip(&interior.side).filter_map(counts).sum::<i32>() != 0 || interior.open.iter().any(|o| o.index.inside(p))
     }
 
     fn hit(&self, a: V3, b: V3) -> Option<f64> {
@@ -439,6 +630,8 @@ impl Shape for TriMesh {
             }
             None => best(&mut (0..self.tris.len())),
         }
+        // through a hole: where the surface is closed over it
+        .or_else(|| self.interior().open.iter().filter_map(|o| o.index.lid(a, b)).min_by(f64::total_cmp))
     }
 
     fn bounds(&self) -> (V3, V3) {
@@ -517,65 +710,62 @@ impl Shape for TriMesh {
 
     fn voxelize(&self, grid: &Grid) -> Vec<usize> {
         let (ny, nz) = (grid.ny, grid.nz);
-        let mut cols: Vec<Vec<u32>> = vec![Vec::new(); ny * nz];
-        for (ti, t) in self.tris.iter().enumerate() {
-            let ylo = t.iter().map(|v| v[1]).fold(f64::INFINITY, f64::min);
-            let yhi = t.iter().map(|v| v[1]).fold(f64::NEG_INFINITY, f64::max);
-            let zlo = t.iter().map(|v| v[2]).fold(f64::INFINITY, f64::min);
-            let zhi = t.iter().map(|v| v[2]).fold(f64::NEG_INFINITY, f64::max);
-            let (Some((j0, j1)), Some((k0, k1))) = (grid.range(1, ylo, yhi), grid.range(2, zlo, zhi)) else {
-                continue;
+        let interior = self.interior();
+        let over = |slack: f64| over_lines(&self.tris, grid, [1, 2], [0, 0], [ny - 1, nz - 1], slack);
+        let (cols, wide) = (over(0.0), OnceLock::new());
+        // the stretches of a grid line along x inside the closed shells: from where the winding
+        // number leaves zero to where it is zero again, going in before coming out where two solids
+        // meet; and whether the line got out of all of them
+        let along_x = |cols: &[Vec<u32>], col: usize, off: f64| -> (Vec<(usize, usize)>, bool) {
+            let c = grid.center(0, col % ny, col / ny);
+            let (y, z) = (c[1] + grid.dx * off * OFF_CENTRE[0], c[2] + grid.dx * off * OFF_CENTRE[1]);
+            let step = |&t: &u32| match interior.side[t as usize] {
+                0 => None,
+                s => ray_x(&self.tris[t as usize], y, z).map(|(x, step)| (x, step * i32::from(s))),
             };
-            for k in k0..=k1 {
-                for j in j0..=j1 {
-                    cols[j + ny * k].push(ti as u32);
+            let mut ws: Vec<(f64, i32)> = cols[col].iter().filter_map(step).collect();
+            ws.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+            let mut spans = vec![];
+            let (mut winding, mut start) = (0i32, 0.0);
+            for &(x, step) in &ws {
+                if winding == 0 {
+                    start = x;
+                }
+                winding += step;
+                if winding == 0 {
+                    spans.extend(grid.range(0, start, x));
                 }
             }
-        }
-        let (ey, ez) = (grid.dx * 1.234_567e-7, grid.dx * 2.345_678e-7);
-        (0..ny * nz)
+            (spans, winding == 0)
+        };
+        let mut cells: Vec<usize> = (0..ny * nz)
             .into_par_iter()
             .flat_map_iter(|col| {
-                let (j, k) = (col % ny, col / ny);
-                let c = grid.center(0, j, k);
-                // crossings of the triangles under parity, and of the solids' with the side crossed
-                let (mut xs, mut ws): (Vec<f64>, Vec<(f64, i32)>) = (vec![], vec![]);
-                for &t in &cols[col] {
-                    let t = t as usize;
-                    let Some((x, step)) = ray_x(&self.tris[t], c[1] + ey, c[2] + ez) else { continue };
-                    if self.is_solid(t) {
-                        ws.push((x, step));
-                    } else {
-                        xs.push(x);
+                let (mut spans, out) = along_x(&cols, col, 1.0);
+                if !out {
+                    // the line met an edge after all, or rounding left a triangle out: again with
+                    // every triangle near it, and a little beside
+                    let wide = wide.get_or_init(|| over(SLACK));
+                    if let Some((beside, _)) = [1.0, 37.0, 1009.0].iter().map(|&off| along_x(wide, col, off)).find(|(_, out)| *out) {
+                        spans = beside;
                     }
                 }
-                xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                let mut spans: Vec<(usize, usize)> = xs.chunks_exact(2).filter_map(|p| grid.range(0, p[0], p[1])).collect();
-                // the solids: from where the winding number leaves zero to where it is zero again,
-                // going in before coming out where two solids meet
-                ws.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
-                let (mut winding, mut start) = (0i32, 0.0);
-                for &(x, step) in &ws {
-                    if winding == 0 {
-                        start = x;
-                    }
-                    winding += step;
-                    if winding == 0 {
-                        spans.extend(grid.range(0, start, x));
-                    }
-                }
-                if !ws.is_empty() {
-                    spans.sort_unstable();
-                }
+                spans.sort_unstable();
                 let mut out = Vec::new();
                 let mut next = 0;
                 for (i0, i1) in spans {
-                    out.extend((i0.max(next)..=i1).map(|i| grid.idx(i, j, k)));
+                    out.extend((i0.max(next)..=i1).map(|i| grid.idx(i, col % ny, col / ny)));
                     next = next.max(i1 + 1);
                 }
                 out
             })
-            .collect()
+            .collect();
+        if !interior.open.is_empty() {
+            cells.extend(interior.open.iter().flat_map(|o| o.cells(grid)));
+            cells.par_sort_unstable();
+            cells.dedup();
+        }
+        cells
     }
 }
 
@@ -628,7 +818,7 @@ mod tests {
         let first = tris.len();
         tris.extend(icosphere([0.8, 0.0, 0.0], 1.0, 4));
         let both = tris.len();
-        // a third ball apart from them, wound inwards: not a solid of the list, so parity still takes it
+        // a third ball apart from them, wound inwards: not a solid of the list, so it is turned round
         tris.extend(icosphere([4.0, 0.0, 0.0], 0.5, 4).into_iter().map(|t| [t[0], t[2], t[1]]));
         let dx = 0.05;
         let grid = Grid::new([140, 48, 48], [-1.2, -1.2, -1.2], dx);
@@ -638,9 +828,6 @@ mod tests {
             let lens = pi * (4.0 * r + d) * (2.0 * r - d).powi(2) / 12.0;
             2.0 * 4.0 / 3.0 * pi * r.powi(3) - lens + 4.0 / 3.0 * pi * 0.125
         };
-
-        let parity = TriMesh::new(tris.clone());
-        assert!(!parity.inside([0.4, 0.0, 0.0]), "parity takes the overlap for fluid");
 
         let solids = [0..first, first..both];
         let mesh = TriMesh::new(tris).with_solids(&solids);
@@ -658,6 +845,159 @@ mod tests {
         // a moved mesh keeps its solids
         let moved = mesh.transformed(2.0, [1.0, 0.0, 0.0]);
         assert!(moved.inside([1.8, 0.0, 0.0]));
+
+        // the same without a word on which triangles are solids, as from one STL file, and as two parts
+        let one = TriMesh::new(moved.tris.iter().map(|t| t.map(|v| [(v[0] - 1.0) / 2.0, v[1] / 2.0, v[2] / 2.0])).collect());
+        assert!(one.voxelize(&grid) == cells);
+        let tris = one.tris.clone();
+        assert!(TriMesh::new(tris).with_parts(&[0..first, first..both]).voxelize(&grid) == cells);
+    }
+
+    /// The cells between the first and second, third and fourth, ... crossing of each grid line
+    /// along x: right for a surface without faults, whichever way it is wound.
+    fn by_parity(tris: &[[V3; 3]], grid: &Grid) -> Vec<usize> {
+        let mut cells = vec![];
+        for (j, k) in (0..grid.nz).flat_map(|k| (0..grid.ny).map(move |j| (j, k))) {
+            let c = grid.center(0, j, k);
+            let over = |t: &[V3; 3], a: usize, i: usize| {
+                let (lo, hi) = t.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(v[a]), h.max(v[a])));
+                grid.range(a, lo, hi).is_some_and(|(i0, i1)| (i0..=i1).contains(&i))
+            };
+            let crossed = tris.iter().filter(|t| over(t, 1, j) && over(t, 2, k)).filter_map(|t| ray_x(t, c[1] + grid.dx * 1.234_567e-7, c[2] + grid.dx * 2.345_678e-7));
+            let mut xs: Vec<f64> = crossed.map(|(x, _)| x).collect();
+            xs.sort_by(f64::total_cmp);
+            for p in xs.chunks_exact(2) {
+                cells.extend(grid.range(0, p[0], p[1]).into_iter().flat_map(|(a, b)| a..=b).map(|i| grid.idx(i, j, k)));
+            }
+        }
+        cells
+    }
+
+    /// A surface without faults gives the cells it always gave, in the same order: a ball, a ball
+    /// turned inside out and a hollow one.
+    #[test]
+    fn a_clean_surface_voxelises_as_by_parity() {
+        let grid = Grid::new([50, 48, 46], [-1.2, -1.15, -1.1], 0.05);
+        let ball = icosphere([0.03, 0.01, 0.02], 1.0, 4);
+        let turn = |t: &[[V3; 3]]| -> Vec<[V3; 3]> { t.iter().map(|t| [t[0], t[2], t[1]]).collect() };
+        let hollow = [ball.clone(), turn(&icosphere([0.1, 0.0, 0.0], 0.5, 3))].concat();
+        for (name, tris) in [("a ball", ball.clone()), ("inside out", turn(&ball)), ("hollow", hollow)] {
+            let (cells, before) = (TriMesh::new(tris.clone()).voxelize(&grid), by_parity(&tris, &grid));
+            let first = cells.iter().zip(&before).position(|(a, b)| a != b);
+            assert!(cells.len() > 20_000 && cells == before, "{name}: {} cells, {} by parity, first other cell {first:?}", cells.len(), before.len());
+        }
+    }
+
+    /// A surface with faults a file often has: the cells are those of the clean one, but for a
+    /// layer of a cell at most where a hole was.
+    #[test]
+    fn a_surface_with_faults_voxelises_as_the_clean_one() {
+        let grid = Grid::new([50, 48, 46], [-1.2, -1.15, -1.1], 0.05);
+        let ball = icosphere([0.03, 0.01, 0.02], 1.0, 4);
+        let clean = TriMesh::new(ball.clone()).voxelize(&grid);
+        let share = |name: &str, tris: Vec<[V3; 3]>, most: usize| {
+            let cells = TriMesh::new(tris).voxelize(&grid);
+            let mut differ: std::collections::HashSet<usize> = clean.iter().copied().collect();
+            for c in cells {
+                if !differ.remove(&c) {
+                    differ.insert(c);
+                }
+            }
+            assert!(differ.len() <= most, "{name}: {} of {} cells differ", differ.len(), clean.len());
+        };
+        // each triangle with a crack round it (corners that are not quite shared), and every other
+        // one the wrong way round
+        let cracked = |turn: usize| {
+            ball.iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let v = t.map(|v| v.map(|x| x * (1.0 + 1e-6 * (i % 7) as f64)));
+                    if turn > 0 && i % turn == 0 {
+                        [v[0], v[2], v[1]]
+                    } else {
+                        v
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        share("cracks", cracked(0), 0);
+        share("no triangle joined to another, some turned", cracked(3), 40);
+        let mut mixed = ball.clone();
+        mixed.iter_mut().step_by(3).for_each(|t| t.swap(1, 2));
+        share("some turned", mixed, 0);
+        share("one triangle gone", ball[1..].to_vec(), 2);
+        share("one triangle twice", [&ball[..], &ball[7..8]].concat(), 0);
+        share("all twice", [&ball[..], &ball[..]].concat(), 0);
+        // without its cap over z = 0.9 (a lid 0.44 across the hole's edge)
+        let open: Vec<[V3; 3]> = ball.iter().filter(|t| t.iter().any(|v| v[2] < 0.92)).copied().collect();
+        assert!(open.len() < ball.len() - 40);
+        let lid = clean.iter().filter(|&&c| grid.coords3(c)[2] as f64 * 0.05 - 1.1 > 0.8).count();
+        share("without its cap", open, lid);
+    }
+
+    /// An edge right on a row of cell centres, but for rounding: the row is not lost. The front of
+    /// this body has an edge there and its back has none, as a car's has on its plane of symmetry.
+    #[test]
+    fn an_edge_on_the_cell_centres_keeps_its_row() {
+        let grid = Grid::new([50, 48, 46], [-1.2, -1.15, -1.1], 0.05);
+        assert!(grid.range(2, -0.5, 1.0).unwrap().0 == 13 && grid.center(0, 0, 12)[2] <= -0.5, "rounding leaves row 12 out");
+        let outline = [[0.0, -0.5], [0.3, -1.0], [0.8, -1.0], [0.8, 0.0], [0.3, 0.0]];
+        let at = |i: usize, y: f64| [outline[i % 5][0] + 0.01, y, outline[i % 5][1]];
+        let mut tris = vec![];
+        for i in 0..5 {
+            tris.extend([[at(i, -0.51), at(i + 1, -0.51), at(i + 1, 0.51)], [at(i, -0.51), at(i + 1, 0.51), at(i, 0.51)]]);
+        }
+        for i in 1..4 {
+            tris.extend([[at(0, -0.51), at(i + 1, -0.51), at(i, -0.51)], [at(0, 0.51), at(i, 0.51), at(i + 1, 0.51)]]);
+        }
+        let mesh = TriMesh::new(tris);
+        let row = |k: usize| mesh.voxelize(&grid).into_iter().filter(|&c| grid.coords3(c)[2] == k).count();
+        assert!(row(12) > 300 && row(12) >= row(11) && row(12) >= row(13), "{} {} {}", row(11), row(12), row(13));
+    }
+
+    /// The wall over a hole is where the missing face was: a link through it is cut there.
+    #[test]
+    fn a_hole_is_closed_where_its_face_was() {
+        let ball = icosphere([0.0; 3], 1.0, 4);
+        let cut = 0.6;
+        // the ball with a flat top at z = 0.6, and the same without its lid
+        let mut open = vec![];
+        for t in &ball {
+            let below: Vec<V3> = t.iter().filter(|v| v[2] < cut).copied().collect();
+            let at = |a: V3, b: V3| add(a, sub(b, a).map(|d| d * (cut - a[2]) / (b[2] - a[2])));
+            let k = (0..3).find(|&k| (t[k][2] < cut) != (t[(k + 1) % 3][2] < cut) && (t[k][2] < cut) != (t[(k + 2) % 3][2] < cut));
+            match (below.len(), k) {
+                (3, _) => open.push(*t),
+                (1, Some(k)) => open.push([t[k], at(t[k], t[(k + 1) % 3]), at(t[k], t[(k + 2) % 3])]),
+                (2, Some(k)) => {
+                    let (a, b) = (t[(k + 1) % 3], t[(k + 2) % 3]);
+                    open.extend([[at(t[k], a), a, b], [at(t[k], a), b, at(t[k], b)]]);
+                }
+                _ => {}
+            }
+        }
+        let mesh = TriMesh::new(open);
+        let mut worst = 0f64;
+        for (x, y) in [(0.0, 0.0), (0.3, 0.1), (-0.2, 0.4), (0.55, -0.35)] {
+            for (up, down) in [(0.02, 0.08), (0.07, 0.03)] {
+                let q = mesh.hit([x, y, cut + up], [x, y, cut - down]).expect("cut by the lid");
+                worst = worst.max((q - up / (up + down)).abs());
+            }
+        }
+        assert!(worst < 0.05, "{worst}");
+        // the lid right on the solid cell, or on the fluid one
+        assert!(mesh.hit([0.1, 0.0, cut + 0.1], [0.1, 0.0, cut]).unwrap() > 0.95);
+        assert!(mesh.hit([0.1, 0.0, cut], [0.1, 0.0, cut - 0.1]).unwrap() < 0.05);
+        // a link far from the ball is not cut
+        assert_eq!(mesh.hit([5.0, 0.0, 0.0], [4.9, 0.0, 0.0]), None);
+    }
+
+    /// A sheet holds nothing, and says so everywhere.
+    #[test]
+    fn a_sheet_has_no_inside() {
+        let grid = Grid::new([20, 20, 20], [-1.0; 3], 0.1);
+        let sheet = vec![[[0.0, -0.5, -0.5], [0.0, 0.5, -0.5], [0.0, 0.5, 0.5]], [[0.0, -0.5, -0.5], [0.0, 0.5, 0.5], [0.0, -0.5, 0.5]]];
+        assert!(TriMesh::new(sheet).voxelize(&grid).is_empty());
     }
 
     /// An icosphere whose triangles are named by the side of x = 0 their centroid is on.

@@ -254,7 +254,7 @@ impl ExportWindow {
                 if let Pick::Run(r, step) = self.pick {
                     ui.label("Step");
                     let saved: Vec<&SavedState> = self.listing.as_ref().map_or(vec![], |l| l.states.iter().filter(|st| st.run == Some(r) && st.step.is_some()).collect());
-                    let label = |st: &SavedState| format!("Step {}, t = {:.4} s ({})", st.step.unwrap_or_default(), st.time, st.kind.label());
+                    let label = |st: &SavedState| format!("{} ({})", crate::app::upper_first(&st.moment()), st.kind.label());
                     let text = match step {
                         Step::Latest => "Latest saved".to_string(),
                         Step::At(n) => saved.iter().find(|st| st.step == Some(n)).map_or_else(|| format!("Step {n}"), |st| label(st)),

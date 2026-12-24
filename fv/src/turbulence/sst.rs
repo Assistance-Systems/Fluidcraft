@@ -212,10 +212,12 @@ impl KOmegaSst {
                 WallTreatment::WallFunctions => (w_vis, 10.0 * w_vis, 0.0),
             };
             // a cell on several wall faces (a corner) takes the largest values
-            nw.omega[c] = nw.omega[c].max(w_cell);
-            nw.fixed[c] = true;
-            nw.weight[c] = nw.weight[c].max(g);
-            nw.production[c] = nw.production[c].max(u_tau.powi(3) / (KAPPA * d));
+            if w.governs(flow.y) {
+                nw.omega[c] = nw.omega[c].max(w_cell);
+                nw.fixed[c] = true;
+                nw.weight[c] = nw.weight[c].max(g);
+                nw.production[c] = nw.production[c].max(u_tau.powi(3) / (KAPPA * d));
+            }
             self.omega.boundary[w.face - ni] = w_face;
             self.k.boundary[w.face - ni] = g * self.k.cells[c].max(0.0);
         }

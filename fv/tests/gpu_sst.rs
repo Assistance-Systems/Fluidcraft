@@ -8,6 +8,8 @@
 #![cfg(feature = "gpu")]
 
 mod common;
+#[path = "common/crushed.rs"]
+mod crushed;
 
 use common::backstep;
 use common::{tmr_freestream, tmr_mesh, NU};
@@ -15,7 +17,7 @@ use fluidcraft_fv::gpu::{self, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh
 use fluidcraft_fv::simple::{FlowBc, Residuals, Settings, Simple};
 use fluidcraft_fv::solve::{self, AmgSettings, Controls, SymSolver};
 use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
-use fluidcraft_fv::FvMesh;
+use fluidcraft_fv::{FvMesh, LduMatrix};
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::PatchKind;
 use std::collections::HashMap;
@@ -273,8 +275,18 @@ fn half_channel_3d(nx: usize, ny: usize, nz: usize, treatment: WallTreatment) ->
 /// A quarter of a square duct: walls at the bottom and on one side (the cells in the corner have two wall
 /// faces), symmetry planes at the others, a uniform inflow; the bottom wall moves with `lid` (m/s along x).
 fn quarter_duct(nx: usize, n: usize, lid: f64, treatment: WallTreatment) -> Simple {
-    let mesh = BlockMesh::new([nx, n, n], [0.0; 3], [3.0, 0.5, 0.5])
-        .grading([1.0, 20.0, 20.0])
+    duct([nx, n, n], [1.0, 20.0, 20.0], lid, treatment)
+}
+
+/// The same with thin layers of cells on the side wall alone: they end on the floor, 50 mm under the middle of the
+/// lowest cells, while the side wall is 2 to 16 mm beside the first three.
+fn duct_with_layers_on_the_side(treatment: WallTreatment) -> Simple {
+    duct([12, 5, 10], [1.0, 1.0, 40.0], 0.0, treatment)
+}
+
+fn duct(n: [usize; 3], grading: [f64; 3], lid: f64, treatment: WallTreatment) -> Simple {
+    let mesh = BlockMesh::new(n, [0.0; 3], [3.0, 0.5, 0.5])
+        .grading(grading)
         .side(0, "inlet", PatchKind::Patch)
         .side(1, "outlet", PatchKind::Patch)
         .side(2, "floor", PatchKind::Wall)
@@ -287,6 +299,18 @@ fn quarter_duct(nx: usize, n: usize, lid: f64, treatment: WallTreatment) -> Simp
     let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: 1e-4, alpha_u: 0.7, alpha_p: 0.3, ..Default::default() }).unwrap();
     s.set_velocity(|_| [1.0, 0.0, 0.0]);
     s.enable_turbulence(Model::KOmegaSst, treatment, Inflow::from_intensity(1.0, 0.05, 10.0, 1e-4), &[]).unwrap();
+    s
+}
+
+/// A box with a sliding roof and a stack of layers of `layer` m on its rising floor, crushed under a rough core. Where the
+/// stack ends, the velocity's gradient across its layers would carry the speed along the side walls far off.
+fn box_with_a_crushed_stack(layer: f64) -> Simple {
+    let m = crushed::Stack { layer: Some(layer), lean: 0.0, bump: 0.0, pushed: 0.55 }.on_a_slope(0.2);
+    assert!(m.poor && !m.lopsided.is_empty());
+    let bcs = [("inlet", [0.0; 3]), ("outlet", [0.0; 3]), ("floor", [0.0; 3]), ("roof", [1.0, 0.0, 0.0])].map(|(p, u)| (p, FlowBc::Wall(u)));
+    let mut s = Simple::new(m, &bcs, Settings { nu: 1e-4, alpha_u: 0.7, alpha_p: 0.3, ..Default::default() }).unwrap();
+    s.set_velocity(|_| [0.5, 0.0, 0.0]);
+    s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.05, 10.0, 1e-4), &[]).unwrap();
     s
 }
 
@@ -348,6 +372,84 @@ fn the_math_library_of_the_shaders_matches_the_hosts() {
     }
 }
 
+/// A loss that is made implicit goes to the coefficient over the cell's value, and in a cell with next to nothing left as at most
+/// 1000 times the cell's own coefficient (`implicit_losses` of the CPU): one such cell must not swamp the others.
+#[test]
+fn a_loss_adds_at_most_the_limit_to_the_coefficient_on_the_device() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let s = plate(24, 24, 1.0, WallTreatment::LowYPlus);
+        let dev = FvDevice::new(&ctx, &s.m, p).unwrap();
+        // the cell's value, the loss, and what the coefficient 0.5 and the source 0.25 become
+        let cells = [(2.0, 3.0, 2.0, 3.25), (1e-16, 3.0, 500.5, 3.25), (1e-30, 1.0, 500.5, 1.25), (2.0, -3.0, 0.5, 0.25), (0.0, 3.0, 0.5, 0.25), (-1.0, 3.0, 0.5, 0.25)];
+        let array = |name: &str, value: &dyn Fn(usize) -> f64| {
+            let a = dev.cell_scalar(name).unwrap();
+            a.upload(&(0..dev.n_cells()).map(|c| value(c % cells.len())).collect::<Vec<f64>>()).unwrap();
+            a
+        };
+        let (plain, phi) = (array("plain", &|c| 0.25 + cells[c].1), array("phi", &|c| cells[c].0));
+        let (source, diag) = (array("source", &|_| 0.25), array("diag", &|_| 0.5));
+        let own = array("own", &|_| 0.0);
+        dev.exec(|plan| {
+            plan.push(gpu::Step::Dispatch(dev.op(
+                "k_t_loss",
+                &[],
+                &[(gpu::Role::Ia, &plain.buf), (gpu::Role::Ib, &phi.buf), (gpu::Role::Oa, &source.buf), (gpu::Role::Ob, &diag.buf), (gpu::Role::Oc, &own.buf)],
+                &[],
+                &[],
+                dev.n_cells(),
+            )?));
+            Ok(())
+        })
+        .unwrap();
+        let (source, diag, own) = (source.download().unwrap(), diag.download().unwrap(), own.download().unwrap());
+        for c in 0..dev.n_cells() {
+            let (value, loss, d, b) = cells[c % cells.len()];
+            assert_eq!((diag[c], source[c], own[c]), (d, b, 0.5), "{p:?}, cell {c} of value {value:e} and loss {loss}");
+        }
+    }
+}
+
+/// The rows whose sinks have run away count less in the solve, by as much as on the CPU (`LduMatrix::tame_rows`), and by no more
+/// than 32-bit numbers can hold.
+#[test]
+fn a_runaway_sink_counts_as_little_on_the_device_as_on_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let s = plate(24, 24, 1.0, WallTreatment::LowYPlus);
+    let (n, ni) = (s.m.n_cells(), s.m.n_internal());
+    // the diagonal over the one without the sinks, 2 (NaN: none was there)
+    let over = [1.0, 9e4, 1.1e5, 3e7, 1e16, f64::NAN];
+    let own: Vec<f64> = (0..n).map(|c| if over[c % 6].is_nan() { 0.0 } else { 2.0 }).collect();
+    let mut host = LduMatrix::zeros(&s.m);
+    (0..n).for_each(|c| (host.diag[c], host.source[c]) = (if own[c] > 0.0 { 2.0 * over[c % 6] } else { 3.0 }, 1.0 + c as f64));
+    (0..ni).for_each(|f| (host.upper[f], host.lower[f]) = (-1.0 - f as f64 / ni as f64, -0.5));
+    for p in precisions(&ctx) {
+        let dev = FvDevice::new(&ctx, &s.m, p).unwrap();
+        let a = dev.matrix().unwrap();
+        for (d, h) in [(&a.diag, &host.diag), (&a.upper, &host.upper), (&a.lower, &host.lower), (&a.source, &host.source)] {
+            d.upload(h).unwrap();
+        }
+        let (device_own, share) = (dev.cell_scalar("own").unwrap(), dev.cell_scalar("share").unwrap());
+        device_own.upload(&own).unwrap();
+        dev.exec(|plan| dev.tame_rows(plan, &a, &device_own, &share, 1e5)).unwrap();
+        let mut want = host.clone();
+        want.tame_rows(&s.m, &own, 1e5);
+        let tol = if p == Precision::F64 { 1e-14 } else { 1e-6 };
+        for (what, d, h) in [("diagonal", &a.diag, &want.diag), ("upper", &a.upper, &want.upper), ("lower", &a.lower, &want.lower), ("source", &a.source, &want.source)] {
+            for (i, (d, h)) in d.download().unwrap().iter().zip(h).enumerate() {
+                assert!((d - h).abs() <= tol * h.abs(), "{p:?}, {what} {i}: {d:e} on the device, {h:e} on the CPU");
+            }
+        }
+        // 10³⁰ times over: next to nothing, but still a row that can be divided by its diagonal
+        a.diag.upload(&vec![1e35; n]).unwrap();
+        a.source.upload(&vec![1e35; n]).unwrap();
+        dev.exec(|plan| dev.tame_rows(plan, &a, &device_own, &share, 1e5)).unwrap();
+        for (d, b) in a.diag.download().unwrap().iter().zip(a.source.download().unwrap()) {
+            assert!(*d > 0.0 && (d / b - 1.0).abs() < 1e-5, "{p:?}: {d:e}, {b:e}");
+        }
+    }
+}
+
 #[test]
 fn the_flat_plate_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };
@@ -387,6 +489,25 @@ fn cells_with_two_wall_faces_and_moving_walls_iterate_like_the_cpu() {
         // the floor moves at 0.3 of the inflow's speed: the speed along the wall is relative to it
         compare("quarter duct, moving floor", &ctx, &|| quarter_duct(12, 8, 0.3, WallTreatment::AllYPlus), p, 8);
     }
+}
+
+/// The cells at the end of wall layers have their turbulence from their own wall, not from the one they end on.
+#[test]
+fn wall_layers_that_end_on_another_wall_iterate_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for treatment in [WallTreatment::AllYPlus, WallTreatment::WallFunctions] {
+            compare(&format!("duct with layers on the side, {treatment:?}"), &ctx, &|| duct_with_layers_on_the_side(treatment), p, 8);
+        }
+    }
+}
+
+/// Where crushed layers end at a wall, the speed along it is that of the cells beside it, as on the CPU (`FvMesh::delta`).
+/// In 64-bit numbers: 32 bits do not hold an ω of 5 in the core beside 2·10⁷ in the stack.
+#[test]
+fn the_speed_along_a_wall_where_crushed_layers_end_is_the_cpus() {
+    let Some(ctx) = device().filter(|c| c.supports(Precision::F64)) else { return };
+    compare("box with crushed layers", &ctx, &|| box_with_a_crushed_stack(1e-4), Precision::F64, 4);
 }
 
 /// A device solver made from a case that has been iterated on the CPU (the turbulence fields, the wall state

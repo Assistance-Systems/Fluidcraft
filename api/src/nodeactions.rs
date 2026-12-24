@@ -1414,6 +1414,7 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
             );
         }
         SetupKind::Material => v.push(save_to_library(name)),
+        SetupKind::Solid => v.extend(report_temperature(case, name, busy)),
         SetupKind::Physics => {
             v.push(NodeAction::kind("Models…").run("physics.choices", json!({ "name": name })).studio("models").hint("Every model group of this physics on one page: the chosen model, the other choices greyed with the reason, and which are automatic"));
         }
@@ -1435,6 +1436,15 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
         _ => {}
     }
     v
+}
+
+/// On a solid with a mesh of its own: a report of how hot it gets, once.
+fn report_temperature(case: &Case, solid: &str, busy: bool) -> Option<NodeAction> {
+    case.setup.solids.by_name(solid)?.part_name()?;
+    let report = fluidcraft::case::Report::highest_temperature(solid);
+    let there = case.reports.iter().find(|r| r.kind == report.kind).map(|r| format!("Report \"{}\" gives it", r.name));
+    let a = NodeAction::kind("Report its highest temperature").run("report.add", json!({ "report": report }));
+    Some(a.hint("How hot it gets: the value stands above the tree and in the Report values table as the run goes").unless(there).locked(busy))
 }
 
 /// The lines a body can get: a catenary line of chain, a spring or a taut line, from below its

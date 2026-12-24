@@ -19,7 +19,7 @@
 //! "Generate mesh" and the run engine both mesh through these two functions.
 
 use crate::sea_mesh::buffer_layers;
-use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshZone, Mesher, SurfaceLayers, ZoneRefine, ZoneShape};
+use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshLevel, MeshZone, Mesher, SurfaceLayers, ZoneRefine, ZoneShape};
 use fluidcraft_case::zones::PhysicsZone;
 use fluidcraft_case::{Input, Resolved, Source};
 use fluidcraft_mesh::layers::{add_layers_with, LayerReport, LayerSpec};
@@ -264,6 +264,9 @@ pub fn plan_with(
     if let Some(e) = controls.problem() {
         return Err(e);
     }
+    if prism_layers > MOST_LAYERS {
+        return Err(format!("the automated mesh makes at most {MOST_LAYERS} prism layers, not {prism_layers}: 5 to 30 are usual"));
+    }
     let (lo, hi) = bounds(parts).ok_or("the automated mesh is made around the part: import the part first")?;
     let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let l = ext[0].max(ext[1]).max(ext[2]);
@@ -273,7 +276,7 @@ pub fn plan_with(
     let e = domain.metres(ext);
     let min = [lo[0] - e[0][0], lo[1] - e[1][0], lo[2] - e[2][0]];
     let max = [hi[0] + e[0][1], hi[1] + e[1][1], hi[2] + e[2][1]];
-    plan_in(parts, &Room { min, max, length: l, within: None }, base_size, prism_layers, controls, flow)
+    Ok(plan_in(parts.to_vec(), &Room { min, max, length: l, within: None }, base_size, prism_layers, controls, flow))
 }
 
 /// What the fluid of a plan is in.
@@ -288,22 +291,31 @@ struct Room<'a> {
 }
 
 /// The plan of the mesh in `room`: every size as `controls` sets it or chosen around what they set.
-fn plan_in(parts: &[(String, Vec<[V3; 3]>)], room: &Room, base_size: f64, prism_layers: usize, controls: &AutoMeshControls, flow: Flow) -> Result<MeshPlan, String> {
+fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, prism_layers: usize, controls: &AutoMeshControls, flow: Flow) -> MeshPlan {
     let (min, max, l, within) = (room.min, room.max, room.length, room.within);
     let base = if base_size > 0.0 {
         Resolved::user(base_size)
     } else if within.is_some() {
         Resolved::auto(
-            l / inside::ACROSS,
+            l / inside::ACROSS * controls.level.cell_factor(),
             "automesh.base_inside",
-            "a sixteenth of the hydraulic diameter of the fluid (four times its volume over the area of its walls): 16 cells across a round pipe, 8 between two plates",
+            match controls.level {
+                MeshLevel::Draft => "an eighth of the hydraulic diameter of the fluid (four times its volume over the area of its walls), for the Draft fidelity (twice the Standard size): 8 cells across a round pipe, 4 between two plates",
+                MeshLevel::Standard => "a sixteenth of the hydraulic diameter of the fluid (four times its volume over the area of its walls): 16 cells across a round pipe, 8 between two plates",
+                MeshLevel::Final => "a thirty-second of the hydraulic diameter of the fluid (four times its volume over the area of its walls), for the Final fidelity (half the Standard size): 32 cells across a round pipe, 16 between two plates",
+            },
             vec![Input::new("hydraulic diameter", m(l))],
         )
     } else {
+        // the fidelity makes every automatic size larger or smaller, through the base size
         Resolved::auto(
-            l / 4.0,
+            l / 4.0 * controls.level.cell_factor(),
             "automesh.base",
-            "a quarter of the body length",
+            match controls.level {
+                MeshLevel::Draft => "half the body length, for the Draft fidelity (twice the Standard size)",
+                MeshLevel::Standard => "a quarter of the body length",
+                MeshLevel::Final => "an eighth of the body length, for the Final fidelity (half the Standard size)",
+            },
             vec![Input::new("body length", m(l))],
         )
     };
@@ -419,8 +431,8 @@ fn plan_in(parts: &[(String, Vec<[V3; 3]>)], room: &Room, base_size: f64, prism_
             }
         })
         .collect();
-    Ok(MeshPlan {
-        parts: parts.to_vec(),
+    MeshPlan {
+        parts,
         min,
         max,
         body_length: l,
@@ -443,9 +455,11 @@ fn plan_in(parts: &[(String, Vec<[V3; 3]>)], room: &Room, base_size: f64, prism_
         controls: controls.clone(),
         surfaces,
         inside: within.cloned(),
-    })
+    }
 }
 
+/// Most prism layers there can be: far more than a boundary layer takes.
+const MOST_LAYERS: usize = 200;
 /// Most prism layers chosen automatically, and the layer ratios allowed.
 const MAX_LAYERS: usize = 12;
 /// Most prism layers chosen automatically when the wall must stay resolved ([`Flow::resolve_wall`]).
@@ -719,6 +733,28 @@ impl MeshPlan {
     /// The box around the parts, m.
     pub fn part_bounds(&self) -> (V3, V3) {
         bounds(&self.parts).unwrap_or((self.min, self.max))
+    }
+
+    /// This plan at the fidelity `level`, as picking it sizes the mesh: the base size is automatic
+    /// again, and every size that is not yours follows from it. The parts are handed over, not
+    /// copied, so one plan can be asked for one level after another.
+    pub fn at(self, level: MeshLevel) -> MeshPlan {
+        let controls = AutoMeshControls { level, ..self.controls };
+        let layers = if self.prism_layers.is_auto() { 0 } else { self.prism_layers.value };
+        let room = Room { min: self.min, max: self.max, length: self.body_length, within: self.inside.as_ref() };
+        let mut p = plan_in(self.parts, &room, 0.0, layers, &controls, self.flow);
+        p.wake = self.wake;
+        p.zones = self.zones;
+        // an automatic size of a physics zone is a share of the base size
+        let (b, was) = (p.base_size.value, self.base_size.value);
+        p.physics_zones = self.physics_zones;
+        for z in &mut p.physics_zones {
+            if let Source::Auto { formula, .. } = &z.size.source {
+                z.size = Resolved::auto(z.size.value * b / was, "automesh.physics_zone", formula.clone(), vec![Input::new("base size", m(b)), Input::new("model", z.model)]);
+                z.zone.size = z.size.value;
+            }
+        }
+        p
     }
 
     /// The flow comes along `direction`: a wake refinement whose direction is automatic goes
@@ -1045,15 +1081,46 @@ pub fn generate_observed(
             return Err(inside::NOT_ADAPTIVE.into());
         }
     }
-    if plan.controls.mesher != Mesher::Trimmed {
-        return generate_cut(plan, &spec, progress);
+    let mut made = if plan.controls.mesher != Mesher::Trimmed {
+        generate_cut(plan, &spec, progress)?
+    } else if plan.controls.adaptive_quality {
+        adaptive::generate(plan, &spec, progress, &mut observe)?
+    } else {
+        let out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
+        let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        trimmed(plan, out, relax, &mut adaptive::Trial::default(), progress, &mut observe)?
+    };
+    // first, since it changes the forces
+    made.warnings.splice(0..0, thin_parts(plan, &made.mesh)?);
+    Ok(made)
+}
+
+/// What the mesh lost of the solids because they are thinner than its cells, in words. An error
+/// when it lost all of them: a run would go on without the part.
+fn thin_parts(plan: &MeshPlan, mesh: &PolyMesh) -> Result<Vec<String>, String> {
+    use fluidcraft_mesh::coverage::{in_cells, Coverage};
+    let part = |i: usize| plan.parts[i].0.split('/').next().unwrap_or_default();
+    // the solid each surface closes, by the number of its first surface: the surfaces of a part
+    // together, or those of a solid in or around the fluid inside the parts (what only bounds that
+    // fluid closes none)
+    let solid: Vec<Option<usize>> = (0..plan.parts.len())
+        .map(|i| match &plan.inside {
+            Some(w) => w.solids.iter().find(|g| g.contains(&i)).map(|g| g[0]),
+            None => (0..i).find(|&k| part(k) == part(i)).or(Some(i)),
+        })
+        .collect();
+    let closing = || (0..plan.parts.len()).filter_map(|i| Some((i, solid[i]?)));
+    let tris: Vec<[V3; 3]> = closing().flat_map(|(i, _)| plan.parts[i].1.iter().copied()).collect();
+    let surface: Vec<(usize, usize)> = closing().flat_map(|of| std::iter::repeat_n(of, plan.parts[of.0].1.len())).collect();
+    let cover = Coverage::new(&tris, |t| plan.surfaces.get(surface[t].0).map_or(plan.surface_size.value, |s| s.size));
+    let lost = cover.lost(&in_cells(mesh, &cover.within()), |t| surface[t].1);
+    // cells as large as it is thick leave holes in a plate that is not along the grid: two across
+    let fix = |thickness: f64| format!("A surface size of {} or less on it (a surface control) puts it in the mesh", m(0.5 * thickness));
+    let words: Vec<String> = lost.iter().map(|l| l.say(part(l.group), fix)).collect();
+    if !lost.is_empty() && lost.iter().all(|l| l.whole()) && closing().all(|(_, s)| lost.iter().any(|l| l.group == s)) {
+        return Err(format!("automated mesh: {}", words.join("; ")));
     }
-    if plan.controls.adaptive_quality {
-        return adaptive::generate(plan, &spec, progress, &mut observe);
-    }
-    let out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
-    let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-    trimmed(plan, out, relax, &mut adaptive::Trial::default(), progress, &mut observe)
+    Ok(words)
 }
 
 fn trimmed(
@@ -2081,6 +2148,38 @@ mod tests {
         assert!((a.mesh.volume() - fluid).abs() < 0.05, "{} vs {fluid}", a.mesh.volume());
     }
 
+    /// What is thinner than the cells is not in the mesh, and the flow goes through it: an error
+    /// when that is all there is, else a warning that names it and the size that has it in.
+    #[test]
+    fn a_part_thinner_than_the_cells_is_told() {
+        let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 30.0, resolve_wall: false, inviscid: true };
+        let made = |parts: &[(String, Vec<[V3; 3]>)]| generate(&plan(parts, &domain(), 0.5, 0, flow).unwrap());
+        let plate = ("Plate/front".to_string(), cube([0.1; 3], [0.103, 1.1, 1.1]));
+        let e = made(std::slice::from_ref(&plate)).err().unwrap_or_default();
+        assert!(e.contains("Plate is not in the mesh") && e.contains("3.00 mm thick") && e.contains("size of 1.50 mm or less"), "{e}");
+
+        let body = ("Box".to_string(), cube([0.0; 3], [1.0; 3]));
+        let mast = |half: f64| ("Mast".to_string(), cube([0.5 - half, 0.5 - half, 1.0], [0.5 + half, 0.5 + half, 2.0]));
+        let thin = made(&[body.clone(), mast(0.005)]).unwrap();
+        assert!(thin.warnings[0].contains("Mast is not in the mesh"), "{:?}", thin.warnings);
+        let told = |m: &AutoMesh| m.warnings.iter().any(|w| w.contains("the mesh ("));
+        assert!(told(&thin), "{:?}", thin.warnings);
+        // four cells across it: nothing to say, nor for a box alone
+        for parts in [vec![body.clone(), mast(0.0625)], vec![body]] {
+            let whole = made(&parts).unwrap();
+            assert!(!told(&whole), "{:?}", whole.warnings);
+        }
+    }
+
+    #[test]
+    fn far_too_many_prism_layers_are_refused() {
+        let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 30.0, resolve_wall: false, inviscid: false };
+        let parts = [("Box".to_string(), cube([0.0; 3], [1.0; 3]))];
+        assert_eq!(plan(&parts, &domain(), 0.5, 200, flow).unwrap().prism_layers.value, 200);
+        let e = plan(&parts, &domain(), 0.5, usize::MAX, flow).err().unwrap_or_default();
+        assert!(e.contains("at most 200 prism layers"), "{e}");
+    }
+
     #[test]
     fn the_cell_limits_follow_what_each_mesher_makes_of_a_cube() {
         assert_eq!(cell_limit(Mesher::Trimmed), 20_000_000);
@@ -2214,6 +2313,30 @@ mod tests {
         // layers you ask for are made all the same
         let asked = plan(&parts, &domain(), 0.0, 3, flow).unwrap();
         assert!(!asked.prism_layers.is_auto() && asked.prism_layers.value == 3, "{:?}", asked.prism_layers);
+    }
+
+    #[test]
+    fn the_fidelity_scales_every_automatic_size_and_leaves_yours() {
+        let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [4.0, 1.8, 1.4]))];
+        let flow = Flow { speed: 30.0, nu: 1.46e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
+        let at = |level: MeshLevel, base: f64| plan_with(&parts, &domain(), base, 0, &AutoMeshControls { level, ..Default::default() }, flow).unwrap();
+        let (draft, standard, fine) = (at(MeshLevel::Draft, 0.0), at(MeshLevel::Standard, 0.0), at(MeshLevel::Final, 0.0));
+        assert_eq!((draft.base_size.value, standard.base_size.value, fine.base_size.value), (2.0, 1.0, 0.5));
+        assert_eq!((draft.surface_size.value, standard.surface_size.value, fine.surface_size.value), (0.125, 0.0625, 0.03125));
+        assert_eq!((draft.wake_size.value, fine.wake_size.value), (0.5, 0.125));
+        // the first layer is the wall treatment's, whatever the fidelity; the plan says why the base size is what it is
+        assert_eq!((draft.y_plus.value, draft.first_layer.value), (fine.y_plus.value, fine.first_layer.value));
+        assert!(draft.base_size.is_auto() && draft.base_size.explain("base size").contains("Draft"), "{}", draft.base_size.explain("base size"));
+        // a base size you set is yours at any fidelity
+        assert_eq!(at(MeshLevel::Final, 0.7).base_size, at(MeshLevel::Standard, 0.7).base_size);
+        // the same plan asked for at another fidelity is the plan of that fidelity, from a base size you set too
+        for from in [at(MeshLevel::Draft, 0.0), at(MeshLevel::Standard, 0.7)] {
+            let p = from.at(MeshLevel::Final);
+            assert_eq!(
+                (&p.base_size, &p.surface_size, &p.wake_size, &p.first_layer, &p.prism_layers),
+                (&fine.base_size, &fine.surface_size, &fine.wake_size, &fine.first_layer, &fine.prism_layers)
+            );
+        }
     }
 
     #[test]

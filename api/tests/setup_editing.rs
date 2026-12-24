@@ -226,6 +226,37 @@ fn a_wind_tunnels_part_renamed_takes_its_scenes_along() {
     assert!(s.case.issues().iter().all(|i| !i.is_error()), "{:?}", s.case.issues());
 }
 
+/// A wind tunnel whose region has a name of your own is still a wind tunnel: its inlet has the
+/// tunnel's speed, and the parts that come and go are on its wall.
+#[test]
+fn a_wind_tunnel_you_renamed_follows_its_speed_and_its_parts() {
+    use fluidcraft_case::setup::BoundaryKind;
+    let mut s = Session::default();
+    ok(&mut s, "parts.add", json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.05}}));
+    ok(&mut s, "setup.rename", json!({"kind": "region", "name": "Tunnel", "new_name": "Air around the ball"}));
+    let region = |s: &Session| s.case.setup.regions.by_name("Air around the ball").unwrap().clone();
+    let speed = |s: &Session| match region(s).boundaries.by_name("Inlet").unwrap().kind {
+        BoundaryKind::Inlet { speed, .. } => speed,
+        _ => unreachable!(),
+    };
+    let wall = |s: &Session| region(s).boundaries.by_name("Part surface").unwrap().surfaces.clone();
+    ok(&mut s, "case.set", json!({"speed": 22.0}));
+    assert_eq!((s.case.tunnel.speed, speed(&s)), (22.0, 22.0));
+    ok(&mut s, "parts.add", json!({"name": "Mast", "source": {"type": "cylinder", "radius": 0.01, "length": 0.3, "axis": "z"}}));
+    assert_eq!(wall(&s), ["Ball/Surface", "Mast/Side", "Mast/Bottom", "Mast/Top"]);
+    ok(&mut s, "parts.delete", json!({"name": "Ball"}));
+    assert_eq!(wall(&s), ["Mast/Side", "Mast/Bottom", "Mast/Top"]);
+    assert!(s.case.issues().iter().all(|i| !i.is_error()), "{:?}", s.case.issues());
+    // also when the case is opened again
+    let file = std::env::temp_dir().join(format!("fluidcraft-renamed-tunnel-{}.fluidcraft.toml", std::process::id()));
+    ok(&mut s, "case.save", json!({"path": file}));
+    let mut s = Session::default();
+    ok(&mut s, "case.open", json!({"path": file}));
+    ok(&mut s, "case.set", json!({"speed": 30.0}));
+    assert_eq!((speed(&s), wall(&s).len(), s.case.setup.regions.len()), (30.0, 3, 1));
+    let _ = std::fs::remove_file(&file);
+}
+
 /// SET-24: a start from the inlets or from expressions of x, y, z, with an initial pressure (that
 /// may follow a parameter) and turbulence, and a region's own start; each an undo step.
 #[test]

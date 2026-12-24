@@ -14,8 +14,9 @@ use serde_json::{json, Map, Value};
 
 /// One form per template, in the order of `list` (id, description):
 /// `{template, title, purpose, description, inputs: [{name, label, kind, unit, default,
-/// required, help, choices?, empty?}]}`. `kind` is `file`, `number`, `vector` (three numbers),
-/// `choice`, `bool` or `text`; `empty` says what leaving an optional input empty means.
+/// required, help, choices?, empty?, files?}]}`. `kind` is `file`, `number`, `vector` (three
+/// numbers), `choice`, `bool` or `text`; `empty` says what leaving an optional input empty means,
+/// `files` which file types a `file` may be (their extensions).
 pub fn forms(list: &[(&str, &str)], schema: &Value) -> Vec<Value> {
     list.iter()
         .map(|(id, what)| {
@@ -29,6 +30,7 @@ pub fn forms(list: &[(&str, &str)], schema: &Value) -> Vec<Value> {
 pub fn title(id: &str) -> String {
     match id {
         "wind_tunnel" => fluidcraft_case::setup::templates::WIND_TUNNEL.into(),
+        "internal_flow" => "Flow inside a part".into(),
         "free_fall_lifeboat" => fluidcraft_case::setup::templates::FREE_FALL_LIFEBOAT.into(),
         _ => sentence(id),
     }
@@ -138,6 +140,7 @@ fn input(template: &str, name: &str, prop: &Value, required: bool) -> Value {
 fn order(template: &str) -> &'static [&'static str] {
     match template {
         "wind_tunnel" => &["part", "scale", "speed", "fluid", "ground"],
+        "internal_flow" => &["part", "scale", "speed", "fluid"],
         "free_fall_lifeboat" => &["hull", "scale", "hull_length", "mass", "cg", "inertia", "drop_height", "ramp_angle", "slide_length", "water"],
         _ => &[],
     }
@@ -157,12 +160,28 @@ fn units(guess: bool) -> Value {
 /// Words, units, defaults and choices for the known inputs.
 fn look(template: &str, name: &str) -> Value {
     match (template, name) {
-        ("wind_tunnel", "part") => json!({"label": "Part", "kind": "file", "empty": "import the part later"}),
-        ("wind_tunnel", "scale") => json!({"label": "Units", "kind": "choice", "choices": units(true), "default": null}),
+        ("wind_tunnel", "part") => json!({"label": "Part", "kind": "file", "files": ["stl", "3mf", "step", "stp"], "empty": "import the part later"}),
+        ("internal_flow", "part") => json!({
+            "label": "Part",
+            "kind": "file",
+            "files": ["stl", "3mf", "step", "stp"],
+            "help": "The pipe, duct, valve or tank as it is drawn, walls and all: each of its openings gets a lid. The fluid itself, as a closed part, will do too."
+        }),
+        ("wind_tunnel" | "internal_flow", "scale") => json!({"label": "Units", "kind": "choice", "choices": units(true), "default": null}),
         ("wind_tunnel", "speed") => json!({"label": "Velocity", "unit": "m/s", "default": 10.0}),
         ("wind_tunnel", "fluid") => {
             let choices = ["Air", "Water", "Sea water"].map(|m| json!({"label": m, "value": m}));
             json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": "Air", "help": "A material of the library: its density and viscosity are the tunnel's fluid."})
+        }
+        ("internal_flow", "speed") => json!({
+            "label": "Velocity",
+            "unit": "m/s",
+            "default": fluidcraft::model::InternalFlow::SPEED,
+            "help": "How fast the fluid comes in at the inlet: the first opening from low to high x. To make another opening the inlet, change its Type once the case is made."
+        }),
+        ("internal_flow", "fluid") => {
+            let choices = ["Water", "Sea water", "Air"].map(|m| json!({"label": m, "value": m}));
+            json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": fluidcraft::model::InternalFlow::FLUID, "help": "A material of the library: its density and viscosity are those of the flow."})
         }
         ("wind_tunnel", "ground") => json!({
             "label": "Ground at the part's lowest point",
@@ -170,7 +189,9 @@ fn look(template: &str, name: &str) -> Value {
             "default": false,
             "help": "On: the part stands on the ground (a car on the road, a building) and the floor of the tunnel touches its lowest point. Off: the part floats in the middle of the tunnel, as a ball or a wing does."
         }),
-        ("free_fall_lifeboat", "hull") => json!({"label": "Hull file", "kind": "file", "help": "The hull geometry (an STL file), in the boat's own coordinates."}),
+        ("free_fall_lifeboat", "hull") => {
+            json!({"label": "Hull file", "kind": "file", "files": ["stl"], "help": "The hull geometry (an STL file), in the boat's own coordinates."})
+        }
         ("free_fall_lifeboat", "scale") => {
             json!({"label": "Units", "kind": "choice", "choices": units(false), "default": 1.0, "help": "The length unit the hull file was written in."})
         }
@@ -222,6 +243,15 @@ mod tests {
         assert_eq!(tunnel["inputs"].as_array().unwrap().len(), 5);
         let ground = tunnel["inputs"].as_array().unwrap().iter().find(|i| i["name"] == "ground").unwrap();
         assert_eq!((ground["kind"].as_str(), ground["default"].as_bool(), ground["required"].as_bool()), (Some("bool"), Some(false), Some(false)));
+        // the flow inside a part needs its part, and is water at walking speed unless told otherwise
+        let pipe = f.iter().find(|t| t["template"] == "internal_flow").unwrap();
+        assert_eq!(pipe["title"], "Flow inside a part");
+        let of: Vec<[&Value; 3]> = pipe["inputs"].as_array().unwrap().iter().map(|i| ["name", "required", "default"].map(|k| &i[k])).collect();
+        assert_eq!(of[0][..2], [&json!("part"), &json!(true)]);
+        assert_eq!(of[1..], [[&json!("scale"), &json!(false), &Value::Null], [&json!("speed"), &json!(false), &json!(1.0)], [&json!("fluid"), &json!(false), &json!("Water")]]);
+        // a file input says which files it takes
+        let files = |t: &Value, name: &str| t["inputs"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap()["files"].clone();
+        assert_eq!((files(tunnel, "part"), files(boat, "hull")), (json!(["stl", "3mf", "step", "stp"]), json!(["stl"])));
         // every label explains itself on hover
         for i in f.iter().flat_map(|t| t["inputs"].as_array().unwrap()) {
             let l = i["label"].as_str().unwrap();

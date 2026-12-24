@@ -189,7 +189,7 @@ impl Panel<'_> {
                     }
                 });
             }
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if ui.small_button("+ Row").on_hover_text("Add a row after the last one").clicked() {
                     edit = Some(TableEdit::Add);
                 }

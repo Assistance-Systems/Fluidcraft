@@ -10,19 +10,20 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// One file picked.
-struct Row {
+pub struct Row {
     path: PathBuf,
-    /// The unit of an STL file's coordinates; none for a 3MF or STEP file, which carries its own.
-    unit: Option<LengthUnit>,
+    /// The unit of an STL file's coordinates, the guess until one is picked; none for a 3MF or
+    /// STEP file, which carries its own.
+    pub unit: Option<LengthUnit>,
     /// What was read: its size in its own units (in metres for a 3MF file; none for a STEP file,
     /// which SolidCraft reads on import) and the names of an STL file's solids; or why not.
-    read: Result<(Option<[f64; 3]>, Vec<String>), String>,
+    pub read: Result<(Option<[f64; 3]>, Vec<String>), String>,
     /// How closed an STL file's surface is (all its solids together); none for other files.
     closure: Option<fluidcraft::surfaceops::Closure>,
 }
 
 impl Row {
-    fn new(path: PathBuf) -> Row {
+    pub fn new(path: PathBuf) -> Row {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let mut closure = None;
         let read = match ext.as_str() {
@@ -45,7 +46,12 @@ impl Row {
 
     /// The size it makes, in metres, as words; or what is known instead.
     fn size_text(&self) -> String {
-        match (&self.read, self.unit) {
+        self.size_in(self.unit)
+    }
+
+    /// [`Row::size_text`] with the coordinates in `unit` (none: the file's own).
+    pub fn size_in(&self, unit: Option<LengthUnit>) -> String {
+        match (&self.read, unit) {
             (Ok((Some(s), _)), u) => {
                 let k = u.map_or(1.0, LengthUnit::metres);
                 format!("{} × {} × {} m", crate::quantity::sig6(s[0] * k), crate::quantity::sig6(s[1] * k), crate::quantity::sig6(s[2] * k))

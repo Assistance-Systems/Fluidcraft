@@ -224,6 +224,24 @@ fn k_rc_add(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     oa[f] = oa[f] + sc[0] * ia[f] * (ib[f] - ic[f]);
 }
 
+// The pressure's coefficient and the flux of HbyA on the lopsided inner faces (`pressure_coefficient`): the
+// resistances of the two cells' shares of the way one after the other, and the pressure gradient along it. own, nbr,
+// wt, sf; ia r_at, ie the pressure gradient HbyA was made with; oa r_at_f, ob the flux of HbyA. One thread per inner face.
+@compute @workgroup_size(256)
+fn k_lopsided(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let w = wt[f];
+    if (!lopsided(w)) { return; }
+    let po = own[f];
+    let q = nbr[f];
+    let v = real(1) - w;
+    let r = real(1) / (v / ia[po] + w / ia[q]);
+    let s = sf_at(f);
+    ob[f] = ob[f] + ((r * v - w * ia[po]) * dotv(gr_at(po), s) + (r * w - v * ia[q]) * dotv(gr_at(q), s));
+    oa[f] = r;
+}
+
 // The Courant number of every cell, 0.5 sum |F| dt / V over its faces in increasing face order
 // (Simple::courant_stats): own, cst, cfc, vol; ia flux; sc[0] dt; oa out.
 @compute @workgroup_size(256)

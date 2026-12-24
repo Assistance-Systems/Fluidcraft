@@ -1,5 +1,5 @@
 //! Report a problem. Nothing is sent by FluidCraft itself: Studio writes a crash report to a file
-//! when it panics, offers it at the next start, and Help > Report a problem builds a bug report
+//! at an internal error, offers it at the next start, and Help > Report a problem builds a bug report
 //! the user can read, copy, or open as a prefilled GitHub issue. What leaves the computer is what
 //! the user sees in the preview and sends on GitHub's own page. Home folder and user name are
 //! replaced before anything is shown.
@@ -55,18 +55,25 @@ pub fn system_info() -> String {
     format!("FluidCraft Studio {}, {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// The crash report says this of an error that did not close Studio: only the run, the command or
+/// the drawing it was in ended ([`fluidcraft_api::guard`]).
+const WENT_ON: &str = "FluidCraft went on after it.";
+
 /// Install the panic hook: the crash is written to a file (and the usual message still goes to
-/// the console). Called once at the start of `main`.
-pub fn install_panic_hook() {
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let file = write_crash(info);
-        previous(info);
-        show_crash_box(file);
-    }));
+/// the console). Called once at the start of `main`, which keeps what it returns: it does the same
+/// for an error that comes to the main thread from one of its worker threads.
+#[must_use]
+pub fn install_panic_hook() -> fluidcraft_api::guard::EndsProgram<impl Fn()> {
+    fluidcraft_api::guard::install_hook(|info, ends| {
+        let file = write_crash(info, ends);
+        if ends {
+            show_crash_box(file);
+        }
+    });
+    fluidcraft_api::guard::EndsProgram(|| show_crash_box(latest_crash().map(|c| c.0)))
 }
 
-fn write_crash(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
+fn write_crash(info: &std::panic::PanicHookInfo<'_>, ends: bool) -> Option<PathBuf> {
     let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = info.payload().downcast_ref::<String>() {
@@ -77,7 +84,8 @@ fn write_crash(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
     let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
     let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
     let bt = std::backtrace::Backtrace::force_capture();
-    let text = format!("{}\nPanic in thread '{thread}' at {at}\n{msg}\n\nBacktrace:\n{bt}\n", system_info());
+    let went_on = if ends { String::new() } else { format!("\n{WENT_ON}") };
+    let text = format!("{}\nPanic in thread '{thread}' at {at}\n{msg}{went_on}\n\nBacktrace:\n{bt}\n", system_info());
     let dir = crash_dir();
     if std::fs::create_dir_all(&dir).is_err() {
         return None;
@@ -89,8 +97,8 @@ fn write_crash(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
     ok.then_some(file)
 }
 
-/// Tell the user, in a native message box, that Studio is about to close (the release build aborts
-/// on a panic, so without this the window just vanishes). Never panics and never waits for more
+/// Tell the user, in a native message box, that Studio is about to close (without this the window
+/// just vanishes). Never panics and never waits for more
 /// than a minute; skipped when there is no display.
 fn show_crash_box(file: Option<PathBuf>) {
     let place = match &file {
@@ -221,6 +229,10 @@ impl BugReport {
     pub fn open_new(&mut self) {
         self.open = true;
         self.include_log = true;
+        // an internal error of this session, which ended a run or a command
+        if self.crash.is_none() {
+            self.crash = latest_crash();
+        }
     }
 
     /// The text of the report as the user sees it: what they wrote, the computer, the crash and
@@ -254,8 +266,9 @@ impl BugReport {
         let mut open = self.open;
         let crashed = self.crash.is_some();
         egui::Window::new("Report a problem").open(&mut open).default_pos([160.0, 140.0]).default_width(560.0).show(ctx, |ui| {
-            if crashed {
-                ui.colored_label(ui.visuals().warn_fg_color, "FluidCraft stopped unexpectedly last time. A crash report was saved on this computer.");
+            if let Some((_, c)) = &self.crash {
+                let what = if c.contains(WENT_ON) { "FluidCraft hit an internal error." } else { "FluidCraft stopped unexpectedly last time." };
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{what} A crash report was saved on this computer."));
             } else {
                 ui.label("Something wrong or confusing? Tell us what happened.");
             }

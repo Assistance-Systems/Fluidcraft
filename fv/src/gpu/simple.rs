@@ -292,6 +292,18 @@ fn view(f: &GpuField, cells: &GpuArray, boundary: &GpuArray) -> GpuField {
     }
 }
 
+/// Append `r_at_f`, the pressure's coefficient on the faces: `r_at` interpolated, and at the lopsided
+/// faces of the mesh the one of both cells' shares of the way, which `flux_hbya` follows
+/// (`pressure_coefficient` of the CPU). `gp`: the pressure gradient HbyA was made with.
+fn pressure_coefficient(dev: &FvDevice, plan: &mut Plan, r_at: &GpuArray, gp: &GpuArray, flux_hbya: &GpuArray, r_at_f: &GpuArray) -> Result<(), String> {
+    dev.interpolate(plan, r_at, r_at_f)?;
+    if dev.geom.lopsided {
+        let op = dev.op("k_lopsided", &[Own, Nbr, Wt, Sf], &[(Ia, &r_at.buf), (Ie, &gp.buf), (Oa, &r_at_f.buf), (Ob, &flux_hbya.buf)], &[], &[], dev.n_internal())?;
+        plan.push(Step::Dispatch(op));
+    }
+    Ok(())
+}
+
 impl GpuSimple {
     /// The case `s` on the device in precision `prec`: uploads the mesh and its geometry, compiles the
     /// kernels and loads the velocity, pressure and fluxes. `Err` for what the device does not
@@ -369,6 +381,7 @@ impl GpuSimple {
         let div_hbya = dev.cell_scalar("div-hbya")?;
         let divc = dev.cell_scalar("div")?;
         let p_old = dev.cell_scalar("p-old")?;
+        let p_before = dev.cell_scalar("p-before")?;
         let corr = dev.face_scalar("flux-pressure")?;
         let groups = n.max(nf).div_ceil(256).max(1);
         let partial = GpuArray::new(&ctx, prec, "partial-sums", groups, 1)?;
@@ -527,10 +540,10 @@ impl GpuSimple {
         {
             let plan = &mut coefficients_tail;
             match gas.as_mut() {
-                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &r_at_f, &div_hbya)?,
+                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &gp, &r_at_f, &div_hbya)?,
                 None => {
+                    pressure_coefficient(&dev, plan, &r_at, &gp, &flux_hbya, &r_at_f)?;
                     dev.divergence(plan, &flux_hbya, &div_hbya)?;
-                    dev.interpolate(plan, &r_at, &r_at_f)?;
                 }
             }
             dev.copy(plan, &p.cells, &p_old)?;
@@ -616,6 +629,8 @@ impl GpuSimple {
         let mut pressure_matrix = Plan::new();
         {
             let plan = &mut pressure_matrix;
+            // what the explicit part of the matrix is made with
+            dev.copy(plan, &p.cells, &p_before)?;
             dev.grad_least_squares(plan, &p, &gpk)?;
             dev.zero_matrix(plan, &ap);
             dev.laplacian(plan, &ap, &r_at_f, &p, Some(&gpk))?;
@@ -630,7 +645,7 @@ impl GpuSimple {
             }
         }
         let mut pressure_flux = Plan::new();
-        dev.laplacian_flux(&mut pressure_flux, &corr, &r_at_f, &p, Some(&gpk))?;
+        dev.laplacian_flux_after(&mut pressure_flux, &corr, &r_at_f, &p, Some(&gpk), &p_before)?;
 
         // 4. the corrected flux, the relaxed pressure, the velocity and the residuals
         let mut finish = Plan::new();

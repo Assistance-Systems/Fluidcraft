@@ -202,7 +202,7 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
 | macOS | Apple silicon or Intel (Metal); untested |
 | No GPU | It runs on the CPU, more slowly |
 | Memory, lattice Boltzmann | Studio's estimate is 160 bytes per cell (TRT, single precision; 224 with cumulant collision). By that estimate alone about 50 million cells fit in 8 GB of graphics memory and about 100 million in 16 GB (about 35 and 70 million with cumulant collision). Approximate: the system and display need memory too, and the driver limits one buffer, which typically caps a grid at a few tens of millions of cells. *Before you run* says whether a grid fits |
-| Memory, finite volume | Not measured systematically yet |
+| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 73 000 cells; large meshes and graphics cards are not measured systematically yet. *Before you run* says what a case needs |
 
 **Windows**
 
@@ -213,8 +213,9 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
    publisher for a signed Windows release is **ASSISTANCE SYSTEMS AS**.
 3. Start Studio and click the example **Wind past a ball** on the start page, then press **Run**:
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
-   walks through it in ten minutes. For your own part, choose **New case**, pick the **Wind tunnel**
-   template and give it an STL file.
+   walks through it in ten minutes. For your own part, choose **New case** and give it an STL, 3MF or
+   STEP file: **Wind tunnel** for the flow around it, **Flow inside a part** for a pipe, a duct, a
+   valve or a tank.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 
@@ -229,16 +230,16 @@ Use Workspace to switch between Model, Inspect and Focus.
 
 ![The wing example in Studio's Model workspace with the part framed in the geometry view](docs/images/studio-workspace.png)
 
-The earlier dark-theme screenshots show the sphere example at Draft fidelity on four CPU cores,
+The dark-theme pictures show the example *Wind past a ball* at Draft fidelity on four CPU cores,
 so the numbers are indicative.
 
-![FluidCraft Studio running the sphere example, sped up](docs/images/sphere-run.gif)
+![From the start page to the wake of a ball in FluidCraft Studio, sped up](docs/images/sphere-run.gif)
 
-![The finished run in Studio: velocity on a plane through the wake, the results ribbon and the simulation tree](docs/images/studio-run-dark.png)
+![The finished run in Studio: the speed on a plane through the ball and its wake, the answer above the simulation tree, and the results ribbon](docs/images/studio-run-dark.png)
 
 | | |
 |---|---|
-| ![Vortices in the wake of the sphere: a Q-criterion isosurface coloured by velocity](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
+| ![Vortices in the wake of the ball: a Q-criterion isosurface coloured by speed](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
 
 The start page has ready-to-run examples (supersonic flow around Santa and Rudolph, the wake of a
 ball, the tip vortices of a wing, water through a pipe bend, a house behind trees, a chip with a heat
@@ -248,7 +249,7 @@ sink), each with its pictures already set up, and a new case starts from a templ
 
 Before a run, Studio says what it will do and how long it should take, and checks the setup:
 
-![The Before you run dialog: grid size, memory, time, and the advisor's warning that the grid is coarse for this flow](docs/images/studio-before-you-run-dark.png)
+![The Before you run dialog: fidelity, grid, memory, device and time, and advice that forces from the quick lattice solver are indicative at this speed, with a button that switches to the finite-volume solver](docs/images/studio-before-you-run-dark.png)
 
 ## AI agents (MCP)
 
@@ -256,10 +257,11 @@ Before a run, Studio says what it will do and how long it should take, and check
 
 <p align="center"><sub>A recorded session, shortened. The tool calls and the advisor's answers are FluidCraft's own output; the agent's first and last lines were written by a script.</sub></p>
 
-When Studio is open, the agent drives that window. Here a script plays the agent over MCP, at the
-Draft fidelity on four CPU cores, sped up and cut before the run ends:
+When Studio is open, the agent drives that window. Here a script plays the agent over MCP. It
+imports a ball from an STL file, sets the speed, asks the advisor and what a run costs, runs the case
+at Draft fidelity and reads the drag. That took a minute on four CPU cores; the film is sped up:
 
-![An agent imports a ball, sets up the case and starts the run in Studio, with each command shown under Output, Agent](docs/images/agent-in-studio.gif)
+![An agent imports a ball, sets up the case, runs it in Studio and reads the drag, with each command shown under Output, Agent](docs/images/agent-in-studio.gif)
 
 `fluidcraft-mcp`, in every package, is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code or another MCP client to it

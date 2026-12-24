@@ -29,7 +29,7 @@ fn a_stored_run_becomes_a_time_set() {
             fields: vec![Field::new("Pressure", "Pa", FieldKind::Scalar, vec![t; n]), Field::new("Velocity", "m/s", FieldKind::Vector, vec![t; 3 * n])],
         };
         let set = FieldSet { zones: vec![zone], time: t, step, ..Default::default() };
-        fluidcraft_api::fields::save_post(&mut w, &set, 0);
+        fluidcraft_api::fields::save_post(&mut w, &set, 0, &|_| {});
     }
     let run = fluidcraft_case::results::list(&dir.join("out"))[0].0;
 

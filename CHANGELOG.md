@@ -9,7 +9,18 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+From a part to an answer in fewer steps, on the finite-volume solver that Studio's new cases use.
+
 ### Added
+- **Fidelity sizes finite-volume runs too.** Draft, Standard and Final set the cell sizes of an automated mesh and when a steady run stops: when the drag stays within 1, 0.5 or 0.2 % over 100 iterations, after 500 iterations at most for a Draft. Before, the choice was there for the lattice only, and a steady run went on to 2000 iterations unless its residuals fell below 1e-5. A new wind tunnel starts at Draft. A mesh with a base size of your own reads *Custom* and keeps it. An imported mesh or a block mesh has the cells it was given, and a steady run on it goes on as long as at Final. (STAR-CCM+: base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
+- **What a finite-volume run costs, before you press Run.** Cells, memory, time and device stand beside the fidelity, in the list of fidelities and in *Before you run*: "about 73 k cells, 45 s to 2 min on the CPU". The time runs from the first iteration at which the answer can have settled to the most it may take, on the speed of the last such run on this computer (a rough figure before the first), which Studio remembers. When a run stays on the CPU although its mesh is large enough for the graphics card, it says why. On a mesh of your own, which has no fidelity, the cost stands there alone.
+- **The answer above the simulation tree.** The box shows the drag so far while a run goes, and when it ends the drag coefficient, the force and whether they have settled ("Settled: it moved by 0.2 % over the last fifth of the run"). After a Draft it offers **Run at Standard**, with what that costs. Each report has its value after its name in the tree, and *Report values* has a column that says how each stood at the end of the run. A change to the set-up after a run is told there too, and why a run failed.
+- **A run says how far its mesh has come**, and **Stop** works while the mesh is made. The mesh stays in memory, so the next run of the same mesh starts at once.
+- **New case takes 3MF and STEP files as well as STL**, and shows how large the part becomes in the unit you pick before the case is made. A part that cannot be read is told there.
+- **How hot a part gets, in one click.** Right-click a solid that conducts heat and pick **Report its highest temperature**. When the solid makes heat, as a chip does, that temperature leads the answer of the run, before the drag, and the advice before a run offers the report when there is none.
+- **A report added after a run has its value at once.** A finite-volume run keeps the flow it ended with, and a probe, the flow through a plane or the force on one of the surfaces is read from it as soon as you add the report. Before, the run had to go on for it, and a report on a plane made after the run had to wait for a new run.
+- **Points around** in the *NACA airfoil* window sets how fine the mesh of a wing section is. Its drag needs a fine mesh, and only an agent could ask for one. The section comes with a *Lift coefficient* and its plot beside the drag's.
+- Agents: `run.preflight` and `case.level` give the cost of a finite-volume run (`estimate`, `levels`, `time`), `run.status` gives `meshing` and `answer`, reports give `trend` and `moves`, and `template.apply` and `geometry.import` take 3MF and STEP files.
 - **The flow inside your parts: pipes, ducts, valves, manifolds and tanks.** Set a region's **Where the
   fluid is** to *Inside the parts* and FluidCraft finds the openings of the part as it is drawn, wall
   thickness and all, puts a flat lid on each, makes one the inlet and the others outlets, and meshes
@@ -22,6 +33,10 @@ format or the command layer. The Windows package carries the newest version's no
   `part.surface.close_openings`. The friction in a laminar pipe is within 0.2 % of 64/Re, straight or
   askew to the mesh, and in a turbulent one at a Reynolds number of 100 000 within 2.5 % of the measured
   one (`fv-pipe-inside-part`). See [Internal flow](docs/models/internal-flow.md).
+- **New case and the start page have a card for it, *Flow inside a part*.** Give it the pipe, the duct,
+  the valve or the tank, the speed at the inlet and the fluid: the case is ready to run, with its lids,
+  inlet and outlets in place, the pressure drop as the answer and a first picture that follows the
+  bend. Agents start it with `template.apply` and the template `internal_flow`.
 - **Laminar or turbulent by the pipe's own Reynolds number.** With the fluid inside the parts the
   automatic turbulence model is laminar below a Reynolds number of 2300 at the narrowest opening and
   k-ω SST above it, and advice (`bp.physics.passage_regime`) says when a model you picked does not fit.
@@ -71,27 +86,53 @@ format or the command layer. The Windows package carries the newest version's no
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
   old result give the pair the contact *No heat crosses*.
+- **Run after a finished run asks what you want**: the same case at the next fidelity, more iterations, or to start over. Before, it gave an error about the stopping criterion. Where the forces still changed at the end, the box above the tree says "Run longer" with a button beside it that goes on from there.
+- **The cells a mesh will have are estimated from the mesher's own grid**: within 30 % on the six parts measured, at Draft and Standard. On a slender part the old estimate was seven times too low.
+- **A temperature has settled when it moves by less than 1 % of how far it has gone**, not of its value in kelvin, and it is told in degrees: "Not settled: it still moved by 0.93 K". By the value, a chip that warms up by 32 K had settled with 1.6 K to go.
+- The advice after a run agrees with its answer. A Draft that has settled is sent on to Standard and not told off for its residuals, a small side force that still moves does not hold back a settled drag, and a run you stop during its start-up is not judged at all.
+- The advice on the cells at the wall says which way they are wrong ("too thick for the wall treatment. Make the first prism layer thinner"), not "thinner or thicker". On a mesh with its prism layers switched off, the run no longer asks to make thinner what is not there: one piece of advice asks for the layers back, and once you have given a reason it is quiet.
+- **The HTML report says what Studio says, and starts with it.** The value the run was made for comes first, with whether it has settled in Studio's words, then the pictures, and a line at the top leads to the errors and warnings. A steady run counts iterations; the page gave it a simulated time and a peak it does not have ("300 iterations" was "5 min 00 s"). The number of cells is there for every finite-volume run, the stopping criterion says what it asked for ("Steps: 300 iterations"), and advice you set aside stands with its reason. The label at its top is *Rough answer* or *Not verified*: it said "Draft" about a run at Final too.
+- A lattice run has at least 100 points in its plots, however fast the graphics card is. A short one was a handful of points, too few to tell whether its answer had settled.
+- **A run opens on a picture with the part in it**: the case's own first picture, as the examples have, else a section through the part. For a car on the ground that is the section from the side. The one from above, which a run always opened on, lies in the air over the car. A picture or a plot of the run that is already in front stays there.
+- A run that has ended by itself reads "iteration 250", not "250 / 500 (50 %)", and has the number of its result folder everywhere in Studio.
+- Text fields, lists and buttons have an edge in light mode, where a field was white on white.
+- **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
 
 ### Fixed
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
-- Physics zones stay in a wind tunnel when its speed, fluid or part changes. Porous media, fans, propellers and
-  nets that a command had put there vanished without a word.
-- A case file no longer names the folder it was made in when its part lies beside it. It gave the part's full path
-  in `[[setup.parts]]`, so a case you passed on told where on your computer it had been.
-- The flow starts at the wind tunnel's speed also when you picked the turbulence model or the fluid first, gave the
-  physics a name of your own, or changed the fluid and the speed in one command. The starting velocity stayed at the
-  speed before the change, 10 m/s in a new case, so water at 1 m/s started ten times too fast, which made a run
-  through a pipe bend diverge. A starting velocity you set yourself stays.
-- The drag of a building, a vehicle or another part that stands on the ground is no longer several times too high
-  where its wall layers meet the ground at a slant, as they do when the mesh lets the wall slope over the lowest cells.
-  The wall law read the wind on the ground from outside those thin cells, at up to 1600 m/s in a wind of 8 m/s, and
-  made turbulence to match. A block on rough ground had a drag coefficient of 2.55 and has 1.06 now. Nothing warned
-  of it. The same goes for wall layers that end at a slant on any other boundary; all other runs give what they gave.
-- Pictures of a part that conducts heat are no longer flecked. The part's surface was drawn twice in the same place, from the
-  air's side and from its own: now once, in the colours of the solid where it has the field (the temperature), and of the
-  fluid where it does not (the pressure). Streamlines seeded on such a part all start in the fluid.
+- The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
+- A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
+- **Generate mesh** right after **Cancel** makes the mesh. It joined the one that was being cancelled, and ended with it.
+- "Run failed" no longer stands in the corner of the window while the next run goes.
+- **A run that fails opens the solver's numerics at the value its error asks to change.** They opened a few rows past the momentum's under-relaxation, also when it was the temperature that diverged, and not at all when it was the turbulence.
+- Every value is in sight in the property panels at the width Studio starts with. That width is now up to 330 points instead of 290 where the window has it, room for the names of a new case's models. Many ended outside the panel: those beside a long label, such as "Quadratic constitutive relation (QCR)", the last ones of a row with several fields, and most of the mesh's quality table, which was almost four times as wide as the panel. What has no room beside the rest now goes on below it, a long choice takes two lines, and an empty field shows the whole of what applies instead.
+- **A case that an agent opens shows the solution it was saved with**, as one you open yourself does, and so does a case recovered after a crash. Its scenes said "Run the case" until the next run.
+- The saved states of a steady run are told by their iteration, "iteration 448". The time bar, the list of saved states and the output window said "step 448, t = 448.0000 s", about a run that has no time, and an XY plot of them had "step 448" for a name. How often it saves its fields or a picture is set in iterations too, with no choice of simulated time.
+- A row of a property panel that takes several lines no longer lies over the row below it. The cell size under *Refine the mesh here* in a physics zone and the last of a region's boundaries were hidden that way. A box's size in *Parts* has its unit once, not twice ("0.2 m m").
+- The report on how long a run took, or how much memory, is not told that it "has not settled" and needs a longer run.
+- **Pictures no longer show speeds that no cell has.** In a cell squeezed thin at a wall, the value at its corners could end far outside those around it. The first picture of a car in a wind of 30 m/s had a scale up to 6200 m/s, and so was one flat blue, while no cell was above 39. Probes, streamlines and exported tables near walls used the same values. y⁺ on a surface now stays within what the cells there have; it could read three times too high. In a fin or a plate one cell thick, the two faces were drawn as if the value changed much between them: a heat sink whose metal differed by 0.25 K from cell to cell had spots 7 K off. `grad(...)` in a field function was as wrong there.
+- **A report on a solid or on the whole region is one the case knows.** Asked how hot a chip gets, or for the mean speed in the wind tunnel, Studio said "the case has no boundary, derived part or mesh surface called …", also about the reports its own *Volume* menu makes. A solid that conducts heat can now be picked under *Regions and parts*, and *Mass* takes the density of its material, not the fluid's. The reports and histograms follow a region or a solid that gets another name, and with a free surface they have values too.
+- A case you open for the first time, or make anew, starts with a view of its parts. The plots and quick pictures that were open for the case before stayed as tabs, with nothing in them.
+- The cards on the start page go on below where the window ends, three examples to a row where the window has room for them. All the examples stood in one row, and those that had no room were out of sight. **New case…** and **Open case…** now stand above them, in sight however many examples there are, and so do the cases you used last and work recovered after a crash, which were at the bottom of the page.
+- A line of text on a picture no longer lies over the title when the picture is saved, nor under the colour bar on the screen. It goes below the title and above the bar, and a light panel behind it makes it readable over a part, as in saved pictures.
+- What a run says about the first cells at the wall goes by the parts, not by the road under them. A moving road has cells as large as the air around it and no layer to make thinner, and it alone could give a car's run "make the first prism layer thinner".
+- **A report on a plane you move follows it.** It kept the values from where the plane was when the run started, also when the run went on. Undo brings back the plane and its values from there. A report on a field function you change follows that too.
+- A point probe or a force on named surfaces that you add while a run goes is kept with the run. When the case was opened again, it had no values.
+- **A misspelled setting in a command is an error, which says where it stands and what you may have meant.** Agents and scripts had no word of it: 147 of the 318 commands left out a setting they did not know, and all of them did inside a mesh, a boundary, a report or another object, so the case was not the one asked for. Case files open as before.
+- **An agent can switch a setting of an object off again.** `object.patch` said "is not a setting of this mesh" about one that goes back to its default, and could not reach a setting in a group whose settings are all at theirs.
+- **An agent finds the Studio window that is left when you close the newest of two.** It went on with a case of its own, without a window, while yours stood still.
+- **Hold the body fixed** works. It is the button for a body that is free to move in a case with more than two fluids, and it failed with "missing field `body`".
+- **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
+- **The inlet follows the mesh.** A wind tunnel lost its inlet when you imported a mesh, and when you went back to the automated mesh the case had none: nothing said so, and no air came in. The inlet of the mesh that is not in use is now put aside with its settings and comes back with its mesh, at the speed the case has then, and the Output says so. Boundaries on the sides of another mesh read *(not used)* in the tree. In a case that has lost its inlet this way, the check on the open side offers to make it an inlet again; it offered a slip wall.
+- **Reports go by the mesh you run on.** With a mesh of your own the list of surfaces for a force report offers that mesh's walls. It offered only the part's surfaces, which such a mesh does not have, and ticking one gave no value and no warning. A pressure drop goes from that mesh's inlet to its outlet. It never had a value there, because the wind tunnel's outlet, which is not in use, was counted too. The check says so when a report is taken on a boundary the mesh in use does not have.
+- **Drag and lift are in the plane of a 2D mesh.** *Lift force* was along Z, out of the plane, and so always 0. On a 2D mesh the case's own reports are along the flow that comes in and square to it, also for a flow at an angle, and in space they are along X and Z as before. A report you gave another direction keeps it. A coefficient there says that it divides by chord × thickness; it said the frontal area, which is another number.
+- A case on a mesh of your own no longer asks for a part. The tree and the *Geometry* view say that none is needed, and **Show the mesh** opens it.
+- The advice on a 2D mesh asks which wall is the body only when a coefficient divides by its size. The three reference cases opened with that warning, and nothing in them could put it right.
+- **A mesh you delete takes its boundaries with it.** They stayed on surfaces that nothing had, and the case could not run until you had deleted them one by one. The error about such a surface now has a button.
+- **A wing section opens on the wing.** The mesh and the pictures of a body that is tiny in its domain, such as a section in the middle of a circle 200 chords across, showed a disc of one colour. They start at the body; **Fit** shows it all, and **Fit part** goes back.
+- The tutorial on the wing section follows Studio as it is, with the numbers its run gives. It compared them with 0.00828, which is NASA's for a variant of the turbulence model; for the one that runs it is 0.0081.
 
-## [0.13.0] – 2026-12-22
+## [0.13.0] – 2026-12-24
 
 ### Available in this alpha
 
@@ -319,14 +360,98 @@ format or the command layer. The Windows package carries the newest version's no
   (the others kept theirs). The DES backstep (`fv-ddes-backstep`) that shows what it does in a shear layer is not run yet. See [LES and DES](docs/models/les-des.md).
 
 ### Fixed
+- **A car or another blunt part on the default mesh no longer diverges.** Where the prism layers were crushed against the wall (at a
+  wheel arch, a sharp edge, a step in the surface) a thin prism lay next to a cell hundreds of times larger, and the pressure
+  between them was taken half from each. A simple car with the wind tunnel's own settings had a drag coefficient of 360 000 after the
+  first iteration and of 10¹⁵⁰ when the run gave up; it now runs steadily.
+  Faces between such cells take each side for the share of the way it covers, the pressure at the walls follows every pressure solve on
+  meshes that have them, and the flow a run starts from no longer keeps the wall values from before it was made. On the CPU and the GPU.
+  Results on meshes without crushed layers are the same to the last bit.
+- **Turbulence is solved to the end on automated meshes.** The turbulence equations could stop being solved after some tens of iterations,
+  in every cell and without a word: their residuals fell to about 10⁻¹⁴ and stayed there. One cell with next to no turbulence left was
+  enough, because its row in the equations grew to 10¹⁶ times the others. For a simple car of 105 000 cells the drag coefficient with k-ω SST
+  was 0.708 and is now 0.744, and the lift was under half of what it is now. Every turbulence model could be hit, and with standard k-ε,
+  RNG k-ε and EARSM the run diverged. Runs that had the fault get other results now, and so can the Reynolds-stress model on any mesh, where
+  the same rule kept shear stresses from changing sign. On the CPU and the GPU.
+- **Air no longer disappears in skewed cells.** On automated meshes the pressure equation was solved with one correction for the skew of a
+  cell and the flow corrected with another, so a strongly skewed cell lost or made air: round a simple car up to 95 % of what came into it.
+  With heat it showed as air of 10 K beside a heated car, in a wind of 293 K. The flow now closes in every cell as far as the pressure
+  equation is solved, and what the solve leaves no longer cools or heats the air. On the CPU and the GPU. Results on meshes without such
+  cells are the same to the last bit.
+- **The drag of a building, a vehicle or another part that stands on the ground is no longer far too high** where its thin wall layers end
+  on the ground. Where they met it at a slant, as they do when the mesh lets the wall slope over the lowest cells, the wall law read the
+  wind on the ground from outside those cells, at up to 1600 m/s in a wind of 8 m/s, and made turbulence to match. And the lowest cell of
+  each layer, 2 mm from the part, took its turbulence from the ground 0.1 m under it, which is a hundred times too much. A block of
+  8 × 12 × 6 m on rough ground had a drag coefficient below −1500, which means nothing. It has 0.67 now, with the thin layers and without
+  them. A cell on two walls takes its turbulence from the nearest, with every model, on the CPU and the GPU. The same holds where the layers
+  end on any other side of the wind tunnel, and where crushed layers end on a heated part: a car had surface temperatures from −460 000 to
+  1 400 000 K. All other runs give what they gave.
+- **A turbulence equation without a solution stops the run.** The run went on without its turbulence and gave an answer, with no warning. A
+  simple car with Spalart–Allmaras on the default mesh did so: a few crushed cells at its corners had a wall distance of zero, because the
+  equation that gives the distance can come out below zero there. They now get the length of the way to the wall, and the car has a drag
+  coefficient of 0.68, where k-ω SST gives 0.65. Without any wall the distance is no longer solved for, which took 7 s for 16 000 cells.
+- **Standard and RNG k-ε start without runaway turbulence.** Their dissipation followed the turbulence one iteration late, so where a run
+  starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
+  dissipation now goes with the turbulence it belongs to. Flows that had settled are the same (speeds within 2·10⁻⁵, both models come to
+  rest where they kept moving in the last digits), and RNG k-ε on a flat plate settles in 328 iterations where it took 468.
+- **Standard and RNG k-ε come to rest round a body.** Nothing held their eddy viscosity back where the strain is strong, and on the automated
+  mesh single cells came to 5·10⁷ times the viscosity of the air. The drag coefficient of a wing went between 0.29 and 1.14 for 400
+  iterations and never came to rest. The eddy viscosity now stays below k/(√3 S), as in the elliptic-blending k-ε: with more, a normal
+  stress of the model could be negative (Durbin 1996). The wing settles at 0.254, as with k-ω SST. Both models make less turbulence where a
+  stream runs into a body: the friction of a flat plate comes out 0.6 to 0.8 % lower. Flames change more where eddy dissipation sets the
+  rate, since it follows the turbulence: a small methane jet with standard k-ε gives 6.4 kW where it gave 10.4 kW before. The other
+  turbulence models give 4.9 to 7.8 kW there. Run such cases again.
+- **Walls and sharp edges between the lines of the automated mesh get whole cells.** Where the cells change size along a flat wall, both ends of
+  the step between them could be given the same place on it. The cells there came out a millionth the size of the ones beside them, the prism
+  layers round them were crushed, and a plain building that stood half a cell off the lines diverged. Sharp edges as far off the lines were cut
+  off in places. Such points now share the wall between them, and a box gets all its edges wherever it stands. On the default mesh of a simple
+  car the smallest cell is 13 times larger, and 2004 of the 7567 wall faces have thin layers where 3973 had; a wing keeps its trailing edge,
+  where 4 % of its chord was cut off. Automated meshes of parts with flat walls or sharp edges differ a little from before, and so do their
+  results; round parts get the mesh they had.
+- **Parts that overlap are one solid, and a surface with a hole still holds.** The inside was found by counting how many surfaces a ray
+  meets, so it was hollow where two solids overlap, and on the lattice a box that lacked its front had no drag at all. Both solvers now ask
+  how often the surface winds round a point: on the lattice a cube without its front has the drag of the whole cube, and one without its back
+  or its top is within 1 % of it.
+- **A part too thin for the mesh is told.** A plate thinner than a cell was left out, and the run went on without it. A part that is gone
+  altogether stops the mesh, and a piece that is gone is a warning with where it is, how thick it is and the cell size that puts it in.
+- **A grid too large for the computer is refused before it is made.** It ended the program, with every open case. The message says how
+  much memory it takes, how much is left and what fits, for the lattice, the mesher and both finite-volume solvers.
+- **An internal error ends the run it happened in, not the program.** A fault in a run, a command, a picture, a mesh job or one of
+  Studio's background jobs comes back as an error with where in the source it was, the case is put back as it was before the command, and the
+  other runs go on. Studio still writes its crash file. On a graphics card that runs out of memory the lattice goes on with the CPU.
+- **A run that cannot be right stops, or says so.** A flow that reached speeds no flow has went on for tens of iterations, until its numbers were
+  infinite, and a free-surface run whose velocities were no numbers any more did not notice at all. Both now stop at once with the place. A
+  temperature that is no number stops the run too, a run that ends with temperatures below 0 K says where, and so does a steady
+  flow that holds more energy than comes in with it.
+- **Results that could not be written are told.** On a full disk the run went on in silence and its folder lacked samples, fields or restart
+  files. The run now says what is missing and why, a mooring's tension record ends at the first row it could not write, and Studio says when the
+  copies for recovery cannot be kept. A run that goes on from an earlier restart file, because the latest one is damaged, names the damaged one.
+- **A failed save keeps the old case file.** Saving wrote straight into the file, so a full disk or a lost network folder left half a case that no
+  longer opened. The case, the copies of its tables and your material library are written beside the file and moved over it once they are whole.
+- **Damaged mesh and STL files are refused instead of ending the program.** Gmsh and OpenFOAM files whose counts do not fit their lines, and
+  STL files that are cut short or have corners that are no numbers, now get an error that names the line, the triangle or the file.
 - **Refinement that would miss the part is refused.** The refinement boxes of the lattice
   Boltzmann solver stay clear of the domain's sides, the floor included, and only the finest has
   the part in it. A part on the floor, such as buildings on their ground, lay under it: the run
   went on with no drag and the wind as if nothing stood there. Preflight and the run now say so.
+- **Physics zones stay in a wind tunnel when its speed, fluid or part changes.** Porous media, fans, propellers and nets that a
+  command had put there vanished without a word, and the run went on without them.
+- **A run starts at the wind tunnel's speed** also when you picked the turbulence model or the fluid first, gave the physics a name of
+  your own, or changed the fluid and the speed in one command. The starting velocity stayed at the speed before the change, 10 m/s in a
+  new case, so water at 1 m/s started ten times too fast, which can make a run diverge. A starting velocity you set yourself stays.
+- **A case file no longer names the folder it was made in** when its part lies beside it. It gave the part's full path in
+  `[[setup.parts]]`, so a case you passed on told where on your computer it had been.
+- **Pictures of a part that conducts heat are no longer flecked.** The part's surface was drawn twice in the same place, from the air's
+  side and from its own: now once, in the colours of the solid where it has the field (the temperature), and of the fluid where it does
+  not (the pressure). Streamlines seeded on such a part all start in the fluid.
 - **A restart of a transient run with the density-based solver continues with the right Runge–Kutta step count.** The checkpoint stored the number of time steps the run had taken
   where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
   continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`
   (Sod's shock tube through the case solver: density L1 error 0.0052, the plateaus within 0.02 %, mass conserved to 4·10⁻¹⁵) checks the restart bit for bit.
+- **Reports below one that is split by surface keep their own numbers.** With *a value for each surface* ticked on a force over two surfaces or more, every report below it in the list had another one's numbers in the HTML report, the CSV file of their history (`export.forces`), `report.history`, parameter studies and grid uncertainty: the lift of two balls was 1.6e-6 N, the drag of the first ball, where it is -4.7e-8 N. A run from the command line ended with no number for them, or another one's. The Report values table and the plots in Studio were right.
+- **A wind tunnel you gave another name still follows its speed and its parts.** After its region *Tunnel* was renamed, a new speed (`case.set`, a parameter, a study) never reached the inlet: a finite-volume run went on at the old speed, and its drag coefficient was worked out with the new one. A part added after it was not on the parts' wall, and one deleted stayed there.
+- **A building in a wind profile gets the k-ω SST model, not a transition model.** FluidCraft's own choice of turbulence model, and its advice on yours, took the 1 % turbulence of a smooth stream, which a wind profile does not use: the wind over open land has 11 %. The transition model also asked for a much finer mesh at the walls. A case whose model you picked keeps it.
+- **An agent that picks the CPU or the GPU keeps the case's solver.** `case.set {device}` on a finite-volume case, as new cases are, changed its solver to the lattice Boltzmann one without a word.
 
 ## [0.12.0] – 2026-12-19
 

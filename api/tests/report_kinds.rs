@@ -76,6 +76,9 @@ fn probes_volumes_force_parts_per_surface_and_system_reports_of_a_finite_volume_
     add(&mut s, "Step time", json!({"type": "system", "quantity": "step_time"}));
     add(&mut s, "Elapsed", json!({"type": "system", "quantity": "elapsed_time"}));
     add(&mut s, "Rate", json!({"type": "system", "quantity": "mlups"}));
+    // the case knows what they are taken on
+    let unknown: Vec<String> = s.case.issues().into_iter().filter(|i| i.rule == "report.part_unknown").map(|i| i.message).collect();
+    assert!(unknown.is_empty(), "{unknown:?}");
     // units
     let unit = |s: &Session, n: &str| s.case.reports.by_name(n).unwrap().unit().into_owned();
     assert_eq!((unit(&s, "Fluid volume"), unit(&s, "Fluid mass"), unit(&s, "Mean speed"), unit(&s, "Cp ahead")), ("m³".into(), "kg".into(), "m/s".into(), String::new()));
@@ -215,4 +218,66 @@ fn histograms_of_cells_and_of_faces_read_the_run_and_old_files_without_them_open
     assert!(!text.contains("histogram"), "a case without histograms writes none");
     let again = fluidcraft::case::Case::from_toml(&s.case.to_toml().unwrap()).unwrap();
     assert_eq!(again.monitors.by_name("Sizes").and_then(|m| m.histogram.clone()), s.case.monitors.by_name("Sizes").and_then(|m| m.histogram.clone()));
+}
+
+/// A volume report on the case's region, or on a solid that conducts heat, is one the case knows: no
+/// warning, both to pick, their new names followed, and both found in the solution, the solid with a
+/// density of its own.
+#[test]
+fn a_volume_report_knows_the_cases_regions_and_solids() {
+    use fluidcraft_case::field::CellType;
+    use fluidcraft_post::{Field, FieldKind, FieldSet, Zone, ZoneMesh};
+    let mut s = Session::default();
+    let ok = |s: &mut Session, id: &str, p: serde_json::Value| execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+    ok(&mut s, "parts.add", json!({"name": "Chip", "source": {"type": "box", "size": [0.02, 0.02, 0.003]}}));
+    ok(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
+    let physics = s.case.setup.physics.get(0).unwrap().name.clone();
+    ok(&mut s, "energy.set", json!({"physics": physics, "energy": {"initial_temperature": 293.15}}));
+    ok(&mut s, "solid.add", json!({"solid": {"name": "Chip", "shape": {"type": "part", "part": "Chip"}, "material": "Copper"}}));
+    ok(
+        &mut s,
+        "solid.add",
+        json!({"solid": {"name": "Lid", "shape": {"type": "thin_wall", "surfaces": ["Chip/z+"], "thickness": 0.001, "outside": {"type": "adiabatic"}}, "material": "Steel"}}),
+    );
+    add(&mut s, "Chip temperature", json!({"type": "volume", "statistic": "maximum", "field": "Temperature", "parts": ["Chip"]}));
+    add(&mut s, "Chip mass", json!({"type": "volume", "statistic": "mass", "parts": ["Chip"]}));
+    add(&mut s, "Mean speed", json!({"type": "volume", "statistic": "volume_average", "field": "Velocity", "parts": ["Tunnel"]}));
+    ok(&mut s, "plot.add", json!({"type": "histogram", "name": "Speeds", "field": "Velocity", "parts": ["Tunnel"], "bins": 4}));
+    let unknown =
+        |s: &Session| s.case.issues().into_iter().filter(|i| i.rule == "report.part_unknown").map(|i| format!("{} {}", i.message, i.hint.unwrap_or_default())).collect::<Vec<_>>();
+    assert!(unknown(&s).is_empty(), "{:?}", unknown(&s));
+    // to pick from: a thin wall has no cells
+    assert_eq!(s.case.volume_part_choices(), ["Tunnel", "Chip"]);
+    // a name nothing has is told, with those there are
+    add(&mut s, "Typo", json!({"type": "volume", "statistic": "volume", "parts": ["Chp"]}));
+    assert!(matches!(&unknown(&s)[..], [one] if one.contains("\"Chp\"") && one.contains("Tunnel, Chip")), "{:?}", unknown(&s));
+    ok(&mut s, "object.delete", json!({"kind": "report", "name": "Typo"}));
+
+    ok(&mut s, "setup.rename", json!({"kind": "solid", "name": "Chip", "new_name": "CPU"}));
+    ok(&mut s, "setup.rename", json!({"kind": "region", "name": "Tunnel", "new_name": "Duct"}));
+    let on = |s: &Session, r: &str| s.case.reports.by_name(r).unwrap().parts().join(", ");
+    assert_eq!((on(&s, "Chip temperature"), on(&s, "Chip mass"), on(&s, "Mean speed")), ("CPU".into(), "CPU".into(), "Duct".into()));
+    assert_eq!(s.case.monitors.by_name("Speeds").unwrap().histogram.as_ref().unwrap().parts, ["Duct"]);
+    assert!(unknown(&s).is_empty(), "{:?}", unknown(&s));
+
+    // eight cells of 1 cm in each zone, as the solver gives them; the free-surface solver has a name
+    // of its own for the region
+    let zone = |name: &str, field: Field| Zone {
+        name: name.into(),
+        mesh: ZoneMesh::Lattice { dims: [2, 2, 2], origin: [0.0; 3], spacing: 0.01 },
+        transform: Default::default(),
+        mask: std::sync::Arc::new(vec![CellType::Active; 8]),
+        fields: vec![field],
+    };
+    for fluid in ["Duct", "Fluid"] {
+        let speed = Field::new("Velocity", "m/s", FieldKind::Vector, [3.0, 4.0, 0.0].repeat(8));
+        let warm = Field::new("Temperature", "K", FieldKind::Scalar, (0..8).map(|k| 320.0 + k as f64).collect());
+        let set = FieldSet { zones: vec![zone(fluid, speed), zone("CPU", warm)], ..Default::default() };
+        let (values, notes) = fluidcraft_api::surface_reports::compute(&s.case, &set);
+        let v = |n: &str| values.iter().find(|v| v.0 == n).unwrap_or_else(|| panic!("no {n}: {values:?}")).1;
+        assert!(notes.is_empty(), "{fluid}: {notes:?}");
+        assert!(v("Chip temperature") == 327.0 && (v("Mean speed") - 5.0).abs() < 1e-12, "{fluid}: {values:?}");
+        // copper, 8 cm³
+        assert!((v("Chip mass") - 8933.0 * 8e-6).abs() < 1e-9, "{fluid}: {}", v("Chip mass"));
+    }
 }

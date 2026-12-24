@@ -109,6 +109,8 @@ pub struct GpuGeom {
     /// [`FvMesh::poor`]: the mesh has faces far off orthogonal, so the non-orthogonal correction and
     /// the gradient of the convection are limited.
     pub poor: bool,
+    /// Whether the mesh has faces between a crushed cell and a much larger one ([`FvMesh::lopsided`]).
+    pub lopsided: bool,
     /// Name and kind of every patch (the order of the boundary-condition tables).
     pub patches: Vec<(String, PatchKind)>,
     /// Cell volumes (`n_cells`).
@@ -190,6 +192,7 @@ impl GpuGeom {
             n_internal: ni,
             n_patches: patches.len(),
             poor: m.poor,
+            lopsided: !m.lopsided.is_empty(),
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),
             cc: up("cell-centres", &planes(m.mesh.cell_centres())),

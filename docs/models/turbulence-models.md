@@ -57,6 +57,11 @@ P = ν_t S²,  S = √(2 S_ij S_ij)
 C_μ = 0.09, C1 = 1.44, C2 = 1.92, σ_k = 1.0, σ_ε = 1.3
 ```
 
+The eddy viscosity has a bound, ν_t ≤ k/(√3 S). With more than that a normal stress of the model
+could come out below zero, which the mean of a square cannot (Schumann 1977; Durbin 1996).
+Boundary layers, jets and wakes stay below it (S k/ε is 3 to 5 in them, and the bound begins at
+6.4); it holds where a stream runs into a body, and where the mesh changes faster than ε can.
+
 What it does well: free shear flows (plane jets, mixing layers, wakes), attached internal
 flows, heat transfer away from separation; it is cheap and robust, and decades of results to
 compare with use it. Where it goes wrong:
@@ -64,7 +69,8 @@ compare with use it. Where it goes wrong:
 * **Stagnation points.** Where the flow runs into a body the strain is large and the
   production ν_t S² piles up turbulence that is not there (the stagnation-point anomaly,
   Durbin 1996). It is carried along the body, thickens its boundary layers and weakens the
-  separation at its front edges. *Kato–Launder production* removes it (below).
+  separation at its front edges. The bound on ν_t takes the worst of it, *Kato–Launder
+  production* removes it (below).
 * **Adverse pressure gradients.** It reacts late to them and predicts separation late, or not
   at all, on smooth surfaces. Use k-ω SST where that matters.
 * **Round jets** spread about 40 % too fast with the constants that suit plane jets (the
@@ -89,8 +95,8 @@ the dissipation of ε, much as the standard model's larger C2 does. In fast stra
 stagnation points, separation and reattachment, strongly curved streamlines) it turns into a
 source of ε, which lowers k and ν_t where the standard model makes too much of them. That makes
 RNG better than the standard model in swirling, curved and recirculating flow and less
-dissipative in separated regions. Where C2* falls below zero (η beyond about 6.6) the term is
-treated as a source, explicitly.
+dissipative in separated regions. The eddy viscosity has the standard model's bound, which begins
+at η = 6.8 here.
 
 FluidCraft runs the high-Reynolds-number form, ν_t = C_μ k²/ε, with the same two-layer wall
 treatment as the other k-ε models; the theory's differential viscosity relation for low
@@ -294,7 +300,7 @@ Files without these lines load as before.
 | Case | What | Status |
 |---|---|---|
 | [fv-flat-plate-ske](../../validation/fv-flat-plate-ske/README.md) | standard k-ε on NASA TMR's flat plate: C_f at x = 0.97 against TMR's SST and SA | not validated; smoke runs within 4 % of TMR's SST |
-| [fv-flat-plate-rng](../../validation/fv-flat-plate-rng/README.md) | RNG k-ε on the same plate | not validated; smoke runs within 0.5 % of TMR's SST |
+| [fv-flat-plate-rng](../../validation/fv-flat-plate-rng/README.md) | RNG k-ε on the same plate | not validated; smoke runs within 1 % of TMR's SST |
 | [fv-sas-square-cylinder](../../validation/fv-sas-square-cylinder/README.md) | SST-SAS in the wake of a square cylinder at Re 22 000 (Lyn et al. 1995) | skeleton; the quick tier runs the SAS smoke test |
 | [fv-qcr-square-duct](../../validation/fv-qcr-square-duct/README.md) | QCR's corner vortices in a straight square duct (DNS) | skeleton; the quick tier runs the duct smoke test |
 
@@ -342,6 +348,8 @@ showing that the models that were there before give the same numbers to the last
   1510–1520.
 * M. Kato & B. E. Launder (1993), The modelling of turbulent flow around stationary and
   vibrating square cylinders, Proc. 9th Symposium on Turbulent Shear Flows, Kyoto, 10.4.
+* U. Schumann (1977), Realizability of Reynolds-stress turbulence models, Phys. Fluids 20(5),
+  721–725.
 * P. A. Durbin (1996), On the k-ε stagnation point anomaly, Int. J. Heat Fluid Flow 17(1),
   89–90.
 * S. B. Pope (1978), An explanation of the turbulent round-jet/plane-jet anomaly, AIAA J. 16(3),

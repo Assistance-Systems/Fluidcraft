@@ -208,11 +208,13 @@ impl KOmega2006 {
                 WallTreatment::WallFunctions => (w_vis.max(w_log), (10.0 * w_vis).max(w_log), 1.0),
             };
             // a cell on several wall faces (a corner) takes the largest values
-            nw.fixed[c] = true;
-            nw.omega[c] = nw.omega[c].max(w_cell);
-            nw.weight[c] = nw.weight[c].max(g);
-            nw.production[c] = nw.production[c].max(tau_t * dudy);
-            nw.strain2[c] = nw.strain2[c].max(dudy * dudy);
+            if w.governs(flow.y) {
+                nw.fixed[c] = true;
+                nw.omega[c] = nw.omega[c].max(w_cell);
+                nw.weight[c] = nw.weight[c].max(g);
+                nw.production[c] = nw.production[c].max(tau_t * dudy);
+                nw.strain2[c] = nw.strain2[c].max(dudy * dudy);
+            }
             self.omega.boundary[w.face - ni] = w_face;
             // k = 0 on the wall in the sublayer, no k flux into the wall in the log layer
             self.k.boundary[w.face - ni] = g * self.k.cells[c].max(0.0);

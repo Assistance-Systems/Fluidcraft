@@ -303,7 +303,11 @@ fn the_fused_prolongation_changes_nothing() {
         println!("{name}, mixed {mixed}: prolongation apart {} iterations, {} dispatches; fused {} iterations, {} dispatches; the answers differ by {diff:e}", r_un.info.iterations, r_un.dispatches, r_fu.info.iterations, r_fu.dispatches);
         assert!(r_un.info.converged && r_fu.info.converged);
         assert_eq!(r_un.info.iterations, r_fu.info.iterations);
-        assert!(diff < 1e-12, "{diff:e}");
+        // with the cycle in 32-bit numbers a multiply-add contracted in one kernel only changes the correction by 1e-7, and the answers part
+        // as far as the matrix lets them: its pressure is held in one cell only, and the CPU's own answer (solved to 1e-15) moves by 3e-11
+        // when the last digit of the source changes. They were 1.4e-11 apart on an RTX 4070 Ti, and 3e-14 with the cycle in 64-bit numbers
+        let bound = if mixed { 1e-10 } else { 1e-12 };
+        assert!(diff < bound, "{diff:e}");
         assert!(r_fu.dispatches < r_un.dispatches, "{} against {}", r_fu.dispatches, r_un.dispatches);
         assert!(r_fu.bytes < r_un.bytes + r_un.bytes / 4, "the fused kernel's bytes: {} against {}", r_fu.bytes, r_un.bytes);
     }

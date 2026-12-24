@@ -88,6 +88,12 @@ impl WindProfile {
         self.friction_velocity(u_ref).powi(2) / crate::setup::C_MU.sqrt()
     }
 
+    /// Turbulence intensity u′/U at the reference height (0.1 = 10 %), the same in any wind:
+    /// about 6 % over the open sea, 11 % over open land and 22 % over a suburb.
+    pub fn intensity(&self) -> f64 {
+        (2.0 / 3.0 * self.k(1.0)).sqrt()
+    }
+
     /// Dissipation rate at height `z`, m²/s³.
     pub fn epsilon(&self, u_ref: f64, z: f64) -> f64 {
         self.friction_velocity(u_ref).powi(3) / (KAPPA * (self.height(z) + self.roughness_length))
@@ -134,6 +140,9 @@ mod tests {
             "{}",
             w.friction_velocity(10.0)
         );
+        // more turbulent over rougher ground: open sea, open land, a suburb
+        let intensity = [0.0002, 0.05, 0.7].map(|roughness_length| WindProfile { roughness_length, ..w }.intensity());
+        assert_eq!(intensity.map(|i| (1000.0 * i).round() / 10.0), [5.6, 11.5, 22.4]);
         assert!(WindProfile {
             roughness_length: 0.0,
             ..w

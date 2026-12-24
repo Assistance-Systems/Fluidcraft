@@ -33,15 +33,39 @@ pub fn main_problem(issues: &[Issue]) -> Option<&Issue> {
     issues.iter().filter(open).find(|i| i.severity == Severity::Error).or_else(|| issues.iter().filter(open).find(|i| i.severity == Severity::Warning))
 }
 
-/// The text to show first for an issue: its rule's plain-words sentence, when it has one.
+/// The text to show first for an issue: its rule's plain-words sentence, when it has one, or the
+/// one for what the rule found here.
 pub fn plain_for(i: &Issue) -> Option<&'static str> {
-    plain(&i.rule)
+    BY_MESSAGE.iter().find(|(id, says, _)| *id == i.rule && i.message.contains(says)).map(|(_, _, t)| *t).or_else(|| plain(&i.rule))
 }
 
 /// Every rule in the catalog has plain words (checked by a test).
 pub fn missing_plain(rules: &[RuleInfo]) -> Vec<&'static str> {
     rules.iter().filter(|r| plain(r.id).is_none()).map(|r| r.id).collect()
 }
+
+/// The plain words of a rule that depend on what it found: the rule, what the message of an issue
+/// says then, and the text. The first that fits is taken.
+const BY_MESSAGE: &[(&str, &str, &str)] = &[
+    (
+        "bp.mesh.wall_y_plus",
+        "there is no first layer to change",
+        "The mesh has no thin layers of cells along the hull. Read pressure loads, motions and waves from this run, not friction.",
+    ),
+    ("bp.mesh.wall_y_plus", "the mesh has no prism layers", "The mesh has no thin layers of cells along the walls, so friction and flow separation are poorly captured."),
+    (
+        "bp.mesh.wall_y_plus",
+        "in the range the automatic wall treatment handles",
+        "The cells next to the wall are thick enough to blur what happens right at it. For friction or heat there, make the first prism layer thinner.",
+    ),
+    ("bp.mesh.wall_y_plus", "make the first prism layer thicker", "The cells next to the wall are too thin for wall functions. Make the first prism layer thicker, or use all y+."),
+    ("bp.mesh.wall_y_plus", "make the first prism layer thinner", "The cells next to the wall are too thick for the wall treatment. Make the first prism layer thinner."),
+    (
+        "bp.mesh.wall_y_plus",
+        "it needs the first cells at y+ about 1",
+        "The cells next to the wall are too thick for this solver, which has no wall functions. Make the first prism layer thinner.",
+    ),
+];
 
 const PLAIN: &[(&str, &str)] = &[
     ("bp.eulerian.single_size_bubbles", "In a crowded bubbly flow, bubbles merge and split, so their size changes along the way. The model assumes one fixed size. Use size classes (population balance)."),
@@ -216,6 +240,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.cht.biot", "The solid conducts heat so well that it stays at one temperature. You could skip modelling its inside."),
     ("bp.cht.interface_wall_law", "Heat between fluid and solid comes from a shortcut. Use a finer wall mesh for accuracy."),
     ("bp.cht.time_scales", "A solid takes much longer to heat up than the flow takes to settle. Your run is too short to see it."),
+    ("bp.cht.temperature_report", "Nothing tells you how hot the solid gets. Add a report of its highest temperature."),
     ("bp.cht.material_values", "The solid's properties are outside the range of real solids. Check the numbers."),
     ("bp.cht.perfect_contact", "Parts that touch are taken as one piece. If they are only pressed or glued together, give the joint a resistance."),
     ("bp.particles.volume_fraction", "The amount of particles doesn't match the coupling. If there are many, switch to two-way coupling."),

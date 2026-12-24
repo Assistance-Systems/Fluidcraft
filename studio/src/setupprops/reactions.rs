@@ -178,7 +178,7 @@ impl Panel<'_> {
             .map(|m| (m.id().to_string(), rate_label(*m).to_string(), (m.uses_turbulence() && !k_eps).then(|| "needs the k and ε of a k-ε or k-ω model".to_string())))
             .collect();
         crate::app::field(ui, "Rate model");
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.combo(ui, "reactions.rate", r.rate.value.id(), &options, 200.0) {
                 self.change("reactions.rate", json!(v));
             }
@@ -327,6 +327,7 @@ mod tests {
             )
             .unwrap();
         }
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
         for turbulence in ["laminar", "realizable_k_epsilon"] {

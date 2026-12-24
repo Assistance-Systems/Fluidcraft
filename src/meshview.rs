@@ -72,6 +72,11 @@ pub struct VolumePair {
 pub trait MeshDisplay: Send + Sync {
     /// Axis-aligned bounds of the meshed domain, m.
     fn bounds(&self) -> (V3, V3);
+    /// Where a view starts when the body is hardly to be seen in the whole domain
+    /// ([`PolyMesh::first_look`]); `None`: at everything.
+    fn first_look(&self) -> Option<(V3, V3)> {
+        None
+    }
     /// Legend of the kinds used by [`section`](Self::section) and [`surface`](Self::surface).
     fn kinds(&self) -> Vec<KindInfo>;
     /// Number of cells of each kind (same order as [`kinds`](Self::kinds); 0 for face-only kinds).
@@ -523,6 +528,10 @@ const PATCH_COLORS: [[u8; 3]; 8] = [[90, 150, 240], [220, 90, 90], [150, 120, 21
 impl MeshDisplay for PolyMesh {
     fn bounds(&self) -> (V3, V3) {
         PolyMesh::bounds(self)
+    }
+
+    fn first_look(&self) -> Option<(V3, V3)> {
+        PolyMesh::first_look(self)
     }
 
     fn kinds(&self) -> Vec<KindInfo> {

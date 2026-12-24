@@ -767,8 +767,11 @@ impl Simple {
     /// around a body puts all of its mismatch into the first pressure correction, which on
     /// thin wall cells gave pressures 60 times the stagnation pressure and velocities 100 times
     /// the free stream. The pressure is left alone.
+    ///
+    /// The cells of a crushed stack keep the wall's velocity ([`Simple::rest_crushed_cells`]).
     #[allow(clippy::needless_range_loop)]
     pub fn potential_start(&mut self) {
+        let crushed = self.rest_crushed_cells();
         let m = &self.m;
         let n = m.mesh.n_cells();
         let flux0 = self.flux.clone();
@@ -789,26 +792,80 @@ impl Simple {
             if !self.pressure_fixed {
                 a.diag[0] *= 2.0;
             }
+            let before = phi.cells.clone();
             solve::pcg(&a, m, &mut phi.cells, &ctl);
             if k == self.settings.non_orth_correctors.max(2) {
-                corr = ops::laplacian_flux(m, &ones, &phi, Some(&g));
+                corr = ops::laplacian_flux_after(m, &ones, &phi, Some(&g), &before);
             }
         }
         // the boundary values of the last solution, not of the round before: a cell 10 µm high makes a
-        // velocity of 2 m/s out of a difference of 1e-5 m²/s
-        if self.settings.fresh_boundary {
-            phi.update_boundary(m, None);
-        }
+        // velocity of 2 m/s out of a difference of 1e-5 m²/s, and every cell on the wall of a car in
+        // 30 m/s started at up to 13,000 m/s (2026-12-23)
+        phi.update_boundary(m, None);
         let g = grad::least_squares(m, &phi);
         for i in 0..self.dims {
             for c in 0..n {
                 self.u[i].cells[c] -= g[c][i];
+            }
+            for &(c, b) in &crushed {
+                self.u[i].cells[c] = self.u[i].boundary[b];
             }
             self.u[i].update_boundary(m, None);
         }
         for f in 0..m.mesh.n_faces() {
             self.flux[f] = flux0[f] - corr[f];
         }
+    }
+
+    /// Start the cells of every stack crushed against a no-slip wall ([`ops::LOPSIDED`]) at the wall's
+    /// velocity, as the bottom of the boundary layer they are in, and recompute the fluxes; the cells,
+    /// each with the wall's boundary face. They are so thin that the part of the starting flow that
+    /// points through a curved wall there, a hundredth of its speed, took 1000 m²/s² of pressure to stop
+    /// in the first iteration, and that threw the cells above to hundreds of m/s.
+    pub fn rest_crushed_cells(&mut self) -> Vec<(usize, usize)> {
+        let crushed = self.crushed_cells();
+        if !crushed.is_empty() {
+            for &(c, b) in &crushed {
+                self.u.iter_mut().for_each(|u| u.cells[c] = u.boundary[b]);
+            }
+            self.update_flux_from_u();
+        }
+        crushed
+    }
+
+    /// The cells between a no-slip wall and a lopsided face, each with the boundary face (index face −
+    /// internal faces) of the wall under it. From the face the way goes through the thin cell to the
+    /// face opposite and on until the wall; one that turns, or comes out in a thicker cell, was not in
+    /// a stack.
+    fn crushed_cells(&self) -> Vec<(usize, usize)> {
+        let m = &self.m;
+        let (own, nb, sf, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas(), m.n_internal());
+        let mut found = std::collections::BTreeMap::new();
+        for &top in &m.lopsided {
+            let mut cell = if m.weight[top] > 0.5 { own[top] } else { nb[top] };
+            let (mut above, mut stack) = (top, vec![]);
+            loop {
+                stack.push(cell);
+                // the cosine between the ways out of the cell through a face and through the one above
+                let out = |f: usize| if own[f] == cell { sf[f] } else { sf[f].map(|s| -s) };
+                let along = |f: usize| dot(out(f), out(above)) / (dot(sf[f], sf[f]) * dot(sf[above], sf[above])).sqrt();
+                let others = m.mesh.cell_faces(cell).iter().copied().filter(|&f| f != above);
+                let Some(below) = others.min_by(|&a, &b| along(a).total_cmp(&along(b))).filter(|&f| along(f) < -0.5) else { break };
+                if below >= ni {
+                    if self.kinds[m.face_patch[below - ni]] == TurbBc::Wall {
+                        found.extend(stack.iter().map(|&c| (c, below - ni)));
+                    }
+                    break;
+                }
+                // the next cell, and its share of the way between the two centres
+                let (next, share) = if own[below] == cell { (nb[below], m.weight[below]) } else { (own[below], 1.0 - m.weight[below]) };
+                if share > 2.0 / 3.0 || stack.contains(&next) {
+                    break;
+                }
+                (cell, above) = (next, below);
+            }
+        }
+        found.into_iter().collect()
     }
 
     fn update_flux_from_u(&mut self) {
@@ -1166,6 +1223,8 @@ impl Simple {
                 }
             }
         }
+        // the pressure equation's coefficient on the faces, which the forces there take too
+        let r_at_f = pressure_coefficient(m, &r_at);
         // Boundary values of the new velocity, extrapolated with its gradient: the outlet fluxes
         // below shift HbyA by the same amount, which keeps them exact for linear fields.
         let gs = crate::periodic::velocity_gradients(m, &self.u);
@@ -1173,9 +1232,9 @@ impl Simple {
             self.u[i].update_boundary(m, Some(g));
         }
         let mut flux_hbya = self.face_flux(&hbya);
+        carry_along_the_way(m, &r_at, &r_at_f, |c| through_faces.as_ref().map_or(gp[c], |(b, _)| [0, 1, 2].map(|i| gp[c][i] - b[c][i])), &mut flux_hbya);
         if let Some((_, bf)) = &through_faces {
             let (sf, ni) = (m.mesh.face_areas(), m.n_internal());
-            let r_at_f = ops::interpolate(m, &r_at);
             for f in 0..m.mesh.n_faces() {
                 if f < ni || (!self.no_flux[f - ni] && !matches!(self.u[0].bc_of(m, f), Bc::Fixed | Bc::Empty)) {
                     flux_hbya[f] += r_at_f[f] * dot(bf[f], sf[f]);
@@ -1210,11 +1269,11 @@ impl Simple {
                 }
             }
         }
-        self.variable_density_face_terms(&r_a, &r_at, &mut flux_hbya);
+        self.variable_density_face_terms(&r_a, &r_at_f, &mut flux_hbya);
         // flow-split outlets take their share of what comes in; outlets that prevent backflow
         // close the faces the flow would come in through
         self.split_outflows(&mut flux_hbya);
-        let closed_faces = self.close_backflow(&mut flux_hbya, &r_at);
+        let closed_faces = self.close_backflow(&mut flux_hbya, &r_at_f);
         let div_hbya = ops::divergence(m, &flux_hbya);
         // variable density: continuity of mass, ∇·(r_f HbyA) + ∂r/∂t − S_m
         let div_hbya = match &self.density {
@@ -1223,7 +1282,6 @@ impl Simple {
         };
 
         // 3. Pressure equation.
-        let r_at_f = ops::interpolate(m, &r_at);
         let mut r_at_f = match &self.density {
             Some(d) => d.on_faces(&r_at_f),
             None => r_at_f,
@@ -1291,13 +1349,15 @@ impl Simple {
             if let Some(k) = &self.constraint {
                 a.freeze(m, k.frozen(), &self.p.cells);
             }
+            // what the explicit part of the equation was made with
+            let before = if k == passes { self.p.cells.clone() } else { Vec::new() };
             // the compressible gas's pressure equation is not symmetric
             let info = if compress { solve::bicgstab(&a, m, &mut self.p.cells, &ctl_p) } else { solve::pcg(&a, m, &mut self.p.cells, &ctl_p) };
             if k == 0 {
                 res_p = info.initial_residual;
             }
             if k == passes {
-                corr_flux = ops::laplacian_flux(m, &r_at_f, &self.p, Some(&gpk));
+                corr_flux = ops::laplacian_flux_after(m, &r_at_f, &self.p, Some(&gpk), &before);
             }
         }
         // 4. Corrected fluxes (divergence free), relaxed pressure, corrected velocities.
@@ -1914,9 +1974,9 @@ impl Simple {
     /// old time levels' share of HbyA, carried on the faces with the old fluxes (the transient
     /// Rhie–Chow correction in [`Simple::iterate`]), which has the old density in it. The
     /// correction there is for density one; this adds the rest, with (r_old − 1).
-    fn variable_density_face_terms(&self, r_a: &[f64], r_at: &[f64], flux_hbya: &mut [f64]) {
+    fn variable_density_face_terms(&self, r_a: &[f64], r_at_f: &[f64], flux_hbya: &mut [f64]) {
         let Some(d) = &self.density else { return };
-        d.add_buoyancy_flux(&self.m, r_at, &self.p, flux_hbya);
+        d.add_buoyancy_flux(&self.m, r_at_f, &self.p, flux_hbya);
         let Some(t) = &self.transient else { return };
         let m = &self.m;
         let (_, c1, c2) = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
@@ -2068,6 +2128,38 @@ impl Simple {
             out.push((patch.name.clone(), faces));
         }
         out
+    }
+}
+
+/// The pressure equation's coefficient on the faces: `r_at` interpolated, as HbyA is.
+///
+/// Not at a [`ops::LOPSIDED`] face, where the interpolated value is that of the crushed cell, a
+/// hundredth of what the way between the two centres has: a flux error through the face then took a
+/// hundred times the pressure to correct, the whole stack under it kept that pressure, and its
+/// gradient threw the core cell above to thousands of m/s. The two cells' shares of the way resist the
+/// flow one after the other (each `share/r_at`), which gives the coefficient there.
+fn pressure_coefficient(m: &FvMesh, r_at: &[f64]) -> Vec<f64> {
+    let mut r_at_f = ops::interpolate(m, r_at);
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    for &f in &m.lopsided {
+        let w = m.weight[f];
+        r_at_f[f] = 1.0 / ((1.0 - w) / r_at[own[f]] + w / r_at[nb[f]]);
+    }
+    r_at_f
+}
+
+/// What HbyA holds of the pressure gradient, `r_at g` in the cells, goes into its flux `flux_hbya`
+/// at a [`ops::LOPSIDED`] face as the equation has it there: the coefficient `r_at_f` of the face
+/// ([`pressure_coefficient`]) and the gradient along the way between the centres, made of the
+/// cells' gradients `g` by their shares of it, in place of `r_at g` interpolated. The flux is then,
+/// as at any other face, that of the interpolated velocity and of the difference between the
+/// gradient in the cells and that across the face (Rhie & Chow 1983).
+fn carry_along_the_way(m: &FvMesh, r_at: &[f64], r_at_f: &[f64], g: impl Fn(usize) -> V3, flux_hbya: &mut [f64]) {
+    let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
+    for &f in &m.lopsided {
+        let (o, n, w, r) = (own[f], nb[f], m.weight[f], r_at_f[f]);
+        let v = 1.0 - w;
+        flux_hbya[f] += (r * v - w * r_at[o]) * dot(g(o), sf[f]) + (r * w - v * r_at[n]) * dot(m.from_neighbour(f, g(n)), sf[f]);
     }
 }
 

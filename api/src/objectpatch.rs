@@ -76,22 +76,41 @@ fn pointer_ok(path: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// Set `v` at `path` of `obj`: an existing setting, or a missing one of an object (an optional
-/// setting that is not there).
+/// Set `v` at `path` of `obj`: an existing setting, or one that is not there. An optional setting
+/// is left out of an object, and so is a group of settings that are all at their defaults: it is
+/// made on the way ([`crate::names`] tells the ones that are no setting at all).
 fn put(obj: &mut Value, path: &str, v: Value) -> Result<(), ApiError> {
-    if let Some(at) = obj.pointer_mut(path) {
-        *at = v;
-        return Ok(());
-    }
     let (parent, key) = path.rsplit_once('/').unwrap_or(("", path));
-    let key = key.replace("~1", "/").replace("~0", "~");
-    match obj.pointer_mut(parent) {
-        Some(Value::Object(m)) => {
-            m.insert(key, v);
+    let word = |t: &str| t.replace("~1", "/").replace("~0", "~");
+    let mut at = obj;
+    let mut way = String::new();
+    for t in parent.split('/').skip(1) {
+        let on = match at {
+            Value::Object(m) => {
+                let group = m.entry(word(t)).or_insert(Value::Null);
+                if group.is_null() {
+                    *group = json!({});
+                }
+                Some(group)
+            }
+            Value::Array(list) => t.parse().ok().and_then(|i: usize| list.get_mut(i)),
+            _ => return Err(bad(format!("object.patch: nothing at \"{path}\": \"{way}\" is not an object with settings"))),
+        };
+        way = format!("{way}/{t}");
+        at = on.ok_or_else(|| bad(format!("object.patch: nothing at \"{path}\": there is no \"{way}\" in the object (object.get shows its settings)")))?;
+    }
+    match at {
+        Value::Object(m) => {
+            m.insert(word(key), v);
             Ok(())
         }
-        Some(_) => Err(bad(format!("object.patch: nothing at \"{path}\": \"{parent}\" is not an object with settings"))),
-        None => Err(bad(format!("object.patch: nothing at \"{path}\": there is no \"{parent}\" in the object (object.get shows its settings)"))),
+        Value::Array(list) => {
+            let n = list.len();
+            let slot = key.parse().ok().and_then(|i: usize| list.get_mut(i));
+            *slot.ok_or_else(|| bad(format!("object.patch: nothing at \"{path}\": \"{way}\" is a list of {n}")))? = v;
+            Ok(())
+        }
+        _ => Err(bad(format!("object.patch: nothing at \"{path}\": \"{way}\" is not an object with settings"))),
     }
 }
 
@@ -160,14 +179,12 @@ pub(crate) fn object_patch(s: &mut Session, p: ObjectPatch) -> Result<Output, Ap
     let saved = s.case.clone();
     let r = (|| {
         if changes.len() > binds.len() {
-            crate::commands::object_set(s, ObjectSet { kind: p.kind, name: p.name.clone(), object: obj })?;
-            // a setting that is not in the object as the case keeps it is a misspelt one
-            let now = crate::commands::object_get(s, ObjectRef { kind: p.kind, name: p.name.clone() })?.json["object"].clone();
-            for c in changes.iter().filter(|c| !c.value.is_string() || !binds.iter().any(|b| b.1 == field_of(&c.path))) {
-                if now.pointer(&c.path).is_none() && !c.value.is_null() {
-                    return Err(bad(format!("object.patch: \"{}\" is not a setting of this {} (object.get shows its settings)", c.path, fluidcraft::case::kind_word(p.kind))));
-                }
+            // a setting its kind does not have is a misspelt one. One that is not in the object as
+            // object.get gives it may still be a setting: one at its default is left out there
+            if let Some(e) = crate::names::unknown_setting(p.kind, &obj) {
+                return Err(bad(format!("object.patch: not a setting of this {}: {e}", fluidcraft::case::kind_word(p.kind))));
             }
+            crate::commands::object_set(s, ObjectSet { kind: p.kind, name: p.name.clone(), object: obj })?;
         }
         for (node, field, expression) in binds {
             crate::parameters::value_bind(s, crate::parameters::ValueBind { node, field, expression })?;

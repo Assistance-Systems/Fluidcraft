@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The fluid inside a case's parts: what a mesh of the flow through a pipe, a duct, a valve or a
 //! tank is made from ([`inside`]).
 //!

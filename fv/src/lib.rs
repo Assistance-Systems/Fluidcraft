@@ -90,6 +90,7 @@ pub mod periodic;
 pub mod phase_change;
 pub mod porous;
 pub mod properties;
+pub mod sanity;
 pub mod scalar;
 pub mod scale_resolving;
 pub mod sea_mesh;
@@ -113,6 +114,7 @@ pub use constraint::CellConstraint;
 pub use field::{Bc, ScalarField};
 pub use fluidcraft_mesh::{PatchKind, PolyMesh, V3};
 pub use matrix::LduMatrix;
+pub(crate) use sanity::{sane, RUNAWAY};
 
 use fluidcraft_mesh::geom::{dot, sub};
 
@@ -134,6 +136,9 @@ pub struct FvMesh {
     /// are then limited everywhere (limiting only around the rough cells let the default
     /// sphere diverge); a better mesh keeps the unlimited second-order schemes.
     pub poor: bool,
+    /// The internal faces between a crushed cell and a much larger one ([`ops::LOPSIDED`]):
+    /// none on most meshes.
+    pub lopsided: Vec<usize>,
     /// The factored least-squares gradient matrices (see `grad::least_squares`).
     pub(crate) lsq: std::sync::Mutex<grad::LsqCache>,
     /// Per face the geometry of a diffusive flux (see `ops::diffusion_geometry`).
@@ -189,6 +194,10 @@ impl Neighbours {
     }
 }
 
+fn lopsided_faces(weight: &[f64]) -> Vec<usize> {
+    (0..weight.len()).filter(|&f| ops::lopsided(weight[f])).collect()
+}
+
 fn rough_cells(mesh: &PolyMesh, delta: &[V3]) -> Vec<bool> {
     let (sf, own, nb) = (mesh.face_areas(), mesh.owner(), mesh.neighbour());
     let ni = mesh.n_internal_faces();
@@ -236,7 +245,8 @@ impl FvMesh {
         }
         let rough = rough_cells(&mesh, &delta);
         let poor = rough.iter().any(|&r| r);
-        FvMesh { mesh, weight, delta, face_patch, rough, poor, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
+        let lopsided = lopsided_faces(&weight);
+        FvMesh { mesh, weight, delta, face_patch, rough, poor, lopsided, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
     }
 
     /// A mesh of `cells` cells of which only the addressing counts, for the matrix of several
@@ -248,7 +258,7 @@ impl FvMesh {
         owner.push(cells.saturating_sub(1));
         let end = fluidcraft_mesh::Patch { name: "end".into(), kind: PatchKind::Patch, start: ni, len: 1 };
         let mesh = PolyMesh::new(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![vec![0, 1, 2]; ni + 1], owner, neighbour, vec![end])?;
-        Ok(FvMesh { mesh, weight: vec![], delta: vec![], face_patch: vec![0], rough: vec![], poor: false, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() })
+        Ok(FvMesh { mesh, weight: vec![], delta: vec![], face_patch: vec![0], rough: vec![], poor: false, lopsided: vec![], lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() })
     }
 
     /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow
@@ -256,6 +266,7 @@ impl FvMesh {
     pub fn set_points(&mut self, points: Vec<V3>) {
         self.mesh.set_points(points);
         let (weight, delta) = geometry(&self.mesh);
+        self.lopsided = lopsided_faces(&weight);
         self.weight = weight;
         self.rough = rough_cells(&self.mesh, &delta);
         self.poor = self.rough.iter().any(|&r| r);

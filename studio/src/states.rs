@@ -8,6 +8,7 @@
 
 use eframe::egui::{self, RichText};
 use fluidcraft::case::Case;
+use fluidcraft_api::guard;
 use fluidcraft_api::states::{self, Listing, SavedState, StateKind};
 use fluidcraft_api::Session;
 use fluidcraft_post::FieldSet;
@@ -236,7 +237,7 @@ impl StatesWindow {
                     }
                     ctx.request_repaint();
                 };
-                let _ = tx.send(states::load(&st, Some(&case), &say).map(|set| (set, states::reference_warning(&st, Some(&case)))));
+                let _ = tx.send(guard::attempt(|| states::load(&st, Some(&case), &say).map(|set| (set, states::reference_warning(&st, Some(&case))))));
                 ctx.request_repaint();
             })
             .expect("saved state thread");

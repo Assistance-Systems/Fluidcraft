@@ -66,6 +66,8 @@ pub struct SavedState {
     pub step: Option<u64>,
     /// Physical time, s (steady runs: the iteration).
     pub time: f64,
+    /// It is of a steady run, which has no time: its states are iterations.
+    pub steady: bool,
     pub kind: StateKind,
     pub file: PathBuf,
     pub bytes: u64,
@@ -74,17 +76,20 @@ pub struct SavedState {
 }
 
 impl SavedState {
-    /// "run 3, step 400, t = 1.250 s (fields)", for lists.
+    /// When in its run it was saved: "step 400, t = 1.2500 s", or "iteration 400".
+    pub fn moment(&self) -> String {
+        match (self.step, self.steady) {
+            (Some(n), true) => format!("iteration {n}"),
+            (None, true) => format!("iteration {}", self.time.round()),
+            (Some(n), false) => format!("step {n}, t = {:.4} s", self.time),
+            (None, false) => format!("t = {:.4} s", self.time),
+        }
+    }
+
+    /// "run 3, step 400, t = 1.2500 s (fields)", for lists.
     pub fn describe(&self) -> String {
-        let mut s = String::new();
-        if let Some(r) = self.run {
-            s.push_str(&format!("run {r}, "));
-        }
-        if let Some(n) = self.step {
-            s.push_str(&format!("step {n}, "));
-        }
-        s.push_str(&format!("t = {:.4} s ({})", self.time, self.kind.label()));
-        s
+        let run = self.run.map_or(String::new(), |r| format!("run {r}, "));
+        format!("{run}{} ({})", self.moment(), self.kind.label())
     }
 
     /// Whether a run can continue from it (restart files; run.resume with `file`).
@@ -187,15 +192,7 @@ pub fn list(folder: &Path) -> Result<Listing, String> {
     for p in files(&folder.join("post"), |n| n.ends_with(".fcpf")) {
         if let Ok(h) = fluidcraft_post::io::read_header(&p) {
             let (bytes, saved_ms) = meta(&p);
-            l.states.push(SavedState {
-                run: None,
-                step: Some(h.step),
-                time: h.time,
-                kind: StateKind::Fields,
-                file: p,
-                bytes,
-                saved_ms,
-            });
+            l.states.push(SavedState { run: None, step: Some(h.step), time: h.time, steady: false, kind: StateKind::Fields, file: p, bytes, saved_ms });
         }
     }
     // restart files
@@ -209,21 +206,8 @@ pub fn list(folder: &Path) -> Result<Listing, String> {
     // .vtu time steps: every .vtu file but the mesh
     for p in files(folder, |n| n.ends_with(".vtu") && n != "mesh.vtu") {
         let (bytes, saved_ms) = meta(&p);
-        let time = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.rsplit(['_', '-']).next())
-            .and_then(|t| t.parse::<f64>().ok())
-            .unwrap_or(0.0);
-        l.states.push(SavedState {
-            run: None,
-            step: None,
-            time,
-            kind: StateKind::Vtu,
-            file: p,
-            bytes,
-            saved_ms,
-        });
+        let time = p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit(['_', '-']).next()).and_then(|t| t.parse::<f64>().ok()).unwrap_or(0.0);
+        l.states.push(SavedState { run: None, step: None, time, steady: false, kind: StateKind::Vtu, file: p, bytes, saved_ms });
     }
     l.mesh = [folder.join("mesh.vtu")].into_iter().find(|p| p.is_file());
     if l.states.is_empty() {
@@ -271,34 +255,19 @@ fn add_run(l: &mut Listing, n: u32, dir: &Path) {
         time: m.time,
         steps: m.steps,
     });
+    let steady = crate::fv::steady_of(&m.summary);
     for h in &m.post {
         let p = dir.join(&h.file);
         if p.is_file() {
             let (bytes, saved_ms) = meta(&p);
-            l.states.push(SavedState {
-                run: Some(n),
-                step: Some(h.step),
-                time: h.time,
-                kind: StateKind::Fields,
-                file: p,
-                bytes,
-                saved_ms,
-            });
+            l.states.push(SavedState { run: Some(n), step: Some(h.step), time: h.time, steady, kind: StateKind::Fields, file: p, bytes, saved_ms });
         }
     }
     for h in &m.restarts {
         let p = dir.join(&h.file);
         if p.is_file() {
             let (bytes, saved_ms) = meta(&p);
-            l.states.push(SavedState {
-                run: Some(n),
-                step: Some(h.step),
-                time: h.time,
-                kind: StateKind::Restart,
-                file: p,
-                bytes,
-                saved_ms,
-            });
+            l.states.push(SavedState { run: Some(n), step: Some(h.step), time: h.time, steady, kind: StateKind::Restart, file: p, bytes, saved_ms });
         }
     }
     sort(&mut l.states);
@@ -335,15 +304,7 @@ fn peek_restart(path: &Path, run: Option<u32>) -> Option<SavedState> {
         p += len;
     }
     let (bytes, modified) = meta(path);
-    Some(SavedState {
-        run,
-        step: Some(step?),
-        time: time?,
-        kind: StateKind::Restart,
-        file: path.to_path_buf(),
-        bytes,
-        saved_ms: saved.unwrap_or(modified),
-    })
+    Some(SavedState { run, step: Some(step?), time: time?, steady: false, kind: StateKind::Restart, file: path.to_path_buf(), bytes, saved_ms: saved.unwrap_or(modified) })
 }
 
 // ---------------------------------------------------------------- opening
@@ -943,6 +904,31 @@ mod tests {
         d
     }
 
+    #[test]
+    fn a_state_is_told_by_its_step_and_time_or_by_its_iteration() {
+        let at = |step, steady| SavedState { run: Some(3), step, time: 1.25, steady, kind: StateKind::Fields, file: PathBuf::from("a"), bytes: 1, saved_ms: 0 };
+        assert_eq!(at(Some(400), false).moment(), "step 400, t = 1.2500 s");
+        assert_eq!(at(None, false).moment(), "t = 1.2500 s");
+        // a steady run's states are iterations: no time to quote
+        assert_eq!(at(Some(400), true).moment(), "iteration 400");
+        assert_eq!(at(None, true).moment(), "iteration 1");
+        assert_eq!((at(Some(400), false).describe(), at(Some(400), true).describe()), ("run 3, step 400, t = 1.2500 s (fields)".into(), "run 3, iteration 400 (fields)".into()));
+        // which it is, the run says
+        let dir = tmp("steady");
+        for (n, summary) in [(1, "Pressure-based solver; 128 cells; steady; warning: a coarse mesh"), (2, "Pressure-based solver; 128 cells; time step 1.000e0 s")] {
+            let run = dir.join("runs").join(format!("{n:03}"));
+            std::fs::create_dir_all(run.join("post")).unwrap();
+            let mut m = RunManifest::new(n, "fv_rans");
+            m.summary = summary.into();
+            m.post = vec![fluidcraft_case::results::HistoryEntry { step: 5, time: 5.0, file: "post/000005.fcpf".into() }];
+            std::fs::write(run.join("post/000005.fcpf"), b"x").unwrap();
+            std::fs::write(run.join("run.json"), serde_json::to_string(&m).unwrap()).unwrap();
+        }
+        let told: Vec<String> = list(&dir).unwrap().states.iter().map(SavedState::describe).collect();
+        assert_eq!(told, ["run 1, iteration 5 (fields)", "run 2, step 5, t = 5.0000 s (fields)"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn mesh() -> PolyMesh {
         BlockMesh::new([4, 3, 2], [0.0; 3], [4.0, 3.0, 2.0])
             .build()
@@ -1130,7 +1116,7 @@ mod tests {
             particles: Some(particles.clone()),
             ..Default::default()
         };
-        crate::fields::save_post(&mut w, &set, 0);
+        crate::fields::save_post(&mut w, &set, 0, &|_| {});
         let l = list(&d).unwrap();
         let s = load(&l.states[0], None, &|_| {}).unwrap();
         assert_eq!(s.particles, Some(particles));
@@ -1156,7 +1142,7 @@ mod tests {
                 step,
                 ..Default::default()
             };
-            crate::fields::save_post(&mut w, &set, 2);
+            crate::fields::save_post(&mut w, &set, 2, &|_| {});
         }
         let mut r = fluidcraft_case::restart::writer(15, 0.3);
         r.scope("flow", |w| {

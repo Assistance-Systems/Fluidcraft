@@ -248,7 +248,7 @@ pub fn function_row(ui: &mut egui::Ui, case: &Case, node: &str, field: &str, out
         if red {
             te = te.text_color(crate::preflight::ERR);
         }
-        let r = ui.horizontal(|ui| {
+        let r = crate::app::in_row(ui, |ui| {
             let r = crate::expr_input::complete(ui, id.with("text"), te, &values, None).on_hover_text(variables());
             // pressed: the box loses the keyboard on the same frame, which must not set it first
             let x = ui.add(egui::Button::new(RichText::new("×").small()).frame(false)).on_hover_text("Take the function off: the number holds all over the surface, all the time");
@@ -271,7 +271,7 @@ pub fn function_row(ui: &mut egui::Ui, case: &Case, node: &str, field: &str, out
         if let Some(Err(e)) = &held {
             ui.add(egui::Label::new(RichText::new(e).small().color(crate::preflight::ERR)).wrap());
         }
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             ui.menu_button("Examples", |ui| {
                 for (what, f) in examples(field, dim, over) {
                     if ui.button(what).on_hover_text(f).clicked() {

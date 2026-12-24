@@ -13,6 +13,7 @@ use crate::viewport::{Preview, PICK, PREVIEW};
 use eframe::egui;
 use eframe::egui_wgpu::RenderState;
 use fluidcraft::case::Case;
+use fluidcraft_api::guard;
 use fluidcraft_case::scene::{Colormap, DerivedPart};
 use fluidcraft_post::pick::Bvh;
 use fluidcraft_post::{Drawing, LineSet, Primitive, Scale, TriSurface};
@@ -194,7 +195,7 @@ impl Views3d {
         let (tris, ctx) = (tris.clone(), ctx.clone());
         std::thread::spawn(move || {
             let t: Vec<[V3; 3]> = tris.iter().map(|t| t.map(|p| p.map(|v| v as f32))).collect();
-            if tx.send(Bvh::new(&t)).is_ok() {
+            if guard::caught(|| Bvh::new(&t)).is_ok_and(|b| tx.send(b).is_ok()) {
                 ctx.request_repaint();
             }
         });
@@ -532,7 +533,9 @@ impl RenderTest {
         let n = DETAIL[self.detail].1;
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(test_drawing(n));
+            if let Ok(d) = guard::caught(|| test_drawing(n)) {
+                let _ = tx.send(d);
+            }
         });
         self.making = Some((rx, std::time::Instant::now()));
     }

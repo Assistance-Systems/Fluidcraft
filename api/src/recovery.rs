@@ -56,12 +56,14 @@ pub struct Autosave {
     pub id: String,
     last: Option<Case>,
     last_try_ms: u64,
+    /// The newest write failed, and that was said ([`Autosave::told`]).
+    failing: bool,
 }
 
 impl Autosave {
     pub fn new(dir: PathBuf) -> Autosave {
         let id = format!("{}-{}", std::process::id(), now_ms());
-        Autosave { dir, id, last: None, last_try_ms: 0 }
+        Autosave { dir, id, last: None, last_try_ms: 0, failing: false }
     }
 
     fn case_file(&self) -> PathBuf {
@@ -87,6 +89,14 @@ impl Autosave {
         atomic_write(&info_file(&self.dir, &self.id), serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes())?;
         self.last = Some(case.clone());
         Ok(true)
+    }
+
+    /// What to tell the user of the outcome `r` of a write: that unsaved work is not kept, the first
+    /// time a write fails and again when one fails after a good one.
+    pub fn told<T>(&mut self, r: std::io::Result<T>) -> Option<String> {
+        let before = std::mem::replace(&mut self.failing, r.is_err());
+        let e = r.err().filter(|_| !before)?;
+        Some(format!("unsaved work is not kept for recovery: writing to {} failed: {e}. Save the case yourself until this is solved", self.dir.display()))
     }
 
     /// Milliseconds since the last write attempt (for throttled autosave of GUI edits).

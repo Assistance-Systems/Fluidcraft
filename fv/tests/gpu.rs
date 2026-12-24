@@ -784,7 +784,10 @@ fn amg_chunked_levels_match_unchunked() {
                 assert!(c2.iter().filter(|&&k| k > 1).count() >= 2 && c2[0] > 2, "expected chunked levels: {c2:?}");
                 assert!(i1.converged && i2.converged);
                 assert!(i1.iterations.abs_diff(i2.iterations) <= 1, "{} vs {}", i1.iterations, i2.iterations);
-                let tol = if p == Precision::F64 { 1e-11 } else { 1e-5 };
+                // a level in windows restricts in two steps and so rounds otherwise, and the answers part as far as the matrix lets them:
+                // the pressure of the flat cells is held in one cell only, and the CPU's own answer (solved to 1e-15) moves by 3e-11 when
+                // the last digit of the source changes. They were 1.4e-11 apart on an RTX 4070 Ti, 7e-12 in software
+                let tol = if p == Precision::F64 { sol_tol(p) } else { 1e-5 };
                 assert!(rel_diff(&x1, &x2) < tol, "{name} {cycle:?} {p:?}: {:e}", rel_diff(&x1, &x2));
             }
         }

@@ -101,6 +101,9 @@ pub struct Drawing {
     pub scales: Vec<Scale>,
     /// Bounding box of everything drawn (global frame), for fitting the camera.
     pub bounds: Option<([f32; 3], [f32; 3])>,
+    /// Where a view preset starts when the body is hardly to be seen in all that is drawn: the box
+    /// round it, with the flow near it (`PolyMesh::first_look`). None: at everything.
+    pub focus: Option<([f32; 3], [f32; 3])>,
     /// Things the user should know, e.g. "no field \"Q-criterion\" in this solution".
     pub notes: Vec<String>,
     /// The scene's own background colour, if it has one.

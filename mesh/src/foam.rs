@@ -10,18 +10,24 @@ use std::io::Write;
 use std::path::Path;
 
 /// Read `<dir>/points`, `faces`, `owner`, `neighbour` and `boundary` (dir is usually
-/// `constant/polyMesh`). Gzipped and binary files are not supported.
+/// `constant/polyMesh`). Gzipped and binary files are not supported. What a file says about
+/// itself (how long its lists are) is not taken on trust: a damaged one ends in an error that
+/// names the file.
 pub fn read(dir: &Path) -> Result<PolyMesh, MeshError> {
-    let load = |name: &str| -> Result<Vec<Tok>, MeshError> {
+    fn load<T>(dir: &Path, name: &str, parse: impl FnOnce(&mut Cursor) -> Result<T, MeshError>) -> Result<T, MeshError> {
         let p = dir.join(name);
         let text = fs::read_to_string(&p).map_err(|e| MeshError::Io(format!("{}: {e}", p.display())))?;
-        Ok(skip_header(tokenize(&text)))
-    };
-    let points = parse_points(&load("points")?)?;
-    let faces = parse_faces(&load("faces")?)?;
-    let owner = parse_labels(&load("owner")?)?;
-    let neighbour = parse_labels(&load("neighbour")?)?;
-    let patches = parse_boundary(&load("boundary")?)?;
+        let t = skip_header(tokenize(&text));
+        parse(&mut Cursor { t: &t, i: 0 }).map_err(|e| match e {
+            MeshError::Parse(why) => MeshError::Parse(format!("{}: {why}", p.display())),
+            e => e,
+        })
+    }
+    let points = load(dir, "points", parse_points)?;
+    let faces = load(dir, "faces", parse_faces)?;
+    let owner = load(dir, "owner", |c| parse_labels(c, faces.len()))?;
+    let neighbour = load(dir, "neighbour", |c| parse_labels(c, faces.len()))?;
+    let patches = load(dir, "boundary", parse_boundary)?;
     PolyMesh::new(points, faces, owner, neighbour, patches)
 }
 
@@ -169,7 +175,7 @@ impl<'a> Cursor<'a> {
         let t = self
             .t
             .get(self.i)
-            .ok_or_else(|| MeshError::Parse("unexpected end of file".into()))?;
+            .ok_or_else(|| MeshError::Parse("the file ends inside a list, so it is cut short".into()))?;
         self.i += 1;
         Ok(t)
     }
@@ -195,16 +201,21 @@ impl<'a> Cursor<'a> {
     fn f64(&mut self) -> Result<f64, MeshError> {
         let w = self.word()?;
         w.parse()
-            .map_err(|_| MeshError::Parse(format!("expected a number, found {w}")))
+            .ok()
+            .filter(|x: &f64| x.is_finite())
+            .ok_or_else(|| MeshError::Parse(format!("expected a number, found {w}")))
     }
-    /// A list size, which may be preceded by nothing (`N (`) or written as `N{x}` (uniform).
+    /// The number of entries of a list whose entries follow, each of at least one word.
     fn list_len(&mut self) -> Result<usize, MeshError> {
-        self.usize()
+        let n = self.usize()?;
+        if n > self.t.len() - self.i {
+            return Err(MeshError::Parse(format!("a list says it has {n} entries, more than the file has room for")));
+        }
+        Ok(n)
     }
 }
 
-fn parse_points(t: &[Tok]) -> Result<Vec<V3>, MeshError> {
-    let mut c = Cursor { t, i: 0 };
+fn parse_points(c: &mut Cursor) -> Result<Vec<V3>, MeshError> {
     let n = c.list_len()?;
     c.expect(Tok::Open)?;
     let mut v = Vec::with_capacity(n);
@@ -218,13 +229,12 @@ fn parse_points(t: &[Tok]) -> Result<Vec<V3>, MeshError> {
     Ok(v)
 }
 
-fn parse_faces(t: &[Tok]) -> Result<Vec<Vec<usize>>, MeshError> {
-    let mut c = Cursor { t, i: 0 };
+fn parse_faces(c: &mut Cursor) -> Result<Vec<Vec<usize>>, MeshError> {
     let n = c.list_len()?;
     c.expect(Tok::Open)?;
     let mut v = Vec::with_capacity(n);
     for _ in 0..n {
-        let k = c.usize()?;
+        let k = c.list_len()?;
         c.expect(Tok::Open)?;
         let mut f = Vec::with_capacity(k);
         for _ in 0..k {
@@ -237,9 +247,13 @@ fn parse_faces(t: &[Tok]) -> Result<Vec<Vec<usize>>, MeshError> {
     Ok(v)
 }
 
-fn parse_labels(t: &[Tok]) -> Result<Vec<usize>, MeshError> {
-    let mut c = Cursor { t, i: 0 };
-    let n = c.list_len()?;
+/// The cells of the faces: `N ( … )`, or `N{x}` when they are all the same. There are at most
+/// `faces` of them.
+fn parse_labels(c: &mut Cursor, faces: usize) -> Result<Vec<usize>, MeshError> {
+    let n = c.usize()?;
+    if n > faces {
+        return Err(MeshError::Parse(format!("the list says it has {n} entries, but the mesh has {faces} faces")));
+    }
     match c.next()? {
         Tok::Open => {
             let mut v = Vec::with_capacity(n);
@@ -258,8 +272,7 @@ fn parse_labels(t: &[Tok]) -> Result<Vec<usize>, MeshError> {
     }
 }
 
-fn parse_boundary(t: &[Tok]) -> Result<Vec<Patch>, MeshError> {
-    let mut c = Cursor { t, i: 0 };
+fn parse_boundary(c: &mut Cursor) -> Result<Vec<Patch>, MeshError> {
     let n = c.list_len()?;
     c.expect(Tok::Open)?;
     let mut patches = Vec::with_capacity(n);
@@ -300,4 +313,54 @@ fn parse_boundary(t: &[Tok]) -> Result<Vec<Patch>, MeshError> {
         patches.push(Patch { name, kind, start, len });
     }
     Ok(patches)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One tetrahedron, as the five files of a polyMesh folder.
+    const FILES: [(&str, &str); 5] = [
+        ("points", "4\n(\n(0 0 0)\n(1 0 0)\n(0 1 0)\n(0 0 1)\n)\n"),
+        ("faces", "4\n(\n3(0 2 1)\n3(0 1 3)\n3(0 3 2)\n3(1 2 3)\n)\n"),
+        ("owner", "4{0}\n"),
+        ("neighbour", "0\n(\n)\n"),
+        ("boundary", "1\n(\n    skin { type wall; nFaces 4; startFace 0; }\n)\n"),
+    ];
+
+    /// Lists that are longer than their file, cut short or name cells that cannot be there are
+    /// refused, and the message names the file; nothing crashes or takes memory for them.
+    #[test]
+    fn damaged_folders_are_refused_with_the_file() {
+        let d = std::env::temp_dir().join(format!("fluidcraft-foam-damaged-{}", std::process::id()));
+        let write = |file: &str, from: &str, to: &str| {
+            fs::create_dir_all(&d).unwrap();
+            for (name, text) in FILES {
+                assert!(name != file || text.contains(from), "{from:?}");
+                fs::write(d.join(name), if name == file { text.replacen(from, to, 1) } else { text.into() }).unwrap();
+            }
+        };
+        write("", "", "");
+        assert_eq!(read(&d).unwrap().n_cells(), 1);
+        for (file, from, to, says) in [
+            ("points", "4\n", "18446744073709551615\n", "18446744073709551615 entries, more than the file has room for"),
+            ("points", "(1 0 0)", "(1 0 nan)", "expected a number, found nan"),
+            ("points", "(1 0 0)", "(1 0)", "expected a word"),
+            ("points", "(0 0 1)\n)\n", "(0 0", "cut short"),
+            ("faces", "4\n", "4000000000\n", "4000000000 entries"),
+            ("faces", "3(1 2 3)", "9000000000000000000(1 2 3)", "9000000000000000000 entries"),
+            ("faces", "3(1 2 3)", "3(1 2 7)", "uses point 7"),
+            ("owner", "4{0}", "18446744073709551615{0}", "but the mesh has 4 faces"),
+            ("owner", "4{0}", "4(0 0 0 4294967295)", "cell 4294967295"),
+            ("owner", "4{0}", "4(0 0 0 18446744073709551615)", "cell 18446744073709551615"),
+            ("boundary", "1\n", "9999999999999\n", "9999999999999 entries"),
+            ("boundary", "nFaces 4", "nFaces 18446744073709551615", "patches cover faces up to 18446744073709551615, but there are 4 faces"),
+        ] {
+            write(file, from, to);
+            let e = read(&d).expect_err(says).to_string();
+            assert!(e.contains(says), "{e}\nshould say: {says}");
+            assert!(e.starts_with("invalid mesh") || e.contains(&d.join(file).display().to_string()), "{e}");
+        }
+        fs::remove_dir_all(&d).ok();
+    }
 }

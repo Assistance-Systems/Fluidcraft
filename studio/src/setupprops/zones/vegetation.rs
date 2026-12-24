@@ -31,7 +31,7 @@ impl Panel<'_> {
     fn plant_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, now: &Resolved<f64>, unit: &str, name: &str) {
         let k = format!("model.{key}");
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if now.is_auto() {
                 if let Some(v) = self.unit_box(ui, &k, label, Some(now.value), unit, Dim::NONE, 70.0, "") {
                     self.change(&k, json!(v));
@@ -82,7 +82,7 @@ impl Panel<'_> {
         }
 
         crate::app::field(ui, "Cooling by the leaves");
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             let typed = if v.cooling > 0.0 {
                 let f = self.bind_field("model.cooling");
                 self.fx_box(ui, "model.cooling", &f, "Cooling by the leaves", v.cooling, "W/m³", Dim::NONE, 70.0)

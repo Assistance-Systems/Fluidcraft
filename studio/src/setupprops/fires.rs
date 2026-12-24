@@ -272,7 +272,7 @@ impl Panel<'_> {
     /// One fire: its heat release rate, fuel, radiative fraction and place.
     fn fire(&mut self, ui: &mut egui::Ui, c: &Continuum, f: &Fire, walls: &[String]) {
         crate::app::field(ui, &format!("Fire \"{}\"", f.name));
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if ui.small_button("Remove").clicked() {
                 self.change(&format!("fire.{}.remove", f.name), Value::Null);
             }
@@ -345,7 +345,7 @@ impl Panel<'_> {
                 self.pick(ui, &k("shape.boundary"), "   Burner boundary", boundary, &options);
                 let label = "   Flame height";
                 crate::app::field(ui, label);
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if let Some(v) = self.num_box(ui, &k("shape.flame_height"), label, *flame_height, "m", Dim::LENGTH, 90.0, "Heskestad's") {
                         self.change(&k("shape.flame_height"), json!(v));
                     }
@@ -365,11 +365,11 @@ impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn resolved(&mut self, ui: &mut egui::Ui, key: &str, label: &str, r: &fluidcraft_case::resolved::Resolved<f64>, unit: &str, dim: Dim, auto: &str) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.num_box(ui, key, label, Some(r.value), unit, dim, 90.0, "") {
                 self.change(key, json!(v));
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
             let explain = r.explain(label.trim());
             if r.is_auto() && !r.locked {
                 ui.weak("Auto").on_hover_text(explain);
@@ -486,6 +486,7 @@ mod tests {
         ] {
             fluidcraft_api::execute(&mut session, "fire.set", json!({"physics": p, "fire": f})).unwrap();
         }
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
         for n in [SetupNode::Model(p.clone(), Model::Fires), SetupNode::Physics(p.clone())] {

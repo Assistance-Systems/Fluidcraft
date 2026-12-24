@@ -57,8 +57,7 @@ impl Drop for Scratch {
 struct Run(Output);
 
 impl Run {
-    /// The exit code (`None` when a signal killed the program, as a panic with `panic = "abort"` does on Unix; Windows
-    /// gives a code of its own then).
+    /// The exit code (101 for a panic; `None` when a signal killed the program).
     fn code(&self) -> Option<i32> {
         self.0.status.code()
     }
@@ -96,6 +95,41 @@ fn help_goes_to_stdout_and_exits_0() {
     }
     // it makes nothing in the working folder
     assert_eq!(std::fs::read_dir(s.path()).unwrap().count(), 0);
+}
+
+/// `--help` was read as the first argument only: after a command it was taken for the part or the case file, or left
+/// out of account while the run it was asked about started.
+#[test]
+fn help_after_a_command_shows_its_lines_and_starts_nothing() {
+    let s = Scratch::new("command-help");
+    let case = s.lattice_case();
+    let case = case.to_str().unwrap();
+    let before = std::fs::read_dir(s.path()).unwrap().count();
+    // what was typed, a text of that command's own lines and a text of another's
+    for (args, own, other) in [
+        (&["validate", "sphere", "--help"][..], "--max-error METRIC=PCT", "fluidcraft tunnel"),
+        (&["validate", "--help"], "fluidcraft validate square", "fluidcraft-studio"),
+        (&["tunnel", "--help"], "[--scale 0.001]", "fluidcraft run"),
+        (&["tunnel", "ball.stl", "--cells", "8", "-h"], "0.001 for a part", "fluidcraft validate"),
+        (&["run", case, "--help"], "--resume alone continues from the newest", "fluidcraft tunnel"),
+        (&["study", case, "--help"], "every design point", "fluidcraft parts"),
+        (&["mesh", "block", "2", "2", "2", "--help"], "fluidcraft mesh check", "fluidcraft study"),
+        (&["help", "parts"], "their surfaces and study values", "fluidcraft study"),
+    ] {
+        let r = s.run(args);
+        assert_eq!(r.code(), Some(0), "{args:?}: {}", r.err());
+        assert!(r.err().is_empty(), "{args:?}: {}", r.err());
+        assert!(r.out().contains(own) && !r.out().contains(other), "{args:?}: {}", r.out());
+        assert!(r.out().trim_end().ends_with("and the exit codes."), "{args:?}: {}", r.out());
+    }
+    // a command there is none of: all of the help
+    let r = s.run(&["frobnicate", "--help"]);
+    assert_eq!(r.code(), Some(0));
+    assert!(r.out().contains("START HERE:") && r.out().contains("EXIT CODES"), "{}", r.out());
+    let r = s.run(&["validate", "sphere", "--version"]);
+    assert_eq!((r.code(), r.out().trim()), (Some(0), concat!("fluidcraft ", env!("CARGO_PKG_VERSION"))));
+    // no run made its results folder
+    assert_eq!(std::fs::read_dir(s.path()).unwrap().count(), before);
 }
 
 #[test]

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The hollows of a part (the bore of a pipe, the inside of a tank), and a flat lid on each of
 //! their openings. A hollow with its lids is a closed volume that
 //! [`crate::octree::OctreeSpec::volumes`] can fill, which is how the flow inside a part is meshed

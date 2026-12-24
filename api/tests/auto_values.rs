@@ -104,3 +104,39 @@ fn stopping_criteria_take_fluidcrafts_suggestion_back() {
     let e = execute(&mut s, "value.reset", json!({"node": "stopping/Gone", "field": "below"})).unwrap_err();
     assert!(e.message.contains("there is no stopping criterion \"Gone\""), "{e}");
 }
+
+/// How closely the drag settles at a fidelity is the fidelity's, and not a setting of yours.
+#[test]
+fn a_fidelity_has_its_own_suggestion_for_when_the_drag_has_settled() {
+    let mut s = Session::default();
+    ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "speed": 10.0}}));
+    let stop = |s: &Session| {
+        s.case.stopping.iter().find(|c| matches!(&c.kind, fluidcraft::case::StopKind::Asymptotic { .. })).map(|c| format!("stopping/{}", c.name)).expect("a criterion on the drag")
+    };
+    let yours = |s: &mut Session| {
+        execute(s, "value.list", json!({"changed_only": true})).unwrap().json["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["node"].as_str().unwrap().starts_with("stopping/"))
+            .count()
+    };
+    for (level, within) in [("draft", 0.01), ("standard", 0.005), ("final", 0.002)] {
+        ok(&mut s, "case.level", json!({"level": level}));
+        let node = stop(&s);
+        let t = row(&mut s, &node, "tolerance");
+        assert_eq!((t["value"].as_f64(), t["auto"].clone()), (Some(within), json!(true)), "{t}");
+        assert!(t["explain"].as_str().unwrap().to_lowercase().contains(&format!("at {level} a steady run's report settles within {} %", within * 100.0)), "{t}");
+        assert_eq!(yours(&mut s), 0);
+        // one of your own, and back to the fidelity's
+        ok(&mut s, "value.set", json!({"node": node, "field": "tolerance", "value": 0.03}));
+        assert_eq!((row(&mut s, &node, "tolerance")["auto"].clone(), yours(&mut s)), (json!(false), 1));
+        ok(&mut s, "value.reset", json!({"node": node, "field": "tolerance"}));
+        assert_eq!(row(&mut s, &node, "tolerance")["value"].as_f64(), Some(within));
+    }
+    // at Standard, what is suggested for any case is not yours either: older cases have it
+    ok(&mut s, "case.level", json!({"level": "standard"}));
+    let node = stop(&s);
+    ok(&mut s, "value.set", json!({"node": node, "field": "tolerance", "value": 0.002}));
+    assert_eq!(row(&mut s, &node, "tolerance")["auto"], true);
+}

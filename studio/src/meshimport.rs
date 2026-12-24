@@ -11,6 +11,7 @@ use crate::preflight::{ERR, WARN};
 use eframe::egui;
 use fluidcraft::case::{Case, MeshSurface, THICKNESS_2D};
 use fluidcraft::parts::LengthUnit;
+use fluidcraft_api::guard;
 use fluidcraft_api::meshimport::Preview;
 use fluidcraft_case::setup::Boundary;
 use serde_json::{json, Value};
@@ -43,7 +44,7 @@ impl ImportDialog {
         let (tx, rx) = channel();
         let (p, ctx) = (path.clone(), ctx.clone());
         let spawned = std::thread::Builder::new().name("mesh preview".into()).spawn(move || {
-            let _ = tx.send(Preview::read(&p));
+            let _ = tx.send(guard::attempt(|| Preview::read(&p)));
             ctx.request_repaint();
         });
         let (preview, rx) = match spawned {
@@ -280,6 +281,17 @@ mod tests {
         out
     }
 
+    /// What the airfoil window asks for is what `mesh.airfoil` takes, and gives the mesh it says.
+    #[test]
+    fn the_airfoil_window_makes_the_mesh_it_shows() {
+        let d = AirfoilDialog { code: "2412".into(), alpha: 4.0, around: 60, ..Default::default() };
+        let mut s = fluidcraft_api::Session::default();
+        let r = fluidcraft_api::execute(&mut s, "mesh.airfoil", d.params()).unwrap().json;
+        assert_eq!((&r["airfoil"]["naca"], &r["airfoil"]["alpha_deg"], &r["airfoil"]["reynolds"]), (&json!("2412"), &json!(4.0), &json!(6.0e6)), "{r}");
+        let wall = r["boundaries"].as_array().unwrap().iter().find(|b| b["surface"] == "wall_airfoil").unwrap();
+        assert_eq!(wall["faces"], 61, "60 points, and one more for the blunt trailing edge");
+    }
+
     #[test]
     fn the_surface_table_shows_each_surface_with_its_boundary_or_how_to_give_it_one() {
         let surface = |name: &str, kind: &str, faces: usize| MeshSurface { name: name.into(), kind: kind.into(), faces, x_extent: None };
@@ -314,16 +326,22 @@ pub struct AirfoilDialog {
     chord: f64,
     alpha: f64,
     reynolds: f64,
+    around: usize,
     thickness_mm: f64,
 }
 
 impl Default for AirfoilDialog {
     fn default() -> Self {
-        AirfoilDialog { code: "0012".into(), chord: 1.0, alpha: 0.0, reynolds: 6.0e6, thickness_mm: THICKNESS_2D * 1e3 }
+        AirfoilDialog { code: "0012".into(), chord: 1.0, alpha: 0.0, reynolds: 6.0e6, around: 240, thickness_mm: THICKNESS_2D * 1e3 }
     }
 }
 
 impl AirfoilDialog {
+    /// The parameters of `mesh.airfoil`.
+    fn params(&self) -> Value {
+        json!({"naca": self.code, "chord": self.chord, "reynolds": self.reynolds, "alpha_deg": self.alpha, "points_around": self.around, "thickness": format!("{} mm", self.thickness_mm)})
+    }
+
     /// Draw the window; the parameters of `mesh.airfoil` when Make is pressed.
     pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
         let mut out = Outcome::Open;
@@ -342,6 +360,12 @@ impl AirfoilDialog {
                 crate::app::field(ui, "Angle of attack").on_hover_text("Turns the direction of the flow at the inlet; the airfoil stays along X");
                 ui.add(egui::DragValue::new(&mut self.alpha).range(-30.0..=30.0).speed(0.1).suffix("°"));
                 ui.end_row();
+                crate::app::field(ui, "Points around").on_hover_text("How many mesh points go round the section. Twice as many make about four times the cells, and a better drag: make the mesh again with more of them to see how much the answer still changes");
+                if ui.add(egui::DragValue::new(&mut self.around).range(40..=2000).speed(2.0)).changed() {
+                    // as many on top as below
+                    self.around = self.around.next_multiple_of(2);
+                }
+                ui.end_row();
                 crate::app::field(ui, "2D thickness").on_hover_text("The mesh is one cell this thick along Z with empty front and back faces; the coefficients are those of the section for any thickness");
                 ui.add(egui::DragValue::new(&mut self.thickness_mm).range(1e-3..=1e6).speed(0.1).suffix(" mm"));
                 ui.end_row();
@@ -350,7 +374,7 @@ impl AirfoilDialog {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button("Make").on_hover_text("Add the mesh to the case (Ctrl+Z takes it out again)").clicked() {
-                    out = Outcome::Import(json!({"naca": self.code, "chord": self.chord, "reynolds": self.reynolds, "alpha_deg": self.alpha, "thickness": format!("{} mm", self.thickness_mm)}));
+                    out = Outcome::Import(self.params());
                 }
                 if ui.button("Cancel").clicked() {
                     out = Outcome::Cancel;

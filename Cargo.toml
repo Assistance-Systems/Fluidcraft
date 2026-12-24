@@ -56,5 +56,6 @@ required-features = ["gpu"]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Panics unwind, as is the default: an internal error then ends the run, command or picture it
+# happened in, and says so, instead of closing the program with everything in it (api/src/guard.rs).
 
