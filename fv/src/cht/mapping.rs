@@ -140,14 +140,9 @@ fn typical_size(areas: &[f64]) -> f64 {
 }
 
 /// Sample every face of `from` and give each sample's area to the nearest face of `to`.
-/// Returns the areas by (face of `from`, face of `to`) and the unmatched area.
-fn one_way(
-    from: &[Polygon],
-    to: &Nearest,
-    level: u32,
-    start: f64,
-    reach: f64,
-) -> (HashMap<(usize, usize), f64>, f64) {
+/// Returns the areas as (face of `from`, face of `to`, area), in the order of `from`'s faces, and
+/// the unmatched area.
+fn one_way(from: &[Polygon], to: &Nearest, level: u32, start: f64, reach: f64) -> (Vec<(usize, usize, f64)>, f64) {
     use rayon::prelude::*;
     let per_face: Vec<(Vec<(usize, f64)>, f64)> = from
         .par_iter()
@@ -170,15 +165,13 @@ fn one_way(
             (got, lost)
         })
         .collect();
-    let mut m = HashMap::new();
+    let mut areas = vec![];
     let mut lost = 0.0;
     for (i, (got, l)) in per_face.into_iter().enumerate() {
         lost += l;
-        for (j, a) in got {
-            *m.entry((i, j)).or_insert(0.0) += a;
-        }
+        areas.extend(got.into_iter().map(|(j, a)| (i, j, a)));
     }
-    (m, lost)
+    (areas, lost)
 }
 
 /// Scale the overlap areas so that the pairs of each face of A add up to `want_a` and those
@@ -243,17 +236,14 @@ impl Overlap {
         let (ba, lost_b) = one_way(b, &na, level(hb, ha), 0.25 * ha.max(1e-12), reach);
         // the area of each face that found a face on the other side
         let (mut want_a, mut want_b) = (vec![0.0; a.len()], vec![0.0; b.len()]);
-        for (&(i, _), x) in &ab {
+        for &(i, _, x) in &ab {
             want_a[i] += x;
         }
-        for (&(j, _), x) in &ba {
+        for &(j, _, x) in &ba {
             want_b[j] += x;
         }
         let mut sum: HashMap<(usize, usize), f64> = HashMap::new();
-        for ((i, j), x) in ab {
-            *sum.entry((i, j)).or_insert(0.0) += 0.5 * x;
-        }
-        for ((j, i), x) in ba {
+        for (i, j, x) in ab.into_iter().chain(ba.into_iter().map(|(j, i, x)| (i, j, x))) {
             *sum.entry((i, j)).or_insert(0.0) += 0.5 * x;
         }
         let mut pairs: Vec<(usize, usize, f64)> =

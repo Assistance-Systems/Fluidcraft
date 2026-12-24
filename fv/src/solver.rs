@@ -1913,6 +1913,7 @@ impl Checkpointable for FvSolver {
             for (name, v) in t.model.state() {
                 w.f64s(name, v);
             }
+            t.save(w);
         }
         if let Some(v) = &self.flow.laminar_viscosity {
             w.f64s("viscosity", &v.nu);
@@ -1942,17 +1943,21 @@ impl Checkpointable for FvSolver {
         if let Some(r) = &self.flow.radiation {
             r.save(w);
         }
-        if let Some(g) = &self.gases {
-            g.save(&self.flow, w);
+        // a density that varies has its own levels before, and a mass flux (the mixture model writes them itself)
+        if let Some(d) = self.flow.density.as_ref().filter(|_| self.flow.mixture.is_none()) {
+            d.save(w, "density");
         }
         if let Some(p) = &self.flow.phase_change {
             p.save(w);
+        }
+        for (k, s) in self.flow.sources.iter().enumerate() {
+            s.save(w, &format!("source.{k}"));
         }
         if let Some(f) = &self.fire {
             f.save(w);
         }
         if let Some(rx) = &self.reactions {
-            rx.save(w);
+            rx.save(&self.flow, w);
         }
         crate::mixture::case::save(&self.flow, w);
         if let Some(t) = &self.flow.transient {
@@ -2041,6 +2046,9 @@ impl Checkpointable for FvSolver {
             rad.load(&self.flow.m, r)?;
         }
         crate::phase_change::case::load(&mut self.flow, r)?;
+        for (k, s) in self.flow.sources.iter_mut().enumerate() {
+            s.load(r, &format!("source.{k}"))?;
+        }
         if r.has("time") {
             self.flow.start_transient(r.f64("dt")?, self.time_scheme);
             let t = self.flow.transient.as_mut().unwrap();
@@ -2060,8 +2068,8 @@ impl Checkpointable for FvSolver {
                 v.update(&self.flow.m, &self.flow.u, self.flow.wall_spin.as_deref());
             }
         }
-        if let Some(g) = &self.gases {
-            g.load(&mut self.flow, r)?;
+        if self.flow.mixture.is_none() {
+            self.flow.load_density(r)?;
         }
         if let Some(z) = self.sliding.as_mut() {
             z.after_load(&mut self.flow, r, &mut self.display, &mut self.wall_distance)?;
@@ -2070,20 +2078,18 @@ impl Checkpointable for FvSolver {
             f.load(r)?;
         }
         if let Some(rx) = self.reactions.as_mut() {
-            rx.load(r)?;
+            rx.load(&mut self.flow, r)?;
         }
         crate::mixture::case::load(&mut self.flow, r)?;
         if let Some(f) = &self.film {
             f.lock().load(r)?;
         }
-        // a compressible gas takes its density from the pressure and the temperature just read
-        self.flow.refresh_gas();
-        // the wall state is not in the checkpoint: rebuild it from the velocity, as the last
-        // iteration left it
+        // the wall state of an older checkpoint, which has none, comes from the velocity
         let nu = self.flow.settings.nu;
         self.flow.sync_turbulence_viscosity();
         if let Some(t) = self.flow.turbulence.as_mut() {
             t.refresh_wall(&self.flow.m, &self.flow.u, nu);
+            t.load(r)?;
         }
         self.sync_fields();
         Ok(())

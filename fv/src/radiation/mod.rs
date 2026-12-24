@@ -237,7 +237,10 @@ impl Radiation {
         w.f64s("radiation.q", &self.q);
         w.f64s("radiation.coeff", &self.coeff.iter().flatten().copied().collect::<Vec<f64>>());
         match &self.engine {
-            Engine::P1(p) => w.f64s("radiation.p1", &p.field.cells),
+            Engine::P1(p) => {
+                w.f64s("radiation.p1", &p.field.cells);
+                w.f64s("radiation.p1.boundary", &p.field.boundary);
+            }
             Engine::Dom(d) => {
                 w.f64s("radiation.I", &d.intensity.iter().flatten().copied().collect::<Vec<f64>>());
                 w.f64s("radiation.H", &d.h);
@@ -262,6 +265,9 @@ impl Radiation {
                 if r.has("radiation.p1") {
                     r.f64s_into("radiation.p1", &mut p.field.cells)?;
                     p.field.update_boundary(m, None);
+                    if r.has("radiation.p1.boundary") {
+                        r.f64s_into("radiation.p1.boundary", &mut p.field.boundary)?;
+                    }
                 }
             }
             Engine::Dom(d) => {

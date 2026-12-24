@@ -546,6 +546,10 @@ impl Checkpointable for FreeSurfaceRun {
             for (name, v) in t.model.state() {
                 w.f64s(&format!("turbulence.state.{name}"), v);
             }
+            t.save(w);
+        }
+        if let Some(z) = &s.zones {
+            z.save(w);
         }
         if let Some(st) = s.scale.as_ref().and_then(|x| x.statistics.as_ref()) {
             st.save(w);
@@ -680,6 +684,9 @@ impl Checkpointable for FreeSurfaceRun {
                 }
             }
         }
+        if let Some(z) = s.zones.as_mut() {
+            z.load(r)?;
+        }
         if let Some(st) = s.scale.as_mut().and_then(|x| x.statistics.as_mut()) {
             st.load(r)?;
         }
@@ -723,12 +730,12 @@ impl Checkpointable for FreeSurfaceRun {
                 }
             }
         }
-        // the wall state (u_τ, y+) is not saved: rebuilt from the velocity as the last step
-        // left it
+        // the wall state (u_τ, y+) of an older checkpoint, which has none, comes from the velocity
         let ph = s.settings.phases;
         let (m, u) = (&s.m, &s.u);
         if let Some(t) = s.turbulence.as_mut() {
             t.refresh_wall(m, u, ph.mu_water / ph.rho_water);
+            t.load(r)?;
         }
         if let Some(sl) = self.sliding.as_mut() {
             sl.after_load(&mut self.solver, r)?;

@@ -26,6 +26,9 @@ format or the command layer. The Windows package carries the newest version's no
   model, air along a wall at 600 to 700 K got a reported heat up to 28 % wrong, a friction 31 to 68 % wrong, and twice its own conduction in
   thin cells. Water and oil whose viscosity follows the temperature took up 25 % too little heat from a hotter wall and gave a colder one up to
   72 % too much; they are now within 12 % of Gnielinski's correlation. With 30 K between the wall and the air the reported heat moves by 1.3 %.
+- **A run that is stopped and resumed gives what it would have given without the stop.** It did not with flames, property laws, compressible gas,
+  detached eddies, radiation (P-1), the curvature correction, a propeller disk on its curve, a periodic drive, a drying film and parts that bend
+  with the flow: what those keep from step to step was missing from the restart file. The first steps after it could be far off.
 
 ## [0.13.0] – 2026-12-24
 

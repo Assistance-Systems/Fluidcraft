@@ -60,6 +60,7 @@ use crate::matrix::LduMatrix;
 use crate::ops::{self, Convection, TimeScheme};
 use crate::solve::{self, Controls};
 use crate::{FvMesh, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -707,6 +708,31 @@ impl Turbulence {
         self.wall.set_values(&saved.wall);
     }
 
+    /// Write what the next iteration goes on from besides the model's own fields and state: the wall treatment's
+    /// values, the viscosity the model took last and the curvature correction's strain rates.
+    pub fn save(&self, w: &mut Writer) {
+        self.wall.save(w);
+        if let Some(l) = &self.local_nu {
+            w.f64s("turbulence.viscosity", &l.cells);
+            w.f64s("turbulence.viscosity.boundary", &l.boundary);
+        }
+        if let Some(c) = &self.curvature {
+            c.save(w);
+        }
+    }
+
+    /// Read what [`Turbulence::save`] wrote, after [`Turbulence::refresh_wall`] (a file without it leaves that).
+    pub fn load(&mut self, r: &Reader) -> Result<(), CheckpointError> {
+        if let Some(l) = self.local_nu.as_mut().filter(|_| r.has("turbulence.viscosity")) {
+            r.f64s_into("turbulence.viscosity", &mut l.cells)?;
+            r.f64s_into("turbulence.viscosity.boundary", &mut l.boundary)?;
+        }
+        if let Some(c) = self.curvature.as_mut() {
+            c.load(r)?;
+        }
+        self.wall.load(r)
+    }
+
     /// Start a time step (transient runs).
     pub fn store_old(&mut self) {
         for f in self.model.fields_mut() {
@@ -746,8 +772,8 @@ impl Turbulence {
 
     /// Update the wall state from the velocity and solve the model's equations once.
     /// Rebuilds the wall state (u_τ, y+ and the wall viscosity of the momentum flux) from the
-    /// velocity `u`, as [`Turbulence::update`] leaves it. A checkpoint does not store the wall
-    /// state, so a restart calls this to continue exactly where the run stopped.
+    /// velocity `u`, as [`Turbulence::update`] leaves it: for a restart file that does not have it
+    /// ([`Turbulence::load`]).
     pub fn refresh_wall(&mut self, m: &FvMesh, u: &[ScalarField; 3], nu: f64) {
         let grad_u: Vec<Vec<V3>> = (0..3).map(|i| crate::periodic::velocity_gradient(m, u, i)).collect();
         self.wall.update(m, u, &grad_u, nu, self.local_nu.as_ref().map(|l| l.boundary.as_slice()));

@@ -74,6 +74,7 @@ use crate::matrix::LduMatrix;
 use crate::ops::{self, TimeScheme};
 use crate::scalar::Transported;
 use crate::{FvMesh, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::species::{ideal_gas_density, wilke_viscosity, GasProperties};
 use fluidcraft_mesh::geom::{dot, norm};
 
@@ -377,6 +378,55 @@ impl VariableDensity {
             _ => self.cells.clone(),
         };
         self.old = Some(now);
+    }
+
+    /// Write what the next iterations and the next time step go on from, under the names `<key>.r`, …: the cells'
+    /// density, its levels before and the mass fluxes, the viscosity (the temperature may have moved on from both:
+    /// reactions end a step), and where a step ends with the density of the scalars' last solve (`conserve_steps`)
+    /// that one too.
+    pub fn save(&self, w: &mut Writer, key: &str) {
+        for (name, v) in [("r", &self.cells), ("boundary", &self.boundary), ("mass_flux", &self.mass_flux), ("viscosity", &self.mu), ("viscosity.boundary", &self.mu_boundary)] {
+            w.f64s(&format!("{key}.{name}"), v);
+        }
+        for (name, v) in [("old", &self.old), ("old_old", &self.old_old), ("solved", &self.before)] {
+            if let Some(v) = v {
+                w.f64s(&format!("{key}.{name}"), v);
+            }
+        }
+        if !self.pseudo_rate.is_empty() {
+            w.f64s(&format!("{key}.pseudo_rate"), &self.pseudo_rate);
+        }
+    }
+
+    /// Read what [`VariableDensity::save`] wrote under `key`, after an [`VariableDensity::update`] from the state
+    /// read. A file without it (false): the density is the update's, and the step before had it too.
+    pub fn load(&mut self, m: &FvMesh, r: &Reader, key: &str) -> Result<bool, CheckpointError> {
+        // (what the cells held before that update belongs to no step)
+        self.before = None;
+        if !r.has(&format!("{key}.r")) {
+            return Ok(false);
+        }
+        r.f64s_into(&format!("{key}.r"), &mut self.cells)?;
+        r.f64s_into(&format!("{key}.mass_flux"), &mut self.mass_flux)?;
+        // (older files have no more than that and the levels before)
+        for (name, v) in [("boundary", &mut self.boundary), ("viscosity", &mut self.mu), ("viscosity.boundary", &mut self.mu_boundary)] {
+            let name = format!("{key}.{name}");
+            if r.has(&name) {
+                r.f64s_into(&name, v)?;
+            }
+        }
+        for (name, v) in [("old", &mut self.old), ("old_old", &mut self.old_old), ("solved", &mut self.before)] {
+            let name = format!("{key}.{name}");
+            *v = if r.has(&name) { Some(r.f64s(&name)?) } else { None };
+        }
+        if r.has(&format!("{key}.pseudo_rate")) {
+            self.pseudo_rate = r.f64s(&format!("{key}.pseudo_rate"))?;
+        }
+        // the faces follow the cells as in the run
+        let mut faces = ops::interpolate(m, &self.cells);
+        faces[m.n_internal()..].copy_from_slice(&self.boundary);
+        self.faces = faces;
+        Ok(true)
     }
 
     /// Density in every cell, kg/m³.

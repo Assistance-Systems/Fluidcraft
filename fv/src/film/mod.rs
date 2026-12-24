@@ -868,6 +868,13 @@ impl FilmRun {
         let b = &self.budget;
         w.f64s("film.budget", &[b.initial, b.deposited, b.fed, b.removed, self.time]);
         w.f64s("film.left", &b.left);
+        // the droplets that have reached it since its last step, and those of a steady run
+        w.f64s("film.landed", &self.deposited_now);
+        w.f64s("film.impulse", self.impulse.as_flattened());
+        w.f64s("film.deposition", &self.deposition);
+        w.f64s("film.rate", &self.rate);
+        w.f64s("film.rate_heat", &self.rate_heat);
+        w.f64s("film.force", self.force.as_flattened());
         self.save_heat(w);
     }
 
@@ -893,6 +900,15 @@ impl FilmRun {
         let left = r.f64s("film.left")?;
         if left.len() == self.budget.left.len() {
             self.budget.left = left;
+        }
+        // (a file from before these were kept has none of them)
+        if r.has("film.landed") {
+            r.f64s_into("film.landed", &mut self.deposited_now)?;
+            r.f64s_into("film.impulse", self.impulse.as_flattened_mut())?;
+            r.f64s_into("film.deposition", &mut self.deposition)?;
+            r.f64s_into("film.rate", &mut self.rate)?;
+            r.f64s_into("film.rate_heat", &mut self.rate_heat)?;
+            r.f64s_into("film.force", self.force.as_flattened_mut())?;
         }
         self.load_heat(r)
     }

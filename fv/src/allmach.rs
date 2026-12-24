@@ -33,17 +33,22 @@ use crate::grad;
 use crate::ops;
 use crate::simple::Simple;
 use crate::V3;
+use fluidcraft_case::checkpoint::{CheckpointError, Reader};
 
 impl Simple {
-    /// Bring a compressible gas's density, mass fluxes and energy source up to date with the
-    /// pressure and the temperature as they are (after a checkpoint was read); nothing for any
-    /// other run.
-    pub fn refresh_gas(&mut self) {
-        let Some(d) = self.density.as_mut().filter(|d| d.compressible.is_some()) else { return };
-        d.set_pressure(&self.p);
+    /// Read the density's state ([`VariableDensity::save`](crate::density::VariableDensity::save), under "density")
+    /// after the pressure, the temperature, the gases and the fluxes were read. A file without it (an older one):
+    /// the density follows from them, and the next step is a first one. Nothing for a run of constant density.
+    pub(crate) fn load_density(&mut self, r: &Reader) -> Result<(), CheckpointError> {
+        let Some(d) = self.density.as_mut() else { return Ok(()) };
+        if d.compressible.is_some() {
+            d.set_pressure(&self.p);
+        }
         d.update(&self.m, &self.scalars, 1.0);
         d.reset_mass_flux(&self.flux);
         self.set_energy_source();
+        self.density.as_mut().expect("the density").load(&self.m, r, "density")?;
+        Ok(())
     }
 
     /// Make the gas of the variable density ([`Simple::enable_variable_density`], an ideal gas

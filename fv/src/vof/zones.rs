@@ -57,6 +57,7 @@ use super::inter::TwoPhase;
 use crate::field::ScalarField;
 use crate::sources::{MomentumSource, SourceContext};
 use crate::{FvMesh, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::setup::Region;
 use fluidcraft_case::solver::SolverError;
 use fluidcraft_case::zones::ZoneModel;
@@ -298,6 +299,18 @@ impl VofZones {
             }
         }
         (su, sp)
+    }
+
+    /// Write what the zones go on from besides the flow (the thrust a propeller disk gave last) for a restart file.
+    pub fn save(&self, w: &mut Writer) {
+        for (k, z) in self.zones.iter().enumerate() {
+            z.source.save(w, &format!("zone.{k}"));
+        }
+    }
+
+    /// Read what [`VofZones::save`] wrote (a file without it leaves the zones as they were built).
+    pub fn load(&mut self, r: &Reader) -> Result<(), CheckpointError> {
+        self.zones.iter_mut().enumerate().try_for_each(|(k, z)| z.source.load(r, &format!("zone.{k}")))
     }
 
     /// What building the zones found and what their latest evaluation found (an operating
