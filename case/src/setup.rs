@@ -2534,6 +2534,31 @@ impl ZoneShape {
         }
     }
 
+    /// How far point `p` (m) lies from the shape's surface: positive outside, negative inside.
+    /// For a cylinder without an axis, infinite.
+    pub fn distance(&self, p: [f64; 3]) -> f64 {
+        // from the distances past each pair of sides: the longest one inside, the diagonal outside
+        let past = |d: &[f64]| {
+            let most = d.iter().fold(f64::NEG_INFINITY, |m, x| m.max(*x));
+            if most <= 0.0 {
+                most
+            } else {
+                d.iter().map(|x| x.max(0.0).powi(2)).sum::<f64>().sqrt()
+            }
+        };
+        match self {
+            ZoneShape::Sphere { centre, radius } => norm([p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]]) - radius,
+            ZoneShape::Box { min, max } => past(&[0, 1, 2].map(|a| (min[a] - p[a]).max(p[a] - max[a]))),
+            ZoneShape::Cylinder { centre, axis, radius, length } => {
+                let Some(a) = unit(*axis) else { return f64::INFINITY };
+                let d = [p[0] - centre[0], p[1] - centre[1], p[2] - centre[2]];
+                let along = dot(d, a);
+                let r = (dot(d, d) - along * along).max(0.0).sqrt();
+                past(&[r - radius, along.abs() - 0.5 * length])
+            }
+        }
+    }
+
     /// The shape's volume, m³.
     pub fn volume(&self) -> f64 {
         match self {

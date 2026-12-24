@@ -343,8 +343,10 @@ impl Refined {
         let og = old.grid;
         let od = og.dims();
         let off: [i64; 3] = std::array::from_fn(|k| ((g.origin[k] - og.origin[k]) / g.dx).round() as i64);
+        // the same zones on the new cells, their disks pushing as they do now
+        s.lay_zones(old.zones.zones.clone(), l as u32, Some(old.zones.loads()));
         let (lat, relax, q) = (s.lat, s.relax, s.lat.q);
-        let flags = &s.flags;
+        let (flags, zones) = (&s.flags, &s.zones);
         s.src.fill_cells(q, |idx, cell| {
             let c = g.coords3(idx);
             let oc: [i64; 3] = std::array::from_fn(|k| c[k] as i64 + off[k]);
@@ -354,7 +356,7 @@ impl Refined {
             } else if !is_solid(flags[idx]) {
                 // the child's time step is half the parent's
                 let m: Macro = field.interp(&pg, g.center(c[0], c[1], c[2]), 0.5);
-                super::rebuild_with(lat, relax, &m, cell);
+                super::rebuild_with(lat, relax, zones.at(idx), &m, cell);
             }
         });
         s.sync_buffers();

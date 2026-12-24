@@ -24,7 +24,8 @@
 
 use crate::geometry::{Grid, V3};
 use crate::lattice::Lat;
-use crate::solver::{is_solid, Face, Obstacle, Relax, Setup, Solver, VelocityFn, FLUID};
+use crate::solver::zones::Law;
+use crate::solver::{is_solid, Face, ForceZone, Load, Obstacle, Relax, Setup, Solver, VelocityFn, ZoneLoad, FLUID};
 use rayon::prelude::*;
 
 mod adapt;
@@ -221,23 +222,25 @@ impl Field {
 /// Post-collision populations with density `rho`, velocity `u` and strain rate `s` (all in
 /// this solver's lattice units), regularised: equilibrium plus the second-order non-equilibrium
 /// part Π* = (1 − 1/τ) Π_neq, Π_neq = −2 ρ c_s² τ S, with τ including the LES eddy viscosity.
-fn rebuild(sv: &Solver, m: &Macro, out: &mut [f64]) {
-    rebuild_with(sv.lat, sv.relax, m, out)
+/// Where something acts on the fluid of `cell`, the equilibrium has the velocity it leaves with.
+fn rebuild(sv: &Solver, cell: usize, m: &Macro, out: &mut [f64]) {
+    rebuild_with(sv.lat, sv.relax, sv.zones.at(cell), m, out)
 }
 
-fn rebuild_with(lat: &Lat, r: Relax, m: &Macro, out: &mut [f64]) {
+fn rebuild_with(lat: &Lat, r: Relax, law: Option<&Law>, m: &Macro, out: &mut [f64]) {
     let ss = m.s[0] * m.s[0] + m.s[1] * m.s[1] + m.s[2] * m.s[2] + 2.0 * (m.s[3] * m.s[3] + m.s[4] * m.s[4] + m.s[5] * m.s[5]);
     let tau = if r.les { r.tau0 + 3.0 * r.cs2 * (2.0 * ss).sqrt() } else { r.tau0 };
     let rho_eq = if r.inc { 1.0 } else { m.rho };
     // Π* = (1 − 1/τ)(−2 ρ c_s² τ S) = −(2/3) ρ (τ − 1) S
     let k = -(2.0 / 3.0) * rho_eq * (tau - 1.0);
     let p = m.s.map(|v| k * v);
-    let usq = m.u[0] * m.u[0] + m.u[1] * m.u[1] + m.u[2] * m.u[2];
+    let u = law.map_or(m.u, |l| l.after(m.u));
+    let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
     let tr = (p[0] + p[1] + p[2]) / 3.0;
     for i in 0..lat.q {
         let c = lat.c[i].map(|v| v as f64);
         let qp = c[0] * c[0] * p[0] + c[1] * c[1] * p[1] + c[2] * c[2] * p[2] + 2.0 * (c[0] * c[1] * p[3] + c[0] * c[2] * p[4] + c[1] * c[2] * p[5]) - tr;
-        out[i] = lat.geq64(i, m.rho - 1.0, rho_eq, m.u, usq) + lat.w64[i] * 4.5 * qp;
+        out[i] = lat.geq64(i, m.rho - 1.0, rho_eq, u, usq) + lat.w64[i] * 4.5 * qp;
     }
 }
 
@@ -397,6 +400,45 @@ impl Refined {
         }
     }
 
+    /// Let `zones` act on the fluid of every level from now on, in place of those that did. Their
+    /// laws and loads are in the coarsest level's lattice units.
+    pub fn set_zones(&mut self, zones: Vec<ForceZone>) {
+        let zones = std::sync::Arc::new(zones);
+        for (l, lv) in self.levels.iter_mut().enumerate() {
+            lv.solver.lay_zones(zones.clone(), l as u32, None);
+        }
+        self.recouple_state();
+    }
+
+    /// How hard each zone's disk pushes from now on (one load per zone; what it says of the other
+    /// zones counts for nothing), in the coarsest level's lattice units.
+    pub fn set_disk_loads(&mut self, loads: &[Load]) {
+        for lv in &mut self.levels {
+            lv.solver.zones.set_loads(loads);
+        }
+    }
+
+    /// Whether level `l` answers for cell `c` of its grid where levels lie over each other: not
+    /// under the next finer level, and on a finer level not in the rim its parent answers for.
+    pub(crate) fn answers(&self, l: usize, c: [usize; 3]) -> bool {
+        let d = self.levels[l].solver.grid.dims();
+        let within = |lo: [usize; 3], hi: [usize; 3]| (0..3).all(|a| c[a] >= lo[a] && c[a] < hi[a]);
+        let finer = self.levels.get(l + 1).and_then(|lv| lv.region);
+        (l == 0 || within([2; 3], d.map(|n| n - 2))) && !finer.is_some_and(|r| within(r.lo.map(|v| v + 1), r.hi.map(|v| v - 1)))
+    }
+
+    /// What each zone does to the flow now, summed over the levels, each cell counted once
+    /// (the coarsest level's lattice units).
+    pub fn zone_loads(&self) -> Vec<ZoneLoad> {
+        let mut sum = vec![ZoneLoad::default(); self.levels[0].solver.zones.zones.len()];
+        for (l, lv) in self.levels.iter().enumerate() {
+            let g = lv.solver.grid;
+            let part = lv.solver.zone_loads_in(|i| self.answers(l, g.coords3(i)));
+            sum.iter_mut().zip(&part).for_each(|(s, p)| s.add(&p.from_finer(l as u32)));
+        }
+        sum
+    }
+
     /// Speed at point `p` from the finest level that holds it (nearest cell), `None` inside
     /// a solid: what composite pictures draw.
     pub fn speed_at(&self, p: V3) -> Option<f32> {
@@ -511,7 +553,7 @@ impl Refined {
         let s = &mut lv.solver;
         let mut buf = [0f64; 27];
         for (cell, m) in vals {
-            rebuild(s, &m, &mut buf[..q]);
+            rebuild(s, cell, &m, &mut buf[..q]);
             s.src.set_cell(cell, q, &buf[..q]);
         }
     }
@@ -560,7 +602,7 @@ impl Refined {
             if p.flags[cell] != FLUID {
                 continue;
             }
-            rebuild(p, &m, &mut buf[..q]);
+            rebuild(p, cell, &m, &mut buf[..q]);
             p.src.set_cell(cell, q, &buf[..q]);
         }
     }

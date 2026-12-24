@@ -138,6 +138,9 @@ mod k64 {
 
 pub(crate) mod surface;
 pub use surface::{SurfLink, SurfLinks};
+pub(crate) mod zones;
+pub use zones::{Act, Action, Disk, ForceZone, Load, ZoneLoad};
+use zones::ZoneTable;
 
 /// Populations in the precision the run computes with.
 #[derive(Clone, Debug, PartialEq)]
@@ -327,6 +330,8 @@ pub struct Solver {
     pub(crate) surf: SurfLinks,
     /// See [`Solver::surface_loads`].
     pub(crate) surf_loads: Vec<[f64; 6]>,
+    /// The volumes in which something acts on the fluid, on this grid ([`Solver::set_zones`]).
+    pub(crate) zones: ZoneTable,
 }
 
 /// Middle of the bounding box of the measured obstacles (the default point moments are taken
@@ -616,7 +621,34 @@ impl Solver {
             obstacles: setup.obstacles,
             surf,
             surf_loads: vec![],
+            zones: ZoneTable::default(),
         }
+    }
+
+    /// Let `zones` act on the fluid from now on, in place of those that did. Their laws and loads
+    /// are in the lattice units of a grid `level` times coarser than this one (0: this one's), and
+    /// `loads` are how hard their disks push, when it is no longer what they started with.
+    pub(crate) fn lay_zones(&mut self, zones: std::sync::Arc<Vec<ForceZone>>, level: u32, loads: Option<&[Load]>) {
+        self.zones = ZoneTable::new(&self.grid, &self.flags, zones, level, loads);
+    }
+
+    /// Let `zones` act on the fluid from now on (their laws in this grid's lattice units), in
+    /// place of those that did.
+    pub fn set_zones(&mut self, zones: Vec<ForceZone>) {
+        self.lay_zones(std::sync::Arc::new(zones), 0, None);
+    }
+
+    /// What each zone does to the flow now, over the cells `counted` says yes to.
+    pub(crate) fn zone_loads_in(&self, counted: impl Fn(usize) -> bool + Sync) -> Vec<ZoneLoad> {
+        self.zones.act_on(counted, |i| {
+            let (rho, u) = self.moments64(i);
+            (if self.relax.inc { 1.0 } else { rho }, u)
+        })
+    }
+
+    /// What each zone does to the flow now (lattice units), in the order they were given.
+    pub fn zone_loads(&self) -> Vec<ZoneLoad> {
+        self.zone_loads_in(|_| true)
     }
 
     /// Make the streaming buffer a copy of the current populations (after they were changed
@@ -671,11 +703,12 @@ impl Solver {
             ramp,
             bcs: &self.bcs,
             moment_ref: self.moment_ref_cells(),
+            zones: &self.zones,
         };
         let (force, torque) = match (&self.src, &mut self.dst) {
             (Pops::Single(s), Pops::Single(d)) => k32::step::<L>(&c, s, d),
             (Pops::Double(s), Pops::Double(d)) => {
-                let c = k64::Ctx { grid: c.grid, faces: c.faces, flags: c.flags, bnd: c.bnd, qs: c.qs, mirror: c.mirror, relax: c.relax, uv: c.uv, nu_extra: c.nu_extra, ramp, bcs: c.bcs, moment_ref: c.moment_ref };
+                let c = k64::Ctx { grid: c.grid, faces: c.faces, flags: c.flags, bnd: c.bnd, qs: c.qs, mirror: c.mirror, relax: c.relax, uv: c.uv, nu_extra: c.nu_extra, ramp, bcs: c.bcs, moment_ref: c.moment_ref, zones: c.zones };
                 k64::step::<L>(&c, s, d)
             }
             _ => unreachable!("both population buffers share one precision"),
@@ -774,10 +807,12 @@ impl Solver {
     #[inline]
     fn moments_in(&self, p: &Pops, idx: usize) -> (f64, [f64; 3]) {
         let q = self.lat.q;
-        match p {
+        let (rho, v) = match p {
             Pops::Single(v) => k32::moments(self.lat.c, &v[idx * q..(idx + 1) * q], self.relax.inc),
             Pops::Double(v) => k64::moments(self.lat.c, &v[idx * q..(idx + 1) * q], self.relax.inc),
-        }
+        };
+        // where something acts on the fluid the populations hold the velocity it leaves with
+        (rho, self.zones.at(idx).map_or(v, |l| l.recover(v)))
     }
 
     /// Density and velocity of a cell (lattice units).
@@ -794,10 +829,11 @@ impl Solver {
         self.moments_in(&self.src, idx)
     }
 
-    /// Density and velocity from one fluid cell's populations (lattice units), e.g. ones read
-    /// back from the GPU.
-    pub fn moments_of(&self, s: &[f32]) -> (f32, [f32; 3]) {
-        let (r, u) = k32::moments(self.lat.c, &s[..self.lat.q], self.relax.inc);
+    /// Density and velocity of fluid cell `idx` from its populations `s` (lattice units), e.g.
+    /// ones read back from the GPU.
+    pub fn moments_of(&self, idx: usize, s: &[f32]) -> (f32, [f32; 3]) {
+        let (r, v) = k32::moments(self.lat.c, &s[..self.lat.q], self.relax.inc);
+        let u = self.zones.at(idx).map_or(v, |l| l.recover(v));
         (r as f32, u.map(|v| v as f32))
     }
 
@@ -810,13 +846,14 @@ impl Solver {
     /// gives at each cell centre (lattice units). Solid cells are left alone. Used to start a
     /// run from an initial field instead of from rest.
     pub fn set_equilibrium(&mut self, f: impl Fn(V3) -> (f64, [f64; 3]) + Sync) {
-        let (g, lat, flags, inc) = (self.grid, self.lat, &self.flags, self.relax.inc);
+        let (g, lat, flags, inc, zones) = (self.grid, self.lat, &self.flags, self.relax.inc, &self.zones);
         self.src.fill_cells(lat.q, |idx, cell| {
             if is_solid(flags[idx]) {
                 return;
             }
             let c = g.coords3(idx);
             let (rho, u) = f(g.center(c[0], c[1], c[2]));
+            let u = zones.at(idx).map_or(u, |l| l.after(u));
             let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
             let rho_eq = if inc { 1.0 } else { rho };
             for (i, x) in cell.iter_mut().enumerate() {
