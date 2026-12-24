@@ -93,7 +93,7 @@ have to find them by trial. Each one is checked against the code or the docs of 
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to
   3.8 kB for the density-based one, from steady k-ω SST runs: many species or scalars take more.
-  macOS does not tell how much is left, so there is no check there.
+  macOS has no page file of a fixed size: the free space of the startup disk counts there.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 

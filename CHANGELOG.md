@@ -14,6 +14,8 @@ format or the command layer. The Windows package carries the newest version's no
 - **A failed save keeps the old case file in a folder that takes no new files too.** There FluidCraft writes into the file itself, and a full disk
   left half a case. What the file held is now put back when the write fails. If a lost network folder makes that impossible, the message says that
   the file is damaged.
+- **A Mac says when a mesh is too large for its memory.** On macOS FluidCraft could not see how much memory is left, so a run that did not fit
+  filled the disk with swap files until the system stopped it. It now warns there, or refuses the run, as it does on Windows and Linux.
 
 ## [0.13.0] – 2026-12-24
 

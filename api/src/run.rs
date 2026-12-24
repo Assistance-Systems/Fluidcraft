@@ -414,7 +414,7 @@ pub struct StepStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_inner_iterations: Option<usize>,
     /// The memory the run's process holds (resident), bytes, where the system tells it
-    /// ([`process_memory`]).
+    /// ([`fluidcraft_mesh::memory::held`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
 }
@@ -424,58 +424,6 @@ impl StepStatus {
     pub fn steady(&self) -> bool {
         self.time_step.is_none()
     }
-}
-
-/// The memory this process holds in RAM (its resident set, or working set on Windows), bytes:
-/// what a run costs the machine, as STAR-CCM+'s memory report and Fluent's system resource
-/// usage tell it. `None` where FluidCraft cannot read it (other systems than Linux and
-/// Windows).
-pub fn process_memory() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let kb = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().trim_end_matches("kB").trim();
-        kb.parse::<u64>().ok().map(|k| k * 1024)
-    }
-    #[cfg(windows)]
-    {
-        windows_working_set()
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        None
-    }
-}
-
-/// The working set of this process on Windows (K32GetProcessMemoryInfo of kernel32), bytes.
-#[cfg(windows)]
-fn windows_working_set() -> Option<u64> {
-    /// PROCESS_MEMORY_COUNTERS of the Win32 API (psapi.h).
-    #[repr(C)]
-    #[derive(Default)]
-    #[allow(dead_code)]
-    struct Counters {
-        cb: u32,
-        page_fault_count: u32,
-        peak_working_set_size: usize,
-        working_set_size: usize,
-        quota_peak_paged_pool_usage: usize,
-        quota_paged_pool_usage: usize,
-        quota_peak_non_paged_pool_usage: usize,
-        quota_non_paged_pool_usage: usize,
-        pagefile_usage: usize,
-        peak_pagefile_usage: usize,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> *mut std::ffi::c_void;
-        fn K32GetProcessMemoryInfo(process: *mut std::ffi::c_void, counters: *mut Counters, cb: u32) -> i32;
-    }
-    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
-    // SAFETY: GetCurrentProcess gives a pseudo handle that needs no closing, and `c` is a
-    // PROCESS_MEMORY_COUNTERS of the size passed
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    (ok != 0).then_some(c.working_set_size as u64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
@@ -944,7 +892,7 @@ impl Pump {
                     Q::CellCount => case.cell_updates_per_step() as f64,
                     Q::StepTime => per_step,
                     Q::ElapsedTime => elapsed,
-                    Q::Memory => process_memory().map_or(f64::NAN, |m| m as f64),
+                    Q::Memory => fluidcraft_mesh::memory::held().map_or(f64::NAN, |m| m as f64),
                     Q::Mlups => mlups,
                 }
             }));

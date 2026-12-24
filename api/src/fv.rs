@@ -861,7 +861,7 @@ impl Pace {
         if el >= 0.5 || self.per_step == 0.0 {
             self.per_step = el / self.steps as f64;
             (self.since, self.steps) = (Instant::now(), 0);
-            self.memory = crate::run::process_memory();
+            self.memory = fluidcraft_mesh::memory::held();
         }
         self.per_step
     }
