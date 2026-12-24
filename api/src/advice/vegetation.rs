@@ -8,7 +8,8 @@ use fluidcraft_advisor::{RoomFacts, VegetationFacts};
 use fluidcraft_case::setup::{BoundaryKind, Region, ZoneShape};
 use fluidcraft_case::zones::ZoneModel;
 
-/// The box of the automated mesh around the parts, as `fv/src/auto_mesh.rs` places it.
+/// The box of the automated mesh around the parts, as `fv/src/auto_mesh.rs` places it, or the
+/// lattice's tunnel.
 struct MeshBox {
     lo: [f64; 3],
     hi: [f64; 3],
@@ -17,12 +18,14 @@ struct MeshBox {
 }
 
 fn mesh_box(case: &Case, r: &Region) -> Option<MeshBox> {
+    let lattice = matches!(case.solver.method, SolverMethod::Lbm { .. });
     let automated = matches!(case.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::Automated { .. } }));
-    if !automated || r.sea_mesh.is_some() || case.fluid_inside() {
+    if !(lattice || automated) || r.sea_mesh.is_some() || case.fluid_inside() {
         return None;
     }
     let g = crate::session::case_part_geometry(case)?;
-    let e = r.domain.metres([0, 1, 2].map(|k| g.hi[k] - g.lo[k]));
+    let size = [0, 1, 2].map(|k| g.hi[k] - g.lo[k]);
+    let e = if lattice { fluidcraft::tunnel::extents(size, case.tunnel_domain().as_ref()) } else { r.domain.metres(size) };
     Some(MeshBox { lo: [0, 1, 2].map(|k| g.lo[k] - e[k][0]), hi: [0, 1, 2].map(|k| g.hi[k] + e[k][1]), around: std::array::from_fn(|i| e[i / 2][i % 2]) })
 }
 
@@ -58,13 +61,8 @@ fn room(b: &MeshBox, r: &Region, shape: &ZoneShape, up: [f64; 3]) -> Option<Room
 pub(super) fn vegetation_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<VegetationFacts> {
     let Some(r) = case.setup.regions.get(0) else { return vec![] };
     let Some(p) = case.setup.physics.by_name(&r.physics) else { return vec![] };
-    // the solvers that leave vegetation out (fv/src/vegetation.rs has it)
-    let ignored_by = match &case.solver.method {
-        SolverMethod::Lbm { .. } => Some("the lattice Boltzmann solver"),
-        SolverMethod::FvDensity { .. } => Some("the density-based solver"),
-        _ => None,
-    }
-    .map(String::from);
+    // the solver that leaves vegetation out (fv/src/vegetation.rs and src/zones.rs have it)
+    let ignored_by = matches!(case.solver.method, SolverMethod::FvDensity { .. }).then(|| "the density-based solver".to_string());
     let up = fluidcraft_case::vegetation::up(p.gravity);
     let base = super::porous::base_size(case, part);
     let around = if r.zones.iter().any(|z| matches!(z.model, ZoneModel::Vegetation(_))) { mesh_box(case, r) } else { None };
@@ -138,9 +136,12 @@ mod tests {
         assert!(lime.height == 6.0 && lime.across == 6.0 && lime.makes_turbulence);
         // a hedge 0.8 m thick and 1.5 m high, with the plant's density and a drag of its own
         assert!((hedge.across - 0.8).abs() < 1e-12 && (hedge.leaf_area_index - 4.2 * 1.5).abs() < 1e-12 && hedge.drag == 0.3 && !hedge.makes_turbulence);
-        // a new case runs the lattice Boltzmann tunnel, which leaves them out
-        assert!(f.iter().all(|p| p.ignored_by.as_deref() == Some("the lattice Boltzmann solver")));
+        // a new case runs the lattice Boltzmann tunnel, which has them as the pressure-based finite
+        // volumes do; the density-based solver leaves them out
+        assert!(matches!(case.solver.method, SolverMethod::Lbm { .. }) && f.iter().all(|p| p.ignored_by.is_none()));
         case.solver.method = SolverMethod::FvRans { time: fluidcraft::case::TimeScheme::Steady, turbulence: fluidcraft::case::RansModel::KOmegaSst };
         assert!(vegetation_facts(&case, None).iter().all(|p| p.ignored_by.is_none()));
+        case.solver.method = SolverMethod::FvDensity { flux: Default::default(), time: fluidcraft::case::TimeScheme::Steady };
+        assert!(vegetation_facts(&case, None).iter().all(|p| p.ignored_by.as_deref() == Some("the density-based solver")));
     }
 }

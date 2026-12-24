@@ -3100,6 +3100,7 @@ impl Case {
                     );
                 }
             }
+            v.extend(self.zones_left_out());
         }
         // melting and solidification run in the pressure-based finite-volume solver, in time
         if !matches!(self.solver.method, SolverMethod::FvRans { .. }) {
@@ -3426,6 +3427,31 @@ impl Case {
         v.extend(fluidcraft_motion::setup::motion_issues(&synced.setup, |_| None));
         v.extend(synced.parameter_issues());
         v
+    }
+
+    /// The physics zones that have no effect in a lattice Boltzmann run ([`crate::zones::left_out`]). The
+    /// advisor says it of nets (`bp.porous.solver`) and rotating zones (`bp.physics.rotation_solver`).
+    fn zones_left_out(&self) -> Vec<CaseIssue> {
+        use fluidcraft_case::zones::ZoneModel;
+        let Some(r) = self.setup.regions.get(0) else { return vec![] };
+        let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        r.zones
+            .iter()
+            .filter(|z| !matches!(z.model, ZoneModel::Net(_) | ZoneModel::Rotating(_)))
+            .filter_map(|z| {
+                let what = crate::zones::left_out(z)?;
+                let issue = CaseIssue::warning(
+                    NodePath::new(&["regions", &r.name, "zones", &z.name]),
+                    format!("zone \"{}\" has no effect in this run: it is {what}, which the lattice Boltzmann solver leaves out of the flow", z.name),
+                )
+                .rule("solver.zone_lattice")
+                .fix("Use the pressure-based finite-volume solver", "solver.set", json!({ "method": fv }));
+                Some(match z.model {
+                    ZoneModel::ActuatorDisk(_) => issue.hint("To keep the lattice solver, give the disk a thrust and a torque, or its open-water curve (zone.set)."),
+                    _ => issue.hint("Actuator lines need a run in time of the pressure-based finite-volume solver."),
+                })
+            })
+            .collect()
     }
 
     /// What stops a run of the fluid inside the parts ([`Case::fluid_inside`]).
@@ -6178,6 +6204,32 @@ mod tests {
         assert_eq!(i.fix.unwrap().command, "solver.set");
         c.solver.method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
         assert!(rule(&c).is_none());
+    }
+
+    /// A lattice run says which zones it leaves out of the flow, and not of those it takes.
+    #[test]
+    fn a_zone_the_lattice_leaves_out_is_said() {
+        use fluidcraft_case::zones::PhysicsZone;
+        let mut c = Case::default();
+        assert!(matches!(c.solver.method, SolverMethod::Lbm { .. }));
+        let disk = json!({ "type": "cylinder", "centre": [0, 0, 0], "axis": [1, 0, 0], "radius": 0.5, "length": 0.1 });
+        for (name, model) in [
+            ("Told", json!({ "type": "actuator_disk", "thrust": 5.0 })),
+            ("Fan", json!({ "type": "fan", "curve": [{ "flow": 0.0, "pressure_rise": 20.0 }] })),
+            ("Lime", json!({ "type": "vegetation" })),
+            ("Blades", json!({ "type": "actuator_disk", "mode": "blade_element" })),
+            ("Turbine", json!({ "type": "actuator_line", "rpm": 100.0 })),
+        ] {
+            let z: PhysicsZone = serde_json::from_value(json!({ "name": name, "shape": disk, "model": model })).unwrap_or_else(|e| panic!("{name}: {e}"));
+            c.setup.regions.0[0].zones.add(z);
+        }
+        let said = |c: &Case| c.issues().into_iter().filter(|i| i.rule == "solver.zone_lattice").collect::<Vec<_>>();
+        let v = said(&c);
+        assert_eq!(v.iter().map(|i| i.node.to_string()).collect::<Vec<_>>(), ["regions/Tunnel/zones/Blades", "regions/Tunnel/zones/Turbine"]);
+        assert!(v.iter().all(|i| !i.is_error() && i.fix.as_ref().unwrap().command == "solver.set"));
+        assert!(v[0].message.contains("a propeller disk on blade elements") && v[0].hint.as_deref().unwrap().contains("open-water curve"), "{v:?}");
+        c.solver.method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        assert!(said(&c).is_empty());
     }
 
     /// A report below or above a value, its standard deviation over the last samples, its

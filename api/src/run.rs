@@ -985,6 +985,8 @@ impl Pump {
             self.rate.start(Instant::now());
             while case.in_flight() < 2 && !case.done() {
                 let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk)).min((case.total_steps / SAMPLES_OF_A_RUN).max(1));
+                // a fan or a propeller looks at the flow again after so many steps
+                let k = k.min(case.longest_chunk());
                 let end = (case.step + k).min(case.total_steps);
                 let planes = self.schedule.due(end, case.dt);
                 case.submit(k, planes);
@@ -1191,6 +1193,8 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         }
     }
     let rctx = case.report_context();
+    // what the run found out about its zones and has said
+    let mut zones_said: Vec<String> = vec![];
     // how far this stretch of the run goes: until the criteria say so, or a few steps (Step)
     let mut budget = budget;
     let mut from = case.step;
@@ -1304,6 +1308,14 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             }
         }
         wall += started.elapsed().as_secs_f64();
+        // what the physics zones did: pressure drops, thrust and torque, a fan beyond its curve
+        for n in case.zones().lines() {
+            sink(RunEvent::Note(n));
+        }
+        for n in case.zones().warnings().into_iter().filter(|w| !zones_said.contains(w)).collect::<Vec<_>>() {
+            zones_said.push(n.clone());
+            sink(RunEvent::Note(n));
+        }
         if live_slices {
             sink(slice(&mut case));
         }

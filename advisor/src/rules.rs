@@ -270,7 +270,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.disk.cells",
         category: Category::Mesh,
         title: "Cells in a propeller disk or fan",
-        why: "A disk's force acts on the cells inside it. With fewer than 10 cells along its radius the load across the radius and the slipstream's contraction are smeared, and with fewer than 3 through its thickness its pressure jump sits in one or two cell layers, where the velocities wiggle next to it. A refinement zone around the disk gives it its own cells.",
+        why: "A disk's force acts on the cells inside it. With fewer than 10 cells along its radius the load across the radius and the slipstream's contraction are smeared, and with fewer than 3 through its thickness its pressure jump sits in one or two cell layers, where the velocities wiggle next to it. A refinement zone around the disk gives it its own cells. The cells of a lattice share the disk's volume, so there its thickness is of no consequence; they follow from the part and the refinement boxes around it.",
         source: "ITTC 7.5-03-03-01 (2024), Practical guidelines for ship self-propulsion CFD, §2.1.2 (at least 10 cells along the propeller's radius, 10 through its axial extent)",
     },
     RuleInfo {
@@ -984,8 +984,8 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.porous.solver",
         category: Category::Physics,
         title: "A porous zone or net the solver does not include",
-        why: "Porous zones and nets are momentum sources of the pressure-based finite-volume solver, in single-phase runs and in free-surface (VOF) runs, where each fluid in a cell takes its own share. The lattice Boltzmann tunnel and the density-based solver do not include them yet, so in their runs the zone has no effect.",
-        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/solver.rs and, for free-surface runs, fv/src/vof/zones.rs; the other solvers do not read them)",
+        why: "Porous zones and nets are momentum sources of the pressure-based finite-volume solver, in single-phase runs and in free-surface (VOF) runs, where each fluid in a cell takes its own share. The lattice Boltzmann tunnel has porous zones, but not nets, and the density-based solver has neither, so in their runs such a zone has no effect.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/solver.rs and, for free-surface runs, fv/src/vof/zones.rs, and the lattice's are in src/zones.rs)",
     },
     RuleInfo {
         id: "bp.porous.cells_across",
@@ -1026,8 +1026,8 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.vegetation.solver",
         category: Category::Physics,
         title: "Trees the solver leaves out",
-        why: "Trees, hedges and other vegetation act on the wind through sources in the momentum, turbulence and energy equations of the pressure-based finite-volume solver, in single-phase runs and in free-surface runs. The lattice Boltzmann tunnel and the density-based solver do not have them yet, so in their runs the wind blows through the zone as if nothing stood there.",
-        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/vegetation.rs; the other solvers do not read them)",
+        why: "Trees, hedges and other vegetation act on the wind through sources in the momentum, turbulence and energy equations of the pressure-based finite-volume solver, in single-phase runs and in free-surface runs, and through a force in the lattice Boltzmann tunnel. The density-based solver does not have them, so in its runs the wind blows through the zone as if nothing stood there.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/vegetation.rs, the lattice's are in src/zones.rs; the density-based solver does not read them)",
     },
     RuleInfo {
         id: "bp.vegetation.room",

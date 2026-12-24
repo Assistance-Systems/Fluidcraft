@@ -193,9 +193,10 @@ impl Fan {
 pub struct DiskOnMesh {
     /// The cells its force acts on, between hub and tip.
     pub cells: usize,
-    /// Cells along its radius, and through its thickness.
+    /// Cells along its radius, and through its thickness. None on a lattice, whose cells share the
+    /// disk's volume: it pushes as hard and draws in as much however thin it is.
     pub along_radius: f64,
-    pub through: f64,
+    pub through: Option<f64>,
     /// The share of its cylinder outside the hub that holds fluid cells.
     pub filled: f64,
 }
@@ -214,10 +215,9 @@ impl DiskOnMesh {
             if self.along_radius < CELLS_ALONG_RADIUS {
                 v.push(format!("{what} has about {:.0} cells along its radius, and ITTC 7.5-03-03-01 asks for at least 10: {refine}", self.along_radius));
             }
-            if self.through < CELLS_THROUGH_THICKNESS {
+            if let Some(through) = self.through.filter(|t| *t < CELLS_THROUGH_THICKNESS) {
                 v.push(format!(
-                    "{what} is about {:.1} cells thick, so its pressure jump sits in one or two cell layers: make it at least 3 cells thick (ITTC 7.5-03-03-01 asks for 10 through a propeller's axial extent), with a thicker zone or finer cells",
-                    self.through
+                    "{what} is about {through:.1} cells thick, so its pressure jump sits in one or two cell layers: make it at least 3 cells thick (ITTC 7.5-03-03-01 asks for 10 through a propeller's axial extent), with a thicker zone or finer cells"
                 ));
             }
         }

@@ -1079,7 +1079,8 @@ pub struct DiskFacts {
     pub hub: f64,
     pub thickness: f64,
     /// The automated mesh and the cell size it gives the disk: its base size, refined to the
-    /// finest refinement zone that holds the disk's centre, m. None for other meshes.
+    /// finest refinement zone that holds the disk's centre, m; or the lattice and the size of its
+    /// cells there. None for other meshes.
     pub mesh: Option<(String, f64)>,
     /// The speed the flow comes in at (the inlet's or the free stream's), m/s, and the fluid's
     /// density, kg/m³.

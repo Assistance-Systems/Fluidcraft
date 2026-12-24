@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The rules for propeller disks and fans (`bp.disk.*`): the cells an automated mesh gives
-//! them, a propeller's advance ratio against its open-water curve, and a braking disk's load
+//! The rules for propeller disks and fans (`bp.disk.*`): the cells an automated mesh or a lattice
+//! gives them, a propeller's advance ratio against its open-water curve, and a braking disk's load
 //! against momentum theory. The solver checks the mesh it gets when it builds a disk.
 
 use crate::{DiskFacts, Facts, SolverKind};
@@ -9,13 +9,14 @@ use fluidcraft_case::{Issue, NodePath};
 use std::f64::consts::PI;
 
 pub(crate) fn disks(f: &Facts, v: &mut Vec<Issue>) {
-    if f.solver != SolverKind::Fv {
-        return;
-    }
     for d in &f.disks {
         let node = NodePath::new(&["regions", &d.region, "zones", &d.zone]);
         let what = if d.fan { format!("fan \"{}\"", d.zone) } else { format!("propeller disk \"{}\"", d.zone) };
-        cells(d, &node, &what, v);
+        if f.solver == SolverKind::Lbm {
+            lattice_cells(d, &node, &what, v);
+        } else {
+            cells(d, &node, &what, v);
+        }
         advance_ratio(d, &node, &what, v);
         momentum_theory(d, &node, &what, v);
     }
@@ -44,6 +45,20 @@ fn cells(d: &DiskFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
             .rule("bp.disk.cells")
             .hint(format!("give mesh \"{mesh}\" a refinement zone around the disk (a cylinder a little larger than it) with cells of at most {want:.3} m")),
     );
+}
+
+/// The cells of a lattice along the disk's radius. They share its volume, so a thin disk is as good
+/// as a thick one; they follow from the parts, and no zone refines them.
+fn lattice_cells(d: &DiskFacts, node: &NodePath, what: &str, v: &mut Vec<Issue>) {
+    let Some((_, h)) = d.mesh.as_ref().filter(|m| m.1 > 0.0 && d.radius > 0.0) else { return };
+    let radial = d.radius / h;
+    if radial < CELLS_ALONG_RADIUS {
+        v.push(
+            Issue::warning(node.clone(), format!("{what} gets cells of {h:.3} m from the lattice: about {radial:.0} along its radius (at least {CELLS_ALONG_RADIUS:.0}, ITTC)"))
+                .rule("bp.disk.cells")
+                .hint("Take more cells across the part, or bring the disk into the refinement boxes around it (grid refinement, with a longer wake where the disk stands behind the part)."),
+        );
+    }
 }
 
 /// A propeller on its open-water curve whose advance ratio at the free-stream speed lies
@@ -166,11 +181,21 @@ mod tests {
         assert!(found(d).is_empty());
     }
 
+    /// The lattice's cells follow from the parts and share the disk's volume: only those along the radius count,
+    /// and the way to more of them is the part's. What is said of the load is the same.
     #[test]
-    fn the_lattice_boltzmann_solver_is_not_advised_on_disks() {
+    fn a_disk_on_a_lattice_needs_cells_along_its_radius() {
+        let on = |d: DiskFacts| advise(&Facts { solver: SolverKind::Lbm, disks: vec![d], ..Default::default() }).into_iter().filter(|i| i.rule.starts_with("bp.disk.")).collect::<Vec<_>>();
+        // 0.05 m thick: one cell, and 2.5 along the radius
         let mut d = disk();
-        d.mesh = Some(("Hull mesh".into(), 0.05));
-        let f = Facts { solver: SolverKind::Lbm, disks: vec![d], ..Default::default() };
-        assert!(advise(&f).iter().all(|i| !i.rule.starts_with("bp.disk.")));
+        d.mesh = Some(("Lattice".into(), 0.05));
+        let v = on(d.clone());
+        assert!(v.len() == 1 && v[0].rule == "bp.disk.cells" && v[0].hint.as_deref().unwrap().contains("cells across the part"), "{v:?}");
+        // 12 along the radius, and half of one through the thickness
+        d.mesh = Some(("Lattice".into(), 0.0104));
+        d.thickness = 0.005;
+        assert!(on(d.clone()).is_empty());
+        (d.rps, d.j_range) = (10.0, Some((0.9, 1.2)));
+        assert_eq!(on(d)[0].rule, "bp.disk.advance_ratio");
     }
 }

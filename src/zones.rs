@@ -455,7 +455,7 @@ impl TunnelZones {
             let volume: Vec<f64> = cells.iter().zip(&s.levels).map(|(c, lv)| c[k] * lv.solver.grid.dx.powi(3)).collect();
             let all: f64 = volume.iter().sum();
             let dx = volume.iter().zip(&s.levels).find(|(v, _)| **v >= 0.1 * all).map_or(self.dx, |(_, lv)| lv.solver.grid.dx);
-            let on = DiskOnMesh { cells: held(k).round() as usize, along_radius: radius / dx, through: thickness / dx, filled: all / (area * thickness) };
+            let on = DiskOnMesh { cells: held(k).round() as usize, along_radius: radius / dx, through: None, filled: all / (area * thickness) };
             let what = format!("{} \"{}\"", if propeller.is_some() { "propeller disk" } else { "fan" }, z.name);
             v.extend(on.warnings(&what, propeller.is_some(), "make the lattice finer there (more cells across the part, or grid refinement with the disk in its boxes)"));
             let Some(centre) = propeller else { continue };

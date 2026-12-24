@@ -223,7 +223,7 @@ fn unit_loads(d: &DiskCells, distribution: Distribution, sense: f64, rho: f64) -
 /// inlets and outlets of `region` within [`CLEAR_DIAMETERS`] of it.
 pub(crate) fn mesh_warnings(what: &str, d: &DiskCells, m: &FvMesh, region: Option<&Region>, clear: bool) -> Vec<String> {
     let (along, across) = d.cell_sizes(m);
-    let on = DiskOnMesh { cells: d.cells.len(), along_radius: d.radius / across, through: d.thickness / along, filled: d.volume() / (d.area() * d.thickness) };
+    let on = DiskOnMesh { cells: d.cells.len(), along_radius: d.radius / across, through: Some(d.thickness / along), filled: d.volume() / (d.area() * d.thickness) };
     let mut v = on.warnings(what, clear, "refine the mesh in it (a refinement zone around it)");
     let (Some(r), true) = (region, clear) else { return v };
     let diameter = 2.0 * d.radius;

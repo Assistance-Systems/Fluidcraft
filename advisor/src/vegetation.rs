@@ -35,8 +35,8 @@ pub struct VegetationFacts {
     pub across: f64,
     /// The cell size the mesh plan gives at the zone, m (None: not known before meshing).
     pub cell: Option<f64>,
-    /// The room between the zone and the sides of the automated mesh's box (None: not known, or
-    /// no wind comes in through an inlet).
+    /// The room between the zone and the sides of the box the mesh fills (None: not known, or no
+    /// wind comes in through an inlet).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomFacts>,
     /// The zone as the case has it (without provenance), for fixes (`zone.set`).
@@ -116,25 +116,26 @@ fn with_model(p: &VegetationFacts, key: &str, value: serde_json::Value) -> serde
 
 /// Every finding on vegetation.
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
-    if f.solver != SolverKind::Lbm {
-        room(f, v);
-    }
+    // the lattice makes the plants' eddies itself, and has no heat
+    let lattice = f.solver == SolverKind::Lbm;
+    room(f, v);
     for p in &f.vegetation {
-        let lbm = (f.solver == SolverKind::Lbm).then(|| "the lattice Boltzmann solver".to_string());
-        if let Some(who) = p.ignored_by.clone().or(lbm) {
+        if let Some(who) = &p.ignored_by {
             let time = if f.physics.as_ref().is_some_and(|x| x.time == Time::Transient) { "transient" } else { "steady" };
             v.push(
                 Issue::warning(
                     node(p),
-                    format!("the plants of zone \"{}\" have no effect in this run: {who} leaves vegetation out; it acts in runs of the pressure-based finite-volume solver", p.zone),
+                    format!("the plants of zone \"{}\" have no effect in this run: {who} leaves vegetation out; it acts in runs of the pressure-based finite-volume solver and the lattice Boltzmann solver", p.zone),
                 )
                 .rule("bp.vegetation.solver")
                 .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": time, "turbulence": "k_omega_sst"}})),
             );
             continue;
         }
-        cells_across(p, v);
-        turbulence(p, v);
+        cells_across(p, lattice, v);
+        if !lattice {
+            turbulence(p, v);
+        }
         leaves(p, v);
         if p.drag > MOST_DRAG {
             v.push(
@@ -150,7 +151,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                 .fix("Halve it", "zone.set", with_model(p, "drag", json!(0.5 * p.drag))),
             );
         }
-        if p.cooling > SUN {
+        if p.cooling > SUN && !lattice {
             v.push(
                 Issue::info(
                     node(p),
@@ -213,7 +214,7 @@ fn room(f: &Facts, v: &mut Vec<Issue>) {
     );
 }
 
-fn cells_across(p: &VegetationFacts, v: &mut Vec<Issue>) {
+fn cells_across(p: &VegetationFacts, lattice: bool, v: &mut Vec<Issue>) {
     let Some(cell) = p.cell.filter(|c| *c > 0.0) else { return };
     let n = p.across / cell;
     if n >= MIN_CELLS_ACROSS {
@@ -225,14 +226,16 @@ fn cells_across(p: &VegetationFacts, v: &mut Vec<Issue>) {
         short(p.across),
         short(cell)
     );
+    // a row of plants thinner than two cells is no more than a rough windbreak
+    let issue = if n < 2.0 { Issue::warning(node(p), text) } else { Issue::info(node(p), text) }.rule("bp.vegetation.cells_across");
+    if lattice {
+        // (its cells follow from the parts, and a zone does not refine them)
+        v.push(issue.hint("Take more cells across the part, or bring the plants into the refinement boxes around it with a longer wake."));
+        return;
+    }
     let mut z = p.zone_json.clone();
     z["refine"] = json!({"size": p.across / MIN_CELLS_ACROSS});
-    v.push(
-        // a row of plants thinner than two cells is no more than a rough windbreak
-        if n < 2.0 { Issue::warning(node(p), text) } else { Issue::info(node(p), text) }
-            .rule("bp.vegetation.cells_across")
-            .fix(format!("Refine the mesh to {} m in it", short(p.across / MIN_CELLS_ACROSS)), "zone.set", json!({"region": p.region, "zone": z})),
-    );
+    v.push(issue.fix(format!("Refine the mesh to {} m in it", short(p.across / MIN_CELLS_ACROSS)), "zone.set", json!({"region": p.region, "zone": z})));
 }
 
 /// A model without the terms for the turbulence plants make. A large-eddy simulation makes the

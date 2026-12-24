@@ -2024,6 +2024,9 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
         fm[2],
         case.cd(fm[0])
     );
+    for l in case.zones().lines().into_iter().chain(case.zones().warnings()) {
+        println!("{l}");
+    }
     let mut reports = vec![];
     let series = crate::reports::Series::new(&bound, &samples, &ctx);
     for r in c.reports.iter() {

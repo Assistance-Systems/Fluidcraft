@@ -1889,6 +1889,16 @@ fn vegetation_rules_speak_where_they_should() {
     // a solver that leaves them out: that alone is said
     let i = one(VegetationFacts { ignored_by: Some("the density-based solver".into()), cooling: 2500.0, drag: 0.5, ..trees() }, "bp.vegetation.solver");
     assert!(i.severity == Severity::Warning && i.fix.unwrap().params["method"]["method"] == "fv_rans");
+    // the lattice Boltzmann solver makes the plants' eddies itself and has no heat; its cells follow from the parts
+    let lattice = |p: VegetationFacts| {
+        let mut f = fv(p.turbulence, 5.0);
+        (f.solver, f.vegetation) = (SolverKind::Lbm, vec![p]);
+        advise(&f).into_iter().filter(|i| i.rule.starts_with("bp.vegetation.")).collect::<Vec<_>>()
+    };
+    assert!(lattice(VegetationFacts { turbulence: Turbulence::Laminar, cooling: 2500.0, ..trees() }).is_empty());
+    let v = lattice(VegetationFacts { cell: Some(2.0), drag: 0.5, ..trees() });
+    assert_eq!(v.iter().map(|i| i.rule.as_str()).collect::<Vec<_>>(), ["bp.vegetation.cells_across", "bp.vegetation.drag"]);
+    assert!(v[0].fix.is_none() && v[0].hint.as_deref().unwrap().contains("cells across the part"), "{v:?}");
 }
 
 /// Wind along +X past plants on the floor of a box that lies 20 m around the part.
