@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A zone's surface in small pieces, for the flow into it.
 
-use crate::setup::{unit, ZoneShape};
+use crate::setup::{box_axes, unit, ZoneShape};
 use std::f64::consts::{PI, TAU};
 
 type V3 = [f64; 3];
@@ -109,7 +109,7 @@ impl ZoneShape {
         v
     }
 
-    /// The surface of a sphere or a cylinder in the box `within`, in pieces at most `spacing` across.
+    /// The surface of a sphere, a cylinder or a turned box in the box `within`, in pieces at most `spacing` across.
     fn curved(&self, spacing: f64, within: (V3, V3), v: &mut Vec<SurfacePiece>) {
         // how long a part of a circle counts as: no more than half a radian of it is one piece
         let arc = |radius: f64, angle: f64| angle * radius.max(2.0 * spacing);
@@ -158,6 +158,20 @@ impl ZoneShape {
                     spread(end, spacing, within, v);
                 }
             }
+            ZoneShape::TurnedBox { centre, size, turn } => {
+                let along = box_axes(*turn);
+                for a in 0..3 {
+                    let (b, c) = ((a + 1) % 3, (a + 2) % 3);
+                    for into in [1.0, -1.0] {
+                        let side = |s: [f64; 2], t: [f64; 2]| {
+                            let (wide, high) = (size[b] * (s[1] - s[0]), size[c] * (t[1] - t[0]));
+                            let p = place(*centre, [(along[a], -into * 0.5 * size[a]), (along[b], size[b] * (middle(s) - 0.5)), (along[c], size[c] * (middle(t) - 0.5))]);
+                            Patch { piece: (p, along[a].map(|e| into * wide * high * e)), sides: [wide, high] }
+                        };
+                        spread(side, spacing, within, v);
+                    }
+                }
+            }
         }
     }
 }
@@ -178,13 +192,14 @@ mod tests {
         (0..3).all(|a| p[a] >= lo[a] && p[a] <= hi[a])
     }
 
-    fn shapes() -> [ZoneShape; 4] {
+    fn shapes() -> [ZoneShape; 5] {
         let centre = [0.4, -1.0, 2.0];
         [
             ZoneShape::Box { min: [-1.0, 0.0, 2.0], max: [0.5, 0.2, 3.1] },
             ZoneShape::Sphere { centre, radius: 0.7 },
             ZoneShape::Cylinder { centre, axis: [2.0, -1.0, 2.0], radius: 0.6, length: 0.3 },
             ZoneShape::Cylinder { centre, axis: [0.0, 0.0, -3.0], radius: 0.2, length: 2.0 },
+            ZoneShape::TurnedBox { centre, size: [1.3, 0.2, 0.9], turn: 35.0 },
         ]
     }
 
