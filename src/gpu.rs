@@ -7,9 +7,12 @@
 
 use crate::sim::RESIDUAL_EVERY;
 use crate::solver::surface::{regroup, SurfLink, NO_SECOND};
-use crate::solver::{Face, Pops, Residuals, Solver, FLUID};
+use crate::solver::{Face, Pops, Residuals, Solver, ZoneLoad, FLUID};
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
+
+mod zones;
+pub(crate) use zones::{refine_source, ZoneGpu};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -105,6 +108,8 @@ pub struct Chunk {
     /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]`, summed over the chunk like `force` and `torque`. Empty when the
     /// bodies name no surfaces.
     pub surf: Vec<[f64; 6]>,
+    /// What each zone does to the flow after the chunk's last step ([`Solver::zone_loads`]). Empty without zones.
+    pub zones: Vec<ZoneLoad>,
 }
 
 /// The pass behind [`Chunk::surf`] (`surface.wgsl`): one running sum per wall link of the CPU solver's table,
@@ -230,6 +235,8 @@ pub struct GpuSolver {
     pub adapter_name: String,
     /// forces per named surface; `None` when the bodies name none
     pub(crate) surf: Option<SurfGpu>,
+    /// what acts on the fluid; `None` when nothing does
+    pub(crate) zones: Option<ZoneGpu>,
 }
 
 pub(crate) fn storage(device: &wgpu::Device, label: &str, data: &[u8], extra: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -248,9 +255,9 @@ pub(crate) fn storage(device: &wgpu::Device, label: &str, data: &[u8], extra: wg
     })
 }
 
-/// The WGSL kernel with the lattice tables of `cpu`'s velocity set prepended.
+/// The WGSL kernel with the lattice tables of `cpu`'s velocity set prepended, and what acts on its fluid.
 pub(crate) fn shader_source(cpu: &Solver, soa: bool) -> String {
-    lattice_header(cpu, soa) + include_str!("lbm.wgsl")
+    lattice_header(cpu, soa) + zones::step_source(!cpu.zones.of.is_empty()) + include_str!("lbm.wgsl")
 }
 
 /// The kernel of the forces per named surface (`surface.wgsl`) for a run in single or double precision.
@@ -306,11 +313,12 @@ impl GpuSolver {
 
     async fn new_async(cpu: &Solver, soa: bool) -> Result<GpuSolver, String> {
         let ctx = GpuContext::new_async().await?;
-        GpuSolver::on(&ctx, cpu, soa)
+        GpuSolver::on(&ctx, cpu, soa, &|_| true)
     }
 
-    /// Upload `cpu` to the device of `ctx`; the solvers of several grid levels share one.
-    pub fn on(ctx: &GpuContext, cpu: &Solver, soa: bool) -> Result<GpuSolver, String> {
+    /// Upload `cpu` to the device of `ctx`; the solvers of several grid levels share one. What its zones do to
+    /// the flow is summed over the cells `counted` says yes to.
+    pub fn on(ctx: &GpuContext, cpu: &Solver, soa: bool, counted: &dyn Fn(usize) -> bool) -> Result<GpuSolver, String> {
         let (device, queue, limits) = (ctx.device.clone(), ctx.queue.clone(), ctx.limits.clone());
         let adapter_name = ctx.adapter_name.clone();
         let g = cpu.grid;
@@ -423,23 +431,23 @@ impl GpuSolver {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
+        let zones = ZoneGpu::new(&device, &limits, &module, cpu, &params_buf, &f, counted)?;
+
         let bg_main = [0usize, 1].map(|c| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("main"),
-                layout: &main.get_bind_group_layout(0),
-                entries: &[
-                    entry(0, &params_buf),
-                    entry(1, &f[c]),
-                    entry(2, &f[1 - c]),
-                    entry(3, &flags_buf),
-                    entry(4, &bnd_buf),
-                    entry(5, &qs_buf),
-                    entry(6, &uv_buf),
-                    entry(7, &nu_buf),
-                    entry(8, &facc),
-                    entry(10, &clock),
-                ],
-            })
+            let mut entries = vec![
+                entry(0, &params_buf),
+                entry(1, &f[c]),
+                entry(2, &f[1 - c]),
+                entry(3, &flags_buf),
+                entry(4, &bnd_buf),
+                entry(5, &qs_buf),
+                entry(6, &uv_buf),
+                entry(7, &nu_buf),
+                entry(8, &facc),
+                entry(10, &clock),
+            ];
+            entries.extend(zones.iter().flat_map(|z| z.tables(14)));
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("main"), layout: &main.get_bind_group_layout(0), entries: &entries })
         });
         let bg_pres = [0usize, 1].map(|c| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -451,11 +459,9 @@ impl GpuSolver {
 
         let racc = storage(&device, "racc", &vec![0u8; n_groups as usize * 32], none);
         let bg_res = [0usize, 1].map(|c| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("residual"),
-                layout: &residual.get_bind_group_layout(0),
-                entries: &[entry(0, &params_buf), entry(1, &f[c]), entry(2, &f[1 - c]), entry(3, &flags_buf), entry(13, &racc)],
-            })
+            let mut entries = vec![entry(0, &params_buf), entry(1, &f[c]), entry(2, &f[1 - c]), entry(3, &flags_buf), entry(13, &racc)];
+            entries.extend(zones.iter().flat_map(|z| z.tables(14)));
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("residual"), layout: &residual.get_bind_group_layout(0), entries: &entries })
         });
         let bg_tick = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tick"), layout: &tick.get_bind_group_layout(0), entries: &[entry(10, &clock)] });
 
@@ -556,6 +562,7 @@ impl GpuSolver {
             ramp_steps: cpu.ramp_steps,
             adapter_name,
             surf,
+            zones,
         })
     }
 
@@ -627,6 +634,9 @@ impl GpuSolver {
             encoder.copy_buffer_to_buffer(&self.facc, 0, &self.staging[slot], 0, bytes);
             encoder.clear_buffer(&self.facc, 0, None);
             self.encode_surface_copy(&mut encoder, slot);
+            if let Some(z) = &self.zones {
+                z.encode(&mut encoder, self.cur, slot);
+            }
             self.since_res += k;
             let residual = self.since_res >= RESIDUAL_EVERY;
             if residual {
@@ -646,6 +656,9 @@ impl GpuSolver {
                 let _ = tx.send(r);
             });
             self.map_surface(slot);
+            if let Some(z) = &mut self.zones {
+                z.map(slot);
+            }
             let pick = pick.map(|(cells, buf)| {
                 let (tx, rx) = mpsc::channel();
                 buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
@@ -718,13 +731,22 @@ impl GpuSolver {
         }
         buf.unmap();
         let surf = self.read_surface(p.slot);
+        let zones = self.zones.as_mut().map_or_else(Vec::new, |z| z.read(p.slot));
         let picked = p.pick.map(|k| {
             k.mapped.recv().expect("map callback").expect("map failed");
             let v: Vec<f32> = bytemuck::cast_slice(&k.buf.slice(..).get_mapped_range().expect("mapped range")).to_vec();
             k.buf.unmap();
             (k.cells, v)
         });
-        Chunk { force: f, torque: t, steps: p.steps, picked, residual, surf }
+        Chunk { force: f, torque: t, steps: p.steps, picked, residual, surf, zones }
+    }
+
+    /// Take over what `cpu`'s zones do after their disks' loads changed ([`crate::refine::Refined::set_disk_loads`]):
+    /// steps submitted from now on read it.
+    pub(crate) fn set_laws(&self, cpu: &Solver) {
+        if let Some(z) = &self.zones {
+            z.set_laws(&self.queue, cpu);
+        }
     }
 
     /// At the end of a chunk: copy the per-link sums to the read-back buffer of the chunk's `slot` and start
@@ -946,17 +968,60 @@ pub fn probe_adapter() -> Result<AdapterProbe, String> {
 mod tests {
     use super::*;
 
-    /// `surface.wgsl` is valid WGSL in both precisions (checked without a GPU; a device compiles it only for
-    /// a run that names surfaces).
+    /// Whether `src` is valid WGSL with the entry point `entry` (checked without a GPU).
+    fn validates(src: &str, entry: &str, what: &str) {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{what}: {}", e.emit_to_string(src)));
+        assert!(module.entry_points.iter().any(|e| e.name == entry), "{what} has no {entry}");
+        if let Err(e) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
+            panic!("{what}: {e:?}");
+        }
+    }
+
+    /// `surface.wgsl` is valid WGSL in both precisions (a device compiles it only for a run that names
+    /// surfaces).
     #[test]
     fn surface_shader_validates() {
-        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
         for double in [false, true] {
-            let src = surface_shader_source(double);
-            let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("double {double}: {}", e.emit_to_string(&src)));
-            assert!(module.entry_points.iter().any(|e| e.name == "surface_links"));
-            if let Err(e) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
-                panic!("double {double}: {e:?}");
+            validates(&surface_shader_source(double), "surface_links", &format!("double {double}"));
+        }
+    }
+
+    /// The step and the coupling of grid levels are valid WGSL with and without something that acts on the
+    /// fluid, on both velocity sets and in both precisions.
+    #[test]
+    fn zone_shaders_validate() {
+        use crate::case::Precision;
+        use crate::solver::{Act, Action, Collision, ForceZone, Setup};
+        for collision in [Collision::Trt, Collision::Cumulant] {
+            for precision in [Precision::Single, Precision::Double] {
+                for zones in [false, true] {
+                    let mut s = Solver::new(Setup {
+                        grid: crate::geometry::Grid::new([4; 3], [0.0; 3], 1.0),
+                        collision,
+                        faces: [[Face::Periodic; 2]; 3],
+                        nu: 0.1,
+                        smagorinsky: None,
+                        obstacles: vec![],
+                        velocity: Box::new(|_| [0.0; 3]),
+                        ramp_steps: 0,
+                        incompressible: collision == Collision::Trt,
+                        sponge: None,
+                        precision,
+                    });
+                    if zones {
+                        let shape = fluidcraft_case::setup::ZoneShape::Box { min: [0.0; 3], max: [2.0; 3] };
+                        s.set_zones(vec![ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(|_| Act::even(0.1, 1.0))) }]);
+                    }
+                    let what = format!("{collision:?}, {precision:?}, zones {zones}");
+                    let step = shader_source(&s, true);
+                    validates(&step, "step_main", &what);
+                    if zones {
+                        validates(&step, "zone_sums", &what);
+                    }
+                    let couple = lattice_header(&s, true) + refine_source(zones) + include_str!("refine.wgsl");
+                    validates(&couple, "restrict_down", &what);
+                }
             }
         }
     }

@@ -240,3 +240,81 @@ fn a_zone_crosses_the_border_between_grids() {
         assert!((z.force[0] / (-100.0 * want) - 1.0).abs() < 1e-2 && (z.volume / 680.0 - 1.0).abs() < 1e-6, "{z:?}");
     }
 }
+
+/// The same zones on the graphics card.
+#[cfg(feature = "gpu")]
+mod gpu {
+    use super::*;
+    use fluidcraft::sim::Sim;
+    use fluidcraft::solver::{Disk, Load, ZoneLoad};
+
+    const U: f64 = 0.05;
+
+    /// A tree, a slanted filter and a disk that pushes and turns the flow, all in each other's way, in a stream
+    /// on `levels` nested grids.
+    fn build(levels: usize, collision: (Collision, Option<f64>), precision: Precision) -> Refined {
+        let faces = [[Face::Velocity, Face::Pressure], [Face::Symmetry; 2], [Face::Periodic; 2]];
+        let base = Setup { precision, incompressible: collision.0 == Collision::Trt, ..setup([28, 16, 16], faces, 0.02, collision, |_| [U, 0.0, 0.0]) };
+        let regions = [Region { lo: [8, 4, 4], hi: [20, 12, 12] }, Region { lo: [6, 5, 5], hi: [16, 12, 12] }];
+        let mut r = match levels {
+            1 => Refined::single(Solver::new(base)),
+            n => Refined::new(base, &regions[..n - 1], || Box::new(|_| [U, 0.0, 0.0])).unwrap(),
+        };
+        let axis = [0.8, 0.6, 0.0];
+        let frame = [axis, [-0.6, 0.8, 0.0], [0.0, 0.0, 1.0]];
+        let uneven = Act::along(frame, [2e-3, 0.2, 0.05], [0.1, 3.0, 0.7]);
+        let law = |shape, act: Act| ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(move |p: V3| Act { linear: act.linear.map(|d| d * (1.0 + 0.1 * p[1])), ..act })) };
+        let slab = |centre| ZoneShape::Cylinder { centre, axis, radius: 4.3, length: 1.7 };
+        r.set_zones(vec![
+            law(ZoneShape::Sphere { centre: [9.0, 9.0, 8.0], radius: 3.4 }, Act::even(0.0, 0.4)),
+            law(slab([13.0, 8.0, 8.0]), uneven),
+            ForceZone {
+                name: "Disk".into(),
+                shape: slab([14.0, 8.0, 8.0]),
+                action: Action::Disk(Disk { hub: 0.8, shape: Box::new(|r| (r, 1.0)), load: Load { thrust: 0.05, per_speed: 0.1, torque: 0.03 } }),
+            },
+        ]);
+        r
+    }
+
+    /// The flow and what the zones do to it are those of the processor to rounding, on one grid and on two and
+    /// three nested ones, for every collision and in both precisions, also after a disk's push has changed.
+    #[test]
+    fn the_graphics_card_gives_the_processor_s_flow() {
+        let near = |a: &ZoneLoad, b: &ZoneLoad, limit: f64| {
+            // against the force and the flow a zone of this size can have
+            let (f, v) = (0.05, U * a.volume.max(1.0));
+            (0..3).all(|k| (a.force[k] - b.force[k]).abs() < limit * f && (a.velocity[k] - b.velocity[k]).abs() < limit * v) && (a.speed - b.speed).abs() < limit * v && (a.volume - b.volume).abs() < 1e-4 * v
+        };
+        for levels in 1..=3 {
+            for collision in COLLISIONS {
+                for precision in [Precision::Single, Precision::Double] {
+                    let mut run = [false, true].map(|gpu| Sim::with_levels(build(levels, collision, precision), gpu).expect("GPU"));
+                    let mut zones = run.each_mut().map(|s| {
+                        s.submit(25);
+                        let first = s.collect().unwrap().zones;
+                        s.set_disk_loads(&[Load::default(), Load::default(), Load { thrust: -0.08, per_speed: 0.0, torque: 0.1 }]);
+                        s.submit(10);
+                        s.submit(15);
+                        s.collect();
+                        [first, s.collect().unwrap().zones]
+                    });
+                    let what = format!("{levels} levels, {collision:?}, {precision:?}");
+                    let limit = if precision == Precision::Single { 2e-4 } else { 1e-6 };
+                    let [cpu, card] = &mut zones;
+                    for (a, b) in cpu.iter().flatten().zip(card.iter().flatten()) {
+                        assert!(near(a, b, limit), "{what}: {a:?} on the processor, {b:?} on the card");
+                    }
+                    assert!(cpu[1].len() == 3 && card[1].len() == 3 && (cpu[0][2].force[0] > 0.0) && (cpu[1][2].force[0] < 0.0), "{what}: {cpu:?}");
+                    let [a, b] = &mut run;
+                    for (l, (a, b)) in a.levels().levels.iter().zip(&b.levels().levels).enumerate() {
+                        let (ua, ub) = (a.solver.fields().1, b.solver.fields().1);
+                        let off = ua.iter().zip(&ub).flat_map(|(x, y)| (0..3).map(move |k| (x[k] - y[k]).abs() as f64)).fold(0.0, f64::max) / U;
+                        println!("{what}, level {l}: {off:.1e} of the stream");
+                        assert!(off < limit, "{what}, level {l}: {off}");
+                    }
+                }
+            }
+        }
+    }
+}
