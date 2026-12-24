@@ -582,12 +582,11 @@ impl VariableDensity {
     }
 
     /// The buoyancy's share of the face fluxes, rAt_f (r_f − 1) g·S_f, added to `flux` (volume
-    /// fluxes of HbyA) on the inner faces and where the pressure is given; `r_at` is the
-    /// SIMPLEC coefficient in the cells.
-    pub fn add_buoyancy_flux(&self, m: &FvMesh, r_at: &[f64], p: &ScalarField, flux: &mut [f64]) {
+    /// fluxes of HbyA) on the inner faces and where the pressure is given; `r_at_f` is the
+    /// pressure equation's coefficient on the faces, without the density.
+    pub fn add_buoyancy_flux(&self, m: &FvMesh, r_at_f: &[f64], p: &ScalarField, flux: &mut [f64]) {
         let Some(b) = self.face_buoyancy(m) else { return };
         let ni = m.n_internal();
-        let r_at_f = ops::interpolate(m, r_at);
         for f in 0..flux.len() {
             if f < ni || matches!(p.bc_of(m, f), Bc::Fixed) {
                 flux[f] += r_at_f[f] * b[f];

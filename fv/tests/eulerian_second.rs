@@ -3,6 +3,8 @@
 //! and coalescence), heat between the phases and gas that expands. Runs without the new options
 //! are unchanged bit for bit; the options are checked against what is exact for them.
 
+mod golden;
+
 use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::Setup;
 use fluidcraft_case::solver::{step_coupled, Solver};
@@ -10,10 +12,6 @@ use fluidcraft_fv::eulerian::case::{eulerian_run, EulerianRun};
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::PatchKind;
 use serde_json::{json, Value};
-
-/// Whether this is the platform the stored fingerprints were taken on: other platforms' maths
-/// libraries round exp, ln, powf, sin and cos differently in the last bit.
-const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"));
 
 /// A 2-D column `w` × `h` m of `nx` × `ny` cells: sides "left", "right", "bottom", "top".
 fn column(nx: usize, ny: usize, w: f64, h: f64) -> fluidcraft_mesh::PolyMesh {
@@ -96,11 +94,7 @@ const ONE_DIAMETER_COLUMN: u64 = 0x5382a5558765d005;
 fn runs_without_the_new_options_are_unchanged_bit_for_bit() {
     let now = one_diameter_column();
     println!("fingerprint: {now:#018x}");
-    if REFERENCE_PLATFORM {
-        assert_eq!(now, ONE_DIAMETER_COLUMN, "a one-diameter run changed");
-    } else {
-        assert_eq!(now, one_diameter_column(), "a one-diameter run does not repeat");
-    }
+    golden::check("one-diameter runs", now, ONE_DIAMETER_COLUMN, one_diameter_column);
 }
 
 fn walls_all_round() -> Value {

@@ -177,16 +177,16 @@ pub fn friction_velocity(
 }
 
 /// For each cell its nearest wall face (an index into `faces`; u32::MAX where no wall is
-/// reached): the wall cells take their own face (the closest of several), and every other cell,
-/// in order of its wall distance `y`, the nearest face of its neighbour that lies closest to a
-/// wall. This follows the wall distance down to the wall; on a rough wall it gives each cell
-/// the virtual origin of the wall it belongs to.
+/// reached): the wall cells take their own face (the closest of those that govern the cell,
+/// [`WallFace::governs`]), and every other cell, in order of its wall distance `y`, the nearest
+/// face of its neighbour that lies closest to a wall. This follows the wall distance down to the
+/// wall; on a rough wall it gives each cell the virtual origin of the wall it belongs to.
 pub fn nearest_wall_faces(m: &FvMesh, y: &[f64], faces: &[WallFace]) -> Vec<u32> {
     let n = m.n_cells();
     let mut near = vec![u32::MAX; n];
     let mut best = vec![f64::INFINITY; n];
     for (i, w) in faces.iter().enumerate() {
-        if w.d < best[w.cell] {
+        if w.governs(y) && w.d < best[w.cell] {
             best[w.cell] = w.d;
             near[w.cell] = i as u32;
         }

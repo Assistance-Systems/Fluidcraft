@@ -27,6 +27,9 @@ use fluidcraft_mesh::PatchKind;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+#[path = "common/crushed.rs"]
+mod crushed;
+
 const P0: f64 = 101_325.0;
 const T0: f64 = 300.0;
 const MU_AIR: f64 = 1.8e-5;
@@ -545,6 +548,27 @@ fn tube(n: usize, length: f64, mu: f64) -> (Simple, f64) {
     (s, 2.0 * length / c)
 }
 
+/// Air at Mach 0.3 through a channel with a stack of crushed layers on its floor (`common/crushed.rs`), viscous enough to stay laminar (a
+/// Reynolds number of 100).
+fn crushed_channel() -> Simple {
+    let (mu, u_in) = (1.2, 100.0);
+    let (_, _, _, rho_ref) = constants();
+    let stack = crushed::Stack { layer: Some(1e-3), lean: 0.5, bump: 0.2, pushed: 0.2 };
+    let bcs = [
+        ("inlet", FlowBc::inlet(move |x| [6.0 * u_in * x[1] * (1.0 - x[1]), 0.0, 0.0])),
+        ("outlet", FlowBc::Outlet(0.0)),
+        ("floor", FlowBc::Wall([0.0; 3])),
+        ("roof", FlowBc::Wall([0.0; 3])),
+    ];
+    let mut s = Simple::new(stack.mesh(), &bcs, Settings { nu: mu / rho_ref, alpha_u: 0.6, fresh_boundary: true, ..settings() }).unwrap();
+    assert!(!s.m.lopsided.is_empty());
+    s.set_velocity(|_| [u_in, 0.0, 0.0]);
+    s.potential_start();
+    let t = s.add_scalar(ScalarSpec::temperature(mu / rho_ref, PRANDTL, T0).bc("inlet", ScalarBc::Value(T0))).unwrap();
+    make_gas(&mut s, t, ViscosityLaw::Constant(mu));
+    s
+}
+
 // ---- steady runs ---------------------------------------------------------------------------------------
 
 #[test]
@@ -603,6 +627,14 @@ fn the_nozzle_with_a_boundary_layer_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };
     for p in precisions(&ctx) {
         compare_iterations("nozzle (Mach 0.3 to 0.8, constant viscosity)", &ctx, &|| nozzle(16, 8, 10.0, 0.3, 0.49, 2.0, ViscosityLaw::Constant(MU_AIR)), p, ALL, 2, 10);
+    }
+}
+
+#[test]
+fn a_gas_over_crushed_layers_iterates_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        compare_iterations("channel with crushed layers (Mach 0.3, Reynolds number 100)", &ctx, &crushed_channel, p, ALL, 0, 12);
     }
 }
 

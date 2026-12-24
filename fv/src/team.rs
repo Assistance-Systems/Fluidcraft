@@ -32,12 +32,17 @@ const YIELDS: usize = 64;
 
 type Job = *const (dyn Fn(usize) + Sync);
 
+/// The helpers' threads are named this and their number.
+const HELPER: &str = "fv-team-";
+
 struct Shared {
     size: usize,
     epoch: AtomicUsize,
     done: AtomicUsize,
     stop: AtomicBool,
     panicked: AtomicBool,
+    /// What a helper panicked with, for the caller.
+    fault: Mutex<Option<Box<dyn std::any::Any + Send>>>,
     sleepers: AtomicUsize,
     job: UnsafeCell<Option<Job>>,
     lock: Mutex<()>,
@@ -69,6 +74,7 @@ impl Team {
             done: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
             panicked: AtomicBool::new(false),
+            fault: Mutex::new(None),
             sleepers: AtomicUsize::new(0),
             job: UnsafeCell::new(None),
             lock: Mutex::new(()),
@@ -77,7 +83,7 @@ impl Team {
         let helpers = (1..size)
             .map(|t| {
                 let s = shared.clone();
-                std::thread::Builder::new().name(format!("fv-team-{t}")).spawn(move || helper(&s, t)).expect("a team thread")
+                std::thread::Builder::new().name(format!("{HELPER}{t}")).spawn(move || helper(&s, t)).expect("a team thread")
             })
             .collect();
         Team { shared, helpers }
@@ -111,11 +117,10 @@ impl Team {
                 std::thread::yield_now();
             }
         }
-        if let Err(p) = mine {
+        // a panic goes on to whoever runs the loop, as it was, also one of a helper
+        let theirs = if s.panicked.swap(false, Ordering::AcqRel) { s.fault.lock().unwrap_or_else(|e| e.into_inner()).take() } else { None };
+        if let Some(p) = mine.err().or(theirs) {
             std::panic::resume_unwind(p);
-        }
-        if s.panicked.swap(false, Ordering::AcqRel) {
-            panic!("a solver team thread panicked");
         }
     }
 }
@@ -168,11 +173,17 @@ fn helper(s: &Shared, t: usize) {
         // SAFETY: published before the epoch this thread has just seen; alive until `done`.
         let job = unsafe { (*s.job.get()).expect("a job") };
         let f: &(dyn Fn(usize) + Sync) = unsafe { &*job };
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(t))).is_err() {
+        if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(t))) {
+            *s.fault.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
             s.panicked.store(true, Ordering::Release);
         }
         s.done.fetch_add(1, Ordering::Release);
     }
+}
+
+/// Whether the calling thread is a helper of a team: a panic of one goes on to the thread that runs the loop.
+pub fn on_helper() -> bool {
+    std::thread::current().name().is_some_and(|n| n.starts_with(HELPER))
 }
 
 /// The team of the calling thread, sized to its rayon pool; None for a pool of one thread, or
@@ -348,11 +359,13 @@ mod tests {
     fn a_panic_in_a_helper_reaches_the_caller() {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
         pool.install(|| {
-            let r = std::panic::catch_unwind(|| for_parts(2, |p| assert!(p == 0, "part {p}")));
-            assert!(r.is_err());
-            // the team still works afterwards
-            let s = sum_chunks(10, 1, |r| r.start as f64);
-            assert_eq!(s, 45.0);
+            let r = std::panic::catch_unwind(|| for_parts(2, |p| assert!(p == 0 || !on_helper(), "part {p}")));
+            assert_eq!(r.unwrap_err().downcast_ref::<String>().map(String::as_str), Some("part 1"));
+            // the team still works afterwards, also after every one of its threads panicked
+            let works = || assert_eq!(sum_chunks(10, 1, |r| r.start as f64), 45.0);
+            works();
+            assert!(std::panic::catch_unwind(|| for_parts(2, |p| panic!("part {p}"))).is_err());
+            works();
         });
     }
 }

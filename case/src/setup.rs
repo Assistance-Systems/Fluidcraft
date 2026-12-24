@@ -2059,6 +2059,13 @@ pub struct Boundary {
 }
 
 impl Boundary {
+    /// Turbulence intensity of what comes in here (0.01 = 1 %): a wind profile brings its own, and
+    /// the inlet's value is not used then. None where there is neither.
+    pub fn inflow_intensity(&self) -> Option<f64> {
+        let wind = self.wind.filter(|w| w.problem().is_none()).map(|w| w.intensity());
+        wind.or_else(|| self.turbulence.as_ref().map(|t| t.intensity.value))
+    }
+
     /// Make it `kind`. Changed to another type, it keeps the values of the old one in
     /// [`Boundary::earlier`]; a wind profile, an inlet's, goes when it is no longer an inlet.
     pub fn set_kind(&mut self, kind: BoundaryKind) {
@@ -4059,8 +4066,8 @@ impl Setup {
             let mut b = std::mem::take(&mut r.boundaries);
             kept |= rebuild(&mut b, was.map(|w| &w.boundaries).unwrap_or(&none), &f.boundaries, "boundary", &mut c);
             if r.provenance.rebuildable() {
-                // templates make no periodic pairs or interfaces: the ones you added stay
-                let fresh = Region { boundaries: ObjectList::default(), periodic: r.periodic.clone(), interfaces: r.interfaces.clone(), ..f.clone() };
+                // templates make no physics zones, periodic pairs or interfaces: the ones you added stay
+                let fresh = Region { boundaries: ObjectList::default(), zones: r.zones.clone(), periodic: r.periodic.clone(), interfaces: r.interfaces.clone(), ..f.clone() };
                 kept |= remake(r, &fresh, "region", &f.name, &mut c);
             } else if matches!(r.provenance, Provenance::UserModified { .. }) && was.is_some_and(|w| w.physics != f.physics || w.domain != f.domain) {
                 c.push(format!("region \"{}\" was changed by you, so it did not follow the template's new inputs; set what should follow with {} (value.list with changed_only shows what you changed from the template)", f.name, set_command("region")));
@@ -4085,7 +4092,7 @@ impl Setup {
     /// Recompute every automatic value that is not locked (after its inputs changed, or after
     /// the user handed a value back to FluidCraft).
     /// Turbulence intensity of the flow coming into the regions with the physics `name`: the
-    /// first inlet's, or the automatic 1 % before an inlet has its own.
+    /// first inlet's ([`Boundary::inflow_intensity`]), or the automatic 1 % before one has its own.
     pub fn inflow_intensity(&self, physics: &str) -> f64 {
         self.regions
             .0
@@ -4093,7 +4100,7 @@ impl Setup {
             .filter(|r| r.physics == physics)
             .flat_map(|r| r.boundaries.0.iter())
             .filter(|b| matches!(b.kind, BoundaryKind::Inlet { .. }))
-            .find_map(|b| b.turbulence.as_ref().map(|t| t.intensity.value))
+            .find_map(|b| b.inflow_intensity())
             .unwrap_or(InletTurbulence::INTENSITY)
     }
 
@@ -8188,6 +8195,26 @@ mod tests {
         let c = s.rebuild_from(&t30, &wind_tunnel("car.stl".into(), 1.0, 40.0, air));
         assert_eq!(c.len(), 1, "{c:?}");
         assert!(c[0].contains("Inlet"));
+    }
+
+    /// Physics zones are yours, never the template's: a filter or a fan put into a wind tunnel is
+    /// still there after the wind changed.
+    #[test]
+    fn rebuild_keeps_the_zones_you_added() {
+        let air = material("Air").unwrap();
+        let (t20, t30) = (wind_tunnel("house.stl".into(), 1.0, 20.0, air.clone()), wind_tunnel("house.stl".into(), 1.0, 30.0, air));
+        let mut s = t20.clone();
+        let filter: crate::zones::PhysicsZone = serde_json::from_value(serde_json::json!({
+            "name": "Filter", "shape": {"type": "box", "min": [-2.0, -0.5, -0.5], "max": [-1.8, 0.5, 0.5]},
+            "model": {"type": "porous", "viscous": [1e6, 1e6, 1e6], "inertial": [10.0, 10.0, 10.0]}
+        }))
+        .unwrap();
+        s.apply(SetupEdit::AddZone { region: "Tunnel".into(), zone: filter.clone() }).unwrap();
+        assert!(s.rebuild_from(&t20, &t30).is_empty());
+        let r = &s.regions.0[0];
+        assert_eq!(r.boundaries.by_name("Inlet").unwrap().kind, BoundaryKind::inlet(30.0, [1.0, 0.0, 0.0]), "the inlet follows");
+        assert_eq!(r.zones.0, [filter]);
+        assert!(r.provenance.rebuildable(), "the region is still the template's");
     }
 
     #[test]

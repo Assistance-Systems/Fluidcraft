@@ -10,7 +10,7 @@ use eframe::egui;
 use egui_plot::{Bar, BarChart, GridInput, GridMark, HoverPosition, Legend, Line, Plot, PlotPoints, VLine};
 use fluidcraft_acoustics::fwh::Signal;
 use fluidcraft_acoustics::{farfield, record, signal};
-use fluidcraft_api::Session;
+use fluidcraft_api::{guard, Session};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -106,7 +106,7 @@ pub fn results(ui: &mut egui::Ui, session: &Session) {
         if b.clicked() {
             if let Some((n, dir)) = rec.clone() {
                 let set = a.clone();
-                v.job = Some((n, std::thread::spawn(move || farfield::compute(&dir, &set, None, None))));
+                v.job = Some((n, std::thread::spawn(move || guard::attempt(|| farfield::compute(&dir, &set, None, None)))));
                 v.message = None;
             }
         }

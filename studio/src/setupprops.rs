@@ -2125,7 +2125,7 @@ impl Panel<'_> {
             ui.end_row();
             let (d_pre, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref());
             let (d_full, _) = fluidcraft::tunnel::layout(size, o.cells, o.domain.as_ref());
-            let work = |d: [usize; 3], ft: f64| d.iter().product::<usize>() as f64 * ft * d[0] as f64;
+            let work = |d: [usize; 3], ft: f64| fluidcraft::tunnel::cells_in(d) as f64 * ft * d[0] as f64;
             let mut share = work(d_pre, p.flow_throughs) / work(d_full, o.flow_throughs);
             if p.collision == fluidcraft::solver::Collision::Cumulant && o.collision == fluidcraft::solver::Collision::Trt {
                 share *= 1.5;

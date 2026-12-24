@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Which parts of a surface a mesh does not have.
+//!
+//! The octree and the lattice make a cell solid when its centre is inside the part. What is
+//! thinner than a cell is then lost, or left with holes that the flow goes through: a plate, a
+//! mast, a cooling fin. Nothing in the mesh shows it, and the run goes on with the force of a
+//! smaller body. So [`Coverage`] spreads points over the surface, each with a point in the solid
+//! behind it. The mesher tells which of those are in the flow, and [`Coverage::lost`] adds up the
+//! surface whose solid is gone.
+
+use crate::geom::{add, cross, dot, norm, scale, sub, V3};
+use crate::search::{Aabb, Bvh, SurfaceIndex};
+use crate::shells::{self, Shells};
+use crate::PolyMesh;
+use rayon::prelude::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A point of a surface and the solid behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Probe {
+    /// On the surface.
+    at: V3,
+    /// The unit vector into the solid.
+    inwards: V3,
+    /// How thick the solid is there, m: infinite above two cells.
+    thickness: f64,
+    /// The area it stands for, m².
+    area: f64,
+    triangle: usize,
+}
+
+/// The fewest and the most probes on a surface.
+const PROBES: [f64; 2] = [2_000.0, 200_000.0];
+
+/// Points spread over a surface, to find what a mesh with cells of a given size lost of it.
+pub struct Coverage {
+    index: SurfaceIndex,
+    /// The piece of the surface that each triangle is in.
+    piece: Vec<u32>,
+    /// How large the mesh's cells are at each triangle, m.
+    size: Vec<f64>,
+    probes: Vec<Probe>,
+}
+
+impl Coverage {
+    /// Points spread evenly over `tris`, about four to a cell; `size` gives the cells' size at a
+    /// triangle, m.
+    pub fn new(tris: &[[V3; 3]], size: impl Fn(usize) -> f64) -> Coverage {
+        let shells = Shells::of(tris);
+        let index = SurfaceIndex::from_shells(tris.to_vec(), &shells);
+        let size: Vec<f64> = (0..tris.len()).map(size).collect();
+        // the cells it takes to cover the triangles up to each of them
+        let mut cells = 0.0;
+        let covered: Vec<f64> = tris
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if shells.side[i] != 0 && size[i] > 0.0 {
+                    cells += 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0]))) / size[i].powi(2);
+                }
+                cells
+            })
+            .collect();
+        let n = if cells > 0.0 && cells.is_finite() { (4.0 * cells).clamp(PROBES[0], PROBES[1]).ceil() } else { 0.0 };
+        let probe = |k: usize| {
+            let upto = (k as f64 + 0.5) * cells / n;
+            let triangle = covered.partition_point(|&c| c <= upto).min(tris.len() - 1);
+            let (t, h) = (&tris[triangle], size[triangle]);
+            // the points of an additive recurrence fill a triangle evenly
+            let part = |step: f64| (0.5 + (k + 1) as f64 * step).fract();
+            let (u, v) = (part(0.754_877_666_246_692_7), part(0.569_840_290_998_053_2));
+            let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
+            let at = add(t[0], add(scale(sub(t[1], t[0]), u), scale(sub(t[2], t[0]), v)));
+            let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let mut inwards = scale(normal, -f64::from(shells.side[triangle]) / norm(normal));
+            if shells.open[triangle] && !shells.outwards && !index.inside(add(at, scale(inwards, STEP * h))) {
+                inwards = scale(inwards, -1.0);
+            }
+            let thickness = index.first_hit(add(at, scale(inwards, STEP * h)), inwards, 2.0 * h).map_or(f64::INFINITY, |d| d + STEP * h);
+            Probe { at, inwards, thickness, area: cells / n * h * h, triangle }
+        };
+        let probes = (0..n as usize).into_par_iter().map(probe).collect();
+        Coverage { index, piece: shells::pieces(tris), size, probes }
+    }
+
+    /// The points that the solid has to hold: half-way through it from each point of the surface,
+    /// one cell in at most.
+    pub fn within(&self) -> Vec<V3> {
+        self.probes.iter().map(|p| add(p.at, scale(p.inwards, (0.5 * p.thickness).min(self.size[p.triangle])))).collect()
+    }
+
+    /// The surface whose solid is not in the mesh, for each group that lost some. `in_flow` tells
+    /// for each point of [`Coverage::within`] whether it is in the flow, `group` which group a
+    /// triangle is in.
+    pub fn lost(&self, in_flow: &[bool], group: impl Fn(usize) -> usize) -> Vec<Lost> {
+        if !in_flow.contains(&true) {
+            return vec![];
+        }
+        let all = || self.probes.iter().zip(in_flow.iter().copied());
+        let mut areas: HashMap<u32, [f64; 2]> = HashMap::new();
+        for (p, gone) in all() {
+            let of = areas.entry(self.piece[p.triangle]).or_default();
+            of[0] += p.area;
+            of[1] += if gone { p.area } else { 0.0 };
+        }
+        let much = |piece: u32| areas[&piece][1] > SHARE * areas[&piece][0];
+        // the pieces of which little is gone, but some of that far from all that the mesh has
+        let reach = REACH * self.probes.iter().map(|p| self.size[p.triangle]).fold(0.0, f64::max);
+        let cell = |p: &Probe| p.at.map(|x| (x / reach).floor() as i64);
+        let mut kept: HashMap<[i64; 3], Vec<V3>> = HashMap::new();
+        for (p, _) in all().filter(|(_, gone)| !gone) {
+            kept.entry(cell(p)).or_default().push(p.at);
+        }
+        let far = |p: &Probe| {
+            let (c, r) = (cell(p), REACH * self.size[p.triangle]);
+            !(0..27).any(|k| {
+                let near = kept.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1]);
+                near.is_some_and(|v| v.iter().any(|&q| norm(sub(p.at, q)) < r))
+            })
+        };
+        let some: Vec<&Probe> = all().filter(|(p, gone)| *gone && !much(self.piece[p.triangle])).map(|(p, _)| p).collect();
+        let far: HashSet<u32> = some.par_iter().filter(|p| far(p)).map(|p| self.piece[p.triangle]).collect();
+
+        let mut groups: BTreeMap<usize, (f64, Vec<&Probe>)> = BTreeMap::new();
+        for (p, gone) in all() {
+            let of = groups.entry(group(p.triangle)).or_default();
+            of.0 += p.area;
+            let piece = self.piece[p.triangle];
+            if gone && (much(piece) || far.contains(&piece)) {
+                of.1.push(p);
+            }
+        }
+        groups.into_iter().filter_map(|(group, (all, gone))| self.sum_up(group, all, gone)).collect()
+    }
+
+    fn sum_up(&self, group: usize, all: f64, gone: Vec<&Probe>) -> Option<Lost> {
+        let area: f64 = gone.iter().map(|p| p.area).sum();
+        if gone.iter().map(|p| p.area / self.size[p.triangle].powi(2)).sum::<f64>() < FACES {
+            return None;
+        }
+        let middle = gone.iter().fold([0.0; 3], |m, p| add(m, scale(p.at, p.area / area)));
+        let at = gone.iter().min_by(|a, b| norm(sub(a.at, middle)).total_cmp(&norm(sub(b.at, middle))))?.at;
+        // a surface with nothing behind it is a sheet
+        let thickness = |p: &&Probe| if self.index.inside(add(p.at, scale(p.inwards, STEP * self.size[p.triangle]))) { p.thickness } else { 0.0 };
+        let mut thick: Vec<(f64, f64)> = gone.par_iter().map(|p| (thickness(p), self.size[p.triangle])).collect();
+        thick.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (thickness, size) = thick[thick.len() / 2];
+        Some(Lost { group, area, share: area / all, at, thickness, size })
+    }
+}
+
+/// How far from a surface a point is on one side of it for sure, in cells.
+const STEP: f64 = 1e-3;
+
+/// Which of `points` are in a cell of `mesh`.
+pub fn in_cells(mesh: &PolyMesh, points: &[V3]) -> Vec<bool> {
+    let index = Bvh::new(points.iter().map(|&p| Aabb { lo: p, hi: p }).collect());
+    let held: Vec<AtomicBool> = points.iter().map(|_| AtomicBool::new(false)).collect();
+    let (corners, centres, areas, owner) = (mesh.points(), mesh.face_centres(), mesh.face_areas(), mesh.owner());
+    (0..mesh.n_cells()).into_par_iter().for_each(|c| {
+        let mut b = Aabb::EMPTY;
+        for &f in mesh.cell_faces(c) {
+            for &p in mesh.face(f) {
+                b.grow(corners[p]);
+            }
+        }
+        index.query_box(&b, |k| {
+            let out = |&f: &usize| {
+                let s = dot(sub(points[k], centres[f]), areas[f]);
+                (if owner[f] == c { s } else { -s }) > 0.0
+            };
+            if !mesh.cell_faces(c).iter().any(out) {
+                held[k].store(true, Ordering::Relaxed);
+            }
+        });
+    });
+    held.into_iter().map(AtomicBool::into_inner).collect()
+}
+
+/// The surface of one group whose solid is not in the mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lost {
+    pub group: usize,
+    /// Its area, m², and its share of the group's surface.
+    pub area: f64,
+    pub share: f64,
+    /// A point in the middle of it.
+    pub at: V3,
+    /// How thick the solid is there (the median), m, and how large the mesh's cells are.
+    pub thickness: f64,
+    pub size: f64,
+}
+
+impl Lost {
+    /// Whether the mesh has nothing of the group.
+    pub fn whole(&self) -> bool {
+        self.share > 0.995
+    }
+
+    /// In words, for a group called `name`. `fix` says what gives a solid of a thickness (m) cells.
+    pub fn say(&self, name: &str, fix: impl Fn(f64) -> String) -> String {
+        let length = |v: f64| match v {
+            v if v >= 0.1 => format!("{v:.3} m"),
+            v if v >= 1e-5 => format!("{:.2} mm", v * 1e3),
+            v => format!("{:.3} µm", v * 1e6),
+        };
+        let share = if self.whole() {
+            "is not in the mesh".into()
+        } else {
+            format!("has {:.*} % of its surface missing from the mesh", usize::from(self.share < 0.0995), 100.0 * self.share)
+        };
+        let at = self.at;
+        let why = if self.thickness > 0.0 {
+            format!(
+                "It is {} thick there and the cells are {}, so the flow goes through it and its force is missing. {}, or leave it out if it does not matter",
+                length(self.thickness),
+                length(self.size),
+                fix(self.thickness)
+            )
+        } else {
+            "It is a sheet there, without thickness, so it keeps no flow out: give it a thickness in the CAD program".into()
+        };
+        format!("{name} {share} ({:.2e} m², around ({:.4}, {:.4}, {:.4}) m). {why}", self.area, at[0], at[1], at[2])
+    }
+}
+
+/// A piece of a surface is lost when more than this share of it is. The outermost half cell of
+/// anything and the last few cells before a sharp trailing edge always are.
+const SHARE: f64 = 0.25;
+/// Or where it reaches this many cells away from what the mesh has: a mast on a building.
+const REACH: f64 = 5.0;
+/// Less than this many cells' faces of a group is no loss worth a word.
+const FACES: f64 = 4.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box of twelve triangles that face outwards.
+    fn cube(lo: V3, hi: V3) -> Vec<[V3; 3]> {
+        let p = |i: usize| [0, 1, 2].map(|a| if i >> a & 1 == 1 { hi[a] } else { lo[a] });
+        let quads = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+        quads.iter().flat_map(|q| [[p(q[0]), p(q[1]), p(q[2])], [p(q[0]), p(q[2]), p(q[3])]]).collect()
+    }
+
+    /// What a mesh of cubic cells of `h` loses of `tris`: a cell is solid when its centre is inside.
+    fn lost_by_cells(tris: &[[V3; 3]], h: f64, group: impl Fn(usize) -> usize) -> Vec<Lost> {
+        let c = Coverage::new(tris, |_| h);
+        let in_flow: Vec<bool> = c.within().iter().map(|p| !c.index.inside(p.map(|x| ((x / h).floor() + 0.5) * h))).collect();
+        c.lost(&in_flow, group)
+    }
+
+    #[test]
+    fn points_cover_the_surface_and_know_the_solid_behind_it() {
+        let c = Coverage::new(&cube([0.0; 3], [2.0, 1.0, 1.0]), |_| 0.05);
+        let area: f64 = c.probes.iter().map(|p| p.area).sum();
+        assert!((area - 10.0).abs() < 1e-9, "{area}");
+        for (face, exact) in [(0, 1.0), (1, 2.0), (2, 2.0)] {
+            let on: f64 = c.probes.iter().filter(|p| p.at[face] == 0.0).map(|p| p.area).sum();
+            assert!((on / exact - 1.0).abs() < 0.01, "{on} against {exact}");
+        }
+        assert!(c.probes.iter().all(|p| p.thickness.is_infinite()));
+        assert!(c.within().iter().zip(&c.probes).all(|(w, p)| (norm(sub(p.at, *w)) - 0.05).abs() < 1e-12 && c.index.inside(*w)));
+        // a plate, wound inwards: as thick as it is, and the point half-way through
+        let plate: Vec<[V3; 3]> = cube([0.0; 3], [1.0, 1.0, 0.02]).into_iter().map(|t| [t[0], t[2], t[1]]).collect();
+        let c = Coverage::new(&plate, |_| 0.05);
+        let across: Vec<(V3, &Probe)> = c.within().into_iter().zip(&c.probes).filter(|(_, p)| p.inwards[2] != 0.0).collect();
+        assert!(across.len() > 1000 && across.iter().all(|(w, p)| (p.thickness - 0.02).abs() < 1e-6 && (w[2] - 0.01).abs() < 1e-6));
+    }
+
+    #[test]
+    fn what_is_thinner_than_the_cells_is_lost() {
+        // half a cell off the cells' centres, so no plate has one inside by luck
+        let body = cube([0.0; 3], [1.0; 3]);
+        assert!(lost_by_cells(&body, 0.05, |_| 0).is_empty());
+        // a mast on it: a hundredth of the surface, but it stands far out
+        let mast = cube([0.501, 0.501, 0.99], [0.521, 0.521, 2.0]);
+        let both = [body.clone(), mast].concat();
+        let l = lost_by_cells(&both, 0.05, |t| usize::from(t >= 12));
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].group, 1);
+        assert!(l[0].share > 0.98 && (l[0].area - 0.08).abs() < 0.004 && (l[0].thickness - 0.02).abs() < 1e-6 && (l[0].at[2] - 1.5).abs() < 0.1, "{l:?}");
+        // in one group with the body it is lost all the same
+        let l = lost_by_cells(&both, 0.05, |_| 0);
+        assert!(l.len() == 1 && (l[0].share - 0.013).abs() < 0.002, "{l:?}");
+        // a mast that is wider than the cells is in the mesh
+        let mast = cube([0.501, 0.501, 0.99], [0.561, 0.561, 2.0]);
+        let l = lost_by_cells(&[body, mast].concat(), 0.05, |_| 0);
+        assert!(l.is_empty(), "{l:?}");
+        // a plate across the cells keeps some of them and lets the flow through between
+        let tilted: Vec<[V3; 3]> = cube([0.0; 3], [1.0, 1.0, 0.03]).iter().map(|t| t.map(|v| [0.9 * v[0] - 0.436 * v[2], v[1], 0.436 * v[0] + 0.9 * v[2]])).collect();
+        let l = lost_by_cells(&tilted, 0.05, |_| 0);
+        assert!(l.len() == 1 && (0.3..0.6).contains(&l[0].share), "{l:?}");
+        // a sheet has no solid behind it
+        let l = lost_by_cells(&cube([0.0; 3], [1.0, 1.0, 0.02])[8..10], 0.05, |_| 0);
+        assert!(l.len() == 1 && l[0].share > 0.99 && l[0].thickness == 0.0 && (l[0].area - 1.0).abs() < 1e-6, "{l:?}");
+        // one solid inside another is no loss, and no surface of a part that runs into another
+        let inner = [cube([0.0; 3], [1.0; 3]), cube([0.4; 3], [0.41, 0.6, 0.6])].concat();
+        assert!(lost_by_cells(&inner, 0.05, |_| 0).is_empty());
+    }
+
+    #[test]
+    fn a_sharp_edge_is_no_loss() {
+        // a wedge, 16 degrees, 64 cells long: the last cells before its edge are too thin for them
+        let (c, t, w) = (3.2, 3.2 * 8f64.to_radians().tan(), 1.0);
+        let p = [[0.0, 0.0, -t], [0.0, 0.0, t], [c, 0.0, 0.0], [0.0, w, -t], [0.0, w, t], [c, w, 0.0]];
+        let tris: Vec<[V3; 3]> = [[0, 2, 1], [3, 4, 5], [0, 1, 4], [0, 4, 3], [0, 3, 5], [0, 5, 2], [1, 2, 5], [1, 5, 4]].iter().map(|f| f.map(|i| p[i])).collect();
+        assert!(lost_by_cells(&tris, 0.05, |_| 0).is_empty());
+        assert!(!lost_by_cells(&tris, 0.4, |_| 0).is_empty());
+    }
+
+    #[test]
+    fn points_in_cells() {
+        let mesh = crate::block::BlockMesh::new([4, 3, 2], [0.0; 3], [4.0, 3.0, 2.0]).build().unwrap();
+        let held = in_cells(&mesh, &[[0.5, 0.5, 0.5], [3.9, 2.9, 1.9], [4.1, 1.0, 1.0], [-0.1, 1.0, 1.0], [2.0, 1.5, 1.0]]);
+        assert_eq!(held, [true, true, false, false, true]);
+    }
+}

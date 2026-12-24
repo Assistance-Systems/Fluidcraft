@@ -6,6 +6,8 @@
 //! before the per-cell viscosity went in (deeb3d0). Then the checks that the viscosity does
 //! reach the models when it varies (see `local_viscosity.rs` for the physics).
 
+mod golden;
+
 use fluidcraft_case::setup::Setup;
 use fluidcraft_case::solver::step_coupled;
 use fluidcraft_case::FieldSource;
@@ -153,10 +155,6 @@ fn run_one(r: &Run) -> u64 {
     fingerprint(&s)
 }
 
-/// On Linux x86-64 with glibc the fingerprints are exact; elsewhere other maths libraries round
-/// exp, ln, powf, sin and cos differently in the last bit, and two runs must agree.
-const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"));
-
 /// Taken with the code before the per-cell viscosity went in (deeb3d0), in the order of `runs`, except the three LES runs ("les wale",
 /// "les smagorinsky", "les dynamic") and the three DES runs ("sst ddes", "sst iddes", "sa ddes"): LES took plain central differencing for
 /// the momentum on 2026-12-18 (it had the bounded central scheme), and so did the central part of the DES blend, so their fingerprints were
@@ -166,7 +164,9 @@ const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu
 /// ω sources next to walls (the first seven were 0xee4cc7736ccf1433, 0xeeec88e1d52cb1b, 0xdfff6bf3eace9016, 0x87668b0e7d3f1182,
 /// 0x6e72f549f9d804ee, 0x40fdfaad676d84a7 and 0x659741afff14960d, SAS 0x7ed9d17825937862, the DES runs 0x599b5b78f2ab0177 and
 /// 0x29eaacb7fd035da2); the runs with Spalart–Allmaras, the k-ε models, Wilcox's k-ω, EARSM, the Reynolds stress model, LES and laminar
-/// flow kept theirs.
+/// flow kept theirs. On 2026-12-23 the runs with the standard and the RNG k-ε model were taken again, when their ε equation took the k just
+/// solved (they were 0x5fdfc72534f9b674 and 0x7a223261f2c4b237), and when their eddy viscosity got a bound where the strain is strong
+/// (0x70f5c5188d1a455b and 0xfef1db9fcfcb5f6b); all others kept theirs.
 const BEFORE: [u64; 27] = [
     0x6dd88a95fe6dee15,
     0xfb4e9ad2aa97c6e9,
@@ -181,8 +181,8 @@ const BEFORE: [u64; 27] = [
     0xd5de4bfb3dab82a1,
     0x8937b23a25746641,
     0xbe481b8ccc94e862,
-    0x5fdfc72534f9b674,
-    0x7a223261f2c4b237,
+    0xa527d649aa88a902,
+    0xbfeccb42ae4012b,
     0x8ecf83273f20608b,
     0x4c128625fe9f6df1,
     0x6eed606bcb02678c,
@@ -202,12 +202,7 @@ fn runs_with_a_constant_viscosity_are_unchanged_bit_for_bit() {
     let all = runs();
     let now: Vec<u64> = all.iter().map(run_one).collect();
     println!("fingerprints: {now:#x?}");
-    if REFERENCE_PLATFORM {
-        for (i, r) in all.iter().enumerate() {
-            assert_eq!(now[i], BEFORE[i], "{} changed", r.0);
-        }
-    } else {
-        let again: Vec<u64> = all.iter().map(run_one).collect();
-        assert_eq!(now, again, "the runs do not repeat");
+    for (i, r) in all.iter().enumerate() {
+        golden::check(&format!("the runs \"{}\"", r.0), now[i], BEFORE[i], || run_one(r));
     }
 }

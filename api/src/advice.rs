@@ -152,7 +152,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
     };
     let inlet_speed = inlet.map_or(0.0, |i| i.2);
     let inlet = inlet.and_then(|(r, b, _)| {
-        b.turbulence.as_ref().map(|t| InletFacts { region: r.name.clone(), boundary: b.name.clone(), intensity: t.intensity.value, viscosity_ratio: t.viscosity_ratio.value, wind: b.wind.is_some() })
+        let intensity = b.inflow_intensity()?;
+        b.turbulence.as_ref().map(|t| InletFacts { region: r.name.clone(), boundary: b.name.clone(), intensity, viscosity_ratio: t.viscosity_ratio.value, wind: b.wind.is_some() })
     });
     let user_dt = phys.filter(|p| p.time_step.locked && p.time_step.value > 0.0).map(|p| p.time_step.value);
     let flow_throughs = c.stopping.iter().filter(|s| s.enabled && s.logic == Logic::Or).find_map(|s| match s.kind {
@@ -1353,6 +1354,7 @@ impl Session {
         let mut v = self.case.issues();
         v.extend(fluidcraft_advisor::advise(f));
         v.extend(self.refinement_issue());
+        v.extend(self.memory_issue());
         fluidcraft_advisor::apply_accepted(v, &self.case.accepted)
     }
 
@@ -1375,6 +1377,20 @@ impl Session {
         }
         let e = fluidcraft::tunnel::level_grids(part.size.map(|v| v * o.scale), &o).err()?;
         Some(CaseIssue::error(fluidcraft_case::issue::NodePath::new(&["tunnel", "refinement"]), e))
+    }
+
+    /// What keeps the lattice out of this computer's memory: an error when a run cannot start (it
+    /// would refuse with the same words), a warning when the disk would stand in for the memory.
+    fn memory_issue(&self) -> Option<CaseIssue> {
+        use fluidcraft_mesh::memory::{Fit, Left};
+        let part = self.part.as_ref()?;
+        if !matches!(self.case.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }) {
+            return None;
+        }
+        let o = self.case.tunnel_opts();
+        let (fit, words) = fluidcraft::tunnel::memory_problem(part.size.map(|v| v * o.scale), &o, Left::now()?)?;
+        let node = fluidcraft_case::issue::NodePath::new(&["meshes", &self.case.solver.mesh]);
+        Some(if fit == Fit::No { CaseIssue::error(node, words) } else { CaseIssue::warning(node, words) })
     }
 
     /// Where the case stands on the validity ladder.
@@ -1423,7 +1439,7 @@ impl Session {
     fn cached_run_facts(&self) -> Option<RunFacts> {
         let seq = self.run.as_ref()?.progress(|p| p.seq);
         let key = (self.run_id, seq);
-        let mut cache = self.run_facts_cache.lock().unwrap();
+        let mut cache = crate::guard::lock(&self.run_facts_cache);
         if let Some((k, f)) = cache.as_ref() {
             if *k == key {
                 return f.clone();

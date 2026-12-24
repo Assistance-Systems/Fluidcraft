@@ -4,7 +4,7 @@
 //! ([`run`]) and the desktop app drive the same code. [`TunnelOpts`] is also the on-disk case
 //! file (TOML, `*.fluidcraft.toml`).
 
-use crate::geometry::{Grid, TriMesh};
+use crate::geometry::{Grid, Shape, TriMesh};
 use crate::lattice::{D3Q19, D3Q27};
 use crate::meshview::LatticeMesh;
 use crate::output;
@@ -13,6 +13,7 @@ use crate::sim::Sim;
 use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
 use fluidcraft_case::wind::WindProfile;
+use fluidcraft_mesh::memory::{self, Fit, Left};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -343,10 +344,12 @@ pub fn extents(size: [f64; 3], domain: Option<&fluidcraft_case::setup::Domain>) 
 /// Tunnel size around a part of `size` (m) with `cells` across its largest frontal dimension,
 /// in the free lengths of [`extents`]. Returns grid dimensions and spacing.
 pub fn layout(size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::setup::Domain>) -> ([usize; 3], f64) {
+    // far more cells than any computer holds, and few enough to count with
+    const MOST: f64 = 1e12;
     let l = size[1].max(size[2]);
     let dx = l / cells as f64;
     let e = extents(size, domain);
-    let dims = [0, 1, 2].map(|a| ((size[a] + e[a][0] + e[a][1]) / dx).ceil() as usize + 1);
+    let dims = [0, 1, 2].map(|a| ((size[a] + e[a][0] + e[a][1]) / dx).ceil().min(MOST) as usize + 1);
     (dims, dx)
 }
 
@@ -521,6 +524,11 @@ pub fn lattice_mesh(mesh: TriMesh, o: &TunnelOpts) -> Result<LatticeMesh, String
     // the refinement boxes the run starts with (the solver builds the same ones)
     let (lo, hi) = mesh.aabb();
     let (_, grids) = refine_regions(tg.grid, lo, hi, tg.length, levels, o.refinement.wake, sponge)?;
+    // what each cell is and whose, twice while it is worked out
+    let takes = (level_cells(&grids).0 as u64).saturating_mul(4);
+    if let Some(left) = Left::now().filter(|left| left.fit(takes) != Fit::Ram) {
+        return Err(format!("the grid is too large to show: it takes {} of memory and this computer has {} left", memory::size(takes), memory::size(left.ram)));
+    }
     let obstacles = vec![Obstacle { shape: Box::new(mesh), measure: true }];
     let faces = o.faces.as_ref().map_or(TUNNEL_FACES, |f| f.kinds);
     let mut m = LatticeMesh::build_refined(&grids, faces, &obstacles, sponge, lat);
@@ -617,7 +625,55 @@ pub fn level_grids(size: [f64; 3], o: &TunnelOpts) -> Result<Vec<Grid>, String> 
 
 /// Cells of all levels together and cell updates per coarse step (level j steps 2^j times).
 pub fn level_cells(grids: &[Grid]) -> (usize, usize) {
-    grids.iter().enumerate().fold((0, 0), |(n, w), (j, g)| (n + g.n(), w + (g.n() << j)))
+    grids.iter().enumerate().fold((0usize, 0usize), |(n, w), (j, g)| (n.saturating_add(g.n()), w.saturating_add(g.n().saturating_mul(1 << j))))
+}
+
+/// The cells of a grid of `dims`, counted as [`Grid::n`] does.
+pub fn cells_in(dims: [usize; 3]) -> usize {
+    dims.into_iter().fold(1, usize::saturating_mul)
+}
+
+/// The most cells across the part, fewer than `across`, whose grid `fits`; 0 when none does.
+pub(crate) fn most_across(across: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut most, mut more) = (0, across);
+    while more - most > 1 {
+        let cells = most + (more - most) / 2;
+        if fits(cells) {
+            most = cells;
+        } else {
+            more = cells;
+        }
+    }
+    most
+}
+
+/// The memory a run on `cells` cells takes, bytes ([`bytes_per_cell`]).
+pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
+    (cells as u64).saturating_mul(bytes_per_cell(o.collision, o.precision) as u64)
+}
+
+/// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
+/// `left`, with the largest grid that fits, in words: that it cannot run ([`Fit::No`]), or only
+/// with the disk as memory ([`Fit::Swap`]). `None` when it fits, and for a grid that cannot be laid
+/// out ([`level_grids`] says why).
+pub fn memory_problem(size: [f64; 3], o: &TunnelOpts, left: Left) -> Option<(Fit, String)> {
+    let need = |cells: usize| level_grids(size, &TunnelOpts { cells, ..o.clone() }).ok().map(|g| memory_of(level_cells(&g).0, o));
+    let takes = need(o.cells)?;
+    let fit = left.fit(takes);
+    if fit == Fit::Ram {
+        return None;
+    }
+    let instead = match most_across(o.cells, |cells| need(cells).is_some_and(|n| n <= left.ram)) {
+        0..4 => "a shorter part or a smaller domain takes less".to_string(),
+        most if o.refinement.is_off() => format!("up to {most} cells across the part fit, or more with grid refinement, which has them only around the part"),
+        most => format!("up to {most} cells across the part fit"),
+    };
+    let (takes, ram) = (memory::size(takes), memory::size(left.ram));
+    let words = match fit {
+        Fit::No => format!("the grid takes {takes} of memory and this computer has {ram} left, so it cannot run here: {instead}"),
+        _ => format!("the grid takes {takes} of memory and this computer has {ram} left: the disk stands in for the rest, which makes the run many times slower ({instead})"),
+    };
+    Some((fit, words))
 }
 
 /// The moment about the origin of force `f` whose moment about `p` is `m`: M_0 = M_p + p × F.
@@ -711,6 +767,8 @@ pub struct TunnelCase {
     pub cells_across: usize,
     /// How the flow field was initialised (text for the output window).
     pub init_note: String,
+    /// What the user has to know before trusting the results: parts too thin for the cells.
+    pub warnings: Vec<String>,
     speed: f64,
     rho: f64,
     force_scale: f64,
@@ -783,10 +841,73 @@ impl From<SetupError> for String {
     }
 }
 
+/// The parts of a mesh, to see which of them the lattice has no cells for.
+struct ThinParts {
+    cover: fluidcraft_mesh::coverage::Coverage,
+    names: Vec<String>,
+    /// For each triangle its part, an index into `names`.
+    part: Vec<usize>,
+}
+
+impl ThinParts {
+    fn of(mesh: &TriMesh, dx: f64) -> ThinParts {
+        let mut names: Vec<String> = vec![];
+        // the surfaces of a part ("Part/surface") together: they are one solid
+        let mut index = |name: &str| {
+            let name = name.split('/').next().unwrap_or(name);
+            names.iter().position(|n| n == name).unwrap_or_else(|| {
+                names.push(name.into());
+                names.len() - 1
+            })
+        };
+        let of_surface: Vec<usize> = mesh.surface_names().iter().map(|n| index(n)).collect();
+        if of_surface.is_empty() {
+            index("the part");
+        }
+        let part = (0..mesh.tris.len()).map(|t| mesh.group_of(t).map_or(0, |g| of_surface[g])).collect();
+        ThinParts { cover: fluidcraft_mesh::coverage::Coverage::new(&mesh.tris, |_| dx), names, part }
+    }
+
+    /// What `solver`, the finest grid level, lost of the parts, in words. An error when it lost all
+    /// of them: the run would go on without the part. `cells` is across the part.
+    fn lost(self, solver: &Solver, cells: usize) -> Result<Vec<String>, String> {
+        let grid = &solver.grid;
+        let in_flow: Vec<bool> = self
+            .cover
+            .within()
+            .iter()
+            .map(|p| {
+                let c = [0, 1, 2].map(|a| ((p[a] - grid.origin[a]) / grid.dx).round());
+                let held = (0..3).all(|a| c[a] >= 0.0 && c[a] < grid.dims()[a] as f64);
+                held && !crate::solver::is_solid(solver.flags[grid.idx(c[0] as usize, c[1] as usize, c[2] as usize)])
+            })
+            .collect();
+        let lost = self.cover.lost(&in_flow, |t| self.part[t]);
+        // cells as large as it is thick leave holes in a plate that is not along the grid: two across
+        let fix = |thickness: f64| {
+            let across = (2.0 * grid.dx / thickness * cells as f64).ceil();
+            format!("It takes {across} cells across the body to have it in the mesh; the finite-volume solver can have finer cells on it alone (a surface control)")
+        };
+        let words: Vec<String> = lost.iter().map(|l| l.say(&self.names[l.group], fix)).collect();
+        if !lost.is_empty() && lost.len() == self.names.len() && lost.iter().all(|l| l.whole()) {
+            return Err(words.join("; "));
+        }
+        Ok(words)
+    }
+}
+
+/// Refuse a grid that takes more memory than this computer has left; a warning, in words, when it
+/// fits only with the disk as memory. Without this the program would end on it, with every open case.
+fn fits(size: [f64; 3], o: &TunnelOpts) -> Result<Option<String>, String> {
+    match Left::now().and_then(|left| memory_problem(size, o, left)) {
+        Some((Fit::No, e)) => Err(e),
+        w => Ok(w.map(|(_, w)| w)),
+    }
+}
+
 impl TunnelCase {
     pub fn from_stl(o: &TunnelOpts, gpu: bool) -> Result<TunnelCase, String> {
-        let (tris, solids) = read_part_solids(o)?;
-        TunnelCase::new(TriMesh::new(tris).with_solids(&solids), o, gpu)
+        TunnelCase::new(read_part_whole(o)?.mesh(), o, gpu)
     }
 
     /// Set up the tunnel around `mesh` (in STL units; `o.scale` converts to metres). With
@@ -807,6 +928,8 @@ impl TunnelCase {
     fn precursor_setup(mesh: TriMesh, o: &TunnelOpts, gpu: bool) -> Result<Option<TunnelCase>, SetupError> {
         let Some(mut po) = o.precursor() else { return Ok(None) };
         let (lo, hi) = mesh.aabb();
+        // told before the simplified run, not after it
+        fits(std::array::from_fn(|a| (hi[a] - lo[a]) * o.scale), o)?;
         // its coarser grid keeps the boxes further from the sides than the full run's: where
         // they would miss the part, the simplified run goes without them
         if level_grids(std::array::from_fn(|a| (hi[a] - lo[a]) * po.scale), &po).is_err() {
@@ -831,11 +954,13 @@ impl TunnelCase {
         let levels = o.refinement.levels_for(o.cells);
         let coarse = o.cells >> levels;
         let TunnelGrid { grid, size, length: l } = tunnel_grid(&mesh, coarse, o.domain.as_ref(), o.faces.as_ref())?;
+        let slow = fits(size, o)?;
         let (dims, dx) = (grid.dims(), grid.dx);
         let dx_fine = dx / (1u64 << levels) as f64;
         // the same reference area as every solver's coefficients (crate::reference)
         let area = crate::reference::projected_area(&mesh.tris, crate::reference::DRAG);
         let (mesh_lo, mesh_hi) = mesh.aabb();
+        let thin = re_cap.is_none().then(|| ThinParts::of(&mesh, dx_fine));
 
         let re_full = o.speed * l / o.nu;
         let re = re_cap.map_or(re_full, |c| re_full.min(c));
@@ -886,6 +1011,8 @@ impl TunnelCase {
             }
             Refined::new(setup, &regions, || faces.velocity_fn(&grid, to_lattice))?
         };
+        let mut warnings = thin.map_or(Ok(vec![]), |t| t.lost(solver.finest(), o.cells))?;
+        warnings.extend(slow);
         // no damping layer where a wind profile comes in ([`TunnelFaces::damped`])
         if faces.damped() != faces.kinds {
             solver.levels[0].solver.set_sponge(faces.damped(), sponge, SPONGE_VISCOSITY);
@@ -937,6 +1064,7 @@ impl TunnelCase {
             regrids: vec![],
             is_precursor: re_cap.is_some(),
             init_note,
+            warnings,
             cells_across: o.cells,
             speed: o.speed,
             rho: o.rho,
@@ -1405,23 +1533,23 @@ impl TunnelCase {
 /// has any (made again from their sources: a parametric part is rebuilt by SolidCraft), else
 /// its STL file.
 pub fn read_part(o: &TunnelOpts) -> Result<Vec<[crate::geometry::V3; 3]>, String> {
-    read_part_solids(o).map(|(tris, _)| tris)
+    read_part_whole(o).map(|s| s.tris)
 }
 
-/// As [`read_part`], with the triangles that are solids which may overlap
-/// ([`crate::parts::Surface::solids`]): what a mesh of the part is made from.
-#[allow(clippy::type_complexity)]
-pub fn read_part_solids(o: &TunnelOpts) -> Result<(Vec<[crate::geometry::V3; 3]>, Vec<std::ops::Range<usize>>), String> {
+/// As [`read_part`], with which triangles belong together ([`crate::parts::Surface::parts`] and
+/// `solids`) and no groups: what a mesh of the part is made from.
+pub fn read_part_whole(o: &TunnelOpts) -> Result<crate::parts::Surface, String> {
+    use crate::parts::Surface;
     if !o.parts.is_empty() {
         let s = crate::parts::surface(&o.parts, Path::new("."))?;
         let k = 1.0 / o.scale;
-        return Ok((s.tris.into_iter().map(|t| t.map(|v| v.map(|c| c * k))).collect(), s.solids));
+        return Ok(Surface { tris: s.tris.into_iter().map(|t| t.map(|v| v.map(|c| c * k))).collect(), solids: s.solids, parts: s.parts, ..Default::default() });
     }
     let tris = stl::read_stl(&o.stl).map_err(|e| format!("{}: {e}", o.stl.display()))?;
     if tris.is_empty() {
         return Err(format!("{}: no triangles", o.stl.display()));
     }
-    Ok((tris, vec![]))
+    Ok(Surface { tris, ..Default::default() })
 }
 
 /// As [`read_part`], with the triangles in groups, one per named surface: what a run needs to give forces per
@@ -1446,7 +1574,7 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
         tri_group: vec![0; tris.len()],
         groups: vec![format!("{part}/{}", surfaces.first().map_or("surface", |s| s.as_str()))],
         tris,
-        solids: vec![],
+        ..Default::default()
     };
     if surfaces.len() < 2 {
         return Ok(one(tris));
@@ -1468,7 +1596,7 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
     if !same {
         return Ok(one(tris));
     }
-    Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), solids: vec![] })
+    Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), ..Default::default() })
 }
 
 pub fn collision_name(c: Collision) -> &'static str {
@@ -1579,17 +1707,7 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     // reports on named surfaces need the part's triangles in groups; without them the part is read as always
     let specs = crate::case::surface_load_specs(&c.reports);
     let plain = c.plain_part();
-    let (tris, groups, solids) = if specs.is_empty() {
-        let (tris, solids) = read_part_solids(o).map_err(io::Error::other)?;
-        (tris, None, solids)
-    } else {
-        let s = read_surface(o, plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))).map_err(io::Error::other)?;
-        (s.tris, Some((s.tri_group, s.groups)), s.solids)
-    };
-    let mesh = |t: Vec<[crate::geometry::V3; 3]>| match &groups {
-        Some((g, n)) => TriMesh::new(t).with_solids(&solids).with_groups(g.clone(), n.clone()),
-        None => TriMesh::new(t).with_solids(&solids),
-    };
+    let part = if specs.is_empty() { read_part_whole(o) } else { read_surface(o, plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))) }.map_err(io::Error::other)?;
     let restarts = RestartDir::new(o.out.join("restart"), c.solver.autosave().keep);
     let resumed = match resume {
         Some(asked) => Some(restart::resolve(asked, &restarts.dir).map_err(io::Error::other)?),
@@ -1600,7 +1718,7 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     let resuming = resumed.is_some();
     let precursor_on_gpu = std::cell::Cell::new(false);
     let setup = |gpu: bool| -> Result<TunnelCase, SetupError> {
-        let precursor = if resuming { None } else { TunnelCase::precursor_setup(mesh(tris.clone()), o, gpu)? };
+        let precursor = if resuming { None } else { TunnelCase::precursor_setup(part.clone().mesh(), o, gpu)? };
         match precursor {
             Some(mut pre) => {
                 println!("{}", pre.summary());
@@ -1612,9 +1730,9 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
                 }
                 println!("initialisation took {:.1} s", t0.elapsed().as_secs_f64());
                 precursor_on_gpu.set(gpu);
-                TunnelCase::build(mesh(tris.clone()), o, gpu, None, Some(pre))
+                TunnelCase::build(part.clone().mesh(), o, gpu, None, Some(pre))
             }
-            None => TunnelCase::build(mesh(tris.clone()), o, gpu, None, None),
+            None => TunnelCase::build(part.clone().mesh(), o, gpu, None, None),
         }
     };
     let mut case = with_cpu_fallback(want_gpu, forced, setup, |why| {
@@ -1623,9 +1741,13 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     })
     .map_err(io::Error::other)?;
     // the case holds the part now, and the triangles are not needed again
-    drop(tris);
+    let named = !part.groups.is_empty();
+    drop(part);
     case.set_surface_reports(specs);
-    if groups.is_some() {
+    for w in &case.warnings {
+        eprintln!("warning: {w}");
+    }
+    if named {
         for n in crate::case::surface_load_notes(&c.reports, Some(case.surface_names())) {
             eprintln!("warning: {n}");
         }
@@ -1726,9 +1848,10 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
         );
         // statistics and running averages take their values from every sample so far
         let series = c.reports.iter().any(|r| r.needs_history()).then(|| crate::reports::Series::new(&bound, &samples, &ctx));
-        for (i, r) in c.reports.iter().enumerate() {
+        for r in c.reports.iter() {
             let v = match &series {
-                Some(se) if r.needs_history() => se.at(i).last().copied().unwrap_or(f64::NAN),
+                // (by name: `bound` also has one for each surface of a report split by surface)
+                Some(se) if r.needs_history() => se.of(&r.name).and_then(|v| v.last().copied()).unwrap_or(f64::NAN),
                 _ => r.value(&s, &ctx),
             };
             csv += &format!(",{v:.6e}");
@@ -1794,13 +1917,13 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     );
     let mut reports = vec![];
     let series = crate::reports::Series::new(&bound, &samples, &ctx);
-    for (i, r) in c.reports.iter().enumerate() {
+    for r in c.reports.iter() {
         let u = if r.unit().is_empty() {
             String::new()
         } else {
             format!(" {}", r.unit())
         };
-        let all = series.at(i);
+        let Some(all) = series.of(&r.name) else { continue };
         let last = &all[samples.len() * 3 / 4..];
         let v = last.iter().sum::<f64>() / last.len().max(1) as f64;
         println!("  {}: {:.5e}{u}", r.name, v);
@@ -2226,6 +2349,62 @@ mod tests {
         quads.iter().flat_map(|q| [[v(q[0]), v(q[1]), v(q[2])], [v(q[0]), v(q[2]), v(q[3])]]).collect()
     }
 
+    /// A grid is turned down when it takes more memory than there is, with one that fits; the count
+    /// holds for a grid no number of cells can count.
+    #[test]
+    fn a_grid_too_large_for_the_memory_is_told_with_one_that_fits() {
+        let size = [1.0; 3];
+        let o = TunnelOpts { cells: 600, ..Default::default() };
+        let left = Left { ram: 8_000_000_000, all: 12_000_000_000 };
+        let takes = |cells: usize| memory_of(cells_in(layout(size, cells, None).0), &o);
+        let (fit, words) = memory_problem(size, &o, left).unwrap();
+        assert_eq!(fit, Fit::No);
+        let most: usize = words.split("up to ").nth(1).and_then(|w| w.split(' ').next()).unwrap().parse().unwrap();
+        assert!(takes(most) <= left.ram && takes(most + 1) > left.ram, "{words}");
+        assert_eq!(memory_problem(size, &TunnelOpts { cells: most, ..o.clone() }, left), None);
+        // a little more: only with the disk
+        assert_eq!(memory_problem(size, &TunnelOpts { cells: most + 1, ..o.clone() }, left).unwrap().0, Fit::Swap);
+        // refinement has the same cells across in far fewer
+        let refined = TunnelOpts { cells: 128, refinement: RefineOpts { mode: RefineMode::Fixed, levels: 3, ..Default::default() }, ..o.clone() };
+        assert!(takes(128) > left.all && memory_problem(size, &refined, left).is_none());
+        for cells in [1 << 40, usize::MAX] {
+            assert_eq!(memory_problem(size, &TunnelOpts { cells, ..o.clone() }, left).unwrap().0, Fit::No);
+        }
+        // a wire a hundred thousand times as long as it is thick
+        let (_, words) = memory_problem([1e5, 1.0, 1.0], &TunnelOpts { cells: 64, ..o }, left).unwrap();
+        assert!(words.contains("a shorter part or a smaller domain"), "{words}");
+    }
+
+    /// A box with one of its faces missing is the same body to the flow: the same solid cells, and
+    /// walls as far away, also over the missing face but for some at its rim.
+    #[test]
+    fn a_box_without_a_face_has_the_walls_of_the_whole_box() {
+        let whole = box_tris([-0.5; 3], [0.5; 3]);
+        for cells in [8, 9] {
+            let o = TunnelOpts { cells, speed: 10.0, ..Default::default() };
+            // whether each cell is solid and, along every link of it, how far the wall is
+            let walls = |tris: &[[crate::geometry::V3; 3]]| {
+                let mut c = TunnelCase::new(TriMesh::new(tris.to_vec()), &o, false).unwrap();
+                let s = &c.sim.levels().levels[0].solver;
+                let q: Vec<_> = s.bnd.iter().map(|&b| s.qs.get(b as usize).copied()).collect();
+                (s.flags.iter().map(|&f| crate::solver::is_solid(f)).collect::<Vec<_>>(), q)
+            };
+            let (solid, q) = walls(&whole);
+            for face in 0..6 {
+                let open: Vec<_> = whole.iter().enumerate().filter(|(t, _)| t / 2 != face).map(|(_, t)| *t).collect();
+                let (s, r) = walls(&open);
+                let other = s.iter().zip(&solid).filter(|(a, b)| a != b).count();
+                assert_eq!(other, 0, "{cells} cells across, face {face}: other solid cells");
+                let (mut links, mut off) = (0, 0);
+                for (a, b) in q.iter().zip(&r).zip(&solid).filter(|(_, solid)| !**solid).filter_map(|((a, b), _)| Some((a.as_ref()?, b.as_ref()?))) {
+                    links += a.iter().filter(|&&a| a != 0.5).count();
+                    off += a.iter().zip(b).filter(|(a, b)| (*a - *b).abs() > 0.05).count();
+                }
+                assert!(links > 800 && off * 25 < links, "{cells} cells across, face {face}: {off} of {links} walls are elsewhere");
+            }
+        }
+    }
+
     /// Over ground that takes no friction off it (what a rough ground is to the lattice
     /// solver), the wind arrives at a building 300 m from the inlet as it came in: the inlet's
     /// damping layer does not smear its shear, and the ground is the domain's z_min, with the
@@ -2613,5 +2792,40 @@ mod tests {
         let pre = TunnelCase::precursor_setup(TriMesh::new(stl::icosphere([0.0, 0.0, 2.0], 2.0, 2)), &o, false).unwrap().expect("a precursor");
         assert!(pre.u_lat < U_LAT, "{}", pre.u_lat);
         assert!(pre.tau >= PRECURSOR_MIN_TAU - 1e-6, "{}", pre.tau);
+    }
+
+    /// The reports after one that is split by surface keep their own values in the file of forces
+    /// and in what the run ends with, though the run also has a value for each of its surfaces.
+    #[test]
+    fn reports_after_one_split_by_surface_are_their_own() {
+        use crate::case::{Case, Report, ReportKind, SolverMethod};
+        let out = std::env::temp_dir().join(format!("fluidcraft-split-by-surface-{}", std::process::id()));
+        let part = crate::parts::Part {
+            name: "Crate".into(),
+            source: crate::parts::PartSource::Box { size: [1.0; 3] },
+            placement: Default::default(),
+            surface_ops: vec![],
+            feature_angle: crate::parts::auto_feature_angle(),
+        };
+        let mut c = Case::from_tunnel(TunnelOpts { parts: vec![part], cells: 8, flow_throughs: 0.05, out: out.clone(), ..Default::default() });
+        if let SolverMethod::Lbm { gpu, .. } = &mut c.solver.method {
+            *gpu = false;
+        }
+        let x = [1.0, 0.0, 0.0];
+        let split = Report { per_surface: true, ..Report::force("Drag by surface", x) };
+        let mean = ReportKind::Statistic { of: "Drag".into(), statistic: crate::reports::SampleStat::Mean, window: Default::default(), unit: "N".into() };
+        c.reports = [split, Report::force("Drag", x), Report::new("Mean drag", mean)].into_iter().collect();
+        assert!(c.breakdown_surfaces(c.reports.get(0).unwrap()).len() > 1, "{:?}", c.report_surfaces());
+        let r = run_from(&c, None).unwrap();
+        let v = |n: &str| r.reports.iter().find(|x| x.0 == n).unwrap().1;
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-5 * b.abs();
+        assert!(r.force[0] != 0.0 && close(v("Drag"), r.force[0]), "{:?} against a drag of {}", r.reports, r.force[0]);
+        // the statistic comes from every sample so far: at the first, the drag itself
+        let csv = fs::read_to_string(out.join("forces.csv")).unwrap();
+        let mut lines = csv.lines().map(|l| l.split(',').collect::<Vec<_>>());
+        let (head, first) = (lines.next().unwrap(), lines.next().unwrap());
+        let at = |n: &str| first[head.iter().position(|h| *h == n).unwrap()].parse::<f64>().unwrap();
+        assert!(close(at("Mean drag"), at("Drag")), "{head:?} {first:?}");
+        let _ = fs::remove_dir_all(&out);
     }
 }

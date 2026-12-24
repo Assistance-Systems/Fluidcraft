@@ -111,6 +111,35 @@ impl LduMatrix {
         }
     }
 
+    /// Make the rows whose coefficient is over `limit` times `own`, the one they have without their
+    /// sinks, count less where a solve measures its residual: the further over, the less. They are
+    /// scaled down whole, so the solution is the same. A sink ε/k where k has run out makes a
+    /// coefficient of 10¹⁶ times the others, and with a few of those the residual of all the other
+    /// rows is lost in [`LduMatrix::norm_factor`]: the solve finds itself done before it starts.
+    pub fn tame_rows(&mut self, m: &FvMesh, own: &[f64], limit: f64) {
+        let mut scale = vec![1.0; self.diag.len()];
+        let mut any = false;
+        for (s, (d, o)) in scale.iter_mut().zip(self.diag.iter().zip(own)) {
+            let over = d.abs() / (limit * o.abs());
+            if over > 1.0 && over.is_finite() {
+                *s = 1.0 / (over * over);
+                any = true;
+            }
+        }
+        if !any {
+            return;
+        }
+        let (owner, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        for f in 0..m.n_internal() {
+            self.upper[f] *= scale[owner[f]];
+            self.lower[f] *= scale[nb[f]];
+        }
+        for (c, s) in scale.iter().enumerate() {
+            self.diag[c] *= s;
+            self.source[c] *= s;
+        }
+    }
+
     /// Hold the cells marked in `frozen` at their current values `x` (overset fringe and hole
     /// cells, which get their values from elsewhere): their rows become `diag · φ = diag · x`,
     /// and in the other rows the coupling to a frozen cell moves to the source as a known value.
@@ -135,6 +164,48 @@ impl LduMatrix {
                 }
                 self.source[c] = self.diag[c] * x[c];
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft_mesh::block::BlockMesh;
+    use fluidcraft_mesh::PatchKind;
+
+    /// Six cells in a row, each coupled to its neighbours, and a sink of 10¹⁴ in the third.
+    #[test]
+    fn a_tamed_row_keeps_its_solution_and_no_longer_hides_the_others() {
+        let mesh = BlockMesh::new_2d(6, 1, [0.0, 0.0], [6.0, 1.0], 1.0);
+        let mesh = (0..4).fold(mesh, |b, side| b.side(side, &format!("side{side}"), PatchKind::Patch)).build().unwrap();
+        let m = FvMesh::new(mesh);
+        let mut a = LduMatrix::zeros(&m);
+        a.diag.fill(3.0);
+        a.upper.fill(-1.0);
+        a.lower.fill(-1.5);
+        let own = a.diag.clone();
+        a.diag[2] += 1e14;
+        let x = [1.0, 2.0, 1e-14, 4.0, 5.0, 6.0];
+        let mut b = vec![0.0; 6];
+        a.mul(&m, &x, &mut b);
+        a.source = b;
+        let before = a.clone();
+        let start = [1.0; 6];
+        assert!(a.norm_factor(&m, &start) > 1e14);
+
+        a.tame_rows(&m, &own, 1e3);
+        let norm = a.norm_factor(&m, &start);
+        assert!((a.diag[2] / (3e3 * 3e3 / 1e14) - 1.0).abs() < 1e-9 && norm < 1e2, "{} {norm}", a.diag[2]);
+        assert!(a.residual(&m, &x).iter().all(|r| r.abs() < 1e-14), "{:?}", a.residual(&m, &x));
+        for c in [0, 1, 3, 4, 5] {
+            assert_eq!((a.diag[c], a.source[c]), (before.diag[c], before.source[c]));
+        }
+        // nothing over the limit, and a row without a coefficient of its own: not a bit changes
+        for own in [own, vec![0.0; 6]] {
+            let mut again = before.clone();
+            again.tame_rows(&m, &own, 1e14);
+            assert_eq!((again.diag, again.upper, again.lower, again.source), (before.diag.clone(), before.upper.clone(), before.lower.clone(), before.source.clone()));
         }
     }
 }

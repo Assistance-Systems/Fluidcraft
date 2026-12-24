@@ -12,7 +12,7 @@ use fluidcraft::model::TemplateInputs;
 use fluidcraft_case::setup::SetupEdit;
 use fluidcraft::case::{Basis, Case, Edit, Kind, MeshKind, Monitor, MeshSpec, Report, RunKind, Scene, SolverMethod, StopCriterion, StopKind};
 use fluidcraft::solver::Collision;
-use fluidcraft::tunnel::{bytes_per_cell, level_cells, level_grids, InitMode, InitOpts, RefineOpts};
+use fluidcraft::tunnel::{level_cells, level_grids, memory_of, InitMode, InitOpts, RefineOpts};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// A failed command. `code` is one of `unknown_command`, `bad_params`, `state`, `io`.
+/// A failed command. `code` is one of `unknown_command`, `bad_params`, `state`, `io`, `internal` (a
+/// fault of FluidCraft itself).
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
     pub code: &'static str,
@@ -1122,8 +1123,27 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 /// (old id, new id) of renamed commands.
 const RENAMED: &[(&str, &str)] = &[("boundary.copy", "boundary.copy_conditions")];
 
-/// Run a command by id. `params` may be `null` for a command that takes none.
+/// Run a command by id. `params` may be `null` for a command that takes none. A fault of the program
+/// in it is its error (`internal`) and leaves the case as it was.
 pub fn execute(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiError> {
+    guarded(s, id, params, carry_out)
+}
+
+/// `run` command `id`, and put the case back when a fault ends it half-way.
+fn guarded(s: &mut Session, id: &str, params: Value, run: impl FnOnce(&mut Session, &str, Value) -> Result<Output, ApiError>) -> Result<Output, ApiError> {
+    let before = (s.case.clone(), s.case_path.clone(), s.part.clone());
+    let asked = find(id).filter(|c| crate::journal::journaled(c.id, c.read_only)).map(|c| (c.id, params.clone()));
+    crate::guard::caught(|| run(s, id, params)).unwrap_or_else(|e| {
+        (s.case, s.case_path, s.part) = before;
+        let message = format!("{e}. The command {id} was not carried out, and the case is as it was before it. Please report it (Help > Report a problem in FluidCraft Studio)");
+        if let Some((id, params)) = asked {
+            s.history.record(id, params, Some(message.clone()), None);
+        }
+        Err(ApiError { code: "internal", message })
+    })
+}
+
+fn carry_out(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiError> {
     let c = find(id).ok_or_else(|| {
         let near: Vec<_> = registry().iter().map(|c| c.id).filter(|c| c.split('.').next() == id.split('.').next()).collect();
         ApiError { code: "unknown_command", message: format!("no command `{id}`{}", if near.is_empty() { String::new() } else { format!("; did you mean one of {}", near.join(", ")) }) }
@@ -2000,7 +2020,7 @@ fn derived(s: &Session) -> Value {
         "levels": grids.len(),
         "finest_cell_size_m": grids.last().map(|g| g.dx),
         "cell_updates_per_step": updates,
-        "memory_gb": (cells * bytes_per_cell(o.collision, o.precision)) as f64 / 1e9,
+        "memory_gb": memory_of(cells, &o) as f64 / 1e9,
         "les": tau < 0.51,
         "les_note": if tau < 0.51 { "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on and results are indicative only" } else { "laminar and resolved" },
         "flow_through_time_s": dims[0] as f64 * dx / o.speed,
@@ -2885,7 +2905,8 @@ pub struct CaseSet {
     pub cells: Option<usize>,
     /// Shortcut: the LBM collision model (switches the solver to LBM).
     pub collision: Option<Collision>,
-    /// Shortcut: run the LBM solver on the GPU (falls back to the CPU when none is found).
+    /// Shortcut: run on the GPU or on the CPU. The case keeps its solver; the LBM solver falls back
+    /// to the CPU when no GPU is found.
     pub device: Option<Device>,
     /// Shortcut: the number of flow-throughs of the first flow-throughs stopping criterion
     /// (0.05 to 1000); one is added when the case has none.
@@ -2907,7 +2928,7 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
         return Err(bad("give fluid or nu/rho, not both"));
     }
     // the finite-volume solvers start from their physics' velocity, not from the tunnel's init
-    let lattice = matches!(s.case.solver.method, SolverMethod::Lbm { .. }) || p.collision.is_some() || p.device.is_some();
+    let lattice = matches!(s.case.solver.method, SolverMethod::Lbm { .. }) || p.collision.is_some();
     if !lattice && p.init.as_ref().is_some_and(|i| i.mode != InitMode::Freestream) {
         let physics = s.case.setup.regions.get(0).map_or("Fluid", |r| r.physics.as_str()).to_string();
         return Err(bad(format!(
@@ -2976,13 +2997,17 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     // what a run uses and names what did not follow (before a solver change, which brings the
     // setup in step itself and keeps no conflicts)
     let mut conflicts = s.case.sync_setup();
-    if p.collision.is_some() || p.device.is_some() {
+    if p.collision.is_some() || (p.device.is_some() && lattice) {
         let (c0, g0) = match s.case.solver.method {
             SolverMethod::Lbm { collision, gpu } => (collision, gpu),
             _ => (s.case.tunnel.collision, true),
         };
         let method = SolverMethod::Lbm { collision: p.collision.unwrap_or(c0), gpu: p.device.map(|d| d == Device::Gpu).unwrap_or(g0) };
         s.case.apply(Edit::SetSolver { method }).map_err(bad)?;
+    } else if let Some(d) = p.device {
+        // (a finite-volume solver has its device among its numerics)
+        use fluidcraft_case::numerics::RunDevice;
+        s.case.solver.numerics.set_device(Some(if d == Device::Gpu { RunDevice::Gpu } else { RunDevice::Cpu }));
     }
     if let Some(c) = p.cells {
         let name = s.case.solver.mesh.clone();
@@ -4095,19 +4120,24 @@ fn run_resume(s: &mut Session, p: RunResume) -> Result<Output, ApiError> {
     if s.refined_lattice() {
         return Err(state("this case runs on a refined lattice, and a refined lattice cannot be continued from a restart file yet (its runs save none, and a restart file of an earlier run is for another grid): start a new run (run.start), or switch refinement off"));
     }
-    let (file, step, time) = match p.file {
+    let (file, step, time, damaged) = match p.file {
         Some(f) => {
             let (info, _) = fluidcraft_case::restart::open(&f).map_err(|e| bad(format!("{}: {e}", f.display())))?;
-            (f, info.step, info.time)
+            (f, info.step, info.time, vec![])
         }
         None => {
-            let (_, info) = crate::session::latest_restart(&s.output_dir(), p.run).map_err(state)?;
-            (info.path, info.step, info.time)
+            let (_, info, damaged) = crate::session::latest_restart(&s.output_dir(), p.run).map_err(state)?;
+            (info.path, info.step, info.time, damaged)
         }
     };
     s.history_every = p.history_every_s;
     s.start_run_from(Some(file.clone())).map_err(state)?;
-    Ok(json!({"started": true, "continues_from": file, "step": step, "time": time, "results": s.run_dir, "warnings": issues(s), "next": "call run.status (with wait_s to wait) until state is finished, stopped or failed"}).into())
+    let mut o = json!({"started": true, "continues_from": file, "step": step, "time": time, "results": s.run_dir, "warnings": issues(s), "next": "call run.status (with wait_s to wait) until state is finished, stopped or failed"});
+    if !damaged.is_empty() {
+        // the run starts from an earlier step than its newest file
+        o["damaged_restart_files"] = json!(damaged);
+    }
+    Ok(o.into())
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -4900,15 +4930,19 @@ fn history_rows(s: &Session, samples: &[fluidcraft::tunnel::Sample], ctx: Option
     let factors: Vec<f64> = s.case.reports.iter().map(|r| r.shown_factor()).collect();
     let n = samples.len();
     let reports = s.case.reports_with_parameters();
-    let series = ctx.map(|c| fluidcraft::reports::Series::new(&reports, samples, c));
+    // by name: `reports` also has one for each surface of a report split by surface
+    let values: Option<Vec<_>> = ctx.map(|c| {
+        let series = fluidcraft::reports::Series::new(&reports, samples, c);
+        s.case.reports.iter().map(|r| series.of(&r.name).unwrap_or_default()).collect()
+    });
     let rows = samples
         .iter()
         .enumerate()
         .filter(|(i, _)| i % every == 0 || *i + 1 == n)
         .map(|(i, x)| {
             let mut row = vec![x.step as f64, x.time, x.force[0], x.force[1], x.force[2]];
-            if let Some(series) = &series {
-                row.extend(factors.iter().enumerate().map(|(k, f)| series.at(k)[i] / f));
+            if let Some(values) = &values {
+                row.extend(values.iter().zip(&factors).map(|(v, f)| v.get(i).map_or(f64::NAN, |v| v / f)));
             }
             row
         })
@@ -6334,4 +6368,32 @@ fn job_rerun(_: &mut Session, p: JobRerun) -> Result<Output, ApiError> {
 fn job_cancel(_: &mut Session, p: JobRef) -> Result<Output, ApiError> {
     let j = crate::jobs::cancel(&crate::jobs::jobs_dir(), &p.id).map_err(state)?;
     Ok(json!({"cancelled": j.id, "was": j.state}).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fault half-way through a command: the case is what it was, there is nothing to undo, and the
+    /// journal and the caller hear why. The next command works.
+    #[test]
+    fn a_fault_in_a_command_leaves_the_case_as_it_was() {
+        let mut s = Session::default();
+        execute(&mut s, "case.set", json!({"speed": 12.0})).unwrap();
+        let before = s.case.clone();
+        let e = guarded(&mut s, "case.set", json!({"speed": 15.0}), |s, _, _| {
+            s.case.tunnel.speed = 15.0;
+            panic!("half-way")
+        })
+        .unwrap_err();
+        assert_eq!(e.code, "internal");
+        assert!(e.message.starts_with("FluidCraft hit an internal error: half-way") && e.message.contains("case.set was not carried out"), "{}", e.message);
+        assert!(s.case == before);
+        let journal = execute(&mut s, "journal.get", json!({})).unwrap().json.to_string();
+        assert!(journal.contains("half-way"), "{journal}");
+        execute(&mut s, "case.undo", json!({})).unwrap();
+        assert_ne!(s.case.tunnel.speed, 12.0);
+        execute(&mut s, "case.set", json!({"speed": 15.0})).unwrap();
+        assert_eq!(s.case.tunnel.speed, 15.0);
+    }
 }

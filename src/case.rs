@@ -4240,8 +4240,12 @@ impl Case {
         }
         if let Some(v) = f.setup {
             c.setup = v;
-            // an inlet's profile file is written beside the case file: made absolute here
+            // an inlet's profile file is written beside the case file: made absolute here, as the
+            // files of the parts are
             if let Some(base) = base {
+                for p in &mut c.setup.parts.0 {
+                    from_folder(base, &mut p.file);
+                }
                 for b in c.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()) {
                     if let Some(p) = &mut b.profile {
                         p.resolve(base);
@@ -4377,13 +4381,15 @@ impl Case {
         toml::to_string(&f).map_err(io::Error::other)
     }
 
+    /// Write the case to `path`. The file there is replaced only once the whole new one is on the
+    /// disk, so a save that fails (a full disk, a network folder that went away) leaves it as it was.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let given = path.parent().unwrap_or(Path::new(""));
         let base = if given.as_os_str().is_empty() { Path::new(".") } else { given };
         // the paths under the case file's folder are written relative to it, as `load` takes them from it,
         // so the folder can be moved or copied
         let absolute = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
-        fs::write(path, self.to_toml_in(&[absolute.as_path(), given])?)?;
+        fluidcraft_case::restart::write_atomic(path, self.to_toml_in(&[absolute.as_path(), given])?.as_bytes())?;
         // the file tables' copies go beside the case file, so the case stays portable
         for t in self.tables.iter().filter(|t| t.extract.is_none() && !t.rows.is_empty()) {
             t.write_copy(base)?;
@@ -4906,9 +4912,9 @@ struct CaseFile {
 impl CaseFile {
     /// The paths [`Case::load`] takes from the case file's folder (`folders`, [`into_folder`]), written relative to
     /// it when they lie inside it, the reverse of what `load` does, path for path: the tunnel's STL, output folder
-    /// and parts, the mesh files, the STL files of derived parts, the 3D models of field scenes, the mode files of
-    /// FSI structures and the inlet profiles' files. The file tables' copies are relative to the folder already. A
-    /// path outside the folder stays as it is. Keep this in step with `load`.
+    /// and parts, the mesh files, the STL files of derived parts, the 3D models of field scenes, the files of the
+    /// set-up's parts, the mode files of FSI structures and the inlet profiles' files. The file tables' copies are
+    /// relative to the folder already. A path outside the folder stays as it is. Keep this in step with `load`.
     fn relative_to(&mut self, folders: &[&Path]) {
         into_folder(folders,&mut self.tunnel.stl);
         into_folder(folders,&mut self.tunnel.out);
@@ -4937,6 +4943,9 @@ impl CaseFile {
             }
         }
         if let Some(setup) = &mut self.setup {
+            for p in &mut setup.parts.0 {
+                into_folder(folders, &mut p.file);
+            }
             for p in setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).filter_map(|b| b.profile.as_mut()) {
                 into_folder(folders, &mut p.file);
             }

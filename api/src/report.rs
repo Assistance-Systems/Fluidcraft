@@ -7,7 +7,7 @@
 //! FluidCraft computed it (grid, cell size, time step, Reynolds number, LES switch).
 
 use fluidcraft::case::{Case, Logic, RefArea, ReportContext, ReportKind, SolverMethod, XAxis};
-use fluidcraft::tunnel::{bytes_per_cell, collision_name, lattice_speed, layout, InitMode, Sample, TunnelOpts, U_LAT};
+use fluidcraft::tunnel::{bytes_per_cell, cells_in, collision_name, lattice_speed, layout, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
 use fluidcraft_case::results::PanelRecord;
 use fluidcraft_motion::panels::{Panel, PanelHistory};
 use fluidcraft_report::sections::PanelSection;
@@ -169,9 +169,9 @@ impl StoredRun {
         self.case
             .reports
             .iter()
-            .enumerate()
-            .filter_map(|(i, rep)| {
-                let y = series.at(i);
+            .filter_map(|rep| {
+                // (by name: `reports` also has one for each surface of a report split by surface)
+                let y = series.of(&rep.name)?;
                 GoalStats::of(&t, &y, ConvergenceRule::default()).mean.map(|m| (rep.name.clone(), m))
             })
             .collect()
@@ -251,7 +251,7 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     let size = size.map(|x| x * o.scale);
     let l = size[1].max(size[2]);
     let (dims, dx) = layout(size, o.cells, o.domain.as_ref());
-    let cells: usize = dims.iter().product();
+    let cells = cells_in(dims);
     let re = o.speed * l / o.nu;
     let u_lat = lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
@@ -296,7 +296,7 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     v.push(Setting::new(
         mesh,
         if nb { "Minne" } else { "Memory" },
-        num((cells * bytes_per_cell(o.collision, o.precision)) as f64 / 1e9),
+        num(memory_of(cells, &o) as f64 / 1e9),
         "GB",
         source::auto(
             "lbm.memory",
@@ -539,10 +539,12 @@ pub fn build(i: Inputs) -> Report {
             let tt: Vec<f64> = r.samples.iter().map(|s| s.time).collect();
             let reports = c.reports_with_parameters();
             let series = fluidcraft::reports::Series::new(&reports, r.samples, &ctx);
-            for (i, rep) in c.reports.iter().enumerate() {
+            for rep in c.reports.iter() {
+                // (by name: `reports` also has one for each surface of a report split by surface)
+                let Some(own) = series.of(&rep.name) else { continue };
                 // in the report's display unit (the convergence light is relative)
                 let f = rep.shown_factor();
-                let y: Vec<f64> = series.at(i).iter().map(|v| v / f).collect();
+                let y: Vec<f64> = own.iter().map(|v| v / f).collect();
                 goals.push(Goal { name: rep.name.clone(), unit: rep.shown_unit(), definition: definition(rep, nb), stats: GoalStats::of(&tt, &y, rule), transient: false });
             }
             // the plots as Studio and plot.render draw them: their style, a second axis for a
@@ -696,10 +698,8 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
         let reports = c.reports_with_parameters();
         let series = fluidcraft::reports::Series::new(&reports, r.samples, &ctx);
         let mut all = vec![];
-        for (i, rep) in c.reports.iter().enumerate() {
-            if matches!(&rep.kind, ReportKind::System { quantity } if *quantity == q) {
-                all.extend(series.at(i).iter().copied().filter(|v| v.is_finite()));
-            }
+        for rep in c.reports.iter().filter(|r| matches!(&r.kind, ReportKind::System { quantity } if *quantity == q)) {
+            all.extend(series.of(&rep.name).iter().flat_map(|v| v.iter().copied()).filter(|v| v.is_finite()));
         }
         all
     };
