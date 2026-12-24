@@ -285,6 +285,7 @@ impl Job {
         s.case.save(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         s.case_path = Some(file);
         s.remake_part()?;
+        let _mesh = OwnMesh::of(&s);
         s.start_run()?;
         let r = s.run.as_ref().ok_or("the run did not start")?;
         r.request(RunRequest::MeasureWind(Arc::new(self.plan.points(from))));
@@ -313,6 +314,25 @@ impl Job {
         let text = serde_json::to_string(&m).map_err(|e| e.to_string())?;
         std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
         Ok(true)
+    }
+}
+
+/// The mesh of one direction, let go of when that has been run: nobody asks for it again, and those of a whole study would
+/// fill the memory. One that was there before the run stays.
+struct OwnMesh(Option<String>);
+
+impl OwnMesh {
+    fn of(s: &Session) -> OwnMesh {
+        let r = crate::mesh::recipe(&s.case, &s.case.solver.mesh, s.part_box());
+        OwnMesh(r.ok().map(|r| r.inputs().hash()).filter(|h| crate::mesh::recall(h).is_none()))
+    }
+}
+
+impl Drop for OwnMesh {
+    fn drop(&mut self) {
+        if let Some(hash) = &self.0 {
+            crate::mesh::forget(hash);
+        }
     }
 }
 

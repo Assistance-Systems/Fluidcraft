@@ -678,6 +678,11 @@ pub fn recall(hash: &str) -> Option<Arc<Made>> {
     s.iter().rev().find(|m| m.hash == hash).cloned()
 }
 
+/// Let go of a mesh in memory that nobody will ask for again.
+pub(crate) fn forget(hash: &str) {
+    store().lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m.hash != hash);
+}
+
 /// The folder a case file keeps its generated meshes in: `<case name>.meshes` beside it.
 pub fn mesh_dir(case_file: &Path) -> PathBuf {
     let name = case_file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

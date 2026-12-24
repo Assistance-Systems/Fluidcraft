@@ -206,6 +206,11 @@ fn the_finite_volumes_measure_the_wind_too() {
     run(&mut again, "case.open", json!({"path": file}));
     let r = run(&mut again, "wind_comfort.status", json!({}));
     assert_eq!(r["done"].as_array().map(|d| d.iter().map(|d| d["from"].clone()).collect::<Vec<_>>()), Some(vec![json!(225.0)]), "{r}");
+    // the mesh the wind from there was run on is not kept: those of all directions would fill the memory
+    let mut turned = Session::default();
+    run(&mut turned, "case.open", json!({"path": dir.join("out/wind_comfort/from_225.fluidcraft.toml")}));
+    let r = run(&mut turned, "mesh.status", json!({}));
+    assert!(r["in_memory"].is_null(), "{r}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
