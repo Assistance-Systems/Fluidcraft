@@ -132,10 +132,9 @@ fn the_tunnel_of_the_next_steps_has_the_buildings_on_its_ground() {
     assert_eq!(faces.wind[0][0].map(|w| w.roughness_length), Some(0.5), "the inlet's wind");
     assert_eq!(faces.free_wind, faces.wind[0][0]);
     assert!(s.case.issues().iter().all(|i| !i.message.contains("wind")), "{:?}", s.case.issues());
-    let (tris, solids) = fluidcraft::tunnel::read_part_solids(&o).unwrap();
-    assert!(!solids.is_empty());
-    let mesh = fluidcraft::geometry::TriMesh::new(tris).with_solids(&solids);
-    let lattice = fluidcraft::tunnel::lattice_mesh(mesh, &o).unwrap();
+    let part = fluidcraft::tunnel::read_part_whole(&o).unwrap();
+    assert!(!part.solids.is_empty());
+    let lattice = fluidcraft::tunnel::lattice_mesh(part.mesh(), &o).unwrap();
     use fluidcraft::meshview::MeshDisplay;
     let cells: usize = lattice.counts().iter().sum();
     assert!(cells > 50_000, "{cells} cells");
@@ -186,7 +185,8 @@ fn refinement_of_buildings_on_the_ground_is_refused() {
         let why = |i: &Value| i["message"].as_str().is_some_and(|m| m.contains("refinement cannot hold the part") && m.contains("below"));
         assert!(r["issues"].as_array().is_some_and(|l| l.iter().any(why)), "{r}");
     }
-    ok(&mut s, "case.set", json!({"refinement": {"mode": "off"}}));
+    // fewer cells too: 96 across a grid without levels are 49 million in all, which take 11 GB
+    ok(&mut s, "case.set", json!({"cells": 40, "refinement": {"mode": "off"}}));
     let r = ok(&mut s, "run.preflight", json!({}));
     assert_eq!(r["can_run"], true, "{r}");
 }

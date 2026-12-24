@@ -1096,11 +1096,20 @@ impl Solver for FreeSurfaceRun {
             Some(r) => r,
             None => self.solver.step(self.dt.value),
         };
-        if !r.max_speed.is_finite() {
+        let no_temperature = self.solver.heat.as_ref().and_then(|h| h.t.cells.iter().position(|t| !t.is_finite()));
+        // (on the graphics card the largest speed can miss a cell without a number; the sum over the fluxes cannot)
+        let diverged = if !(r.max_speed.is_finite() && r.continuity.is_finite()) {
+            Some("the velocity became infinite (the run diverged)".to_string())
+        } else if r.max_speed >= crate::RUNAWAY {
+            Some(format!("the run diverged: the speed reached {:.1e} m/s", r.max_speed))
+        } else {
+            no_temperature.map(|_| "the temperature diverged".to_string())
+        };
+        if let Some(message) = diverged {
             let s = &self.solver;
-            let bad = (0..s.m.n_cells()).find(|&c| !(0..3).all(|i| s.u[i].cells[c].is_finite()));
+            let bad = (0..s.m.n_cells()).find(|&c| !crate::sane([0, 1, 2].map(|i| s.u[i].cells[c]))).or(no_temperature);
             let mut e = SolverError {
-                message: "the velocity became infinite (the run diverged)".into(),
+                message,
                 node: Some(NodePath::from("solver/time step")),
                 cell: bad.map(|c| (0, c)),
                 position: bad.map(|c| s.m.mesh.cell_centres()[c]),

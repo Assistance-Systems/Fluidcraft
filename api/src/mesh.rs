@@ -1016,7 +1016,7 @@ fn lattice_cells(case: &Case, cells: usize, part_box: Option<PartBox>) -> Option
         Ok(g) => Some(fluidcraft::tunnel::level_cells(&g).0),
         Err(_) => {
             let (d, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref());
-            Some(d.iter().product())
+            Some(fluidcraft::tunnel::cells_in(d))
         }
     }
 }

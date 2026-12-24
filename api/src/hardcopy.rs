@@ -164,9 +164,8 @@ impl Pictures {
     fn record(&mut self, d: Done, w: &mut RunWriter, sink: &dyn Fn(RunEvent)) {
         self.pending = self.pending.saturating_sub(1);
         for p in d.pictures {
-            if let Err(e) = w.add_picture(&p.scene, p.step, p.time, p.file) {
-                sink(RunEvent::Note(format!("pictures: listing them in the run's manifest failed: {e}")));
-            }
+            let r = w.add_picture(&p.scene, p.step, p.time, p.file);
+            crate::run::written(w, "the list of the run's pictures", r, sink);
         }
         for n in d.notes {
             if !self.told.contains(&n) {
@@ -183,7 +182,13 @@ fn spawn(case: Arc<Case>, dir: PathBuf) -> (Sender<Job>, Receiver<Done>) {
     let (done, rx) = channel::<Done>();
     let _ = std::thread::Builder::new().name("scene pictures".into()).spawn(move || {
         // the case's parts and derived parts are read once, when the first picture is due
-        let look = Look::of(&case);
+        let look = match crate::guard::caught(|| Look::of(&case)) {
+            Ok(l) => l,
+            Err(e) => {
+                let _ = done.send(Done { pictures: vec![], notes: vec![format!("no pictures of this run: {e}")] });
+                return;
+            }
+        };
         for job in jobs {
             if done.send(draw(&look, &dir, job)).is_err() {
                 break;
@@ -199,14 +204,17 @@ fn draw(look: &Look, dir: &Path, job: Job) -> Done {
     let (step, time) = (job.set.step, job.set.time);
     for (name, scene, h) in job.scenes {
         // a drawing that fails (a fault in the drawing code) costs that picture, not the others
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let made = crate::guard::caught(|| {
             let d = crate::scenes::drawing(&scene, &job.set, &look.functions, &look.geometry, &look.parts, &look.meshes);
             let im = crate::scenes::picture(&name, &scene, &job.set, &d, h.width.clamp(64, 4096), h.height.clamp(64, 4096));
             (im.to_png(), d.notes)
-        }));
-        let Ok((png, notes)) = made else {
-            out.notes.push(format!("pictures of \"{name}\": drawing step {step} failed"));
-            continue;
+        });
+        let (png, notes) = match made {
+            Ok(m) => m,
+            Err(e) => {
+                out.notes.push(format!("pictures of \"{name}\": drawing step {step} failed. {e}"));
+                continue;
+            }
         };
         out.notes.extend(notes.into_iter().map(|n| format!("pictures of \"{name}\": {n}")));
         let file = format!("pictures/{}/{step:06}.png", folder(&name));

@@ -135,7 +135,7 @@ fn main() -> eframe::Result {
         eprintln!("{NO_DISPLAY}");
         std::process::exit(1);
     }
-    bugreport::install_panic_hook();
+    let _whole = bugreport::install_panic_hook();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../site/assets/app.png")).expect("invalid embedded Studio icon");
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

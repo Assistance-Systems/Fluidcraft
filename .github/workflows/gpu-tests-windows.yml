@@ -1,0 +1,112 @@
+name: GPU tests for Windows
+
+# Builds the tests that need a graphics card as Windows programs and code-signs them, so that they
+# run on a workstation where Smart App Control stops unsigned programs (validation/README.md).
+# It runs no test and publishes nothing: the programs are the run's artifact. Runs only when
+# started by hand, on main (the signing accepts no other branch: packaging/README.md, "Code signing").
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit to build, on main (empty: the newest)"
+        type: string
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # The tests hold the path of the source they were built from and read reference data there.
+      # A fixed path lets the workstation keep the same commit in the same place.
+      - name: Get the commit
+        shell: bash
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          SHA=$(git rev-parse --verify --end-of-options "${COMMIT:-HEAD}^{commit}")
+          git merge-base --is-ancestor "$SHA" origin/main || { echo "::error::$SHA is not on main"; exit 1; }
+          git worktree add --detach C:/fluidcraft-gpu-tests "$SHA"
+          mkdir -p tests
+          echo "$SHA" > tests/COMMIT.txt
+      - name: Build
+        shell: bash
+        run: |
+          OUT="$PWD/tests"
+          cd C:/fluidcraft-gpu-tests
+          FV=$(ls fv/tests/gpu*.rs | sed 's|.*/|--test |; s|\.rs$||')
+          collect() { # <folder>: copies the programs cargo names on stdout
+            mkdir -p "$OUT/$1"
+            sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | sed 's|\\\\|/|g' | while read -r exe; do cp "$exe" "$OUT/$1/"; done
+          }
+          JSON=--message-format=json-render-diagnostics
+          # $FV unquoted on purpose: one argument per word
+          cargo test --release --no-run -p fluidcraft-fv --features gpu $FV $JSON | collect fv
+          cargo test --release --no-run -p fluidcraft --features gpu --test refine --test surface_loads --test precision --test moments $JSON | collect lbm
+          cargo test --release --no-run -p fluidcraft-api --test fv_gpu_run --test live_pictures --test probes $JSON | collect api
+          cargo build --release -p fluidcraft --features gpu --bin fluidcraft
+          cp target/release/fluidcraft.exe "$OUT/"
+          find "$OUT" -name '*.exe' | sort
+          for d in fv lbm api; do ls "$OUT/$d"/*.exe > /dev/null; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-tests-unsigned
+          path: tests/
+          retention-days: 1
+
+  # on its own, like in release.yml: the build does not get the permission to sign in to Azure
+  sign:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpu-tests-unsigned
+          path: tests
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the test programs
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT || vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT || vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE || vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\tests
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: FluidCraft GPU tests
+          description-url: https://fluidcraft.io
+      - name: Check that every program is signed
+        shell: pwsh
+        run: |
+          $exe = @(Get-ChildItem -Path tests -Recurse -Filter *.exe)
+          $bad = 0
+          $exe | ForEach-Object {
+            $sig = Get-AuthenticodeSignature -FilePath $_.FullName
+            "{0,-10} {1}" -f $sig.Status, $_.Name
+            if ($sig.Status -ne 'Valid') { $bad++ }
+          }
+          if ($exe.Count -eq 0 -or $bad -gt 0) { throw "$bad of $($exe.Count) program(s) are not validly signed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpu-tests-windows-x64
+          path: tests/
+          retention-days: 14

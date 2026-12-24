@@ -56,6 +56,7 @@ pub mod stress;
 pub mod wall;
 
 use crate::field::ScalarField;
+use crate::matrix::LduMatrix;
 use crate::ops::{self, Convection, TimeScheme};
 use crate::solve::{self, Controls};
 use crate::{FvMesh, V3};
@@ -63,7 +64,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 pub use sst::KOmegaSst;
-pub use wall::{wall_distance, Spalding, WallFace, WallLaw, WallState, WallTreatment, WallValues};
+pub use wall::{wall_distance, Spalding, WallFace, WallLaw, WallState, WallTreatment, WallValues, NO_WALL};
 
 /// β* = C_μ of the k-ω family.
 pub const BETA_STAR: f64 = 0.09;
@@ -815,6 +816,45 @@ pub fn with_transport_controls<R>(c: Controls, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// The most a loss made implicit ([`implicit_losses`]) adds to a cell's coefficient, in times the
+/// coefficient that convection and diffusion give it.
+pub(crate) const LOSS_LIMIT: f64 = 1e3;
+
+/// Linearise in the cell value what the explicit part of a scheme takes out of a cell beyond what
+/// it puts in (Patankar's rule for negative sources): `a` is the matrix of the scheme, `plain` the
+/// one of the same equation without an explicit part, `phi` the field.
+///
+/// The loss over the value grows without bound where a cell empties: a k of 10⁻¹⁶ made it 10¹⁶. A
+/// solve measures its residual against the coefficients times the mean value, so a few such cells
+/// took it below the tolerance and the equation was left unsolved, in every cell and without a
+/// word: on the automated mesh of a car k stood still in 218 of 300 iterations and ω in 246, and
+/// the drag came out 5 % too low. Held to [`LOSS_LIMIT`] the row stays of the size of the others,
+/// the value stays positive, and where the limit acts the cell keeps about a thousandth of what
+/// flows into it.
+pub(super) fn implicit_losses(a: &mut LduMatrix, plain: &LduMatrix, phi: &[f64]) {
+    for c in 0..phi.len() {
+        let loss = plain.source[c] - a.source[c];
+        if loss > 0.0 && phi[c] > 0.0 {
+            a.source[c] += loss;
+            a.diag[c] += (loss / phi[c]).min(LOSS_LIMIT * a.diag[c].abs());
+        }
+    }
+}
+
+/// How many times the coefficient that convection, diffusion and the time step give it a row of a
+/// turbulence equation may have before it counts less in the solve ([`LduMatrix::tame_rows`]). The
+/// models' own sinks can run away: ε/k has no bound where k runs out, as it does in the free stream
+/// of the elliptic-blending model. With [`LOSS_LIMIT`] alone k was 0 in half the cells round a car,
+/// its equation was left unsolved in the others, and the drag came out 11 % too low. In the layer
+/// next to a wall the sinks of the k-ε models reach 10⁴ times the rest, which is as it should be.
+pub(crate) const ROW_LIMIT: f64 = 1e5;
+
+/// Add the time derivative `ddt` to the matrix `a` and to `own`, the coefficients without the sinks.
+pub(super) fn add_ddt(a: &mut LduMatrix, own: &mut [f64], ddt: &LduMatrix) {
+    a.add(ddt);
+    own.iter_mut().zip(&ddt.diag).for_each(|(o, d)| *o += d);
+}
+
 /// Assemble and solve one transport equation of a turbulence quantity,
 ///
 ///   ∂φ/∂t + ∇·(F φ) − ∇·(Γ ∇φ) = S_u − S_p φ,
@@ -855,21 +895,17 @@ pub fn solve_transport(
     // the solution positive and gives the same correction once converged.
     let mut plain = ops::convection(m, flow.flux, phi, Convection::Upwind, None);
     plain.add(&ops::laplacian(m, gamma_f, phi, None));
-    for c in 0..m.n_cells() {
-        let loss = plain.source[c] - a.source[c];
-        if loss > 0.0 && phi.cells[c] > 0.0 {
-            a.source[c] += loss;
-            a.diag[c] += loss / phi.cells[c];
-        }
-    }
+    let mut own = a.diag.clone();
+    implicit_losses(&mut a, &plain, &phi.cells);
     if let Some((dt, sch)) = flow.time {
-        a.add(&ops::ddt_moving(m, phi, dt, sch, 1.0, flow.old_volumes.0, flow.old_volumes.1));
+        add_ddt(&mut a, &mut own, &ops::ddt_moving(m, phi, dt, sch, 1.0, flow.old_volumes.0, flow.old_volumes.1));
     }
     for c in 0..m.n_cells() {
         a.source[c] += vol[c] * su[c];
         a.diag[c] += vol[c] * sp[c];
     }
     a.relax(m, &phi.cells, alpha);
+    a.tame_rows(m, &own, ROW_LIMIT);
     if let Some(fr) = fixed {
         a.freeze(m, fr, &phi.cells);
     }
@@ -917,6 +953,11 @@ mod tests {
         su: &[f64],
         fixed: Option<&[bool]>,
     ) {
+        solve_with_sink(m, flux, phi, grad, gamma, su, &vec![0.0; m.n_cells()], fixed);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_with_sink(m: &FvMesh, flux: &[f64], phi: &mut ScalarField, grad: &[V3], gamma: f64, su: &[f64], sp: &[f64], fixed: Option<&[bool]>) {
         let n = m.n_cells();
         let vel = [1.0, 0.0, 0.0].map(|v| ScalarField::uniform(m, "u", v, Bc::Fixed));
         let grad_u = vec![vec![[0.0; 3]; n]; 3];
@@ -937,7 +978,7 @@ mod tests {
             curvature: None,
         };
         let gamma_f = vec![gamma; m.mesh.n_faces()];
-        solve_transport(&flow, phi, grad, &gamma_f, su, &vec![0.0; n], 0.7, fixed, 1e-30);
+        solve_transport(&flow, phi, grad, &gamma_f, su, sp, 0.7, fixed, 1e-30);
     }
 
     /// Every model reports one residual per transported variable, under the name the case's
@@ -990,6 +1031,77 @@ mod tests {
         for c in 0..14 {
             assert!((phi.cells[c] - 1.0).abs() < 1e-9, "cell {c}: {}", phi.cells[c]);
         }
+    }
+
+    /// A cell that the correction has emptied (the one before the block of the test above) does
+    /// not hide from the solve what the others lack: a new value at the inlet reaches them.
+    #[test]
+    fn an_emptied_cell_does_not_stop_the_others_from_being_solved() {
+        let (m, flux, mut phi) = row(20);
+        let n = m.n_cells();
+        let frozen: Vec<bool> = (0..n).map(|c| c >= 15).collect();
+        phi.cells[15..].fill(1e6);
+        let su = vec![0.0; n];
+        let run = |phi: &mut ScalarField| {
+            for _ in 0..100 {
+                let mut grad = vec![[0.0; 3]; n];
+                grad[14][0] = phi.cells[15] - phi.cells[14];
+                solve(&m, &flux, phi, &grad, 0.0, &su, Some(&frozen));
+            }
+        };
+        run(&mut phi);
+        assert!(phi.cells[14] < 0.01, "the cell before the block holds {}", phi.cells[14]);
+        let inlet = m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap();
+        for f in inlet.faces() {
+            phi.boundary[f - m.n_internal()] = 2.0;
+        }
+        run(&mut phi);
+        // (to the tolerance, 10⁻¹⁴ of the coefficients times a mean value of 2.5 · 10⁵)
+        for c in 0..14 {
+            assert!((phi.cells[c] - 2.0).abs() < 1e-4, "cell {c}: {}", phi.cells[c]);
+        }
+    }
+
+    /// The same with a sink that has run away (ε/k where k has run out): the cells upstream of it
+    /// follow the inlet, and the cells it empties stay empty.
+    #[test]
+    fn a_runaway_sink_does_not_stop_the_others_from_being_solved() {
+        let (m, flux, mut phi) = row(20);
+        let n = m.n_cells();
+        let (grad, su) = (vec![[0.0; 3]; n], vec![0.0; n]);
+        let sp: Vec<f64> = (0..n).map(|c| if c < 15 { 0.0 } else { 1e16 }).collect();
+        let run = |phi: &mut ScalarField| {
+            for _ in 0..100 {
+                solve_with_sink(&m, &flux, phi, &grad, 0.0, &su, &sp, None);
+            }
+        };
+        run(&mut phi);
+        let inlet = m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap();
+        for f in inlet.faces() {
+            phi.boundary[f - m.n_internal()] = 2.0;
+        }
+        run(&mut phi);
+        for c in 0..15 {
+            assert!((phi.cells[c] - 2.0).abs() < 1e-9, "cell {c}: {}", phi.cells[c]);
+        }
+        assert!(phi.cells[15..].iter().all(|v| *v < 1e-15), "{:?}", &phi.cells[15..]);
+    }
+
+    /// A loss goes to the coefficient over the cell's value, bit for bit, up to the limit: a cell
+    /// with next to nothing left gets [`LOSS_LIMIT`] times its own coefficient. What is no loss,
+    /// and a cell without a positive value, stay as they are.
+    #[test]
+    fn an_implicit_loss_adds_at_most_the_limit_to_the_coefficient() {
+        let (m, _, _) = row(7);
+        let phi = [2.0, 0.3, 1e-16, 5e-324, 2.0, 0.0, -1.0];
+        let loss = [3.0, 0.7, 3.0, 1.0, -3.0, 3.0, 3.0];
+        let (mut a, mut plain) = (LduMatrix::zeros(&m), LduMatrix::zeros(&m));
+        a.diag.fill(0.5);
+        plain.source.copy_from_slice(&loss);
+        implicit_losses(&mut a, &plain, &phi);
+        let limit = 0.5 + 0.5 * LOSS_LIMIT;
+        assert_eq!(a.diag, [0.5 + 3.0 / 2.0, 0.5 + 0.7 / 0.3, limit, limit, 0.5, 0.5, 0.5]);
+        assert_eq!(a.source, [3.0, 0.7, 3.0, 1.0, 0.0, 0.0, 0.0]);
     }
 
     /// Where the correction is a net loss it is implicit in the cell value, so a converged

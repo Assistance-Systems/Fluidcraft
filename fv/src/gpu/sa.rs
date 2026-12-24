@@ -54,7 +54,7 @@ use crate::ops::{Convection, TimeScheme};
 use crate::simple::Simple;
 use crate::solve::{Controls, SolveInfo};
 use crate::turbulence::sa::SpalartAllmaras;
-use crate::turbulence::{Turbulence, WallTreatment};
+use crate::turbulence::{Turbulence, WallTreatment, ROW_LIMIT};
 
 /// Spalart–Allmaras on the device: the field ν̃, the wall state and the plans of one update.
 pub struct GpuSa {
@@ -74,6 +74,8 @@ pub struct GpuSa {
     pub wall_u_t: GpuArray,
     /// 1 on the faces of wall patches, 0 on the others (one number per boundary face).
     pub wall_mask: GpuArray,
+    /// 1 on the wall faces that say what the turbulence of their cell is ([`WallFace::governs`](crate::turbulence::WallFace::governs)), 0 on the others.
+    governs: GpuArray,
     /// The controls of the linear solve of ν̃ (the CPU's: a tenth of the initial residual, at most 200 iterations).
     pub controls: Controls,
     /// The initial residual of the last ν̃ solve.
@@ -128,6 +130,7 @@ impl GpuSa {
         let w2 = dev.cell_scalar("vorticity-squared")?;
         let boundary = |label: &str| GpuArray::new(&ctx, prec, label, nb, 1);
         let wall_mask = boundary("wall-mask")?;
+        let governs = boundary("wall-governs")?;
         let wall_u_tau = boundary("wall-u-tau")?;
         let wall_y_plus = boundary("wall-y-plus")?;
         let wall_nu = boundary("wall-nu")?;
@@ -137,6 +140,9 @@ impl GpuSa {
         let grad_nt = dev.cell_vector("grad-nu-tilde")?;
         let matrix = dev.matrix()?;
         let plain = dev.cell_scalar("plain-source")?;
+        // the coefficients of the equation being made without its sinks, and what its rows are scaled by (`tame_rows`)
+        let own = dev.cell_scalar("own-coefficients")?;
+        let share = dev.cell_scalar("row-shares")?;
         let gamma = dev.face_scalar("gamma-nu-tilde")?;
         let held = dev.cell_scalar("held-cells")?;
         let wdu = GpuArray::new(&ctx, prec, "wall-velocity-difference", nb, 3)?;
@@ -151,6 +157,7 @@ impl GpuSa {
             wall_nu,
             wall_u_t,
             wall_mask,
+            governs,
             controls: crate::turbulence::TRANSPORT_CONTROLS,
             residual: 0.0,
             solve: None,
@@ -216,7 +223,7 @@ impl GpuSa {
             if held_cells {
                 step(
                     plan,
-                    dev.op("k_sa_nw_cell", &[Cst, Cfc, Sf, Dlt], &[(Ia, &tb.wall_mask.buf), (Ib, &tb.wall_u_tau.buf), (Oa, &held.buf), (Ob, &tb.nu_tilde.cells.buf)], &[], &[], n),
+                    dev.op("k_sa_nw_cell", &[Cst, Cfc, Sf, Dlt], &[(Ia, &tb.governs.buf), (Ib, &tb.wall_u_tau.buf), (Oa, &held.buf), (Ob, &tb.nu_tilde.cells.buf)], &[], &[], n),
                 )?;
             }
             // 4. the gradient of ν̃ (boundary values from it), the face diffusivity
@@ -231,9 +238,12 @@ impl GpuSa {
             dev.convection(plan, &tb.matrix, flux, &tb.nu_tilde, scheme, Some(&tb.grad_nu_tilde))?;
             dev.laplacian(plan, &tb.matrix, &gamma, &tb.nu_tilde, Some(&tb.grad_nu_tilde))?;
             dev.plain_boundary_source(plan, &plain, flux, &gamma, &tb.nu_tilde)?;
-            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.nu_tilde.cells.buf), (Oa, &tb.matrix.source.buf), (Ob, &tb.matrix.diag.buf)], &[], &[], n))?;
+            step(
+                plan,
+                dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.nu_tilde.cells.buf), (Oa, &tb.matrix.source.buf), (Ob, &tb.matrix.diag.buf), (Oc, &own.buf)], &[], &[], n),
+            )?;
             if transient {
-                tb.ddt = Some(dev.ddt(plan, &tb.matrix, &tb.nu_tilde)?);
+                tb.ddt = Some(dev.ddt_own(plan, &tb.matrix, &tb.nu_tilde, &own)?);
             }
             let op = dev.op(
                 "k_sa_src",
@@ -246,6 +256,7 @@ impl GpuSa {
             nu_ops.push(op.clone());
             plan.push(Step::Dispatch(op));
             tb.relax = Some(dev.relax(plan, &tb.matrix, &tb.nu_tilde.cells, tb.alpha)?);
+            dev.tame_rows(plan, &tb.matrix, &own, &share, ROW_LIMIT)?;
             if held_cells {
                 step(
                     plan,
@@ -375,6 +386,7 @@ impl GpuSa {
         self.nut.upload(nut)?;
         let nb = self.wall_mask.len;
         let mut mask = vec![0.0; nb];
+        let mut governs = vec![0.0; nb];
         let mut u_tau = vec![0.0; nb];
         let mut y_plus = vec![0.0; nb];
         let mut nu_w = vec![self.nu; nb];
@@ -382,12 +394,14 @@ impl GpuSa {
         for (i, w) in t.wall.faces.iter().enumerate() {
             let b = w.face - ni;
             mask[b] = 1.0;
+            governs[b] = if w.governs(&t.y) { 1.0 } else { 0.0 };
             u_tau[b] = t.wall.u_tau[i];
             y_plus[b] = t.wall.y_plus[i];
             nu_w[b] = t.wall.nu_w[i];
             u_t[b] = t.wall.u_t[i];
         }
         self.wall_mask.upload(&mask)?;
+        self.governs.upload(&governs)?;
         self.wall_u_tau.upload(&u_tau)?;
         self.wall_y_plus.upload(&y_plus)?;
         self.wall_nu.upload(&nu_w)?;

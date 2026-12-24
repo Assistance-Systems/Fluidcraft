@@ -4111,8 +4111,8 @@ impl Setup {
             let mut b = std::mem::take(&mut r.boundaries);
             kept |= rebuild(&mut b, was.map(|w| &w.boundaries).unwrap_or(&none), &f.boundaries, "boundary", &mut c);
             if r.provenance.rebuildable() {
-                // templates make no periodic pairs or interfaces: the ones you added stay
-                let fresh = Region { boundaries: ObjectList::default(), periodic: r.periodic.clone(), interfaces: r.interfaces.clone(), ..f.clone() };
+                // templates make no physics zones, periodic pairs or interfaces: the ones you added stay
+                let fresh = Region { boundaries: ObjectList::default(), zones: r.zones.clone(), periodic: r.periodic.clone(), interfaces: r.interfaces.clone(), ..f.clone() };
                 kept |= remake(r, &fresh, "region", &f.name, &mut c);
             } else if matches!(r.provenance, Provenance::UserModified { .. }) && was.is_some_and(|w| w.physics != f.physics || w.domain != f.domain) {
                 c.push(format!("region \"{}\" was changed by you, so it did not follow the template's new inputs; set what should follow with {} (value.list with changed_only shows what you changed from the template)", f.name, set_command("region")));
@@ -8329,6 +8329,26 @@ mod tests {
         let c = s.rebuild_from(&t30, &wind_tunnel("car.stl".into(), 1.0, 40.0, air));
         assert_eq!(c.len(), 1, "{c:?}");
         assert!(c[0].contains("Inlet"));
+    }
+
+    /// Physics zones are yours, never the template's: a filter or a fan put into a wind tunnel is
+    /// still there after the wind changed.
+    #[test]
+    fn rebuild_keeps_the_zones_you_added() {
+        let air = material("Air").unwrap();
+        let (t20, t30) = (wind_tunnel("house.stl".into(), 1.0, 20.0, air.clone()), wind_tunnel("house.stl".into(), 1.0, 30.0, air));
+        let mut s = t20.clone();
+        let filter: crate::zones::PhysicsZone = serde_json::from_value(serde_json::json!({
+            "name": "Filter", "shape": {"type": "box", "min": [-2.0, -0.5, -0.5], "max": [-1.8, 0.5, 0.5]},
+            "model": {"type": "porous", "viscous": [1e6, 1e6, 1e6], "inertial": [10.0, 10.0, 10.0]}
+        }))
+        .unwrap();
+        s.apply(SetupEdit::AddZone { region: "Tunnel".into(), zone: filter.clone() }).unwrap();
+        assert!(s.rebuild_from(&t20, &t30).is_empty());
+        let r = &s.regions.0[0];
+        assert_eq!(r.boundaries.by_name("Inlet").unwrap().kind, BoundaryKind::inlet(30.0, [1.0, 0.0, 0.0]), "the inlet follows");
+        assert_eq!(r.zones.0, [filter]);
+        assert!(r.provenance.rebuildable(), "the region is still the template's");
     }
 
     #[test]

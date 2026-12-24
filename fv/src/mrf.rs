@@ -912,6 +912,11 @@ mod tests {
 
     /// A 2D box of `n` × `n` cells around the origin, all sides walls `"walls"`.
     fn box_2d(n: usize) -> Simple {
+        box_2d_with(n, |x| x)
+    }
+
+    /// [`box_2d`] with its points moved to `place` of where they were.
+    fn box_2d_with(n: usize, place: impl Fn(V3) -> V3) -> Simple {
         let mesh = BlockMesh::new_2d(n, n, [-1.0, -1.0], [1.0, 1.0], 0.1)
             .side(0, "walls", PatchKind::Wall)
             .side(1, "walls", PatchKind::Wall)
@@ -919,7 +924,10 @@ mod tests {
             .side(3, "walls", PatchKind::Wall)
             .build()
             .unwrap();
-        Simple::new(FvMesh::new(mesh), &[("walls", FlowBc::Wall([0.0; 3]))], Settings { nu: 0.05, ..Default::default() }).unwrap()
+        let mut m = FvMesh::new(mesh);
+        let points = m.mesh.points().iter().map(|&x| place(x)).collect();
+        m.set_points(points);
+        Simple::new(m, &[("walls", FlowBc::Wall([0.0; 3]))], Settings { nu: 0.05, ..Default::default() }).unwrap()
     }
 
     #[test]
@@ -947,7 +955,11 @@ mod tests {
     /// convergence: the largest error of the velocity over the tip speed, and the pressure
     /// rise from the cell nearest the axis to a corner cell over ½ Ω² (r₁² − r₀²).
     fn solid_body(n: usize) -> (f64, f64) {
-        let mut s = box_2d(n);
+        solid_body_in(box_2d(n))
+    }
+
+    /// [`solid_body`] in the box `s`.
+    fn solid_body_in(mut s: Simple) -> (f64, f64) {
         let reg: Region = serde_json::from_value(serde_json::json!({
             "name": "Box", "physics": "Flow",
             "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
@@ -968,6 +980,12 @@ mod tests {
         assert_eq!(rot.rotors.len(), 1);
         assert!(rot.rotors[0].zone && rot.warnings.is_empty(), "{:?}", rot.warnings);
         s.settings.alpha_u = 0.7;
+        if !s.m.lopsided.is_empty() {
+            // as the program starts a steady run
+            s.settings.fresh_boundary = true;
+            s.set_velocity(|_| [0.0; 3]);
+            s.potential_start();
+        }
         for _ in 0..200 {
             s.iterate();
         }
@@ -1056,5 +1074,27 @@ mod tests {
         assert!(fine < 0.015, "largest error {fine} of the tip speed");
         assert!(coarse / fine > 3.0, "errors {coarse} and {fine} of the tip speed on 6² and 12² cells");
         assert!((rise - 1.0).abs() < 0.02, "pressure rise {rise} of ½ρΩ²Δ(r²)");
+    }
+
+    #[test]
+    fn crushed_layers_on_a_wall_of_the_rotating_box_leave_the_solid_body_rotation() {
+        // three rows of cells crushed to a hundredth of the cells above them and less, on the lower
+        // wall: the frame's force reaches the face over the stack as the pressure there does
+        // (`simple::pressure_coefficient`), so the fluid turns as without the stack. The solver before
+        // 2026-12-23 had 3.6 tip speeds with layers of 1 mm, and diverged with thinner ones
+        let n = 12;
+        let (without, _) = solid_body(n - 3);
+        for layer in [1e-3, 1e-4, 1e-5, 1e-6] {
+            let crush = move |x: V3| {
+                let (row, stack) = ((x[1] + 1.0) * n as f64 / 2.0, 3.0 * layer);
+                let height = if row <= 3.0 { row * layer } else { stack + (row - 3.0) / (n as f64 - 3.0) * (2.0 - stack) };
+                [x[0], height - 1.0, x[2]]
+            };
+            let s = box_2d_with(n, crush);
+            assert_eq!(s.m.lopsided.len(), n);
+            let (worst, rise) = solid_body_in(s);
+            assert!(worst < without, "layers of {layer} m: largest error {worst} of the tip speed, {without} without them");
+            assert!((rise - 1.0).abs() < 0.005, "layers of {layer} m: pressure rise {rise} of ½ρΩ²Δ(r²)");
+        }
     }
 }

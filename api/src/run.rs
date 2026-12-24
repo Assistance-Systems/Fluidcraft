@@ -8,15 +8,15 @@
 //! files of finite-volume runs) is made by [`crate::fields`] for every solver.
 
 use fluidcraft::case::{applicable, reports_for_run, should_stop, step_limit, Normalisation, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, SceneKind, SceneUpdate, Statics, StopCriterion};
-use fluidcraft::geometry::TriMesh;
 pub use fluidcraft_case::Residual;
 use fluidcraft::output::{write_vtk, Image};
-use fluidcraft::tunnel::{read_part_solids, read_surface, Planes, Sample, TunnelCase, TunnelOpts};
+use fluidcraft::tunnel::{read_part_whole, read_surface, Planes, Sample, TunnelCase, TunnelOpts};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use fluidcraft_case::restart::{Autosave, AutosaveSettings};
 use fluidcraft_case::results::{FieldSaves, RunWriter, SaveFieldsSettings};
 use crate::fields::{fields_due, lbm_snapshot, save_post, FieldSet, Sent};
+use crate::guard::{caught, lock};
 use crate::meshjob::Job;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
@@ -211,20 +211,34 @@ struct Rec {
     pictures: Option<crate::hardcopy::Pictures>,
 }
 
-impl Rec {
-    fn warn(r: std::io::Result<()>) {
-        if let Err(e) = r {
-            eprintln!("fluidcraft: writing the run's results failed: {e}");
-        }
+/// Tell the user in the output window that the run could not write `what` to its folder, the first
+/// time a write fails. The run goes on: its values stay in the window until it is closed.
+pub(crate) fn written(w: &mut RunWriter, what: &str, r: std::io::Result<()>, sink: &dyn Fn(RunEvent)) {
+    if let Some(n) = r.err().and_then(|e| w.failed(what, &e)) {
+        sink(RunEvent::Note(n));
     }
+}
 
+/// End the run's folder in `state`. A run that could not write all of its results says so again
+/// here: the first line about it may be hours old.
+pub(crate) fn close(w: &mut RunWriter, state: &str, reason: String, sink: &dyn Fn(RunEvent)) {
+    let known = w.lost().is_some();
+    let r = w.finish(state, Some(reason));
+    written(w, "how the run ended", r, sink);
+    if let Some(l) = w.lost().filter(|_| known) {
+        sink(RunEvent::Note(format!("some results of this run are missing from {}. The first that could not be written: {l}", w.dir.display())));
+    }
+}
+
+impl Rec {
     fn sample(&mut self, case: &mut TunnelCase, x: &Sample, reports: &ObjectList<Report>, sink: &dyn Fn(RunEvent)) {
         let mut row = vec![x.force[0], x.force[1], x.force[2], x.cd, x.moment[0], x.moment[1], x.moment[2]];
         row.extend(self.started.0.iter().map(|p| x.probe(p.key())));
         row.extend(self.started.1.iter().map(|l| x.load(l.key())));
-        Rec::warn(self.w.sample(x.step as u64, x.time, &row));
+        let r = self.w.sample(x.step as u64, x.time, &row);
+        written(&mut self.w, "samples.csv", r, sink);
         // the system reports, and what was made since the run started
-        crate::surface_reports::write_values(&mut self.w, reports, &self.started, x);
+        crate::surface_reports::write_values(&mut self.w, reports, &self.started, x, sink);
         // one snapshot of the fields for a saved state and the pictures due at this step
         let save_now = self.saves.due(x.step as u64, x.time);
         let draw_now = self.pictures.as_ref().is_some_and(|p| p.due(x.step as u64, x.time));
@@ -233,7 +247,7 @@ impl Rec {
             if save_now {
                 // fields only: the whole lattice state of a large grid is gigabytes, and the
                 // restart files are there to continue from
-                self.save(case, Some(&*set), false);
+                self.save(case, Some(&*set), false, sink);
                 self.saves.saved(x.step as u64, x.time);
             }
             if let Some(p) = self.pictures.as_mut().filter(|_| draw_now) {
@@ -249,9 +263,10 @@ impl Rec {
     }
 
     /// The residuals of a chunk, kept with the run (`residuals.csv`).
-    fn residuals(&mut self, row: Option<ResidualRow>) {
+    fn residuals(&mut self, row: Option<ResidualRow>, sink: &dyn Fn(RunEvent)) {
         if let Some(row) = row {
-            Rec::warn(self.w.residuals(&row.line()));
+            let r = self.w.residuals(&row.line());
+            written(&mut self.w, "residuals.csv", r, sink);
         }
     }
 
@@ -273,16 +288,17 @@ impl Rec {
 
     /// Save every field to the solution history, and with `state` the solver state too;
     /// `fields` is a snapshot of this moment when one was taken already.
-    fn save(&mut self, case: &mut TunnelCase, fields: Option<&FieldSet>, state: bool) {
+    fn save(&mut self, case: &mut TunnelCase, fields: Option<&FieldSet>, state: bool, sink: &dyn Fn(RunEvent)) {
         if state {
             let b = fluidcraft::lbm::state_bytes(case);
             let t = case.step as f64 * case.dt;
-            Rec::warn(self.w.save_state(case.step as u64, t, &b));
+            let r = self.w.save_state(case.step as u64, t, &b);
+            written(&mut self.w, "the solver's state", r, sink);
         }
         let keep = self.saves.settings.keep;
         match fields {
-            Some(f) => save_post(&mut self.w, f, keep),
-            None => save_post(&mut self.w, &lbm_snapshot(case, self.nu), keep),
+            Some(f) => save_post(&mut self.w, f, keep, sink),
+            None => save_post(&mut self.w, &lbm_snapshot(case, self.nu), keep, sink),
         }
     }
 }
@@ -304,7 +320,7 @@ fn diverged_fix() -> fluidcraft_case::issue::Fix {
 
 fn fail(rec: &mut Option<Rec>, sink: &dyn Fn(RunEvent), e: String) {
     if let Some(r) = rec.as_mut() {
-        Rec::warn(r.w.finish("failed", Some(e.clone())));
+        close(&mut r.w, "failed", e.clone(), sink);
     }
     sink(RunEvent::Error(e))
 }
@@ -554,7 +570,6 @@ pub enum Plane {
     Xz,
 }
 
-/// Start a run on a new thread. `sink` gets every event, on the solver thread.
 /// Cores the runs of this process leave free: a job runner in the background leaves one so that
 /// Studio stays responsive; a run in Studio itself uses them all.
 static CORES_LEFT_FREE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -572,7 +587,9 @@ fn threads_of(spec: &RunSpec) -> Option<(Option<usize>, usize)> {
     Some((job.case.solver.numerics.threads.map(|n| n.max(1)), CORES_LEFT_FREE.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
-pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + 'static) -> Sender<RunRequest> {
+/// Start a run on a new thread. `sink` gets every event, on the solver's threads. A fault of the
+/// program in the run ends the run, which has failed then, and nothing else.
+pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + Sync + 'static) -> Sender<RunRequest> {
     let (tx, rx) = channel();
     // a finite-volume run works in a pool of its own, of the CPU threads it is set to use (and
     // does not take the cores of the rest of the program)
@@ -580,33 +597,51 @@ pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + 'static) -> Sender<
     std::thread::Builder::new()
         .name("solver".into())
         .spawn(move || {
-            let mut rx = Requests::new(rx);
-            // automatic threads: a mesh runs on fewer threads than the computer has (one below
-            // 8,192 cells, 8 from 16,384: fluidcraft_fv::cores::threads_for_cells), where more
-            // threads for every loop would cost more than they give
-            let sized = match (&threads, spec.fv.as_ref()) {
-                (Some((None, _)), Some(job)) => crate::fv::cells_before_run(&job.case, job.part_box, &sink, &mut rx)
-                    .and_then(|n| fluidcraft_fv::cores::pool_for_cells_leaving(n, "solver", threads.map_or(0, |t| t.1))),
-                _ => None,
-            };
-            if let Some(pool) = sized {
-                return pool.install(move || {
-                    crate::fv::SIZED_FOR_MESH.with(|c| c.set(true));
-                    run(spec, &sink, rx)
-                });
-            }
-            match threads.map(|(set, free)| fluidcraft_fv::cores::pool_leaving(set, "solver", free)) {
-                Some(Ok(pool)) => pool.install(move || run(spec, &sink, rx)),
-                _ => run(spec, &sink, rx),
+            let folder = spec.record.as_ref().and_then(|r| lock(&r.writer).as_ref().map(|w| w.dir.clone()));
+            let whole = caught(|| on_its_threads(spec, threads, &sink, rx));
+            if let Err(e) = whole {
+                let why = format!(
+                    "{e}. This run has ended; the rest of FluidCraft goes on, and what the run saved is kept. Please report it (Help > Report a problem in FluidCraft Studio)"
+                );
+                if let Some(Err(e)) = folder.map(|d| fluidcraft_case::results::end_failed(&d, &why)) {
+                    sink(RunEvent::Note(format!("the run's folder could not be told that the run failed: {e}")));
+                }
+                sink(RunEvent::Error(why));
             }
         })
         .expect("spawn solver thread");
     tx
 }
 
-/// Try `f` on the GPU when asked; if that fails, on the CPU, keeping the GPU's error.
+/// [`run`] on the CPU threads the run is set to use ([`threads_of`]).
+fn on_its_threads(spec: RunSpec, threads: Option<(Option<usize>, usize)>, sink: &(dyn Fn(RunEvent) + Sync), rx: Receiver<RunRequest>) {
+    let mut rx = Requests::new(rx);
+    // automatic threads: a mesh runs on fewer threads than the computer has (one below
+    // 8,192 cells, 8 from 16,384: fluidcraft_fv::cores::threads_for_cells), where more
+    // threads for every loop would cost more than they give
+    let sized = match (&threads, spec.fv.as_ref()) {
+        (Some((None, _)), Some(job)) => {
+            crate::fv::cells_before_run(&job.case, job.part_box, sink, &mut rx).and_then(|n| fluidcraft_fv::cores::pool_for_cells_leaving(n, "solver", threads.map_or(0, |t| t.1)))
+        }
+        _ => None,
+    };
+    if let Some(pool) = sized {
+        return pool.install(move || {
+            crate::fv::SIZED_FOR_MESH.with(|c| c.set(true));
+            run(spec, sink, rx)
+        });
+    }
+    match threads.map(|(set, free)| fluidcraft_fv::cores::pool_leaving(set, "solver", free)) {
+        Some(Ok(pool)) => pool.install(move || run(spec, sink, rx)),
+        _ => run(spec, sink, rx),
+    }
+}
+
+/// Try `f` on the GPU when asked; if that fails, on the CPU, keeping the GPU's error. The graphics
+/// library reports what a driver refuses (too little memory on the card, say) as a fault.
 fn with_fallback<T>(gpu: &mut bool, fallback: &mut Option<String>, f: impl Fn(bool) -> Result<T, String>) -> Result<T, String> {
-    match f(*gpu) {
+    let r = if *gpu { caught(|| f(true)).unwrap_or_else(|e| Err(e.message)) } else { f(false) };
+    match r {
         Err(e) if *gpu => {
             *gpu = false;
             *fallback = Some(e);
@@ -1049,14 +1084,14 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     let RunSpec { opts, gpu, mut stopping, mut reports, live_slices, mut scenes, live_fields, record, fv, resume, surface_part, budget, normalisation } = spec;
     if let Some(job) = fv {
         let autosave = record.as_ref().map_or(AutosaveSettings::OFF, |r| r.autosave);
-        let rec = record.and_then(|r| r.writer.lock().unwrap().take().map(|w| (w, r.save_fields)));
+        let rec = record.and_then(|r| lock(&r.writer).take().map(|w| (w, r.save_fields)));
         return crate::fv::run_live(job, stopping, reports, live_fields.then_some(scenes), rec, sink, rx, crate::fv::Restart { autosave, resume, budget });
     }
     // the lattice runs in time: residual limits do not apply
     stopping = applicable(&stopping, RunKind::Lattice);
     let mut rec = record.and_then(|r| {
         let a = r.autosave;
-        r.writer.lock().unwrap().take().map(|w| {
+        lock(&r.writer).take().map(|w| {
             let pictures = r.case.clone().map(|c| crate::hardcopy::Pictures::new(c, &w.dir, 0, 0.0));
             Rec {
                 w,
@@ -1077,25 +1112,18 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     // reports on named surfaces need the part's triangles in groups; without them the part is read as always (once:
     // a parametric part is rebuilt by SolidCraft each time)
     let specs = fluidcraft::case::surface_load_specs(&reports);
-    let made = if specs.is_empty() {
-        read_part_solids(&opts).map(|(t, solids)| (t, None, solids))
-    } else {
-        read_surface(&opts, surface_part.as_ref().map(|(n, s)| (n.as_str(), &s[..]))).map(|s| (s.tris, Some((s.tri_group, s.groups)), s.solids))
-    };
-    let (tris, groups, solids) = match made {
-        Ok(t) => t,
+    let made = if specs.is_empty() { read_part_whole(&opts) } else { read_surface(&opts, surface_part.as_ref().map(|(n, s)| (n.as_str(), &s[..]))) };
+    let part = match made {
+        Ok(p) => p,
         Err(e) => return fail(&mut rec, sink, e),
     };
-    let mesh = |t: Vec<[fluidcraft::geometry::V3; 3]>| match &groups {
-        Some((g, n)) => TriMesh::new(t).with_solids(&solids).with_groups(g.clone(), n.clone()),
-        None => TriMesh::new(t).with_solids(&solids),
-    };
+    let named = !part.groups.is_empty();
     // a GPU that cannot be used (none found, or this build has no GPU support) falls back to
     // the CPU, and the device name says why
     let mut gpu = gpu;
     let mut fallback: Option<String> = None;
     // optional simplified run first; its field starts the full case
-    let pre = match with_fallback(&mut gpu, &mut fallback, |g| if resumed.is_some() { Ok(None) } else { TunnelCase::precursor(mesh(tris.clone()), &opts, g) }) {
+    let pre = match with_fallback(&mut gpu, &mut fallback, |g| if resumed.is_some() { Ok(None) } else { TunnelCase::precursor(part.clone().mesh(), &opts, g) }) {
         Ok(p) => p,
         Err(e) => return fail(&mut rec, sink, e),
     };
@@ -1110,14 +1138,14 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                     sink(RunEvent::Fields(Arc::new(lbm_snapshot(&mut pre, opts.nu))));
                 }
                 if let Some(r) = rec.as_mut() {
-                    Rec::warn(r.w.finish("stopped", Some("stopped by the user while initialising".into())));
+                    close(&mut r.w, "stopped", "stopped by the user while initialising".into(), sink);
                 }
                 sink(RunEvent::Finished { stopped: true, reason: "stopped by the user".into() });
                 return idle_initialising(&mut pre, &opts, &mut rx, sink);
             }
-            TunnelCase::from_precursor(mesh(tris), &opts, gpu, pre)
+            TunnelCase::from_precursor(part.mesh(), &opts, gpu, pre)
         }
-        None => with_fallback(&mut gpu, &mut fallback, |g| TunnelCase::new(mesh(tris.clone()), &opts, g)),
+        None => with_fallback(&mut gpu, &mut fallback, |g| TunnelCase::new(part.clone().mesh(), &opts, g)),
     };
     let mut case = match built {
         Ok(c) => c,
@@ -1150,7 +1178,10 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     }
     case.set_probes(fluidcraft::case::probe_specs(&reports));
     case.set_surface_reports(specs);
-    if groups.is_some() {
+    for w in &case.warnings {
+        sink(RunEvent::Note(w.clone()));
+    }
+    if named {
         for n in surface_notes(&reports, Some(case.surface_names())) {
             sink(RunEvent::Note(n));
         }
@@ -1170,7 +1201,8 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     if let Some(r) = rec.as_mut() {
         r.w.manifest.summary = case.summary();
         r.w.manifest.device = device_name(&case, &fallback);
-        Rec::warn(r.w.write_manifest());
+        let m = r.w.write_manifest();
+        written(&mut r.w, "run.json", m, sink);
     }
 
     let mut pump = Pump::new(&case, &scenes, live_slices, live_nu);
@@ -1200,7 +1232,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                             let changed = r != reports;
                             (stopping, reports) = (applicable(&s, RunKind::Lattice), r);
                             if let Some(r) = rec.as_mut().filter(|_| changed) {
-                                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples);
+                                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples, sink);
                             }
                             pump.set_reports(&reports);
                             case.set_probes(fluidcraft::case::probe_specs(&reports));
@@ -1253,7 +1285,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                 samples.push(s.clone());
                 if let Some(r) = rec.as_mut() {
                     r.sample(&mut case, &s, &reports, sink);
-                    r.residuals(pump.residuals.take());
+                    r.residuals(pump.residuals.take(), sink);
                 }
             }
         };
@@ -1268,7 +1300,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             samples.push(s.clone());
             if let Some(r) = rec.as_mut() {
                 r.sample(&mut case, &s, &reports, sink);
-                r.residuals(pump.residuals.take());
+                r.residuals(pump.residuals.take(), sink);
             }
         }
         wall += started.elapsed().as_secs_f64();
@@ -1283,14 +1315,14 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         let last = Some(last);
         if let Some(r) = rec.as_mut() {
             // the last state is always kept: it is what the results show and what a restart needs
-            r.save(&mut case, last.as_deref(), true);
+            r.save(&mut case, last.as_deref(), true, sink);
             if r.autosave.settings.enabled() {
                 r.restart(&mut case, sink);
             }
             if let Some(p) = r.pictures.as_mut() {
                 p.flush(&mut r.w, sink);
             }
-            Rec::warn(r.w.finish(if stopped { "stopped" } else { "finished" }, Some(reason.clone())));
+            close(&mut r.w, if stopped { "stopped" } else { "finished" }, reason.clone(), sink);
         }
         sink(RunEvent::Finished { stopped, reason });
         // the solution stays for pictures and exports, and to go on with; a criterion that is met
@@ -1300,7 +1332,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             let changed = re != reports;
             (stopping, reports, scenes, pump.read) = (applicable(&st, RunKind::Lattice), re, sc, no);
             if let Some(r) = rec.as_mut().filter(|_| changed) {
-                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples);
+                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples, sink);
             }
             pump.set_reports(&reports);
             case.set_probes(fluidcraft::case::probe_specs(&reports));
@@ -1320,7 +1352,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         };
         (budget, from) = (next, case.step);
         let limit = end(budget, from, &stopping);
-        reopen(rec.as_mut().map(|r| &mut r.w));
+        reopen(rec.as_mut().map(|r| &mut r.w), sink);
         case.total_steps = limit.unwrap_or(UNBOUNDED);
         // the speed is measured afresh: the pause is not part of it
         pump.rate = Throughput::default();
@@ -1330,12 +1362,13 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
 }
 
 /// The run's result folder is written to again: a run that had ended goes on.
-pub(crate) fn reopen(w: Option<&mut RunWriter>) {
+pub(crate) fn reopen(w: Option<&mut RunWriter>, sink: &dyn Fn(RunEvent)) {
     if let Some(w) = w {
         w.manifest.state = "running".into();
         w.manifest.reason = None;
         w.manifest.finished_ms = None;
-        Rec::warn(w.write_manifest());
+        let r = w.write_manifest();
+        written(w, "run.json", r, sink);
     }
 }
 
@@ -1572,7 +1605,7 @@ impl RunHandle {
                 e => e,
             };
             {
-                let mut p = sh.0.lock().unwrap();
+                let mut p = lock(&sh.0);
                 let e = &e;
                 p.seq += 1;
                 p.elapsed_s = p.started.elapsed().as_secs_f64();
@@ -1671,7 +1704,7 @@ impl RunHandle {
     }
 
     pub fn progress<T>(&self, f: impl FnOnce(&Progress) -> T) -> T {
-        f(&self.shared.0.lock().unwrap())
+        f(&lock(&self.shared.0))
     }
 
     /// A handle to wait on this run without holding the session.
@@ -1687,7 +1720,7 @@ impl RunHandle {
         };
         let answers = self.spec.fv.is_some() && matches!(r, RunRequest::Criteria(..));
         if self.tx.send(r).is_ok() && answers {
-            self.shared.0.lock().unwrap().reports_given += 1;
+            lock(&self.shared.0).reports_given += 1;
         }
     }
 
@@ -1695,7 +1728,7 @@ impl RunHandle {
     /// ([`RunRequest::Criteria`]): a moment, as a rule.
     pub fn await_reports(&self) {
         let waits = |p: &mut Progress| p.can_go_on() && p.reports_taken < p.reports_given;
-        drop(self.shared.1.wait_timeout_while(self.shared.0.lock().unwrap(), Duration::from_secs(60), waits));
+        drop(self.shared.1.wait_timeout_while(lock(&self.shared.0), Duration::from_secs(60), waits));
     }
 
     /// Whether the run has ended with its solution still in memory, so it can go on
@@ -1790,18 +1823,18 @@ pub struct RunWatch(Shared);
 
 impl RunWatch {
     pub fn seq(&self) -> u64 {
-        self.0 .0.lock().unwrap().seq
+        lock(&self.0 .0).seq
     }
 
     pub fn active(&self) -> bool {
-        self.0 .0.lock().unwrap().state.active()
+        lock(&self.0 .0).state.active()
     }
 
     /// Wait until the run has a new event after `seen` (a `seq`) or has ended, at most
     /// `timeout`.
     pub fn wait_change(&self, timeout: Duration, seen: u64) {
         let (m, cv) = &*self.0;
-        let g = m.lock().unwrap();
+        let g = lock(m);
         if g.state.active() && g.seq <= seen {
             let _ = cv.wait_timeout_while(g, timeout, |p| p.state.active() && p.seq <= seen);
         }
@@ -1810,7 +1843,7 @@ impl RunWatch {
     /// Wait until the run ends, at most `timeout`.
     pub fn wait_end(&self, timeout: Duration) {
         let (m, cv) = &*self.0;
-        let g = m.lock().unwrap();
+        let g = lock(m);
         let _ = cv.wait_timeout_while(g, timeout, |p| p.state.active());
     }
 }
@@ -1848,6 +1881,50 @@ mod tests {
         // an owner that has let the run go wants no mesh either
         drop(tx);
         assert!(q.stop_asked() && matches!(q.try_recv(), Err(TryRecvError::Disconnected)));
+    }
+
+    /// A run that cannot write to its folder goes on. It says so the first time, not at every sample
+    /// after it, and again when it ends.
+    #[test]
+    fn results_that_could_not_be_written_are_told_when_it_happens_and_at_the_end() {
+        let out = std::env::temp_dir().join(format!("fluidcraft-api-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let told = std::cell::RefCell::new(vec![]);
+        let sink = |e: RunEvent| match e {
+            RunEvent::Note(n) => told.borrow_mut().push(n),
+            _ => panic!("only notes"),
+        };
+        let manifest = || fluidcraft_case::results::RunManifest::new(0, "fv_rans");
+        let mut good = RunWriter::create(&out, manifest(), "").unwrap();
+        let r = good.sample(1, 0.1, &[]);
+        written(&mut good, "samples.csv", r, &sink);
+        close(&mut good, "finished", "the step limit".into(), &sink);
+        assert!(told.borrow().is_empty(), "{told:?}");
+
+        let mut w = RunWriter::create(&out, manifest(), "").unwrap();
+        // a folder with something in it where run.json should be: no system replaces it with a file
+        std::fs::remove_file(w.dir.join("run.json")).unwrap();
+        std::fs::create_dir_all(w.dir.join("run.json").join("x")).unwrap();
+        for _ in 0..3 {
+            let r = w.write_manifest();
+            written(&mut w, "run.json", r, &sink);
+        }
+        assert_eq!(told.borrow().len(), 1, "{told:?}");
+        assert!(told.borrow()[0].contains("writing run.json to"), "{told:?}");
+        close(&mut w, "finished", "the step limit".into(), &sink);
+        assert_eq!(told.borrow().len(), 2, "{told:?}");
+        assert!(told.borrow()[1].contains("some results of this run are missing") && told.borrow()[1].contains("run.json: "), "{told:?}");
+        std::fs::remove_dir_all(&out).ok();
+    }
+
+    /// The graphics library panics at what a driver refuses: the run goes to the processor with the
+    /// reason, as it does when no card is found.
+    #[test]
+    fn a_fault_of_the_graphics_card_leaves_the_run_to_the_processor() {
+        let (mut gpu, mut why) = (true, None);
+        let r = with_fallback(&mut gpu, &mut why, |g| if g { panic!("wgpu error: Out of Memory") } else { Ok(7) });
+        assert_eq!((r, gpu, why.as_deref()), (Ok(7), false, Some("wgpu error: Out of Memory")));
+        assert_eq!(with_fallback(&mut gpu, &mut why, |g| if g { Err("asked again".into()) } else { Ok(8) }), Ok(8));
     }
 
     /// What a residual plot shows in each normalisation: the finite-volume solver's residuals as

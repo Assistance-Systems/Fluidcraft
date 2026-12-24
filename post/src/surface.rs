@@ -22,6 +22,7 @@ use crate::threshold::lattice_face_nodes;
 use fluidcraft_case::field::CellType;
 use fluidcraft_mesh::{PatchKind, PolyMesh};
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 /// Boundary surfaces of every zone.
 #[derive(Clone, Debug, Default)]
@@ -108,6 +109,37 @@ fn pick(set: &FieldSet, names: &[String], geometry: &[Geometry]) -> Pick {
     Pick { patches, parts, staircase: lattice && geometry.is_empty() && names.is_empty(), missing }
 }
 
+/// Draw each surface of the patches `picked` from one zone. A part that conducts heat is a zone of
+/// its own, whose mesh has the part's surfaces as the fluid's mesh has them: drawn from both they lie
+/// in the same place and show through each other in flecks. A surface comes from the last zone that
+/// has it and `has` the values to draw (a solid, whose cells are after the fluid's and tell more of
+/// its surface than the thin layer of fluid next to it), else from the first. Per zone: its patches,
+/// each with whether its faces run out of the part already, into the fluid.
+fn once(set: &FieldSet, picked: &[Vec<usize>], has: impl Fn(usize) -> bool) -> Vec<Vec<(usize, bool)>> {
+    let name = |z: usize, p: usize| match &set.zones[z].mesh {
+        ZoneMesh::Poly(m) => m.patches()[p].name.as_str(),
+        ZoneMesh::Lattice { .. } => "",
+    };
+    // the first zone that has each surface, and the one that draws it
+    let mut from: HashMap<&str, (usize, usize)> = HashMap::new();
+    for (z, patches) in picked.iter().enumerate() {
+        for &p in patches {
+            let zones = from.entry(name(z, p)).or_insert((z, z));
+            if has(z) {
+                zones.1 = z;
+            }
+        }
+    }
+    let one = |(z, patches): (usize, &Vec<usize>)| {
+        let drawn = patches.iter().filter_map(|&p| {
+            let (first, draws) = from[name(z, p)];
+            (draws == z).then_some((p, first != z))
+        });
+        drawn.collect()
+    };
+    picked.iter().enumerate().map(one).collect()
+}
+
 /// The part triangles of `g` in the global frame.
 fn part_triangles(g: &Geometry) -> Vec<[V3; 3]> {
     let f = Frame::new(&g.transform);
@@ -121,18 +153,20 @@ pub fn surfaces(set: &FieldSet, names: &[String], geometry: &[Geometry], colour:
     let pk = pick(set, names, geometry);
     let mut out = Surfaces { missing: pk.missing.clone(), ..Default::default() };
     let mut lines = Valued::<LineSet>::default();
+    let values = |zi: usize| colour.and_then(|c| c.get(zi)).and_then(|v| v.as_deref()).filter(|v| v.len() == set.zones[zi].n_cells());
+    let patches = once(set, &pk.patches, |zi| colour.is_none() || values(zi).is_some());
     for (zi, zone) in set.zones.iter().enumerate() {
-        let col = colour.and_then(|c| c.get(zi)).and_then(|v| v.as_deref()).filter(|v| v.len() == zone.n_cells());
+        let col = values(zi);
         let frame = Frame::new(&zone.transform);
         match &zone.mesh {
             ZoneMesh::Poly(mesh) => {
-                if pk.patches[zi].is_empty() {
+                if patches[zi].is_empty() {
                     continue;
                 }
-                let by_patch: Vec<(usize, Vec<usize>)> = pk.patches[zi].iter().map(|&p| (p, patch_faces(set, zi, mesh, &[p]))).collect();
+                let by_patch: Vec<(usize, bool, Vec<usize>)> = patches[zi].iter().map(|&(p, outward)| (p, outward, patch_faces(set, zi, mesh, &[p]))).collect();
                 let corners = col.map(|cv| {
                     let mut need = vec![false; mesh.n_points()];
-                    for f in by_patch.iter().flat_map(|(_, f)| f) {
+                    for f in by_patch.iter().flat_map(|(_, _, f)| f) {
                         for &p in mesh.face(*f) {
                             need[p] = true;
                         }
@@ -143,13 +177,14 @@ pub fn surfaces(set: &FieldSet, names: &[String], geometry: &[Geometry], colour:
                 let mut piece = Piece::<u64>::default();
                 // one piece welds without dropping triangles: they keep their order and count
                 let base = out.surface.triangles() as u32;
-                for (patch, faces) in &by_patch {
+                for (patch, outward, faces) in &by_patch {
                     let first = piece.tris.len() as u32;
                     for &f in faces {
                         let ids: Vec<u32> = mesh.face(f).iter().map(|&p| piece.vertex(p as u64, || (pts[p], corners.as_ref().map_or(f64::NAN, |k| k.points[p][0])))).collect();
-                        // the face's points run out of the domain: turn round to face the fluid
+                        // the face's points run out of the zone: out of a solid into the fluid, else
+                        // turn round to face the fluid
                         for t in 1..ids.len() - 1 {
-                            piece.tri([ids[0], ids[t + 1], ids[t]]);
+                            piece.tri(if *outward { [ids[0], ids[t], ids[t + 1]] } else { [ids[0], ids[t + 1], ids[t]] });
                         }
                         if edges {
                             let mut l: Vec<V3> = mesh.face(f).iter().map(|&p| frame.to_global(pts[p])).collect();
@@ -334,16 +369,18 @@ fn part_surface(set: &FieldSet, tris: &[[V3; 3]], colour: Option<&[Option<Vec<f6
 
 /// The faces of the boundary surfaces `names` picks (none: every wall and part), in the global
 /// frame, with their normals into the fluid: where seeds and arrows on surfaces sit. Also the
-/// names that match nothing.
+/// names that match nothing. A surface that a solid shares with the fluid is the fluid's.
 pub fn boundary_faces(set: &FieldSet, names: &[String], geometry: &[Geometry]) -> (Vec<BoundaryFace>, Vec<String>) {
     let pk = pick(set, names, geometry);
+    let patches = once(set, &pk.patches, |_| false);
     let mut out = vec![];
     for (zi, zone) in set.zones.iter().enumerate() {
         let frame = Frame::new(&zone.transform);
         match &zone.mesh {
             ZoneMesh::Poly(mesh) => {
                 let (pts, fc, fa) = (mesh.points(), mesh.face_centres(), mesh.face_areas());
-                for f in patch_faces(set, zi, mesh, &pk.patches[zi]) {
+                let drawn: Vec<usize> = patches[zi].iter().map(|(p, _)| *p).collect();
+                for f in patch_faces(set, zi, mesh, &drawn) {
                     let area = norm(fa[f]);
                     if area.is_nan() || area <= 0.0 {
                         continue;
@@ -477,6 +514,37 @@ mod tests {
         let w = with_face_values(&set, 0, &[], &fv);
         assert_eq!(w.prim.positions.len(), 16 * 4);
         assert!((w.area() - 1.0).abs() < 1e-6);
+    }
+
+    /// A part that conducts heat is a zone with the surfaces the fluid's mesh has too: each is drawn
+    /// once, from the solid where it has the field and from the fluid where it does not, facing the
+    /// fluid either way. Drawn from both, the two colours showed through each other in flecks.
+    #[test]
+    fn a_surface_of_a_solid_and_the_fluid_is_drawn_once() {
+        let mut set = poly_set([4, 4, 4], [0.0, 0.0, 1.0], [1.0, 1.0, 2.0], 0.0, |_| 1.0, |_| [0.0; 3]);
+        let solid = poly_set([4, 4, 4], [0.0; 3], [1.0; 3], 0.0, |_| 5.0, |_| [0.0; 3]);
+        set.zones.extend(solid.zones);
+        let fluid = BlockMesh::new([4, 4, 4], [0.0, 0.0, 1.0], [1.0, 1.0, 2.0]).side(4, "Chip/surface", PatchKind::Wall).build().unwrap();
+        let chip = BlockMesh::new([4, 4, 4], [0.0; 3], [1.0; 3]).side(5, "Chip/surface", PatchKind::Wall).side(4, "Chip/under", PatchKind::Wall).build().unwrap();
+        (set.zones[0].mesh, set.zones[1].mesh) = (ZoneMesh::Poly(Arc::new(fluid)), ZoneMesh::Poly(Arc::new(chip)));
+        let top = ["Chip/surface".to_string()];
+        let up = |s: &Surfaces| s.surface.prim.normals.iter().all(|n| n[2] > 0.99) && s.surface.prim.positions.iter().all(|p| (p[2] - 1.0).abs() < 1e-6);
+        let both = per_zone(&set);
+        for (colour, value) in [(both.clone(), 5.0), (vec![both[0].clone(), None], 1.0)] {
+            let s = surfaces(&set, &top, &[], Some(&colour), true);
+            assert!((s.surface.area() - 1.0).abs() < 1e-6 && up(&s), "{value}: area {}", s.surface.area());
+            assert!(s.surface.values.iter().all(|v| (v - value).abs() < 1e-12), "{value}: {:?}", s.surface.values);
+            // the outline of 16 faces: where each starts, and the end
+            assert_eq!((s.edges.strips.len(), s.names), (17, vec![(0, "Chip/surface".to_string())]));
+        }
+        // one colour: the solid's, all of it; every wall: the solid's other side too
+        let s = surfaces(&set, &top, &[], None, false);
+        assert!((s.surface.area() - 1.0).abs() < 1e-6 && up(&s));
+        assert!((surfaces(&set, &[], &[], Some(&both), false).surface.area() - 2.0).abs() < 1e-6);
+        // seeds and arrows start in the fluid
+        let (faces, _) = boundary_faces(&set, &top, &[]);
+        assert_eq!(faces.len(), 16);
+        assert!(faces.iter().all(|f| f.normal[2] > 0.99));
     }
 
     #[test]

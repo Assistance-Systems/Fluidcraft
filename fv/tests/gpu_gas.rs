@@ -140,11 +140,16 @@ fn duct(nx: usize, ny: usize) -> Euler {
 
 /// Laminar flow along a flat plate at Mach 2 (see tests/navier_stokes.rs) with the wall's heat condition `heat`.
 fn plate(nx: usize, ny: usize, heat: WallHeat, mu: Viscosity) -> Euler {
+    plate_in([1.0, 0.0, 0.0], nx, ny, heat, mu)
+}
+
+/// [`plate`] in a stream along `direction`.
+fn plate_in(direction: [f64; 3], nx: usize, ny: usize, heat: WallHeat, mu: Viscosity) -> Euler {
     let (mach, t, re, len) = (2.0, 300.0, 1e5, 1.0);
     let visc = Viscous { mu, prandtl: 0.72 };
     let speed = mach * AIR.sound_speed(t);
     let rho = re * visc.mu.at(t) / (speed * len);
-    let inf = Prim::free_stream(&AIR, mach, [1.0, 0.0, 0.0], AIR.pressure(rho, t), t);
+    let inf = Prim::free_stream(&AIR, mach, direction, AIR.pressure(rho, t), t);
     let mesh = BlockMesh::new_2d(nx, ny, [-0.1, 0.0], [len, 0.02], 0.01)
         .side(0, "inlet", PatchKind::Patch)
         .side(1, "outlet", PatchKind::Patch)
@@ -357,12 +362,18 @@ fn polyhedral_and_tetrahedral_meshes_agree_with_the_cpu() {
 
 /// The flat plate with the k-ω SST model: the Resource's free stream at the inlet and the top, the wall held at `wall` times the free stream's
 /// temperature (adiabatic where it is None).
+///
+/// The stream comes down on the plate at a slope of 1 in 20, so that gas enters through the top. In a stream exactly along the plate the
+/// flow through the top is zero but for round-off, and the sign of the round-off decides whether a face of the top has the k and ω of the
+/// inflow or of its cell. No two machines agree on that: the CPU's own solver, its state changed in the last digit, has k of the top row
+/// of cells 1e-6 off (density, velocity and energy 1e-14), and so had an RTX 4070 Ti. With the slope the CPU's k is within 1e-14 of
+/// itself and its eddy viscosity within 5e-11, so the bounds of these tests need not be wider for it.
 fn plate_sst(nx: usize, ny: usize, wall: Option<f64>) -> Euler {
     let heat = match wall {
         Some(r) => WallHeat::Temperature(r * 300.0),
         None => WallHeat::Adiabatic,
     };
-    let mut e = plate(nx, ny, heat, Viscosity::AIR);
+    let mut e = plate_in([1.0, -0.05, 0.0], nx, ny, heat, Viscosity::AIR);
     let a = AIR.sound_speed(300.0);
     let rho = e.cons[0][0];
     let far = Inflow { k: 9e-9 * a * a, omega: 1e-6 * a * a * rho / Viscosity::AIR.at(300.0) };

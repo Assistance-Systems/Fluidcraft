@@ -16,9 +16,9 @@ const LIBM: [&str; 26] = [
     "asinh", "acosh", "atanh", "hypot", "cbrt",
 ];
 
-/// The crates whose sources the fingerprinted runs execute (fv and what it uses), and particles, which
-/// the particle tests probe through the same module.
-const CRATES: [&str; 6] = ["fv", "case", "mesh", "motion", "waves", "particles"];
+/// The crates whose sources the fingerprinted runs execute (fv and what it uses), and particles and fsi,
+/// whose tests probe through the same module.
+const CRATES: [&str; 7] = ["fv", "case", "mesh", "motion", "waves", "particles", "fsi"];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {

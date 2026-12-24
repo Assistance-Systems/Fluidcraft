@@ -3,6 +3,9 @@
 //! `coupled.rs` as a solid block: 20 × 2 quadratic elements, plane strain), and a fingerprint
 //! test that runs with the beam, the modal model and the spring mount are unchanged.
 
+#[path = "../../fv/tests/golden/mod.rs"]
+mod golden;
+
 use fluidcraft_case::checkpoint::{Checkpointable, Reader, Writer};
 use fluidcraft_case::setup::Setup;
 use fluidcraft_case::solver::{step_coupled, Solver};
@@ -192,20 +195,12 @@ fn fingerprints() -> [u64; 3] {
 /// structural model and its wiring, so the beam, modal and spring paths are byte for byte those of 590aace).
 const WITHOUT_SOLID: [u64; 3] = [926569264962532894, 8803846079676197458, 4438131714329940346];
 
-/// Whether this is the platform the stored fingerprints were taken on (other platforms' maths
-/// libraries round exp, ln, powf, sin and cos differently in the last bit).
-const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"));
-
 /// FSI runs with the beam, the modal model and the spring mount give the same results as
-/// before the solid, bit for bit. Elsewhere than on the reference platform they give the same
-/// results twice.
+/// before the solid, bit for bit. Where the maths library is not the reference machine's they
+/// give the same results twice (see `golden`).
 #[test]
 fn runs_with_the_beam_the_modal_model_and_the_spring_are_unchanged_bit_for_bit() {
     let now = fingerprints();
     println!("fingerprints: {now:?}");
-    if REFERENCE_PLATFORM {
-        assert_eq!(now, WITHOUT_SOLID, "FSI runs without the solid changed");
-    } else {
-        assert_eq!(now, fingerprints(), "FSI runs do not repeat");
-    }
+    golden::check("FSI runs without the solid", now, WITHOUT_SOLID, fingerprints);
 }

@@ -5,6 +5,7 @@
 //! the variant's run folder so a study, a report and `results.get` share one source.
 
 use crate::commands::execute;
+use crate::guard::lock;
 use crate::report::StoredRun;
 use crate::run::RunState;
 use crate::session::{Part, Session};
@@ -180,7 +181,7 @@ impl StudyHandle {
     }
 
     pub fn progress<T>(&self, f: impl FnOnce(&StudyProgress) -> T) -> T {
-        f(&self.shared.0.lock().unwrap())
+        f(&lock(&self.shared.0))
     }
 
     pub fn running(&self) -> bool {
@@ -194,7 +195,7 @@ impl StudyHandle {
     /// Wait up to `t` for the next variant to finish (or the study to end).
     pub fn wait_change(&self, t: Duration) {
         let (m, cv) = &*self.shared;
-        let g = m.lock().unwrap();
+        let g = lock(m);
         let seq = g.seq;
         let _ = cv.wait_timeout_while(g, t, |p| p.seq == seq && p.state == "running");
     }
@@ -202,7 +203,7 @@ impl StudyHandle {
 
 fn update(sh: &Shared, f: impl FnOnce(&mut StudyProgress)) {
     let (m, cv) = &**sh;
-    let mut g = m.lock().unwrap();
+    let mut g = lock(m);
     f(&mut g);
     g.seq += 1;
     cv.notify_all();
@@ -218,10 +219,9 @@ fn run_all(from: Base, params: Vec<Parameter>, variants: Vec<Variant>, sh: Share
             p.current = Some(i);
             p.elapsed_s = t0.elapsed().as_secs_f64();
         });
-        let out = match variant(&from.0, from.1.as_ref(), from.2.as_ref(), &params, v, true) {
-            Err(e) => Outcome { id: v.id.clone(), state: "failed".into(), goals: BTreeMap::new(), error: Some(e), run: None },
-            Ok(mut s) => run_one(&mut s, &v.id, &stop),
-        };
+        // a variant that fails, also by a fault of the program, leaves the others to run
+        let out = crate::guard::attempt(|| variant(&from.0, from.1.as_ref(), from.2.as_ref(), &params, v, true).map(|mut s| run_one(&mut s, &v.id, &stop)));
+        let out = out.unwrap_or_else(|e| Outcome { id: v.id.clone(), state: "failed".into(), goals: BTreeMap::new(), error: Some(e), run: None });
         update(&sh, |p| {
             p.outcomes.push(out);
             p.elapsed_s = t0.elapsed().as_secs_f64();

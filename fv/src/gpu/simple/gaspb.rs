@@ -567,13 +567,23 @@ impl GpuPbGas {
 
     /// The plan of the steps after the flux of HbyA: the divergence of `r_f flux_hbya` plus the density's change in time (the
     /// pressure equation's source `div_hbya`), and the face coefficient `r_at_f = r_f rAt_f`.
-    pub(super) fn tail(&mut self, dev: &FvDevice, plan: &mut Plan, flux_hbya: &GpuArray, r_at: &GpuArray, r_at_f: &GpuArray, div_hbya: &GpuArray) -> Result<(), String> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn tail(
+        &mut self,
+        dev: &FvDevice,
+        plan: &mut Plan,
+        flux_hbya: &GpuArray,
+        r_at: &GpuArray,
+        gp: &GpuArray,
+        r_at_f: &GpuArray,
+        div_hbya: &GpuArray,
+    ) -> Result<(), String> {
         let nf = dev.n_faces();
+        super::pressure_coefficient(dev, plan, r_at, gp, flux_hbya, &self.tmpf)?;
         put(plan, dev.op("k_pg_mul", &[], &[(Ia, &self.rf.buf), (Ib, &flux_hbya.buf), (Oa, &self.rflux.buf)], &[], &[], nf))?;
         let div = self.divm.clone();
         dev.divergence(plan, &self.rflux, &div)?;
         self.continuity(dev, plan, &div, div_hbya)?;
-        dev.interpolate(plan, r_at, &self.tmpf)?;
         put(plan, dev.op("k_pg_mul", &[], &[(Ia, &self.tmpf.buf), (Ib, &self.rf.buf), (Oa, &r_at_f.buf)], &[], &[], nf))?;
         Ok(())
     }

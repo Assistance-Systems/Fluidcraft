@@ -936,7 +936,7 @@ fn slot_of(def: &serde_json::Value) -> Option<Slot> {
 
 /// Write the values a run keeps in its folder (`reports.csv`) again from all its `samples`, once
 /// its reports have changed to `reports`. A report that went keeps its column.
-pub fn rewrite_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, started: &Started, samples: &[Sample]) {
+pub fn rewrite_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, started: &Started, samples: &[Sample], sink: &dyn Fn(crate::run::RunEvent)) {
     let mut cols = columns(reports, started);
     for (c, def) in w.report_columns() {
         if let Some(slot) = slot_of(def).filter(|slot| !cols.iter().any(|x| x.0 == *slot || x.1.name == c.name)) {
@@ -947,24 +947,22 @@ pub fn rewrite_values(w: &mut fluidcraft_case::results::RunWriter, reports: &Obj
         return;
     }
     let rows = samples.iter().map(|s| (s.step as u64, s.time, cols.iter().map(|c| c.0.held(s).unwrap_or(f64::NAN)).collect())).collect();
-    if let Err(e) = w.rewrite_report_values(cols.into_iter().map(|(_, c, d)| (c, d)).collect(), rows) {
-        eprintln!("fluidcraft: writing reports.csv failed: {e}");
-    }
+    let r = w.rewrite_report_values(cols.into_iter().map(|(_, c, d)| (c, d)).collect(), rows);
+    crate::run::written(w, "reports.csv", r, sink);
 }
 
 /// Keep the values the solver gives for `reports` at `sample` in the run folder (`reports.csv`),
 /// but those in `samples.csv`; nothing when there are none. Like the run's other files, a failure
 /// does not stop the run.
-pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, started: &Started, sample: &Sample) {
+pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, started: &Started, sample: &Sample, sink: &dyn Fn(crate::run::RunEvent)) {
     let cols = columns(reports, started);
     if cols.is_empty() {
         return;
     }
     let values: Vec<f64> = cols.iter().map(|c| c.0.held(sample).unwrap_or(f64::NAN)).collect();
     let cols: Vec<(fluidcraft_case::results::Column, serde_json::Value)> = cols.into_iter().map(|(_, c, d)| (c, d)).collect();
-    if let Err(e) = w.report_values(sample.step as u64, sample.time, &cols, &values) {
-        eprintln!("fluidcraft: writing reports.csv failed: {e}");
-    }
+    let r = w.report_values(sample.step as u64, sample.time, &cols, &values);
+    crate::run::written(w, "reports.csv", r, sink);
 }
 
 /// Put the values a run kept in its folder `dir` (`reports.csv`) on its samples, matched by step.

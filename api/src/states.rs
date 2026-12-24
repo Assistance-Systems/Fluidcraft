@@ -1116,7 +1116,7 @@ mod tests {
             particles: Some(particles.clone()),
             ..Default::default()
         };
-        crate::fields::save_post(&mut w, &set, 0);
+        crate::fields::save_post(&mut w, &set, 0, &|_| {});
         let l = list(&d).unwrap();
         let s = load(&l.states[0], None, &|_| {}).unwrap();
         assert_eq!(s.particles, Some(particles));
@@ -1142,7 +1142,7 @@ mod tests {
                 step,
                 ..Default::default()
             };
-            crate::fields::save_post(&mut w, &set, 2);
+            crate::fields::save_post(&mut w, &set, 2, &|_| {});
         }
         let mut r = fluidcraft_case::restart::writer(15, 0.3);
         r.scope("flow", |w| {

@@ -10,7 +10,7 @@
 //! iterations" or "Inner residuals below" end it ([`inner_iterations`]).
 
 use crate::fields::{fields_due, save_post, Sent, Snapshots};
-use crate::run::{Budget, More, Normaliser, Requests, ResidualRow, RunEvent, RunRequest, StepStatus};
+use crate::run::{written, Budget, More, Normaliser, Requests, ResidualRow, RunEvent, RunRequest, StepStatus};
 use fluidcraft::case::PolySource;
 use fluidcraft::case::{
     applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
@@ -27,6 +27,7 @@ use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver, 
 use fluidcraft_fv::compressible::solver::GasSolver;
 use fluidcraft_fv::compressible::FluxScheme;
 use fluidcraft_fv::solver::FvSolver;
+use fluidcraft_mesh::memory::{size, Fit, Left};
 use fluidcraft_motion::setup::{start_pose, StartPose};
 use fluidcraft_motion::{v3, CouplingSettings, Dofs, HullSurface, Kinematics, Mat3, SixDof};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -283,7 +284,7 @@ pub(crate) fn run_live(
 ) {
     let fail = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, e: String| {
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.finish("failed", Some(e.clone()));
+            crate::run::close(w, "failed", e.clone(), sink);
         }
         sink(RunEvent::Error(e))
     };
@@ -373,7 +374,7 @@ pub(crate) fn run_live(
         Err(e) if e == crate::meshjob::CANCELLED => {
             let reason = "stopped while its mesh was made".to_string();
             if let Some((w, _)) = rec.as_mut() {
-                let _ = w.finish("stopped", Some(reason.clone()));
+                crate::run::close(w, "stopped", reason.clone(), sink);
             }
             return sink(RunEvent::Finished { stopped: true, reason });
         }
@@ -397,6 +398,10 @@ pub(crate) fn run_live(
         Err(a) => (*a.mesh).clone(),
     };
     let cells = mesh.n_cells();
+    match memory_note(cells, matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }), Left::now()) {
+        Ok(note) => notes.extend(note),
+        Err(e) => return fail(&mut rec, e),
+    }
     // a run in time without a free surface picks its time step from the cell smallest along
     // the flow (the initial flow's direction, else X)
     let transient = phys.is_some_and(|p| p.time == Time::Transient);
@@ -961,7 +966,7 @@ fn run_solver(
 ) {
     let fail = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, e: String| {
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.finish("failed", Some(e.clone()));
+            crate::run::close(w, "failed", e.clone(), sink);
         }
         sink(RunEvent::Error(e))
     };
@@ -1015,7 +1020,8 @@ fn run_solver(
                 let tol = 1e-9 * info.time.abs().max(1.0);
                 let kept: Vec<&(f64, fluidcraft_case::motion::RigidBodyState)> = earlier.iter().filter(|(t, _)| *t <= info.time + tol).collect();
                 for (t, b) in &kept {
-                    let _ = w.body_state(*t, b);
+                    let r = w.body_state(*t, b);
+                    written(w, "body.csv", r, sink);
                 }
                 // the earlier motion should reach the restart, one time step apart
                 let step = kept.len().checked_sub(2).map(|i| kept[i + 1].0 - kept[i].0);
@@ -1163,7 +1169,8 @@ fn run_solver(
         w.manifest.solver = if matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }) { "fv_density" } else { "fv_rans" }.into();
         w.manifest.summary = summary;
         w.manifest.device = device.into();
-        let _ = w.write_manifest();
+        let r = w.write_manifest();
+        written(w, "run.json", r, sink);
     }
 
     let (mut specs, mut probes, mut surface_specs) = report_specs(&reports);
@@ -1237,7 +1244,7 @@ fn run_solver(
                             (specs, probes, surface_specs) = report_specs(&reports);
                             let changed = crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
                             if let Some((w, _)) = rec.as_mut().filter(|_| others || changed) {
-                                crate::surface_reports::rewrite_values(w, &reports, &columns, &samples);
+                                crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
                             }
                             total = limit(budget, from, &stopping);
                             sink(RunEvent::Limit(total));
@@ -1331,7 +1338,8 @@ fn run_solver(
             }
             // the body's motion, every step (body.csv)
             if let (Some(b), Some((w, _))) = (body.as_ref(), rec.as_mut()) {
-                let _ = w.body_state(b.time(), &b.committed().into());
+                let r = w.body_state(b.time(), &b.committed().into());
+                written(w, "body.csv", r, sink);
             }
             // and its mooring lines' tensions
             if let (Some(m), Some(b)) = (mooring.as_mut(), body.as_ref()) {
@@ -1391,8 +1399,9 @@ fn run_solver(
                 if writes_courant {
                     row.extend(sample.courant);
                 }
-                let _ = w.sample(steps as u64, sample.time, &row);
-                crate::surface_reports::write_values(w, &reports, &columns, &sample);
+                let r = w.sample(steps as u64, sample.time, &row);
+                written(w, "samples.csv", r, sink);
+                crate::surface_reports::write_values(w, &reports, &columns, &sample, sink);
                 // one snapshot of the fields for a saved state and the pictures due at this step
                 let save_now = saves.due(steps as u64, sample.time);
                 let draw_now = pictures.as_ref().is_some_and(|p| p.due(steps as u64, sample.time));
@@ -1400,7 +1409,7 @@ fn run_solver(
                     let set = Arc::new(snaps.take(solver.fields(), sample.time, steps as u64));
                     if save_now {
                         // the fields only: restart files are what a run continues from
-                        save_post(w, &set, save.keep);
+                        save_post(w, &set, save.keep, sink);
                         saves.saved(steps as u64, sample.time);
                     }
                     if let Some(p) = pictures.as_mut().filter(|_| draw_now) {
@@ -1421,7 +1430,8 @@ fn run_solver(
                 sink(RunEvent::Residuals(row.clone()));
                 // kept with the run, so its residual plot shows them again after reopening
                 if let Some((w, _)) = rec.as_mut() {
-                    let _ = w.residuals(&row.line());
+                    let r = w.residuals(&row.line());
+                    written(w, "residuals.csv", r, sink);
                 }
             }
             if autosave.due(steps as u64) {
@@ -1488,6 +1498,9 @@ fn run_solver(
         if let Some(n) = roughness_note(solver.fields()).filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
+        if let Some(n) = temperature_note(solver.fields()).filter(|_| stepped) {
+            sink(RunEvent::Note(n));
+        }
         // what the physics zones report: pressure drops, net drag and lift, rotor torque and power
         for n in solver.report_lines().into_iter().filter(|_| stepped) {
             sink(RunEvent::Note(n));
@@ -1511,14 +1524,15 @@ fn run_solver(
             restart_at = steps;
         }
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.save_state(steps as u64, solver.time(), &state_bytes(solver.as_ref()));
+            let r = w.save_state(steps as u64, solver.time(), &state_bytes(solver.as_ref()));
+            written(w, "the solver's state", r, sink);
             if let Some(f) = &last {
-                save_post(w, f, 0);
+                save_post(w, f, 0, sink);
             }
             if let Some(p) = pictures.as_mut() {
                 p.flush(w, sink);
             }
-            let _ = w.finish(if stopped { "stopped" } else { "finished" }, Some(reason.clone()));
+            crate::run::close(w, if stopped { "stopped" } else { "finished" }, reason.clone(), sink);
         }
         let mixed = fluidcraft_fv::solve::take_mixed_stats();
         if mixed.solves > 0 {
@@ -1562,7 +1576,7 @@ fn run_solver(
                         s.clone()
                     });
                     if let Some((w, _)) = rec.as_mut().filter(|_| others || changed || completed.is_some()) {
-                        crate::surface_reports::rewrite_values(w, &reports, &columns, &samples);
+                        crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
                     }
                     sink(RunEvent::Reports(if changed { samples.clone() } else { completed.into_iter().collect() }));
                 }
@@ -1595,7 +1609,7 @@ fn run_solver(
         };
         (budget, from) = (next, steps);
         total = limit(budget, from, &stopping);
-        crate::run::reopen(rec.as_mut().map(|(w, _)| w));
+        crate::run::reopen(rec.as_mut().map(|(w, _)| w), sink);
         sink(RunEvent::Continued { total });
         let _ = reply.send(Ok(total));
     }
@@ -1614,6 +1628,33 @@ fn take_numerics(solver: &mut dyn Solver, now: &mut fluidcraft_case::numerics::F
     let what = new.describe(shape).unwrap_or_else(|| "all automatic".into());
     sink(RunEvent::Note(format!("numerics from {step} {}: {what}", steps + 1)));
     *now = new;
+}
+
+/// Whether a run on `cells` cells has the memory it takes, with `left` of it left: an error when
+/// it could not run, and a line for the output when the disk would have to stand in for the memory
+/// (many times slower). A run takes 2.5 kB per cell with the density-based solver and 3.3 kB with
+/// the pressure-based one (steady k-ω SST on 451,600 cells); up to 1.6 kB more is held from
+/// making the mesh. It is refused by the least it takes, and warned about by the most.
+fn memory_note(cells: usize, density_based: bool, left: Option<Left>) -> Result<Option<String>, String> {
+    let Some(left) = left else { return Ok(None) };
+    let (least, most) = if density_based { (2_000, 3_800) } else { (3_000, 4_900) };
+    let n = cells as u64;
+    let count = crate::meshcheck::count(cells);
+    if left.fit(n * least) == Fit::No {
+        let fits = crate::meshcheck::count((left.ram / most) as usize);
+        return Err(format!(
+            "a run on {count} cells needs at least {} of memory, and {} is left: use a coarser mesh (about {fits} cells fit), or close other programs",
+            size(n * least),
+            size(left.all)
+        ));
+    }
+    Ok((left.fit(n * most) != Fit::Ram).then(|| {
+        format!(
+            "{count} cells may take {} of memory, and {} is free: the run gets many times slower when it does not fit. Close other programs, or use a coarser mesh",
+            size(n * most),
+            size(left.ram)
+        )
+    }))
 }
 
 /// A warning when the automated mesh puts the first cell outside the y+ range the wall
@@ -1779,6 +1820,30 @@ pub fn solid_heat_notes(solver: &dyn Solver, setup: &Setup) -> Vec<String> {
     v
 }
 
+/// A line when the run ended with a temperature nothing can have: below absolute zero, or no number at all. The flow can look sound all
+/// the same, as it does not feel its temperature unless the density or the buoyancy follows it. `None` when all of them can be.
+fn temperature_note(fields: &dyn FieldSource) -> Option<String> {
+    (0..fields.zones().len()).find_map(|zone| {
+        fields.names(zone).iter().filter(|f| f.unit == "K" && f.name.starts_with("Temperature")).find_map(|f| {
+            let t = fields.cell_values(zone, &f.name)?;
+            let bad = t.iter().filter(|t| t.is_nan() || **t < 0.0).count();
+            // the coldest, or the first without a number
+            let c = t.iter().position(|t| t.is_nan()).or_else(|| (0..t.len()).min_by(|&a, &b| t[a].total_cmp(&t[b]))).filter(|_| bad > 0)?;
+            let place = match fields.mesh_view(zone) {
+                fluidcraft_case::field::MeshView::Poly { mesh, .. } => mesh.cell_centres().get(c).map(|[x, y, z]| format!(" at ({x:.4}, {y:.4}, {z:.4}) m")),
+                _ => None,
+            }
+            .unwrap_or_default();
+            let what = if t[c].is_nan() { "is no number".to_string() } else { format!("falls to {:.1} K", t[c]) };
+            Some(format!(
+                "{} {what}{place}, in {bad} of {} cells: nothing is colder than 0 K, so the heat of this run is wrong. Check that the temperatures you gave are in kelvin, that the walls do not take out more heat than the flow brings, and the mesh near that point",
+                f.name,
+                t.len()
+            ))
+        })
+    })
+}
+
 /// The roughness Reynolds number k_s⁺ of the rough walls at the end of a run, as a line for the
 /// output window: its range and regime, and a note when most rough faces stayed hydraulically
 /// smooth (k_s⁺ below 2.25: the grains hide in the viscous sublayer). `None` without rough walls.
@@ -1878,6 +1943,21 @@ mod tests {
     use fluidcraft_case::field::{CellType, FieldInfo, MeshView, ZoneInfo};
     use std::borrow::Cow;
 
+    /// A run is refused only when even the least it takes is more than RAM and swap space
+    /// together, and told of beforehand when the disk would have to help.
+    #[test]
+    fn a_run_that_does_not_fit_in_memory_is_told_before_it_starts() {
+        let gb = 1_000_000_000;
+        let left = Some(Left { ram: 16 * gb, all: 20 * gb });
+        assert_eq!(memory_note(3_000_000, false, left), Ok(None));
+        let slow = memory_note(4_000_000, false, left).unwrap().unwrap();
+        assert!(slow.contains("4.00 M cells") && slow.contains("19.6 GB") && slow.contains("16.0 GB is free"), "{slow}");
+        assert_eq!(memory_note(4_000_000, true, left), Ok(None), "the density-based solver takes less");
+        let refused = memory_note(7_000_000, false, left).unwrap_err();
+        assert!(refused.contains("at least 21.0 GB") && refused.contains("20.0 GB is left") && refused.contains("about 3.27 M cells fit"), "{refused}");
+        assert_eq!(memory_note(usize::MAX / 100_000, false, None), Ok(None), "a system that does not tell what is left");
+    }
+
     #[test]
     fn a_runs_summary_is_read_back() {
         let steady = "Pressure-based solver; 136590 cells; steady; warning: a still wall; it moves in the case; warning: a coarse mesh";
@@ -1910,6 +1990,45 @@ mod tests {
         fn boundary_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
             (name == "Wall y+").then(|| Cow::Borrowed(&self.0[..]))
         }
+    }
+
+    /// A solver's fields with temperatures on a row of cells of 1 m, and nothing else.
+    struct Temperatures(Vec<f64>, fluidcraft_mesh::PolyMesh);
+
+    impl Temperatures {
+        fn new(t: &[f64]) -> Temperatures {
+            Temperatures(t.to_vec(), fluidcraft_mesh::block::BlockMesh::new([t.len(), 1, 1], [0.0; 3], [t.len() as f64, 1.0, 1.0]).build().unwrap())
+        }
+    }
+
+    impl FieldSource for Temperatures {
+        fn zones(&self) -> Vec<ZoneInfo> {
+            vec![ZoneInfo { name: "Air".into(), cells: self.0.len() }]
+        }
+        fn names(&self, _zone: usize) -> Vec<FieldInfo> {
+            let f = |name: &str, unit: &str| FieldInfo { name: name.into(), unit: unit.into(), components: 1 };
+            vec![f("Pressure", "Pa"), f("Temperature", "K")]
+        }
+        fn cell_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+            (name == "Temperature").then(|| Cow::Borrowed(&self.0[..]))
+        }
+        fn cell_mask(&self, _zone: usize) -> Cow<'_, [CellType]> {
+            Cow::Borrowed(&[])
+        }
+        fn mesh_view(&self, _zone: usize) -> MeshView<'_> {
+            MeshView::Poly { mesh: &self.1, transform: Default::default() }
+        }
+    }
+
+    /// Nothing is colder than 0 K: a run that ends with such a temperature, or with one that is no number, says where.
+    #[test]
+    fn a_temperature_nothing_can_have_is_told() {
+        assert_eq!(temperature_note(&Temperatures::new(&[293.15, 0.0, 800.0])), None);
+        assert_eq!(temperature_note(&WallYPlus(vec![1.0])), None, "a run without temperatures");
+        let n = temperature_note(&Temperatures::new(&[293.15, -4.0, -12.34, 300.0])).unwrap();
+        assert!(n.starts_with("Temperature falls to -12.3 K at (2.5000, 0.5000, 0.5000) m, in 2 of 4 cells"), "{n}");
+        let n = temperature_note(&Temperatures::new(&[293.15, f64::NAN, -5.0])).unwrap();
+        assert!(n.starts_with("Temperature is no number at (1.5000, 0.5000, 0.5000) m, in 2 of 3 cells"), "{n}");
     }
 
     /// A case whose physics runs k-ω SST with wall treatment `w`.

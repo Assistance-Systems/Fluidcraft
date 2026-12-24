@@ -12,10 +12,12 @@ mod common;
 
 use common::backstep;
 use common::{tmr_freestream, tmr_mesh, NU};
+use fluidcraft_case::solver::{step_coupled, Solver};
 use fluidcraft_fv::gpu::{self, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuSimple, GpuSimpleOptions, Kernels, Precision};
 use fluidcraft_fv::ops::TimeScheme;
 use fluidcraft_fv::simple::{FlowBc, Residuals, Settings, Simple, StepReport};
 use fluidcraft_fv::solve::{self, AmgSettings, Controls, SymSolver};
+use fluidcraft_fv::solver::FvSolver;
 use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
 use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::BlockMesh;
@@ -259,8 +261,18 @@ fn half_channel_3d(nx: usize, ny: usize, nz: usize, treatment: WallTreatment) ->
 /// A quarter of a square duct: walls at the bottom and on one side (the cells in the corner have two wall faces),
 /// symmetry planes at the others; the bottom wall moves with `lid` (m/s along x).
 fn quarter_duct(nx: usize, n: usize, lid: f64, treatment: WallTreatment) -> Simple {
-    let mesh = BlockMesh::new([nx, n, n], [0.0; 3], [3.0, 0.5, 0.5])
-        .grading([1.0, 20.0, 20.0])
+    duct([nx, n, n], [1.0, 20.0, 20.0], lid, treatment)
+}
+
+/// The same with thin layers of cells on the side wall alone: they end on the floor, 50 mm under the middle of the
+/// lowest cells, while the side wall is 2 to 16 mm beside the first three.
+fn duct_with_layers_on_the_side(treatment: WallTreatment) -> Simple {
+    duct([12, 5, 10], [1.0, 1.0, 40.0], 0.0, treatment)
+}
+
+fn duct(n: [usize; 3], grading: [f64; 3], lid: f64, treatment: WallTreatment) -> Simple {
+    let mesh = BlockMesh::new(n, [0.0; 3], [3.0, 0.5, 0.5])
+        .grading(grading)
         .side(0, "inlet", PatchKind::Patch)
         .side(1, "outlet", PatchKind::Patch)
         .side(2, "floor", PatchKind::Wall)
@@ -322,6 +334,17 @@ fn a_three_dimensional_half_channel_and_cells_with_two_wall_faces_iterate_like_t
         }
         // the floor moves at 0.3 of the inflow's speed: the speed along the wall is relative to it
         compare("quarter duct, moving floor", &ctx, &|| quarter_duct(12, 8, 0.3, WallTreatment::AllYPlus), p, 6);
+    }
+}
+
+/// The cells at the end of wall layers have their turbulence from their own wall, not from the one they end on.
+#[test]
+fn wall_layers_that_end_on_another_wall_iterate_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for treatment in [WallTreatment::AllYPlus, WallTreatment::WallFunctions] {
+            compare(&format!("duct with layers on the side, {treatment:?}"), &ctx, &|| duct_with_layers_on_the_side(treatment), p, 6);
+        }
     }
 }
 
@@ -580,6 +603,31 @@ fn a_transient_run_goes_from_the_device_to_the_cpu_and_back() {
         g2.step(outer, 0.0).unwrap();
     }
     let _ = g2;
+}
+
+/// A run whose ν̃ equation has no solution stops with the error it has on the CPU (`sanity.rs`): the device's flow goes on without it too.
+#[test]
+fn an_equation_without_a_solution_stops_the_run_on_the_device() {
+    let Some(_ctx) = device() else { return };
+    let setup = serde_json::from_value(serde_json::json!({
+        "materials": [{"name": "Air", "density": 1.0, "viscosity": 1e-4}],
+        "physics": [{"name": "Air", "phases": {"type": "single", "material": "Air"}, "time": "steady", "turbulence": "spalart_allmaras",
+                     "gravity": null, "initial": {"type": "uniform", "velocity": [1.0, 0.0, 0.0]}}],
+        "regions": [{"name": "Duct", "physics": "Air",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [
+            {"name": "In", "surfaces": ["inlet"], "type": "inlet", "speed": 1.0, "direction": [1.0, 0.0, 0.0]},
+            {"name": "Out", "surfaces": ["outlet"], "type": "outlet", "pressure": 0.0},
+            {"name": "Walls", "surfaces": ["floor", "side"], "type": "wall"},
+            {"name": "Middle", "surfaces": ["top", "mid"], "type": "symmetry"}]}]
+    }))
+    .unwrap();
+    let mut s = FvSolver::new(&setup, "Duct", quarter_duct(12, 8, 0.0, WallTreatment::AllYPlus).m.mesh).unwrap();
+    s.use_gpu(false, true).unwrap();
+    s.flow.turbulence.as_mut().unwrap().y[300] = 1e-300;
+    let e = step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap_err();
+    assert!(s.gpu_active(), "the run went back to the CPU: {:?}", s.take_device_note());
+    assert_eq!(e.message, "the turbulence diverged: the equation for nu_tilde has no solution");
 }
 
 // ---- what the device has, and what it does not -----------------------------------------------------

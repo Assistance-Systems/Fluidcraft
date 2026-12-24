@@ -8,6 +8,7 @@
 use crate::preflight::{OK, WARN};
 use eframe::egui;
 use fluidcraft::case::{Case, MeshCheck};
+use fluidcraft_api::guard;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ impl MeshChecks {
         let (tx, rx) = channel();
         let (case, mesh, ctx) = (case.clone(), name.to_string(), ctx.clone());
         let spawned = std::thread::Builder::new().name("mesh check".into()).spawn(move || {
-            let _ = tx.send(fluidcraft_api::meshcheck::check(&case, case_file.as_deref(), &mesh, None, 5));
+            let _ = tx.send(guard::attempt(|| fluidcraft_api::meshcheck::check(&case, case_file.as_deref(), &mesh, None, 5)));
             ctx.request_repaint();
         });
         if spawned.is_err() {

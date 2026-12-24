@@ -9,7 +9,7 @@
 
 use crate::case::{converged_default, step_limit, Basis, Case, Logic, MeshKind, PolySource, Precision, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
 use crate::solver::Collision;
-use crate::tunnel::{bytes_per_cell, lattice_speed, layout, InitMode, TunnelOpts};
+use crate::tunnel::{cells_in, lattice_speed, layout, memory_of, most_across, InitMode, TunnelOpts};
 use fluidcraft_case::setup::MeshLevel;
 use fluidcraft_case::{Input, Resolved, Source};
 use serde::{Deserialize, Serialize};
@@ -713,9 +713,9 @@ pub fn estimate(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCriterion
 /// [`estimate`] with the GPU given (`None`: the case asks for the CPU), for tests.
 pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCriterion>, size: [f64; 3], gpu: Option<Result<GpuInfo, String>>) -> Estimate {
     let (dims, dx) = layout(size, o.cells, o.domain.as_ref());
-    let cells = dims.iter().product::<usize>();
-    let memory = (cells * bytes_per_cell(o.collision, o.precision)) as u64;
-    let q = match o.collision {
+    let cells = cells_in(dims);
+    let memory = memory_of(cells, o);
+    let q: u64 = match o.collision {
         Collision::Trt => 19,
         Collision::Cumulant => 27,
     } * match o.precision {
@@ -726,13 +726,10 @@ pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCrit
         None => GpuFit::NotAsked,
         Some(Err(e)) => GpuFit::NoGpu { reason: e.clone() },
         Some(Ok(g)) => {
-            let need = (cells * q * 4) as u64;
+            let need_of = |cells: usize| (cells as u64).saturating_mul(4 * q);
+            let need = need_of(cells);
             if need > g.max_buffer {
-                // cells scale with the cube of the cells across the part
-                let mut max_cells = ((o.cells as f64) * (g.max_buffer as f64 / need as f64).cbrt()).floor() as usize;
-                while max_cells > 4 && (layout(size, max_cells, o.domain.as_ref()).0.iter().product::<usize>() * q * 4) as u64 > g.max_buffer {
-                    max_cells -= 1;
-                }
+                let max_cells = most_across(o.cells, |n| need_of(cells_in(layout(size, n, o.domain.as_ref()).0)) <= g.max_buffer).max(4);
                 GpuFit::TooBig { name: g.name.clone(), need_mb: need >> 20, allow_mb: g.max_buffer >> 20, max_cells }
             } else {
                 GpuFit::Fits { name: g.name.clone() }
@@ -759,7 +756,7 @@ pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCrit
     let mut seconds = steps.map(|n| cells as f64 * n as f64 / rate);
     if let (Some(s), Some(p)) = (seconds.as_mut(), o.precursor().filter(|_| o.init.mode == InitMode::Precursor)) {
         let (pd, _) = layout(size, p.cells, p.domain.as_ref());
-        let pc = pd.iter().product::<usize>() as f64;
+        let pc = cells_in(pd) as f64;
         let (pm, _) = throughput(gpu_used, p.collision);
         *s += pc * (pd[0] as f64 / u_lat) * p.flow_throughs / (pm * 1e6);
     }

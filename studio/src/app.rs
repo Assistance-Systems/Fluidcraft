@@ -22,7 +22,7 @@ use fluidcraft::case::{
     RunKind, SceneKind, SolverMethod, StopCriterion, StopKind, TimeScheme, XAxis,
 };
 use fluidcraft::solver::Collision;
-use fluidcraft::tunnel::{bytes_per_cell, layout, level_cells, level_grids, RefineMode, Sample};
+use fluidcraft::tunnel::{bytes_per_cell, cells_in, layout, level_cells, level_grids, RefineMode, Sample};
 use fluidcraft::refine::Criterion;
 use fluidcraft_case::resolved::Resolved;
 use fluidcraft_case::setup::{Turbulence, WallTreatment};
@@ -1191,7 +1191,7 @@ impl Studio {
             .name("mesher".into())
             .spawn(move || {
                 let t = std::time::Instant::now();
-                let r: Result<(Arc<dyn fluidcraft::meshview::MeshDisplay>, Option<String>), String> = match job {
+                let r: Result<(Arc<dyn fluidcraft::meshview::MeshDisplay>, Option<String>), String> = fluidcraft_api::guard::attempt(|| match job {
                     MeshKey::Lattice { cells, .. } => {
                         let mut opts = opts;
                         opts.cells = cells;
@@ -1208,7 +1208,7 @@ impl Studio {
                     // the way runs make it, so the scene shows the cells and surface names the solver
                     // gets; made as a job, which the status bar shows with its Cancel
                     _ => fluidcraft_api::meshjob::obtain(&case, file.as_deref(), true, &mesh, None).map(|(m, _, _)| (m.mesh.clone() as _, Some(m.hash.clone()))),
-                };
+                });
                 let _ = tx.send(r.map(|(m, hash)| (m, t.elapsed().as_secs_f64(), hash)));
                 ctx.request_repaint();
             })
@@ -1585,6 +1585,9 @@ impl Studio {
         match self.exec("run.resume", serde_json::json!({ "run": run })) {
             Ok(r) => {
                 self.info(self.continuing(&r));
+                for d in r["damaged_restart_files"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) {
+                    self.error(format!("a newer restart file is damaged and was not used: {d}"));
+                }
                 self.begin_run();
             }
             Err(e) => self.error(format!("cannot continue: {e}")),
@@ -3591,7 +3594,7 @@ impl Studio {
                     ui.add(egui::Slider::new(cells, 8..=256).logarithmic(true));
                     ui.end_row();
                     if let Some((dims, dx)) = stats {
-                        let nc: usize = dims.iter().product();
+                        let nc = cells_in(dims);
                         field(ui, "Cell size");
                         ui.label(format!("{dx:.3e} m"));
                         ui.end_row();
@@ -3605,7 +3608,7 @@ impl Studio {
                             SolverMethod::Lbm { collision, .. } => collision,
                             _ => Collision::Trt,
                         };
-                        let gb = (nc * bytes_per_cell(col, precision)) as f64 / 1e9;
+                        let gb = nc as f64 * bytes_per_cell(col, precision) as f64 / 1e9;
                         field(ui, "Memory");
                         let c = if gb > 10.0 { Color32::from_rgb(210, 100, 40) } else { ui.visuals().text_color() };
                         ui.colored_label(c, format!("{gb:.2} GB"));
@@ -6992,6 +6995,9 @@ impl eframe::App for Studio {
         }
         self.poll(&ctx);
         self.session.tick_autosave();
+        for n in std::mem::take(&mut self.session.notices) {
+            self.error(n);
+        }
         self.shortcuts(&ctx);
         // drag and drop part or case files onto the window: what a drop does, while they are
         // held over it

@@ -105,7 +105,22 @@ fn cases() -> Vec<(Option<Model>, WallTreatment)> {
 /// floating point (see `golden/mod.rs`), except cases 1 to 3 (k-ω SST with the low-y+ and the all-y+
 /// wall treatment, and SST-γ): SST takes the cell mean of its ω sources next to walls since
 /// 2026-12-19, so those three were taken again then (they were 5195270973709302919,
-/// 11904353596863264937 and 487228148683970971); the other ten kept their fingerprints.
+/// 11904353596863264937 and 487228148683970971); the other ten kept their fingerprints. Cases 6, 10
+/// and 12 were taken again on 2026-12-23, when a loss made implicit got a limit and a row with a
+/// runaway sink came to count less in the solve (they were 7654561161274132579,
+/// 3399434169535222245 and 13023375867505761540). After 800 iterations the velocities of cases 6 and
+/// 10 are the same within 2·10⁻⁶. In case 12 the old rule kept shear stresses from changing sign:
+/// its eddy viscosity was 2.4 % from that of the scheme without the rule, and is now within 10⁻¹¹.
+/// Cases 8 to 10 (standard and RNG k-ε) were taken again the same day, when the ε equation got a sink
+/// that holds each step to the balance of its sources (they were 11242891665916994159,
+/// 18385682452746430351 and 16958687667512172262). Both forms get to the same flow: after 5000
+/// iterations the velocities agree within 2·10⁻⁵ and the eddy viscosity within 10⁻³. The new form is
+/// at rest by then; the old one kept moving, next to the plate's leading edge by a fifth of the eddy
+/// viscosity an iteration. They were taken once more later that day, when the two models got a bound on
+/// the eddy viscosity where the strain is strong (they were 7150588509518888371, 18285028924382379096 and
+/// 1105914270357433511): settled, it lowers the eddy viscosity in some cells over the leading edge, by a
+/// seventh at most, and the friction of this plate stays within 10⁻⁵ (0.6 to 0.8 % at x = 0.97 on the
+/// finer one of `turbulence_zoo.rs`).
 const BEFORE: [u64; 13] = [
     1582699626617226232,
     16062528363270395587,
@@ -113,13 +128,13 @@ const BEFORE: [u64; 13] = [
     8284236404395105333,
     3074520993275596376,
     469971543309937464,
-    7654561161274132579,
+    5085444992619926039,
     16496068012731083939,
-    11242891665916994159,
-    18385682452746430351,
-    3399434169535222245,
+    9603704193137117296,
+    9807006488699513033,
+    8824617809141126658,
     6981560425617651350,
-    13023375867505761540,
+    4529191327192353220,
 ];
 
 #[test]

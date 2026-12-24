@@ -20,6 +20,7 @@
 use base64::Engine;
 use fluidcraft_api::commands::CommandSpec;
 use fluidcraft_api::control::Client;
+use fluidcraft_api::guard::{caught, lock};
 use fluidcraft_api::{execute, registry, Session};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, JsonObject, ListPromptsResult, ListToolsResult,
@@ -709,7 +710,7 @@ impl FluidCraft {
         if id == "run.status" {
             if let Some(w) = params.get("wait_s").and_then(Value::as_f64) {
                 let until_end = params.get("until_end").and_then(Value::as_bool).unwrap_or(false);
-                let watch = session.lock().unwrap().run.as_ref().map(|r| r.watch());
+                let watch = lock(session).run.as_ref().map(|r| r.watch());
                 if let Some(watch) = watch {
                     fluidcraft_api::wait(&watch, w, until_end);
                 }
@@ -720,7 +721,7 @@ impl FluidCraft {
             }
         }
         let given = params.clone();
-        let outcome = execute(&mut session.lock().unwrap(), id, params);
+        let outcome = execute(&mut lock(session), id, params);
         match outcome {
             Ok(mut o) => {
                 if id == "session.info" {
@@ -1356,8 +1357,10 @@ impl ServerHandler for FluidCraft {
         let mut params = arguments.map(Value::Object).unwrap_or(json!({}));
         parse_nested_json(c, &mut params);
         let me = self.clone();
-        let r = tokio::task::spawn_blocking(move || me.call(c.id, params))
+        // a fault outside the command itself (its pictures, its answer) is this call's error too
+        let r = tokio::task::spawn_blocking(move || caught(|| me.call(c.id, params)))
             .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         Ok(r.into())
     }
@@ -1408,6 +1411,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         print!("{USAGE}");
         return Ok(());
     }
+    fluidcraft_api::guard::install_hook(|_, _| {});
     // --full-schemas and --toolset go with any way of serving, wherever they stand
     let full_schemas = args.iter().any(|a| a == "--full-schemas");
     args.retain(|a| a != "--full-schemas");

@@ -59,6 +59,9 @@ pub struct Session {
     /// A saved state opened for looking at (results.open): scenes, probes and exports read it
     /// instead of the run's fields until it is closed or a run starts.
     pub opened: Option<OpenedState>,
+    /// What the user should know and no command's answer says (a recovery file that could not be
+    /// written). Studio takes them and shows them in its output window.
+    pub notices: Vec<String>,
     /// The case as it was when the latest run started: the advisor checks that run only while
     /// the setup is unchanged.
     pub case_at_run: Option<Case>,
@@ -77,7 +80,7 @@ impl Session {
     /// `notify` is called from the solver thread whenever the run has news (Studio passes a
     /// repaint request).
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Session {
-        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, case_at_run: None, run_facts_cache: Default::default() };
+        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default() };
         // start with the automatic values filled in, so undoing every command returns to this
         // state and a fresh session has no unsaved changes
         s.refresh_auto();
@@ -202,9 +205,8 @@ impl Session {
         let dirty = self.dirty();
         let a = self.autosave.as_mut().unwrap();
         if dirty {
-            if let Err(e) = a.write(&self.case, self.case_path.as_deref(), last_change) {
-                eprintln!("fluidcraft: autosave to {} failed: {e}", a.dir.display());
-            }
+            let r = a.write(&self.case, self.case_path.as_deref(), last_change);
+            self.notices.extend(a.told(r));
         } else {
             a.clear();
         }
@@ -827,8 +829,9 @@ impl Drop for Session {
 }
 
 /// The newest restart file that reads back whole of run `run` in the output folder `output`,
-/// or of the newest run that has one when `run` is `None`: (run number, file).
-pub fn latest_restart(output: &Path, run: Option<u32>) -> Result<(u32, fluidcraft_case::restart::RestartInfo), String> {
+/// or of the newest run that has one when `run` is `None`: (run number, file, the newer files of
+/// that run that are damaged).
+pub fn latest_restart(output: &Path, run: Option<u32>) -> Result<(u32, fluidcraft_case::restart::RestartInfo, Vec<String>), String> {
     let runs = fluidcraft_case::results::list(output);
     if runs.is_empty() {
         return Err(format!("no runs in {}", output.display()));
@@ -843,12 +846,7 @@ pub fn latest_restart(output: &Path, run: Option<u32>) -> Result<(u32, fluidcraf
     let mut why = vec![];
     for (n, dir) in candidates {
         match fluidcraft_case::restart::RestartDir::new(dir.join("restart"), 1).latest() {
-            Some((info, _, skipped)) => {
-                if !skipped.is_empty() {
-                    eprintln!("fluidcraft: skipped damaged restart files: {}", skipped.join("; "));
-                }
-                return Ok((*n, info));
-            }
+            Some((info, _, damaged)) => return Ok((*n, info, damaged)),
             None => why.push(*n),
         }
     }

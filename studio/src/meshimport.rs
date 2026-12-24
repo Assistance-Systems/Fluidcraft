@@ -11,6 +11,7 @@ use crate::preflight::{ERR, WARN};
 use eframe::egui;
 use fluidcraft::case::{Case, MeshSurface, THICKNESS_2D};
 use fluidcraft::parts::LengthUnit;
+use fluidcraft_api::guard;
 use fluidcraft_api::meshimport::Preview;
 use fluidcraft_case::setup::Boundary;
 use serde_json::{json, Value};
@@ -43,7 +44,7 @@ impl ImportDialog {
         let (tx, rx) = channel();
         let (p, ctx) = (path.clone(), ctx.clone());
         let spawned = std::thread::Builder::new().name("mesh preview".into()).spawn(move || {
-            let _ = tx.send(Preview::read(&p));
+            let _ = tx.send(guard::attempt(|| Preview::read(&p)));
             ctx.request_repaint();
         });
         let (preview, rx) = match spawned {
