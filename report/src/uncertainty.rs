@@ -7,7 +7,8 @@
 //! 262, 2014): 1.25 when the observed order is credible (0.5 ≤ p ≤ 2.1 for a second-order
 //! method), 3 otherwise, and a scatter-based estimate for oscillatory convergence. The time-step
 //! part uses two step sizes and the scheme's formal order with the safety factor 3, because two
-//! points cannot confirm an order. The two are combined as √(U_grid² + U_Δt²).
+//! points cannot confirm an order; so do two grids, which give a first idea. The two are combined
+//! as √(U_grid² + U_Δt²).
 //!
 //! Every estimate carries the convergence type, the observed order and the rule that was used,
 //! so the report states how the number came about. Clean-room: from the papers only.
@@ -27,6 +28,8 @@ pub enum Convergence {
     Divergent,
     /// The finer grids give the same value (to round-off).
     Converged,
+    /// Two grids: how they approach each other cannot be told, and the scheme's order is taken.
+    TwoGrids,
 }
 
 /// The uncertainty of one goal.
@@ -57,6 +60,23 @@ pub struct Estimate {
 pub const GREEN: f64 = 0.05;
 pub const YELLOW: f64 = 0.15;
 
+fn light(u_rel: Option<f64>) -> Light {
+    match u_rel {
+        Some(x) if x <= GREEN => Light::Green,
+        Some(x) if x <= YELLOW => Light::Yellow,
+        _ => Light::Red,
+    }
+}
+
+impl Estimate {
+    /// The estimate with its share taken of `size` instead of the value: for a temperature how far it
+    /// is from the one the flow starts at, since 3 K of 350 K says nothing.
+    pub fn relative_to(self, size: f64) -> Estimate {
+        let u_rel = self.u.map(|u| u / size.abs().max(1e-300));
+        Estimate { u_rel, light: light(u_rel), ..self }
+    }
+}
+
 /// Observed order p for three grids h1 < h2 < h3 (finest first) with solutions f1, f2, f3,
 /// solved by fixed-point iteration for non-constant ratios (Celik et al. 2008).
 fn observed_order(h: [f64; 3], f: [f64; 3]) -> Option<f64> {
@@ -81,13 +101,19 @@ fn observed_order(h: [f64; 3], f: [f64; 3]) -> Option<f64> {
     p.is_finite().then_some(p)
 }
 
-/// Grid uncertainty from three or more grids. `h` is a representative cell size of each
-/// grid (any order), `f` the goal on each. Only the three finest are used for the order.
+/// Grid uncertainty from three or more grids, or a first idea of it from two. `h` is a
+/// representative cell size of each grid (any order), `f` the goal on each. Only the three finest
+/// are used for the order.
 pub fn grid(h: &[f64], f: &[f64], formal_order: f64) -> (Convergence, Option<f64>, Option<f64>, f64, Option<f64>, String) {
     let mut pairs: Vec<(f64, f64)> = h.iter().copied().zip(f.iter().copied()).filter(|(a, b)| a.is_finite() && b.is_finite() && *a > 0.0).collect();
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let [fine, coarse] = pairs[..] {
+        // (the form is the time step's: two sizes and the formal order)
+        let u = time_step([fine.0, coarse.0], [fine.1, coarse.1], formal_order);
+        return (Convergence::TwoGrids, None, None, 3.0, u, format!("GCI for two grids: U = 3·|f₂ − f₁|/(r^p − 1) with the order p = {formal_order} the scheme should have; a third grid would show the order it has"));
+    }
     if pairs.len() < 3 {
-        return (Convergence::Divergent, None, None, 3.0, None, "needs three grids".into());
+        return (Convergence::Divergent, None, None, 3.0, None, "needs two grids, and three to show the order".into());
     }
     let hh = [pairs[0].0, pairs[1].0, pairs[2].0];
     let ff = [pairs[0].1, pairs[1].1, pairs[2].1];
@@ -140,14 +166,8 @@ pub fn estimate(goal: &str, unit: &str, grids: &[(f64, f64)], steps: Option<[(f6
         rule += &format!("; Δt: 3·|f(Δt) − f(Δt/r)|/(r^{formal_order} − 1); combined as √(U_grid² + U_Δt²)");
     }
     let u = ug.map(|g| (g * g + udt.unwrap_or(0.0).powi(2)).sqrt());
-    let u_rel = u.map(|u| u / value.abs().max(1e-300));
-    let light = match u_rel {
-        None => Light::Red,
-        Some(x) if x <= GREEN => Light::Green,
-        Some(x) if x <= YELLOW => Light::Yellow,
-        Some(_) => Light::Red,
-    };
-    Estimate { goal: goal.into(), unit: unit.into(), value, extrapolated: extrap, convergence: conv, order, safety_factor: fs, u_grid: ug, u_dt: udt, u, u_rel, light, rule }
+    let e = Estimate { goal: goal.into(), unit: unit.into(), value, extrapolated: extrap, convergence: conv, order, safety_factor: fs, u_grid: ug, u_dt: udt, u, u_rel: None, light: Light::Red, rule };
+    e.relative_to(value)
 }
 
 #[cfg(test)]
@@ -189,6 +209,26 @@ mod tests {
         assert_eq!(div.light, Light::Red);
         let same = estimate("a", "", &[(1.0, 2.0), (1.5, 2.0), (2.25, 2.1)], None, 2.0);
         assert_eq!(same.convergence, Convergence::Converged);
+    }
+
+    /// Two grids give three times the difference over r^p − 1, and say that the order is taken.
+    #[test]
+    fn two_grids_give_a_first_idea() {
+        let e = estimate("Cd", "", &[(2.0, 1.12), (1.0, 1.0)], None, 2.0);
+        assert_eq!((e.convergence, e.value, e.order, e.extrapolated), (Convergence::TwoGrids, 1.0, None, None));
+        assert!((e.u.unwrap() - 0.12).abs() < 1e-12, "r = 2: 3 · 0.12 / 3: {e:?}");
+        assert_eq!(e.light, Light::Yellow);
+        assert!(e.rule.contains("two grids") && e.rule.contains("p = 2"), "{}", e.rule);
+        assert_eq!(estimate("Cd", "", &[(1.0, 1.0)], None, 2.0).u, None);
+    }
+
+    /// 3 K of 350 K is little, and of the 20 K the air has made it warmer it is not.
+    #[test]
+    fn a_temperature_is_judged_by_how_far_it_has_come() {
+        let e = estimate("Chip", "K", &[(2.0, 353.0), (1.0, 350.0)], None, 2.0);
+        assert_eq!(e.light, Light::Green);
+        let e = e.relative_to(350.0 - 330.0);
+        assert!((e.u_rel.unwrap() - 0.15).abs() < 1e-9 && e.light != Light::Green, "{e:?}");
     }
 
     #[test]

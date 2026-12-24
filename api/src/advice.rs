@@ -1293,11 +1293,21 @@ fn rheology_shares(f: &crate::fields::FieldSet, nn: &fluidcraft_case::rheology::
     (Some((at_lo as f64 / n, at_hi as f64 / n)), tau_y.map(|_| below as f64 / n))
 }
 
-/// The session's parameter study, as far as the advisor cares: grids and uncertainty.
+/// How far the result hangs on the mesh, as far as the advisor cares: from the runs of the case that
+/// differ only in how fine their cells are ([`crate::meshstudy`]), or from a parameter study that
+/// varies the grid.
 pub fn study_facts(s: &Session) -> StudyFacts {
-    let grids = s.case.study.variables.iter().find(|v| v.target == "cells").map_or(0, |v| v.values.len());
-    let uncertainty = s.study.as_ref().is_some_and(|h| h.progress(crate::study::grid_uncertainty).is_ok_and(|v| !v.is_empty()));
-    StudyFacts { grids, uncertainty }
+    let varied = s.study.as_ref().and_then(|h| h.progress(crate::study::grid_uncertainty).ok()).unwrap_or_default();
+    if varied.iter().any(|e| e.u.is_some()) {
+        return StudyFacts { grids: 3, uncertainty: true, ..StudyFacts::default() };
+    }
+    let own = s.own_mesh_study();
+    StudyFacts {
+        grids: own.as_ref().map_or(1, |m| m.grids.len()),
+        uncertainty: own.as_ref().is_some_and(|m| m.verifies()),
+        moves: own.as_ref().and_then(|m| crate::meshstudy::move_of(m.main()?)),
+        left: crate::meshstudy::left(s, own.as_deref()).into_iter().map(String::from).collect(),
+    }
 }
 
 /// Stored checks only. Avoid building a mesh or reading its cells for advice.
@@ -1385,11 +1395,11 @@ impl Session {
         }
         // the erosion map of the latest run of this setup: impacts per face, near-wall cells
         if let Some(sp) = f.spray.as_mut().filter(|s| s.model.erosion.is_some() && current) {
-            sp.erosion_run = crate::particles::erosion_run_facts(&self.output_dir());
+            sp.erosion_run = self.newest_run().and_then(|r| crate::particles::erosion_run_facts(&r.1));
         }
         // the DEM of the latest run of this setup: overlaps, spheres at walls, cells per sphere
         if let Some(d) = f.dem.as_mut().filter(|_| current) {
-            d.run = crate::particles::dem_run_facts(&self.output_dir());
+            d.run = self.newest_run().and_then(|r| crate::particles::dem_run_facts(&r.1));
         }
         // the age of air at the end of the latest run of this setup
         if let Some(x) = f.ventilation.as_mut().filter(|_| current) {
@@ -1412,7 +1422,7 @@ impl Session {
         }
         // the cells at the far-field noise's sources, from the record of the latest run of this setup
         if let Some(a) = f.acoustics.as_mut().filter(|a| a.max_frequency.is_some() && current) {
-            a.cells = crate::acoustics::record_cells(&self.output_dir());
+            a.cells = self.newest_run().map(|r| crate::acoustics::record_cells(&r.1)).unwrap_or_default();
         }
         // what the latest run of this setup said about its rotors' angles of attack
         if current {

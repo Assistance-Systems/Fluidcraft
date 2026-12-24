@@ -196,7 +196,7 @@ fn value_text(v: &Value) -> String {
 }
 
 /// "speed" → "speed", "initial.velocity.0" → "initial velocity X", "y_plus" → "y+".
-fn field_words(field: &str) -> String {
+pub(crate) fn field_words(field: &str) -> String {
     let parts: Vec<String> = field
         .split('.')
         .map(|w| match w {
@@ -448,7 +448,7 @@ fn known(id: &str, p: &Value, out: Option<&Value>) -> Option<String> {
     })
 }
 
-fn upper_first(t: &str) -> String {
+pub(crate) fn upper_first(t: &str) -> String {
     let mut c = t.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }

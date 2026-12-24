@@ -59,6 +59,7 @@ mod reportdialog;
 mod render3d;
 mod report_expr;
 mod ribbon;
+mod runs;
 mod ribbon_icons;
 mod scene_editor;
 mod importdialog;

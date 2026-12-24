@@ -767,7 +767,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "results.list",
                 true,
-                "The runs in the case's output folder, newest last: number, solver, how each ended, steps and time reached, and how many saved states (the solution history) each has.",
+                "The runs in the case's output folder, newest last: number, solver, how each ended, steps and time reached, and how many saved states (the solution history) each has. Each run of this case also has its fidelity and cells, its answer (as in run.status), and how it stands beside the run before it: `compared_with_run`, what was `changed` since that one in plain words (\"Speed 20 → 25 m/s\"; empty when nothing was) and what the answer `was` then, with how far this one is from it. A run of another case that writes to the same folder has `of_case` instead. version.diff and version.restore take a run too (\"run 3\").",
                 results_list,
             ),
             cmd(
@@ -892,7 +892,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "run.status",
                 true,
-                "Progress of the current run: state, steps, speed, time left, the latest report values, the latest residuals as the case's residual plot shows them (with its normalisation) and the solver's notes (such as the wall y+ check at the end of a RANS run). A finite-volume run gives the wall-clock seconds per step and the memory its process holds instead of the lattice's MLUPS; a steady one counts iterations (steps_are), with no simulated time. A finite-volume run in time also gives its time step, the largest and mean Courant number and the inner iterations of the latest step, and how many time steps took the most inner iterations they may. While a finite-volume run makes its mesh (state starting), `meshing` says where the mesher is (stage, percent, text, seconds); run.stop ends the run there. `answer` is what the run is for: its main report's values (the drag coefficient and the force it stands for), whether they have settled (`trend`) and a line that says so (`in_words`); while the run goes it holds the values so far. With wait_s, waits up to that long for the run to move on or end.",
+                "Progress of the current run: state, steps, speed, time left, the latest report values, the latest residuals as the case's residual plot shows them (with its normalisation) and the solver's notes (such as the wall y+ check at the end of a RANS run). A finite-volume run gives the wall-clock seconds per step and the memory its process holds instead of the lattice's MLUPS; a steady one counts iterations (steps_are), with no simulated time. A finite-volume run in time also gives its time step, the largest and mean Courant number and the inner iterations of the latest step, and how many time steps took the most inner iterations they may. While a finite-volume run makes its mesh (state starting), `meshing` says where the mesher is (stage, percent, text, seconds); run.stop ends the run there. `answer` is what the run is for: its main report's values (the drag coefficient and the force it stands for), whether they have settled (`trend`) and a line that says so (`in_words`); while the run goes it holds the values so far. `before` compares it with the case's run before it: what was `changed` since then in plain words, and what the answer `was`, with how far this one is from it. With wait_s, waits up to that long for the run to move on or end.",
                 run_status,
             ),
             cmd(
@@ -1077,7 +1077,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "uncertainty.estimate",
                 true,
-                "Numerical uncertainty of every goal from the finished parameter study, when it varies only `cells` over three or more grids: value on the finest grid ± U, the extrapolated value, the observed order and how the estimate was made (GCI with Eça–Hoekstra safety factors). report.html includes it too.",
+                "How far a finer mesh may still move the latest answer (its numerical uncertainty), from the runs of the case that differ only in how fine their cells are: a Draft, a Standard and a Final of one set-up need nothing more, and two of them give a first idea (in_words says it plainly). For each main report the value on the finest mesh ± u, the extrapolated value, the observed order and how the estimate was made (GCI with Eça–Hoekstra safety factors). A finished parameter study that varies only `cells` over three or more grids goes first. run.status and report.html include it too.",
                 uncertainty_estimate,
             ),
             cmd(
@@ -2431,6 +2431,7 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
         }
     }
     s.run = None;
+    s.another_case();
     s.case = Case::from_template(&inputs);
     s.case_path = None;
     s.part = None;
@@ -2884,6 +2885,7 @@ fn session_info(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
 
 fn case_new(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
     s.run = None;
+    s.another_case();
     s.case = Case::default();
     s.case_path = None;
     s.part = None;
@@ -2934,6 +2936,8 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
         if let Err(e) = crate::recovery::save_versions(&path, &s.versions) {
             notes.push(format!("the named versions could not be saved with the copy: {e}"));
         }
+        let runs = s.runs_of_case();
+        notes.extend(s.take_runs_to(&runs, &path).err());
         let mut r = json!({"saved": path, "copy": true, "case_file": s.case_path, "unsaved_changes": s.dirty()});
         if !notes.is_empty() {
             r["notes"] = json!(notes);
@@ -2945,10 +2949,12 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
         None => s.case_path.clone().ok_or_else(|| bad("the case has no file yet: give a path"))?,
     };
     s.case.save(&path).map_err(|e| save_failed(&path, e))?;
+    let runs = if s.case_path.as_deref() == Some(path.as_path()) { vec![] } else { s.runs_of_case() };
     let before = s.case_path.replace(path.clone());
     s.mark_saved();
-    // the generated meshes and the named versions go with the case file
+    // the generated meshes, the named versions and the runs made so far go with the case file
     let mut notes = crate::mesh::keep_with_case(&s.case, before.as_deref(), &path);
+    notes.extend(s.take_runs_to(&runs, &path).err());
     let mut r = json!({"saved": path});
     if let Err(e) = crate::recovery::save_versions(&path, &s.versions) {
         notes.push(format!("the named versions could not be saved: {e}"));
@@ -4268,7 +4274,7 @@ fn run_resume(s: &mut Session, p: RunResume) -> Result<Output, ApiError> {
             (f, info.step, info.time, vec![])
         }
         None => {
-            let (_, info, damaged) = crate::session::latest_restart(&s.output_dir(), p.run).map_err(state)?;
+            let (_, info, damaged) = s.latest_restart(p.run).map_err(state)?;
             (info.path, info.step, info.time, damaged)
         }
     };
@@ -4397,7 +4403,7 @@ fn run_status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
         wait(&r.watch(), w, p.until_end);
     }
     s.await_reports();
-    Ok(r.progress(|p| {
+    let mut v = r.progress(|p| {
         let total = p.total_steps;
         let frac = total.filter(|t| *t > 0).map(|t| (p.step as f64 / t as f64).min(1.0));
         // from the steps of this stretch: a run that went on after it had ended counts from there
@@ -4449,8 +4455,12 @@ fn run_status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
             "answer": answer,
             "reports": report_map(s, &rows),
         })
-    })
-    .into())
+    });
+    // what was changed since the run before it, and what the answer was then
+    v["before"] = json!(crate::runs::own_beside(s));
+    // how far a finer mesh may still move it, once runs at other fidelities tell
+    v["mesh_study"] = json!(s.own_mesh_study().as_deref());
+    Ok(v.into())
 }
 
 /// Wait on a run, used by `run.status`; the MCP server calls it without holding the session.
@@ -4983,7 +4993,7 @@ fn plot_data(s: &mut Session, p: PlotData) -> Result<Output, ApiError> {
         out["steps"] = json!(sets.iter().map(|f| json!({"step": f.step, "time_s": f.time})).collect::<Vec<_>>());
     } else {
         // the run the curves come from: a stored one, or the session's
-        let stored = p.run.or_else(|| s.reads_stored_run().then(|| fluidcraft_case::results::list(&s.output_dir()).last().map(|r| r.0)).flatten());
+        let stored = p.run.or_else(|| s.reads_stored_run().then(|| s.newest_run().map(|r| r.0)).flatten());
         out["from_run"] = match stored {
             Some(n) => json!({"run": n, "stored": true}),
             None if s.run.is_some() => from_run(s, None),
@@ -5697,7 +5707,6 @@ fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
     let lang = p.lang.unwrap_or_default();
     let nb = lang == fluidcraft_report::Lang::Nb;
     let part_size = s.part.as_ref().map(|p| p.size);
-    let uncertainty = s.study.as_ref().and_then(|h| h.progress(crate::study::grid_uncertainty).ok()).unwrap_or_default();
     // One source: a run that has ended is read back from its run folder, like any stored run.
     let live_active = s.run.as_ref().is_some_and(|r| r.progress(|p| p.state.active()));
     let stored = match p.run {
@@ -5706,9 +5715,15 @@ fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
         None => match (&s.run, &s.run_dir) {
             (Some(_), Some(d)) => crate::report::StoredRun::load(d).ok(),
             (Some(_), None) => None,
-            (None, _) => crate::report::StoredRun::find(&s.output_dir(), None).ok(),
+            (None, _) => s.newest_run().and_then(|(n, _)| crate::report::StoredRun::find(&s.output_dir(), Some(n)).ok()),
         },
     };
+    // how far its values hang on the mesh, from a study of it or from other runs of the case
+    let varied = s.study.as_ref().and_then(|h| h.progress(crate::study::grid_uncertainty).ok());
+    let uncertainty = varied.unwrap_or_else(|| {
+        let run = stored.as_ref().and_then(|st| crate::runs::stored(s, st.manifest.run, &st.dir).ok());
+        run.and_then(|r| crate::meshstudy::of_run(s, &r)).map(crate::meshstudy::MeshStudy::for_a_report).unwrap_or_default()
+    });
     // the panel pressures, for the panel section
     let stored = stored.map(crate::report::StoredRun::with_records);
     // the scenes ticked for the report, from the run's saved fields (a run still going: its
@@ -5972,9 +5987,17 @@ fn resolution_check(s: &mut Session, p: ResolutionCheck) -> Result<Output, ApiEr
 }
 
 fn uncertainty_estimate(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
-    let h = s.study.as_ref().ok_or_else(|| state("no study: run a study that varies `cells` over three or more grids (study.start)"))?;
-    let v = h.progress(crate::study::grid_uncertainty).map_err(state)?;
-    Ok(json!({"estimates": v}).into())
+    // a parameter study of the grid, else the runs of the case at several fidelities
+    let varied = s.study.as_ref().map(|h| h.progress(crate::study::grid_uncertainty));
+    if let Some(Ok(v)) = varied {
+        return Ok(json!({"estimates": v}).into());
+    }
+    let study = crate::meshstudy::of_shown(s).ok_or_else(|| {
+        let why = varied.and_then(Result::err).map(|e| format!(" (the parameter study: {e})")).unwrap_or_default();
+        let next = crate::advice::study_facts(s).next();
+        state(format!("no other run of the case differs only in how fine its cells are: {next}{why}"))
+    })?;
+    Ok(serde_json::to_value(study).map_err(|e| io(e.to_string()))?.into())
 }
 
 // ---------------------------------------------------------------- recovery and named versions
@@ -6004,7 +6027,7 @@ fn recovery_commands() -> Vec<CommandSpec> {
         cmd(
             "version.diff",
             true,
-            "What differs between two states of the case, setting by setting: a named version, \"saved\" (the case file on disk) or \"current\" (the case now). By default, what changed since the last save.",
+            "What differs between two states of the case, setting by setting: a named version, \"saved\" (the case file on disk), \"current\" (the case now) or \"run 3\" (the case as that run had it). By default, what changed since the last save. `in_words` says in plain words what bears on the answer: one line per change, with what follows from it left out.",
             version_diff,
         ),
         cmd(
@@ -6019,7 +6042,7 @@ fn recovery_commands() -> Vec<CommandSpec> {
             "Take one value of another case file into the open case: `change` is a row's path from case.diff (a changed value is set, an object only the other case has is added, one only this case has is removed). One undo step; the other file is not changed.",
             crate::casediff::case_take,
         ),
-        cmd("version.restore", false, "Put a named version back as the case (undo brings the current case back). The case file is not written until case.save.", version_restore),
+        cmd("version.restore", false, "Put a named version back as the case (undo brings the current case back). With \"run 3\": the set-up of that run (its part, physics, mesh, solver and stopping criteria), with the scenes, plots and reports as they are now. The case file is not written until case.save.", version_restore),
         cmd("version.delete", false, "Delete a named version.", version_delete),
     ]
 }
@@ -6048,7 +6071,10 @@ fn recovery_open(s: &mut Session, p: RecoveryRef) -> Result<Output, ApiError> {
     let dir = recovery_dir_of(s);
     let (info, case) = crate::recovery::load(&dir, &p.id).map_err(state)?;
     s.run = None;
+    s.another_case();
     let notes = s.adopt_case(case, info.case_path.clone());
+    // the runs it had made (those of a case without a file are found in no other way)
+    s.made_runs.extend(info.runs.iter().map(|d| (s.case_no, d.clone())));
     // unsaved compares with the file on disk, as it was before the crash
     s.saved = info.case_path.as_deref().and_then(|f| Case::load(f).ok()).unwrap_or_default();
     s.saved.sync_setup();
@@ -6122,11 +6148,20 @@ fn case_by_name(s: &Session, name: &str) -> Result<Case, ApiError> {
             Ok(c)
         }
         "saved" => Ok(s.saved.clone()),
-        n => s.versions.iter().find(|v| v.name == n).map(|v| v.case.clone()).ok_or_else(|| {
-            let names: Vec<_> = s.versions.iter().map(|v| v.name.as_str()).collect();
-            bad(format!("no version `{n}`; there are: current, saved{}", names.iter().map(|n| format!(", {n}")).collect::<String>()))
-        }),
+        n => match (s.versions.iter().find(|v| v.name == n), run_of_name(n)) {
+            (Some(v), _) => Ok(v.case.clone()),
+            (None, Some(run)) => crate::report::StoredRun::find(&s.output_dir(), Some(run)).map(|r| r.case).map_err(bad),
+            (None, None) => {
+                let names: Vec<_> = s.versions.iter().map(|v| v.name.as_str()).collect();
+                Err(bad(format!("no version `{n}`; there are: current, saved{}, and the case as each run had it: \"run 3\" (results.list)", names.iter().map(|n| format!(", {n}")).collect::<String>())))
+            }
+        },
     }
+}
+
+/// The run a version's name stands for: 3 of "run 3".
+fn run_of_name(name: &str) -> Option<u32> {
+    name.strip_prefix("run ")?.trim().parse().ok()
 }
 
 fn version_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
@@ -6142,10 +6177,11 @@ fn version_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct VersionDiff {
-    /// A version name, "saved" or "current"; default "saved".
+    /// A version name, "saved", "current", or "run 3" for the case as that run had it (results.list);
+    /// default "saved".
     #[serde(default = "saved_name")]
     pub from: String,
-    /// A version name, "saved" or "current"; default "current".
+    /// The same; default "current".
     #[serde(default = "current_name")]
     pub to: String,
 }
@@ -6162,9 +6198,19 @@ fn version_diff(s: &mut Session, p: VersionDiff) -> Result<Output, ApiError> {
     let a = case_by_name(s, &p.from)?;
     let b = case_by_name(s, &p.to)?;
     let mut r = crate::recovery::diff_json(&a, &b);
+    let reports: Vec<&str> = b.reports.iter().map(|r| r.name.as_str()).collect();
+    r["in_words"] = json!(crate::changes::between(&a, &b, crate::changes::Shape::Unknown, &reports));
     r["from"] = json!(p.from);
     r["to"] = json!(p.to);
     Ok(r.into())
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VersionRestore {
+    /// The version's name (version.list), "saved", or "run 3" for the set-up of that run
+    /// (results.list).
+    pub name: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -6174,11 +6220,14 @@ pub struct VersionRef {
     pub name: String,
 }
 
-fn version_restore(s: &mut Session, p: VersionRef) -> Result<Output, ApiError> {
+fn version_restore(s: &mut Session, p: VersionRestore) -> Result<Output, ApiError> {
     if p.name == "current" {
         return Err(bad("\"current\" is the case already"));
     }
-    let c = case_by_name(s, &p.name)?;
+    let mut c = case_by_name(s, &p.name)?;
+    if s.versions.iter().all(|v| v.name != p.name) && run_of_name(&p.name).is_some() {
+        c = crate::runs::with_set_up_of(&s.case, &c);
+    }
     let changes = crate::recovery::diff_json(&case_by_name(s, "current")?, &c);
     let path = s.case_path.clone();
     let notes = s.adopt_case(c, path);
@@ -6206,12 +6255,27 @@ fn version_delete(s: &mut Session, p: VersionRef) -> Result<Output, ApiError> {
 // ---------------------------------------------------------------- results
 
 fn results_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
+    s.await_reports();
     let out = s.output_dir();
+    let (lines, _) = crate::runs::table(s, None, None);
     let runs: Vec<Value> = fluidcraft_case::results::list(&out)
         .into_iter()
         .filter_map(|(n, d)| {
             let m = fluidcraft_case::results::read_manifest(&d).ok()?;
-            Some(json!({"run": n, "folder": d, "solver": m.solver, "state": m.state, "reason": m.reason, "steps": m.steps, "time_s": m.time, "saved_states": m.history.len(), "saved_fields": m.post.len(), "started_ms": m.started_ms, "finished_ms": m.finished_ms}))
+            let mut r = json!({"run": n, "folder": d, "solver": m.solver, "state": m.state, "reason": m.reason, "steps": m.steps, "time_s": m.time, "saved_states": m.history.len(), "saved_fields": m.post.len(), "started_ms": m.started_ms, "finished_ms": m.finished_ms});
+            match lines.iter().find(|l| l.run == n) {
+                Some(l) => {
+                    r["fidelity"] = json!(l.fidelity);
+                    r["cells"] = json!(l.cells);
+                    r["answer"] = json!(l.answer);
+                    if let Some(Value::Object(b)) = l.beside.as_ref().map(|b| json!(b)) {
+                        r.as_object_mut().expect("an object").extend(b);
+                    }
+                }
+                // a run of another case that writes to this folder
+                None => r["of_case"] = json!(m.case_file),
+            }
+            Some(r)
         })
         .collect();
     Ok(json!({"output": out, "runs": runs}).into())
@@ -6231,10 +6295,9 @@ pub struct ResultsGet {
 
 fn results_get(s: &mut Session, p: ResultsGet) -> Result<Output, ApiError> {
     let out = s.output_dir();
-    let runs = fluidcraft_case::results::list(&out);
     let (n, dir) = match p.run {
-        Some(n) => runs.into_iter().find(|r| r.0 == n).ok_or_else(|| bad(format!("no run {n} in {}", out.display())))?,
-        None => runs.into_iter().last().ok_or_else(|| state(format!("no runs in {} yet", out.display())))?,
+        Some(n) => fluidcraft_case::results::list(&out).into_iter().find(|r| r.0 == n).ok_or_else(|| bad(format!("no run {n} in {}", out.display())))?,
+        None => s.newest_run().ok_or_else(|| state(format!("no runs in {} yet", out.display())))?,
     };
     let m = fluidcraft_case::results::read_manifest(&dir).map_err(|e| io(e.to_string()))?;
     // whether it kept its residuals, which its residual plot shows
@@ -6260,7 +6323,7 @@ fn results_fields(s: &mut Session, p: ResultsFields) -> Result<Output, ApiError>
     let out = s.output_dir();
     let n = match p.run {
         Some(n) => n,
-        None => fluidcraft_case::results::list(&out).last().map(|r| r.0).ok_or_else(|| state(format!("no runs in {} yet", out.display())))?,
+        None => s.newest_run().map(|r| r.0).ok_or_else(|| state(format!("no runs in {} yet", out.display())))?,
     };
     let dir = crate::fields::run_folder(&out, n).map_err(bad)?;
     let m = fluidcraft_case::results::read_manifest(&dir).map_err(|e| io(e.to_string()))?;

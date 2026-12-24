@@ -264,6 +264,8 @@ pub struct Studio {
     mesh_status: crate::meshstatus::MeshStatuses,
     /// What the run found, for the box above the tree, the tree and the Report values table.
     answers: crate::answer::Answers,
+    /// The Runs tab.
+    runs: crate::runs::RunsTab,
     /// Check mesh: the latest check of each mesh, and the one running.
     mesh_checks: crate::meshcheck::MeshChecks,
     /// The Import mesh window, while it is open.
@@ -523,6 +525,7 @@ impl Studio {
             mesh_gone: None,
             mesh_status: Default::default(),
             answers: Default::default(),
+            runs: Default::default(),
             mesh_checks: Default::default(),
             mesh_import: None,
             airfoil: None,
@@ -948,7 +951,7 @@ impl Studio {
     /// The solution kept with the case just opened: its field scenes show the last saved fields,
     /// its plots and Report values its newest run.
     fn show_kept_solution(&mut self) {
-        self.field_views.load_saved(self.session.output_dir());
+        self.field_views.load_saved(self.session.output_dir(), self.session.runs_of_case());
     }
 
     /// Save the case to a file (`case.save`).
@@ -1617,7 +1620,7 @@ impl Studio {
         }
         match self.session.run.as_ref().map(|r| r.fields()) {
             Some(Ok(f)) => self.field_views.set_fields(f),
-            _ => self.field_views.load_saved(self.session.output_dir()),
+            _ => self.field_views.load_saved(self.session.output_dir(), self.session.runs_of_case()),
         }
     }
 
@@ -1960,7 +1963,7 @@ impl Studio {
                 if b.clicked() {
                     self.export.open_current(&self.session);
                 }
-                let latest = fluidcraft_case::results::list(&self.session.output_dir()).last().map(|r| r.0);
+                let latest = self.session.newest_run().map(|r| r.0);
                 let r = ui.add_enabled(can_export || latest.is_some(), egui::Button::new("Export flow field (EnSight)…"));
                 if r.on_hover_text("EnSight Gold case: the live run's fields now, or every saved state of the latest stored run as a time set").clicked() {
                     if let Some(p) = rfd::FileDialog::new().add_filter("EnSight case", &["case"]).set_file_name("flow.case").save_file() {
@@ -2065,7 +2068,7 @@ impl Studio {
                     .iter()
                     .map(|s| NodeId::obj(Kind::Scene, &s.name))
                     .chain(self.session.case.monitors.iter().map(|m| NodeId::obj(Kind::Monitor, &m.name)))
-                    .chain([NodeId::ReportValues])
+                    .chain([NodeId::ReportValues, NodeId::Runs])
                     .collect();
                 for n in views {
                     if ui.button(n.label()).clicked() {
@@ -3242,6 +3245,7 @@ impl Studio {
             Act::Settings => self.settings.open_at(settings::Page::Appearance),
             Act::Compare => self.compare.choose(),
             Act::ReportValues => self.open_tab(NodeId::ReportValues),
+            Act::Runs => self.open_tab(NodeId::Runs),
             Act::SplitView => self.split_view(),
             Act::ResetLayout => self.reset_layout(),
             Act::SelectionBack => self.selection_back(),
@@ -5902,6 +5906,7 @@ impl Studio {
             NodeId::Obj(Kind::Table, name) => self.table_view(ui, name),
             NodeId::RenderTest => self.views3d.render_test(ui),
             NodeId::ReportValues => self.report_values_view(ui),
+            NodeId::Runs => self.runs_view(ui),
             NodeId::Table(folder) => self.folder_table_view(ui, folder),
             _ => {}
         }
@@ -5994,6 +5999,40 @@ impl Studio {
             self.select_node(n);
         }
         self.reveal = true;
+    }
+
+    /// Show in the field scenes the flow run `run` ended with: the session's own, or the last
+    /// moment that a stored one saved.
+    fn show_flow_of(&mut self, ctx: &egui::Context, run: u32) {
+        if self.session.run.is_some() && self.session.run_number() == u64::from(run) {
+            self.session.opened = None;
+            self.show_own_fields();
+        } else if let Err(e) = self.states.open_run(ctx, &self.session, run) {
+            self.error(format!("run {run} has no flow to show: {e}"));
+            return;
+        }
+        if let Some(sc) = fluidcraft_api::scenes::live_scene(&self.session.case, self.session.part.as_ref().map(|p| p.size)) {
+            self.open_tab(NodeId::obj(Kind::Scene, &sc.name));
+        }
+    }
+
+    /// The Runs tab ([`crate::runs`]).
+    fn runs_view(&mut self, ui: &mut egui::Ui) {
+        use crate::runs::Ask;
+        match self.runs.show(ui, &self.session) {
+            Some(Ask::Flow(n)) => self.show_flow_of(ui.ctx(), n),
+            Some(Ask::SetUp(n)) => match self.exec("version.restore", serde_json::json!({ "name": format!("run {n}") })) {
+                Ok(r) => {
+                    self.after_agent();
+                    self.notes(&r);
+                    self.info(format!("the case has the set-up of run {n} again{}", crate::undo::hint(&self.session)));
+                }
+                Err(e) => self.error(e),
+            },
+            Some(Ask::Folder(d)) => open_in_browser(&d),
+            Some(Ask::Copied(n)) => self.info(format!("copied the table of {n} run{}", if n == 1 { "" } else { "s" })),
+            None => {}
+        }
     }
 
     /// The Report values tab: a row per report with its latest value, the mean, minimum and
@@ -7404,6 +7443,7 @@ impl Studio {
         crate::tree::set_pass_time(self.timing().map(|t| t.1));
         crate::tree::set_met(self.run.as_ref().map(|r| r.met.clone()).unwrap_or_default());
         crate::tree::set_values(self.answers.values.clone());
+        crate::tree::set_runs(self.answers.runs);
         // on a narrow window the tree has the properties under it
         let split = share.then(|| crate::setuptree::split_height(ui));
         let tree_h = split.map_or_else(|| ui.available_height(), |s| s.0);
@@ -7585,13 +7625,14 @@ impl Studio {
         let mut go_finer = false;
         let mut fix_run = false;
         let mut longer = None;
-        let mut open_values = false;
+        let mut open_table = None;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
             // the run first: how it stands and what it found
             if let Some(stand) = &stand {
-                open_values = crate::answer::show(ui, stand, self.answers.answer.as_ref(), outdated.as_deref());
+                let said = crate::answer::Said { answer: self.answers.answer.as_ref(), mesh: self.answers.mesh.as_ref(), beside: self.answers.beside.as_ref(), since: self.answers.since.as_ref().filter(|_| !self.running()), outdated: outdated.as_deref() };
+                open_table = crate::answer::show(ui, stand, said);
             }
             let says_next = no_part || first.is_some() || stand.is_none() || run_fix.is_some();
             let next = |ui: &mut egui::Ui| {
@@ -7680,8 +7721,12 @@ impl Studio {
         if let Some(n) = open_scene {
             self.open_tab(NodeId::obj(Kind::Scene, &n));
         }
-        if open_values {
-            self.command(&ctx, Command::Open(NodeId::ReportValues));
+        if let Some(t) = open_table {
+            let node = match t {
+                crate::answer::Table::Values => NodeId::ReportValues,
+                crate::answer::Table::Runs => NodeId::Runs,
+            };
+            self.command(&ctx, Command::Open(node));
         }
         if let Some(a) = level {
             self.action(&ctx, a);

@@ -833,14 +833,39 @@ pub struct StoppingFacts {
     pub suggest: Option<(String, serde_json::Value)>,
 }
 
-/// The parameter study.
+/// What is known of how far the result hangs on the mesh: from a study that varies the grid, or
+/// from runs of the case that differ only in how fine their cells are.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct StudyFacts {
-    /// Grids in a study that varies only the grid (0: none).
+    /// The meshes of the study (0: none; 1: only that of the result).
     pub grids: usize,
-    /// A finished grid study gave the numerical uncertainty of the results.
+    /// Three meshes gave the numerical uncertainty of the result, and it is small enough for a number
+    /// to hand over.
     pub uncertainty: bool,
+    /// How far a finer mesh may still move the main number ("12 %"), where the meshes tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<String>,
+    /// The fidelities the case has not run at yet with this set-up, where it has a fidelity to pick.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+}
+
+impl StudyFacts {
+    /// What to do to learn the numerical uncertainty of a result that has none.
+    pub fn next(&self) -> String {
+        const WHY: &str = "three meshes tell how far the result hangs on the mesh";
+        match (&self.left[..], self.grids) {
+            ([one], _) => format!("run it at {one} too, with nothing else changed: {WHY}"),
+            ([a, b], _) => format!("run it at {a} and at {b} too, with nothing else changed: {WHY}"),
+            (_, 3..) => {
+                let open = self.moves.as_ref().map_or_else(|| "the three meshes do not come closer to each other yet".to_string(), |by| format!("a finer mesh may still move the result by {by}"));
+                format!("{open}: give the mesh a smaller base size and run it again")
+            }
+            (_, 2) => format!("run it on a third mesh, with cells about 1.4 times smaller or larger: {WHY}"),
+            _ => format!("run it on two more meshes, each with cells about 1.4 times smaller, with nothing else changed: {WHY}"),
+        }
+    }
 }
 
 /// The latest run of the setup as it is now.

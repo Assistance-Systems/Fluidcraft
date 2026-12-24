@@ -53,6 +53,7 @@ pub enum Act {
     Keys,
     Compare,
     ReportValues,
+    Runs,
     SplitView,
     ResetLayout,
     SelectionBack,
@@ -120,6 +121,12 @@ fn actions() -> Vec<Entry> {
             "every report's latest value, mean, minimum and maximum in a table; copy or export it",
             "report values table latest mean minimum maximum statistics numbers results forces coefficients copy excel spreadsheet csv",
             Act::ReportValues,
+        ),
+        e(
+            "Show the runs",
+            "what each run of the case answered, and what was changed from one to the next",
+            "runs history results compare comparison before after change difference variant design iteration previous earlier table answer",
+            Act::Runs,
         ),
         e("Parameter study…", "vary inputs from a table", "design manager sweep doe table", Act::Study),
         e(

@@ -27,7 +27,7 @@ pub struct StoredRuns {
 }
 
 impl StoredRuns {
-    /// Look for the newest run of the session's output folder while the session reads it
+    /// Look for the case's newest stored run while the session reads it
     /// ([`Session::reads_stored_run`]: a case with a file and no run since it was opened);
     /// forget it once the session has a run of its own.
     pub fn poll(&mut self, s: &Session) {
@@ -39,7 +39,7 @@ impl StoredRuns {
             return;
         }
         self.looked = Some(Instant::now());
-        let Some((_, dir)) = fluidcraft_case::results::list(&s.output_dir()).pop() else {
+        let Some((n, dir)) = s.newest_run() else {
             self.shown = None;
             return;
         };
@@ -47,7 +47,7 @@ impl StoredRuns {
         if self.shown.as_ref().is_some_and(|(d, was, _)| *d == dir && *was == now) {
             return;
         }
-        self.shown = StoredRun::load(&dir).ok().map(|r| (dir, now, r));
+        self.shown = StoredRun::find(&s.output_dir(), Some(n)).ok().map(|r| (dir, now, r));
     }
 
     /// The stored run the plots and Report values show, if any.

@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What a run found, where the eye is: its main numbers and whether they have settled in the box
-//! above the simulation tree, and each report's value after its name in the tree. The numbers are
+//! above the simulation tree, beside what they were in the run before it and what was changed since
+//! ([`fluidcraft_api::runs`]), and each report's value after its name in the tree. The numbers are
 //! the Report values table's ([`fluidcraft_api::report_table`]), worked out a few times a second
 //! at most: a long run's statistics go through every sample it has.
 
 use crate::preflight::{error_text, ok_text, warning_text};
 use eframe::egui::{self, RichText};
+use fluidcraft_api::changes::{self, Changed};
+use fluidcraft_api::meshstudy::{self, MeshStudy};
 use fluidcraft_api::report::StoredRun;
 use fluidcraft_api::report_table::{self, Answer, Row, Trend};
+use fluidcraft_api::runs::{self, Beside, CaseRun};
 use fluidcraft_api::Session;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long the values shown stand while a run goes.
@@ -49,6 +54,23 @@ pub struct Answers {
     pub answer: Option<Answer>,
     /// The value of each report that has one, by name.
     pub values: HashMap<String, Value>,
+    /// The run beside the one before it.
+    pub beside: Option<Beside>,
+    /// That one.
+    then: Option<Arc<CaseRun>>,
+    /// What was changed since the run that its answer does not hold for any more.
+    pub since: Option<Since>,
+    /// How far a finer mesh may still move the answer, once runs at other fidelities tell.
+    pub mesh: Option<MeshStudy>,
+    /// How many runs the case has.
+    pub runs: usize,
+}
+
+/// What was changed since a run was made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Since {
+    pub run: u32,
+    pub changed: Vec<Changed>,
 }
 
 impl Answers {
@@ -79,6 +101,20 @@ impl Answers {
             None => s.run.as_ref().map_or_else(|| s.case.solver.method.run_kind(), |r| report_table::kind_of(&r.spec)),
         });
         self.answer = if key.samples > 0 { report_table::answer(&s.case, &rows, going) } else { None };
+        // what is changed from run to run is looked up when it can have become something else, not
+        // for every sample of a run that goes
+        let same_run = |k: Key| (k.run, k.going, k.commands) == (key.run, key.going, key.commands);
+        if !self.key.is_some_and(same_run) {
+            let shown = runs::shown(s);
+            self.runs = s.runs_of_case().len();
+            self.then = shown.as_ref().and_then(|r| runs::before(s, r.run));
+            self.beside = shown.as_ref().zip(self.then.as_ref()).map(|(r, t)| r.beside(t));
+            self.mesh = shown.as_ref().filter(|_| !going).and_then(|r| meshstudy::of_run(s, r));
+            self.since = shown.filter(|_| !going).map(|r| Since { run: r.run, changed: runs::since(s, &r) }).filter(|x| x.changed.iter().any(|c| !c.how()));
+        }
+        if let (Some(b), Some(then), Some(a)) = (&mut self.beside, &self.then, &self.answer) {
+            b.was = runs::were(&rows, then, a.values.iter().map(|f| f.report.as_str()));
+        }
         self.values = rows.iter().filter_map(|r| Some((r.name.clone(), value(r, going, what)?))).collect();
         self.rows = rows;
         self.key = Some(key);
@@ -135,16 +171,38 @@ enum Tone {
     Warn,
     Bad,
     Plain,
+    /// What was changed from run to run: a click opens their table.
+    Changed,
+    /// How far a finer mesh may still move the answer.
+    Mesh,
     /// The numbers, a row each.
     Numbers,
     /// The numbers of a set-up that is no more.
     Old,
 }
 
+/// What the box says of the run: its answer, how that stands beside the run before it, and what was
+/// changed since, which makes it an earlier set-up's.
+#[derive(Clone, Copy, Default)]
+pub struct Said<'a> {
+    pub answer: Option<&'a Answer>,
+    pub mesh: Option<&'a MeshStudy>,
+    pub beside: Option<&'a Beside>,
+    pub since: Option<&'a Since>,
+    /// The same as the solver sees it ([`Session::solution_outdated`]), for a change that `since`
+    /// does not tell.
+    pub outdated: Option<&'a str>,
+}
+
+/// How many changes a line of the box writes out.
+const CHANGES: usize = 3;
+
 /// The run's lines in the box above the tree: how it stands, what it found and how far to trust
-/// that. `outdated`: what changed since the run, which makes its values an earlier set-up's.
-fn lines(stand: &Stand, answer: Option<&Answer>, outdated: Option<&str>) -> Vec<(Tone, String)> {
+/// that, and what was changed since the run before it.
+fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
+    let answer = said.answer;
     let numbers = |tone| answer.map(|_| (tone, String::new()));
+    let beside = answer.and(said.beside).map(|b| (Tone::Changed, format!("{}.", b.line(CHANGES))));
     let trust = answer.map(|a| {
         let tone = match a.trend {
             Some(Trend::Settled) => Tone::Good,
@@ -153,10 +211,16 @@ fn lines(stand: &Stand, answer: Option<&Answer>, outdated: Option<&str>) -> Vec<
         };
         (tone, a.in_words.clone())
     });
+    // how sure it is: whether it has settled, and how far the mesh decides it
+    let trust = trust.into_iter().chain(answer.and(said.mesh).map(|m| (Tone::Mesh, m.in_words.clone())));
     let mut v = vec![];
-    if let (Some(why), Some(old)) = (outdated, numbers(Tone::Old)) {
+    if let (true, Some(old)) = (said.outdated.is_some() || said.since.is_some(), numbers(Tone::Old)) {
         v.push(old);
-        v.push((Tone::Plain, format!("From before a change: {why}. Run makes a new run.")));
+        let (tone, why) = match (said.since, said.outdated) {
+            (Some(s), _) => (Tone::Changed, format!("Changed since run {}: {}", s.run, changes::line(&s.changed, CHANGES))),
+            (None, why) => (Tone::Plain, format!("From before a change: {}", why.unwrap_or_default())),
+        };
+        v.push((tone, format!("{why}. Run makes a new run.")));
         return v;
     }
     match stand {
@@ -165,15 +229,18 @@ fn lines(stand: &Stand, answer: Option<&Answer>, outdated: Option<&str>) -> Vec<
         Stand::Running => {
             v.push((Tone::Good, "Running. So far:".into()));
             v.extend(numbers(Tone::Numbers));
+            v.extend(beside);
         }
         Stand::Done if answer.is_none() => v.push((Tone::Good, "Done. Look at the scenes and the plots.".into())),
         Stand::Done => {
             v.extend(numbers(Tone::Numbers));
             v.extend(trust);
+            v.extend(beside);
         }
         Stand::Stopped(Some(at)) => {
             v.extend(numbers(Tone::Numbers));
             v.extend(trust);
+            v.extend(beside);
             v.push((Tone::Plain, format!("Stopped at {at}: Run goes on from there.")));
         }
         Stand::Stopped(None) => v.push((Tone::Plain, "Stopped before its first step, so there are no results. Run starts again.".into())),
@@ -182,20 +249,44 @@ fn lines(stand: &Stand, answer: Option<&Answer>, outdated: Option<&str>) -> Vec<
         Stand::Stored(when) => {
             v.extend(numbers(Tone::Numbers));
             v.extend(trust);
+            v.extend(beside);
             v.push((Tone::Plain, format!("{when}.")));
         }
     }
     v
 }
 
-/// Draw the run's lines in the box above the tree. Returns true when the numbers were clicked
-/// (they open the Report values table).
-pub fn show(ui: &mut egui::Ui, stand: &Stand, answer: Option<&Answer>, outdated: Option<&str>) -> bool {
-    let mut open = false;
-    for (tone, text) in lines(stand, answer, outdated) {
+/// The table that a click in the box opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    /// Every report's value.
+    Values,
+    /// The case's runs side by side.
+    Runs,
+}
+
+/// Draw the run's lines in the box above the tree. Returns the table to open when a line was
+/// clicked: the numbers open the reports' values, what was changed the runs.
+pub fn show(ui: &mut egui::Ui, stand: &Stand, said: Said) -> Option<Table> {
+    let mut open = None;
+    for (tone, text) in lines(stand, said) {
         let t = RichText::new(text);
         match tone {
-            Tone::Numbers | Tone::Old => open |= numbers(ui, answer, tone == Tone::Old),
+            Tone::Numbers | Tone::Old => {
+                if numbers(ui, said, tone == Tone::Old, *stand == Stand::Running) {
+                    open = Some(Table::Values);
+                }
+            }
+            Tone::Changed => {
+                let r = ui.add(egui::Label::new(t.weak()).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if r.on_hover_text("Click for the runs side by side: what each answered, and what was changed from one to the next").clicked() {
+                    open = Some(Table::Runs);
+                }
+            }
+            Tone::Mesh => {
+                let how = said.mesh.map(how_far).unwrap_or_default();
+                ui.label(t.weak()).on_hover_text(how);
+            }
             Tone::Good => {
                 let r = ui.label(t.color(ok_text(ui)));
                 if *stand == Stand::Running {
@@ -216,19 +307,44 @@ pub fn show(ui: &mut egui::Ui, stand: &Stand, answer: Option<&Answer>, outdated:
     open
 }
 
-/// The answer's numbers, a row each: the report and its value. True when clicked.
-fn numbers(ui: &mut egui::Ui, answer: Option<&Answer>, old: bool) -> bool {
-    let Some(a) = answer else { return false };
-    let r = egui::Grid::new("the run's answer").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+/// Each number of the answer with how far a finer mesh may move it, and how that is known.
+pub fn how_far(m: &MeshStudy) -> String {
+    let one = |e: &fluidcraft_report::uncertainty::Estimate| {
+        let unit = if e.unit.is_empty() { String::new() } else { format!(" {}", e.unit) };
+        let by = meshstudy::move_of(e).map_or_else(|| "it cannot be told how far".to_string(), |by| format!("± {by}"));
+        format!("{} {}{unit}, {by}", e.goal, report_table::number(e.value))
+    };
+    let runs: Vec<String> = m.grids.iter().map(|g| format!("run {} with {} cells", g.run, fluidcraft_api::meshcheck::count(g.cells as usize))).collect();
+    let numbers: Vec<String> = m.estimates.iter().map(one).collect();
+    let more = if m.grids.len() < 3 { " A third fidelity gives a better estimate." } else { "" };
+    format!("{}.\n\nWorked out from how far the answer moved between {}, with the same set-up otherwise.{more} It says nothing of errors in the models.", numbers.join("\n"), runs.join(", "))
+}
+
+/// The answer's numbers, a row each: the report, its value and how far that is from the run before
+/// it (while the run goes, what it was there). True when clicked.
+fn numbers(ui: &mut egui::Ui, said: Said, old: bool, going: bool) -> bool {
+    let Some(a) = said.answer else { return false };
+    let beside = said.beside.filter(|_| !old);
+    let r = egui::Grid::new("the run's answer").num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
         for f in &a.values {
             ui.label(&f.report);
             let v = RichText::new(&f.value).size(15.0);
             ui.label(if old { v.weak() } else { v.strong() });
+            if let Some(w) = beside.and_then(|b| b.was.iter().find(|w| w.report == f.report)) {
+                ui.label(match &w.change {
+                    Some(c) if !going => c.clone(),
+                    _ => format!("was {}", w.value),
+                });
+            }
             ui.end_row();
         }
     });
+    let then = beside.filter(|b| !b.was.is_empty()).map(|b| {
+        let was: Vec<String> = b.was.iter().map(|w| format!("{} {}", w.report, w.value)).collect();
+        format!("In run {}, before it: {}.\n\n", b.before, was.join(", "))
+    });
     let r = r.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    r.on_hover_text("The run's main report, the force behind it and how warm the solids are. Click for every report with its mean, minimum and maximum.").clicked()
+    r.on_hover_text(format!("{}The run's main report, the force behind it and how warm the solids are. Click for every report with its mean, minimum and maximum.", then.unwrap_or_default())).clicked()
 }
 
 /// The value after a report's name in the tree.
@@ -240,6 +356,7 @@ pub fn beside(ui: &mut egui::Ui, v: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluidcraft::case::Case;
 
     fn found(trend: Option<Trend>) -> Answer {
         let of = |report: &str, value: &str| report_table::Found { report: report.into(), value: value.into() };
@@ -248,7 +365,7 @@ mod tests {
 
     #[test]
     fn the_box_says_what_the_run_found_and_how_it_ended() {
-        let said = |stand: Stand, a: Option<&Answer>, outdated: Option<&str>| -> Vec<(Tone, String)> { lines(&stand, a, outdated) };
+        let said = |stand: Stand, a: Option<&Answer>, outdated: Option<&str>| -> Vec<(Tone, String)> { lines(&stand, Said { answer: a, outdated, ..Said::default() }) };
         let settled = found(Some(Trend::Settled));
         let numbers = (Tone::Numbers, String::new());
         assert_eq!(said(Stand::Done, Some(&settled), None), [numbers.clone(), (Tone::Good, "It is so.".into())]);
@@ -275,6 +392,36 @@ mod tests {
         assert_eq!(failed(fluidcraft::tunnel::DIVERGED)[0].1, "The run failed: the flow diverged. The Output window says more.");
         assert_eq!(failed("")[0].1, "The run failed: the Output window says why.");
         assert!(cause(&"a long word ".repeat(20)).chars().count() <= 92);
+    }
+
+    /// Under the numbers stands what was changed since the run before, and once something is changed
+    /// after the run, that.
+    #[test]
+    fn the_box_says_what_was_changed_from_run_to_run() {
+        let (a, b) = (Case::default(), {
+            let mut b = Case::default();
+            b.tunnel.speed = 2.0 * b.tunnel.speed;
+            b
+        });
+        let changed = changes::between(&a, &b, Default::default(), &[]);
+        let beside = |changed: &[Changed]| Beside { before: 8, changed: changed.to_vec(), goes_on: false, was: vec![] };
+        let settled = found(Some(Trend::Settled));
+        let (one, none) = (beside(&changed), beside(&[]));
+        let said = Said { answer: Some(&settled), beside: Some(&one), ..Said::default() };
+        let speed = changed[0].text();
+        assert!(speed.starts_with("Speed ") && speed.ends_with(" m/s"), "{speed}");
+        assert_eq!(lines(&Stand::Done, said).last().unwrap().1, format!("Changed since run 8: {speed}."));
+        assert_eq!(lines(&Stand::Running, said).last().unwrap().1, format!("Changed since run 8: {speed}."));
+        assert_eq!(lines(&Stand::Done, Said { beside: Some(&none), ..said }).last().unwrap().1, "Nothing was changed since run 8.");
+        // without an answer there is nothing to set beside another
+        assert_eq!(lines(&Stand::Done, Said { answer: None, ..said }).len(), 1);
+        // how far a finer mesh may move it stands with how far it has settled
+        let mesh = MeshStudy { grids: vec![], estimates: vec![], in_words: "A finer mesh may still move it by about 4 %.".into() };
+        let v = lines(&Stand::Done, Said { mesh: Some(&mesh), ..said });
+        assert_eq!(v.iter().map(|l| l.0).collect::<Vec<_>>(), [Tone::Numbers, Tone::Good, Tone::Mesh, Tone::Changed]);
+        let since = Since { run: 9, changed };
+        let v = lines(&Stand::Stored("Run 9, finished 2 h ago".into()), Said { since: Some(&since), ..said });
+        assert_eq!(v, [(Tone::Old, String::new()), (Tone::Changed, format!("Changed since run 9: {speed}. Run makes a new run."))]);
     }
 
     /// The values follow a run as it goes, and a change to a report; between them nothing is

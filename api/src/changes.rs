@@ -1,0 +1,739 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What was changed between two runs of a case, in the words a person would use: "Speed 20 →
+//! 25 m/s", "Fidelity Draft → Standard", "Part bracket.stl → bracket_b.stl".
+//!
+//! One change makes many settings differ: a new speed is also the inlet's and the start of the
+//! flow, a fidelity the sizes of the mesh and the length of the run. So each change is given to a
+//! copy of the earlier case with all that follows from it, and what still differs then is told
+//! setting by setting. What does not bear on the answer (scenes, plots, the output folder) is left
+//! out, and so are the automatic values, which FluidCraft worked out from the rest.
+//! [`crate::recovery::diff`] is the whole list, as the case file has it.
+
+use crate::labels::{field_words, num, upper_first};
+use crate::recovery::case_value;
+use fluidcraft::case::{Case, RansModel, SolverMethod, TimeScheme};
+use fluidcraft::parts::{LengthUnit, Part, PartSource};
+use fluidcraft::preflight::{level_of, set_level};
+use fluidcraft_case::setup::Phases;
+use fluidcraft_case::units::Dim;
+use serde::Serialize;
+use serde_json::Value;
+use std::path::Path;
+
+/// What [`Changed::what`] calls a change of the fidelity.
+pub const FIDELITY: &str = "Fidelity";
+
+/// What a change bears on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Bears {
+    /// What is solved: the part, the flow, the models.
+    #[default]
+    Solved,
+    /// How fine the cells are, everywhere at once: the same flow on another grid of the family.
+    Cells,
+    /// How it is solved: the solver's numerics. And how a report is worked out.
+    Numerics,
+    /// When the run stops.
+    Length,
+}
+
+/// One thing that was changed. (As JSON its [`Changed::text`].)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    /// "Speed", "Turbulence intensity of boundary \"Inlet\"", "Solid \"Chip\" added".
+    pub what: String,
+    /// What it was, and what it became; neither when `what` says it all.
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub bears: Bears,
+}
+
+impl Serialize for Changed {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.text())
+    }
+}
+
+impl Changed {
+    fn new(what: impl Into<String>, from: impl Into<String>, to: impl Into<String>) -> Changed {
+        Changed { what: what.into(), from: Some(from.into()), to: Some(to.into()), bears: Bears::Solved }
+    }
+
+    fn said(what: impl Into<String>) -> Changed {
+        Changed { what: what.into(), from: None, to: None, bears: Bears::Solved }
+    }
+
+    /// It is how the run goes, not what it solves: a solution from before the change still fits the
+    /// case.
+    pub fn how(&self) -> bool {
+        matches!(self.bears, Bears::Numerics | Bears::Length)
+    }
+
+    /// "Speed 20 → 25 m/s", "Solid \"Chip\" added".
+    pub fn text(&self) -> String {
+        match (&self.from, &self.to) {
+            (Some(a), Some(b)) => format!("{} {a} → {b}", self.what),
+            _ => self.what.clone(),
+        }
+    }
+}
+
+/// The changes in a line: "Speed 20 → 25 m/s; Fidelity Draft → Standard", with at most `most` of
+/// them written out ("… and 2 more"). Empty when nothing was changed.
+pub fn line(changes: &[Changed], most: usize) -> String {
+    let shown: Vec<String> = changes.iter().take(most).map(Changed::text).collect();
+    match changes.len().saturating_sub(most) {
+        0 => shown.join("; "),
+        more => format!("{} and {more} more", shown.join("; ")),
+    }
+}
+
+/// Whether two runs had parts of the same shape, as far as is known: a file can hold another part
+/// than before under the same name, and the same one under another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Shape {
+    #[default]
+    Unknown,
+    Same,
+    Another,
+}
+
+/// What was changed from the case of one run, `before`, to that of a later one, `after`. Of the
+/// reports only the definitions of `reports` are looked at: those whose values are compared.
+pub fn between(before: &Case, after: &Case, shape: Shape, reports: &[&str]) -> Vec<Changed> {
+    let mut t = Telling { a: before.clone(), b: after.clone(), out: vec![], new_part: false, new_length: false };
+    t.a.sync_setup();
+    t.b.sync_setup();
+    t.part(shape);
+    t.parameters();
+    t.speed();
+    t.fluid();
+    t.solver();
+    t.fidelity();
+    t.rest(reports);
+    t.out
+}
+
+struct Telling {
+    /// The earlier case, with the changes told so far made to it.
+    a: Case,
+    b: Case,
+    out: Vec<Changed>,
+    /// The parts changed: the surfaces the boundaries list follow them.
+    new_part: bool,
+    /// The run's length follows from what was told (the fidelity, another kind of run).
+    new_length: bool,
+}
+
+impl Telling {
+    fn tell(&mut self, what: impl Into<String>, from: impl Into<String>, to: impl Into<String>) {
+        self.out.push(Changed::new(what, from, to));
+    }
+
+    fn part(&mut self, shape: Shape) {
+        let (told, scale) = (self.out.len(), (self.a.tunnel.scale, self.b.tunnel.scale));
+        match (self.a.tunnel.parts.is_empty(), self.b.tunnel.parts.is_empty()) {
+            (true, true) if self.a.tunnel.stl != self.b.tunnel.stl && shape != Shape::Same => {
+                let (from, to) = file_names(&self.a.tunnel.stl, &self.b.tunnel.stl);
+                self.tell("Part", from, to);
+            }
+            (true, true) if scale.0 != scale.1 => {
+                let unit = |s: f64| LengthUnit::of_metres(s).map_or_else(|| num(s), |u| u.label().to_string());
+                self.tell("Unit of the part", unit(scale.0), unit(scale.1));
+            }
+            (true, true) => {}
+            // the case's one part, kept as a part of a case made of parts: the same part
+            _ if shape == Shape::Same && (self.a.tunnel.parts.is_empty() || self.b.tunnel.parts.is_empty()) => {}
+            _ => self.parts(),
+        }
+        if shape == Shape::Another && self.out.len() == told {
+            self.out.push(Changed::said("Part: another shape than before, in the same file"));
+        }
+        self.new_part = self.out.len() > told;
+        (self.a.tunnel.stl, self.a.tunnel.scale) = (self.b.tunnel.stl.clone(), scale.1);
+        self.a.tunnel.parts = self.b.tunnel.parts.clone();
+    }
+
+    /// The parts of a case made of parts, one by one.
+    fn parts(&mut self) {
+        let (a, b) = (std::mem::take(&mut self.a.tunnel.parts), self.b.tunnel.parts.clone());
+        for q in &b {
+            match a.iter().find(|p| p.name == q.name) {
+                Some(p) if p == q => {}
+                Some(p) => self.one_part(p, q),
+                None => self.out.push(Changed::said(format!("Part \"{}\" added", q.name))),
+            }
+        }
+        for p in a.iter().filter(|p| !b.iter().any(|q| q.name == p.name)) {
+            self.out.push(Changed::said(format!("Part \"{}\" removed", p.name)));
+        }
+    }
+
+    fn one_part(&mut self, p: &Part, q: &Part) {
+        let told = self.out.len();
+        if let (PartSource::Discrete { file: x, .. }, PartSource::Discrete { file: y, .. }) = (&p.source, &q.source) {
+            if x != y {
+                let (from, to) = file_names(x, y);
+                self.tell(format!("Part \"{}\"", q.name), from, to);
+            }
+        }
+        let was = p.variables();
+        for (key, now) in q.variables() {
+            let Some((_, then)) = was.iter().find(|x| x.0 == key && x.1 != now) else { continue };
+            let (words, unit) = part_value(&key);
+            let (from, to) = match (then.parse::<f64>(), now.parse::<f64>()) {
+                (Ok(x), Ok(y)) => numbers(x, y, unit),
+                _ => (then.clone(), now),
+            };
+            self.tell(format!("Part \"{}\" {words}", q.name), from, to);
+        }
+        if self.out.len() == told {
+            self.out.push(Changed::said(format!("Part \"{}\" changed", q.name)));
+        }
+    }
+
+    /// The parameters, and with them the numbers that follow them.
+    fn parameters(&mut self) {
+        let was = std::mem::replace(&mut self.a.parameters, self.b.parameters.clone());
+        for q in self.b.parameters.clone().iter() {
+            if let Some(p) = was.by_name(&q.name).filter(|p| p.expression != q.expression) {
+                self.tell(format!("Parameter \"{}\"", q.name), &p.expression, &q.expression);
+            }
+        }
+        self.a.apply_bindings();
+    }
+
+    fn speed(&mut self) {
+        let (was, now) = (self.a.tunnel.speed, self.b.tunnel.speed);
+        if was == now {
+            return;
+        }
+        if self.b.is_tunnel_region() || !self.b.solver.method.is_fv() {
+            let (from, to) = numbers(was, now, "m/s");
+            self.tell("Speed", from, to);
+        }
+        self.a.set_free_stream_speed(now);
+        self.a.sync_setup();
+    }
+
+    /// Another fluid in the wind tunnel. (Other numbers of the same one are the material's.)
+    fn fluid(&mut self) {
+        let (Some(was), Some(now)) = (self.a.tunnel_material(), self.b.tunnel_material()) else { return };
+        if was.name != now.name {
+            self.tell("Fluid", was.name, &now.name);
+            let physics = self.a.setup.regions.get(0).map(|r| r.physics.clone()).unwrap_or_default();
+            if let Some(i) = self.a.setup.physics.find(&physics) {
+                self.a.setup.physics.0[i].phases = Phases::Single { material: now.name };
+            }
+            self.a.setup.materials = self.b.setup.materials.clone();
+        }
+        (self.a.tunnel.nu, self.a.tunnel.rho) = (self.b.tunnel.nu, self.b.tunnel.rho);
+        (self.a.template_inputs.nu, self.a.template_inputs.rho) = (self.b.tunnel.nu, self.b.tunnel.rho);
+    }
+
+    fn solver(&mut self) {
+        let (was, now) = (self.a.solver.method.clone(), self.b.solver.method.clone());
+        match (&was, &now) {
+            (SolverMethod::FvRans { time: s, turbulence: j }, SolverMethod::FvRans { time: t, turbulence: k }) => {
+                if s != t {
+                    let words = |t: TimeScheme| if t == TimeScheme::Steady { "steady" } else { "in time" };
+                    self.tell("Flow", words(*s), words(*t));
+                    self.new_length = true;
+                }
+                if j != k {
+                    let auto = if self.turbulence_is_automatic() { " (chosen by FluidCraft)" } else { "" };
+                    self.tell("Turbulence model", model(*j), format!("{}{auto}", model(*k)));
+                }
+            }
+            (SolverMethod::Lbm { collision: x, .. }, SolverMethod::Lbm { collision: y, .. }) => {
+                if x != y {
+                    use fluidcraft::preflight::collision_label;
+                    self.tell("Accuracy model", collision_label(*x), collision_label(*y));
+                }
+            }
+            (x, y) if x != y => {
+                self.tell("Solver", x.describe(), y.describe());
+                // with a mesh and a run's length of its own
+                (self.a.meshes, self.a.solver.mesh) = (self.b.meshes.clone(), self.b.solver.mesh.clone());
+                self.new_length = true;
+            }
+            _ => {}
+        }
+        self.a.solver.method = now;
+        self.a.solver.collision_choice = self.b.solver.collision_choice.clone();
+        for p in self.a.setup.physics.0.iter_mut() {
+            if let Some(q) = self.b.setup.physics.by_name(&p.name) {
+                (p.time, p.turbulence, p.turbulence_choice) = (q.time, q.turbulence, q.turbulence_choice.clone());
+            }
+        }
+    }
+
+    /// Whether FluidCraft chose the later run's turbulence model.
+    fn turbulence_is_automatic(&self) -> bool {
+        let physics = self.b.setup.regions.get(0).and_then(|r| self.b.setup.physics.by_name(&r.physics));
+        physics.is_some_and(|p| p.turbulence_choice.as_ref().is_some_and(|c| c.is_auto()))
+    }
+
+    /// The mesh the solver runs on, or its fidelity and with it the length of the run.
+    fn fidelity(&mut self) {
+        let (was, now) = (self.a.solver.mesh.clone(), self.b.solver.mesh.clone());
+        let same_kind = |t: &Telling| match (t.a.active_mesh(), t.b.active_mesh()) {
+            (Some(x), Some(y)) => x.kind.describe() == y.kind.describe(),
+            (x, y) => x.is_none() == y.is_none(),
+        };
+        if was != now || !same_kind(self) {
+            self.tell("Mesh", was, &now);
+            (self.a.meshes, self.a.solver.mesh, self.new_length) = (self.b.meshes.clone(), now, true);
+            return;
+        }
+        let (was, Some(now)) = (level_of(&self.a), level_of(&self.b)) else { return };
+        if was == Some(now) {
+            return;
+        }
+        let was = was.map_or("cells of your own", |l| l.label());
+        self.out.push(Changed { bears: Bears::Cells, ..Changed::new(FIDELITY, was, now.label()) });
+        if set_level(&mut self.a, now).is_err() {
+            // a sea's mesh plan has a level of its own
+            self.a.meshes = self.b.meshes.clone();
+            if let (Some(x), Some(y)) = (self.a.setup.regions.0.first_mut(), self.b.setup.regions.get(0)) {
+                x.sea_mesh = y.sea_mesh.clone();
+            }
+        }
+        self.new_length = true;
+    }
+
+    /// What still differs, setting by setting; those of one object together when there are many.
+    fn rest(&mut self, reports: &[&str]) {
+        const EACH: usize = 3;
+        let mut found = vec![];
+        differences(&case_value(&self.a), &case_value(&self.b), &mut vec![], &mut found);
+        found.retain(|d| self.matters(d, reports));
+        // the flow first, how long the run was last
+        let rank = |d: &Differs| ["setup", "meshes", "solver", "tunnel", "reports", "stopping"].iter().position(|r| d.path[0] == *r);
+        found.sort_by_key(rank);
+        let mut by_object: Vec<(String, Vec<Changed>)> = vec![];
+        for d in &found {
+            let (whose, field) = whose(&d.path);
+            let bears = match (d.path[0].as_str(), field.first().map(String::as_str)) {
+                ("solver" | "reports", _) => Bears::Numerics,
+                ("stopping", _) => Bears::Length,
+                ("meshes", Some("base_size" | "cells")) => Bears::Cells,
+                _ => Bears::Solved,
+            };
+            let changed = Changed { bears, ..told(&whose, field, d) };
+            match by_object.iter_mut().find(|o| o.0 == whose) {
+                Some(o) => o.1.push(changed),
+                None => by_object.push((whose, vec![changed])),
+            }
+        }
+        for (whose, changes) in by_object {
+            if changes.len() > EACH {
+                let bears = changes[0].bears;
+                let bears = if changes.iter().all(|c| c.bears == bears) { bears } else { Bears::Solved };
+                self.out.push(Changed { bears, ..Changed::said(format!("{} settings of {whose} changed", changes.len())) });
+            } else {
+                self.out.extend(changes);
+            }
+        }
+    }
+
+    /// Whether a difference bears on the answer, and was not told or made by another.
+    fn matters(&self, d: &Differs, reports: &[&str]) -> bool {
+        let at = |i: usize| d.path.get(i).map(String::as_str).unwrap_or_default();
+        let fv = self.b.solver.method.is_fv();
+        match at(0) {
+            "setup" => {
+                let follows_the_parts = self.new_part && d.path.last().is_some_and(|k| k == "surfaces");
+                !follows_the_parts && !matches!(at(1), "parts" | "other_inlets" | "mesh_surfaces" | "file_mesh")
+            }
+            "meshes" => at(1) == self.b.solver.mesh,
+            "solver" => !matches!(at(1), "mesh" | "method" | "time" | "turbulence" | "collision" | "gpu" | "collision_choice" | "autosave" | "save_fields" | "criteria_shown" | "step_size"),
+            // the lattice's own; the finite-volume solvers do not read them
+            "tunnel" => !fv && matches!(at(1), "init" | "refinement"),
+            "reports" => reports.contains(&at(1)) && d.path.len() > 2,
+            "stopping" => !self.new_length,
+            _ => false,
+        }
+    }
+}
+
+/// The names of two files, with their folders when the names are the same.
+fn file_names(a: &Path, b: &Path) -> (String, String) {
+    let name = |p: &Path| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "none".into());
+    if name(a) != name(b) {
+        return (name(a), name(b));
+    }
+    let with_folder = |p: &Path| match p.parent().and_then(Path::file_name) {
+        Some(d) => format!("{}/{}", d.to_string_lossy(), name(p)),
+        None => name(p),
+    };
+    (with_folder(a), with_folder(b))
+}
+
+/// The name of a turbulence model in a sentence.
+fn model(m: RansModel) -> String {
+    if m == RansModel::Laminar { "laminar".into() } else { m.label().to_string() }
+}
+
+/// What a value of a part ([`Part::variables`]) is called, and its unit.
+fn part_value(key: &str) -> (String, &'static str) {
+    let (kind, of) = key.split_once('.').unwrap_or((key, ""));
+    let axis = of.to_uppercase();
+    match kind {
+        "param" => (of.to_string(), ""),
+        "translate" => (format!("moved along {axis}"), "m"),
+        "rotate" => (format!("turned about {axis}"), "°"),
+        "size" => (format!("size along {axis}"), "m"),
+        "radius" | "length" => (kind.to_string(), "m"),
+        _ => (key.replace('.', " "), ""),
+    }
+}
+
+/// Two numbers, the second with the unit: ("20", "25 m/s"); with as many digits as it takes to
+/// tell them apart.
+fn numbers(a: f64, b: f64, unit: &str) -> (String, String) {
+    let (mut from, mut to) = (num(a), num(b));
+    if from == to && a != b {
+        (from, to) = (format!("{a}"), format!("{b}"));
+    }
+    match unit {
+        "" => {}
+        // written on the number
+        "°" | "%" => {
+            let space = if unit == "%" { " " } else { "" };
+            (from, to) = (format!("{from}{space}{unit}"), format!("{to}{space}{unit}"));
+        }
+        _ => to = format!("{to} {unit}"),
+    }
+    (from, to)
+}
+
+// ------------------------------------------------------------------------------- the rest
+
+/// A setting that differs: where it is, and its values, none on the side that does not have it.
+#[derive(Debug)]
+struct Differs {
+    path: Vec<String>,
+    from: Option<Value>,
+    to: Option<Value>,
+}
+
+/// How an automatic value shows beside one of the user's.
+const AUTOMATIC: &str = "automatic";
+
+/// A value with its origin ([`fluidcraft_case::Resolved`]): the value, and whether it is automatic.
+fn resolved(v: &Value) -> Option<(&Value, bool)> {
+    let kind = v.get("source")?.get("kind")?;
+    v.get("locked")?;
+    Some((v.get("value")?, kind == "auto"))
+}
+
+/// A length of the automated mesh ([`fluidcraft_case::setup::MeshLength`]), in words.
+fn mesh_length(v: &Value) -> Option<String> {
+    let m = v.as_object().filter(|m| m.len() == 1)?;
+    let of = |k: &str| m.get(k).and_then(Value::as_f64);
+    of("percent_of_base").map(|p| format!("{} % of the base size", num(p))).or_else(|| of("metres").map(|x| format!("{} m", num(x))))
+}
+
+/// Everything that differs from `a` to `b`, setting by setting; automatic values and what
+/// FluidCraft keeps of where an object came from do not count.
+fn differences(a: &Value, b: &Value, path: &mut Vec<String>, out: &mut Vec<Differs>) {
+    if a == b {
+        return;
+    }
+    let shown = |v: &Value| match resolved(v) {
+        Some((_, true)) => Some(Value::from(AUTOMATIC)),
+        Some((v, false)) => Some(v.clone()),
+        None if v.is_null() => None,
+        None => Some(v.clone()),
+    };
+    match (resolved(a), resolved(b)) {
+        // it follows from something else, or it is the same number, yours now
+        (Some((_, true)), Some((_, true))) => return,
+        (Some((x, _)), Some((y, _))) if x == y => return,
+        (Some((_, true)), None) | (None, Some((_, true))) if a.is_null() || b.is_null() => return,
+        (None, None) => {}
+        _ => {
+            out.push(Differs { path: path.clone(), from: shown(a), to: shown(b) });
+            return;
+        }
+    }
+    let nothing = Value::Object(Default::default());
+    match (a, b) {
+        _ if mesh_length(a).or(mesh_length(b)).is_some() => out.push(Differs { path: path.clone(), from: shown(a), to: shown(b) }),
+        (Value::Object(_) | Value::Null, Value::Object(_) | Value::Null) => {
+            // (a table the file leaves out has its defaults)
+            let (x, y) = (a.as_object().or(nothing.as_object()), b.as_object().or(nothing.as_object()));
+            let (Some(x), Some(y)) = (x, y) else { return };
+            let keys = x.keys().chain(y.keys().filter(|k| !x.contains_key(*k)));
+            for k in keys.filter(|k| !matches!(k.as_str(), "provenance" | "generated" | "group")) {
+                differences_in(k, x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), path, out);
+            }
+        }
+        (Value::Array(x), Value::Array(y)) if named(x) && named(y) => {
+            let find = |list: &[Value], n: &Value| list.iter().find(|v| v["name"] == *n).cloned();
+            for v in y {
+                let name = v["name"].as_str().unwrap_or_default();
+                match find(x, &v["name"]) {
+                    Some(u) => differences_in(name, &u, v, path, out),
+                    None => out.push(Differs { path: [path, &[name.to_string()][..]].concat(), from: None, to: Some(v.clone()) }),
+                }
+            }
+            for u in x.iter().filter(|u| find(y, &u["name"]).is_none()) {
+                let name = u["name"].as_str().unwrap_or_default().to_string();
+                out.push(Differs { path: [path, &[name][..]].concat(), from: Some(u.clone()), to: None });
+            }
+        }
+        (Value::Null, Value::Array(y)) if named(y) && !y.is_empty() => differences(&Value::Array(vec![]), b, path, out),
+        (Value::Array(x), Value::Null) if named(x) && !x.is_empty() => differences(a, &Value::Array(vec![]), path, out),
+        _ => out.push(Differs { path: path.clone(), from: shown(a), to: shown(b) }),
+    }
+}
+
+/// [`differences`] of what `key` holds.
+fn differences_in(key: &str, a: &Value, b: &Value, path: &mut Vec<String>, out: &mut Vec<Differs>) {
+    path.push(key.to_string());
+    differences(a, b, path, out);
+    path.pop();
+}
+
+/// Whether a list is one of named objects.
+fn named(list: &[Value]) -> bool {
+    list.iter().all(|v| v.get("name").is_some_and(Value::is_string))
+}
+
+/// The object a setting belongs to, in words ("boundary \"Inlet\"", "the solver"), and the setting's
+/// path in it.
+fn whose(path: &[String]) -> (String, &[String]) {
+    const LISTS: [(&str, &str); 17] = [
+        ("meshes", "mesh"),
+        ("stopping", "stopping criterion"),
+        ("reports", "report"),
+        ("materials", "material"),
+        ("physics", "physics"),
+        ("regions", "region"),
+        ("boundaries", "boundary"),
+        ("solids", "solid"),
+        ("bodies", "body"),
+        ("zones", "zone"),
+        ("panels", "panel grid"),
+        ("frames", "frame"),
+        ("injectors", "injector"),
+        ("interfaces", "mesh interface"),
+        ("periodic", "periodic pair"),
+        ("fsi", "FSI coupling"),
+        ("surfaces", "surface control"),
+    ];
+    let mut found = match path.first().map(String::as_str) {
+        Some("solver") => ("the solver".to_string(), 1),
+        Some("tunnel") => ("the wind tunnel".to_string(), 1),
+        _ => ("the setup".to_string(), 1),
+    };
+    let mut i = 0;
+    while i + 1 < path.len() {
+        match LISTS.iter().find(|l| l.0 == path[i]) {
+            Some((_, word)) => {
+                found = (format!("{word} \"{}\"", path[i + 1]), i + 2);
+                i += 2;
+            }
+            None => i += 1,
+        }
+    }
+    (found.0, &path[found.1.min(path.len())..])
+}
+
+/// A difference in words, `field` of the object `whose`.
+fn told(whose: &str, field: &[String], d: &Differs) -> Changed {
+    let Some(last) = field.last() else {
+        return Changed::said(match (&d.from, &d.to) {
+            (None, _) => format!("{} added", upper_first(whose)),
+            (_, None) => format!("{} removed", upper_first(whose)),
+            _ => format!("{} changed", upper_first(whose)),
+        });
+    };
+    // on or off, the object is
+    if let ("enabled", Some(Value::Bool(on))) = (last.as_str(), &d.to) {
+        return Changed::said(format!("{} switched {}", upper_first(whose), if *on { "on" } else { "off" }));
+    }
+    // (the group of numbers a setting is kept in says nothing here)
+    let said: Vec<&str> = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls")).collect();
+    let what = upper_first(&format!("{} of {whose}", field_words(&if said.is_empty() { field.join(".") } else { said.join(".") })));
+    // (a component of a vector goes by the vector's name)
+    let name = field.iter().rev().find(|k| k.parse::<usize>().is_err()).unwrap_or(last).as_str();
+    // the automatic cell size and number of layers of a mesh are written 0
+    let automatic = |v: &Option<Value>| matches!(name, "base_size" | "prism_layers") && v.as_ref().and_then(Value::as_f64) == Some(0.0);
+    let number = |v: &Option<Value>| v.as_ref().filter(|_| !automatic(v) && name != "intensity").and_then(Value::as_f64);
+    if let (Some(x), Some(y)) = (number(&d.from), number(&d.to)) {
+        let (from, to) = numbers(x, y, &unit_of(name));
+        return Changed::new(what, from, to);
+    }
+    // what the file leaves out is as it is when nobody sets it
+    let words = |v: &Option<Value>| match v {
+        None if field.iter().any(|k| k == "controls" || k == "numerics") => Some(AUTOMATIC.to_string()),
+        None => Some("as standard".to_string()),
+        Some(_) if automatic(v) => Some(AUTOMATIC.to_string()),
+        Some(v) => value_words(v, name),
+    };
+    match (words(&d.from), words(&d.to)) {
+        (Some(a), Some(b)) => Changed::new(what, a, b),
+        _ => Changed::said(format!("{what} changed")),
+    }
+}
+
+/// The SI unit of the settings called `name`, where the name tells.
+fn unit_of(name: &str) -> String {
+    let dim = match name {
+        "base_size" | "surface_size" | "first_layer" | "roughness" => Some(Dim::LENGTH),
+        "velocity" => Some(Dim::VELOCITY),
+        "pressure" | "initial_pressure" => Some(Dim::PRESSURE),
+        "density" => Some(Dim::DENSITY),
+        "viscosity" => Some(Dim::DYNAMIC_VISCOSITY),
+        "temperature" | "initial_temperature" => Some(Dim::TEMPERATURE),
+        // (kept in degrees)
+        n if n.contains("angle") => None,
+        n => crate::values::field_dim(n),
+    };
+    dim.map(Dim::si_unit).unwrap_or_default()
+}
+
+/// A value to read in a line, when it is one: "0.5 m", "on", "k epsilon", "(0, 1, 0)".
+fn value_words(v: &Value, name: &str) -> Option<String> {
+    if let Some(l) = mesh_length(v) {
+        return Some(l);
+    }
+    let unit = unit_of(name);
+    let with_unit = |t: String| if unit.is_empty() { t } else { format!("{t} {unit}") };
+    match v {
+        Value::Number(n) if name == "intensity" => Some(format!("{} %", num(100.0 * n.as_f64()?))),
+        Value::Number(n) => Some(with_unit(num(n.as_f64()?))),
+        Value::Bool(on) => Some(if *on { "on" } else { "off" }.into()),
+        Value::String(t) if t.chars().count() <= 60 => Some(t.replace('_', " ")),
+        Value::Array(a) if (1..=3).contains(&a.len()) && a.iter().all(Value::is_number) => {
+            Some(with_unit(format!("({})", a.iter().filter_map(Value::as_f64).map(num).collect::<Vec<_>>().join(", "))))
+        }
+        // a choice with settings of its own ("type": "uniform")
+        Value::Object(m) => m.get("type").and_then(Value::as_str).filter(|_| m.len() == 1).map(|t| t.replace('_', " ")),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{execute, Session};
+    use serde_json::json;
+
+    fn ok(s: &mut Session, id: &str, p: Value) -> Value {
+        execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")).json
+    }
+
+    /// A wind tunnel of 20 m/s of air, at Standard.
+    fn tunnel() -> Session {
+        let mut s = Session::default();
+        ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "speed": 20.0, "fluid": "Air"}}));
+        s.case.tunnel.stl = "parts/bracket.stl".into();
+        s
+    }
+
+    fn told_of(a: &Case, b: &Case, shape: Shape) -> Vec<String> {
+        between(a, b, shape, &["Drag coefficient"]).iter().map(Changed::text).collect()
+    }
+
+    /// What is told after the commands `then`.
+    fn after(then: &[(&str, Value)]) -> Vec<String> {
+        let mut s = tunnel();
+        let before = s.case.clone();
+        for (id, p) in then {
+            ok(&mut s, id, p.clone());
+        }
+        told_of(&before, &s.case, Shape::Unknown)
+    }
+
+    /// One change is told once, whatever follows from it.
+    #[test]
+    fn one_change_is_told_once() {
+        assert_eq!(after(&[("case.set", json!({"speed": 25.0}))]), ["Speed 20 → 25 m/s"]);
+        assert_eq!(after(&[("case.level", json!({"level": "draft"}))]), ["Fidelity Standard → Draft"]);
+        assert_eq!(after(&[("case.level", json!({"level": "final"}))]), ["Fidelity Standard → Final"]);
+        assert_eq!(after(&[("case.set", json!({"fluid": "water"}))]), ["Fluid Air → Water"]);
+        assert_eq!(after(&[]), [""; 0]);
+        let both = after(&[("case.level", json!({"level": "draft"})), ("case.set", json!({"speed": 25.0, "fluid": "sea_water"}))]);
+        assert_eq!(both, ["Speed 20 → 25 m/s", "Fluid Air → Sea water", "Fidelity Standard → Draft"]);
+    }
+
+    /// Two numbers that read the same in four digits are told apart.
+    #[test]
+    fn close_numbers_are_told_apart() {
+        assert_eq!(after(&[("case.set", json!({"speed": 20.0004}))]), ["Speed 20 → 20.0004 m/s"]);
+        assert_eq!(numbers(1.0, 2.0, "°"), ("1°".to_string(), "2°".to_string()));
+    }
+
+    #[test]
+    fn a_part_goes_by_its_file_and_its_shape() {
+        let a = tunnel().case.clone();
+        let mut b = a.clone();
+        b.tunnel.stl = "parts/bracket_b.stl".into();
+        assert_eq!(told_of(&a, &b, Shape::Unknown), ["Part bracket.stl → bracket_b.stl"]);
+        assert_eq!(told_of(&a, &b, Shape::Another), ["Part bracket.stl → bracket_b.stl"]);
+        assert_eq!(told_of(&a, &b, Shape::Same), [""; 0], "the same part under another name");
+        assert_eq!(told_of(&a, &a, Shape::Another), ["Part: another shape than before, in the same file"]);
+        b.tunnel.stl = "new/bracket.stl".into();
+        assert_eq!(told_of(&a, &b, Shape::Unknown), ["Part parts/bracket.stl → new/bracket.stl"]);
+        b.tunnel.stl = a.tunnel.stl.clone();
+        b.tunnel.scale = 0.001;
+        assert_eq!(told_of(&a, &b, Shape::Another), ["Unit of the part m → mm"]);
+    }
+
+    #[test]
+    fn the_parts_of_a_case_go_by_their_values() {
+        let mut s = Session::default();
+        let ball = |r: f64| json!({"name": "Ball", "source": {"type": "sphere", "radius": r}});
+        ok(&mut s, "parts.add", ball(0.5));
+        ok(&mut s, "parts.add", json!({"name": "Plate", "source": {"type": "box", "size": [1.0, 0.1, 0.5]}, "placement": {"translate": [3.0, 0.0, 0.0]}}));
+        let before = s.case.clone();
+        ok(&mut s, "part.set", json!({"name": "Plate", "placement": {"translate": [3.0, 0.0, 0.0], "rotate": [0.0, 0.0, 15.0]}}));
+        ok(&mut s, "parts.set", json!({"name": "Ball", "values": {"radius": 0.6}}));
+        assert_eq!(told_of(&before, &s.case, Shape::Another), ["Part \"Ball\" radius 0.5 → 0.6 m", "Part \"Plate\" turned about Z 0° → 15°"]);
+        ok(&mut s, "parts.delete", json!({"name": "Ball"}));
+        assert_eq!(told_of(&before, &s.case, Shape::Another), ["Part \"Plate\" turned about Z 0° → 15°", "Part \"Ball\" removed"]);
+        assert_eq!(told_of(&s.case, &before, Shape::Another)[0], "Part \"Ball\" added");
+    }
+
+    /// Any other setting goes by its name and the object it belongs to.
+    #[test]
+    fn other_settings_go_by_name() {
+        let inlet = json!({"node": "regions/Tunnel/Inlet/turbulence", "field": "intensity", "value": "5 %"});
+        assert_eq!(after(&[("value.set", inlet)]), ["Turbulence intensity of boundary \"Inlet\" automatic → 5 %"]);
+        let base = json!({"node": "meshes/Automated mesh", "field": "base_size", "value": "20 mm"});
+        assert_eq!(after(&[("value.set", base)]), ["Base size of mesh \"Automated mesh\" automatic → 0.02 m"]);
+        let relax = json!({"node": "solvers/solver", "field": "momentum_relaxation", "value": 0.5});
+        assert_eq!(after(&[("value.set", relax)]), ["Momentum relaxation of the solver automatic → 0.5"]);
+        let steps = json!({"kind": "stop", "name": "Maximum steps", "path": "/steps", "value": 3000});
+        assert_eq!(after(&[("object.patch", steps)]), ["Steps of stopping criterion \"Maximum steps\" 2000 → 3000"]);
+        assert_eq!(after(&[("stopping.enable", json!({"name": "Residual limit", "enabled": false}))]), ["Stopping criterion \"Residual limit\" switched off"]);
+        let model = json!({"name": "Fluid", "turbulence": "spalart_allmaras"});
+        assert_eq!(after(&[("physics.set", model)]), ["Turbulence model k-ω SST → Spalart–Allmaras"]);
+    }
+
+    /// Scenes, plots, new reports and the output folder do not explain an answer.
+    #[test]
+    fn what_does_not_bear_on_the_answer_is_left_out() {
+        let more = [
+            ("scene.add", json!({"scene": {"name": "Seen from the side", "type": "geometry"}})),
+            ("report.add", json!({"report": {"name": "Side", "type": "force", "direction": [0.0, 1.0, 0.0]}})),
+            ("case.set", json!({"out": "elsewhere"})),
+        ];
+        assert_eq!(after(&more), [""; 0]);
+        // but how the compared report is worked out does
+        let area = json!({"kind": "report", "name": "Drag coefficient", "path": "/direction", "value": [0.0, 1.0, 0.0]});
+        assert_eq!(after(&[("object.patch", area)]), ["Direction of report \"Drag coefficient\" (1, 0, 0) → (0, 1, 0)"]);
+    }
+
+    #[test]
+    fn a_long_list_is_cut() {
+        let c = |n: &str| Changed::said(n);
+        assert_eq!(line(&[], 3), "");
+        assert_eq!(line(&[c("A added"), Changed::new("Speed", "1", "2 m/s")], 3), "A added; Speed 1 → 2 m/s");
+        assert_eq!(line(&[c("A"), c("B"), c("C"), c("D")], 2), "A; B and 2 more");
+    }
+}

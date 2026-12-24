@@ -332,7 +332,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.eulerian.bubbles_and_cells", "The bubbles are larger than the cells, so the model's averaging breaks down. Use larger cells or another model."),
     ("bp.eulerian.mixture_would_do", "These particles follow the flow, so the simpler mixture model gives the same answer faster."),
     ("bp.eulerian.crossing_trajectories", "Heavy particles cross each other's paths, which this model can't show. Use particle tracking."),
-    ("bp.verification.grid_study", "One mesh gives one answer. Run three meshes to see how uncertain the number is."),
+    ("bp.verification.grid_study", "One mesh gives one answer. Run at Draft, Standard and Final to see how far the number hangs on the mesh."),
     ("bp.fsi.added_mass_explicit", "A light structure in water is hard to couple loosely. Use stronger (implicit) coupling."),
     ("bp.fsi.steps_per_period", "Too few time steps per vibration. Use at least 20."),
     ("bp.fsi.morphing_limit", "The mesh is stretched to its limit by the motion. Remesh or limit the movement."),

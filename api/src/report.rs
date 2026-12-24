@@ -17,7 +17,7 @@ use fluidcraft_report::sections::PanelSection;
 use fluidcraft_report::goals::{ConvergenceRule, GoalStats};
 use fluidcraft_report::html::num;
 use fluidcraft_report::text::t;
-use fluidcraft_report::uncertainty::Estimate;
+use fluidcraft_report::uncertainty::{Convergence, Estimate};
 use fluidcraft_report::{
     source, Accepted, Fidelity, Figure, Finding, Goal, Lang, Light, Report, RunDetails, RunGroup, RunInfo, RunRow, Setting, Severity, Source, Stamp, Standing,
 };
@@ -151,11 +151,14 @@ impl StoredRun {
     /// Run `n` (or the latest) of an output folder.
     pub fn find(output: &Path, n: Option<u32>) -> Result<StoredRun, String> {
         let runs = fluidcraft_case::results::list(output);
-        let dir = match n {
-            Some(n) => runs.into_iter().find(|r| r.0 == n).map(|r| r.1).ok_or_else(|| format!("no run {n} in {}", output.display()))?,
-            None => runs.into_iter().last().map(|r| r.1).ok_or_else(|| format!("no runs in {} yet", output.display()))?,
+        let (n, dir) = match n {
+            Some(n) => runs.into_iter().find(|r| r.0 == n).ok_or_else(|| format!("no run {n} in {}", output.display()))?,
+            None => runs.into_iter().last().ok_or_else(|| format!("no runs in {} yet", output.display()))?,
         };
-        StoredRun::load(&dir)
+        let mut st = StoredRun::load(&dir)?;
+        // (one from before its case was saved can have another number here than in its own folder)
+        st.manifest.run = n;
+        Ok(st)
     }
 
     pub fn run_data(&self) -> RunData<'_> {
@@ -206,7 +209,8 @@ pub struct Inputs<'a> {
     /// Plots left out of the report by name (those unticked in the case as it is now, which may
     /// differ from the case a stored run kept).
     pub hidden_plots: Vec<String>,
-    /// The numerical uncertainty a grid study gives, when one was done.
+    /// The numerical uncertainty that runs on other meshes give, where there are any; the main
+    /// value's first.
     pub uncertainty: Vec<Estimate>,
 }
 
@@ -685,7 +689,7 @@ pub fn build(i: Inputs) -> Report {
     // how far to trust it, by a rule that is printed with it
     let of_the_flow = |g: &&Goal| c.reports.by_name(&g.name).is_some_and(|r| !r.of_the_run());
     let results: Vec<&Goal> = goals.iter().filter(|g| g.stats.latest.is_some() && of_the_flow(g) && !made_after.contains(&g.name)).collect();
-    let (fidelity, notices) = trust(c, &run_info, &results, !i.uncertainty.is_empty(), nb);
+    let (fidelity, notices) = trust(c, &run_info, &results, Studied::by(&i.uncertainty), nb);
 
     // advice set aside on purpose, by the rule's own title
     let accepted = c
@@ -784,9 +788,33 @@ fn ended_by(c: &Case, why: &str) -> String {
     asks(why).or_else(|| why.split(" and ").map(asks).collect::<Option<Vec<_>>>().map(|v| v.join("; "))).unwrap_or_else(|| why.into())
 }
 
-/// How far to trust the values of a run, `results`, and what the page says of it at its top;
-/// `studied`: a grid study gives their numerical uncertainty.
-fn trust(c: &Case, run: &RunInfo, results: &[&Goal], studied: bool, nb: bool) -> (Fidelity, Vec<String>) {
+/// What runs on other meshes say of how far a run's values hang on its mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Studied {
+    /// Nothing: there are none.
+    No,
+    /// Two meshes give a first idea.
+    Roughly,
+    /// Three meshes, and a finer one could still move the main value too far, or nobody knows how far.
+    Open,
+    /// Three meshes give the numerical uncertainty.
+    Yes,
+}
+
+impl Studied {
+    /// `estimates`: the main value's first.
+    fn by(estimates: &[Estimate]) -> Studied {
+        match estimates.first() {
+            None => Studied::No,
+            Some(e) if e.convergence == Convergence::TwoGrids => Studied::Roughly,
+            Some(e) if e.light == Light::Red => Studied::Open,
+            Some(_) => Studied::Yes,
+        }
+    }
+}
+
+/// How far to trust the values of a run, `results`, and what the page says of it at its top.
+fn trust(c: &Case, run: &RunInfo, results: &[&Goal], studied: Studied, nb: bool) -> (Fidelity, Vec<String>) {
     let words = |en: &str, no: &str| if nb { no.to_string() } else { en.to_string() };
     let ran = matches!(run.state.as_str(), "finished" | "stopped" | "failed" | "running");
     if !ran {
@@ -818,27 +846,35 @@ fn trust(c: &Case, run: &RunInfo, results: &[&Goal], studied: bool, nb: bool) ->
     } else {
         None
     };
-    let fidelity = if rough.is_some() { Fidelity::Preview } else { Fidelity::Draft };
+    let fidelity = match (rough.is_some(), studied) {
+        (true, _) => Fidelity::Preview,
+        (false, Studied::Yes) => Fidelity::Verified,
+        _ => Fidelity::Draft,
+    };
     let why = rough.unwrap_or_else(|| {
-        let mut why = words("every value has settled and the mesh is not coarse", "alle verdier har satt seg, og meshet er ikke grovt");
-        if !studied {
-            why += match c.solver.method.run_kind() {
-                RunKind::Steady if nb => ", men det er ikke gjort noen meshstudie",
-                RunKind::Steady => ", but no mesh study has been done",
-                _ if nb => ", men det er ikke gjort mesh- eller tidsstegstudie",
-                _ => ", but no mesh or time-step study has been done",
-            };
-        }
-        why
+        let steady = c.solver.method.run_kind() == RunKind::Steady;
+        let (en, no) = match studied {
+            Studied::Yes => return words("every value has settled, and runs on three meshes give the numerical uncertainty", "alle verdier har satt seg, og kjøringer på tre mesh gir den numeriske usikkerheten"),
+            Studied::Open => ("three meshes leave the values too uncertain", "tre mesh lar verdiene være for usikre"),
+            Studied::Roughly => ("only two meshes tell how far the values hang on them", "bare to mesh sier hvor mye verdiene avhenger av dem"),
+            Studied::No if steady => ("no mesh study has been done", "det er ikke gjort noen meshstudie"),
+            Studied::No => ("no mesh or time-step study has been done", "det er ikke gjort mesh- eller tidsstegstudie"),
+        };
+        let so_far = words("every value has settled and the mesh is not coarse", "alle verdier har satt seg, og meshet er ikke grovt");
+        format!("{so_far}, {} {}", words("but", "men"), words(en, no))
     });
     let lang = if nb { Lang::Nb } else { Lang::En };
-    let approval = if studied {
-        words(
-            "The numerical uncertainty from the grid study is below. It says nothing of errors in the models.",
-            "Den numeriske usikkerheten fra gitterstudien står under. Den sier ikke noe om feil i modellene.",
-        )
-    } else {
-        words("Single case without an uncertainty estimate: not a basis for approval.", "Enkelttilfelle uten usikkerhetsestimat: ikke grunnlag for godkjenning.")
+    let approval = match studied {
+        Studied::Yes => words(
+            "The numerical uncertainty is below. It says nothing of errors in the models.",
+            "Den numeriske usikkerheten står under. Den sier ikke noe om feil i modellene.",
+        ),
+        Studied::Open => words("The numerical uncertainty below is too large: not a basis for approval.", "Den numeriske usikkerheten under er for stor: ikke grunnlag for godkjenning."),
+        Studied::Roughly => words(
+            "The numerical uncertainty below is a first idea, from two meshes: not a basis for approval.",
+            "Den numeriske usikkerheten under er et første anslag, fra to mesh: ikke grunnlag for godkjenning.",
+        ),
+        Studied::No => words("Single case without an uncertainty estimate: not a basis for approval.", "Enkelttilfelle uten usikkerhetsestimat: ikke grunnlag for godkjenning."),
     };
     (fidelity, vec![format!("{}: {why}.", fluidcraft_report::text::fidelity(lang, fidelity).0), approval])
 }
@@ -1756,23 +1792,36 @@ mod page_tests {
         let (r, html) = page(&steady(Level::Standard), None, Lang::En);
         assert!(!html.contains("class=\"badge") && html.contains("No results to show"), "{html}");
         assert_eq!(r.notices, ["The case has not been run: this is its set-up."]);
-        // the numerical uncertainty of a grid study is told, not denied
+        // runs on three meshes give the numerical uncertainty, two a first idea of it
         let c = steady(Level::Standard);
-        let studied = fluidcraft_report::uncertainty::estimate("Drag force", "N", &[(1.0 / 16.0, 12.0), (1.0 / 32.0, 11.6), (1.0 / 64.0, 11.5)], None, 2.0);
-        let inputs = Inputs {
-            case: &c,
-            case_path: None,
-            part_size: None,
-            run: Some(run("finished", &samples)),
-            figures: vec![],
-            lang: Lang::En,
-            title: None,
-            hidden_plots: vec![],
-            uncertainty: vec![studied],
+        let on = |drag: &[f64]| {
+            let grids: Vec<(f64, f64)> = drag.iter().enumerate().map(|(k, f)| (0.5f64.powi(k as i32), *f)).collect();
+            let inputs = Inputs {
+                case: &c,
+                case_path: None,
+                part_size: None,
+                run: Some(run("finished", &samples)),
+                figures: vec![],
+                lang: Lang::En,
+                title: None,
+                hidden_plots: vec![],
+                uncertainty: vec![fluidcraft_report::uncertainty::estimate("Drag force", "N", &grids, None, 2.0)],
+            };
+            build(inputs)
         };
-        let r = build(inputs);
-        assert!(r.notices[1].starts_with("The numerical uncertainty from the grid study is below"), "{:?}", r.notices);
-        assert!(!r.notices.iter().any(|n| n.contains("no mesh") || n.contains("without an uncertainty")), "{:?}", r.notices);
+        let r = on(&[12.0, 11.6, 11.5]);
+        assert_eq!(r.fidelity, Fidelity::Verified);
+        assert_eq!(r.notices, ["Verified: every value has settled, and runs on three meshes give the numerical uncertainty.", "The numerical uncertainty is below. It says nothing of errors in the models."]);
+        let r = on(&[12.0, 11.6]);
+        assert_eq!(r.fidelity, Fidelity::Draft);
+        assert!(r.notices[0].ends_with("but only two meshes tell how far the values hang on them.") && r.notices[1].contains("a first idea"), "{:?}", r.notices);
+        // further from each other the finer they are: nobody knows where it ends
+        let r = on(&[12.0, 11.6, 10.4]);
+        assert_eq!(r.fidelity, Fidelity::Draft);
+        assert!(r.notices[1].contains("too large"), "{:?}", r.notices);
+        // a Draft stays a rough answer, whatever is known of its mesh
+        let rough = trust(&steady(Level::Draft), &r.run, &r.goals.iter().collect::<Vec<_>>(), Studied::Yes, false);
+        assert_eq!(rough.0, Fidelity::Preview);
     }
 
     #[test]

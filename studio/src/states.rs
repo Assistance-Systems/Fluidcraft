@@ -81,6 +81,14 @@ impl StatesWindow {
         self.listed = None;
     }
 
+    /// Read the last moment that run `run` of the case saved, also with the window closed.
+    pub fn open_run(&mut self, ctx: &egui::Context, s: &Session, run: u32) -> Result<(), String> {
+        let folder = s.output_dir();
+        let st = states::pick(&states::list(&folder)?, Some(run), None, None)?.clone();
+        self.start_loading(ctx, st, folder, s.case.clone());
+        Ok(())
+    }
+
     /// Whether a state is being read.
     pub fn busy(&self) -> bool {
         self.loading.is_some()

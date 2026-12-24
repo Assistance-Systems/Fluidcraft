@@ -73,7 +73,7 @@ impl Studio {
     pub(super) fn ribbon(&mut self, ui: &mut egui::Ui, solution: crate::solution::State) {
         let busy = self.running();
         if !busy && self.restart_hint.0.elapsed().as_secs_f64() > 3.0 {
-            self.restart_hint = (std::time::Instant::now(), fluidcraft_api::session::newest_restart(&self.session.output_dir()));
+            self.restart_hint = (std::time::Instant::now(), self.session.newest_restart());
         }
         let now = Now {
             solution,

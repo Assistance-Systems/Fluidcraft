@@ -157,6 +157,7 @@ pub fn groups(tab: Tab, plots: &[String]) -> Vec<Group> {
                 .map(|n| p(n.trim_end_matches(" monitor"), Icon::Plot, "Show this plot", Pal::Select(crate::tree::NodeId::obj(fluidcraft::case::Kind::Monitor, n))))
                 .collect();
             shown.push(p("Values", Icon::Table, "Every report's latest value, mean, minimum and maximum", Pal::ReportValues));
+            shown.push(p("Runs", Icon::Compare, "What each run answered, and what was changed from one to the next", Pal::Runs));
             v.push(group("Plots", shown));
             v.push(group(
                 "Share",

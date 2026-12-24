@@ -82,7 +82,7 @@ pub fn results(ui: &mut egui::Ui, session: &Session) {
     }
     // the runs, looked at every few seconds
     if v.runs.as_ref().is_none_or(|r| r.0.elapsed() > Duration::from_secs(3)) {
-        let runs = fluidcraft_case::results::list(&session.output_dir());
+        let runs = session.runs_of_case();
         let rec = runs.iter().rev().find(|r| !record::sources(&r.1).is_empty()).cloned();
         let ff = runs.iter().rev().find(|r| r.1.join(record::DIR).join(farfield::FILE).is_file()).cloned();
         v.runs = Some((Instant::now(), rec, ff));

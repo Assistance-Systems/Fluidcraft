@@ -385,6 +385,7 @@ fn run_one(dir: &Path, j: &mut Job) -> (String, Option<String>) {
         return ("failed".into(), Some(n.clone()));
     }
     s.history_every = j.history_every_s;
+    s.runs_of = j.case_file.clone();
     if let Err(e) = s.start_run_from(j.resume.clone()) {
         append_log(dir, &j.id, &[format!("failed: {e}")]);
         return ("failed".into(), Some(e));

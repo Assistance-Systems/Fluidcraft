@@ -542,6 +542,7 @@ pub fn uncertainty_html(lang: Lang, v: &[crate::uncertainty::Estimate]) -> Strin
                 Convergence::Oscillatory => "oscillatory",
                 Convergence::Divergent => "divergent",
                 Convergence::Converged => "conv_same",
+                Convergence::TwoGrids => "two_grids",
             },
         );
         let col = match e.light {

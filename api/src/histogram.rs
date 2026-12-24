@@ -18,15 +18,11 @@ pub fn source(s: &Session, h: &Histogram) -> Result<Arc<FieldSet>, String> {
     match (h.run, h.step) {
         (Some(n), step) => s.load_fields(n, step),
         (None, Some(step)) => {
-            let n = s
-                .run_dir
-                .as_ref()
-                .and_then(|d| d.file_name()?.to_str()?.parse().ok())
-                .or_else(|| fluidcraft_case::results::list(&s.output_dir()).last().map(|r| r.0))
-                .ok_or("the histogram's step is a saved step of a run: run the case first (with Save fields every …)")?;
+            let own = s.run_dir.is_some().then(|| s.run_number() as u32);
+            let n = own.or_else(|| s.newest_run().map(|r| r.0)).ok_or("the histogram's step is a saved step of a run: run the case first (with Save fields every …)")?;
             s.load_fields(n, Some(step))
         }
-        (None, None) => s.fields().or_else(|e| fluidcraft_case::results::list(&s.output_dir()).iter().rev().find_map(|(n, _)| s.load_fields(*n, None).ok()).ok_or(e)),
+        (None, None) => s.fields().or_else(|e| s.runs_of_case().iter().rev().find_map(|(n, _)| s.load_fields(*n, None).ok()).ok_or(e)),
     }
 }
 

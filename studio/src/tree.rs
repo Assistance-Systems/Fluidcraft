@@ -46,6 +46,8 @@ pub enum NodeId {
     RenderTest,
     /// The Report values tab: every report's latest value, mean, minimum and maximum in a table.
     ReportValues,
+    /// The Runs tab: the case's runs, with their answers and what was changed from one to the next.
+    Runs,
     /// A folder's objects in one table, as a tab (the folder's tree path:
     /// [`crate::foldertable`]).
     Table(String),
@@ -72,6 +74,7 @@ impl NodeId {
             NodeId::Displayer(_, i) => format!("Displayer {}", i + 1),
             NodeId::RenderTest => "Render test".into(),
             NodeId::ReportValues => "Report values".into(),
+            NodeId::Runs => "Runs".into(),
             NodeId::Table(f) => format!("Table: {}", table_title(f)),
             NodeId::Setup(s) => s.label(),
             NodeId::Group(_, g) => g.clone(),
@@ -95,6 +98,7 @@ impl NodeId {
             NodeId::Displayer(s, i) => format!("scenes/{s}/displayers/{i}"),
             NodeId::RenderTest => "tools/render_test".into(),
             NodeId::ReportValues => "reports/values".into(),
+            NodeId::Runs => "runs".into(),
             NodeId::Table(f) => format!("{f}/table"),
             NodeId::Setup(s) => s.path(),
             NodeId::Group(f, g) => group_path(f, g),
@@ -103,7 +107,7 @@ impl NodeId {
 
     /// Nodes that open as a tab in the work area.
     pub fn is_view(&self) -> bool {
-        matches!(self, NodeId::Obj(Kind::Monitor | Kind::Scene | Kind::Table, _) | NodeId::ReportValues | NodeId::Table(_))
+        matches!(self, NodeId::Obj(Kind::Monitor | Kind::Scene | Kind::Table, _) | NodeId::ReportValues | NodeId::Runs | NodeId::Table(_))
     }
 
     /// Whether its tab shows a run of `case` as it goes: the flow, or a plot or the values of its
@@ -113,7 +117,7 @@ impl NodeId {
             NodeId::Obj(Kind::Scene, n) => {
                 case.scenes.by_name(n).is_some_and(|s| matches!(s.kind, SceneKind::Field(_) | SceneKind::VelocityHorizontal | SceneKind::VelocityVertical))
             }
-            NodeId::Obj(Kind::Monitor, _) | NodeId::ReportValues => true,
+            NodeId::Obj(Kind::Monitor, _) | NodeId::ReportValues | NodeId::Runs => true,
             _ => false,
         }
     }
@@ -133,7 +137,7 @@ impl NodeId {
             NodeId::Obj(Kind::FieldFunction, n) => case.field_functions.find(n).is_some(),
             NodeId::Obj(Kind::Parameter, n) => case.parameters.find(n).is_some(),
             NodeId::Obj(Kind::Table, n) => case.tables.find(n).is_some(),
-            NodeId::Solver | NodeId::ReportValues => true,
+            NodeId::Solver | NodeId::ReportValues | NodeId::Runs => true,
             NodeId::SolverPart(p) => case.solver_parts().contains(p),
             NodeId::Table(f) => fluidcraft_api::foldertable::has_table(case, f),
             NodeId::Group(f, g) => fluidcraft_api::groups::groups(case, f).contains(g) && (f.starts_with("regions/") || !crate::setuptree::is_setup_case(case)),
@@ -416,6 +420,16 @@ thread_local! {
 /// Tell the tree the reports' values now.
 pub fn set_values(values: std::collections::HashMap<String, crate::answer::Value>) {
     VALUES.with(|c| *c.borrow_mut() = values);
+}
+
+thread_local! {
+    /// How many runs the case has.
+    static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tell the tree how many runs the case has now.
+pub fn set_runs(n: usize) {
+    RUNS.with(|c| c.set(n));
 }
 
 const X: [f64; 3] = [1.0, 0.0, 0.0];
@@ -1320,6 +1334,17 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
     // a double-click opens the Report values tab
     if reports.is_some_and(|r| r.double_clicked()) {
         cx.out.push(Command::Open(NodeId::ReportValues));
+    }
+
+    // the runs once there is one: a click opens their table
+    let runs = RUNS.with(|c| c.get());
+    if runs > 0 {
+        let node = NodeId::Runs;
+        if let Some(r) = leaf(ui, node.clone(), RichText::new(format!("Runs ({runs})")), cx.st, &mut cx.out) {
+            if r.on_hover_text("What each run of the case answered, and what was changed from one to the next").clicked() {
+                cx.out.push(Command::Open(node));
+            }
+        }
     }
 
     // plots, field functions, derived parts and tools stay out of the tree until used; the

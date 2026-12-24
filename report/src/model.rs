@@ -25,7 +25,7 @@ pub enum Fidelity {
     /// Converged on a reasonable mesh, single case, no uncertainty estimate: "Not verified" on the
     /// page (Draft is the name of a run's fidelity).
     Draft,
-    /// Mesh and time-step study done; uncertainty stated for the main goals.
+    /// Runs on three meshes give the numerical uncertainty, stated for the main values.
     Verified,
 }
 

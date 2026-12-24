@@ -1802,8 +1802,8 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.verification.grid_study",
         category: Category::Verification,
-        title: "Numerical uncertainty from a grid study",
-        why: "One grid gives one answer; three systematically refined grids (each about 1.4× finer) give the numerical uncertainty, which numbers to hand over should carry.",
+        title: "Numerical uncertainty from three meshes",
+        why: "One mesh gives one answer. Three meshes that differ only in how fine they are show how far the answer still moves as the cells shrink, and that is the numerical uncertainty, which numbers to hand over should carry. Runs of a case at Draft, Standard and Final are three such meshes; FluidCraft works the uncertainty out from them by itself (the Grid Convergence Index).",
         source: "ITTC 7.5-03-01-01, Uncertainty analysis in CFD verification and validation; Celik et al. (2008), J. Fluids Eng. 130; Eça & Hoekstra (2014), J. Comput. Phys. 262",
     },
     RuleInfo {
@@ -3861,12 +3861,8 @@ fn verification(f: &Facts, v: &mut Vec<Issue>) {
     if !r.finished || r.failed.is_some() || f.study.uncertainty {
         return;
     }
-    let text = if f.study.grids > 0 && f.study.grids < 3 {
-        format!("the grid study has {} grids; the numerical uncertainty needs at least 3", f.study.grids)
-    } else {
-        "the result has no numerical uncertainty yet: for numbers to hand over, run it on three grids, each about 1.4× finer".to_string()
-    };
-    v.push(Issue::info("study", text).rule("bp.verification.grid_study").hint("Tools > Parameter study, varying the grid (cells); report.html then shows the uncertainty"));
+    let text = format!("the result has no numerical uncertainty yet: for numbers to hand over, {}", f.study.next());
+    v.push(Issue::info("study", text).rule("bp.verification.grid_study").hint("the box above the tree, uncertainty.estimate and report.html then say how far a finer mesh may still move the result"));
 }
 
 pub(crate) fn sci(x: f64) -> String {

@@ -608,16 +608,16 @@ impl FieldViews {
         self.loading = None;
     }
 
-    /// Read the latest saved fields in the output folder `output` (the last fields of the latest
-    /// run that saved some) on a thread of their own, as STAR-CCM+ shows the solution kept in a
-    /// case it opens. They show once read, unless a run has started or the case changed by then.
-    pub fn load_saved(&mut self, output: std::path::PathBuf) {
+    /// Read the latest saved fields of the case's `runs` in the output folder `output` (the last
+    /// fields of the latest run that saved some) on a thread of their own, as STAR-CCM+ shows the
+    /// solution kept in a case it opens. They show once read, unless a run has started or the case
+    /// changed by then.
+    pub fn load_saved(&mut self, output: std::path::PathBuf, runs: Vec<(u32, std::path::PathBuf)>) {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::Builder::new()
             .name("saved fields".into())
             .spawn(move || {
-                let runs = fluidcraft_case::results::list(&output);
                 if let Some(f) = runs.iter().rev().find_map(|(run, _)| guard::attempt(|| fluidcraft_api::fields::load(&output, *run, None)).ok()) {
                     if let (Ok(()), Some(ctx)) = (tx.send(Arc::new(f)), ctx) {
                         ctx.request_repaint();

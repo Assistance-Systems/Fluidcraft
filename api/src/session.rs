@@ -69,6 +69,19 @@ pub struct Session {
     /// The advisor's facts of the latest run, by run number and progress sequence (they are
     /// read every frame in Studio).
     pub(crate) run_facts_cache: std::sync::Mutex<Option<RunFactsCache>>,
+    /// Which of the cases this session has had it is at: a new case, and one opened, gets the next
+    /// number, and undo goes back to the one before it.
+    pub(crate) case_no: u64,
+    /// The cases it has had so far.
+    cases: u64,
+    /// The folders of the runs made here, each with the case it is of ([`Session::runs_of_case`]).
+    pub(crate) made_runs: Vec<(u64, PathBuf)>,
+    /// The latest run's number, when the case was saved in another folder since it was made and
+    /// that folder calls it something else than its own name.
+    pub(crate) run_no: Option<u32>,
+    /// The case file the runs are of, when the session has a copy of the case (a queued job).
+    pub runs_of: Option<PathBuf>,
+    pub(crate) runs_read: std::sync::Mutex<crate::runs::Read>,
 }
 
 impl Default for Session {
@@ -81,7 +94,7 @@ impl Session {
     /// `notify` is called from the solver thread whenever the run has news (Studio passes a
     /// repaint request).
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Session {
-        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default() };
+        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default(), case_no: 0, cases: 0, made_runs: vec![], run_no: None, runs_of: None, runs_read: Default::default() };
         // start with the automatic values filled in, so undoing every command returns to this
         // state and a fresh session has no unsaved changes
         s.refresh_auto();
@@ -91,6 +104,12 @@ impl Session {
 
     pub fn running(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.progress(|p| p.state.active()))
+    }
+
+    /// The case is another one from here on: a new one, or one opened.
+    pub(crate) fn another_case(&mut self) {
+        self.cases += 1;
+        self.case_no = self.cases;
     }
 
     /// Read an STL part. Returns a note when the units were guessed.
@@ -123,6 +142,7 @@ impl Session {
     pub fn open_case(&mut self, p: &Path) -> Result<Vec<String>, String> {
         let c = Case::load(p).map_err(|e| format!("{}: {e}", absolute(p).display()))?;
         let mut notes = self.adopt_case(c, Some(p.to_path_buf()));
+        self.another_case();
         match crate::recovery::load_versions(p) {
             Ok(v) => self.versions = v,
             Err(e) => {
@@ -204,9 +224,10 @@ impl Session {
             return;
         }
         let dirty = self.dirty();
+        let runs = self.made_runs.iter().filter(|r| r.0 == self.case_no).map(|r| absolute(&r.1)).collect();
         let a = self.autosave.as_mut().unwrap();
         if dirty {
-            let r = a.write(&self.case, self.case_path.as_deref(), last_change);
+            let r = a.write(&self.case, self.case_path.as_deref(), runs, last_change);
             self.notices.extend(a.told(r));
         } else {
             a.clear();
@@ -235,13 +256,13 @@ impl Session {
 
     /// The case, its file and its part as they are now, for an undo point.
     pub fn snapshot(&self, label: &str) -> Snapshot {
-        Snapshot { label: label.to_string(), case: self.case.clone(), case_path: self.case_path.clone(), part: self.part.clone(), at_ms: 0, by: String::new() }
+        Snapshot { label: label.to_string(), case: self.case.clone(), case_path: self.case_path.clone(), case_no: self.case_no, part: self.part.clone(), at_ms: 0, by: String::new() }
     }
 
     /// Put back a snapshot. A running case gets the restored stopping criteria and reports.
     pub fn restore(&mut self, s: Snapshot) {
         self.case = s.case;
-        self.case_path = s.case_path;
+        (self.case_path, self.case_no) = (s.case_path, s.case_no);
         self.part = s.part;
         self.push_criteria();
     }
@@ -479,7 +500,8 @@ impl Session {
         let mut run_case = self.case.clone();
         run_case.resolve_frames();
         let record = if self.record_results { Some(self.result_writer()?) } else { None };
-        self.run_dir = record.as_ref().map(|r| r.dir.clone());
+        (self.run_dir, self.run_no) = (record.as_ref().map(|r| r.dir.clone()), None);
+        self.made_runs.extend(self.run_dir.iter().map(|d| (self.case_no, d.clone())));
         // a lattice run's scenes draw their pictures (Save a picture every) from the case as run
         let pictures_case = (!fv).then(|| Arc::new(self.case.clone()));
         let record = record.map(|w| crate::run::Record::new(w, self.save_fields()).with_autosave(self.case.solver.autosave()).with_case(pictures_case));
@@ -520,7 +542,8 @@ impl Session {
     /// What the latest run is called: its number in the output folder, as the folder, the list of
     /// saved runs and the Report values table have it, else its number in this session.
     pub fn run_number(&self) -> u64 {
-        self.run_dir.as_ref().and_then(|d| d.file_name()?.to_str()?.parse().ok()).unwrap_or(self.run_id)
+        let folder = || self.run_dir.as_ref()?.file_name()?.to_str()?.parse().ok();
+        self.run_no.map(u64::from).or_else(folder).unwrap_or(self.run_id)
     }
 
     /// The latest run has ended with its solution still in memory, so Run and Step can go on
@@ -630,8 +653,13 @@ impl Session {
     /// The case's output folder: `tunnel.out`, relative to the case file's folder (or the
     /// working folder, or `unsaved_output_root`, when the case has no file).
     pub fn output_dir(&self) -> PathBuf {
+        self.output_dir_of(self.case_path.as_deref())
+    }
+
+    /// The case's output folder if its file were `file`.
+    pub(crate) fn output_dir_of(&self, file: Option<&Path>) -> PathBuf {
         let out = &self.case.tunnel.out;
-        match self.case_path.as_deref().and_then(Path::parent) {
+        match file.and_then(Path::parent) {
             Some(base) if out.is_relative() => base.join(out),
             None if out.is_relative() => match &self.unsaved_output_root {
                 Some(root) => root.join("Untitled").join(out),
@@ -656,7 +684,7 @@ impl Session {
     pub fn stored_run(&self, n: Option<u32>) -> Result<Option<crate::report::StoredRun>, String> {
         match n {
             Some(n) => crate::report::StoredRun::find(&self.output_dir(), Some(n)).map(Some),
-            None if self.reads_stored_run() => Ok(crate::report::StoredRun::find(&self.output_dir(), None).ok()),
+            None if self.reads_stored_run() => Ok(self.newest_run().and_then(|(n, _)| crate::report::StoredRun::find(&self.output_dir(), Some(n)).ok())),
             None => Ok(None),
         }
     }
@@ -729,7 +757,8 @@ impl Session {
         use fluidcraft_case::results::{Column, RunManifest, RunWriter};
         let mut m = RunManifest::new(0, "lbm");
         m.fluidcraft_version = env!("CARGO_PKG_VERSION").into();
-        m.case_file = self.case_path.clone();
+        m.case_file = self.runs_of.clone().or_else(|| self.case_path.clone());
+        m.shape = self.shape();
         // the reference values the run's coefficients divide by, for reading the run back
         m.reference = self.report_context().map(|c| run_reference(&c, &self.case));
         // moments about the origin of the part's frame
@@ -839,39 +868,39 @@ impl Drop for Session {
     }
 }
 
-/// The newest restart file that reads back whole of run `run` in the output folder `output`,
-/// or of the newest run that has one when `run` is `None`: (run number, file, the newer files of
-/// that run that are damaged).
-pub fn latest_restart(output: &Path, run: Option<u32>) -> Result<(u32, fluidcraft_case::restart::RestartInfo, Vec<String>), String> {
-    let runs = fluidcraft_case::results::list(output);
-    if runs.is_empty() {
-        return Err(format!("no runs in {}", output.display()));
-    }
-    let candidates: Vec<&(u32, PathBuf)> = match run {
-        Some(n) => {
-            let r = runs.iter().find(|(k, _)| *k == n).ok_or_else(|| format!("there is no run {n} (results.list)"))?;
-            vec![r]
+impl Session {
+    /// The newest restart file that reads back whole of run `run` in the output folder, or of the
+    /// case's newest run that has one when `run` is `None`: (run number, file, the newer files of
+    /// that run that are damaged).
+    pub fn latest_restart(&self, run: Option<u32>) -> Result<(u32, fluidcraft_case::restart::RestartInfo, Vec<String>), String> {
+        let output = self.output_dir();
+        let mut candidates = match run {
+            Some(_) => fluidcraft_case::results::list(&output),
+            None => self.runs_of_case(),
+        };
+        if candidates.is_empty() {
+            return Err(format!("no runs in {}", output.display()));
         }
-        None => runs.iter().rev().collect(),
-    };
-    let mut why = vec![];
-    for (n, dir) in candidates {
-        match fluidcraft_case::restart::RestartDir::new(dir.join("restart"), 1).latest() {
-            Some((info, _, damaged)) => return Ok((*n, info, damaged)),
-            None => why.push(*n),
+        if let Some(n) = run {
+            candidates.retain(|r| r.0 == n);
+            if candidates.is_empty() {
+                return Err(format!("there is no run {n} (results.list)"));
+            }
         }
+        for (n, dir) in candidates.into_iter().rev() {
+            if let Some((info, _, damaged)) = fluidcraft_case::restart::RestartDir::new(dir.join("restart"), 1).latest() {
+                return Ok((n, info, damaged));
+            }
+        }
+        Err(match run {
+            Some(n) => format!("run {n} has no restart file to continue from (it saved none, or they are damaged); runs save them as run.autosave says"),
+            None => "no run of this case has a restart file to continue from; runs save them as run.autosave says".into(),
+        })
     }
-    Err(match run {
-        Some(n) => format!("run {n} has no restart file to continue from (it saved none, or they are damaged); runs save them as run.autosave says"),
-        None => "no run of this case has a restart file to continue from; runs save them as run.autosave says".into(),
-    })
-}
 
-/// The newest run in `output` that has a restart file, with that file's step: a quick look at
-/// the folder names only (nothing is read), for enabling a "Continue" button.
-pub fn newest_restart(output: &Path) -> Option<(u32, u64)> {
-    fluidcraft_case::results::list(output)
-        .into_iter()
-        .rev()
-        .find_map(|(n, dir)| fluidcraft_case::restart::RestartDir::new(dir.join("restart"), 1).list().last().map(|f| (n, f.step)))
+    /// The case's newest run that has a restart file, with that file's step: a quick look at the
+    /// folder names only (nothing is read), for enabling a "Continue" button.
+    pub fn newest_restart(&self) -> Option<(u32, u64)> {
+        self.runs_of_case().into_iter().rev().find_map(|(n, dir)| fluidcraft_case::restart::RestartDir::new(dir.join("restart"), 1).list().last().map(|f| (n, f.step)))
+    }
 }

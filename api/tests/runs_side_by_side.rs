@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The runs of a case side by side: what was changed from one to the next and what the answer was
+//! then (`results.list`, `run.status`); which runs are a case's own, also when it was run before it
+//! was saved, writes to the same folder as another case, was renamed or comes back after a crash;
+//! and going back to the set-up of an earlier run (`version.restore` with "run 3").
+
+use fluidcraft_api::{execute, Session};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+fn tmp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-side-by-side-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn ok(s: &mut Session, id: &str, p: Value) -> Value {
+    execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")).json
+}
+
+fn ball(file: &Path, radius: f64) {
+    fluidcraft::stl::write_stl(file, &fluidcraft::stl::icosphere([0.0; 3], radius, 2)).unwrap();
+}
+
+/// A session as Studio's: a case without a file writes to a folder all of them share.
+fn session(dir: &Path) -> Session {
+    let mut s = Session::default();
+    s.unsaved_output_root = Some(dir.join("Documents"));
+    s
+}
+
+/// A steady laminar flow of a few iterations round the part in `stl`, on some thousand cells.
+fn set_up(s: &mut Session, stl: &Path) {
+    ok(s, "case.new", json!({}));
+    ok(s, "geometry.import", json!({"path": stl, "unit": "m"}));
+    ok(s, "case.set", json!({"speed": 1.0}));
+    ok(s, "mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 1.0, "prism_layers": 0}}));
+    ok(s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
+    ok(s, "solver.use_mesh", json!({"mesh": "Auto"}));
+    ok(s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"}));
+    ok(s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 5}}));
+}
+
+/// Run the case to its end; the status then.
+fn run(s: &mut Session) -> Value {
+    ok(s, "run.start", json!({}));
+    let st = ok(s, "run.status", json!({"wait_s": 120, "until_end": true}));
+    assert_eq!(st["state"], "finished", "{st}");
+    st
+}
+
+/// The runs `results.list` gives, by number: "3" for one of the case, "(3)" for another case's.
+fn listed(s: &mut Session) -> Vec<String> {
+    let l = ok(s, "results.list", json!({}));
+    l["runs"].as_array().unwrap().iter().map(|r| if r.get("of_case").is_some() { format!("({})", r["run"]) } else { r["run"].to_string() }).collect()
+}
+
+#[test]
+fn a_run_is_told_beside_the_one_before_it() {
+    let dir = tmp("before");
+    let stl = dir.join("ball.stl");
+    ball(&stl, 0.5);
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    let first = run(&mut s);
+    assert_eq!(first["before"], Value::Null, "there is none before it");
+
+    ok(&mut s, "case.set", json!({"speed": 2.0}));
+    let st = run(&mut s);
+    let b = &st["before"];
+    assert_eq!((&b["compared_with_run"], &b["changed"]), (&json!(1), &json!(["Speed 1 → 2 m/s"])), "{b}");
+    // four times the force and somewhat less, at twice the speed
+    let was = b["was"].as_array().unwrap().iter().find(|w| w["report"] == "Drag force").unwrap();
+    let old = first["answer"]["values"].as_array().unwrap().iter().find(|v| v["report"] == "Drag force").unwrap();
+    assert_eq!(was["value"], old["value"]);
+    assert!(was["change"].as_str().unwrap().starts_with('+'), "{was}");
+
+    // the part's file holds another part now, under the same name
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    ball(&stl, 0.4);
+    let st = run(&mut s);
+    assert_eq!(st["before"]["changed"], json!(["Part: another shape than before, in the same file"]), "{}", st["before"]);
+    // and the same case again: the same answer
+    let st = run(&mut s);
+    assert_eq!(st["before"]["changed"], json!([]));
+    assert!(st["before"]["was"].as_array().unwrap().iter().all(|w| w["change"] == "the same"), "{}", st["before"]);
+
+    let l = ok(&mut s, "results.list", json!({}));
+    let runs = l["runs"].as_array().unwrap();
+    assert_eq!(runs.iter().map(|r| r["compared_with_run"].clone()).collect::<Vec<_>>(), [Value::Null, json!(1), json!(2), json!(3)]);
+    assert_eq!(runs[1]["changed"], json!(["Speed 1 → 2 m/s"]));
+    assert!(runs[1]["cells"].as_f64().unwrap() > 500.0, "{}", runs[1]);
+    assert_eq!(runs[1]["fidelity"], Value::Null, "the user gave the cell size");
+    assert_eq!(runs[0]["answer"]["values"], first["answer"]["values"]);
+
+    // back to the first run's set-up: its speed, with what looks at the flow as it is now
+    ok(&mut s, "scene.add", json!({"scene": {"name": "Seen from the side", "type": "velocity_vertical"}}));
+    let d = ok(&mut s, "version.diff", json!({"from": "run 1"}));
+    assert_eq!(d["in_words"], json!(["Speed 1 → 2 m/s"]), "{d}");
+    ok(&mut s, "version.restore", json!({"name": "run 1"}));
+    assert_eq!(s.case.tunnel.speed, 1.0);
+    assert!(s.case.scenes.by_name("Seen from the side").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_runs_of_a_case_follow_it_when_it_is_saved() {
+    let dir = tmp("saved");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (stl, other) = (dir.join("ball.stl"), dir.join("small.stl"));
+    ball(&stl, 0.5);
+    ball(&other, 0.25);
+
+    // run twice before the case has a file
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    run(&mut s);
+    ok(&mut s, "case.set", json!({"speed": 2.0}));
+    let answer = run(&mut s)["answer"]["values"].clone();
+    let file = work.join("ball.fluidcraft.toml");
+    let saved = ok(&mut s, "case.save", json!({ "path": file }));
+    assert_eq!(saved.get("notes"), None, "{saved}");
+    assert_eq!(listed(&mut s), ["1", "2"]);
+    // opened again it shows its newest run, and its next one counts on
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({ "path": file }));
+    assert_eq!(listed(&mut t), ["1", "2"]);
+    assert_eq!(ok(&mut t, "report.get", json!({}))["from_run"]["run"], 2);
+    assert_eq!(ok(&mut t, "results.list", json!({}))["runs"][1]["answer"]["values"], answer);
+    let st = run(&mut t);
+    assert_eq!((t.run_number(), &st["before"]["compared_with_run"], &st["before"]["changed"]), (3, &json!(2), &json!([])));
+
+    // another case beside it, which writes to the same folder: neither shows the other's answer
+    set_up(&mut s, &other);
+    assert_eq!(listed(&mut s), ["(1)", "(2)"], "the case before it is another one");
+    let st = run(&mut s);
+    assert_eq!((s.run_number(), &st["before"]), (3, &Value::Null), "the folder of the unsaved cases counts on");
+    ok(&mut s, "case.save", json!({"path": work.join("small.fluidcraft.toml")}));
+    // (3 is taken there)
+    assert_eq!((listed(&mut s), s.run_number()), (vec!["(1)".into(), "(2)".into(), "(3)".into(), "4".into()], 4));
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({ "path": file }));
+    assert_eq!(listed(&mut t), ["1", "2", "3", "(4)"]);
+    assert_eq!(ok(&mut t, "report.get", json!({}))["from_run"]["run"], 3);
+    ok(&mut t, "case.open", json!({"path": work.join("small.fluidcraft.toml")}));
+    assert_eq!(ok(&mut t, "report.get", json!({}))["from_run"]["run"], 4);
+
+    // saved as another file, the runs so far go with it; the file it had keeps them
+    ok(&mut t, "case.open", json!({ "path": file }));
+    ok(&mut t, "case.save", json!({"path": work.join("fast.fluidcraft.toml")}));
+    ok(&mut t, "case.set", json!({"speed": 3.0}));
+    let st = run(&mut t);
+    assert_eq!((t.run_number(), &st["before"]["changed"]), (5, &json!(["Speed 2 → 3 m/s"])));
+    assert_eq!(listed(&mut t), ["1", "2", "3", "(4)", "5"]);
+    ok(&mut t, "case.open", json!({ "path": file }));
+    assert_eq!(listed(&mut t), ["1", "2", "3", "(4)", "(5)"]);
+
+    // a file renamed outside FluidCraft still has its runs, and not the others'
+    let renamed = work.join("fast ball.fluidcraft.toml");
+    std::fs::rename(work.join("fast.fluidcraft.toml"), &renamed).unwrap();
+    ok(&mut t, "case.open", json!({ "path": renamed }));
+    assert_eq!(listed(&mut t).last().unwrap(), "5");
+    assert!(listed(&mut t).contains(&"(4)".to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undo_and_a_crash_bring_the_runs_back_with_the_case() {
+    let dir = tmp("back");
+    let stl = dir.join("ball.stl");
+    ball(&stl, 0.5);
+    let mut s = session(&dir);
+    s.enable_autosave(dir.join("recovery"));
+    set_up(&mut s, &stl);
+    run(&mut s);
+    run(&mut s);
+    // a new case has no runs, and undo gives the first one's back
+    ok(&mut s, "case.new", json!({}));
+    assert_eq!(listed(&mut s), ["(1)", "(2)"]);
+    ok(&mut s, "case.undo", json!({}));
+    assert_eq!(listed(&mut s), ["1", "2"]);
+
+    // the program dies with the case unsaved: what it leaves is another process's recovery file
+    let info = std::fs::read_dir(dir.join("recovery")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "json")).unwrap();
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&info).unwrap()).unwrap();
+    v["pid"] = json!(4_000_000);
+    std::fs::write(&info, v.to_string()).unwrap();
+    std::mem::forget(s);
+    let mut t = session(&dir);
+    t.enable_autosave(dir.join("recovery"));
+    let list = ok(&mut t, "recovery.list", json!({}));
+    ok(&mut t, "recovery.open", json!({"id": list["recovered"][0]["id"]}));
+    assert_eq!(listed(&mut t), ["1", "2"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

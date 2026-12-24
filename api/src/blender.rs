@@ -89,7 +89,10 @@ fn file_safe(s: &str) -> String {
 /// Draw the scene at the requested steps of the run and write the Blender folder. `progress`
 /// gets (done, total) as frames are drawn.
 pub fn export(s: &Session, r: &Request, progress: &mut dyn FnMut(usize, usize)) -> Result<Written, String> {
-    export_case(&s.case, &s.output_dir(), r, progress)
+    // the case's newest run that saved some fields
+    let saved = |d: &Path| fluidcraft_case::results::read_manifest(d).is_ok_and(|m| !m.post.is_empty());
+    let run = r.run.or_else(|| s.runs_of_case().into_iter().rev().find(|x| saved(&x.1)).map(|x| x.0));
+    export_case(&s.case, &s.output_dir(), &Request { run, ..r.clone() }, progress)
 }
 
 /// [`export`] from a case and its output folder (for a thread that has no session).

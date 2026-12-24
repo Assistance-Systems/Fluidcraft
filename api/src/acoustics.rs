@@ -207,19 +207,17 @@ pub(crate) fn merged(s: &Session, mut v: Value) -> Value {
 }
 
 /// Each source's name, whether it is permeable, and the largest and mean cell size at its panels,
-/// from the latest run's far-field record (none without one): for the advisor.
-pub fn record_cells(out: &Path) -> Vec<(String, bool, f64, f64)> {
-    let Some((_, dir)) = fluidcraft_case::results::list(out).into_iter().last() else { return vec![] };
-    record::sources(&dir).iter().filter_map(|d| record::read_header(d).ok()).map(|h| (h.name, h.permeable, h.cell_size_max, h.cell_size_mean)).collect()
+/// from the far-field record of the run in `dir` (none without one): for the advisor.
+pub fn record_cells(dir: &Path) -> Vec<(String, bool, f64, f64)> {
+    record::sources(dir).iter().filter_map(|d| record::read_header(d).ok()).map(|h| (h.name, h.permeable, h.cell_size_max, h.cell_size_mean)).collect()
 }
 
 /// The run `run` (default: the latest one for which `has` holds).
 fn run_dir(s: &Session, run: Option<u32>, has: impl Fn(&Path) -> bool, missing: &str) -> Result<(u32, PathBuf), ApiError> {
     let out = s.output_dir();
-    let runs = fluidcraft_case::results::list(&out);
     match run {
-        Some(n) => runs.into_iter().find(|r| r.0 == n).ok_or_else(|| bad(format!("no run {n} in {}", out.display()))),
-        None => runs.into_iter().rev().find(|r| has(&r.1)).ok_or_else(|| state(format!("no run in {} {missing}", out.display()))),
+        Some(n) => fluidcraft_case::results::list(&out).into_iter().find(|r| r.0 == n).ok_or_else(|| bad(format!("no run {n} in {}", out.display()))),
+        None => s.runs_of_case().into_iter().rev().find(|r| has(&r.1)).ok_or_else(|| state(format!("no run in {} {missing}", out.display()))),
     }
 }
 
