@@ -32,6 +32,8 @@ format or the command layer. The Windows package carries the newest version's no
 - **A resumed run keeps its particles.** Those in the flow used to be gone, with their contacts, the wear and the force on the flow. A restart file
   from before this version has none, and the run says so.
 - **A resumed run that chooses its time step itself goes on with the step it had come to**, not with the one it began with.
+- **A report over the whole flow works in a free-surface run by the region's name.** It said there that no region had that name, and the check
+  warned of it in every case. A renamed region or solid takes its volume reports and histograms with it.
 
 ## [0.13.0] – 2026-12-24
 

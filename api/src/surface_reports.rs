@@ -252,8 +252,8 @@ impl Recorder {
         let mut regions: Vec<&str> = vec![];
         let mut derived: Vec<&DerivedPart> = vec![];
         for p in parts {
-            if set.zones.iter().any(|z| z.name == *p) {
-                regions.push(p);
+            if let Some(zone) = zone_of(set, &self.boundaries, p) {
+                regions.push(zone);
             } else if let Some(d) = self.parts.iter().find(|d| d.name == *p) {
                 if !fluidcraft_post::volume::selects_cells(&d.shape) {
                     return Err(format!("derived part \"{p}\" is a {}, which holds no cells: a box, sphere, cylinder or threshold does", d.shape.label().to_lowercase()));
@@ -270,6 +270,14 @@ impl Recorder {
         }
         Ok(statistic.of(&cells))
     }
+}
+
+/// The zone of `set` that is the region `name` of the case with these `boundaries` ([`Recorder`]):
+/// the one called that, or the only one there is. The solution of a free-surface run and a saved
+/// one call theirs "Fluid" whatever the region is called.
+fn zone_of<'a>(set: &'a FieldSet, boundaries: &[(String, String, Vec<String>)], name: &str) -> Option<&'a str> {
+    let only = || set.zones.first().filter(|_| set.zones.len() == 1 && boundaries.iter().any(|(r, ..)| r == name));
+    set.zones.iter().find(|z| z.name == name).or_else(only).map(|z| z.name.as_str())
 }
 
 /// The force (N) and its moment about the origin (N m) of the loads on the surfaces `patterns`
@@ -341,14 +349,17 @@ pub fn histogram_values(case: &Case, set: &FieldSet, h: &fluidcraft::reports::Hi
     let functions = crate::scenes::functions(case);
     let ev = Evaluator::new(set, &functions);
     let parts = crate::scenes::derived_parts(case);
+    let boundaries: Vec<(String, String, Vec<String>)> =
+        case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect();
+    let zone = |p: &str| zone_of(set, &boundaries, p);
     // regions and cell-selecting derived parts take cells; anything else is a surface
-    let cell_part = |p: &String| set.zones.iter().any(|z| z.name == *p) || parts.iter().any(|d| d.name == *p && fluidcraft_post::volume::selects_cells(&d.shape));
+    let cell_part = |p: &String| zone(p).is_some() || parts.iter().any(|d| d.name == *p && fluidcraft_post::volume::selects_cells(&d.shape));
     if h.parts.iter().all(cell_part) {
         if matches!(h.weighting, W::Area | W::MassFlow) {
             return Err(format!("the {} of a histogram is taken on boundaries and surfaces: pick some, or weight by count or volume", h.weighting.label().to_lowercase()));
         }
-        let regions: Vec<&str> = if h.parts.is_empty() { set.zones.iter().map(|z| z.name.as_str()).collect() } else { h.parts.iter().filter(|p| set.zones.iter().any(|z| z.name == **p)).map(String::as_str).collect() };
-        let derived: Vec<&DerivedPart> = h.parts.iter().filter_map(|p| parts.iter().find(|d| d.name == *p && !set.zones.iter().any(|z| z.name == d.name))).collect();
+        let regions: Vec<&str> = if h.parts.is_empty() { set.zones.iter().map(|z| z.name.as_str()).collect() } else { h.parts.iter().filter_map(|p| zone(p)).collect() };
+        let derived: Vec<&DerivedPart> = h.parts.iter().filter_map(|p| parts.iter().find(|d| d.name == *p && zone(&d.name).is_none())).collect();
         let cells = fluidcraft_post::volume::cells(set, &ev as &dyn Values, &regions, &derived, Some(&h.field), rho)?;
         let weight = |v: f64| if h.weighting == W::Volume { v } else { 1.0 };
         return Ok((cells.into_iter().map(|(v, _, x)| (x, weight(v))).collect(), vec![]));
@@ -358,7 +369,7 @@ pub fn histogram_values(case: &Case, set: &FieldSet, h: &fluidcraft::reports::Hi
     }
     let rec = Recorder {
         specs: vec![],
-        boundaries: case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect(),
+        boundaries,
         parts: parts.clone(),
         meshes: if parts.iter().any(|p| matches!(p.shape, PartShape::Stl { .. })) { crate::scenes::part_meshes(case) } else { vec![] },
         functions: functions.clone(),

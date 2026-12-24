@@ -3492,12 +3492,20 @@ impl Case {
                 }
                 _ => {}
             }
-            for p in r.parts().into_iter().filter(|p| !self.is_report_part(p, &surfaces)) {
-                v.push(
-                    CaseIssue::warning(node.clone(), format!("report \"{}\": the case has no boundary, derived part or mesh surface called \"{p}\"", r.name))
-                        .rule("report.part_unknown")
-                        .hint("Name a boundary (Inlet, or <region>/<boundary>), a derived part, or a mesh surface (domain/x-; * stands for any run of characters)."),
-                );
+            // a volume report is taken on what holds cells, the others on what has faces
+            let cells = matches!(r.kind, ReportKind::Volume { .. });
+            let known =
+                |p: &str| if cells { self.volume_part_choices().iter().any(|c| c == p) || self.setup.solids.by_name(p).is_some() } else { self.is_report_part(p, &surfaces) };
+            let (what, hint) = if cells {
+                ("region, solid or derived part with cells in it", "Name a region, a solid, or a derived part that is a box, a sphere, a cylinder or a threshold.")
+            } else {
+                (
+                    "boundary, derived part or mesh surface",
+                    "Name a boundary (Inlet, or <region>/<boundary>), a derived part, or a mesh surface (domain/x-; * stands for any run of characters).",
+                )
+            };
+            for p in r.parts().into_iter().filter(|p| !known(p)) {
+                v.push(CaseIssue::warning(node.clone(), format!("report \"{}\": the case has no {what} called \"{p}\"", r.name)).rule("report.part_unknown").hint(hint));
             }
         }
         v
@@ -3640,8 +3648,16 @@ impl Case {
 
     /// Point the Surface statistic and Pressure drop reports on boundary `old` of region
     /// `region` at its new name `new` (by its name or as `<region>/<boundary>`), or with
-    /// `boundary` None, those on the boundaries of region `old` at the region's new name.
+    /// `boundary` None, those on the boundaries of region `old` at the region's new name, and the
+    /// volume reports and histograms on the region (or solid) itself.
     pub fn rename_report_parts(&mut self, region: &str, boundary: Option<&str>, new: &str) {
+        if boundary.is_none() {
+            let volumes = self.reports.0.iter_mut().filter(|r| matches!(r.kind, ReportKind::Volume { .. })).flat_map(|r| r.parts_mut());
+            let histograms = self.monitors.0.iter_mut().flat_map(|m| m.histogram.iter_mut().flat_map(|h| h.parts.iter_mut()));
+            for p in volumes.chain(histograms).filter(|p| p.as_str() == region) {
+                *p = new.to_string();
+            }
+        }
         let regions = &self.setup.regions;
         // and the XY plots on it
         let plots = self.monitors.0.iter_mut().flat_map(|m| m.xy.iter_mut().flat_map(|x| x.parts.iter_mut()).chain(m.histogram.iter_mut().flat_map(|h| h.parts.iter_mut())));
@@ -3817,7 +3833,7 @@ impl Case {
                 }
             }
             SetupKind::Boundary => self.rename_report_parts(region.unwrap_or_default(), Some(old), new),
-            SetupKind::Region => self.rename_report_parts(old, None, new),
+            SetupKind::Region | SetupKind::Solid => self.rename_report_parts(old, None, new),
             _ => {}
         }
         if kind == SetupKind::Part {
