@@ -854,9 +854,6 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
     // "Sting/Side"), which the setup names in the parts' wall, so a report can take one part
     // or some of its surfaces
-    if let Some(why) = fluidcraft::parts::unmeshable(&case.tunnel.parts) {
-        return Err(why);
-    }
     if !case.tunnel.parts.is_empty() {
         let s = fluidcraft::parts::surface(&case.tunnel.parts, std::path::Path::new("."))?;
         let mut faces: Vec<(String, Vec<[[f64; 3]; 3]>)> = vec![];

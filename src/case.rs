@@ -3409,9 +3409,6 @@ impl Case {
                 ));
             }
         }
-        if let Some(why) = crate::parts::unmeshable(&self.tunnel.parts).filter(|_| self.solver.method.is_fv() && !own_mesh) {
-            v.push(CaseIssue::error(NodePath::new(&["geometry", "parts"]), why).rule("part.buildings_lbm_only").hint("Pick the lattice Boltzmann solver (solver.set), or delete the buildings part."));
-        }
         v.extend(self.inside_issues());
         // the wind tunnel's one STL file, imported with geometry.import (the file of a case that is
         // not a wind tunnel is not what it is made from)

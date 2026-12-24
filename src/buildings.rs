@@ -15,9 +15,10 @@
 //! * `building=no`, things indoors or underground, and roofs that stand on posts (`roof`
 //!   without a raised bottom) are left out and counted.
 //!
-//! The solids may overlap or share walls, so the lattice Boltzmann solver takes their union
-//! ([`crate::geometry::TriMesh::with_solids`]). Tag texts are read as data: only the numbers and
-//! the few words above are used.
+//! The solids may overlap or share walls. Both solvers take their union: the lattice in its cells
+//! ([`crate::geometry::TriMesh::with_solids`]), the finite-volume mesher by how many of them a
+//! point is in ([`fluidcraft_mesh::shells`]). Tag texts are read as data: only the numbers and the
+//! few words above are used.
 //!
 //! [Simple 3D Buildings]: https://wiki.openstreetmap.org/wiki/Simple_3D_Buildings
 

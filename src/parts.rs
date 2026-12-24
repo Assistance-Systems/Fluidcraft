@@ -1162,13 +1162,6 @@ pub fn set(parts: &mut [Part], target: &str, value: &str) -> Result<(), String> 
     p.set(var, value)
 }
 
-/// Why the finite-volume mesher cannot take these parts: buildings from map data overlap each
-/// other as the map draws them, which only the lattice Boltzmann solver's voxels merge.
-pub fn unmeshable(parts: &[Part]) -> Option<String> {
-    let p = parts.iter().find(|p| matches!(p.source, PartSource::Buildings { .. }))?;
-    Some(format!("part \"{}\" is buildings from map data, which only the lattice Boltzmann solver takes: the finite-volume mesher cannot mesh them", p.name))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
