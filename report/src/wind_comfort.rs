@@ -6,7 +6,7 @@
 //! The classes run from calm to windy, so they are steps of one colour, from light to dark, that people who do not
 //! see all colours can order too. Each class has its letter on the map, and danger is hatched.
 
-use crate::html::{self, esc, num};
+use crate::html::{self, esc};
 use crate::model::{Lang, Stamp};
 use crate::plot::{fmt_tick, ticks};
 use crate::text::t;
@@ -91,7 +91,7 @@ const STYLE: &str = "
 --w0:#eba07f;--w1:#da6222;--w2:#a84200;--w3:#6c2700;--d0:#257de0;--d1:#9dc8f7;--d2:#efefef;--d3:#f6afa8;--d4:#d34544}
 @media (prefers-color-scheme:dark){:root{--i0:#fff;--i1:#fff;--i2:#fff;--i3:#0b0b0b;--i4:#0b0b0b;
 --w0:#953900;--w1:#cc5200;--w2:#e68c64;--w3:#f4c6b2;--d0:#338ced;--d1:#1757ac;--d2:#383838;--d3:#a02629;--d4:#eb6263}}
-svg.map,svg.rose{display:block;width:100%;height:auto}svg.map text,svg.rose text{fill:var(--muted);font-size:12px}
+th{text-transform:none}svg.map,svg.rose{display:block;width:100%;height:auto}svg.map text,svg.rose text{fill:var(--muted);font-size:12px}
 svg .cells{shape-rendering:crispEdges}svg .house{fill:var(--line);stroke:var(--fg);stroke-width:1;vector-effect:non-scaling-stroke}
 svg .tickline{stroke:var(--muted);stroke-width:1}svg .hatch{stroke-width:2.5;stroke:var(--risk)}svg .hatch0{stroke-width:4.5;stroke:var(--card)}
 svg .arrow{fill:var(--fg)}svg .mark{fill:var(--fg);stroke:var(--card);stroke-width:2}svg.map text.no{fill:var(--bg);font-size:11px;font-weight:700}
@@ -205,6 +205,17 @@ fn squares(map: &GroundMap, step: usize, n: usize, class: impl Fn(usize) -> Opti
     path
 }
 
+/// The class of each point, and for one in a building the class beside it: the squares then go on under the walls, which are
+/// drawn over them, and nothing of the page shows in between.
+fn under_the_walls<'a>(map: &'a GroundMap, step: usize, class: impl Fn(usize) -> Option<usize> + 'a) -> impl Fn(usize) -> Option<usize> + 'a {
+    let [nx, ny] = map.count;
+    move |i| {
+        let (x, y) = (i % nx, i / nx);
+        let beside = [(x >= step).then(|| i - step), (x + step < nx).then(|| i + step), (y >= step).then(|| i - step * nx), (y + step < ny).then(|| i + step * nx)];
+        class(i).or_else(|| beside.into_iter().flatten().find_map(&class))
+    }
+}
+
 /// The buildings as one line in the squares of [`squares`].
 fn houses(r: &WindComfortReport, step: usize) -> String {
     let ny = r.map.count[1].div_ceil(step) as f64;
@@ -253,8 +264,8 @@ fn arrow(x: f64, y: f64, long: f64, turned: f64) -> String {
     format!("<path class=\"arrow\" transform=\"translate({x:.1} {y:.1}) rotate({turned:.1})\" d=\"M0 {:.1}L5 {:.1}L1 {:.1}L1 {h:.1}L-1 {h:.1}L-1 {:.1}L-5 {:.1}z\"/>", -h, -h + 10.0, -h + 8.0, -h + 8.0, -h + 10.0)
 }
 
-/// The map of the classes.
-fn map(r: &WindComfortReport) -> String {
+/// The map of the classes, and how wide it is at most, in pixels.
+fn map(r: &WindComfortReport) -> (String, f64) {
     let lang = r.lang;
     let classes = r.standard.classes();
     let [nx, ny] = r.map.count.map(|c| c as f64);
@@ -280,7 +291,7 @@ fn map(r: &WindComfortReport) -> String {
     o += "</defs>";
     let at = format!("transform=\"translate({left} {top}) scale({cell:.5})\"");
     o += &format!("<g {at} clip-path=\"url(#ground)\"><g class=\"cells\">");
-    for (i, (path, c)) in squares(&r.map, 1, classes.len(), class).iter().zip(classes).enumerate() {
+    for (i, (path, c)) in squares(&r.map, 1, classes.len(), under_the_walls(&r.map, 1, class)).iter().zip(classes).enumerate() {
         if !path.is_empty() {
             o += &format!("<path style=\"fill:var(--k{i})\" d=\"{path}\"><title>{}: {}</title></path>", c.name, words(lang, c.good_for));
         }
@@ -325,7 +336,7 @@ fn map(r: &WindComfortReport) -> String {
         let [x, y] = place(*m);
         o += &format!("<circle class=\"mark\" cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"9\"/><text class=\"no\" x=\"{x:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{}</text>", y + 4.0, n + 1);
     }
-    o + "</svg>"
+    (o + "</svg>", wide)
 }
 
 /// A line of [`squares`] in pixels.
@@ -439,7 +450,7 @@ fn directions(r: &WindComfortReport) -> String {
             h + 2.0,
             say(lang, "Map of the wind from this direction", "Kart over vinden fra denne retningen")
         );
-        for (i, path) in squares(&r.map, step, STEPS.len() + 1, class).iter().enumerate().filter(|(_, p)| !p.is_empty()) {
+        for (i, path) in squares(&r.map, step, STEPS.len() + 1, under_the_walls(&r.map, step, class)).iter().enumerate().filter(|(_, p)| !p.is_empty()) {
             o += &format!("<path style=\"fill:var(--d{i})\" d=\"{path}\"/>");
         }
         o += &format!("</g><path class=\"house\" d=\"{house}\"/></g><rect class=\"frame\" width=\"{w:.1}\" height=\"{h:.1}\"/>");
@@ -480,10 +491,13 @@ pub fn render(r: &WindComfortReport) -> String {
     let shares: Vec<f64> = (0..classes.len()).map(|i| percent(&r.points, |p| p.class == i)).collect();
     let danger = percent(&r.points, |p| p.danger.is_some());
     if let Some((i, v)) = shares.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)) {
-        let most = match lang {
-            Lang::Nb => format!("Mest av bakken ({v:.0} %) er i klasse {}: {}.", classes[i].name, lower(words(lang, classes[i].good_for))),
-            _ => format!("Most of the ground ({v:.0} %) is in class {}: {}.", classes[i].name, lower(words(lang, classes[i].good_for))),
+        let part = match *v {
+            100.0 => say(lang, "All of the ground", "Hele bakken").to_string(),
+            v if v >= 99.5 => say(lang, "Almost all of the ground", "Nesten hele bakken").to_string(),
+            v if v >= 50.0 => format!("{} ({v:.0} %)", say(lang, "Most of the ground", "Mest av bakken")),
+            v => format!("{} ({v:.0} %)", say(lang, "The largest part of the ground", "Den største delen av bakken")),
         };
+        let most = format!("{part} {} {}: {}.", say(lang, "is in class", "er i klasse"), classes[i].name, lower(words(lang, classes[i].good_for)));
         let risk = if danger > 0.0 {
             match lang {
                 Lang::Nb => format!(" På {} % av den er vinden så sterk at det kan være farlig.", small_share(danger)),
@@ -503,11 +517,12 @@ pub fn render(r: &WindComfortReport) -> String {
     o += "</div>";
 
     // the map with its key
-    o += &format!("<h2>{}</h2><div class=\"sheet\">{}</div>", say(lang, "Comfort on the ground", "Komforten på bakken"), map(r));
+    let (map, wide) = map(r);
+    o += &format!("<h2>{}</h2><div class=\"sheet\" style=\"max-width:{:.0}px\">{map}</div>", say(lang, "Comfort on the ground", "Komforten på bakken"), wide + 26.0);
     let area = r.map.spacing * r.map.spacing * r.points.iter().flatten().count() as f64;
     let size = |share: f64| format!("{:.0} m²", 0.01 * share * area);
     o += &format!(
-        "<div class=\"wrap\" style=\"margin-top:12px\"><table><tr><th>{}</th><th class=\"nc\">{}</th><th class=\"nc\">{}</th><th class=\"n nc\">{}</th><th class=\"n nc\">{}</th></tr>",
+        "<div class=\"wrap\" style=\"margin-top:12px\"><table><tr><th>{}</th><th>{}</th><th>{}</th><th class=\"n\">{}</th><th class=\"n\">{}</th></tr>",
         say(lang, "Class", "Klasse"),
         say(lang, "What the place is good for", "Hva stedet egner seg til"),
         say(lang, "Limit", "Grense"),
@@ -534,7 +549,7 @@ pub fn render(r: &WindComfortReport) -> String {
     let passed = classes[0].speed;
     o += &format!("<h2>{}</h2>", say(lang, "The windiest places", "De mest vindutsatte stedene"));
     o += &format!(
-        "<p class=\"muted small\">{}</p><div class=\"wrap\"><table><tr><th>{}</th><th class=\"n nc\">x (m)</th><th class=\"n nc\">y (m)</th><th>{}</th><th class=\"n nc\">{} {} m/s</th><th class=\"n nc\">{}</th><th class=\"n nc\">{}</th><th class=\"nc\">{}</th><th>{}</th></tr>",
+        "<p class=\"muted small\">{}</p><div class=\"wrap\"><table><tr><th>{}</th><th class=\"n\">x (m)</th><th class=\"n\">y (m)</th><th>{}</th><th class=\"n\">{} {} m/s</th><th class=\"n\">{}</th><th class=\"n\">{}</th><th>{}</th><th>{}</th></tr>",
         say(lang, "The numbers are on the map. The last row is the same land without the buildings.", "Numrene står på kartet. Siste rad er det samme landet uten byggene."),
         say(lang, "No.", "Nr."),
         say(lang, "Class", "Klasse"),
@@ -576,18 +591,18 @@ pub fn render(r: &WindComfortReport) -> String {
             "<p>{place}Vinden er målt {} m over bakken der ruhetslengden er {} m. Der er det vindstille {} % av tiden.</p>",
             num_short(r.climate.height),
             num_short(r.climate.roughness_length),
-            num_short(r.climate.calm)
+            small_share(r.climate.calm)
         ),
         _ => format!(
             "<p>{place}The wind is measured {} m above ground with a roughness length of {} m. It is calm there {} % of the time.</p>",
             num_short(r.climate.height),
             num_short(r.climate.roughness_length),
-            num_short(r.climate.calm)
+            small_share(r.climate.calm)
         ),
     };
     o += &format!("<div class=\"two\"><div class=\"sheet\">{}</div><div class=\"wrap\"><table>", rose(r));
     o += &format!(
-        "<tr><th class=\"nc\">{}</th><th class=\"n nc\">{}</th><th class=\"n nc\">{}</th></tr>",
+        "<tr><th>{}</th><th class=\"n\">{}</th><th class=\"n\">{}</th></tr>",
         say(lang, "Wind from", "Vind fra"),
         say(lang, "Share of the time", "Del av tiden"),
         say(lang, "Mean speed", "Middelhastighet")
@@ -648,11 +663,11 @@ fn danger_limit(lang: Lang, dangers: &[WindDanger], i: usize) -> String {
     }
 }
 
-/// A share of the ground that may be small, %: "12.3", "0.04", "0".
+/// A share that may be small, %: "12.3", "0.042", "0".
 fn small_share(v: f64) -> String {
     match v {
         v if v == 0.0 => "0".into(),
-        v if v < 0.1 => num(v),
+        v if v < 0.1 => num_short((1e3 * v).round().max(1.0) / 1e3),
         v => format!("{v:.1}"),
     }
 }
@@ -735,6 +750,21 @@ mod tests {
         assert_eq!(in_pixels("M2 1h3v1h-3z", 10.0, 5.0, 4.0), "M18.0 9.0h12.0v4.0h-12.0z");
     }
 
+    /// The squares go on for one point under the walls of a building, with the class that is outside there.
+    #[test]
+    fn no_gap_is_left_beside_a_wall() {
+        let map = GroundMap { first: [0.0, 0.0], spacing: 1.0, count: [9, 7] };
+        // a building from 3 to 5 and 2 to 4, with another class on each side of its middle
+        let class = |i: usize| (!((3..=5).contains(&(i % 9)) && (2..=4).contains(&(i / 9)))).then_some(usize::from(i % 9 > 4));
+        let under = under_the_walls(&map, 1, class);
+        assert!((0..map.len()).filter(|i| class(*i).is_some()).all(|i| under(i) == class(i)));
+        assert_eq!([3, 4, 5].map(|x| under(3 * 9 + x)), [Some(0), None, Some(1)]);
+        assert_eq!([3, 4, 5].map(|x| under(2 * 9 + x)), [Some(0), Some(0), Some(1)]);
+        // of a map drawn with every third point the ones beside are three away
+        let coarse = under_the_walls(&map, 3, |i| (i != 3 * 9 + 3).then_some(0));
+        assert_eq!(coarse(3 * 9 + 3), Some(0));
+    }
+
     #[test]
     fn a_letter_stands_in_the_middle_of_its_class() {
         let map = GroundMap { first: [0.0, 0.0], spacing: 1.0, count: [30, 11] };
@@ -784,6 +814,7 @@ mod tests {
         assert_eq!(limit(Lang::En, c, 4), "above 5 m/s 20 % of the time or more");
         assert_eq!(danger_limit(Lang::En, WindStandard::Nen8100.dangers(), 0), "above 15 m/s 0.05 to 0.3 % of the time");
         assert_eq!(danger_limit(Lang::Nb, WindStandard::LawsonLddc.dangers(), 0), "over 15 m/s 0.022 % av tiden eller mer");
+        assert_eq!([0.0, 0.0137, 0.0002, 0.62, 12.34].map(small_share), ["0", "0.014", "0.001", "0.6", "12.3"]);
         assert_eq!((compass(Lang::En, 359.0), compass(Lang::Nb, 90.0), bearing(Lang::En, 22.5)), ("N", "Ø", "22.5° (NNE)".to_string()));
     }
 }
