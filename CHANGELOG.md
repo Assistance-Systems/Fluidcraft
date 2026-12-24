@@ -108,6 +108,12 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
 
 ### Fixed
+- **A box keeps its edges in the finite-volume mesh, and each of its sides its own faces.** So does every part whose
+  sides have names of their own: a box or a cylinder made in FluidCraft, a STEP or 3MF part with named faces, buildings
+  from a map. The mesh followed the sharp edges inside one surface only and cut off those between two, by up to a cell,
+  and a strip along an edge could count as the side round the corner: on a coarse mesh the area of a roof was up to 11 %
+  off, and the force on it with it. The same box from an STL file, which is one surface, had its edges all along, and
+  the two now get the same mesh. Forces on such parts change a little.
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.

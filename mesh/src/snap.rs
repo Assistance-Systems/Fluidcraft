@@ -106,18 +106,17 @@ const MIN_CHAIN: f64 = 6.0;
 const CORNER_DISTANCE: f64 = 0.6;
 
 impl Nearest {
-    fn new(tris: &[[V3; 3]], feature_angle: f64) -> Nearest {
+    fn new(tris: &[[V3; 3]], features: FeatureLines) -> Nearest {
         let boxes = tris.iter().map(|t| Aabb::of_points(t.iter())).collect();
-        Nearest {
-            tris: tris.to_vec(),
-            bvh: Bvh::new(boxes),
-            features: FeatureLines::new(tris, feature_angle),
-        }
+        Nearest { tris: tris.to_vec(), bvh: Bvh::new(boxes), features }
     }
 
     /// Is there a sharp edge or corner of the surface within `r` of `p`: two triangles there
-    /// whose normals differ by more than `max_angle` degrees?
+    /// whose normals differ by more than `max_angle` degrees, or an edge to another surface?
     fn is_feature(&self, p: V3, r: f64, max_angle: f64) -> bool {
+        if self.features.nearest(p, r, 0.0).is_some() {
+            return true;
+        }
         let q = Aabb {
             lo: [p[0] - r, p[1] - r, p[2] - r],
             hi: [p[0] + r, p[1] + r, p[2] + r],
@@ -562,8 +561,9 @@ fn lock_features(
             cand.insert(p, (c, d));
         }
     }
-    // the wall point nearest to each corner
-    let mut corners: HashSet<usize> = HashSet::new();
+    // the wall point nearest to each corner, also of those on the surfaces that share it
+    let mut nearest: Vec<(f64, usize, V3)> = Vec::new();
+    let mut listed: HashMap<[u64; 3], usize> = HashMap::new();
     for (idx, near) in nears.iter().enumerate() {
         if near.features.corners.is_empty() {
             continue;
@@ -582,11 +582,20 @@ fn lock_features(
                     best = Some((d, p));
                 }
             });
-            if let Some((_, p)) = best {
-                cand.insert(p, (c, 0.0));
-                corners.insert(p);
+            if let Some((d, p)) = best {
+                let i = *listed.entry(c.map(f64::to_bits)).or_insert(nearest.len());
+                if i == nearest.len() {
+                    nearest.push((d, p, c));
+                } else if d < nearest[i].0 {
+                    nearest[i] = (d, p, c);
+                }
             }
         }
+    }
+    let mut corners: HashSet<usize> = HashSet::new();
+    for (_, p, c) in nearest {
+        cand.insert(p, (c, 0.0));
+        corners.insert(p);
     }
     // no wall face with three points on an edge, or two across its diagonal
     for (name, faces) in patches {
@@ -840,19 +849,37 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
     }
     let names: Vec<&str> = surfaces.iter().map(|(n, _)| *n).collect();
     let the_wall = Wall::new(mesh, &patches, &names);
+    // the sharp edges of each surface; round a part those between two named surfaces are among them, and the lines
+    // between the surfaces of a volume are its seams, sharp or not
+    let all: Vec<&[[V3; 3]]> = surfaces.iter().map(|(_, t)| *t).collect();
+    let edges = match mode {
+        Mode::Inside => all.iter().map(|t| FeatureLines::new(t, feature_angle)).collect(),
+        _ => FeatureLines::of_surfaces(&all, feature_angle),
+    };
     let mut nears: Vec<Nearest> = Vec::new();
     let mut patch_of = vec![usize::MAX; np];
-    for (name, tris) in surfaces {
-        let near = Nearest::new(tris, feature_angle);
+    // how each target was found: on a triangle that faces another way than the wall does (1), and how far off
+    let mut how = vec![(2, 0.0); np];
+    let mut seen = vec![usize::MAX; np];
+    for ((name, tris), edges) in surfaces.iter().zip(edges) {
+        let near = Nearest::new(tris, edges);
         let idx = nears.len();
         if let Some(patch) = mesh.patch(name) {
             for f in patch.faces() {
                 for &p in mesh.face(f) {
-                    if target[p].is_none() && !fixed[p] {
-                        // beside the edge of a box the last point of one side can lie nearer to the other
-                        // side; its own is half a cell away at most
-                        target[p] = near.find_facing(x0[p], 0.375 * reach[p], the_wall.area[p]).or_else(|| near.find(x0[p], reach[p]));
-                        patch_of[p] = idx;
+                    // the first of the surfaces of a volume that has the point keeps it: a seam sees to the others
+                    if fixed[p] || seen[p] == idx || (mode == Mode::Inside && target[p].is_some()) {
+                        continue;
+                    }
+                    seen[p] = idx;
+                    // beside the edge of a box the last point of one side can lie nearer to the other
+                    // side; its own is half a cell away at most
+                    let faces = near.find_facing(x0[p], 0.375 * reach[p], the_wall.area[p]).map(|t| (0, t));
+                    let Some((turned, t)) = faces.or_else(|| near.find(x0[p], reach[p]).map(|t| (1, t))) else { continue };
+                    // a point that two surfaces share belongs to the one it would find if they were one
+                    let new = (turned, norm(sub(t, x0[p])));
+                    if new < how[p] {
+                        (how[p], target[p], patch_of[p]) = (new, Some(t), idx);
                     }
                 }
             }
@@ -863,7 +890,7 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
     let on_edges = lock_features(mesh, &patches, &names, &nears, &patch_of, &reach, &the_wall, &mut target);
     // the lines where the surfaces of a volume meet: the points both have go onto them
     let seams = match mode {
-        Mode::Inside => FeatureLines::seams(&surfaces.iter().map(|(_, t)| *t).collect::<Vec<_>>()),
+        Mode::Inside => FeatureLines::seams(&all),
         _ => BTreeMap::new(),
     };
     let on_seams = lock_seams(mesh, &names, &seams, &x0, &reach, &mut target);

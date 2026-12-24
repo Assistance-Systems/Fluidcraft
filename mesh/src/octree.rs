@@ -892,6 +892,25 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             r *= 4.0;
         }
     };
+    // The surface that a face of the stepped wall round `c` stands for: the nearest of those within reach that face the
+    // way it does, and else the nearest. The side of a cell just under the eaves is wall, however near the roof is.
+    let stands_for = |c: V3, area: V3, r0: f64| -> usize {
+        if bodies.len() <= 1 {
+            return 0;
+        }
+        let (r, mut best) = (1.5 * r0, (f64::INFINITY, 0));
+        body_bvh.query_box(&Aabb { lo: c, hi: c }.inflate(r), |t| {
+            let (t, k) = &all_tris[t];
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            if dot(n, area).abs() > 0.5 * norm(n) * norm(area) {
+                let d = point_triangle(c, t);
+                if d <= r && d < best.0 {
+                    best = (d, *k);
+                }
+            }
+        });
+        if best.0.is_finite() { best.1 } else { closest(c, r0) }
+    };
     let centre = |c: &Leaf| -> V3 { [0, 1, 2].map(|a| lat.coord(a, c.lo(a) + c.span(a) / 2)) };
     let classify = |tree: &Tree| {
         let mut leaves: Vec<Leaf> = tree.leaves.iter().copied().collect();
@@ -1304,7 +1323,8 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             }
         }
         let r0 = pts.iter().map(|&p| norm(sub(p, c))).fold(0.0, f64::max).max(1e-12);
-        first_body + closest(c, r0)
+        let area = (0..pts.len()).fold([0.0; 3], |s, i| add(s, cross(sub(pts[i], c), sub(pts[(i + 1) % pts.len()], c))));
+        first_body + stands_for(c, area, r0)
     })?;
     if diagonal {
         diagonal::verify(&mesh, first_body, &all_tris, &body_bvh)?;
