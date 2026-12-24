@@ -8592,7 +8592,8 @@ mod row_tests {
         };
         let empty = says(&mut studio);
         assert!(["Next: import the part", "(none: press Import part", "Press Import part"].iter().all(|x| empty.contains(x)), "{empty}");
-        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        // (a section that no other test makes: they run side by side, and share the files)
+        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 44, "radius_chords": 10})).unwrap();
         studio.mesh_status.refresh();
         let wing = says(&mut studio);
         assert!(["Ready: press Run.", " cells, ", " on the "].iter().all(|x| wing.contains(x)), "{wing}");

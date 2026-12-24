@@ -127,6 +127,22 @@ fn the_2d_case_needs_no_part_to_be_ready() {
     assert!(errors.is_empty(), "{errors:?}");
 }
 
+/// Cases that are not saved yet share the file of a section. One that makes it again leaves it as
+/// it is, and the other still knows the cells of its mesh, and so what its run costs.
+#[test]
+fn a_section_made_again_leaves_the_file_as_it_is() {
+    let section = json!({"naca": "0012", "points_around": 48, "radius_chords": 12});
+    let mut first = Session::default();
+    let made = execute(&mut first, "mesh.airfoil", section.clone()).unwrap().json;
+    let cells = |s: &mut Session| execute(s, "run.preflight", json!({})).unwrap().json["estimate"]["cells"].clone();
+    assert_eq!((&cells(&mut first), made["airfoil"]["cells"].is_u64()), (&made["airfoil"]["cells"], true));
+    // (a file written now has a time of its own)
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let again = execute(&mut Session::default(), "mesh.airfoil", section).unwrap().json;
+    assert_eq!(again["airfoil"]["file"], made["airfoil"]["file"]);
+    assert_eq!(cells(&mut first), made["airfoil"]["cells"]);
+}
+
 #[test]
 fn an_imported_2d_mesh_runs_without_a_part_and_each_surface_has_its_boundary() {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/reference-cases/fv-cylinder-2d1/dfg_h010.msh");

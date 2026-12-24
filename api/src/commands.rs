@@ -1807,10 +1807,14 @@ fn mesh_airfoil(s: &mut Session, p: MeshAirfoil) -> Result<Output, ApiError> {
         made.msh.hash(&mut h);
         dir.join(format!("naca{code}-{:08x}.msh", h.finish() as u32))
     };
-    // written whole under another name and moved into place, so a reader never sees half of it
-    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let part = file.with_extension(format!("tmp{}-{}", std::process::id(), WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::write(&part, &made.msh).and_then(|_| std::fs::rename(&part, &file)).map_err(|e| state(format!("cannot write {}: {e}", file.display())))?;
+    // the same section made again leaves the file as it is: another case or window that has read it
+    // would take a new one for a change, and not know its cells until it read it again
+    if !std::fs::read(&file).is_ok_and(|old| old == made.msh.as_bytes()) {
+        // written whole under another name and moved into place, so a reader never sees half of it
+        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let part = file.with_extension(format!("tmp{}-{}", std::process::id(), WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        std::fs::write(&part, &made.msh).and_then(|_| std::fs::rename(&part, &file)).map_err(|e| state(format!("cannot write {}: {e}", file.display())))?;
+    }
     let name = p.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("NACA {code}"));
     // the flow comes in along the angle of attack at the speed the Reynolds number asks for; the
     // case's drag and lift are along it and square to it (Case::follow_the_mesh)
