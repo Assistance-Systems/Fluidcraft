@@ -3877,7 +3877,7 @@ impl Case {
     pub fn volume_part_choices(&self) -> Vec<String> {
         let mut v: Vec<String> = self.setup.regions.iter().map(|r| r.name.clone()).collect();
         v.extend(self.setup.solids.iter().filter(|s| s.part_name().is_some()).map(|s| s.name.clone()));
-        v.extend(self.derived_parts.iter().filter(|p| matches!(p.shape, fluidcraft_case::scene::PartShape::Cuboid { .. } | fluidcraft_case::scene::PartShape::Sphere { .. } | fluidcraft_case::scene::PartShape::Cylinder { .. } | fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
+        v.extend(self.derived_parts.iter().filter(|p| p.shape.is_solid() || matches!(p.shape, fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
         v
     }
 

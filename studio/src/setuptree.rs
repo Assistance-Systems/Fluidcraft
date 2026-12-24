@@ -1265,7 +1265,7 @@ fn plant(z: &mut Value, (lo, hi): ([f64; 3], [f64; 3]), zones: &[PhysicsZone]) {
     let tenth = |v: f64| (v * 10.0).round() / 10.0;
     let (x, y) = (tenth(lo[0] - 0.5 * b[2] - b[0]), tenth(0.5 * (lo[1] + hi[1])));
     // a hedge goes on where the last one ends; crowns get a third of their width between them
-    let step = (b[1] - a[1]) * if matches!(shape, ZoneShape::Box { .. }) { 1.0 } else { 4.0 / 3.0 };
+    let step = (b[1] - a[1]) * if matches!(shape, ZoneShape::Box { .. } | ZoneShape::TurnedBox { .. }) { 1.0 } else { 4.0 / 3.0 };
     let at = |i: usize| [x, y + i.div_ceil(2) as f64 * if i % 2 == 0 { -step } else { step }, lo[2]];
     let taken = |d: [f64; 3]| {
         zones.iter().any(|o| {
@@ -1277,7 +1277,7 @@ fn plant(z: &mut Value, (lo, hi): ([f64; 3], [f64; 3]), zones: &[PhysicsZone]) {
     let d = (0..200).map(at).find(|d| !taken(*d)).unwrap_or(at(0));
     let moved = |c: [f64; 3]| [0, 1, 2].map(|k| c[k] + d[k]);
     match &mut shape {
-        ZoneShape::Sphere { centre, .. } | ZoneShape::Cylinder { centre, .. } => *centre = moved(*centre),
+        ZoneShape::Sphere { centre, .. } | ZoneShape::Cylinder { centre, .. } | ZoneShape::TurnedBox { centre, .. } => *centre = moved(*centre),
         ZoneShape::Box { min, max } => (*min, *max) = (moved(*min), moved(*max)),
     }
     z["shape"] = json!(shape);

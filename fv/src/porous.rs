@@ -284,6 +284,30 @@ pub fn panel_layer(m: &FvMesh, min: V3, max: V3, cells: Vec<usize>) -> Result<Ne
     n[k] = 1.0;
     let (lo, hi) = m.mesh.bounds();
     let area: f64 = (0..3).filter(|a| *a != k).map(|a| (max[a].min(hi[a]) - min[a].max(lo[a])).max(0.0)).product();
+    flat_layer(m, n, area, cells)
+}
+
+/// The net layer of a flat panel in a box turned `turn` degrees about the vertical, as [`panel_layer`]'s. Its
+/// area within the mesh is counted on a grid of points over the panel.
+fn turned_panel_layer(m: &FvMesh, centre: V3, size: V3, turn: f64, cells: Vec<usize>) -> Result<NetLayer, String> {
+    const POINTS: usize = 64;
+    let axes = fluidcraft_case::setup::box_axes(turn);
+    let k = (0..3).min_by(|a, b| size[*a].total_cmp(&size[*b])).unwrap_or(0);
+    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+    let (lo, hi) = m.mesh.bounds();
+    let at = |a: usize, along: f64| axes[a].map(|x| x * along * size[a]);
+    let share = |n: usize| (n as f64 + 0.5) / POINTS as f64 - 0.5;
+    let within = (0..POINTS * POINTS)
+        .filter(|n| {
+            let (p, q) = (at(i, share(n % POINTS)), at(j, share(n / POINTS)));
+            (0..3).all(|a| (lo[a]..=hi[a]).contains(&(centre[a] + p[a] + q[a])))
+        })
+        .count();
+    flat_layer(m, axes[k], size[i] * size[j] * within as f64 / (POINTS * POINTS) as f64, cells)
+}
+
+/// The layer `cells` of a flat net of `area` within the mesh, with the normal `n`.
+fn flat_layer(m: &FvMesh, n: V3, area: f64, cells: Vec<usize>) -> Result<NetLayer, String> {
     let vol = m.mesh.cell_volumes();
     let total: f64 = cells.iter().map(|c| vol[*c]).sum();
     if area <= 0.0 || total <= 0.0 {
@@ -324,6 +348,7 @@ impl NetSource {
                 cage_layer(m, centre, a, radius, length, n.thickness, n.bottom)?
             }
             ZoneShape::Box { min, max } => panel_layer(m, min, max, cells)?,
+            ZoneShape::TurnedBox { centre, size, turn } => turned_panel_layer(m, centre, size, turn, cells)?,
             ZoneShape::Sphere { .. } => return Err("a net needs a cylinder (a cage) or a thin box (a flat panel)".into()),
         };
         Ok(NetSource::new(&z.name, n, layer, free_stream(reg)))
@@ -685,6 +710,40 @@ mod tests {
         let open = NetSource::from_zone(&z, &net(0.2, true), cells_in(&s.m, &z.shape), &s.m, &reg).unwrap();
         let r = open.report(&ctx);
         assert!(r.iter().find(|x| x.0 == "drag").unwrap().1 > 1.05 * get("drag"));
+    }
+
+    #[test]
+    fn a_net_panel_at_a_slant_meets_the_flow_at_its_own_angle() {
+        // 20³ cells of 0.1 m; a panel 1.2 m long and 1 m high, 0.3 m of cells deep, its face turned 30 degrees
+        let m = FvMesh::new(BlockMesh::new([20, 20, 20], [-1.0; 3], [1.0; 3]).build().unwrap());
+        let slant = ZoneShape::TurnedBox { centre: [0.02, 0.01, 0.0], size: [0.3, 1.2, 1.0], turn: 30.0 };
+        let reg = region([1.0, 0.0, 0.0]);
+        let of = |shape: ZoneShape| {
+            let z = zone(shape, ZoneModel::Net(net(0.2, false)));
+            NetSource::from_zone(&z, &net(0.2, false), cells_in(&m, &z.shape), &m, &reg)
+        };
+        let src = of(slant.clone()).unwrap();
+        // the net is the panel's two long sides, with the normal through its short one
+        let theta = 30f64.to_radians();
+        assert!((src.layer().area - 1.2).abs() < 1e-12, "{}", src.layer().area);
+        assert!(src.layer().normals.iter().all(|n| (n[0] - theta.cos()).abs() < 1e-12 && (n[1] - theta.sin()).abs() < 1e-12 && n[2] == 0.0));
+        assert!((src.layer().thickness - 0.3).abs() < 0.02, "{}", src.layer().thickness);
+        // so a flow along x meets it 30 degrees from that normal
+        let field = |v: f64| ScalarField::uniform(&m, "u", v, crate::field::Bc::ZeroGradient);
+        let u = [field(2.0), field(0.0), field(0.0)];
+        let flux = vec![0.0; m.mesh.n_faces()];
+        let r = src.report(&SourceContext { mesh: &m, u: &u, flux: &flux, nu: 1e-6, time: None });
+        let get = |l: &str| r.iter().find(|x| x.0 == l).unwrap().1;
+        let (cd, cl) = formula::screen_coefficients(ScreenModel::Loland, 0.2, theta, 0.0);
+        assert!((get("drag") - 0.5 * cd * 4.0 * 1.2).abs() < 1e-9, "drag {} want {}", get("drag"), 0.5 * cd * 4.0 * 1.2);
+        assert!((get("lift") - 0.5 * cl * 4.0 * 1.2).abs() < 1e-9, "lift {} want {}", get("lift"), 0.5 * cl * 4.0 * 1.2);
+        // half of a panel that crosses the mesh's side is counted
+        let half = of(ZoneShape::TurnedBox { centre: [0.0, 0.0, 1.0], size: [0.3, 1.2, 1.0], turn: 30.0 }).unwrap();
+        assert!((half.layer().area - 0.6).abs() < 1e-9, "{}", half.layer().area);
+        // a turn of a right angle is the box along the axes
+        let across = of(ZoneShape::TurnedBox { centre: [0.0; 3], size: [1.2, 0.3, 1.0], turn: 90.0 }).unwrap();
+        let plain = of(ZoneShape::Box { min: [-0.15, -0.6, -0.5], max: [0.15, 0.6, 0.5] }).unwrap();
+        assert!((across.layer().area - plain.layer().area).abs() < 1e-12 && across.layer().cells == plain.layer().cells);
     }
 
     #[test]

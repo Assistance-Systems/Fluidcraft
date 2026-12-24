@@ -130,6 +130,38 @@ impl RefinementCylinder {
     }
 }
 
+/// Refine everything inside a box turned about the vertical to `size` (cubic cells): a row of trees
+/// along a street that runs at a slant. Cells are refined by their distance to the turned box
+/// itself, not to its bounding box, as for a [`RefinementCylinder`].
+#[derive(Clone, Debug)]
+pub struct RefinementTurnedBox {
+    pub centre: V3,
+    /// Its length, width and height, m.
+    pub extent: V3,
+    /// How far its length is turned from x towards y, degrees.
+    pub turn: f64,
+    pub size: f64,
+}
+
+impl RefinementTurnedBox {
+    /// A lower bound of the distance from the box `lo`..`hi` to the turned one: the widest gap
+    /// between the two seen along the axes and along the turned box's own sides. It is zero only
+    /// where they meet.
+    fn gap(&self, lo: V3, hi: V3) -> f64 {
+        let (s, c) = self.turn.to_radians().sin_cos();
+        let (u, v): (V3, V3) = ([c, s, 0.0], [-s, c, 0.0]);
+        let half = |e: V3| 0.5 * (self.extent[0] * dot(u, e).abs() + self.extent[1] * dot(v, e).abs() + self.extent[2] * e[2].abs());
+        let (mid, side) = (scale(add(lo, hi), 0.5), sub(hi, lo));
+        [u, v, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .into_iter()
+            .map(|e| {
+                let reach = 0.5 * (0..3).map(|a| side[a] * e[a].abs()).sum::<f64>();
+                dot(sub(mid, self.centre), e).abs() - half(e) - reach
+            })
+            .fold(0.0, f64::max)
+    }
+}
+
 /// A layer of regular cells around the still water level, coarsening above and below.
 #[derive(Clone, Debug)]
 pub struct FreeSurfaceBand {
@@ -161,6 +193,7 @@ pub struct OctreeSpec {
     pub boxes: Vec<RefinementBox>,
     pub spheres: Vec<RefinementSphere>,
     pub cylinders: Vec<RefinementCylinder>,
+    pub turned_boxes: Vec<RefinementTurnedBox>,
     pub band: Option<FreeSurfaceBand>,
     /// Outside the band's horizontal extent, coarsen the band only horizontally: the cells keep
     /// the band's vertical size (flat cells, fine in z and coarse in x and y) all the way to the
@@ -209,6 +242,7 @@ impl OctreeSpec {
             boxes: vec![],
             spheres: vec![],
             cylinders: vec![],
+            turned_boxes: vec![],
             band: None,
             band_flat_outside: false,
             buffer_layers: 3,
@@ -624,8 +658,10 @@ impl Sources<'_> {
                 *w = w.min(h);
             }
         }
-        for cy in &self.spec.cylinders {
-            let h = cy.size * 2f64.powi(doublings(cy.gap(lo, hi), cy.size, n));
+        let cylinders = self.spec.cylinders.iter().map(|c| (c.gap(lo, hi), c.size));
+        let turned = self.spec.turned_boxes.iter().map(|b| (b.gap(lo, hi), b.size));
+        for (d, size) in cylinders.chain(turned) {
+            let h = size * 2f64.powi(doublings(d, size, n));
             for w in &mut want {
                 *w = w.min(h);
             }

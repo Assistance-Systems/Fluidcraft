@@ -470,24 +470,9 @@ impl Panel<'_> {
             }
             InjectionPlace::Zone { shape } => {
                 self.pick(ui, &k("place"), "   Where", "zone", &places);
-                let shapes = options(&[("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")]);
+                let shapes = options(&super::zones::SHAPES);
                 self.pick(ui, &k("shape.type"), "   Shape", super::zones::shape_id(shape), &shapes);
-                match *shape {
-                    ZoneShape::Sphere { centre, radius } => {
-                        self.vec3(ui, &k("shape.centre"), "   Centre", centre, "m", Dim::LENGTH);
-                        self.num(ui, &k("shape.radius"), "   Radius", radius, "m", Dim::LENGTH);
-                    }
-                    ZoneShape::Box { min, max } => {
-                        self.vec3(ui, &k("shape.min"), "   From corner", min, "m", Dim::LENGTH);
-                        self.vec3(ui, &k("shape.max"), "   To corner", max, "m", Dim::LENGTH);
-                    }
-                    ZoneShape::Cylinder { centre, axis, radius, length } => {
-                        self.vec3(ui, &k("shape.centre"), "   Centre", centre, "m", Dim::LENGTH);
-                        self.vec3(ui, &k("shape.axis"), "   Axis direction", axis, "", Dim::NONE);
-                        self.num(ui, &k("shape.radius"), "   Radius", radius, "m", Dim::LENGTH);
-                        self.num(ui, &k("shape.length"), "   Length along the axis", length, "m", Dim::LENGTH);
-                    }
-                }
+                self.shape_rows(ui, &k("shape"), "   ", shape);
             }
         }
         let rates = options(&[("mass_flow", "Mass flow"), ("volume_flow", "Volume flow")]);

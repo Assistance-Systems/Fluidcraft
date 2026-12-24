@@ -800,7 +800,7 @@ fn species_facts(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcra
 /// weigh them against the surface (`fluidcraft_advisor::RotationFacts`).
 fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>) -> Vec<fluidcraft_advisor::SurfaceZoneFacts> {
     use fluidcraft_advisor::SurfaceZoneKind;
-    use fluidcraft_case::setup::{unit, Initial, ZoneShape};
+    use fluidcraft_case::setup::{unit, Initial};
     use fluidcraft_case::zones::ZoneModel;
     let Some(r) = region else { return vec![] };
     let Some(p) = c.setup.physics.by_name(&r.physics).filter(|p| p.free_surface()) else { return vec![] };
@@ -813,7 +813,6 @@ fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>)
     };
     let Some(level) = level else { return vec![] };
     let up = p.gravity.and_then(|g| unit(g.map(|x| -x))).unwrap_or([0.0, 0.0, 1.0]);
-    let dot = |a: [f64; 3]| a[0] * up[0] + a[1] * up[1] + a[2] * up[2];
     r.zones
         .iter()
         .filter_map(|z| {
@@ -827,16 +826,9 @@ fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>)
                 // a free-surface run by the set-up check
                 ZoneModel::Rotating(_) | ZoneModel::ActuatorLine(_) => return None,
             };
-            // the shape's centre along the upward direction and its half height there
-            let (centre, half) = match z.shape {
-                ZoneShape::Sphere { centre, radius } => (dot(centre), radius),
-                ZoneShape::Box { min, max } => (0.5 * (dot(min) + dot(max)), (0..3).map(|k| 0.5 * (max[k] - min[k]).abs() * up[k].abs()).sum()),
-                ZoneShape::Cylinder { centre, axis, radius, length } => {
-                    let a = dot(unit(axis).unwrap_or([1.0, 0.0, 0.0]));
-                    (dot(centre), 0.5 * length * a.abs() + radius * (1.0 - a * a).max(0.0).sqrt())
-                }
-            };
-            Some(fluidcraft_advisor::SurfaceZoneFacts { region: r.name.clone(), zone: z.name.clone(), kind, bottom: centre - half, top: centre + half, level })
+            // where the shape begins and ends along the upward direction
+            let (bottom, top) = z.shape.extent(up);
+            Some(fluidcraft_advisor::SurfaceZoneFacts { region: r.name.clone(), zone: z.name.clone(), kind, bottom, top, level })
         })
         .collect()
 }

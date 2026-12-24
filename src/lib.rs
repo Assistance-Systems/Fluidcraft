@@ -49,5 +49,6 @@ pub mod stl;
 pub mod study;
 pub mod threemf;
 pub mod tunnel;
+pub mod turntable;
 pub mod zones;
 pub mod validate;

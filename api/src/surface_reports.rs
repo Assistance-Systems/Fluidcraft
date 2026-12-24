@@ -791,6 +791,10 @@ impl Solution<'_> {
                 let c = [0, 1, 2].map(|k| 0.5 * (min[k] + max[k]));
                 Box::new(move |x| Some(fluidcraft_post::geom::sub(x, c)))
             }
+            PartShape::TurnedBox { centre, .. } => {
+                let c = *centre;
+                Box::new(move |x| Some(fluidcraft_post::geom::sub(x, c)))
+            }
             PartShape::Cylinder { from, to, .. } => {
                 let (a, b) = (*from, *to);
                 Box::new(move |x| {

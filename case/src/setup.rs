@@ -2493,6 +2493,12 @@ fn turned(v: [f64; 3], (sin, cos): (f64, f64)) -> [f64; 3] {
     [cos * v[0] - sin * v[1], sin * v[0] + cos * v[1], v[2]]
 }
 
+/// The point or direction `v` turned `degrees` about the vertical through the origin, x towards y: where it is
+/// with the case on a turntable.
+pub fn turned_by(v: [f64; 3], degrees: f64) -> [f64; 3] {
+    turned(v, sin_cos(degrees))
+}
+
 /// The sine and cosine of an angle in degrees, exact at every right angle.
 fn sin_cos(degrees: f64) -> (f64, f64) {
     match degrees.rem_euclid(360.0) {
@@ -2511,7 +2517,7 @@ pub fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 /// The directions along the length, the width and the height of a box turned `turn` degrees from x towards y.
-pub(crate) fn box_axes(turn: f64) -> [[f64; 3]; 3] {
+pub fn box_axes(turn: f64) -> [[f64; 3]; 3] {
     let by = sin_cos(turn);
     [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| turned(e, by))
 }
@@ -2674,6 +2680,17 @@ impl ZoneShape {
                 (dot(*centre, dir) - h, dot(*centre, dir) + h)
             }
         }
+    }
+
+    /// The eight corners of a box, also a turned one, m; none for a round shape.
+    pub fn corners(&self) -> Vec<[f64; 3]> {
+        let (centre, half, axes) = match self {
+            ZoneShape::Box { min, max } => (std::array::from_fn(|a| 0.5 * (min[a] + max[a])), std::array::from_fn(|a| 0.5 * (max[a] - min[a])), box_axes(0.0)),
+            ZoneShape::TurnedBox { centre, size, turn } => (*centre, size.map(|s| 0.5 * s), box_axes(*turn)),
+            ZoneShape::Sphere { .. } | ZoneShape::Cylinder { .. } => return vec![],
+        };
+        let side = |n: usize, k: usize| if n >> k & 1 == 0 { -half[k] } else { half[k] };
+        (0..8).map(|n| std::array::from_fn(|a| (0..3).fold(centre[a], |x: f64, k| x + side(n, k) * axes[k][a]))).collect()
     }
 
     /// The shape's bounding box (min, max), m.
@@ -8138,6 +8155,8 @@ mod tests {
             // its corners are inside its bounds, and one touches each side of them
             let (lo, hi) = shape.bounds();
             let corners: Vec<[f64; 3]> = (0..8).map(|i| turned([if i & 1 == 0 { 1.0 } else { 4.0 }, if i & 2 == 0 { -2.0 } else { -1.5 }, if i & 4 == 0 { 0.0 } else { 3.0 }], by)).collect();
+            let its_own = shape.corners();
+            assert!(its_own.len() == 8 && corners.iter().all(|c| its_own.iter().any(|d| (0..3).all(|a| near(c[a], d[a])))), "{degrees}: {its_own:?}");
             for a in 0..3 {
                 let of = |f: fn(f64, f64) -> f64, from: f64| corners.iter().map(|c| c[a]).fold(from, f);
                 assert!(near(of(f64::min, f64::INFINITY), lo[a]) && near(of(f64::max, f64::NEG_INFINITY), hi[a]));
@@ -8150,6 +8169,7 @@ mod tests {
         let disk = ZoneShape::Cylinder { centre: [2.0, 0.0, 1.0], axis: [1.0, 0.0, 0.0], radius: 0.5, length: 0.1 };
         assert_eq!(disk.turned(90.0), ZoneShape::Cylinder { centre: [0.0, 2.0, 1.0], axis: [0.0, 1.0, 0.0], radius: 0.5, length: 0.1 });
         assert_eq!(ZoneShape::Sphere { centre: [2.0, 0.0, 1.0], radius: 0.5 }.turned(180.0), ZoneShape::Sphere { centre: [-2.0, 0.0, 1.0], radius: 0.5 });
+        assert!(disk.corners().is_empty());
         let hedge = |size: [f64; 3], turn: f64| ZoneShape::TurnedBox { centre: [0.0; 3], size, turn };
         assert_eq!(hedge([3.0, 1.0, 2.0], 350.0).turned(20.0), hedge([3.0, 1.0, 2.0], 10.0));
         assert!(hedge([3.0, 0.0, 2.0], 0.0).problem().unwrap().contains("wider"));

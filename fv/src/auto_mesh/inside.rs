@@ -203,7 +203,7 @@ impl Within {
             *h *= stretch;
         }
         let zones = spec.boxes.iter_mut().map(|z| &mut z.size).chain(spec.spheres.iter_mut().map(|z| &mut z.size)).chain(spec.cylinders.iter_mut().map(|z| &mut z.size));
-        zones.for_each(|h| *h *= stretch);
+        zones.chain(spec.turned_boxes.iter_mut().map(|z| &mut z.size)).for_each(|h| *h *= stretch);
     }
 
     /// Say what the patches of the octree's mesh are, for the prism layers: those beside a plane the

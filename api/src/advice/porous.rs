@@ -111,6 +111,7 @@ pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFac
                     let sn = n.sn();
                     let across = match z.shape {
                         ZoneShape::Box { min, max } => Some((0..3).map(|k| max[k] - min[k]).fold(f64::INFINITY, f64::min)),
+                        ZoneShape::TurnedBox { size, .. } => Some(size.into_iter().fold(f64::INFINITY, f64::min)),
                         _ => n.thickness,
                     };
                     let re = (speed > 0.0).then(|| twine_reynolds(speed, n.twine_diameter, nu, sn));

@@ -78,6 +78,7 @@ pub(super) fn vegetation_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<Veget
             let across = match z.shape {
                 ZoneShape::Sphere { radius, .. } => 2.0 * radius,
                 ZoneShape::Box { min, max } => (0..3).map(|k| max[k] - min[k]).fold(f64::INFINITY, f64::min),
+                ZoneShape::TurnedBox { size, .. } => size.into_iter().fold(f64::INFINITY, f64::min),
                 ZoneShape::Cylinder { radius, length, .. } => (2.0 * radius).min(length),
             };
             // the mesh's cells there: its own zones', or the finer ones this zone asks for
