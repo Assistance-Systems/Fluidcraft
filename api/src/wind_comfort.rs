@@ -1,0 +1,910 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Runs a study of the wind comfort round the buildings of a case ([`fluidcraft_case::wind_comfort`]): the wind
+//! from each direction in turn, on a copy of the case turned on a turntable ([`fluidcraft::wind_comfort`]), in the
+//! background. The session's own case is never changed.
+//!
+//! What was measured when the wind came from a direction is kept in the output folder, with a digest of all the flow
+//! was made from. So the wind of the place and the standard can change without another run, a study that was stopped
+//! goes on where it was, and a change of the case that changes the flow asks for new runs. Each direction is a case
+//! of its own there, which can be opened to look at its flow.
+
+use crate::commands::{cmd, io, resolve, state_error as state, ApiError, CommandSpec, NoParams, Output};
+use crate::guard::lock;
+use crate::mesh::Digest;
+use crate::run::{RunRequest, RunState};
+use crate::session::{Part, Session};
+use fluidcraft::case::Case;
+use fluidcraft::wind_comfort::WindPlan;
+use fluidcraft_case::wind_comfort::{read_hours, PointWind, WindClimate, WindComfort, WindStandard};
+use fluidcraft_report::wind_comfort::{FromDirection, WindComfortReport, WindyPlace};
+use fluidcraft_report::Lang;
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+mod prepare;
+pub(crate) use prepare::of_template;
+pub use prepare::{Prepare, StudySolver};
+
+fn bad(m: impl Into<String>) -> ApiError {
+    crate::commands::bad(m)
+}
+
+// ---------------------------------------------------------------- what is kept
+
+/// The wind measured when it came from one direction, as the output folder keeps it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Measured {
+    /// The bearing the wind came from, degrees clockwise from north.
+    pub from: f64,
+    /// The digest of all the flow was made from ([`key`]).
+    pub key: String,
+    /// The FluidCraft that ran it.
+    pub version: String,
+    /// How the run ended, in words.
+    pub ended: String,
+    /// How far the wind over the second half of the stretch it was measured in is from the wind over the first
+    /// half, as a share of the speed; None when it was looked at once.
+    pub drift: Option<f64>,
+    /// How many times the flow was looked at.
+    pub samples: usize,
+    /// Wall-clock seconds of the run.
+    pub seconds: f64,
+    /// The heights above the ground, m.
+    pub heights: Vec<f64>,
+    /// For each height the mean wind at each point of the map, for 1 m/s at the inlet's reference height; null in
+    /// the buildings.
+    pub share: Vec<Vec<Option<f32>>>,
+}
+
+/// The folder a case with the output folder `out` keeps its study in.
+pub fn folder(out: &Path) -> PathBuf {
+    out.join("wind_comfort")
+}
+
+/// What the files of the direction `from` are called: `from_030`, `from_022.5`.
+fn file_stem(from: f64) -> String {
+    let s = format!("from_{from:05.1}");
+    s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
+}
+
+/// The case of the wind from `from` in the study of a case with the output folder `out`, which opens as any case and
+/// has the flow in it.
+pub fn case_file(out: &Path, from: f64) -> PathBuf {
+    folder(out).join(file_stem(from) + ".fluidcraft.toml")
+}
+
+/// A digest of all the flow of the wind from `from` is made from, and of where it is measured: the turned case but for
+/// what only shows or stores results, the surfaces of its parts, and the points.
+fn key(plan: &WindPlan, from: f64) -> String {
+    let mut c = plan.case(from);
+    // the settings a run takes: the tunnel's own copies of the grid, the collisions and the length may be old, and
+    // the finite volumes read none of them
+    c.tunnel = c.tunnel_opts();
+    if c.solver.method.is_fv() {
+        (c.tunnel.cells, c.tunnel.flow_throughs, c.tunnel.collision) = (0, 0.0, Default::default());
+    }
+    c.tunnel.out = PathBuf::new();
+    c.tunnel.parts.clear();
+    for p in &mut c.setup.parts.0 {
+        p.file = PathBuf::new();
+    }
+    (c.solver.autosave, c.solver.save_fields, c.solver.step_size) = (None, None, None);
+    // the reports a criterion stops the run by
+    let stops = serde_json::to_string(&c.stopping).unwrap_or_default();
+    let named = |name: &str| stops.contains(&serde_json::to_string(name).unwrap_or_default());
+    let watched: Vec<_> = c.reports.iter().filter(|r| named(&r.name)).collect();
+    let mut d = Digest::default();
+    d.json(&c.tunnel).json(&c.setup).json(&c.solver).json(&c.active_mesh()).json(&watched).text(&stops).tris(&plan.surface);
+    for p in plan.points(from) {
+        d.point(p);
+    }
+    d.hex()
+}
+
+/// A case's study with what is known of it: its plan and the directions measured for the case as it stands.
+pub struct Known {
+    pub plan: Arc<WindPlan>,
+    /// For each bearing of the plan the digest its measurement must have.
+    keys: Vec<String>,
+    pub measured: Vec<Option<Arc<Measured>>>,
+}
+
+impl Known {
+    /// The study of `case`, whose results are in the output folder `out`.
+    pub fn of(case: &Case, out: &Path) -> Result<Known, String> {
+        let settings = case.wind_comfort.as_ref().ok_or("the case has no wind comfort study (wind_comfort.set makes one)")?;
+        let plan = Arc::new(WindPlan::new(case, settings)?);
+        let keys: Vec<String> = plan.bearings.iter().map(|b| key(&plan, *b)).collect();
+        let read = |(from, key): (&f64, &String)| {
+            let text = std::fs::read(folder(out).join(file_stem(*from) + ".json")).ok()?;
+            let m: Measured = serde_json::from_slice(&text).ok()?;
+            let whole = m.key == *key && m.heights == plan.heights && m.share.len() == plan.heights.len() && m.share.iter().all(|s| s.len() == plan.map.len());
+            whole.then(|| Arc::new(m))
+        };
+        let measured = plan.bearings.iter().zip(&keys).map(read).collect();
+        Ok(Known { plan, keys, measured })
+    }
+
+    /// The bearings that have no measurement, by their number in the plan.
+    pub fn missing(&self) -> Vec<usize> {
+        (0..self.measured.len()).filter(|i| self.measured[*i].is_none()).collect()
+    }
+
+    /// The wind at each point from each of the directions, once every one is measured.
+    pub fn shares(&self) -> Result<Vec<&[Vec<Option<f32>>]>, String> {
+        let shares: Option<Vec<&[Vec<Option<f32>>]>> = self.measured.iter().map(|m| m.as_ref().map(|m| &m.share[..])).collect();
+        shares.ok_or_else(|| {
+            let left: Vec<String> = self.missing().iter().map(|i| format!("{}°", self.plan.bearings[*i])).collect();
+            format!("the wind from {} has not been run (wind_comfort.start)", left.join(", "))
+        })
+    }
+
+    /// What it is like at each point of the map by the case's settings (`settings`), once every direction is measured.
+    pub fn judged(&self, settings: &WindComfort) -> Result<Vec<Option<PointWind>>, String> {
+        self.plan.judge(settings, &self.shares()?)
+    }
+}
+
+// ---------------------------------------------------------------- the run
+
+/// Where a study is.
+#[derive(Clone, Debug)]
+pub struct StudyProgress {
+    /// The bearings it runs, in turn.
+    pub todo: Vec<f64>,
+    /// How each of them that is over ended: None well, else what went wrong.
+    pub ended: Vec<Option<String>>,
+    /// The step the run that is going has come to, and the most it can take when that is known.
+    pub step: (usize, Option<usize>),
+    /// "running", "finished" or "stopped".
+    pub state: &'static str,
+    pub elapsed_s: f64,
+    /// Bumped at every change.
+    pub seq: u64,
+}
+
+impl StudyProgress {
+    /// The bearing that is being run.
+    pub fn current(&self) -> Option<f64> {
+        (self.state == "running").then(|| self.todo.get(self.ended.len()).copied()).flatten()
+    }
+
+    /// Wall-clock seconds until it is done, as far as the directions so far and the steps of the one that is going tell.
+    pub fn seconds_left(&self) -> Option<f64> {
+        let part = self.step.1.filter(|n| *n > 0).map_or(0.0, |n| (self.step.0 as f64 / n as f64).min(1.0));
+        let done = self.ended.len() as f64 + part;
+        (self.state == "running" && done > 0.02).then(|| self.elapsed_s * (self.todo.len() as f64 - done) / done)
+    }
+}
+
+type Shared = Arc<(Mutex<StudyProgress>, Condvar)>;
+
+/// A study that is running or has run.
+pub struct StudyHandle {
+    shared: Shared,
+    stop: Arc<AtomicBool>,
+}
+
+fn update(sh: &Shared, f: impl FnOnce(&mut StudyProgress)) {
+    let (m, cv) = &**sh;
+    let mut g = lock(m);
+    f(&mut g);
+    g.seq += 1;
+    cv.notify_all();
+}
+
+impl StudyHandle {
+    /// Run the directions `todo` of `known` (their numbers in its plan) in the background, on copies of the case, and keep
+    /// what they measure in `out`. `notify` is called at every change.
+    fn start(known: &Known, todo: Vec<usize>, out: &Path, notify: Option<Arc<dyn Fn() + Send + Sync>>) -> StudyHandle {
+        let bearings: Vec<f64> = todo.iter().map(|i| known.plan.bearings[*i]).collect();
+        let first = StudyProgress { todo: bearings, ended: vec![], step: (0, None), state: "running", elapsed_s: 0.0, seq: 0 };
+        let shared: Shared = Arc::new((Mutex::new(first), Condvar::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let jobs: Vec<(f64, String)> = todo.iter().map(|i| (known.plan.bearings[*i], known.keys[*i].clone())).collect();
+        let job = Job { plan: known.plan.clone(), dir: folder(out), shared: shared.clone(), stop: stop.clone(), started: Instant::now(), notify };
+        std::thread::spawn(move || job.run_all(&jobs));
+        StudyHandle { shared, stop }
+    }
+
+    pub fn progress<T>(&self, f: impl FnOnce(&StudyProgress) -> T) -> T {
+        f(&lock(&self.shared.0))
+    }
+
+    pub fn running(&self) -> bool {
+        self.progress(|p| p.state == "running")
+    }
+
+    /// Stop the direction that is going, and the study with it.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// Wait up to `t` until one more direction is over, or the study is.
+    pub fn wait_change(&self, t: Duration) {
+        let (m, cv) = &*self.shared;
+        let g = lock(m);
+        let done = g.ended.len();
+        let _ = cv.wait_timeout_while(g, t, |p| p.ended.len() == done && p.state == "running");
+    }
+}
+
+/// A study as its thread has it.
+struct Job {
+    plan: Arc<WindPlan>,
+    /// The folder what it finds is kept in.
+    dir: PathBuf,
+    shared: Shared,
+    stop: Arc<AtomicBool>,
+    started: Instant,
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Job {
+    fn tell(&self, f: impl FnOnce(&mut StudyProgress)) {
+        update(&self.shared, |p| {
+            f(p);
+            p.elapsed_s = self.started.elapsed().as_secs_f64();
+        });
+        if let Some(n) = &self.notify {
+            n();
+        }
+    }
+
+    fn run_all(&self, jobs: &[(f64, String)]) {
+        for (from, key) in jobs {
+            if self.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            self.tell(|p| p.step = (0, None));
+            // a direction that fails, also by a fault of the program, leaves the others to run
+            match crate::guard::attempt(|| self.run_one(*from, key)) {
+                Ok(true) => self.tell(|p| p.ended.push(None)),
+                // stopped on the way: it is not over
+                Ok(false) => break,
+                Err(e) => self.tell(|p| p.ended.push(Some(e))),
+            }
+        }
+        let over = lock(&self.shared.0).ended.len() == jobs.len();
+        self.tell(|p| p.state = if over { "finished" } else { "stopped" });
+    }
+
+    /// Run the wind from `from` and keep what it measures. False when it was stopped.
+    fn run_one(&self, from: f64, key: &str) -> Result<bool, String> {
+        let stem = file_stem(from);
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let mut s = Session::default();
+        s.case = self.plan.case(from);
+        s.case.tunnel.out = PathBuf::from(&stem);
+        let file = self.dir.join(format!("{stem}.fluidcraft.toml"));
+        s.case.save(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        s.case_path = Some(file);
+        s.remake_part()?;
+        s.start_run()?;
+        let r = s.run.as_ref().ok_or("the run did not start")?;
+        r.request(RunRequest::MeasureWind(Arc::new(self.plan.points(from))));
+        let w = r.watch();
+        while r.progress(|p| p.state.active()) {
+            if self.stop.load(Ordering::SeqCst) {
+                r.request(RunRequest::Stop);
+            }
+            w.wait_end(Duration::from_millis(500));
+            let now = r.progress(|p| (p.step, p.total_steps));
+            if lock(&self.shared.0).step != now {
+                self.tell(|p| p.step = now);
+            }
+        }
+        let (state, ended, error, wind, seconds) = r.progress(|p| (p.state, p.reason.clone(), p.error.clone(), p.wind.clone(), p.elapsed_s));
+        match state {
+            RunState::Finished => {}
+            RunState::Stopped => return Ok(false),
+            _ => return Err(error.unwrap_or_else(|| "the run failed".into())),
+        }
+        let wind = wind.ok_or("the run ended before the wind was measured: let it go further (stopping criteria)")?;
+        // four decimals: a part in a thousand of the wind at a head's height
+        let share = self.plan.shares(&wind.speed).into_iter().map(|s| s.into_iter().map(|v| v.map(|v| (v * 1e4).round() / 1e4)).collect()).collect();
+        let m = Measured { from, key: key.into(), version: env!("CARGO_PKG_VERSION").into(), ended: ended.unwrap_or_default(), drift: wind.drift, samples: wind.samples, seconds, heights: self.plan.heights.clone(), share };
+        let file = self.dir.join(stem + ".json");
+        let text = serde_json::to_string(&m).map_err(|e| e.to_string())?;
+        std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(true)
+    }
+}
+
+// ---------------------------------------------------------------- commands
+
+pub fn commands() -> Vec<CommandSpec> {
+    vec![
+        cmd(
+            "wind_comfort.prepare",
+            false,
+            "Make the case's wind tunnel ready for a study of the wind comfort round its buildings, in one step: the ground at their feet with the roughness of the land, the wind over that land at the inlet, the room the guidelines ask for on every side (5 building heights, 15 behind, at most 3 % of the cross-section filled), a steady finite-volume run, and cells fine enough where people walk. The case needs only the buildings, at full size (parts.add, geometry.import_buildings, or a file: the unit matters); the speed and everything else in the case stay. Run again with another land or fidelity, it changes only what depends on them. Returns what was done, the directions with the cells and the time of each, and anything that is in the way. Then wind_comfort.climate and wind_comfort.start.",
+            prepare::prepare,
+        ),
+        cmd(
+            "wind_comfort.set",
+            false,
+            "Set up a study of the wind comfort of pedestrians round the case's buildings, or change it: the directions the wind is run from, the standard its classes come from (NEN 8100, Lawson, Lawson LDDC), and the ground the map is of. The flow is run for the wind from each direction (wind_comfort.start), on a copy of the case with the buildings turned; the wind climate of the place (wind_comfort.climate) and the standard then say how often it blows too hard where people walk. Fields left out stay; null gives one back to its automatic choice. The case is a wind tunnel with the buildings on its ground and a wind profile at its inlet: wind_comfort.prepare makes it one. Returns the settings and the plan.",
+            set,
+        ),
+        cmd(
+            "wind_comfort.climate",
+            false,
+            "Give the study the wind of the place: how often the wind comes from each direction and how strong it is then, from a file of measured hours (a CSV file with one row an hour and columns for the wind speed and the direction it comes from, as seklima.met.no, KNMI and Open-Meteo give them; other column names with speed and direction). A Weibull distribution is fitted to the hours of each of the sectors. Another year or station needs no new runs. A climate you have as a table goes in with wind_comfort.set, climate.",
+            climate,
+        ),
+        cmd(
+            "wind_comfort.plan",
+            true,
+            "What the study will run: the directions with the cells, the memory and the time of each, those that have been run already, the points of the map, and how the case is turned. Check it before wind_comfort.start.",
+            plan,
+        ),
+        cmd(
+            "wind_comfort.start",
+            false,
+            "Run the directions of the study that have not been run for the case as it stands, one after the other in the background (the case itself is not changed). Each is kept in the output folder as it ends, so a study that is stopped goes on where it was. Follow it with wind_comfort.status.",
+            start,
+        ),
+        cmd(
+            "wind_comfort.status",
+            true,
+            "Where the study is: the direction that is running and how far it has come, those that are done, what went wrong with any that failed, and the time left. With wait_s, waits for the next direction to end.",
+            status,
+        ),
+        cmd("wind_comfort.stop", false, "Stop the study and the direction that is running. The directions that are done are kept.", stop),
+        cmd(
+            "wind_comfort.report",
+            false,
+            "Write the study as a page of its own (HTML, one file, prints to PDF): the map of the classes with the buildings, how much of the ground is in each class, the windiest places, the wind rose of the place, and a map of the wind from each direction. In English or Norwegian. Needs every direction run and the wind climate, as wind_comfort.results does.",
+            report,
+        ),
+        cmd(
+            "wind_comfort.results",
+            true,
+            "What it is like to be on the ground round the buildings, once every direction has been run and the study has its wind climate: how much of the ground is in each class of the standard, how much is dangerous, the windiest places, the open land without the buildings to compare with, and what it is like at the places you name (at).",
+            results,
+        ),
+    ]
+}
+
+/// A field that is left out, given back (null) or given.
+fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Set {
+    /// The directions the wind is run from, evenly spread from north, 4 to 36. 12 is the default; 16 and 36 are usual
+    /// too. Each is a run of its own.
+    pub directions: Option<usize>,
+    /// `nen8100` (the Dutch standard; the default), `lawson` or `lawson_lddc` (its London Docklands form).
+    pub standard: Option<WindStandard>,
+    /// Height above the ground the wind is judged at, m. null: the standard's own, 1.75 m for NEN 8100 and 1.5 m for
+    /// Lawson.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<f64>")]
+    pub height: Option<Option<f64>>,
+    /// The bearing the model's y axis points to, degrees clockwise from north. null: north, or as buildings imported
+    /// from a map are turned (geometry.import_buildings, wind_from).
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<f64>")]
+    pub y_axis: Option<Option<f64>>,
+    /// The ground the map is of, `[x_min, y_min, x_max, y_max]` in metres. null: round the buildings, as far to each
+    /// side as the tallest is high.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<[f64; 4]>")]
+    pub area: Option<Option<[f64; 4]>>,
+    /// Metres from one point of the map to the next. null: a round number that gives up to 150 along its longer side.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<f64>")]
+    pub spacing: Option<Option<f64>>,
+    /// The wind of the place as a table: `{"place": "Bergen, Florida", "sectors": [{"from": 0, "percent": 6.1, "scale":
+    /// 3.9, "shape": 1.8}, …]}`, `from` the bearing the wind comes from, `percent` of the time, and the Weibull
+    /// distribution of its speed (m/s) at `height` (10 m) over land with the `roughness_length` of the weather station
+    /// (0.03 m). wind_comfort.climate makes it from measured hours. null takes it away.
+    #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<WindClimate>")]
+    pub climate: Option<Option<WindClimate>>,
+    /// true takes the study out of the case.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// The study's settings with the changes of `p`.
+fn changed(old: Option<&WindComfort>, p: Set) -> WindComfort {
+    let mut w = old.cloned().unwrap_or_default();
+    w.directions = p.directions.unwrap_or(w.directions);
+    w.standard = p.standard.unwrap_or(w.standard);
+    w.height = p.height.unwrap_or(w.height);
+    w.y_axis = p.y_axis.unwrap_or(w.y_axis);
+    w.area = p.area.unwrap_or(w.area);
+    w.spacing = p.spacing.unwrap_or(w.spacing);
+    if let Some(c) = p.climate {
+        w.climate = c;
+    }
+    w
+}
+
+fn busy(s: &Session) -> Result<(), ApiError> {
+    if s.wind_comfort.as_ref().is_some_and(StudyHandle::running) {
+        return Err(state("the wind comfort study is running; wait for it or stop it first (wind_comfort.stop)"));
+    }
+    Ok(())
+}
+
+fn set(s: &mut Session, p: Set) -> Result<Output, ApiError> {
+    if p.remove {
+        busy(s)?;
+        let had = s.case.wind_comfort.take().is_some();
+        return Ok(json!({"removed": had}).into());
+    }
+    let w = changed(s.case.wind_comfort.as_ref(), p);
+    if let Some(e) = w.problem() {
+        return Err(bad(e));
+    }
+    // parts can be turned, a file read straight into the tunnel cannot
+    crate::commands::keep_stl_part(s)?;
+    s.case.wind_comfort = Some(w);
+    let mut r = json!({"settings": settings(s)});
+    // what stands in the way of a run is no reason to refuse the settings
+    match Known::of(&s.case, &s.output_dir()) {
+        Ok(k) => r["plan"] = summary(&k),
+        Err(e) => r["not_ready"] = json!(e),
+    }
+    Ok(r.into())
+}
+
+/// The settings as the commands give them: the climate in short.
+fn settings(s: &Session) -> Value {
+    let Some(w) = &s.case.wind_comfort else { return Value::Null };
+    let mut v = serde_json::to_value(w).unwrap_or_default();
+    v["height"] = json!(w.height());
+    if let Some(c) = &w.climate {
+        v["climate"] = climate_json(c);
+    }
+    v
+}
+
+fn climate_json(c: &WindClimate) -> Value {
+    json!({"place": c.place, "height_m": c.height, "roughness_length_m": c.roughness_length, "mean_ms": tidy(c.mean(), 2), "calm_percent": tidy(c.calm, 1), "sectors": c.sectors})
+}
+
+/// `v` with at most `decimals` decimals.
+fn tidy(v: f64, decimals: i32) -> f64 {
+    let k = 10f64.powi(decimals);
+    (v * k).round() / k
+}
+
+/// A study's plan in short, with what has been run.
+fn summary(k: &Known) -> Value {
+    let p = &k.plan;
+    let missing: Vec<f64> = k.missing().iter().map(|i| p.bearings[*i]).collect();
+    json!({
+        "directions": p.bearings,
+        "to_run": missing,
+        "y_axis_bearing": p.y_axis,
+        "wind_ms": p.speed,
+        "wind_height_m": p.wind.reference_height,
+        "roughness_length_m": p.wind.roughness_length,
+        "ground_m": p.ground,
+        "map": {"first": p.map.first, "spacing": p.map.spacing, "count": p.map.count, "points": p.map.len(), "in_buildings": p.inside[0].iter().filter(|i| **i).count()},
+    })
+}
+
+/// The study of the session's case, or why there is none.
+fn known(s: &Session) -> Result<Known, ApiError> {
+    Known::of(&s.case, &s.output_dir()).map_err(state)
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClimateFile {
+    /// The file of measured hours (CSV, any of the usual separators, a decimal comma or point). A relative path is
+    /// taken from the case file's folder.
+    pub path: PathBuf,
+    /// The name of the place or the weather station. Default: the file's name.
+    pub place: Option<String>,
+    /// The column with the wind speed. Left out: found by its name.
+    pub speed: Option<String>,
+    /// The column with the direction the wind comes from, degrees. Left out: found by its name.
+    pub direction: Option<String>,
+    /// How many sectors to sort the hours into, 4 to 36. Default: the study's directions.
+    pub sectors: Option<usize>,
+    /// The height the wind is measured at, m. Default 10.
+    pub height: Option<f64>,
+    /// The roughness length of the land round the weather station, m. Default 0.03, the open land a station should
+    /// stand in.
+    pub roughness_length: Option<f64>,
+}
+
+fn climate(s: &mut Session, p: ClimateFile) -> Result<Output, ApiError> {
+    let path = resolve(s, &p.path);
+    let bytes = std::fs::read(&path).map_err(|e| bad(format!("{}: {e} (a relative path is taken from the case file's folder)", path.display())))?;
+    let columns = match (&p.speed, &p.direction) {
+        (Some(a), Some(b)) => Some((a.as_str(), b.as_str())),
+        (None, None) => None,
+        _ => return Err(bad("give both columns, speed and direction, or neither")),
+    };
+    let read = read_hours(&String::from_utf8_lossy(&bytes), columns).map_err(|e| bad(format!("{}: {e}", path.display())))?;
+    let mut w = s.case.wind_comfort.clone().unwrap_or_default();
+    let place = p.place.unwrap_or_else(|| path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let sectors = p.sectors.unwrap_or(w.directions);
+    if !WindComfort::DIRECTIONS.contains(&sectors) {
+        return Err(bad("sectors must be 4 to 36"));
+    }
+    let mut c = WindClimate::from_hours(place, &read.hours, sectors).map_err(|e| bad(format!("{}: {e}", path.display())))?;
+    c.height = p.height.unwrap_or(c.height);
+    c.roughness_length = p.roughness_length.unwrap_or(c.roughness_length);
+    if let Some(e) = c.problem() {
+        return Err(bad(e));
+    }
+    let r = json!({"climate": climate_json(&c), "hours": read.hours.len(), "years": tidy(read.hours.len() as f64 / 8766.0, 1), "left_out": read.left_out, "columns": {"speed": read.speed_column, "direction": read.direction_column}});
+    w.climate = Some(c);
+    s.case.wind_comfort = Some(w);
+    Ok(r.into())
+}
+
+/// What the wind from one of the directions takes to run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outlook {
+    /// The bearing the wind comes from.
+    pub from: f64,
+    /// How far the case is turned for it, degrees.
+    pub turned: f64,
+    pub done: bool,
+    /// The cells of its mesh, when they can be told.
+    pub cells: Option<usize>,
+    /// Bytes.
+    pub memory: u64,
+    /// Seconds at most.
+    pub seconds: Option<f64>,
+    /// Why it cannot run.
+    pub errors: Vec<String>,
+}
+
+/// What each direction of the study `k` takes: each has a domain, and so a mesh, of its own.
+pub fn outlook(k: &Known) -> Vec<Outlook> {
+    use rayon::prelude::*;
+    let triangles = k.plan.surface.len();
+    let each = |(i, from): (usize, &f64)| {
+        let (lo, hi) = k.plan.bounds(*from);
+        let mut one = Session::default();
+        one.case = k.plan.case(*from);
+        one.part = Some(Part { path: PathBuf::new(), triangles, size: [0, 1, 2].map(|a| hi[a] - lo[a]) });
+        let e = one.estimate().map(|e| (e.cells, e.memory, e.seconds)).or_else(|| {
+            let mesh = crate::mesh::status(&one.case, None, Some((lo, hi)), &one.case.solver.mesh).ok();
+            one.fv_estimate(mesh.as_ref()).map(|e| (e.cells, e.memory, e.seconds))
+        });
+        Outlook {
+            from: *from,
+            turned: fluidcraft::wind_comfort::turn(*from, k.plan.y_axis),
+            done: k.measured[i].is_some(),
+            cells: e.map(|e| e.0),
+            memory: e.map_or(0, |e| e.1),
+            seconds: e.and_then(|e| e.2),
+            errors: one.case.check().into_iter().filter(|i| i.error).map(|i| i.message).collect(),
+        }
+    };
+    k.plan.bearings.par_iter().enumerate().map(each).collect()
+}
+
+/// How long the directions that are left take at most, s; None when one of them cannot be told.
+pub fn time_left(directions: &[Outlook]) -> Option<f64> {
+    directions.iter().filter(|d| !d.done).map(|d| d.seconds).sum()
+}
+
+fn plan(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
+    let k = known(s)?;
+    let directions = outlook(&k);
+    let each = |d: &Outlook| {
+        let mut v = json!({"from": d.from, "turned": tidy(d.turned, 3), "done": d.done});
+        if let Some(n) = d.cells {
+            v["cells"] = json!(n);
+            v["memory_gb"] = json!(tidy(d.memory as f64 / 1e9, 2));
+        }
+        if let Some(t) = d.seconds {
+            v["seconds_at_most"] = json!(t.round());
+        }
+        if !d.errors.is_empty() {
+            v["errors"] = json!(d.errors);
+        }
+        v
+    };
+    let ready = directions.iter().all(|d| d.errors.is_empty());
+    let mut r = json!({"settings": settings(s), "plan": summary(&k), "directions": directions.iter().map(each).collect::<Vec<_>>(), "ready": ready});
+    if let Some(t) = time_left(&directions).filter(|t| *t > 0.0) {
+        r["time_at_most"] = json!(fluidcraft::preflight::duration(t));
+    }
+    r["next"] = json!(match (k.missing().is_empty(), s.case.wind_comfort.as_ref().is_some_and(|w| w.climate.is_some())) {
+        (false, _) => "wind_comfort.start runs the directions that are left",
+        (true, true) => "wind_comfort.results says what it is like on the ground, wind_comfort.report draws the maps",
+        (true, false) => "every direction has been run: give the study the wind of the place (wind_comfort.climate)",
+    });
+    Ok(r.into())
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Start {
+    /// Run these directions only (bearings of the plan, degrees). Default: all that have not been run.
+    pub from: Option<Vec<f64>>,
+    /// Run also what has been run already.
+    #[serde(default)]
+    pub again: bool,
+}
+
+fn start(s: &mut Session, p: Start) -> Result<Output, ApiError> {
+    busy(s)?;
+    if s.running() {
+        return Err(state("a run is going; stop it first (run.stop)"));
+    }
+    if s.study.as_ref().is_some_and(|x| x.running()) {
+        return Err(state("a parameter study is running; wait for it or stop it (study.stop)"));
+    }
+    if let Some(m) = s.missing_for_run() {
+        return Err(state(m));
+    }
+    if let Some(i) = s.case.check().into_iter().find(|i| i.error) {
+        return Err(state(i.message));
+    }
+    let k = known(s)?;
+    let bearings = &k.plan.bearings;
+    let mut todo: Vec<usize> = match &p.from {
+        None => (0..bearings.len()).collect(),
+        Some(want) => want
+            .iter()
+            .map(|b| {
+                let i = bearings.iter().position(|x| (x - b).abs() < 0.05);
+                i.ok_or_else(|| bad(format!("the wind from {b}° is not one of the study's directions: {}", bearings.iter().map(|b| format!("{b}")).collect::<Vec<_>>().join(", "))))
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    if !p.again {
+        todo.retain(|i| k.measured[*i].is_none());
+    }
+    if todo.is_empty() {
+        return Ok(json!({"started": false, "note": "every direction has been run for the case as it stands (again: true runs them once more)"}).into());
+    }
+    let r = json!({"started": true, "directions": todo.iter().map(|i| bearings[*i]).collect::<Vec<_>>(), "kept_in": folder(&s.output_dir()), "next": "call wind_comfort.status (with wait_s to wait) until state is finished"});
+    s.wind_comfort = Some(StudyHandle::start(&k, todo, &s.output_dir(), Some(s.notifier())));
+    Ok(r.into())
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    /// Wait up to this many seconds (at most 300) for the next direction to end.
+    pub wait_s: Option<f64>,
+}
+
+fn status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
+    if let (Some(h), Some(w)) = (&s.wind_comfort, p.wait_s) {
+        h.wait_change(Duration::from_secs_f64(if w.is_finite() { w.clamp(0.0, 300.0) } else { 0.0 }));
+    }
+    let k = known(s)?;
+    let mut r = json!({"state": "not started", "plan": summary(&k)});
+    if let Some(h) = &s.wind_comfort {
+        h.progress(|p| {
+            r["state"] = json!(p.state);
+            r["elapsed_s"] = json!(tidy(p.elapsed_s, 1));
+            if let Some(from) = p.current() {
+                r["running"] = json!({"from": from, "step": p.step.0, "of_at_most": p.step.1});
+            }
+            if let Some(t) = p.seconds_left() {
+                r["time_left"] = json!(fluidcraft::preflight::duration(t));
+            }
+            let failed: Vec<Value> = p.todo.iter().zip(&p.ended).filter_map(|(b, e)| e.as_ref().map(|e| json!({"from": b, "error": e}))).collect();
+            if !failed.is_empty() {
+                r["failed"] = json!(failed);
+            }
+        });
+    }
+    r["done"] = json!(k.measured.iter().flatten().map(|m| measured_json(m)).collect::<Vec<_>>());
+    Ok(r.into())
+}
+
+/// A direction that has been run, without its points.
+fn measured_json(m: &Measured) -> Value {
+    json!({"from": m.from, "ended": m.ended, "drift_percent": m.drift.map(|d| tidy(100.0 * d, 2)), "samples": m.samples, "seconds": m.seconds.round()})
+}
+
+fn stop(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
+    let h = s.wind_comfort.as_ref().ok_or_else(|| state("no wind comfort study is running (wind_comfort.start)"))?;
+    h.stop();
+    for _ in 0..120 {
+        if !h.running() {
+            break;
+        }
+        h.wait_change(Duration::from_millis(500));
+    }
+    Ok(json!({"state": h.progress(|p| p.state)}).into())
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Results {
+    /// Places to tell about, `[[x, y], …]` in metres in the axes of the case as it stands: the nearest point of the map.
+    #[serde(default)]
+    pub at: Vec<[f64; 2]>,
+}
+
+/// How the ground of a map is divided over the classes of a standard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shares {
+    /// Points in the open that have an answer.
+    pub points: usize,
+    /// For each class the share of them in it, 0 to 1.
+    pub classes: Vec<f64>,
+    /// For each danger limit the share of them past it (and not past the next).
+    pub dangers: Vec<f64>,
+}
+
+/// How the points of `judged` are divided over the classes of `standard`.
+pub fn shares(standard: WindStandard, judged: &[Option<PointWind>]) -> Shares {
+    let known: Vec<&PointWind> = judged.iter().flatten().collect();
+    let of = |f: &dyn Fn(&PointWind) -> bool| known.iter().filter(|p| f(p)).count() as f64 / known.len().max(1) as f64;
+    Shares {
+        points: known.len(),
+        classes: (0..standard.classes().len()).map(|i| of(&|p| p.class == i)).collect(),
+        dangers: (0..standard.dangers().len()).map(|i| of(&|p| p.danger == Some(i))).collect(),
+    }
+}
+
+/// The windiest points of a map, the worst first, each at least `apart` metres from those before it.
+pub fn windiest(plan: &WindPlan, judged: &[Option<PointWind>], most: usize, apart: f64) -> Vec<usize> {
+    let mut order: Vec<(usize, f64)> = judged.iter().enumerate().filter_map(|(i, p)| p.map(|p| (i, p.strong))).collect();
+    order.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut found: Vec<usize> = vec![];
+    for (i, _) in order {
+        let p = plan.map.point(i);
+        if found.iter().map(|j| plan.map.point(*j)).all(|q| (p[0] - q[0]).hypot(p[1] - q[1]) >= apart) {
+            found.push(i);
+            if found.len() == most {
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// What it is like at a point, as the commands give it.
+fn point_json(standard: WindStandard, p: &PointWind) -> Value {
+    let c = &standard.classes()[p.class];
+    let mut v = json!({
+        "class": c.name,
+        "good_for": c.good_for,
+        "percent_over": {"speed_ms": standard.classes()[0].speed, "percent": tidy(p.percent, 2)},
+        "speed_passed_5_percent_ms": tidy(p.strong, 2),
+        "mean_ms": tidy(p.mean, 2),
+    });
+    if let Some(d) = p.danger {
+        v["danger"] = json!(standard.dangers()[d].what);
+    }
+    v
+}
+
+/// The distance between two of the windiest places a study names, m, at least.
+fn apart(plan: &WindPlan) -> f64 {
+    (4.0 * plan.map.spacing).max(5.0)
+}
+
+fn results(s: &mut Session, p: Results) -> Result<Output, ApiError> {
+    let k = known(s)?;
+    let w = s.case.wind_comfort.clone().unwrap_or_default();
+    let judged = k.judged(&w).map_err(state)?;
+    let winds = k.shares().map_err(state)?;
+    let sh = shares(w.standard, &judged);
+    let classes: Vec<Value> = w.standard.classes().iter().zip(&sh.classes).map(|(c, v)| json!({"class": c.name, "good_for": c.good_for, "percent_of_ground": tidy(100.0 * v, 1)})).collect();
+    let dangers: Vec<Value> = w.standard.dangers().iter().zip(&sh.dangers).map(|(c, v)| json!({"danger": c.what, "percent_of_ground": tidy(100.0 * v, 2)})).collect();
+    let place = |i: usize| {
+        let [x, y] = k.plan.map.point(i);
+        let mut v = judged[i].as_ref().map_or(json!({"class": null}), |p| point_json(w.standard, p));
+        if let Some(from) = k.plan.mostly_from(&w, &winds, i) {
+            v["hard_wind_mostly_from"] = json!(from);
+        }
+        (v["x"], v["y"]) = (json!(tidy(x, 3)), json!(tidy(y, 3)));
+        v
+    };
+    let level = k.plan.level(&w).map_err(state)?;
+    let mut at = vec![];
+    for [x, y] in p.at {
+        let i = k.plan.map.nearest(x, y).ok_or_else(|| bad(format!("({x}, {y}) is outside the map (wind_comfort.set area)")))?;
+        let mut v = place(i);
+        if k.plan.inside[level][i] {
+            v["note"] = json!("in a building");
+        }
+        v["wind_by_direction"] = json!(k.measured.iter().flatten().map(|m| json!({"from": m.from, "share_of_inlet_wind": m.share[level][i]})).collect::<Vec<_>>());
+        at.push(v);
+    }
+    let mut r = json!({
+        "standard": w.standard.label(),
+        "height_m": w.height(),
+        "climate": w.climate.as_ref().map(climate_json),
+        "classes": classes,
+        "dangers": dangers,
+        "windiest": windiest(&k.plan, &judged, 5, apart(&k.plan)).into_iter().map(place).collect::<Vec<_>>(),
+        "open_land": k.plan.open_land(&w).map(|p| point_json(w.standard, &p)),
+        "directions": k.measured.iter().flatten().map(|m| measured_json(m)).collect::<Vec<_>>(),
+        "note": "Mean wind: gusts are not in it. The ground is flat, and the wind of each direction is run once and scaled.",
+    });
+    if !at.is_empty() {
+        r["at"] = json!(at);
+    }
+    Ok(r.into())
+}
+
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    /// Where to write the page; `<output folder>/wind_comfort.html` by default.
+    pub path: Option<PathBuf>,
+    /// `en` (default) or `nb`.
+    pub lang: Option<Lang>,
+    /// The page's title; by default the case's name.
+    pub title: Option<String>,
+}
+
+/// The page of the study `k` of `case`, by its settings as they stand. Err when a direction has not been run or the
+/// wind of the place is not known.
+pub fn page(case: &Case, k: &Known, lang: Lang, title: String) -> Result<String, String> {
+    let w = case.wind_comfort.clone().unwrap_or_default();
+    let (points, winds, level) = (k.judged(&w)?, k.shares()?, k.plan.level(&w)?);
+    let open = k.plan.wind.speed(1.0, k.plan.ground + w.height()) as f32;
+    let mut notes = vec![];
+    if matches!(case.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }) {
+        notes.push(match lang {
+            Lang::Nb => "Lattice Boltzmann-løseren lar ikke bakken bremse vinden, så den gir et raskt overslag. Kjør studien med volummetoden (finite volume) før du avgjør noe etter den.".to_string(),
+            Lang::En => "The lattice Boltzmann solver lets the ground take no speed off the wind, so this is a quick estimate. Run the study with the finite-volume solver before you decide anything by it.".to_string(),
+        });
+    }
+    let r = WindComfortReport {
+        title,
+        lang,
+        solver: case.solver.method.describe(),
+        notes,
+        standard: w.standard,
+        height: w.height(),
+        climate: w.climate.clone().ok_or("the study has no wind climate of the place (wind_comfort.climate)")?,
+        wind: k.plan.wind,
+        speed: k.plan.speed,
+        y_axis: k.plan.y_axis,
+        map: k.plan.map,
+        buildings: k.plan.buildings(level),
+        windiest: windiest(&k.plan, &points, 5, apart(&k.plan)).into_iter().map(|i| WindyPlace { point: i, from: k.plan.mostly_from(&w, &winds, i) }).collect(),
+        open_land: k.plan.open_land(&w),
+        directions: k
+            .measured
+            .iter()
+            .flatten()
+            .map(|m| FromDirection { from: m.from, share: m.share[level].iter().map(|v| v.map(|v| v / open)).collect(), drift: m.drift, samples: m.samples })
+            .collect(),
+        points,
+        stamp: fluidcraft_report::Stamp::new(env!("CARGO_PKG_VERSION"), &case.to_toml().unwrap_or_default(), None),
+    };
+    Ok(fluidcraft_report::wind_comfort::render(&r))
+}
+
+fn report(s: &mut Session, p: Report) -> Result<Output, ApiError> {
+    let k = known(s)?;
+    let lang = p.lang.unwrap_or_default();
+    let title = p.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| {
+        let what = if lang == Lang::Nb { "Vindkomfort" } else { "Wind comfort" };
+        match s.case_path.as_ref().and_then(|f| f.file_name()).map(|f| f.to_string_lossy()) {
+            Some(f) => format!("{what}: {}", f.split('.').next().unwrap_or(&f)),
+            None => what.into(),
+        }
+    });
+    let html = page(&s.case, &k, lang, title).map_err(state)?;
+    let path = resolve(s, &p.path.unwrap_or_else(|| s.case.tunnel.out.join("wind_comfort.html")));
+    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d).map_err(|e| io(format!("{}: {e}", d.display())))?;
+    }
+    std::fs::write(&path, html).map_err(|e| io(format!("{}: {e}", path.display())))?;
+    Ok(json!({"wrote": path}).into())
+}

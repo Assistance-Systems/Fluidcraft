@@ -122,6 +122,7 @@ pub fn template_list() -> Vec<(&'static str, &'static str)> {
     vec![
         ("wind_tunnel", "A part in a wind or water tunnel: forces, drag and lift at a steady speed. Inputs: part file, unit, speed, fluid."),
         ("internal_flow", "The flow through a pipe, a duct, a valve or a tank, and the pressure drop it takes. Inputs: part file, unit, speed at the inlet, fluid."),
+        ("wind_comfort", "The wind round buildings, and how often it blows too hard for people on foot there (NEN 8100, Lawson). Inputs: the buildings (a map file or a model), the land round them, the wind of the place."),
         (
             "free_fall_lifeboat",
             "A free-fall lifeboat dropped from its rail into calm water: free surface, gravity and a body free to move. Inputs: hull file, mass, CG, inertia, drop height, rail exit speed and angle.",
@@ -140,7 +141,50 @@ pub enum TemplateInputs {
     /// The flow inside a part: a pipe, a duct, a valve or a tank. Every opening of the part gets a
     /// lid; the first from low to high x is the inlet, the others are outlets.
     InternalFlow(InternalFlow),
+    /// The wind round buildings, and how often it blows too hard for people on foot there. The
+    /// tunnel is made ready for them, and the wind is run from every direction.
+    WindComfort(WindRoundBuildings),
     FreeFallLifeboat(Lifeboat),
+}
+
+/// The inputs of the template for the wind comfort round buildings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WindRoundBuildings {
+    /// The buildings at full size: a map file (an OpenStreetMap reply from the Overpass API with
+    /// `out geom`, or GeoJSON), or a model of them, an STL, 3MF or STEP file with z up and y to
+    /// the north.
+    pub buildings: std::path::PathBuf,
+    /// Factor from an STL file's units to metres (metres when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// The land round them, which the wind comes in over: `sea`, `open`, `farmland`, `suburb`
+    /// (when left out) or `city`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<fluidcraft_case::wind::Land>,
+    /// How fine the cells are where people walk, and how long each direction runs: `draft` (a first
+    /// look, when left out), `standard` or `final`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<crate::preflight::Level>,
+    /// The wind of the place: a CSV file of measured hours with the wind's speed and the direction
+    /// it comes from, as seklima.met.no, KNMI and Open-Meteo give them. Read it later
+    /// (`wind_comfort.climate`) when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<std::path::PathBuf>,
+}
+
+impl WindRoundBuildings {
+    /// Whether the buildings are a map's, and not a model.
+    pub fn from_a_map(&self) -> bool {
+        crate::buildings::is_map(&self.buildings)
+    }
+
+    /// The buildings as a part on the ground of a tunnel: what the case is until the tunnel is made
+    /// ready for them. Those of a map come in after.
+    pub fn tunnel(&self) -> WindTunnel {
+        let model = !self.from_a_map();
+        WindTunnel { part: model.then(|| self.buildings.clone()), scale: model.then(|| self.scale.unwrap_or(1.0)), speed: None, fluid: None, ground: Some(true) }
+    }
 }
 
 /// The inputs of the template for the flow inside a part.
@@ -1436,6 +1480,7 @@ impl Case {
     pub fn from_template(t: &TemplateInputs) -> Case {
         match t {
             TemplateInputs::InternalFlow(i) => Case::from_template(&TemplateInputs::WindTunnel(i.tunnel())),
+            TemplateInputs::WindComfort(w) => Case::from_template(&TemplateInputs::WindTunnel(w.tunnel())),
             TemplateInputs::WindTunnel(w) => {
                 let mut o = TunnelOpts::default();
                 if let Some(p) = &w.part {

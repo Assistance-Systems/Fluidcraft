@@ -2636,6 +2636,8 @@ pub struct Case {
     pub views: ObjectList<fluidcraft_case::scene::NamedView>,
     /// The parameter study over part values (`[study]`), empty when there is none.
     pub study: crate::study::Study,
+    /// The study of the wind comfort round the case's buildings (`[wind_comfort]`), None when there is none.
+    pub wind_comfort: Option<fluidcraft_case::wind_comfort::WindComfort>,
     /// What is simulated, in solver-neutral terms (`[setup]`): parts, physics, regions with
     /// boundaries, bodies. Objects the wind-tunnel template made follow `tunnel` (see
     /// [`Case::sync_setup`]).
@@ -2770,6 +2772,7 @@ impl Case {
             derived_parts: ObjectList::default(),
             views: ObjectList::default(),
             study: Default::default(),
+            wind_comfort: None,
             setup: Case::wind_tunnel_setup(&o),
             template_inputs: crate::model::template_inputs(&o),
             inlet_synced: crate::model::Memo(Some(o.speed)),
@@ -4528,6 +4531,7 @@ impl Case {
         if let Some(v) = f.study {
             c.study = v;
         }
+        c.wind_comfort = f.wind_comfort;
         if let Some(v) = f.setup {
             c.setup = v;
             // an inlet's profile file is written beside the case file: made absolute here, as the
@@ -4745,6 +4749,7 @@ impl Case {
             derived_parts: (!self.derived_parts.is_empty()).then(|| self.derived_parts.clone()),
             views: (!self.views.is_empty()).then(|| self.views.clone()),
             study: (!self.study.is_empty()).then(|| self.study.clone()),
+            wind_comfort: self.wind_comfort.clone(),
             tables: self.tables.clone(),
             setup: Some(me.setup),
             accepted: self.accepted.clone(),
@@ -5289,6 +5294,8 @@ struct CaseFile {
     views: Option<ObjectList<fluidcraft_case::scene::NamedView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     study: Option<crate::study::Study>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wind_comfort: Option<fluidcraft_case::wind_comfort::WindComfort>,
     /// Tables (`[[tables]]`): a file table's rows are in its file under `tables/` next to the case
     /// file; an extracted table keeps how it is made, and its rows are read from a run's fields.
     #[serde(default, skip_serializing_if = "ObjectList::is_empty")]

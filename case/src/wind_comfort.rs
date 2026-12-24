@@ -63,6 +63,16 @@ impl WindSector {
         }
     }
 
+    /// How much of all the time the wind comes from here and is above `speed` (m/s) at a point where it is `there` of
+    /// the wind at the weather station, %.
+    fn percent_above(&self, speed: f64, there: f64) -> f64 {
+        if self.percent > 0.0 && there > 0.0 {
+            self.percent * self.above(speed / there)
+        } else {
+            0.0
+        }
+    }
+
     /// The mean speed of this direction, m/s.
     pub fn mean(&self) -> f64 {
         self.scale * gamma(1.0 + 1.0 / self.shape)
@@ -156,20 +166,13 @@ impl WindClimate {
     /// The share of the time the wind is above `speed` (m/s) at a point where it is `share(bearing)` of the wind
     /// at the weather station when it comes from `bearing`.
     pub fn above(&self, speed: f64, share: impl Fn(f64) -> f64) -> f64 {
-        let hours: f64 = self
-            .sectors
-            .iter()
-            .filter(|s| s.percent > 0.0)
-            .map(|s| {
-                let there = share(s.from);
-                if there > 0.0 {
-                    s.percent * s.above(speed / there)
-                } else {
-                    0.0
-                }
-            })
-            .sum();
-        hours / self.total()
+        self.sectors.iter().map(|s| s.percent_above(speed, share(s.from))).sum::<f64>() / self.total()
+    }
+
+    /// The bearing most of the time above `speed` (m/s) comes from at such a point; None when the wind never passes it.
+    pub fn mostly_from(&self, speed: f64, share: impl Fn(f64) -> f64) -> Option<f64> {
+        let parts = self.sectors.iter().map(|s| (s.from, s.percent_above(speed, share(s.from))));
+        parts.filter(|(_, p)| *p > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|(from, _)| from)
     }
 }
 
@@ -257,6 +260,14 @@ impl WindStandard {
         }
     }
 
+    /// The height above the ground the wind is judged at, m.
+    pub fn height(self) -> f64 {
+        match self {
+            WindStandard::Nen8100 => 1.75,
+            WindStandard::Lawson | WindStandard::LawsonLddc => 1.5,
+        }
+    }
+
     /// Its classes, the calmest first. A place is in the first one whose words hold.
     pub fn classes(self) -> &'static [WindClass] {
         match self {
@@ -322,6 +333,172 @@ impl WindStandard {
     pub fn danger_of(self, above: impl Fn(f64) -> f64) -> Option<usize> {
         self.dangers().iter().rposition(|d| above(d.speed) >= d.share)
     }
+}
+
+// ---------------------------------------------------------------- the study
+
+/// A study of the wind comfort round the buildings of a case (`[wind_comfort]` in the case file): the flow is run
+/// for the wind from each direction, and the wind climate of the place and a standard say what it is like to be
+/// there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WindComfort {
+    /// The directions the wind is run from, evenly spread from north.
+    pub directions: usize,
+    /// The standard whose classes and danger limits hold.
+    pub standard: WindStandard,
+    /// Height above the ground the wind is measured at, m. None: the standard's own ([`WindStandard::height`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// The bearing the model's y axis points to, degrees clockwise from north. None: north, or as imported
+    /// buildings are turned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y_axis: Option<f64>,
+    /// The ground the map is of, m: `[x_min, y_min, x_max, y_max]`. None: round the buildings, once the height
+    /// of the tallest to each side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<[f64; 4]>,
+    /// Metres from one point of the map to the next. None: a round number that gives about 150 along its longer side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spacing: Option<f64>,
+    /// The wind of the place. The directions run without it; the classes need it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub climate: Option<WindClimate>,
+}
+
+impl Default for WindComfort {
+    fn default() -> Self {
+        WindComfort { directions: 12, standard: WindStandard::default(), height: None, y_axis: None, area: None, spacing: None, climate: None }
+    }
+}
+
+/// What the wind is like at a point, by a standard.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct PointWind {
+    /// Its number in [`WindStandard::classes`].
+    pub class: usize,
+    /// Its number in [`WindStandard::dangers`]; None where the wind is not dangerous.
+    pub danger: Option<usize>,
+    /// How much of the time the wind is above the speed of the standard's first class, %.
+    pub percent: f64,
+    /// The speed the wind passes 5 % of the time, m/s.
+    pub strong: f64,
+    /// The mean speed over the years, m/s.
+    pub mean: f64,
+}
+
+impl WindComfort {
+    /// The fewest and the most directions.
+    pub const DIRECTIONS: std::ops::RangeInclusive<usize> = 4..=36;
+
+    /// What is wrong with it, in words; None when it can be used.
+    pub fn problem(&self) -> Option<String> {
+        if !Self::DIRECTIONS.contains(&self.directions) {
+            return Some(format!("the wind must come from {} to {} directions (12, 16 and 36 are usual)", Self::DIRECTIONS.start(), Self::DIRECTIONS.end()));
+        }
+        if self.height.is_some_and(|h| !(h > 0.0 && h <= 100.0)) {
+            return Some("the height the wind is measured at must be above the ground, at most 100 m (people: 1.5 to 1.75 m)".into());
+        }
+        if self.y_axis.is_some_and(|b| !b.is_finite()) {
+            return Some("the bearing of the y axis must be a number of degrees".into());
+        }
+        if self.area.is_some_and(|[x0, y0, x1, y1]| ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) || x1 <= x0 || y1 <= y0) {
+            return Some("the area must be [x_min, y_min, x_max, y_max] in metres, with the largest last".into());
+        }
+        if self.spacing.is_some_and(|s| !(s > 0.0 && s.is_finite())) {
+            return Some("the distance between the points of the map must be above 0 m".into());
+        }
+        self.climate.as_ref().and_then(|c| c.problem())
+    }
+
+    /// Height above the ground the wind is measured at, m.
+    pub fn height(&self) -> f64 {
+        self.height.unwrap_or(self.standard.height())
+    }
+}
+
+impl WindClimate {
+    /// What the wind is like, by `standard`, at a point where it is `share(bearing)` of the wind at the weather station
+    /// when it comes from `bearing`.
+    pub fn judge(&self, standard: WindStandard, share: impl Fn(f64) -> f64) -> PointWind {
+        let above = |speed: f64| self.above(speed, &share);
+        // the speed passed 5 % of the time: between none and one that is never passed
+        let most = self.sectors.iter().map(|s| share(s.from) * s.scale * 40f64.powf(1.0 / s.shape)).filter(|v| v.is_finite()).fold(0.0, f64::max);
+        let (mut lo, mut hi) = (0.0, most);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if above(mid) > 0.05 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let mean = self.sectors.iter().filter(|s| s.percent > 0.0).map(|s| s.percent * share(s.from) * s.mean()).sum::<f64>() / self.total();
+        PointWind { class: standard.class_of(above), danger: standard.danger_of(above), percent: 100.0 * above(standard.classes()[0].speed), strong: hi, mean }
+    }
+}
+
+// ---------------------------------------------------------------- the map
+
+/// The most points a map may have.
+pub const MOST_POINTS: usize = 100_000;
+
+/// The places on the ground a study measures the wind over: a grid in the axes the case has when it is not turned.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroundMap {
+    /// The place of the first point, m.
+    pub first: [f64; 2],
+    /// Metres from one point to the next.
+    pub spacing: f64,
+    /// Points along x and along y.
+    pub count: [usize; 2],
+}
+
+impl GroundMap {
+    /// The points every `spacing` m within `area` (`[x_min, y_min, x_max, y_max]`), at whole numbers of spacings
+    /// from the origin.
+    pub fn over(area: [f64; 4], spacing: f64) -> Result<GroundMap, String> {
+        // (a side that is a whole number of spacings keeps its last point)
+        let first = [0, 1].map(|a| (area[a] / spacing - 1e-6).ceil());
+        let steps = [0, 1].map(|a| (area[a + 2] / spacing + 1e-6).floor() - first[a]);
+        if steps[0] < 1.0 || steps[1] < 1.0 {
+            return Err(format!("the map has no room for points {spacing} m apart: make the area larger or the points closer"));
+        }
+        let n = (steps[0] + 1.0) * (steps[1] + 1.0);
+        if n > MOST_POINTS as f64 {
+            let wide = spacing * (n / MOST_POINTS as f64).sqrt();
+            return Err(format!("the map would have {n:.0} points {spacing} m apart, and {MOST_POINTS} is the most: put them {} m apart, or make the area smaller", round_up(wide)));
+        }
+        Ok(GroundMap { first: first.map(|i| i * spacing), spacing, count: steps.map(|s| s as usize + 1) })
+    }
+
+    pub fn len(&self) -> usize {
+        self.count[0] * self.count[1]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The place of point `i`, m: along x first, then along y.
+    pub fn point(&self, i: usize) -> [f64; 2] {
+        let (x, y) = (i % self.count[0], i / self.count[0]);
+        [self.first[0] + x as f64 * self.spacing, self.first[1] + y as f64 * self.spacing]
+    }
+
+    /// The point nearest (`x`, `y`), when the map reaches there.
+    pub fn nearest(&self, x: f64, y: f64) -> Option<usize> {
+        let i = [(x - self.first[0]) / self.spacing, (y - self.first[1]) / self.spacing].map(f64::round);
+        let on = |a: usize| i[a] >= 0.0 && i[a] < self.count[a] as f64;
+        (on(0) && on(1)).then(|| i[1] as usize * self.count[0] + i[0] as usize)
+    }
+}
+
+/// The next round number from `v` up: 1, 2, 2.5 or 5 times a power of ten.
+pub fn round_up(v: f64) -> f64 {
+    let ten = 10f64.powf(v.log10().floor());
+    [1.0, 2.0, 2.5, 5.0].into_iter().map(|k| k * ten).find(|s| *s >= v * (1.0 - 1e-9)).unwrap_or(10.0 * ten)
 }
 
 // ---------------------------------------------------------------- measured wind
@@ -566,6 +743,51 @@ mod tests {
         assert_eq!(at_bearing(&runs, 315.0), 2.5, "from the last round to the first");
         assert_eq!(at_bearing(&runs, 360.0), 1.0);
         assert_eq!(at_bearing(&runs, -90.0), 4.0);
+    }
+
+    #[test]
+    fn a_point_is_judged_by_how_often_and_how_hard_it_blows_there() {
+        // one direction all the time, the wind at the point half of that at the station
+        let c = climate(vec![sector(270.0, 100.0, 8.0, 2.0)]);
+        let p = c.judge(WindStandard::Nen8100, |_| 0.5);
+        let above = |u: f64| (-(u / 4.0f64).powi(2)).exp();
+        assert!((p.percent - 100.0 * above(5.0)).abs() < 1e-9, "{p:?}");
+        assert_eq!((p.class, p.danger), (4, None));
+        // passed 5 % of the time: A sqrt(ln 20)
+        assert!((p.strong - 4.0 * 20f64.ln().sqrt()).abs() < 1e-6, "{p:?}");
+        assert!((p.mean - 4.0 * gamma(1.5)).abs() < 1e-9);
+        assert_eq!(c.judge(WindStandard::Lawson, |_| 0.5).class, 2, "between 6 and 8 m/s");
+        // no wind reaches it
+        let calm = c.judge(WindStandard::LawsonLddc, |_| 0.0);
+        assert_eq!((calm.class, calm.danger, calm.percent, calm.strong, calm.mean), (0, None, 0.0, 0.0, 0.0));
+        // twice the wind of the station: dangerous
+        assert_eq!(c.judge(WindStandard::Nen8100, |_| 2.0).danger, Some(1));
+    }
+
+    #[test]
+    fn the_settings_of_a_study_say_what_is_wrong_with_them() {
+        let ok = WindComfort::default();
+        assert_eq!((ok.problem(), ok.height(), ok.directions), (None, 1.75, 12));
+        assert_eq!(WindComfort { standard: WindStandard::Lawson, ..ok.clone() }.height(), 1.5);
+        assert_eq!(WindComfort { height: Some(2.0), ..ok.clone() }.height(), 2.0);
+        let wrong = [
+            (WindComfort { directions: 3, ..ok.clone() }, "4 to 36"),
+            (WindComfort { directions: 37, ..ok.clone() }, "4 to 36"),
+            (WindComfort { height: Some(0.0), ..ok.clone() }, "above the ground"),
+            (WindComfort { height: Some(f64::NAN), ..ok.clone() }, "above the ground"),
+            (WindComfort { y_axis: Some(f64::INFINITY), ..ok.clone() }, "y axis"),
+            (WindComfort { area: Some([0.0, 0.0, 10.0, 0.0]), ..ok.clone() }, "largest last"),
+            (WindComfort { spacing: Some(-1.0), ..ok.clone() }, "above 0 m"),
+            (WindComfort { climate: Some(climate(vec![])), ..ok.clone() }, "no directions"),
+        ];
+        for (w, says) in wrong {
+            assert!(w.problem().is_some_and(|p| p.contains(says)), "{w:?}: {:?}", w.problem());
+        }
+        // as a case file has it: what is not there is as usual
+        let j = serde_json::json!({"standard": "lawson", "climate": {"place": "Bergen", "sectors": [{"from": 180.0, "percent": 100.0, "scale": 5.0, "shape": 2.0}]}});
+        let w: WindComfort = serde_json::from_value(j).unwrap();
+        assert_eq!((w.directions, w.standard, w.climate.as_ref().unwrap().height), (12, WindStandard::Lawson, 10.0));
+        assert_eq!(serde_json::from_value::<WindComfort>(serde_json::to_value(&w).unwrap()).unwrap(), w);
     }
 
     #[test]

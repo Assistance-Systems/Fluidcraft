@@ -153,9 +153,15 @@ pub fn level_of(case: &Case) -> Option<Level> {
     if case.meshes_from_sea_plan() && case.solver.method.is_fv() {
         return case.setup.regions.get(0).and_then(|r| r.sea_mesh.as_ref()).map(|m| m.level.into());
     }
+    // (the cells for the wind round buildings are the place's own, at a fidelity all the same)
+    let sized = crate::wind_site::sized(case);
     match &case.active_mesh()?.kind {
+        MeshKind::Lattice { .. } if sized => {
+            let passes = flow_throughs_of(&case.stopping);
+            Level::ALL.into_iter().find(|l| passes == Some(l.flow_throughs()))
+        }
         MeshKind::Lattice { cells } => Level::of(*cells, flow_throughs_of(&case.stopping)),
-        MeshKind::Polyhedral { source: PolySource::Automated { base_size, controls, .. } } => (*base_size <= 0.0).then(|| controls.level.into()),
+        MeshKind::Polyhedral { source: PolySource::Automated { base_size, controls, .. } } => (*base_size <= 0.0 || sized).then(|| controls.level.into()),
         MeshKind::Polyhedral { .. } => None,
     }
 }
@@ -167,8 +173,19 @@ pub fn level_of(case: &Case) -> Option<Level> {
 /// as closely as the level asks ([`Level::settles_within`]), or after its most iterations
 /// ([`Level::iterations`]) when a step limit ends it, and one in time after the level's
 /// flow-throughs when flow-throughs do. Fails for a mesh whose cells are given: a block, or a
-/// mesh made elsewhere; a sea's mesh plan has a level of its own (`case.level` sets it).
+/// mesh made elsewhere; a sea's mesh plan has a level of its own (`case.level` sets it). The cells of a
+/// study of the wind round buildings ([`crate::wind_site`]) stay sized by the buildings.
 pub fn set_level(case: &mut Case, level: Level) -> Result<String, String> {
+    let sized = crate::wind_site::sized(case);
+    let said = grid_and_length(case, level)?;
+    match sized.then(|| crate::wind_site::resize(case, level)).flatten() {
+        Some(cells) => Ok(format!("{}: {cells} ({})", level.label(), level.purpose())),
+        None => Ok(said),
+    }
+}
+
+/// [`set_level`], by the size of the parts alone.
+fn grid_and_length(case: &mut Case, level: Level) -> Result<String, String> {
     let i = case.meshes.find(&case.solver.mesh).ok_or_else(|| format!("the solver's mesh \"{}\" does not exist", case.solver.mesh))?;
     let sea = case.meshes_from_sea_plan();
     let m = case.meshes.get_mut(i).expect("found");

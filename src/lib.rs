@@ -51,5 +51,7 @@ pub mod study;
 pub mod threemf;
 pub mod tunnel;
 pub mod turntable;
+pub mod wind_comfort;
+pub mod wind_site;
 pub mod zones;
 pub mod validate;

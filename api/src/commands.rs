@@ -698,13 +698,13 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "template.list",
                 true,
-                "The case templates (wind tunnel, flow inside a part, free-fall lifeboat) with what they are for and their inputs as a form: for each input a label, the unit to show it in, a default (SI units) and a line of help.",
+                "The case templates (wind tunnel, flow inside a part, wind comfort round buildings, free-fall lifeboat) with what they are for and their inputs as a form: for each input a label, the unit to show it in, a default (SI units) and a line of help.",
                 template_list,
             ),
             cmd(
                 "template.apply",
                 false,
-                "Start a new case from a template with physical inputs only; FluidCraft picks the numerics. wind_tunnel is the flow around a part, internal_flow the flow through a pipe, a duct, a valve or a tank: `notes` says which openings it found, region.inside shows which one is the inlet, and the answer is the pressure drop. case.level sets the fidelity (run.preflight says what each one costs). A part can be an STL, 3MF or STEP file; when it cannot be read the case is made without it, and `part_not_read` says why. Stops any run. Undo brings the previous case back.",
+                "Start a new case from a template with physical inputs only; FluidCraft picks the numerics. wind_tunnel is the flow around a part, internal_flow the flow through a pipe, a duct, a valve or a tank: `notes` says which openings it found, region.inside shows which one is the inlet, and the answer is the pressure drop. wind_comfort is the wind round buildings, from a map or a model: the tunnel is made ready for them, `notes` says how, and wind_comfort.plan, .start and .results go on from there. case.level sets the fidelity (run.preflight says what each one costs). A part can be an STL, 3MF or STEP file; when it cannot be read the case is made without it, and `part_not_read` says why. Stops any run. Undo brings the previous case back.",
                 template_apply,
             ),
             cmd(
@@ -750,6 +750,7 @@ pub fn registry() -> &'static [CommandSpec] {
         v.extend(crate::broadband::commands());
         v.extend(crate::solar::commands());
         v.extend(crate::mooring::commands());
+        v.extend(crate::wind_comfort::commands());
         v.extend([
             cmd(
                 "job.submit",
@@ -2415,6 +2416,14 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
     if let TemplateInputs::InternalFlow(i) = &inputs {
         inputs = TemplateInputs::WindTunnel(i.tunnel());
     }
+    // so do the buildings of a study of the wind round them; then the tunnel is made ready for them
+    let buildings = match &inputs {
+        TemplateInputs::WindComfort(w) => Some(w.clone()),
+        _ => None,
+    };
+    if let Some(w) = &buildings {
+        inputs = TemplateInputs::WindTunnel(w.tunnel());
+    }
     // the lifeboat names its hull's unit; a tunnel part's unit may be guessed from its size
     let mut unit_given = true;
     // a 3MF or STEP file, which carries its own unit, is imported as a part of the case
@@ -2468,6 +2477,9 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
             },
             _ => notes.push("the fluid is still around the part: when the part is imported, region.set with domain {\"fluid\": \"inside\"} puts it inside".into()),
         }
+    }
+    if let Some(w) = &buildings {
+        notes.extend(crate::wind_comfort::of_template(s, w, &mut not_read));
     }
     let mut r = whole_case(s);
     if let Some(e) = not_read {
@@ -5856,6 +5868,9 @@ fn study_start(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
     }
     if s.study.as_ref().is_some_and(|x| x.running()) {
         return Err(state("a study is already running; stop it first (study.stop)"));
+    }
+    if s.wind_comfort.as_ref().is_some_and(|x| x.running()) {
+        return Err(state("a wind comfort study is running; wait for it or stop it (wind_comfort.stop)"));
     }
     if let Some(m) = s.missing_for_run() {
         return Err(state(m));

@@ -123,6 +123,11 @@ pub struct Built {
     pub report: Report,
 }
 
+/// Whether `file` is a map, by its name, and not a model (STL, 3MF, STEP).
+pub fn is_map(file: &Path) -> bool {
+    file.extension().is_some_and(|e| ["json", "geojson"].iter().any(|m| e.eq_ignore_ascii_case(m)))
+}
+
 /// The buildings of the map file `file`.
 pub fn read(file: &Path, o: &Options) -> Result<Built, String> {
     let shown = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
