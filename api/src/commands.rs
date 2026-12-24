@@ -392,7 +392,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "geometry.import_buildings",
                 false,
-                "Make building solids from a map file and add them as a part (default name Buildings; a buildings part of that name takes the new file and settings). The file is an Overpass API reply with `out geom` or a GeoJSON FeatureCollection in longitude and latitude, fetched by you: nothing is downloaded. Heights come from `height`, else `building:levels`, else a default; courtyards are holes; building parts replace their outline. `wind_from` turns the model so the wind runs along +X. The reply says how many buildings, their extent, where the heights came from, what was left out and how far the model is turned. For the lattice Boltzmann solver. Credit OpenStreetMap on what you make from its data.",
+                "Make building solids from a map file and add them as a part (default name Buildings; a buildings part of that name takes the new file and settings). The file is an Overpass API reply with `out geom` or a GeoJSON FeatureCollection in longitude and latitude, fetched by you: nothing is downloaded. Heights come from `height`, else `building:levels`, else a default; courtyards are holes; building parts replace their outline. `wind_from` turns the model so the wind runs along +X. The reply says how many buildings, their extent, where the heights came from, what was left out and how far the model is turned. Both solvers run it, and wind_comfort.prepare makes the tunnel ready for it. Credit OpenStreetMap on what you make from its data.",
                 geometry_import_buildings,
             ),
             cmd(
@@ -3353,6 +3353,7 @@ fn geometry_import_buildings(s: &mut Session, p: ImportBuildings) -> Result<Outp
     out["buildings"] = serde_json::to_value(&report).map_err(|e| io(e.to_string()))?;
     out["credit"] = json!(buildings::CREDIT);
     out["next"] = json!([
+        "wind_comfort.prepare makes the tunnel ready in one step: the ground, the wind over the land round them, room enough, and cells for the height of people. With wind_comfort.climate and wind_comfort.start it goes on to how often it blows too hard there. The steps below are for a tunnel of your own.",
         "Ground and open sky: boundary.split the boundary \"Tunnel sides\", then boundary.type its \u{2212}Z piece to \"wall\" and give it the wind's roughness length (boundary.roughness), so the wind keeps its profile; region.set the domain in metres with z_min 0.",
         "Atmospheric wind: boundary.wind on \"Inlet\" (reference_height 10, roughness_length for the terrain upwind); case.set speed is the wind speed at that height.",
         "case.set cells is the number of cells across the model's larger size in y or z, so the cell size is that size / cells.",

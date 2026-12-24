@@ -284,6 +284,8 @@ pub struct Studio {
     import_parts: crate::importdialog::ImportDialog,
     /// The parameter-study window.
     study: crate::study::StudyWindow,
+    /// The Wind comfort window.
+    wind_comfort: crate::windcomfort::WindComfortWindow,
     /// The Render in Blender window.
     blender: crate::blender_window::BlenderWindow,
     /// The time bar over the field scenes (playback of the solution history) and Tools > Export animation.
@@ -534,6 +536,7 @@ impl Studio {
             setup_dialogs: Default::default(),
             import_parts: Default::default(),
             study: Default::default(),
+            wind_comfort: Default::default(),
             blender: Default::default(),
             timebar: Default::default(),
             ribbon_tab: None,
@@ -907,6 +910,7 @@ impl Studio {
         self.mesh_status = Default::default();
         self.answers = Default::default();
         self.mesh_job = None;
+        self.wind_comfort.another_case();
         self.field_views.reset_case();
         self.link_sync.reset();
         self.stored = Default::default();
@@ -1048,8 +1052,10 @@ impl Studio {
         }
         self.reset_case_views();
         self.ribbon_tab = Some(crate::ribbon::Tab::Geometry);
-        // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes
-        if !crate::setuptree::is_setup_case(&self.session.case) {
+        let round_buildings = self.session.case.wind_comfort.is_some();
+        // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes (that round
+        // buildings has the fidelity picked with its other inputs)
+        if !crate::setuptree::is_setup_case(&self.session.case) && !round_buildings {
             let _ = fluidcraft::preflight::set_level(&mut self.session.case, fluidcraft::preflight::Level::Draft);
             if empty {
                 self.session.mark_saved();
@@ -1062,6 +1068,11 @@ impl Studio {
         self.selected = crate::setuptree::first_input(&self.session.case, self.part.is_some());
         self.reveal = true;
         self.start_page = false;
+        // the rest of a study of the wind comfort is in its window: what was done to the tunnel, and the runs
+        if round_buildings {
+            self.wind_comfort.open = true;
+            self.wind_comfort.done("wind_comfort.prepare", &serde_json::json!({"did": r["notes"]}));
+        }
         self.info(if empty { "new empty case".to_string() } else { format!("new case from the template \"{title}\"; save it to keep it") });
     }
 
@@ -1747,6 +1758,8 @@ impl Studio {
                 FromWorker::Limit(total) => run.total = total,
                 // the advisor reads where the Courant number was largest from the session's run
                 FromWorker::CourantSpot(_) => {}
+                // the study of the wind comfort reads it from the runs of its own
+                FromWorker::Wind(_) => {}
                 FromWorker::Met(m) => run.met = m,
                 FromWorker::HistoryCleared => {
                     run.history_cleared = true;
@@ -2081,6 +2094,9 @@ impl Studio {
             ui.menu_button("Tools", |ui| {
                 if ui.button("Parameter study…").on_hover_text("Vary inputs from a table and run every variant; see the worst case per goal.").clicked() {
                     self.study.open = true;
+                }
+                if ui.button("Wind comfort…").on_hover_text("How often it blows too hard for people on foot round the buildings: the wind from every direction, by NEN 8100 or Lawson").clicked() {
+                    self.wind_comfort.open = true;
                 }
                 if ui.button("Jobs…").on_hover_text("Runs that go on in the background, also when Studio is closed").clicked() {
                     self.jobs.open = true;
@@ -3198,6 +3214,7 @@ impl Studio {
             Act::Level(l) => self.action(ctx, crate::preflight::Action::Level(l)),
             Act::Report => self.report_window.open_for(&self.session),
             Act::Study => self.study.open = true,
+            Act::WindComfort => self.wind_comfort.open = true,
             Act::Blender => self.blender.open = true,
             Act::DarkTheme => {
                 let dark = ctx.theme() == egui::Theme::Dark;
@@ -6808,7 +6825,7 @@ pub(crate) fn texts_on(wide: f32, mut page: impl FnMut(&mut egui::Ui)) -> Vec<(S
     });
     shapes
         .iter()
-        .filter_map(|s| match s {
+        .filter_map(|(_, s)| match s {
             egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
             _ => None,
         })
@@ -6825,7 +6842,7 @@ fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> 
     if over {
         v.push(format!("it is {wide:.0} wide"));
     }
-    v.extend(shapes.iter().filter_map(|s| match s {
+    v.extend(shapes.iter().filter_map(|(_, s)| match s {
         egui::Shape::Text(t) if t.galley.elided => Some(format!("cut short: {}", t.galley.text())),
         egui::Shape::Text(t) if past(t.pos.x + t.galley.rect.max.x) => Some(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
         egui::Shape::Rect(r) if past(r.rect.max.x) => Some(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
@@ -6836,19 +6853,19 @@ fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> 
     v
 }
 
-/// Each line of the texts drawn, with where it stands.
+/// Each line of the texts drawn, with where it is seen: a field shows as much of a long path as it has room for.
 #[cfg(test)]
-fn lines(shapes: &[egui::Shape]) -> Vec<(egui::Rect, String)> {
+fn lines(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<(egui::Rect, String)> {
     // (not the names of a plot's upright axes, which are turned)
-    let texts = shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = s { Some(t) } else { None }).filter(|t| t.angle == 0.0);
+    let texts = shapes.iter().filter_map(|(seen, s)| if let egui::Shape::Text(t) = s { Some((*seen, t)) } else { None }).filter(|(_, t)| t.angle == 0.0);
     // (in a row that goes on below, a text's lines start at the row's left, and its first at its place)
-    let rows = texts.flat_map(|t| t.galley.rows.iter().map(|r| (r.rect_without_leading_space().translate(t.pos.to_vec2()), r.text().trim().to_string())));
+    let rows = texts.flat_map(|(seen, t)| t.galley.rows.iter().map(move |r| (r.rect_without_leading_space().translate(t.pos.to_vec2()).intersect(seen), r.text().trim().to_string())));
     rows.filter(|(_, text)| !text.is_empty()).collect()
 }
 
 /// The units that are written twice: "0.2 m" with an "m" of its own right after it.
 #[cfg(test)]
-fn unit_twice(shapes: &[egui::Shape]) -> Vec<String> {
+fn unit_twice(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<String> {
     let lines = lines(shapes);
     let after = |a: &egui::Rect, b: &egui::Rect| (a.center().y - b.center().y).abs() < 4.0 && (0.0..24.0).contains(&(b.min.x - a.max.x));
     // (two numbers side by side are no units)
@@ -6859,7 +6876,7 @@ fn unit_twice(shapes: &[egui::Shape]) -> Vec<String> {
 
 /// The texts that are written over each other: a row whose last line lies behind the next row.
 #[cfg(test)]
-fn written_over(shapes: &[egui::Shape]) -> Vec<String> {
+fn written_over(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<String> {
     // (the boxes of two lines right below each other touch)
     let lines: Vec<(egui::Rect, String)> = lines(shapes).into_iter().map(|(r, t)| (r.shrink(2.0), t)).filter(|(r, _)| r.is_positive()).collect();
     let mut v = vec![];
@@ -6869,13 +6886,14 @@ fn written_over(shapes: &[egui::Shape]) -> Vec<String> {
     v
 }
 
-/// The shapes `draw` draws in a high window `wide` points wide, and what it returns.
+/// The shapes `draw` draws in a high window `wide` points wide, each with the part of the window it is seen in, and
+/// what `draw` returns.
 #[cfg(test)]
-fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<egui::Shape>, f32) {
-    fn each(s: egui::Shape, all: &mut Vec<egui::Shape>) {
+fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<(egui::Rect, egui::Shape)>, f32) {
+    fn each(seen: egui::Rect, s: egui::Shape, all: &mut Vec<(egui::Rect, egui::Shape)>) {
         match s {
-            egui::Shape::Vec(v) => v.into_iter().for_each(|s| each(s, all)),
-            s => all.push(s),
+            egui::Shape::Vec(v) => v.into_iter().for_each(|s| each(seen, s, all)),
+            s => all.push((seen, s)),
         }
     }
     let ctx = egui::Context::default();
@@ -6885,7 +6903,7 @@ fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<egui::Sh
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide, 4000.0))), ..Default::default() };
         last = (vec![], 0.0);
         let out = ctx.run_ui(input, |ui| last.1 = draw(ui));
-        out.shapes.iter().for_each(|s| each(s.shape.clone(), &mut last.0));
+        out.shapes.iter().for_each(|s| each(s.clip_rect, s.shape.clone(), &mut last.0));
         out.drop_without_applying_deltas();
     }
     last
@@ -7063,6 +7081,27 @@ impl eframe::App for Studio {
                 self.info(line);
             } else {
                 self.error(line);
+            }
+        }
+        for asked in self.wind_comfort.show(&ctx, &self.session) {
+            match asked {
+                crate::windcomfort::Asked::Open(p) => self.open_path(p),
+                crate::windcomfort::Asked::Run(id, p) => match self.exec(id, p) {
+                    Ok(r) => {
+                        self.after_agent();
+                        self.notes(&r);
+                        self.wind_comfort.done(id, &r);
+                        // (whose data the buildings are)
+                        if let Some(c) = r["credit"].as_str() {
+                            self.info(c);
+                        }
+                        if let Some(p) = r["wrote"].as_str().filter(|_| id == "wind_comfort.report") {
+                            self.info(format!("wrote {p}"));
+                            open_in_browser(Path::new(p));
+                        }
+                    }
+                    Err(e) => self.error(format!("wind comfort: {e}")),
+                },
             }
         }
         let output = self.session.output_dir();
