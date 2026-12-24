@@ -158,9 +158,9 @@ fn a_study_varies_a_part_value() {
     assert_eq!(plan["count"], 2, "{plan}");
     assert_eq!(plan["invalid"], 0, "{plan}");
     assert_eq!(plan["parameters"][0]["unit"], "m");
-    assert_eq!(plan["parameters"][0]["label"], "Ball/radius");
+    assert_eq!(plan["parameters"][0]["label"], "Ball radius");
     assert_eq!(plan["variants"][1]["settings"]["Ball/radius"], 0.6);
-    let v = fluidcraft_report::study::Variant { id: "V02".into(), values: vec![0.6] };
+    let v = fluidcraft_report::study::Variant { id: "V02".into(), values: vec![0.6.into()] };
     let p: Vec<fluidcraft_report::study::Parameter> = serde_json::from_value(plan["parameters"].clone()).unwrap();
     let vs = fluidcraft_api::study::variant_session(&s, &p, &v).unwrap();
     assert_eq!(vs.case.tunnel.parts[0].source, PartSource::Sphere { radius: 0.6 }, "the variant's case has its own ball");

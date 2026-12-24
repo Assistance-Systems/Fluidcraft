@@ -767,7 +767,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "results.list",
                 true,
-                "The runs in the case's output folder, newest last: number, solver, how each ended, steps and time reached, and how many saved states (the solution history) each has. Each run of this case also has its fidelity and cells, its answer (as in run.status), and how it stands beside the run before it: `compared_with_run`, what was `changed` since that one in plain words (\"Speed 20 → 25 m/s\"; empty when nothing was) and what the answer `was` then, with how far this one is from it. A run of another case that writes to the same folder has `of_case` instead. version.diff and version.restore take a run too (\"run 3\").",
+                "The runs in the case's output folder, newest last: number, solver, how each ended, steps and time reached, and how many saved states (the solution history) each has. Each run of this case also has its fidelity and cells, its answer (as in run.status), and how it stands beside the run before it: `compared_with_run`, what was `changed` since that one in plain words (\"Speed 20 → 25 m/s\"; empty when nothing was) and what the answer `was` then, with how far this one is from it. A run a parameter study made has `variant`: what the study gave it in place of the case's own value. A run of another case that writes to the same folder has `of_case` instead. version.diff and version.restore take a run too (\"run 3\").",
                 results_list,
             ),
             cmd(
@@ -1081,28 +1081,34 @@ pub fn registry() -> &'static [CommandSpec] {
                 uncertainty_estimate,
             ),
             cmd(
+                "study.inputs",
+                true,
+                "What a parameter study of this case can vary, each with its key, its unit, what the case has now and values to start from: the speed, the fidelity, the parts' positions, angles, sizes and files, the case's parameters, and every other number of the setup and its mesh.",
+                study_inputs,
+            ),
+            cmd(
                 "study.plan",
                 true,
-                "Lay out a parameter study without running it: the design table (every combination, or one parameter at a time around a base case), with the grid size and memory of each variant. Use it to check a study before study.start.",
+                "Lay out a parameter study without running it: the variants of the design table (every combination, or one parameter at a time around a base case), each in words, with its cells and the time it takes, the run the case has of it already, or why it cannot run. Use it to check a study before study.start.",
                 study_plan,
             ),
             cmd(
                 "study.start",
                 false,
-                "Run a parameter study in the background: each variant of the design table in turn, on a copy of the case (the case itself is not changed). Follow it with study.status.",
+                "Run a parameter study in the background: each variant of the design table in turn, on a copy of the case (the case itself is not changed). Each is an ordinary run of the case, stored with the others: results.list has them all with what they gave, and version.restore {\"name\": \"run N\"} gives the case the set-up of one. A variant the case has a finished run of is not run again, so a study that was stopped, or gets more values, goes on where it was. Follow it with study.status.",
                 study_start,
             ),
             cmd(
                 "study.status",
                 true,
-                "Progress of the parameter study: the variant running, the results so far, and the envelope (worst variant per goal and the governing variant). With wait_s, waits for the next variant to finish.",
+                "Progress of the parameter study: the variant running, the time left, the results so far (still_changing names the values that had not settled), and for each goal the variants with the lowest and the highest value. The latest study is kept with the case's file and is there when the case is opened again. With wait_s, waits for the next variant to finish.",
                 study_status,
             ),
             cmd("study.stop", false, "Stop the parameter study after stopping the variant that is running. Results so far are kept.", study_stop),
             cmd(
                 "study.report",
                 false,
-                "Write the parameter study as a self-contained HTML page: envelope, design table with results (worst values in bold, the governing variant highlighted), and a chart per goal when one parameter varies.",
+                "Write the parameter study as a self-contained HTML page: the lowest and highest value of each goal with the variant that gave it, the table of the variants with their results, and a chart per goal. For load cases (`worst` in study.start) the worst values are in bold and the variant that governs the design is named.",
                 study_report,
             ),
         ]);
@@ -2409,6 +2415,7 @@ pub struct TemplateApply {
 }
 
 fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError> {
+    no_study_running(s)?;
     let mut inputs = p.inputs;
     // the flow inside a part starts as that part in a tunnel; then the fluid goes inside it
     let inside = matches!(inputs, TemplateInputs::InternalFlow(_));
@@ -2884,6 +2891,7 @@ fn session_info(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
 }
 
 fn case_new(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
+    no_study_running(s)?;
     s.run = None;
     s.another_case();
     s.case = Case::default();
@@ -2896,6 +2904,7 @@ fn case_new(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
 }
 
 fn case_open(s: &mut Session, p: PathParam) -> Result<Output, ApiError> {
+    no_study_running(s)?;
     let path = resolve(s, &p.path);
     let notes = s.open_case(&path).map_err(io)?;
     // the ended run of the case that was open goes with it (as with case.new), so the plots and
@@ -2938,6 +2947,7 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
         }
         let runs = s.runs_of_case();
         notes.extend(s.take_runs_to(&runs, &path).err());
+        s.take_study_to(&path, true);
         let mut r = json!({"saved": path, "copy": true, "case_file": s.case_path, "unsaved_changes": s.dirty()});
         if !notes.is_empty() {
             r["notes"] = json!(notes);
@@ -2949,7 +2959,11 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
         None => s.case_path.clone().ok_or_else(|| bad("the case has no file yet: give a path"))?,
     };
     s.case.save(&path).map_err(|e| save_failed(&path, e))?;
-    let runs = if s.case_path.as_deref() == Some(path.as_path()) { vec![] } else { s.runs_of_case() };
+    let same = s.case_path.as_deref() == Some(path.as_path());
+    let runs = if same { vec![] } else { s.runs_of_case() };
+    if !same {
+        s.take_study_to(&path, false);
+    }
     let before = s.case_path.replace(path.clone());
     s.mark_saved();
     // the generated meshes, the named versions and the runs made so far go with the case file
@@ -3657,7 +3671,7 @@ fn parts_add(s: &mut Session, p: PartsAdd) -> Result<Output, ApiError> {
 /// The case's STL part `k` kept as a part of its own, whose setup part had the surfaces `was`:
 /// in one piece, its surface takes the name the part gives it (`Surface`, or the STL's solid
 /// name), and the reports and boundaries on it follow. Returns what was renamed.
-fn kept_surface_follows(s: &mut Session, k: &fluidcraft::parts::Part, was: Option<Vec<String>>) -> Option<String> {
+pub(crate) fn kept_surface_follows(s: &mut Session, k: &fluidcraft::parts::Part, was: Option<Vec<String>>) -> Option<String> {
     let names = k.surface_names(Path::new("."));
     let (Some([from]), Ok([to])) = (was.as_deref(), names.as_deref()) else { return None };
     if from == to {
@@ -5824,69 +5838,126 @@ fn report_summary(s: &mut Session, p: ReportSummary) -> Result<Output, ApiError>
     Ok(out.into())
 }
 
+fn study_inputs(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
+    let size = s.part.as_ref().map(|p| p.size.iter().fold(0.0, |a: f64, b| a.max(*b)) * s.case.tunnel.scale);
+    let inputs = crate::study::inputs(&s.case, size);
+    Ok(json!({
+        "inputs": inputs,
+        "next": "study.plan with parameters [{\"key\": <key>, \"values\": [...]}] lays out the runs and says what they take; study.start runs them",
+    })
+    .into())
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StudyDef {
-    /// The inputs to vary: `key` is one of speed, nu, rho, scale, cells, flow_throughs, or a
-    /// part's value as `Part/value` (`Ball/radius`, `Wing/rotate.y`, `Wing/param.chord`; see
-    /// parts.list), in m, degrees, or SolidCraft's mm and degrees for a design parameter;
-    /// `values` is a list of numbers or `{from, to, count}`.
+    /// The inputs to vary (study.inputs lists what this case has). `key` is `speed`; `fidelity`
+    /// (Draft, Standard, Final); a part's value as `Part/value` (`Ball/radius`, `Wing/rotate.y`,
+    /// `Wing/param.chord`), in m, degrees, or SolidCraft's mm and degrees for a design parameter, also
+    /// of the case's one STL part; `Part/file`, with the files to try in its place; a parameter of the
+    /// case as `${Name}`; any other number of the case by its node and field
+    /// (`regions/Tunnel/Inlet/intensity`, `materials/Air/density`); and for the lattice solver `cells`,
+    /// `flow_throughs`, `nu` and `rho`. `values` is a list of numbers (or of texts with a unit, "36
+    /// km/h", and of names for a choice or a file), or `{from, to, count}`.
     pub parameters: Vec<fluidcraft_report::study::Parameter>,
     /// `full` (every combination, default) or `one_at_a_time`.
     #[serde(default)]
     pub design: fluidcraft_report::study::Design,
     /// Name of the study (used for the page title).
     pub name: Option<String>,
-    /// For each goal (report name), which end is bad: `max` (default), `min` or `abs_max`.
+    /// For a study of load cases: which end of a goal (report name) is bad, `max`, `min` or
+    /// `abs_max`. The page then names the variant that governs the design.
     #[serde(default)]
     pub worst: std::collections::BTreeMap<String, fluidcraft_report::study::Worst>,
 }
 
+/// What the variants in `planned` take together, s: at least and at most. None when one is not
+/// known; those the case has run already take nothing.
+fn time_of(planned: &[crate::study::Planned]) -> Option<(f64, f64)> {
+    let of = planned.iter().filter(|p| p.cannot.is_none() && p.run.is_none()).map(|p| p.cost.seconds).collect::<Option<Vec<_>>>()?;
+    (!of.is_empty()).then(|| of.iter().fold((0.0, 0.0), |a, t| (a.0 + t.0, a.1 + t.1)))
+}
+
 fn study_plan(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
-    let variants = crate::study::plan(&mut p.parameters, p.design, &s.case).map_err(bad)?;
+    use crate::study::{finished, look_at, plan, time_words};
+    let variants = plan(&mut p.parameters, p.design, s).map_err(bad)?;
+    let before = finished(s);
+    let planned: Vec<_> = variants.iter().map(|v| look_at(s, &p.parameters, v, &before)).collect();
     let rows: Vec<Value> = variants
         .iter()
-        .map(|v| match crate::study::variant_session(s, &p.parameters, v) {
-            Ok(vs) => json!({"id": v.id, "settings": v.settings(&p.parameters), "derived": derived(&vs), "issues": issues(&vs)}),
-            Err(e) => json!({"id": v.id, "settings": v.settings(&p.parameters), "error": e}),
+        .zip(&planned)
+        .map(|(v, x)| {
+            let mut r = json!({"id": v.id, "in_words": v.words(&p.parameters), "settings": v.settings(&p.parameters)});
+            match &x.session {
+                Ok(vs) => (r["derived"], r["issues"]) = (derived(vs), issues(vs)),
+                Err(e) => r["error"] = json!(e),
+            }
+            if let Some(why) = &x.cannot {
+                r["cannot_run"] = json!(why);
+            }
+            if x.is_the_case {
+                r["is_the_case_as_it_is"] = json!(true);
+            }
+            if let Some(n) = x.run {
+                r["already_run"] = json!(n);
+            } else if x.cannot.is_none() {
+                r["cells"] = json!(x.cost.cells);
+                r["time"] = json!(x.cost.seconds.map(time_words));
+            }
+            r
         })
         .collect();
-    let bad_rows = rows.iter().filter(|r| r.get("error").is_some()).count();
+    let cannot = planned.iter().filter(|x| x.cannot.is_some()).count();
     // none for a finite-volume study: its mesh is not made yet, so there is no memory to give
     let mem = rows.iter().filter_map(|r| r["derived"]["memory_gb"].as_f64()).reduce(f64::max);
     Ok(json!({
         "variants": rows,
         "count": variants.len(),
-        "invalid": bad_rows,
+        "invalid": cannot,
+        "to_run": planned.iter().filter(|x| x.cannot.is_none() && x.run.is_none()).count(),
+        "time": time_of(&planned).map(time_words),
         "largest_memory_gb": mem,
         "parameters": p.parameters,
-        "next": if s.part.is_none() { "import a part (geometry.import) before study.start" } else { "call study.start with the same parameters to run it" },
+        "next": match (s.missing_for_run(), cannot) {
+            (Some(_), _) if s.part.is_none() => "import a part (geometry.import) before study.start".to_string(),
+            (Some(m), _) => m,
+            (None, 0) => "call study.start with the same parameters to run it".to_string(),
+            (None, n) => format!("{n} of the variants cannot run (cannot_run says why): change their values, then study.start"),
+        },
     })
     .into())
 }
 
 fn study_start(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
+    use crate::study::{finished, look_at, plan, StudyHandle, StudySpec};
     if s.running() {
         return Err(state("a run is going; stop it first (run.stop)"));
     }
-    if s.study.as_ref().is_some_and(|x| x.running()) {
-        return Err(state("a study is already running; stop it first (study.stop)"));
-    }
+    no_study_running(s)?;
     if let Some(m) = s.missing_for_run() {
         return Err(state(m));
     }
-    if let Some(i) = s.case.check().into_iter().find(|i| i.error) {
-        return Err(state(i.message));
-    }
-    let variants = crate::study::plan(&mut p.parameters, p.design, &s.case).map_err(bad)?;
-    for v in &variants {
-        crate::study::variant_session(s, &p.parameters, v).map_err(|e| bad(format!("{}: {e}", v.id)))?;
+    let variants = plan(&mut p.parameters, p.design, s).map_err(bad)?;
+    let before = finished(s);
+    let planned: Vec<_> = variants.iter().map(|v| look_at(s, &p.parameters, v, &before)).collect();
+    if let Some((v, why)) = variants.iter().zip(&planned).find_map(|(v, x)| Some((v, x.cannot.as_ref()?))) {
+        return Err(bad(format!("{} cannot run: {why}", v.words(&p.parameters))));
     }
     let name = p.name.unwrap_or_else(|| format!("Study of {}", p.parameters.iter().map(|x| x.label()).collect::<Vec<_>>().join(" × ")));
-    let spec = crate::study::StudySpec { name, parameters: p.parameters, design: p.design, senses: p.worst };
-    let n = variants.len();
-    s.study = Some(crate::study::StudyHandle::start(s, spec, variants));
-    Ok(json!({"started": true, "variants": n, "next": "call study.status (with wait_s to wait) until state is finished"}).into())
+    let spec = StudySpec { name, parameters: p.parameters, design: p.design, senses: p.worst };
+    let (n, time) = (variants.len(), time_of(&planned).map(crate::study::time_words));
+    let expected = planned.iter().map(|x| if x.run.is_some() { Some((0.0, 0.0)) } else { x.cost.seconds }).collect();
+    let h = StudyHandle::start(s, spec, variants, expected);
+    s.new_study(Some(h));
+    Ok(json!({"started": true, "variants": n, "time": time, "next": "call study.status (with wait_s to wait) until state is finished"}).into())
+}
+
+/// Refuse what a study that is running stands in the way of.
+fn no_study_running(s: &Session) -> Result<(), ApiError> {
+    match s.study.as_ref().is_some_and(|x| x.running()) {
+        true => Err(state("a parameter study is running; wait for it or stop it first (study.stop)")),
+        false => Ok(()),
+    }
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -5896,21 +5967,45 @@ pub struct StudyStatus {
     pub wait_s: Option<f64>,
 }
 
+/// The session's study, or the one kept with the case's file.
+fn study_of(s: &mut Session) -> Result<&crate::study::StudyHandle, ApiError> {
+    s.find_study();
+    s.study.as_ref().ok_or_else(|| state("no study: call study.start"))
+}
+
 fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
-    let h = s.study.as_ref().ok_or_else(|| state("no study: call study.start"))?;
     if let Some(w) = p.wait_s {
-        h.wait_change(Duration::from_secs_f64(w.clamp(0.0, 300.0)));
+        study_of(s)?.wait_change(Duration::from_secs_f64(w.clamp(0.0, 300.0)));
     }
+    let h = study_of(s)?;
+    let (now, left) = (h.run_now(), h.left());
+    let outcomes = s.study_outcomes();
+    let h = study_of(s)?;
     Ok(h.progress(|pr| {
-        let env = fluidcraft_report::study::envelope(&pr.outcomes, &pr.spec.senses);
+        let env = fluidcraft_report::study::envelope(&outcomes, &pr.spec.senses);
+        let told: Vec<Value> = outcomes
+            .iter()
+            .map(|o| {
+                let mut r = json!(o);
+                if let Some(v) = pr.variants.iter().find(|v| v.id == o.id) {
+                    r["in_words"] = json!(v.words(&pr.spec.parameters));
+                }
+                r
+            })
+            .collect();
         json!({
             "name": pr.spec.name,
             "state": pr.state,
-            "running_variant": pr.current.map(|i| pr.variants[i].id.clone()),
-            "done": pr.outcomes.len(),
+            "running_variant": pr.running().map(|v| v.id.clone()),
+            "running_in_words": pr.running().map(|v| v.words(&pr.spec.parameters)),
+            "running_step": now.map(|n| n.0),
+            "time_left": left.map(crate::study::time_words),
+            "done": outcomes.len(),
             "count": pr.variants.len(),
             "elapsed_s": pr.elapsed_s,
-            "outcomes": pr.outcomes,
+            "parameters": pr.spec.parameters,
+            "goals": pr.first,
+            "outcomes": told,
             "envelope": env,
         })
     })
@@ -5939,16 +6034,18 @@ pub struct StudyReportParams {
 }
 
 fn study_report(s: &mut Session, p: StudyReportParams) -> Result<Output, ApiError> {
-    let h = s.study.as_ref().ok_or_else(|| state("no study: call study.start"))?;
     let case_text = s.case.to_toml().unwrap_or_default();
-    let page = h.progress(|pr| {
+    study_of(s)?;
+    let outcomes = s.study_outcomes();
+    let page = study_of(s)?.progress(|pr| {
         fluidcraft_report::study::render(&fluidcraft_report::study::StudyReport {
             title: pr.spec.name.clone(),
             lang: p.lang.unwrap_or_default(),
             parameters: pr.spec.parameters.clone(),
             design: pr.spec.design,
             variants: pr.variants.clone(),
-            outcomes: pr.outcomes.clone(),
+            outcomes: outcomes.clone(),
+            first: pr.first.clone(),
             units: pr.units.clone(),
             senses: pr.spec.senses.clone(),
             stamp: fluidcraft_report::Stamp::new(env!("CARGO_PKG_VERSION"), &case_text, None),
@@ -6068,6 +6165,7 @@ pub struct RecoveryRef {
 }
 
 fn recovery_open(s: &mut Session, p: RecoveryRef) -> Result<Output, ApiError> {
+    no_study_running(s)?;
     let dir = recovery_dir_of(s);
     let (info, case) = crate::recovery::load(&dir, &p.id).map_err(state)?;
     s.run = None;
@@ -6232,6 +6330,9 @@ fn version_restore(s: &mut Session, p: VersionRestore) -> Result<Output, ApiErro
     let path = s.case_path.clone();
     let notes = s.adopt_case(c, path);
     s.push_criteria();
+    if let Some(n) = run_of_name(&p.name).filter(|_| s.versions.iter().all(|v| v.name != p.name)) {
+        s.no_variant(n);
+    }
     let mut r = whole_case(s);
     r["restored"] = json!(p.name);
     r["changes"] = changes;
@@ -6267,6 +6368,9 @@ fn results_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
                 Some(l) => {
                     r["fidelity"] = json!(l.fidelity);
                     r["cells"] = json!(l.cells);
+                    if let Some(v) = &l.variant {
+                        r["variant"] = json!(v);
+                    }
                     r["answer"] = json!(l.answer);
                     if let Some(Value::Object(b)) = l.beside.as_ref().map(|b| json!(b)) {
                         r.as_object_mut().expect("an object").extend(b);

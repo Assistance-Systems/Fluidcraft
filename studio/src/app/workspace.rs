@@ -19,6 +19,7 @@ pub(super) fn node_at(case: &Case, path: &str) -> Option<NodeId> {
     let n = match path {
         "reports/values" => Some(NodeId::ReportValues),
         "runs" => Some(NodeId::Runs),
+        "study" => Some(NodeId::Study),
         "tools/render_test" => Some(NodeId::RenderTest),
         p => crate::setuptree::node_of(case, p),
     };

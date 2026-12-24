@@ -1,371 +1,929 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The parameter-study window: vary inputs from a table, run every variant, read the
-//! envelope. No scripting: it drives the same `study.*` commands an agent uses.
+//! The Study tab: what to vary and which values, what the runs take before any of them is started,
+//! and what they gave: a chart, the lowest and the highest value, and a row for each run with its
+//! flow and its set-up a click away. It drives the same `study.*` commands an agent uses; each run
+//! is one of the case's own, in the Runs tab with the others.
 
-use eframe::egui::{self, Color32, RichText};
-use fluidcraft_api::{execute, Session};
+use crate::preflight::{error_text, ok_text, warning_text};
+use eframe::egui::{self, RichText};
+use fluidcraft_api::meshstudy;
+use fluidcraft_api::report_table::number;
+use fluidcraft_api::study::{self, Input, StudyProgress};
+use fluidcraft_api::{execute, runs, Session};
+use fluidcraft_case::units::{self, Dim, Quantity};
+use fluidcraft_report::study::{axes, chart, Design, Outcome, Parameter, Setting, Variant};
 use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
-/// One row of the parameter table.
-#[derive(PartialEq)]
+/// How long a table of values has to rest before the plan is made again, once making it has shown
+/// to take long.
+const REST: Duration = Duration::from_millis(400);
+
+/// What was asked for in the tab.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    /// `study.start` with these parameters.
+    Start(Value),
+    Stop,
+    /// Look at the flow this run ended with.
+    Flow(u32),
+    /// Make its set-up the case's.
+    SetUp(u32),
+    Folder(PathBuf),
+    /// Write the study as a page to this file.
+    Report(PathBuf),
+    /// The table went to the clipboard, with this many runs.
+    Copied(usize),
+}
+
+/// An input to vary, with its values as they were given.
+#[derive(Clone, Debug, PartialEq)]
 struct Row {
-    /// What it varies: one of [`fluidcraft_api::study::KEYS`], or a part's value as
-    /// `Part/value`.
     key: String,
-    values: String,
+    values: Given,
 }
 
-impl Row {
-    /// The first row of a table: the inlet speed, from 80 % to 120 % of the case's (the same
-    /// spread a part's value gets), so the table starts around the case instead of at numbers
-    /// that have nothing to do with it.
-    fn speed_row(speed: f64) -> Row {
-        Row { key: "speed".into(), values: if speed > 0.0 { format!("{}, {}, {}", short(0.8 * speed), short(speed), short(1.2 * speed)) } else { "5, 10, 20".into() } }
+#[derive(Clone, Debug, PartialEq)]
+enum Given {
+    /// Numbers as typed: "5, 10, 20", "10..30 / 5", "36, 72 km/h".
+    Typed(String),
+    /// Those picked of the input's choices.
+    Picked(Vec<Setting>),
+    /// The files to try in place of the part's.
+    Files(Vec<PathBuf>),
+}
+
+impl Given {
+    /// The values `v` of `input`, as the tab shows them.
+    fn of(input: &Input, v: &[Setting]) -> Given {
+        if !input.choices.is_empty() {
+            return Given::Picked(v.to_vec());
+        }
+        if input.key.ends_with("/file") {
+            return Given::Files(v.iter().filter_map(|s| if let Setting::Text(t) = s { Some(t.into()) } else { None }).collect());
+        }
+        Given::Typed(list(v))
     }
-}
 
-/// Every input a study of `case` can vary, as (key, label): the case's settings, then each
-/// value of each part.
-fn inputs(case: &fluidcraft::case::Case) -> Vec<(String, String)> {
-    let with_unit = |label: String, unit: &str| if unit.is_empty() { label } else { format!("{label} [{unit}]") };
-    let mut v: Vec<(String, String)> = fluidcraft_api::study::KEYS.iter().map(|(k, label, unit)| (k.to_string(), with_unit(label.to_string(), unit))).collect();
-    for p in &case.tunnel.parts {
-        for (var, _) in p.variables() {
-            let key = format!("{}/{var}", p.name);
-            v.push((key.clone(), with_unit(key, fluidcraft::parts::unit(&var))));
+    /// The values, in the unit of `input`.
+    fn read(&self, input: &Input) -> Result<Vec<Setting>, String> {
+        match self {
+            Given::Typed(t) => read_values(t, &input.unit),
+            Given::Picked(v) if v.is_empty() => Err("tick the ones to try".into()),
+            // in the order of the choices, whatever order they were ticked in
+            Given::Picked(v) => Ok(input.choices.iter().filter(|c| v.contains(c)).cloned().collect()),
+            Given::Files(v) if v.is_empty() => Err("add the files to try".into()),
+            Given::Files(v) => Ok(v.iter().map(|p| Setting::Text(p.to_string_lossy().into_owned())).collect()),
         }
     }
-    v
 }
 
-/// A number for a values list: at most six decimals, no trailing zeros.
+/// Values in a line: "5, 10, 20".
+fn list(v: &[Setting]) -> String {
+    let one = |s: &Setting| match s {
+        Setting::Number(x) => short(*x),
+        Setting::Text(t) => t.clone(),
+    };
+    v.iter().map(one).collect::<Vec<_>>().join(", ")
+}
+
+/// A number for a values list: at most seven digits, no trailing zeros.
 fn short(x: f64) -> String {
-    let r = (x * 1e6).round() / 1e6;
-    if r == 0.0 {
-        "0".into()
+    let r: f64 = format!("{x:.6e}").parse().unwrap_or(x);
+    if r != 0.0 && !(1e-4..1e7).contains(&r.abs()) {
+        format!("{r:e}")
     } else {
         r.to_string()
     }
 }
 
-pub struct StudyWindow {
-    pub open: bool,
+/// The values typed for an input in `unit`, each a number in it: a list ("5, 10, 20", "0,5 1,5",
+/// "36, 72 km/h") or evenly spaced ones ("10..30 / 5" is five, from 10 to 30). A design's own
+/// parameters have no unit here and take one each ("40 mm").
+fn read_values(text: &str, unit: &str) -> Result<Vec<Setting>, String> {
+    let text = text.trim();
+    let Some((from, rest)) = text.split_once("..") else {
+        let mut parts: Vec<(String, String)> = split(text).iter().map(|t| number_and_unit(t)).collect();
+        if parts.is_empty() {
+            return Err("type the values to try, such as 5, 10, 20".into());
+        }
+        // "5, 10, 20 km/h": the unit goes for all of them
+        let last = parts.last().map(|p| p.1.clone()).unwrap_or_default();
+        if parts.iter().rev().skip(1).all(|p| p.1.is_empty()) {
+            parts.iter_mut().for_each(|p| p.1 = last.clone());
+        }
+        return parts.iter().map(|(n, u)| value(n, u, unit)).collect();
+    };
+    let how = || "say how many values the range has: 10..30 / 5".to_string();
+    let (to, count) = rest.rsplit_once('/').ok_or_else(how)?;
+    let count: usize = count.trim().parse().ok().filter(|n| *n > 0).ok_or_else(how)?;
+    let ((a, mut ua), (b, ub)) = (number_and_unit(from), number_and_unit(to));
+    if ua.is_empty() {
+        ua = ub.clone();
+    }
+    let number = |n: &str, u: &str| match value(n, u, unit)? {
+        Setting::Number(x) => Ok(x),
+        Setting::Text(t) => Err(format!("a range takes plain numbers, not {t}")),
+    };
+    fluidcraft_report::study::Values::Range { from: number(&a, &ua)?, to: number(&b, &ub)?, count }.expand()
+}
+
+/// The values of a list, apart: by semicolons when it has any; else by a comma with a space after
+/// it, and by a space with a number after it, so a comma inside a number is its decimal mark
+/// ("0,5 1,5"). A text with commas alone ("5,10,20") is parted by them.
+fn split(text: &str) -> Vec<String> {
+    if text.contains(';') {
+        return text.split(';').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect();
+    }
+    let c: Vec<char> = text.chars().collect();
+    let mut parts = vec![String::new()];
+    for (i, &x) in c.iter().enumerate() {
+        let next = c[i + 1..].iter().find(|x| !x.is_whitespace());
+        let ends = x == ',' && c.get(i + 1).is_none_or(|n| n.is_whitespace()) || x.is_whitespace() && next.is_some_and(|n| n.is_ascii_digit() || "+-.".contains(*n));
+        match ends {
+            true => parts.push(String::new()),
+            false => parts.last_mut().expect("one at least").push(x),
+        }
+    }
+    let parts: Vec<String> = parts.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    let commas = |t: &String| t.matches(',').count();
+    let alone = parts.len() == 1;
+    parts
+        .iter()
+        .flat_map(|p| if commas(p) > 1 || alone && commas(p) == 1 { p.split(',').map(|t| t.trim().to_string()).collect() } else { vec![p.clone()] })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// "36 km/h" as "36" and "km/h".
+fn number_and_unit(t: &str) -> (String, String) {
+    let t = t.trim();
+    // (the e of 1e-5 is a part of the number)
+    let exponent = |i: usize| t[i..].starts_with(['e', 'E']) && t[i + 1..].starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+');
+    let end = t.char_indices().find(|&(i, c)| (c.is_alphabetic() && !exponent(i)) || c.is_whitespace() || "°%/".contains(c)).map_or(t.len(), |x| x.0);
+    (t[..end].to_string(), t[end..].trim().to_string())
+}
+
+/// The number `n` given in `u`, in `unit`.
+fn value(n: &str, u: &str, unit: &str) -> Result<Setting, String> {
+    let x = units::read_number(n)?;
+    if u.is_empty() || u == unit {
+        return Ok(Setting::Number(x));
+    }
+    let q = Quantity::parse(&format!("{x} {u}"))?;
+    if unit.is_empty() && q.dim != Dim::NONE {
+        return Ok(Setting::Text(format!("{x} {u}")));
+    }
+    let want = units::parse_unit(unit)?.1;
+    if q.dim != want {
+        return Err(units::mismatch(q.dim, want, unit));
+    }
+    let x = units::from_si(q.si, unit)?;
+    Ok(Setting::Number(format!("{x:.12e}").parse().unwrap_or(x)))
+}
+
+/// Where a number's "Try several values…" leaves its node and field.
+pub fn asked_id() -> egui::Id {
+    egui::Id::unique("study-of-a-number-asked")
+}
+
+/// What the plan was made from: the inputs as given, the commands so far and how many runs the
+/// case has.
+type PlanKey = (String, u64, usize);
+
+/// Add a row for input `key` with the values the input starts with, unless there is one.
+fn add(rows: &mut Vec<Row>, inputs: &[Input], key: &str) {
+    if rows.iter().any(|r| r.key == key) {
+        return;
+    }
+    if let Some(i) = inputs.iter().find(|i| i.key == key) {
+        rows.push(Row { key: key.into(), values: Given::of(i, &i.start) });
+    }
+}
+
+#[derive(Default)]
+pub struct StudyTab {
     rows: Vec<Row>,
-    /// The speed (m/s) the first row was made from while it is untouched: it follows the case's
-    /// speed until you change it.
-    seed: f64,
     one_at_a_time: bool,
-    /// The last plan (study.plan) or the reason it failed, for the current table.
-    plan: Result<Value, String>,
-    planned_for: String,
-    /// Uncertainty estimates of a finished grid study.
-    uncertainty: Option<Result<Value, String>>,
+    /// The rows are the user's: they no longer follow the case and its last study.
+    touched: bool,
+    /// What the case can vary, and the commands so far when it was looked up.
+    inputs: Vec<Input>,
+    inputs_at: Option<u64>,
+    /// The last plan (`study.plan`), or why it could not be made.
+    plan: Option<(PlanKey, Result<Value, String>)>,
+    /// How long making it took, and when the inputs changed last.
+    took: Duration,
+    changed: Option<(PlanKey, Instant)>,
+    /// The study at hand and what came out, read again when it or the case moved on.
+    shown: Option<((u64, u64, u64), StudyProgress, Vec<Outcome>)>,
+    /// The report the chart is of, and the input along its axis.
+    goal: Option<String>,
+    along: usize,
+    picked: Option<String>,
 }
 
-impl Default for StudyWindow {
-    fn default() -> Self {
-        StudyWindow {
-            open: false,
-            rows: vec![Row::speed_row(10.0)],
-            seed: 10.0,
-            one_at_a_time: false,
-            plan: Err(String::new()),
-            planned_for: String::new(),
-            uncertainty: None,
-        }
-    }
-}
-
-/// Values typed as "10, 20, 30" or as a range "10..30 / 5" (5 values from 10 to 30).
-pub fn parse_values(s: &str) -> Result<Value, String> {
-    let s = s.trim();
-    if let Some((range, count)) = s.split_once('/') {
-        let (a, b) = range.split_once("..").ok_or("write a range as from..to / count, e.g. 10..30 / 5")?;
-        let num = |x: &str| x.trim().replace(',', ".").parse::<f64>().map_err(|_| format!("`{}` is not a number", x.trim()));
-        let n: usize = count.trim().parse().map_err(|_| format!("`{}` is not a whole number of values", count.trim()))?;
-        return Ok(json!({"from": num(a)?, "to": num(b)?, "count": n}));
-    }
-    let v: Result<Vec<f64>, String> =
-        s.split([',', ';', ' ']).filter(|x| !x.trim().is_empty()).map(|x| x.trim().parse::<f64>().map_err(|_| format!("`{}` is not a number", x.trim()))).collect();
-    let v = v?;
-    if v.is_empty() {
-        return Err("type one or more values, e.g. 5, 10, 20".into());
-    }
-    Ok(json!(v))
-}
-
-impl StudyWindow {
-    fn params(&self) -> Result<Value, String> {
-        let rows: Result<Vec<Value>, String> = self.rows.iter().map(|r| Ok(json!({"key": r.key, "values": parse_values(&r.values).map_err(|e| format!("{}: {e}", r.key))?}))).collect();
-        Ok(json!({"parameters": rows?, "design": if self.one_at_a_time { "one_at_a_time" } else { "full" }}))
+impl StudyTab {
+    /// Another case is open.
+    pub fn reset(&mut self) {
+        *self = StudyTab::default();
     }
 
-    /// Open the window with `target` (`Part/value`) as an input, its values around the part's
-    /// value now. The untouched first row (the inlet speed) gives way to it.
-    pub fn add_input(&mut self, target: &str, case: &fluidcraft::case::Case) {
-        self.open = true;
-        if self.rows.iter().any(|r| r.key == target) {
-            return;
-        }
-        if self.rows.len() == 1 && self.rows[0] == Row::speed_row(self.seed) {
+    /// Add input `key` with values around the one the case has. The first row, while it is as the
+    /// tab made it, gives way to it.
+    pub fn add_input(&mut self, s: &mut Session, key: &str) {
+        self.update_inputs(s);
+        if !self.touched {
             self.rows.clear();
         }
-        let now = target.split_once('/').and_then(|(part, var)| {
-            let p = case.tunnel.parts.iter().find(|p| p.name == part)?;
-            p.variables().into_iter().find(|(k, _)| k == var).and_then(|(_, v)| v.trim().parse::<f64>().ok())
-        });
-        let values = match now {
-            Some(v) if v != 0.0 => format!("{}, {}, {}", short(0.8 * v), short(v), short(1.2 * v)),
-            Some(_) if target.contains("/rotate.") => "-5, 0, 5".into(),
-            _ => String::new(),
-        };
-        self.rows.push(Row { key: target.to_string(), values });
+        self.touched = true;
+        add(&mut self.rows, &self.inputs, key);
     }
 
-    /// Draw the window. Returns log lines (ok, text) for the output panel and, when the user
-    /// asked for the study page, the file written.
-    pub fn show(&mut self, ctx: &egui::Context, s: &mut Session) -> Vec<(bool, String)> {
-        let mut log = vec![];
-        if !self.open {
-            return log;
+    /// Look up what the case can vary, when it can have become something else. Rows that nobody has
+    /// touched are those of the case's last study, or of what most studies vary first.
+    fn update_inputs(&mut self, s: &mut Session) {
+        let at = Some(s.history.last_seq());
+        if self.inputs_at == at && !self.inputs.is_empty() {
+            return;
         }
-        // the untouched first row follows the case's speed
-        let speed = s.case.tunnel.speed;
-        if speed != self.seed {
-            if self.rows.len() == 1 && self.rows[0] == Row::speed_row(self.seed) {
-                self.rows[0] = Row::speed_row(speed);
+        s.find_study();
+        let size = s.part.as_ref().map(|p| p.size.iter().fold(0.0, |a: f64, b| a.max(*b)) * s.case.tunnel.scale);
+        (self.inputs, self.inputs_at) = (study::inputs(&s.case, size), at);
+        // (an input that is gone goes from the study too)
+        self.rows.retain(|r| self.inputs.iter().any(|i| i.key == r.key));
+        if self.touched {
+            return;
+        }
+        let kept = s.study.as_ref().map(|h| h.progress(|p| (p.spec.parameters.clone(), p.spec.design)));
+        let (params, design) = kept.unwrap_or_default();
+        let row = |p: &Parameter| Some(Row { key: p.key.clone(), values: Given::of(self.inputs.iter().find(|i| i.key == p.key)?, &p.values.expand().ok()?) });
+        self.rows = params.iter().filter_map(row).collect();
+        self.one_at_a_time = design == Design::OneAtATime;
+        if self.rows.is_empty() {
+            if let Some(i) = self.inputs.first() {
+                add(&mut self.rows, &self.inputs, &i.key);
             }
-            self.seed = speed;
         }
-        let mut open = self.open;
-        crate::modal::window(ctx, "Parameter study").open(&mut open).default_width(640.0).show(ctx, |ui| {
-            ui.label("Vary inputs of the case and run every variant on a copy of it. The case itself is not changed.");
-            ui.label(RichText::new("Values: a list (5, 10, 20) or a range (10..30 / 5 gives 5 values). Inputs: the case's speed, fluid, grid and run length, and any value of a part (sizes, design parameters, position). STAR-CCM+: Design Manager.").weak());
+    }
+
+    /// The study as `study.plan` and `study.start` take it, or what is wrong with a row.
+    fn params(&self) -> Result<Value, String> {
+        let row = |r: &Row| {
+            let i = self.inputs.iter().find(|i| i.key == r.key).ok_or_else(|| format!("the case has no {} any more", r.key))?;
+            Ok(json!({"key": r.key, "values": r.values.read(i).map_err(|e| format!("{}: {e}", i.label))?}))
+        };
+        let rows: Vec<Value> = self.rows.iter().map(row).collect::<Result<_, String>>()?;
+        if rows.is_empty() {
+            return Err("Add an input to vary.".into());
+        }
+        Ok(json!({"parameters": rows, "design": if self.one_at_a_time { "one_at_a_time" } else { "full" }}))
+    }
+
+    /// Make the plan again when what it was made from has changed; one that takes long, when the
+    /// typing rests.
+    fn update_plan(&mut self, s: &mut Session, params: &Result<Value, String>, ctx: &egui::Context) {
+        let runs = self.shown.as_ref().map_or(0, |x| x.2.len());
+        let key = (format!("{params:?}"), s.history.last_seq(), runs);
+        if self.plan.as_ref().is_some_and(|p| p.0 == key) {
+            return;
+        }
+        if self.changed.as_ref().is_none_or(|c| c.0 != key) {
+            self.changed = Some((key.clone(), Instant::now()));
+        }
+        let rested = self.changed.as_ref().map_or(REST, |c| c.1.elapsed());
+        if self.took > Duration::from_millis(50) && rested < REST {
+            ctx.request_repaint_after(REST - rested);
+            return;
+        }
+        let began = Instant::now();
+        let plan = params.clone().and_then(|p| execute(s, "study.plan", p).map(|o| o.json).map_err(|e| e.message));
+        self.took = began.elapsed();
+        self.plan = Some((key, plan));
+    }
+
+    /// Draw the tab. Returns what was asked for.
+    pub fn show(&mut self, ui: &mut egui::Ui, s: &mut Session) -> Option<Ask> {
+        self.update_inputs(s);
+        self.update_study(s);
+        let mut ask = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(4.0);
-            let inputs = inputs(&s.case);
-            let mut remove = None;
-            egui::Grid::new("study_params").num_columns(4).striped(true).show(ui, |ui| {
-                ui.strong("Input");
-                ui.strong("Values");
-                ui.strong("");
+            ui.label(RichText::new("Try several values of one or more of the case's inputs. Each run is made of a copy of the case, which itself does not change, and is kept with the case's other runs.").weak());
+            ui.add_space(6.0);
+            self.table(ui);
+            let params = self.params();
+            self.update_plan(s, &params, ui.ctx());
+            ui.add_space(4.0);
+            ask = self.start(ui, s, &params);
+            if self.shown.is_some() {
+                ui.add_space(6.0);
+                ui.separator();
+                if let Some(a) = self.results(ui, s) {
+                    ask = Some(a);
+                }
+            }
+        });
+        ask
+    }
+
+    /// The inputs with their values.
+    fn table(&mut self, ui: &mut egui::Ui) {
+        let (inputs, rows) = (&self.inputs, &mut self.rows);
+        let taken: Vec<String> = rows.iter().map(|r| r.key.clone()).collect();
+        let mut remove = None;
+        let mut touched = false;
+        egui::Grid::new("study inputs").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.strong("Vary");
+            ui.strong("Values to try");
+            ui.end_row();
+            for (n, r) in rows.iter_mut().enumerate() {
+                let Some(i) = inputs.iter().find(|i| i.key == r.key) else { continue };
+                let menu = ui.menu_button(format!("{} ▾", i.label), |ui| pick(ui, inputs, &taken));
+                if let Some(k) = menu.inner.flatten() {
+                    if let Some(i) = inputs.iter().find(|i| i.key == k) {
+                        *r = Row { key: k, values: Given::of(i, &i.start) };
+                        touched = true;
+                    }
+                }
+                menu.response.on_hover_text(now(i));
+                touched |= values(ui, n, i, &mut r.values);
+                if ui.small_button("Remove").on_hover_text("Leave this input as the case has it").clicked() {
+                    remove = Some(n);
+                }
                 ui.end_row();
-                for (i, r) in self.rows.iter_mut().enumerate() {
-                    let shown = inputs.iter().find(|(k, _)| *k == r.key).map_or(r.key.as_str(), |(_, label)| label.as_str()).to_string();
-                    egui::ComboBox::from_id_salt(("study_key", i)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
-                        for (k, label) in &inputs {
-                            ui.selectable_value(&mut r.key, k.clone(), label);
+            }
+        });
+        if let Some(n) = remove {
+            rows.remove(n);
+            touched = true;
+        }
+        ui.horizontal(|ui| {
+            let more = if taken.is_empty() { "Pick what to vary ▾" } else { "Vary one more ▾" };
+            if let Some(k) = ui.menu_button(more, |ui| pick(ui, inputs, &taken)).inner.flatten() {
+                add(rows, inputs, &k);
+                touched = true;
+            }
+            if rows.len() > 1 {
+                ui.separator();
+                touched |= ui.radio_value(&mut self.one_at_a_time, false, "Every combination").on_hover_text("Every value of each input with every value of the others").changed();
+                let one = ui.radio_value(&mut self.one_at_a_time, true, "One input at a time");
+                touched |= one
+                    .on_hover_text(
+                        "The middle value of each input together, then each input through its values with the others in the middle: fewer runs, and what each does on its own",
+                    )
+                    .changed();
+            }
+        });
+        self.touched |= touched;
+    }
+
+    /// What the runs take, and the button that starts them.
+    fn start(&mut self, ui: &mut egui::Ui, s: &Session, params: &Result<Value, String>) -> Option<Ask> {
+        let mut ask = None;
+        let running = s.study.as_ref().is_some_and(|h| h.running());
+        let plan = self.plan.as_ref().map(|p| &p.1);
+        let cannot = plan
+            .and_then(|p| p.as_ref().ok())
+            .and_then(|p| p["variants"].as_array()?.iter().find_map(|v| Some(format!("{} cannot run: {}", v["in_words"].as_str()?, v["cannot_run"].as_str()?))));
+        ui.horizontal(|ui| {
+            let why = if running {
+                Some("This study is running: stop it first, or wait for it".to_string())
+            } else if s.running() {
+                Some("The case is running: stop it first, or wait for it".into())
+            } else {
+                s.missing_for_run().or_else(|| cannot.clone()).or_else(|| params.as_ref().err().cloned()).or_else(|| plan.and_then(|p| p.as_ref().err().cloned()))
+            };
+            let start = ui.add_enabled(why.is_none() && plan.is_some(), egui::Button::new(RichText::new("Run the study").strong()));
+            if start.on_disabled_hover_text(why.unwrap_or_default()).clicked() {
+                ask = params.clone().ok().map(Ask::Start);
+            }
+            match plan {
+                Some(Ok(p)) => {
+                    ui.label(takes(p));
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(error_text(ui), e);
+                }
+                None => {
+                    ui.weak("…");
+                }
+            }
+        });
+        if let Some(c) = cannot {
+            ui.colored_label(error_text(ui), c);
+        }
+        if let Some(Ok(p)) = plan.filter(|_| !running) {
+            let all = p["variants"].as_array().map(Vec::as_slice).unwrap_or_default();
+            egui::CollapsingHeader::new("Look at the runs first").id_salt("the runs of the plan").show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(220.0).id_salt("the plan").show(ui, |ui| {
+                    egui::Grid::new("study plan").striped(true).num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
+                        for h in ["Run with", "Cells", "Takes", ""] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for v in all {
+                            ui.label(v["in_words"].as_str().unwrap_or_default());
+                            ui.label(v["cells"].as_u64().map_or("–".into(), |n| fluidcraft_api::meshcheck::count(n as usize)));
+                            ui.label(v["time"].as_str().unwrap_or("–"));
+                            if let Some(why) = v["cannot_run"].as_str() {
+                                ui.colored_label(error_text(ui), why);
+                            } else if let Some(n) = v["already_run"].as_u64() {
+                                ui.label(format!("run {n} has it already"));
+                            } else if v["is_the_case_as_it_is"] == true {
+                                ui.weak("the case as it is");
+                            }
+                            ui.end_row();
                         }
                     });
-                    ui.add_sized([220.0, 20.0], egui::TextEdit::singleline(&mut r.values).hint_text("5, 10, 20  or  10..30 / 5"));
-                    match parse_values(&r.values) {
-                        Ok(v) => ui.label(RichText::new(v.as_array().map_or_else(|| format!("{} values", v["count"]), |a| format!("{} values", a.len()))).weak()),
-                        Err(e) => ui.label(RichText::new(e).color(Color32::from_rgb(200, 60, 40))),
-                    };
-                    if ui.small_button("Remove").on_hover_text("Remove this input").clicked() {
-                        remove = Some(i);
-                    }
-                    ui.end_row();
-                }
-            });
-            if let Some(i) = remove {
-                self.rows.remove(i);
-            }
-            ui.horizontal(|ui| {
-                if ui.button("+ Add input").clicked() {
-                    let key = inputs.iter().map(|(k, _)| k).find(|k| !self.rows.iter().any(|r| &r.key == *k)).cloned().unwrap_or_else(|| "speed".into());
-                    self.rows.push(Row { key, values: String::new() });
-                }
-                ui.separator();
-                ui.radio_value(&mut self.one_at_a_time, false, "Every combination").on_hover_text("A full matrix: every value of every input with every other (load-case matrix).");
-                ui.radio_value(&mut self.one_at_a_time, true, "One input at a time")
-                    .on_hover_text("A base case (middle values), then each input through its values with the others at base. Few runs; shows each input's effect alone.");
-            });
-
-            // plan whenever the table or the parts change (a part value needs its part)
-            let params = self.params();
-            let key = format!("{params:?}|{:?}", s.case.tunnel.parts);
-            if key != self.planned_for {
-                self.planned_for = key;
-                self.plan = params.clone().and_then(|p| execute(s, "study.plan", p).map(|o| o.json).map_err(|e| e.message));
-            }
-            match &self.plan {
-                Ok(p) => {
-                    // a finite-volume study has no lattice to size (its cells are in the mesh plan)
-                    let mem = p["largest_memory_gb"].as_f64().map(|m| format!(" · largest grid needs {m:.2} GB")).unwrap_or_default();
-                    let bad = p["invalid"].as_u64().unwrap_or(0);
-                    ui.label(format!(
-                        "{} variants{}{}",
-                        p["count"],
-                        mem,
-                        if bad > 0 { format!(" · {bad} variants cannot run") } else { String::new() }
-                    ));
-                }
-                Err(e) if !e.is_empty() => {
-                    ui.colored_label(Color32::from_rgb(200, 60, 40), e);
-                }
-                _ => {}
-            }
-
-            let running = s.study.as_ref().is_some_and(|h| h.running());
-            ui.horizontal(|ui| {
-                let can = self.plan.is_ok() && !running && s.part.is_some() && !s.running();
-                let start = ui.add_enabled(can, egui::Button::new("Run study")).on_disabled_hover_text(if s.part.is_none() {
-                    "Import a part first"
-                } else {
-                    "Stop the running simulation or study first"
-                });
-                if start.clicked() {
-                    match params.clone().and_then(|p| execute(s, "study.start", p).map_err(|e| e.message)) {
-                        Ok(_) => {
-                            self.uncertainty = None;
-                            log.push((true, "parameter study started".into()));
-                        }
-                        Err(e) => log.push((false, format!("study: {e}"))),
-                    }
-                }
-                if ui.add_enabled(running, egui::Button::new("Stop")).clicked() {
-                    if let Some(h) = &s.study {
-                        h.stop();
-                    }
-                }
-                let has = s.study.is_some();
-                if ui.add_enabled(has, egui::Button::new("Write study report…")).clicked() {
-                    if let Some(path) = rfd::FileDialog::new().add_filter("HTML", &["html"]).set_file_name("study.html").save_file() {
-                        match execute(s, "study.report", json!({"path": path})) {
-                            Ok(_) => {
-                                log.push((true, format!("wrote {}", path.display())));
-                                crate::app::open_in_browser(&path);
-                            }
-                            Err(e) => log.push((false, format!("study report: {}", e.message))),
-                        }
-                    }
-                }
-            });
-
-            if s.study.is_none() {
-                return;
-            }
-            let st = execute(s, "study.status", json!({})).map(|o| o.json).unwrap_or(Value::Null);
-            let (done, count) = (st["done"].as_u64().unwrap_or(0), st["count"].as_u64().unwrap_or(1).max(1));
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.add(egui::ProgressBar::new(done as f32 / count as f32).desired_width(260.0).text(format!("{done} / {count}")));
-                if let Some(v) = st["running_variant"].as_str() {
-                    ui.label(format!("running {v}"));
-                } else {
-                    ui.label(st["state"].as_str().unwrap_or(""));
-                }
-            });
-            if running {
-                ctx.request_repaint_after(std::time::Duration::from_millis(500));
-            }
-            let env = &st["envelope"];
-            if let Some(g) = env["governing"].as_str() {
-                ui.label(RichText::new(format!("Governing variant: {g} (worst for the most goals)")).strong());
-            }
-            let goals: Vec<String> = env["goals"].as_array().map(|a| a.iter().filter_map(|g| g["goal"].as_str().map(String::from)).collect()).unwrap_or_default();
-            let worst = |goal: &str, id: &str| env["goals"].as_array().is_some_and(|a| a.iter().any(|g| g["goal"] == goal && g["worst_variant"] == id));
-            let h = s.study.as_ref().unwrap();
-            let labels: Vec<String> = h.progress(|p| p.spec.parameters.iter().map(|x| x.label().to_string()).collect());
-            let variants = h.progress(|p| p.variants.clone());
-            let grid_only = labels.len() == 1 && h.progress(|p| p.spec.parameters[0].key == "cells");
-            let outcomes = st["outcomes"].as_array().cloned().unwrap_or_default();
-            egui::ScrollArea::both().max_height(260.0).show(ui, |ui| {
-                egui::Grid::new("study_results").striped(true).show(ui, |ui| {
-                    ui.strong("Variant");
-                    for l in &labels {
-                        ui.strong(l);
-                    }
-                    for g in &goals {
-                        ui.strong(g);
-                    }
-                    ui.strong("Status");
-                    ui.strong("Stored run").on_hover_text("The run folder (<output>/runs/NNN) the variant's numbers were read from");
-                    ui.end_row();
-                    for v in &variants {
-                        let o = outcomes.iter().find(|o| o["id"] == v.id.as_str());
-                        let gov = env["governing"] == v.id.as_str();
-                        ui.label(if gov { RichText::new(&v.id).strong().color(Color32::from_rgb(200, 60, 40)) } else { RichText::new(&v.id) });
-                        for x in &v.values {
-                            ui.label(fluidcraft_report::html::num(*x));
-                        }
-                        for g in &goals {
-                            let t = o.and_then(|o| o["goals"][g].as_f64()).map(fluidcraft_report::html::num).unwrap_or_else(|| "–".into());
-                            ui.label(if worst(g, &v.id) { RichText::new(t).strong() } else { RichText::new(t) });
-                        }
-                        let state = o.and_then(|o| o["state"].as_str()).unwrap_or("queued");
-                        match o.and_then(|o| o["error"].as_str()) {
-                            Some(e) => {
-                                ui.label(RichText::new(format!("{state} (why?)")).color(Color32::from_rgb(200, 60, 40))).on_hover_text(e);
-                            }
-                            None => {
-                                ui.label(state);
-                            }
-                        }
-                        ui.label(o.and_then(|o| o["run"].as_u64()).map_or("–".into(), |n| format!("{n:03}")));
-                        ui.end_row();
-                    }
                 });
             });
-            // a finished grid family: offer the uncertainty
-            if grid_only && !running && done >= 3 {
-                if self.uncertainty.is_none() {
-                    self.uncertainty = Some(execute(s, "uncertainty.estimate", json!({})).map(|o| o.json).map_err(|e| e.message));
+        }
+        ask
+    }
+
+    /// Read the study at hand when it, or the case's runs, moved on.
+    fn update_study(&mut self, s: &mut Session) {
+        s.find_study();
+        let Some(h) = &s.study else {
+            self.shown = None;
+            return;
+        };
+        let key = (h.progress(|p| p.seq), s.history.last_seq(), h.id());
+        if self.shown.as_ref().is_none_or(|x| x.0 != key) {
+            if self.shown.as_ref().is_some_and(|x| x.0 .2 != key.2) {
+                (self.goal, self.picked, self.along) = (None, None, 0);
+            }
+            let p = h.progress(StudyProgress::clone);
+            self.shown = Some((key, p, s.study_outcomes()));
+        }
+    }
+
+    /// How the study stands and what came out.
+    fn results(&mut self, ui: &mut egui::Ui, s: &Session) -> Option<Ask> {
+        let (_, p, outcomes) = self.shown.as_ref()?;
+        let mut ask = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&p.spec.name).strong().size(15.0));
+            match p.running() {
+                Some(_) => {
+                    if ui.button("Stop").on_hover_text("Stop the run that is going, and leave out those that wait. What there is stays, and the study can go on later.").clicked() {
+                        ask = Some(Ask::Stop);
+                    }
                 }
-                ui.separator();
-                ui.strong("Numerical uncertainty from this grid family");
-                match self.uncertainty.as_ref().unwrap() {
-                    Ok(u) => {
-                        for e in u["estimates"].as_array().into_iter().flatten() {
-                            let rel = e["u_rel"].as_f64().map(|r| format!("± {:.1} %", r * 100.0)).unwrap_or_else(|| "no estimate".into());
-                            ui.label(format!(
-                                "{}: {} {rel} ({})",
-                                e["goal"].as_str().unwrap_or(""),
-                                fluidcraft_report::html::num(e["value"].as_f64().unwrap_or(f64::NAN)),
-                                e["convergence"].as_str().unwrap_or("")
-                            ))
-                            .on_hover_text(e["rule"].as_str().unwrap_or(""));
-                        }
-                    }
-                    Err(e) => {
-                        ui.label(RichText::new(e).weak());
-                    }
+                None => {
+                    ui.weak(match p.state.as_str() {
+                        "stopped" => format!("stopped, {} of {} runs done", outcomes.len(), p.variants.len()),
+                        _ => format!("{} runs", outcomes.len()),
+                    });
+                }
+            }
+            if !outcomes.is_empty() {
+                if ui.button("Copy").on_hover_text("Copy the table, tab-separated: it pastes into a spreadsheet as rows and columns").clicked() {
+                    ui.ctx().copy_text(text(p, outcomes));
+                    ask = Some(Ask::Copied(outcomes.len()));
+                }
+                if ui.button("Write a report…").on_hover_text("The table and a chart of each report on one page that opens in any browser").clicked() {
+                    ask = rfd::FileDialog::new().add_filter("HTML", &["html"]).set_file_name("study.html").save_file().map(Ask::Report);
                 }
             }
         });
-        self.open = open;
-        log
+        if let (Some(v), Some(h)) = (p.running(), &s.study) {
+            progress(ui, p, v, h);
+        }
+        let goals = goals(p, outcomes);
+        if goals.is_empty() {
+            for o in outcomes.iter().filter(|o| o.error.is_some()) {
+                ui.colored_label(error_text(ui), format!("{}: {}", words_of(p, &o.id), o.error.as_deref().unwrap_or_default()));
+            }
+            return ask;
+        }
+        let goal = self.goal.clone().filter(|g| goals.contains(g)).unwrap_or_else(|| goals[0].clone());
+        let along = axes(&p.spec.parameters, &p.variants);
+        let x = along.iter().find(|&&i| i == self.along).or(along.first()).copied();
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("study goal").selected_text(&goal).width(180.0).show_ui(ui, |ui| {
+                for g in &goals {
+                    if ui.selectable_label(*g == goal, g).clicked() {
+                        self.goal = Some(g.clone());
+                    }
+                }
+            });
+            if along.len() > 1 {
+                ui.label("against");
+                egui::ComboBox::from_id_salt("study axis").selected_text(x.map_or("", |i| p.spec.parameters[i].label())).width(180.0).show_ui(ui, |ui| {
+                    for &i in &along {
+                        ui.selectable_value(&mut self.along, i, p.spec.parameters[i].label());
+                    }
+                });
+            }
+        });
+        if let Some(l) = lowest_and_highest(p, outcomes, &goal) {
+            ui.label(l);
+        }
+        let unit = p.units.get(&goal).map(String::as_str).unwrap_or_default();
+        if let Some(plot) = x.and_then(|x| chart(&p.spec.parameters, &p.variants, outcomes, &goal, unit, x)) {
+            ui.allocate_ui(egui::vec2(ui.available_width(), 260.0), |ui| crate::plotview::draw(ui, "study chart", &plot, None, &[], ui.visuals().dark_mode));
+        }
+        ui.add_space(4.0);
+        if let Some(id) = rows(ui, p, outcomes, &goals, self.picked.as_deref()) {
+            // (a second click puts it back)
+            self.picked = Some(id).filter(|i| self.picked.as_ref() != Some(i));
+        }
+        if outcomes.iter().any(|o| !o.still_changing.is_empty()) {
+            ui.colored_label(warning_text(ui), "* This value still changed when the run ended, so it is not final: let the runs go on for longer, or compare with care.");
+        }
+        match self.picked.as_ref().and_then(|id| outcomes.iter().find(|o| o.id == *id)) {
+            Some(o) => ask = details(ui, s, p, o).or(ask),
+            None => {
+                ui.weak("Click a run to look at its flow, or to give the case its set-up.");
+            }
+        }
+        ask
     }
+}
+
+/// What the case has now, for the hover of an input.
+fn now(i: &Input) -> String {
+    let unit = if i.unit.is_empty() { String::new() } else { format!(" {}", i.unit) };
+    match &i.now {
+        Some(Setting::Number(x)) => format!("The case has {}{unit} now. Click to vary something else.", short(*x)),
+        Some(v) => format!("The case has {} now. Click to vary something else.", v.words()),
+        None => "Click to vary something else.".into(),
+    }
+}
+
+/// The menu of inputs: the case's own first, then those of each object in a menu of its own.
+/// Returns the one picked.
+fn pick(ui: &mut egui::Ui, inputs: &[Input], taken: &[String]) -> Option<String> {
+    let mut out = None;
+    let mut entry = |ui: &mut egui::Ui, i: &Input, label: String| {
+        if ui.add_enabled(!taken.contains(&i.key), egui::Button::new(label)).on_disabled_hover_text("In the study already").clicked() {
+            out = Some(i.key.clone());
+            ui.close();
+        }
+    };
+    for i in inputs.iter().filter(|i| i.group.is_empty()) {
+        entry(ui, i, i.label.clone());
+    }
+    let mut groups: Vec<&str> = vec![];
+    for i in inputs.iter().filter(|i| !i.group.is_empty()) {
+        if !groups.contains(&i.group.as_str()) {
+            groups.push(&i.group);
+        }
+    }
+    if !groups.is_empty() {
+        ui.separator();
+    }
+    for g in groups {
+        ui.menu_button(g, |ui| {
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for i in inputs.iter().filter(|i| i.group == g) {
+                    // the object's name is on the menu already
+                    let own = i.label.strip_prefix(g).map(|l| l.trim_start_matches([':', ' ']));
+                    entry(ui, i, upper_first(own.filter(|l| !l.is_empty()).unwrap_or(&i.label)));
+                }
+            });
+        });
+    }
+    out
+}
+
+/// The values of input `i`, with what they come to. True when they were changed.
+fn values(ui: &mut egui::Ui, n: usize, i: &Input, v: &mut Given) -> bool {
+    let mut changed = false;
+    match v {
+        Given::Typed(t) => {
+            ui.horizontal(|ui| {
+                let hint = "5, 10, 20  or  10..30 / 5";
+                let field = ui.add(egui::TextEdit::singleline(t).id_salt(("study values", n)).desired_width(230.0).hint_text(hint));
+                changed = field
+                    .on_hover_text("A list, such as 5, 10, 20, or a range with how many values it has: 10..30 / 5 is 10, 15, 20, 25, 30. A unit may follow the last: 36, 72 km/h.")
+                    .changed();
+                if !i.unit.is_empty() {
+                    ui.weak(&i.unit);
+                }
+            });
+            match read_values(t, &i.unit) {
+                Ok(v) => {
+                    // as typed there is nothing to add but how many; read otherwise, what was read
+                    let read = list(&v);
+                    let says = if read == t.trim() || v.len() > 12 { format!("{} value{}", v.len(), if v.len() == 1 { "" } else { "s" }) } else { read };
+                    ui.weak(says);
+                }
+                Err(e) => {
+                    ui.colored_label(error_text(ui), e);
+                }
+            }
+        }
+        Given::Picked(v) => {
+            ui.horizontal(|ui| {
+                for c in &i.choices {
+                    let mut on = v.contains(c);
+                    if ui.checkbox(&mut on, c.words()).changed() {
+                        v.retain(|x| x != c);
+                        if on {
+                            v.push(c.clone());
+                        }
+                        changed = true;
+                    }
+                }
+            });
+            ui.label("");
+        }
+        Given::Files(v) => {
+            ui.vertical(|ui| {
+                let mut gone = None;
+                for (k, f) in v.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let name = f.file_name().map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
+                        ui.label(name).on_hover_text(f.display().to_string());
+                        if ui.small_button("×").on_hover_text("Leave this file out").clicked() {
+                            gone = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = gone {
+                    v.remove(k);
+                    changed = true;
+                }
+                if ui.button("Add files…").on_hover_text("Other versions of this part, each run in its place").clicked() {
+                    let dir = v.first().and_then(|f| f.parent()).map(PathBuf::from);
+                    let mut d = rfd::FileDialog::new().add_filter("Parts", &["stl", "3mf", "step", "stp"]);
+                    if let Some(dir) = dir {
+                        d = d.set_directory(dir);
+                    }
+                    for f in d.pick_files().unwrap_or_default() {
+                        if !v.contains(&f) {
+                            v.push(f);
+                            changed = true;
+                        }
+                    }
+                }
+            });
+            ui.weak(format!("{} file{}", v.len(), if v.len() == 1 { "" } else { "s" }));
+        }
+    }
+    changed
+}
+
+/// "6 runs, about 40 min in all. The case has 2 of them already."
+fn takes(p: &Value) -> String {
+    let (count, to_run) = (p["count"].as_u64().unwrap_or(0), p["to_run"].as_u64().unwrap_or(0));
+    let cannot = p["invalid"].as_u64().unwrap_or(0);
+    let had = count.saturating_sub(to_run + cannot);
+    let runs = |n: u64| format!("{n} run{}", if n == 1 { "" } else { "s" });
+    let time = p["time"].as_str().map(|t| format!(", {t} in all")).unwrap_or_default();
+    match (to_run, had) {
+        (0, 0) => runs(count),
+        (0, _) => format!("The case has {} already, so this takes no time.", if had == 1 { "this run".into() } else { format!("all {had} runs") }),
+        (n, 0) => format!("{}{time}.", runs(n)),
+        (n, _) => format!("{} to make{time}. The case has {had} of the {count} already.", runs(n)),
+    }
+}
+
+/// A study that is running, in a line for the box above the tree: "Study: run 2 of 6, about 12 min
+/// left."
+pub fn in_a_line(s: &Session) -> Option<String> {
+    let h = s.study.as_ref().filter(|h| h.running())?;
+    let (done, all) = h.progress(|p| (p.outcomes.len(), p.variants.len()));
+    let to_go = h.left().map(|l| format!(", {} left", study::time_words(l))).unwrap_or_default();
+    Some(format!("Study: run {} of {all}{to_go}.", (done + 1).min(all)))
+}
+
+/// How far the study has come.
+fn progress(ui: &mut egui::Ui, p: &StudyProgress, v: &Variant, h: &study::StudyHandle) {
+    let now = h.run_now();
+    // (how far the run that goes has come, by the step it ends at the latest)
+    let part = now.and_then(|(step, last, _)| Some(step as f32 / last.filter(|n| *n > 0)? as f32)).unwrap_or(0.0).min(1.0);
+    let (done, all) = (p.outcomes.len(), p.variants.len());
+    ui.horizontal(|ui| {
+        ui.add(egui::ProgressBar::new((done as f32 + part) / all.max(1) as f32).desired_width(220.0).text(format!("run {} of {all}", done + 1)));
+        let step = now.filter(|n| n.0 > 0).map(|n| format!(", step {}", n.0)).unwrap_or_default();
+        let to_go = h.left().map(|l| format!(", {} left", study::time_words(l))).unwrap_or_default();
+        ui.colored_label(ok_text(ui), format!("{}{step}{to_go}", v.words(&p.spec.parameters)));
+    });
+    ui.ctx().request_repaint_after(Duration::from_millis(500));
+}
+
+fn words_of(p: &StudyProgress, id: &str) -> String {
+    p.variants.iter().find(|v| v.id == id).map(|v| v.words(&p.spec.parameters)).unwrap_or_default()
+}
+
+/// The reports that came out, those the case is run for first.
+fn goals(p: &StudyProgress, outcomes: &[Outcome]) -> Vec<String> {
+    let mut all: Vec<String> = p.first.iter().filter(|g| outcomes.iter().any(|o| o.goals.contains_key(*g))).cloned().collect();
+    for g in outcomes.iter().flat_map(|o| o.goals.keys()) {
+        if !all.contains(g) {
+            all.push(g.clone());
+        }
+    }
+    all
+}
+
+/// "Lowest 0.312 with Inlet speed 8 m/s, highest 0.345 with Inlet speed 12 m/s."
+fn lowest_and_highest(p: &StudyProgress, outcomes: &[Outcome], goal: &str) -> Option<String> {
+    let env = fluidcraft_report::study::envelope(outcomes, &Default::default());
+    let e = env.goals.into_iter().find(|e| e.goal == goal).filter(|e| e.count > 1)?;
+    let unit = p.units.get(goal).filter(|u| !u.is_empty()).map(|u| format!(" {u}")).unwrap_or_default();
+    let one = |v: f64, id: &str| format!("{}{unit} with {}", number(v), words_of(p, id));
+    Some(format!("Lowest {}. Highest {}.", one(e.best_value, &e.best_variant), one(e.worst_value, &e.worst_variant)))
+}
+
+/// The runs of the study in a table. Returns the one that was clicked.
+fn rows(ui: &mut egui::Ui, p: &StudyProgress, outcomes: &[Outcome], goals: &[String], picked: Option<&str>) -> Option<String> {
+    let mut clicked = None;
+    let running = p.running().map(|v| v.id.clone());
+    egui::ScrollArea::horizontal().id_salt("study results").show(ui, |ui| {
+        egui::Grid::new("study results").striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+            for x in &p.spec.parameters {
+                ui.strong(with_unit(x.label(), &x.unit));
+            }
+            for g in goals {
+                ui.strong(with_unit(g, p.units.get(g).map(String::as_str).unwrap_or_default()));
+            }
+            for h in ["At the end", "Run", "Took"] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            for v in &p.variants {
+                let o = outcomes.iter().find(|o| o.id == v.id);
+                for x in &v.values {
+                    if ui.selectable_label(picked == Some(&v.id), x.words()).clicked() {
+                        clicked = Some(v.id.clone());
+                    }
+                }
+                for g in goals {
+                    match o.and_then(|o| Some((o.goals.get(g)?, o.still_changing.contains(g)))) {
+                        Some((x, true)) => ui.colored_label(warning_text(ui), format!("{}*", number(*x))),
+                        Some((x, false)) => ui.monospace(number(*x)),
+                        None => ui.weak("–"),
+                    };
+                }
+                stands(ui, o, running.as_ref() == Some(&v.id));
+                ui.label(o.and_then(|o| o.run).map_or("–".into(), |n| n.to_string()));
+                match o {
+                    Some(o) if o.from_before => ui.weak("run before").on_hover_text("The case had this run already, so the study did not make it again"),
+                    Some(o) => ui.label(o.seconds.map_or("–".into(), fluidcraft::preflight::duration)),
+                    None => ui.weak("–"),
+                };
+                ui.end_row();
+            }
+        });
+    });
+    clicked
+}
+
+/// How a run of the study stands.
+fn stands(ui: &mut egui::Ui, o: Option<&Outcome>, running: bool) {
+    match o {
+        None if running => ui.colored_label(ok_text(ui), "running"),
+        None => ui.weak("waiting"),
+        Some(o) => match (&o.error, o.state.as_str()) {
+            (Some(e), _) => ui.colored_label(error_text(ui), format!("failed: {}", crate::answer::cause(e))).on_hover_text(e),
+            (_, "stopped") => ui.label("stopped"),
+            _ if !o.still_changing.is_empty() => {
+                ui.colored_label(warning_text(ui), "still changing").on_hover_text(format!("These had not settled: {}", o.still_changing.join(", ")))
+            }
+            _ => ui.label("settled"),
+        },
+    };
+}
+
+/// What can be done with the run picked.
+fn details(ui: &mut egui::Ui, s: &Session, p: &StudyProgress, o: &Outcome) -> Option<Ask> {
+    let mut ask = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(words_of(p, &o.id));
+        let Some(run) = o.run else { return };
+        let flow = ui.button("Show its flow").on_hover_text("The scenes show the flow this run ended with, until you close it or run the case again");
+        if flow.clicked() {
+            ask = Some(Ask::Flow(run));
+        }
+        if ui.button("Give the case this set-up").on_hover_text("The case gets these values, and this run is one of its own. Undo brings back what you have.").clicked() {
+            ask = Some(Ask::SetUp(run));
+        }
+        if let Some(d) = &o.folder {
+            if ui.button("Open its folder").on_hover_text(d.display().to_string()).clicked() {
+                ask = Some(Ask::Folder(d.clone()));
+            }
+        }
+    });
+    // how far a finer mesh may move it, where runs at other fidelities tell
+    let mesh = o.run.and_then(|n| meshstudy::of_run(s, &*runs::find(s, n)?));
+    if let Some(m) = mesh {
+        ui.label(&m.in_words).on_hover_text(crate::answer::how_far(&m));
+    }
+    ask
+}
+
+fn with_unit(name: &str, unit: &str) -> String {
+    if unit.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} [{unit}]")
+    }
+}
+
+fn upper_first(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The table for a spreadsheet: the numbers in full, a column each.
+fn text(p: &StudyProgress, outcomes: &[Outcome]) -> String {
+    let goals = goals(p, outcomes);
+    let mut head: Vec<String> = p.spec.parameters.iter().map(|x| with_unit(x.label(), &x.unit)).collect();
+    head.extend(goals.iter().map(|g| with_unit(g, p.units.get(g).map(String::as_str).unwrap_or_default())));
+    head.extend(["State", "Still changing", "Run", "Seconds", "Folder"].map(String::from));
+    let mut out = head.join("\t") + "\n";
+    for v in &p.variants {
+        let Some(o) = outcomes.iter().find(|o| o.id == v.id) else { continue };
+        let mut cells: Vec<String> = v.values.iter().map(|x| x.number().map_or_else(|| x.words(), |n| n.to_string())).collect();
+        cells.extend(goals.iter().map(|g| o.goals.get(g).map(|x| x.to_string()).unwrap_or_default()));
+        cells.push(o.state.clone());
+        cells.push(o.still_changing.join("; "));
+        cells.push(o.run.map(|n| n.to_string()).unwrap_or_default());
+        cells.push(o.seconds.map(|t| t.to_string()).unwrap_or_default());
+        cells.push(o.folder.as_ref().map(|d| d.display().to_string()).unwrap_or_default());
+        out += &cells.iter().map(|c| c.replace(['\t', '\n'], " ")).collect::<Vec<_>>().join("\t");
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_values, Row, StudyWindow};
-    use serde_json::json;
+    use super::*;
 
+    fn numbers(text: &str, unit: &str) -> Vec<f64> {
+        read_values(text, unit).unwrap_or_else(|e| panic!("{text}: {e}")).iter().map(|v| v.number().unwrap()).collect()
+    }
+
+    /// A list as people write one, with a point or a comma in its numbers.
     #[test]
-    fn values() {
-        assert_eq!(parse_values("5, 10, 20").unwrap(), json!([5.0, 10.0, 20.0]));
-        assert_eq!(parse_values("1 2;3").unwrap(), json!([1.0, 2.0, 3.0]));
-        assert_eq!(parse_values("10..30 / 5").unwrap(), json!({"from": 10.0, "to": 30.0, "count": 5}));
-        assert!(parse_values("").is_err());
-        assert!(parse_values("ten").unwrap_err().contains("not a number"));
+    fn the_values_typed() {
+        for (text, want) in [
+            ("5, 10, 20", &[5.0, 10.0, 20.0][..]),
+            ("5,10,20", &[5.0, 10.0, 20.0]),
+            ("5 10 20", &[5.0, 10.0, 20.0]),
+            ("5; 10;20", &[5.0, 10.0, 20.0]),
+            ("0,5 1,5", &[0.5, 1.5]),
+            ("0,5, 1,5, 2", &[0.5, 1.5, 2.0]),
+            ("0,5; 1", &[0.5, 1.0]),
+            ("-5, 0, 5", &[-5.0, 0.0, 5.0]),
+            ("1e-5, 2e-5", &[1e-5, 2e-5]),
+            ("10..30 / 5", &[10.0, 15.0, 20.0, 25.0, 30.0]),
+            ("0,1..0,3/3", &[0.1, 0.2, 0.3]),
+            ("5, 10,", &[5.0, 10.0]),
+        ] {
+            assert_eq!(numbers(text, "m/s"), want, "{text}");
+        }
+        assert_eq!(numbers("36, 72 km/h", "m/s"), [10.0, 20.0], "the unit goes for both");
+        assert_eq!(numbers("36 km/h 20 m/s", "m/s"), [10.0, 20.0]);
+        assert_eq!(numbers("36..72 km/h / 3", "m/s"), [10.0, 15.0, 20.0]);
+        assert_eq!(numbers("5 deg, 10°", "°"), [5.0, 10.0]);
+        // a design's own parameter has a unit of its own
+        assert_eq!(read_values("40, 60 mm", "").unwrap(), [Setting::from("40 mm"), "60 mm".into()]);
+        assert!(read_values("", "").unwrap_err().contains("such as"));
+        assert!(read_values("ten", "").is_err());
+        assert!(read_values("10..30", "m/s").unwrap_err().contains("how many"));
+        assert!(read_values("5 kg", "m/s").unwrap_err().contains("mass"));
+    }
+
+    /// The tab starts with what most studies vary, around what the case has; an input asked for
+    /// from elsewhere takes its place, but not that of a row somebody has changed.
+    #[test]
+    fn the_first_row_is_around_the_case() {
+        let mut s = Session::default();
+        execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "speed": 30.0}})).unwrap();
+        execute(&mut s, "parts.add", json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}})).unwrap();
+        let keys = |t: &StudyTab| -> Vec<String> { t.rows.iter().map(|r| r.key.clone()).collect() };
+        let mut t = StudyTab::default();
+        t.update_inputs(&mut s);
+        assert_eq!(t.rows, [Row { key: "speed".into(), values: Given::Typed("24, 30, 36".into()) }]);
+        // it follows the case until it is touched
+        execute(&mut s, "case.set", json!({"speed": 10.0})).unwrap();
+        t.update_inputs(&mut s);
+        assert_eq!(t.rows[0].values, Given::Typed("8, 10, 12".into()));
+        t.add_input(&mut s, "Ball/radius");
+        assert_eq!(t.rows, [Row { key: "Ball/radius".into(), values: Given::Typed("0.4, 0.5, 0.6".into()) }]);
+        t.add_input(&mut s, "fidelity");
+        assert_eq!(keys(&t), ["Ball/radius", "fidelity"]);
+        assert_eq!(t.params().unwrap()["parameters"][1]["values"], json!(["Draft", "Standard", "Final"]));
+        // the part is gone, and with it what was varied of it
+        execute(&mut s, "parts.delete", json!({"name": "Ball"})).unwrap();
+        t.update_inputs(&mut s);
+        assert_eq!(keys(&t), ["fidelity"]);
     }
 
     #[test]
-    fn the_first_row_starts_around_the_cases_speed() {
-        assert_eq!(Row::speed_row(30.0).values, "24, 30, 36");
-        assert_eq!(Row::speed_row(10.0).values, "8, 10, 12");
-        // a case without a speed gets the old example
-        assert_eq!(Row::speed_row(0.0).values, "5, 10, 20");
-        // a part's input takes the untouched row's place; one you changed stays
-        let case = fluidcraft::case::Case::default();
-        let mut w = StudyWindow::default();
-        w.add_input("Part/x", &case);
-        assert_eq!(w.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["Part/x"]);
-        let mut w = StudyWindow::default();
-        w.rows[0].values = "1, 2".into();
-        w.add_input("Part/x", &case);
-        assert_eq!(w.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["speed", "Part/x"]);
+    fn what_a_study_takes_in_words() {
+        let p = |count: u64, to_run: u64, invalid: u64| takes(&json!({"count": count, "to_run": to_run, "invalid": invalid, "time": "about 12 min"}));
+        assert_eq!(p(3, 3, 0), "3 runs, about 12 min in all.");
+        assert_eq!(p(3, 1, 0), "1 run to make, about 12 min in all. The case has 2 of the 3 already.");
+        assert_eq!(p(3, 0, 0), "The case has all 3 runs already, so this takes no time.");
+        assert_eq!(p(3, 2, 1), "2 runs, about 12 min in all.");
     }
 }

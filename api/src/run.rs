@@ -1830,6 +1830,10 @@ impl RunWatch {
         lock(&self.0 .0).state.active()
     }
 
+    pub fn progress<T>(&self, f: impl FnOnce(&Progress) -> T) -> T {
+        f(&lock(&self.0 .0))
+    }
+
     /// Wait until the run has a new event after `seen` (a `seq`) or has ended, at most
     /// `timeout`.
     pub fn wait_change(&self, timeout: Duration, seen: u64) {

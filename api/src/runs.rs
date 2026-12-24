@@ -49,6 +49,9 @@ pub struct Line {
     /// "Draft", "Standard" or "Final"; none with cells of the user's own.
     pub fidelity: Option<&'static str>,
     pub cells: Option<f64>,
+    /// What a parameter study gave it in place of the case's own: "Inlet speed 12 m/s".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
     pub answer: Option<Answer>,
     /// The run it is compared with.
     #[serde(flatten)]
@@ -124,6 +127,8 @@ pub(crate) struct Read {
     lines: HashMap<(PathBuf, Option<PathBuf>), KeptLine>,
     /// The name of the case file each run was started from.
     files: HashMap<PathBuf, Option<String>>,
+    /// Whether each run is a variant of a study, with something else in it than the case had.
+    variants: HashMap<PathBuf, bool>,
     /// The part whose digest was taken last, and the digest.
     shape: Option<(Weak<PartGeometry>, String)>,
     /// What the runs say of the mesh of the session's own ([`Session::own_mesh_study`]).
@@ -140,8 +145,9 @@ impl Session {
         let output = self.output_dir();
         let mut runs = results::list(&output);
         // whether this session made the run in `d` for this case; none when it did not make it
+        let all = self.all_made();
         let made = |d: &PathBuf| {
-            let mut of = self.made_runs.iter().filter(|(_, dir)| dir == d).peekable();
+            let mut of = all.iter().filter(|(_, dir)| dir == d).peekable();
             of.peek().is_some().then(|| of.any(|(case, _)| *case == self.case_no))
         };
         let Some(file) = self.case_path.as_deref() else {
@@ -166,9 +172,35 @@ impl Session {
         runs
     }
 
-    /// The case's newest run in its output folder ([`Session::runs_of_case`]).
+    /// The folders of the runs made here, each with the case it is of: the session's own, and those
+    /// its study has made.
+    pub(crate) fn all_made(&self) -> Vec<(u64, PathBuf)> {
+        self.made_runs.iter().cloned().chain(self.study.iter().flat_map(|h| h.made())).collect()
+    }
+
+    /// The case's newest run in its output folder ([`Session::runs_of_case`]): one of the case as it
+    /// was, not one a study made with something else in it, where there is one.
     pub fn newest_run(&self) -> Option<(u32, PathBuf)> {
-        self.runs_of_case().pop()
+        let mut runs = self.runs_of_case();
+        let i = runs.iter().rposition(|r| !self.is_variant(&r.1)).or(runs.len().checked_sub(1))?;
+        Some(runs.swap_remove(i))
+    }
+
+    /// The case has the set-up of its run `run` now: when a study made that one, it is the case's
+    /// own from here on.
+    pub(crate) fn no_variant(&mut self, run: u32) {
+        let Some((_, dir)) = self.runs_of_case().into_iter().find(|r| r.0 == run) else { return };
+        if self.is_variant(&dir) && results::no_variant(&dir).is_ok() {
+            if let Ok(mut read) = self.runs_read.lock() {
+                read.variants.remove(&dir);
+            }
+        }
+    }
+
+    /// Whether the run in `dir` is one a study made with something else in it than the case had.
+    pub(crate) fn is_variant(&self, dir: &Path) -> bool {
+        let Ok(mut read) = self.runs_read.lock() else { return false };
+        *read.variants.entry(dir.to_path_buf()).or_insert_with(|| results::read_manifest(dir).is_ok_and(|m| m.variant.is_some()))
     }
 
     /// The digest of the case's part as it is now ([`RunManifest::shape`]); none without a part.
@@ -226,8 +258,19 @@ pub fn stored(s: &Session, run: u32, dir: &Path) -> Result<Arc<CaseRun>, String>
 /// it has none, or one that is not saved.
 pub fn own(s: &Session) -> Option<CaseRun> {
     let folder = s.run_dir.clone()?;
+    let manifest = results::read_manifest(&folder).ok()?;
+    live(s, folder, manifest)
+}
+
+/// The run of a session that saves none, as [`own`] gives one that is saved: number 0, without a
+/// folder.
+pub(crate) fn unsaved(s: &Session) -> Option<CaseRun> {
+    let run = live(s, PathBuf::new(), RunManifest::new(0, ""))?;
+    Some(CaseRun { run: 0, ..run })
+}
+
+fn live(s: &Session, folder: PathBuf, mut manifest: RunManifest) -> Option<CaseRun> {
     let live = s.run.as_ref()?;
-    let mut manifest = results::read_manifest(&folder).ok()?;
     let rows = live.progress(|p| {
         manifest.steps = p.step as u64;
         // (its file is written when it starts and ends)
@@ -257,6 +300,15 @@ impl CaseRun {
 
     pub fn answer(&self) -> Option<Answer> {
         answer(&self.case, &self.rows, self.manifest.finished_ms.is_none())
+    }
+
+    /// Whether it was made with the set-up of `case`, whose part has the digest `shape`; the numbers
+    /// the reports `reports` are worked out with count as a part of it.
+    pub(crate) fn had(&self, case: &Case, shape: Option<&str>, reports: &[&str]) -> bool {
+        let shapes = shape_of(self.manifest.shape.as_deref(), shape);
+        // (the shape has to be known: a file may hold another part than when it ran)
+        let known = shapes == Shape::Same || shape.is_none() && self.manifest.shape.is_none();
+        known && between(&self.case, case, shapes, reports).is_empty()
     }
 
     /// The cells of its mesh, as it said when it started.
@@ -290,6 +342,7 @@ impl CaseRun {
             steady: crate::fv::steady_of(&m.summary),
             fidelity: level_of(&self.case).map(|l| l.label()),
             cells: self.cells(),
+            variant: m.variant.clone(),
             answer: self.answer(),
             beside: then.map(|t| self.beside(t)),
             rows: self.rows.clone(),
@@ -351,9 +404,15 @@ fn was(now: &Row, then: &Row) -> Option<Was> {
     Some(Was { report: now.name.clone(), value: format!("{}{unit}", number(old)), change })
 }
 
-/// The run that `run` of the case is compared with: the newest before it that ended with values.
+/// The run that `run` of the case is compared with: the newest before it that ended with values. A
+/// run of the case as it was stands beside another such run, where there is one, not beside a
+/// variant of a study.
 pub fn before(s: &Session, run: u32) -> Option<Arc<CaseRun>> {
-    s.runs_of_case().iter().rev().filter(|r| r.0 < run).filter_map(|(n, d)| stored(s, *n, d).ok()).find(|r| r.counts())
+    let runs = s.runs_of_case();
+    let variant = runs.iter().find(|r| r.0 == run).is_some_and(|r| s.is_variant(&r.1));
+    let newest = |of: &dyn Fn(&Path) -> bool| runs.iter().rev().filter(|r| r.0 < run && of(&r.1)).filter_map(|(n, d)| stored(s, *n, d).ok()).find(|r| r.counts());
+    let own = if variant { None } else { newest(&|d| !s.is_variant(d)) };
+    own.or_else(|| newest(&|_| true))
 }
 
 /// The run whose answer the case shows: the session's own, or in a case opened again that has not
@@ -375,6 +434,13 @@ pub fn find(s: &Session, run: u32) -> Option<Arc<CaseRun>> {
 /// What was changed since `run` was made of the case, as it is now.
 pub fn since(s: &Session, run: &CaseRun) -> Vec<Changed> {
     between(&run.case, &s.case, shape_of(run.manifest.shape.as_deref(), s.shape().as_deref()), &[])
+}
+
+/// The newest run of the case with the set-up the case has now, which gave an answer: what Run
+/// would find again.
+pub fn as_now(s: &Session) -> Option<Arc<CaseRun>> {
+    let shape = s.shape();
+    s.runs_of_case().iter().rev().filter_map(|(n, d)| stored(s, *n, d).ok()).find(|r| r.counts() && r.had(&s.case, shape.as_deref(), &[]))
 }
 
 /// The session's run beside the one before it.
@@ -423,7 +489,12 @@ pub fn table(s: &Session, with: Option<u32>, time: Option<Duration>) -> (Vec<Arc
         let Some(run) = get(i) else { continue };
         let then = match &with {
             Some(w) => Some(w.clone()).filter(|w| w.run != run.run),
-            None => (0..i).rev().filter_map(get).find(|t| t.counts()),
+            // as [`before`] has it
+            None => {
+                let newest = |of: &dyn Fn(&Path) -> bool| (0..i).rev().filter(|j| of(&runs[*j].1)).filter_map(get).find(|t| t.counts());
+                let own = if s.is_variant(&runs[i].1) { None } else { newest(&|d| !s.is_variant(d)) };
+                own.or_else(|| newest(&|_| true))
+            }
         };
         lines.push(line_of(s, &run, then.as_ref()));
     }

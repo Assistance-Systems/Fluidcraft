@@ -136,6 +136,10 @@ pub struct RunManifest {
     /// was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
+    /// What a parameter study gave this run in place of the case's own: "Inlet speed 12 m/s". None
+    /// for a run of the case as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }
 
 /// A picture a scene saved during a run ([`RunManifest::pictures`]).
@@ -199,6 +203,7 @@ impl RunManifest {
             reference: None,
             pictures: vec![],
             shape: None,
+            variant: None,
         }
     }
 
@@ -420,6 +425,17 @@ fn write_manifest(dir: &Path, m: &RunManifest) -> std::io::Result<()> {
     let tmp = dir.join("run.json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(m).unwrap_or_default())?;
     std::fs::rename(tmp, dir.join("run.json"))
+}
+
+/// The run in `dir`, a variant of a study, has the set-up its case was given since: it is an
+/// ordinary run of the case from now on.
+pub fn no_variant(dir: &Path) -> std::io::Result<()> {
+    let mut m = read_manifest(dir)?;
+    match m.variant.take() {
+        // (a run that goes writes its manifest again when it ends)
+        Some(_) if m.state != "running" => write_manifest(dir, &m),
+        _ => Ok(()),
+    }
 }
 
 /// The run in `dir` ended without its writer ([`RunWriter::finish`]), by a fault of the program: a

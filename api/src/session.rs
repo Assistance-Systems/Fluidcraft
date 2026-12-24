@@ -33,7 +33,7 @@ pub struct Session {
     pub run: Option<RunHandle>,
     /// A parameter study running in the background on copies of the case.
     pub study: Option<crate::study::StudyHandle>,
-    notify: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) notify: Arc<dyn Fn() + Send + Sync>,
     /// Gets every event of the runs this session starts, with the run's number (Studio's
     /// live view); runs then also send a velocity picture about once a second.
     pub tap: Option<Arc<dyn Fn(u64, RunEvent) + Send + Sync>>,
@@ -81,6 +81,10 @@ pub struct Session {
     pub(crate) run_no: Option<u32>,
     /// The case file the runs are of, when the session has a copy of the case (a queued job).
     pub runs_of: Option<PathBuf>,
+    /// What a parameter study changed in this copy of the case ([`fluidcraft_case::results::RunManifest::variant`]).
+    pub(crate) variant: Option<String>,
+    /// The case that has no study kept with it, when that was looked for ([`Session::find_study`]).
+    pub(crate) no_study: Option<u64>,
     pub(crate) runs_read: std::sync::Mutex<crate::runs::Read>,
 }
 
@@ -94,7 +98,36 @@ impl Session {
     /// `notify` is called from the solver thread whenever the run has news (Studio passes a
     /// repaint request).
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Session {
-        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default(), case_no: 0, cases: 0, made_runs: vec![], run_no: None, runs_of: None, runs_read: Default::default() };
+        let mut s = Session {
+            case: Case::default(),
+            case_path: None,
+            part: None,
+            run: None,
+            study: None,
+            notify,
+            tap: None,
+            run_id: 0,
+            history: History::default(),
+            saved: Case::default(),
+            autosave: None,
+            versions: vec![],
+            record_results: true,
+            unsaved_output_root: None,
+            history_every: None,
+            run_dir: None,
+            opened: None,
+            notices: vec![],
+            case_at_run: None,
+            run_facts_cache: Default::default(),
+            case_no: 0,
+            cases: 0,
+            made_runs: vec![],
+            run_no: None,
+            runs_of: None,
+            variant: None,
+            no_study: None,
+            runs_read: Default::default(),
+        };
         // start with the automatic values filled in, so undoing every command returns to this
         // state and a fresh session has no unsaved changes
         s.refresh_auto();
@@ -108,6 +141,7 @@ impl Session {
 
     /// The case is another one from here on: a new one, or one opened.
     pub(crate) fn another_case(&mut self) {
+        self.new_study(None);
         self.cases += 1;
         self.case_no = self.cases;
     }
@@ -224,7 +258,7 @@ impl Session {
             return;
         }
         let dirty = self.dirty();
-        let runs = self.made_runs.iter().filter(|r| r.0 == self.case_no).map(|r| absolute(&r.1)).collect();
+        let runs = self.all_made().iter().filter(|r| r.0 == self.case_no).map(|r| absolute(&r.1)).collect();
         let a = self.autosave.as_mut().unwrap();
         if dirty {
             let r = a.write(&self.case, self.case_path.as_deref(), runs, last_change);
@@ -673,9 +707,9 @@ impl Session {
     /// has a file and the session has had no run since it was opened, so a case opened again
     /// shows the history of its latest run, as STAR-CCM+ and Fluent show a saved simulation's
     /// monitors. Not once a run's solution is cleared here (its plots start again), nor for a
-    /// new case that has no file yet.
+    /// new case that has no file yet, until a study has made runs of it.
     pub fn reads_stored_run(&self) -> bool {
-        self.run.is_none() && self.run_dir.is_none() && self.case_path.is_some()
+        self.run.is_none() && self.run_dir.is_none() && (self.case_path.is_some() || self.all_made().iter().any(|r| r.0 == self.case_no))
     }
 
     /// The stored run a command reads: run `n` of results.list when given, else the newest one
@@ -759,6 +793,7 @@ impl Session {
         m.fluidcraft_version = env!("CARGO_PKG_VERSION").into();
         m.case_file = self.runs_of.clone().or_else(|| self.case_path.clone());
         m.shape = self.shape();
+        m.variant = self.variant.clone();
         // the reference values the run's coefficients divide by, for reading the run back
         m.reference = self.report_context().map(|c| run_reference(&c, &self.case));
         // moments about the origin of the part's frame

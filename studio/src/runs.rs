@@ -30,6 +30,8 @@ pub enum Ask {
     /// Make its set-up the case's.
     SetUp(u32),
     Folder(PathBuf),
+    /// Try several values of something.
+    Study,
     /// The table went to the clipboard, with this many runs.
     Copied(usize),
 }
@@ -94,6 +96,10 @@ impl RunsTab {
                 ui.ctx().copy_text(text(&self.lines, &reports));
                 ask = Some(Ask::Copied(self.lines.len()));
             }
+            if ui.button("Try several values…").on_hover_text("A parameter study: the case with several speeds, angles, sizes or anything else it has, a run for each").clicked()
+            {
+                ask = Some(Ask::Study);
+            }
             if let Some(n) = self.with {
                 if ui.button("Compare each with the run before it").clicked() {
                     (self.with, self.at) = (None, None);
@@ -156,7 +162,12 @@ impl RunsTab {
 
 /// A run's row of the table; true when it was clicked.
 fn row(ui: &mut egui::Ui, l: &Line, reports: &[String], picked: bool) -> bool {
-    let mut clicked = ui.selectable_label(picked, l.run.to_string()).clicked();
+    let r = ui.selectable_label(picked, l.run.to_string());
+    let mut clicked = match &l.variant {
+        Some(v) => r.on_hover_text(format!("Made by a parameter study, with {v}")),
+        None => r,
+    }
+    .clicked();
     let of = |n: &str| l.rows.iter().find(|r| r.name == n);
     for n in reports {
         match of(n).and_then(|r| Some((r, at_a_glance(r)?))) {
@@ -262,6 +273,9 @@ fn details(ui: &mut egui::Ui, l: &Line, mesh: Option<&MeshStudy>, is_base: bool)
             asked = Some(Details::Ask(Ask::Folder(l.folder.clone())));
         }
     });
+    if let Some(v) = &l.variant {
+        ui.label(format!("Made by a parameter study, with {v}. The case itself was not changed."));
+    }
     if let Some(a) = &l.answer {
         ui.label(format!("{}. {}", a.line(), a.in_words));
     }

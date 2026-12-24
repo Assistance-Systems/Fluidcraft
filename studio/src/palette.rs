@@ -128,7 +128,12 @@ fn actions() -> Vec<Entry> {
             "runs history results compare comparison before after change difference variant design iteration previous earlier table answer",
             Act::Runs,
         ),
-        e("Parameter study…", "vary inputs from a table", "design manager sweep doe table", Act::Study),
+        e(
+            "Parameter study…",
+            "several speeds, angles, sizes or files, a run for each",
+            "vary design manager sweep doe table try values compare variants optimise angle of attack polar",
+            Act::Study,
+        ),
         e(
             "New parameter",
             "Tools > Parameters: a named value with a unit that numbers follow (ƒx)",

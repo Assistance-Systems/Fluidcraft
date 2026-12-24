@@ -77,7 +77,8 @@ fn plan_and_run_a_study() {
     assert_eq!(one["count"], 4, "{one}");
 
     let speed = json!([{"key": "speed", "values": [1.0, 3.0]}]);
-    execute(&mut s, "study.start", json!({"parameters": speed, "name": "Speed sweep"})).unwrap();
+    // load cases, of which the one with the largest force governs the design
+    execute(&mut s, "study.start", json!({"parameters": speed, "name": "Speed sweep", "worst": {"Drag force": "max"}})).unwrap();
     // a run cannot start while the study has the solver
     assert!(execute(&mut s, "run.start", json!({})).is_err());
     let mut st = json!(null);

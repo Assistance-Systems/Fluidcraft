@@ -754,7 +754,7 @@ fn automated<'a>(case: &'a fluidcraft::case::Case, name: &str) -> Result<(f64, u
 
 /// The rows of automated mesh `name`: every size of its plan with why it is what it is. Without
 /// a plan (no part yet) the values you set, and the others as automatic, to be worked out.
-fn mesh_values(case: &fluidcraft::case::Case, name: &str) -> Result<Vec<Value>, String> {
+pub(crate) fn mesh_values(case: &fluidcraft::case::Case, name: &str) -> Result<Vec<Value>, String> {
     let (base_size, prism_layers, c) = automated(case, name)?;
     let node = format!("meshes/{name}");
     match crate::automesh::automated_case(case, Some(name)).and_then(|c| crate::fv::automated_plan(&c)) {

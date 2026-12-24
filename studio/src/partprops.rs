@@ -293,11 +293,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
     }
     ui.weak("Pick the part to see its feature curves in the Geometry view.");
     ui.add_space(6.0);
-    if let Some((var, _)) = cur.variables().into_iter().next() {
-        if ui.button("Vary in a parameter study…").on_hover_text("Open the parameter study with a value of this part as an input: each variant makes the part again").clicked() {
-            out.push(Command::StudyPart(format!("{}/{var}", cur.name)));
-        }
-    }
+    vary(ui, &cur.name, &mut out);
 
     if let Some(src) = new_source {
         out.push(Command::Exec("parts.set".into(), json!({"name": cur.name, "source": src})));
@@ -378,7 +374,20 @@ pub fn file_part_placement(ui: &mut egui::Ui, name: &str) -> Vec<Command> {
     if let Some(pl) = whole.or_else(|| (!values.is_empty()).then(|| with_values(&was, &values))) {
         out.push(Command::Exec("part.set".into(), json!({"name": name, "placement": placement_json(&pl)})));
     }
+    vary(ui, name, &mut out);
     out
+}
+
+/// The button that opens the parameter study with a value of part `name`.
+fn vary(ui: &mut egui::Ui, name: &str, out: &mut Vec<Command>) {
+    ui.add_space(6.0);
+    if ui
+        .button("Vary in a parameter study…")
+        .on_hover_text("Try several values of this part: how it is turned, how large it is, or another file in its place. A run is made with each")
+        .clicked()
+    {
+        out.push(Command::StudyPart(name.into()));
+    }
 }
 
 /// `was` with the numbers let go in the placement's fields (`translate.x`, `rotate.z`, `scale`).

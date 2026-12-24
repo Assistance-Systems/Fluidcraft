@@ -283,14 +283,22 @@ pub fn source_with(ui: &mut egui::Ui, automatic: bool, explain: &str, keep: bool
 
 /// The right-click menu of a number that FluidCraft sets (`automatic`) or you did.
 fn source_menu(r: &egui::Response, automatic: bool) -> Option<Typed> {
-    field_menu(r, Some(automatic), Dim::NONE, "", None)
+    field_menu(r, Some(automatic), Dim::NONE, "", None, None)
 }
 
 /// The right-click menu of a number: "Keep this value" or "Reset to automatic" for one FluidCraft
 /// may set (`automatic`: Some), and "Show speeds in" with the units of its kind (`dim`), which
 /// change the preferred units ([`crate::unitswindow`] runs the request as `units.set`). `unit` is
-/// the one it is shown in now.
-fn field_menu(r: &egui::Response, automatic: Option<bool>, dim: Dim, unit: &str, given: Option<(crate::given::Given, &crate::given::Ways)>) -> Option<Typed> {
+/// the one it is shown in now. `vary`: the number's node and field, for "Try several values…"
+/// ([`crate::study`] opens the study with it).
+fn field_menu(
+    r: &egui::Response,
+    automatic: Option<bool>,
+    dim: Dim,
+    unit: &str,
+    given: Option<(crate::given::Given, &crate::given::Ways)>,
+    vary: Option<&(String, String)>,
+) -> Option<Typed> {
     let kind = units::kind_of_dim(dim);
     if automatic.is_none() && kind.is_none() && given.is_none() {
         return None;
@@ -301,6 +309,12 @@ fn field_menu(r: &egui::Response, automatic: Option<bool>, dim: Dim, unit: &str,
         if let Some((now, ways)) = given {
             if let Some(g) = crate::given::menu(ui, now, ways) {
                 out = Some(Typed::Given(g));
+                ui.close();
+            }
+        }
+        if let Some(number) = vary {
+            if ui.button("Try several values…").on_hover_text("A parameter study of this number: a run with each value, and how the answer goes with it").clicked() {
+                ui.data_mut(|d| d.insert_temp(crate::study::asked_id(), number.clone()));
                 ui.close();
             }
         }
@@ -367,6 +381,8 @@ pub struct Num<'a> {
     table: Result<(), String>,
     /// The same of a function of the position and the time, and whether it follows one now.
     function: (Result<(), String>, bool),
+    /// The node and the field of the case the number is, when a study can vary it.
+    vary: Option<(String, String)>,
 }
 
 impl<'a> Num<'a> {
@@ -376,7 +392,26 @@ impl<'a> Num<'a> {
         let dim = kind_of(unit, dim);
         // the unit the person prefers for this kind of quantity (Tools > Units), else the field's own
         let unit = units::preferred_for(dim).unwrap_or(unit);
-        Num { id, si, unit, dim, or: None, width: 80.0, fit: false, hint: "", range: Range::ANY, whole: false, drag: None, prefix: None, unit_label: true, values: None, automatic: None, table: Err(crate::given::NO_TABLE.to_string()), function: (Err(crate::given::NO_FUNCTION.to_string()), false) }
+        Num {
+            id,
+            si,
+            unit,
+            dim,
+            or: None,
+            width: 80.0,
+            fit: false,
+            hint: "",
+            range: Range::ANY,
+            whole: false,
+            drag: None,
+            prefix: None,
+            unit_label: true,
+            values: None,
+            automatic: None,
+            table: Err(crate::given::NO_TABLE.to_string()),
+            function: (Err(crate::given::NO_FUNCTION.to_string()), false),
+            vary: None,
+        }
     }
 
     pub fn width(mut self, w: f32) -> Self {
@@ -451,6 +486,12 @@ impl<'a> Num<'a> {
     /// for the same menu; `now`: it follows one, which its own row shows.
     pub fn function(mut self, can: Result<(), String>, now: bool) -> Self {
         self.function = (can, now);
+        self
+    }
+
+    /// The number is `field` of tree node `node`: its right-click menu opens a parameter study of it.
+    fn vary(mut self, node: &str, field: &str) -> Self {
+        self.vary = Some((node.to_string(), field.to_string()));
         self
     }
 
@@ -575,7 +616,7 @@ impl<'a> Num<'a> {
         let expression = if self.values.is_some() { Ok(()) } else { Err("this number cannot follow parameters: it has no ƒx button".to_string()) };
         let ways = crate::given::Ways { expression, function: self.function.0.clone(), table: self.table.clone() };
         let given = if self.function.1 { crate::given::Given::Function } else { crate::given::Given::Number };
-        if let Some(asked) = field_menu(&r, self.automatic, self.dim, self.unit, Some((given, &ways))) {
+        if let Some(asked) = field_menu(&r, self.automatic, self.dim, self.unit, Some((given, &ways)), self.vary.as_ref()) {
             out = Some(asked);
         }
         let r = match &now {
@@ -697,7 +738,7 @@ pub fn with_fx<'a>(ui: &mut egui::Ui, fx: Option<&'a Fx>, field: &str, unit: &st
         fx.expression_in(ui, field, Some(unit), out);
         return None;
     }
-    let mut o = num(Some(fx.values())).show(ui);
+    let mut o = num(Some(fx.values())).vary(fx.node(), field).show(ui);
     if let Some(Typed::Bind(e)) = &o.typed {
         out.push(fx.bind(field, e));
         o.typed = None;

@@ -1231,14 +1231,20 @@ fn tunnel_part(case: &Case, path: &str, name: &str, st: State) -> Vec<NodeAction
         paste(None),
         delete("parts.delete", json!({ "name": name })).locked(st.busy),
     ];
-    if let Some((var, _)) = p.variables().into_iter().next() {
-        let study = NodeAction::kind("Vary in a parameter study…").studio("study_part").hint("Open the parameter study with this part's values as inputs");
-        v.push(NodeAction { params: Some(json!({ "target": format!("{name}/{var}") })), ..study.locked(st.busy) });
-    }
+    v.extend(vary(case, name).map(|a| a.locked(st.busy)));
     v.extend(part_items(&case.setup, Some(name), st.busy));
     v.extend(lids(case, p).map(|a| a.locked(st.busy)));
     v.push(show_in_scene(case, path));
     v
+}
+
+/// Opening the parameter study with a value of part `name` as an input.
+fn vary(case: &Case, name: &str) -> Option<NodeAction> {
+    let target = crate::study::first_of_part(case, name)?;
+    let a = NodeAction::kind("Vary in a parameter study…")
+        .studio("study_part")
+        .hint("Try several values of this part: how it is turned, how large it is, or another file in its place");
+    Some(NodeAction { params: Some(json!({ "target": target })), ..a })
 }
 
 /// Closing the openings of part `p` with lids, or taking them off again. None for a shape or
@@ -1326,6 +1332,7 @@ fn stl(case: &Case, st: State) -> Vec<NodeAction> {
     if let Some(p) = &part {
         v.push(assign_parts(&case.setup, Some(p), st.busy));
     }
+    v.extend(vary(case, &crate::commands::stl_part_name_of(case)).map(|a| a.locked(st.busy)));
     v.extend(part_items(&case.setup, part.as_deref(), st.busy));
     if let Some(p) = &part {
         v.push(show_in_scene(case, &format!("geometry/{p}")));
@@ -1392,6 +1399,7 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
         SetupKind::Part => {
             v.push(NodeAction::kind("Replace with another STL…").studio("import_stl").hint("Read another STL file as the case's part").locked(busy));
             v.push(assign_parts(s, Some(name), busy));
+            v.extend(vary(case, name).map(|a| a.locked(busy)));
             v.push(show_in_scene(case, path));
         }
         SetupKind::Boundary => {

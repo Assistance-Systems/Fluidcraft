@@ -284,8 +284,10 @@ pub struct Studio {
     setup_dialogs: crate::setupdialogs::Dialogs,
     /// Import part…: the files picked, a unit each.
     import_parts: crate::importdialog::ImportDialog,
-    /// The parameter-study window.
-    study: crate::study::StudyWindow,
+    /// The Study tab.
+    study: crate::study::StudyTab,
+    /// The study that ran in the last frame ([`fluidcraft_api::study::StudyHandle::id`]).
+    study_ran: Option<u64>,
     /// The Render in Blender window.
     blender: crate::blender_window::BlenderWindow,
     /// The time bar over the field scenes (playback of the solution history) and Tools > Export animation.
@@ -537,6 +539,7 @@ impl Studio {
             setup_dialogs: Default::default(),
             import_parts: Default::default(),
             study: Default::default(),
+            study_ran: None,
             blender: Default::default(),
             timebar: Default::default(),
             ribbon_tab: None,
@@ -909,6 +912,7 @@ impl Studio {
         self.mesh_checks = Default::default();
         self.mesh_status = Default::default();
         self.answers = Default::default();
+        self.study.reset();
         self.mesh_job = None;
         self.field_views.reset_case();
         self.link_sync.reset();
@@ -2068,7 +2072,7 @@ impl Studio {
                     .iter()
                     .map(|s| NodeId::obj(Kind::Scene, &s.name))
                     .chain(self.session.case.monitors.iter().map(|m| NodeId::obj(Kind::Monitor, &m.name)))
-                    .chain([NodeId::ReportValues, NodeId::Runs])
+                    .chain([NodeId::ReportValues, NodeId::Runs, NodeId::Study])
                     .collect();
                 for n in views {
                     if ui.button(n.label()).clicked() {
@@ -2082,8 +2086,8 @@ impl Studio {
                 self.history_menu(ui);
             });
             ui.menu_button("Tools", |ui| {
-                if ui.button("Parameter study…").on_hover_text("Vary inputs from a table and run every variant; see the worst case per goal.").clicked() {
-                    self.study.open = true;
+                if ui.button("Parameter study…").on_hover_text("Try several speeds, angles, sizes, files or anything else the case has: a run for each, and what they gave side by side").clicked() {
+                    self.open_tab(NodeId::Study);
                 }
                 if ui.button("Jobs…").on_hover_text("Runs that go on in the background, also when Studio is closed").clicked() {
                     self.jobs.open = true;
@@ -2331,7 +2335,11 @@ impl Studio {
             Command::CancelRename => self.renaming = None,
             Command::ImportStl => self.import_dialog(),
             Command::PickPartFile { part, design } => self.pick_part_file(part, design),
-            Command::StudyPart(target) => self.study.add_input(&target, &self.session.case),
+            Command::StudyPart(target) => {
+                let key = fluidcraft_api::study::first_of_part(&self.session.case, &target).unwrap_or(target);
+                self.study.add_input(&mut self.session, &key);
+                self.open_tab(NodeId::Study);
+            }
             Command::Models(name) => self.models_window.open_for(&name),
             Command::ImportMesh | Command::NewAirfoil if self.running() => self.note("Stop the run before adding a mesh"),
             Command::ImportMesh => {
@@ -3039,6 +3047,9 @@ impl Studio {
 
     /// Why no run can start now: an error in the case, or something missing (a part).
     fn run_blocker(&self) -> Option<String> {
+        if self.session.study.as_ref().is_some_and(|h| h.running()) {
+            return Some("A parameter study is running: wait for it, or stop it in the Study tab".into());
+        }
         let blocker = self.session.case.check().into_iter().find(|i| i.error).map(|i| i.message);
         // a finite-volume run on an imported mesh needs no part: the mesh file holds the geometry
         blocker.or_else(|| self.session.missing_for_run().map(|m| upper_first(&m)))
@@ -3200,7 +3211,7 @@ impl Studio {
             Act::Node(i, item) => self.node_pick(ctx, i, item),
             Act::Level(l) => self.action(ctx, crate::preflight::Action::Level(l)),
             Act::Report => self.report_window.open_for(&self.session),
-            Act::Study => self.study.open = true,
+            Act::Study => self.open_tab(NodeId::Study),
             Act::Blender => self.blender.open = true,
             Act::DarkTheme => {
                 let dark = ctx.theme() == egui::Theme::Dark;
@@ -3516,8 +3527,12 @@ impl Studio {
                 Ok(()) => {
                     let name = fluidcraft_api::commands::stl_part_name_of(&self.session.case);
                     for c in crate::partprops::file_part_placement(ui, &name) {
-                        if let Command::Exec(id, p) = c {
-                            self.exec_command(&id, p, false);
+                        match c {
+                            Command::Exec(id, p) => self.exec_command(&id, p, false),
+                            c => {
+                                let ctx = ui.ctx().clone();
+                                self.command(&ctx, c)
+                            }
                         }
                     }
                 }
@@ -5907,6 +5922,7 @@ impl Studio {
             NodeId::RenderTest => self.views3d.render_test(ui),
             NodeId::ReportValues => self.report_values_view(ui),
             NodeId::Runs => self.runs_view(ui),
+            NodeId::Study => self.study_view(ui),
             NodeId::Table(folder) => self.folder_table_view(ui, folder),
             _ => {}
         }
@@ -6021,17 +6037,73 @@ impl Studio {
         use crate::runs::Ask;
         match self.runs.show(ui, &self.session) {
             Some(Ask::Flow(n)) => self.show_flow_of(ui.ctx(), n),
-            Some(Ask::SetUp(n)) => match self.exec("version.restore", serde_json::json!({ "name": format!("run {n}") })) {
-                Ok(r) => {
-                    self.after_agent();
-                    self.notes(&r);
-                    self.info(format!("the case has the set-up of run {n} again{}", crate::undo::hint(&self.session)));
+            Some(Ask::SetUp(n)) => self.set_up_of(n),
+            Some(Ask::Folder(d)) => open_in_browser(&d),
+            Some(Ask::Study) => self.open_tab(NodeId::Study),
+            Some(Ask::Copied(n)) => self.copied_runs(n),
+            None => {}
+        }
+    }
+
+    /// Give the case the set-up that run `run` of it had.
+    fn set_up_of(&mut self, run: u32) {
+        match self.exec("version.restore", serde_json::json!({ "name": format!("run {run}") })) {
+            Ok(r) => {
+                self.after_agent();
+                self.notes(&r);
+                self.info(format!("the case has the set-up of run {run}{}", crate::undo::hint(&self.session)));
+            }
+            Err(e) => self.error(e),
+        }
+    }
+
+    fn copied_runs(&mut self, n: usize) {
+        self.info(format!("copied the table of {n} run{}", if n == 1 { "" } else { "s" }));
+    }
+
+    /// The Study tab ([`crate::study`]).
+    fn study_view(&mut self, ui: &mut egui::Ui) {
+        use crate::study::Ask;
+        match self.study.show(ui, &mut self.session) {
+            Some(Ask::Start(p)) => match self.exec("study.start", p) {
+                Ok(r) => self.info(format!("the study has started: {} runs{}", r["variants"], r["time"].as_str().map(|t| format!(", {t} in all")).unwrap_or_default())),
+                Err(e) => self.error(e),
+            },
+            // (without waiting for the run to end, as study.stop does)
+            Some(Ask::Stop) => {
+                if let Some(h) = &self.session.study {
+                    h.stop();
+                }
+            }
+            Some(Ask::Flow(n)) => self.show_flow_of(ui.ctx(), n),
+            Some(Ask::SetUp(n)) => self.set_up_of(n),
+            Some(Ask::Folder(d)) => open_in_browser(&d),
+            Some(Ask::Report(path)) => match self.exec("study.report", serde_json::json!({ "path": path })) {
+                Ok(_) => {
+                    self.info(format!("wrote {}", path.display()));
+                    open_in_browser(&path);
                 }
                 Err(e) => self.error(e),
             },
-            Some(Ask::Folder(d)) => open_in_browser(&d),
-            Some(Ask::Copied(n)) => self.info(format!("copied the table of {n} run{}", if n == 1 { "" } else { "s" })),
+            Some(Ask::Copied(n)) => self.copied_runs(n),
             None => {}
+        }
+    }
+
+    /// The study once a frame, also with its tab closed: say when one has ended.
+    fn watch_study(&mut self) {
+        self.session.find_study();
+        let running = self.session.study.as_ref().filter(|h| h.running()).map(|h| h.id());
+        let ended = std::mem::replace(&mut self.study_ran, running).filter(|_| running.is_none());
+        let Some(h) = self.session.study.as_ref().filter(|h| ended == Some(h.id())) else { return };
+        let (name, state, failed, done) = h.progress(|p| (p.spec.name.clone(), p.state.clone(), p.outcomes.iter().filter(|o| o.error.is_some()).count(), p.outcomes.len()));
+        let runs = |n: usize| format!("{n} run{}", if n == 1 { "" } else { "s" });
+        let not = if failed > 0 { format!(", {failed} of which failed") } else { String::new() };
+        let line = format!("{name}: {state} after {}{not}", runs(done));
+        if failed > 0 {
+            self.error(line);
+        } else {
+            self.note(line);
         }
     }
 
@@ -7097,13 +7169,7 @@ impl eframe::App for Studio {
             self.clear_solution(fields, history);
         }
         self.ask_next(&ctx);
-        for (ok, line) in self.study.show(&ctx, &mut self.session) {
-            if ok {
-                self.info(line);
-            } else {
-                self.error(line);
-            }
-        }
+        self.watch_study();
         let output = self.session.output_dir();
         for (err, line) in self.animation.show(&ctx, &self.session.case, &output) {
             if err {
@@ -7198,6 +7264,16 @@ impl eframe::App for Studio {
                     }
                 }
                 Err(e) => self.error(format!("export flow field: {e}")),
+            }
+        }
+        // "Try several values…" in a number's menu
+        if let Some((node, field)) = ctx.data_mut(|d| d.remove_temp::<(String, String)>(crate::study::asked_id())) {
+            match fluidcraft_api::study::key_of(&self.session.case, &node, &field) {
+                Ok(key) => {
+                    self.study.add_input(&mut self.session, &key);
+                    self.open_tab(NodeId::Study);
+                }
+                Err(e) => self.note(format!("a study cannot vary this number: {e}")),
             }
         }
         // the units in force; a unit picked from a number's menu or the Units window
@@ -7443,7 +7519,7 @@ impl Studio {
         crate::tree::set_pass_time(self.timing().map(|t| t.1));
         crate::tree::set_met(self.run.as_ref().map(|r| r.met.clone()).unwrap_or_default());
         crate::tree::set_values(self.answers.values.clone());
-        crate::tree::set_runs(self.answers.runs);
+        crate::tree::set_runs(self.answers.runs, self.session.study.as_ref().map(|h| h.progress(|p| p.spec.name.clone())));
         // on a narrow window the tree has the properties under it
         let split = share.then(|| crate::setuptree::split_height(ui));
         let tree_h = split.map_or_else(|| ui.available_height(), |s| s.0);
@@ -7626,9 +7702,15 @@ impl Studio {
         let mut fix_run = false;
         let mut longer = None;
         let mut open_table = None;
+        let mut open_study = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
+            // a study goes on with its tab closed too
+            if let Some(t) = crate::study::in_a_line(&self.session) {
+                let r = ui.add(egui::Label::new(RichText::new(t).color(crate::preflight::ok_text(ui))).sense(egui::Sense::click()));
+                open_study = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click for the study: what each value has given so far, and Stop").clicked();
+            }
             // the run first: how it stands and what it found
             if let Some(stand) = &stand {
                 let said = crate::answer::Said { answer: self.answers.answer.as_ref(), mesh: self.answers.mesh.as_ref(), beside: self.answers.beside.as_ref(), since: self.answers.since.as_ref().filter(|_| !self.running()), outdated: outdated.as_deref() };
@@ -7720,6 +7802,9 @@ impl Studio {
         let ctx = ui.ctx().clone();
         if let Some(n) = open_scene {
             self.open_tab(NodeId::obj(Kind::Scene, &n));
+        }
+        if open_study {
+            self.open_tab(NodeId::Study);
         }
         if let Some(t) = open_table {
             let node = match t {

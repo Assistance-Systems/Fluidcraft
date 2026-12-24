@@ -71,6 +71,8 @@ pub struct Answers {
 pub struct Since {
     pub run: u32,
     pub changed: Vec<Changed>,
+    /// Another run had the set-up as it is now ([`runs::as_now`]): which, and what it answered.
+    pub now: Option<(u32, String)>,
 }
 
 impl Answers {
@@ -110,7 +112,10 @@ impl Answers {
             self.then = shown.as_ref().and_then(|r| runs::before(s, r.run));
             self.beside = shown.as_ref().zip(self.then.as_ref()).map(|(r, t)| r.beside(t));
             self.mesh = shown.as_ref().filter(|_| !going).and_then(|r| meshstudy::of_run(s, r));
-            self.since = shown.filter(|_| !going).map(|r| Since { run: r.run, changed: runs::since(s, &r) }).filter(|x| x.changed.iter().any(|c| !c.how()));
+            self.since = shown.filter(|_| !going).map(|r| Since { run: r.run, changed: runs::since(s, &r), now: None }).filter(|x| x.changed.iter().any(|c| !c.how()));
+            if let Some(since) = &mut self.since {
+                since.now = runs::as_now(s).and_then(|r| Some((r.run, r.answer()?.line())));
+            }
         }
         if let (Some(b), Some(then), Some(a)) = (&mut self.beside, &self.then, &self.answer) {
             b.was = runs::were(&rows, then, a.values.iter().map(|f| f.report.as_str()));
@@ -220,7 +225,13 @@ fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
             (Some(s), _) => (Tone::Changed, format!("Changed since run {}: {}", s.run, changes::line(&s.changed, CHANGES))),
             (None, why) => (Tone::Plain, format!("From before a change: {}", why.unwrap_or_default())),
         };
-        v.push((tone, format!("{why}. Run makes a new run.")));
+        // (a run may have been made with what the case has now: by a study, or before a change was
+        // taken back)
+        let next = match said.since.and_then(|s| s.now.as_ref()) {
+            Some((run, answer)) => format!("Run {run} had the set-up as it is now: {answer}."),
+            None => "Run makes a new run.".into(),
+        };
+        v.push((tone, format!("{why}. {next}")));
         return v;
     }
     match stand {
@@ -419,9 +430,13 @@ mod tests {
         let mesh = MeshStudy { grids: vec![], estimates: vec![], in_words: "A finer mesh may still move it by about 4 %.".into() };
         let v = lines(&Stand::Done, Said { mesh: Some(&mesh), ..said });
         assert_eq!(v.iter().map(|l| l.0).collect::<Vec<_>>(), [Tone::Numbers, Tone::Good, Tone::Mesh, Tone::Changed]);
-        let since = Since { run: 9, changed };
+        let mut since = Since { run: 9, changed, now: None };
         let v = lines(&Stand::Stored("Run 9, finished 2 h ago".into()), Said { since: Some(&since), ..said });
         assert_eq!(v, [(Tone::Old, String::new()), (Tone::Changed, format!("Changed since run 9: {speed}. Run makes a new run."))]);
+        // a study made one with what the case has now
+        since.now = Some((12, "Drag coefficient 0.351".into()));
+        let v = lines(&Stand::Done, Said { since: Some(&since), ..said });
+        assert_eq!(v[1].1, format!("Changed since run 9: {speed}. Run 12 had the set-up as it is now: Drag coefficient 0.351."));
     }
 
     /// The values follow a run as it goes, and a change to a report; between them nothing is

@@ -376,7 +376,7 @@ fn model(m: RansModel) -> String {
 }
 
 /// What a value of a part ([`Part::variables`]) is called, and its unit.
-fn part_value(key: &str) -> (String, &'static str) {
+pub(crate) fn part_value(key: &str) -> (String, &'static str) {
     let (kind, of) = key.split_once('.').unwrap_or((key, ""));
     let axis = of.to_uppercase();
     match kind {
