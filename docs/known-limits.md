@@ -110,6 +110,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * The [lattice Boltzmann solver](models/lattice-zones.md) takes porous media, plants, fans and propeller disks.
   It leaves out nets, rotating zones, actuator lines and propeller disks on blade elements, and the case
   check says so before a run.
+* A study of the [wind comfort round buildings](models/wind-comfort.md) takes the mean wind over flat ground: no
+  gusts, no hills and no upstream buildings beyond those in the model. On the lattice the ground does not slow the
+  wind, so use the finite volumes for the numbers you decide by.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 

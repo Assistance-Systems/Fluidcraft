@@ -1,0 +1,207 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
+# Wind comfort for people on foot round buildings
+
+How much of the time does it blow too hard to walk, stand or sit round a building? A study of the wind
+comfort runs the wind from every direction, weighs each with how often it blows from there, and draws a
+map of the ground in the classes of a standard: NEN 8100, Lawson, or the Lawson criteria of the City of
+London. It marks where the wind is dangerous.
+
+Use it to compare designs: where the entrance and the tables of the café should be, what a hedge or a
+canopy does, and whether a taller building makes the street beside it worse.
+
+## From a map to the answer
+
+**In Studio.**
+
+1. **File > New case > Wind comfort round buildings.** Pick the buildings, say what land is round them, and
+   press **Create**. The buildings are a [map file](../parts.md#buildings-from-map-data) or a model of them (STL,
+   3MF or STEP) at full size, with z up and y to the north. Take in the two or three rows of buildings round
+   the place too: they decide the wind at its feet as much as the building itself does.
+2. The **Wind comfort** window opens (later: **Tools > Wind comfort…**). It says how the tunnel was made ready
+   for the buildings, how many directions there are to run, and the most cells, memory and time they take.
+3. **Run the directions.** They run one after the other on copies of the case; the case itself is not changed.
+   **Stop** keeps those that are done, and the study goes on from there, also after Studio was closed.
+4. **Read weather file…** gives the study the wind of the place, before the runs or after them. Then the map shows
+   the classes. Point at a place to read what it is like there and where the hard wind comes from.
+5. **Write report…** makes a page to hand over: one HTML file, which prints to PDF. It has the map, how much of the
+   ground is in each class, the windiest places, the wind rose, and a map of the wind from each direction.
+
+Another weather station, other years or another standard need no new run, since the wind from each direction is
+kept. Changed buildings, zones or cells do need one, and the window says how many directions are left to run.
+
+A case of your own can have a study too: open the window in it. **Make the tunnel ready** sets the tunnel up
+round the parts that are there; **It is ready as it is** leaves a tunnel that you have set up yourself alone.
+
+**With commands** (the API and the MCP server take the same):
+
+| Command | What it does |
+|---|---|
+| `wind_comfort.prepare` | makes the tunnel ready for the buildings: `land` or `roughness_length`, `level`, `cell_size`, `solver` |
+| `wind_comfort.climate` | reads the wind of the place from a weather file |
+| `wind_comfort.set` | the standard, the number of directions, the height, the ground the map is of, where the y axis points, or a wind climate as a table |
+| `wind_comfort.plan` | what the study will run, with the cells, the memory and the time of each direction |
+| `wind_comfort.start`, `.status`, `.stop` | run the directions in the background, follow them, stop them |
+| `wind_comfort.results` | how much of the ground is in each class, the windiest places, and what it is like at the places you name |
+| `wind_comfort.report` | the page, in English (`en`) or Norwegian (`nb`) |
+
+```json
+{"command": "template.apply", "inputs": {"template": "wind_comfort", "buildings": "quarter.geojson",
+ "land": "suburb", "level": "standard", "weather": "station.csv"}}
+{"command": "wind_comfort.start"}
+{"command": "wind_comfort.status", "wait_s": 300}
+{"command": "wind_comfort.results", "at": [[12, -30], [45, 8]]}
+{"command": "wind_comfort.report", "path": "wind comfort.html"}
+```
+
+The settings are in the case file (`[wind_comfort]`). The wind from each direction is in the folder `wind_comfort`
+of the case's output, each with its case (`from_030.fluidcraft.toml`), which opens as any other: **Open the flow
+from…** in the window shows how the wind goes round the corners.
+
+## How it is reckoned
+
+Round buildings with sharp edges the flow looks the same at every speed. One run for each direction therefore
+gives the wind at a point on the ground as a share γ of the wind that comes in. The wind climate of the place
+says how much of the time (p) it blows from each direction, and how strong it is then: a Weibull distribution
+with the scale A and the shape k. The wind at the point is above a threshold U_t for this share of the time:
+
+    P(U > U_t) = Σ p exp(−(U_t / (c γ A))^k)      summed over the directions
+
+c is the wind over the site, at the height the inlet gives its speed for, for each m/s at the weather station.
+High above both the wind is the same, and rougher land takes more off it on the way down: the friction velocity
+follows the roughness length to the power 0.07, as in EN 1991-1-4, and each wind follows the log law. Where the
+climate has other directions than the study has run, γ is between those of the two beside it.
+
+The wind of a direction is the mean over the last half of its run. In the wake of a tall building a steady run never
+comes to rest: the wind there swings about its mean over 100 to 200 iterations, long after the drag has settled. So a
+steady run goes on after its stopping criteria, until the first and the second half of that mean are within 2 % of
+each other, or for half as many iterations again. The report says how far apart they were.
+
+### The standards
+
+All three take the mean wind of an hour.
+
+**NEN 8100** (the Netherlands, 2006) counts how much of the time the wind is above 5 m/s, 1.75 m above the ground:
+
+| Class | Above 5 m/s | Walking through | Strolling | Sitting |
+|---|---|---|---|---|
+| A | less than 2.5 % of the time | good | good | good |
+| B | 2.5 to 5 % | good | good | moderate |
+| C | 5 to 10 % | good | moderate | poor |
+| D | 10 to 20 % | moderate | poor | poor |
+| E | 20 % or more | poor | poor | poor |
+
+Above 15 m/s, 0.05 % of the time is a limited risk and 0.3 % is dangerous.
+
+**Lawson** (2001) and the form of it that the City of London uses (**Lawson LDDC**) go by the speed the wind passes
+5 % of the time, 1.5 m above the ground:
+
+| The wind passes, 5 % of the time | Lawson | Lawson LDDC |
+|---|---|---|
+| less than 2.5 m/s | A, sitting | A, sitting often |
+| less than 4 m/s | A, sitting | B, sitting now and then |
+| less than 6 m/s | B, standing | C, standing |
+| less than 8 m/s | C, strolling | D, walking |
+| less than 10 m/s | D, walking with an errand | E, uncomfortable |
+| 10 m/s or more | E, uncomfortable | E, uncomfortable |
+
+Lawson: 15 m/s in 0.023 % of the time (two hours a year) is unsafe for the frail and for cyclists, 20 m/s for all.
+Lawson LDDC: 15 m/s in 0.022 % of the time is unsafe.
+
+### The wind of the place
+
+A weather file is a CSV file with a row for each hour: a column with the mean speed and one with the direction the
+wind comes from. FluidCraft downloads nothing; the files of these are read as they come:
+
+* **seklima.met.no** (Norway): *Middelvind* and *Vindretning*, hourly.
+* **KNMI** (the Netherlands): the hourly files with `FH` and `DD`.
+* **Open-Meteo** (anywhere): `wind_speed_10m` and `wind_direction_10m`, from a weather model run over past years.
+
+Any other file will do when you name its columns (`speed` and `direction` of `wind_comfort.climate`). The unit is
+read from the column's name (m/s, km/h, knots, mph), and hours without a wind in them are left out. Take ten years
+or more where you can: one stormy winter moves the classes. The station is taken to stand in open land with a
+roughness length of 0.03 m and to measure at 10 m; say so when it does not (`roughness_length`, `height`).
+
+## The tunnel round the buildings
+
+**Make the tunnel ready** (`wind_comfort.prepare`) follows the guidelines of the Architectural Institute of Japan
+(Tominaga et al. 2008) and of COST Action 732 (Franke et al. 2007). H is the height of the tallest building:
+
+| | |
+|---|---|
+| Room | 5 H in front of the buildings, to the sides and above, and 15 H behind; more to the sides and above until the buildings fill at most 3 % of the cross-section, whichever way they are turned |
+| Ground | a wall at their feet with the roughness length of the land |
+| Wind | the wind over that land, from the inlet and from the start of the run |
+| Where people walk | cells of 0.6 m at Standard, so that the height the wind is judged at is in the third cell above the ground; 1.2 m at Draft and 0.3 m at Final; larger where the buildings cover much ground |
+| Elsewhere | twice that on the buildings, four times on the land round them, eight times or more far away |
+| Solver | the steady finite-volume solver with k-ω SST |
+
+| Land round the buildings | Roughness length |
+|---|---|
+| Open sea | 0.0002 m |
+| Open, flat land | 0.03 m |
+| Farmland, scattered houses | 0.1 m |
+| Suburb, village or wood | 0.5 m |
+| Town centre | 1 m |
+
+The land is what the wind blows over on its way to the buildings of the model, not what is among them.
+
+For each direction the buildings are turned, and the tunnel round them stays. Zones and probes that stand among them
+turn with them: [trees and hedges](vegetation.md), [filters, screens and nets](porous-and-nets.md) and finer
+cells. So put the hedge you plan into the case, run the study again, and compare the two pages.
+
+**On the graphics card.** With the solver *Lattice Boltzmann* (`"solver": "lattice"`) a study is a quick estimate:
+the ground takes no speed off the wind there, so the wind near it is too strong in the open. Use the finite volumes
+for the numbers you decide by.
+
+## How good it is
+
+* **Over open land** the wind must stay as it came in. Over 300 m of grass (z₀ = 0.03 m, 2 m cells at the ground) the
+  wind at 1.75 m is within 0.5 to 2.3 % of the log law it started as. That takes a run that starts from the wind of the
+  inlet, as **Make the tunnel ready** has it: one that starts with the same wind at every height is a third too strong
+  there after 60 iterations and 9 % after 150.
+* **Round a tower among low blocks** it was held against the wind tunnel of Tominaga & Shirzadi (2021): nine
+  cubes, the middle one three times as tall, 105 points at a tenth of the cubes' height. The table has the speed over
+  that of the wind that comes in at the height of the cubes.
+
+| | Measured | 10 cells along a cube | 15 cells along a cube |
+|---|---|---|---|
+| All 105 points | 0.453 | 0.442 (−2 %) | 0.487 (+8 %) |
+| In front of the tower | 0.568 | 0.561 (−1 %) | 0.605 (+7 %) |
+| Beside the tower | 0.482 | 0.422 (−12 %) | 0.465 (−4 %) |
+| Behind the tower | 0.320 | 0.336 (+5 %) | 0.382 (+19 %) |
+| Points within a factor of two | | 98 % | 99 % |
+| Points within 25 % | | 56 % | 54 % |
+
+  The wind of the whole place is right within a tenth, and the windy streets are where they were measured. A single
+  point is often a quarter off or more. Finer cells do not by themselves come closer: from the one grid to the other the
+  wind gets 10 % stronger. At Draft a building 18 m tall has 15 cells along its height, at Standard 30. See
+  [the validation case](../../validation/fv-wind-tower/README.md).
+
+A study therefore tells windy places from calm ones and one design from another better than it tells the exact class
+of a place near the edge between two.
+
+## What it leaves out
+
+* **Gusts.** The standards go by the mean wind of an hour, and so does the study. Behind a corner the wind can be
+  gusty where its mean is low.
+* **Hills.** The ground is flat.
+* **What is not in the model**: trees, fences, cars and the buildings further away. A map gives flat roofs, and a
+  height it does not have is a guess: read how many buildings had one.
+* It does not replace the wind study that a building authority asks for, unless the authority takes it.
+
+## References
+
+* NEN 8100:2006, *Wind comfort and wind danger in the built environment* (in Dutch).
+* T. V. Lawson (2001), *Building Aerodynamics*. Imperial College Press.
+* City of London Corporation (2019), *Wind Microclimate Guidelines for Developments in the City of London*.
+* Y. Tominaga et al. (2008), AIJ guidelines for practical applications of CFD to pedestrian wind environment around
+  buildings. *J. Wind Eng. Ind. Aerodyn.* 96, 1749–1761.
+* J. Franke et al. (2007), *Best practice guideline for the CFD simulation of flows in the urban environment*. COST
+  Action 732.
+* P. J. Richards & R. P. Hoxey (1993), Appropriate boundary conditions for computational wind engineering models using
+  the k-ε turbulence model. *J. Wind Eng. Ind. Aerodyn.* 46–47, 145–153.
+* Y. Tominaga & M. Shirzadi (2021), Wind tunnel measurement dataset of 3D turbulent flow around a group of generic
+  buildings with and without a high-rise building. *Data in Brief* 39, 107504.
+  [doi:10.1016/j.dib.2021.107504](https://doi.org/10.1016/j.dib.2021.107504) (CC BY 4.0).
+* EN 1991-1-4:2005, *Eurocode 1: Actions on structures. Wind actions*.

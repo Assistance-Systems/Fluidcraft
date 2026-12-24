@@ -216,7 +216,7 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
    walks through it in ten minutes. For your own part, choose **New case** and give it an STL, 3MF or
    STEP file: **Wind tunnel** for the flow around it, **Flow inside a part** for a pipe, a duct, a
-   valve or a tank.
+   valve or a tank, **Wind comfort round buildings** for the wind in the streets of a map or a model.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 

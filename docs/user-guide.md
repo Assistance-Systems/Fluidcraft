@@ -36,7 +36,9 @@ Studio remembers the workspace between sessions. **View > Layout** still control
 
 Start with **File > New case**, or a card on the start page: **Wind tunnel** for the flow around a
 part, **Flow inside a part** for the flow through a pipe, a duct, a valve or a tank and the pressure
-drop it takes ([Internal flow](models/internal-flow.md)). Pick the part (an STL, 3MF or STEP file),
+drop it takes ([Internal flow](models/internal-flow.md)), **Wind comfort round buildings** for how often
+it blows too hard for people on foot in the streets of a map or a model ([Wind
+comfort](models/wind-comfort.md)). Pick the part (an STL, 3MF or STEP file),
 the speed and the fluid, and press **Create**. The dialog shows how large the part becomes,
 so a file in millimetres read as metres is seen before the case is made. Then pick a
 [fidelity](#a-run-from-start-to-answer) and press **Run**. **Import part** (or a file dropped on the
@@ -747,6 +749,8 @@ cases set up for each and what they will compare.
   with Darcy–Forchheimer resistances, and aquaculture nets with screen models.
 * [Trees and other vegetation in the wind](models/vegetation.md): crowns, hedges, forests and reeds as
   zones whose leaves hold the wind back, make turbulence and cool the air.
+* [Wind comfort for people on foot round buildings](models/wind-comfort.md): the wind from every direction,
+  weighed with the wind statistics of the place, as a map of the classes of NEN 8100 or Lawson.
 * [Rotating zones and turning walls](models/rotating-frames.md): pumps, fans, mixers and rotating
   disks with a frozen rotor or a sliding mesh (rotor–stator), walls that turn, and rotor torque and
   power.
@@ -1558,6 +1562,7 @@ commands FluidCraft Studio uses, so an agent can do what a person can do:
 |---|---|
 | `geometry_import` | import the STL part (`unit` m, cm, mm, um, in or ft, guessed when absent), or several STL, 3MF or STEP files at once (`files: [{path, unit}]`), a part each or (`parts: per_solid`) a part for each solid |
 | `geometry_import_buildings` | make [building solids from a map file](parts.md#buildings-from-map-data) (an Overpass `out geom` reply or GeoJSON) and add them as a part; `wind_from` turns the model so the wind runs along +X |
+| `wind_comfort_prepare`, `wind_comfort_climate`, `wind_comfort_set`, `wind_comfort_plan`, `wind_comfort_start`, `wind_comfort_status`, `wind_comfort_stop`, `wind_comfort_results`, `wind_comfort_report` | [wind comfort for people on foot](models/wind-comfort.md): make the tunnel ready for the buildings, read the wind of the place from a weather file, run the wind from every direction, and get the classes of NEN 8100 or Lawson as numbers and as a page |
 | `tool_schema {tool}` | the full JSON Schema of one tool's input, with all its definitions: the tool list carries compact input schemas, so read this before filling in a parameter shown as an object with no properties. The server's own tool, not a command of the shared layer: it needs no case, and it works the same headless and driving Studio |
 | `case_open`, `case_save`, `case_new` | `*.fluidcraft.toml` case files, the same ones Studio opens |
 | `case_get`, `case_set` | the whole case (simulation tree, problems, grid size, memory, Reynolds number); speed, fluid, initial condition, resolution, collision model, device, flow-throughs |
