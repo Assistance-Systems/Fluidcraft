@@ -2630,3 +2630,54 @@ fn a_temperature_is_judged_by_how_far_it_has_gone() {
     assert!(!rules(&drag_run(vec![late], true)).contains(&"bp.convergence.settled".to_string()));
     assert!(!rules(&drag_run(vec![early], false)).contains(&"bp.convergence.settled".to_string()));
 }
+
+/// A steady run round buildings 20 m high with the room and the cells the guidelines ask for.
+fn buildings() -> Facts {
+    let study = WindStudyFacts { tall: 20.0, room: [100.0, 300.0, 100.0, 100.0], blockage: 0.02, height: 1.75, cell: Some(0.6), draft: false };
+    let mut f = fv(Turbulence::KOmegaSst, 5.0);
+    f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, study: Some(study) });
+    // a town 300 m long, with less than two of its lengths in front
+    f.domain = Some(DomainFacts { region: "Town".into(), x_min: 0.33, x_max: 1.0, y_min: 0.33, y_max: 0.33, z_min: 0.0, z_max: 0.33, body: 300.0, cross_section: 50.0 });
+    f
+}
+
+#[test]
+fn the_wind_round_buildings_gets_room_and_cells_by_their_height() {
+    let found = |f: &Facts| advise(f).into_iter().filter(|i| ["bp.wind_comfort", "bp.domain", "bp.convergence.wind"].iter().any(|r| i.rule.starts_with(r))).collect::<Vec<_>>();
+    let one = |change: &dyn Fn(&mut Facts), rule: &str| {
+        let mut f = buildings();
+        change(&mut f);
+        let mut v = found(&f);
+        assert_eq!(v.iter().map(|i| i.rule.as_str()).collect::<Vec<_>>(), [rule]);
+        v.remove(0)
+    };
+    fn study(f: &mut Facts) -> &mut WindStudyFacts {
+        f.wind.as_mut().unwrap().study.as_mut().unwrap()
+    }
+    assert!(found(&buildings()).is_empty(), "{:?}", found(&buildings()));
+    // too little in front of them and above them
+    let i = one(&|f| study(f).room = [60.0, 200.0, 100.0, 50.0], "bp.wind_comfort.room");
+    assert!(i.severity == Severity::Warning && i.message.ends_with("20 m high: 60 m in front of the buildings (at least 100 m), 50 m above them (at least 100 m)"), "{i:?}");
+    assert_eq!(i.fix.map(|x| (x.command, x.params)), Some(("wind_comfort.prepare".into(), serde_json::json!({"solver": "finite_volume"}))));
+    // the room is there, but they fill much of the cross-section
+    assert_eq!(one(&|f| study(f).blockage = 0.04, "bp.wind_comfort.room").severity, Severity::Info);
+    assert_eq!(one(&|f| study(f).blockage = 0.08, "bp.wind_comfort.room").severity, Severity::Warning);
+    // a person's height in the second cell of a draft, and in the first
+    let i = one(&|f| (study(f).cell, study(f).draft) = (Some(1.2), true), "bp.wind_comfort.cells");
+    assert!(i.severity == Severity::Info && i.message.contains("1.2 m where people walk") && i.message.contains("second cell") && i.fix.unwrap().command == "case.level");
+    let i = one(&|f| study(f).cell = Some(3.0), "bp.wind_comfort.cells");
+    assert!(i.severity == Severity::Warning && i.message.contains("first cell"), "{i:?}");
+    assert_eq!(i.fix.unwrap().params["cell_size"], 0.84);
+    assert!(found(&{ let mut f = buildings(); study(&mut f).cell = None; f }).is_empty());
+    // a lattice, which has no cells to say it of
+    let i = one(&|f| (f.solver, study(f).cell) = (SolverKind::Lbm, Some(3.0)), "bp.wind_comfort.lattice");
+    assert_eq!(i.fix.unwrap().params["solver"], "finite_volume");
+    // an even start, also without a study; not where the run is in time
+    let even = |f: &mut Facts| f.wind.as_mut().unwrap().starts_from_it = false;
+    assert_eq!(one(&even, "bp.convergence.wind_start").fix.unwrap().params["initial"]["type"], "from_inlets");
+    let mut f = fv(Turbulence::KOmegaSst, 5.0);
+    f.wind = Some(WindFacts { region: "Tunnel".into(), starts_from_it: false, study: None });
+    assert_eq!(found(&f).len(), 1);
+    f.physics.as_mut().unwrap().time = Time::Transient;
+    assert!(found(&f).is_empty());
+}

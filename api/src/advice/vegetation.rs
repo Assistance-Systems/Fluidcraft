@@ -10,14 +10,14 @@ use fluidcraft_case::zones::ZoneModel;
 
 /// The box of the automated mesh around the parts, as `fv/src/auto_mesh.rs` places it, or the
 /// lattice's tunnel.
-struct MeshBox {
-    lo: [f64; 3],
-    hi: [f64; 3],
+pub(super) struct MeshBox {
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
     /// Its free lengths around the parts towards −X, +X, −Y, +Y, −Z and +Z, m.
-    around: [f64; 6],
+    pub around: [f64; 6],
 }
 
-fn mesh_box(case: &Case, r: &Region) -> Option<MeshBox> {
+pub(super) fn mesh_box(case: &Case, r: &Region) -> Option<MeshBox> {
     let lattice = matches!(case.solver.method, SolverMethod::Lbm { .. });
     let automated = matches!(case.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::Automated { .. } }));
     if !(lattice || automated) || r.sea_mesh.is_some() || case.fluid_inside() {

@@ -25,6 +25,7 @@ mod reactions;
 mod roughness;
 pub(crate) mod settling;
 mod vegetation;
+mod wind_site;
 
 /// Free length of the lattice Boltzmann tunnel in frontal sizes towards −X, +X and the other
 /// sides, when it sizes its tunnel itself ([`fluidcraft::tunnel::extents`]).
@@ -273,6 +274,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         stream: stream_of(&c),
         porous: porous::porous_facts(&c, part),
         vegetation: vegetation::vegetation_facts(&c, part),
+        wind: wind_site::wind_facts(&c, part, flow.as_ref().map_or(0.0, |f| f.frontal_area)),
         rotation: fluidcraft_advisor::RotationFacts::of(&c.setup).map(|r| r.ending(run_end(&c, phys))),
         roughness: fluidcraft_advisor::RoughnessFacts::of(&c.setup),
         load_parts: load_part_facts(&c),

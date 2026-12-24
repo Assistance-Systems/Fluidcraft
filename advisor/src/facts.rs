@@ -76,6 +76,9 @@ pub struct Facts {
     /// Trees and other vegetation of the region.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vegetation: Vec<crate::VegetationFacts>,
+    /// The wind over land or sea that comes into the region, and the case's study of the wind comfort in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<crate::WindFacts>,
     /// Rotating zones (frozen rotor) and the walls that turn.
     #[serde(default)]
     pub rotation: Option<crate::RotationFacts>,
