@@ -275,7 +275,9 @@ format or the command layer. The Windows package carries the newest version's no
   mesh single cells came to 5·10⁷ times the viscosity of the air. The drag coefficient of a wing went between 0.29 and 1.14 for 400
   iterations and never came to rest. The eddy viscosity now stays below k/(√3 S), as in the elliptic-blending k-ε: with more, a normal
   stress of the model could be negative (Durbin 1996). The wing settles at 0.254, as with k-ω SST. Both models make less turbulence where a
-  stream runs into a body: the friction of a flat plate comes out 0.6 to 0.8 % lower.
+  stream runs into a body: the friction of a flat plate comes out 0.6 to 0.8 % lower. Flames change more where eddy dissipation sets the
+  rate, since it follows the turbulence: a small methane jet with standard k-ε gives 6.4 kW where it gave 10.4 kW before. The other
+  turbulence models give 4.9 to 7.8 kW there. Run such cases again.
 - **Walls and sharp edges between the lines of the automated mesh get whole cells.** Where the cells change size along a flat wall, both ends of
   the step between them could be given the same place on it. The cells there came out a millionth the size of the ones beside them, the prism
   layers round them were crushed, and a plain building that stood half a cell off the lines diverged. Sharp edges as far off the lines were cut
