@@ -531,11 +531,11 @@ pub fn render(r: &WindComfortReport) -> String {
     );
     for (i, c) in classes.iter().enumerate() {
         o += &format!(
-            "<tr><td><span class=\"key\" style=\"background:var(--k{i})\"></span><b>{}</b></td><td>{}</td><td>{}</td><td class=\"n\">{:.1} %</td><td class=\"n\">{}</td></tr>",
+            "<tr><td><span class=\"key\" style=\"background:var(--k{i})\"></span><b>{}</b></td><td>{}</td><td>{}</td><td class=\"n\">{} %</td><td class=\"n\">{}</td></tr>",
             c.name,
             words(lang, c.good_for),
             limit(lang, classes, i),
-            shares[i],
+            small_share(shares[i]),
             size(shares[i])
         );
     }
@@ -563,10 +563,10 @@ pub fn render(r: &WindComfortReport) -> String {
     let row = |name: &str, at: Option<[f64; 2]>, p: &PointWind, from: Option<f64>| {
         let [x, y] = at.map_or(["".into(), "".into()], |p| p.map(num_short));
         format!(
-            "<tr><td>{name}</td><td class=\"n\">{x}</td><td class=\"n\">{y}</td><td><span class=\"key\" style=\"background:var(--k{})\"></span>{}</td><td class=\"n\">{:.1} %</td><td class=\"n\">{:.1} m/s</td><td class=\"n\">{:.1} m/s</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{name}</td><td class=\"n\">{x}</td><td class=\"n\">{y}</td><td><span class=\"key\" style=\"background:var(--k{})\"></span>{}</td><td class=\"n\">{} %</td><td class=\"n\">{:.1} m/s</td><td class=\"n\">{:.1} m/s</td><td>{}</td><td>{}</td></tr>",
             p.class,
             classes[p.class].name,
-            p.percent,
+            small_share(p.percent),
             p.strong,
             p.mean,
             from.map_or(String::new(), |b| bearing(lang, b)),
@@ -663,11 +663,11 @@ fn danger_limit(lang: Lang, dangers: &[WindDanger], i: usize) -> String {
     }
 }
 
-/// A share that may be small, %: "12.3", "0.042", "0".
+/// A share that may be small, or nearly all, %: "0", "0.042", "12.3", "99.958", "100".
 fn small_share(v: f64) -> String {
     match v {
-        v if v == 0.0 => "0".into(),
-        v if v < 0.1 => num_short((1e3 * v).round().max(1.0) / 1e3),
+        v if v <= 0.0 || v >= 100.0 => num_short(v.clamp(0.0, 100.0)),
+        v if v.min(100.0 - v) < 0.1 => num_short((1e3 * v).round().clamp(1.0, 99_999.0) / 1e3),
         v => format!("{v:.1}"),
     }
 }
@@ -815,6 +815,7 @@ mod tests {
         assert_eq!(danger_limit(Lang::En, WindStandard::Nen8100.dangers(), 0), "above 15 m/s 0.05 to 0.3 % of the time");
         assert_eq!(danger_limit(Lang::Nb, WindStandard::LawsonLddc.dangers(), 0), "over 15 m/s 0.022 % av tiden eller mer");
         assert_eq!([0.0, 0.0137, 0.0002, 0.62, 12.34].map(small_share), ["0", "0.014", "0.001", "0.6", "12.3"]);
+        assert_eq!([99.84, 99.984, 99.99999, 100.0].map(small_share), ["99.8", "99.984", "99.999", "100"]);
         assert_eq!((compass(Lang::En, 359.0), compass(Lang::Nb, 90.0), bearing(Lang::En, 22.5)), ("N", "Ø", "22.5° (NNE)".to_string()));
     }
 }
