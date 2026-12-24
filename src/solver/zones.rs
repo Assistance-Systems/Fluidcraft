@@ -118,6 +118,8 @@ pub enum Action {
     Law(Box<dyn Fn(V3) -> Act + Send + Sync>),
     /// A disk that pushes along its axis and turns the flow about it.
     Disk(Disk),
+    /// Nothing: the flow in the zone is measured, for a cylinder further than `hub` (m) from its axis.
+    Measure { hub: f64 },
 }
 
 /// A disk whose push adds up to a given thrust and torque, however the cells cut it. Its zone is a
@@ -434,7 +436,7 @@ impl ZoneTable {
             let mut parts = vec![];
             let mut list = Vec::with_capacity(cuts.len());
             let load = match &z.action {
-                Action::Law(_) => {
+                Action::Law(_) | Action::Measure { .. } => {
                     for c in &cuts {
                         let Some(i) = fluid(c.cell) else { continue };
                         let mut act = Act::default();
@@ -636,17 +638,26 @@ impl ForceZone {
             return None;
         }
         let mut cut = Cut { cell, share: 0.0, act: Act::default(), axial: 0.0, around: [0.0; 3] };
+        let (middle, axis) = axis_of(&self.shape);
+        // the way from the axis to a point, and how far it is
+        let from_axis = |p: V3| {
+            let d = sub(p, middle);
+            let along = dot(d, axis);
+            let out: V3 = std::array::from_fn(|a| d[a] - along * axis[a]);
+            (out, dot(out, out).sqrt())
+        };
         let look = |cut: &mut Cut, weight: f64, p: V3| match &self.action {
             Action::Law(f) => {
                 cut.share += weight;
                 cut.act.add(weight, &f(p));
             }
+            Action::Measure { hub } => {
+                if *hub <= 0.0 || from_axis(p).1 >= *hub {
+                    cut.share += weight;
+                }
+            }
             Action::Disk(k) => {
-                let (middle, axis) = axis_of(&self.shape);
-                let d = sub(p, middle);
-                let along = dot(d, axis);
-                let out: V3 = std::array::from_fn(|a| d[a] - along * axis[a]);
-                let r = dot(out, out).sqrt();
+                let (out, r) = from_axis(p);
                 if r < k.hub {
                     return;
                 }
@@ -859,10 +870,13 @@ mod tests {
     fn a_zone_that_only_measures_leaves_the_step_alone() {
         let g = Grid::new([8; 3], [0.5; 3], 1.0);
         let shape = ZoneShape::Box { min: [2.0; 3], max: [5.0; 3] };
-        let t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(vec![zone(shape, holds(Act::default()))]), 0, ends(&g), None);
+        let ring = ZoneShape::Cylinder { centre: [4.0; 3], axis: [0.0, 0.0, 1.0], radius: 3.0, length: 2.0 };
+        let zones = vec![zone(shape.clone(), holds(Act::default())), zone(shape, Action::Measure { hub: 0.0 }), zone(ring, Action::Measure { hub: 1.5 })];
+        let t = ZoneTable::new(&g, &vec![FLUID; g.n()], Arc::new(zones), 0, ends(&g), None);
         assert!(t.of.iter().all(|&k| k == 0) && t.at(g.idx(3, 3, 3)).is_none());
-        let l = t.act_on(|_| true, |_| (1.0, [0.03, 0.04, 0.0]))[0];
-        assert!((l.mean_speed() - 0.05).abs() < 1e-9 && l.volume == 27.0 && l.force == [0.0; 3], "{l:?}");
+        let l = t.act_on(|_| true, |_| (1.0, [0.03, 0.04, 0.0]));
+        assert!(l.iter().all(|l| (l.mean_speed() - 0.05).abs() < 1e-9 && l.force == [0.0; 3]), "{l:?}");
+        assert!(l[0].volume == 27.0 && l[1].volume == 27.0 && (l[2].volume / (2.0 * std::f64::consts::PI * (9.0 - 2.25)) - 1.0).abs() < 0.02, "{l:?}");
     }
 
     #[test]

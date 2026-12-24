@@ -2974,6 +2974,11 @@ impl Case {
         // region's domain gives it when you set one
         o.faces = Some(self.tunnel_faces());
         o.domain = self.tunnel_domain();
+        // the zones of the tunnel's region, and which way plants grow in them
+        if let Some(r) = self.setup.regions.get(0).filter(|_| self.is_tunnel_region()) {
+            o.zones = r.zones.iter().cloned().collect();
+            o.up = fluidcraft_case::vegetation::up(self.setup.physics.by_name(&r.physics).and_then(|c| c.gravity));
+        }
         // the fluid is the material of the tunnel's physics; values set on the tunnel since the
         // setup was last made go to the material at the next sync, and a run before it has them
         if let Some(mut m) = self.tunnel_material() {

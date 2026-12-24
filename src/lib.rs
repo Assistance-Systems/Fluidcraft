@@ -49,4 +49,5 @@ pub mod stl;
 pub mod study;
 pub mod threemf;
 pub mod tunnel;
+pub mod zones;
 pub mod validate;

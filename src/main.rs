@@ -329,6 +329,8 @@ fn main() {
                 faces: None,
                 fluid: None,
                 domain: None,
+                zones: Vec::new(),
+                up: [0.0, 0.0, 1.0],
                 collision: fluidcraft::sim::collision(),
                 init: tunnel::InitOpts {
                     mode: match opt(&args, "--init", String::from("freestream")).as_str() {

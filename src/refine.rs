@@ -440,6 +440,17 @@ impl Refined {
         sum
     }
 
+    /// Per level, how many of its cells each zone has, a part of a cell counting as such; each place
+    /// of the tunnel on the level that answers for it.
+    pub(crate) fn zone_cells(&self) -> Vec<Vec<f64>> {
+        let still = |_: usize| (1.0, [0.0; 3]);
+        let on = |(l, lv): (usize, &Level)| {
+            let g = lv.solver.grid;
+            lv.solver.zones.act_on(|i| self.answers(l, g.coords3(i)), still).iter().map(|z| z.volume).collect()
+        };
+        self.levels.iter().enumerate().map(on).collect()
+    }
+
     /// Speed at point `p` from the finest level that holds it (nearest cell), `None` inside
     /// a solid: what composite pictures draw.
     pub fn speed_at(&self, p: V3) -> Option<f32> {
