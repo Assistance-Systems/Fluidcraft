@@ -16,6 +16,8 @@ format or the command layer. The Windows package carries the newest version's no
   the file is damaged.
 - **A Mac says when a mesh is too large for its memory.** On macOS FluidCraft could not see how much memory is left, so a run that did not fit
   filled the disk with swap files until the system stopped it. It now warns there, or refuses the run, as it does on Windows and Linux.
+- **Two runs at once share the computer.** On four cores each took up to 17 times as long as it does alone, since threads that waited kept the
+  cores from the other run. Now it is about twice as long.
 
 ## [0.13.0] – 2026-12-24
 
