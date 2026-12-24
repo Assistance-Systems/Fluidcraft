@@ -355,11 +355,12 @@ fn kader_t_plus(yp: real, pr: real, beta: real) -> real {
 }
 
 // The eddy part g_f - D of the temperature's face diffusivity (Simple::scalar_face_diffusivity): nu_t / Pr_t on the inner faces (ia, the
-// cells' values interpolated) and on the boundary faces that are not walls (the cell's), and on a wall face what the wall law gives
-// (Simple::wall_diffusivity less D): nothing where the sublayer is resolved (p.i0 = 0: the temperature's wall conduction is mu_w / Pr
-// alone), and with the all-y+ and wall-function treatments (p.i0 = 1) Kader's law, max(u_tau d / T+(y+), D) - D, nothing where y+ or T+ is
-// not positive. ia nu_t on the faces; ib 1 on the wall faces, ic u_tau, id y+ (boundary arrays); sf, dlt the geometry (wall_geom); oa out;
-// sc: 0 Pr_t, 1 the molecular Prandtl number nu_ref / D, 2 D, 3 beta(Pr) of Kader's law.
+// cells' values interpolated) and on the boundary faces that are not walls (the cell's), and on a wall face what the wall lets through beyond
+// the gas's own conduction mu_w / Pr (Simple::wall_diffusivity), over the density r_w that k_pg_gammat multiplies it with: nothing where the
+// sublayer is resolved (p.i0 = 0), and with the all-y+ and wall-function treatments (p.i0 = 1) Kader's law,
+// max(mu_w y+ / T+, mu_w / Pr) - mu_w / Pr with T+ at y+ mu_w / mu_f, mu_f the mean of the viscosities at the wall and in its cell, nothing
+// where y+ or T+ is not positive. ia nu_t, ic mu and ie r on the faces; ig mu in the cells; ib 1 on the wall faces, id y+ (boundary arrays);
+// oa out; sc: 0 Pr_t, 1 the gas's Prandtl number Pr, 2 beta(Pr) of Kader's law.
 @compute @workgroup_size(256)
 fn k_pg_turbg(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -368,10 +369,11 @@ fn k_pg_turbg(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     if (f >= p.ni && ib[f - p.ni] != real(0)) {
         v = real(0);
         if (p.i0 == 1u) {
+            let mw = ic[f];
             let yp = id[f - p.ni];
-            let tp = kader_t_plus(yp, sc[1], sc[3]);
+            let tp = kader_t_plus(yp * mw / (real(0.5) * (mw + ig[own[f]])), sc[1], sc[2]);
             if (yp > real(0) && tp > real(0)) {
-                v = max(ic[f - p.ni] * wall_geom(f).d / tp, sc[2]) - sc[2];
+                v = (max(mw * yp / tp, mw / sc[1]) - mw / sc[1]) / ie[f];
             }
         }
     }

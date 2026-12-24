@@ -1611,11 +1611,11 @@ impl FvSolver {
                 tau[3 * b..3 * b + 3].copy_from_slice(&t.map(|v| v * rho));
                 let a = fluidcraft_mesh::geom::norm(sf[*f]);
                 let d = (fluidcraft_mesh::geom::dot(self.flow.m.delta[*f], sf[*f]) / a).abs();
-                let ut = fluidcraft_mesh::geom::norm(*t).sqrt();
                 // (a non-Newtonian fluid: the viscosity at the wall)
                 let nu = self.flow.laminar_viscosity.as_ref().map_or(nu, |v| v.nu_face[*f]);
-                // (a viscosity that varies: the wall face's)
-                let nu = local_nu.map_or(nu, |l| l.boundary[b]);
+                // (a viscosity that varies: the wall face's, μ/ρ of a gas, whose u_τ² is τ/ρ with that density too)
+                let (nu, r) = local_nu.map_or((nu, 1.0), |l| (l.boundary[b], self.flow.density.as_ref().map_or(1.0, |d| d.boundary[b])));
+                let ut = (fluidcraft_mesh::geom::norm(*t) / r).sqrt();
                 yplus[b] = d * ut / nu;
                 let c = own[*f];
                 for k in 0..3 {

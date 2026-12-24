@@ -465,13 +465,21 @@ impl Properties {
         }
     }
 
-    /// The laminar diffusivity and the kinematic viscosity on boundary face `b` for scalar `i`
-    /// (the wall law's molecular Prandtl or Schmidt number is their ratio), when this model
-    /// gives them.
-    pub(crate) fn wall_laminar(&self, flow: &Simple, i: usize, b: usize) -> Option<(f64, f64)> {
-        let ni = flow.m.n_internal();
-        let d = self.laminar_faces(flow, i)?[ni + b];
-        Some((d, self.mu_b[b] / self.rho_ref))
+    /// The laminar diffusivity of scalar `i` on boundary face `b`, when this model gives it, and the
+    /// viscosity μ/ρ_ref there, m²/s (`nu` when it does not follow the temperature).
+    pub(crate) fn at_boundary(&self, flow: &Simple, i: usize, b: usize, nu: f64) -> (Option<f64>, f64) {
+        let f = flow.m.n_internal() + b;
+        (self.laminar_faces(flow, i).map(|d| d[f]), if self.viscosity { self.nu_face[f] } else { nu })
+    }
+
+    /// The same in cell `c`.
+    pub(crate) fn in_cell(&self, i: usize, c: usize, nu: f64) -> (Option<f64>, f64) {
+        let d = match &self.source {
+            _ if Some(i) == self.temperature => self.conductivity.then(|| self.lambda[c] / (self.rho_ref * self.c_ref)),
+            Source::Mixture { gases, .. } => gases.iter().position(|&g| g == i).map(|k| self.d_cells[k][c]),
+            Source::Laws(_) => None,
+        };
+        (d, if self.viscosity { self.mu[c] / self.rho_ref } else { nu })
     }
 
     /// The face diffusivity of scalar `i` with this model's laminar part, as
@@ -493,7 +501,7 @@ impl Properties {
                 // convection: the wall layer (D_w over the half cell) and the outside (h) in
                 // series, as the constant properties have it
                 for f in patch.faces() {
-                    let dw = if flow.kinds[k] == TurbBc::Wall { flow.wall_diffusivity(i, f - ni) } else { s.spec.diffusivity };
+                    let dw = flow.boundary_diffusivity(i, f);
                     let dn = flow.face_normal_distance(f);
                     g[f] = dn / (dn / dw.max(1e-300) + 1.0 / h);
                 }
@@ -509,7 +517,7 @@ impl Properties {
         }
         if let Some(vd) = &flow.density {
             for (f, gf) in g.iter_mut().enumerate() {
-                if f >= ni && (s.flux_in[m.face_patch[f - ni]].is_some() || s.robin[m.face_patch[f - ni]].is_some()) {
+                if flow.whole_at_boundary(i, f) {
                     continue;
                 }
                 let r = vd.faces[f];

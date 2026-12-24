@@ -1119,6 +1119,27 @@ and +5.7 %, before +4.5 and +6.5 %). With the wall function the friction is 4.2 
 Dean's (3.1 and 7.2 % before; Dean is good to about 5 %) and the heat transfer follows Gnielinski
 with the run's own friction to 2.4 %. Status: validated against the correlations.
 
+**Liquids whose viscosity follows the temperature.** Water between 20 and 80 °C and an oil, heated and cooled by the
+wall of a channel (half height 0.01 m, ten rows, 30 hydraulic diameters from the inlet), against Gnielinski's Nu
+with Petukhov's f at the bulk's Reynolds and Prandtl numbers, times his factor (Pr/Pr_w)^0.11 for liquids
+(`fv/tests/hot_walls.rs`, k-ω SST, all y+):
+
+| | Wall | In | Speed | y+ of the first cell | Nu | Gnielinski | | until 2026-12-24 |
+|---|---|---|---|---|---|---|---|---|
+| Water, heated | 80 °C | 20 °C | 1.5 m/s | 98 | 499 | 457 | +9 % | −23 % |
+| Water, cooled | 20 °C | 80 °C | 1 m/s | 28 | 352 | 354 | −1 % | +52 % |
+| Oil, heated | 330 K | 285 K | 3 m/s | 103 | 789 | 727 | +9 % | −25 % |
+| Oil, cooled | 275 K | 300 K | 2 m/s | 16 | 460 | 525 | −12 % | +72 % |
+
+Until 2026-12-24 the thermal law of the wall took the Prandtl number of the fluid at the reference temperature, and y+
+of the fluid at the wall. It takes both from the fluid at the mean of the wall and the cell now, as the correlations take
+a fluid at its film temperature. The same test sends air, as an ideal gas at low Mach number and compressible, and as a
+gas of property laws, and the oil between a thin and a thick cell, with a wall at a temperature, one that gives a heat
+flux and one that takes heat from its surroundings: the heat and the shear a wall reports are the ones the equations have (within 1e-3),
+they add up to what the stream carries off (within 6e-4), and in a cell of y+ below one the heat is the conduction of
+the fluid itself (within 1e-3 for the gases and 2.1 % for the oil). A gas wall at 600 to 700 K gave twice the conduction there
+before, and reported up to 28 % more or less heat than the stream took up.
+
 Building this case found a bug: on a patch of kind `Symmetry` (a symmetry plane from Gmsh or
 an OpenFOAM-format mesh, or built in code), the normal velocity was extrapolated from the
 cells, so flow left through the plane: 7 % of the inflow at Re 10⁵ here, 34 % in a laminar
@@ -2525,7 +2546,7 @@ quick-tier case below was run, and so were the longer runs named in the sections
 | Finite-element solid for FSI | `solid-cantilever-elastica`: 0.3 % | `fsi-turek-hron-csm1`, `-csm2`, `-csm3`: static tip within 0.45 % (ux) and 0.25 % (uy) on the finest mesh, the benchmark between the two straight roots; CSM3 frequency −0.4 to +0.1 % | `fsi-solid-panel-vs-beam`: +0.51 % in a coupled flow | **met** |
 | Dynamic lumped-mass mooring | `mooring-dynamic-static-catenary`, `-string-frequency`, `mooring-static-catenary` | `mooring-dynamic-oscillated-cable`: 30 measured tensions, mean error 2.6 %, largest 6.8 % | `mooring-dynamic-deepcwind-decay`: dynamic lines within 0.4 % of the quasi-static period | **met** |
 | Eulerian population balance, interphase heat, gas expansion | `eulerian-terminal-slip`, `eulerian-heated-particles-relaxation`, Boyle's law in `eulerian-subsea-plume-expansion`; `eulerian-pb-smoluchowski-constant` (bubble number −0.17 %, Sauter diameter +0.6 to +2.0 %, mean volume +11 to +24 % with classes of ratio 2) and `eulerian-pb-breakage-constant` (number −1.55 %, second moment +1.9 %, Sauter diameter +0.43 %) against exact solutions | `eulerian-drift-flux-ishii`: gas hold-up of a 2-D column against Zuber & Findlay with Ishii's (1977) constants, −7.0 % and −8.5 % (+1.0 % with the lateral forces off): a published correlation, not measurements (the measured profiles of Milgram 1983, Lucas et al. 2005, Deen et al. 2001 and Wang et al. 1987 are in figures, no open table was found) | conservation of the gas volume by coalescence and break-up; hold-up of a column against the drag law's own drift-flux balance | **met on a correlation** (partial: no measured benchmark with open numbers) |
-| Per-cell viscosity in the turbulence models and the property laws | `fv-power-law-channel`, `fv-bingham-channel` | `turbulent-pipe-heated-viscosity-correction`: wall friction over Dean's of a heated channel against the DNS of water with temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +8.7 % with the per-cell viscosity, +16.8 % without; `props-water-viscosity` (IAPWS R12-08, Table 4) tests the property law only | the same heated channel with and without the local viscosity (wall shear 0.749 against 0.801 of the isothermal) | **met, partial** (DNS table read by automated extraction, developing RANS channel, Petukhov's formula unconfirmed) |
+| Per-cell viscosity in the turbulence models and the property laws | `fv-power-law-channel`, `fv-bingham-channel` | `turbulent-pipe-heated-viscosity-correction`: wall friction over Dean's of a heated channel against the DNS of water with temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +9.5 % with the per-cell viscosity, +15.6 % without; `props-water-viscosity` (IAPWS R12-08, Table 4) tests the property law only | the same heated channel with and without the local viscosity (wall shear 0.749 against 0.802 of the isothermal) | **met, partial** (DNS table read by automated extraction, developing RANS channel, Petukhov's formula unconfirmed) |
 | Free-surface DES, DDES, IDDES, LES, SAS and interface damping | `vof-standing-wave-viscous-decay`, run (**partial**): the exact two-fluid solution is built and checked (Lamb's closed form to 9 digits, the inviscid limit, mirror symmetry); the VOF default (full viscous stress at the interface off) misses the exact decay rate by −36.6 % at 32 cells per wavelength (−2.2 % at 16, −47.1 % at 64; frequency +1.0 %, +5.2 %, −2.5 %) because its viscous stress leaves out ∇·(μ(∇u)ᵀ); with the option "Full viscous stress at the interface" on: −2.2 % and +0.17 % at 32 cells, −14.3 % at 64 (−9.2 % with the coupling converged), +31.0 % at 16 | `vof-dam-break-scale-resolving`, run (**partial**): the surge front of the dam break of Martin & Moyce (1952, Table 2) and the residual column height (Table 6) with SST-DES, SST-DDES, SST-IDDES, LES (WALE, Smagorinsky), SST-SAS and SST-IDDES with interface damping (B = 10 and 10000) on, 16 cells per column width: the front within 4.4 to 4.9 % of the record (4.1 % without a model), the column height within 0.022 to 0.035 of the initial height (0.035 without), the largest eddy viscosity in the water 27 to 67 times the water's, the water volume kept to 1e-14. The front hardly depends on the model (the models move it by 0.3 to 0.8 points), so this shows that a model that is on keeps a measured free-surface flow where it was measured, not that it models free-surface turbulence well; the benchmarks where the turbulence decides (a hydraulic jump, a plunging breaker) have no open table. Single phase: `fv-les-channel-retau395` builds, its quick tier runs and its DNS rows are in `reference.csv`; the full-size run (48 × 64 × 48 on the 4070 Ti, plain central differencing, 25 time units of statistics, 2026-12-18; **partial**) gives a bulk velocity of 17.07 against the DNS's 17.54 (−2.7 %; the bounded scheme LES had before gave +38 %), the mean velocity within 4.1 %, −u′v′ within 3.5 % at y⁺ 15 to 300, and the fluctuations 11 to 28 % off in the buffer layer (u′ high, v′ low), a 32 × 48 × 32 CPU run (15 time units) +1.3 %; for single-phase LES `fv-les-decaying-isotropic` is run against Comte-Bellot & Corrsin (**partial**, with plain central differencing since 2026-12-18: energy below 0.96 1/cm 9.6 % high and 21.3 % low at the stations 98 and 171, decay 98 → 171 16.5 % too fast, the shells next to the cut-off 1.5 to 2.7 times the measured energy; the bounded central scheme LES had before gave 10.5 % and 1.9 %) | the same wave with LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, interface damping and SA-DDES on: decay rate within 0.04 % and frequency within 0.001 % of the run without a model, ν_t/ν below 2e-3, the damping lowers ν_t at the interface 3.7e4 times; closed-box smoke tests; periodic LES channel momentum balance within 0.3 %; the dam break above is also a coupling run (every model keeps the water volume and the front within the record's gate) | **met, partial** (the exact case is partial, and the benchmark is a coupling check: the front hardly depends on the model) |
 
 ### Finite-element solid for FSI: Turek & Hron CSM and the coupled panel
@@ -2654,14 +2675,15 @@ the pressure gradient +0.33 % and +0.24 %; Bingham plastic, velocity within 0.31
 −0.68 % (3.973 against 4 Pa/m), plug width exact (`fv-power-law-channel`, `fv-bingham-channel`, verified). Published
 numbers: the eleven check values of Table 4 of IAPWS R12-08 for the viscosity of water are reproduced to 1e-6 µPa s
 (`props-water-viscosity`, verified: the table verifies an implementation, not the physics). Coupling: in a turbulent channel of
-water heated at the walls the wall shear stress over density is 2.252e-3 m²/s² against 3.007e-3 isothermal (0.749) with the
-per-cell viscosity in the turbulence model, 2.409e-3 (0.801) when the turbulence model is given the reference viscosity; the
-cell viscosity runs from 7.9e-7 to 1.0e-6 m²/s and the wall faces reach 3.5e-7 m²/s. **Benchmark (2026-12-17)**: the heated channel is compared with the open direct numerical simulations of Modesti & Ceci
+water heated at the walls the wall shear stress over density is 2.251e-3 m²/s² against 3.007e-3 isothermal (0.749) with the
+per-cell viscosity in the turbulence model, 2.412e-3 (0.802) when the turbulence model is given the reference viscosity; the
+cell viscosity runs from 7.3e-7 to 1.0e-6 m²/s and the wall faces reach 3.5e-7 m²/s. **Benchmark (2026-12-17)**: the heated channel is compared with the open direct numerical simulations of Modesti & Ceci
 (arXiv:2611.14276, Table 1) of a plane channel of water with a temperature-dependent viscosity: with the per-cell viscosity the wall
-friction over Dean's constant-property value is 0.750 (stations beyond x = 0.5 m: bulk at 296.9 K, μ_b/μ_w 2.59, Re_b 21 800)
-against 0.690 of the nearest DNS case (μ ratio 2.65, Re_b 14 000), +8.7 %; with the reference viscosity in the turbulence 0.806,
-+16.8 %; the isothermal channel is within 2.1 % of Dean's (these numbers were +7.9 %, +14.7 % and 3.0 % until SST took the cell
-mean of its ω sources next to walls on 2026-12-19, which raised the friction by about 1 %). `turbulent-pipe-heated-viscosity-correction` is therefore **partial**:
+friction over Dean's constant-property value is 0.756 (stations beyond x = 0.5 m: bulk at 298.4 K, μ_b/μ_w 2.50, Re_b 22 500)
+against 0.690 of the nearest DNS case (μ ratio 2.65, Re_b 14 000), +9.5 %; with the reference viscosity in the turbulence 0.798,
++15.6 %; the isothermal channel is within 2.1 % of Dean's. (Until 2026-12-24, when the thermal law of the wall took the water at
+its film temperature, the bulk was 1.5 K colder, the ratio 2.59 and these numbers +8.7 and +16.8 %. They were +7.9 %, +14.7 % and
+3.0 % until SST took the cell mean of its ω sources next to walls on 2026-12-19, which raised the friction by about 1 %.) `turbulent-pipe-heated-viscosity-correction` is therefore **partial**:
 the DNS table was read by an automated text extraction (cross-checked, not re-read from the PDF), the run is a developing channel
 at a higher Reynolds number than the DNS case, and the 10 % tolerance was set after measuring. Petukhov's friction correction (the
 case's original reference) could not be confirmed from an open source (the DNS paper says only that it over-predicts the DNS

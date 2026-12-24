@@ -1932,14 +1932,13 @@ impl Simple {
 
     /// Force on each boundary face of `patches`, with the face centre (for moments), as in
     /// [`Simple::force`].
-    /// Wall shear stress over density (m²/s², the tangential viscous traction the fluid puts
-    /// on the wall) on every face of the no-slip wall patches, as (face, vector).
+    /// Wall shear stress over the (reference) density (m²/s², the tangential viscous traction the
+    /// fluid puts on the wall) on every face of the no-slip wall patches, as (face, vector).
     pub fn wall_shear(&self) -> Vec<(usize, V3)> {
         let m = &self.m;
         let ni = m.n_internal();
         let sf = m.mesh.face_areas();
         let own = m.mesh.owner();
-        let nu = self.settings.nu;
         let gu: Vec<Vec<V3>> = (0..3).map(|i| grad::least_squares(m, &self.u[i])).collect();
         let mut out = Vec::new();
         for (k, patch) in m.mesh.patches().iter().enumerate() {
@@ -1959,10 +1958,7 @@ impl Simple {
                 ];
                 let du: V3 = [0, 1, 2].map(|i| self.u[i].cells[c] + dot(gu[i][c], dt) - self.u[i].boundary[f - ni]);
                 let dun = dot(du, n);
-                let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(f - ni, nu));
-                let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
-                let nuw = self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw));
-                let nuw = self.gas_wall_nu(f, nu, nuw);
+                let nuw = self.wall_viscosity(f);
                 let turning = self.wall_spin.as_ref().map_or([0.0; 3], |w| fluidcraft_mesh::geom::cross(w[f - ni], n));
                 out.push((f, [0, 1, 2].map(|i| nuw * (du[i] - dun * n[i]) / dn + nuw * turning[i])));
             }
@@ -1970,13 +1966,16 @@ impl Simple {
         out
     }
 
-    /// The viscosity of the momentum flux through wall face `f` of a compressible gas: `nuw`, the value for the
-    /// reference viscosity `nu`, with ν replaced by the wall's own μ(T_w)/ρ_ref. (The low-Mach variable-density
-    /// runs keep the reference ν at the wall, as they did.)
-    fn gas_wall_nu(&self, f: usize, nu: f64, nuw: f64) -> f64 {
-        match self.density.as_ref().filter(|d| d.compressible.is_some()) {
-            Some(d) => nuw - nu + d.mu_boundary[f - self.m.n_internal()],
-            None => nuw,
+    /// The viscosity of the momentum flux through wall face `f`, over ρ_ref as the momentum equation has it: the wall
+    /// treatment's, with the wall's own viscosity where that varies and with the gas's density there
+    /// ([`crate::density::VariableDensity::momentum_gamma`]), so that the force a report has is the one the flow feels.
+    fn wall_viscosity(&self, f: usize) -> f64 {
+        let (nu, b) = (self.settings.nu, f - self.m.n_internal());
+        let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(b, nu));
+        let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
+        match &self.density {
+            Some(d) => d.boundary[b] * (nuw - nu) + d.mu_boundary[b],
+            None => self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw)),
         }
     }
 
@@ -2002,7 +2001,6 @@ impl Simple {
         let sf = m.mesh.face_areas();
         let fc = m.mesh.face_centres();
         let own = m.mesh.owner();
-        let nu = self.settings.nu;
         // Wall pressure for the force: extrapolated from the owner cell with the full gradient
         // (the boundary value used in the equations has zero normal gradient, which is only
         // first-order accurate on curved walls).
@@ -2031,10 +2029,7 @@ impl Simple {
                 // (castellated) wall it carries the shear of the real, tilted wall: dropping it
                 // loses 25 % of the viscous drag of a castellated cylinder.
                 // with a wall law the shear comes from the friction velocity (ν_w = u_τ² d / u_t)
-                let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(f - ni, nu));
-                let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
-                let nuw = self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw));
-                let nuw = self.gas_wall_nu(f, nu, nuw);
+                let nuw = self.wall_viscosity(f);
                 let mut force = [0, 1, 2].map(|i| pb * s[i] + nuw * du[i] / dn * area);
                 // A wall that turns as a rigid body (Ω): the shear stress is ν ∂(u − Ω × r)/∂n
                 // (a rigid rotation has no strain), which adds ν A Ω × n to the difference with

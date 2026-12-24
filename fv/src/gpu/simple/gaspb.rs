@@ -85,9 +85,7 @@ pub(super) struct GpuPbGas {
     turb_prandtl: f64,
     /// Kader's temperature law of the wall on the wall faces (the all-y+ and wall-function treatments; a resolved sublayer conducts by the molecular law).
     wall_law: bool,
-    /// The molecular Prandtl number of the law, ν_ref/D, the temperature's reference diffusivity D, and the law's β(Pr).
-    law_prandtl: f64,
-    d_ref: f64,
+    /// The law's β(Pr) of the gas's Prandtl number.
     law_beta: f64,
     pseudo_cfl: f64,
     rho_ref: f64,
@@ -143,10 +141,10 @@ pub(super) struct GpuPbGas {
     comp: DeviceMatrix,
     // the temperature's equation
     at: DeviceMatrix,
-    /// What the cells take of what the temperature's transport adds to its implicit part (`FvDevice::transport_bounded`).
-    shares: GpuArray,
     gt: GpuArray,
     glt: GpuArray,
+    /// What the cells take of what the temperature's transport adds to its implicit part (`FvDevice::transport_bounded`).
+    shares: GpuArray,
     gamma_t: GpuArray,
     /// The eddy part of the temperature's face diffusivity (with a turbulence model).
     tg: GpuArray,
@@ -246,9 +244,7 @@ impl GpuPbGas {
             prandtl: c.prandtl,
             turb_prandtl: sc.spec.turbulent_number,
             wall_law: s.turbulence.as_ref().is_some_and(|t| t.wall.treatment != WallTreatment::LowYPlus),
-            law_prandtl: s.settings.nu / sc.spec.diffusivity,
-            d_ref: sc.spec.diffusivity,
-            law_beta: (3.85 * (s.settings.nu / sc.spec.diffusivity).cbrt() - 1.3).powi(2) + 2.12 * (s.settings.nu / sc.spec.diffusivity).ln(),
+            law_beta: (3.85 * c.prandtl.cbrt() - 1.3).powi(2) + 2.12 * c.prandtl.ln(),
             pseudo_cfl: c.pseudo_cfl,
             rho_ref: d.rho_ref,
             p_ref: *pressure,
@@ -293,11 +289,11 @@ impl GpuPbGas {
             gflux: faces("gas-compressibility-flux")?,
             extra: faces("gas-compressibility-correction")?,
             pstar: cells("gas-pressure-star")?,
-            shares: GpuArray::new(&dev.ctx, dev.prec, "gas-shares-t", n, 4)?,
             comp: dev.matrix()?,
             at: dev.matrix()?,
             gt: dev.cell_vector("gas-gradient-t")?,
             glt: dev.cell_vector("gas-gradient-t-limited")?,
+            shares: GpuArray::new(&dev.ctx, dev.prec, "gas-shares-t", n, 4)?,
             gamma_t: faces("gas-temperature-diffusivity")?,
             tg: faces("gas-temperature-eddy-diffusivity")?,
             local,
@@ -801,9 +797,17 @@ impl GpuPbGas {
                         plan,
                         dev.op(
                             "k_pg_turbg",
-                            &[Sf, Dlt],
-                            &[(Ia, &self.tmpf.buf), (Ib, &t.wall_mask.buf), (Ic, &t.wall_u_tau.buf), (Id, &t.wall_y_plus.buf), (Oa, &self.tg.buf)],
-                            &[self.turb_prandtl, self.law_prandtl, self.d_ref, self.law_beta],
+                            &[Own],
+                            &[
+                                (Ia, &self.tmpf.buf),
+                                (Ib, &t.wall_mask.buf),
+                                (Ic, &self.muf.buf),
+                                (Id, &t.wall_y_plus.buf),
+                                (Ie, &self.rf.buf),
+                                (Ig, &self.mu.buf),
+                                (Oa, &self.tg.buf),
+                            ],
+                            &[self.turb_prandtl, self.prandtl, self.law_beta],
                             &[u32::from(self.wall_law)],
                             nf,
                         ),

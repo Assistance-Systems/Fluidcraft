@@ -22,6 +22,10 @@ format or the command layer. The Windows package carries the newest version's no
   out far too cold: at 1500 W in 293 K air down to 109 K with constant properties, 264 K with laws. The convection of temperature, gas shares and
   other scalars now keeps its second order where they are smooth, and gives no value outside those of the cells round it. Temperatures and
   shares move a little where they change fast from cell to cell.
+- **Heat and friction are right at walls much hotter or colder than a gas or a liquid that changes with the temperature.** With a turbulence
+  model, air along a wall at 600 to 700 K got a reported heat up to 28 % wrong, a friction 31 to 68 % wrong, and twice its own conduction in
+  thin cells. Water and oil whose viscosity follows the temperature took up 25 % too little heat from a hotter wall and gave a colder one up to
+  72 % too much; they are now within 12 % of Gnielinski's correlation. With 30 K between the wall and the air the reported heat moves by 1.3 %.
 
 ## [0.13.0] – 2026-12-24
 

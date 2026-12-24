@@ -406,9 +406,12 @@ fn fingerprints_without_fires() -> [u64; 4] {
 /// the reference machine's floating point, see `golden/mod.rs`; the linear solvers reduce in
 /// fixed chunks, so they do not depend on the thread count).
 ///
-/// The steady room was taken again on 2026-12-24, when the temperature was kept between what is round
-/// each cell (`ops::transport_bounded`): it was 10432509133968047086.
-const WITHOUT_FIRES: [u64; 4] = [6959197255862917776, 10180743666808408915, 165935532037981994, 7255480831422893532];
+/// Taken again on 2026-12-24. The three rooms of ideal gas (they were 6959197255862917776,
+/// 10180743666808408915 and, with helium, 7255480831422893532), when the reported wall shear stress and
+/// y+ took the density of the gas at the wall: every other field was the same to the last bit. The
+/// steady room (10432509133968047086), when the temperature was kept between what is round each cell
+/// (`ops::transport_bounded`).
+const WITHOUT_FIRES: [u64; 4] = [5304819163337159511, 3215299968587736508, 165935532037981994, 12803928897614885740];
 
 /// Runs without fires (ideal gas with P-1 and with discrete-ordinates radiation, Boussinesq,
 /// a helium mixture) give the same results as before, bit for bit. Where the maths library is
