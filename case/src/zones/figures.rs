@@ -128,7 +128,7 @@ pub fn settled_point(disk: &ActuatorDisk, diameter: f64, area: f64, rho: f64, v_
     let kt = || disk.open_water.iter().map(|p| p.kt * unit);
     // the curve gives no thrust outside these two, so the one looked for lies between them
     let (mut lo, mut hi) = (kt().fold(f64::INFINITY, f64::min), kt().fold(f64::NEG_INFINITY, f64::max));
-    if !(lo <= hi) {
+    if lo > hi {
         return at(disk.thrust);
     }
     for _ in 0..60 {
