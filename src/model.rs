@@ -658,9 +658,9 @@ impl Case {
             Some(f) => f.is_empty() || f.iter().any(|s| named(&s.name)),
             None => {
                 // one that is on an imported mesh's surfaces alone is not on a mesh made here
+                // (what the parts have is listed last: it takes the longest, and few cases need it)
                 let imported = self.imported_surfaces();
-                let made = self.setup.surfaces();
-                !imported.iter().any(|s| named(s)) || made.iter().any(|s| named(s)) || b.surfaces.iter().any(|s| !imported.contains(s))
+                !imported.iter().any(|s| named(s)) || b.surfaces.iter().any(|s| !imported.contains(s)) || self.setup.surfaces().iter().any(|s| named(s))
             }
         }
     }
