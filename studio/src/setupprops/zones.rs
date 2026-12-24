@@ -9,7 +9,7 @@ use super::{text, Panel};
 use eframe::egui;
 use fluidcraft_case::setup::{Setup, ZoneShape};
 use fluidcraft_case::units::Dim;
-use fluidcraft_case::zones::ZoneModel;
+use fluidcraft_case::zones::{PhysicsZone, ZoneModel};
 use serde_json::{json, Value};
 
 mod blades;
@@ -82,6 +82,17 @@ pub(super) fn reshaped(shape: &ZoneShape, kind: &str) -> Option<ZoneShape> {
     })
 }
 
+/// What the lattice Boltzmann solver, the case's own, leaves out of zone `z`: nothing is said when it takes it all.
+fn on_the_lattice(ui: &mut egui::Ui, z: &PhysicsZone) {
+    if fluidcraft::zones::left_out(z).is_some() {
+        let t = "The lattice Boltzmann solver leaves this zone out: use the finite-volume solver";
+        text(ui, "", egui::RichText::new(t).color(crate::preflight::WARN));
+    } else if matches!(z.model, ZoneModel::Vegetation(_)) {
+        let t = "On the lattice the leaves only hold the wind back: the eddies behind them are in the flow, and there is no heat";
+        text(ui, "", egui::RichText::new(t).weak());
+    }
+}
+
 impl Panel<'_> {
     /// Physics zone `name` of region `region`.
     pub(super) fn zone(&mut self, ui: &mut egui::Ui, region: &str, name: &str) {
@@ -90,6 +101,9 @@ impl Panel<'_> {
         self.grid(ui, "zone", |me, ui| {
             me.name(ui);
             text(ui, "Model", z.model.label());
+            if !me.c.solver.method.is_fv() {
+                on_the_lattice(ui, &z);
+            }
             me.pick(ui, "shape.type", "Shape", shape_id(&z.shape), &shapes);
             match z.shape {
                 ZoneShape::Sphere { centre, radius } => {
@@ -183,6 +197,34 @@ pub(super) fn zone_edit(s: &Setup, region: &str, name: &str, key: &str, new: Val
 mod tests {
     use super::*;
     use fluidcraft_case::zones::{ActuatorDisk, PhysicsZone, ZoneModel};
+
+    /// In a lattice run a zone that the solver leaves out says so and a tree says what its leaves do; in the finite
+    /// volumes neither does.
+    #[test]
+    fn a_zone_says_what_the_lattice_leaves_out_of_it() {
+        let air = fluidcraft_case::setup::material("Air").unwrap();
+        let mut c = fluidcraft::case::Case { setup: fluidcraft_case::setup::templates::wind_tunnel("part.stl".into(), 1.0, 10.0, air), ..Default::default() };
+        let region = c.setup.regions.0[0].name.clone();
+        let shape = json!({"type": "cylinder", "centre": [0, 0, 5], "axis": [0, 0, 1], "radius": 2, "length": 4});
+        for (name, model) in [("Tree", json!({"type": "vegetation", "plant": "tree"})), ("Cage", json!({"type": "net", "twine_diameter": 0.003, "bar_length": 0.025})), ("Fan", json!({"type": "fan", "curve": [{"flow": 0, "pressure_rise": 50}]}))] {
+            c.setup.regions.0[0].zones.add(serde_json::from_value(json!({"name": name, "shape": shape, "model": model})).unwrap());
+        }
+        let ctx = egui::Context::default();
+        let panel = |c: &fluidcraft::case::Case, name: &str| {
+            let n = crate::setuptree::SetupNode::Zone(region.clone(), name.into());
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::setupprops::show(ui, c, None, &n);
+            });
+            let said = crate::setupprops::tests::painted_text(&std::mem::take(&mut out.shapes)).join(" ").replace('\n', " ");
+            out.drop_without_applying_deltas();
+            (said.contains("solver leaves this zone out"), said.contains("only hold the wind back"))
+        };
+        c.solver.method = serde_json::from_value(json!({"method": "lbm", "collision": "cumulant"})).unwrap();
+        assert_eq!(["Tree", "Cage", "Fan"].map(|z| panel(&c, z)), [(false, true), (true, false), (false, false)]);
+        c.solver.method = serde_json::from_value(json!({"method": "fv_rans"})).unwrap();
+        assert_eq!(["Tree", "Cage", "Fan"].map(|z| panel(&c, z)), [(false, false); 3]);
+    }
 
     #[test]
     fn zone_settings_become_zone_set_commands() {
