@@ -14,7 +14,7 @@ use fluidcraft_api::wind_comfort::{outlook, shares, time_left, Known, Outlook, S
 use fluidcraft_api::Session;
 use fluidcraft_case::wind::Land;
 use fluidcraft_case::wind_comfort::{PointWind, WindComfort, WindStandard};
-use fluidcraft_report::wind_comfort::{bearing, limit, CLASS_COLOURS, RISK_COLOUR};
+use fluidcraft_report::wind_comfort::{bearing, limit, small_share, CLASS_COLOURS, RISK_COLOUR};
 use fluidcraft_report::Lang;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -148,7 +148,10 @@ impl WindComfortWindow {
         }
         self.refresh(ctx, s);
         let mut open = self.open;
-        crate::modal::window(ctx, "Wind comfort").open(&mut open).default_width(760.0).show(ctx, |ui| {
+        // tall enough for the whole map once there is one
+        let judged = matches!(&self.found, Some((_, Ok(Study { ground: Ok(_), .. }))));
+        let least = if judged { 640f32.min(ctx.content_rect().height() - 220.0).max(200.0) } else { 0.0 };
+        crate::modal::window(ctx, "Wind comfort").open(&mut open).default_width(760.0).min_height(least).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.ui(ui, s, &mut asked));
         });
         self.open = open;
@@ -445,19 +448,50 @@ fn colour(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
-/// The map's picture, a dot for each of its points, north or south up as the case has it: +Y up.
+/// Whether the lines of the buildings go round the place `[x, y]`.
+fn in_a_building(lines: &[Vec<[f64; 2]>], [x, y]: [f64; 2]) -> bool {
+    // how often they cross the line east of it, upwards less downwards
+    let crosses = |(a, b): (&[f64; 2], &[f64; 2])| {
+        let left = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
+        i32::from(a[1] <= y && b[1] > y && left > 0.0) - i32::from(a[1] > y && b[1] <= y && left < 0.0)
+    };
+    lines.iter().flat_map(|l| l.iter().zip(l.iter().cycle().skip(1))).map(crosses).sum::<i32>() != 0
+}
+
+/// Dots of the picture of a map of so many points, along each side of one: enough for the walls to stand where they are.
+fn dots([nx, ny]: [usize; 2]) -> usize {
+    (720 / nx.max(ny).max(1)).clamp(1, 8)
+}
+
+/// The map's picture, [`dots`] along each side of its points, north or south up as the case has it: +Y up.
 fn picture(k: &Known, g: &Ground, dark: bool) -> egui::ColorImage {
-    let [nx, ny] = k.plan.map.count;
+    let m = &k.plan.map;
+    let ([nx, ny], n) = (m.count, dots(m.count));
     let classes = CLASS_COLOURS[usize::from(dark)].map(colour);
     let house = if dark { Color32::from_gray(70) } else { Color32::from_gray(222) };
-    let dot = |(i, p): (usize, &Option<PointWind>)| match p {
-        // danger is hatched
-        Some(p) if p.danger.is_some_and(|d| (i % nx + i / nx) % (4 - d.min(1)) == 0) => colour(RISK_COLOUR),
-        Some(p) => classes[p.class.min(4)],
-        None => house,
+    // the points round one, in the map
+    let round = |i: usize| {
+        let (x, y) = (i % nx, i / nx);
+        [(x > 0).then(|| i - 1), (x + 1 < nx).then(|| i + 1), (y > 0).then(|| i - nx), (y + 1 < ny).then(|| i + nx)].into_iter().flatten()
     };
-    let from_south: Vec<Color32> = g.points.iter().enumerate().map(dot).collect();
-    egui::ColorImage::new([nx, ny], from_south.chunks(nx).rev().flatten().copied().collect())
+    let mut from_south = vec![house; nx * ny * n * n];
+    for (i, p) in g.points.iter().enumerate() {
+        // a point in a building is like the one beside it as far as the wall
+        let Some(like) = p.as_ref().or_else(|| round(i).find_map(|j| g.points[j].as_ref())) else { continue };
+        let walls = p.is_none() || round(i).any(|j| g.points[j].is_none());
+        let [x, y] = m.point(i);
+        for (a, b) in (0..n).flat_map(|b| (0..n).map(move |a| (a, b))) {
+            let off = |c: usize| ((c as f64 + 0.5) / n as f64 - 0.5) * m.spacing;
+            if walls && in_a_building(&g.buildings, [x + off(a), y + off(b)]) {
+                continue;
+            }
+            let (column, row) = ((i % nx) * n + a, (i / nx) * n + b);
+            // danger is hatched
+            let hatched = like.danger.is_some_and(|d| (column + row) % ((4 - d.min(1)) * n) < n);
+            from_south[row * nx * n + column] = if hatched { colour(RISK_COLOUR) } else { classes[like.class.min(4)] };
+        }
+    }
+    egui::ColorImage::new([nx * n, ny * n], from_south.chunks(nx * n).rev().flatten().copied().collect())
 }
 
 /// The map with the buildings and north; pointing at a place says what it is like there.
@@ -508,7 +542,7 @@ fn map(ui: &mut egui::Ui, k: &Known, g: &Ground, picture: &TextureHandle) {
 fn say(ui: &mut egui::Ui, standard: WindStandard, p: &PointWind) {
     let c = &standard.classes()[p.class];
     ui.strong(format!("{}: {}", c.name, c.good_for));
-    ui.label(format!("Above {} m/s {:.1} % of the time", standard.classes()[0].speed, p.percent));
+    ui.label(format!("Above {} m/s {} % of the time", standard.classes()[0].speed, small_share(p.percent)));
     ui.label(format!("Passes {:.1} m/s 5 % of the time, {:.1} m/s in the mean", p.strong, p.mean));
     if let Some(d) = p.danger {
         ui.colored_label(error_text(ui), standard.dangers()[d].what);
@@ -530,14 +564,14 @@ fn key(ui: &mut egui::Ui, g: &Ground) {
         for (i, c) in s.classes().iter().enumerate() {
             swatch(ui, colours[i]);
             ui.strong(c.name);
-            ui.label(format!("{:.1} %", 100.0 * g.shares.classes[i]));
+            ui.label(format!("{} %", small_share(100.0 * g.shares.classes[i])));
             ui.add(egui::Label::new(c.good_for).wrap()).on_hover_text(limit(Lang::En, s.classes(), i));
             ui.end_row();
         }
         for (d, v) in s.dangers().iter().zip(&g.shares.dangers) {
             swatch(ui, colour(RISK_COLOUR));
             ui.label("");
-            ui.label(format!("{:.2} %", 100.0 * v));
+            ui.label(format!("{} %", small_share(100.0 * v)));
             ui.add(egui::Label::new(d.what).wrap()).on_hover_text(format!("above {} m/s {} % of the time or more", d.speed, 100.0 * d.share));
             ui.end_row();
         }
@@ -655,13 +689,18 @@ mod tests {
         let Some((_, Ok(Study { known, ground: Ok(g), .. }))) = &w.found else { panic!("the ground is judged") };
         for dark in [false, true] {
             let p = picture(known, g, dark);
-            let [nx, ny] = plan.map.count;
-            assert_eq!(p.size, [nx, ny]);
+            let ([nx, ny], n, m) = (plan.map.count, dots(plan.map.count), &plan.map);
+            assert_eq!(p.size, [nx * n, ny * n]);
             let near = |x: f64, y: f64| {
-                let i = plan.map.nearest(x, y).unwrap();
-                p.pixels[(ny - 1 - i / nx) * nx + i % nx]
+                let [a, b] = [(x - m.first[0]) / m.spacing + 0.5, (y - m.first[1]) / m.spacing + 0.5].map(|v| (v * n as f64) as usize);
+                p.pixels[(ny * n - 1 - b) * nx * n + a]
             };
-            assert_eq!(near(-10.0, 0.0), colour(CLASS_COLOURS[usize::from(dark)][0]));
+            let calm = colour(CLASS_COLOURS[usize::from(dark)][0]);
+            assert_eq!(near(-10.0, 0.0), calm);
+            // the class goes on as far as the wall, wherever that is between the points
+            let west = g.buildings.iter().flatten().map(|p| p[0]).fold(f64::MAX, f64::min);
+            let dot = m.spacing / n as f64;
+            assert_eq!((near(west - 0.6 * dot, 0.0), near(west + 0.6 * dot, 0.0) == near(0.0, 0.0)), (calm, true));
             assert!(!CLASS_COLOURS[usize::from(dark)].map(colour).contains(&near(0.0, 0.0)), "a house has no class");
             assert!(p.pixels.contains(&colour(RISK_COLOUR)), "danger is hatched");
         }

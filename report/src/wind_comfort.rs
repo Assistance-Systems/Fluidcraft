@@ -664,7 +664,7 @@ fn danger_limit(lang: Lang, dangers: &[WindDanger], i: usize) -> String {
 }
 
 /// A share that may be small, or nearly all, %: "0", "0.042", "12.3", "99.958", "100".
-fn small_share(v: f64) -> String {
+pub fn small_share(v: f64) -> String {
     match v {
         v if v <= 0.0 || v >= 100.0 => num_short(v.clamp(0.0, 100.0)),
         v if v.min(100.0 - v) < 0.1 => num_short((1e3 * v).round().clamp(1.0, 99_999.0) / 1e3),
