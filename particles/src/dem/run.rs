@@ -34,8 +34,10 @@ use crate::cloud::{CloudSetup, Recording};
 use crate::flow::CarrierFlow;
 use crate::inject::{diameters, starts};
 use crate::physics::{drag_factor, reynolds, saffman_lift};
+use crate::restart::{self, stored, Stored};
 use crate::rng::Rng;
 use crate::track::{Place, Tracker};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::dem::{rayleigh_time, Dem, DemMaterial, DemResults, WallLoad};
 use fluidcraft_case::droplets::CellValue;
 use fluidcraft_case::particles::{Fates, Injector, InjectorShape, ParcelState, ParticleBc, Track};
@@ -61,6 +63,8 @@ struct Waiting {
     d: f64,
 }
 
+stored!(Waiting { injector, d });
+
 /// One row of the run's history (the CSV).
 #[derive(Clone, Debug, Default)]
 struct Sample {
@@ -75,6 +79,8 @@ struct Sample {
     /// Mean force on each wall boundary over the flow step, N.
     walls: Vec<V3>,
 }
+
+stored!(Sample { time, particles, contacts, wall_contacts, kinetic, rotational, max_overlap, waiting, walls });
 
 /// Spheres placed so far, hashed by bins at least one largest diameter wide, to find room for
 /// a new one.
@@ -792,6 +798,62 @@ impl DemRun {
             s.push('\n');
         }
         s
+    }
+}
+
+/// The DEM in the restart file of a run ([`crate::cloud::Cloud::save`]).
+impl DemRun {
+    pub(crate) fn layout() -> String {
+        [Particle::layout(), super::Memory::layout(), Waiting::layout(), Recording::layout(), Sample::layout()].join("; ")
+    }
+
+    pub(crate) fn save(&self, w: &mut Writer) {
+        restart::save(w, "spheres", &self.engine.particles);
+        restart::save(w, "contacts", &self.engine.mem);
+        restart::save(w, "waiting", &self.waiting);
+        restart::save(w, "injection", &(0..self.owed.len()).map(|k| (self.owed[k], self.next_d[k], self.filled[k])).collect::<Vec<_>>());
+        restart::save(w, "chance", &self.rng);
+        restart::save(w, "counts", &[self.next_id, self.recorded as u64, self.engine.counters.passes]);
+        let mut paths: Vec<(u64, Recording)> = self.recordings.iter().map(|(id, r)| (*id, r.clone())).collect();
+        paths.sort_by_key(|p| p.0);
+        restart::save(w, "paths", &paths);
+        restart::save(w, "tracks", &self.tracks);
+        restart::save(w, "history", &self.history);
+    }
+
+    /// Go on from what [`DemRun::save`] wrote, with the number each of the file's `n` injectors has now (None: it is
+    /// gone). Returns how many spheres were left out with theirs.
+    pub(crate) fn load(&mut self, r: &Reader, tracker: &Tracker, n: usize, injector: impl Fn(u32) -> Option<u32>) -> Result<usize, CheckpointError> {
+        let spheres: Vec<Particle> = restart::load(r, "spheres")?;
+        let contacts: Vec<super::Memory> = restart::load(r, "contacts")?;
+        if contacts.len() != spheres.len() || !spheres.iter().all(|p| tracker.has(p.place)) {
+            return Err(CheckpointError::Mismatch("its particles are in another mesh".into()));
+        }
+        let before = spheres.len();
+        (self.engine.particles, self.engine.mem) = spheres
+            .into_iter()
+            .zip(contacts)
+            .filter_map(|(p, m)| {
+                let k = injector(p.injector)?;
+                Some((Particle { injector: k, material: self.materials[k as usize], ..p }, m))
+            })
+            .unzip();
+        self.waiting = restart::load::<Vec<Waiting>>(r, "waiting")?.into_iter().filter_map(|w| Some(Waiting { injector: injector(w.injector)?, ..w })).collect();
+        let injection: Vec<(f64, Option<f64>, bool)> = restart::load(r, "injection")?;
+        for (k, (owed, next_d, filled)) in injection.into_iter().take(n).enumerate() {
+            if let Some(k) = injector(k as u32) {
+                let k = k as usize;
+                (self.owed[k], self.next_d[k], self.filled[k]) = (owed, next_d, filled);
+            }
+        }
+        self.rng = restart::load(r, "chance")?;
+        let [next_id, recorded, passes] = restart::load(r, "counts")?;
+        (self.next_id, self.recorded, self.engine.counters.passes) = (next_id, recorded as usize, passes);
+        self.recordings = restart::load::<Vec<(u64, Recording)>>(r, "paths")?.into_iter().collect();
+        self.tracks = restart::load::<Vec<Track>>(r, "tracks")?.into_iter().filter_map(|t| Some(Track { injector: injector(t.injector)?, ..t })).collect();
+        // its rows have a column for each wall: another number of walls starts them anew
+        self.history = restart::load::<Vec<Sample>>(r, "history")?.into_iter().filter(|s| s.walls.len() == self.wall_names.len()).collect();
+        Ok(before - self.engine.particles.len())
     }
 }
 

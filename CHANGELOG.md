@@ -29,6 +29,9 @@ format or the command layer. The Windows package carries the newest version's no
 - **A run that is stopped and resumed gives what it would have given without the stop.** It did not with flames, property laws, compressible gas,
   detached eddies, radiation (P-1), the curvature correction, a propeller disk on its curve, a periodic drive, a drying film and parts that bend
   with the flow: what those keep from step to step was missing from the restart file. The first steps after it could be far off.
+- **A resumed run keeps its particles.** Those in the flow used to be gone, with their contacts, the wear and the force on the flow. A restart file
+  from before this version has none, and the run says so.
+- **A resumed run that chooses its time step itself goes on with the step it had come to**, not with the one it began with.
 
 ## [0.13.0] – 2026-12-24
 

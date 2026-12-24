@@ -144,17 +144,29 @@ pub struct Restart {
     pub budget: crate::run::Budget,
 }
 
-/// A restart file of a finite-volume run: the solver, the free body when there is one, and
-/// the run's step count.
-fn restart_writer(solver: &dyn Solver, body: Option<&SixDof>, mooring: Option<&crate::mooring::MooringRun>, steps: usize) -> Writer {
+/// What a finite-volume run has beside its solver that goes on from step to step.
+#[derive(Clone, Copy, Default)]
+struct Beside<'a> {
+    body: Option<&'a SixDof>,
+    mooring: Option<&'a crate::mooring::MooringRun>,
+    particles: Option<&'a crate::particles::ParticleRun>,
+}
+
+/// A restart file of a finite-volume run: the solver and what it has beside it, the run's step
+/// count and the time step `dt` its next step takes.
+fn restart_writer(solver: &dyn Solver, beside: Beside, steps: usize, dt: f64) -> Writer {
     let mut w = fluidcraft_case::restart::writer(steps as u64, solver.time());
     w.str("run/solver", "fv");
+    w.f64("run/dt", dt);
     w.scope("flow", |w| solver.save(w));
-    if let Some(b) = body {
+    if let Some(b) = beside.body {
         w.object("body", b);
     }
-    if let Some(m) = mooring {
+    if let Some(m) = beside.mooring {
         m.save(&mut w);
+    }
+    if let Some(p) = beside.particles {
+        p.save(&mut w);
     }
     w
 }
@@ -905,27 +917,31 @@ fn run_solver(
     };
     // continue from a restart file: the solver's state, the body's and the step count
     let mut steps = 0usize;
+    // the time step the run had come to (files from before it was kept have none)
+    let mut came_to = None;
     if let Some(path) = &restart.resume {
         let (info, mut r) = match crate::run::open_resume(path) {
             Ok(x) => x,
             Err(e) => return fail(&mut rec, e),
         };
+        came_to = r.f64("run/dt").ok().filter(|dt| dt.is_finite() && *dt > 0.0);
         let loaded = if r.str("run/solver").as_deref() != Ok("fv") {
             Err(fluidcraft_case::CheckpointError::Mismatch("the restart file is not of a finite-volume run".into()))
         } else {
-            r.scope("flow", |r| solver.load(r)).and_then(|_| match body.as_mut() {
-                Some(b) if r.has("body/time") => r.object("body", b),
-                Some(_) => Err(fluidcraft_case::CheckpointError::Mismatch("the restart file has no free body; this case has one".into())),
-                None => Ok(()),
-            })
-            .and_then(|_| match mooring.as_mut() {
-                Some(m) => m.load(&mut r).map(|note| {
-                    if let Some(n) = note {
-                        sink(RunEvent::Note(n));
-                    }
-                }),
-                None => Ok(()),
-            })
+            r.scope("flow", |r| solver.load(r))
+                .and_then(|_| match body.as_mut() {
+                    Some(b) if r.has("body/time") => r.object("body", b),
+                    Some(_) => Err(fluidcraft_case::CheckpointError::Mismatch("the restart file has no free body; this case has one".into())),
+                    None => Ok(()),
+                })
+                .and_then(|_| match mooring.as_mut() {
+                    Some(m) => m.load(&mut r).map(|note| note.into_iter().for_each(|n| sink(RunEvent::Note(n)))),
+                    None => Ok(()),
+                })
+                .and_then(|_| match particles.as_mut() {
+                    Some(p) => p.load(&mut r).map(|note| note.into_iter().for_each(|n| sink(RunEvent::Note(n)))),
+                    None => Ok(()),
+                })
         };
         if let Err(e) = loaded {
             return fail(&mut rec, format!("cannot continue from {}: {e}", path.display()));
@@ -973,9 +989,9 @@ fn run_solver(
     }
     let steps0 = steps;
     let mut autosave = fluidcraft_case::restart::Autosave::new(if rec.is_some() { restart.autosave } else { fluidcraft_case::restart::AutosaveSettings::OFF }, steps as u64);
-    let save_restart = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, solver: &dyn Solver, body: Option<&SixDof>, mooring: Option<&crate::mooring::MooringRun>, steps: usize| {
+    let save_restart = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, solver: &dyn Solver, beside: Beside, steps: usize, dt: f64| {
         if let Some((w, _)) = rec.as_mut() {
-            if let Err(e) = w.save_restart(steps as u64, solver.time(), restart_writer(solver, body, mooring, steps), restart.autosave.keep) {
+            if let Err(e) = w.save_restart(steps as u64, solver.time(), restart_writer(solver, beside, steps, dt), restart.autosave.keep) {
                 sink(RunEvent::Note(format!("could not save the restart file: {e}")));
             }
         }
@@ -1026,6 +1042,11 @@ fn run_solver(
             sink(RunEvent::Note(format!("neither an inflow nor a starting velocity gives the flow a speed to pick the time step from: time steps of {dt} s; set the time step of the physics")))
         }
         None => {}
+    }
+    // a run that goes on from a restart file takes the time step it had come to where it chooses it itself, not the
+    // one it began with: one that follows the flow, and the density-based solver's, from the state it started in
+    if let Some(it) = came_to.filter(|_| adaptive || transient && density && user_dt.is_none()) {
+        dt = it;
     }
     let dt0 = dt;
     // with FSI, a time step takes one outer iteration per coupling iteration (otherwise the
@@ -1362,7 +1383,7 @@ fn run_solver(
                 }
             }
             if autosave.due(steps as u64) {
-                save_restart(&mut rec, solver.as_ref(), body.as_ref(), mooring.as_ref(), steps);
+                save_restart(&mut rec, solver.as_ref(), Beside { body: body.as_ref(), mooring: mooring.as_ref(), particles: particles.as_ref() }, steps, dt);
                 autosave.saved(steps as u64);
                 restart_at = steps;
             }
@@ -1440,7 +1461,7 @@ fn run_solver(
             sink(RunEvent::Note(n));
         }
         if restart.autosave.enabled() && steps > restart_at {
-            save_restart(&mut rec, solver.as_ref(), body.as_ref(), mooring.as_ref(), steps);
+            save_restart(&mut rec, solver.as_ref(), Beside { body: body.as_ref(), mooring: mooring.as_ref(), particles: particles.as_ref() }, steps, dt);
             restart_at = steps;
         }
         if let Some((w, _)) = rec.as_mut() {
