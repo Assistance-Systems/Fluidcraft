@@ -96,6 +96,10 @@ const LOCK_DISTANCE: f64 = 0.4;
 /// was cut off: a building half a cell off the lines of the mesh lost that much of its corner.
 const CORNER_LOCK_DISTANCE: f64 = 0.6;
 
+/// The same for a point between the faces of two surfaces with names of their own that meet at a sharp edge, such as
+/// the side of a pipe and its end: there the two sets of faces meet as well, so the point belongs on the edge.
+const BETWEEN_LOCK_DISTANCE: f64 = 1.0;
+
 /// Only edges that belong to a chain of sharp edges at least this many wall faces long are
 /// followed: the small sharp edges of a detailed surface (the bumps of a model) are not worth
 /// a wall point each, and chasing them spoils the cells around.
@@ -526,7 +530,13 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
 /// first), unless a neighbour of it is on the same place already; the point nearest to each corner
 /// goes onto the corner. A wall face is never left with three points on one line, or two diagonal
 /// ones (the line would run across the face): the farthest of its points then stay off the edge.
-/// Returns the points on an edge, and whether each is at a corner.
+///
+/// The points between two named surfaces go before all others ([`BETWEEN_LOCK_DISTANCE`]), and all
+/// of them go: neighbours on the same place are moved apart after this ([`part_places`]), and a face
+/// at a corner of the steps may have three of its points on the edge, as faces have on a stepped
+/// wall anywhere.
+///
+/// Returns the points on an edge, whether each is at a corner, and those between two surfaces.
 #[allow(clippy::too_many_arguments)]
 fn lock_features(
     mesh: &PolyMesh,
@@ -537,11 +547,31 @@ fn lock_features(
     reach: &[f64],
     wall: &Wall,
     target: &mut [Option<V3>],
-) -> HashMap<usize, bool> {
+) -> (HashMap<usize, bool>, HashSet<usize>) {
     let np = target.len();
+    // the surfaces of the points that more than one has
+    let mut on: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (idx, name) in snapped.iter().enumerate() {
+        for f in patches.iter().filter(|(n, _)| n == name).flat_map(|(_, faces)| faces.clone()) {
+            for p in mesh.face(f) {
+                let on = on.entry(*p).or_default();
+                if !on.contains(&idx) {
+                    on.push(idx);
+                }
+            }
+        }
+    }
+    on.retain(|_, on| on.len() > 1);
+    // the nearest place to `t` of an edge that two of the surfaces of the point `p` share
+    let between = |p: usize, t: V3, h: f64| -> Option<V3> {
+        let on = on.get(&p)?;
+        let shared = |c: &V3| on.iter().filter(|&&i| nears[i].features.nearest(*c, 1e-6 * h, 0.0).is_some()).count() > 1;
+        let edges = on.iter().filter_map(|&i| nears[i].features.nearest(t, BETWEEN_LOCK_DISTANCE * h, MIN_CHAIN * h)).filter(shared);
+        edges.min_by(|a, b| norm(sub(*a, t)).total_cmp(&norm(sub(*b, t))))
+    };
     // point → (the point of the edge it goes onto, its distance from it)
     let mut cand: HashMap<usize, (V3, f64)> = HashMap::new();
-    let mut near_edge: Vec<(bool, f64, usize, V3)> = Vec::new();
+    let mut near_edge: Vec<(u8, f64, usize, V3)> = Vec::new();
     for p in 0..np {
         let (Some(t), idx) = (target[p], patch_of[p]) else { continue };
         if idx == usize::MAX || nears[idx].features.is_empty() {
@@ -549,17 +579,22 @@ fn lock_features(
         }
         let h = 0.5 * reach[p];
         let turns = wall.turns(p);
-        if let Some(c) = nears[idx].features.nearest(t, if turns { CORNER_LOCK_DISTANCE } else { LOCK_DISTANCE } * h, MIN_CHAIN * h) {
-            near_edge.push((!turns, norm(sub(c, t)), p, c));
+        let near = || nears[idx].features.nearest(t, if turns { CORNER_LOCK_DISTANCE } else { LOCK_DISTANCE } * h, MIN_CHAIN * h);
+        if let Some((first, c)) = between(p, t, h).map(|c| (0, c)).or_else(|| near().map(|c| (if turns { 1 } else { 2 }, c))) {
+            near_edge.push((first, norm(sub(c, t)), p, c));
         }
     }
     near_edge.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
     let x = mesh.points();
-    for (_, d, p, c) in near_edge {
+    let mut rim: HashSet<usize> = HashSet::new();
+    for (first, d, p, c) in near_edge {
         let taken = |q: &usize| cand.get(q).is_some_and(|(there, _)| norm(sub(*there, c)) < 0.5 * norm(sub(x[p], x[*q])));
-        if !wall.nbrs[p].iter().any(taken) {
-            cand.insert(p, (c, d));
+        if first == 0 {
+            rim.insert(p);
+        } else if wall.nbrs[p].iter().any(taken) {
+            continue;
         }
+        cand.insert(p, (c, d));
     }
     // the wall point nearest to each corner, also of those on the surfaces that share it
     let mut nearest: Vec<(f64, usize, V3)> = Vec::new();
@@ -607,25 +642,31 @@ fn lock_features(
             loop {
                 let on: Vec<usize> = (0..pts.len()).filter(|&i| cand.contains_key(&pts[i])).collect();
                 let across = on.len() == 2 && (on[1] - on[0]) % pts.len() != 1 && (on[0] + pts.len() - on[1]) % pts.len() != 1;
-                if on.len() < 3 && !across {
+                let corner = on.len() == 3 && pts.len() > 3 && on.iter().all(|&i| rim.contains(&pts[i]));
+                if corner || on.len() < 3 && !across {
                     break;
                 }
-                let worst = on.iter().map(|&i| pts[i]).max_by(|a, b| cand[a].1.total_cmp(&cand[b].1)).unwrap();
+                // (the points between two surfaces last)
+                let worst = on.iter().map(|&i| pts[i]).max_by(|a, b| rim.contains(b).cmp(&rim.contains(a)).then(cand[a].1.total_cmp(&cand[b].1))).unwrap();
                 cand.remove(&worst);
             }
         }
     }
-    cand.into_iter()
-        .map(|(p, (c, _))| {
-            target[p] = Some(c);
-            (p, corners.contains(&p))
-        })
-        .collect()
+    rim.retain(|p| cand.contains_key(p));
+    let put = |(p, (c, _)): (usize, (V3, f64))| {
+        target[p] = Some(c);
+        (p, corners.contains(&p))
+    };
+    (cand.into_iter().map(put).collect(), rim)
 }
 
 /// Two ends of a wall edge whose places on the surface are nearer to each other than this share of
 /// the edge's length have fallen on one another.
 const PINCHED: f64 = 0.02;
+
+/// The same for two that are on the edge between two named surfaces: nothing moves them later on,
+/// while points inside a surface are evened out ([`relax_wall`]).
+const PINCHED_ON_EDGE: f64 = 0.5;
 
 /// Move the places apart of wall points that snapping would put on one another; returns how many
 /// points got a new place.
@@ -636,10 +677,22 @@ const PINCHED: f64 = 0.02;
 /// one of them was held back by a hair, a thousandth of a cell, every prism layer on the step got a
 /// cell a millionth the size of its neighbours, and a plain building diverged on them. The ends now
 /// share the space up to the points on either side of them: each goes to the middle of the places
-/// round it, on the surface, or on the sharp edge it was put on.
-fn part_places(mesh: &PolyMesh, wall: &Wall, nears: &[Nearest], patch_of: &[usize], reach: &[f64], locked: &HashMap<usize, bool>, target: &mut [Option<V3>]) -> usize {
+/// round it, on the surface, or on the sharp edge it was put on. `rim`: the points between two
+/// named surfaces.
+#[allow(clippy::too_many_arguments)]
+fn part_places(
+    mesh: &PolyMesh,
+    wall: &Wall,
+    nears: &[Nearest],
+    patch_of: &[usize],
+    reach: &[f64],
+    locked: &HashMap<usize, bool>,
+    rim: &HashSet<usize>,
+    target: &mut [Option<V3>],
+) -> usize {
     let x = mesh.points();
-    let meets = |p: usize, q: usize| matches!((target[p], target[q]), (Some(a), Some(b)) if norm(sub(a, b)) < PINCHED * norm(sub(x[p], x[q])));
+    let near = |p: usize, q: usize| if rim.contains(&p) && rim.contains(&q) { PINCHED_ON_EDGE } else { PINCHED };
+    let meets = |p: usize, q: usize| matches!((target[p], target[q]), (Some(a), Some(b)) if norm(sub(a, b)) < near(p, q) * norm(sub(x[p], x[q])));
     // the point at a corner stays there
     let moving: Vec<usize> = (0..x.len()).filter(|&p| locked.get(&p) != Some(&true) && wall.nbrs[p].iter().any(|&q| meets(p, q))).collect();
     // ten rounds or so take them there
@@ -887,7 +940,7 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         nears.push(near);
     }
     // sharp edges of the surfaces: the wall points nearest to them go onto them
-    let on_edges = lock_features(mesh, &patches, &names, &nears, &patch_of, &reach, &the_wall, &mut target);
+    let (on_edges, rim) = lock_features(mesh, &patches, &names, &nears, &patch_of, &reach, &the_wall, &mut target);
     // the lines where the surfaces of a volume meet: the points both have go onto them
     let seams = match mode {
         Mode::Inside => FeatureLines::seams(&all),
@@ -897,7 +950,7 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
     // the points on those lines stay there, as the ones at a corner do: the others make room
     let mut held = on_edges.clone();
     held.extend(on_seams.keys().map(|&p| (p, true)));
-    let parted = part_places(mesh, &the_wall, &nears, &patch_of, &reach, &held, &mut target);
+    let parted = part_places(mesh, &the_wall, &nears, &patch_of, &reach, &held, &rim, &mut target);
     if std::env::var("FC_DBG_SNAP").is_ok() {
         let lines: usize = nears.iter().map(|n| n.features.len()).sum();
         eprintln!("snap: {lines} sharp edges, {} wall points put on them, {parted} points moved apart", on_edges.len());

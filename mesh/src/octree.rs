@@ -892,12 +892,16 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             r *= 4.0;
         }
     };
-    // The surface that a face of the stepped wall round `c` stands for: the nearest of those within reach that face the
-    // way it does, and else the nearest. The side of a cell just under the eaves is wall, however near the roof is.
-    let stands_for = |c: V3, area: V3, r0: f64| -> usize {
+    // The surface that a face of the stepped wall stands for: the nearest of those within reach that face the way it
+    // does, and else the nearest, and whether it is that. The side of a cell just under the eaves is wall, however near
+    // the roof is.
+    let stands_for = |pts: &[V3]| -> (usize, bool) {
         if bodies.len() <= 1 {
-            return 0;
+            return (0, false);
         }
+        let c = scale(pts.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / pts.len() as f64);
+        let r0 = pts.iter().map(|&p| norm(sub(p, c))).fold(0.0, f64::max).max(1e-12);
+        let area = (0..pts.len()).fold([0.0; 3], |s, i| add(s, cross(sub(pts[i], c), sub(pts[(i + 1) % pts.len()], c))));
         let (r, mut best) = (1.5 * r0, (f64::INFINITY, 0));
         body_bvh.query_box(&Aabb { lo: c, hi: c }.inflate(r), |t| {
             let (t, k) = &all_tris[t];
@@ -909,7 +913,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
                 }
             }
         });
-        if best.0.is_finite() { best.1 } else { closest(c, r0) }
+        if best.0.is_finite() { (best.1, false) } else { (closest(c, r0), true) }
     };
     let centre = |c: &Leaf| -> V3 { [0, 1, 2].map(|a| lat.coord(a, c.lo(a) + c.span(a) / 2)) };
     let classify = |tree: &Tree| {
@@ -1225,8 +1229,18 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             }
         }
     };
+    // the sides of the box bound the flow around the parts, not a volume inside them
+    let n_sides = if !volumes.is_empty() { 0 } else if spec.two_d { 4 } else { 6 };
+    let tol: V3 = [0, 1, 2].map(|a| 1e-9 * (spec.max[a] - spec.min[a]));
+    // the patch of the side of the box that a face is on
+    let side = |pts: &[V3]| -> Option<usize> {
+        let on = |a: usize, x: f64| pts.iter().all(|p| (p[a] - x).abs() < tol[a]);
+        let a = (0..3).filter(|&a| n_sides > 0 || spec.two_d && a == 2).find(|&a| on(a, spec.min[a]) || on(a, spec.max[a]))?;
+        Some(if spec.two_d && a == 2 { n_sides } else { 2 * a + usize::from(on(a, spec.max[a])) })
+    };
     let mut cells: Vec<Vec<Vec<usize>>> = vec![Vec::new(); id.len()];
-    // the boundary faces of a fluid volume, with the surface each was cut along
+    // the faces of the stepped wall with the surface each stands for: the one a fluid volume was cut along there, and
+    // round parts with several surfaces the one it is laid on
     let mut skin: Vec<level::Skin> = Vec::new();
     for f in &faces {
         let (b, cc) = ((f.axis + 1) % 3, (f.axis + 2) % 3);
@@ -1237,7 +1251,13 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         on_line(b, corner(f, b1, c1), b1, b0, &mut poly);
         on_line(cc, corner(f, b0, c1), c1, c0, &mut poly);
         if let Some(k) = f.cut {
-            skin.push(level::Skin { points: poly.clone(), on: k, cell: f.cells[0] });
+            skin.push(level::Skin { points: poly.clone(), on: k, cell: f.cells[0], rise: false });
+        } else if volumes.is_empty() && bodies.len() > 1 && f.cells.len() == 1 {
+            let pts: Vec<V3> = poly.iter().map(|&p| points[p]).collect();
+            if side(&pts).is_none() {
+                let (on, rise) = stands_for(&pts);
+                skin.push(level::Skin { points: poly.clone(), on, cell: f.cells[0], rise });
+            }
         }
         if diagonal && f.cells.iter().any(|c| cuts.contains_key(c)) {
             diagonal::partition(&cuts, &points, &mut cells, &f.cells, &poly)?;
@@ -1260,7 +1280,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         });
         least
     });
-    let cut_along: HashMap<Vec<usize>, usize> = skin
+    let laid_on: HashMap<Vec<usize>, usize> = skin
         .into_iter()
         .map(|mut s| {
             s.points.sort_unstable();
@@ -1279,8 +1299,6 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         "domain/z-",
         "domain/z+",
     ];
-    // the sides of the box bound the flow around the parts, not a volume inside them
-    let n_sides = if !volumes.is_empty() { 0 } else if spec.two_d { 4 } else { 6 };
     for s in &sides[..n_sides] {
         patches.push(PatchSpec::new(*s, PatchKind::Patch));
     }
@@ -1293,38 +1311,15 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         patches.push(PatchSpec::new(s.name.clone(), if open { PatchKind::Patch } else { PatchKind::Wall }));
     }
 
-    let tol: V3 = [0, 1, 2].map(|a| 1e-9 * (spec.max[a] - spec.min[a]));
     let mesh = build(points, &cells, &patches, |ids, pts| {
-        if !cut_along.is_empty() {
+        if !laid_on.is_empty() {
             let mut key = ids.to_vec();
             key.sort_unstable();
-            if let Some(k) = cut_along.get(&key) {
+            if let Some(k) = laid_on.get(&key) {
                 return first_body + k;
             }
         }
-        let c = scale(pts.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / pts.len() as f64);
-        for a in 0..3 {
-            if n_sides == 0 && !(spec.two_d && a == 2) {
-                continue;
-            }
-            let on_min = (c[a] - spec.min[a]).abs() < tol[a];
-            let on_max = (c[a] - spec.max[a]).abs() < tol[a];
-            if on_min || on_max {
-                // a body face can lie on the domain boundary only if the body reaches it
-                let all_on = pts
-                    .iter()
-                    .all(|p| (p[a] - if on_min { spec.min[a] } else { spec.max[a] }).abs() < tol[a]);
-                if all_on {
-                    if spec.two_d && a == 2 {
-                        return n_sides;
-                    }
-                    return 2 * a + usize::from(on_max);
-                }
-            }
-        }
-        let r0 = pts.iter().map(|&p| norm(sub(p, c))).fold(0.0, f64::max).max(1e-12);
-        let area = (0..pts.len()).fold([0.0; 3], |s, i| add(s, cross(sub(pts[i], c), sub(pts[(i + 1) % pts.len()], c))));
-        first_body + stands_for(c, area, r0)
+        side(pts).unwrap_or_else(|| first_body + stands_for(pts).0)
     })?;
     if diagonal {
         diagonal::verify(&mesh, first_body, &all_tris, &body_bvh)?;

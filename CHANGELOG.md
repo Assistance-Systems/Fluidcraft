@@ -127,8 +127,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   sides have names of their own: a box or a cylinder made in FluidCraft, a STEP or 3MF part with named faces, buildings
   from a map. The mesh followed the sharp edges inside one surface only and cut off those between two, by up to a cell,
   and a strip along an edge could count as the side round the corner: on a coarse mesh the area of a roof was up to 11 %
-  off, and the force on it with it. The same box from an STL file, which is one surface, had its edges all along, and
-  the two now get the same mesh. Forces on such parts change a little.
+  off, and the force on it with it. Now the points between two sides all go onto the edge they share, so the box in the
+  mesh is the box itself, and the end of a pipe is round. The same box from an STL file, which is one surface, had its
+  edges all along. Forces on such parts change a little.
 - **A wind over land keeps its speed through the inlet of the lattice Boltzmann solver.** The air of the lowest cells lost
   up to 40 % of its speed on the first few cells down the tunnel, so the wind on a low building was too weak. That solver
   takes a rough ground as a mirror, and across the mirror the inlet let in the speed on the ground itself, which is none.

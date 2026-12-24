@@ -233,18 +233,18 @@ fn a_house_with_named_walls_and_roof_keeps_its_edges() {
         println!("{s:.4}: {rep:?}, {on} points on the edges, {corners} corners, volume {:.4}, walls {walls:.4}, roof {roof:.4} of the house's", filled / solid);
         // twelve to 56 points and two corners before; what is left of the volume is at the foot of the walls, whose points
         // stay on the lines of the mesh on the ground
-        assert!(on >= 60 && corners >= 3, "{s}: {on} points on the edges, {corners} corners");
+        assert!(on >= 65 && corners >= 3, "{s}: {on} points on the edges, {corners} corners");
         assert!((filled / solid - 1.0).abs() < 5e-3, "{s}: {filled} of {solid} m3");
-        assert!((walls - 1.0).abs() < 0.01 && (roof - 1.0).abs() < 0.015, "{s}: {walls} of the walls and {roof} of the roof");
+        assert!((walls - 1.0).abs() < 0.01 && (roof - 1.0).abs() < 2e-3, "{s}: {walls} of the walls and {roof} of the roof");
     }
 }
 
-/// A box made of six named sides, as FluidCraft's own is, gets the mesh of the same box as one surface, and each side
-/// has its own faces of it.
+/// A box made of six named sides, as FluidCraft's own is, has all its edges and corners, and each side its own faces, all
+/// of them and no others: the box in the mesh is the box itself.
 #[test]
-fn names_for_the_sides_of_a_box_do_not_change_its_mesh() {
+fn a_box_with_named_sides_is_that_box_in_the_mesh() {
     let (h, fine) = (0.125, 0.0625);
-    for i in [1, 6, 11] {
+    for i in [1, 6, 11, 13] {
         let s = h * i as f64 / 16.0;
         let (lo, hi) = ([-0.53 + 0.3 * s, -0.5 + s, -0.5 + 0.6 * s], [0.61 + 0.3 * s, 0.5 + s, 0.5 + 0.6 * s]);
         let box_ = cuboid(lo, hi);
@@ -269,11 +269,14 @@ fn names_for_the_sides_of_a_box_do_not_change_its_mesh() {
             (m.n_cells(), 64.0 - m.volume(), areas)
         };
         let (one, six) = (mesh(&[("box", &box_)]), mesh(&sides));
-        assert!(one.0 == six.0 && (six.1 / one.1 - 1.0).abs() < 5e-4, "{} and {} cells, {} and {} m3", one.0, six.0, one.1, six.1);
         let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+        let whole = size[0] * size[1] * size[2];
+        assert!(one.0 == six.0 && (six.1 / whole - 1.0).abs() < 1e-9, "{} and {} cells, {} of {whole} m3", one.0, six.0, six.1);
+        // (as one surface it lacks a little at its edges)
+        assert!((one.1 / whole - 1.0).abs() < 2e-3, "{} of {whole} m3", one.1);
         for (k, area) in six.2.iter().enumerate() {
-            let side = size[0] * size[1] * size[2] / size[2 - k / 2];
-            assert!((area / side - 1.0).abs() < 0.015, "{s}, {}: {area} of {side} m2", names[k]);
+            let side = whole / size[2 - k / 2];
+            assert!((area / side - 1.0).abs() < 1e-9, "{s}, {}: {area} of {side} m2", names[k]);
         }
     }
 }

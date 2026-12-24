@@ -205,6 +205,9 @@ const TONGUE: f64 = 0.4;
 /// farther by at most this share of its size (the end of a slot one cell wide stays the slot's).
 const FARTHER: f64 = 0.25;
 
+/// The same for the rise of a step, which lies down on whichever surface it goes to.
+const RISE_FARTHER: f64 = 1.0;
+
 /// A face of the stepped surface.
 pub(super) struct Skin {
     pub points: Vec<usize>,
@@ -212,6 +215,8 @@ pub(super) struct Skin {
     pub on: usize,
     /// The cell it bounds.
     pub cell: usize,
+    /// It faces a way that no surface near it does: the rise of a step between larger cells and smaller ones.
+    pub rise: bool,
 }
 
 impl Skin {
@@ -269,7 +274,8 @@ pub(super) fn tidy_rims(points: &[V3], skin: &mut [Skin], distance: impl Fn(V3, 
                 let f = &skin[i].points;
                 let size = 0.25 * skin[i].edges().map(length).sum::<f64>();
                 let middle = scale(f.iter().fold([0.0; 3], |s, &p| add(s, points[p])), 1.0 / f.len() as f64);
-                distance(middle, around, 4.0 * size) - distance(middle, own, 4.0 * size) - FARTHER * size
+                let farther = if skin[i].rise { RISE_FARTHER } else { FARTHER };
+                distance(middle, around, 4.0 * size) - distance(middle, own, 4.0 * size) - farther * size
             })
             .sum();
         (farther <= 0.0).then_some(around)
@@ -319,7 +325,7 @@ mod tests {
         let at = |i: usize, j: usize| j * (n + 1) + i;
         let skin = (0..rows.len())
             .flat_map(|j| (0..n).map(move |i| (i, j)))
-            .map(|(i, j)| Skin { points: vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], on: rows[j][i], cell: if together.contains(&(i, j)) { usize::MAX } else { at(i, j) } })
+            .map(|(i, j)| Skin { points: vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)], on: rows[j][i], cell: if together.contains(&(i, j)) { usize::MAX } else { at(i, j) }, rise: false })
             .collect();
         (points, skin)
     }
@@ -341,6 +347,11 @@ mod tests {
         assert_eq!(far, rows);
         let near = tidied(&rows, &[], |_, k, _| if k == 1 { 0.2 } else { 0.0 });
         assert_eq!(near, out);
+        // the rise of a step may lie on either of the two
+        let (points, mut skin) = sheet(&rows, &[]);
+        skin[7].rise = true;
+        tidy_rims(&points, &mut skin, |_, k, _| if k == 1 { 0.5 } else { 0.0 });
+        assert_eq!(skin.iter().map(|s| s.on).collect::<Vec<_>>(), out.concat());
     }
 
     #[test]
