@@ -359,8 +359,8 @@ pub enum RunRequest {
     /// How the case's residual plot scales the residuals now: a steady run's Residual limit
     /// reads them so from its next iteration, and the iteration table prints them so.
     Normalisation(Normalisation),
-    /// Measure the mean wind at these points (m) from now on, over the last part of the run
-    /// ([`crate::wind_points::share`]); it comes as [`RunEvent::Wind`] when the run ends.
+    /// Measure the mean wind at these points (m) from now on, over the last half of the run
+    /// ([`crate::wind_points`]); it comes as [`RunEvent::Wind`] when the run ends.
     MeasureWind(Arc<Vec<[f64; 3]>>),
 }
 
@@ -1336,7 +1336,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         if live_slices {
             sink(slice(&mut case));
         }
-        if let Some(w) = case.mean_wind(crate::wind_points::share(false)) {
+        if let Some(w) = case.mean_wind(crate::wind_points::LAST) {
             sink(RunEvent::Wind(Arc::new(w)));
         }
         // the final fields, for the scenes, the solution history and the advisor's checks of the

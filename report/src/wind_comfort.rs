@@ -612,14 +612,14 @@ pub fn render(r: &WindComfortReport) -> String {
             points.push("Strømningen rundt byggene er kjørt én gang for hver vindretning. Rundt skarpe kanter ser den lik ut ved alle hastigheter, så farten i et punkt er en fast del av vinden på værstasjonen.".into());
             points.push(format!("Løser: {}.", esc(&r.solver)));
             points.push(format!("Vinden inn i modellen (hastighet, referansehøyde, ruhetslengde): {profile}."));
-            points.push(format!("Vinden er middelet av minst {samples} bilder av strømningen i hver retning.{}", drift.map_or(String::new(), |d| format!(" Andre halvdel av dem skiller seg {:.1} % fra første på det meste.", 100.0 * d))));
+            points.push(format!("Vinden er middelet over siste halvdel av hver kjøring, av minst {samples} bilder av strømningen.{}", drift.map_or(String::new(), |d| format!(" De to halvdelene av den skiller {:.1} % på det meste.", 100.0 * d))));
             points.push("Bare middelvinden over en time er med. Vindkast er det ikke, og ved hjørner og mellom bygg kan de være det folk merker mest. Bakken er flat.".into());
         }
         _ => {
             points.push("The flow round the buildings was run once for each direction of the wind. Round sharp edges it looks the same at every speed, so the speed at a point is a fixed share of the wind at the weather station.".into());
             points.push(format!("Solver: {}.", esc(&r.solver)));
             points.push(format!("The wind that enters the model (speed, reference height, roughness length): {profile}."));
-            points.push(format!("The wind is the mean of at least {samples} pictures of the flow in each direction.{}", drift.map_or(String::new(), |d| format!(" The second half of them is {:.1} % from the first at most.", 100.0 * d))));
+            points.push(format!("The wind is the mean over the last half of each run, of at least {samples} pictures of the flow.{}", drift.map_or(String::new(), |d| format!(" The two halves of that part are {:.1} % apart at most.", 100.0 * d))));
             points.push("Only the mean wind of an hour is in it. Gusts are not, and at corners and between buildings they can be what people notice most. The ground is flat.".into());
         }
     }

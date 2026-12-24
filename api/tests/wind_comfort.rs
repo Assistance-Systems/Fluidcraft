@@ -194,9 +194,11 @@ fn the_finite_volumes_measure_the_wind_too() {
     let map = known.plan.map;
     let share = |x: f64, y: f64| m["share"][1][map.nearest(x, y).unwrap()].as_f64().unwrap();
     let inlet = (1.75f64 / 0.1 + 1.0).ln() / (10.0f64 / 0.1 + 1.0).ln();
-    println!("{} of the inlet's wind before the house, {inlet} at the inlet, {} behind it", share(-9.5, -9.5), share(6.0, 6.0));
+    // along the middle of the lee, where the wind blows back towards the house
+    let lee = (5..=10).map(|t| share(f64::from(t), f64::from(t))).sum::<f64>() / 6.0;
+    println!("{} of the inlet's wind before the house, {inlet} at the inlet, {lee} behind it", share(-9.5, -9.5));
     assert!((share(-9.5, -9.5) / inlet - 1.0).abs() < 0.15, "{} and {inlet}", share(-9.5, -9.5));
-    assert!(share(6.0, 6.0) < 0.6 * inlet, "{}", share(6.0, 6.0));
+    assert!(lee < 0.6 * inlet, "{lee}");
     // the same case from its file has the same direction done
     let file = dir.join("house.fluidcraft.toml");
     run(&mut s, "case.save", json!({"path": file}));
@@ -332,8 +334,8 @@ fn a_new_case_of_buildings_is_ready_to_run() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The advisor finds nothing to mend in a tunnel that has just been made ready, low houses over a large quarter or a
-/// tower on its own.
+/// The advisor finds nothing to mend in a tunnel that has just been made ready, for low houses over a large quarter and
+/// for a tower on its own.
 #[test]
 fn a_tunnel_made_ready_needs_no_advice() {
     let dir = folder("advice");
@@ -346,9 +348,9 @@ fn a_tunnel_made_ready_needs_no_advice() {
             let mut s = Session::default();
             run(&mut s, "template.apply", json!({"inputs": {"template": "wind_comfort", "buildings": file, "level": level}}));
             let r = run(&mut s, "advice.list", json!({}));
-            for i in r["advice"].as_array().or(r["issues"].as_array()).unwrap_or_else(|| panic!("{r}")) {
-                println!("{name} {level}: {} {}: {}", i["rule"], i["severity"], i["message"]);
-            }
+            let said: Vec<[&str; 2]> = r["advice"].as_array().or(r["issues"].as_array()).unwrap_or_else(|| panic!("{r}")).iter().map(|i| ["severity", "rule"].map(|k| i[k].as_str().unwrap())).collect();
+            // at Draft the wind is taken from the second cell above the ground, and it says so
+            assert_eq!(said, if level == "draft" { vec![["info", "bp.wind_comfort.cells"]] } else { vec![] }, "{name} {level}: {r}");
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();

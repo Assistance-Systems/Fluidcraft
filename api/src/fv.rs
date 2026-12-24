@@ -14,7 +14,7 @@ use crate::run::{written, Budget, More, Normaliser, Requests, ResidualRow, RunEv
 use crate::wind_points::FvWind;
 use fluidcraft::case::PolySource;
 use fluidcraft::case::{
-    applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
+    applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, Logic, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
     MAX_INNER_ITERATIONS, STEADY_ITERATION_CAP,
 };
 use fluidcraft::tunnel::Sample;
@@ -1260,7 +1260,7 @@ fn run_solver(
                                 crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
                             }
                             total = limit(budget, from, &stopping);
-                            sink(RunEvent::Limit(total));
+                            sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
                             sink(RunEvent::Reports(if changed { samples.clone() } else { vec![] }));
                         }
                         Some(RunRequest::ReportsOn(now)) => on = now.in_run(case),
@@ -1274,11 +1274,15 @@ fn run_solver(
                         }
                         Some(RunRequest::Numerics(n)) => take_numerics(solver.as_mut(), &mut numerics, n, case, steps, sink),
                         Some(RunRequest::Normalisation(n)) => read = n,
-                        Some(RunRequest::MeasureWind(points)) => wind = Some(FvWind::new(points, !transient, total, steps, solver.time())),
+                        Some(RunRequest::MeasureWind(points)) => {
+                            wind = Some(FvWind::new(points, !transient, total, steps, solver.time()));
+                            sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
+                        }
                         _ => {}
                     },
                 }
             }
+            let (mut ends, mut out_of_time) = (None, false);
             if let Some(last) = samples.last().filter(|_| budget.criteria()) {
                 // the latest residuals as the residual plot shows them, for a steady run's
                 // residual limit
@@ -1291,22 +1295,31 @@ fn run_solver(
                     sink(RunEvent::Met(now.clone()));
                     met = now;
                 }
-                if let Some(r) = should_stop(&stopping, &p) {
-                    break (false, r);
+                ends = should_stop(&stopping, &p);
+                out_of_time = stopping.iter().any(|c| c.enabled && c.logic == Logic::Or && matches!(c.kind, StopKind::WallTime { .. }) && c.met(&p));
+            }
+            if ends.is_none() && total.is_some_and(|t| steps >= t) {
+                let own = budget.end(from, None).is_some_and(|e| steps >= e);
+                ends = Some(if own {
+                    budget.reason(if transient { "time step" } else { "iteration" })
+                } else if capped(&stopping) {
+                    format!("safety limit of {STEADY_ITERATION_CAP} iterations (no stopping criterion limits the run)")
+                } else {
+                    "step limit".into()
+                });
+            }
+            // a steady run that measures the wind goes on until its mean holds still, but not past a limit on the time
+            if let Some(w) = wind.as_mut().filter(|_| budget.criteria() && !out_of_time) {
+                let before = w.ended();
+                if let Some(why) = before.clone().or(ends.take()) {
+                    ends = w.over(steps, why);
+                    if before.is_none() && ends.is_none() {
+                        sink(RunEvent::Limit(w.end(total)));
+                    }
                 }
             }
-            if total.is_some_and(|t| steps >= t) {
-                let own = budget.end(from, None).is_some_and(|e| steps >= e);
-                break (
-                    false,
-                    if own {
-                        budget.reason(if transient { "time step" } else { "iteration" })
-                    } else if capped(&stopping) {
-                        format!("safety limit of {STEADY_ITERATION_CAP} iterations (no stopping criterion limits the run)")
-                    } else {
-                        "step limit".into()
-                    },
-                );
+            if let Some(why) = ends {
+                break (false, why);
             }
             // one step (a steady run's iteration) at a time, each sampled: the plots and the
             // stopping criteria see every one
@@ -1493,6 +1506,7 @@ fn run_solver(
         }
         if let Some(w) = wind.as_mut() {
             w.follow(&mut snaps, solver.fields(), steps, solver.time(), true);
+            w.rest();
             w.mean().into_iter().for_each(|m| sink(RunEvent::Wind(Arc::new(m))));
         }
         // the final fields, for the scenes, the solution history and the advisor's checks of the
@@ -1628,9 +1642,15 @@ fn run_solver(
         (budget, from) = (next, steps);
         total = limit(budget, from, &stopping);
         crate::run::reopen(rec.as_mut().map(|(w, _)| w), sink);
-        sink(RunEvent::Continued { total });
-        let _ = reply.send(Ok(total));
+        let end = with_the_wind(total, budget, wind.as_ref());
+        sink(RunEvent::Continued { total: end });
+        let _ = reply.send(Ok(end));
     }
+}
+
+/// The step a run ends at, at the latest, when its criteria end it at `total`: what the mean wind takes comes after.
+fn with_the_wind(total: Option<usize>, budget: Budget, wind: Option<&FvWind>) -> Option<usize> {
+    wind.filter(|_| budget.criteria()).map_or(total, |w| w.end(total))
 }
 
 /// Numerics changed while the run goes (or waits): the solver takes them from its next step

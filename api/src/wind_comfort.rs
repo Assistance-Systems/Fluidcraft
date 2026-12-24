@@ -579,7 +579,7 @@ pub fn outlook(k: &Known) -> Vec<Outlook> {
         one.part = Some(Part { path: PathBuf::new(), triangles, size: [0, 1, 2].map(|a| hi[a] - lo[a]) });
         let e = one.estimate().map(|e| (e.cells, e.memory, e.seconds)).or_else(|| {
             let mesh = crate::mesh::status(&one.case, None, Some((lo, hi)), &one.case.solver.mesh).ok();
-            one.fv_estimate(mesh.as_ref()).map(|e| (e.cells, e.memory, e.seconds))
+            one.fv_estimate(mesh.as_ref()).map(|e| (e.cells, e.memory, with_the_mean(&e)))
         });
         Outlook {
             from: *from,
@@ -592,6 +592,15 @@ pub fn outlook(k: &Known) -> Vec<Outlook> {
         }
     };
     k.plan.bearings.par_iter().enumerate().map(each).collect()
+}
+
+/// Seconds a finite-volume run takes at most: a steady one goes on after its criteria until the mean wind holds still.
+fn with_the_mean(e: &crate::cost::FvEstimate) -> Option<f64> {
+    match (e.steps, e.seconds_per_step) {
+        (Some(n), Some(s)) if !e.in_time && e.seconds.is_some_and(|t| t > 0.999 * n as f64 * s) => Some(crate::wind_points::latest_end(n) as f64 * s),
+        // the clock ends it, or nothing is known
+        _ => e.seconds,
+    }
 }
 
 /// How long the directions that are left take at most, s; None when one of them cannot be told.
