@@ -18,6 +18,10 @@ format or the command layer. The Windows package carries the newest version's no
   filled the disk with swap files until the system stopped it. It now warns there, or refuses the run, as it does on Windows and Linux.
 - **Two runs at once share the computer.** On four cores each took up to 17 times as long as it does alone, since threads that waited kept the
   cores from the other run. Now it is about twice as long.
+- **Air beside very hot corners stays within the temperatures round it.** With second-order convection a few cells at the edge of a hot block came
+  out far too cold: at 1500 W in 293 K air down to 109 K with constant properties, 264 K with laws. The convection of temperature, gas shares and
+  other scalars now keeps its second order where they are smooth, and gives no value outside those of the cells round it. Temperatures and
+  shares move a little where they change fast from cell to cell.
 
 ## [0.13.0] – 2026-12-24
 

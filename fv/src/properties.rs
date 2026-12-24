@@ -40,7 +40,7 @@
 
 use crate::field::{Bc, ScalarField};
 use crate::grad;
-use crate::ops::{self, Convection, TimeScheme};
+use crate::ops::{self, TimeScheme};
 use crate::scalar::{LinearSource, ScalarKind};
 use crate::simple::Simple;
 use crate::turbulence::TurbBc;
@@ -639,17 +639,17 @@ impl Properties {
         };
         let g = grad::least_squares(m, &field);
         let gl = grad::cell_limited(m, &field, &g);
-        let mut a = ops::convection(m, flux, &field, Convection::LimitedLinear, Some(&gl));
         // turbulent diffusion only (conduction acts on the temperature itself)
+        let mut gamma = vec![0.0; m.mesh.n_faces()];
         if let Some(turb) = &flow.turbulence {
             let prt = s.spec.turbulent_number;
-            let mut gamma = ops::interpolate(m, &turb.nut().iter().map(|v| v / prt).collect::<Vec<f64>>());
+            gamma = ops::interpolate(m, &turb.nut().iter().map(|v| v / prt).collect::<Vec<f64>>());
             if let Some(d) = &flow.density {
                 gamma.iter_mut().zip(&d.faces).for_each(|(gf, r)| *gf *= r);
             }
             gamma[ni..].iter_mut().for_each(|v| *v = 0.0);
-            a.add(&ops::laplacian(m, &gamma, &field, Some(&g)));
         }
+        let mut a = ops::transport_bounded(m, flux, &gamma, &field, &g, &gl, false);
         let scheme = |t: &crate::simple::Transient| if s.first_order_time { TimeScheme::Euler } else { t.scheme };
         let time = flow.transient.as_ref().filter(|_| field.old.is_some()).map(|t| (t.dt, scheme(t)));
         if let Some((dt, sch)) = time {

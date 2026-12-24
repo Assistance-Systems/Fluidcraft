@@ -1041,6 +1041,58 @@ impl FvDevice {
         self.gather(plan, a)
     }
 
+    /// Add `∇·(F φ) - ∇·(Γ ∇φ)` to `a` within bounds ([`ops::transport_bounded`](crate::ops::transport_bounded)):
+    /// [`FvDevice::convection`] with the limited linear scheme and [`FvDevice::laplacian`], with the gradients `limited` and
+    /// `grad` of theirs, held back where they would take a cell past all its neighbours. `shares` holds four numbers per cell
+    /// on the way.
+    #[allow(clippy::too_many_arguments)]
+    pub fn transport_bounded(
+        &self,
+        plan: &mut Plan,
+        a: &DeviceMatrix,
+        flux: &GpuArray,
+        gamma: &GpuArray,
+        phi: &GpuField,
+        grad: &GpuArray,
+        limited: &GpuArray,
+        shares: &GpuArray,
+        steady: bool,
+    ) -> Result<(), String> {
+        self.convection(plan, a, flux, phi, Convection::LimitedLinear, Some(limited))?;
+        self.laplacian(plan, a, gamma, phi, Some(grad))?;
+        self.expect("shares", shares, self.n_cells(), 4)?;
+        // (the face arrays of the two are free again)
+        let s = self.scratch()?;
+        let (beyond, conducts) = (&s.fs.buf, &s.fa.buf);
+        let faces = self.op(
+            "k_bound_face",
+            &[Own, Nbr, Sf, Dlt, Wt],
+            &[(Ia, &phi.cells.buf), (Id, &gamma.buf), (Ie, &grad.buf), (Ig, &limited.buf), (Ih, &flux.buf), (Oa, beyond), (Ob, conducts)],
+            &[],
+            &[0, self.geom.poor as u32],
+            self.n_faces(),
+        );
+        self.push(plan, faces)?;
+        let cells = self.op(
+            "k_bound_share",
+            &[Own, Nbr, Cst, Cfc, Fpat],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, conducts), (Ie, &flux.buf), (Ig, beyond), (Oa, &shares.buf)],
+            &[],
+            &[steady as u32],
+            self.n_cells(),
+        );
+        self.push(plan, cells)?;
+        let hold = self.op(
+            "k_bound_hold",
+            &[Own, Nbr, Cst, Cfc],
+            &[(Ia, &phi.cells.buf), (Id, conducts), (Ie, &flux.buf), (Ig, beyond), (Ih, &shares.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf)],
+            &[],
+            &[steady as u32],
+            self.n_cells(),
+        );
+        self.push(plan, hold)
+    }
+
     /// The source of the plain matrix of a transport equation, `out`: the one that [`FvDevice::convection`] with
     /// [`Convection::Upwind`] and [`FvDevice::laplacian`] without a gradient leave in the source of a zeroed matrix, which the
     /// boundary faces alone make. For the equations that need that source and not the matrix (the linearisation of the

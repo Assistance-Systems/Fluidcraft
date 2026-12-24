@@ -984,7 +984,9 @@ on four cores).
 The finite-volume solver carries temperature (the energy equation of an incompressible flow)
 and any number of passive scalars (a gas, smoke, a tracer) with the flow
 (`fv/src/scalar.rs`): convection with the bounded TVD scheme (limitedLinear), molecular plus
-turbulent diffusion (ν_t/Pr_t, Pr_t = 0.85; ν_t/Sc_t, Sc_t = 0.7), given values, given fluxes or
+turbulent diffusion (ν_t/Pr_t, Pr_t = 0.85; ν_t/Sc_t, Sc_t = 0.7), the second-order parts of the two
+held back where they would take a cell past all its neighbours (`ops::transport_bounded`: in one step from 1300 to
+300 K beside the corner of a hot block, cells that are not boxes went far below 300 K), given values, given fluxes or
 zero gradient at boundaries, and Kader's (1981) thermal law of the wall where a RANS wall
 treatment puts the first cell above the conductive sublayer. Temperature and scalars can drive
 buoyancy through the Boussinesq approximation, −g Σ β (φ − φ_ref), inside the SIMPLEC outer

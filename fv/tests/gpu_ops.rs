@@ -567,6 +567,53 @@ fn laplacian_matches_cpu() {
     }
 }
 
+/// Convection and diffusion held within bounds, in a steady run and in one in time, on the sides of a hot spot, where the two
+/// schemes ask for more than a cell may take on meshes whose cells slant.
+#[test]
+fn transport_within_bounds_matches_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (name, m) in meshes() {
+            let d = dev_for(&ctx, &m, p);
+            let phi = mixed_field(&m, |x| rough(x) + if (x[0] - 0.5).abs() < 0.2 && (x[1] - 0.4).abs() < 0.2 { 20.0 } else { 0.0 });
+            let gp = d.field_from(&phi).unwrap();
+            let (fx, gm) = (flux(&m), gamma(&m));
+            let (fl, ga) = (upload_faces(&d, &fx), upload_faces(&d, &gm));
+            let g = grad::least_squares(&m, &phi);
+            let gl = grad::cell_limited(&m, &phi, &g);
+            let (gd, gld) = (upload_vectors(&d, &g), upload_vectors(&d, &gl));
+            let shares = gpu::GpuArray::new(&ctx, p, "shares", m.n_cells(), 4).unwrap();
+            let mat = d.matrix().unwrap();
+            let mut free = ops::convection(&m, &fx, &phi, Convection::LimitedLinear, Some(&gl));
+            free.add(&ops::laplacian(&m, &gm, &phi, Some(&g)));
+            for steady in [false, true] {
+                d.exec(|pl| {
+                    d.zero_matrix(pl, &mat);
+                    d.transport_bounded(pl, &mat, &fl, &ga, &gp, &gd, &gld, &shares, steady)
+                })
+                .unwrap();
+                let (mut dev, mut cpu) = (mat.download().unwrap(), ops::transport_bounded(&m, &fx, &gm, &phi, &g, &gl, steady));
+                let tag = format!("{name} {p:?} within bounds, steady {steady}");
+                // the pull of a steady run is in the diagonal and, times the cell's value, in the source: compared by itself
+                // (it has fewer digits, a ratio of two small numbers where a cell stands close to its neighbour), then taken out
+                let pulled = cpu.diag.iter().zip(&free.diag).filter(|(a, b)| a > b).count();
+                check(&dev.diag, &cpu.diag, if steady { 100.0 } else { 1.0 } * tol(p), &format!("{tag}: diagonal"));
+                for a in [&mut dev, &mut cpu] {
+                    for c in 0..m.n_cells() {
+                        a.source[c] -= (a.diag[c] - free.diag[c]) * phi.cells[c];
+                        a.diag[c] = free.diag[c];
+                    }
+                }
+                check_matrix(&dev, &cpu, tol(p), &tag);
+                let held = cpu.source.iter().zip(&free.source).filter(|(a, b)| (*a - *b).abs() > 1e-6).count();
+                if ["graded skewed hex", "tetrahedra", "polyhedra"].contains(&name) {
+                    assert!(held > 0 && (pulled > 0) == steady, "{tag}: {held} cells held back, {pulled} pulled");
+                }
+            }
+        }
+    }
+}
+
 /// The time term (Euler and BDF2), the sources, the relaxation, the sum of terms into one matrix and the boundary update.
 #[test]
 fn time_term_sources_relaxation_and_boundary_match_cpu() {

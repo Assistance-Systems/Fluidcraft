@@ -398,17 +398,17 @@ impl ReactionRun {
         let field = ScalarField { name: "enthalpy correction".into(), cells, boundary, bcs: tf.bcs.clone(), old: old(), old_old: None };
         let g = crate::grad::least_squares(m, &field);
         let gl = crate::grad::cell_limited(m, &field, &g);
-        let mut a = ops::convection(m, flux, &field, Convection::LimitedLinear, Some(&gl));
         // turbulent diffusion only (conduction acts on the temperature itself)
+        let mut gamma = vec![0.0; m.mesh.n_faces()];
         if let Some(turb) = &flow.turbulence {
             let prt = flow.scalars[self.temperature].spec.turbulent_number;
-            let mut gamma = ops::interpolate(m, &turb.nut().iter().map(|v| v / prt).collect::<Vec<f64>>());
+            gamma = ops::interpolate(m, &turb.nut().iter().map(|v| v / prt).collect::<Vec<f64>>());
             if let Some(d) = &flow.density {
                 gamma.iter_mut().zip(&d.faces).for_each(|(gf, r)| *gf *= r);
             }
             gamma[ni..].iter_mut().for_each(|v| *v = 0.0);
-            a.add(&ops::laplacian(m, &gamma, &field, Some(&g)));
         }
+        let mut a = ops::transport_bounded(m, flux, &gamma, &field, &g, &gl, false);
         let time = flow.transient.as_ref().map(|t| (t.dt, TimeScheme::Euler));
         if let Some((dt, scheme)) = time {
             match &flow.motion {

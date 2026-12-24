@@ -164,7 +164,11 @@ fn fingerprints() -> [u64; 5] {
 /// Computed with the code before the property laws went in (e2959fb), on the reference machine's
 /// floating point (see `golden/mod.rs`), except the second, a k-ω SST run: SST takes the cell mean of its ω sources next to
 /// walls since 2026-12-19, so it was taken again then (it was 15503844074848305491).
-const BEFORE: [u64; 5] = [2711830152941486357, 12260524105602420604, 9489749684806049088, 2167131811447994513, 9656374551968991348];
+///
+/// Two were taken again on 2026-12-24, when the temperature and the gas shares were kept between what
+/// is round them (`ops::transport_bounded`): the heated air channel (it was 2711830152941486357) and
+/// the flame (9656374551968991348), whose highest temperature went from 2533.8 to 2534.3 K.
+const BEFORE: [u64; 5] = [13904430077441532103, 12260524105602420604, 9489749684806049088, 2167131811447994513, 10774212474857588544];
 
 /// Runs with constant properties (and the gas runs with their built-in laws) give the same
 /// results as before, bit for bit.

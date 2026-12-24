@@ -149,7 +149,7 @@ fn interpolate3(w: f64, a: V3, b: V3) -> V3 {
 /// explicit non-orthogonal correction (the "over-relaxed" split, robust up to large
 /// non-orthogonality). Pass `grad = None` to drop the correction.
 pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>) -> LduMatrix {
-    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let own = m.mesh.owner();
     let ni = m.n_internal();
     let geo = m.diffusion();
     assemble(m, |f| {
@@ -157,15 +157,8 @@ pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3
         let [ss, ds, k0, k1, k2] = geo[f];
         let k = [k0, k1, k2];
         if f < ni {
-            let n = nb[f];
             let coef = gamma[f] * ss / ds;
-            let mut corr = 0.0;
-            if let Some(g) = grad {
-                let w = way_weight(m.weight[f]);
-                let gn = m.from_neighbour(f, g[n]);
-                let gf = interpolate3(w, g[p], gn);
-                corr = limited(gamma[f] * dot(k, gf), coef * (phi.cells[n] - phi.cells[p]), m.poor);
-            }
+            let corr = grad.map_or(0.0, |g| slanting_flux(m, gamma[f], &geo[f], phi, g, f));
             return [-coef, -coef, coef, coef, corr, -corr];
         }
         match phi.bc_of(m, f) {
@@ -181,6 +174,147 @@ pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3
             Bc::ZeroGradient | Bc::Empty => [0.0; 6],
         }
     })
+}
+
+/// The non-orthogonal correction of the diffusive flux through internal face `f`: Γ k·∇φ, with the
+/// geometry `geo` of the face ([`diffusion_geometry`]) and the cells' gradients `g`.
+#[inline(always)]
+fn slanting_flux(m: &FvMesh, gamma: f64, geo: &[f64; 5], phi: &ScalarField, g: &[V3], f: usize) -> f64 {
+    let (p, n) = (m.mesh.owner()[f], m.mesh.neighbour()[f]);
+    let [ss, ds, k0, k1, k2] = *geo;
+    let gf = interpolate3(way_weight(m.weight[f]), g[p], m.from_neighbour(f, g[n]));
+    limited(gamma * dot([k0, k1, k2], gf), gamma * ss / ds * (phi.cells[n] - phi.cells[p]), m.poor)
+}
+
+/// What [`transport_bounded`] takes for a rounding error: this share of the range of the values round a cell and
+/// of the value itself. (A mesh of boxes has slants of the first size, which are none, and a linear solver
+/// leaves a temperature that is the same everywhere uneven by less than a tenth of the second.)
+pub(crate) const ROUNDING: [f64; 2] = [1e-9, 1e-10];
+
+/// In a steady run what moves a cell towards the lowest or the highest of its neighbours passes whole up to this many
+/// times what would take it there. Any number keeps a settled solution within its neighbours. With 1 a straight
+/// line does not quite pass beside an inlet, whose value is half a cell away and not a whole one; but more than 1 needs
+/// the pull, without which the cell swings to and fro from iteration to iteration.
+pub(crate) const STRAIGHT: f64 = 2.0;
+
+/// The pull of [`transport_bounded`] in a steady run has its full strength where what moves a cell would take it past
+/// that neighbour by one over this share of the way, or more.
+pub(crate) const STIFF: f64 = 10.0;
+
+/// The share of its own value a cell may stand from its neighbour without a pull.
+pub(crate) const NEAR: f64 = 1e-4;
+
+/// [`convection`] with [`Convection::LimitedLinear`] and [`laplacian`], with the gradients `gl` and `g` of
+/// theirs, for a quantity that neither can take past what is round it: a temperature, the share of a gas.
+///
+/// Their implicit parts take means of neighbours. What makes them second order is explicit and knows no
+/// such bounds on a mesh whose cells are not boxes: the scheme's limiter looks at one face at a time, with a
+/// gradient that has its own idea of what lies behind the cell, and the non-orthogonal correction looks at
+/// nothing. Beside the corners of a hot block in a wind of 293 K, where the temperature falls by a thousand
+/// degrees from cell to cell, the two took heat out of air that had none to give: the coldest of it came out
+/// at 109 K, and went on falling.
+///
+/// So every cell looks at what its faces bring it. What only makes the implicit part of a face weaker is
+/// harmless. Of what goes beyond, the cell takes what lowers it in proportion to how far it stands above the
+/// lowest of its neighbours, and what raises it to how far it stands below the highest ([`STRAIGHT`]). A face
+/// passes the least of what its two cells take, so nothing is lost between them. This is the limiter of algebraic
+/// flux correction (Kuzmin 2012, J. Comput. Appl. Math. 236, 2317): a settled solution has no cell past all its
+/// neighbours (Barrenechea, John and Knobloch 2016, SIAM J. Numer. Anal. 54, 2427), and a straight line passes
+/// whole (the same three, 2017, Math. Models Methods Appl. Sci. 27, 525). Where the two schemes keep within the
+/// bounds by themselves everything passes, and the matrix is theirs to the last bit. (What crosses the boundary of
+/// a cell that slants to it stays as it is: the heat a wall gives and an outlet takes is what the reports count.)
+///
+/// `steady`: what goes beyond is implicit in the cells where the limiter acts, as a pull towards the
+/// neighbour it can reach (Patankar 1980, section 7.2-2), so that no iteration on the way goes past it
+/// either: a cell beside the hot block came out up to 14 K colder than the wind without it. The pull has its
+/// full strength where the cell would go a tenth past it ([`STIFF`]), and there is none in a cell that stands so
+/// close to that neighbour ([`NEAR`]) that going past it is no harm: the layers at a wall that takes no heat
+/// differ by a hair, and are held together so tightly that the smallest pull would keep them where they are.
+/// A run in time keeps what goes beyond explicit, or a step that has not converged would lose heat, and takes
+/// no more than what brings the cell to its neighbour.
+pub fn transport_bounded(m: &FvMesh, flux: &[f64], gamma: &[f64], phi: &ScalarField, g: &[V3], gl: &[V3], steady: bool) -> LduMatrix {
+    let mut a = convection(m, flux, phi, Convection::LimitedLinear, Some(gl));
+    a.add(&laplacian(m, gamma, phi, Some(g)));
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let ni = m.n_internal();
+    let geo = m.diffusion();
+    // what comes into the owner of each face beyond the implicit part, and out of its neighbour
+    let extra: Vec<f64> = crate::team::map(ni, FACES, |f| slanting_flux(m, gamma[f], &geo[f], phi, g, f) - flux[f] * limited_linear(m, phi, gl, f, flux[f]));
+    // internal face `f` as cell `c` sees it: the cell on the other side, the implicit part's coefficient, what comes in
+    // beyond it, and how much of that only makes the implicit part weaker
+    let seen = |c: usize, f: usize| {
+        let (other, comes_in, e) = if own[f] == c { (nb[f], -flux[f], extra[f]) } else { (own[f], flux[f], -extra[f]) };
+        let hold = gamma[f] * geo[f][0] / geo[f][1] + comes_in.max(0.0);
+        let rise = phi.cells[other] - phi.cells[c];
+        (other, hold, e, hold * if e < 0.0 { rise.max(0.0) } else { (-rise).max(0.0) })
+    };
+    let straight = if steady { STRAIGHT } else { 1.0 };
+    // per cell, for what goes beyond and lowers it and for what raises it: the share it takes, and the pull per unit of that
+    let shares: Vec<[[f64; 2]; 2]> = crate::team::map(m.n_cells(), FACES, |c| {
+        let here = phi.cells[c];
+        let (mut asked, mut holds, mut lowest, mut highest) = ([0.0; 2], 0.0, here, here);
+        for &f in m.mesh.cell_faces(c) {
+            let there = if f < ni {
+                let (other, hold, e, free) = seen(c, f);
+                asked[usize::from(e >= 0.0)] += (e.abs() - free).max(0.0);
+                holds += hold;
+                phi.cells[other]
+            } else {
+                let bc = phi.bc_of(m, f);
+                holds += (-flux[f]).max(0.0) + if *bc == Bc::Fixed { gamma[f] * geo[f][0] / geo[f][1] } else { 0.0 };
+                if flux[f] < 0.0 || matches!(bc, Bc::Fixed | Bc::Gradient(_)) {
+                    phi.boundary[f - ni]
+                } else {
+                    here
+                }
+            };
+            (lowest, highest) = (lowest.min(there), highest.max(there));
+        }
+        let rounding = ROUNDING[0] * (highest - lowest) + ROUNDING[1] * here.abs();
+        let near = NEAR * here.abs();
+        let share = |asked: f64, room: f64| {
+            if asked > holds * (room + rounding) {
+                let there = holds * (room + rounding) / asked;
+                [(straight * there).min(1.0), if room > near { (STIFF * (1.0 - there)).min(1.0) * (1.0 - near / room) / room } else { 0.0 }]
+            } else {
+                [1.0, 0.0]
+            }
+        };
+        [share(asked[0], here - lowest), share(asked[1], highest - here)]
+    });
+    // what cell `c` takes of what comes in through face `f`
+    let takes = |c: usize, f: usize| {
+        let (_, _, e, free) = seen(c, f);
+        let (share, beyond) = (shares[c][usize::from(e >= 0.0)][0], e.abs() - free);
+        if share < 1.0 && beyond > 0.0 {
+            (free + share * beyond) / e.abs()
+        } else {
+            1.0
+        }
+    };
+    let passes: Vec<f64> = crate::team::map(ni, FACES, |f| takes(own[f], f).min(takes(nb[f], f)));
+    crate::team::chunks2_mut(&mut a.diag, &mut a.source, FACES, |k, ds, ss| {
+        for (j, (d, s)) in ds.iter_mut().zip(ss).enumerate() {
+            let c = k * FACES + j;
+            let (mut held, mut beyond) = (0.0, 0.0);
+            for &f in m.mesh.cell_faces(c).iter().filter(|f| **f < ni) {
+                let (_, _, e, free) = seen(c, f);
+                if passes[f] < 1.0 {
+                    held += (1.0 - passes[f]) * e;
+                }
+                beyond += (passes[f] * e.abs() - free).max(0.0).copysign(e);
+            }
+            if held != 0.0 {
+                *s -= held;
+            }
+            let pull = shares[c][usize::from(beyond > 0.0)][1] * beyond.abs();
+            if steady && pull > 0.0 {
+                *d += pull;
+                *s += pull * phi.cells[c];
+            }
+        }
+    });
+    a
 }
 
 /// How convected face values are formed.
@@ -302,19 +436,7 @@ pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, scheme: Convectio
                 }
             }
             Convection::LimitedLinear => match grad {
-                Some(g) => {
-                    let dn = if fl >= 0.0 { n } else { p };
-                    let jump = phi.cells[dn] - phi.cells[up];
-                    if jump.abs() <= 1e-300 {
-                        0.0
-                    } else {
-                        let d = if m.mesh.coupled_face(f).is_some() { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
-                        let r = 2.0 * dot(g[up], d) / jump - 1.0;
-                        let psi = (2.0 * r).clamp(0.0, 1.0);
-                        let w = m.weight[f];
-                        psi * (w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up])
-                    }
-                }
+                Some(g) => limited_linear(m, phi, g, f, fl),
                 None => 0.0,
             },
         };
@@ -322,6 +444,24 @@ pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, scheme: Convectio
         t[5] = fl * corr;
         t
     })
+}
+
+/// What [`Convection::LimitedLinear`] adds to the upwind value at internal face `f`, which the flux `fl`
+/// passes, with the cells' gradients `g`.
+#[inline(always)]
+fn limited_linear(m: &FvMesh, phi: &ScalarField, g: &[V3], f: usize, fl: f64) -> f64 {
+    let (p, n) = (m.mesh.owner()[f], m.mesh.neighbour()[f]);
+    let (up, dn) = if fl >= 0.0 { (p, n) } else { (n, p) };
+    let jump = phi.cells[dn] - phi.cells[up];
+    if jump.abs() <= 1e-300 {
+        return 0.0;
+    }
+    let cc = m.mesh.cell_centres();
+    let d = if m.mesh.coupled_face(f).is_some() { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
+    let r = 2.0 * dot(g[up], d) / jump - 1.0;
+    let psi = (2.0 * r).clamp(0.0, 1.0);
+    let w = m.weight[f];
+    psi * (w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up])
 }
 
 /// ∇·(F φ) with the hybrid scheme of Travin et al. (2000) ([`Convection::Hybrid`]): at each

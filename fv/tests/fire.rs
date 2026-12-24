@@ -405,7 +405,10 @@ fn fingerprints_without_fires() -> [u64; 4] {
 /// The fingerprints of these runs before fires went in (computed with the code of 41b6370 on
 /// the reference machine's floating point, see `golden/mod.rs`; the linear solvers reduce in
 /// fixed chunks, so they do not depend on the thread count).
-const WITHOUT_FIRES: [u64; 4] = [6959197255862917776, 10180743666808408915, 10432509133968047086, 7255480831422893532];
+///
+/// The steady room was taken again on 2026-12-24, when the temperature was kept between what is round
+/// each cell (`ops::transport_bounded`): it was 10432509133968047086.
+const WITHOUT_FIRES: [u64; 4] = [6959197255862917776, 10180743666808408915, 165935532037981994, 7255480831422893532];
 
 /// Runs without fires (ideal gas with P-1 and with discrete-ordinates radiation, Boussinesq,
 /// a helium mixture) give the same results as before, bit for bit. Where the maths library is

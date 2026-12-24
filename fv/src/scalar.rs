@@ -28,7 +28,7 @@
 //! hydrostatic pressure of the reference state. Valid while β ΔT ≪ 1 (about 0.1 or below).
 
 use crate::field::{Bc, ScalarField};
-use crate::ops::{self, Convection};
+use crate::ops;
 use crate::simple::Simple;
 use crate::solve;
 use crate::turbulence::TurbBc;
@@ -580,8 +580,7 @@ impl Simple {
             let s = &self.scalars[i];
             let g = grad::least_squares(m, &s.field);
             let gl = grad::cell_limited(m, &s.field, &g);
-            let mut a = ops::convection(m, flux, &s.field, Convection::LimitedLinear, Some(&gl));
-            a.add(&ops::laplacian(m, &gamma, &s.field, Some(&g)));
+            let mut a = ops::transport_bounded(m, flux, &gamma, &s.field, &g, &gl, self.transient.is_none());
             let scheme = |t: &crate::simple::Transient| if s.first_order_time { ops::TimeScheme::Euler } else { t.scheme };
             if let Some(t) = &self.transient {
                 match &self.motion {

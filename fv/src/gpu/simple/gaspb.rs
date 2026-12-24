@@ -143,6 +143,8 @@ pub(super) struct GpuPbGas {
     comp: DeviceMatrix,
     // the temperature's equation
     at: DeviceMatrix,
+    /// What the cells take of what the temperature's transport adds to its implicit part (`FvDevice::transport_bounded`).
+    shares: GpuArray,
     gt: GpuArray,
     glt: GpuArray,
     gamma_t: GpuArray,
@@ -291,6 +293,7 @@ impl GpuPbGas {
             gflux: faces("gas-compressibility-flux")?,
             extra: faces("gas-compressibility-correction")?,
             pstar: cells("gas-pressure-star")?,
+            shares: GpuArray::new(&dev.ctx, dev.prec, "gas-shares-t", n, 4)?,
             comp: dev.matrix()?,
             at: dev.matrix()?,
             gt: dev.cell_vector("gas-gradient-t")?,
@@ -814,8 +817,7 @@ impl GpuPbGas {
             dev.grad_least_squares(plan, &self.t, &self.gt)?;
             dev.cell_limited(plan, &self.t, &self.gt, &self.glt)?;
             dev.zero_matrix(plan, &self.at);
-            dev.convection(plan, &self.at, &self.mass, &self.t, Convection::LimitedLinear, Some(&self.glt))?;
-            dev.laplacian(plan, &self.at, &self.gamma_t, &self.t, Some(&self.gt))?;
+            dev.transport_bounded(plan, &self.at, &self.mass, &self.gamma_t, &self.t, &self.gt, &self.glt, &self.shares, !self.transient)?;
             if self.transient {
                 self.t_ddt = Some(dev.ddt(plan, &self.at, &self.t)?);
             }
