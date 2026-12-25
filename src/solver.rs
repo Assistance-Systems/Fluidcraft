@@ -755,19 +755,23 @@ impl Solver {
 
     /// Change of the flow over the last step (after at least one step).
     pub fn residuals(&self) -> Residuals {
-        let q = self.lat.q;
-        let sum = (0..self.grid.n())
-            .into_par_iter()
-            .filter(|&i| self.flags[i] == FLUID)
-            .map(|i| {
-                let a = self.moments_in(&self.src, i);
-                let b = self.moments_in(&self.dst, i);
-                let _ = q;
-                let d = [a.0 - b.0, a.1[0] - b.1[0], a.1[1] - b.1[1], a.1[2] - b.1[2]];
-                [d[0] * d[0], d[1] * d[1], d[2] * d[2], d[3] * d[3], 1.0]
+        const PART: usize = 4096;
+        let add = |x: [f64; 5], y: [f64; 5]| std::array::from_fn(|k| x[k] + y[k]);
+        // part by part, so that the last digits do not follow which thread took what
+        let parts: Vec<[f64; 5]> = self
+            .flags
+            .par_chunks(PART)
+            .enumerate()
+            .map(|(k, flags)| {
+                (k * PART..).zip(flags).filter(|(_, &f)| f == FLUID).fold([0.0; 5], |s, (i, _)| {
+                    let a = self.moments_in(&self.src, i);
+                    let b = self.moments_in(&self.dst, i);
+                    let d = [a.0 - b.0, a.1[0] - b.1[0], a.1[1] - b.1[1], a.1[2] - b.1[2]];
+                    add(s, [d[0] * d[0], d[1] * d[1], d[2] * d[2], d[3] * d[3], 1.0])
+                })
             })
-            .reduce(|| [0.0; 5], |x, y| std::array::from_fn(|k| x[k] + y[k]));
-        Residuals::from_sums(sum)
+            .collect();
+        Residuals::from_sums(parts.into_iter().fold([0.0; 5], add))
     }
 
     /// Density and velocity of a cell of `p`, computed in the storage precision.

@@ -308,10 +308,29 @@ impl FieldSaves {
         }
         match s.unit {
             SaveUnit::Steps => step >= self.last_step + (s.every.round() as u64).max(1),
-            // a little slack so a step that lands a hair short of the mark still counts
-            SaveUnit::SimSeconds => time + 1e-9 * s.every.max(1.0) >= self.last_time + s.every,
+            SaveUnit::SimSeconds => time >= self.mark(),
             SaveUnit::WallMinutes => self.last_wall.elapsed().as_secs_f64() >= s.every * 60.0,
         }
+    }
+
+    /// How many steps of `dt` it is from `step`, at physical time `time`, to the one after which the
+    /// next save is due. `None` when the clock on the wall decides, or nothing is saved.
+    pub fn due_in(&self, step: u64, time: f64, dt: f64) -> Option<u64> {
+        let s = &self.settings;
+        if !s.enabled() {
+            return None;
+        }
+        match s.unit {
+            SaveUnit::Steps => Some((self.last_step + (s.every.round() as u64).max(1)).saturating_sub(step).max(1)),
+            SaveUnit::SimSeconds => Some(((self.mark() - time) / dt).ceil().max(1.0) as u64),
+            SaveUnit::WallMinutes => None,
+        }
+    }
+
+    /// The physical time from which the next save is due: a little early, so that a step that lands a
+    /// hair short of a whole interval still counts.
+    fn mark(&self) -> f64 {
+        self.last_time + self.settings.every - 1e-9 * self.settings.every.max(1.0)
     }
 
     /// A state was saved after `step`, at `time`. Physical time counts in whole intervals, so
@@ -968,12 +987,19 @@ mod tests {
         // the marks stay on whole intervals whatever the time step
         sim.saved(11, 0.13);
         assert!(!sim.due(12, 0.19) && sim.due(13, 0.2));
+        // a run that takes many steps at a time asks how many are left to the next save
+        assert_eq!((steps.due_in(100, 0.0, 1.0), steps.due_in(120, 0.0, 1.0), steps.due_in(150, 0.0, 1.0)), (Some(50), Some(30), Some(1)));
+        for (step, time, dt) in [(12, 0.15, 0.01), (12, 0.15, 0.012), (12, 0.19, 0.1), (40, 0.13, 1e-4)] {
+            let n = sim.due_in(step, time, dt).unwrap();
+            assert!(sim.due(step + n, time + n as f64 * dt) && !sim.due(step + n - 1, time + (n - 1) as f64 * dt), "{n} steps of {dt} from {time}");
+        }
         let wall = FieldSaves::new(SaveFieldsSettings { every: 10.0, unit: SaveUnit::WallMinutes, keep: 0 }, 0, 0.0);
-        assert!(!wall.due(1_000_000, 1e6));
+        assert!(!wall.due(1_000_000, 1e6) && wall.due_in(0, 0.0, 1.0).is_none());
         let wall = FieldSaves::new(SaveFieldsSettings { every: 1e-9, unit: SaveUnit::WallMinutes, keep: 0 }, 0, 0.0);
         std::thread::sleep(std::time::Duration::from_millis(1));
         assert!(wall.due(1, 0.0));
-        assert!(!FieldSaves::new(SaveFieldsSettings::OFF, 0, 0.0).due(u64::MAX / 2, 1e9));
+        let off = FieldSaves::new(SaveFieldsSettings::OFF, 0, 0.0);
+        assert!(!off.due(u64::MAX / 2, 1e9) && off.due_in(0, 0.0, 1.0).is_none());
         assert_eq!(SaveFieldsSettings::default().describe(), "every 10 min wall-clock, keeping the newest 10");
         assert_eq!(SaveFieldsSettings::sim_seconds(0.25).describe(), "every 0.25 s simulated, keeping all");
         assert_eq!(SaveFieldsSettings::OFF.describe(), "only the last state");

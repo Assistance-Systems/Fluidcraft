@@ -100,6 +100,12 @@ impl Pictures {
         self.timed.iter().any(|t| t.clock.due(step, time))
     }
 
+    /// How many steps of `dt` it is from `step`, at time `time`, to the one after which the next
+    /// picture is due ([`FieldSaves::due_in`]).
+    pub fn due_in(&self, step: u64, time: f64, dt: f64) -> Option<u64> {
+        self.timed.iter().filter_map(|t| t.clock.due_in(step, time, dt)).min()
+    }
+
     /// Draw the pictures due now from `set`, the fields after step `set.step`: they are handed to
     /// the drawing thread, and [`Pictures::collect`] lists them once they are written.
     pub fn take(&mut self, set: Arc<FieldSet>, sink: &dyn Fn(RunEvent)) {

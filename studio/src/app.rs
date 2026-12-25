@@ -1580,6 +1580,7 @@ impl Studio {
                     run.mlups = mlups;
                     run.status = status;
                 }
+                FromWorker::Steps { mlups, .. } => run.mlups = mlups,
                 // the time step the run picked: the physics' automatic time step shows it
                 FromWorker::TimeStep(_) => {
                     // the automatic time step follows the run: not a field's edit

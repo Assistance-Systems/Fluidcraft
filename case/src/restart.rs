@@ -92,6 +92,12 @@ impl Autosave {
             || (s.every_minutes > 0.0 && self.last.elapsed() >= Duration::from_secs_f64(s.every_minutes * 60.0))
     }
 
+    /// How many steps it is from `step` to the one after which a save is due by the count of steps.
+    pub fn due_in(&self, step: u64) -> Option<u64> {
+        let every = self.settings.every_steps;
+        (every > 0).then(|| (self.last_step + every).saturating_sub(step).max(1))
+    }
+
     /// A save was made after `step`.
     pub fn saved(&mut self, step: u64) {
         self.last = Instant::now();
@@ -456,11 +462,12 @@ mod tests {
     fn autosave_by_steps_and_time() {
         let mut a = Autosave::new(AutosaveSettings { every_minutes: 0.0, every_steps: 5, keep: 1 }, 100);
         assert!(!a.due(104) && a.due(105));
+        assert_eq!((a.due_in(100), a.due_in(103), a.due_in(200)), (Some(5), Some(2), Some(1)));
         a.saved(105);
         assert!(!a.due(109));
         let t = Autosave::new(AutosaveSettings { every_minutes: 1e-9, every_steps: 0, keep: 1 }, 0);
         std::thread::sleep(Duration::from_millis(1));
-        assert!(t.due(0));
+        assert!(t.due(0) && t.due_in(0).is_none());
         assert!(!Autosave::new(AutosaveSettings::OFF, 0).due(1_000_000));
         assert_eq!(AutosaveSettings::default().describe(), "every 15 min, keeping the last 2");
     }
