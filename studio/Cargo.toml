@@ -28,6 +28,10 @@ eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "de
 egui_plot = "0.38.0"
 rfd = "0.18.0"
 
+# the keyboard library that winit opens at start: asked for first, so that Studio can say what is missing
+[target.'cfg(target_os = "linux")'.dependencies]
+xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
+
 [build-dependencies]
 find-msvc-tools = "0.1.16"
 
