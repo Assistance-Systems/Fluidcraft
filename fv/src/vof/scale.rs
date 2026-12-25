@@ -193,7 +193,7 @@ fn face_correction(m: &FvMesh, f: usize, fl: f64, phi: &[f64], g: &[V3], scheme:
 /// gathers the corrections of its faces in face order, so the result does not depend on the
 /// number of threads.
 pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, gu: &[V3], biased: Convection, low: &LowDissipation) -> LduMatrix {
-    let gl = grad::cell_limited(m, phi, gu);
+    let gl = grad::for_convection(m, phi, gu, low.scheme);
     let mut a = ops::convection(m, flux, phi, Convection::Upwind, None);
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let ni = m.n_internal();

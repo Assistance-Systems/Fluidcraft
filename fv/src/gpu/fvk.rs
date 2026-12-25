@@ -157,11 +157,13 @@ impl Role {
 
 /// The generated head of the shader: precision, constants, the parameter block and the roles.
 fn head(prec: Precision) -> String {
-    let (real, tiny, big) = match prec {
-        Precision::F32 => ("f32", "1e-30", "3.0e38"),
-        Precision::F64 => ("f64", "1e-300", "1.0e308"),
+    // the last is the square of what the limiter takes as square to a gradient (`LEVEL` in grad.rs), in 32-bit numbers
+    // as wide as they round a face's place in its cell
+    let (real, tiny, big, level2) = match prec {
+        Precision::F32 => ("f32", "1e-30", "3.0e38", "1e-8"),
+        Precision::F64 => ("f64", "1e-300", "1.0e308", "1e-18"),
     };
-    let mut s = format!("alias real = {real};\nconst TINY: real = {tiny};\nconst BIG: real = {big};\n");
+    let mut s = format!("alias real = {real};\nconst TINY: real = {tiny};\nconst BIG: real = {big};\nconst LEVEL2: real = {level2};\n");
     s += "struct P { n: u32, nc: u32, nf: u32, ni: u32, i0: u32, i1: u32, i2: u32, i3: u32, i4: u32, i5: u32, i6: u32, i7: u32, i8: u32, i9: u32, i10: u32, i11: u32 }\n";
     s += &format!("@group(0) @binding({PARAMS_BINDING}) var<uniform> p: P;\n");
     for r in ALL {
@@ -211,7 +213,17 @@ impl FvKernels {
         if !ctx.supports(prec) {
             return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
         }
-        let limit = format!("const LOSS_LIMIT: real = {:?};\n", crate::turbulence::LOSS_LIMIT);
+        // (32-bit numbers hold a temperature near 300 K to 3e-5 K)
+        let [range, value] = if prec == Precision::F64 { crate::ops::ROUNDING } else { [1e-6, 1e-7] };
+        let limits = [
+            ("LOSS_LIMIT", crate::turbulence::LOSS_LIMIT),
+            ("ROUNDING_OF_RANGE", range),
+            ("ROUNDING_OF_VALUE", value),
+            ("STRAIGHT", crate::ops::STRAIGHT),
+            ("STIFF", crate::ops::STIFF),
+            ("NEAR", crate::ops::NEAR),
+        ];
+        let limit: String = limits.iter().map(|(name, v)| format!("const {name}: real = {v:?};\n")).collect();
         let mut src = format!("{}{limit}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
         src.push_str(include_str!("sa.wgsl"));
         src.push_str(include_str!("ke.wgsl"));

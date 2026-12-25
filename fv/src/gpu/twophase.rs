@@ -18,16 +18,19 @@
 //! 3. **the momentum matrices** with the conservative time term and the variable-step BDF2 correction (`k_tp_time`),
 //!    the damping zones' sink `−ρ σ (u − target)` and the frame's acceleration `ρ a` (both in the same kernel: σ per
 //!    cell, the target and the acceleration are step constants), convection by the mass flux with the limited gradient,
-//!    the viscous term with the mixture's μ and the non-orthogonal correction; r_AU, its face value, the transient Rhie-Chow term from the old fluxes and the gravity
-//!    flux `phig` (plain: `−(g·x_f) Δρ |S|²/(d·S) rAUf`; with level gravity from the module of
-//!    [`GpuTwoPhaseOptions::level_gravity`]);
+//!    the viscous term with the mixture's μ and the non-orthogonal correction; r_AU (one for each velocity component where
+//!    a symmetry plane or a slip wall gives them diagonals of their own), its face value, the transient Rhie-Chow term from
+//!    the old fluxes and the gravity flux `phig` (plain: `−(g·x_f) Δρ |S|²/(d·S) rAUf`; with level gravity from the module
+//!    of [`GpuTwoPhaseOptions::level_gravity`]);
 //! 4. **the momentum predictor** when [`Settings::momentum_predictor`] is on (a matrix of its own per component, the cell
 //!    force of the balanced face forces, BiCGStab to [`Settings::predictor_rel_tol`]);
 //! 5. **the PISO correctors**: HbyA, its face flux plus `phig` and the Rhie-Chow term, the divergence, the p_rgh matrix
-//!    `−∇·(rAUf ∇p_rgh)` with the explicit non-orthogonal correction (off near the surface, capped), the level pinned in
-//!    cell 0 when no patch fixes it, the solve (CG with the aggregation multigrid cycle on the device), the corrected flux
-//!    and the cell velocities from the same face forces (balanced force). The assembly of a corrector is the first
-//!    submission of its solve and the correction the last ([`SolveAround`]: no submission or wait of its own);
+//!    `−∇·(rAUf ∇p_rgh)` with, where the cells of the mesh slant, what the lines between their centres miss of the forces
+//!    (`TwoPhase::askew_force`: the net force of the latest pressure in the cells), the level pinned in cell 0 when no patch
+//!    fixes it, the solve (CG with the aggregation multigrid cycle on the device), the corrected flux and the cell
+//!    velocities from the same face forces (balanced force). The assembly of a corrector is the first submission of its
+//!    solve and the correction the last ([`SolveAround`]: no submission or wait of its own). In a fluid so thick that they leave
+//!    out friction the step ends with [`friction`]: three more solves;
 //! 6. **turbulence** ([`GpuTurbulence`], k-ω SST in the kinematic form with the water's viscosity, as the CPU's step);
 //! 7. **the report** ([`StepReport`]): the Courant numbers, the statistics of α, the first p_rgh solve's residual,
 //!    the continuity and the largest speed (reductions in the last corrector's submission), the volume error and the
@@ -39,8 +42,9 @@
 //! α sub-steps than the last step's count predicted), one momentum solve submission when the predictor is on, and for each
 //! pressure solve (correctors × (non-orthogonal correctors + 1)) the solver's submissions: one when its first block of
 //! iterations is enough and the multigrid set-up of the matrix is kept, two with the multigrid cycle (the coarsest matrix
-//! comes back for the host's inverse). Nothing is read back inside the corrector loop but the solvers' convergence
-//! scalars; the report's numbers come with the last solve's. The tests count them ([`stats`](super::stats)).
+//! comes back for the host's inverse). A step in a thick fluid has three solves more ([`friction`]). Nothing is read back
+//! inside the corrector loop but the solvers' convergence scalars; the report's numbers come with the last solve's. The
+//! tests count them ([`stats`](super::stats)).
 //!
 //! # What a towing-tank case asks every step
 //!
@@ -99,6 +103,8 @@
 
 #![allow(clippy::needless_range_loop)]
 
+mod friction;
+
 use super::alpha::{GpuAlpha, GpuMixture};
 use super::context::{read_staging, GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray, GpuField};
@@ -106,15 +112,17 @@ use super::fvk::Role::*;
 use super::fvops::{kernel_stats, reset_kernel_stats, FvDevice, KernelStat, Op, Plan, SolveAround, SolveJob, Step};
 use super::geom::{pack, unpack};
 use super::krylov::DeviceMethod;
+use super::simple::pressure_coefficient;
 use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
 use crate::field::Bc;
 use crate::FvMesh;
 use crate::ops::{Convection, TimeScheme};
 use crate::solve::{Controls, SolveInfo};
-use crate::vof::inter::{up_axis, GradientLimiter, PreviousLevel, Settings, StepReport, TwoPhase};
+use crate::vof::inter::{up_axis, GradientLimiter, PreviousLevel, Settings, StepReport, TwoPhase, ALIKE, LEAN_ON_FIT};
 use fluidcraft_mesh::geom::{dot, norm};
 use fluidcraft_mesh::{PatchKind, V3};
+use friction::Friction;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -138,6 +146,9 @@ pub enum GravityFlux {
     /// The level-potential form, from another module of the device (see [`LevelGravityPlan`]).
     Level(Arc<dyn LevelGravityPlan>),
 }
+
+/// The most iterations of a pressure solve.
+const PRESSURE_ITERATIONS: usize = 2000;
 
 /// Makes the level gravity module of a device: `(device, mesh, gravity, ρ_water, ρ_air)`, which is the argument list of
 /// `GpuLevelGravity::new`.
@@ -195,6 +206,8 @@ pub struct TwoPhaseTimes {
     pub pressure_solve: f64,
     /// The corrected flux, the velocity and the report's reductions.
     pub correction: f64,
+    /// The friction that the correctors leave out of a thick fluid.
+    pub friction: f64,
     pub turbulence: f64,
     /// The Courant numbers of the new flux and the force on the force patches (the outputs of the end of a step).
     pub outputs: f64,
@@ -217,6 +230,126 @@ fn view(f: &GpuField) -> GpuField {
 fn push(plan: &mut Plan, op: Result<Op, String>) -> Result<(), String> {
     plan.push(Step::Dispatch(op?));
     Ok(())
+}
+
+/// Append `out`, on the faces what the components of the velocity have in the cells: `by` is one array for all of them, or
+/// one each, which count by how much of a face they go through (`through_faces` of the CPU). As the pressure's `coefficient`
+/// or interpolated.
+fn through_faces(dev: &FvDevice, plan: &mut Plan, by: &[GpuArray], coefficient: bool, out: &GpuArray) -> Result<(), String> {
+    match by {
+        [one] if coefficient => pressure_coefficient(dev, plan, one, out),
+        [one] => dev.interpolate(plan, one, out),
+        _ => push(
+            plan,
+            dev.op(
+                "k_tp_through",
+                &[Own, Nbr, Wt, Sf],
+                &[(Ia, &by[0].buf), (Ib, &by[1].buf), (Ic, &by[by.len() - 1].buf), (Oa, &out.buf)],
+                &[],
+                &[coefficient as u32, by.len() as u32],
+                dev.n_faces(),
+            ),
+        ),
+    }
+}
+
+/// Append `out`, the matrix of the whole momentum equation of component `i`: `a`, which the correctors take apart, with the
+/// `force` in the cells in its source and relaxed towards the velocity `u` by the λ of the step's constants `tc`.
+fn whole_matrix(dev: &FvDevice, plan: &mut Plan, i: usize, a: &DeviceMatrix, u: &GpuField, [force, tc]: [&GpuArray; 2], out: &DeviceMatrix) -> Result<(), String> {
+    push(
+        plan,
+        dev.op(
+            "k_tp_pred",
+            &[Vol],
+            &[(Ia, &a.source.buf), (Ib, &a.diag.buf), (Ic, &u.cells.buf), (Id, &force.buf), (Il, &tc.buf), (Oa, &out.source.buf), (Ob, &out.diag.buf)],
+            &[],
+            &[i as u32],
+            dev.n_cells(),
+        ),
+    )
+}
+
+/// The force left when those on the faces and a pressure are taken together (`TwoPhase::net_force`), of a mesh with slanted
+/// cells.
+struct NetForce {
+    /// Along the lines between the centres.
+    along: GpuArray,
+    /// In the cells.
+    cells: GpuArray,
+}
+
+impl NetForce {
+    /// Append it for the forces' fluxes `applied`, made with the coefficients `r_f`, and the pressure `p`.
+    fn steps(&self, dev: &FvDevice, plan: &mut Plan, applied: &GpuArray, r_f: &GpuArray, p: &GpuField) -> Result<(), String> {
+        push(
+            plan,
+            dev.op(
+                "k_tp_straight",
+                &[Own, Nbr, Fpat, Sf, Dlt],
+                &[(Ia, &applied.buf), (Ib, &r_f.buf), (Ic, &p.bc_table), (Id, &p.cells.buf), (Ie, &p.boundary.buf), (Oa, &self.along.buf)],
+                &[],
+                &[],
+                dev.n_faces(),
+            ),
+        )?;
+        push(plan, dev.op("k_tp_net", &[Cst, Cfc, Fpat, Sf, Dlt], &[(Ia, &self.along.buf), (Ic, &p.bc_table), (Oa, &self.cells.buf)], &[], &[], dev.n_cells()))
+    }
+}
+
+/// How the force in the cells comes from the ones on their faces (`TwoPhase::in_the_cells`): the 3 x 3 matrix of a cell's fit
+/// is the geometry's, so its inverse and the faces' areas are made once (unless [`FvDevice::lsq_kept`] is off or the arrays
+/// do not fit a binding); the rough cells of a poor mesh, which has slanted cells, lean on the net force.
+struct InTheCells {
+    /// The areas and the inverse matrices.
+    kept: Option<(GpuArray, GpuArray)>,
+    /// 1 in the rough cells, of a poor mesh.
+    rough: GpuArray,
+    /// The net force in the cells, on a mesh with slanted ones.
+    fit: GpuArray,
+}
+
+impl InTheCells {
+    /// Append `out`, the force in the cells of the fluxes `applied` less `p_flux`, which were made with the coefficients `r_f`.
+    fn steps(&self, dev: &FvDevice, plan: &mut Plan, [applied, p_flux, r_f]: [&GpuArray; 3], out: &GpuArray) -> Result<(), String> {
+        let (n, flags) = (dev.n_cells(), [dev.geom.poor as u32]);
+        let (a, b, c) = ((Ia, &applied.buf), (Ib, &p_flux.buf), (Ic, &r_f.buf));
+        match &self.kept {
+            Some((area, inverse)) => {
+                push(plan, dev.op("k_tp_recon_i", &[Cst, Cfc, Sf], &[a, b, c, (Id, &area.buf), (Ie, &inverse.buf), (Ig, &self.fit.buf), (Oa, &out.buf)], &[], &flags, n))
+            }
+            None => push(plan, dev.op("k_tp_recon", &[Cst, Cfc, Sf], &[a, b, c, (Id, &self.rough.buf), (Ie, &self.fit.buf), (Oa, &out.buf)], &[LEAN_ON_FIT], &flags, n)),
+        }
+    }
+}
+
+/// What runs after a pressure solve: by itself, after the last one of a step with the report's sums, and with the outputs of
+/// the end of the step too (without and with the force on the force patches).
+struct Ends {
+    plain: Plan,
+    report: Plan,
+    outputs: [Plan; 2],
+}
+
+impl Ends {
+    fn new(plain: Plan, report: &Plan, outputs: &[Plan; 2]) -> Ends {
+        let mut with_report = plain.clone();
+        with_report.extend(report);
+        let outputs = [0, 1].map(|k| {
+            let mut all = with_report.clone();
+            all.extend(&outputs[k]);
+            all
+        });
+        Ends { plain, report: with_report, outputs }
+    }
+
+    /// The plan for the last solve of a step (`last`) or another, and the last one's with these of the outputs.
+    fn pick(&self, last: bool, outputs: Option<usize>) -> &Plan {
+        match (last, outputs) {
+            (false, _) => &self.plain,
+            (true, None) => &self.report,
+            (true, Some(k)) => &self.outputs[k],
+        }
+    }
 }
 
 /// The table of the pressure patches `k_tp_atm` reads (six planes of one number per boundary face): see the head of
@@ -311,10 +444,9 @@ fn boundary_flags(s: &TwoPhase) -> Vec<f64> {
 fn settings_key(s: &TwoPhase) -> String {
     let st = &s.settings;
     format!(
-        "{:?}|{:?}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}",
+        "{:?}|{:?}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}",
         st.convection,
         st.gradient_limiter,
-        st.non_orth_correctors > 0,
         st.level_gravity,
         st.gravity,
         st.phases,
@@ -333,10 +465,13 @@ struct Plans {
     wall_mu: Plan,
     /// The momentum matrices with the time terms.
     momentum: Plan,
-    /// r_AU and the Rhie-Chow term of the old time level (and of the one before it).
+    /// V/A and the Rhie-Chow term of the old time level (and of the one before it).
     rau: [Plan; 2],
-    /// The cells near the free surface (the non-orthogonal correction is off there).
-    near: Plan,
+    /// How much the cells' forces count across slanted cells, by their densities (empty on a mesh without such cells, as
+    /// the next).
+    alike: Plan,
+    /// The net force of the latest pressure along the lines between the centres and in the cells.
+    net: Plan,
     /// The predictor's matrices.
     predictor: Plan,
     after_predictor: Plan,
@@ -346,7 +481,7 @@ struct Plans {
     matrix_once: Plan,
     matrix: Plan,
     /// The flux, the velocity and the boundary values from the solved pressure.
-    correct: Plan,
+    correct: Ends,
     /// The sums of the report.
     report: Plan,
     /// The outputs of the end of a step that are not the report's: the Courant numbers of the new flux (and, with the
@@ -410,6 +545,8 @@ pub struct GpuTwoPhase {
     /// Set when the AMG pressure solve failed and Jacobi took over (the reason).
     pub pressure_fallback: Option<String>,
     pub dims: usize,
+    /// Whether the mesh has slanted cells (`TwoPhase::slanted`): then the plans `alike` and `net` have something to do.
+    slanted: bool,
     time: f64,
     volume0: f64,
     outflow: f64,
@@ -432,13 +569,24 @@ pub struct GpuTwoPhase {
     flux_old: GpuArray,
     flux_prev: GpuArray,
     rho_old: GpuArray,
-    r_au: GpuArray,
+    /// V/A, what a force makes of a cell's velocity, and what goes with it in the old levels' part of the flux: one array for
+    /// all components, or one each (`TwoPhase::diagonals`).
+    r_a: Vec<GpuArray>,
+    ddt_coef: Vec<GpuArray>,
+    coef_prev: Vec<GpuArray>,
     r_auf: GpuArray,
+    ddt_coef_f: GpuArray,
+    coef_prev_f: GpuArray,
+    ddt_corr: GpuArray,
     phig: GpuArray,
+    hbya: Vec<GpuArray>,
     phi_hbya: GpuArray,
+    div: GpuArray,
     p_flux: GpuArray,
-    corr_f: GpuArray,
     p_ref: GpuArray,
+    src_base: GpuArray,
+    net_force: Option<NetForce>,
+    in_the_cells: InTheCells,
     fc: GpuArray,
     tc: GpuArray,
     res: GpuArray,
@@ -450,8 +598,14 @@ pub struct GpuTwoPhase {
     plans: Plans,
     phig_plan: Plan,
     plain_phig: Plan,
-    correct_report: Plan,
     rel_step: Plan,
+    /// The largest viscosity, and the product of it and the time step over which a step ends with `friction`
+    /// (`TwoPhase::thick_rule`).
+    thick: (f64, f64),
+    /// Made for the first step that needs it.
+    friction: Option<Arc<Friction>>,
+    /// Whether a patch gives the pressure's level.
+    pressure_fixed: bool,
     atm: GpuArray,
     bfix: GpuArray,
     key: String,
@@ -464,7 +618,6 @@ pub struct GpuTwoPhase {
     wmask: GpuArray,
     fout: GpuArray,
     fout_stage: wgpu::Buffer,
-    correct_report_out: [Plan; 2],
     volume: f64,
     outputs: Mutex<Outputs>,
 }
@@ -549,9 +702,11 @@ impl GpuTwoPhase {
         let flux_old = face("flux-old")?;
         let flux_prev = face("flux-previous")?;
         let rho_old = cell("rho-old")?;
-        let r_au = cell("rAU")?;
-        let ddt_coef = cell("ddt-coefficient")?;
-        let coef_prev = cell("ddt-coefficient-previous")?;
+        let each = s.diagonals();
+        let of_each = |l: &str| (0..each).map(|i| cell(&format!("{l}{i}"))).collect::<Result<Vec<GpuArray>, String>>();
+        let r_a = of_each("rA")?;
+        let ddt_coef = of_each("ddt-coefficient")?;
+        let coef_prev = of_each("ddt-coefficient-previous")?;
         let r_auf = face("rAUf")?;
         let ddt_coef_f = face("ddt-coefficient-face")?;
         let coef_prev_f = face("ddt-coefficient-previous-face")?;
@@ -559,7 +714,6 @@ impl GpuTwoPhase {
         let phig = face("phig")?;
         let phi_hbya = face("flux-hbya")?;
         let p_flux = face("flux-pressure")?;
-        let corr_f = face("non-orthogonal-correction")?;
         let ghf = face("g.x-face")?;
         let gu = dev.cell_vector("grad-u")?;
         let gl = dev.cell_vector("grad-u-limited")?;
@@ -572,15 +726,11 @@ impl GpuTwoPhase {
             },
             _ => None,
         };
-        let gp = dev.cell_vector("grad-p")?;
-        let gw = dev.cell_vector("grad-p-weighted")?;
         let fc = dev.cell_vector("cell-force")?;
         let hbya: Vec<GpuArray> = (0..3).map(|i| cell(&format!("hbya{i}"))).collect::<Result<_, _>>()?;
         let div = cell("div-hbya")?;
         let divc = cell("div")?;
         let speed = cell("speed")?;
-        let near_a = cell("near-surface-a")?;
-        let near_b = cell("near-surface-b")?;
         let damp = cell("damping-rate")?;
         let p_ref = GpuArray::new(&ctx, prec, "p-reference", 1, 1)?;
         let tc = GpuArray::new(&ctx, prec, "step-constants", 16, 1)?;
@@ -652,7 +802,7 @@ impl GpuTwoPhase {
             dev.grad_least_squares(plan, &u[i], &gu)?;
             let gconv = match st.gradient_limiter {
                 GradientLimiter::Auto => {
-                    dev.cell_limited(plan, &u[i], &gu, &gl)?;
+                    dev.for_convection(plan, &u[i], &gu, st.convection, &gl)?;
                     &gl
                 }
                 GradientLimiter::Always => {
@@ -665,7 +815,7 @@ impl GpuTwoPhase {
             match &low {
                 Some((scheme, gl2, split)) => {
                     // the limited gradient of the (limited) gradient of the model's scheme, as the CPU takes it
-                    dev.cell_limited(plan, &u[i], gconv, gl2)?;
+                    dev.for_convection(plan, &u[i], gconv, *scheme, gl2)?;
                     dev.convection_split(plan, &a[i], &rho_flux, &u[i], gconv, gl2, split, st.convection, *scheme)?;
                 }
                 None => dev.convection(plan, &a[i], &rho_flux, &u[i], st.convection, Some(gconv))?,
@@ -684,89 +834,109 @@ impl GpuTwoPhase {
             )?;
         }
 
-        // r_AU, its face value, the transient Rhie-Chow term from the old fluxes
+        // V/A, its face value, the transient Rhie-Chow term from the old fluxes
         let mut rau0 = Plan::new();
-        push(
-            &mut rau0,
-            dev.op("k_tp_rau", &[Vol], &[(Ia, &a[0].diag.buf), (Ib, &mixture.rho.buf), (Ic, &rho_old.buf), (Il, &tc.buf), (Oa, &r_au.buf), (Ob, &ddt_coef.buf), (Oc, &coef_prev.buf)], &[], &[], n),
-        )?;
-        dev.interpolate(&mut rau0, &r_au, &r_auf)?;
-        dev.interpolate(&mut rau0, &ddt_coef, &ddt_coef_f)?;
-        push(
-            &mut rau0,
-            dev.op(
-                "k_tp_ddtcorr",
-                &[Own, Nbr, Wt, Sf],
-                &[(Ia, &u[0].old.buf), (Ib, &u[1].old.buf), (Ic, &u[2].old.buf), (Id, &flux_old.buf), (Ie, &ddt_coef_f.buf), (Oa, &ddt_corr.buf)],
-                &[],
-                &[0],
-                ni,
-            ),
-        )?;
-        let mut rau1 = rau0.clone();
-        dev.interpolate(&mut rau1, &coef_prev, &coef_prev_f)?;
-        push(
-            &mut rau1,
-            dev.op(
-                "k_tp_ddtcorr",
-                &[Own, Nbr, Wt, Sf],
-                &[(Ia, &u[0].old_old.buf), (Ib, &u[1].old_old.buf), (Ic, &u[2].old_old.buf), (Id, &flux_prev.buf), (Ie, &coef_prev_f.buf), (Oa, &ddt_corr.buf)],
-                &[],
-                &[1],
-                ni,
-            ),
-        )?;
-
-        // the layers near the surface
-        let mut near = Plan::new();
-        push(&mut near, dev.op("k_tp_near0", &[Own, Nbr, Cst, Cfc], &[(Ia, &alpha.alpha.cells.buf), (Oa, &near_a.buf)], &[], &[], n))?;
-        for (from, to) in [(&near_a, &near_b), (&near_b, &near_a)] {
-            push(&mut near, dev.op("k_tp_near1", &[Own, Nbr, Cst, Cfc], &[(Ia, &from.buf), (Oa, &to.buf)], &[], &[], n))?;
+        for i in 0..each {
+            push(
+                &mut rau0,
+                dev.op(
+                    "k_tp_rau",
+                    &[Vol],
+                    &[(Ia, &a[i].diag.buf), (Ib, &mixture.rho.buf), (Ic, &rho_old.buf), (Il, &tc.buf), (Oa, &r_a[i].buf), (Ob, &ddt_coef[i].buf), (Oc, &coef_prev[i].buf)],
+                    &[],
+                    &[],
+                    n,
+                ),
+            )?;
         }
+        through_faces(&dev, &mut rau0, &r_a, true, &r_auf)?;
+        // the share of an old level, whose velocities, flux and coefficients (on the faces and in the cells) these are
+        let old_level = |plan: &mut Plan, k: u32, x: [&GpuArray; 3], flux: &GpuArray, on_faces: &GpuArray, by: &[GpuArray]| -> Result<(), String> {
+            through_faces(&dev, plan, by, false, on_faces)?;
+            let c = [0, 1, 2].map(|i| &by[i.min(each - 1)].buf);
+            push(
+                plan,
+                dev.op(
+                    "k_tp_ddtcorr",
+                    &[Own, Nbr, Wt, Sf],
+                    &[(Ia, &x[0].buf), (Ib, &x[1].buf), (Ic, &x[2].buf), (Id, &flux.buf), (Ie, &on_faces.buf), (Ig, c[0]), (Ih, c[1]), (Ii, c[2]), (Oa, &ddt_corr.buf)],
+                    &[],
+                    &[k],
+                    ni,
+                ),
+            )
+        };
+        old_level(&mut rau0, 0, [0, 1, 2].map(|i| &u[i].old), &flux_old, &ddt_coef_f, &ddt_coef)?;
+        let mut rau1 = rau0.clone();
+        old_level(&mut rau1, 1, [0, 1, 2].map(|i| &u[i].old_old), &flux_prev, &coef_prev_f, &coef_prev)?;
 
-        // the cell force of the balanced face forces (`reconstruct`): the 3 x 3 matrix of a cell's fit is the geometry's, so its
-        // inverse and the faces' areas are made once (the kept ones, unless [`FvDevice::lsq_kept`] is off or the arrays do not fit a
-        // binding)
+        // where the cells of the mesh slant: the net force of the latest pressure along the lines between the centres and in the
+        // cells (its two steps are the plan `net`), how much a cell counts, and the flux the lines miss of the forces
+        let (slanted, poor) = (s.slanted(), s.m.poor);
+        let slant =
+            if slanted { Some((cell("densities-alike")?, face("flux-askew")?, NetForce { along: face("net-force-along")?, cells: dev.cell_vector("net-force")? })) } else { None };
+        let (mut alike, mut net) = (Plan::new(), Plan::new());
+        if let Some((share, _, force)) = &slant {
+            push(&mut alike, dev.op("k_tp_alike", &[Own, Nbr, Cst, Cfc], &[(Ia, &mixture.rho.buf), (Oa, &share.buf)], &ALIKE, &[], n))?;
+            force.steps(&dev, &mut net, &phig, &r_auf, &p_rgh)?;
+        }
+        // the flux the lines miss, from the net force as it is
+        let askew = |plan: &mut Plan| -> Result<(), String> {
+            let Some((share, flux, force)) = &slant else { return Ok(()) };
+            push(
+                plan,
+                dev.op(
+                    "k_tp_askew",
+                    &[Own, Nbr, Fpat, Wt, Sf, Dlt],
+                    &[(Ia, &force.cells.buf), (Ib, &share.buf), (Ic, &p_rgh.bc_table), (Id, &force.along.buf), (Ie, &r_auf.buf), (Oa, &flux.buf)],
+                    &[],
+                    &[poor as u32],
+                    nf,
+                ),
+            )
+        };
+
+        // the cell force of the balanced face forces
         let mut geometry = Plan::new();
-        let kept = if dev.lsq_kept { Some((GpuArray::new(&ctx, prec, "reconstruction-areas", nf, 1), GpuArray::new(&ctx, prec, "reconstruction-inverse", n, 6))) } else { None };
-        let recon_kept = match kept {
+        let none = GpuArray::new(&ctx, prec, "none", 1, 1)?;
+        let rough = if poor { cell("rough-cells")? } else { none.clone() };
+        if poor {
+            rough.upload(&s.m.rough.iter().map(|&r| if r { 1.0 } else { 0.0 }).collect::<Vec<f64>>())?;
+        }
+        let kept = if dev.lsq_kept {
+            Some((GpuArray::new(&ctx, prec, "reconstruction-areas", nf, 1), GpuArray::new(&ctx, prec, "reconstruction-inverse", n, if poor { 7 } else { 6 })))
+        } else {
+            None
+        };
+        let kept = match kept {
             Some((Ok(area), Ok(inv))) => {
-                let mut once = Plan::new();
-                push(&mut once, dev.op("k_tp_area", &[Sf], &[(Oa, &area.buf)], &[], &[], nf))?;
-                push(&mut once, dev.op("k_tp_recon_inv", &[Cst, Cfc, Sf], &[(Ia, &area.buf), (Oa, &inv.buf)], &[], &[], n))?;
-                dev.run(&once);
+                push(&mut geometry, dev.op("k_tp_area", &[Sf], &[(Oa, &area.buf)], &[], &[], nf))?;
+                push(&mut geometry, dev.op("k_tp_recon_inv", &[Cst, Cfc, Sf], &[(Ia, &area.buf), (Ib, &rough.buf), (Oa, &inv.buf)], &[LEAN_ON_FIT], &[poor as u32], n))?;
+                dev.run(&geometry);
                 dev.wait();
-                geometry = once;
                 Some((area, inv))
             }
             _ => None,
         };
-        let recon = |plan: &mut Plan| -> Result<(), String> {
-            match &recon_kept {
-                Some((area, inv)) => push(
-                    plan,
-                    dev.op("k_tp_recon_i", &[Cst, Cfc, Sf], &[(Ia, &phig.buf), (Ib, &p_flux.buf), (Ic, &r_auf.buf), (Id, &area.buf), (Ie, &inv.buf), (Oa, &fc.buf)], &[], &[], n),
-                ),
-                None => push(plan, dev.op("k_tp_recon", &[Cst, Cfc, Sf], &[(Ia, &phig.buf), (Ib, &p_flux.buf), (Ic, &r_auf.buf), (Oa, &fc.buf)], &[], &[], n)),
+        let in_the_cells = InTheCells { kept, rough, fit: slant.as_ref().map_or(none, |(_, _, force)| force.cells.clone()) };
+        let recon = |plan: &mut Plan| in_the_cells.steps(&dev, plan, [&phig, &p_flux, &r_auf], &fc);
+
+        // the pressure's flux as it is, with what the lines between the centres miss of the forces
+        let pressure_flux = |plan: &mut Plan| -> Result<(), String> {
+            dev.laplacian_flux(plan, &p_flux, &r_auf, &p_rgh, None)?;
+            match &slant {
+                Some((_, flux, _)) => push(plan, dev.op("k_tp_add", &[], &[(Ia, &flux.buf), (Oa, &p_flux.buf)], &[], &[], nf)),
+                None => Ok(()),
             }
         };
 
         // the momentum predictor: the cell force of the balanced face forces, a matrix per component
         let mut predictor = Plan::new();
-        dev.laplacian_flux(&mut predictor, &p_flux, &r_auf, &p_rgh, None)?;
+        askew(&mut predictor)?;
+        pressure_flux(&mut predictor)?;
         recon(&mut predictor)?;
         for i in 0..dims {
-            push(
-                &mut predictor,
-                dev.op(
-                    "k_tp_pred",
-                    &[Vol],
-                    &[(Ia, &a[i].source.buf), (Ib, &a[i].diag.buf), (Ic, &u[i].cells.buf), (Id, &fc.buf), (Il, &tc.buf), (Oa, &bp[i].source.buf), (Ob, &bp[i].diag.buf)],
-                    &[],
-                    &[i as u32],
-                    n,
-                ),
-            )?;
+            whole_matrix(&dev, &mut predictor, i, &a[i], &u[i], [&fc, &tc], &bp[i])?;
         }
         let mut after_predictor = Plan::new();
         for i in 0..dims {
@@ -774,7 +944,7 @@ impl GpuTwoPhase {
         }
 
         // a corrector: the pressure level to pin, HbyA, the flux of HbyA with the gravity flux and the old levels' share,
-        // its divergence
+        // its divergence (last: `Friction::new` puts a step before it)
         let mut corrector = Plan::new();
         if !pressure_fixed {
             corrector.push(Step::Copy { src: p_rgh.cells.buf.clone(), dst: p_ref.buf.clone(), bytes: prec.bytes() as u64 });
@@ -816,12 +986,11 @@ impl GpuTwoPhase {
         )?;
         dev.divergence(&mut corrector, &phi_hbya, &div)?;
 
-        // the p_rgh matrix: −∇·(rAUf ∇p_rgh), the explicit non-orthogonal correction in the source, minus the divergence.
-        // The coefficients (and the source of the boundary conditions) are rAUf's and the patches' values: the same for every
-        // solve of an outer iteration, so `matrix_once` makes them at its first solve and keeps the source it made as the base
-        // of the others; `matrix` makes what changes from solve to solve: the correction from the pressure so far and the
-        // divergence of HbyA's flux (and, where no patch fixes the level, the pin's source).
-        let non_orth = st.non_orth_correctors > 0;
+        // the p_rgh matrix: −∇·(rAUf ∇p_rgh), what the lines between the centres miss of the forces in the source, minus the
+        // divergence. The coefficients (and the source of the boundary conditions) are rAUf's and the patches' values: the same
+        // for every solve of an outer iteration, so `matrix_once` makes them at its first solve and keeps the source it made as
+        // the base of the others; `matrix` makes what changes from solve to solve: what the lines miss, from the net force as it
+        // is, and the divergence of HbyA's flux (and, where no patch fixes the level, the pin's source).
         let src_base = cell("pressure-source-base")?;
         let mut matrix_once = Plan::new();
         dev.zero_matrix(&mut matrix_once, &ap);
@@ -831,43 +1000,31 @@ impl GpuTwoPhase {
             push(&mut matrix_once, dev.op("k_pin", &[], &[(Ia, &p_ref.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[1], 1))?;
         }
         let mut matrix = Plan::new();
-        if non_orth {
-            dev.grad_least_squares(&mut matrix, &p_rgh, &gp)?;
-            push(&mut matrix, dev.op("k_tp_gw", &[], &[(Ia, &gp.buf), (Ib, &r_au.buf), (Oa, &gw.buf)], &[], &[], n))?;
-            push(
-                &mut matrix,
-                dev.op(
-                    "k_tp_nocorr",
-                    &[Own, Nbr, Fpat, Wt, Sf, Dlt],
-                    &[(Ia, &gw.buf), (Ib, &near_a.buf), (Ic, &p_rgh.bc_table), (Id, &p_rgh.cells.buf), (Ie, &p_rgh.boundary.buf), (Ig, &r_auf.buf), (Oa, &corr_f.buf)],
-                    &[],
-                    &[],
-                    nf,
-                ),
-            )?;
-        }
-        // the source of the solve: the base, the correction's share of the faces (with the correction) and less the divergence
-        if non_orth {
-            push(&mut matrix, dev.op("k_tp_psrc", &[Own, Cst, Cfc], &[(Ia, &corr_f.buf), (Ib, &div.buf), (Ic, &src_base.buf), (Oa, &ap.source.buf)], &[], &[], n))?;
-        } else {
-            push(&mut matrix, dev.op("k_tp_diff", &[], &[(Ia, &src_base.buf), (Ib, &div.buf), (Oa, &ap.source.buf)], &[], &[], n))?;
+        askew(&mut matrix)?;
+        match &slant {
+            Some((_, flux, _)) => {
+                push(&mut matrix, dev.op("k_tp_psrc", &[Own, Cst, Cfc], &[(Ia, &flux.buf), (Ib, &div.buf), (Ic, &src_base.buf), (Oa, &ap.source.buf)], &[], &[], n))?
+            }
+            None => push(&mut matrix, dev.op("k_tp_diff", &[], &[(Ia, &src_base.buf), (Ib, &div.buf), (Oa, &ap.source.buf)], &[], &[], n))?,
         }
         if !pressure_fixed {
             push(&mut matrix, dev.op("k_pin", &[], &[(Ia, &p_ref.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[2], 1))?;
         }
 
-        // the correction: the boundary values of p_rgh, the pressure flux (with the correction), the corrected flux, the
-        // cell force of the balanced face forces and the velocities
+        // the correction: the boundary values of p_rgh, the pressure flux (with what the solve was made with), the corrected
+        // flux, the net force of the new pressure where rough cells lean on it, the cell force of the balanced face forces and the
+        // velocities
         let mut correct = Plan::new();
         dev.update_boundary(&mut correct, &p_rgh, None)?;
-        dev.laplacian_flux(&mut correct, &p_flux, &r_auf, &p_rgh, None)?;
-        if non_orth {
-            push(&mut correct, dev.op("k_tp_add", &[], &[(Ia, &corr_f.buf), (Oa, &p_flux.buf)], &[], &[], nf))?;
-        }
+        pressure_flux(&mut correct)?;
         push(&mut correct, dev.op("k_tp_diff", &[], &[(Ia, &phi_hbya.buf), (Ib, &p_flux.buf), (Oa, &flux.buf)], &[], &[], nf))?;
+        if poor {
+            correct.extend(&net);
+        }
         recon(&mut correct)?;
         for i in 0..dims {
-            push(&mut correct, dev.op("k_tp_ucorr", &[], &[(Ia, &hbya[i].buf), (Ib, &r_au.buf), (Ic, &fc.buf), (Oa, &u[i].cells.buf)], &[], &[i as u32], n))?;
+            let r = &r_a[i.min(each - 1)];
+            push(&mut correct, dev.op("k_tp_ucorr", &[], &[(Ia, &hbya[i].buf), (Ib, &r.buf), (Ic, &fc.buf), (Oa, &u[i].cells.buf)], &[], &[i as u32], n))?;
             dev.update_boundary(&mut correct, &u[i], None)?;
         }
 
@@ -950,14 +1107,25 @@ impl GpuTwoPhase {
         };
         let spans: Vec<PatchSpan> = s.m.mesh.patches().iter().map(|p| PatchSpan { name: p.name.clone(), wall: p.kind == PatchKind::Wall, first: p.start - ni, count: p.len }).collect();
 
-        let mut correct_report = correct.clone();
-        correct_report.extend(&report);
-        let correct_report_out = [0, 1].map(|k| {
-            let mut c = correct_report.clone();
-            c.extend(&outputs[k]);
-            c
-        });
-        let plans = Plans { boundaries, wall_mu, momentum, rau: [rau0, rau1], near, predictor, after_predictor, corrector, matrix_once, matrix, correct, report, outputs, outputs_after_turbulence, geometry };
+        let correct = Ends::new(correct, &report, &outputs);
+        let plans = Plans {
+            boundaries,
+            wall_mu,
+            momentum,
+            rau: [rau0, rau1],
+            alike,
+            net,
+            predictor,
+            after_predictor,
+            corrector,
+            matrix_once,
+            matrix,
+            correct,
+            report,
+            outputs,
+            outputs_after_turbulence,
+            geometry,
+        };
         let key = settings_key(s);
         let ctl_stage = alpha.control().staging();
         Ok(GpuTwoPhase {
@@ -974,6 +1142,7 @@ impl GpuTwoPhase {
             profile: false,
             pressure_fallback: None,
             dims,
+            slanted,
             time: 0.0,
             volume0: 0.0,
             outflow: 0.0,
@@ -992,13 +1161,22 @@ impl GpuTwoPhase {
             flux_old,
             flux_prev,
             rho_old,
-            r_au,
+            r_a,
+            ddt_coef,
+            coef_prev,
             r_auf,
+            ddt_coef_f,
+            coef_prev_f,
+            ddt_corr,
             phig,
+            hbya,
             phi_hbya,
+            div,
             p_flux,
-            corr_f,
             p_ref,
+            src_base,
+            net_force: slant.map(|(_, _, force)| force),
+            in_the_cells,
             fc,
             tc,
             res_stage: res.staging(),
@@ -1010,8 +1188,10 @@ impl GpuTwoPhase {
             plans,
             phig_plan: phig_plan.clone(),
             plain_phig: phig_plan,
-            correct_report,
             rel_step,
+            thick: (0.0, f64::INFINITY),
+            friction: None,
+            pressure_fixed,
             atm,
             bfix,
             key,
@@ -1023,7 +1203,6 @@ impl GpuTwoPhase {
             wmask,
             fout_stage: fout.staging(),
             fout,
-            correct_report_out,
             volume: 0.0,
             outputs: Mutex::new(Outputs::default()),
         })
@@ -1288,12 +1467,13 @@ impl GpuTwoPhase {
             return Err("the case has another mesh than the device".into());
         }
         if settings_key(s) != self.key {
-            return Err("the case differs from the one the device was made from in a setting that is built into the device's plans (convection scheme, gradient limiter, non-orthogonal correction, level gravity, gravity, phases, patches, turbulence, α scheme): make a new GpuTwoPhase".into());
+            return Err("the case differs from the one the device was made from in a setting that is built into the device's plans (convection scheme, gradient limiter, level gravity, gravity, phases, patches, turbulence, α scheme): make a new GpuTwoPhase".into());
         }
         if s.turbulence.is_some() != self.turb.is_some() {
             return Err("the case has a turbulence model and the device does not (or the other way round)".into());
         }
         self.settings = s.settings;
+        self.thick = s.thick_rule();
         for i in 0..3 {
             self.u[i].load(&s.u[i])?;
             self.u[i].has_old = false;
@@ -1361,7 +1541,6 @@ impl GpuTwoPhase {
                 u: [self.u[0].old.download()?, self.u[1].old.download()?, self.u[2].old.download()?],
                 flux: self.flux_old.download()?,
                 dt: self.prev_dt,
-                held: None,
             }));
         } else {
             s.set_previous_level(None);
@@ -1424,16 +1603,22 @@ impl GpuTwoPhase {
     }
 
     /// The kernels of the plans each phase of the last profiled step ([`GpuTwoPhase::profile`]) dispatched, by phase name
-    /// (`alpha`, `momentum assembly`, `momentum solve`, `pressure assembly`, `pressure solve`, `correction`, `turbulence`,
-    /// `outputs`) and kernel name, with the dispatches and the modelled bytes ([`KernelStat`]). The dispatches of the
+    /// (`alpha`, `momentum assembly`, `momentum solve`, `pressure assembly`, `pressure solve`, `correction`, `friction`,
+    /// `turbulence`, `outputs`) and kernel name, with the dispatches and the modelled bytes ([`KernelStat`]). The dispatches of the
     /// linear solvers' own programs (the Krylov iterations, the multigrid cycle) are not in it: [`stats`](super::stats)
     /// counts them as dispatches.
     pub fn phase_kernels(&self) -> Vec<(&'static str, Vec<(&'static str, KernelStat)>)> {
         self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// Whether the net force has to be made again for the solve `k` of the corrector `corr`: it is the start of the outer
+    /// iteration's for its first solve, and on a poor mesh the correction before has made it already.
+    fn net_again(&self, corr: usize, k: usize) -> bool {
+        self.slanted && (k > 0 || (corr > 0 && !self.dev.geom.poor))
+    }
+
     /// The plans of a step in the order it runs them with how many times a step runs each (the outer iterations, the
-    /// correctors and the non-orthogonal corrections multiply the counts), for timing kernel by kernel
+    /// correctors and their further solves multiply the counts), for timing kernel by kernel
     /// ([`FvDevice::time_steps`]): the matrix terms add to what they find, so timing them is not a result. The pressure
     /// solves' programs are not plans.
     pub fn plans(&mut self) -> Result<Vec<(&'static str, Plan, usize)>, String> {
@@ -1460,8 +1645,10 @@ impl GpuTwoPhase {
         let mut rau = self.plans.rau[self.prev_valid as usize].clone();
         rau.extend(&self.phig_plan);
         v.push(("rAU, Rhie-Chow term, gravity flux", rau, outers));
-        if st.non_orth_correctors > 0 {
-            v.push(("cells near the surface", self.plans.near.clone(), 1));
+        if self.slanted {
+            v.push(("how alike the densities are", self.plans.alike.clone(), 1));
+            let again = (0..correctors).flat_map(|corr| (0..=st.non_orth_correctors).map(move |k| (corr, k))).filter(|&(corr, k)| self.net_again(corr, k)).count();
+            v.push(("net force", self.plans.net.clone(), outers * (1 + again)));
         }
         if st.momentum_predictor {
             v.push(("predictor matrices", self.plans.predictor.clone(), outers));
@@ -1470,7 +1657,10 @@ impl GpuTwoPhase {
         v.push(("corrector start", self.plans.corrector.clone(), outers * correctors));
         v.push(("pressure matrix, once per outer iteration", self.plans.matrix_once.clone(), outers));
         v.push(("pressure matrix", self.plans.matrix.clone(), outers * solves));
-        v.push(("correction", self.plans.correct.clone(), outers * correctors));
+        v.push(("correction", self.plans.correct.plain.clone(), outers * correctors));
+        if let Some(f) = &self.friction {
+            v.extend(f.plans(outers, correctors));
+        }
         v.push(("report", self.plans.report.clone(), 1));
         if let Some(t) = &self.turb {
             for (name, p) in t.plans() {
@@ -1496,10 +1686,20 @@ impl GpuTwoPhase {
         ctx.guarded(|| self.step_inner(dt))
     }
 
-    /// The p_rgh solve of one corrector (or non-orthogonal correction): the work before it in its first submission and,
+    /// One solve of the pressure's matrix, for p_rgh in a corrector: the work before it in its first submission and,
     /// when it is the last of the corrector, the correction (and the report's sums) after it. `Some(sums)` when the
     /// correction has been made with the sums of the report.
-    fn solve_pressure(&mut self, c: Controls, before: &Plan, after: Option<&Plan>, merged: bool, report: bool, with_outputs: bool) -> Result<(SolveInfo, Vec<Vec<f64>>), String> {
+    #[allow(clippy::too_many_arguments)]
+    fn solve_pressure(
+        &mut self,
+        c: Controls,
+        x: &GpuArray,
+        before: &Plan,
+        after: Option<&Plan>,
+        merged: bool,
+        report: bool,
+        with_outputs: bool,
+    ) -> Result<(SolveInfo, Vec<Vec<f64>>), String> {
         let method = if self.pressure_fallback.is_some() { DeviceMethod::Pcg } else { self.options.pressure };
         // the report's sums, and with them (when the step has no turbulence to run after the corrections) the outputs
         // of the end of the step: the force sums and the control block with the Courant numbers
@@ -1514,7 +1714,7 @@ impl GpuTwoPhase {
             }
         }
         let around = SolveAround { before: merged.then_some(before), after: if merged { after } else { None }, read: &read };
-        let job = |m| SolveJob { a: &self.ap, x: &self.p_rgh.cells, method: m, c };
+        let job = |m| SolveJob { a: &self.ap, x, method: m, c };
         let (mut infos, reads) = match self.dev.solve_with(&[job(method)], &around) {
             Err(e) if method.is_amg() => {
                 self.pressure_fallback = Some(e);
@@ -1542,6 +1742,11 @@ impl GpuTwoPhase {
         let bdf2 = st.time_scheme == TimeScheme::Bdf2;
         let previous = (bdf2 && self.prev_valid).then_some(self.prev_dt);
         self.write_constants(dt, previous, 1.0);
+        let thick = self.thick.0 * dt > self.thick.1;
+        if thick && self.friction.is_none() {
+            self.friction = Some(Arc::new(Friction::new(self)?));
+        }
+        let friction = self.friction.clone().filter(|_| thick);
 
         // ---- 1. the phase fraction: the old levels, the boundary values, the Courant numbers, the transport of α ------------
         let mut plan = Plan::new();
@@ -1594,7 +1799,6 @@ impl GpuTwoPhase {
         pending.extend(&self.mixture.plan_faces());
         pending.extend(&self.mixture.plan_mass());
         pending.extend(&self.plans.wall_mu);
-        let non_orth = st.non_orth_correctors > 0;
         let outers = st.outer_iterations.max(1);
         let mut res_p = 0.0;
         let mut p_iters = 0usize;
@@ -1610,8 +1814,12 @@ impl GpuTwoPhase {
             pending.extend(&self.plans.momentum);
             pending.extend(&self.plans.rau[previous.is_some() as usize]);
             pending.extend(&self.phig_plan);
-            if non_orth && outer == 0 {
-                pending.extend(&self.plans.near);
+            if outer == 0 {
+                pending.extend(&self.plans.alike);
+            }
+            pending.extend(&self.plans.net);
+            if let Some(f) = &friction {
+                pending.extend(&f.share);
             }
             if !merged {
                 self.dev.run(&pending);
@@ -1638,14 +1846,18 @@ impl GpuTwoPhase {
             // the PISO correctors
             for corr in 0..st.correctors {
                 let last = corr + 1 == st.correctors;
-                let ctl = Controls { tolerance: st.pressure_tolerance, rel_tol: if last { st.pressure_final_rel_tol } else { st.corrector_rel_tol }, max_iter: 2000 };
+                let ctl =
+                    Controls { tolerance: st.pressure_tolerance, rel_tol: if last { st.pressure_final_rel_tol } else { st.corrector_rel_tol }, max_iter: PRESSURE_ITERATIONS };
                 for k in 0..=st.non_orth_correctors {
                     let mut before = std::mem::take(&mut pending);
                     if k == 0 {
-                        before.extend(&self.plans.corrector);
+                        before.extend(friction.as_ref().map_or(&self.plans.corrector, |f| &f.corrector));
                     }
                     if corr == 0 && k == 0 {
                         before.extend(&self.plans.matrix_once);
+                    }
+                    if self.net_again(corr, k) {
+                        before.extend(&self.plans.net);
                     }
                     before.extend(&self.plans.matrix);
                     if !merged {
@@ -1654,18 +1866,14 @@ impl GpuTwoPhase {
                         self.phase(&mut t, "pressure assembly", |x| &mut x.pressure_assembly, &mut times);
                     }
                     let final_k = k == st.non_orth_correctors;
-                    let report = final_k && last && last_outer;
-                    let correct = match (report, outputs_here) {
-                        (false, _) => &self.plans.correct,
-                        (true, false) => &self.correct_report,
-                        (true, true) => &self.correct_report_out[self.force_on as usize],
-                    };
-                    let correct = correct.clone();
+                    let report = final_k && last && last_outer && friction.is_none();
+                    let correct = self.plans.correct.pick(report, outputs_here.then_some(self.force_on as usize)).clone();
                     // the solves of a step differ (tolerances, the start vector): each is sized by what it needed last time
                     if let Some(&n) = self.solve_history.get(solve_index) {
                         self.dev.expect_iterations(&self.p_rgh.cells, n);
                     }
-                    let (info, s) = self.solve_pressure(ctl, &before, final_k.then_some(&correct), merged, report, outputs_here)?;
+                    let p = self.p_rgh.cells.clone();
+                    let (info, s) = self.solve_pressure(ctl, &p, &before, final_k.then_some(&correct), merged, report, outputs_here)?;
                     history.push(info.iterations);
                     solve_index += 1;
                     self.phase(&mut t, "pressure solve", |x| &mut x.pressure_solve, &mut times);
@@ -1673,7 +1881,6 @@ impl GpuTwoPhase {
                         reads = s;
                     }
                     p_iters += info.iterations;
-                    self.iterations_total += info.iterations as u64;
                     if !info.converged && info.iterations >= ctl.max_iter {
                         p_hit_max = true;
                         self.hits_total += 1;
@@ -1687,7 +1894,20 @@ impl GpuTwoPhase {
                     }
                 }
             }
+            if let (Some(f), true) = (&friction, last_outer) {
+                let (info, s) = self.finish_friction(f, merged, outputs_here)?;
+                if merged {
+                    reads = s;
+                }
+                p_iters += info.iterations;
+                if !info.converged && info.iterations >= PRESSURE_ITERATIONS {
+                    p_hit_max = true;
+                    self.hits_total += 1;
+                }
+                self.phase(&mut t, "friction", |x| &mut x.friction, &mut times);
+            }
         }
+        self.iterations_total += p_iters as u64;
         self.solve_history = history;
         // a step without correctors leaves the work queued: run it, and the report's sums; a profiled step has them from
         // the arrays (its corrections ran in their own submission)

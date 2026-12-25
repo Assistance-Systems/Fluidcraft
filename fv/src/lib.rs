@@ -103,6 +103,7 @@ pub mod surface_size;
 pub mod team;
 pub mod species;
 pub mod stats;
+mod thick;
 pub mod turbulence;
 pub mod cores;
 pub mod vegetation;
@@ -141,6 +142,10 @@ pub struct FvMesh {
     pub lopsided: Vec<usize>,
     /// The cells under them and the faces beside those (see [`FvMesh::crushed`]).
     crushed: std::sync::OnceLock<Crushed>,
+    /// The cells that overreach (see [`FvMesh::overreaching`]).
+    overreaching: std::sync::OnceLock<Option<Vec<bool>>>,
+    /// Per cell how badly its pressure gradient answers its divergence (see [`FvMesh::mismatch`]).
+    mismatch: std::sync::OnceLock<Vec<f64>>,
     /// The factored least-squares gradient matrices (see `grad::least_squares`).
     pub(crate) lsq: std::sync::Mutex<grad::LsqCache>,
     /// Per face the geometry of a diffusive flux (see `ops::diffusion_geometry`).
@@ -327,6 +332,8 @@ impl FvMesh {
             poor,
             lopsided,
             crushed: Default::default(),
+            overreaching: Default::default(),
+            mismatch: Default::default(),
             lsq: Default::default(),
             diffusion: Default::default(),
             neighbours: Default::default(),
@@ -352,6 +359,8 @@ impl FvMesh {
             poor: false,
             lopsided: vec![],
             crushed: Default::default(),
+            overreaching: Default::default(),
+            mismatch: Default::default(),
             lsq: Default::default(),
             diffusion: Default::default(),
             neighbours: Default::default(),
@@ -372,12 +381,34 @@ impl FvMesh {
         self.lsq.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
         self.diffusion = Default::default();
         self.crushed = Default::default();
+        self.overreaching = Default::default();
+        self.mismatch = Default::default();
     }
 
     /// The stacks of layers crushed against a boundary, kept for the life of the geometry: none on
     /// most meshes.
     pub fn crushed(&self) -> &Crushed {
         self.crushed.get_or_init(|| Crushed::of(self))
+    }
+
+    /// The cells where a neighbour's value would count more than once over in the value that the cell's
+    /// least-squares gradient takes to one of its faces, or the cell's own hardly at all (see
+    /// `grad::overreaching_cells`), `None` on a mesh without any. Convection that carries a cell's value on
+    /// with its gradient limits it there.
+    ///
+    /// They are cells of thin wall layers where the wall bends or the layers get thicker or end: the
+    /// centre of the cell beside, or the face to it, lies out of the cell's plane by more than
+    /// the cell is thick, so the steep change across the layers is taken along with it. On the default mesh
+    /// a neighbour counts up to 3.4 times over at a cube, 5 times at a wing and 2600 times at a car, and
+    /// each lost a laminar run in time in its first step.
+    pub fn overreaching(&self) -> Option<&[bool]> {
+        self.overreaching.get_or_init(|| grad::overreaching_cells(self)).as_deref()
+    }
+
+    /// How badly the pressure gradient of every cell answers its divergence (`grad::mismatch`): 0 on an even, straight mesh, up to
+    /// several where thin wall layers bend. A pattern of pressures can give the fluid of a cell energy there.
+    pub fn mismatch(&self) -> &[f64] {
+        self.mismatch.get_or_init(|| grad::mismatch(self))
     }
 
     /// Per face `|S|²`, `d·S` (floored, see `ops::diffusion_ds`) and the non-orthogonal

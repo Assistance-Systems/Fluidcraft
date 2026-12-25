@@ -90,7 +90,6 @@ impl Stack {
             ("roof", FlowBc::Wall([0.0; 3])),
         ];
         let mut s = Simple::new(self.mesh(), &bcs, Settings { nu: 0.01, alpha_u: 0.6, ..Settings::default() }).unwrap();
-        s.settings.fresh_boundary = !s.m.lopsided.is_empty();
         s.set_velocity(|_| [1.0, 0.0, 0.0]);
         s.potential_start();
         s
@@ -103,10 +102,19 @@ impl Stack {
         let wind = [10.0, 0.0, 0.0];
         let bcs = [("inlet", FlowBc::inlet(move |_| wind)), ("outlet", FlowBc::Outlet(0.0)), ("floor", FlowBc::Wall([0.0; 3])), ("roof", FlowBc::Wall(wind))];
         let mut s = Simple::new(self.over_a_ridge(0.25), &bcs, Settings { nu: 1.5e-5, alpha_u: 0.6, ..Settings::default() }).unwrap();
-        s.settings.fresh_boundary = !s.m.lopsided.is_empty();
         s.enable_turbulence(model, WallTreatment::AllYPlus, Inflow { k: 1.0, omega: 2.5 }, &[]).unwrap();
         s.set_velocity(|_| wind);
         s.potential_start();
+        s
+    }
+
+    /// The channel closed by walls all round, its air full of noise of up to 2 mm/s (the same every time: a
+    /// number made of the cell's place), with the relaxation of a run in time.
+    pub fn noisy_box(self) -> Simple {
+        let walls = ["inlet", "outlet", "floor", "roof"].map(|p| (p, FlowBc::Wall([0.0; 3])));
+        let mut s = Simple::new(self.mesh(), &walls, Settings { nu: 1.5e-5, alpha_u: 0.9, ..Settings::default() }).unwrap();
+        let noise = |a: f64| 2e-3 * (a.sin() * 43_758.545_3).fract();
+        s.set_velocity(|[x, y, _]| [noise(91.7 * x + 47.3 * y), noise(47.3 * x - 91.7 * y), 0.0]);
         s
     }
 }

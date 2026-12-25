@@ -58,6 +58,7 @@ struct Pending {
     index: wgpu::SubmissionIndex,
     slot: usize,
     steps: usize,
+    over: usize,
     force: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     residual: Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
     picks: Vec<Option<PendingPick>>,
@@ -65,12 +66,14 @@ struct Pending {
 
 /// One chunk of coarse steps on all levels.
 pub struct LevelChunk {
-    /// Force on the measured bodies (finest level, its lattice units), summed over the chunk's
-    /// coarse steps, each the mean over that step's finest-level steps.
+    /// Force on the measured bodies (finest level, its lattice units), summed over the last
+    /// `over` coarse steps, each the mean over that step's finest-level steps.
     pub force: [f64; 3],
     /// Its moment about the finest level's `moment_ref`, averaged the same way.
     pub torque: [f64; 3],
     pub steps: usize,
+    /// The coarse steps the sums are over ([`crate::sim::Chunk::over`]).
+    pub over: usize,
     /// Change of the coarsest level over its last step, every [`RESIDUAL_EVERY`] steps.
     pub residual: Option<Residuals>,
     /// Per level: the cells asked for and their populations at the chunk's end.
@@ -90,6 +93,8 @@ pub struct GpuRefined {
     ready: VecDeque<LevelChunk>,
     next_slot: usize,
     since_res: usize,
+    /// steps the sums on the device are over, those queued included
+    over: usize,
     pub adapter_name: String,
     ctx: GpuContext,
 }
@@ -131,7 +136,17 @@ impl GpuRefined {
         for l in 1..cpu.levels.len() {
             links.push(Self::link(&ctx.device, &module, &cpu.levels[l - 1].solver, &cpu.levels[l], &levels[l - 1], &levels[l]));
         }
-        Ok(GpuRefined { levels, links, pending: Default::default(), ready: Default::default(), next_slot: 0, since_res: RESIDUAL_EVERY, adapter_name: ctx.adapter_name.clone(), ctx })
+        Ok(GpuRefined {
+            levels,
+            links,
+            pending: Default::default(),
+            ready: Default::default(),
+            next_slot: 0,
+            since_res: RESIDUAL_EVERY,
+            over: 0,
+            adapter_name: ctx.adapter_name.clone(),
+            ctx,
+        })
     }
 
     fn link(device: &wgpu::Device, module: &wgpu::ShaderModule, ps: &Solver, child: &crate::refine::Level, pg: &GpuSolver, cg: &GpuSolver) -> Link {
@@ -252,8 +267,9 @@ impl GpuRefined {
     }
 
     /// Queue `k` coarse steps; `picks[l]` are cells of level l whose populations come back
-    /// with the chunk (empty or missing: none).
-    pub fn submit(&mut self, k: usize, picks: &[Vec<u32>]) {
+    /// with the chunk (empty or missing: none). The sums of a chunk that is not `whole` go on in the
+    /// next one ([`crate::sim::Sim::submit_picking`]).
+    pub fn submit(&mut self, k: usize, picks: &[Vec<u32>], whole: bool) {
         if k == 0 {
             return;
         }
@@ -283,16 +299,20 @@ impl GpuRefined {
             let fin = &self.levels[nl - 1];
             let fbytes = fin.n_groups as u64 * crate::gpu::FACC as u64 * 4;
             enc.copy_buffer_to_buffer(&fin.facc, 0, &fin.staging[slot], 0, fbytes);
-            enc.clear_buffer(&fin.facc, 0, None);
+            if whole {
+                enc.clear_buffer(&fin.facc, 0, None);
+            }
             // only the finest level has bodies, so only it has wall links
-            fin.encode_surface_copy(&mut enc, slot);
+            fin.encode_surface_copy(&mut enc, slot, whole);
             for g in &self.levels {
                 if let Some(z) = &g.zones {
                     z.encode(&mut enc, g.cur, slot);
                 }
             }
+            self.over += k;
+            let over = if whole { std::mem::take(&mut self.over) } else { self.over };
             self.since_res += k;
-            let residual = self.since_res >= RESIDUAL_EVERY;
+            let residual = whole && self.since_res >= RESIDUAL_EVERY;
             if residual {
                 self.since_res = 0;
                 let c = &self.levels[0];
@@ -328,7 +348,7 @@ impl GpuRefined {
                     })
                 })
                 .collect();
-            self.pending.push_back(Pending { index, slot, steps: k, force, residual: res, picks });
+            self.pending.push_back(Pending { index, slot, steps: k, over, force, residual: res, picks });
         }
     }
 
@@ -389,7 +409,7 @@ impl GpuRefined {
                 })
             })
             .collect();
-        LevelChunk { force: f, torque: t, steps: p.steps, residual, picked, surf, zones }
+        LevelChunk { force: f, torque: t, steps: p.steps, over: p.over, residual, picked, surf, zones }
     }
 
     /// Take over what `cpu`'s zones do after their disks' loads changed: steps submitted from now on read it.

@@ -117,7 +117,8 @@ the latest composition):
 * **Momentum:** the viscosity μ(T) on every face, with the extra force (∇u)ᵀ·∇μ that a
   varying viscosity brings, and in the wall shear. The equations stay per unit reference
   density; the reference values are the properties at the energy's reference temperature.
-* **Energy:** the conductivity λ(T) on every face and in the wall laws; the specific heat c_p(T)
+* **Energy:** the conductivity λ(T) on every face and in the wall laws (which take the fluid between a wall and
+  the cell beside it, see [Heat through a wall](turbulence-local-viscosity.md#heat-through-a-wall)); the specific heat c_p(T)
   through a correction that makes the temperature equation conserve the enthalpy of the
   specific heat's law; the enthalpy flux of diffusing gases with mixture transport.
 * **Density:** a material's law of the density acts through the variable-density model in a

@@ -14,6 +14,7 @@ use crate::field::{Bc, ScalarField};
 use crate::ops;
 use crate::solve::{self, Controls};
 use crate::{grad, FvMesh, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_mesh::geom::{dot, norm, sub};
 use std::sync::Arc;
 
@@ -298,6 +299,39 @@ impl WallState {
         self.y0.clone_from(&v.y0);
         self.du0.clone_from(&v.du0);
         self.cell_y0.clone_from(&v.cell_y0);
+    }
+
+    /// Write what [`WallState::update`] has set, for a restart file: worked out again from the velocity it can come out
+    /// different where the viscosity has moved on since (a gas's follows the temperature solved after the turbulence).
+    pub fn save(&self, w: &mut Writer) {
+        for (name, v) in [
+            ("u_t", &self.u_t),
+            ("u_tau", &self.u_tau),
+            ("y_plus", &self.y_plus),
+            ("nu_w", &self.nu_w),
+            ("nu_mol", &self.nu_mol),
+            ("y0", &self.y0),
+            ("du0", &self.du0),
+            ("cell_y0", &self.cell_y0),
+        ] {
+            w.f64s(&format!("wall.{name}"), v);
+        }
+    }
+
+    /// Read what [`WallState::save`] wrote, over the state worked out from the velocity (a file without it, or for
+    /// other walls, leaves that).
+    pub fn load(&mut self, r: &Reader) -> Result<(), CheckpointError> {
+        let own = [&mut self.u_t, &mut self.u_tau, &mut self.y_plus, &mut self.nu_w, &mut self.nu_mol, &mut self.y0, &mut self.du0, &mut self.cell_y0];
+        for (v, name) in own.into_iter().zip(["u_t", "u_tau", "y_plus", "nu_w", "nu_mol", "y0", "du0", "cell_y0"]) {
+            let name = format!("wall.{name}");
+            if r.has(&name) {
+                let saved = r.f64s(&name)?;
+                if saved.len() == v.len() {
+                    *v = saved;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn new(m: &FvMesh, patches: Vec<usize>, treatment: WallTreatment, nu: f64) -> WallState {

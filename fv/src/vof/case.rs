@@ -48,8 +48,8 @@ pub struct CaseNames {
     /// Why the run is laminar although the physics has a turbulence model (an overset sea, a
     /// mesh without a no-slip wall); none when the run has the model or the physics is laminar.
     pub turbulence_note: Option<String>,
-    /// The sea floor is open to the calm sea, because the whole sea goes with the boat ([`open_floor`]).
-    pub open_floor: bool,
+    /// Open boundaries above the water that go with a free body, and so have the calm sea's air outside.
+    pub carried_tops: Vec<String>,
 }
 
 impl CaseNames {
@@ -224,7 +224,13 @@ fn build(
     let (mesh, sliding) = join(reg, phys, &node, mesh, overset.is_some())?;
     let mut bcs: Vec<(String, FreeSurfaceBc)> = Vec::new();
     let mut damped: Vec<(String, String, f64, f64)> = Vec::new();
-    let floor = open_floor(setup, reg, overset.is_some());
+    // the still water level where the whole mesh goes with a free body
+    let carried_level = match phys.initial {
+        Initial::CalmWater { level } if norm(gravity) > 0.0 && overset.is_none() => {
+            setup.bodies.iter().next().filter(|b| matches!(b.motion, BodyMotion::Free { .. })).map(|_| level)
+        }
+        _ => None,
+    };
     // each velocity inlet's turbulence (k-ω SST) and the fastest inlet's speed, for the model
     let mut inlet_turbulence: Vec<(String, Inflow)> = Vec::new();
     let mut inlet_speed: f64 = 0.0;
@@ -282,15 +288,18 @@ fn build(
                     alpha: 1.0,
                 }
             }
-            BoundaryKind::Outlet { pressure } => FreeSurfaceBc::Atmosphere(*pressure),
-            BoundaryKind::Wall { slip: false } => FreeSurfaceBc::Wall([0.0; 3]),
-            BoundaryKind::Wall { slip: true } | BoundaryKind::Symmetry => match &floor {
-                Some(sea) if patch.name == SEA_FLOOR => {
-                    names.open_floor = true;
-                    sea.clone()
+            // An open top that goes with a body: the air stands still in the room, not on the mesh (else it
+            // blows through the domain as the mesh sinks), and where the mesh tilts a corner into the sea,
+            // the sea's own pressure is outside.
+            BoundaryKind::Outlet { pressure } => match carried_level.filter(|&l| lowest(&mesh, patch, gravity) > l) {
+                Some(level) => {
+                    names.carried_tops.push(patch.name.clone());
+                    FreeSurfaceBc::HydrostaticOutlet { pressure: *pressure, level }
                 }
-                _ => FreeSurfaceBc::Slip,
+                None => FreeSurfaceBc::Atmosphere(*pressure),
             },
+            BoundaryKind::Wall { slip: false } => FreeSurfaceBc::Wall([0.0; 3]),
+            BoundaryKind::Wall { slip: true } | BoundaryKind::Symmetry => FreeSurfaceBc::Slip,
             BoundaryKind::CalmSea { .. } if cavitation.is_some() => {
                 return Err(err(
                     format!("boundary {}: a cavitating flow has no free surface to open onto", b.name),
@@ -564,26 +573,11 @@ fn build(
     Ok((run, names))
 }
 
-/// The lower side of a sea region's mesh ([`crate::sea_mesh`]).
-const SEA_FLOOR: &str = "domain/z-";
-
-/// What the sea floor of a launched boat is where the whole sea goes with the boat: open to the calm
-/// sea, as its sides are. `None` where the floor stays where it is (overset, a boat that is held).
-///
-/// The sides of the mesh go with the boat too, and a floor would draw the sea down after it: the water
-/// ran away from the hull, so the loads came out four to nine times too small in the impact, and three
-/// times too high when the water came back. A floor without friction stands for deep water, which an
-/// open side under the water stands for as well. A floor with friction is left as it is: that is a sea
-/// bed someone asked for.
-fn open_floor(setup: &Setup, reg: &fluidcraft_case::setup::Region, overset: bool) -> Option<FreeSurfaceBc> {
-    let taken_along = !overset && setup.bodies.iter().next().is_some_and(|b| matches!(b.motion, BodyMotion::Free { .. }));
-    if reg.sea_mesh.is_none() || !taken_along {
-        return None;
-    }
-    reg.boundaries.iter().find_map(|b| match b.kind {
-        BoundaryKind::CalmSea { level, pressure } => Some(FreeSurfaceBc::HydrostaticOutlet { pressure, level }),
-        _ => None,
-    })
+/// The height of the lowest point of `patch`, against gravity.
+fn lowest(mesh: &PolyMesh, patch: &fluidcraft_mesh::Patch, gravity: [f64; 3]) -> f64 {
+    let up = scale(gravity, -1.0 / norm(gravity));
+    let points = patch.faces().flat_map(|f| mesh.face(f)).map(|&p| mesh.points()[p]);
+    points.map(|x| x[0] * up[0] + x[1] * up[1] + x[2] * up[2]).fold(f64::INFINITY, f64::min)
 }
 
 /// Why a run of physics `phys` stays laminar although the physics has a turbulence model: on an
@@ -950,8 +944,8 @@ fn start_multiphase(
 pub fn check(run: &FreeSurfaceRun, names: &CaseNames) -> Vec<Issue> {
     let s = &run.solver;
     let mut out = help::check(s, Some(run.dt.value), &names.physics);
-    // the open floor lies deep under the surface: no wave comes or goes there, and its level is right
-    out.retain(|i| !(names.open_floor && i.node.0.strip_prefix("boundaries/") == Some(SEA_FLOOR)));
+    // An open top meets the water only where the mesh tilts: no wave comes or goes there, and its level is right.
+    out.retain(|i| !i.node.0.strip_prefix("boundaries/").is_some_and(|p| names.carried_tops.iter().any(|t| t == p)));
     let r = &names.region;
     for issue in out.iter_mut() {
         let patch = issue.node.0.strip_prefix("boundaries/").map(str::to_string);

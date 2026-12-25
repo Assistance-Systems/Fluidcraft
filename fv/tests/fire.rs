@@ -405,7 +405,19 @@ fn fingerprints_without_fires() -> [u64; 4] {
 /// The fingerprints of these runs before fires went in (computed with the code of 41b6370 on
 /// the reference machine's floating point, see `golden/mod.rs`; the linear solvers reduce in
 /// fixed chunks, so they do not depend on the thread count).
-const WITHOUT_FIRES: [u64; 4] = [6959197255862917776, 10180743666808408915, 10432509133968047086, 7255480831422893532];
+///
+/// Taken again on 2026-12-24. The three rooms of ideal gas (they were 6959197255862917776,
+/// 10180743666808408915 and, with helium, 7255480831422893532), when the reported wall shear stress and
+/// y+ took the density of the gas at the wall: every other field was the same to the last bit. The
+/// steady room (10432509133968047086), when the temperature was kept between what is round each cell
+/// (`ops::transport_bounded`).
+/// All four were taken again on 2026-12-25 (they were 5304819163337159511, 3215299968587736508,
+/// 165935532037981994 and 12803928897614885740). The three in time, when the face fluxes took in what
+/// the iterations of a step hold back, and kept what they have over the interpolated velocity for a
+/// time that goes by the flow and not by the step: the speeds of the two rooms of ideal gas moved by up
+/// to 1 %, and those of the helium mixture, 0.1 mm/s after these few steps, by up to 6 %. In the steady
+/// room every field is the same within 10⁻⁹ of itself.
+const WITHOUT_FIRES: [u64; 4] = [534981467122291155, 4132008622585473014, 15409246446239353940, 3274305479098177483];
 
 /// Runs without fires (ideal gas with P-1 and with discrete-ordinates radiation, Boussinesq,
 /// a helium mixture) give the same results as before, bit for bit. Where the maths library is

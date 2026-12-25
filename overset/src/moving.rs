@@ -88,9 +88,11 @@ impl BodyMeshMotion for MovingOverset {
     }
 
     fn update(&mut self, bodies: &[RigidBodyState]) -> MeshMove {
+        let mut moved = Vec::new();
         for k in 0..self.composite.n_components() {
             if let Some(b) = self.body_of[k] {
                 if let Some(state) = bodies.get(b) {
+                    moved.push((self.composite.parts[k].cells.clone(), *state));
                     let t = Transform::between(&self.reference[k], state);
                     let p = self.base[k].then(&rigid_of(&t));
                     self.composite.place(k, p);
@@ -100,6 +102,6 @@ impl BodyMeshMotion for MovingOverset {
         let a = Arc::get_mut(&mut self.assembly).expect("the solver still holds the overset assembly: drop its constraint before update");
         a.assemble(&self.composite);
         let uncovered = (0..self.start_known.len()).filter(|&c| !self.start_known[c] && a.kinds[c] == CellKind::Active).collect();
-        MeshMove { points: self.composite.mesh.points().to_vec(), constraint: self.assembly.clone(), uncovered, known: self.start_known.clone() }
+        MeshMove { points: self.composite.mesh.points().to_vec(), constraint: self.assembly.clone(), uncovered, known: self.start_known.clone(), bodies: moved }
     }
 }

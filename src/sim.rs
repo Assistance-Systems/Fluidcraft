@@ -35,16 +35,19 @@ pub fn collision() -> crate::solver::Collision {
 
 /// The result of one chunk of steps (see [`Sim::submit`]).
 pub struct Chunk {
-    /// Force on the measured bodies summed over the chunk (lattice units).
+    /// Force on the measured bodies summed over the last `over` steps (lattice units).
     pub force: [f64; 3],
     /// Its moment about the finest level's `moment_ref`, summed the same way (lattice units,
     /// force times finest cells).
     pub torque: [f64; 3],
     /// Per named surface of the measured bodies, then one row for wall links on none: the gauge force and
-    /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]` ([`crate::solver::Solver::surface_loads`]), summed over the chunk
-    /// like `force` and `torque`, in the same units. Empty when the bodies name no surfaces.
+    /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]` ([`crate::solver::Solver::surface_loads`]), summed like `force`
+    /// and `torque`, in the same units. Empty when the bodies name no surfaces.
     pub surf: Vec<[f64; 6]>,
     pub steps: usize,
+    /// The steps the sums are over: the chunk's own, and those of the chunks before it that it goes
+    /// on from (see [`Sim::submit_picking`]).
+    pub over: usize,
     /// The cells asked for in [`Sim::submit_picking`] and their populations at the chunk's
     /// last step (Q per cell).
     pub picked: Option<(Vec<u32>, Vec<f32>)>,
@@ -59,6 +62,15 @@ pub struct Chunk {
 /// every 32 steps keeps the cost near 3 % even when GPU chunks are a few steps long.
 pub const RESIDUAL_EVERY: usize = 32;
 
+/// What the steps of a sample add up to: force, moment, the rows of [`Chunk::surf`] and how many.
+#[derive(Clone, Default)]
+struct Sums {
+    force: [f64; 3],
+    torque: [f64; 3],
+    surf: Vec<[f64; 6]>,
+    steps: usize,
+}
+
 pub struct Sim {
     /// The grid levels; level 0 is the whole domain (one level when not refined).
     cpu: Refined,
@@ -66,6 +78,8 @@ pub struct Sim {
     done: std::collections::VecDeque<Chunk>,
     /// CPU backend: steps since the last residual measurement
     since_res: usize,
+    /// CPU backend: the sums over the steps since the last chunk that ended a sample
+    sums: Sums,
     #[cfg(feature = "gpu")]
     gpu: Option<crate::gpu::GpuSolver>,
     /// several grid levels on the GPU
@@ -107,7 +121,7 @@ impl Sim {
             #[cfg(feature = "gpu")]
             {
                 let g = crate::gpu_refine::GpuRefined::new(&cpu)?;
-                return Ok(Sim { cpu, done: Default::default(), since_res: RESIDUAL_EVERY, gpu: None, gpu_levels: Some(g), synced: true });
+                return Ok(Sim { cpu, done: Default::default(), since_res: RESIDUAL_EVERY, sums: Sums::default(), gpu: None, gpu_levels: Some(g), synced: true });
             }
             #[cfg(not(feature = "gpu"))]
             return Err("built without the `gpu` feature".into());
@@ -116,7 +130,7 @@ impl Sim {
             #[cfg(feature = "gpu")]
             {
                 let g = crate::gpu::GpuSolver::new(&cpu.levels[0].solver)?;
-                return Ok(Sim { cpu, done: Default::default(), since_res: RESIDUAL_EVERY, gpu: Some(g), gpu_levels: None, synced: true });
+                return Ok(Sim { cpu, done: Default::default(), since_res: RESIDUAL_EVERY, sums: Sums::default(), gpu: Some(g), gpu_levels: None, synced: true });
             }
             #[cfg(not(feature = "gpu"))]
             return Err("built without the `gpu` feature".into());
@@ -125,6 +139,7 @@ impl Sim {
             cpu,
             done: Default::default(),
             since_res: RESIDUAL_EVERY,
+            sums: Sums::default(),
             #[cfg(feature = "gpu")]
             gpu: None,
             #[cfg(feature = "gpu")]
@@ -171,49 +186,54 @@ impl Sim {
     /// next chunk is already running while the CPU looks at the last one). Pair each with a
     /// [`Sim::collect`].
     pub fn submit(&mut self, k: usize) {
-        self.submit_picking(k, None);
+        self.submit_picking(k, None, true);
     }
 
     /// As [`Sim::submit`], also reading back the populations of `cells` at the chunk's end.
-    pub fn submit_picking(&mut self, k: usize, cells: Option<&[u32]>) {
+    ///
+    /// A chunk that is not `whole` is a part of a sample that goes on: the next chunk adds to its
+    /// sums, step by step as one long chunk would, so the sample comes out the same however it is cut
+    /// up. Residuals are measured at the end of a whole one only.
+    pub fn submit_picking(&mut self, k: usize, cells: Option<&[u32]>, whole: bool) {
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu_levels.as_mut() {
-            g.submit(k, &[cells.map(|c| c.to_vec()).unwrap_or_default()]);
+            g.submit(k, &[cells.map(|c| c.to_vec()).unwrap_or_default()], whole);
             self.synced = false;
             return;
         }
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
-            g.submit_picking(k, cells);
+            g.submit_picking(k, cells, whole);
             self.synced = false;
             return;
         }
-        let (mut sum, mut tsum) = ([0f64; 3], [0f64; 3]);
-        let mut surf: Vec<[f64; 6]> = vec![];
+        let sums = &mut self.sums;
         for _ in 0..k {
             self.cpu.step();
             for a in 0..3 {
-                sum[a] += self.cpu.force[a];
-                tsum[a] += self.cpu.torque[a];
+                sums.force[a] += self.cpu.force[a];
+                sums.torque[a] += self.cpu.torque[a];
             }
             if !self.cpu.surf.is_empty() {
-                surf.resize(self.cpu.surf.len(), [0.0; 6]);
-                for (s, r) in surf.iter_mut().zip(&self.cpu.surf) {
+                sums.surf.resize(self.cpu.surf.len(), [0.0; 6]);
+                for (s, r) in sums.surf.iter_mut().zip(&self.cpu.surf) {
                     for a in 0..6 {
                         s[a] += r[a];
                     }
                 }
             }
         }
+        sums.steps += k;
+        let Sums { force, torque, surf, steps: over } = if whole { std::mem::take(sums) } else { sums.clone() };
         let base = &self.cpu.levels[0].solver;
         let q = base.lat.q;
         let picked = cells.map(|c| (c.to_vec(), c.iter().flat_map(|&i| (i as usize * q..(i as usize + 1) * q).map(|k| base.src.at(k) as f32)).collect()));
         self.since_res += k;
-        let residual = (k > 0 && self.since_res >= RESIDUAL_EVERY).then(|| {
+        let residual = (k > 0 && whole && self.since_res >= RESIDUAL_EVERY).then(|| {
             self.since_res = 0;
             self.cpu.levels[0].solver.residuals()
         });
-        self.done.push_back(Chunk { force: sum, torque: tsum, surf, steps: k, picked, residual, zones: self.cpu.zone_loads() });
+        self.done.push_back(Chunk { force, torque, surf, steps: k, over, picked, residual, zones: self.cpu.zone_loads() });
     }
 
     /// How hard each zone's disk pushes from the next steps submitted on ([`Refined::set_disk_loads`]).
@@ -229,18 +249,18 @@ impl Sim {
         }
     }
 
-    /// As [`Sim::submit`] on a refined grid, also bringing the populations of `picks[l]`
+    /// As [`Sim::submit_picking`] on a refined grid, bringing the populations of `picks[l]`
     /// (cells of level l) into [`Sim::levels_cached`] when the chunk is collected. On the CPU
     /// the levels are always current and the picks are not needed.
-    pub fn submit_level_picks(&mut self, k: usize, picks: Vec<Vec<u32>>) {
+    pub fn submit_level_picks(&mut self, k: usize, picks: Vec<Vec<u32>>, whole: bool) {
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu_levels.as_mut() {
-            g.submit(k, &picks);
+            g.submit(k, &picks, whole);
             self.synced = false;
             return;
         }
         let _ = picks;
-        self.submit(k);
+        self.submit_picking(k, None, whole);
     }
 
     /// The oldest submitted chunk, waiting for it; `None` when none is in flight.
@@ -257,7 +277,7 @@ impl Sim {
                     }
                 }
             }
-            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, picked: first, residual: c.residual, zones: c.zones });
+            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, over: c.over, picked: first, residual: c.residual, zones: c.zones });
         }
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
@@ -266,7 +286,7 @@ impl Sim {
             if let Some((cells, pops)) = &c.picked {
                 crate::gpu::scatter(&mut self.cpu.levels[0].solver, cells, pops);
             }
-            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, picked: c.picked, residual: c.residual, zones: c.zones });
+            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, over: c.over, picked: c.picked, residual: c.residual, zones: c.zones });
         }
         self.done.pop_front()
     }

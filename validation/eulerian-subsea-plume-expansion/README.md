@@ -1,6 +1,6 @@
 # Deep bubble plume with expanding gas (`eulerian-subsea-plume-expansion`)
 
-**Status: not validated.** The exact part runs and passes: the gas volume flux over its value at 2 m follows Boyle's law over 18 m of a 20 m column to -0.7 % at 10 m (1.38 against 1.39) and -3.1 % at 18 m (2.18 against 2.25; first-order upwind), the gas mass balance closes to 1e-17 kg (re-run 2026-12-17). The comparison with Milgram's (1983) measurements is not made: his centreline velocities and plume widths are in figures, and no open table of them was found (searched 2026-12-17), so there is no published number to compare with.
+**Status: not validated.** The exact part runs and passes: the gas volume flux over its value at 2 m follows Boyle's law over 18 m of a 20 m column to +0.2 % at 10 m (1.389 against 1.387) and +0.8 % at 18 m (2.265 against 2.247), the gas mass balance closes to 1e-17 kg (re-run 2026-12-25). The comparison with Milgram's (1983) measurements is not made: his centreline velocities and plume widths are in figures, and no open table of them was found (searched 2026-12-17), so there is no published number to compare with.
 
 
 ## Purpose
@@ -26,8 +26,8 @@ inlet (fraction and velocity at the source depth's density).
 ## Results
 None against the experiment yet. The quick run (a 20 m column, 2 x 40 cells, an outlet at the
 surface, gas at fraction 0.02 and 0.2 m/s from the floor, laminar): the gas volume flux over its
-value at 2 m against the pressure ratio: 1.38 against 1.39 at 10 m and 2.18 against 2.25 at 18 m
-(first-order upwind); the gas mass balance closes to 1e-17 kg; bubbles at 18 m are 1.3 times the
+value at 2 m against the pressure ratio: 1.389 against 1.387 at 10 m and 2.265 against 2.247 at
+18 m; the gas mass balance closes to 1e-17 kg; bubbles at 18 m are 1.3 times the
 size at 2 m, following d proportional to rho^(-1/3).
 
 ## Tolerances

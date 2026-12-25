@@ -398,17 +398,17 @@ impl ReactionRun {
         let field = ScalarField { name: "enthalpy correction".into(), cells, boundary, bcs: tf.bcs.clone(), old: old(), old_old: None };
         let g = crate::grad::least_squares(m, &field);
         let gl = crate::grad::cell_limited(m, &field, &g);
-        let mut a = ops::convection(m, flux, &field, Convection::LimitedLinear, Some(&gl));
         // turbulent diffusion only (conduction acts on the temperature itself)
+        let mut gamma = vec![0.0; m.mesh.n_faces()];
         if let Some(turb) = &flow.turbulence {
             let prt = flow.scalars[self.temperature].spec.turbulent_number;
-            let mut gamma = ops::interpolate(m, &turb.nut().iter().map(|v| v / prt).collect::<Vec<f64>>());
+            gamma = ops::interpolate(m, &turb.nut().iter().map(|v| v / prt).collect::<Vec<f64>>());
             if let Some(d) = &flow.density {
                 gamma.iter_mut().zip(&d.faces).for_each(|(gf, r)| *gf *= r);
             }
             gamma[ni..].iter_mut().for_each(|v| *v = 0.0);
-            a.add(&ops::laplacian(m, &gamma, &field, Some(&g)));
         }
+        let mut a = ops::transport_bounded(m, flux, &gamma, &field, &g, &gl, false);
         let time = flow.transient.as_ref().map(|t| (t.dt, TimeScheme::Euler));
         if let Some((dt, scheme)) = time {
             match &flow.motion {
@@ -614,17 +614,48 @@ impl ReactionRun {
         v
     }
 
-    /// Write the totals of a transient run.
-    pub fn save(&self, w: &mut Writer) {
+    /// Write the totals of a transient run, the reactions' rates and heat, how far every reaction went in every cell
+    /// (the next update starts its cells there, and a cell that burns can have a solution that does not), and the
+    /// sources the gases took up last in a steady run (the next update starts from the state without them).
+    pub fn save(&self, flow: &Simple, w: &mut Writer) {
         w.f64("reactions.released", self.released);
         w.f64("reactions.burned", self.burned);
+        w.f64s("reactions.heat", &self.heat);
+        for (j, (x, q)) in self.xi.iter().zip(&self.rates).enumerate() {
+            w.f64s(&format!("reactions.extent.{j}"), x);
+            w.f64s(&format!("reactions.rate.{j}"), q);
+        }
+        for (g, &s) in self.gases.iter().enumerate() {
+            if let Some(l) = &flow.scalars[s].linear_source {
+                w.f64s(&format!("reactions.source.{g}.explicit"), &l.explicit);
+                w.f64s(&format!("reactions.source.{g}.implicit"), &l.implicit);
+            }
+        }
     }
 
-    /// Read what [`ReactionRun::save`] wrote (a checkpoint without it starts the totals at zero).
-    pub fn load(&mut self, r: &mut Reader) -> Result<(), CheckpointError> {
+    /// Read what [`ReactionRun::save`] wrote (a checkpoint without it starts the totals at zero, and
+    /// the cells without a reaction).
+    pub fn load(&mut self, flow: &mut Simple, r: &Reader) -> Result<(), CheckpointError> {
         if r.has("reactions.released") {
             self.released = r.f64("reactions.released")?;
             self.burned = r.f64("reactions.burned")?;
+        }
+        if r.has("reactions.heat") {
+            r.f64s_into("reactions.heat", &mut self.heat)?;
+        }
+        for (j, (x, q)) in self.xi.iter_mut().zip(self.rates.iter_mut()).enumerate() {
+            for (name, v) in [(format!("reactions.extent.{j}"), x), (format!("reactions.rate.{j}"), q)] {
+                if r.has(&name) {
+                    r.f64s_into(&name, v)?;
+                }
+            }
+        }
+        for (g, &s) in self.gases.iter().enumerate() {
+            let name = |part: &str| format!("reactions.source.{g}.{part}");
+            flow.scalars[s].linear_source = match r.has(&name("explicit")) {
+                true => Some(LinearSource { explicit: r.f64s(&name("explicit"))?, implicit: r.f64s(&name("implicit"))? }),
+                false => None,
+            };
         }
         Ok(())
     }

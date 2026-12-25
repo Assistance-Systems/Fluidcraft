@@ -43,7 +43,7 @@ From the paper (to be completed from the full text before the first full run):
 None yet. The quick run is a small turbulent 2-D column (`a_turbulent_column_with_an_outlet_runs_and_keeps_its_gas`):
 k-ω SST with Burns turbulent dispersion and Sato's bubble-induced turbulence chosen
 automatically, 3 mm bubbles through the floor at 5 mm/s, an outlet on top. After 3 s it holds
-up 0.0193 of gas against 0.0201 from the drift-flux balance, the gas balance closes to
+up 0.0194 of gas against 0.0201 from the drift-flux balance, the gas balance closes to
 round-off, and the bubble-induced viscosity is on. It does not compare with the experiment.
 
 ## Tolerances

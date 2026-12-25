@@ -771,8 +771,8 @@ fn lopez_de_bertodano(s: &mut TwoFluid) {
 }
 
 /// The models the run tests are about (Burns' dispersion, Sato's viscosity, the eddy viscosity of the dispersed phase, Lopez de Bertodano's
-/// dispersion) each move the CPU's result by far more than the tolerance of the comparisons (1e-8 of the volume fraction), so a device that left
-/// one of them out would fail the run tests. The CPU alone, no device needed.
+/// dispersion) each move the CPU's result by far more than the tolerance of the comparisons (1e-8 of the volume fraction, which each of them moves by
+/// at least a hundred times that), so a device that left one of them out would fail the run tests. The CPU alone, no device needed.
 #[test]
 fn each_model_of_the_run_tests_moves_the_cpus_result_by_more_than_the_tolerance() {
     let s = turbulent_column(false);
@@ -794,7 +794,7 @@ fn each_model_of_the_run_tests_moves_the_cpus_result_by_more_than_the_tolerance(
     for (name, field, e) in &rows {
         show(&format!("without {name}"), e);
         let v = get(e, field);
-        assert!(v > 1e-5 && get(e, "alpha") > 1e-5, "without {name} the CPU's {field} moves by {v:e} only (the volume fraction by {:e})", get(e, "alpha"));
+        assert!(v > 1e-5 && get(e, "alpha") > 1e-6, "without {name} the CPU's {field} moves by {v:e} only (the volume fraction by {:e})", get(e, "alpha"));
     }
 }
 

@@ -220,6 +220,78 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A wing section opens on the wing.** The mesh and the pictures of a body that is tiny in its domain, such as a section in the middle of a circle 200 chords across, showed a disc of one colour. They start at the body; **Fit** shows it all, and **Fit part** goes back.
 - The tutorial on the wing section follows Studio as it is, with the numbers its run gives. It compared them with 0.00828, which is NASA's for a variant of the turbulence model; for the one that runs it is 0.0081.
 - The examples open from a copy in your Documents folder on Linux in other languages too, where it has another name (*Dokumenter*). The copies went to the folder for temporary files, and the results of a case never saved to the folder Studio was started in. Without such a folder both go to your home folder.
+- **A failed save keeps the old case file in a folder that takes no new files too.** There FluidCraft writes into the file itself, and a full disk
+  left half a case. What the file held is now put back when the write fails. If a lost network folder makes that impossible, the message says that
+  the file is damaged.
+- **A Mac says when a mesh is too large for its memory.** On macOS FluidCraft could not see how much memory is left, so a run that did not fit
+  filled the disk with swap files until the system stopped it. It now warns there, or refuses the run, as it does on Windows and Linux.
+- **A lattice run gives the same numbers however busy the computer is.** How often it sampled its forces, and the steps at which it saved fields and
+  pictures, followed the clock, so the mean drag of two identical runs differed a little. Both now follow the steps.
+- **Two runs at once share the computer.** On four cores each took up to 17 times as long as it does alone, since threads that waited kept the
+  cores from the other run. Now it is about twice as long.
+- **Air beside very hot corners stays within the temperatures round it.** With second-order convection a few cells at the edge of a hot block came
+  out far too cold: at 1500 W in 293 K air down to 109 K with constant properties, 264 K with laws. The convection of temperature, gas shares and
+  other scalars now keeps its second order where they are smooth, and gives no value outside those of the cells round it. Temperatures and
+  shares move a little where they change fast from cell to cell.
+- **Heat and friction are right at walls much hotter or colder than a gas or a liquid that changes with the temperature.** With a turbulence
+  model, air along a wall at 600 to 700 K got a reported heat up to 28 % wrong, a friction 31 to 68 % wrong, and twice its own conduction in
+  thin cells. Water and oil whose viscosity follows the temperature took up 25 % too little heat from a hotter wall and gave a colder one up to
+  72 % too much; they are now within 12 % of Gnielinski's correlation. With 30 K between the wall and the air the reported heat moves by 1.3 %.
+- **A run that is stopped and resumed gives what it would have given without the stop.** It did not with flames, property laws, compressible gas,
+  detached eddies, radiation (P-1), the curvature correction, a propeller disk on its curve, a periodic drive, a drying film and parts that bend
+  with the flow: what those keep from step to step was missing from the restart file. The first steps after it could be far off.
+- **A resumed run keeps its particles.** Those in the flow used to be gone, with their contacts, the wear and the force on the flow. A restart file
+  from before this version has none, and the run says so.
+- **A resumed run that chooses its time step itself goes on with the step it had come to**, not with the one it began with.
+- **A report over the whole flow works in a free-surface run by the region's name.** It said there that no region had that name, and the check
+  warned of it in every case. A renamed region or solid takes its volume reports and histograms with it.
+- **The foot of a part stands where the part meets the ground in an automated mesh**, and so does the outline of half a part against a symmetry
+  plane. The points there stayed on the steps of the mesh, up to half a cell off, so the walls leaned over the lowest cells.
+- **The wall layers round a building are no longer crushed at the ground** where fine and coarse cells meet on its wall. A point half way up a
+  coarse cell went for the building's lower edge, and stopped a tenth of a cell above the ground.
+- **The same part gets the same wall layers every time.** On a part with very fine triangles the layers of the polyhedral and the tetrahedral
+  mesher came out slightly different from one time to the next.
+- **The air along a wall no longer jumps where the wall layers get thinner or thicker.** The centre of a thin cell was worked out in two ways, and
+  where two neighbours got one each a false step in pressure came between them: in a nozzle the speed along the wall went from 130 to 147 m/s
+  from one cell to the next, and the run never came to rest. All thin cells follow one rule now. Drag moves a little on automated meshes with
+  wall layers: a car 3 % lower, a wing 0.2 %.
+- **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
+  in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
+  with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more
+  than the flow round it has.
+- **Forces settle faster in runs in time.** The drag of a wing that starts at once in 10 m/s was −376 to −41 N in the first eleven steps, since the
+  flow through the cells' faces lost a part of itself in every step, however short. It swings between 83 and −29 N there now, and has settled
+  at 16 N after 40 steps. And where wall layers are crushed to some micrometres a little noise in a closed room grew until the run was lost. It
+  dies out now.
+- **Small eddies keep more of their energy in large eddy simulation.** The solver took more of it the longer the time step was: a vortex of
+  eight cells lost 8 to 13 % in two turns with the steps such a run takes. It loses 3 to 5 % now. A mesh that is too coarse for its eddies shows
+  that more clearly than before, since more energy is left in the smallest of them.
+- **Free-surface runs reckon with cells that slant.** The solver did as if every face stood square to the line between the cells on its two sides.
+  On a mesh that slants by 11° on average the speed under water came out 10 % wrong. It is 0.3 % now, on a straight mesh 0.2 %. Over a steep ridge
+  with thin wall layers water at 1 m/s went up to 78 m/s, or the run was lost.
+- **A trace of air in water, or of water in air, sets nothing in motion.** On cells that slant, as little as 1e-10 of the other fluid gave the cell
+  beside it the whole weight of water in air as a force, and still water along a slanted wall began to swirl with several centimetres a second.
+- **One folded cell in an imported mesh no longer spoils a run.** It drove still water to 2.5 m/s and the water round bubbles to 147 m/s.
+- **A body that gains or loses speed in water feels the right force on overset meshes.** A cylinder pushed from rest under water felt 32 N/m the
+  wrong way, where the water holds it back with 73 N/m. One that falls into water now keeps within 0.3 % of the speed it has when the whole
+  mesh goes with it, before within 2.2 %. The meshes' pressure is solved as one, so what happens on one is felt on the other in the same step.
+- **The force on a body that moves in water no longer jumps when the time step changes.** With steps that get shorter and longer, as a run
+  chooses them itself, it went from 76 to 435 N/m and then to −117 N/m where 73 N/m is right.
+- **Walls that are not part of a moving body stand still.** When the whole mesh went with a body through a water surface, the floor and the sides
+  of the tank went too and drew the water along, at up to half a metre a second, and a wedge that should float kept sinking.
+- **Thick liquids with a free surface flow at the right speed.** At the time steps a run chooses itself most of the friction in a liquid like
+  honey came too late: the front of a block 100 mm long that is let go had moved 25 mm after 0.15 s, where 55 mm is right. It moves 55 mm now,
+  and the pressure on the floor is right too. Waves on such a liquid kept a frequency up to 23 % too low on fine meshes, now 1 % off. Water
+  and air are solved as before.
+- **Bubbles, drops and particles in a thick liquid move at the right speed.** In glycerol a cloud of bubbles rose a third too short a way in its
+  first second. It is within 2 % now, and so is oil that rises and sand that sinks in it.
+- **What lies still stays still in runs with bubbles, drops or particles.** Settled sand kept moving at 0.12 to 0.14 m/s (3 mm/s now), oil at
+  rest on water moved faster and faster, and gas that gathered under a ceiling stopped the run with "the Eulerian solution diverged". In a
+  deep column the speed of the water went up and down by up to 20 mm/s from cell to cell. It is smooth now.
+- **Slow and thick flow beside a symmetry plane or a slip wall is right.** The friction of a flow towards such a plane was given to the flow
+  along it too, so the speed across the stream was 17 times further off than now at a Reynolds number of 20, and 38 times at 1. Fast flow
+  hardly changes.
+
 
 ## [0.13.0] – 2026-12-25
 

@@ -88,7 +88,11 @@ fn one_diameter_column() -> u64 {
 }
 
 /// Taken on Linux x86-64 glibc with the code before the second round went in (590aace).
-const ONE_DIAMETER_COLUMN: u64 = 0x5382a5558765d005;
+/// Taken again on 2026-12-25 (it was 0x5382a5558765d005), when the forces on the two fluids came to
+/// be balanced on the faces and their friction to be solved along with the drag: 25 steps after the
+/// start in this coarse column the speeds, 0.1 to 0.3 m/s, moved by up to 62 %, the pressure by up
+/// to 10 %.
+const ONE_DIAMETER_COLUMN: u64 = 0xe45eb846d930ecc8;
 
 #[test]
 fn runs_without_the_new_options_are_unchanged_bit_for_bit() {
@@ -218,8 +222,15 @@ fn expanding_gas_in_a_deep_column_has_a_volume_flux_that_grows_with_the_pressure
         let want = p_abs(c0) / p_abs(c);
         let got = j(c) / j(c0);
         println!("height {}: j ratio {got:.4}, pressure ratio {want:.4}", cc[c][1]);
-        assert!((got / want - 1.0).abs() < 0.05, "{got} against {want}");
+        assert!((got / want - 1.0).abs() < 0.015, "{got} against {want}");
     }
+    // the water between the bubbles hardly moves, and evenly: its speed used to go up and down from cell to cell, by 20 mm/s at the top
+    let mut up: Vec<usize> = (0..cc.len()).filter(|&c| cc[c][0] < 0.5).collect();
+    up.sort_by(|a, b| cc[*a][1].total_cmp(&cc[*b][1]));
+    let speed = |c: usize| run.solver.uc_at(c)[1];
+    let swing = up.windows(3).map(|w| 0.25 * (speed(w[0]) - 2.0 * speed(w[1]) + speed(w[2])).abs()).fold(0.0f64, f64::max);
+    println!("the water's speed swings by {swing:.1e} m/s from cell to cell");
+    assert!(swing < 1e-3, "{swing}");
     let imb = run.solver.gas_mass_imbalance().unwrap();
     let mass = run.solver.gas_mass().unwrap();
     println!("gas mass {mass:e} kg, imbalance {imb:e}");

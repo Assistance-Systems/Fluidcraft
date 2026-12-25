@@ -93,7 +93,8 @@ fn drop(run: &mut FreeSurfaceRun, t_end: f64) -> (Vec<f64>, Vec<f64>, Vec<f64>, 
     let mut dt: f64 = 1e-5;
     while run.solver.time < t_end - 1e-12 {
         dt = run.solver.stable_dt(0.4, 0.25, (dt * 1.2).min(t_end - run.solver.time).max(1e-9));
-        step_coupled(run, &mut [&mut body as &mut dyn MotionModel], dt, 10, 1e-7).unwrap();
+        // as in a user's run (with 1e-7 the force zigzags by a few per cent from step to step)
+        step_coupled(run, &mut [&mut body as &mut dyn MotionModel], dt, 20, 1e-9).unwrap();
         let k = body.committed();
         ts.push(run.solver.time);
         ys.push(k.pos.y);

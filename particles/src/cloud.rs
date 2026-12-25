@@ -46,8 +46,10 @@ use crate::flow::{CarrierFlow, C_MU};
 use crate::impinge::{self, Outcome};
 use crate::inject::{basis, diameters, starts};
 use crate::physics::{self, Forces, Surroundings};
+use crate::restart::{self, stored, Stored};
 use crate::rng::Rng;
 use crate::track::{Move, Place, Tracker};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::droplets::{BreakupModel, CellValue, DropletResults};
 use fluidcraft_case::erosion::{BoundaryErosion, ErosionResults, FaceErosion, Restitution};
 use fluidcraft_case::particles::{Coupling, Fates, Injector, InjectorShape, InjectorSummary, ParcelState, ParticleBc, ParticleModel, ParticleResults, Track};
@@ -101,6 +103,8 @@ pub(crate) struct Recording {
     stride: u32,
     count: u32,
 }
+
+stored!(Recording { points, time, speed, extra, stride, count });
 
 impl Recording {
     /// An empty recording that keeps every point until it is thinned.
@@ -192,6 +196,38 @@ pub struct Parcel {
     quota: u32,
     children: u32,
 }
+
+stored!(Parcel {
+    id,
+    injector,
+    x,
+    v,
+    d,
+    rho,
+    count,
+    mass,
+    age,
+    place,
+    u_turb,
+    eddy_left,
+    calm,
+    steps,
+    resting,
+    delay,
+    rng,
+    recording,
+    temperature,
+    weber,
+    tab,
+    rt_time,
+    shed,
+    child_d,
+    mass0,
+    origin,
+    d_inj,
+    quota,
+    children
+});
 
 impl Parcel {
     /// Put the stripped mass that waits in the parcel into its own droplets (more of them).
@@ -1357,6 +1393,83 @@ impl Cloud {
             time: r.time,
             speed: r.speed,
         }
+    }
+}
+
+/// The cloud in the restart file of a run in time.
+impl Cloud {
+    /// What the entries hold, for [`Cloud::load`] to know its own.
+    fn layout() -> String {
+        [Parcel::layout(), Track::layout(), Fates::layout(), FaceWear::layout(), crate::dem::DemRun::layout()].join("; ")
+    }
+
+    /// Write the parcels in the flow, and what has been counted since the run began. What every step works out
+    /// anew, as the force on the fluid and the droplets' cell fields, is not in it.
+    pub fn save(&self, w: &mut Writer) {
+        w.str("layout", &Cloud::layout());
+        restart::save(w, "injectors", &self.setup.injectors.iter().map(|i| i.name.clone()).collect::<Vec<_>>());
+        restart::save(w, "fates", &self.fates);
+        if let Some(d) = &self.dem {
+            return w.scope("dem", |w| d.save(w));
+        }
+        restart::save(w, "parcels", &self.parcels);
+        restart::save(w, "tracks", &self.tracks);
+        restart::save(w, "counts", &[self.recorded as u64, self.next_id, self.releases, self.breakups, self.children]);
+        restart::save(w, "sizes", &[self.d32_in, self.d32_out]);
+        if let Some(wear) = &self.wear {
+            restart::save(w, "wear", &wear.faces);
+            w.f64("wear_time", self.elapsed);
+        }
+    }
+
+    /// Go on from what [`Cloud::save`] wrote. Returns what the run should say when the file has no particles, or
+    /// some that have no place in the case as it is now.
+    pub fn load(&mut self, r: &mut Reader) -> Result<Option<String>, CheckpointError> {
+        const WITHOUT: &str = "the run goes on with those that the injectors release from now on";
+        if !r.has("layout") {
+            return Ok(Some(format!("the restart file has no particles in flight: {WITHOUT}")));
+        }
+        if r.str("layout")? != Cloud::layout() {
+            return Ok(Some(format!("the particles in the restart file are another version's: {WITHOUT}")));
+        }
+        if r.has("dem/spheres") != self.dem.is_some() {
+            return Ok(Some(format!("the contacts between the particles (the DEM) were switched on or off since the restart file was saved: {WITHOUT}")));
+        }
+        // injectors may have come and gone since: what is in the flow follows its own by the name
+        let names: Vec<String> = restart::load(r, "injectors")?;
+        let injector = |k: u32| self.setup.injectors.iter().position(|i| names.get(k as usize) == Some(&i.name)).map(|k| k as u32);
+        let elsewhere = || CheckpointError::Mismatch("its particles are in another mesh".into());
+        let left_out;
+        if let Some(d) = self.dem.as_mut() {
+            left_out = r.scope("dem", |r| d.load(r, &self.tracker, names.len(), injector))?;
+        } else {
+            let mut parcels: Vec<Parcel> = restart::load(r, "parcels")?;
+            let mut tracks: Vec<Track> = restart::load(r, "tracks")?;
+            let n = parcels.len();
+            parcels.retain_mut(|p| injector(p.injector).map(|k| p.injector = k).is_some());
+            tracks.retain_mut(|t| injector(t.injector).map(|k| t.injector = k).is_some());
+            left_out = n - parcels.len();
+            if !parcels.iter().all(|p| self.tracker.has(p.place)) {
+                return Err(elsewhere());
+            }
+            // solid particles that are droplets from now on
+            for p in parcels.iter_mut().filter(|p| p.temperature <= 0.0) {
+                p.temperature = self.setup.injectors[p.injector as usize].liquid.as_ref().map_or(0.0, |l| l.temperature);
+            }
+            (self.parcels, self.tracks) = (parcels, tracks);
+            let [recorded, next_id, releases, breakups, children] = restart::load(r, "counts")?;
+            (self.recorded, self.next_id, self.releases, self.breakups, self.children) = (recorded as usize, next_id, releases, breakups, children);
+            [self.d32_in, self.d32_out] = restart::load(r, "sizes")?;
+            if let Some(wear) = self.wear.as_mut().filter(|_| r.has("wear")) {
+                let faces: Vec<FaceWear> = restart::load(r, "wear")?;
+                if faces.len() != wear.faces.len() {
+                    return Err(elsewhere());
+                }
+                (wear.faces, self.elapsed) = (faces, r.f64("wear_time")?);
+            }
+        }
+        self.fates = restart::load(r, "fates")?;
+        Ok((left_out > 0).then(|| format!("{left_out} particles in the restart file are of injectors that the case no longer has, and were left out")))
     }
 }
 

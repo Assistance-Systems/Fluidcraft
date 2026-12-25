@@ -286,6 +286,21 @@ fn checkpoint_keeps_the_film() {
     a.advance(0.02);
     b.advance(0.02);
     assert_eq!(a.thickness(), b.thickness());
+    // droplets that land after the film's last step push it over the next one, and a steady run's go on landing
+    let on = |run: &FilmRun| {
+        let mut w = Writer::new();
+        run.save(&mut w);
+        let mut c = FilmRun::new(plate(4, 2, [0.0, 0.04], 0.02, [false, true, false, false]), FilmLiquid::water(), tilted(0.5));
+        c.load(&mut Reader::new(w.finish()).unwrap()).unwrap();
+        c
+    };
+    a.deposit(3, 1e-6, [2e-5, 0.0, -4e-5], 300.0);
+    a.set_rates(&[(1, 1e-4, [1e-3, 0.0, 0.0], 0.0)]);
+    let mut b = on(&a);
+    a.advance(0.02);
+    b.advance(0.02);
+    assert_eq!((a.thickness(), a.temperature(), &a.deposition), (b.thickness(), b.temperature(), &b.deposition));
+    assert_eq!(a.budget, b.budget);
     // a checkpoint of another mesh is refused
     let mut w = Writer::new();
     a.save(&mut w);

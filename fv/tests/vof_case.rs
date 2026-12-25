@@ -103,13 +103,6 @@ fn the_sea_stands_still_while_the_boat_falls_towards_it() {
     // the preflight has nothing to say about the floor: no wave leaves there
     let issues = check(&run, &names);
     assert!(issues.iter().all(|i| !i.node.0.contains("Sea floor") && !i.node.0.contains("domain/z-")), "{issues:?}");
-
-    // a sea that stays where it is keeps its floor: here the boat is held (with overset the hull zone goes alone)
-    assert!(names.open_floor);
-    let mut held = template();
-    held.bodies.get_mut(0).unwrap().motion = fluidcraft_case::setup::BodyMotion::Fixed;
-    let (_, names) = free_surface_run(&held, "Sea", sea_box([4, 4, 4])).unwrap();
-    assert!(!names.open_floor);
 }
 
 #[test]

@@ -285,7 +285,9 @@ impl FreeSurfaceRun {
     /// Let the whole mesh follow body 0 (whole-domain rigid motion). `reference` is the body
     /// state at which the mesh was built; `patches` the hull's wall patches (their pressure
     /// force and moment are the body loads).
+    /// The other walls stay where they are, see [`TwoPhase::set_moving_walls`].
     pub fn with_whole_domain_motion(mut self, reference: RigidBodyState, patches: Vec<String>) -> FreeSurfaceRun {
+        self.solver.set_moving_walls(&patches);
         self.motion = Some(fluidcraft_motion::WholeDomainMotion::new(0, 0, reference));
         self.body_patches = patches;
         self.body = Some(reference);
@@ -297,10 +299,10 @@ impl FreeSurfaceRun {
     /// the body, points beyond `outer` stay, and those between take a smooth share of the
     /// motion. `reference` is the body state at which the mesh was built.
     ///
-    /// Use this, not [`Self::with_whole_domain_motion`], for a body floating in a tank with a
-    /// bottom and side walls: moving the whole tank with a heaving hull takes the water with
-    /// it, so the hull feels no hydrostatic restoring force and the pressure of accelerating
-    /// the whole water mass besides (a released ship sinks at about g).
+    /// Use this, not [`Self::with_whole_domain_motion`], for a body in a tank whose bottom or sides are
+    /// near it, or that has an inlet and an outlet: they keep their places. When the whole mesh goes with
+    /// the body, those walls do not draw the water along either ([`TwoPhase::set_moving_walls`]), but the
+    /// part of the water that the mesh covers follows the body, and so the depth under it stays the same.
     pub fn with_body_morphing(
         mut self,
         reference: RigidBodyState,
@@ -364,6 +366,7 @@ impl FreeSurfaceRun {
         pose: RigidBodyState,
         patches: Vec<String>,
     ) -> FreeSurfaceRun {
+        self.solver.set_moving_walls(&patches);
         self.overset = Some(motion);
         self.body_patches = patches;
         self.body = Some(pose);
@@ -534,9 +537,6 @@ impl Checkpointable for FreeSurfaceRun {
             }
             w.f64s("previous.flux", &p.flux);
             w.f64("previous.dt", p.dt);
-            if let Some(h) = &p.held {
-                w.bytes("previous.held", &h.iter().map(|&x| u8::from(x)).collect::<Vec<u8>>());
-            }
         }
         if let Some(t) = &s.turbulence {
             for f in t.model.fields() {
@@ -546,6 +546,10 @@ impl Checkpointable for FreeSurfaceRun {
             for (name, v) in t.model.state() {
                 w.f64s(&format!("turbulence.state.{name}"), v);
             }
+            t.save(w);
+        }
+        if let Some(z) = &s.zones {
+            z.save(w);
         }
         if let Some(st) = s.scale.as_ref().and_then(|x| x.statistics.as_ref()) {
             st.save(w);
@@ -680,6 +684,9 @@ impl Checkpointable for FreeSurfaceRun {
                 }
             }
         }
+        if let Some(z) = s.zones.as_mut() {
+            z.load(r)?;
+        }
         if let Some(st) = s.scale.as_mut().and_then(|x| x.statistics.as_mut()) {
             st.load(r)?;
         }
@@ -704,8 +711,6 @@ impl Checkpointable for FreeSurfaceRun {
                 u: [r.f64s("previous.u0")?, r.f64s("previous.u1")?, r.f64s("previous.u2")?],
                 flux: r.f64s("previous.flux")?,
                 dt: r.f64("previous.dt")?,
-                // without it (an older checkpoint of an overset run) the next step takes it as a hand-over
-                held: if r.has("previous.held") { Some(r.bytes("previous.held")?.iter().map(|&x| x != 0).collect()) } else { None },
             })
         } else {
             None
@@ -723,12 +728,12 @@ impl Checkpointable for FreeSurfaceRun {
                 }
             }
         }
-        // the wall state (u_τ, y+) is not saved: rebuilt from the velocity as the last step
-        // left it
+        // the wall state (u_τ, y+) of an older checkpoint, which has none, comes from the velocity
         let ph = s.settings.phases;
         let (m, u) = (&s.m, &s.u);
         if let Some(t) = s.turbulence.as_mut() {
             t.refresh_wall(m, u, ph.mu_water / ph.rho_water);
+            t.load(r)?;
         }
         if let Some(sl) = self.sliding.as_mut() {
             sl.after_load(&mut self.solver, r)?;
@@ -1058,6 +1063,19 @@ impl Solver for FreeSurfaceRun {
                     update = fluidcraft_case::MeshUpdate::Deform { zone: *zone, displacement };
                 }
                 self.solver.apply(&update, self.dt.value);
+                // the walls' speed at the end of the step (all of the mesh goes with the body, or each point
+                // with its share)
+                match (&self.morph_weights, &update) {
+                    (_, fluidcraft_case::MeshUpdate::None) => {}
+                    (None, _) => self.solver.set_wall_speed(|_, x| Some(b.point_velocity(x))),
+                    (Some(w), _) => {
+                        let faces: Vec<f64> = {
+                            let mesh = &self.solver.m.mesh;
+                            (0..mesh.n_faces()).map(|f| mesh.face(f).iter().map(|&p| w[p]).sum::<f64>() / mesh.face(f).len() as f64).collect()
+                        };
+                        self.solver.set_wall_speed(|f, x| Some(b.point_velocity(x).map(|v| faces[f] * v)));
+                    }
+                }
                 self.body = Some(*b);
             }
         }
@@ -1073,10 +1091,11 @@ impl Solver for FreeSurfaceRun {
             if let Some(b) = bodies.first() {
                 self.solver.constraint = None;
                 let mv = overset.update(bodies);
-                self.solver.move_mesh(mv.points, self.dt.value);
+                self.solver.move_mesh(mv.points.clone(), self.dt.value);
+                let own = self.solver.m.mesh.owner().to_vec();
+                self.solver.set_wall_speed(|f, x| mv.speed(own[f], x));
                 self.solver.fill_uncovered(&mv.uncovered, &mv.known);
                 self.solver.replace_constraint(mv.constraint);
-                self.solver.correct_flux();
                 self.body = Some(*b);
             }
         }

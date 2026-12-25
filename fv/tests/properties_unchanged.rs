@@ -164,7 +164,20 @@ fn fingerprints() -> [u64; 5] {
 /// Computed with the code before the property laws went in (e2959fb), on the reference machine's
 /// floating point (see `golden/mod.rs`), except the second, a k-ω SST run: SST takes the cell mean of its ω sources next to
 /// walls since 2026-12-19, so it was taken again then (it was 15503844074848305491).
-const BEFORE: [u64; 5] = [2711830152941486357, 12260524105602420604, 9489749684806049088, 2167131811447994513, 9656374551968991348];
+///
+/// Four were taken again on 2026-12-24. The heated air channel (it was 2711830152941486357) and the
+/// flame (9656374551968991348), when the temperature and the gas shares were kept between what is
+/// round them (`ops::transport_bounded`): the flame's highest temperature went from 2533.8 to 2534.3 K.
+/// The two gas rooms (9489749684806049088 and 2167131811447994513), when the reported wall shear
+/// stress and y+ took the density of the gas at the wall: every other field was the same to the last bit.
+/// All five were taken again on 2026-12-25 (they were 13904430077441532103, 12260524105602420604,
+/// 14848340323612726532, 3453577037839020625 and 10722980573781049804). The last three, in time, when the
+/// face fluxes took in what the iterations of a step hold back, and kept what they have over the
+/// interpolated velocity for a time that goes by the flow and not by the step: in the first steps of the
+/// two gas rooms the speed along the wall moved by up to 6 % and the one across it, 0.08 m/s at most, by
+/// up to 28 %; the speeds of the flame moved by up to 9 %. In the first two every field is the same
+/// within 10⁻¹³ of itself.
+const BEFORE: [u64; 5] = [3938849603023576969, 8203115532954604383, 15007752752951659444, 631363552074649956, 2099270869205557168];
 
 /// Runs with constant properties (and the gas runs with their built-in laws) give the same
 /// results as before, bit for bit.

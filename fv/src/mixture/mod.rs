@@ -641,15 +641,8 @@ impl DriftFlux {
     /// fluxes), the slip, and the book-keeping.
     pub fn save(&self, flow: &Simple, w: &mut Writer) {
         if let Some(d) = &flow.density {
-            w.f64s("mixture.density.r", &d.cells);
-            w.f64s("mixture.density.mass_flux", &d.mass_flux);
+            d.save(w, "mixture.density");
             w.f64s("mixture.density.mass_source", &d.mass_source);
-            if let Some(o) = &d.old {
-                w.f64s("mixture.density.old", o);
-            }
-            if let Some(o) = &d.old_old {
-                w.f64s("mixture.density.old_old", o);
-            }
         }
         w.f64s("mixture.slip", &self.slip_cells.iter().flatten().copied().collect::<Vec<f64>>());
         // the step under way is finished when a checkpoint is written
@@ -663,16 +656,8 @@ impl DriftFlux {
         let (m, scalars, flux) = (&flow.m, &flow.scalars, &flow.flux);
         let Some(d) = flow.density.as_mut() else { return Ok(()) };
         d.update(m, scalars, 1.0);
-        if r.has("mixture.density.r") {
-            r.f64s_into("mixture.density.r", &mut d.cells)?;
-            r.f64s_into("mixture.density.mass_flux", &mut d.mass_flux)?;
+        if d.load(m, r, "mixture.density")? {
             r.f64s_into("mixture.density.mass_source", &mut d.mass_source)?;
-            d.old = if r.has("mixture.density.old") { Some(r.f64s("mixture.density.old")?) } else { None };
-            d.old_old = if r.has("mixture.density.old_old") { Some(r.f64s("mixture.density.old_old")?) } else { None };
-            let ni = m.n_internal();
-            let mut faces = ops::interpolate(m, &d.cells);
-            faces[ni..].copy_from_slice(&d.boundary);
-            d.faces = faces;
         } else {
             d.reset_mass_flux(flux);
         }

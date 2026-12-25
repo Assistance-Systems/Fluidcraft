@@ -593,6 +593,9 @@
 //! | tank 64 x 64, SST, 1 non-orthogonal | 274 to 221 | 17 to 18 | 325.4 to 256.3 |
 //! | tank 24 x 24 x 24, no model, no non-orthogonal | 165 to 151 | 14 to 15 | 219.0 to 202.6 |
 //!
+//! They are from before the forces on slanted faces and the friction of thick liquids went in (2026-12-25): a step has some
+//! more since.
+//!
 //! In the pattern case, by phase (dispatches, MiB): momentum assembly 57 and 259 to 57 and 248, pressure assembly 84 and 439
 //! to 49 and 301, turbulence 81 and 376 to 63 and 250, the correction 49 and 117 to 49 and 128 (the kept inverse reads
 //! more and computes less), the phase fraction 33 and 167 and the outputs 4 and 12 unchanged. The answers are the
@@ -602,9 +605,9 @@
 //! Counted and not done:
 //! - The three momentum components share their off-diagonals and, where the conditions are the same, the diagonal: about
 //!   4 % of the bytes, for an assembly that would then differ by component; not done.
-//! - The kernels of the correctors that bind many arrays (`k_tp_hbya`, `k_tp_ucorr`, `k_tp_nocorr`) are held to the 13
-//!   storage buffers a stage may bind: `k_tp_nocorr` binds 13, so fusing `k_tp_gw` into it needs a 14th, and one kernel for
-//!   the three components of `k_tp_hbya` needs more than a stage has.
+//! - The kernels of the correctors that bind many arrays (`k_tp_hbya`, `k_tp_askew`, `k_tp_ddtcorr`) are held to the 13
+//!   storage buffers a stage may bind: `k_tp_ddtcorr` binds 13, and one kernel for the three components of `k_tp_hbya`
+//!   needs more than a stage has.
 //! - The kept inverse for the phase fraction's gradient (`k_a_grad`, 3 calls, 45 MiB) was tried and left out: it needs the
 //!   boundary values in a dispatch of its own, which makes 7 dispatches a sub-step where `gpu_alpha` counts 6, for the matrix
 //!   it saves.
@@ -686,7 +689,7 @@
 //! * **The kernels** bind at most [`MAX_BOUND_ARRAYS`] (13) arrays each, the limit of storage buffers a stage may bind on every device
 //!   (the two velocities of both phases are packed in one array of six planes, the drag and virtual-mass factors in one of eight, the
 //!   operators' sources and diagonals in planes of one array each); [`widest_kernel`] reports the widest this process built (the first of the kernels
-//!   with 13 to be built: `k_eu_gas` since work package E9; `k_eu_gasadv`, `k_eu_force`, `k_eu_opcell`, `k_eu_pface`, `k_eu_pbnd` and `k_eu_ucorr` bind 13
+//!   with 13 to be built: `k_eu_gas` since work package E9; `k_eu_gasadv`, `k_eu_force`, `k_eu_opcell` and `k_eu_pface` bind 13
 //!   too, and [`kernel_bindings`] gives every kernel's number). A phase's operator is three kernels (faces, boundary faces, cells) that gather in increasing face order, so its sums are the
 //!   CPU's, operation for operation. [`FvDevice::laplacian`] makes the pressure matrix from the face coefficient without the factor
 //!   |S|²/(d·S), which it applies itself (diagonal the sum of the coefficients, off-diagonals their negatives, the CPU's convention).
@@ -942,9 +945,10 @@
 //!   solves are flagged unconverged (the worst residual 7e-3) and the step completes; a hierarchy refused at its set-up (the host's copy of
 //!   the topology is another mesh's) is refused once, the run goes on with CG and agrees to 1e-11.
 //! * **The cost of a step for the host** (design risk R2), from `gpu::stats()` on the 8 x 32 column with an outlet over 8 steps after 3 of
-//!   warming up: laminar 7.00 submissions and 7.00 read-backs per step in both precisions (724 dispatches in 64-bit numbers, 440 in 32-bit
-//!   ones), with the k-ω SST model 8.00 and 8.00 (864 and 582), at most the 8 and 9 submissions and the 784 and 924 dispatches measured in
-//!   work package E4, and one fewer of each. A step is one submission for the transport (its read-back carries the ledger) and two for each
+//!   warming up: laminar 7.00 submissions and 7.00 read-backs per step in both precisions (803 dispatches in 64-bit numbers, 525 in 32-bit
+//!   ones), with the k-ω SST model 8.00 and 8.00 (956 and 677), one submission and one read-back fewer than in work package E4. (Until
+//!   2026-12-25 it was 724, 440, 864 and 582: the pressure solves take 57 iterations a step where they took 50, and a corrector has two kernels
+//!   more. The counts in the sections below are from before.) A step is one submission for the transport (its read-back carries the ledger) and two for each
 //!   pressure solve (the set-up of the multigrid solve, which its coarsest level needs the host for, with the assembly in it, and the block of
 //!   iterations with the correction in it), 7; the turbulence's solves add one. The saving is the first block of iterations: the three
 //!   correctors of a step need different numbers of iterations (the first starts from the pressure of the step before, the others from a
@@ -1313,8 +1317,8 @@
 //!   level is held in the cell highest against gravity (`k_eu_gpin`, the host's `held`, replaces the first cell's pin), and the degassing surface's level flux has
 //!   the expansion in it, the sum of the dilatation times the cell volumes (`k_eu_wsum` and `k_red_fin` into the control block's slot 27), only where no outlet
 //!   holds the pressure, as on the host. The kernels that have the dispersed phase's density use the cell's own (plane 4 of the cells' diameters): the pair's
-//!   drag and virtual mass (`k_eu_pair`), the forces (`k_eu_force`), the elimination (`k_eu_elim`), the inner and boundary faces' fluxes (`k_eu_pface`,
-//!   `k_eu_obnd`, `k_eu_pbnd`), the velocity correction with the buoyancy `1 - rho_c / rho_d` of the cell (`k_eu_ucorr`) and the heat (`k_eu_hprep`); the diameters
+//!   drag and virtual mass (`k_eu_pair`), the forces (`k_eu_force`), the elimination with the weight of the mixture (`k_eu_elim`) and the heat
+//!   (`k_eu_hprep`); the diameters
 //!   the forces use are `d_32 (rho_d,settings / rho)^(1/3)` and the Eotvos numbers follow (`k_eu_d32`; the cube root is the exponential of a third of the
 //!   logarithm and one Newton step, 1e-16 to 2.4e-16 of the diameter from the host's `cbrt`), and the population balance's sources have the cell's volume scale
 //!   in the second plane of `k_eu_popeps`.
@@ -1323,8 +1327,8 @@
 //!   use, the two Eotvos numbers, the dispersed phase's density of the cell, the flags: the gas has started, the compressibility's pressure is valid), the faces'
 //!   accumulators of the gas mass that crossed the boundary (in, out), and the control block's slots 14, 15 (the gas mass that came in and went out in the step),
 //!   27 and 31 (the gas mass at the start). [`GpuTwoFluid::internal`] names `alpha_old`, `gst`, `gasdia` (the six planes) and `gacc`.
-//! * **The kernels bind** `k_eu_gas` 13 and `k_eu_gasadv` 13 (the widest there is, like `k_eu_force`, `k_eu_opcell`, `k_eu_pface`, `k_eu_pbnd` and `k_eu_ucorr`),
-//!   `k_eu_gasinit` 6, `k_eu_gasp` 6, `k_eu_wsum` 3, `k_eu_gpin` 2 and `k_eu_ctot` 2; of those the gas changed `k_eu_pair` 6, `k_eu_elim` 11, `k_eu_obnd` 12,
+//! * **The kernels bind** `k_eu_gas` 13 and `k_eu_gasadv` 13 (the widest there is, like `k_eu_force`, `k_eu_opcell` and `k_eu_pface`),
+//!   `k_eu_gasinit` 6, `k_eu_gasp` 6, `k_eu_wsum` 3, `k_eu_gpin` 2 and `k_eu_ctot` 2; of those the gas changed `k_eu_pair` 6, `k_eu_elim` 12, `k_eu_obnd` 12,
 //!   `k_eu_renorm` 5, `k_eu_d32` 4, `k_eu_popeps` 5 and `k_eu_hprep` 10 ([`kernel_bindings`] gives the number of every kernel built; `no_kernel_binds_more_arrays_
 //!   than_the_limit_with_the_gas` runs the heated SST column with the population balance, the closed column, the degassing surface and the 32-bit ones).
 //! * **The count for the host: the gas adds no submission and no read-back to a step**, with or without heat, SST and the classes, in both precisions

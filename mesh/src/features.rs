@@ -6,7 +6,7 @@
 //! one triangle (a hole) or three or more (parts that overlap or touch in a dirty STL) are not
 //! features: they say nothing about where the surface turns.
 
-use crate::geom::{cross, dot, norm, scale, sub};
+use crate::geom::{add, cross, dot, norm, scale, sub};
 use crate::search::{Aabb, Bvh};
 use crate::V3;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -230,9 +230,29 @@ impl FeatureLines {
         self.segs.len()
     }
 
+    /// Where the lines cross the plane through `at` with the unit normal `n` or end on it, each with
+    /// the length of the chain it belongs to. Within `tol` of the plane is on it, and a line that
+    /// lies in it crosses it nowhere.
+    pub fn across(&self, at: V3, n: V3, tol: f64) -> Vec<(V3, f64)> {
+        let height = |v: V3| Some(dot(sub(v, at), n)).filter(|h| h.abs() > tol).unwrap_or(0.0);
+        let mut out = Vec::new();
+        for (&[a, b], &chain) in self.segs.iter().zip(&self.chain) {
+            let (ha, hb) = (height(a), height(b));
+            if ha * hb <= 0.0 && ha != hb {
+                out.push((add(a, scale(sub(b, a), ha / (ha - hb))), chain));
+            }
+        }
+        out
+    }
+
     /// The point nearest to `p` of the lines that belong to a chain at least `min_chain` long, if
     /// one is within `r` of it: a short chain is a detail of the surface, not an edge to follow.
     pub fn nearest(&self, p: V3, r: f64, min_chain: f64) -> Option<V3> {
+        self.nearest_where(p, r, min_chain, |_| true)
+    }
+
+    /// The same among the places that are `wanted`.
+    pub fn nearest_where(&self, p: V3, r: f64, min_chain: f64, wanted: impl Fn(V3) -> bool) -> Option<V3> {
         let q = Aabb { lo: [p[0] - r, p[1] - r, p[2] - r], hi: [p[0] + r, p[1] + r, p[2] + r] };
         let mut best: Option<(f64, V3)> = None;
         self.bvh.query_box(&q, |i| {
@@ -241,7 +261,7 @@ impl FeatureLines {
             }
             let c = closest_on_segment(p, self.segs[i][0], self.segs[i][1]);
             let d = norm(sub(c, p));
-            if d <= r && best.is_none_or(|(bd, _)| d < bd) {
+            if d <= r && best.is_none_or(|(bd, _)| d < bd) && wanted(c) {
                 best = Some((d, c));
             }
         });

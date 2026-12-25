@@ -1854,6 +1854,7 @@ impl Studio {
                     run.status = status;
                 }
                 FromWorker::Reports(changed) => fluidcraft_api::run::take_reports(&mut run.samples, changed),
+                FromWorker::Steps { mlups, .. } => run.mlups = mlups,
                 // the time step the run picked: the physics' automatic time step shows it
                 FromWorker::TimeStep(_) => {
                     // the automatic time step follows the run: not a field's edit

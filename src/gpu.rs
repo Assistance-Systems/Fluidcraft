@@ -79,6 +79,7 @@ struct Pending {
     index: wgpu::SubmissionIndex,
     slot: usize,
     steps: usize,
+    over: usize,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     pick: Option<PendingPick>,
     /// the chunk's read-back slot also holds the residual sums
@@ -94,19 +95,21 @@ pub(crate) struct PendingPick {
 
 /// The result of one chunk of steps.
 pub struct Chunk {
-    /// Force on the measured bodies summed over the chunk (lattice units).
+    /// Force on the measured bodies summed over the last `over` steps (lattice units).
     pub force: [f64; 3],
     /// Its moment about the solver's `moment_ref`, summed the same way (force times cells).
     pub torque: [f64; 3],
     pub steps: usize,
+    /// The steps the sums are over ([`crate::sim::Chunk::over`]).
+    pub over: usize,
     /// Cells picked with [`GpuSolver::submit_picking`] and their populations at the end of the
     /// chunk (cell-major, Q per cell).
     pub picked: Option<(Vec<u32>, Vec<f32>)>,
     /// Change over the chunk's last step, when it was measured (see [`crate::sim::RESIDUAL_EVERY`]).
     pub residual: Option<Residuals>,
     /// Per named surface of the measured bodies, then one row for wall links on none: the gauge force and
-    /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]`, summed over the chunk like `force` and `torque`. Empty when the
-    /// bodies name no surfaces.
+    /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]`, summed like `force` and `torque`. Empty when the bodies name no
+    /// surfaces.
     pub surf: Vec<[f64; 6]>,
     /// What each zone does to the flow after the chunk's last step ([`Solver::zone_loads`]). Empty without zones.
     pub zones: Vec<ZoneLoad>,
@@ -206,6 +209,8 @@ pub struct GpuSolver {
     pub(crate) racc: wgpu::Buffer,
     /// steps since the last residual measurement
     pub(crate) since_res: usize,
+    /// steps the sums on the device are over, those queued included
+    over: usize,
     pub(crate) bg_main: [wgpu::BindGroup; 2],
     pub(crate) bg_pres: [wgpu::BindGroup; 2],
     pub(crate) bg_tick: wgpu::BindGroup,
@@ -539,6 +544,7 @@ impl GpuSolver {
             bg_res,
             racc,
             since_res: RESIDUAL_EVERY,
+            over: 0,
             bg_main,
             bg_pres,
             bg_tick,
@@ -602,13 +608,14 @@ impl GpuSolver {
     /// later by [`GpuSolver::collect`]; at most [`RING`] chunks are in flight, so this waits
     /// for the oldest one only when the queue is full. The GPU never idles between chunks.
     pub fn submit(&mut self, k: usize) {
-        self.submit_picking(k, None);
+        self.submit_picking(k, None, true);
     }
 
     /// As [`GpuSolver::submit`], and copy the populations of `cells` at the end of the chunk
     /// (a picture plane, say). They come back with the chunk's [`Chunk`], so pictures are as
-    /// asynchronous as the forces and show exactly the chunk's last step.
-    pub fn submit_picking(&mut self, k: usize, cells: Option<&[u32]>) {
+    /// asynchronous as the forces and show exactly the chunk's last step. The sums of a chunk that
+    /// is not `whole` go on in the next one ([`crate::sim::Sim::submit_picking`]).
+    pub fn submit_picking(&mut self, k: usize, cells: Option<&[u32]>, whole: bool) {
         if k == 0 {
             return;
         }
@@ -627,18 +634,22 @@ impl GpuSolver {
                 self.queue.submit(Some(encoder.finish()));
                 continue;
             }
-            // the chunk's force sum goes to a read-back slot; the accumulator starts again
+            // the force sum goes to a read-back slot; the accumulator starts again after a whole chunk
             let slot = self.next_slot;
             self.next_slot = (slot + 1) % RING;
             let bytes = self.n_groups as u64 * FACC as u64 * 4;
             encoder.copy_buffer_to_buffer(&self.facc, 0, &self.staging[slot], 0, bytes);
-            encoder.clear_buffer(&self.facc, 0, None);
-            self.encode_surface_copy(&mut encoder, slot);
+            if whole {
+                encoder.clear_buffer(&self.facc, 0, None);
+            }
+            self.encode_surface_copy(&mut encoder, slot, whole);
             if let Some(z) = &self.zones {
                 z.encode(&mut encoder, self.cur, slot);
             }
+            self.over += k;
+            let over = if whole { std::mem::take(&mut self.over) } else { self.over };
             self.since_res += k;
-            let residual = self.since_res >= RESIDUAL_EVERY;
+            let residual = whole && self.since_res >= RESIDUAL_EVERY;
             if residual {
                 self.since_res = 0;
                 {
@@ -666,7 +677,7 @@ impl GpuSolver {
                 });
                 PendingPick { cells, buf, mapped: rx }
             });
-            self.pending.push_back(Pending { index, slot, steps: k, mapped: rx, pick, residual });
+            self.pending.push_back(Pending { index, slot, steps: k, over, mapped: rx, pick, residual });
         }
     }
 
@@ -738,7 +749,7 @@ impl GpuSolver {
             k.buf.unmap();
             (k.cells, v)
         });
-        Chunk { force: f, torque: t, steps: p.steps, picked, residual, surf, zones }
+        Chunk { force: f, torque: t, steps: p.steps, over: p.over, picked, residual, surf, zones }
     }
 
     /// Take over what `cpu`'s zones do after their disks' loads changed ([`crate::refine::Refined::set_disk_loads`]):
@@ -749,12 +760,14 @@ impl GpuSolver {
         }
     }
 
-    /// At the end of a chunk: copy the per-link sums to the read-back buffer of the chunk's `slot` and start
-    /// them again, as the force sums are. Nothing without named surfaces.
-    pub(crate) fn encode_surface_copy(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+    /// At the end of a chunk: copy the per-link sums to the read-back buffer of the chunk's `slot` and,
+    /// after a `whole` one, start them again, as the force sums are. Nothing without named surfaces.
+    pub(crate) fn encode_surface_copy(&self, encoder: &mut wgpu::CommandEncoder, slot: usize, whole: bool) {
         if let Some(s) = &self.surf {
             encoder.copy_buffer_to_buffer(&s.lacc, 0, &s.staging[slot], 0, 8 * s.n as u64);
-            encoder.clear_buffer(&s.lacc, 0, None);
+            if whole {
+                encoder.clear_buffer(&s.lacc, 0, None);
+            }
         }
     }
 

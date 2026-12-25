@@ -47,6 +47,7 @@ use crate::ops::{self, Convection};
 use crate::simple::Simple;
 use crate::sources::{MomentumSource, SourceContext};
 use crate::{FvMesh, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::periodic::{FlowDrive, PeriodicTransform};
 use fluidcraft_case::setup::Region;
 use fluidcraft_case::solver::SolverError;
@@ -239,7 +240,14 @@ pub fn turn_explicit(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatr
     let vel = |c: usize| [u[0].cells[c], u[1].cells[c], u[2].cells[c]];
     // the velocity gradient of a cell, one row per component, and as convection limits it
     let tensor = |c: usize| [0, 1, 2].map(|j| gradient_at(m, u, j, c));
-    let limited = |c: usize, g: [V3; 3]| if limit || m.poor { [0, 1, 2].map(|j| grad::barth_jespersen_at(m, &u[j], g[j], c)) } else { g };
+    let over = m.overreaching().filter(|_| grad::extrapolates(scheme));
+    let limited = |c: usize, g: [V3; 3]| {
+        if limit || m.poor || over.is_some_and(|o| o[c]) {
+            [0, 1, 2].map(|j| grad::barth_jespersen_at(m, &u[j], g[j], c))
+        } else {
+            g
+        }
+    };
     let times = |g: &[V3; 3], x: V3| [dot(g[0], x), dot(g[1], x), dot(g[2], x)];
     for cf in c.faces() {
         let f = cf.face;
@@ -447,7 +455,7 @@ impl FlowDriver {
                     continue;
                 }
                 let s = sf[f];
-                let ds = dot(m.delta[f], s);
+                let ds = crate::ops::diffusion_ds(m.delta[f], s);
                 let diff = if ds > 0.0 { ctx.nu * dot(s, s) / ds } else { 0.0 };
                 // the flux out of c
                 let out = if own[f] == c { ctx.flux[f] } else { -ctx.flux[f] };
@@ -512,6 +520,26 @@ impl MomentumSource for FlowDriver {
     fn prepare(&mut self, ctx: &SourceContext) {
         let r = self.estimate_response(ctx);
         self.update(ctx.flux, r, self.relax);
+    }
+
+    fn save(&self, w: &mut Writer, key: &str) {
+        w.f64(&format!("{key}.gradient"), self.gradient);
+        if let Some(u) = self.previous {
+            w.f64(&format!("{key}.bulk_velocity"), u);
+        }
+    }
+
+    fn load(&mut self, r: &Reader, key: &str) -> Result<(), CheckpointError> {
+        let (gradient, velocity) = (format!("{key}.gradient"), format!("{key}.bulk_velocity"));
+        // (a gradient you set is the case's)
+        if self.target_velocity().is_some() && r.has(&gradient) {
+            self.gradient = r.f64(&gradient)?;
+            if r.has(&velocity) {
+                self.bulk_velocity = r.f64(&velocity)?;
+                self.previous = Some(self.bulk_velocity);
+            }
+        }
+        Ok(())
     }
 
     fn add(&self, _ctx: &SourceContext, i: usize, su: &mut [f64], _sp: &mut [f64]) {

@@ -353,6 +353,17 @@ impl Des {
         d
     }
 
+    /// What the next iteration goes on from, for [`super::RansModel::state`]: the momentum's convection takes the blend
+    /// of the last update.
+    pub fn state(&self) -> Vec<(&'static str, &[f64])> {
+        vec![("des_blend", &self.blend), ("des_shielding", &self.shielding), ("des_les_region", &self.les_region)]
+    }
+
+    /// The values of [`Des::state`], for a restart to restore.
+    pub fn state_mut(&mut self) -> Vec<(&'static str, &mut Vec<f64>)> {
+        vec![("des_blend", &mut self.blend), ("des_shielding", &mut self.shielding), ("des_les_region", &mut self.les_region)]
+    }
+
     /// Fields for scenes: the shielding (not for plain DES), the LES region and the blending.
     pub fn output_fields(&self) -> Vec<(&'static str, &'static str, std::borrow::Cow<'_, [f64]>)> {
         use std::borrow::Cow::Borrowed;

@@ -138,6 +138,9 @@ pub struct GpuGeom {
     pub unfolded: Option<GpuList>,
     /// The faces beside the cells of those stacks: their numbers.
     pub beside_crushed: Option<GpuList>,
+    /// 1 in the cells that overreach, else 0 (`n_cells`; [`FvMesh::overreaching`]); `None` on a mesh without
+    /// any, and on a poor one, where the gradient of the convection is limited in all cells.
+    pub overreaching: Option<wgpu::Buffer>,
     /// Name and kind of every patch (the order of the boundary-condition tables).
     pub patches: Vec<(String, PatchKind)>,
     /// Cell volumes (`n_cells`).
@@ -209,6 +212,8 @@ impl GpuGeom {
         } else {
             None
         };
+        let marks = |over: &[bool]| over.iter().map(|&o| f64::from(u8::from(o))).collect::<Vec<f64>>();
+        let overreaching = m.overreaching().filter(|_| !m.poor).map(|over| up("overreaching-cells", &marks(over)));
         let patches = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect::<Vec<_>>();
         let empty: Vec<bool> = patches.iter().map(|(_, kind)| *kind == PatchKind::Empty).collect();
         let unfolded: Vec<(usize, Vec<f64>)> = crate::grad::unfolded_cells(m, &empty).into_iter().map(|(c, v)| (c, v.concat())).collect();
@@ -225,6 +230,7 @@ impl GpuGeom {
             lopsided: !m.lopsided.is_empty(),
             unfolded: GpuList::upload(ctx, prec, "unfolded-cells", &unfolded),
             beside_crushed: GpuList::upload(ctx, prec, "faces-beside-crushed-cells", &beside),
+            overreaching,
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),
             cc: up("cell-centres", &planes(m.mesh.cell_centres())),
@@ -247,7 +253,8 @@ impl GpuGeom {
     /// Bytes of device memory the geometry takes.
     pub fn bytes(&self) -> usize {
         let rs = self.prec.bytes();
-        rs * (self.n_cells * 4 + self.n_faces * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal) + 4 * (self.n_faces - self.n_internal)
+        rs * (self.n_cells * (4 + self.overreaching.is_some() as usize) + self.n_faces * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal)
+            + 4 * (self.n_faces - self.n_internal)
     }
 }
 
