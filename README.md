@@ -79,17 +79,26 @@ several GPUs in one machine, and clusters. See [ROADMAP.md](ROADMAP.md).
 
 ## What's new in 0.13.0
 
-* **Available in Studio.** Switch between Model, Inspect and Focus. Open a mesh scene,
-  choose **Colour by → Volume change → Histogram and worst volume pair** and inspect
-  the two cells in 3D. The mesh report shows the spacing above the last prism layer.
-* **Experimental, off by default.** For a trimmed automated mesh, enable **Adaptive mesh
-  quality** and regenerate a copy of your case. Compare convergence, wall coverage and
-  drag or pressure drop with the original. [See the measured trade-offs](docs/adaptive-mesh-quality.md).
-* **Outside the standard workflow.** Core balancing and subdivision require explicit Rust
-  calls. Solver-guided prism changes and automatic pressure damping remain on a separate
-  research branch and are excluded from 0.13.0.
+* **Compressible air.** Set the physics' **Density** to *Ideal gas* and the finite-volume solver
+  runs air from Mach 0 to about 0.8, laminar or with k-ω SST
+  ([how it works](docs/models/compressible-pressure-based.md)). The density-based solver, for
+  shocks, now [runs k-ω SST](docs/models/compressible-sst.md) too.
+* **More on the GPU.** Compressible flow, Spalart–Allmaras, realizable k-ε and free-surface runs
+  with a fixed body can now use the graphics card. The output names the device and says why a
+  case stays on the CPU.
+* **Sturdier runs.** Cars, wings and buildings could diverge on the default automated mesh, the
+  turbulence equations could stop being solved without a warning, and the drag of a part on rough
+  ground could come out far too high. These are corrected, apart from the known issues in the
+  [release notes](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0).
+  **If you come from 0.12.0 or earlier, run finite-volume cases on automated meshes again.**
+* **Inspect the mesh in 3D.** Switch between **Model**, **Inspect** and **Focus**. In a mesh scene,
+  choose **Colour by → Volume change → Histogram and worst volume pair**, then **Inspect pair in 3D**.
+* **Windows installer.** It installs for your user only, without administrator rights. Studio says
+  when a newer version is out, and **Settings → Appearance → Updates** switches that off.
+* **Experimental, off by default:** [adaptive mesh quality](docs/adaptive-mesh-quality.md) for
+  trimmed automated meshes. Compare with the original mesh before you rely on it.
 
-See the [changelog](CHANGELOG.md) for CPU improvements, GPU support and the Windows installer.
+The [changelog](CHANGELOG.md) has the rest.
 
 ## Status
 
@@ -116,11 +125,15 @@ and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much.
 Boltzmann solver and the pressure-based finite-volume solver with a constant density are
 incompressible: above about Mach 0.3 (100 m/s in air) their results leave out density changes
 and, from about Mach 0.7, shock waves, and the advisor warns. The pressure-based solver can let
-air compress (an ideal gas, with heat, up to about Mach 0.8, laminar or k-ω SST; not validated
-yet). For supersonic flow, the density-based solver treats air as an ideal gas
+air compress (an ideal gas, with heat, up to about Mach 0.8, laminar or k-ω SST; partly
+validated). For supersonic flow, the density-based solver treats air as an ideal gas
 and captures shock waves. It runs steady or in time, and is inviscid, laminar or turbulent: laminar runs give friction
 and wall heat flux, and k-ω SST (wall-resolved, the first cell at y+ of about 1, no wall functions) gives turbulent
-boundary layers. The turbulent supersonic cases are not validated yet.
+boundary layers. Turbulent supersonic flat plates at Mach 2 and 5 (NASA TMR) are validated; other
+turbulent supersonic flow is not. In 0.13.0, a turbulence model gives wrong heat and friction at
+walls much hotter or colder than an ideal gas, or than a fluid whose viscosity follows the
+temperature (see the
+[known issues](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0)).
 
 **Not for safety-critical work.** Do not base safety, design-approval or certification decisions
 on FluidCraft results. The free-fall drop is not validated, so take its slamming pressures as a
