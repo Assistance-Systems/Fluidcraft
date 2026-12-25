@@ -923,11 +923,51 @@ pub struct RunFacts {
     pub courant: Option<crate::CourantRunFacts>,
 }
 
-/// How many iterations the answer of a steady run that was cut short has to stand still for, as the
-/// stopping criterion on it would have asked. In a run so short that its last fifth is less, a value
-/// can move by under 1 % there and be far from where it ends: the drag of a wing section stopped
-/// after 60 iterations is 28 % off.
+/// How many iterations the answer of a steady run has to stand still for, as the stopping criterion
+/// that FluidCraft puts on it asks.
 pub const STANDS_STILL: usize = 100;
+
+/// How a run came to its end, which decides the stretch that says whether its values have settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// A run in time, however it ended: its last fifth.
+    InTime,
+    /// A steady run that you ended, or its number of iterations, or the clock: its last fifth, but at
+    /// least [`STANDS_STILL`] iterations, or the second half of a run of fewer than twice that (how it
+    /// starts says nothing about how it ends). In a short run a value can move by under 1 % in the last
+    /// fifth and be far from where it ends: the drag of a wing section stopped after 60 iterations is
+    /// 28 % off.
+    Cut,
+    /// A steady run that a criterion on its solution ended: its last [`STANDS_STILL`] iterations, or
+    /// its last fifth where that is less. It ended as soon as the answer had stood still for that long,
+    /// so the last fifth of a long run has the end of its way there too, and would never let it have
+    /// settled. A value that has only slowed down is still judged over the last fifth: one that would
+    /// move by more than 1 % through another fifth of the run, at the pace it has.
+    AtRest,
+}
+
+/// What `n` values of a run that `ended` so say of whether they have settled, `over` being what they
+/// do over the last so many of them. None with fewer than 10 of them in the last fifth.
+fn judged(n: usize, ended: Ended, over: impl Fn(usize) -> Option<Settling>) -> Option<Settling> {
+    let fifth = n / 5;
+    if fifth < 10 {
+        return None;
+    }
+    let last = |n: usize| over(n).map(|s| Settling { over: (n != fifth).then_some(n), ..s });
+    match ended {
+        Ended::Cut => last(fifth.max(STANDS_STILL.min(n / 2))),
+        Ended::AtRest if fifth > STANDS_STILL => {
+            let rest = last(STANDS_STILL)?;
+            let through_a_fifth = rest.drift * fifth as f64 / STANDS_STILL as f64;
+            if through_a_fifth <= 0.01 {
+                Some(rest)
+            } else {
+                last(fifth)
+            }
+        }
+        Ended::InTime | Ended::AtRest => last(fifth),
+    }
+}
 
 /// How much a report still moves at the end of a run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -960,8 +1000,8 @@ pub struct Settling {
     /// report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<f64>,
-    /// How many of the last iterations it is judged over, where that is more than the last fifth
-    /// of the run: in one that was cut short ([`STANDS_STILL`]).
+    /// How many of the last iterations it is judged over, where that is not the last fifth of the
+    /// run ([`Ended`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over: Option<usize>,
 }
@@ -1045,13 +1085,10 @@ impl Settling {
         }
     }
 
-    /// How a report's values `(time or step, value)` settle over the last fifth of the run. In a
-    /// steady run that was `cut` short, by you or by its limit, that is at least the last
-    /// [`STANDS_STILL`] iterations, or the second half of the run when it has fewer than twice that
-    /// (how it starts says nothing about how it ends). None with fewer than 10 values in the last
-    /// fifth or a zero mean.
-    pub fn of(report: &str, values: &[(f64, f64)], cut: bool) -> Option<Settling> {
-        Settling::of_scaled(report, values, cut, None)
+    /// How a report's values `(time or step, value)` settle at the end of a run that `ended` so. None
+    /// with fewer than 10 values in the last fifth or a zero mean.
+    pub fn of(report: &str, values: &[(f64, f64)], ended: Ended) -> Option<Settling> {
+        Settling::of_scaled(report, values, ended, None)
     }
 
     /// [`Settling::of`] for a force or moment, given the case's largest load of its kind (the
@@ -1059,14 +1096,13 @@ impl Settling {
     /// [`ABOUT_ZERO_SHARE`] of that load is about zero (the lift of a symmetric body: noise
     /// around nothing, which never settles against its own mean), so its spread and drift are
     /// taken against the load.
-    pub fn of_scaled(report: &str, values: &[(f64, f64)], cut: bool, load: Option<(&str, f64)>) -> Option<Settling> {
-        let n = values.len();
-        let fifth = n / 5;
-        if fifth < 10 {
-            return None;
-        }
-        let last = if cut { fifth.max(STANDS_STILL.min(n / 2)) } else { fifth };
-        let w = &values[n - last..];
+    pub fn of_scaled(report: &str, values: &[(f64, f64)], ended: Ended, load: Option<(&str, f64)>) -> Option<Settling> {
+        judged(values.len(), ended, |last| Settling::over_last(last, report, values, load))
+    }
+
+    /// What `values` do over the `last` of them.
+    fn over_last(last: usize, report: &str, values: &[(f64, f64)], load: Option<(&str, f64)>) -> Option<Settling> {
+        let w = &values[values.len() - last..];
         let m = w.len() as f64;
         let mean = w.iter().map(|v| v.1).sum::<f64>() / m;
         if mean.abs() < 1e-30 {
@@ -1088,17 +1124,19 @@ impl Settling {
             scale: load.map(|(r, l)| (r.to_string(), l)),
             of_largest: None,
             change: None,
-            over: (last > fifth).then_some(last),
+            over: None,
         })
     }
 
     /// [`Settling::of`] for a temperature (K) in a flow that starts at `start`: its spread and drift
     /// are relative to how far it has gone from there ([`temperature_change`]).
-    pub fn of_temperature(report: &str, values: &[(f64, f64)], cut: bool, start: f64) -> Option<Settling> {
-        let s = Settling::of(report, values, cut)?;
-        let change = temperature_change(s.mean, start);
-        let by = s.mean.abs() / change;
-        Some(Settling { spread: s.spread * by, drift: s.drift * by, change: Some(change), ..s })
+    pub fn of_temperature(report: &str, values: &[(f64, f64)], ended: Ended, start: f64) -> Option<Settling> {
+        judged(values.len(), ended, |last| {
+            let s = Settling::over_last(last, report, values, None)?;
+            let change = temperature_change(s.mean, start);
+            let by = s.mean.abs() / change;
+            Some(Settling { spread: s.spread * by, drift: s.drift * by, change: Some(change), ..s })
+        })
     }
 
     /// A movement of `share` (its spread or drift) in words: "3.6 %", for a temperature "0.93 K".

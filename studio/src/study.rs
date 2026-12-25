@@ -833,11 +833,11 @@ fn goals(p: &StudyProgress, outcomes: &[Outcome]) -> Vec<String> {
 }
 
 /// What the study gave, in a line: "Drag coefficient. Lowest 0.312: Inlet speed 8 m/s. Highest …", and whether some of
-/// it is not final. None without two values to compare.
+/// it is not final. (Another value that still changed has its star in the table.) None without two values to compare.
 pub fn found(p: &StudyProgress) -> Option<String> {
     let goal = goals(p, &p.outcomes).into_iter().next()?;
     let both = lowest_and_highest(p, &p.outcomes, &goal)?;
-    let not_final = match p.outcomes.iter().filter(|o| !o.still_changing.is_empty()).count() {
+    let not_final = match p.outcomes.iter().filter(|o| o.still_changing.contains(&goal)).count() {
         0 => String::new(),
         1 => " One run had not settled when it ended.".into(),
         n => format!(" {n} runs had not settled when they ended."),
@@ -1108,6 +1108,25 @@ mod tests {
                 assert_eq!((plan["count"].as_u64(), same), (Some(27), vec![13]), "{preset}: the middle of each");
             });
         }
+    }
+
+    #[test]
+    fn what_a_study_found_is_told_with_the_runs_whose_answer_is_not_final() {
+        let run = |id: &str, drag: f64, still_changing: &[&str]| Outcome {
+            id: id.into(),
+            goals: [("Drag force".to_string(), drag), ("Strongest suction".to_string(), -110.9)].into(),
+            still_changing: still_changing.iter().map(|g| g.to_string()).collect(),
+            ..Default::default()
+        };
+        let study = |still_changing: &[&str]| StudyProgress {
+            outcomes: vec![run("V01", 1695.0, still_changing), run("V02", 3386.0, &["Strongest suction"])],
+            first: vec!["Drag force".into()],
+            ..Default::default()
+        };
+        // the suction at one corner still moves, the drag that it tells of does not
+        let settled = found(&study(&[])).unwrap();
+        assert!(settled.starts_with("Drag force. Lowest 1695") && !settled.contains("settled"), "{settled}");
+        assert!(found(&study(&["Drag force"])).unwrap().ends_with(" One run had not settled when it ended."));
     }
 
     #[test]

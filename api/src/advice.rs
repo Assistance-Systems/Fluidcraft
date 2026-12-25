@@ -1164,7 +1164,8 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             _ => None,
         }
     };
-    let reports = s.case_of_run().reports_with_parameters();
+    let case = s.case_of_run();
+    let reports = case.reports_with_parameters();
     let draft = fluidcraft::preflight::level_of(&s.case) == Some(fluidcraft::preflight::Level::Draft);
     let run_kind = crate::report_table::kind_of(&r.spec);
     let start_up = if run_kind == RunKind::Steady { START_UP.0 } else { START_UP.1 };
@@ -1202,7 +1203,8 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             Some(ctx) => {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
-                settling::settling(&reports.0, &values, End::of(run_kind, &s.case.stopping, p.reason.as_deref()).cut, ctx.start)
+                let ended = End::of(run_kind, &s.case.stopping, p.reason.as_deref()).ended;
+                settling::of_its_own(&case, settling::settling(&reports.0, &values, ended, ctx.start))
             }
             None => vec![],
         };
@@ -1566,12 +1568,16 @@ impl Session {
 
     /// What the checks go by of the stored run whose answer a case opened again shows, as long as
     /// nothing but when the run stops was changed since. (A run that went on after it had ended and
-    /// was cut short has those of its first end.)
+    /// was cut short has those of its first end.) Whether its answer has settled is judged again, from
+    /// the values it stored: so the advice says the same as the values beside it, whatever version of
+    /// the program the run was made with.
     fn stored_run_facts(&self) -> Option<RunFacts> {
         let kept = || {
             let run = crate::runs::shown(self).filter(|r| r.manifest.finished_ms.is_some() && r.checks_hold(self))?;
             let t = std::fs::read_to_string(run.folder.join(FACTS)).ok()?;
-            serde_json::from_str(&t).ok().filter(|f: &RunFacts| !f.stopped_early)
+            let f: RunFacts = serde_json::from_str(&t).ok()?;
+            let settled = settling::of_its_own(&run.case, run.rows.iter().filter_map(|r| r.settling.clone()).collect());
+            (!f.stopped_early).then_some(RunFacts { settled, ..f })
         };
         self.facts_once(self.shown_key().filter(|_| self.reads_stored_run())?, kept)
     }

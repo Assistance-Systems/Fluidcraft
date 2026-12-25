@@ -122,12 +122,12 @@ memory, so the next run of the same mesh starts at once.
 
 **The answer** is there when the run ends: the drag coefficient and the drag force, and whether
 to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth of the run"). A run
-that you stop early has to have stood still for its last 100 iterations to be called that. For a
-part that makes heat, ask for how hot it gets: right-click it under *Solids* and pick **Report its
-highest temperature**. That comes first then, with how far it is over the flow that comes in and what
-that makes for each watt, as a heat sink's data sheet gives it, and the run goes on until it has
-settled. Each report also has its latest value after its name in
-the tree. Click the numbers for the **Report values** table, whose *At the end of the run* column
+that you stop early has to have stood still for its last 100 iterations to be called that, and so has
+a long one that ended by itself. For a part that makes heat, ask for how hot it gets: right-click it
+under *Solids* and pick **Report its highest temperature**. That comes first then, with how far it is
+over the flow that comes in and what that makes for each watt, as a heat sink's data sheet gives it,
+and the run goes on until it has settled. Each report also has its latest value after its name in the
+tree. Click the numbers for the **Report values** table, whose *At the end of the run* column
 says the same for every report. When the forces still changed at the end, the box says to run longer,
 with a button that goes on from there (**Run 200 more iterations**). After a Draft, **Run at Standard**
 runs the same case with cells half the size, and says what that costs. When a run fails, the box says

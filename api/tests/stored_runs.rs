@@ -230,7 +230,8 @@ fn the_report_has_a_run_section_with_the_mesh_numerics_timing_ending_and_residua
 #[test]
 fn a_case_opened_again_is_judged_by_its_newest_run() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-stored-checks-{}", std::process::id()));
-    let mut s = steady_ball(&dir, 30);
+    let mut s = steady_ball(&dir, 60);
+    execute(&mut s, "report.add", json!({"report": {"name": "Speed ahead", "type": "probe", "at": [-1.0, 0.0, 0.0], "quantity": "velocity_x"}})).unwrap();
     execute(&mut s, "run.start", json!({})).unwrap();
     execute(&mut s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap();
     let path = dir.join("case.fluidcraft.toml");
@@ -250,14 +251,23 @@ fn a_case_opened_again_is_judged_by_its_newest_run() {
     let again = judged(&mut t);
     assert_eq!((&again["verdict"], &again["run_checked"]), (&live["verdict"], &json!(true)), "{again}");
     let kept = t.advice_facts().run.unwrap();
-    assert_eq!((kept.finished, kept.steady, kept.steps, kept.settled.len()), (true, ran.steady, 30, ran.settled.len()));
+    assert_eq!((kept.finished, kept.steady, kept.steps), (true, ran.steady, 60));
+    assert!(!ran.settled.is_empty() && kept.settled == ran.settled, "{:?} {:?}", kept.settled, ran.settled);
     assert!(ran.residual_drop.is_some() && kept.residual_drop.map(|d| d.0) == ran.residual_drop.map(|d| d.0));
+
+    // whether its answer has settled is judged again from the values it stored, as the table of values
+    // does, also where another version of the program found something else
+    let checks = dir.join("out/runs/001/checks.json");
+    let mut other: Value = serde_json::from_str(&std::fs::read_to_string(&checks).unwrap()).unwrap();
+    other["settled"] = json!([{"report": "Drag force: Part/Wheel", "mean": 38.0, "spread": 0.06, "drift": 0.01}]);
+    std::fs::write(&checks, other.to_string()).unwrap();
+    assert_eq!(open().advice_facts().run.unwrap().settled, ran.settled);
 
     // with another speed it is a case that has not run; with other criteria, one that may go on
     execute(&mut t, "case.set", json!({"speed": 2.0})).unwrap();
     assert_eq!((t.advice_facts().run, judged(&mut t)["run_checked"].clone()), (None, json!(false)));
     execute(&mut t, "case.undo", json!({})).unwrap();
-    execute(&mut t, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 60}})).unwrap();
+    execute(&mut t, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 90}})).unwrap();
     assert!(t.advice_facts().run.is_some());
 
     // one that went on and was cut short
@@ -271,7 +281,7 @@ fn a_case_opened_again_is_judged_by_its_newest_run() {
     assert!(open().advice_facts().run.is_some());
 
     // a run made before the checks were kept
-    std::fs::remove_file(dir.join("out/runs/001/checks.json")).unwrap();
+    std::fs::remove_file(checks).unwrap();
     assert_eq!(open().advice_facts().run, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
