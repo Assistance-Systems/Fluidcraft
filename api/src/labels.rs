@@ -134,7 +134,7 @@ fn patch_label(p: &Value) -> Option<String> {
         Value::Number(n) => num(n.as_f64()?),
         Value::String(t) => t.clone(),
         Value::Bool(b) => (if *b { "on" } else { "off" }).into(),
-        Value::Null => return Some(format!("clear {field} of {what}")),
+        Value::Null => return Some(format!("set {field} of {what} back to its default")),
         _ => return Some(format!("change {field} of {what}")),
     };
     Some(format!("set {field} of {what} to {shown}"))
