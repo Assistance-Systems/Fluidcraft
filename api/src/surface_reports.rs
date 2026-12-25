@@ -119,26 +119,27 @@ impl Slot {
     pub fn held(self, s: &Sample) -> Option<f64> {
         let at = |v: &[(u64, f64)]| v.iter().find(|(k, _)| *k == self.key()).map(|(_, v)| *v);
         match self {
-            Slot::Probe(_) => at(&s.probes),
-            Slot::Load(_) => at(&s.loads),
+            Slot::Probe(_) => at(&s.probes).or_else(|| at(&s.surface_stats)),
+            Slot::Load(_) => at(&s.loads).or_else(|| at(&s.surface_stats)),
             Slot::Recorded(_) => at(&s.surface_stats),
         }
     }
 
-    /// Give `s` the value `v` there, unless it has one.
+    /// Give `s` the value `v` there, unless it has one. The slots of a stored run are those of the
+    /// reports it started with: a probe or a load that came later and finds none free goes with the
+    /// recorded values.
     fn put(self, s: &mut Sample, v: f64) {
         if self.held(s).is_some_and(f64::is_finite) {
             return;
         }
-        let free = |all: &mut [(u64, f64)]| {
-            if let Some(slot) = all.iter_mut().find(|(k, _)| [self.key(), 0].contains(k)) {
-                *slot = (self.key(), v);
-            }
+        let slots: &mut [(u64, f64)] = match self {
+            Slot::Probe(_) => &mut s.probes,
+            Slot::Load(_) => &mut s.loads,
+            Slot::Recorded(_) => &mut [],
         };
-        match self {
-            Slot::Probe(_) => free(&mut s.probes),
-            Slot::Load(_) => free(&mut s.loads),
-            Slot::Recorded(k) => s.surface_stats.push((k, v)),
+        match slots.iter_mut().find(|(k, _)| [self.key(), 0].contains(k)) {
+            Some(slot) => *slot = (self.key(), v),
+            None => s.surface_stats.push((self.key(), v)),
         }
     }
 }
