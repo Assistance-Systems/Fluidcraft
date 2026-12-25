@@ -71,6 +71,40 @@ fn lifeboat_template_sea_starts_calm() {
     assert!(!run.name().contains("SST"), "{}", run.name());
 }
 
+/// The boat falls towards calm water and takes the whole sea region along with it (the automatic
+/// choice). The sea has to stand still until the hull reaches it. The sea floor went with the boat
+/// and drew the sea down at the boat's speed, so the hull met water that already ran away from it,
+/// and the loads came out four to nine times too small in the impact and three times too high after it.
+#[test]
+fn the_sea_stands_still_while_the_boat_falls_towards_it() {
+    use fluidcraft_case::motion::RigidBodyState;
+    let setup = template();
+    let (mut run, names) = free_surface_run(&setup, "Sea", sea_box([20, 20, 16])).unwrap();
+    let (dt, velocity, start) = (0.01, [5.0, 0.0, -6.0], setup.bodies.get(0).unwrap().cg);
+    let (mut fastest, mut deepest) = (0.0f64, 0.0f64);
+    for k in 1..=20 {
+        run.begin_step(dt).unwrap();
+        let t = k as f64 * dt;
+        let boat = RigidBodyState { pos: [0, 1, 2].map(|i| start[i] + velocity[i] * t), vel: velocity, ..Default::default() };
+        for _ in 0..2 {
+            run.outer_iter(&[boat]).unwrap();
+        }
+        run.end_step().unwrap();
+        let s = &run.solver;
+        for c in (0..s.m.n_cells()).filter(|&c| s.alpha.cells[c] > 0.5) {
+            fastest = fastest.max((0..3).map(|i| s.u[i].cells[c].powi(2)).sum::<f64>().sqrt());
+        }
+        deepest = s.m.mesh.points().iter().map(|p| p[2]).fold(f64::INFINITY, f64::min);
+    }
+    println!("boat falling at 6 m/s for 0.2 s: the mesh's floor went from -8 to {deepest:.2} m, the water moves at {fastest:.2e} m/s at most");
+    assert!((deepest + 9.2).abs() < 1e-9, "the mesh goes with the boat: {deepest}");
+    // (11 m/s with a floor that goes with the boat; the little that is left comes from the air, whose open top does)
+    assert!(fastest < 0.05, "the falling boat moves the sea at {fastest} m/s before it is there");
+    // the preflight has nothing to say about the floor: no wave leaves there
+    let issues = check(&run, &names);
+    assert!(issues.iter().all(|i| !i.node.0.contains("Sea floor") && !i.node.0.contains("domain/z-")), "{issues:?}");
+}
+
 #[test]
 fn preflight_fixes_point_at_the_case() {
     // Template damping (one 9.8 m wavelength) on 2 m cells: about 5 cells, too short.

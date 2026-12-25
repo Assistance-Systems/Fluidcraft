@@ -1182,13 +1182,13 @@ impl TwoPhase {
         self.update_boundaries();
     }
 
-    /// Which walls go with the mesh when it moves ([`TwoPhase::move_mesh`]): those of `patches` (all when
-    /// empty, as before any call). The others stay where they are in the room, like the sea floor under a boat
+    /// Which walls go with the mesh when it moves ([`TwoPhase::move_mesh`]): those of `patches`, and all of
+    /// them before the first call. The others stay where they are in the room, like the sea floor under a boat
     /// that the whole mesh goes with: they keep their own speed, nothing passes them, and the mesh slides
     /// past the water beside them. A floor that went with the boat would draw the whole sea down after it.
     pub fn set_moving_walls(&mut self, patches: &[String]) {
         let of_wall = |k: usize| self.walls.contains(&k) || self.slips.iter().any(|(s, _)| *s == k);
-        self.stays = self.m.mesh.patches().iter().enumerate().map(|(k, p)| !patches.is_empty() && of_wall(k) && !patches.contains(&p.name)).collect();
+        self.stays = self.m.mesh.patches().iter().enumerate().map(|(k, p)| of_wall(k) && !patches.contains(&p.name)).collect();
     }
 
     /// The speed of the walls at the end of the step that follows, after [`TwoPhase::move_mesh`]: `speed` of
