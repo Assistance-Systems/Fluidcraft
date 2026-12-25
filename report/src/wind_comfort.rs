@@ -652,7 +652,7 @@ fn hatch_key(i: usize) -> String {
 }
 
 /// How often it blows so hard in a danger, and not so often as in the next.
-fn danger_limit(lang: Lang, dangers: &[WindDanger], i: usize) -> String {
+pub fn danger_limit(lang: Lang, dangers: &[WindDanger], i: usize) -> String {
     let d = &dangers[i];
     match dangers.get(i + 1).filter(|n| n.speed == d.speed) {
         Some(n) => match lang {

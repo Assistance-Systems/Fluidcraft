@@ -108,6 +108,7 @@ mod tests {
         ("pinned: stays on top", "the top of a list"),
         ("stays on top", "the top of a list"),
         ("above the water", "the height above calm water, a measured depth"),
+        ("above the ground", "the height over the land the wind is measured at"),
         ("below the water", "a depth below calm water"),
         ("below the horizon", "a sun elevation"),
         ("far below it", "a depth below calm water"),

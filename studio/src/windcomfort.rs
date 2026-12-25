@@ -14,7 +14,7 @@ use fluidcraft_api::wind_comfort::{outlook, shares, time_left, Known, Outlook, S
 use fluidcraft_api::Session;
 use fluidcraft_case::wind::Land;
 use fluidcraft_case::wind_comfort::{PointWind, WindComfort, WindStandard};
-use fluidcraft_report::wind_comfort::{bearing, limit, small_share, CLASS_COLOURS, RISK_COLOUR};
+use fluidcraft_report::wind_comfort::{bearing, danger_limit, limit, small_share, CLASS_COLOURS, RISK_COLOUR};
 use fluidcraft_report::Lang;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -345,9 +345,9 @@ impl WindComfortWindow {
             } else if left == 0 {
                 "Every direction has been run for the case as it stands"
             } else {
-                "The case cannot run as it stands: see above"
+                "The case cannot run as it stands, for the reasons given"
             };
-            let name = if left == 0 || self.plan().is_some_and(|k| k.missing().len() == k.measured.len()) { "Run the directions".to_string() } else { format!("Run the {left} left") };
+            let name = if left == 0 || self.plan().is_some_and(|k| k.missing().len() == k.measured.len()) { "Run the directions".to_string() } else { format!("Run the remaining {}", left) };
             if ui.add_enabled(ready && left > 0 && !running && !s.running(), egui::Button::new(name)).on_disabled_hover_text(why).clicked() {
                 run(asked, "wind_comfort.start", json!({}));
             }
@@ -542,7 +542,7 @@ fn map(ui: &mut egui::Ui, k: &Known, g: &Ground, picture: &TextureHandle) {
 fn say(ui: &mut egui::Ui, standard: WindStandard, p: &PointWind) {
     let c = &standard.classes()[p.class];
     ui.strong(format!("{}: {}", c.name, c.good_for));
-    ui.label(format!("Above {} m/s {} % of the time", standard.classes()[0].speed, small_share(p.percent)));
+    ui.label(format!("More than {} m/s {} % of the time", standard.classes()[0].speed, small_share(p.percent)));
     ui.label(format!("Passes {:.1} m/s 5 % of the time, {:.1} m/s in the mean", p.strong, p.mean));
     if let Some(d) = p.danger {
         ui.colored_label(error_text(ui), standard.dangers()[d].what);
@@ -568,11 +568,11 @@ fn key(ui: &mut egui::Ui, g: &Ground) {
             ui.add(egui::Label::new(c.good_for).wrap()).on_hover_text(limit(Lang::En, s.classes(), i));
             ui.end_row();
         }
-        for (d, v) in s.dangers().iter().zip(&g.shares.dangers) {
+        for (i, (d, v)) in s.dangers().iter().zip(&g.shares.dangers).enumerate() {
             swatch(ui, colour(RISK_COLOUR));
             ui.label("");
             ui.label(format!("{} %", small_share(100.0 * v)));
-            ui.add(egui::Label::new(d.what).wrap()).on_hover_text(format!("above {} m/s {} % of the time or more", d.speed, 100.0 * d.share));
+            ui.add(egui::Label::new(d.what).wrap()).on_hover_text(danger_limit(Lang::En, s.dangers(), i));
             ui.end_row();
         }
     });
