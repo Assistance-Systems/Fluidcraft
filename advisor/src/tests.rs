@@ -134,7 +134,7 @@ fn run_checks_residuals_settling_and_y_plus() {
         draft: false,
         steps: 500,
         residual_drop: Some(("Ux".into(), 2.0)),
-        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None }],
+        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None, over: None }],
         wall_y_plus: YPlus::of(&[0.5, 0.8, 40.0, 400.0, 500.0], WallTreatment::AllYPlus.y_plus_range()),
         failed: None,
         laminar_share: None,
@@ -154,7 +154,7 @@ fn run_checks_residuals_settling_and_y_plus() {
         finished: true,
         steady: true,
         residual_drop: Some(("Ux".into(), 4.0)),
-        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.002, drift: 0.001, scale: None, of_largest: None, change: None }],
+        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.002, drift: 0.001, scale: None, of_largest: None, change: None, over: None }],
         ..Default::default()
     });
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
@@ -169,7 +169,7 @@ fn run_checks_residuals_settling_and_y_plus() {
 #[test]
 fn a_draft_that_ends_before_all_has_settled_is_sent_on_to_standard() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
-    let still = |report: &str| Settling { report: report.into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None };
+    let still = |report: &str| Settling { report: report.into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None, over: None };
     let run = RunFacts { finished: true, steady: true, steps: 250, residual_drop: Some(("Uy".into(), 2.1)), settled: vec![still("Side force")], ..Default::default() };
     let convergence = |f: &Facts| {
         advise(f).into_iter().filter(|i| i.rule.starts_with("bp.convergence.") && i.rule != "bp.convergence.criterion").map(|i| (i.rule.clone(), i.severity)).collect::<Vec<_>>()
@@ -190,8 +190,8 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     // the drag and still moves by 4 % of itself, which is 0.2 % of the drag
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
     f.stopping.watched = vec!["Drag coefficient".into()];
-    let drag = Settling { report: "Drag coefficient".into(), mean: 1.14, spread: 0.0046, drift: 0.004, scale: None, of_largest: None, change: None };
-    let side = |moves: f64| Settling { report: "Side force".into(), mean: 0.0154, spread: moves, drift: moves, scale: None, of_largest: Some(0.046), change: None };
+    let drag = Settling { report: "Drag coefficient".into(), mean: 1.14, spread: 0.0046, drift: 0.004, scale: None, of_largest: None, change: None, over: None };
+    let side = |moves: f64| Settling { report: "Side force".into(), mean: 0.0154, spread: moves, drift: moves, scale: None, of_largest: Some(0.046), change: None, over: None };
     let run =
         |side: Settling| RunFacts { finished: true, steady: true, steps: 360, residual_drop: Some(("Uy".into(), 2.1)), settled: vec![drag.clone(), side], ..Default::default() };
     f.run = Some(run(side(0.042)));
@@ -221,9 +221,18 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
     // a third of the drag and swings by a third of itself, an eighth of the drag
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
     f.stopping.watched = vec!["Highest temperature of Sink".into()];
-    let warm = |moves: f64| Settling { report: "Highest temperature of Sink".into(), mean: 325.6, spread: moves, drift: moves, scale: None, of_largest: None, change: Some(32.4) };
-    let drag = Settling { report: "Drag force".into(), mean: 1.4e-3, spread: 0.009, drift: 0.004, scale: None, of_largest: None, change: None };
-    let lift = |swings: f64| Settling { report: "Lift force".into(), mean: -4.7e-4, spread: swings, drift: 0.02, scale: None, of_largest: Some(0.34), change: None };
+    let warm = |moves: f64| Settling {
+        report: "Highest temperature of Sink".into(),
+        mean: 325.6,
+        spread: moves,
+        drift: moves,
+        scale: None,
+        of_largest: None,
+        change: Some(32.4),
+        over: None,
+    };
+    let drag = Settling { report: "Drag force".into(), mean: 1.4e-3, spread: 0.009, drift: 0.004, scale: None, of_largest: None, change: None, over: None };
+    let lift = |swings: f64| Settling { report: "Lift force".into(), mean: -4.7e-4, spread: swings, drift: 0.02, scale: None, of_largest: Some(0.34), change: None, over: None };
     let run = |warm: Settling, lift: Settling| {
         Some(RunFacts { finished: true, steady: true, steps: 313, residual_drop: Some(("Uz".into(), 1.9)), settled: vec![warm, drag.clone(), lift], ..Default::default() })
     };
@@ -259,7 +268,8 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
 
 #[test]
 fn where_a_report_stands_at_the_end_of_a_run() {
-    let at = |spread: f64, drift: f64, steady: bool| Settling { report: "Drag".into(), mean: 1.0, spread, drift, scale: None, of_largest: None, change: None }.trend(steady);
+    let at =
+        |spread: f64, drift: f64, steady: bool| Settling { report: "Drag".into(), mean: 1.0, spread, drift, scale: None, of_largest: None, change: None, over: None }.trend(steady);
     assert_eq!((at(0.004, 0.002, true), at(0.004, 0.002, false)), (Trend::Settled, Trend::Settled));
     // a steady run that moves more is on its way, or swings and never settles
     assert_eq!((at(0.03, 0.03, true), at(0.03, 0.001, true), at(0.3, 0.05, true)), (Trend::Changing, Trend::Changing, Trend::Swings));
@@ -270,7 +280,7 @@ fn where_a_report_stands_at_the_end_of_a_run() {
 #[test]
 fn a_run_stopped_during_its_start_up_is_not_judged() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
-    let swinging = Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.4, drift: 0.05, scale: None, of_largest: None, change: None };
+    let swinging = Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.4, drift: 0.05, scale: None, of_largest: None, change: None, over: None };
     let run = RunFacts { steady: true, steps: 51, residual_drop: Some(("Ux".into(), 0.8)), settled: vec![swinging], ..Default::default() };
     // ended there it would be told that the flow never settles, and to run in time
     f.run = Some(RunFacts { finished: true, ..run.clone() });
@@ -296,7 +306,7 @@ fn oscillating_steady_run_points_to_transient() {
         finished: true,
         steady: true,
         residual_drop: Some(("p".into(), 1.2)),
-        settled: vec![Settling { report: "Lift coefficient".into(), mean: 0.1, spread: 0.4, drift: 0.01, scale: None, of_largest: None, change: None }],
+        settled: vec![Settling { report: "Lift coefficient".into(), mean: 0.1, spread: 0.4, drift: 0.01, scale: None, of_largest: None, change: None, over: None }],
         ..Default::default()
     });
     let all = advise(&f);
@@ -353,12 +363,24 @@ fn lattice_resolution_and_short_runs() {
 #[test]
 fn settling_and_y_plus_statistics() {
     let flat: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1.0 + if i % 2 == 0 { 0.001 } else { -0.001 })).collect();
-    let s = Settling::of("Cd", &flat).unwrap();
+    let s = Settling::of("Cd", &flat, false).unwrap();
     assert!(s.spread < 0.003 && s.drift < 0.001, "{s:?}");
     let ramp: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1.0 + 0.01 * i as f64)).collect();
-    let s = Settling::of("Cd", &ramp).unwrap();
+    let s = Settling::of("Cd", &ramp, false).unwrap();
     assert!(s.drift > 0.09, "{s:?}");
-    assert!(Settling::of("Cd", &ramp[..20]).is_none());
+    assert!(Settling::of("Cd", &ramp[..20], false).is_none());
+    // the drag of a wing section, which rests for a while after its start and then falls slowly:
+    // stopped there it moved by less than 1 % in the last fifth, and is 28 % off
+    let after = |k: usize, start: usize, over: f64| (-(k.saturating_sub(start) as f64) / over).exp();
+    let drag = |n: usize| (1..=n).map(|k| (k as f64, 0.0091 + 0.0026 * after(k, 60, 250.0) + 0.02 * after(k, 0, 8.0))).collect::<Vec<_>>();
+    let at = |n: usize, cut: bool| Settling::of("Cd", &drag(n), cut).unwrap();
+    assert_eq!((at(60, false).trend(true), at(60, true).trend(true)), (Trend::Settled, Trend::Changing), "{:?}", at(60, true));
+    assert_eq!([60, 150, 300, 500, 1500].map(|n| at(n, true).over), [Some(30), Some(75), Some(100), None, None]);
+    assert_eq!((at(300, true).trend(true), at(1500, true).trend(true)), (Trend::Changing, Trend::Settled));
+    // one that falls and rises again there does not swing yet: half a wave is no wave
+    let wave = |n: usize| (1..=n).map(|k| (k as f64, 0.016 + 0.001 * (k as f64 * std::f64::consts::PI / 30.0).sin())).collect::<Vec<_>>();
+    assert_eq!([60, 300].map(|n| Settling::of("Cd", &wave(n), true).unwrap().trend(true)), [Trend::Changing, Trend::Swings]);
+    assert_eq!((crate::judged_over(None), crate::judged_over(Some(30))), ("the last fifth of the run".into(), "the last 30 iterations".into()));
     let y = YPlus::of(&[f64::NAN, 1.0, 2.0, 3.0, 50.0], (0.0, 2.0)).unwrap();
     assert_eq!((y.min, y.median, y.max), (1.0, 3.0, 50.0));
     assert!((y.above - 0.5).abs() < 1e-12);
@@ -2395,23 +2417,23 @@ fn a_force_about_zero_is_judged_against_the_largest_load() {
     // of it, so 44 % of itself and 0.4 % of the drag
     let flat = |mean: f64| (0..100).map(|i| (i as f64, mean * (1.0 + if i % 2 == 0 { 0.0005 } else { -0.0005 }))).collect::<Vec<_>>();
     let wobble: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1e-6 + 0.5e-6 * ((i % 7) as f64 / 7.0 - 0.5))).collect();
-    let own = Settling::of("Lift force", &wobble).unwrap();
+    let own = Settling::of("Lift force", &wobble, false).unwrap();
     assert!(own.spread > 0.3 && own.scale.is_none(), "against its own mean it never settles: {own:?}");
-    let scaled = Settling::of_scaled("Lift force", &wobble, Some(("Drag force", 1e-4))).unwrap();
+    let scaled = Settling::of_scaled("Lift force", &wobble, false, Some(("Drag force", 1e-4))).unwrap();
     assert_eq!(scaled.scale, Some(("Drag force".to_string(), 1e-4)));
     assert!(scaled.spread < 0.01 && scaled.drift < 0.01, "{scaled:?}");
     assert_eq!(scaled.mean, own.mean);
-    let drag = Settling::of_scaled("Drag force", &flat(1e-4), Some(("Drag force", 1e-4))).unwrap();
+    let drag = Settling::of_scaled("Drag force", &flat(1e-4), false, Some(("Drag force", 1e-4))).unwrap();
     assert!(drag.scale.is_none() && drag.spread < 0.01, "the largest load is its own scale: {drag:?}");
     // a force above the share is not about zero: it keeps its own mean
-    let third = Settling::of_scaled("Lift force", &flat(3e-5), Some(("Drag force", 1e-4))).unwrap();
+    let third = Settling::of_scaled("Lift force", &flat(3e-5), false, Some(("Drag force", 1e-4))).unwrap();
     assert!(third.scale.is_none(), "{third:?}");
     for steady in [true, false] {
         assert!(!rules(&drag_run(vec![scaled.clone(), drag.clone()], steady)).contains(&"bp.convergence.settled".to_string()), "steady {steady}");
     }
     // a drag that really drifts (6 % over the last fifth) still says so, in both kinds of run
     let ramp: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1e-4 * (1.0 + 0.005 * i as f64))).collect();
-    let moving = Settling::of_scaled("Drag force", &ramp, Some(("Drag force", 1e-4))).unwrap();
+    let moving = Settling::of_scaled("Drag force", &ramp, false, Some(("Drag force", 1e-4))).unwrap();
     assert!(moving.drift > 0.05 && moving.scale.is_none(), "{moving:?}");
     for steady in [true, false] {
         let all = advise(&drag_run(vec![scaled.clone(), moving.clone()], steady));
@@ -2422,14 +2444,14 @@ fn a_force_about_zero_is_judged_against_the_largest_load() {
     // a force about zero that does move against the load says so, and against what it is judged:
     // a mean of 1e-6 that rises by 4e-6 over the last fifth is 4 % of a drag of 1e-4
     let rising: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1e-6 + 4e-6 / 19.0 * (i as f64 - 89.5))).collect();
-    let s = Settling::of_scaled("Lift force", &rising, Some(("Drag force", 1e-4))).unwrap();
+    let s = Settling::of_scaled("Lift force", &rising, false, Some(("Drag force", 1e-4))).unwrap();
     assert!(s.scale.is_some() && (0.03..0.05).contains(&s.drift), "{s:?}");
     let all = advise(&drag_run(vec![s], false));
     let i = all.iter().find(|i| i.rule == "bp.convergence.settled").unwrap();
     assert!(i.message.contains("about zero beside \"Drag force\"") && i.message.contains("so the share is of that") && i.message.contains("drifts by 4.0 %"), "{}", i.message);
     // swinging, in a steady run, is told against the load too
     let swing: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1e-6 + 4e-5 * if i % 2 == 0 { 1.0 } else { -1.0 })).collect();
-    let s = Settling::of_scaled("Lift force", &swing, Some(("Drag force", 1e-4))).unwrap();
+    let s = Settling::of_scaled("Lift force", &swing, false, Some(("Drag force", 1e-4))).unwrap();
     assert!(s.spread > 0.5, "{s:?}");
     let all = advise(&drag_run(vec![s], true));
     assert!(all.iter().any(|i| i.rule == "bp.physics.unsteady_flow" && i.message.contains("swinging by 80 % of \"Drag force\"")), "{all:?}");
@@ -2652,14 +2674,14 @@ fn two_d_rules_fire_for_a_lost_body_scale_resolving_models_and_a_transient_wake(
 #[test]
 fn a_temperature_is_judged_by_how_far_it_has_gone() {
     let after = |n: usize| (1..=n).map(|k| (k as f64, 325.4 - 32.25 * (-(k as f64) / 25.0).exp())).collect::<Vec<_>>();
-    let at = |n: usize| Settling::of_temperature("Chip", &after(n), 293.15).unwrap();
+    let at = |n: usize| Settling::of_temperature("Chip", &after(n), false, 293.15).unwrap();
     let (early, late) = (at(80), at(200));
     assert_eq!((early.trend(true), late.trend(true)), (Trend::Changing, Trend::Settled), "{early:?} {late:?}");
     assert_eq!((early.moves_by(early.spread).as_str(), late.moves_by(late.spread).as_str()), ("1.1 K", "0.04 K"));
-    assert_eq!(Settling::of("Chip", &after(80)).unwrap().trend(true), Trend::Settled, "1.1 K of 324 K");
+    assert_eq!(Settling::of("Chip", &after(80), false).unwrap().trend(true), Trend::Settled, "1.1 K of 324 K");
     // one that stays where it started settles too: it moves by a hundredth of a kelvin
     let still: Vec<(f64, f64)> = (0..100).map(|k| (k as f64, 293.15 + 0.005 * (k as f64).sin())).collect();
-    assert_eq!(Settling::of_temperature("Room", &still, 293.15).unwrap().trend(true), Trend::Settled);
+    assert_eq!(Settling::of_temperature("Room", &still, false, 293.15).unwrap().trend(true), Trend::Settled);
     assert_eq!([0.004, 0.123, 3.12, 31.2].map(crate::kelvin), ["less than 0.01 K", "0.12 K", "3.1 K", "31 K"]);
 
     // told in kelvin at the end of a steady run; one that still warms up in a run in time is what

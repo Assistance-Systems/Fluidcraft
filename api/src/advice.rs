@@ -3,6 +3,7 @@
 //! case, the part and the latest run ([`facts`]), and the session's full issue list with the
 //! advice merged in and accepted deviations applied ([`Session::issues`]).
 
+use crate::report_table::End;
 use crate::run::RunState;
 use crate::session::Session;
 use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, PolySource, RunKind, SolverMethod, StopCriterion, StopKind};
@@ -1165,10 +1166,8 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
     };
     let reports = s.case.reports_with_parameters();
     let draft = fluidcraft::preflight::level_of(&s.case) == Some(fluidcraft::preflight::Level::Draft);
-    let start_up = match r.spec.fv.as_ref().map(|f| f.case.solver.method.run_kind()) {
-        Some(RunKind::Steady) => START_UP.0,
-        _ => START_UP.1,
-    };
+    let run_kind = crate::report_table::kind_of(&r.spec);
+    let start_up = if run_kind == RunKind::Steady { START_UP.0 } else { START_UP.1 };
     // (a steady run has no flow-through time)
     let crossing = s.timing().map(|(_, pass)| pass).filter(|_| fluidcraft::preflight::flow_throughs_of(&s.case.stopping).is_some());
     // a finite-volume run in time without a free surface whose time steps end at an inner
@@ -1202,7 +1201,7 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             Some(ctx) => {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
-                settling::settling(&reports.0, &values, ctx.start)
+                settling::settling(&reports.0, &values, End::of(run_kind, &s.case.stopping, p.reason.as_deref()).cut, ctx.start)
             }
             None => vec![],
         };

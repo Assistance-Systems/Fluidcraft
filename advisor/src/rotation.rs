@@ -784,7 +784,7 @@ mod tests {
         // steady, with the torque swinging by 20 % at the end
         let s = tank(cylinder(), rotor(json!({})), with_zone(), "steady");
         let mut f = facts(&s);
-        let swing = Settling { report: "Torque".into(), mean: 2.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None };
+        let swing = Settling { report: "Torque".into(), mean: 2.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None, over: None };
         f.run = Some(RunFacts { finished: true, steady: true, steps: 1000, settled: vec![swing], ..Default::default() });
         let v = mine(&f);
         assert_eq!((v[0].rule.as_str(), v[0].severity), ("bp.physics.frozen_rotor_unsteady", Severity::Warning));

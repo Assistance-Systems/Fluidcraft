@@ -951,7 +951,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "report.get",
                 true,
-                "The Report values table: every report of the case (forces, moments, coefficients, probes, frontal areas) with its latest value, the mean, minimum and maximum over the last quarter of the run (over its window, *_over_window, for a report with average_over), unit, number of samples, source (run 3, or geometry for reports that need no run), what it did over the last fifth of the run (`trend`: settled, swings or changing; `moves`: by how much, as a share of its mean, for a temperature of how far it has gone from the one the flow starts at, with `moved`: the same in K) and, for coefficients, the reference values used and where each came from. A report added or changed after a finite-volume run has its value at once, that of the flow the run ended with (`made_after`); while a report has no value yet, `pending` says when it gets one. By name under reports, in order under table. Values are in each report's display unit (si_unit says what they are kept in when it differs). From the session's run; with run, from a stored run of results.list; in a case opened again that has not run since, from its newest stored run (from_run says which run was read). Without a run only reports that need no run have values.",
+                "The Report values table: every report of the case (forces, moments, coefficients, probes, frontal areas) with its latest value, the mean, minimum and maximum over the last quarter of the run (over its window, *_over_window, for a report with average_over), unit, number of samples, source (run 3, or geometry for reports that need no run), what it did over the last fifth of the run, or over the last `over_iterations` of a steady run that was cut short (`trend`: settled, swings or changing; `moves`: by how much, as a share of its mean, for a temperature of how far it has gone from the one the flow starts at, with `moved`: the same in K) and, for coefficients, the reference values used and where each came from. A report added or changed after a finite-volume run has its value at once, that of the flow the run ended with (`made_after`); while a report has no value yet, `pending` says when it gets one. By name under reports, in order under table. Values are in each report's display unit (si_unit says what they are kept in when it differs). From the session's run; with run, from a stored run of results.list; in a case opened again that has not run since, from its newest stored run (from_run says which run was read). Without a run only reports that need no run have values.",
                 report_get,
             ),
             cmd(
@@ -4431,10 +4431,13 @@ fn report_map(s: &Session, rows: &[crate::report_table::Row]) -> Value {
         if let Some(rv) = &row.reference {
             v["reference"] = json!(rv);
         }
-        // whether it has settled, over the last fifth of the run
+        // whether it has settled, over the last fifth of the run or more
         if let Some(t) = row.trend {
             v["trend"] = json!(t);
             v["moves"] = json!(row.moves);
+            if let Some(n) = row.over {
+                v["over_iterations"] = json!(n);
+            }
             // (a temperature: also in steps of its unit)
             if let Some(step) = row.moved {
                 v["moved"] = json!(step);
@@ -4774,20 +4777,20 @@ pub struct ReportCompute {
 }
 
 fn report_compute(s: &mut Session, p: ReportCompute) -> Result<Output, ApiError> {
-    use crate::report_table::{context_for, kind_of, rows, run_label};
+    use crate::report_table::{context_for, kind_of, rows, run_label, End};
     if let Some(n) = p.names.iter().flatten().find(|n| s.case.reports.find(n).is_none()) {
         return Err(bad(format!("no report named \"{n}\"")));
     }
     s.await_reports();
     let now = s.report_context();
-    let (samples, ctx, label, kind) = match s.stored_run(p.run).map_err(state)? {
-        Some(st) => (st.samples, st.ctx, format!("run {}", st.manifest.run), st.case.solver.method.run_kind()),
+    let (samples, ctx, label, end) = match s.stored_run(p.run).map_err(state)? {
+        Some(st) => (st.samples, st.ctx, format!("run {}", st.manifest.run), End::of_stored(&st.case, &st.manifest)),
         None => match s.run.as_ref() {
             Some(r) => {
-                let (samples, ctx) = r.progress(|p| (p.samples.clone(), p.ctx));
-                (samples, ctx, run_label(s), kind_of(&r.spec))
+                let (samples, ctx, reason) = r.progress(|p| (p.samples.clone(), p.ctx, p.reason.clone()));
+                (samples, ctx, run_label(s), End::of(kind_of(&r.spec), &s.case.stopping, reason.as_deref()))
             }
-            None => (vec![], None, String::new(), s.case.solver.method.run_kind()),
+            None => (vec![], None, String::new(), s.case.solver.method.run_kind().into()),
         },
     };
     let upto = match p.step {
@@ -4795,10 +4798,10 @@ fn report_compute(s: &mut Session, p: ReportCompute) -> Result<Output, ApiError>
         None => samples.len(),
     };
     let ctx = context_for(&s.case.reports, ctx, now);
-    let table: Vec<_> = rows(&s.case.reports_with_parameters(), &samples[..upto], ctx.as_ref(), &label, kind)
-        .into_iter()
-        .filter(|r| p.names.as_ref().is_none_or(|n| n.contains(&r.name)))
-        .collect();
+    // (at an earlier step the run had not come to its end)
+    let end = if upto < samples.len() { End::of(end.kind, &s.case.stopping, None) } else { end };
+    let table: Vec<_> =
+        rows(&s.case.reports_with_parameters(), &samples[..upto], ctx.as_ref(), &label, end).into_iter().filter(|r| p.names.as_ref().is_none_or(|n| n.contains(&r.name))).collect();
     let lines: Vec<String> = table.iter().map(crate::report_table::line).collect();
     let mut out = json!({"reports": table, "lines": lines});
     if samples.is_empty() {

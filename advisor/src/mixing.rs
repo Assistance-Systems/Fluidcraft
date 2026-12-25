@@ -351,7 +351,7 @@ mod tests {
     fn a_steady_run_that_keeps_swinging_with_a_mixing_plane_asks_for_a_sliding_mesh() {
         let s = stage(json!({"type": "mixing_plane"}));
         let run = RunFacts {
-            settled: vec![Settling { report: "Torque".into(), mean: 10.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None }],
+            settled: vec![Settling { report: "Torque".into(), mean: 10.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None, over: None }],
             ..finished().unwrap()
         };
         let v = found(&facts(&s, Some(run), &[]));

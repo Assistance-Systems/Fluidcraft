@@ -3844,7 +3844,7 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     }
     let unsteady = v.iter().any(|i| i.rule == "bp.physics.unsteady_flow");
     let beside = |s: &crate::Settling| r.steady && beside_the_answer(f, r, s);
-    let settled = r.settled.iter().all(|s| (s.spread < 0.01 && s.drift < 0.01) || hardly_counts(f, s) || beside(s)) && !r.settled.is_empty();
+    let settled = r.settled.iter().all(|s| s.trend(r.steady) == Trend::Settled || hardly_counts(f, s) || beside(s)) && !r.settled.is_empty();
     if r.steady {
         if let Some((eq, orders)) = &r.residual_drop {
             if *orders < 3.0 && !unsteady {
@@ -3879,7 +3879,7 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
                     x if x < 0.1 => "less than 0.1 %".to_string(),
                     x => format!("only {x:.1} %"),
                 };
-                let text = format!("{} still moves by {moves:.1} % over the last fifth of the run, but that is {of_load} of the case's largest load", s.report);
+                let text = format!("{} still moves by {moves:.1} % over {}, but that is {of_load} of the case's largest load", s.report, crate::judged_over(s.over));
                 v.push(Issue::info(node, text).rule("bp.convergence.settled"));
             }
         } else if beside(s) {
@@ -3892,8 +3892,8 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
         } else if r.steady && trend != Trend::Settled {
             // a temperature is judged by how far it has gone, not by its value
             let flat = s.change.map_or("1 %".to_string(), |c| format!("{}, 1 % of how far it has gone", crate::kelvin(0.01 * c)));
-            let text =
-                format!("{}{of} still moves by {} over the last fifth of the run; a converged steady run ends flat (within {flat})", s.report, s.moves_by(s.spread.max(s.drift)));
+            let (moves, over) = (s.moves_by(s.spread.max(s.drift)), crate::judged_over(s.over));
+            let text = format!("{}{of} still moves by {moves} over {over}; a converged steady run ends flat (within {flat})", s.report);
             v.push(if r.draft {
                 Issue::info(node, text).rule("bp.convergence.settled").hint("a Draft is a quick look: run at Standard for a result to use")
             } else {

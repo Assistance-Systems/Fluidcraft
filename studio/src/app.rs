@@ -5085,7 +5085,8 @@ impl Studio {
                     ui.label(format!("{}{u}", number(mean))).on_hover_text(format!("{mean}{u}; every report's minimum and maximum too: right-click Reports, then Show values"));
                     ui.end_row();
                     if let Some(words) = &stands {
-                        field(ui, "At the end").on_hover_text("Whether the value has come to rest, over the last fifth of the run");
+                        field(ui, "At the end")
+                            .on_hover_text("Whether the value has come to rest, over the last fifth of the run (over at least the last 100 iterations of one that was cut short)");
                         ui.add(egui::Label::new(words).wrap());
                         ui.end_row();
                     }

@@ -121,7 +121,8 @@ makes one first, and the box says how far that has come. **Stop** works then too
 memory, so the next run of the same mesh starts at once.
 
 **The answer** is there when the run ends: the drag coefficient and the drag force, and whether
-to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth of the run"). For a
+to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth of the run"). A run
+that you stop early has to have stood still for its last 100 iterations to be called that. For a
 part that makes heat, ask for how hot it gets: right-click it under *Solids* and pick **Report its
 highest temperature**. That comes first then, with how far it is over the flow that comes in and what
 that makes for each watt, as a heat sink's data sheet gives it, and the run goes on until it has

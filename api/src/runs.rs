@@ -6,7 +6,7 @@
 
 use crate::changes::{between, Bears, Changed, Shape};
 use crate::report::StoredRun;
-use crate::report_table::{answer, number, rows, Answer, Row, Trend};
+use crate::report_table::{answer, number, rows, Answer, End, Row, Trend};
 use crate::session::Session;
 use crate::states::{Listing, Meant};
 use fluidcraft::case::{Case, ObjectList};
@@ -316,7 +316,7 @@ pub fn stored(s: &Session, run: u32, dir: &Path) -> Result<Arc<CaseRun>, String>
         }
     }
     let reports = st.case.reports_with_parameters();
-    let rows = rows(&reports, &st.samples, st.ctx.as_ref(), &format!("run {run}"), st.case.solver.method.run_kind());
+    let rows = rows(&reports, &st.samples, st.ctx.as_ref(), &format!("run {run}"), End::of_stored(&st.case, &st.manifest));
     let r = Arc::new(CaseRun { run, folder: dir.to_path_buf(), manifest: st.manifest, case: st.case, rows });
     if let Ok(mut read) = s.runs_read.lock() {
         read.runs.insert(dir.to_path_buf(), (now, r.clone()));

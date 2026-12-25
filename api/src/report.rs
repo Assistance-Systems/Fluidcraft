@@ -7,7 +7,7 @@
 //! FluidCraft computed it (grid, cell size, time step, Reynolds number, LES switch).
 
 use crate::changes::shown;
-use crate::report_table::{Row, Trend};
+use crate::report_table::{End, Row, Trend};
 use crate::surface_reports::{Lacking, Recorder, Slot};
 use fluidcraft::case::{Case, Logic, RefArea, ReportContext, ReportKind, RunKind, SolverMethod, XAxis};
 use fluidcraft::preflight::{level_of, Level};
@@ -673,7 +673,7 @@ pub fn build(i: Inputs) -> Report {
             let reports = c.reports_with_parameters();
             let series = fluidcraft::reports::Series::new(&reports, r.samples, &ctx);
             // the values, and whether they have settled, as Studio's report table has them
-            let mut rows = crate::report_table::rows(&reports, r.samples, Some(&ctx), "", kind);
+            let mut rows = crate::report_table::rows(&reports, r.samples, Some(&ctx), "", End::of(kind, &c.stopping, r.reason.as_deref()));
             let going = r.state == "running";
             // while the run goes, it is the first sample of a report added now
             rows.iter_mut().for_each(|x| x.made_after &= !going);
@@ -824,13 +824,12 @@ fn standing(rep: &fluidcraft::case::Report, r: &Row, going: bool, kind: RunKind,
         return say(light, &trend_words(r), &in_words(r, false));
     }
     let by = moves_by(r).unwrap_or_default().replace("less than", "mindre enn").replace('.', ",");
+    let over = r.over.map_or_else(|| "den siste femdelen av kjøringen".into(), |n| format!("de siste {n} iterasjonene"));
     match r.trend {
-        Some(Trend::Settled) => say(light, "har satt seg", &format!("Har satt seg: den flyttet seg {by} over den siste femdelen av kjøringen.")),
-        _ if about_zero(r).is_some() => {
-            say(light, "omtrent null", &format!("Omtrent null: over den siste femdelen av kjøringen flyttet den seg {by} av «{}».", about_zero(r).unwrap_or_default()))
-        }
+        Some(Trend::Settled) => say(light, "har satt seg", &format!("Har satt seg: den flyttet seg {by} over {over}.")),
+        _ if about_zero(r).is_some() => say(light, "omtrent null", &format!("Omtrent null: over {over} flyttet den seg {by} av «{}».", about_zero(r).unwrap_or_default())),
         Some(Trend::Swings) => say(light, &format!("svinger med {by}"), &format!("Svinger med {by} og setter seg ikke på én verdi: dette er middelverdien.")),
-        _ => say(light, "endrer seg fortsatt", &format!("Har ikke satt seg: den flyttet seg fortsatt {by} over den siste femdelen av kjøringen.")),
+        _ => say(light, "endrer seg fortsatt", &format!("Har ikke satt seg: den flyttet seg fortsatt {by} over {over}.")),
     }
 }
 
@@ -1725,7 +1724,7 @@ mod page_tests {
         assert!(html.contains("<th>Cells</th><td>136590</td>"), "the run knows its cells");
         // each value stands where Studio's table says, in its words
         let ctx = run("finished", &samples).ctx.unwrap();
-        let studio = rows(&c.reports_with_parameters(), &samples, Some(&ctx), "", RunKind::Steady);
+        let studio = rows(&c.reports_with_parameters(), &samples, Some(&ctx), "", End::of(RunKind::Steady, &c.stopping, None));
         for x in &studio {
             let g = r.goals.iter().find(|g| g.name == x.name).unwrap();
             let s = g.standing.as_ref().unwrap();
@@ -1743,7 +1742,13 @@ mod page_tests {
 
         // the same page in Norwegian
         let (r, html) = page(&c, Some(run("finished", &samples)), Lang::Nb);
-        assert!(html.contains("<th>Iterasjoner</th><td>300</td>") && html.contains("Har satt seg: den flyttet seg") && html.contains("Kjør flere iterasjoner"), "{html}");
+        assert!(
+            html.contains("<th>Iterasjoner</th><td>300</td>")
+                && html.contains("Har satt seg: den flyttet seg")
+                && html.contains("over de siste 100 iterasjonene")
+                && html.contains("Kjør flere iterasjoner"),
+            "{html}"
+        );
         assert!(r.goals.iter().all(|g| !g.standing.as_ref().unwrap().sentence.contains("moved")), "{:?}", r.goals);
     }
 

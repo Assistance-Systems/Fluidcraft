@@ -9,7 +9,7 @@
 use crate::run::{Progress, RunSpec};
 use crate::session::Session;
 use crate::surface_reports::Slot;
-use fluidcraft::case::{Case, ObjectList, ReferenceValues, Report, ReportContext, ReportKind, RunKind};
+use fluidcraft::case::{Case, Logic, ObjectList, ReferenceValues, Report, ReportContext, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::tunnel::Sample;
 pub use fluidcraft_advisor::Trend;
 use fluidcraft_case::setup::HeatSource;
@@ -47,6 +47,9 @@ pub struct Row {
     /// it: None with too few samples to tell, and for a report that needs no run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trend: Option<Trend>,
+    /// How many of the run's last iterations that is over, where it is more than its last fifth.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<usize>,
     /// How far apart its largest and smallest value there are, as a share of its mean (of the
     /// case's largest load for a force about zero, such as the lift of a symmetric body; for a
     /// temperature, of how far it has gone from the one the flow starts at).
@@ -89,14 +92,15 @@ fn finite(v: f64) -> Option<f64> {
 /// The rows of `reports` from `samples` (oldest first) of a run of `kind` with context `ctx`, the
 /// values coming from `source` ("run 3"). Reports that need no run take their value from `ctx`,
 /// whatever the samples.
-pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&ReportContext>, source: &str, kind: RunKind) -> Vec<Row> {
+pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&ReportContext>, source: &str, end: impl Into<End>) -> Vec<Row> {
+    let End { kind, cut } = end.into();
     let q = samples.len() * 3 / 4;
     let slots = crate::surface_reports::slots(reports);
     // every report's values through the run: statistics and running averages need them all
     let series = ctx.map(|c| fluidcraft::reports::Series::new(reports, samples, c));
     let settled = series.as_ref().map(|all| {
         let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| samples.iter().zip(all.at(i).iter()).map(|(x, v)| (x.time, *v)).collect()).collect();
-        crate::advice::settling::settling(&reports.0, &values, ctx.and_then(|c| c.start))
+        crate::advice::settling::settling(&reports.0, &values, cut, ctx.and_then(|c| c.start))
     });
     reports
         .iter()
@@ -119,6 +123,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                 source: String::new(),
                 reference,
                 trend: None,
+                over: None,
                 moves: None,
                 moved: None,
                 about_zero_beside: None,
@@ -154,6 +159,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                         time: Some(last.time),
                         source: source.into(),
                         trend: end.map(|s| s.trend(kind == RunKind::Steady)),
+                        over: end.and_then(|s| s.over),
                         moves: end.map(|s| s.spread),
                         moved: end.and_then(|s| Some(shown.of(s.spread * s.change?) - shown.of(0.0))),
                         about_zero_beside: end.and_then(|s| Some(s.scale.as_ref()?.0.clone())),
@@ -217,7 +223,7 @@ pub fn table(s: &Session) -> Vec<Row> {
 pub fn stored_rows(s: &Session, st: &crate::report::StoredRun) -> Vec<Row> {
     let ctx = context_for(&s.case.reports, st.ctx, s.report_context());
     let reports = s.case.reports_with_parameters();
-    let mut v = rows(&reports, &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run), st.case.solver.method.run_kind());
+    let mut v = rows(&reports, &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run), End::of_stored(&st.case, &st.manifest));
     if let Some(last) = st.samples.last().filter(|_| v.iter().any(|r| r.latest.is_none())) {
         let (slots, lacking) = (crate::surface_reports::slots(&reports), st.lacking(&s.case));
         for (row, slot) in v.iter_mut().zip(&slots).filter(|(row, _)| row.latest.is_none()) {
@@ -226,6 +232,36 @@ pub fn stored_rows(s: &Session, st: &crate::report::StoredRun) -> Vec<Row> {
         }
     }
     v
+}
+
+/// How the run that values are of ended, which decides what it takes for them to have settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct End {
+    pub kind: RunKind,
+    /// A steady run that you ended, or its number of iterations or the clock, before a criterion on
+    /// its solution was met: its values have to stand still for as long as that would have asked.
+    pub cut: bool,
+}
+
+impl End {
+    /// `reason` is what the run says ended it: a criterion of `stopping`, or several of them.
+    pub fn of(kind: RunKind, stopping: &ObjectList<StopCriterion>, reason: Option<&str>) -> End {
+        let limit = |c: &StopCriterion| matches!(c.kind, StopKind::Steps { .. } | StopKind::WallTime { .. });
+        let met = |c: &StopCriterion| reason.is_some_and(|r| r == c.name || c.logic == Logic::And && r.contains(&c.name));
+        End { kind, cut: kind == RunKind::Steady && !stopping.iter().any(|c| !limit(c) && met(c)) }
+    }
+
+    /// Of the stored run of `case` that `run` tells of.
+    pub fn of_stored(case: &Case, run: &fluidcraft_case::results::RunManifest) -> End {
+        End::of(case.solver.method.run_kind(), &case.stopping, run.reason.as_deref())
+    }
+}
+
+impl From<RunKind> for End {
+    /// Of a run that ended by itself.
+    fn from(kind: RunKind) -> End {
+        End { kind, cut: false }
+    }
 }
 
 /// How the run `spec` counts: iterations of a steady run, or steps in time.
@@ -238,7 +274,7 @@ pub fn kind_of(spec: &RunSpec) -> RunKind {
 pub fn run_rows(s: &Session, spec: &RunSpec, p: &Progress) -> Vec<Row> {
     let reports = s.case.reports_with_parameters();
     let ctx = context_for(&s.case.reports, p.ctx, s.report_context());
-    let mut v = rows(&reports, &p.samples, ctx.as_ref(), &run_label(s), kind_of(spec));
+    let mut v = rows(&reports, &p.samples, ctx.as_ref(), &run_label(s), End::of(kind_of(spec), &s.case.stopping, p.reason.as_deref()));
     let waiting = Waiting { slots: crate::surface_reports::slots(&reports), reports: &reports, spec, p };
     for (i, row) in v.iter_mut().enumerate() {
         if row.latest.is_none() {
@@ -370,10 +406,10 @@ pub fn at_a_glance(r: &Row) -> Option<String> {
     }
 }
 
-/// `v` with two significant digits, "0.052", "1.3", "120", and how many decimals that has (none
-/// for a number too small or too large to write out).
+/// `v` with two significant digits, "0.052", "1.3", "120", "0.00062", and how many decimals that has
+/// (none for a number too small or too large to write out).
 fn two_digits(v: f64) -> (String, Option<usize>) {
-    if !(1e-3..1e6).contains(&v.abs()) {
+    if !(1e-5..1e6).contains(&v.abs()) {
         return (format!("{v:.1e}"), None);
     }
     let v: f64 = format!("{v:.1e}").parse().unwrap_or(v);
@@ -390,12 +426,13 @@ pub(crate) fn constant(r: &Row) -> bool {
 /// Where a report stands at the end of the run, in a sentence; `going`: the run is not there yet.
 pub fn in_words(r: &Row, going: bool) -> String {
     let moves = moves_by(r).unwrap_or_else(|| percent(0.0));
+    let over = fluidcraft_advisor::judged_over(r.over);
     match r.trend {
         _ if going => "So far: the run is not at its end yet.".into(),
-        Some(Trend::Settled) => format!("Settled: it moved by {moves} over the last fifth of the run."),
-        Some(_) if about_zero(r).is_some() => format!("About zero: over the last fifth of the run it moved by {moves} of \"{}\".", about_zero(r).unwrap_or_default()),
+        Some(Trend::Settled) => format!("Settled: it moved by {moves} over {over}."),
+        Some(_) if about_zero(r).is_some() => format!("About zero: over {over} it moved by {moves} of \"{}\".", about_zero(r).unwrap_or_default()),
         Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
-        Some(Trend::Changing) => format!("Not settled: it still moved by {moves} over the last fifth of the run."),
+        Some(Trend::Changing) => format!("Not settled: it still moved by {moves} over {over}."),
         None if constant(r) => "The same at every step.".into(),
         None if r.made_after => "Made or changed after the run: this is its value in the flow the run ended with.".into(),
         None => "Too few steps to tell whether it has settled.".into(),
@@ -555,6 +592,36 @@ mod tests {
         assert_eq!(sink.in_words(false), "32.42 °C over the flow that comes in (3.242 °C/W)");
         assert_eq!(sink.in_words(true), "32,42 °C over strømmen som kommer inn (3,242 °C/W)");
         assert_eq!(Over { each: None, ..sink }.in_words(false), "32.42 °C over the flow that comes in");
+    }
+
+    /// A steady run that ended by what it came to is judged by its last fifth; one that you or its limit
+    /// ended has to have stood still for as long as a criterion on its answer would have asked.
+    #[test]
+    fn a_run_that_was_cut_short_is_judged_over_more_of_it() {
+        let mut stopping = ObjectList::default();
+        for (name, logic, kind) in [
+            ("Maximum steps", Logic::Or, StopKind::Steps { steps: 60 }),
+            ("Residual limit", Logic::Or, StopKind::Residual { equations: vec![], below: 1e-5 }),
+            ("An hour", Logic::And, StopKind::WallTime { seconds: 3600.0 }),
+            ("Low residuals", Logic::And, StopKind::Residual { equations: vec![], below: 1e-3 }),
+        ] {
+            stopping.add(StopCriterion { name: name.into(), logic, ..StopCriterion::new(kind) });
+        }
+        let cut = |kind: RunKind, reason: Option<&str>| End::of(kind, &stopping, reason).cut;
+        for (reason, short) in [("Maximum steps", true), ("Residual limit", false), ("An hour and Low residuals", false), ("stopped by the user", true)] {
+            assert_eq!((cut(RunKind::Steady, Some(reason)), cut(RunKind::Lattice, Some(reason))), (short, false), "{reason}");
+        }
+        assert!(cut(RunKind::Steady, None));
+        // a drag that rests for its last fifth only
+        let mut reports = ObjectList::default();
+        reports.add(Report::force("Drag force", [1.0, 0.0, 0.0]));
+        let samples: Vec<Sample> = (1..=60).map(|k| sample(k, 10.0 + 0.5 * (45_usize.saturating_sub(k)) as f64)).collect();
+        let ctx = ReportContext::new(2.0, 1.0, 0.5, 1.0);
+        let row = |end: End| rows(&reports, &samples, Some(&ctx), "run 3", end).remove(0);
+        let (whole, short) = (row(RunKind::Steady.into()), row(End::of(RunKind::Steady, &stopping, Some("Maximum steps"))));
+        assert_eq!((trend_words(&whole).as_str(), whole.over), ("settled", None));
+        assert_eq!((trend_words(&short).as_str(), short.over), ("still changing", Some(30)));
+        assert!(in_words(&short, false).ends_with("over the last 30 iterations."), "{}", in_words(&short, false));
     }
 
     #[test]
@@ -735,7 +802,7 @@ mod tests {
 
     #[test]
     fn half_a_swing_has_two_digits() {
-        assert_eq!([0.0517, 1.26, 12.6, 126.0, 0.00996, 0.0].map(|v| two_digits(v).0), ["0.052", "1.3", "13", "130", "0.010", "0.0e0"]);
+        assert_eq!([0.0517, 1.26, 12.6, 126.0, 0.00996, 6.2e-4, 3e-7, 0.0].map(|v| two_digits(v).0), ["0.052", "1.3", "13", "130", "0.010", "0.00062", "3.0e-7", "0.0e0"]);
     }
 
     #[test]
