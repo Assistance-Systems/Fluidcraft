@@ -396,8 +396,7 @@ fn the_gradient_over_a_fold_of_crushed_layers_matches_cpu() {
             let mut d = dev_for(&ctx, &m, p);
             d.attach_topology(&m);
             d.lsq_kept = kept;
-            // the stacks on both sides of the ridge and of its two feet
-            assert!(d.geom.unfolded.as_ref().is_some_and(|l| l.len >= 4 * crushed::LAYERS));
+            assert!(d.geom.by_faces.as_ref().is_some_and(|l| l.len == crushed::CELLS[0] * crushed::LAYERS));
             let (gp, out) = (d.field_from(&before).unwrap(), d.cell_vector("g").unwrap());
             d.exec(|pl| d.grad_least_squares(pl, &gp, &out)).unwrap();
             check_vectors(&out.download_vectors().unwrap(), &first, tol(p), &format!("{p:?}, kept {kept}"));

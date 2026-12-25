@@ -309,11 +309,11 @@ fn k_grad_lsl(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 // the number of a cell or a face in a list (GpuList), of its two parts
 fn whole(thousands: real, ones: real) -> u32 { return u32(thousands) * 4096u + u32(ones); }
 
-// The least-squares gradient of the cells of crushed stacks, after the one of all cells: the sum of v dphi over the
-// cell's faces with the vectors v made on the host (grad::unfolded).  own, nbr, cst, cfc; ia phi, ib boundary values;
+// The gradient of the cells of crushed stacks, after the least-squares one of all cells: the sum of v dphi over the
+// cell's faces with the vectors v made on the host (grad::by_faces).  own, nbr, cst, cfc; ia phi, ib boundary values;
 // ig the list, p.i0 numbers for each cell: its number and the v of its faces in their order; oa gradient.
 @compute @workgroup_size(256)
-fn k_grad_unfolded(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+fn k_grad_by_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= p.n) { return; }
     var at = i * p.i0;

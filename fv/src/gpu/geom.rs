@@ -132,12 +132,10 @@ pub struct GpuGeom {
     pub poor: bool,
     /// Whether the mesh has faces between a crushed cell and a much larger one ([`FvMesh::lopsided`]).
     pub lopsided: bool,
-    /// The cells of crushed stacks whose gradient is made another way ([`FvMesh::crushed`]): each cell's number
-    /// and the vector of every one of its faces in their order (`grad::unfolded_cells`), for fields that are
-    /// empty on the mesh's empty patches.
-    pub unfolded: Option<GpuList>,
-    /// The faces beside the cells of those stacks: their numbers.
-    pub beside_crushed: Option<GpuList>,
+    /// The cells of crushed stacks ([`FvMesh::crushed`]), whose gradient is made from what stands on their faces: each
+    /// cell's number and the vector of every one of its faces in their order (`grad::cells_by_faces`), for fields that
+    /// are empty on the mesh's empty patches.
+    pub by_faces: Option<GpuList>,
     /// 1 in the cells that overreach, else 0 (`n_cells`; [`FvMesh::overreaching`]); `None` on a mesh without
     /// any, and on a poor one, where the gradient of the convection is limited in all cells.
     pub overreaching: Option<wgpu::Buffer>,
@@ -216,8 +214,7 @@ impl GpuGeom {
         let overreaching = m.overreaching().filter(|_| !m.poor).map(|over| up("overreaching-cells", &marks(over)));
         let patches = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect::<Vec<_>>();
         let empty: Vec<bool> = patches.iter().map(|(_, kind)| *kind == PatchKind::Empty).collect();
-        let unfolded: Vec<(usize, Vec<f64>)> = crate::grad::unfolded_cells(m, &empty).into_iter().map(|(c, v)| (c, v.concat())).collect();
-        let beside: Vec<(usize, Vec<f64>)> = m.crushed().sides.iter().map(|&f| (f, vec![])).collect();
+        let by_faces: Vec<(usize, Vec<f64>)> = crate::grad::cells_by_faces(m, &empty).into_iter().map(|(c, v)| (c, v.concat())).collect();
         Ok(GpuGeom {
             ctx: ctx.clone(),
             prec,
@@ -228,8 +225,7 @@ impl GpuGeom {
             n_patches: patches.len(),
             poor: m.poor,
             lopsided: !m.lopsided.is_empty(),
-            unfolded: GpuList::upload(ctx, prec, "unfolded-cells", &unfolded),
-            beside_crushed: GpuList::upload(ctx, prec, "faces-beside-crushed-cells", &beside),
+            by_faces: GpuList::upload(ctx, prec, "gradients-by-faces", &by_faces),
             overreaching,
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),

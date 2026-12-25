@@ -341,7 +341,7 @@ fn translating_step_with_inflow_matches_cpu() {
     }
 }
 
-/// Over a ridge with crushed layers, whose cells have their gradient made another way at the folds
+/// Over a ridge with crushed layers, whose cells have their gradient made of the values on their faces
 /// (`FvMesh::crushed`).
 #[test]
 fn a_step_over_crushed_layers_matches_cpu() {

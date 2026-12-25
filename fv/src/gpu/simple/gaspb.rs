@@ -576,18 +576,9 @@ impl GpuPbGas {
 
     /// The plan of the steps after the flux of HbyA: the divergence of `r_f flux_hbya` plus the density's change in time (the
     /// pressure equation's source `div_hbya`), and the face coefficient `r_at_f = r_f rAt_f`.
-    pub(super) fn tail(
-        &mut self,
-        dev: &FvDevice,
-        plan: &mut Plan,
-        flux_hbya: &GpuArray,
-        predicted: &super::Predicted,
-        r_at_f: &GpuArray,
-        div_hbya: &GpuArray,
-    ) -> Result<(), String> {
+    pub(super) fn tail(&mut self, dev: &FvDevice, plan: &mut Plan, flux_hbya: &GpuArray, r_at: &GpuArray, r_at_f: &GpuArray, div_hbya: &GpuArray) -> Result<(), String> {
         let nf = dev.n_faces();
-        super::pressure_coefficient(dev, plan, predicted.r_at, &self.tmpf)?;
-        super::beside_crushed(dev, plan, predicted, &self.tmpf, &self.corr0, flux_hbya)?;
+        super::pressure_coefficient(dev, plan, r_at, &self.tmpf)?;
         put(plan, dev.op("k_pg_mul", &[], &[(Ia, &self.rf.buf), (Ib, &flux_hbya.buf), (Oa, &self.rflux.buf)], &[], &[], nf))?;
         let div = self.divm.clone();
         dev.divergence(plan, &self.rflux, &div)?;

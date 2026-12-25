@@ -2687,9 +2687,9 @@ had false forces for some tens of steps. There were three causes, and a fourth i
 |---|---|---|
 | Air at 1 m/s over a ridge with six thin layers, 40 steps of 20 ms | 3e13 m/s after one step | at most 1.9 m/s |
 | Water at 0.5 m/s over it | 4.2 m/s after one step, lost in the seventh | at most 1.03 m/s |
-| Noise of 3 mm/s in a closed box with layers of 0.1 mm and 10 µm, 60 steps of 0.3 µs, 10 µs or 1 ms: twelve cases | grows until the run is lost in six of them | its energy is never more than 0.03 % above that of the first step |
-| Iterations that a step over crushed layers takes when they hold back 0.1 and 0.5 | 240 to 260, lost | 10 to 12, 27 to 30 |
-| Force on a floor with crushed layers against one without them, steady | 1.05 % | 1.11 % |
+| Noise of 3 mm/s in a closed box with layers of 0.1 mm and 10 µm, 60 steps of 0.3 µs, 10 µs or 1 ms: twelve cases | grows until the run is lost in six of them | its energy is never above that of the first step |
+| Iterations that a step over crushed layers takes when they hold back 0.1 and 0.5 | 240 to 260, lost | 10 or 11, 26 to 30 |
+| Force on a floor with crushed layers against one without them, steady | 1.05 % | 1.13 % |
 | Still water round a folded cell | 2.5 m/s | 2e-8 m/s |
 | Bubbles rising past one | water at 147 m/s, or lost | at most 0.02 m/s |
 

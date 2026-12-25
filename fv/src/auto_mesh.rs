@@ -1905,8 +1905,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.body_length, 4.0);
-        assert!((p.base_size.value - 1.0).abs() < 1e-12 && p.base_size.is_auto());
-        assert!((p.surface_size.value - 1.0 / 16.0).abs() < 1e-12);
+        assert!((p.base_size.value - 0.8).abs() < 1e-12 && p.base_size.is_auto());
+        assert!((p.surface_size.value - 0.8 / 16.0).abs() < 1e-12);
         assert_eq!(p.min, [-8.0, -8.0, -8.0]);
         assert_eq!(p.max, [28.0, 9.8, 9.4]);
         // Re = 8.2e6: Cf = 2.68e-3, u_tau = 1.10 m/s, y = 13 µm
@@ -1970,7 +1970,7 @@ mod tests {
             (p.prism_layers.value, p.y_plus.value, p.prism_ratio.value),
             (5, 1.0, 1.5)
         );
-        // a slow 1 m part: y⁺ = 1 is 0.29 mm, and the layers fill 0.45 of the 15.6 mm wall cell
+        // a slow 1 m part: y⁺ = 1 is 0.29 mm, and the layers fill 0.45 of the 12.5 mm wall cell
         let ball = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 1.0, 1.0]))];
         let slow = plan(
             &ball,
@@ -1993,7 +1993,7 @@ mod tests {
             "{n} {}",
             slow.prism_ratio.value
         );
-        assert!((stack(slow.first_layer.value, slow.prism_ratio.value, n) - 0.45 * 0.015625).abs() < 1e-6);
+        assert!((stack(slow.first_layer.value, slow.prism_ratio.value, n) - 0.45 * 0.0125).abs() < 1e-6);
         assert!(slow.warnings().is_empty(), "{:?}", slow.warnings());
     }
 
@@ -2570,20 +2570,7 @@ mod tests {
     #[test]
     fn automatic_layers_meet_the_plan_but_warn_about_the_displaced_core() {
         let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 0.4, 0.4]))];
-        let p = plan(
-            &parts,
-            &domain(),
-            0.0,
-            0,
-            Flow {
-                speed: 10.0,
-                nu: 1.5e-5,
-                y_plus: 1.0,
-                resolve_wall: false,
-                inviscid: false,
-            },
-        )
-        .unwrap();
+        let p = plan(&parts, &domain(), 0.25, 0, Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false }).unwrap();
         let a = generate(&p).unwrap();
         let wall = a.mesh.patch("Part/surface").unwrap().len;
         assert_eq!(a.layers.prism_cells, p.prism_layers.value * wall, "{:?}", a.layers);

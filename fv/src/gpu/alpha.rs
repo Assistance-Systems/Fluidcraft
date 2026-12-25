@@ -278,9 +278,9 @@ impl GpuAlpha {
                     nc,
                 ),
             )?;
-            if let Some(l) = &dev.geom.unfolded {
+            if let Some(l) = &dev.geom.by_faces {
                 let buffers = [(Ia, &f.cells.buf), (Ib, &f.boundary.buf), (Ig, &self.ctl.buf), (Ih, &l.buf), (Oa, &self.grad.buf)];
-                Self::push(&mut p, dev.op("k_a_grad_unfolded", &[Own, Nbr, Cst, Cfc], &buffers, &[], &[k, l.stride as u32], l.len))?;
+                Self::push(&mut p, dev.op("k_a_grad_by_faces", &[Own, Nbr, Cst, Cfc], &buffers, &[], &[k, l.stride as u32], l.len))?;
             }
         }
         Self::push(

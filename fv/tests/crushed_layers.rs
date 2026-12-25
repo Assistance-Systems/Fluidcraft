@@ -85,15 +85,15 @@ fn a_leaning_stack_under_a_rough_core_settles_too() {
     assert!(rough > 0, "no mesh had faces far off orthogonal");
 }
 
-/// The cells of the stack, each with the wall under it and the faces it has in the stack, and the faces
-/// beside them. A stack that has room is none of these.
+/// The cells of the stack, each with the wall under it and the faces it has in the stack. A stack that has room
+/// has none of these.
 #[test]
 fn the_cells_of_a_crushed_stack_are_found() {
     let shape = |layer| Stack { layer: Some(layer), lean: 0.5, bump: 0.2, pushed: 0.0 };
     let mut m = shape(1e-4).mesh();
     let (own, ni) = (m.mesh.owner().to_vec(), m.n_internal());
     let c = m.crushed();
-    assert_eq!((c.cells.len(), c.sides.len()), (CELLS[0] * LAYERS, (CELLS[0] - 1) * LAYERS));
+    assert_eq!(c.cells.len(), CELLS[0] * LAYERS);
     let floor = m.mesh.patches().iter().find(|p| p.name == "floor").unwrap().faces();
     for k in &c.cells {
         let faces = m.mesh.cell_faces(k.cell);
@@ -103,14 +103,11 @@ fn the_cells_of_a_crushed_stack_are_found() {
         assert!((cell[0] - wall[0]).abs() < 1e-3, "{k:?}: at {cell:?} over the wall at {wall:?}");
         assert_eq!(own[k.under + ni] == k.cell, k.below == k.under + ni, "{k:?}: the lowest one is on the wall");
     }
-    for &f in &c.sides {
-        assert!(f < ni && c.cells.iter().all(|k| k.above != f && k.below != f), "face {f} is between two layers");
-    }
     assert!(shape(0.02).mesh().crushed().cells.is_empty(), "layers of 2 cm have room");
     // a mesh whose points move has them found again
     let room = shape(0.02).mesh().mesh.points().to_vec();
     m.set_points(room);
-    assert!(m.crushed().cells.is_empty() && m.crushed().sides.is_empty());
+    assert!(m.crushed().cells.is_empty());
 }
 
 /// A cell on the wall that is thin along it is in the stack that goes that way, on the side of a small step in
@@ -211,6 +208,31 @@ fn a_wind_over_a_ridge_with_crushed_layers_settles() {
         assert!(left < 1e-6, "leaning {lean}: residual {left}");
         assert!((drag / without - 1.0).abs() < 0.15, "leaning {lean}: drag {drag}, {without} without the layers");
     }
+}
+
+/// Water past the square edge of a 2.7 mm plate, in the 260 cells round it of a mesh the program made. The wall it
+/// snapped ends at the edge in a strip 0.17 mm high, with a crushed stack on it under one large cell whose centre lies far
+/// beside the strip. With least-squares slopes in the stack the low pressure on the strip drove the water of 0.6 m/s on to
+/// 2.7 m/s, and with the neighbours laid into the plane of the layers it fell by an eighth from one iteration to the
+/// next and the water went at hundreds of metres a second.
+#[test]
+fn water_past_the_square_edge_of_a_plate_keeps_its_speed() {
+    let edge = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/plate_edge");
+    let m = FvMesh::new(fluidcraft_mesh::foam::read(&edge).unwrap());
+    assert!(m.crushed().cells.len() > 20, "{} cells in crushed stacks", m.crushed().cells.len());
+    let (stream, nu) = ([0.6, 0.0, 0.0], 1e-6);
+    let bcs = [("plate", FlowBc::Wall([0.0; 3])), ("stream", FlowBc::inlet(move |_| stream)), ("outlet", FlowBc::Outlet(0.0))];
+    let mut s = Simple::new(m, &bcs, Settings { nu, alpha_u: 0.6, ..Settings::default() }).unwrap();
+    s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(0.6, 0.05, 10.0, nu), &[]).unwrap();
+    s.set_velocity(|_| stream);
+    s.potential_start();
+    let speeds = (0..60).map(|_| {
+        s.iterate();
+        fastest(&s)
+    });
+    let speeds: Vec<f64> = speeds.collect();
+    println!("{speeds:.2?} m/s");
+    assert!(speeds.iter().all(|u| *u < 2.6) && speeds[59] < 1.8, "{speeds:.2?} m/s in water of 0.6 m/s");
 }
 
 /// On a mesh with crushed layers the turbulence starts with eddies that have room beside the wall, in the

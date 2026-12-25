@@ -207,15 +207,12 @@ impl Neighbours {
 ///
 /// Their cells are a small part of their width high, and where the wall turns, or the next stack is
 /// thicker, the cells beside them lie many times that height out of their plane. What a field does
-/// across such a cell says nothing about it so far off: [`grad`] lays those neighbours into the plane,
-/// and the flow through the faces beside the cells is that of their velocities
-/// (`simple::beside_crushed`).
+/// across such a cell says nothing about it so far off: [`grad`] makes their gradients from what stands
+/// on their faces.
 #[derive(Debug, Default)]
 pub struct Crushed {
     /// Their cells, in rising order.
     pub cells: Vec<CrushedCell>,
-    /// The internal faces beside those cells (not the ones between the layers), in rising order.
-    pub sides: Vec<usize>,
 }
 
 /// A cell of a stack in [`Crushed`].
@@ -264,10 +261,12 @@ impl Crushed {
                 (cell, above) = (next, below);
             }
         }
-        let cells: Vec<CrushedCell> = found.into_values().collect();
-        let between: std::collections::HashSet<usize> = cells.iter().flat_map(|c| [c.above, c.below]).collect();
-        let sides: std::collections::BTreeSet<usize> = cells.iter().flat_map(|c| m.mesh.cell_faces(c.cell)).copied().filter(|f| *f < ni && !between.contains(f)).collect();
-        Crushed { cells, sides: sides.into_iter().collect() }
+        Crushed { cells: found.into_values().collect() }
+    }
+
+    /// Whether `cell` is in one of the stacks.
+    pub(crate) fn holds(&self, cell: usize) -> bool {
+        self.cells.binary_search_by_key(&cell, |k| k.cell).is_ok()
     }
 }
 

@@ -316,26 +316,6 @@ pub(super) fn pressure_coefficient(dev: &FvDevice, plan: &mut Plan, r_at: &GpuAr
     Ok(())
 }
 
-/// What HbyA is made of, for [`beside_crushed`].
-struct Predicted<'a> {
-    hbya: &'a [GpuArray],
-    r_at: &'a GpuArray,
-    /// The pressure and its gradient.
-    p: &'a GpuField,
-    gp: &'a GpuArray,
-}
-
-/// Append the flux of HbyA through the faces beside the cells of crushed stacks (`beside_crushed` of the CPU), with the
-/// pressure's coefficient `r_at_f` on the faces. `work` is a face array to use on the way. Nothing on most meshes.
-fn beside_crushed(dev: &FvDevice, plan: &mut Plan, s: &Predicted, r_at_f: &GpuArray, work: &GpuArray, flux_hbya: &GpuArray) -> Result<(), String> {
-    let Some(l) = &dev.geom.beside_crushed else { return Ok(()) };
-    dev.laplacian_flux(plan, work, r_at_f, s.p, Some(s.gp))?;
-    let made_of = [(Ia, &s.r_at.buf), (Ib, &s.hbya[0].buf), (Ic, &s.hbya[1].buf), (Id, &s.hbya[2].buf), (Ie, &s.gp.buf)];
-    let buffers = [&made_of[..], &[(Ig, &l.buf), (Ih, &work.buf), (Oa, &flux_hbya.buf)]].concat();
-    plan.push(Step::Dispatch(dev.op("k_beside_crushed", &[Own, Nbr, Wt, Sf], &buffers, &[], &[], l.len)?));
-    Ok(())
-}
-
 impl GpuSimple {
     /// The case `s` on the device in precision `prec`: uploads the mesh and its geometry, compiles the
     /// kernels and loads the velocity, pressure and fluxes. `Err` for what the device does not
@@ -592,12 +572,10 @@ impl GpuSimple {
         let mut coefficients_tail = Plan::new();
         {
             let plan = &mut coefficients_tail;
-            let predicted = Predicted { hbya: &hbya, r_at: &r_at, p: &p, gp: &gp };
             match gas.as_mut() {
-                Some(g) => g.tail(&dev, plan, &flux_hbya, &predicted, &r_at_f, &div_hbya)?,
+                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &r_at_f, &div_hbya)?,
                 None => {
                     pressure_coefficient(&dev, plan, &r_at, &r_at_f)?;
-                    beside_crushed(&dev, plan, &predicted, &r_at_f, &corr, &flux_hbya)?;
                     dev.divergence(plan, &flux_hbya, &div_hbya)?;
                 }
             }

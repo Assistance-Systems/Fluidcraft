@@ -510,8 +510,8 @@ fn the_speed_along_a_wall_where_crushed_layers_end_is_the_cpus() {
     compare("box with crushed layers", &ctx, &|| box_with_a_crushed_stack(1e-4), Precision::F64, 4);
 }
 
-/// A wind over a ridge with crushed layers: the flow through the sides of the thin cells at the folds and the slopes of the
-/// pressure along the wall there are the CPU's (`FvMesh::crushed`).
+/// A wind over a ridge with crushed layers: the flow past the thin cells at the folds, whose gradients are made of the values
+/// on their faces, is the CPU's (`FvMesh::crushed`).
 #[test]
 fn a_wind_over_a_ridge_with_crushed_layers_is_the_cpus() {
     let Some(ctx) = device().filter(|c| c.supports(Precision::F64)) else { return };

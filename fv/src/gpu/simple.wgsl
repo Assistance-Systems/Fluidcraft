@@ -277,27 +277,6 @@ fn k_lopsided(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     oa[f] = real(1) / ((real(1) - w) / ia[own[f]] + w / ia[nbr[f]]);
 }
 
-// The flux of HbyA through the inner faces beside the cells of crushed stacks (`beside_crushed`): that of the cells'
-// velocities HbyA - r_at grad p, and what the pressure equation takes out for the pressure it starts from. own, nbr, wt,
-// sf; ia r_at, ib, ic, id HbyA, ie the pressure gradient, ih the pressure's flux with that gradient; ig the list, a
-// face's number for each thread; oa the flux of HbyA.
-@compute @workgroup_size(256)
-fn k_beside_crushed(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let i = gid(g, nw);
-    if (i >= p.n) { return; }
-    let f = whole(ig[2u * i], ig[2u * i + 1u]);
-    let w = wt[f];
-    let v = real(1) - w;
-    let a = own[f];
-    let b = nbr[f];
-    let ga = gr_at(a);
-    let gb = gr_at(b);
-    let u = V(w * (ib[a] - ia[a] * ga.x) + v * (ib[b] - ia[b] * gb.x),
-              w * (ic[a] - ia[a] * ga.y) + v * (ic[b] - ia[b] * gb.y),
-              w * (id[a] - ia[a] * ga.z) + v * (id[b] - ia[b] * gb.z));
-    oa[f] = dotv(u, sf_at(f)) + ih[f];
-}
-
 // The Courant number of every cell, 0.5 sum |F| dt / V over its faces in increasing face order
 // (Simple::courant_stats): own, cst, cfc, vol; ia flux; sc[0] dt; oa out.
 @compute @workgroup_size(256)

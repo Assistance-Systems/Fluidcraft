@@ -313,10 +313,10 @@ fn k_a_grad(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     oa[2u * p.nc + c] = r.z;
 }
 
-// That gradient in the cells of crushed stacks, after `k_a_grad` (see `k_grad_unfolded`).  own, nbr, cst, cfc;
+// That gradient in the cells of crushed stacks, after `k_a_grad` (see `k_grad_by_faces`).  own, nbr, cst, cfc;
 // p.i0 the sub-step.  ia alpha, ib boundary values, ig control, ih the list, p.i1 numbers for each cell; oa gradient.
 @compute @workgroup_size(256)
-fn k_a_grad_unfolded(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+fn k_a_grad_by_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= p.n) { return; }
     if (real(p.i0) >= ig[2]) { return; }

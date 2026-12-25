@@ -702,13 +702,13 @@ impl FvDevice {
         phi.bcs.len() == self.geom.patches.len() && phi.bcs.iter().zip(&self.geom.patches).all(|(b, (_, kind))| (*b == Bc::Empty) == (*kind == PatchKind::Empty))
     }
 
-    /// Append the gradient `out` of `phi` in the cells of crushed stacks ([`FvMesh::crushed`]), made another way than the
-    /// least-squares gradient of all cells before it. (A field with other empty patches than the mesh keeps that one: its
-    /// fit has other faces than the list.)
-    fn unfold(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
-        let Some(l) = self.geom.unfolded.as_ref().filter(|_| self.empty_as_the_mesh(phi)) else { return Ok(()) };
+    /// Append the gradient `out` of `phi` in the cells of crushed stacks ([`FvMesh::crushed`]), made from what stands on
+    /// their faces, after the least-squares gradient of all cells. (A field with other empty patches than the mesh keeps
+    /// that one: its gradient has other faces than the list.)
+    fn gradient_by_faces(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+        let Some(l) = self.geom.by_faces.as_ref().filter(|_| self.empty_as_the_mesh(phi)) else { return Ok(()) };
         let buffers = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ig, &l.buf), (Oa, &out.buf)];
-        self.push(plan, self.op("k_grad_unfolded", &[Own, Nbr, Cst, Cfc], &buffers, &[], &[l.stride as u32], l.len))
+        self.push(plan, self.op("k_grad_by_faces", &[Own, Nbr, Cst, Cfc], &buffers, &[], &[l.stride as u32], l.len))
     }
 
     fn make_lsq(&self) -> Result<Lsq, String> {
@@ -769,7 +769,7 @@ impl FvDevice {
             ),
         };
         self.push(plan, op)?;
-        self.unfold(plan, phi, out)
+        self.gradient_by_faces(plan, phi, out)
     }
 
     /// The least-squares gradient of `phi` again after [`FvDevice::update_boundary`] with that gradient has changed the
@@ -811,7 +811,7 @@ impl FvDevice {
             cells.len(),
         );
         self.push(plan, op)?;
-        self.unfold(plan, phi, out)
+        self.gradient_by_faces(plan, phi, out)
     }
 
     /// The Green-Gauss gradient of `phi` ([`grad::green_gauss`](crate::grad::green_gauss)).
