@@ -146,7 +146,8 @@ after the third. With three of them the case can reach *Verified* on the
 
 **Run after a run.** After a run you stopped, **Run** goes on where it stopped. After one that ended by
 itself Studio asks what you want: the same case at the next fidelity, more iterations, or to start
-over.
+over. In a case you open again **Run** starts afresh, and **Continue** on the **Solve** tab goes on
+from where the last run left off, as a run of its own.
 
 ### The runs side by side
 

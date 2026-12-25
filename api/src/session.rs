@@ -442,7 +442,7 @@ impl Session {
     }
 
     /// The part's size as the case scales it, m.
-    fn part_size(&self) -> Option<[f64; 3]> {
+    pub(crate) fn part_size(&self) -> Option<[f64; 3]> {
         self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale))
     }
 

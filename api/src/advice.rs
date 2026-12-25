@@ -1186,7 +1186,8 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         let crossed = crossing.is_none_or(|pass| p.samples.last().is_some_and(|x| x.time >= pass));
         let failed = (p.state == RunState::Failed).then(|| p.error.clone().unwrap_or_else(|| "unknown error".into()));
         let mut residual_drop: Option<(String, f64)> = None;
-        if let Some(last) = p.residuals.last() {
+        // (one that goes on from a restart file has only the end of their fall)
+        if let Some(last) = p.residuals.last().filter(|_| r.spec.resume.is_none()) {
             for r in &last.values {
                 let max = p.residuals.iter().flat_map(|x| x.values.iter()).filter(|x| x.field == r.field).map(|x| x.value).fold(0.0, f64::max);
                 if max > 0.0 && r.value > 0.0 {

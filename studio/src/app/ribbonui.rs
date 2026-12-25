@@ -58,7 +58,7 @@ impl Now {
             return "A refined lattice cannot be continued from a restart file yet (its runs save none, and the files of earlier runs are for another grid): Run starts a new run".into();
         }
         match self.restart {
-            Some((run, step)) => format!("Continue run {run} from its restart file at step {step}: after a crash, or to run it longer (raise the stopping criteria first). The continuation is a new run."),
+            Some((run, step)) => format!("Continue run {run} from its restart file at step {step}: after a crash, or to run it for longer. The continuation is a new run."),
             None => "No restart file yet: runs save one as Autosave (Solver) says, and when they end".into(),
         }
     }
@@ -259,7 +259,7 @@ impl Studio {
                 }
             }
             Act::FieldFunctions => self.field_functions.open = true,
-            Act::Continue => self.resume(restart.map(|r| r.0)),
+            Act::Continue => self.resume(restart.map_or(crate::solution::Kept::InMemory, |r| crate::solution::Kept::OfRun(r.0)), None),
             Act::Animation => {
                 let scene = match &self.selected {
                     NodeId::Obj(Kind::Scene, n) => Some(n.clone()),
@@ -617,7 +617,7 @@ mod tests {
     #[test]
     fn a_run_greys_what_would_change_the_set_up() {
         use crate::palette::Act as Pal;
-        let solution = crate::solution::State { running: true, live: false, outdated: None, step: 3, what: "step", blocker: None, step_size: 1, run: 1 };
+        let solution = crate::solution::State { running: true, live: false, outdated: None, step: 3, what: "step", blocker: None, step_size: 1, run: 1, kept: Default::default() };
         let now = Now { solution, restart: None, can_mesh: true, has_run: true, has_physics: true, refined: false };
         for a in [Act::Palette(Pal::ImportPart), Act::Palette(Pal::GenerateMesh), Act::Palette(Pal::Step), Act::Palette(Pal::ClearSolution), Act::CheckMesh, Act::Continue] {
             assert!(now.why(&a).is_some(), "{a:?}");

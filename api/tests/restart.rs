@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Restart files through the commands: runs save them as run.autosave says and when they end,
 //! and run.resume continues a run from the newest one, as a new run that picks up at the saved
-//! step, giving the same numbers as a run that never stopped.
+//! step, giving the same numbers as a run that never stopped: until its stopping criteria say so, or
+//! for as many steps as asked.
 
 use fluidcraft_api::{execute, Session};
 use serde_json::{json, Value};
@@ -98,9 +99,36 @@ fn continuing_past_a_damaged_restart_file_names_it() {
     execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap();
     // nothing to say when every file is whole
     std::fs::write(&newest, &whole).unwrap();
-    let r = execute(&mut s, "run.resume", json!({"run": 1})).unwrap().json;
+    let r = execute(&mut s, "run.resume", json!({"run": 1, "steps": 1})).unwrap().json;
     assert_eq!((r["step"].as_u64(), r.get("damaged_restart_files")), (Some(4), None), "{r}");
     execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap();
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A run that ended at its limit is done. Continuing it says so and what goes on, where it used to make
+/// a run that ended before its first step; and it goes on for as many steps as asked, also in a case
+/// opened again.
+#[test]
+fn a_run_past_its_limit_goes_on_for_the_steps_asked_for() {
+    let base = std::env::temp_dir().join(format!("fluidcraft-api-restart-limit-{}", std::process::id()));
+    let file = base.join("ball.fluidcraft.toml");
+    let mut s = ball(&base, 4);
+    run(&mut s, "run.start", json!({}));
+    execute(&mut s, "case.save", json!({"path": file})).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "case.open", json!({"path": file})).unwrap();
+    let e = execute(&mut s, "run.resume", json!({"run": 1})).expect_err("nothing left to do").message;
+    assert_eq!(fluidcraft_api::run::met_in(&e), Some("Limit"), "{e}");
+    assert!(
+        e.contains("(4 steps)") && e.contains(r#"run.resume {"run": 1, "steps": N} runs N more steps"#) && e.contains("and run.resume again") && !e.contains("run.more"),
+        "{e}"
+    );
+    assert!(execute(&mut s, "run.resume", json!({"steps": 0})).is_err());
+    assert_eq!(execute(&mut s, "results.list", json!({})).unwrap().json["runs"].as_array().unwrap().len(), 1, "it made no run");
+    let g = run(&mut s, "run.resume", json!({"steps": 3}));
+    assert_eq!((g["manifest"]["run"].as_u64(), g["manifest"]["steps"].as_u64(), g["manifest"]["state"].as_str()), (Some(2), Some(7), Some("finished")), "{g}");
+    assert!(g["manifest"]["resumed_from"].as_str().unwrap().contains("restart-0000000004"), "{g}");
+    assert_eq!(g["rows"].as_array().unwrap().len(), 3, "a sample of each of its own iterations: {g}");
     std::fs::remove_dir_all(&base).ok();
 }
 
@@ -118,6 +146,8 @@ fn a_lattice_run_continues_from_its_restart_file() {
     let g1 = run(&mut s, "run.start", json!({}));
     let saved = g1["manifest"]["restarts"].as_array().unwrap().last().unwrap()["step"].as_u64().unwrap();
     assert_eq!(saved, g1["manifest"]["steps"].as_u64().unwrap(), "the end state is saved: {g1}");
+    let e = execute(&mut s, "run.resume", json!({"run": 1})).expect_err("it has run as long as it should").message;
+    assert!(e.contains("\"Flow-throughs\" is met already (0.2 flow-throughs)"), "{e}");
     execute(&mut s, "case.set", json!({"flow_throughs": 0.4})).unwrap();
     let r = execute(&mut s, "run.resume", json!({"run": 1})).unwrap().json;
     assert_eq!(r["step"].as_u64(), Some(saved), "{r}");

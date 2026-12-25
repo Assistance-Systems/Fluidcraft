@@ -238,7 +238,7 @@ impl StatesWindow {
                             }
                             if let Some(st) = m.restart {
                                 if own {
-                                    let tip = "Continue the run from this restart file: a new run that starts here (raise the stopping criteria first to run longer)";
+                                    let tip = "Continue the run from this restart file, as a new run that starts here";
                                     if ui.add_enabled(!running, egui::Button::new("Continue").small()).on_hover_text(tip).on_disabled_hover_text("A run is going").clicked() {
                                         resume = Some(st.file.clone());
                                     }

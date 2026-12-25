@@ -8,7 +8,7 @@
 //! Studio keeps those for its next sessions ([`speeds`], [`use_speeds`]).
 
 use crate::mesh::MeshStatus;
-use fluidcraft::case::{applicable, limits_run, step_limit, Basis, Case, Logic, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
+use fluidcraft::case::{applicable, limits_run, Basis, Case, Logic, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
 use fluidcraft::preflight::{duration, gpu_info, level_of, set_level, GpuInfo, Level};
 use fluidcraft_case::free_surface_turbulence::damping_applies;
 use fluidcraft_case::numerics::{FvNumerics, RunDevice};
@@ -193,11 +193,10 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
     let speed = speed(Kind::of(case, on_gpu), card.as_ref().ok(), threads);
     let seconds_per_step = speed.map(|(rate, _)| cells as f64 / rate);
     let list = applicable(&case.stopping, kind);
+    let limit = limits(case, size).into_iter().map(|(_, n)| n).min();
     let steps = match kind {
-        RunKind::Steady => {
-            Some(step_limit(&list, 1.0, f64::INFINITY).unwrap_or(if limits_run(&list, kind) { usize::MAX } else { STEADY_ITERATION_CAP })).filter(|n| *n < usize::MAX)
-        }
-        _ => time_steps(case, &list, size),
+        RunKind::Steady => Some(limit.unwrap_or(if limits_run(&list, kind) { usize::MAX } else { STEADY_ITERATION_CAP })).filter(|n| *n < usize::MAX),
+        _ => limit,
     };
     let wall =
         list.iter().filter(|c| c.enabled && c.logic == Logic::Or).filter_map(|c| if let StopKind::WallTime { seconds } = c.kind { Some(seconds) } else { None }).reduce(f64::min);
@@ -240,23 +239,28 @@ fn threads_for(case: &Case, cells: usize) -> usize {
     }
 }
 
-/// The time steps of a run in time, when they are known before it starts: its time step is yours,
-/// or the one the latest run picked, and stays the same all through.
-fn time_steps(case: &Case, list: &ObjectList<StopCriterion>, size: Option<[f64; 3]>) -> Option<usize> {
-    let p = case.setup.regions.get(0).and_then(|r| case.setup.physics.by_name(&r.physics))?;
-    let by_count = || {
-        let steps = list.iter().filter(|c| matches!(c.kind, StopKind::Steps { .. })).cloned().collect();
-        step_limit(&steps, 1.0, f64::INFINITY)
+/// The limits among the stopping criteria of `case`, its part `size` across, that end a run by
+/// themselves: the name of each with the step it ends the run at, where that is known before the run
+/// starts. A limit on the time of a finite-volume run is known in steps when its time step is yours, or
+/// the one the latest run picked, and stays the same all through.
+pub(crate) fn limits(case: &Case, size: Option<[f64; 3]>) -> Vec<(String, usize)> {
+    let kind = case.solver.method.run_kind();
+    let one_step = || {
+        let p = case.setup.regions.get(0).and_then(|r| case.setup.physics.by_name(&r.physics))?;
+        (!p.time_step_varies() && p.time_step.value.is_finite() && p.time_step.value > 0.0).then_some(())
     };
-    let dt = p.time_step.value;
-    if p.time_step_varies() || !dt.is_finite() || dt <= 0.0 {
-        return by_count();
-    }
-    match size {
+    let clock = match kind {
+        RunKind::Steady => None,
         // (one flow-through as the run counts it: at the speed of its inflow)
-        Some(size) => crate::run::timing(case, Some(size)).and_then(|(_, pass)| step_limit(list, dt, pass)),
-        None => by_count(),
-    }
+        RunKind::Transient => one_step().and_then(|_| crate::run::timing(case, size)),
+        RunKind::Lattice => crate::run::timing(case, size),
+    };
+    let at = |c: &StopCriterion| match (&c.kind, clock) {
+        (StopKind::Steps { steps }, _) => Some(*steps),
+        (_, Some((dt, pass))) => c.step_limit(dt, pass),
+        _ => None,
+    };
+    applicable(&case.stopping, kind).iter().filter(|c| c.enabled && c.logic == Logic::Or).filter_map(|c| Some((c.name.clone(), at(c)?))).collect()
 }
 
 /// The first iteration at which a report that has settled can end a steady run: its criterion waits

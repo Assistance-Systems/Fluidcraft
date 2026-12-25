@@ -1623,9 +1623,19 @@ impl Studio {
         format!("continuing from {at} of {}", r["continues_from"].as_str().unwrap_or(""))
     }
 
-    /// Continue run `run` (the newest with a restart file when `None`) from its newest restart file.
-    fn resume(&mut self, run: Option<u32>) {
-        match self.exec("run.resume", serde_json::json!({ "run": run })) {
+    /// Continue from the restart file that `from` names, for `steps` more steps, or until the stopping
+    /// criteria say so: when one of them has said so already, the question is what next.
+    fn resume(&mut self, from: crate::solution::Kept, steps: Option<usize>) {
+        use crate::solution::Kept;
+        let mut asked = match &from {
+            Kept::InMemory => serde_json::json!({}),
+            Kept::OfRun(run) => serde_json::json!({ "run": run }),
+            Kept::InFile(file) => serde_json::json!({ "file": file }),
+        };
+        if let Some(n) = steps {
+            asked["steps"] = n.into();
+        }
+        match self.exec("run.resume", asked) {
             Ok(r) => {
                 self.info(self.continuing(&r));
                 for d in r["damaged_restart_files"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) {
@@ -1633,19 +1643,33 @@ impl Studio {
                 }
                 self.begin_run();
             }
-            Err(e) => self.error(format!("cannot continue: {e}")),
+            Err(e) => match fluidcraft_api::run::met_in(&e).zip(self.left_off(from)) {
+                Some((why, st)) => self.solution.ask_next(why, st),
+                None => self.error(format!("cannot continue: {e}")),
+            },
         }
     }
 
-    /// Continue from the restart file `file` (Saved states…).
-    fn resume_from(&mut self, file: std::path::PathBuf) {
-        match self.exec("run.resume", serde_json::json!({ "file": file })) {
-            Ok(r) => {
-                self.info(self.continuing(&r));
-                self.begin_run();
+    /// Where the run left off whose restart file `kept` names.
+    fn left_off(&self, kept: crate::solution::Kept) -> Option<crate::solution::State> {
+        use crate::solution::Kept;
+        let (run, step) = match &kept {
+            Kept::InMemory => return Some(self.solution_state(None)),
+            Kept::OfRun(run) => (*run, self.session.latest_restart(Some(*run)).ok()?.1.step),
+            // (<run>/restart/<file>)
+            Kept::InFile(file) => {
+                let run = file.parent()?.parent()?.file_name()?.to_str()?.parse().ok()?;
+                (run, fluidcraft_case::restart::open(file).ok()?.0.step)
             }
-            Err(e) => self.error(format!("cannot continue: {e}")),
-        }
+        };
+        Some(crate::solution::State { live: false, outdated: None, step: step as usize, run: run.into(), kept, ..self.solution_state(None) })
+    }
+
+    /// The run a case opened again can go on from: its newest, which the box above the tree shows, where
+    /// the case is as it was run and the run saved a restart file. With the step of that file.
+    fn kept_solution(&self) -> Option<(u32, u64)> {
+        let shown = self.stored.get().filter(|_| self.session.run.is_none() && self.answers.since.is_none())?;
+        self.restart_hint.1.filter(|(run, _)| *run == shown.manifest.run && !self.session.refined_lattice())
     }
 
     /// After a saved state is closed: the run's own fields (its live or last ones), else the
@@ -3118,16 +3142,22 @@ impl Studio {
 
     /// Where the solution stands, for the toolbar's run buttons. `blocker`: why no run can start.
     fn solution_state(&self, blocker: Option<String>) -> crate::solution::State {
+        use crate::solution::Kept;
         let live = self.session.live_solution();
+        let (run, step, kept) = match self.kept_solution() {
+            Some((run, step)) => (run.into(), step as usize, Kept::OfRun(run)),
+            None => (self.session.run_number(), self.session.run.as_ref().map_or(0, |r| r.progress(|p| p.step)), Kept::InMemory),
+        };
         crate::solution::State {
             running: self.running(),
             live,
             outdated: live.then(|| self.session.solution_outdated()).flatten(),
-            step: self.session.run.as_ref().map_or(0, |r| r.progress(|p| p.step)),
+            step,
             what: crate::solution::step_word(self.plotted_kind()),
             blocker,
             step_size: self.session.case.solver.step_size(),
-            run: self.session.run_number(),
+            run,
+            kept,
         }
     }
 
@@ -3141,7 +3171,7 @@ impl Studio {
                 Ok(r) => self.going_on(r["step_limit"].as_u64().map(|n| n as usize)),
                 Err(e) => match fluidcraft_api::run::met_in(&e) {
                     // it has done what it was set to do: what more do you want of it?
-                    Some(why) => self.solution.ask_next(why, &self.solution_state(None)),
+                    Some(why) => self.solution.ask_next(why, self.solution_state(None)),
                     None => self.error(format!("cannot run: {e}")),
                 },
             },
@@ -3184,17 +3214,20 @@ impl Studio {
             .and_then(|l| l.finer())
             .filter(|_| fluidcraft::preflight::takes_level(&self.session.case))
             .map(|l| (l, self.cost_of(l).map_or(String::new(), |c| c.line())));
-        let st = self.solution_state(None);
-        match crate::solution::done_dialog(ctx, &mut self.solution, &st, finer) {
+        match crate::solution::done_dialog(ctx, &mut self.solution, finer) {
             None => {}
             Some(Next::At(l)) => self.run_at(ctx, l),
             Some(Next::StartOver) => self.solution_act(ctx, Act::StartOver),
-            Some(Next::More(n)) => self.run_longer(n),
+            Some(Next::More(n, from)) => self.run_longer(n, from),
         }
     }
 
-    /// Go on with the finished run for `n` steps, whatever its stopping criteria say.
-    fn run_longer(&mut self, n: usize) {
+    /// Go on with the finished run for `n` steps, whatever its stopping criteria say: with the solution
+    /// in memory, or from its restart file.
+    fn run_longer(&mut self, n: usize, from: crate::solution::Kept) {
+        if from != crate::solution::Kept::InMemory {
+            return self.resume(from, Some(n));
+        }
         match self.exec("run.more", serde_json::json!({"steps": n})) {
             Ok(r) => self.going_on(r["step_limit"].as_u64().map(|n| n as usize)),
             Err(e) => self.error(format!("cannot run: {e}")),
@@ -7398,7 +7431,7 @@ impl eframe::App for Studio {
             self.show_own_fields();
         }
         if let Some(file) = asked.resume {
-            self.resume_from(file);
+            self.resume(crate::solution::Kept::InFile(file), None);
         }
         if let Some((st, folder, own)) = asked.export {
             self.export.open_state(st, folder, own);
@@ -7927,8 +7960,9 @@ impl Studio {
                         if ui.button(&f.label).clicked() {
                             fix = Some((i.rule.clone(), i.node.0.clone()));
                         }
-                    } else if i.rule == crate::solution::RUN_LONGER && stand == Some(Stand::Done) && can_run {
-                        longer = crate::solution::longer_button(ui, &self.solution_state(None));
+                    } else if crate::solution::RUN_LONGER.contains(&i.rule.as_str()) && matches!(stand, Some(Stand::Done | Stand::Stored(_))) && can_run {
+                        let st = self.solution_state(None);
+                        longer = crate::solution::longer_button(ui, &st).map(|n| (n, st.kept));
                     }
                 } else if ready && round_buildings {
                     // (Run is the wind from one side alone; the button is the next in the row)
@@ -8024,8 +8058,8 @@ impl Studio {
         if fix_run {
             self.run_fix_and_again(&ctx);
         }
-        if let Some(n) = longer {
-            self.run_longer(n);
+        if let Some((n, from)) = longer {
+            self.run_longer(n, from);
         }
         if import {
             self.import_dialog();

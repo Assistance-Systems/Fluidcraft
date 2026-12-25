@@ -933,7 +933,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "run.resume",
                 false,
-                "Continue a run from its newest restart file: after a crash, a power cut or a restarted machine, or to run a finished run for longer (raise its stopping criteria first). Runs save restart files as set by run.autosave (every 15 minutes, keeping two, unless changed) and when they end. The continuation is a new run in results.list that starts where the file was saved; the case must still have the same mesh and models.",
+                "Continue a run from its newest restart file: after a crash, a power cut or a restarted machine, or to run a finished run for longer, also one of a case opened again (steps says how much longer, whatever its stopping criteria say; or raise them first). Runs save restart files as set by run.autosave (every 15 minutes, keeping two, unless changed) and when they end. The continuation is a new run in results.list that starts where the file was saved; the case must still have the same mesh and models.",
                 run_resume,
             ),
             cmd(
@@ -4367,6 +4367,10 @@ pub struct RunResume {
     pub run: Option<u32>,
     /// A restart file to continue from instead (restart/restart-<step>.fcck in a run folder).
     pub file: Option<std::path::PathBuf>,
+    /// Run this many more steps (iterations of a steady run, time steps of a run in time), whatever
+    /// the stopping criteria say; without it the run goes on until its stopping criteria say so. A
+    /// limit such as Maximum steps counts the steps before the file too.
+    pub steps: Option<usize>,
     /// As for run.start.
     pub history_every_s: Option<f64>,
 }
@@ -4374,6 +4378,9 @@ pub struct RunResume {
 fn run_resume(s: &mut Session, p: RunResume) -> Result<Output, ApiError> {
     if p.history_every_s.is_some_and(|h| h.is_nan() || h <= 0.0) {
         return Err(bad("history_every_s must be more than 0"));
+    }
+    if p.steps == Some(0) {
+        return Err(bad("steps must be at least 1"));
     }
     if s.refined_lattice() {
         return Err(state("this case runs on a refined lattice, and a refined lattice cannot be continued from a restart file yet (its runs save none, and a restart file of an earlier run is for another grid): start a new run (run.start), or switch refinement off"));
@@ -4388,8 +4395,16 @@ fn run_resume(s: &mut Session, p: RunResume) -> Result<Output, ApiError> {
             (info.path, info.step, info.time, damaged)
         }
     };
+    let budget = p.steps.map_or(crate::run::Budget::Criteria, crate::run::Budget::Exactly);
+    if budget.criteria() {
+        // a run past its limit already would end before its first step
+        if let Some((name, _)) = crate::cost::limits(&s.case, s.part_size()).into_iter().find(|(_, end)| step >= *end as u64) {
+            let from = p.run.map_or(String::new(), |n| format!("\"run\": {n}, "));
+            return Err(state(met_already_error(s, crate::run::met_already(&name), &GoOn { more: format!("run.resume {{{from}\"steps\": N}}"), again: "run.resume" })));
+        }
+    }
     s.history_every = p.history_every_s;
-    s.start_run_from(Some(file.clone())).map_err(state)?;
+    s.start_run_with(Some(file.clone()), budget).map_err(state)?;
     let mut o = json!({"started": true, "continues_from": file, "step": step, "time": time, "results": s.run_dir, "warnings": issues(s), "next": "call run.status (with wait_s to wait) until state is finished, stopped or failed"});
     if !damaged.is_empty() {
         // the run starts from an earlier step than its newest file
@@ -4612,14 +4627,23 @@ pub struct RunMore {
     pub steps: Option<usize>,
 }
 
+/// The commands that go on with a run that ended at a stopping criterion.
+struct GoOn {
+    /// More steps, whatever the criteria say: "run.more {"steps": N}".
+    more: String,
+    /// The command to give again once the criterion is raised.
+    again: &'static str,
+}
+
 /// The error of Run on a run that ended at a stopping criterion: which one, and the commands that
 /// go on (more steps whatever the criteria say, a raised criterion, or the criterion off).
-fn met_already_error(s: &Session, error: String) -> String {
+fn met_already_error(s: &Session, error: String, go_on: &GoOn) -> String {
+    let GoOn { more, again } = go_on;
     let Some(reason) = crate::run::met_in(&error) else { return error };
     let Some(c) = s.case.stopping.iter().find(|c| c.name == reason) else {
         // criteria that stop the run together: all of them must hold
         return format!(
-            "the stopping criteria \"{reason}\" are met already, so Run has nothing to do: run.more {{\"steps\": N}} (or run.step {{\"n\": N}}) runs N more steps whatever the criteria say; or change one of them (object.patch {{\"kind\": \"stop\", \"name\": ..., \"path\": ..., \"value\": ...}}) or switch it off (stopping.enable {{\"name\": ..., \"enabled\": false}}) and run.more again"
+            "the stopping criteria \"{reason}\" are met already, so Run has nothing to do: {more} runs N more steps whatever the criteria say; or change one of them (object.patch {{\"kind\": \"stop\", \"name\": ..., \"path\": ..., \"value\": ...}}) or switch it off (stopping.enable {{\"name\": ..., \"enabled\": false}}) and {again} again"
         );
     };
     let n = &c.name;
@@ -4635,7 +4659,7 @@ fn met_already_error(s: &Session, error: String) -> String {
         _ => (String::new(), format!("change its settings with object.patch {{\"kind\": \"stop\", \"name\": \"{n}\", \"path\": ..., \"value\": ...}} (object.get shows them)")),
     };
     format!(
-        "the stopping criterion \"{n}\" is met already{what}, so Run has nothing to do: run.more {{\"steps\": N}} (or run.step {{\"n\": N}}) runs N more steps whatever the criteria say; or raise the criterion with {raise} and run.more again; or switch it off with stopping.enable {{\"name\": \"{n}\", \"enabled\": false}}"
+        "the stopping criterion \"{n}\" is met already{what}, so Run has nothing to do: {more} runs N more steps whatever the criteria say; or raise the criterion with {raise} and {again} again; or switch it off with stopping.enable {{\"name\": \"{n}\", \"enabled\": false}}"
     )
 }
 
@@ -4647,7 +4671,10 @@ fn run_more(s: &mut Session, p: RunMore) -> Result<Output, ApiError> {
     let from = s.run.as_ref().map(|r| r.progress(|p| p.step));
     let mut note = None;
     let limit = match p.steps {
-        None => s.continue_run(Budget::Criteria).map_err(|e| state(met_already_error(s, e)))?,
+        None => {
+            let go_on = GoOn { more: "run.more {\"steps\": N} (or run.step {\"n\": N})".into(), again: "run.more" };
+            s.continue_run(Budget::Criteria).map_err(|e| state(met_already_error(s, e, &go_on)))?
+        }
         Some(n) => match s.continue_run(Budget::AtMost(n)) {
             // the run ended at a stopping criterion: the steps asked for run all the same, as Step runs them
             Err(e) if crate::run::met_in(&e).is_some() => {
