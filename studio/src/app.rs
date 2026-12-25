@@ -2588,8 +2588,7 @@ impl Studio {
         let r = fluidcraft_api::execute(&mut self.session, id, params).map(|o| o.json).map_err(|e| e.message);
         self.edits.rebase(&self.session.case);
         // another mesh: what followed it
-        let another_mesh = matches!(id, "solver.use_mesh" | "solver.set" | "object.delete" | "mesh.import" | "mesh.airfoil");
-        for line in r.as_ref().ok().filter(|_| another_mesh).and_then(|r| r["notes"].as_array()).into_iter().flatten().filter_map(|l| l.as_str()) {
+        for line in r.as_ref().ok().filter(|_| another_mesh(id)).and_then(|r| r["notes"].as_array()).into_iter().flatten().filter_map(|l| l.as_str()) {
             self.info(line);
         }
         r
@@ -2880,11 +2879,26 @@ impl Studio {
             self.info("that problem is already gone");
             return;
         };
-        match self.exec(&f.command, f.params.clone()) {
-            Ok(_) => self.info(format!("fixed: {}", f.label)),
-            Err(e) => self.error(format!("{}: {e}", f.label)),
-        }
+        self.fix(&f);
         self.after_agent();
+    }
+
+    /// Carry out the fix `f` and say what it did; whether it went.
+    fn fix(&mut self, f: &fluidcraft::case::Fix) -> bool {
+        match self.exec(&f.command, f.params.clone()) {
+            Ok(r) => {
+                self.info(format!("fixed: {}", f.label));
+                // (what followed another mesh is told already)
+                if !another_mesh(&f.command) {
+                    self.notes(&r);
+                }
+                true
+            }
+            Err(e) => {
+                self.error(format!("{}: {e}", f.label));
+                false
+            }
+        }
     }
 
     /// Problems at this node (or under it), each with its fix button.
@@ -4346,7 +4360,7 @@ impl Studio {
         let steady = run_kind == RunKind::Steady;
         let equations = self.session.case.residual_equations();
         // expression reports with the parameters' values, as the run takes them
-        let bound = self.session.case.reports_with_parameters();
+        let bound = self.session.case_of_run().reports_with_parameters();
         let status = self.run.as_ref().and_then(|r| {
             let ctx = r.ctx?;
             // a steady run counts iterations
@@ -6306,6 +6320,7 @@ impl Studio {
         match &self.run {
             Some(run) => {
                 let ctx = fluidcraft_api::report_table::context_for(&case.reports, run.ctx, now);
+                let case = &self.session.case_of_run();
                 let plot = fluidcraft_api::plots::monitor_plot(case, m, kind, &run.samples, ctx.as_ref(), &run.residuals);
                 let in_time = m.x_axis == XAxis::Time && kind != RunKind::Steady;
                 let pre = (in_time && !m.residuals && !run.pre_samples.is_empty()).then(|| fluidcraft_api::plots::monitor_plot(case, m, kind, &run.pre_samples, ctx.as_ref(), &[]));
@@ -6315,7 +6330,7 @@ impl Studio {
             None => match self.stored.get() {
                 Some(st) => {
                     let ctx = fluidcraft_api::report_table::context_for(&case.reports, st.ctx, now);
-                    (fluidcraft_api::plots::monitor_plot(case, m, kind, &st.samples, ctx.as_ref(), &st.residuals), None)
+                    (fluidcraft_api::plots::monitor_plot(&case.as_run(&st.case), m, kind, &st.samples, ctx.as_ref(), &st.residuals), None)
                 }
                 None => (fluidcraft_api::plots::monitor_plot(case, m, kind, &[], now.as_ref(), &[]), None),
             },
@@ -6682,13 +6697,9 @@ impl Studio {
     /// The fix the error of the run came with (a command on a setting), then a new run.
     fn run_fix_and_again(&mut self, ctx: &egui::Context) {
         let Some(f) = self.run.as_mut().and_then(|r| r.fix.take()) else { return };
-        match self.exec(&f.command, f.params.clone()) {
-            Ok(_) => {
-                self.info(format!("fixed: {}", f.label));
-                self.after_agent();
-                self.start(ctx);
-            }
-            Err(e) => self.error(format!("{}: {e}", f.label)),
+        if self.fix(&f) {
+            self.after_agent();
+            self.start(ctx);
         }
     }
 
@@ -8044,6 +8055,11 @@ impl Studio {
     }
 }
 
+/// Whether command `id` can give the solver another mesh, which other things of the case follow: [`Studio::exec`] says what.
+fn another_mesh(id: &str) -> bool {
+    matches!(id, "solver.use_mesh" | "solver.set" | "object.delete" | "mesh.import" | "mesh.airfoil")
+}
+
 /// Ask for a mesh file: a Gmsh `.msh`, or any file inside an OpenFOAM `polyMesh` folder
 /// (which selects the folder, since an OpenFOAM mesh is a folder of files).
 fn pick_mesh_file() -> Option<PathBuf> {
@@ -8889,6 +8905,24 @@ mod row_tests {
         let texts: Vec<String> = texts_on(330.0, |ui| studio.report_props(ui, "Drag coefficient")).into_iter().map(|t| t.0).collect();
         assert!(["0.01 m² (chord × thickness)", "Chord × thickness"].iter().all(|x| texts.iter().any(|t| t == x)), "{texts:?}");
         assert!(!texts.iter().any(|t| t.to_lowercase().contains("frontal area")), "{texts:?}");
+    }
+
+    /// What turned with the flow is told once, whichever way the flow was turned: an angle typed in the inlet's panel, or
+    /// the fix of a problem.
+    #[test]
+    fn what_followed_a_change_is_told_once() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let told = |studio: &Studio| studio.log.iter().filter(|(_, l)| l == "\"Drag force\" and \"Drag coefficient\" are along the flow now").count();
+        let before = told(&studio);
+        studio.exec_command("case.set", serde_json::json!({"angle_of_attack": 4.0}), false);
+        assert_eq!(told(&studio), before + 1, "{:?}", studio.log);
+        let (region, name) = studio.session.case.tunnel_inlet().map(|(r, b)| (r.to_string(), b.to_string())).unwrap();
+        let (up, along) = 6f64.to_radians().sin_cos();
+        let out_of_the_plane = serde_json::json!({"region": region, "name": name, "kind": {"type": "inlet", "speed": 30.0, "direction": [along, 0.0, up]}});
+        studio.exec("boundary.set", out_of_the_plane).unwrap();
+        studio.apply_fix("boundary.inflow_off_plane", &format!("regions/{region}/{name}"));
+        assert_eq!((told(&studio), studio.session.case.angle_of_attack()), (before + 2, Some(6.0)), "{:?}", studio.log);
     }
 
     /// The panel of a force offers the surfaces of the mesh in use: the part's, or an imported

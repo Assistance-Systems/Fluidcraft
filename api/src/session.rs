@@ -5,6 +5,7 @@ use crate::run::{Budget, EventTap, RunEvent, RunHandle, RunRequest, RunSpec};
 use fluidcraft::case::{Case, Edit, Touched};
 use fluidcraft::geometry::TriMesh;
 use fluidcraft_case::regime::Passage;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -334,7 +335,7 @@ impl Session {
             if active || r.can_go_on() {
                 r.request(RunRequest::ReportsOn(Box::new(crate::run::ReportsOn::of(&self.case))));
                 // expression reports with the parameters' values
-                r.request(RunRequest::Criteria(self.case.stopping.clone(), self.case.reports_with_parameters()));
+                r.request(RunRequest::Criteria(self.case.stopping.clone(), self.case_of_run().reports_with_parameters()));
             }
             if active {
                 r.request(RunRequest::Scenes(self.case.scenes.clone()));
@@ -593,6 +594,11 @@ impl Session {
 }
 
 impl Session {
+    /// The case as the latest run is read, which its reports are worked out from ([`Case::as_run`]).
+    pub fn case_of_run(&self) -> Cow<'_, Case> {
+        self.case_at_run.as_ref().filter(|_| self.run.is_some()).map_or(Cow::Borrowed(&self.case), |then| self.case.as_run(then))
+    }
+
     /// What the latest run is called: its number in the output folder, as the folder, the list of
     /// saved runs and the Report values table have it, else its number in this session.
     pub fn run_number(&self) -> u64 {
@@ -659,7 +665,14 @@ impl Session {
         // what its reports are taken on may have been changed outside the commands
         self.push_criteria();
         let r = self.run.as_ref().expect("a live solution");
-        r.more(budget, self.case.stopping.clone(), self.case.reports_with_parameters(), self.case.scenes.clone(), self.case.solver.numerics.clone(), self.case.residual_normalisation())
+        r.more(
+            budget,
+            self.case.stopping.clone(),
+            self.case_of_run().reports_with_parameters(),
+            self.case.scenes.clone(),
+            self.case.solver.numerics.clone(),
+            self.case.residual_normalisation(),
+        )
     }
 
     /// Clear the latest run's solution, as STAR-CCM+'s Clear Solution: with `fields` the flow in

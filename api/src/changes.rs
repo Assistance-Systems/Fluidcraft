@@ -107,6 +107,7 @@ pub fn between(before: &Case, after: &Case, shape: Shape, reports: &[&str]) -> V
     t.b.sync_setup();
     t.mesh_files();
     let shape = t.wind(shape);
+    t.angle();
     t.part(shape);
     t.parameters();
     t.speed();
@@ -163,6 +164,15 @@ impl Telling {
         match shape {
             Shape::Another => Shape::Unknown,
             shape => shape,
+        }
+    }
+
+    /// The angle of attack of a wing section, and with it the directions of its drag and its lift.
+    fn angle(&mut self) {
+        let (Some(from), Some(to)) = (self.a.angle_of_attack(), self.b.angle_of_attack()) else { return };
+        if from != to && self.a.set_angle_of_attack(to).is_ok() {
+            let (from, to) = numbers(from, to, "°");
+            self.tell("Angle of attack", from, to);
         }
     }
 

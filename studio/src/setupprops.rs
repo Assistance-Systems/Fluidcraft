@@ -534,6 +534,11 @@ pub fn edit_for(s: &Setup, node: &SetupNode, key: &str, new: Value) -> Option<(&
                 let degrees = (new.as_f64()?.to_degrees() * 1e9).round() / 1e9;
                 return Some(("case.set", json!({ "wind_from": degrees })));
             }
+            if key == "angle_of_attack" {
+                // of the flow round a section, wherever it comes in
+                let degrees = (new.as_f64()?.to_degrees() * 1e9).round() / 1e9;
+                return Some(("case.set", json!({ "angle_of_attack": degrees })));
+            }
             if key == "wind" || key.starts_with("wind.") {
                 let mut w = serde_json::to_value(bd.wind.unwrap_or_default()).ok()?;
                 let wind = match key.strip_prefix("wind.") {
@@ -1451,6 +1456,12 @@ impl Panel<'_> {
         self.typed(what, o)
     }
 
+    /// [`Self::unit_box`] with a number the case has, whose menu opens a parameter study of it ("Try several values…").
+    fn varied_box(&mut self, ui: &mut egui::Ui, key: &str, what: &str, si: f64, unit: &str, dim: Dim) -> Option<f64> {
+        let o = Num::new(self.id(key), Some(si), unit, dim).width(70.0).drag(0.0).vary(self.fx.node(), key).show(ui);
+        self.typed(what, o)
+    }
+
     /// "Given as" in the menu of number `f`: the function's row or the table's picker opens, and a
     /// function it followed goes when the number is to be given another way.
     fn given(&mut self, ui: &egui::Ui, f: &str, o: &Out) {
@@ -1581,7 +1592,7 @@ impl Panel<'_> {
                 ui.label(fluidcraft_api::site::bearing(from)).on_hover_text(why);
                 return;
             }
-            let typed = self.unit_box(ui, "wind.from", "Wind from", Some(from.to_radians()), "°", Dim::ANGLE, 60.0, "");
+            let typed = self.varied_box(ui, "wind.from", "Wind from", from.to_radians(), "°", Dim::ANGLE);
             let points: Vec<(String, String, Option<String>)> = fluidcraft_api::site::COMPASS.iter().enumerate().map(|(i, p)| ((45 * i).to_string(), sentence(p), None)).collect();
             let now = if from % 45.0 == 0.0 { from.to_string() } else { "between two".into() };
             let picked = self.combo(ui, "wind.point", &now, &points, 100.0).and_then(|p| p.parse().ok()).map(f64::to_radians);
@@ -2945,10 +2956,11 @@ impl Panel<'_> {
             InletGiven::SpeedAndDirection => {
                 self.num(ui, "kind.speed", "Velocity", speed, "m/s", Dim::VELOCITY);
                 self.vec3(ui, "kind.direction", "Direction", direction, "", Dim::NONE);
-                // along an axis at a click
+                // along an axis at a click (a 2D mesh has no flow along Z)
+                let flat = self.c.two_d().is_some();
                 ui.label("");
                 crate::app::in_row(ui, |ui| {
-                    for (k, a) in ["X", "Y", "Z"].iter().enumerate() {
+                    for (k, a) in ["X", "Y", "Z"].iter().enumerate().take(if flat { 2 } else { 3 }) {
                         for (sign, s) in [(1.0, "+"), (-1.0, "\u{2212}")] {
                             let mut u = [0.0; 3];
                             u[k] = sign;
@@ -2960,21 +2972,37 @@ impl Panel<'_> {
                     }
                 });
                 ui.end_row();
-                // the angles that write the direction
-                if let Some((alpha, beta)) = fluidcraft_case::setup::angles_of(direction) {
-                    for (i, label, hint, v) in [(0, "Angle of attack", "about Y, from +X towards +Z", alpha), (1, "Yaw angle", "about Z, from +X towards +Y", beta)] {
-                        crate::app::field(ui, label);
-                        crate::app::in_row(ui, |ui| {
-                            // in degrees, or in any unit of an angle ("0.1 rad"); the ° is its drag handle
-                            if let Some(x) = self.unit_box(ui, &format!("kind.angles.{i}"), label, Some(v), "°", Dim::ANGLE, 70.0, "") {
-                                let mut a = [alpha, beta];
-                                a[i] = x;
-                                self.change("kind.angles", json!(a));
+                // the angles that write the direction: one round a section, in the plane of its mesh
+                let of_the_case = self.c.angle_of_attack().is_some();
+                let Some((alpha, beta)) = fluidcraft_case::setup::angles_of(direction) else { return };
+                if flat {
+                    let angle = direction[1].atan2(direction[0]);
+                    crate::app::field(ui, "Angle of attack");
+                    crate::app::in_row(ui, |ui| {
+                        if of_the_case {
+                            if let Some(x) = self.varied_box(ui, "angle_of_attack", "Angle of attack", angle, "°", Dim::ANGLE) {
+                                self.change("angle_of_attack", json!(x));
                             }
-                            ui.weak(hint);
-                        });
-                        ui.end_row();
-                    }
+                        } else if let Some(x) = self.unit_box(ui, "kind.angles.1", "Angle of attack", Some(angle), "°", Dim::ANGLE, 70.0, "") {
+                            self.change("kind.direction", json!([x.cos(), x.sin(), 0.0]));
+                        }
+                        ui.weak("about Z, from +X towards +Y");
+                    });
+                    ui.end_row();
+                    return;
+                }
+                for (i, label, hint, v) in [(0, "Angle of attack", "about Y, from +X towards +Z", alpha), (1, "Yaw angle", "about Z, from +X towards +Y", beta)] {
+                    crate::app::field(ui, label);
+                    crate::app::in_row(ui, |ui| {
+                        // in degrees, or in any unit of an angle ("0.1 rad"); the ° is its drag handle
+                        if let Some(x) = self.unit_box(ui, &format!("kind.angles.{i}"), label, Some(v), "°", Dim::ANGLE, 70.0, "") {
+                            let mut a = [alpha, beta];
+                            a[i] = x;
+                            self.change("kind.angles", json!(a));
+                        }
+                        ui.weak(hint);
+                    });
+                    ui.end_row();
                 }
             }
         }
@@ -4364,6 +4392,42 @@ mod tests {
         frame()
     }
 
+    /// What the panel of node `n` says.
+    fn panel_text(c: &Case, n: &SetupNode) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1200.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| drop(show(ui, c, None, n)));
+        let text = painted_text(&std::mem::take(&mut out.shapes));
+        out.drop_without_applying_deltas();
+        text
+    }
+
+    /// The flow round a wing section has one angle, in the plane of its mesh, and the number typed for it turns the flow
+    /// of the case. (Until 2026-12-25 the inlet had the two angles of a flow in space, and the first of them tilted the
+    /// flow out of that plane.)
+    #[test]
+    fn a_wing_section_has_one_angle_of_attack() {
+        let mut s = fluidcraft_api::Session::default();
+        fluidcraft_api::execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let inlet = s.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
+        let text = panel_text(&s.case, &inlet);
+        let says = |t: &str| text.iter().filter(|x| *x == t).count();
+        assert_eq!((says("Angle of attack"), says("about Z, from +X towards +Y"), says("Yaw angle"), says("+Y"), says("+Z")), (1, 1, 0, 1, 0), "{text:?}");
+        nothing_is_cut_off(&s.case);
+        let asked = typed_into(&s.case, &inlet, "angle_of_attack", "-4.5");
+        assert!(asked.errors.is_empty(), "{:?}", asked.errors);
+        let [Command::Exec(id, p)] = &asked.commands[..] else { panic!("one command, got {}", asked.commands.len()) };
+        assert_eq!((id.as_str(), p), ("case.set", &json!({"angle_of_attack": -4.5})));
+        fluidcraft_api::execute(&mut s, id, p.clone()).unwrap();
+        assert_eq!(s.case.angle_of_attack(), Some(-4.5));
+        nothing_is_cut_off(&s.case);
+        // in a wind tunnel the flow has both
+        let tunnel = fluidcraft_api::Session::default();
+        let inlet = tunnel.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
+        let text = panel_text(&tunnel.case, &inlet);
+        assert!(["Angle of attack", "Yaw angle", "+Z"].iter().all(|t| text.iter().any(|x| x == t)), "{text:?}");
+    }
+
     /// Where a wind comes from is a bearing on the inlet of a case that has one, and a bearing typed
     /// there turns the site.
     #[test]
@@ -4375,14 +4439,7 @@ mod tests {
             let (region, name) = s.case.tunnel_inlet().map(|(r, b)| (r.to_string(), b.to_string())).unwrap();
             SetupNode::Boundary(region, name)
         };
-        let told = |c: &Case| -> Vec<String> {
-            let ctx = egui::Context::default();
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1200.0));
-            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| drop(show(ui, c, None, &inlet)));
-            let text = painted_text(&std::mem::take(&mut out.shapes));
-            out.drop_without_applying_deltas();
-            text
-        };
+        let told = |c: &Case| panel_text(c, &inlet);
         assert!(!told(&s.case).iter().any(|t| t == "Wind from"), "a flow without a wind profile comes from nowhere on a map");
         let (id, p) = edit_for(&s.case.setup, &inlet, "wind", json!(true)).unwrap();
         fluidcraft_api::execute(&mut s, id, p).unwrap();

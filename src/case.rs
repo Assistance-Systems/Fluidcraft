@@ -2633,6 +2633,10 @@ pub struct Case {
     /// brought in step: when it is another now, the criterion on it follows.
     #[doc(hidden)]
     pub answer_synced: crate::model::Memo<String>,
+    /// The directions of the standard force reports ([`Case::standard_directions`]) when the setup was last
+    /// brought in step: when they are others now, the flow of a 2D case was turned, and the reports follow.
+    #[doc(hidden)]
+    pub directions_synced: crate::model::Memo<[[f64; 3]; 3]>,
     /// Deviations from best practice the user accepted, each with the reason (the advisor's
     /// advice at that node then shows as accepted instead of as a warning).
     pub accepted: Vec<fluidcraft_advisor::Accepted>,
@@ -2760,6 +2764,7 @@ impl Case {
             template_inputs: crate::model::template_inputs(&o),
             inlet_synced: crate::model::Memo(Some(o.speed)),
             answer_synced: crate::model::Memo(Some("Drag coefficient".into())),
+            directions_synced: Default::default(),
             tunnel: o,
             accepted: vec![],
             parameters: ObjectList::default(),
@@ -2823,7 +2828,7 @@ impl Case {
     }
 
     /// Whether surface `s` of an imported mesh is a wall: its boundary is, or without one its name.
-    fn is_wall(&self, s: &MeshSurface) -> bool {
+    pub(crate) fn is_wall(&self, s: &MeshSurface) -> bool {
         let taken = self.setup.regions.get(0).and_then(|r| r.boundary_for(&s.name));
         taken.map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }))
     }
@@ -3016,6 +3021,7 @@ impl Case {
         }
         v.extend(self.table_value_issues());
         v.extend(self.function_issues());
+        v.extend(self.inflow_issues());
         for m in &self.monitors.0 {
             for ts in &m.tables {
                 let ok = self.tables.by_name(&ts.table).is_some_and(|t| t.column(&ts.x).is_some() && t.column(&ts.y).is_some());
@@ -4574,6 +4580,7 @@ impl Case {
         // the inlet as it was saved: no change of yours
         c.inlet_synced = crate::model::Memo(c.main_inlet_speed());
         c.answer_synced = crate::model::Memo(c.headline_report().map(|r| r.name.clone()));
+        c.directions_synced = crate::model::Memo(Some(c.standard_directions()));
         c.accepted = f.accepted;
         c.parameters = f.parameters;
         c.tables = f.tables;

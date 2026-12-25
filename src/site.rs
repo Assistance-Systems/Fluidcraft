@@ -20,7 +20,7 @@ use serde_json::Value;
 /// Without the last digits a turn leaves: nanometres, and billionths of a degree. What lands that near a
 /// whole tenth of a millimetre was there before the turn: a shed at 30 m that has gone round with the
 /// wind is at 30 m again, not at 29.999999999 m, however many turns it took.
-fn tidy(x: f64) -> f64 {
+pub(crate) fn tidy(x: f64) -> f64 {
     let round = |to: f64| (x * to).round() / to + 0.0;
     let near = round(1e4);
     if (x - near).abs() < 1e-7 {

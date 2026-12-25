@@ -222,7 +222,7 @@ pub fn table(s: &Session) -> Vec<Row> {
 /// the source of its values.
 pub fn stored_rows(s: &Session, st: &crate::report::StoredRun) -> Vec<Row> {
     let ctx = context_for(&s.case.reports, st.ctx, s.report_context());
-    let reports = s.case.reports_with_parameters();
+    let reports = s.case.as_run(&st.case).reports_with_parameters();
     let mut v = rows(&reports, &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run), End::of_stored(&st.case, &st.manifest));
     if let Some(last) = st.samples.last().filter(|_| v.iter().any(|r| r.latest.is_none())) {
         let (slots, lacking) = (crate::surface_reports::slots(&reports), st.lacking(&s.case));
@@ -272,7 +272,7 @@ pub fn kind_of(spec: &RunSpec) -> RunKind {
 /// The rows of the session's reports from its run (`spec`, as far as `p` has gone), each that
 /// has no value yet saying when it gets one ([`Waiting::pending`]).
 pub fn run_rows(s: &Session, spec: &RunSpec, p: &Progress) -> Vec<Row> {
-    let reports = s.case.reports_with_parameters();
+    let reports = s.case_of_run().reports_with_parameters();
     let ctx = context_for(&s.case.reports, p.ctx, s.report_context());
     let mut v = rows(&reports, &p.samples, ctx.as_ref(), &run_label(s), End::of(kind_of(spec), &s.case.stopping, p.reason.as_deref()));
     let waiting = Waiting { slots: crate::surface_reports::slots(&reports), reports: &reports, spec, p };

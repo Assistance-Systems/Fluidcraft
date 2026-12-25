@@ -356,7 +356,7 @@ fn live(s: &Session, folder: PathBuf, mut manifest: RunManifest) -> Option<CaseR
         crate::report_table::run_rows(s, &live.spec, p)
     });
     let mut case = s.case_at_run.clone()?;
-    case.reports = s.case.reports.clone();
+    case.reports = s.case_of_run().into_owned().reports;
     Some(CaseRun { run: s.run_number() as u32, folder, manifest, case, rows })
 }
 
@@ -535,7 +535,7 @@ pub fn own_beside(s: &Session) -> Option<Beside> {
 
 /// `now` with the set-up of an earlier run of it, `then`: the part, the physics, the mesh, the solver
 /// and how long it runs. What looks at the flow stays as it is now: scenes, plots, tables, views;
-/// and so do the reports, with those of the run that are gone since.
+/// and so do the reports, with those of the run that are gone since, and the drag along its flow.
 pub fn with_set_up_of(now: &Case, then: &Case) -> Case {
     /// The objects of `a`, and those of `b` that it lacks.
     fn both<T: Clone + fluidcraft::case::Named>(a: &ObjectList<T>, b: &ObjectList<T>) -> ObjectList<T> {
@@ -543,7 +543,7 @@ pub fn with_set_up_of(now: &Case, then: &Case) -> Case {
     }
     let mut c = then.clone();
     c.tunnel.out = now.tunnel.out.clone();
-    c.reports = both(&now.reports, &then.reports);
+    c.reports = both(&now.as_run(then).reports, &then.reports);
     c.derived_parts = both(&now.derived_parts, &then.derived_parts);
     c.field_functions = both(&now.field_functions, &then.field_functions);
     // (its own values first: the set-up follows them)

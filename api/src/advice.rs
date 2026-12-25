@@ -1164,7 +1164,7 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             _ => None,
         }
     };
-    let reports = s.case.reports_with_parameters();
+    let reports = s.case_of_run().reports_with_parameters();
     let draft = fluidcraft::preflight::level_of(&s.case) == Some(fluidcraft::preflight::Level::Draft);
     let run_kind = crate::report_table::kind_of(&r.spec);
     let start_up = if run_kind == RunKind::Steady { START_UP.0 } else { START_UP.1 };
@@ -1599,7 +1599,7 @@ fn keep_facts(dir: &Path, f: &RunFacts) {
 }
 
 /// A 2D case's thickness and chord, and the Reynolds number on the chord.
-fn two_d_facts(c: &Case) -> Option<fluidcraft_advisor::TwoDFacts> {
+pub(crate) fn two_d_facts(c: &Case) -> Option<fluidcraft_advisor::TwoDFacts> {
     use fluidcraft::case::ReportKind as K;
     let t = c.two_d()?;
     let ctx = crate::fv::context(c, None);

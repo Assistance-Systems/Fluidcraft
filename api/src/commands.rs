@@ -499,7 +499,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "mesh.airfoil",
                 false,
-                "Make a 2D mesh around a NACA four-digit airfoil (\"0012\", \"2412\") and make it the case's 2D region: an O-grid of quadrilaterals around the wall (`wall_airfoil`) out to a circle `radius_chords` chords away, whose upstream half is `inlet` and downstream half `outlet`, one cell `thickness` thick along Z with empty front and back (a Gmsh file written next to the case, imported as by mesh.import). The airfoil lies along X with its leading edge at the origin; `alpha_deg` turns the flow at the inlet, not the airfoil. The first cell is `first_cell`, or from `y_plus` (1 when left out) and the Reynolds number: `reynolds` (which also sets the inlet speed from the fluid's viscosity and the chord) or the case's own. `chord` (1 m), `growth` (1.15), `points_around` (240), `sharp` (NASA's Turbulence Modeling Resource sharp trailing edge instead of the original formula's, 0.25 % of the chord thick, which an O-grid meshes much better) and `name` are optional. The finite-volume solver takes the mesh (steady k-omega SST if the case did not have it). The reports \"Drag coefficient\", along the flow, and \"Lift coefficient\", square to it, are there, and divide by chord × thickness, so they are those of the section for any thickness. Returns what mesh.import returns, plus the file, the first cell, layers, chord and Reynolds number.",
+                "Make a 2D mesh around a NACA four-digit airfoil (\"0012\", \"2412\") and make it the case's 2D region: an O-grid of quadrilaterals around the wall (`wall_airfoil`) out to a circle `radius_chords` chords away, whose upstream half is `inlet` and downstream half `outlet`, one cell `thickness` thick along Z with empty front and back (a Gmsh file written next to the case, imported as by mesh.import). The airfoil lies along X with its leading edge at the origin; `alpha_deg` turns the flow at the inlet, not the airfoil, so the same mesh serves other angles: case.set `angle_of_attack` turns the flow later, and study.start varies it. The first cell is `first_cell`, or from `y_plus` (1 when left out) and the Reynolds number: `reynolds` (which also sets the inlet speed from the fluid's viscosity and the chord) or the case's own. `chord` (1 m), `growth` (1.15), `points_around` (240), `sharp` (NASA's Turbulence Modeling Resource sharp trailing edge instead of the original formula's, 0.25 % of the chord thick, which an O-grid meshes much better) and `name` are optional. The finite-volume solver takes the mesh (steady k-omega SST if the case did not have it). The reports \"Drag coefficient\", along the flow, and \"Lift coefficient\", square to it, are there, and divide by chord × thickness, so they are those of the section for any thickness. Returns what mesh.import returns, plus the file, the first cell, layers, chord and Reynolds number.",
                 mesh_airfoil,
             ),
             cmd(
@@ -1226,6 +1226,18 @@ fn carry_out(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiErro
             out.json["bound_values_kept"] = json!(kept);
         }
     }
+    // the flow of a 2D case was turned: the drag and the lift went with it, which is said
+    if let (Ok(out), true) = (&mut r, c.batch && s.case.standard_directions() != before.case.standard_directions()) {
+        let mut notes = out.json["notes"].as_array().cloned().unwrap_or_default();
+        for n in s.case.reports_turned(&before.case).into_iter().map(Value::from) {
+            if !notes.contains(&n) {
+                notes.push(n);
+            }
+        }
+        if out.json.is_object() && !notes.is_empty() {
+            out.json["notes"] = notes.into();
+        }
+    }
     // the session's run takes its reports as they are now, on the derived parts and field functions
     // as they are now, also where a number of them follows a parameter
     let (now, was) = (&s.case, &before.case);
@@ -1817,7 +1829,7 @@ fn mesh_airfoil(s: &mut Session, p: MeshAirfoil) -> Result<Output, ApiError> {
         s.case.monitors.add(Monitor::of("Lift coefficient monitor", &["Lift coefficient"]));
     }
     r["airfoil"] = json!({"naca": code, "file": file, "chord": chord, "alpha_deg": spec.alpha_deg, "reynolds": re, "inlet_speed": speed, "first_cell": first, "y_plus": y_plus, "growth": spec.growth, "layers": made.layers, "cells": made.cells, "radius_chords": spec.radius});
-    r["next"] = json!("run.start runs it. The reports Drag coefficient (along the flow) and Lift coefficient (square to it) divide by chord × thickness; a 2D case has no Z flow, so keep the front and back empty");
+    r["next"] = json!("run.start runs it. The reports Drag coefficient (along the flow) and Lift coefficient (square to it) divide by chord × thickness; a 2D case has no Z flow, so keep the front and back empty. For another angle of attack keep the mesh and turn the flow: case.set angle_of_attack, or a study of it (study.start)");
     Ok(r.into())
 }
 
@@ -2009,7 +2021,7 @@ fn issues_json(list: Vec<fluidcraft::case::CaseIssue>) -> Value {
 /// made around the part when it runs, so these are left out (`mesh.plan` has the cells an
 /// automated mesh is planned to have).
 fn derived(s: &Session) -> Value {
-    let Some(part) = &s.part else { return json!(null) };
+    let Some(part) = &s.part else { return of_a_section(&s.case) };
     let o = s.case.tunnel_opts();
     let size = part.size.map(|v| v * o.scale);
     // around the parts the free stream meets the part; inside them the passages have their own speed and width
@@ -2060,6 +2072,9 @@ fn derived(s: &Session) -> Value {
     if let Some(from) = s.case.wind_from() {
         j["wind_from"] = json!(from);
     }
+    if let Some(angle) = s.case.angle_of_attack() {
+        j["angle_of_attack"] = json!(angle);
+    }
     let Some(grids) = lattice else {
         j["mesh_note"] = json!("a finite-volume run meshes the part itself, so the lattice's grid, cells, memory, LES switch and time step do not apply: mesh.plan gives the cells its automated mesh is planned to have, mesh.status the mesh made");
         return j;
@@ -2081,6 +2096,19 @@ fn derived(s: &Session) -> Value {
     });
     if let (Value::Object(a), Value::Object(b)) = (&mut j, lattice) {
         a.extend(b);
+    }
+    j
+}
+
+/// The flow numbers of a case without a part, whose body is in its 2D mesh, as a wing section's is (mesh.airfoil): the
+/// chord, the Reynolds number on it and the angle of the flow round it.
+fn of_a_section(case: &Case) -> Value {
+    let mut c = case.clone();
+    c.sync_setup();
+    let Some(f) = crate::advice::two_d_facts(&c) else { return Value::Null };
+    let mut j = json!({"reference_length_m": f.chord, "reynolds": f.reynolds});
+    if let Some(angle) = c.angle_of_attack() {
+        j["angle_of_attack"] = json!(angle);
     }
     j
 }
@@ -3005,6 +3033,12 @@ pub struct CaseSet {
     /// where it comes from now.
     #[schemars(range(min = -360.0, max = 360.0))]
     pub wind_from: Option<f64>,
+    /// The angle of attack of the wing section in a 2D case (mesh.airfoil), degrees: the flow at the
+    /// inlet turns from +X towards +Y, the section and its mesh stay, and the standard reports of the drag
+    /// and the lift turn with the flow. `derived.angle_of_attack` is the one it has. In 3D the part is
+    /// turned instead (parts.set, its value `rotate.y`).
+    #[schemars(range(min = -180.0, max = 180.0))]
+    pub angle_of_attack: Option<f64>,
     /// The fluid: the library's material for the tunnel's physics (as physics.set picks it), so
     /// both solvers take its density and viscosity.
     pub fluid: Option<Fluid>,
@@ -3069,6 +3103,10 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     if let Some(why) = p.wind_from.and_then(|_| s.case.wind_stays()) {
         return Err(bad(format!("wind_from: {why}")));
     }
+    within("angle_of_attack", p.angle_of_attack, -180.0, 180.0)?;
+    if let Some(why) = p.angle_of_attack.and_then(|_| s.case.angle_stays()) {
+        return Err(bad(format!("angle_of_attack: {why}")));
+    }
     within("nu", p.nu, 1e-12, 10.0)?;
     within("rho", p.rho, 1e-6, 1e5)?;
     within("flow_throughs", p.flow_throughs, 0.05, 1000.0)?;
@@ -3125,6 +3163,9 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
                 (s.case, s.part) = (case, part);
             }
         })?;
+    }
+    if let Some(v) = p.angle_of_attack {
+        s.case.set_angle_of_attack(v).map_err(bad)?;
     }
     // the fluid is the material of the tunnel's physics: pick the library's
     if let Some(f) = p.fluid {
@@ -4393,11 +4434,12 @@ fn run_autosave(s: &mut Session, p: RunAutosave) -> Result<Output, ApiError> {
 
 /// Every report's row of the Report values table ([`crate::report_table`]) by name, with its
 /// definition: latest value, mean, minimum and maximum over the last quarter of the run, unit,
-/// samples, source and a coefficient's reference values.
-fn report_map(s: &Session, rows: &[crate::report_table::Row]) -> Value {
+/// samples, source and a coefficient's reference values. `case` is the session's as the run is read
+/// ([`fluidcraft::case::Case::as_run`]).
+fn report_map(case: &fluidcraft::case::Case, rows: &[crate::report_table::Row]) -> Value {
     let mut m = Map::new();
     // the rows are those of the reports with the surfaces broken down, by name
-    let all = s.case.reports_with_parameters();
+    let all = case.reports_with_parameters();
     for (r, row) in rows.iter().filter_map(|row| all.by_name(&row.name).map(|r| (r, row))) {
         let mut v = json!({
             "latest": row.latest,
@@ -4518,7 +4560,7 @@ fn run_status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
             "notes": p.notes,
             // what the run found, in a line: its main report and whether that has settled
             "answer": answer,
-            "reports": report_map(s, &rows),
+            "reports": report_map(&s.case_of_run(), &rows),
         })
     });
     // what was changed since the run before it, and what the answer was then
@@ -4737,7 +4779,8 @@ fn report_get(s: &mut Session, p: RunRef) -> Result<Output, ApiError> {
         Some(st) => crate::report_table::stored_rows(s, st),
         None => crate::report_table::table(s),
     };
-    let mut out = json!({"reports": report_map(s, &table), "table": table});
+    let case = stored.as_ref().map_or_else(|| s.case_of_run(), |st| s.case.as_run(&st.case));
+    let mut out = json!({"reports": report_map(&case, &table), "table": table});
     match (&stored, s.run.as_ref()) {
         (Some(st), _) => {
             out["state"] = json!(st.manifest.state);
@@ -4783,14 +4826,14 @@ fn report_compute(s: &mut Session, p: ReportCompute) -> Result<Output, ApiError>
     }
     s.await_reports();
     let now = s.report_context();
-    let (samples, ctx, label, end) = match s.stored_run(p.run).map_err(state)? {
-        Some(st) => (st.samples, st.ctx, format!("run {}", st.manifest.run), End::of_stored(&st.case, &st.manifest)),
+    let (case, samples, ctx, label, end) = match s.stored_run(p.run).map_err(state)? {
+        Some(st) => (s.case.as_run(&st.case), st.samples, st.ctx, format!("run {}", st.manifest.run), End::of_stored(&st.case, &st.manifest)),
         None => match s.run.as_ref() {
             Some(r) => {
                 let (samples, ctx, reason) = r.progress(|p| (p.samples.clone(), p.ctx, p.reason.clone()));
-                (samples, ctx, run_label(s), End::of(kind_of(&r.spec), &s.case.stopping, reason.as_deref()))
+                (s.case_of_run(), samples, ctx, run_label(s), End::of(kind_of(&r.spec), &s.case.stopping, reason.as_deref()))
             }
-            None => (vec![], None, String::new(), s.case.solver.method.run_kind().into()),
+            None => (s.case_of_run(), vec![], None, String::new(), s.case.solver.method.run_kind().into()),
         },
     };
     let upto = match p.step {
@@ -4799,9 +4842,9 @@ fn report_compute(s: &mut Session, p: ReportCompute) -> Result<Output, ApiError>
     };
     let ctx = context_for(&s.case.reports, ctx, now);
     // (at an earlier step the run had not come to its end)
-    let end = if upto < samples.len() { End::of(end.kind, &s.case.stopping, None) } else { end };
+    let end = if upto < samples.len() { End::of(end.kind, &case.stopping, None) } else { end };
     let table: Vec<_> =
-        rows(&s.case.reports_with_parameters(), &samples[..upto], ctx.as_ref(), &label, end).into_iter().filter(|r| p.names.as_ref().is_none_or(|n| n.contains(&r.name))).collect();
+        rows(&case.reports_with_parameters(), &samples[..upto], ctx.as_ref(), &label, end).into_iter().filter(|r| p.names.as_ref().is_none_or(|n| n.contains(&r.name))).collect();
     let lines: Vec<String> = table.iter().map(crate::report_table::line).collect();
     let mut out = json!({"reports": table, "lines": lines});
     if samples.is_empty() {
@@ -5149,10 +5192,15 @@ pub fn column_heading(name: &str, unit: &str) -> String {
 
 /// The history of every report through `samples` (a run's, with its reference values `ctx`),
 /// every `every`th sample and the last. A report split by surface has a column for each surface
-/// after its own.
-fn history_rows(s: &Session, samples: &[fluidcraft::tunnel::Sample], ctx: Option<&fluidcraft::case::ReportContext>, every: usize) -> (Vec<String>, Vec<Vec<f64>>) {
+/// after its own. `case` is the session's as the run is read ([`fluidcraft::case::Case::as_run`]).
+fn history_rows(
+    case: &fluidcraft::case::Case,
+    samples: &[fluidcraft::tunnel::Sample],
+    ctx: Option<&fluidcraft::case::ReportContext>,
+    every: usize,
+) -> (Vec<String>, Vec<Vec<f64>>) {
     let mut cols: Vec<String> = vec!["step".into(), column_heading("time", "s"), column_heading("Fx", "N"), column_heading("Fy", "N"), column_heading("Fz", "N")];
-    let reports = s.case.reports_with_parameters();
+    let reports = case.reports_with_parameters();
     // each report in its display unit
     let shown: Vec<_> = reports.iter().map(|r| fluidcraft::case::shown_as(&reports, r)).collect();
     cols.extend(reports.iter().zip(&shown).map(|(r, s)| column_heading(&r.name, &s.unit)));
@@ -5178,12 +5226,12 @@ fn report_history(s: &mut Session, p: History) -> Result<Output, ApiError> {
     let n = p.max_points.unwrap_or(200).max(2);
     if let Some(st) = s.stored_run(p.run).map_err(state)? {
         let ctx = crate::report_table::context_for(&s.case.reports, st.ctx, s.report_context());
-        let (cols, rows) = history_rows(s, &st.samples, ctx.as_ref(), st.samples.len().div_ceil(n).max(1));
+        let (cols, rows) = history_rows(&s.case.as_run(&st.case), &st.samples, ctx.as_ref(), st.samples.len().div_ceil(n).max(1));
         return Ok(json!({"columns": cols, "rows": rows, "total_samples": st.samples.len(), "from_run": from_run(s, Some(&st))}).into());
     }
     let r = s.run.as_ref().ok_or_else(|| state("nothing has been run: call run.start, or give run to read a stored run (results.list)"))?;
     let mut out = r.progress(|p| {
-        let (cols, rows) = history_rows(s, &p.samples, p.ctx.as_ref(), p.samples.len().div_ceil(n).max(1));
+        let (cols, rows) = history_rows(&s.case_of_run(), &p.samples, p.ctx.as_ref(), p.samples.len().div_ceil(n).max(1));
         json!({"columns": cols, "rows": rows, "total_samples": p.samples.len()})
     });
     out["from_run"] = from_run(s, None);
@@ -5677,8 +5725,8 @@ fn export_ensight(s: &mut Session, p: ExportEnsight) -> Result<Output, ApiError>
 }
 
 /// The history of every report through `samples` as CSV, a row per sample.
-fn forces_csv(s: &Session, samples: &[fluidcraft::tunnel::Sample], ctx: Option<&fluidcraft::case::ReportContext>) -> String {
-    let (cols, rows) = history_rows(s, samples, ctx, 1);
+fn forces_csv(case: &fluidcraft::case::Case, samples: &[fluidcraft::tunnel::Sample], ctx: Option<&fluidcraft::case::ReportContext>) -> String {
+    let (cols, rows) = history_rows(case, samples, ctx, 1);
     let mut csv = cols.iter().map(|c| c.replace(',', " ")).collect::<Vec<_>>().join(",") + "\n";
     for row in rows {
         csv += &row.iter().enumerate().map(|(i, v)| if i == 0 { format!("{v}") } else { format!("{v:.6e}") }).collect::<Vec<_>>().join(",");
@@ -5692,10 +5740,10 @@ fn export_forces(s: &mut Session, p: PathRun) -> Result<Output, ApiError> {
     let path = resolve(s, &p.path);
     let stored = s.stored_run(p.run).map_err(state)?;
     let csv = match &stored {
-        Some(st) => forces_csv(s, &st.samples, crate::report_table::context_for(&s.case.reports, st.ctx, s.report_context()).as_ref()),
+        Some(st) => forces_csv(&s.case.as_run(&st.case), &st.samples, crate::report_table::context_for(&s.case.reports, st.ctx, s.report_context()).as_ref()),
         None => {
             let r = s.run.as_ref().ok_or_else(|| state("nothing has been run: call run.start, or give run to read a stored run (results.list)"))?;
-            r.progress(|q| forces_csv(s, &q.samples, q.ctx.as_ref()))
+            r.progress(|q| forces_csv(&s.case_of_run(), &q.samples, q.ctx.as_ref()))
         }
     };
     std::fs::write(&path, csv).map_err(|e| io(format!("{}: {e}", path.display())))?;
@@ -5706,7 +5754,7 @@ fn export_results(s: &mut Session, p: OptPath) -> Result<Output, ApiError> {
     s.await_reports();
     let dir = resolve(s, &p.path.unwrap_or_else(|| s.case.tunnel.out.clone()));
     let r = s.run.as_ref().ok_or_else(|| state("nothing has been run: call run.start"))?;
-    let csv = r.progress(|q| forces_csv(s, &q.samples, q.ctx.as_ref()));
+    let csv = r.progress(|q| forces_csv(&s.case_of_run(), &q.samples, q.ctx.as_ref()));
     std::fs::create_dir_all(&dir).map_err(|e| io(format!("{}: {e}", dir.display())))?;
     std::fs::write(dir.join("forces.csv"), csv).map_err(|e| io(e.to_string()))?;
     for (plane, name) in [(Plane::Xy, "speed_xy.png"), (Plane::Xz, "speed_xz.png")] {
@@ -5807,17 +5855,26 @@ fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
     use crate::report::{build, Inputs};
     let of = Inputs { case: &s.case, case_path: s.case_path.as_deref(), part_size, run: None, figures, lang, title: p.title.clone(), hidden_plots, uncertainty };
     // the case as it ran, with the reports and plots it has now, as every other command shows them
-    let ran = stored.as_ref().map(|st| fluidcraft::case::Case {
-        reports: s.case.reports.clone(),
+    let as_it_ran = |then: &fluidcraft::case::Case| fluidcraft::case::Case {
+        reports: s.case.as_run(then).into_owned().reports,
         monitors: s.case.monitors.clone(),
         parameters: s.case.parameters.clone(),
         derived_parts: s.case.derived_parts.clone(),
         field_functions: s.case.field_functions.clone(),
-        ..st.case.clone()
-    });
-    let mut report = match (stored.as_ref().zip(ran.as_ref()), s.run.as_ref()) {
-        (Some((st, ran)), _) => build(Inputs { case: ran, part_size: part_size.filter(|_| same_part(ran)), run: Some(with_statics(s, st.run_data())), ..of }),
-        (None, Some(r)) => r.progress(|pr| build(Inputs { run: Some(with_statics(s, run_data(pr))), ..of })),
+        ..then.clone()
+    };
+    let mut report = match (&stored, s.run.as_ref()) {
+        (Some(st), _) => {
+            let ran = as_it_ran(&st.case);
+            build(Inputs { case: &ran, part_size: part_size.filter(|_| same_part(&ran)), run: Some(with_statics(s, st.run_data())), ..of })
+        }
+        (None, Some(r)) => {
+            let mut ran = as_it_ran(s.case_at_run.as_ref().unwrap_or(&s.case));
+            // what it goes by from now on (`Session::push_criteria`)
+            ran.stopping = s.case.stopping.clone();
+            ran.solver.numerics = s.case.solver.numerics.clone();
+            r.progress(|pr| build(Inputs { case: &ran, part_size: part_size.filter(|_| same_part(&ran)), run: Some(with_statics(s, run_data(pr))), ..of }))
+        }
         (None, None) => build(of),
     };
     // the measured resolution, when the report is on the session's own run and its flow is at hand

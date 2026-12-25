@@ -2149,6 +2149,34 @@ impl Boundary {
         }
     }
 
+    /// The unit direction that the flow coming in here is given along. `None` where it comes in normal to
+    /// the boundary, for a zero direction, and for what lets no flow in.
+    pub fn given_direction(&self) -> Option<[f64; 3]> {
+        match self.kind {
+            BoundaryKind::Inlet { given: InletGiven::Normal, .. } => None,
+            BoundaryKind::Inlet { direction, .. } | BoundaryKind::FreeStream { direction, .. } => unit(direction),
+            BoundaryKind::MassFlowInlet { direction, .. } | BoundaryKind::VolumeFlowInlet { direction, .. } | BoundaryKind::TotalPressureInlet { direction, .. } => {
+                unit(direction?)
+            }
+            _ => None,
+        }
+    }
+
+    /// Turn the flow coming in here into `to`, where it is given along a direction
+    /// ([`Boundary::given_direction`]).
+    pub fn turn_inflow(&mut self, to: [f64; 3]) {
+        if self.given_direction().is_none() {
+            return;
+        }
+        match &mut self.kind {
+            BoundaryKind::Inlet { direction, .. } | BoundaryKind::FreeStream { direction, .. } => *direction = to,
+            BoundaryKind::MassFlowInlet { direction, .. } | BoundaryKind::VolumeFlowInlet { direction, .. } | BoundaryKind::TotalPressureInlet { direction, .. } => {
+                *direction = Some(to)
+            }
+            _ => {}
+        }
+    }
+
     /// The boundary an imported mesh's surface gets, named after it, its type guessed from its
     /// name and the type the mesh file gives it (`file_kind`: "wall", "symmetry", "patch"): an
     /// inlet ("inlet", "inflow", "in"), where the flow comes in normal to it at `speed`; an

@@ -33,7 +33,7 @@ pub struct MeshBefore {
 }
 
 /// `names` in a sentence: "a", "b" and "c".
-fn listed(names: &[String]) -> String {
+pub(crate) fn listed(names: &[String]) -> String {
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
@@ -1227,8 +1227,7 @@ impl Case {
         if self.two_d().is_none() {
             return [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
         }
-        let inlets = self.setup.regions.get(0).into_iter().flat_map(|r| r.boundaries.iter()).filter(|b| b.kind.lets_flow_in() && self.on_mesh(b));
-        let flow = inlets.filter_map(|b| b.inflow_direction()).find(|d| d[2] == 0.0).unwrap_or([1.0, 0.0, 0.0]);
+        let flow = self.flows_in().map(|(_, d)| d).find(|d| d[2] == 0.0).unwrap_or([1.0, 0.0, 0.0]);
         [flow, [0.0 - flow[1], flow[0], 0.0], [0.0, 0.0, 1.0]]
     }
 
@@ -1247,21 +1246,7 @@ impl Case {
         if (was.run, self.solver.method.run_kind()) == (RunKind::Steady, RunKind::Steady) {
             crate::preflight::length_follows_the_mesh(self, was.level);
         }
-        let now = self.standard_directions();
-        let was = was.directions;
-        for r in &mut self.reports.0 {
-            let role = match r.name.as_str() {
-                "Drag force" | "Drag coefficient" => 0,
-                "Lift force" | "Lift coefficient" => 1,
-                "Side force" | "Side force coefficient" => 2,
-                _ => continue,
-            };
-            if let ReportKind::Force { direction } | ReportKind::ForceCoefficient { direction, .. } = &mut r.kind {
-                if *direction == was[role] {
-                    *direction = now[role];
-                }
-            }
-        }
+        self.turn_reports(was.directions, self.standard_directions());
     }
 
     /// Imported mesh `i` is about to go: the boundaries on its surfaces alone go with it, as a run
@@ -1303,32 +1288,7 @@ impl Case {
     /// mesh.
     pub fn followed_the_mesh(&self, before: &Case) -> Vec<String> {
         let mut said = self.boundaries_moved(&before.setup);
-        let direction = |r: &Report| match r.kind {
-            ReportKind::Force { direction } | ReportKind::ForceCoefficient { direction, .. } => Some(direction),
-            _ => None,
-        };
-        let mut turned: Vec<(String, Vec<String>)> = vec![];
-        for r in self.reports.iter() {
-            let (Some(now), Some(was)) = (direction(r), before.reports.by_name(&r.name).and_then(direction)) else { continue };
-            if now == was {
-                continue;
-            }
-            let along = match now {
-                [1.0, 0.0, 0.0] => "X".to_string(),
-                [0.0, 1.0, 0.0] => "Y".to_string(),
-                [0.0, 0.0, 1.0] => "Z".to_string(),
-                d => format!("({})", d.map(|x| ((x * 1e3).round() / 1e3).to_string()).join(", ")),
-            };
-            let name = format!("\"{}\"", r.name);
-            match turned.iter_mut().find(|(a, _)| *a == along) {
-                Some((_, names)) => names.push(name),
-                None => turned.push((along, vec![name])),
-            }
-        }
-        for (along, names) in turned {
-            let flat = if along == "Z" && self.two_d().is_some() { ", which a 2D flow has none of" } else { "" };
-            said.push(format!("{} {} along {along} now{flat}", listed(&names), if names.len() == 1 { "is" } else { "are" }));
-        }
+        said.extend(self.reports_turned(before));
         let length = |c: &Case| (c.solver.method.run_kind() == RunKind::Steady).then(|| crate::preflight::steady_length(c)).flatten();
         if let (Some(now), Some(was)) = (length(self), length(before)) {
             if now != was {
@@ -1336,6 +1296,37 @@ impl Case {
             }
         }
         said
+    }
+
+    /// The force reports that have another direction than in `before`, in words: "Drag force" is along the flow now.
+    pub fn reports_turned(&self, before: &Case) -> Vec<String> {
+        let direction = |r: &Report| match r.kind {
+            ReportKind::Force { direction } | ReportKind::ForceCoefficient { direction, .. } => Some(direction),
+            _ => None,
+        };
+        let [flow, lift, _] = self.standard_directions();
+        let mut turned: Vec<(String, Vec<String>)> = vec![];
+        for r in self.reports.iter() {
+            let (Some(now), Some(was)) = (direction(r), before.reports.by_name(&r.name).and_then(direction)) else { continue };
+            if now == was {
+                continue;
+            }
+            let how = match now {
+                [1.0, 0.0, 0.0] => "along X now".to_string(),
+                [0.0, 1.0, 0.0] => "along Y now".to_string(),
+                [0.0, 0.0, 1.0] if self.two_d().is_some() => "along Z now, which a 2D flow has none of".to_string(),
+                [0.0, 0.0, 1.0] => "along Z now".to_string(),
+                d if d == flow => "along the flow now".to_string(),
+                d if d == lift => "square to the flow now".to_string(),
+                d => format!("along ({}) now", d.map(|x| ((x * 1e3).round() / 1e3).to_string()).join(", ")),
+            };
+            let name = format!("\"{}\"", r.name);
+            match turned.iter_mut().find(|(a, _)| *a == how) {
+                Some((_, names)) => names.push(name),
+                None => turned.push((how, vec![name])),
+            }
+        }
+        turned.iter().map(|(how, names)| format!("{} {} {how}", listed(names), if names.len() == 1 { "is" } else { "are" })).collect()
     }
 
     fn boundaries_moved(&self, before: &Setup) -> Vec<String> {
@@ -1378,6 +1369,7 @@ impl Case {
         let c = self.follow_the_tunnel(always);
         self.inlet_synced = Memo(self.main_inlet_speed());
         self.criterion_follows_the_answer();
+        self.reports_follow_the_flow();
         c
     }
 

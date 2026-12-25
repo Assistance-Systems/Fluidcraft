@@ -333,7 +333,8 @@ pub fn live_values(s: &crate::session::Session, set: &FieldSet, run: Option<u32>
     let mut live = set_live(set);
     live.case = s.case_path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let stored = if s.run.is_some() && run.is_none() { None } else { s.stored_run(run).ok().flatten() };
-    let reports = s.case.reports_with_parameters();
+    let case = stored.as_ref().map_or_else(|| s.case_of_run(), |st| s.case.as_run(&st.case));
+    let reports = case.reports_with_parameters();
     let (samples, ctx, label) = match (&stored, s.run.as_ref()) {
         (Some(st), _) => (st.samples.clone(), context_for(&s.case.reports, st.ctx, s.report_context()), format!("run {}", st.manifest.run)),
         (None, Some(r)) => r.progress(|p| (p.samples.clone(), context_for(&s.case.reports, p.ctx, s.report_context()), run_label(s))),

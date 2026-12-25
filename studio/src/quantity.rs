@@ -514,7 +514,7 @@ impl<'a> Num<'a> {
     }
 
     /// The number is `field` of tree node `node`: its right-click menu opens a parameter study of it.
-    fn vary(mut self, node: &str, field: &str) -> Self {
+    pub fn vary(mut self, node: &str, field: &str) -> Self {
         self.vary = Some((node.to_string(), field.to_string()));
         self
     }

@@ -201,13 +201,13 @@ pub fn plot_of(s: &Session, name: &str, run: Option<u32>) -> Result<Plot, String
         Some(st) => {
             let ctx = context_for(&s.case.reports, st.ctx, now);
             // the kind of run it was, from the case as it ran
-            Ok(monitor_plot(&s.case, m, st.case.solver.method.run_kind(), &st.samples, ctx.as_ref(), &st.residuals))
+            Ok(monitor_plot(&s.case.as_run(&st.case), m, st.case.solver.method.run_kind(), &st.samples, ctx.as_ref(), &st.residuals))
         }
         None => match s.run.as_ref() {
             Some(r) => Ok(r.progress(|p| {
                 let ctx = context_for(&s.case.reports, p.ctx, now);
                 let kind = plotted_kind(&s.case, !p.samples.is_empty(), p.status.as_ref());
-                monitor_plot(&s.case, m, kind, &p.samples, ctx.as_ref(), &p.residuals)
+                monitor_plot(&s.case_of_run(), m, kind, &p.samples, ctx.as_ref(), &p.residuals)
             })),
             None => Ok(monitor_plot(&s.case, m, s.case.solver.method.run_kind(), &[], now.as_ref(), &[])),
         },

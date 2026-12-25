@@ -4,7 +4,8 @@
 
 You will make a 2D mesh around a NACA 0012 airfoil, run it at the flow NASA uses for its
 turbulence-model checks (Reynolds number 6 million, no angle of attack), read the drag
-coefficient and see how far to trust it. About 20 minutes, most of it the run.
+coefficient, see how far to trust it, and try the section at other angles. About half an hour, most
+of it the runs.
 
 **You need:** FluidCraft Studio. Nothing to import: the mesh is made for you.
 
@@ -87,10 +88,36 @@ That is what a run on one mesh cannot tell you. Before you quote a drag value, r
 and on a third with 480 points (266 000 cells, three quarters of an hour on four processor cores) when
 the two do not agree well enough for what you need.
 
+## 5. Try several angles
 
-That is the honest state of the quick mesh, not a reason to trust the number. Treat this tutorial as
-a check that the whole route works, and run a mesh study (twice the points, twice over) before you
-quote a drag value. Lift and the pressure distribution are much less sensitive than drag.
+A section is judged by its lift and drag over the angle of attack. One mesh serves every angle, since
+the section lies along X and it is the flow that turns. Stay on the mesh with 120 points: its runs take
+a few minutes each.
+
+1. Select the boundary **inlet** and right-click the number after **Angle of attack**. Pick **Try
+   several values…**: the **Study** tab opens with the angle in it.
+2. Type `0 5 10` as the values and press **Run the study**. The case has the run at 0° from step 4, so
+   the study makes the two others.
+
+**You should see** a row for each angle, and over them the report you pick as a chart. The drag of each
+run is along its own flow and the lift square to it:
+
+| Angle of attack | Lift coefficient | Drag coefficient |
+|---|---|---|
+| 0° | 0 | 0.0091 |
+| 5° | 0.54 | 0.0100 |
+| 10° | 1.03 | 0.0153 |
+| 10°, NASA's three programs | 1.08 | 0.0125 |
+
+At 10° the lift is 5 % below NASA's and the drag a good fifth above it, where at 0° it was an eighth:
+the higher the angle, the more the drag asks of the mesh. Take the lift from a mesh like this one, and
+make a finer one for the drag.
+
+Close to the angle where the flow lets go of the section, a steady run finds its answer slowly. At 15°
+this mesh has a lift of 1.20 after 2000 iterations, 1.30 after 4000 and 1.33 after 6000. The table puts
+a star on a value that still changed when its run ended, and **Run it twice as long** under it makes
+that run again with twice the iterations and keeps the others. NASA's programs have 1.51 there, so that
+angle needs a finer mesh as well.
 
 ## What to do if it does not look like that
 
@@ -98,12 +125,13 @@ quote a drag value. Lift and the pressure distribution are much less sensitive t
 * **The drag is far off.** Look at **Wall y+** in the run's notes: the first cell must be near 1
   for the low-y+ wall treatment. The window makes it for the **Reynolds number** you give there, so
   make the mesh again when you have changed the speed, or give `first_cell` to `mesh.airfoil`.
-* **A flow at an angle.** Set **Angle of attack** in the window: the airfoil stays along X and the
-  flow comes in at that angle, with the drag's reports along it and the lift's square to it. For
-  another angle make another mesh: the half of the circle that is the inlet turns with the flow.
+* **A flow at an angle.** The airfoil stays along X, and **Angle of attack** at the boundary **inlet**
+  turns the flow, with the drag's reports along it and the lift's square to it. The mesh stays. The same
+  field in the window that makes the mesh is the angle the case starts with.
 * **Your own 2D mesh.** **Import mesh file…** reads a 2D Gmsh file the same way: one cell thick,
   one boundary per surface named from its name (`inlet`, `outlet`, `wall`, `symmetry`,
   `farfield`), and the body found as the walls shorter than half the domain.
 
-With an AI agent the same is `mesh.airfoil {"naca": "0012", "reynolds": 6e6}` and `run.start`: see
+With an AI agent the same is `mesh.airfoil {"naca": "0012", "reynolds": 6e6}` and `run.start`, and
+`study.start {"parameters": [{"key": "angle_of_attack", "values": [0, 5, 10]}]}` for the angles: see
 [AI agents](../ai-agents.md).

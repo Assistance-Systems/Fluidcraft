@@ -153,7 +153,8 @@ impl StoredRun {
     /// now: those of a derived part from before it was moved, or of a field function from before it
     /// was changed, are put aside, and are back when it is put back.
     pub fn follow(&mut self, case: &Case) {
-        self.given += usize::from(self.recorder.take(case, &case.reports_with_parameters(), &mut self.samples));
+        let case = case.as_run(&self.case);
+        self.given += usize::from(self.recorder.take(&case, &case.reports_with_parameters(), &mut self.samples));
     }
 
     /// What the reports of `case` ask for that the run has no value of at its end, where the fields it
@@ -161,7 +162,7 @@ impl StoredRun {
     pub fn lacking(&self, case: &Case) -> Option<(Lacking, std::path::PathBuf)> {
         let last = self.samples.last()?;
         let saved = self.manifest.post_file(None).filter(|p| p.step >= last.step as u64)?;
-        Some((self.recorder.lacking(&case.reports_with_parameters(), last)?, self.dir.join(&saved.file)))
+        Some((self.recorder.lacking(&case.as_run(&self.case).reports_with_parameters(), last)?, self.dir.join(&saved.file)))
     }
 
     /// Give its last sample the values that were lacking.

@@ -28,6 +28,7 @@ pub mod help;
 pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu_refine;
+pub mod inflow;
 pub mod inside;
 pub mod lattice;
 pub mod lbm;

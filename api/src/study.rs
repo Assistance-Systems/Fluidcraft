@@ -34,8 +34,9 @@ use std::time::{Duration, Instant};
 
 /// Settings of the case a study may vary by a name of their own. Any other number of the case is
 /// named by its place in the tree ([`inputs`]).
-const SETTINGS: [(&str, &str, &str); 7] = [
+const SETTINGS: [(&str, &str, &str); 8] = [
     (WIND_FROM, "Wind from", "°"),
+    (ANGLE_OF_ATTACK, "Angle of attack", "°"),
     ("speed", "Inlet speed", "m/s"),
     ("nu", "Kinematic viscosity", "m²/s"),
     ("rho", "Density", "kg/m³"),
@@ -48,6 +49,8 @@ const SETTINGS: [(&str, &str, &str); 7] = [
 pub const FIDELITY: &str = "fidelity";
 /// The key of where the wind comes from, degrees clockwise from north.
 pub const WIND_FROM: &str = "wind_from";
+/// The key of the angle of attack of a wing section, degrees.
+pub const ANGLE_OF_ATTACK: &str = "angle_of_attack";
 
 /// Something a study of the case can vary.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -200,6 +203,7 @@ fn no_such_setting(case: &Case, key: &str) -> Option<String> {
             Some(format!("`cells` is the resolution of the lattice solver, and this case runs on a mesh: {instead}"))
         }
         WIND_FROM => case.wind_stays().map(|why| format!("`{WIND_FROM}`: {why}")),
+        ANGLE_OF_ATTACK => case.angle_stays().map(|why| format!("`{ANGLE_OF_ATTACK}`: {why}")),
         "flow_throughs" if steady => Some("`flow_throughs` is how long a run in time lasts; this case's flow is steady, and its run ends when the answer has settled".into()),
         _ => None,
     }
@@ -264,6 +268,7 @@ pub fn input(case: &Case, key: &str, size: Option<f64>) -> Result<Input, String>
             let (_, label, unit) = SETTINGS.iter().find(|s| s.0 == k).expect("a setting");
             let now = match k {
                 WIND_FROM => case.wind_from(),
+                ANGLE_OF_ATTACK => case.angle_of_attack(),
                 "speed" => Some(case.tunnel.speed),
                 "nu" => Some(case.tunnel.nu),
                 "rho" => Some(case.tunnel.rho),
@@ -278,6 +283,8 @@ pub fn input(case: &Case, key: &str, size: Option<f64>) -> Result<Input, String>
                     sides.sort_by(f64::total_cmp);
                     sides.map(has).to_vec()
                 }
+                // on the way up to where a section stalls
+                (ANGLE_OF_ATTACK, Some(x)) => [x, x + 4.0, x + 8.0].map(has).to_vec(),
                 // (whole numbers, each grid about 1.4 times as fine as the one before)
                 ("cells", Some(n)) => [n / 1.4, n, 1.4 * n].iter().map(|x| Setting::Number(x.round())).collect(),
                 (_, Some(x)) if x > 0.0 => around(x, None),
@@ -393,8 +400,8 @@ fn with_unit(t: &str) -> Option<(f64, &str)> {
 /// the object they belong to.
 pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     let lattice = !case.solver.method.is_fv();
-    // (a wind's bearing before its speed: that more wind gives more force is known)
-    let mut keys: Vec<String> = vec![WIND_FROM.into()];
+    // (a wind's bearing and a section's angle before the speed: that more wind gives more force is known)
+    let mut keys: Vec<String> = vec![WIND_FROM.into(), ANGLE_OF_ATTACK.into()];
     if has_speed(case) {
         keys.push("speed".into());
     }
@@ -451,8 +458,9 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
 /// The input that number `field` of tree node `node` is, by its key: the tunnel's inlet speed is
 /// `speed`, a part's `placement.rotate.1` its `rotate.y`. An error says why a study cannot vary it.
 pub fn key_of(case: &Case, node: &str, field: &str) -> Result<String, String> {
-    if field == "wind.from" {
-        return input(case, WIND_FROM, None).map(|i| i.key);
+    let own = [("wind.from", WIND_FROM), (ANGLE_OF_ATTACK, ANGLE_OF_ATTACK)];
+    if let Some((_, key)) = own.iter().find(|(f, _)| *f == field) {
+        return input(case, key, None).map(|i| i.key);
     }
     let (node, field) = crate::parameters::canonical(case, node, field)?;
     let key = if node == "tunnel" || (field == "speed" && has_speed(case) && is_main_inlet(case, &node)) {

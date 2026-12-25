@@ -42,7 +42,7 @@ pub fn change(before: &Case, after: &Case) -> String {
 
 /// Bookkeeping fields of the case file that follow other settings: not what a person changed.
 fn hidden(path: &str) -> bool {
-    path.starts_with("template_inputs") || path.starts_with("inlet_synced") || path.starts_with("answer_synced") || path == "fluidcraft_case"
+    ["template_inputs", "inlet_synced", "answer_synced", "directions_synced"].iter().any(|k| path.starts_with(k)) || path == "fluidcraft_case"
 }
 
 // ------------------------------------------------------------------------------- commands
@@ -467,6 +467,7 @@ fn case_set(p: &Value) -> Option<String> {
         parts.push(match k.as_str() {
             "speed" => format!("inlet speed to {}", in_unit(v, "m/s")),
             "wind_from" => format!("the wind to come from {}", v.as_f64().map_or_else(n, crate::site::bearing)),
+            "angle_of_attack" => format!("angle of attack to {}°", n()),
             "nu" => format!("kinematic viscosity to {}", in_unit(v, "m²/s")),
             "rho" => format!("density to {}", in_unit(v, "kg/m³")),
             "unit" => format!("the part's unit to {}", value_text(v)),
