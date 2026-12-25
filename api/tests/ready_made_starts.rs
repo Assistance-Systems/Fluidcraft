@@ -178,12 +178,9 @@ fn the_room_around_a_building_follows_its_height_and_how_wide_it_is() {
         let l = fluidcraft_case::setup::part_length(of);
         let lengths = WindOnBuilding::domain(of).sides();
         let [before, behind, left, right, under, above] = lengths.map(|x| x * l);
-        let [deep, wide, high] = of;
-        // the automated mesh's largest cells, at most half a part length, fit it a whole number of times
-        for room in [before + deep + behind, left + wide + right, under + high + above] {
-            let cells = room / (0.5 * l);
-            assert!((cells / cells.round() - 1.0).abs() < 1e-9, "{of:?}: {cells} cells");
-        }
+        let [_, wide, high] = of;
+        // in tenths, which read well in the region's panel
+        assert!(lengths.iter().all(|x| (10.0 * x - (10.0 * x).round()).abs() < 1e-9), "{of:?}: {lengths:?}");
         assert!(before >= 5.0 * high - 1e-9 && behind >= 15.0 * high - 1e-9 && above >= 5.0 * high - 1e-9 && left >= 5.0 * high - 1e-9, "{of:?}: {lengths:?}");
         assert_eq!((left, under), (right, 0.0));
         let filled = wide * high / ((wide + left + right) * (high + above));

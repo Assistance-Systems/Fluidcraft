@@ -292,13 +292,10 @@ impl WindOnBuilding {
     /// The room around a building of `size` (m along X, the wind's way, Y and Z), in part lengths:
     /// 5 heights before it, to its sides and over it and 15 behind it (COST Action 732, Franke et al.
     /// 2007), and at least the 2, 1.5 and 5 part lengths any body needs. The sides and the roof get
-    /// more where the building would fill over 3 % of the wind's way. Along each axis the room is a
-    /// whole number of half part lengths, so that the automated mesh's largest cells, a half, a
-    /// quarter or an eighth of one by the fidelity, fit it as they are: cells stretched to fit are
-    /// halved once more near the building, which can double their number.
+    /// more where the building would fill over 3 % of the wind's way. Each is rounded up to a tenth.
     pub fn domain(size: [f64; 3]) -> fluidcraft_case::setup::Domain {
         let l = fluidcraft_case::setup::part_length(size);
-        let [u, w, h] = size.map(|s| s / l);
+        let [_, w, h] = size.map(|s| s / l);
         let (mut side, mut above) = ((5.0 * h).max(1.5), (5.0 * h).max(1.5));
         let filled = w * h / ((w + 2.0 * side) * (h + above));
         if filled > MOST_FILLED {
@@ -308,13 +305,9 @@ impl WindOnBuilding {
             let g = ((p * p - 8.0 * q).sqrt() - p) / 4.0;
             (side, above) = (side + g, above + g);
         }
-        let whole = |v: f64| (v * 2.0 - 1e-6).ceil() / 2.0;
-        // the same digits for the same building, however it was turned to stand as it does
-        let even = |v: f64| (v * 1e10).round() / 1e10;
-        let before = ((5.0 * h).max(2.0) * 10.0 - 1e-6).ceil() / 10.0;
-        let behind = even(whole(before + u + (15.0 * h).max(5.0)) - before - u);
-        let side = even(0.5 * (whole(w + 2.0 * side) - w));
-        fluidcraft_case::setup::Domain::part_lengths([before, behind, side, side, 0.0, even(whole(h + above) - h)])
+        // (the same digits for the same building, however it was turned to stand as it does)
+        let tenths = |v: f64| (v * 10.0 - 1e-6).ceil() / 10.0;
+        fluidcraft_case::setup::Domain::part_lengths([(5.0 * h).max(2.0), (15.0 * h).max(5.0), side, side, 0.0, above].map(tenths))
     }
 }
 
