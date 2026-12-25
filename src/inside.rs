@@ -540,6 +540,39 @@ pub(crate) mod tests {
         assert!(SurfaceOp::CloseOpenings { name: "Lid".into() }.apply("Pipe/", &mut s).unwrap_err().contains("closed already"));
     }
 
+    /// To the lattice Boltzmann solver, which asks of each cell whether it is inside the part, a part with lids is as solid
+    /// as the same part without a hollow, and so is a tank with nothing to close.
+    #[test]
+    fn the_lattice_sees_a_part_with_lids_as_solid() {
+        use crate::geometry::{Grid, Shape};
+        let d = folder("solid");
+        let block = |name: &str, size: f64| part(name, PartSource::Box { size: [size; 3] });
+        let tank = {
+            let inner = block("Inner", 0.8).surface(&d).unwrap().tris;
+            [block("Outer", 1.0).surface(&d).unwrap().tris, inner.iter().map(|t| [t[0], t[2], t[1]]).collect()].concat()
+        };
+        let grid = Grid::new([24, 24, 24], [-0.59, -0.61, -0.6], 0.05);
+        let cells = |p: Vec<Part>| {
+            let mut c = crate::parts::surface(&p, &d).unwrap().mesh().voxelize(&grid);
+            c.sort_unstable();
+            c
+        };
+        // a hoop is mostly opening: without its lids in the count there is nothing in the middle of it
+        let rod = |bore: f64| pipe(0.2, 0.5, bore);
+        crate::stl::write_stl(&d.join("Rod.stl"), &rod(0.0)).unwrap();
+        let full = part("Rod", PartSource::Discrete { file: d.join("Rod.stl"), unit: LengthUnit::M, solid: None });
+        for (what, hollow, solid) in [("tank", closed(&d, "Tank", &tank), block("Block", 1.0)), ("hoop", closed(&d, "Hoop", &rod(0.45)), full)] {
+            let want = cells(vec![solid]);
+            assert!(want.len() > 300 && cells(vec![hollow.clone()]) == want, "{what}");
+            // with a part before it and one after it, each of which keeps its own triangles
+            let (before, after) = (at(block("Before", 0.1), -0.55), at(block("After", 0.1), 0.55));
+            let mut all = [want, cells(vec![before.clone()]), cells(vec![after.clone()])].concat();
+            all.sort_unstable();
+            all.dedup();
+            assert!(cells(vec![before, hollow, after]) == all, "{what} among others");
+        }
+    }
+
     #[test]
     fn a_part_without_lids_is_the_fluid_and_one_in_it_a_body() {
         let duct = part("Duct", PartSource::Box { size: [2.0, 1.0, 1.0] });
