@@ -2000,6 +2000,13 @@ pub(crate) fn resolve(s: &Session, p: &Path) -> PathBuf {
     }
 }
 
+/// Where a command writes: `path` when it was given one, else `name` in the case's output folder,
+/// where its runs are. The whole path, since who asked may work in another folder than this program.
+pub(crate) fn to_write(s: &Session, path: Option<PathBuf>, name: &str) -> PathBuf {
+    let p = path.map_or_else(|| s.output_dir().join(name), |p| resolve(s, &p));
+    std::path::absolute(&p).unwrap_or(p)
+}
+
 pub(crate) fn issues(s: &Session) -> Value {
     issues_json(s.issues())
 }
@@ -5752,7 +5759,7 @@ fn export_forces(s: &mut Session, p: PathRun) -> Result<Output, ApiError> {
 
 fn export_results(s: &mut Session, p: OptPath) -> Result<Output, ApiError> {
     s.await_reports();
-    let dir = resolve(s, &p.path.unwrap_or_else(|| s.case.tunnel.out.clone()));
+    let dir = to_write(s, p.path, ".");
     let r = s.run.as_ref().ok_or_else(|| state("nothing has been run: call run.start"))?;
     let csv = r.progress(|q| forces_csv(&s.case_of_run(), &q.samples, q.ctx.as_ref()));
     std::fs::create_dir_all(&dir).map_err(|e| io(format!("{}: {e}", dir.display())))?;
@@ -5898,7 +5905,7 @@ fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
             report.plots.extend(drawn.ok().map(|(p, _, _)| p).filter(|p| p.series.iter().any(|x| !x.x.is_empty())));
         }
     }
-    let path = resolve(s, &p.path.unwrap_or_else(|| s.case.tunnel.out.join("report.html")));
+    let path = to_write(s, p.path, "report.html");
     if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(d).map_err(|e| io(format!("{}: {e}", d.display())))?;
     }
@@ -6179,7 +6186,7 @@ fn study_report(s: &mut Session, p: StudyReportParams) -> Result<Output, ApiErro
         senses: pr.spec.senses,
         stamp: fluidcraft_report::Stamp::new(env!("CARGO_PKG_VERSION"), &case_text, None),
     });
-    let path = resolve(s, &p.path.unwrap_or_else(|| s.case.tunnel.out.join("study.html")));
+    let path = to_write(s, p.path, "study.html");
     if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(d).map_err(|e| io(format!("{}: {e}", d.display())))?;
     }

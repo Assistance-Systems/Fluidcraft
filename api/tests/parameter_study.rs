@@ -370,6 +370,10 @@ fn a_study_before_the_case_is_saved() {
     assert!(o.iter().all(|o| Path::new(o["folder"].as_str().unwrap()).starts_with(dir.join("Documents"))), "{st}");
     assert_eq!(s.case.tunnel.stl, a);
     assert_eq!(runs(&mut s).len(), 2);
+    // a page that is asked for without a path is beside those runs
+    let page = ok(&mut s, "study.report", json!({}));
+    let page = Path::new(page["wrote"].as_str().unwrap());
+    assert!(page.starts_with(dir.join("Documents")) && page.is_file(), "{page:?}");
 
     let file = dir.join("plate.fluidcraft.toml");
     ok(&mut s, "case.save", json!({ "path": file }));

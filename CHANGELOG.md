@@ -153,6 +153,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A report on a plane that has moved since the run gives the value where the plane is now**, also in a case you open again. There it gave the value from the old place, with nothing to say so. A run keeps what each of its values was taken on.
 - A parameter study of a case that has not been saved keeps its runs with the case, not in the folder the program was started from, and what a study gave goes away with its case when you open another.
 - Studio reads "0,5 1,5" in a study's values as two numbers with a decimal comma.
+- A page that an agent asks for without a path (a report, a study, the wind comfort) is beside the case's runs also before the case is saved, and the answer gives its whole path. It went to a folder `out` where the program was started.
 - A side of the domain that follows a parameter does so also while the domain is automatic, and a mesh's smallest surface size can follow one.
 - **A mesh is made again when you ask for finer cells where the part curves.** With *Curvature refinement*, *Gap refinement* or *Minimum surface size* switched on or changed after the mesh was made, FluidCraft called the mesh up to date, and the run went on without the finer cells. The number of cells told beforehand counts them now as well.
 - **A second wing section leaves the first one's mesh as it was.** In a saved case both were written to one file, so the mesh of the first angle of attack became that of the second, without a word.

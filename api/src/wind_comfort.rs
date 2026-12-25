@@ -931,7 +931,7 @@ fn report(s: &mut Session, p: Report) -> Result<Output, ApiError> {
         }
     });
     let html = page(&s.case, &k, lang, title).map_err(state)?;
-    let path = resolve(s, &p.path.unwrap_or_else(|| s.case.tunnel.out.join("wind_comfort.html")));
+    let path = crate::commands::to_write(s, p.path, "wind_comfort.html");
     if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(d).map_err(|e| io(format!("{}: {e}", d.display())))?;
     }
