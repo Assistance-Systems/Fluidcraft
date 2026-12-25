@@ -38,28 +38,28 @@ The speed over that of the wind that comes in at the height H, as the mean over 
 
 | | Points | Measured | 10 cells along a cube | 15 cells along a cube |
 |---|---|---|---|---|
-| All | 105 | 0.453 | 0.442 (−2.4 %) | 0.487 (+7.5 %) |
-| Between the tower and the row in front of it | 40 | 0.568 | 0.561 (−1.2 %) | 0.605 (+6.6 %) |
-| Beside the tower | 25 | 0.482 | 0.422 (−12.5 %) | 0.465 (−3.6 %) |
-| Behind the tower | 40 | 0.320 | 0.336 (+5.1 %) | 0.382 (+19.4 %) |
+| All | 105 | 0.453 | 0.453 (−0.1 %) | 0.489 (+7.9 %) |
+| Between the tower and the row in front of it | 40 | 0.568 | 0.578 (+1.8 %) | 0.605 (+6.6 %) |
+| Beside the tower | 25 | 0.482 | 0.430 (−10.8 %) | 0.465 (−3.5 %) |
+| Behind the tower | 40 | 0.320 | 0.341 (+6.5 %) | 0.387 (+21.0 %) |
 
 | | 10 cells along a cube | 15 cells along a cube |
 |---|---|---|
 | Cells | 192 060 | 553 346 |
-| Iterations | 750 | 625 |
-| The two halves of the mean differ by | 6.5 % | 1.9 % |
-| Points within a factor of two | 98.1 % | 99.0 % |
-| Points within 25 % | 56.2 % | 54.3 % |
-| Correlation of the speed | 0.739 | 0.756 |
-| Root mean square of the difference | 0.119 | 0.125 |
+| Iterations | 750 | 675 |
+| The two halves of the mean differ by | 7.0 % | 2.4 % |
+| Points within a factor of two | 99.0 % | 99.0 % |
+| Points within 25 % | 56.2 % | 55.2 % |
+| Correlation of the speed | 0.757 | 0.751 |
+| Root mean square of the difference | 0.116 | 0.126 |
 
 The mean wind comes out right within the 10 % that the measurements themselves may be off, and the windy streets and the
-calm ones are where they were measured. The cells matter as much as the model: with the finer ones the wind is 10 %
-stronger, a little too strong instead of a little too weak, and behind the tower it is a fifth too strong. So the result
-has not settled with the cells, and finer ones do not by themselves come closer. At a single point a run is often a
+calm ones are where they were measured. The cells matter as much as the model: with the finer ones the wind is 8 %
+stronger, and behind the tower it is a fifth too strong. So the result has not settled with the cells, that the coarser
+ones hit the mean is partly luck, and finer ones do not by themselves come closer. At a single point a run is often a
 quarter off or more, mostly where the speed changes fast from one place to the next.
 
-24 December 2026, on the CPU: 24 minutes and 41 minutes with two threads of a machine that had other work.
+25 December 2026, on the CPU of a machine that had other work: 25 minutes with two threads, and 33 minutes with three.
 
 ## Tolerances
 The mean over the 105 points within 10 %, which is what the authors give for the uncertainty of the measurements; the

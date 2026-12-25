@@ -166,16 +166,16 @@ for the numbers you decide by.
 
 | | Measured | 10 cells along a cube | 15 cells along a cube |
 |---|---|---|---|
-| All 105 points | 0.453 | 0.442 (−2 %) | 0.487 (+8 %) |
-| In front of the tower | 0.568 | 0.561 (−1 %) | 0.605 (+7 %) |
-| Beside the tower | 0.482 | 0.422 (−12 %) | 0.465 (−4 %) |
-| Behind the tower | 0.320 | 0.336 (+5 %) | 0.382 (+19 %) |
-| Points within a factor of two | | 98 % | 99 % |
-| Points within 25 % | | 56 % | 54 % |
+| All 105 points | 0.453 | 0.453 (0 %) | 0.489 (+8 %) |
+| In front of the tower | 0.568 | 0.578 (+2 %) | 0.605 (+7 %) |
+| Beside the tower | 0.482 | 0.430 (−11 %) | 0.465 (−4 %) |
+| Behind the tower | 0.320 | 0.341 (+7 %) | 0.387 (+21 %) |
+| Points within a factor of two | | 99 % | 99 % |
+| Points within 25 % | | 56 % | 55 % |
 
   The wind of the whole place is right within a tenth, and the windy streets are where they were measured. A single
   point is often a quarter off or more. Finer cells do not by themselves come closer: from the one grid to the other the
-  wind gets 10 % stronger. At Draft a building 18 m tall has 15 cells along its height, at Standard 30. See
+  wind gets 8 % stronger. At Draft a building 18 m tall has 15 cells along its height, at Standard 30. See
   [the validation case](../../validation/fv-wind-tower/README.md).
 
 A study therefore tells windy places from calm ones and one design from another better than it tells the exact class

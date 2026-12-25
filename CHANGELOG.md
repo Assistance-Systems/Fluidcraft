@@ -87,7 +87,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   the ground in the classes of NEN 8100, Lawson or the City of London, marks where the wind is dangerous, and writes a
   page to hand over, in English or Norwegian. Another weather station or standard needs no new run, and a study goes on
   where it was stopped. Agents have `wind_comfort.*` and the template `wind_comfort`. Round a tower among low blocks in
-  a wind tunnel the mean wind over 105 places came out 2 % under the measured, and 8 % over it with finer cells; a single
+  a wind tunnel the mean wind over 105 places came out as measured, and 8 % over it with finer cells; a single
   place is often a quarter off (`fv-wind-tower`). See [Wind comfort](docs/models/wind-comfort.md), also for what it
   leaves out: gusts and hills.
 - **Buildings from a map in the finite-volume solver too.** It refused them, because buildings on a map share walls and
