@@ -30,6 +30,7 @@
 //! * [`coverage`] – the parts of a surface that a mesh lost, being thinner than its cells
 //! * [`memory`]  – how much memory is left, to turn down a grid that cannot fit before it is made
 
+pub mod advancing;
 pub mod agglomerate;
 pub mod airfoil;
 pub mod block;

@@ -1,0 +1,871 @@
+//! The surface mesh the layers start from: even triangles on the part's surface, whose sharp edges
+//! are lines of mesh edges and whose corners are mesh points.
+//!
+//! A surface from a file has the triangles its CAD program needed to draw it: two for the side of a
+//! box, needles along a cylinder. [`Reference`] welds them, cuts them off at the sides of the domain
+//! and finds the lines that must stay: where the surface turns by more than [`SHARP`], where one
+//! named face meets another, and where the part ends on a side of the domain. The lines cut the
+//! surface into regions. [`remesh`] then splits long edges, collapses short ones, flips edges and
+//! slides the points along the surface until the triangles have the size asked for. Every point
+//! stays on its own region, line or corner of the reference.
+//!
+//! Method: M. Botsch and L. Kobbelt, "A remeshing approach to multiresolution modeling", Symposium
+//! on Geometry Processing 2004, with the lines and corners kept, and the flips of a Delaunay
+//! surface in the last rounds.
+
+use super::delaunay::side;
+use crate::features::closest_on_segment;
+use crate::geom::{add, cross, dot, norm, scale, sub};
+use crate::progress::Progress;
+use crate::search::{Aabb, Bvh};
+use crate::snap::closest_on_triangle;
+use crate::{MeshError, V3};
+use std::collections::{BinaryHeap, HashMap, HashSet};
+
+/// An edge where the surface turns by more than this, degrees, is sharp.
+pub const SHARP: f64 = 35.0;
+
+/// A line that turns by more than this at a point has a corner there, degrees.
+const CORNER_TURN: f64 = 35.0;
+
+pub(crate) fn unit(v: V3) -> V3 {
+    let l = norm(v);
+    if l > 0.0 { scale(v, 1.0 / l) } else { [0.0; 3] }
+}
+
+pub(crate) fn normal_of(t: [V3; 3]) -> V3 {
+    cross(sub(t[1], t[0]), sub(t[2], t[0]))
+}
+
+fn key(a: u32, b: u32) -> (u32, u32) {
+    (a.min(b), a.max(b))
+}
+
+/// The surface of the parts as it was given, welded, cut to the domain, with its lines found.
+pub struct Reference {
+    pub x: Vec<V3>,
+    pub tris: Vec<[u32; 3]>,
+    normal: Vec<V3>,
+    /// The part surface each triangle is of.
+    pub patch: Vec<u32>,
+    size: Vec<f64>,
+    /// The region of each triangle: a piece of one surface with no sharp edge inside it.
+    pub region: Vec<u32>,
+    /// The edges on lines: the two points, the line, the finest size beside it.
+    segs: Vec<([u32; 2], u32, f64)>,
+    corner: Vec<bool>,
+    /// The sides of the domain each line runs along, as bits (−x, +x, −y, …); 0 for most.
+    pub curve_side: Vec<u8>,
+    tri_bvh: Bvh,
+    seg_bvh: Bvh,
+}
+
+fn unsupported(why: impl Into<String>) -> MeshError {
+    MeshError::Topology(why.into())
+}
+
+/// The sides of the box `lo`..`hi` that `p` lies on, as bits.
+pub(crate) fn sides_of(p: V3, lo: V3, hi: V3) -> u8 {
+    (0..3).fold(0, |s, a| s | u8::from(p[a] == lo[a]) << (2 * a) | u8::from(p[a] == hi[a]) << (2 * a + 1))
+}
+
+impl Reference {
+    /// `parts`: the triangles of every surface, facing out of the solid, and the cell size on each.
+    pub fn new(parts: &[(Vec<[V3; 3]>, Vec<f64>)], lo: V3, hi: V3) -> Result<Reference, MeshError> {
+        let all = Aabb::of_points(parts.iter().flat_map(|p| p.0.iter().flatten()));
+        let length = (0..3).map(|a| all.hi[a] - all.lo[a]).fold(0.0, f64::max);
+        if !(length.is_finite() && length > 0.0) {
+            return Err(unsupported("the part has no size"));
+        }
+        let near = 1e-6 * length;
+        let quantum = 1e-7 * length;
+        let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
+        let mut seen: HashSet<[u32; 3]> = HashSet::new();
+        let mut x: Vec<V3> = vec![];
+        let (mut tris, mut patch, mut size) = (vec![], vec![], vec![]);
+        for (k, (ts, hs)) in parts.iter().enumerate() {
+            for (t, &h) in ts.iter().zip(hs) {
+                // what lies on a side of the domain to within rounding lies on it
+                let mut poly: Vec<V3> = t.iter().map(|p| [0, 1, 2].map(|a| if (p[a] - lo[a]).abs() < near { lo[a] } else if (p[a] - hi[a]).abs() < near { hi[a] } else { p[a] })).collect();
+                for a in 0..3 {
+                    poly = cut(&poly, a, lo[a], 1.0);
+                    poly = cut(&poly, a, hi[a], -1.0);
+                }
+                // a face lying on a side of the domain has no flow at it
+                if poly.len() < 3 || poly.iter().fold(63, |s, &p| s & sides_of(p, lo, hi)) != 0 {
+                    continue;
+                }
+                let at: Vec<u32> = poly
+                    .iter()
+                    .map(|&p| {
+                        *ids.entry(p.map(|v| (v / quantum).round() as i64)).or_insert_with(|| {
+                            x.push(p);
+                            x.len() as u32 - 1
+                        })
+                    })
+                    .collect();
+                for i in 1..at.len() - 1 {
+                    let t = [at[0], at[i], at[i + 1]];
+                    let mut sorted = t;
+                    sorted.sort_unstable();
+                    // a second copy of a triangle does not count
+                    if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] && seen.insert(sorted) {
+                        tris.push(t);
+                        patch.push(k as u32);
+                        size.push(h);
+                    }
+                }
+            }
+        }
+        if tris.is_empty() {
+            return Err(unsupported("no surface of the part lies inside the domain"));
+        }
+        face_outwards(&x, &mut tris, lo, hi);
+        let normals: Vec<V3> = tris.iter().map(|t: &[u32; 3]| unit(normal_of(t.map(|p| x[p as usize])))).collect();
+        let mut edges: HashMap<(u32, u32), Vec<(u32, bool)>> = HashMap::new();
+        for (i, t) in tris.iter().enumerate() {
+            for k in 0..3 {
+                let (a, b) = (t[k], t[(k + 1) % 3]);
+                edges.entry(key(a, b)).or_default().push((i as u32, a < b));
+            }
+        }
+        // the lines
+        let cos = SHARP.to_radians().cos();
+        let mut on_line: Vec<((u32, u32), f64, u8)> = vec![];
+        let mut parent: Vec<u32> = (0..tris.len() as u32).collect();
+        for (&e, ts) in &edges {
+            let border = sides_of(x[e.0 as usize], lo, hi) & sides_of(x[e.1 as usize], lo, hi);
+            let finest = ts.iter().map(|t| size[t.0 as usize]).fold(f64::INFINITY, f64::min);
+            match ts[..] {
+                [_] if border != 0 => on_line.push((e, finest, border)),
+                [_] => return Err(unsupported("the part's surface is not closed")),
+                [(i, up), (j, down)] if up != down => {
+                    let (n, m) = (normals[i as usize], normals[j as usize]);
+                    if patch[i as usize] != patch[j as usize] || (norm(n) > 0.0 && norm(m) > 0.0 && dot(n, m) < cos) {
+                        on_line.push((e, finest, 0));
+                    } else {
+                        let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                        parent[a.max(b) as usize] = a.min(b);
+                    }
+                }
+                _ => return Err(unsupported("parts of the surface touch along an edge, or face different ways")),
+            }
+        }
+        on_line.sort_unstable_by_key(|e| e.0);
+        let region: Vec<u32> = (0..tris.len() as u32).map(|i| root(&mut parent, i)).collect();
+        // corners: where lines end, meet, or turn
+        let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, (e, ..)) in on_line.iter().enumerate() {
+            at.entry(e.0).or_default().push(i);
+            at.entry(e.1).or_default().push(i);
+        }
+        let mut corner = vec![false; x.len()];
+        let mut line: Vec<u32> = (0..on_line.len() as u32).collect();
+        let mut around: Vec<(&u32, &Vec<usize>)> = at.iter().collect();
+        around.sort_unstable();
+        for (&v, es) in around {
+            let turns = |i: usize, j: usize| {
+                let far = |k: usize| if on_line[k].0 .0 == v { on_line[k].0 .1 } else { on_line[k].0 .0 };
+                let (u, w) = (unit(sub(x[far(i) as usize], x[v as usize])), unit(sub(x[far(j) as usize], x[v as usize])));
+                dot(u, w) > -CORNER_TURN.to_radians().cos()
+            };
+            if es.len() != 2 || on_line[es[0]].2 != on_line[es[1]].2 || turns(es[0], es[1]) {
+                corner[v as usize] = true;
+            } else {
+                let (a, b) = (root(&mut line, es[0] as u32), root(&mut line, es[1] as u32));
+                line[a.max(b) as usize] = a.min(b);
+            }
+        }
+        let mut curve_side = vec![0; on_line.len()];
+        let segs: Vec<([u32; 2], u32, f64)> = (0..on_line.len())
+            .map(|i| {
+                let (e, h, s) = on_line[i];
+                let c = root(&mut line, i as u32);
+                curve_side[c as usize] = s;
+                ([e.0, e.1], c, h)
+            })
+            .collect();
+        let tri_bvh = Bvh::new(tris.iter().map(|t: &[u32; 3]| Aabb::of_points(t.map(|p| x[p as usize]).iter())).collect());
+        let seg_bvh = Bvh::new(segs.iter().map(|s| Aabb::of_points(s.0.map(|p| x[p as usize]).iter())).collect());
+        let r = Reference { x, tris, normal: normals, patch, size, region, segs, corner, curve_side, tri_bvh, seg_bvh };
+        if r.crosses_itself() {
+            return Err(unsupported("parts of the surface run through each other"));
+        }
+        Ok(r)
+    }
+
+    pub fn tri(&self, i: usize) -> [V3; 3] {
+        self.tris[i].map(|p| self.x[p as usize])
+    }
+
+    /// Does an edge of the surface go through a triangle it has no point in common with?
+    fn crosses_itself(&self) -> bool {
+        use rayon::prelude::*;
+        (0..self.tris.len()).into_par_iter().any(|i| {
+            let (t, p) = (self.tris[i], self.tri(i));
+            let mut hit = false;
+            self.tri_bvh.query_box(&Aabb::of_points(p.iter()), |j| {
+                if hit || i == j || self.tris[j].iter().any(|q| t.contains(q)) {
+                    return;
+                }
+                let q = self.tri(j);
+                hit = (0..3).any(|k| {
+                    let (a, b) = (p[k], p[(k + 1) % 3]);
+                    let (s, r) = (side(q[0], q[1], q[2], a), side(q[0], q[1], q[2], b));
+                    if s * r >= 0.0 {
+                        return false;
+                    }
+                    let o = [0, 1, 2].map(|e| side(a, b, q[e], q[(e + 1) % 3]));
+                    o.iter().all(|&v| v >= 0.0) || o.iter().all(|&v| v <= 0.0)
+                });
+            });
+            hit
+        })
+    }
+
+    /// The nearest point to `p` of the triangles `wanted`, and which triangle; the search starts
+    /// with the distance `r`.
+    pub fn nearest(&self, p: V3, r: f64, wanted: impl Fn(usize) -> bool) -> Option<(V3, usize)> {
+        search(&self.tri_bvh, p, r, |i| wanted(i).then(|| closest_on_triangle(p, &self.tri(i))))
+    }
+
+    /// The nearest place of a region that faces about the way `way` does: at a thin trailing edge the
+    /// other side of the same smooth surface may be the nearer one.
+    fn on_region(&self, region: u32, p: V3, way: V3, r: f64) -> (V3, f64) {
+        self.nearest(p, r, |i| self.region[i] == region && dot(self.normal[i], way) > 0.3).map_or((p, r), |(q, i)| (q, self.size[i]))
+    }
+
+    fn on_curve(&self, curve: u32, p: V3, r: f64) -> (V3, f64) {
+        let near = search(&self.seg_bvh, p, r, |i| (self.segs[i].1 == curve).then(|| closest_on_segment(p, self.x[self.segs[i].0[0] as usize], self.x[self.segs[i].0[1] as usize])));
+        near.map_or((p, r), |(q, i)| (q, self.segs[i].2))
+    }
+}
+
+fn search(bvh: &Bvh, p: V3, r: f64, at: impl Fn(usize) -> Option<V3>) -> Option<(V3, usize)> {
+    let all = bvh.bounds();
+    let far = 2.0 * (all.diagonal() + norm(sub(all.centre(), p)));
+    let mut r = r.max(1e-9 * far);
+    loop {
+        let mut best: Option<(f64, V3, usize)> = None;
+        bvh.query_box(&Aabb { lo: p.map(|v| v - r), hi: p.map(|v| v + r) }, |i| {
+            if let Some(q) = at(i) {
+                let d = norm(sub(q, p));
+                if d <= r && best.is_none_or(|b| d < b.0 || (d == b.0 && i < b.2)) {
+                    best = Some((d, q, i));
+                }
+            }
+        });
+        if let Some((_, q, i)) = best {
+            return Some((q, i));
+        }
+        if r > far {
+            return None;
+        }
+        r *= 3.0;
+    }
+}
+
+/// Turn the triangles of each piece of the surface the same way, and out of the solid. What closes a
+/// piece at the sides of the domain is not there, and has no part in its volume seen from a point
+/// on those sides.
+fn face_outwards(x: &[V3], tris: &mut [[u32; 3]], lo: V3, hi: V3) {
+    let mut edges: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+    for (i, t) in tris.iter().enumerate() {
+        for k in 0..3 {
+            edges.entry(key(t[k], t[(k + 1) % 3])).or_default().push(i as u32);
+        }
+    }
+    let runs = |t: [u32; 3], a: u32, b: u32| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b);
+    let mut done = vec![false; tris.len()];
+    for first in 0..tris.len() {
+        if done[first] {
+            continue;
+        }
+        done[first] = true;
+        let mut piece = vec![first];
+        let (mut k, mut open) = (0, 0u8);
+        while k < piece.len() {
+            let t = tris[piece[k]];
+            k += 1;
+            for e in 0..3 {
+                let (a, b) = (t[e], t[(e + 1) % 3]);
+                let on = &edges[&key(a, b)];
+                if on.len() == 1 {
+                    open |= sides_of(x[a as usize], lo, hi) & sides_of(x[b as usize], lo, hi);
+                }
+                for &u in on.iter().filter(|_| on.len() == 2) {
+                    if !done[u as usize] {
+                        done[u as usize] = true;
+                        if runs(tris[u as usize], a, b) {
+                            tris[u as usize].swap(1, 2);
+                        }
+                        piece.push(u as usize);
+                    }
+                }
+            }
+        }
+        let from = [0, 1, 2].map(|a| if open >> (2 * a + 1) & 1 == 1 { hi[a] } else { lo[a] });
+        let volume: f64 = piece.iter().map(|&t| tris[t].map(|p| sub(x[p as usize], from))).map(|p| dot(p[0], cross(p[1], p[2]))).sum();
+        if volume < 0.0 {
+            for t in piece {
+                tris[t].swap(1, 2);
+            }
+        }
+    }
+}
+
+fn root(parent: &mut [u32], mut i: u32) -> u32 {
+    while parent[i as usize] != i {
+        parent[i as usize] = parent[parent[i as usize] as usize];
+        i = parent[i as usize];
+    }
+    i
+}
+
+/// The part of the polygon where `sign * (p[a] - at)` is not below zero. The point on an edge does
+/// not depend on which way the edge runs, so that neighbours are cut alike.
+fn cut(poly: &[V3], a: usize, at: f64, sign: f64) -> Vec<V3> {
+    let d = |p: V3| sign * (p[a] - at);
+    let mut out = vec![];
+    for i in 0..poly.len() {
+        let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+        if d(p) >= 0.0 {
+            out.push(p);
+        }
+        if d(p) * d(q) < 0.0 {
+            let (u, w) = if p < q { (p, q) } else { (q, p) };
+            let s = d(u) / (d(u) - d(w));
+            let mut c = add(u, scale(sub(w, u), s));
+            c[a] = at;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// What a point of the surface mesh may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// Slide on its region.
+    Region(u32),
+    /// Slide along its line.
+    Curve(u32),
+    /// Stay.
+    Corner,
+}
+
+/// A surface mesh of triangles that can be changed bit by bit.
+pub struct SurfaceMesh {
+    pub x: Vec<V3>,
+    pub hold: Vec<Hold>,
+    /// The size asked for at each point.
+    pub h: Vec<f64>,
+    pub tris: Vec<[u32; 3]>,
+    pub region: Vec<u32>,
+    pub alive: Vec<bool>,
+    /// The way each triangle faces; what it was cut from says so while it is too thin to tell.
+    way: Vec<V3>,
+    /// The triangles round each point.
+    pub of: Vec<Vec<u32>>,
+    /// The edges on lines, and which line.
+    pub lines: HashMap<(u32, u32), u32>,
+}
+
+impl SurfaceMesh {
+    pub fn tri(&self, t: u32) -> [V3; 3] {
+        self.tris[t as usize].map(|p| self.x[p as usize])
+    }
+
+    pub fn live(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.tris.len() as u32).filter(|&t| self.alive[t as usize])
+    }
+
+    /// The triangles on edge `a`–`b`.
+    pub fn on_edge(&self, a: u32, b: u32) -> Vec<u32> {
+        self.of[a as usize].iter().copied().filter(|&t| self.tris[t as usize].contains(&b)).collect()
+    }
+
+    pub fn third(&self, t: u32, a: u32, b: u32) -> u32 {
+        self.tris[t as usize].iter().copied().find(|&p| p != a && p != b).unwrap_or(a)
+    }
+
+    pub fn round(&self, a: u32) -> Vec<u32> {
+        let mut n: Vec<u32> = self.of[a as usize].iter().flat_map(|&t| self.tris[t as usize]).filter(|&p| p != a).collect();
+        n.sort_unstable();
+        n.dedup();
+        n
+    }
+
+    pub fn edges(&self) -> Vec<(u32, u32)> {
+        let mut e: Vec<(u32, u32)> = self.live().flat_map(|t| { let v = self.tris[t as usize]; [key(v[0], v[1]), key(v[1], v[2]), key(v[2], v[0])] }).collect();
+        e.sort_unstable();
+        e.dedup();
+        e
+    }
+
+    pub fn is_line(&self, a: u32, b: u32) -> bool {
+        self.lines.contains_key(&key(a, b))
+    }
+
+    fn ratio(&self, a: u32, b: u32) -> f64 {
+        norm(sub(self.x[a as usize], self.x[b as usize])) / (0.5 * (self.h[a as usize] + self.h[b as usize]))
+    }
+
+    fn put(&mut self, t: [u32; 3], region: u32, way: V3) -> u32 {
+        let id = self.tris.len() as u32;
+        self.tris.push(t);
+        self.way.push(way);
+        self.region.push(region);
+        self.alive.push(true);
+        for p in t {
+            self.of[p as usize].push(id);
+        }
+        self.look(id);
+        id
+    }
+
+    /// Take the way of a triangle from its corners, unless it is too thin or turned over.
+    fn look(&mut self, t: u32) {
+        let v = self.tri(t);
+        let n = normal_of(v);
+        if norm(n) > THIN * longest(v).powi(2) && dot(n, self.way[t as usize]) > 0.0 {
+            self.way[t as usize] = unit(n);
+        }
+    }
+
+    fn drop(&mut self, t: u32) {
+        self.alive[t as usize] = false;
+        for p in self.tris[t as usize] {
+            self.of[p as usize].retain(|&u| u != t);
+        }
+    }
+
+    /// Split edge `a`–`b` at `at`; the new point's number.
+    pub fn split(&mut self, a: u32, b: u32, at: V3, h: f64) -> u32 {
+        let m = self.x.len() as u32;
+        let on = self.on_edge(a, b);
+        let line = self.lines.remove(&key(a, b));
+        self.x.push(at);
+        self.h.push(h);
+        self.of.push(vec![]);
+        self.hold.push(match line {
+            Some(c) => Hold::Curve(c),
+            None => Hold::Region(on.first().map_or(0, |&t| self.region[t as usize])),
+        });
+        if let Some(c) = line {
+            self.lines.insert(key(a, m), c);
+            self.lines.insert(key(m, b), c);
+        }
+        for t in on {
+            let (v, r, w) = (self.tris[t as usize], self.region[t as usize], self.way[t as usize]);
+            self.drop(t);
+            self.put(v.map(|p| if p == b { m } else { p }), r, w);
+            self.put(v.map(|p| if p == a { m } else { p }), r, w);
+        }
+        m
+    }
+
+    /// The two triangles edge `a`–`b` would have after a flip, when it can be flipped.
+    pub fn flipped(&self, a: u32, b: u32) -> Option<([u32; 2], [[u32; 3]; 2])> {
+        let on = self.on_edge(a, b);
+        if on.len() != 2 || self.is_line(a, b) {
+            return None;
+        }
+        // the triangle that runs from a to b, and the other
+        let runs = |t: u32| { let v = self.tris[t as usize]; (0..3).any(|k| v[k] == a && v[(k + 1) % 3] == b) };
+        let (t, u) = if runs(on[0]) { (on[0], on[1]) } else { (on[1], on[0]) };
+        let (c, d) = (self.third(t, a, b), self.third(u, a, b));
+        if c == d || self.of[c as usize].iter().any(|&w| self.tris[w as usize].contains(&d)) {
+            return None;
+        }
+        Some(([t, u], [[a, d, c], [d, b, c]]))
+    }
+
+    pub fn flip(&mut self, a: u32, b: u32) -> bool {
+        let Some((on, new)) = self.flipped(a, b) else { return false };
+        let r = self.region[on[0] as usize];
+        let w = unit(add(self.way[on[0] as usize], self.way[on[1] as usize]));
+        for t in on {
+            self.drop(t);
+        }
+        for t in new {
+            self.put(t, r, w);
+        }
+        true
+    }
+
+    /// The way `tris` face on the whole.
+    fn facing(&self, tris: &[u32]) -> V3 {
+        unit(tris.iter().fold([0.0; 3], |s, &t| add(s, self.way[t as usize])))
+    }
+
+    /// Would the triangles round `a` stay well shaped and turned the same way with `a` at `to`?
+    fn may_move(&self, a: u32, to: V3, skip: Option<u32>) -> bool {
+        self.of[a as usize].iter().filter(|&&t| skip.is_none_or(|b| !self.tris[t as usize].contains(&b))).all(|&t| {
+            let old = self.tri(t);
+            let v = self.tris[t as usize];
+            let new = [0, 1, 2].map(|k| if v[k] == a { to } else { old[k] });
+            let n = normal_of(new);
+            norm(n) > THIN * longest(new).powi(2) && dot(n, self.way[t as usize]) > 0.7 * norm(n)
+        })
+    }
+
+    /// Take `a` out by moving it onto its neighbour `b`, when the surface stays what it is.
+    fn collapse(&mut self, a: u32, b: u32) -> bool {
+        let line = self.lines.get(&key(a, b)).copied();
+        let free = match self.hold[a as usize] {
+            Hold::Corner => false,
+            Hold::Curve(_) => line.is_some(),
+            Hold::Region(_) => true,
+        };
+        if !free {
+            return false;
+        }
+        let on = self.on_edge(a, b);
+        let (na, nb) = (self.round(a), self.round(b));
+        if na.iter().filter(|p| nb.contains(p)).count() != on.len() || na.len() < 3 {
+            return false;
+        }
+        // the points beside the edge keep enough triangles
+        if on.iter().any(|&t| self.of[self.third(t, a, b) as usize].len() <= 3) {
+            return false;
+        }
+        if na.iter().any(|&p| p != b && self.ratio(p, b) > 1.4) || !self.may_move(a, self.x[b as usize], Some(b)) {
+            return false;
+        }
+        // the line goes on from b to a's other neighbour on it
+        if let Some(c) = line {
+            let next: Vec<u32> = na.iter().copied().filter(|&p| p != b && self.is_line(a, p)).collect();
+            if next.len() != 1 || self.is_line(b, next[0]) {
+                return false;
+            }
+            self.lines.remove(&key(a, b));
+            self.lines.remove(&key(a, next[0]));
+            self.lines.insert(key(b, next[0]), c);
+        }
+        for t in on {
+            self.drop(t);
+        }
+        for t in self.of[a as usize].clone() {
+            let (v, r, w) = (self.tris[t as usize], self.region[t as usize], self.way[t as usize]);
+            self.drop(t);
+            self.put(v.map(|p| if p == a { b } else { p }), r, w);
+        }
+        true
+    }
+
+    /// The angle opposite edge `a`–`b` in triangle `t`, radians.
+    fn opposite(&self, t: u32, a: u32, b: u32) -> f64 {
+        angle(self.x[self.third(t, a, b) as usize], self.x[a as usize], self.x[b as usize])
+    }
+
+    /// Only the triangles and points in use, numbered afresh.
+    pub fn compact(&mut self) {
+        let mut new = vec![u32::MAX; self.x.len()];
+        let mut n = 0;
+        for p in 0..self.x.len() {
+            if !self.of[p].is_empty() {
+                new[p] = n as u32;
+                self.x[n] = self.x[p];
+                self.h[n] = self.h[p];
+                self.hold[n] = self.hold[p];
+                n += 1;
+            }
+        }
+        self.x.truncate(n);
+        self.h.truncate(n);
+        self.hold.truncate(n);
+        let live: Vec<u32> = self.live().collect();
+        self.tris = live.iter().map(|&t| self.tris[t as usize].map(|p| new[p as usize])).collect();
+        self.region = live.iter().map(|&t| self.region[t as usize]).collect();
+        self.way = live.iter().map(|&t| self.way[t as usize]).collect();
+        self.alive = vec![true; live.len()];
+        self.of = vec![vec![]; n];
+        for (i, t) in self.tris.iter().enumerate() {
+            for &p in t {
+                self.of[p as usize].push(i as u32);
+            }
+        }
+        self.lines = self.lines.iter().map(|(&(a, b), &c)| (key(new[a as usize], new[b as usize]), c)).collect();
+    }
+}
+
+fn longest(t: [V3; 3]) -> f64 {
+    (0..3).map(|k| norm(sub(t[k], t[(k + 1) % 3]))).fold(0.0, f64::max)
+}
+
+/// The angle at `p` between `a` and `b`, radians.
+pub(crate) fn angle(p: V3, a: V3, b: V3) -> f64 {
+    let (u, v) = (sub(a, p), sub(b, p));
+    norm(cross(u, v)).atan2(dot(u, v))
+}
+
+/// A triangle whose doubled area is a smaller share than this of its longest side squared is thin.
+const THIN: f64 = 0.02;
+
+/// How fast the size of the triangles may change along the surface.
+const GRADING: f64 = 0.2;
+
+/// Rounds of splitting, collapsing, flipping and sliding.
+const ROUNDS: usize = 12;
+
+/// An even mesh of the reference surface.
+pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<SurfaceMesh, MeshError> {
+    let n = r.x.len();
+    let mut m = SurfaceMesh {
+        x: r.x.clone(),
+        hold: vec![Hold::Corner; n],
+        h: vec![f64::INFINITY; n],
+        tris: r.tris.clone(),
+        region: r.region.clone(),
+        alive: vec![true; r.tris.len()],
+        way: r.normal.clone(),
+        of: vec![vec![]; n],
+        lines: r.segs.iter().map(|s| (key(s.0[0], s.0[1]), s.1)).collect(),
+    };
+    for (i, t) in r.tris.iter().enumerate() {
+        for &p in t {
+            m.of[p as usize].push(i as u32);
+            m.h[p as usize] = m.h[p as usize].min(r.size[i]);
+            if !r.corner[p as usize] {
+                m.hold[p as usize] = Hold::Region(r.region[i]);
+            }
+        }
+    }
+    for s in &r.segs {
+        for p in s.0 {
+            if !r.corner[p as usize] {
+                m.hold[p as usize] = Hold::Curve(s.1);
+            }
+        }
+    }
+    let place = |hold: Hold, p: V3, way: V3, h: f64| match hold {
+        Hold::Region(g) => r.on_region(g, p, way, 0.2 * h),
+        Hold::Curve(c) => r.on_curve(c, p, 0.2 * h),
+        Hold::Corner => (p, h),
+    };
+    for round in 0..ROUNDS {
+        progress.check()?;
+        // the size changes gently
+        let edges = m.edges();
+        for _ in 0..50 {
+            let mut changed = false;
+            for &(a, b) in &edges {
+                let l = GRADING * norm(sub(m.x[a as usize], m.x[b as usize]));
+                for (a, b) in [(a, b), (b, a)] {
+                    if m.h[a as usize] > (m.h[b as usize] + l) * 1.0001 {
+                        m.h[a as usize] = m.h[b as usize] + l;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // split what is too long, the longest first
+        let rank = |v: f64| (v * 1e6) as u64;
+        let mut long: BinaryHeap<(u64, u32, u32)> = edges.iter().filter(|e| m.ratio(e.0, e.1) > 4.0 / 3.0).map(|&(a, b)| (rank(m.ratio(a, b)), a, b)).collect();
+        while let Some((_, a, b)) = long.pop() {
+            if m.on_edge(a, b).is_empty() || m.ratio(a, b) <= 4.0 / 3.0 {
+                continue;
+            }
+            if m.x.len() > most {
+                return Err(unsupported(format!("the surface needs more than {most} points at this cell size")));
+            }
+            let mid = scale(add(m.x[a as usize], m.x[b as usize]), 0.5);
+            let hold = match m.lines.get(&(a, b)) {
+                Some(&c) => Hold::Curve(c),
+                None => Hold::Region(m.region[m.on_edge(a, b)[0] as usize]),
+            };
+            let (at, h) = place(hold, mid, m.facing(&m.on_edge(a, b)), m.h[a as usize].min(m.h[b as usize]));
+            let l = norm(sub(m.x[a as usize], m.x[b as usize]));
+            let h = h.min(m.h[a as usize].min(m.h[b as usize]) + GRADING * 0.5 * l);
+            let p = m.split(a, b, at, h);
+            for q in m.round(p) {
+                let k = m.ratio(p, q);
+                if k > 4.0 / 3.0 {
+                    long.push((rank(k), p.min(q), p.max(q)));
+                }
+            }
+        }
+        progress.check()?;
+        // collapse what is too short, the shortest first
+        let mut short: Vec<(f64, u32, u32)> = m.edges().into_iter().map(|(a, b)| (m.ratio(a, b), a, b)).filter(|e| e.0 < 0.75).collect();
+        short.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+        for (_, a, b) in short {
+            if m.on_edge(a, b).is_empty() || m.ratio(a, b) >= 0.75 {
+                continue;
+            }
+            if !m.collapse(a, b) {
+                m.collapse(b, a);
+            }
+        }
+        // flip: for even numbers of neighbours first, for a Delaunay surface at the end
+        let late = round + 5 >= ROUNDS;
+        for _ in 0..if late { 6 } else { 1 } {
+            let mut flips = 0;
+            for (a, b) in m.edges() {
+                flips += usize::from(better_flipped(&m, a, b, late) && m.flip(a, b));
+            }
+            if flips == 0 {
+                break;
+            }
+        }
+        // slide
+        for _ in 0..3 {
+            for p in 0..m.x.len() as u32 {
+                if m.of[p as usize].is_empty() {
+                    continue;
+                }
+                let here = m.x[p as usize];
+                let round: Vec<u32> = match m.hold[p as usize] {
+                    Hold::Corner => continue,
+                    Hold::Curve(_) => m.round(p).into_iter().filter(|&q| m.is_line(p, q)).collect(),
+                    Hold::Region(_) => m.round(p),
+                };
+                // the middle of the neighbours, those with small triangles weighing more
+                let (mut s, mut w) = ([0.0; 3], 0.0);
+                for &q in &round {
+                    let k = 1.0 / m.h[q as usize];
+                    s = add(s, scale(m.x[q as usize], k));
+                    w += k;
+                }
+                let mid = scale(s, 1.0 / w);
+                let way = m.facing(&m.of[p as usize]);
+                let (to, h) = place(m.hold[p as usize], mid, way, m.h[p as usize]);
+                for part in [1.0, 0.5, 0.2] {
+                    let to = if part == 1.0 { to } else { place(m.hold[p as usize], add(here, scale(sub(to, here), part)), way, h).0 };
+                    if m.may_move(p, to, None) {
+                        m.x[p as usize] = to;
+                        for t in m.of[p as usize].clone() {
+                            m.look(t);
+                        }
+                        break;
+                    }
+                }
+                m.h[p as usize] = h;
+            }
+        }
+    }
+    // what the last slide left crowded: points with three triangles, and points close together
+    for _ in 0..4 {
+        let mut taken = 0;
+        for p in 0..m.x.len() as u32 {
+            if !matches!(m.hold[p as usize], Hold::Region(_)) || m.of[p as usize].is_empty() {
+                continue;
+            }
+            let mut to: Vec<(f64, u32)> = m.round(p).into_iter().map(|q| (m.ratio(p, q), q)).collect();
+            to.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            if to.len() == 3 || to[0].0 < 0.5 {
+                taken += usize::from(to.into_iter().any(|(_, q)| m.collapse(p, q)));
+            }
+        }
+        for (a, b) in m.edges() {
+            taken += usize::from(better_flipped(&m, a, b, true) && m.flip(a, b));
+        }
+        if taken == 0 {
+            break;
+        }
+    }
+    m.compact();
+    Ok(m)
+}
+
+fn better_flipped(m: &SurfaceMesh, a: u32, b: u32, delaunay: bool) -> bool {
+    let Some((on, new)) = m.flipped(a, b) else { return false };
+    let (c, d) = (new[0][2], new[0][1]);
+    // the four corners must make a convex and nearly flat patch
+    let n = on.map(|t| normal_of(m.tri(t)));
+    let k = new.map(|t| normal_of(t.map(|p| m.x[p as usize])));
+    let mean = unit(add(unit(n[0]), unit(n[1])));
+    if k.iter().any(|&v| dot(unit(v), mean) < 0.8 || norm(v) < 1e-3 * (norm(n[0]) + norm(n[1]))) {
+        return false;
+    }
+    let opposite = m.opposite(on[0], a, b) + m.opposite(on[1], a, b);
+    if delaunay {
+        return opposite > std::f64::consts::PI + 1e-6;
+    }
+    let off = |p: u32, change: i64| {
+        let want = match m.hold[p as usize] {
+            Hold::Region(_) => 6,
+            // as many as the angle the surface has there makes room for
+            _ => {
+                let sum: f64 = m.of[p as usize].iter().map(|&t| { let v = m.tris[t as usize]; let o: Vec<u32> = v.into_iter().filter(|&q| q != p).collect(); angle(m.x[p as usize], m.x[o[0] as usize], m.x[o[1] as usize]) }).sum();
+                (sum / (std::f64::consts::PI / 3.0)).round().max(1.0) as i64
+            }
+        };
+        (m.of[p as usize].len() as i64 + change - want).pow(2)
+    };
+    let now = off(a, 0) + off(b, 0) + off(c, 0) + off(d, 0);
+    let then = off(a, -1) + off(b, -1) + off(c, 1) + off(d, 1);
+    then < now && opposite > 0.6 * std::f64::consts::PI
+}
+
+/// The points of `m` that no triangle uses do not count; every edge must have two triangles, or
+/// one on a line along a side of the domain.
+pub fn check(m: &SurfaceMesh, r: &Reference) -> Result<(), MeshError> {
+    let mut seen: HashMap<(u32, u32), u32> = HashMap::new();
+    for t in m.live() {
+        let v = m.tris[t as usize];
+        for k in 0..3 {
+            *seen.entry(key(v[k], v[(k + 1) % 3])).or_default() += 1;
+        }
+    }
+    let open = |e: &(u32, u32)| m.lines.get(e).is_some_and(|&c| r.curve_side[c as usize] != 0);
+    if seen.iter().any(|(e, &n)| n != if open(e) { 1 } else { 2 }) {
+        return Err(unsupported("the surface mesh is not closed"));
+    }
+    let used: HashSet<&(u32, u32)> = seen.keys().collect();
+    if m.lines.keys().any(|e| !used.contains(e)) {
+        return Err(unsupported("the surface mesh lost a sharp edge"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn cube(lo: V3, hi: V3) -> Vec<[V3; 3]> {
+        let c = |i: usize| [0, 1, 2].map(|a| if i >> a & 1 == 0 { lo[a] } else { hi[a] });
+        [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]].iter().flat_map(|q| [[c(q[0]), c(q[1]), c(q[2])], [c(q[0]), c(q[2]), c(q[3])]]).collect()
+    }
+
+    #[test]
+    fn a_box_keeps_its_edges_and_corners_and_gets_even_triangles() {
+        let t = cube([0.0; 3], [1.0, 0.4, 0.3]);
+        let r = Reference::new(&[(t, vec![0.05; 12])], [-1.0; 3], [2.0; 3]).unwrap();
+        let m = remesh(&r, 1_000_000, &Progress::NONE).unwrap();
+        check(&m, &r).unwrap();
+        assert_eq!(m.hold.iter().filter(|h| **h == Hold::Corner).count(), 8);
+        let on_lines: f64 = m.lines.keys().map(|&(a, b)| norm(sub(m.x[a as usize], m.x[b as usize]))).sum();
+        assert!((on_lines - 4.0 * 1.7).abs() < 1e-9, "{on_lines}");
+        let area: f64 = m.live().map(|t| 0.5 * norm(normal_of(m.tri(t)))).sum();
+        assert!((area - 2.0 * (0.4 + 0.3 + 0.12)).abs() < 1e-9, "{area}");
+        let worst = m.live().map(|t| { let p = m.tri(t); (0..3).map(|k| angle(p[k], p[(k + 1) % 3], p[(k + 2) % 3])).fold(9.0, f64::min).to_degrees() }).fold(180.0, f64::min);
+        assert!(worst > 25.0, "smallest angle {worst}");
+    }
+
+    #[test]
+    fn a_box_through_the_floor_ends_on_it() {
+        let t = cube([0.0, 0.0, -0.1], [1.0, 0.4, 0.3]);
+        let (lo, hi) = ([-1.0, -1.0, 0.0], [2.0; 3]);
+        let r = Reference::new(&[(t, vec![0.05; 12])], lo, hi).unwrap();
+        let m = remesh(&r, 1_000_000, &Progress::NONE).unwrap();
+        check(&m, &r).unwrap();
+        let foot: f64 = m.lines.iter().filter(|(_, &c)| r.curve_side[c as usize] == 16).map(|(&(a, b), _)| norm(sub(m.x[a as usize], m.x[b as usize]))).sum();
+        assert!((foot - 2.8).abs() < 1e-9, "{foot}");
+    }
+
+    #[test]
+    fn what_has_no_clear_inside_is_refused() {
+        let mut t = cube([0.0; 3], [1.0; 3]);
+        let mut two = t.clone();
+        two.extend(cube([0.5; 3], [1.5; 3]));
+        let new = |t: Vec<[V3; 3]>| { let n = t.len(); Reference::new(&[(t, vec![0.1; n])], [-9.0; 3], [9.0; 3]) };
+        assert!(matches!(new(two), Err(MeshError::Topology(e)) if e.contains("run through each other")));
+        t.pop();
+        assert!(matches!(new(t), Err(MeshError::Topology(e)) if e.contains("not closed")));
+    }
+}

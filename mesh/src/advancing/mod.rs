@@ -1,0 +1,118 @@
+//! The advancing layer mesher: layers that grow out from an even mesh of the part's surface, and
+//! polyhedra in the room that is left.
+//!
+//! The other meshers start with the cells of the space, cut or move them onto the part and make
+//! room for the layers afterwards. A sharp edge then falls where the cells happen to be, and the
+//! layers get what room there is. Here the order is the other way round, the one of the
+//! "advancing layer mesher" of STAR-CCM+:
+//!
+//! 1. [`surface`]: even triangles on the part, with its sharp edges as lines of mesh edges and its
+//!    corners as mesh points.
+//! 2. [`stack`]: every point moves out into the fluid, at a sharp edge to where the faces that meet
+//!    there cross when moved out. The layers lie between.
+//! 3. [`fill`]: the room outside is filled with tetrahedra that fit the outside of the layers
+//!    exactly, as fine as the octree of the automated mesher asks for.
+//! 4. [`cells`]: a polyhedron round every point of those, and under each of its wall faces a stack
+//!    of prisms down to the part.
+
+pub mod cells;
+pub mod delaunay;
+pub mod fill;
+pub mod stack;
+pub mod surface;
+
+use crate::layers::LayerReport;
+use crate::octree::{bcc_lattice, OctreeSpec};
+use crate::progress::{Progress, Stage};
+use crate::{MeshError, PolyMesh, V3};
+
+/// One surface of a part.
+pub struct Skin {
+    pub name: String,
+    pub triangles: Vec<[V3; 3]>,
+    /// The cell size on each triangle, m.
+    pub sizes: Vec<f64>,
+    /// Whether it gets the layers.
+    pub layers: bool,
+}
+
+/// The layers asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stack {
+    pub layers: usize,
+    /// Thickness of the layer on the wall, m.
+    pub first: f64,
+    /// Each layer this many times the one below it.
+    pub ratio: f64,
+}
+
+impl Stack {
+    pub fn total(&self) -> f64 {
+        (0..self.layers).map(|k| self.first * self.ratio.powi(k as i32)).sum()
+    }
+}
+
+/// The most points of the surface mesh.
+const MOST_SURFACE_POINTS: usize = 2_000_000;
+
+/// Mesh the room round `skins`. `spec` gives the domain and the sizes in it, its surfaces standing
+/// for how fine the cells near the parts are.
+pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Progress) -> Result<(PolyMesh, LayerReport), MeshError> {
+    let dbg = std::env::var("FC_DBG_ALM").is_ok();
+    let clock = std::time::Instant::now();
+    let say = |what: &str| {
+        if dbg {
+            eprintln!("{:7.2} s {what}", clock.elapsed().as_secs_f64());
+        }
+    };
+    let (lo, hi) = (spec.min, spec.max);
+    let parts: Vec<(Vec<[V3; 3]>, Vec<f64>)> = skins.iter().map(|s| (s.triangles.clone(), s.sizes.clone())).collect();
+    let reference = surface::Reference::new(&parts, lo, hi)?;
+    let mut m = surface::remesh(&reference, MOST_SURFACE_POINTS, progress)?;
+    surface::check(&m, &reference)?;
+    say(&format!("surface: {} points, {} triangles", m.x.len(), m.tris.len()));
+    if let Ok(at) = std::env::var("FC_DBG_AT") {
+        let c: Vec<f64> = at.split(',').filter_map(|v| v.parse().ok()).collect();
+        for t in m.live().filter(|&t| m.tri(t).iter().any(|p| (0..3).all(|a| (p[a] - c[a]).abs() < c[3]))) {
+            eprintln!("  {:?} {:.4?} {:.2?}", m.tris[t as usize], m.tri(t), surface::unit(surface::normal_of(m.tri(t))));
+        }
+    }
+    let n = if skins.iter().any(|s| s.layers) { stack.layers } else { 0 };
+    let total = if n > 0 { stack.total() } else { 0.0 };
+    let patch = |region: u32| reference.patch[region as usize];
+    let mut fronts = if n > 0 { stack::grow(&m, lo, hi, total, |r| skins[patch(r) as usize].layers) } else { stack::Fronts { reach: vec![[0.0; 3]; m.x.len()], share: vec![0.0; m.x.len()] } };
+    say("stacks");
+    let lattice = bcc_lattice(spec, progress)?;
+    say(&format!("lattice: {} points", lattice.points.len()));
+    let core = fill::fill(&mut m, &mut fronts, &lattice, lo, hi, progress)?;
+    drop(lattice);
+    say(&format!("core: {} points", core.d.x.len()));
+    progress.at(Stage::Layers, 0.0);
+    let mut levels = vec![0.0; n + 1];
+    for k in 0..n {
+        levels[k + 1] = levels[k] + stack.first * stack.ratio.powi(k as i32) / total;
+    }
+    if n > 0 {
+        levels[n] = 1.0;
+    }
+    let names: Vec<String> = skins.iter().map(|s| s.name.clone()).collect();
+    let made = cells::cells(&m, &fronts, &core, &levels, &names, patch, lo, hi)?;
+    say(&format!("cells: {}", made.mesh.n_cells()));
+    let used: Vec<f64> = (0..m.x.len()).filter(|&p| !m.of[p].is_empty()).map(|p| fronts.share[p]).collect();
+    let thin = m.live().filter(|&t| m.tris[t as usize].iter().map(|&p| fronts.share[p as usize]).sum::<f64>() < 1.5).count();
+    let report = if n == 0 {
+        LayerReport::default()
+    } else {
+        LayerReport {
+            layers: n,
+            prism_cells: made.prisms,
+            thickness: total,
+            thinned_points: used.iter().filter(|&&s| s < 1.0 - 1e-9).count(),
+            min_share: used.iter().copied().fold(1.0, f64::min),
+            // two triangles of the front to each wall face
+            thin_faces: thin / 2,
+            ..Default::default()
+        }
+    };
+    Ok((made.mesh, report))
+}
