@@ -22,7 +22,7 @@ use std::collections::HashMap;
 
 /// The longest move of a point, in heights of the stack: planes that meet at under 60° cross
 /// farther out than this.
-const MITRE: f64 = 2.0;
+pub const MITRE: f64 = 2.0;
 
 /// The share of the way to a wall ahead a stack may take: two facing walls leave a third between
 /// them to the core.
@@ -76,13 +76,13 @@ pub fn sectors(m: &SurfaceMesh, p: u32) -> Vec<Vec<u32>> {
     out
 }
 
-/// The normal of a group of triangles at `p`, each weighing as much as its angle there.
-pub fn sector_normal(m: &SurfaceMesh, p: u32, tris: &[u32]) -> V3 {
+/// The normal of a group of triangles at `p` with the points at `x`, each weighing as much as its angle there.
+pub fn sector_normal(m: &SurfaceMesh, x: &[V3], p: u32, tris: &[u32]) -> V3 {
     let mut n = [0.0; 3];
     for &t in tris {
         let o: Vec<u32> = m.tris[t as usize].into_iter().filter(|&q| q != p).collect();
-        let a = super::surface::angle(m.x[p as usize], m.x[o[0] as usize], m.x[o[1] as usize]);
-        n = add(n, scale(unit(normal_of(m.tri(t))), a));
+        let a = super::surface::angle(x[p as usize], x[o[0] as usize], x[o[1] as usize]);
+        n = add(n, scale(unit(normal_of(m.tris[t as usize].map(|q| x[q as usize]))), a));
     }
     unit(n)
 }
@@ -148,7 +148,7 @@ pub fn grow(m: &SurfaceMesh, lo: V3, hi: V3, total: f64, layered: impl Fn(u32) -
         // a point on a side of the domain stays on it
         let on = sides_of(m.x[i], lo, hi);
         let flat = |v: V3| [0, 1, 2].map(|a| if on >> (2 * a) & 3 != 0 { 0.0 } else { v[a] });
-        let normals: Vec<V3> = sectors(m, p).iter().map(|s| flat(sector_normal(m, p, s))).filter(|v| norm(*v) > 0.05).collect();
+        let normals: Vec<V3> = sectors(m, p).iter().map(|s| flat(sector_normal(m, &m.x, p, s))).filter(|v| norm(*v) > 0.05).collect();
         dir[i] = match shortest(&normals) {
             Some(d) if norm(d) <= MITRE => d,
             Some(d) => scale(unit(d), MITRE),
@@ -201,12 +201,6 @@ pub fn grow(m: &SurfaceMesh, lo: V3, hi: V3, total: f64, layered: impl Fn(u32) -
             s
         })
         .collect();
-    let dbg = std::env::var("FC_DBG_ALM").is_ok();
-    if dbg {
-        for i in (0..n).filter(|&i| share[i] < 0.9).take(8) {
-            eprintln!("   low {:.4?} {:.3} dir {:.3?} of {}", m.x[i], share[i], dir[i], sectors(m, i as u32).len());
-        }
-    }
     let edges = m.edges();
     let even = |share: &mut [f64]| {
         for _ in 0..200 {
@@ -240,11 +234,6 @@ pub fn grow(m: &SurfaceMesh, lo: V3, hi: V3, total: f64, layered: impl Fn(u32) -
             .collect();
         if bad.is_empty() {
             break;
-        }
-        if dbg {
-            for &t in bad.iter().take(5) {
-                eprintln!("   turns {:.4?} dirs {:.3?}", m.tri(t), m.tris[t as usize].map(|p| dir[p as usize]));
-            }
         }
         let mut points: Vec<u32> = bad.iter().flat_map(|&t| m.tris[t as usize]).collect();
         points.sort_unstable();

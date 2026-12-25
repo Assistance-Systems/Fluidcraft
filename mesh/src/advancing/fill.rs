@@ -11,6 +11,7 @@
 //! the front is the core.
 
 use super::delaunay::{side, Delaunay, FACES, GHOST};
+use super::fan::is_strip;
 use super::stack::Fronts;
 use super::surface::{normal_of, sides_of, unit, SurfaceMesh};
 use crate::geom::{add, cross, dot, norm, scale, sub};
@@ -181,13 +182,11 @@ const ROUNDS: usize = 40;
 /// Make every triangle of the front a face of the tetrahedra.
 fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: &Progress) -> Result<(), MeshError> {
     let start = m.x.len();
-    let dbg = std::env::var("FC_DBG_ALM").is_ok();
-    for round in 0..ROUNDS {
+    for _ in 0..ROUNDS {
         progress.check()?;
         let (edges, faces) = between(core);
         let has_edge = |core: &Core, a: u32, b: u32| { let (a, b) = (core.id[a as usize], core.id[b as usize]); edges.contains(&(a.min(b), a.max(b))) };
         let has_face = |core: &Core, t: [u32; 3]| faces.contains(&sorted(t.map(|p| core.id[p as usize])));
-        let mut flips = 0;
         // flip to the diagonals the tetrahedra have
         for _ in 0..4 {
             let mut now = 0;
@@ -205,7 +204,6 @@ fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: 
                     }
                 }
             }
-            flips += now;
             if now == 0 {
                 break;
             }
@@ -222,14 +220,6 @@ fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: 
             // a missing edge first, the longest of them
             e.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
             cuts.push((e[0].1, e[0].2, e[0].3));
-        }
-        if dbg {
-            eprintln!("front, round {round}: {flips} flips, {} triangles missing of {}", cuts.len(), m.live().count());
-        }
-        if dbg && (round == 6 || round == 20) {
-            for (l, a, b) in cuts.iter().take(12) {
-                eprintln!("   {l:.4} {:.4?} {:.4?} wall {:.4?} {:.4?} h {:.4} share {:.2} {:.2} {}", add(m.x[*a as usize], fronts.reach[*a as usize]), add(m.x[*b as usize], fronts.reach[*b as usize]), m.x[*a as usize], m.x[*b as usize], m.h[*a as usize], fronts.share[*a as usize], fronts.share[*b as usize], m.is_line(*a, *b));
-            }
         }
         if cuts.is_empty() {
             return Ok(());
@@ -260,6 +250,11 @@ fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: 
 /// Is the surface under the four corners of a flip flat enough for either diagonal?
 fn flat(m: &SurfaceMesh, on: [u32; 2], new: [[u32; 3]; 2]) -> bool {
     let n = on.map(|t| unit(normal_of(m.tri(t))));
+    // in a fan the triangles have no area on the part, and stay in it
+    let strip = on.map(|t| is_strip(m, t));
+    if strip[0] || strip[1] {
+        return strip[0] && strip[1] && new.iter().all(|t| norm(normal_of(t.map(|p| m.x[p as usize]))) < 1e-9 * m.h[t[0] as usize].powi(2));
+    }
     let mean = unit(add(n[0], n[1]));
     let size = on.map(|t| norm(normal_of(m.tri(t))));
     new.iter().all(|t| { let k = normal_of(t.map(|p| m.x[p as usize])); dot(unit(k), mean) > 0.8 && norm(k) > 0.02 * (size[0] + size[1]) })
@@ -308,7 +303,6 @@ fn flood(m: &SurfaceMesh, core: &mut Core) -> Result<(), MeshError> {
 /// It leaves the flow, and the front takes its other two faces.
 fn peel(m: &mut SurfaceMesh, core: &mut Core) {
     let mut todo: Vec<u32> = core.d.real().filter(|&t| core.fluid[t as usize] && core.d.v[t as usize].iter().all(|&q| core.wall[q as usize] != u32::MAX)).collect();
-    let mut count = 0;
     for _ in 0..6 {
         let mut left = vec![];
         for &t in &todo {
@@ -325,7 +319,6 @@ fn peel(m: &mut SurfaceMesh, core: &mut Core) {
             let e: Vec<usize> = (0..4).filter(|k| !on.contains(k)).collect();
             if dot(n[0], n[1]) > 0.94 && m.flipped(v[e[0]], v[e[1]]).is_some_and(|(o, new)| flat(m, o, new)) && m.flip(v[e[0]], v[e[1]]) {
                 core.fluid[t as usize] = false;
-                count += 1;
             } else {
                 left.push(t);
             }
@@ -334,9 +327,6 @@ fn peel(m: &mut SurfaceMesh, core: &mut Core) {
             break;
         }
         todo = left;
-    }
-    if std::env::var("FC_DBG_ALM").is_ok() {
-        eprintln!("front: {count} flat tetrahedra taken off it, {} with four points on it left", todo.len());
     }
 }
 

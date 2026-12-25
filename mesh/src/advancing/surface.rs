@@ -445,6 +445,31 @@ impl SurfaceMesh {
         }
     }
 
+    /// Another point where `p` is, with no triangles yet.
+    pub fn copy(&mut self, p: u32) -> u32 {
+        let p = p as usize;
+        self.x.push(self.x[p]);
+        self.h.push(self.h[p]);
+        self.hold.push(self.hold[p]);
+        self.of.push(vec![]);
+        self.x.len() as u32 - 1
+    }
+
+    /// Give triangle `t` the corners `v`, which lie where its own do.
+    pub fn replace(&mut self, t: u32, v: [u32; 3]) {
+        self.drop(t);
+        self.alive[t as usize] = true;
+        self.tris[t as usize] = v;
+        for p in v {
+            self.of[p as usize].push(t);
+        }
+    }
+
+    /// Add a triangle without area; its number.
+    pub fn append(&mut self, v: [u32; 3], region: u32) -> u32 {
+        self.put(v, region, [0.0; 3])
+    }
+
     /// Split edge `a`–`b` at `at`; the new point's number.
     pub fn split(&mut self, a: u32, b: u32, at: V3, h: f64) -> u32 {
         let m = self.x.len() as u32;

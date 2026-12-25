@@ -16,11 +16,12 @@
 //!   the middle of a triangle is the middle of the same triangle in each layer.
 
 use super::delaunay::FACES;
+use super::fan::is_strip;
 use super::fill::Core;
 use super::stack::{sector_normal, sectors, Fronts};
 use super::surface::{sides_of, unit, SurfaceMesh};
 use crate::build::{build, PatchSpec};
-use crate::geom::{add, dot, norm, scale, sub};
+use crate::geom::{add, cross, dot, norm, scale, sub};
 use crate::{MeshError, PatchKind, PolyMesh, V3};
 use std::collections::HashMap;
 
@@ -47,6 +48,8 @@ enum Node {
     Point(u32),
     Edge(u32, u32),
     Face([u32; 3]),
+    /// Two triangles of a fan that make up a square between them.
+    Square([u32; 4]),
 }
 
 pub struct Made {
@@ -55,16 +58,24 @@ pub struct Made {
     pub walls: usize,
     /// The core cells come first of each stack: how many prisms there are in all.
     pub prisms: usize,
+    /// Points on the part that are on none of its faces, on an edge the layers go round like a fan.
+    pub held: Vec<usize>,
 }
 
 struct Points {
     x: Vec<V3>,
     of: HashMap<Node, usize>,
+    squares: HashMap<[u32; 3], [u32; 4]>,
     lo: V3,
     hi: V3,
 }
 
 impl Points {
+    /// The square a triangle is half of, or what was asked about.
+    fn whole(&self, n: Node) -> Node {
+        if let Node::Face(f) = n { self.squares.get(&f).map_or(n, |&s| Node::Square(s)) } else { n }
+    }
+
     fn mean(&self, p: &[V3]) -> V3 {
         let on = p.iter().fold(63, |s, &q| s & sides_of(q, self.lo, self.hi));
         let m = scale(p.iter().fold([0.0; 3], |s, &q| add(s, q)), 1.0 / p.len() as f64);
@@ -73,6 +84,7 @@ impl Points {
     }
 
     fn get(&mut self, n: Node, core: &Core) -> usize {
+        let n = self.whole(n);
         if let Some(&i) = self.of.get(&n) {
             return i;
         }
@@ -81,6 +93,7 @@ impl Points {
             Node::Point(a) => x(a),
             Node::Edge(a, b) => self.mean(&[x(a), x(b)]),
             Node::Face(f) => self.mean(&f.map(x)),
+            Node::Square(f) => self.mean(&f.map(x)),
         };
         self.x.push(p);
         self.of.insert(n, self.x.len() - 1);
@@ -105,22 +118,24 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
     for (i, &t) in tets.iter().enumerate() {
         nr[t as usize] = i as u32;
     }
-    let mut pts = Points { x: Vec::new(), of: HashMap::new(), lo, hi };
+    let mut pts = Points { x: Vec::new(), of: HashMap::new(), squares: squares(m, core), lo, hi };
     pts.x = tets.iter().map(|&t| { let v = d.v[t as usize].map(|q| d.x[q as usize]); scale(add(add(v[0], v[1]), add(v[2], v[3])), 0.25) }).collect();
 
     // the boundary triangles, and which sheet of the boundary each is on: a side of the domain
     // (0 to 5) or a group of triangles of the front with no line between them round the point
     let front: HashMap<[u32; 3], u32> = m.live().map(|t| (sorted(m.tris[t as usize].map(|p| core.id[p as usize])), t)).collect();
+    // where the surface has triangles without area (a fan), the front says how it turns
+    let top: Vec<V3> = core.id.iter().map(|&i| d.x[i as usize]).collect();
     let mut sides: HashMap<u32, Vec<Side>> = HashMap::new();
     for p in 0..m.x.len() as u32 {
-        if let Some(s) = sides_at(m, p) {
+        if let Some(s) = sides_at(m, &top, p) {
             sides.insert(core.id[p as usize], s);
         }
     }
 
     // the cell of each corner of each tetrahedron: the corners at one point that join through faces,
     // cut into sides at the outward edges
-    let label = labels(m, core, &tets, &nr, &front, &sides);
+    let label = labels(m, core, &tets, &nr, &front, &sides, &top);
     let (cell_of, n_cells) = join(core, &tets, &nr, &label);
 
     // a face of the tetrahedra across which some cell ends has its middle as a corner of the mesh
@@ -260,7 +275,9 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
                 }
             }
             let cut = pieces.len() > 1;
-            let rim = !closed && (is_line(a, b) || {
+            // a corner where two copies of one point of the part meet: the part's edge may turn there
+            let one = |a: u32, b: u32| { let (p, q) = (core.wall[a as usize], core.wall[b as usize]); p != u32::MAX && q != u32::MAX && m.x[p as usize] == m.x[q as usize] };
+            let rim = !closed && (is_line(a, b) || one(a, b) || {
                 let (p, q) = (list[0], list[list.len() - 1]);
                 let (x, y) = (sheet(p.0, p.1), sheet(q.0, q.1));
                 x != y && (x >= 0 || y >= 0)
@@ -271,6 +288,12 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
             }
             for ((ca, cb), mut face) in pieces {
                 face.extend(mid);
+                let whole = face.len();
+                let face = closed_up(face);
+                if face.len() < 3 && face.len() < whole {
+                    // the diagonal of a square with nothing over it
+                    continue;
+                }
                 if face.len() < 3 {
                     return Err(MeshError::Topology("a face of the core has fewer than three corners".into()));
                 }
@@ -313,9 +336,13 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
     let mut stacks: Vec<Vec<(Vec<Node>, u32)>> = vec![vec![]; n_cells];
     let mut walls = 0;
     for ((c, q, which), tris) in sheets {
-        for f in fans(q, &tris, &middle, |a, b| is_line(a, b)) {
-            let ids: Vec<usize> = f.iter().map(|&n| pts.get(n, core)).collect();
-            cells[c].push(ids);
+        for f in fans(q, &tris, &middle, is_line) {
+            let mut f: Vec<Node> = f.into_iter().map(|n| pts.whole(n)).collect();
+            f.dedup();
+            if f.len() > 1 && f[0] == f[f.len() - 1] {
+                f.pop();
+            }
+            cells[c].push(f.iter().map(|&n| pts.get(n, core)).collect());
             if which < 0 {
                 walls += 1;
                 stacks[c].push((f, (-1 - which) as u32));
@@ -340,7 +367,12 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
         Node::Point(a) => stands(a),
         Node::Edge(a, b) => stands(a) || stands(b),
         Node::Face(f) => f.iter().any(|&q| stands(q)),
+        Node::Square(f) => f.iter().any(|&q| stands(q)),
     };
+    // the corners on the part: by their first number, and by where they are
+    let mut base: HashMap<usize, usize> = HashMap::new();
+    let mut ground: HashMap<Vec<[u64; 3]>, usize> = HashMap::new();
+    let mut held: Vec<usize> = vec![];
     let mut prisms = 0;
     for c in order {
         out.push(std::mem::take(&mut cells[c]));
@@ -365,24 +397,46 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
                             Node::Point(a) => at(a, s),
                             Node::Edge(a, b) => pts.mean(&[at(a, s), at(b, s)]),
                             Node::Face(f) => pts.mean(&f.map(|q| at(q, s))),
+                            Node::Square(f) => pts.mean(&f.map(|q| at(q, s))),
                         };
                         pts.x.push(x);
                     }
                     lower.insert(k, first);
+                    // copies of a point are one on the part, and so are the corners between them
+                    let mut on: Vec<[u64; 3]> = match k {
+                        Node::Point(a) => vec![at(a, 0.0)],
+                        Node::Edge(a, b) => vec![at(a, 0.0), at(b, 0.0)],
+                        Node::Face(f) => f.map(|q| at(q, 0.0)).to_vec(),
+                        Node::Square(f) => f.map(|q| at(q, 0.0)).to_vec(),
+                    }
+                    .into_iter()
+                    .map(|x| x.map(f64::to_bits))
+                    .collect();
+                    on.sort_unstable();
+                    if on[0] == on[on.len() - 1] {
+                        on.truncate(1);
+                    } else if on.len() == 4 && on[0] == on[1] && on[2] == on[3] {
+                        // the middle of a square is the middle of the edge
+                        on = vec![on[0], on[2]];
+                    }
+                    base.insert(first, *ground.entry(on).or_insert(first));
                     first
                 })
                 .collect();
             let high: Vec<bool> = f.iter().map(tall).collect();
-            let level = |i: usize, k: usize| if k == n || !high[i] { top[i] } else { low[i] + k };
+            let level = |i: usize, k: usize| if k == n || !high[i] { top[i] } else if k == 0 { base[&low[i]] } else { low[i] + k };
+            let foot = closed_up((0..f.len()).map(|i| level(i, 0)).collect());
+            let on_wall = has_area(&foot, &pts.x);
             for k in (0..n).rev() {
-                let mut faces: Vec<Vec<usize>> = vec![(0..f.len()).map(|i| level(i, k)).collect(), (0..f.len()).map(|i| level(i, k + 1)).collect()];
+                let mut faces: Vec<Vec<usize>> = vec![(0..f.len()).map(|i| level(i, k + 1)).collect()];
+                if k > 0 {
+                    faces.push((0..f.len()).map(|i| level(i, k)).collect());
+                } else if on_wall {
+                    faces.push(foot.clone());
+                }
                 for i in 0..f.len() {
                     let j = (i + 1) % f.len();
-                    let mut side = vec![level(i, k), level(j, k), level(j, k + 1), level(i, k + 1)];
-                    side.dedup();
-                    if side[0] == side[side.len() - 1] {
-                        side.pop();
-                    }
+                    let side = closed_up(vec![level(i, k), level(j, k), level(j, k + 1), level(i, k + 1)]);
                     if side.len() > 2 {
                         faces.push(side);
                     }
@@ -390,9 +444,14 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
                 out.push(faces);
                 prisms += 1;
             }
-            let mut k: Vec<usize> = (0..f.len()).map(|i| level(i, 0)).collect();
-            k.sort_unstable();
-            bottom.insert(k, *which);
+            if on_wall {
+                let mut k = foot;
+                k.sort_unstable();
+                bottom.insert(k, *which);
+            } else {
+                walls -= 1;
+                held.extend((0..f.len()).map(|i| level(i, 0)));
+            }
         }
     }
     let specs = patches(names);
@@ -409,7 +468,59 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
     if lost.get() > 0 {
         return Err(MeshError::Topology(format!("{} faces of the mesh have no cell on their other side", lost.get())));
     }
-    Ok(Made { mesh, walls, prisms })
+    Ok(Made { mesh, walls, prisms, held })
+}
+
+/// Polygon `p` without the corners that are one with the corner before them.
+fn closed_up(mut p: Vec<usize>) -> Vec<usize> {
+    p.dedup();
+    while p.len() > 1 && p[0] == p[p.len() - 1] {
+        p.pop();
+    }
+    p
+}
+
+/// The squares of the fans: near the part they are long and narrow, and cells that met across their
+/// diagonals would meet slantwise. Two triangles without area are a square when the edge between
+/// them is the longest of both on the front, and they have two points of the part between them.
+fn squares(m: &SurfaceMesh, core: &Core) -> HashMap<[u32; 3], [u32; 4]> {
+    let top = |p: u32| core.d.x[core.id[p as usize] as usize];
+    let diagonal = |t: u32| {
+        let v = m.tris[t as usize];
+        let l = |k: usize| norm(sub(top(v[k]), top(v[(k + 1) % 3])));
+        let k = (0..3).max_by(|&i, &j| l(i).total_cmp(&l(j))).unwrap_or(0);
+        key(v[k], v[(k + 1) % 3])
+    };
+    let mut out = HashMap::new();
+    for t in m.live().filter(|&t| is_strip(m, t)) {
+        let (a, b) = diagonal(t);
+        let [u, w] = m.on_edge(a, b)[..] else { continue };
+        let u = if u == t { w } else { u };
+        if u < t || m.is_line(a, b) || !is_strip(m, u) || diagonal(u) != (a, b) {
+            continue;
+        }
+        let (c, d) = (m.third(t, a, b), m.third(u, a, b));
+        let x = |p: u32| m.x[p as usize];
+        if x(a) != x(b) && (x(c) == x(a) && x(d) == x(b) || x(c) == x(b) && x(d) == x(a)) {
+            let mut all = [a, b, c, d].map(|p| core.id[p as usize]);
+            all.sort_unstable();
+            for t in [t, u] {
+                out.insert(sorted(m.tris[t as usize].map(|p| core.id[p as usize])), all);
+            }
+        }
+    }
+    out
+}
+
+/// Whether polygon `p` is more than a line there and back.
+fn has_area(p: &[usize], x: &[V3]) -> bool {
+    let (mut area, mut round) = ([0.0; 3], 0.0);
+    for i in 0..p.len() {
+        let (a, b) = (sub(x[p[i]], x[p[0]]), sub(x[p[(i + 1) % p.len()]], x[p[0]]));
+        area = add(area, cross(a, b));
+        round += norm(sub(b, a));
+    }
+    norm(area) > 1e-8 * round * round
 }
 
 /// The surface on one side of the lines through a point.
@@ -423,11 +534,13 @@ struct Side {
 }
 
 /// The sides at point `p`; `None` where the space over it is not cut.
-fn sides_at(m: &SurfaceMesh, p: u32) -> Option<Vec<Side>> {
+fn sides_at(m: &SurfaceMesh, top: &[V3], p: u32) -> Option<Vec<Side>> {
     let s = sectors(m, p);
     if s.len() < 2 {
         return None;
     }
+    let x = if m.of[p as usize].iter().any(|&t| is_strip(m, t)) { top } else { &m.x[..] };
+    let normal = |t: u32| unit(super::surface::normal_of(m.tris[t as usize].map(|q| x[q as usize])));
     let which = |t: u32| s.iter().position(|x| x.contains(&t));
     let cos = CUT_FROM.to_radians().cos();
     let mut cut = vec![false; s.len()];
@@ -437,9 +550,9 @@ fn sides_at(m: &SurfaceMesh, p: u32) -> Option<Vec<Side>> {
         let [t, u] = on[..] else { continue };
         let (Some(i), Some(j)) = (which(t), which(u)) else { continue };
         // outwards when the far corner of one triangle is behind the other
-        let far = sub(m.x[m.third(u, p, w) as usize], m.x[p as usize]);
-        let nt = unit(super::surface::normal_of(m.tri(t)));
-        let nu = unit(super::surface::normal_of(m.tri(u)));
+        let far = sub(x[m.third(u, p, w) as usize], x[p as usize]);
+        let nt = normal(t);
+        let nu = normal(u);
         if dot(nt, far) >= 0.0 || dot(nt, nu) > cos {
             inward.push((i, j));
         } else if i != j {
@@ -455,7 +568,7 @@ fn sides_at(m: &SurfaceMesh, p: u32) -> Option<Vec<Side>> {
     if (0..s.len()).all(|i| !cut[i] || group[i] == group[first]) {
         return None;
     }
-    Some(s.into_iter().enumerate().map(|(i, t)| Side { normal: sector_normal(m, p, &t), tris: t, group: cut[i].then_some(group[i]) }).collect())
+    Some(s.into_iter().enumerate().map(|(i, t)| Side { normal: sector_normal(m, x, p, &t), tris: t, group: cut[i].then_some(group[i]) }).collect())
 }
 
 /// The side that looks the most the way `c` does, and its group.
@@ -472,7 +585,7 @@ fn nearest(s: &[Side], c: V3) -> (V3, usize) {
 
 /// The side of the surface each corner of each tetrahedron counts to: 0 where the point has one
 /// side or its sides are not cut from each other.
-fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMap<[u32; 3], u32>, sides: &HashMap<u32, Vec<Side>>) -> Vec<[u8; 4]> {
+fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMap<[u32; 3], u32>, sides: &HashMap<u32, Vec<Side>>, top: &[V3]) -> Vec<[u8; 4]> {
     let d = &core.d;
     let mut label = vec![[0u8; 4]; tets.len()];
     let mut at: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -510,7 +623,8 @@ fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMa
             let mut c = out;
             if let Some(&w) = FACES.iter().find_map(|f| front.get(&sorted(f.map(|k| v[k])))) {
                 if on.iter().all(|k| sides[k].iter().all(|x| x.group.is_some() || !x.tris.contains(&w))) {
-                    c = unit(super::surface::normal_of(m.tri(w)));
+                    let at = m.tris[w as usize];
+                    c = unit(super::surface::normal_of(if is_strip(m, w) { at.map(|p| top[p as usize]) } else { m.tri(w) }));
                 }
             }
             if let (true, Some(k)) = (c == out, on.iter().max_by_key(|&&k| (sides[&k].iter().filter(|x| x.group.is_some()).count(), std::cmp::Reverse(k)))) {

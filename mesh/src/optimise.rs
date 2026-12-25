@@ -356,10 +356,20 @@ pub fn improve(mesh: &PolyMesh, limit: f64, sweeps: usize) -> (PolyMesh, Optimis
     improve_with(mesh, limit, sweeps, TetCentre::Mesh)
 }
 
+/// [`improve`] that leaves the points `held` where they are, besides those on walls.
+pub fn improve_held(mesh: &PolyMesh, limit: f64, sweeps: usize, held: &[usize]) -> (PolyMesh, OptimiseReport) {
+    improve_all(mesh, limit, sweeps, TetCentre::Mesh, held)
+}
+
 /// [`improve`] with the centre of a tetrahedron taken as `tets` says.
 pub fn improve_with(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre) -> (PolyMesh, OptimiseReport) {
+    improve_all(mesh, limit, sweeps, tets, &[])
+}
+
+fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held: &[usize]) -> (PolyMesh, OptimiseReport) {
     let mut l = Local::with(mesh, tets);
-    let fr = freedoms(mesh);
+    let mut fr = freedoms(mesh);
+    held.iter().for_each(|&p| fr[p] = Freedom::Fixed);
     let ni = mesh.n_internal_faces();
     let nf = mesh.n_faces();
     let bad = |l: &Local| -> Vec<usize> { (0..nf).filter(|&f| l.angle(f) > limit).collect() };

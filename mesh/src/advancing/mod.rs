@@ -10,7 +10,7 @@
 //! 1. [`unite`] makes one surface of parts that run through each other, and [`surface`] even triangles on the part, with its sharp edges as lines of mesh edges and its
 //!    corners as mesh points.
 //! 2. [`stack`]: every point moves out into the fluid, at a sharp edge to where the faces that meet
-//!    there cross when moved out. The layers lie between.
+//!    there cross when moved out. The layers lie between. Round a very sharp edge they go like a [`fan`].
 //! 3. [`fill`]: the room outside is filled with tetrahedra that fit the outside of the layers
 //!    exactly, as fine as the octree of the automated mesher asks for.
 //! 4. [`cells`]: a polyhedron round every point of those, and under each of its wall faces a stack
@@ -18,6 +18,7 @@
 
 pub mod cells;
 pub mod delaunay;
+pub mod fan;
 pub mod fill;
 pub mod stack;
 pub mod surface;
@@ -84,16 +85,13 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
     let mut m = surface::remesh(&reference, MOST_SURFACE_POINTS, progress)?;
     surface::check(&m, &reference)?;
     say(&format!("surface: {} points, {} triangles", m.x.len(), m.tris.len()));
-    if let Ok(at) = std::env::var("FC_DBG_AT") {
-        let c: Vec<f64> = at.split(',').filter_map(|v| v.parse().ok()).collect();
-        for t in m.live().filter(|&t| m.tri(t).iter().any(|p| (0..3).all(|a| (p[a] - c[a]).abs() < c[3]))) {
-            eprintln!("  {:?} {:.4?} {:.2?}", m.tris[t as usize], m.tri(t), surface::unit(surface::normal_of(m.tri(t))));
-        }
-    }
     let n = if skins.iter().any(|s| s.layers) { stack.layers } else { 0 };
     let total = if n > 0 { stack.total() } else { 0.0 };
     let patch = |region: u32| reference.patch[region as usize];
     let mut fronts = if n > 0 { stack::grow(&m, lo, hi, total, |r| skins[patch(r) as usize].layers) } else { stack::Fronts { reach: vec![[0.0; 3]; m.x.len()], share: vec![0.0; m.x.len()] } };
+    if n > 0 {
+        fan::open(&mut m, &mut fronts, total);
+    }
     say("stacks");
     let lattice = bcc_lattice(&even(spec), progress)?;
     say(&format!("lattice: {} points", lattice.points.len()));
@@ -111,7 +109,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
     let names: Vec<String> = skins.iter().map(|s| s.name.clone()).collect();
     let mut made = cells::cells(&m, &fronts, &core, &levels, &names, patch, lo, hi)?;
     say(&format!("cells: {}", made.mesh.n_cells()));
-    let (smooth, done) = crate::optimise::improve(&made.mesh, LIMIT, SWEEPS);
+    let (smooth, done) = crate::optimise::improve_held(&made.mesh, LIMIT, SWEEPS, &made.held);
     made.mesh = smooth;
     say(&format!("smoothed: {done:?}"));
     // on a surface with layers
