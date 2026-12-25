@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**232 cases: 6 up to date, 225 stale, 1 never run.**
+**233 cases: 7 up to date, 225 stale, 1 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -62,13 +62,13 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-bingham-channel | bingham-channel | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-blade-nrel-5mw | blade-nrel-5mw | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-boundary-functions | boundary-functions | finite volume | verified | up to date | PASS | quick | 0.13.0 | 2026-12-24 17:37:12 | 6943e5f5 | vm |
+| fv-boundary-functions | boundary-functions | finite volume | verified | up to date | PASS | quick | 0.13.0 | 2026-12-25 02:31:40 | e07d02fd | vm |
 | fv-buoyant-plume | buoyant-plume | finite volume | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-cavity-re100 | cavity-re100 | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:57:24 | 37457da | vm |
 | fv-centrifugal-pump | centrifugal-pump | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-channel-ebke | channel-ebke | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-cht-composite-wall | cht-composite-wall | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-cht-contact | cht-contact | finite volume | verified | up to date | PASS | quick | 0.13.0 | 2026-12-24 17:37:12 | 6943e5f5 | vm |
+| fv-cht-contact | cht-contact | finite volume | verified | up to date | PASS | quick | 0.13.0 | 2026-12-25 02:31:40 | e07d02fd | vm |
 | fv-cht-heated-cylinder | cht-heated-cylinder | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-cht-luikov-plate | cht-luikov-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-cht-lumped-cooling | cht-lumped-cooling | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
@@ -124,7 +124,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-packed-bed-ergun | packed-bed-ergun | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-periodic-hill | periodic-hill | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-periodic-poiseuille | periodic-poiseuille | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
-| fv-pipe-inside-part | pipe-inside-part | finite volume | not validated | up to date | PASS | quick | 0.13.0 | 2026-12-24 17:37:12 | 6943e5f5 | vm |
+| fv-pipe-inside-part | pipe-inside-part | finite volume | not validated | up to date | PASS | quick | 0.13.0 | 2026-12-25 02:31:40 | e07d02fd | vm |
 | fv-poiseuille | poiseuille | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
 | fv-porous-channel | porous-channel | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-porous-plate | porous-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
@@ -158,10 +158,11 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-transition-plate | transition-plate | finite volume | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-u-bend | u-bend | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-vegetation-canopy | vegetation-canopy | finite volume | verified | up to date | PASS | quick | 0.13.0 | 2026-12-24 17:37:12 | 6943e5f5 | vm |
+| fv-vegetation-canopy | vegetation-canopy | finite volume | verified | up to date | PASS | quick | 0.13.0 | 2026-12-25 02:31:40 | e07d02fd | vm |
 | fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-ventilation-tracer-decay | ventilation-tracer-decay | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| fv-wind-tower | wind-tower | finite volume | partial | up to date | PASS | standard | 0.13.0 | 2026-12-25 02:47:40 | e07d02fd+ | vm |
 | kcs-hull-roughness | kcs-hull-roughness | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | kcs-resistance | kcs-resistance | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | kcs-self-propulsion-body-force | kcs-self-propulsion-body-force | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
@@ -176,8 +177,8 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | lbm-sphere-re100 | sphere-re100 | lattice Boltzmann | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | lbm-square-cylinder-re22000 | square-cylinder-re22000 | lattice Boltzmann | not validated | STALE | known gap | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | lbm-surface-forces | surface-forces | lattice Boltzmann | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
-| lbm-zones-disks | zones-disks | lattice Boltzmann | verified | up to date | PASS | quick | 0.13.0 | 2026-12-24 17:37:12 | 6943e5f5 | vm |
-| lbm-zones-media | zones-media | lattice Boltzmann | verified | up to date | PASS | quick | 0.13.0 | 2026-12-24 17:37:12 | 6943e5f5 | vm |
+| lbm-zones-disks | zones-disks | lattice Boltzmann | verified | up to date | PASS | quick | 0.13.0 | 2026-12-25 02:31:40 | e07d02fd | vm |
+| lbm-zones-media | zones-media | lattice Boltzmann | verified | up to date | PASS | quick | 0.13.0 | 2026-12-25 02:31:40 | e07d02fd | vm |
 | mooring-dynamic-deepcwind-decay | mooring-dynamic-deepcwind-decay | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | mooring-dynamic-oscillated-cable | mooring-dynamic-oscillated-cable | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | mooring-dynamic-static-catenary | mooring-dynamic-static-catenary | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
@@ -243,7 +244,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 
-## Phenomena checked by more than one case (7 of 217)
+## Phenomena checked by more than one case (7 of 218)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 
