@@ -95,7 +95,7 @@ the run found and how far it has settled.
 | Fidelity | For | Finite volume, automated mesh | Lattice Boltzmann |
 |---|---|---|---|
 | **Draft** | a rough answer in minutes: check the set-up and see trends | cells twice the Standard size; a steady run stops when the drag stays within 1 % over 100 iterations, after 500 at most | 16 cells across the part, 2 flow-throughs |
-| **Standard** | a usable answer | a base size of a quarter of the part's length; within 0.5 %, after 2000 at most | 32 cells across the part, 3 flow-throughs |
+| **Standard** | a usable answer | a base size of a fifth of the part's length; within 0.5 %, after 2000 at most | 32 cells across the part, 3 flow-throughs |
 | **Final** | numbers you hand over | cells half the Standard size; within 0.2 %, after 2000 at most | 48 cells across the part, 4 flow-throughs |
 
 With the [fluid inside the parts](models/internal-flow.md) the Standard base size is a sixteenth of
@@ -1952,7 +1952,7 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 | Row | Automatic | Yours to set |
 |---|---|---|
 | Mesher | Trimmed (hexahedra) | **Polyhedra** or **Tetrahedra** |
-| Base size | a quarter of the part's length | in metres; every other size follows it. The largest cells come out that large or a little smaller, to fill the domain a whole number of times |
+| Base size | a fifth of the part's length | in metres; every other size follows it. The largest cells come out that large or a little smaller, to fill the domain a whole number of times |
 | Surface cell size | the base size halved four times (6.25 %) | in mm, or **% of base**, which follows the base size |
 | Curvature refinement | off | points per circle, 4 to 200 (36 is common) |
 | Gap refinement | off | cells across a narrow gap, 1 to 50 (2 or more is usual) |

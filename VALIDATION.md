@@ -2560,7 +2560,7 @@ the whole difference, as the momentum equation's wall flux does; on smooth walls
 spreads the move over 3 point layers into the fluid, halves the move of any cell that turns
 invalid (a negative face-centre tetrahedron, or a face above 70° non-orthogonality), then wins
 back as much of it as stays valid by bisection. `fluidcraft_fv::auto_mesh` plans and meshes an
-external-flow case (base L/4, surface base/16, wake base/4, growth 1.2) and snaps it. Tests:
+external-flow case (base L/5, surface base/16, wake base/4, growth 1.2) and snaps it. Tests:
 `mesh/tests/snap.rs`, `fv/tests/octree.rs::dfg_2d1_snapped`, `api/tests/fv_run.rs`.
 
 | Test | Result |

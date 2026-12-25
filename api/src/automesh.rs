@@ -633,9 +633,9 @@ mod tests {
 
     #[test]
     fn explanations_use_the_shown_value() {
-        let r = Resolved::auto(0.30000000000000004, "automesh.base", "a quarter of the body length", vec![]);
+        let r = Resolved::auto(0.30000000000000004, "automesh.base", "a fifth of the body length", vec![]);
         let row = row("base_size", "Base size", &r, r.value, length(r.value));
-        assert_eq!(row.explain, "base size = 0.300 m is automatic: a quarter of the body length.");
+        assert_eq!(row.explain, "base size = 0.300 m is automatic: a fifth of the body length.");
         assert!(row.auto);
         let q = QualitySummary { cells: 1200, max_non_orthogonality: 72.0, max_skewness: 0.2, min_volume: 1e-6, bad_cells: 3, detail: None };
         let bad: Vec<&str> = quality_rows(&q).iter().filter(|r| !r.ok).map(|r| r.field).collect();

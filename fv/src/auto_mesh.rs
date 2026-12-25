@@ -3,7 +3,7 @@
 //!
 //! [`plan`] chooses every size and says why (each is a [`Resolved`] value the user can lock):
 //!
-//! * **Base size**: the far-field cell, a quarter of the body length unless given.
+//! * **Base size**: the far-field cell, a fifth of the body length unless given ([`MeshLevel::base_size`]).
 //! * **Surface size**: the cell on the parts, a sixteenth of the base size (four halvings).
 //! * **Wake refinement**: behind the parts along the flow, two body lengths long and a little
 //!   wider than the part, at a quarter of the base size, so the wake is not smeared by the
@@ -309,12 +309,12 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, pris
     } else {
         // the fidelity makes every automatic size larger or smaller, through the base size
         Resolved::auto(
-            l / 4.0 * controls.level.cell_factor(),
+            controls.level.base_size(l),
             "automesh.base",
             match controls.level {
-                MeshLevel::Draft => "half the body length, for the Draft fidelity (twice the Standard size)",
-                MeshLevel::Standard => "a quarter of the body length",
-                MeshLevel::Final => "an eighth of the body length, for the Final fidelity (half the Standard size)",
+                MeshLevel::Draft => "two fifths of the body length, for the Draft fidelity (twice the Standard size)",
+                MeshLevel::Standard => "a fifth of the body length",
+                MeshLevel::Final => "a tenth of the body length, for the Final fidelity (half the Standard size)",
             },
             vec![Input::new("body length", m(l))],
         )
@@ -2350,7 +2350,7 @@ mod tests {
 
     #[test]
     fn the_fidelity_scales_every_automatic_size_and_leaves_yours() {
-        let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [4.0, 1.8, 1.4]))];
+        let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [5.0, 1.8, 1.4]))];
         let flow = Flow { speed: 30.0, nu: 1.46e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
         let at = |level: MeshLevel, base: f64| plan_with(&parts, &domain(), base, 0, &AutoMeshControls { level, ..Default::default() }, flow).unwrap();
         let (draft, standard, fine) = (at(MeshLevel::Draft, 0.0), at(MeshLevel::Standard, 0.0), at(MeshLevel::Final, 0.0));
@@ -2484,8 +2484,7 @@ mod tests {
             resolve_wall: false,
             inviscid: true,
         };
-        let mut p = plan(&parts, &domain(), 0.0, 0, flow).unwrap();
-        assert_eq!(p.base_size.value, 0.25);
+        let mut p = plan(&parts, &domain(), 0.25, 0, flow).unwrap();
         let ahead = [-1.2, 0.2, 0.2];
         let (lo, hi) = ([0.2, 0.0, 1.4], [0.8, 0.4, 1.8]);
         let in_ball = |c: V3| norm(sub(c, ahead)) < 0.2;
@@ -2534,8 +2533,7 @@ mod tests {
         use fluidcraft_case::zones::PhysicsZone;
         let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 0.4, 0.4]))];
         let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: true };
-        let mut p = plan(&parts, &domain(), 0.0, 0, flow).unwrap();
-        assert_eq!(p.base_size.value, 0.25);
+        let mut p = plan(&parts, &domain(), 0.25, 0, flow).unwrap();
         let zone = |name: &str, model: serde_json::Value, refine: ZoneRefine| -> PhysicsZone {
             let mut z: PhysicsZone = serde_json::from_value(serde_json::json!({"name": name, "shape": {"type": "cylinder", "centre": [-0.6, 0.2, 0.2], "axis": [1.0, 0.0, 0.0], "radius": 0.3, "length": 0.1}, "model": model})).unwrap();
             z.refine = refine;

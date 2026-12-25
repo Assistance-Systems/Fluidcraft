@@ -54,20 +54,20 @@ fn an_automated_mesh_has_its_sizes_as_values() {
     assert!(rows.iter().all(|r| r["auto"] == true && r["source"]["kind"] == "auto"), "{list}");
     let changed = execute(&mut s, "value.list", json!({"changed_only": true})).unwrap().json;
     assert!(!changed.to_string().contains("meshes/"), "{changed}");
-    // a quarter of the 1 m ball; the surface cells a sixteenth of that
-    assert_eq!(num(&value(&mut s, "base_size")), 0.25);
+    // a fifth of the 1 m ball; the surface cells a sixteenth of that
+    assert_eq!(num(&value(&mut s, "base_size")), 0.2);
     let surface = value(&mut s, "surface cell size");
-    assert_eq!((num(&surface), &surface["percent_of_base"]), (0.015625, &json!(6.25)), "{surface}");
+    assert_eq!((num(&surface), &surface["percent_of_base"]), (0.0125, &json!(6.25)), "{surface}");
     assert!(surface["explain"].as_str().unwrap().contains("the base size halved four times"), "{surface}");
 
     // a share of the base size follows it; metres stay
     let r = set(&mut s, "surface_size", json!("5 %"));
     assert_eq!((&r["auto"], &r["relative"]), (&json!(false), &json!(true)), "{r}");
-    assert!((num(&r) - 0.0125).abs() < 1e-12 && r["explain"].as_str().unwrap().contains("5 % of the base size (0.250 m)"), "{r}");
+    assert!((num(&r) - 0.01).abs() < 1e-12 && r["explain"].as_str().unwrap().contains("5 % of the base size (0.200 m)"), "{r}");
     set(&mut s, "wake_size", json!("30 mm"));
-    let r = set(&mut s, "base_size", json!("0.2 m"));
+    let r = set(&mut s, "base_size", json!("0.25 m"));
     assert_eq!(r["notes"][0], "the surface cell size you set as a share of the base size follows it", "{r}");
-    assert!((num(&value(&mut s, "surface_size")) - 0.01).abs() < 1e-12);
+    assert!((num(&value(&mut s, "surface_size")) - 0.0125).abs() < 1e-12);
     assert!((num(&value(&mut s, "wake_size")) - 0.03).abs() < 1e-12);
 
     // your stretching: the layer count follows it
@@ -124,7 +124,7 @@ fn an_automated_mesh_has_its_sizes_as_values() {
 
     // handed back, each follows its rule again
     let r = execute(&mut s, "value.reset", json!({"node": NODE, "field": "surface_size"})).unwrap().json;
-    assert!(r["auto"] == true && (num(&r) - 0.2 / 16.0).abs() < 1e-12, "{r}");
+    assert!(r["auto"] == true && (num(&r) - 0.25 / 16.0).abs() < 1e-12, "{r}");
     for f in ["base_size", "wake_size", "first_layer", "total_thickness"] {
         execute(&mut s, "value.reset", json!({"node": NODE, "field": f})).unwrap();
     }

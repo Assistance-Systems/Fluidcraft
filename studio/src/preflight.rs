@@ -196,7 +196,7 @@ fn level_tip(l: Level, fv: bool) -> String {
     let sets = if fv {
         let cells = match l {
             Level::Draft => "Cells twice the Standard size",
-            Level::Standard => "A base size of a quarter of the part's length",
+            Level::Standard => "A base size of a fifth of the part's length",
             Level::Final => "Cells half the Standard size",
         };
         format!(

@@ -31,7 +31,7 @@ fn the_automated_mesh_is_planned_and_checked() {
     assert_eq!(base["auto"], true, "{plan}");
     assert!((base["value"].as_f64().unwrap() - 0.25).abs() < 1e-9, "a quarter of the 1 m ball: {plan}");
     assert_eq!(base["text"], "0.250 m");
-    assert!(base["explain"].as_str().unwrap().contains("a quarter of the body length"), "{plan}");
+    assert!(base["explain"].as_str().unwrap().contains("a fifth of the body length"), "{plan}");
     assert!(size(&plan, "surface_size")["explain"].as_str().unwrap().contains("base size = 0.250 m"), "{plan}");
     assert_eq!((&size(&plan, "prism_layers")["value"], &size(&plan, "prism_layers")["auto"]), (&json!(3.0), &json!(false)));
     assert_eq!(size(&plan, "y_plus")["auto"], true, "{plan}");
