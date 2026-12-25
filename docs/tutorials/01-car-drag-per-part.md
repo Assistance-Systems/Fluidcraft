@@ -98,10 +98,9 @@ each surface, and offers a button **Use the finite-volume solver**.
 ## 5. The mesh
 
 **Fidelity**, in the box above the tree and on the **Solve** tab, decides how fine the mesh is and
-when the run stops. A new case has **Draft**: some 35 000 cells for a simple car, and a rough answer
-in a minute or a few. **Standard** gave about 180 000 cells for the test car, and **Final** has about
-four times as many. The list says what each one costs on your computer. Stay on Draft until the
-set-up is right.
+when the run stops. A new case has **Draft**: 27 000 cells for the test car, and a rough answer in a
+minute or a few. **Standard** gave 155 000 cells, and **Final** has about four times as many. The list
+says what each one costs on your computer. Stay on Draft until the set-up is right.
 
 The sizes themselves are under **Meshes > Automated mesh**: a *Base size*, the cell size on the
 surfaces and the prism layers on the walls. Press **Generate** on the **Mesh** tab to look at the
