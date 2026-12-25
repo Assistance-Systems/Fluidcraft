@@ -378,7 +378,8 @@ cloud machine without a GPU.
   gives C_D ≈ 0.75, against about 0.44 from standard correlations. Treat high-Re numbers as
   qualitative. The cumulant collision (section 6b) removes the grid-scale noise, but its
   turbulent results are not validated yet either. The next validation targets are the Ahmed
-  body and the lift curve of the NACA 0012 airfoil.
+  body and the lift curve of the NACA 0012 airfoil, which the finite-volume solver already runs
+  ([bodies in the wind](#bodies-in-the-wind-on-the-automated-mesh)).
 * **The boundaries reflect sound.** Velocity inlets and the pressure outlet reflect pressure
   waves, so forces carry a slowly decaying acoustic ripple after start-up. The sphere runs
   therefore average C_D over 500-step blocks before testing for convergence.

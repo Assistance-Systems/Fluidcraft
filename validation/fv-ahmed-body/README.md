@@ -41,7 +41,7 @@ FluidCraft 0.13.0, 2000 iterations on the graphics card of a Windows computer. T
 |---|---|---|---|---|
 | 25° | 16 × 8 × 8 mm (Standard) | 228 694 | 0.295 (−1.4 %) | 0.292 (−15 %) |
 | 25° | 8 mm | 223 561 | 0.299 (−0.1 %) | 0.334 (−3.1 %) |
-| 25° | 6 mm | 619 590 | 0.288 (−3.9 %) | 0.346 (+0.4 %) |
+| 25° | 6 mm | 619 590 | 0.287 (−3.9 %) | 0.346 (+0.4 %) |
 | 25° | measured | | 0.299 | 0.345 |
 | 35° | 16 × 8 × 8 mm (Standard) | 227 852 | 0.284 (+1.9 %) | 0.025 (+0.021) |
 | 35° | 8 mm | 221 783 | 0.290 (+3.9 %) | 0.002 (−0.002) |
@@ -66,6 +66,10 @@ What each part has of the drag, on cells of 8 mm:
 |---|---|---|---|---|---|---|---|
 | 25° | 0.031 | 0.019 | 0.010 | 0.012 | 0.144 | 0.082 | 0.046 |
 | 35° | 0.033 | 0.018 | 0.010 | 0.013 | 0.117 | 0.100 | 0.046 |
+
+With a slant of 12.5° the Standard mesh (231 738 cells) gives a drag coefficient of 0.268 and a lift coefficient of 0.040.
+Ahmed et al. measured a drag of 0.230 there, at 60 m/s: the computed one is 17 % high. Meile et al. did not measure this slant,
+and no test holds it.
 
 ## Tolerances
 The tests in `api/tests/bodies_in_the_wind.rs` compare the mean over the last quarter of the iterations with Meile et al. On the

@@ -368,7 +368,8 @@ A solver feature without a case is not done.
 ## Planned
 
 The FV DFG cylinders 2D-1 and 2D-2 are now suite cases with quick and standard runs (VAL-02).
-Still planned: the 2D bump (VAL-03), the Ahmed body 35° end-to-end (VAL-04), and the rest of the lifeboat ladder: air
+The Ahmed body runs end to end at 25° and 35° in `fv-ahmed-body`, with its drag and lift; its wake is not compared yet (VAL-04).
+Still planned: the 2D bump (VAL-03) and the rest of the lifeboat ladder: air
 cushion (L3, VAL-09b), cylinder and sphere entry (L4–L5, VAL-09a), a generic lifeboat (L7,
 VAL-10) and model-scale drops (VAL-13). Reference datasets and their provenance:
 [references.md](references.md).

@@ -28,13 +28,28 @@ tunnel's floor.
 * Steady, second order. The coefficient is the mean over the last quarter of the iterations, on the frontal area.
 
 ## Results
+FluidCraft 0.13.0, 2000 iterations on the graphics card of a Windows computer.
+
 TABLE
+
+![Drag, computed and measured](../../results/bodies-in-the-wind/simple_bodies.png)
+
+@@SUMMARY
+
+With the room the template gives by itself, the body stops up 3 to 7 % of the tunnel. The air has to go faster past it, and the
+drag is @@ to @@ % higher than with 5 lengths of room. A wind tunnel has the same trouble, and Maskell's correction for blunt
+bodies, C_D / (1 + 2.5 C_D S/A) with the area S of the body and A of the tunnel
+([AGARD-AG-336, chapter 6](https://www.sto.nato.int/publications/AGARD/AGARD-AG-336/08chap06.pdf)), takes most of it away: the disc
+goes from 1.341 to 1.213 with 2 lengths and from 1.198 to 1.176 with 5, the cube from 1.443 to 1.163 and from 1.126 to 1.080.
 
 ## Tolerances
 TOL
 
 ## Known limitations
-LIMITS
+* Steady runs. The wakes of these bodies swing in the wind, and a steady run has one wake that stands still.
+* The tunnel's floor has no friction, as the template makes it. The two cubes were measured on a floor with a thin boundary layer.
+* Hoerner's values come from several tunnels, at Reynolds numbers of 10⁴ to 10⁶. This case has 2.1 million.
+* @@
 
 ## How to run
 `cargo xtask validate fv-simple-bodies` checks the shapes, `--tier standard` runs the disc and `--tier full` the other five.
