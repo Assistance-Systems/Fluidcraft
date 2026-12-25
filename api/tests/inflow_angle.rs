@@ -88,11 +88,7 @@ fn the_drag_and_the_lift_of_a_section_turn_with_its_flow() {
     let (region, name) = inlet(&s);
     let r = run(&mut s, "boundary.set", json!({"region": region, "name": name, "kind": {"type": "inlet", "speed": 30.0, "direction": at(4.0)[0]}}));
     turned_to(&s, 4.0);
-    assert_eq!(
-        r["notes"],
-        json!(["\"Drag force\" and \"Drag coefficient\" are along the flow now", "\"Lift force\" and \"Lift coefficient\" are square to the flow now"]),
-        "{r}"
-    );
+    assert_eq!(r["notes"], json!(["\"Drag force\" and \"Drag coefficient\" are along the flow now", "\"Lift force\" and \"Lift coefficient\" are square to the flow now"]), "{r}");
     assert_eq!((derived(&mut s), told(&s)), (json!(4.0), vec![]));
 
     // and by the case's own name for it: the speed and the mesh stay, a report with a direction of its own too
@@ -131,7 +127,11 @@ fn a_drag_that_is_not_along_the_flow_is_told() {
     assert_eq!(STANDARD.map(|n| direction(&s, n)), [X, X, Y, Y], "nothing was turned behind your back");
     let i = put_right(&mut s);
     assert_eq!(i.rule, "report.off_the_flow");
-    assert!(i.message.starts_with("the flow comes in 6° off +X, and \"Drag force\", \"Drag coefficient\", \"Lift force\" and \"Lift coefficient\" are not along it"), "{}", i.message);
+    assert!(
+        i.message.starts_with("the flow comes in 6° off +X, and \"Drag force\", \"Drag coefficient\", \"Lift force\" and \"Lift coefficient\" are not along it"),
+        "{}",
+        i.message
+    );
     turned_to(&s, 6.0);
     // with a name of its own a force stays along the chord, and nothing is said
     run(&mut s, "report.add", json!({"report": {"name": "Along the chord", "type": "force", "direction": X}}));

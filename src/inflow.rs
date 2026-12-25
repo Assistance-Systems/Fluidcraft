@@ -205,7 +205,9 @@ impl Case {
                     ]}),
                 )
             }
-            None => i.hint("The sides of the tunnel are walls. Let the flow come in along +X and turn the parts instead: about Y their noses go up, about Z they turn to the side."),
+            None => {
+                i.hint("The sides of the tunnel are walls. Let the flow come in along +X and turn the parts instead: about Y their noses go up, about Z they turn to the side.")
+            }
         })
     }
 
@@ -238,10 +240,8 @@ impl Case {
             .collect();
         let (first, _) = others.first()?;
         let names: Vec<String> = others.iter().map(|(n, _)| format!("\"{n}\"")).collect();
-        let commands: Vec<_> = others
-            .iter()
-            .map(|(name, d)| json!({"command": "object.patch", "params": {"kind": "report", "name": name, "path": "/direction", "value": d}}))
-            .collect();
+        let commands: Vec<_> =
+            others.iter().map(|(name, d)| json!({"command": "object.patch", "params": {"kind": "report", "name": name, "path": "/direction", "value": d}})).collect();
         let node = crate::case::node_path(crate::case::Kind::Report, first);
         let comes = if turned { format!("{} off", in_degrees(flow[0].clamp(-1.0, 1.0).acos().to_degrees())) } else { "along".into() };
         let plane = if turned { "" } else { " in the plane of the 2D mesh" };
@@ -250,7 +250,11 @@ impl Case {
         Some(
             i.rule("report.off_the_flow")
                 .hint("The drag is the force along the flow and the lift the force square to it. To keep a force along the part's own axes, give its report another name.")
-                .fix(if names.len() == 1 { "Turn it with the flow" } else { "Turn them with the flow" }, "case.batch", json!({"label": "turn the drag and the lift with the flow", "commands": commands})),
+                .fix(
+                    if names.len() == 1 { "Turn it with the flow" } else { "Turn them with the flow" },
+                    "case.batch",
+                    json!({"label": "turn the drag and the lift with the flow", "commands": commands}),
+                ),
         )
     }
 }
