@@ -5,10 +5,16 @@
 //! (Roache 1998; the procedure of Celik et al., J. Fluids Eng. 130, 2008, for non-constant
 //! refinement ratios) with safety factors in the spirit of Eça & Hoekstra (J. Comput. Phys.
 //! 262, 2014): 1.25 when the observed order is credible (0.5 ≤ p ≤ 2.1 for a second-order
-//! method), 3 otherwise, and a scatter-based estimate for oscillatory convergence. The time-step
-//! part uses two step sizes and the scheme's formal order with the safety factor 3, because two
-//! points cannot confirm an order; so do two grids, which give a first idea. The two are combined
-//! as √(U_grid² + U_Δt²).
+//! method), 3 otherwise. The time-step part uses two step sizes and the scheme's formal order with
+//! the safety factor 3, because two points cannot confirm an order; so do two grids, which give a
+//! first idea. The two are combined as √(U_grid² + U_Δt²).
+//!
+//! Three grids whose differences change sign (oscillatory convergence) cannot confirm an order
+//! either, so they too take the formal one with the safety factor 3, as Celik et al. apply one
+//! formula whatever the sign. The scatter of all three counts only where the differences do not
+//! shrink. It used to count always, and then a coarse first grid decided the estimate whatever the
+//! finer two said: 402, 321 and 332 Pa for the pressure drop of a pipe bend gave 37 %, where
+//! 402, 321 and 320 Pa give 0.5 %.
 //!
 //! Every estimate carries the convergence type, the observed order and the rule that was used,
 //! so the report states how the number came about. Clean-room: from the papers only.
@@ -22,7 +28,7 @@ use serde::{Deserialize, Serialize};
 pub enum Convergence {
     /// Differences shrink with the same sign: extrapolation is meaningful.
     Monotonic,
-    /// Differences change sign: the scatter bounds the error.
+    /// Differences change sign: no order can be told, and the scheme's is taken.
     Oscillatory,
     /// Differences grow: the grids are not in the asymptotic range; no estimate.
     Divergent,
@@ -130,9 +136,14 @@ pub fn grid(h: &[f64], f: &[f64], formal_order: f64) -> (Convergence, Option<f64
         return (Convergence::Converged, None, Some(ff[0]), 1.25, Some(0.0), "the two finest grids agree to round-off".into());
     }
     let ratio = e21 / e32; // 0 < ratio < 1: monotonic; < 0: oscillatory; ≥ 1: divergent
+    let r21 = hh[1] / hh[0];
     if ratio < 0.0 {
-        let spread = ff.iter().copied().fold(f64::MIN, f64::max) - ff.iter().copied().fold(f64::MAX, f64::min);
-        return (Convergence::Oscillatory, None, None, 3.0, Some(3.0 * spread / 2.0), "oscillatory: U = 3·(max − min)/2 of the three grids".into());
+        // values that swing less and less end between the last two of them; where they do not swing
+        // less, the last two lie the farthest apart
+        let (least, name) = if ratio > -1.0 { (e21.abs(), "|f₂ − f₁|") } else { (1.5 * e21.abs(), "3·(max − min)/2") };
+        let u = (3.0 * e21.abs() / (r21.powf(formal_order) - 1.0)).max(least);
+        let rule = format!("oscillatory: U = 3·|f₂ − f₁|/(r^p − 1) with the order p = {formal_order} the scheme should have, and at least {name}");
+        return (Convergence::Oscillatory, None, None, 3.0, Some(u), rule);
     }
     if ratio >= 1.0 {
         return (Convergence::Divergent, None, None, 3.0, None, "differences grow with refinement: the grids are not fine enough for an estimate".into());
@@ -142,7 +153,6 @@ pub fn grid(h: &[f64], f: &[f64], formal_order: f64) -> (Convergence, Option<f64
     };
     let credible = (0.5..=formal_order + 0.1).contains(&p);
     let (pu, fs) = if credible { (p, 1.25) } else { (p.clamp(0.5, formal_order), 3.0) };
-    let r21 = hh[1] / hh[0];
     let err = e21 / (r21.powf(pu) - 1.0);
     let extrap = ff[0] - err;
     let rule = if credible {
@@ -224,12 +234,32 @@ mod tests {
     fn oscillatory_divergent_and_converged() {
         let osc = estimate("a", "", &[(1.0, 1.00), (1.5, 1.02), (2.25, 0.99)], None, 2.0);
         assert_eq!(osc.convergence, Convergence::Oscillatory);
-        assert!((osc.u.unwrap() - 3.0 * 0.03 / 2.0).abs() < 1e-12);
+        assert!((osc.u.unwrap() - 3.0 * 0.02 / 1.25).abs() < 1e-12, "{osc:?}");
         let div = estimate("a", "", &[(1.0, 1.0), (1.5, 1.1), (2.25, 1.15)], None, 2.0);
         assert_eq!(div.convergence, Convergence::Divergent);
         assert_eq!(div.light, Light::Red);
         let same = estimate("a", "", &[(1.0, 2.0), (1.5, 2.0), (2.25, 2.1)], None, 2.0);
         assert_eq!(same.convergence, Convergence::Converged);
+    }
+
+    /// A pipe bend's pressure drop at Draft, Standard and Final: the last two are 3 % apart, and a
+    /// Draft far off on the other side does not make them worth less.
+    #[test]
+    fn a_coarse_first_grid_does_not_decide_what_the_finer_two_say() {
+        let of = |last: f64| estimate("Pressure drop", "Pa", &[(3.51, 402.2), (1.724, 320.7), (1.0, last)], None, 2.0);
+        let bend = of(331.5);
+        assert_eq!((bend.convergence, bend.light), (Convergence::Oscillatory, Light::Green), "{bend:?}");
+        assert!((bend.u.unwrap() - 3.0 * 10.8 / (1.724f64.powi(2) - 1.0)).abs() < 1e-9, "{bend:?}");
+        // nothing jumps where the last difference changes sign
+        let (before, after) = (of(320.6), of(320.8));
+        assert_ne!(before.convergence, after.convergence);
+        assert!((before.u.unwrap() - after.u.unwrap()).abs() < 1e-9, "{before:?} {after:?}");
+        // cells much smaller each time: still no less than the last two are apart, where the end lies
+        let wide = estimate("a", "", &[(9.0, 1.2), (3.0, 0.9), (1.0, 1.0)], None, 2.0);
+        assert!((wide.u.unwrap() - 0.1).abs() < 1e-12, "{wide:?}");
+        // and values that swing more and more are known no closer than half of how far they swing, three times
+        let worse = estimate("a", "", &[(4.0, 1.05), (2.0, 1.1), (1.0, 0.9)], None, 2.0);
+        assert!((worse.u.unwrap() - 0.3).abs() < 1e-12 && worse.rule.contains("max"), "{worse:?}");
     }
 
     /// Two grids give three times the difference over r^p − 1, and say that the order is taken.
