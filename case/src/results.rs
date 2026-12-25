@@ -143,6 +143,9 @@ pub struct RunManifest {
     /// for a run of the case as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
+    /// Where the flow the run ended with is wrong: it holds more energy there than it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_spot: Option<crate::solver::EnergySpot>,
 }
 
 /// A picture a scene saved during a run ([`RunManifest::pictures`]).
@@ -207,6 +210,7 @@ impl RunManifest {
             pictures: vec![],
             shape: None,
             variant: None,
+            energy_spot: None,
         }
     }
 

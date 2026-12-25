@@ -44,6 +44,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "state" => ("State", "Tilstand"),
         "reason" => ("Ended because", "Stoppet fordi"),
         "run_failed" => ("The run failed", "Kjøringen feilet"),
+        "run_wrong" => ("Not to be used", "Skal ikke brukes"),
         "steps" => ("Time steps", "Tidssteg"),
         "iterations" => ("Iterations", "Iterasjoner"),
         "iteration" => ("iteration", "iterasjon"),

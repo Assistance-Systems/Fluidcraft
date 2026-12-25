@@ -189,6 +189,10 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.convergence.criterion", "Only watching residuals doesn't tell you the answer has settled. Also watch the value the run is for."),
     ("bp.convergence.residuals", "The error measure hasn't dropped enough. The run may not be finished yet."),
     ("bp.convergence.settled", "The value is still changing at the end of the run. The answer is not final yet. Run longer."),
+    (
+        "bp.convergence.energy",
+        "Run at a finer fidelity, or make the cells finer where the flow is wrong. In some cells it holds more energy than a steady flow can, so the answer cannot be used.",
+    ),
     ("bp.convergence.run_outdated", "You changed the setup after this run, so its checks no longer apply. Run again."),
     ("bp.time.autosave", "Long runs should save restart files. Otherwise a crash means starting over."),
     ("bp.convergence.inner_iterations", "Each time step ends before it has settled. The error carries into the next step. Allow more iterations or use a shorter step."),

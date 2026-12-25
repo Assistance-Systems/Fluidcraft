@@ -186,10 +186,14 @@ fn row(ui: &mut egui::Ui, l: &Line, reports: &[(&String, usize)], picked: bool) 
         None => r,
     }
     .clicked();
+    let wrong = l.answer.as_ref().is_some_and(|a| a.wrong);
     for (n, wide) in reports {
         ui.horizontal(|ui| {
             match l.of(n).and_then(|r| Some((r, at_a_glance(r)?))) {
-                Some((r, v)) => ui.monospace(format!("{v:<wide$}")).on_hover_text(whole(r)),
+                Some((r, v)) => {
+                    let v = RichText::new(format!("{v:<wide$}")).monospace();
+                    ui.label(if wrong { v.weak() } else { v }).on_hover_text(whole(r))
+                }
                 None => ui.weak("–"),
             };
             if let Some((w, c)) = was(l, n).and_then(|w| Some((w, w.change.clone()?))) {
@@ -242,9 +246,11 @@ fn changed(l: &Line) -> (RichText, String) {
 /// How a run ended, or how its first report stood then.
 fn ending(ui: &mut egui::Ui, l: &Line, main: Option<&Row>) {
     let trend = main.map(trend_words).unwrap_or_default();
+    let wrong = l.answer.as_ref().filter(|a| a.wrong);
     let (text, color) = match (l.state.as_str(), main.and_then(|r| r.trend)) {
         ("running", _) => ("running".to_string(), Some(ok_text(ui))),
         ("failed", _) => ("failed".into(), Some(error_text(ui))),
+        _ if wrong.is_some() => ("wrong".into(), Some(error_text(ui))),
         ("stopped", _) if trend.is_empty() => ("stopped".into(), None),
         ("stopped", t) => (format!("stopped, {trend}"), (t == Some(Trend::Changing)).then(|| warning_text(ui))),
         (_, Some(Trend::Changing)) => (trend, Some(warning_text(ui))),
@@ -255,9 +261,13 @@ fn ending(ui: &mut egui::Ui, l: &Line, main: Option<&Row>) {
         None => ui.label(text),
     };
     let what = if l.steady { "iterations" } else { "time steps" };
-    r.on_hover_text(match &l.reason {
+    let ended = match &l.reason {
         Some(why) => format!("{} after {} {what}: {why}", upper_first(&l.state), l.steps),
         None => format!("{} after {} {what}", upper_first(&l.state), l.steps),
+    };
+    r.on_hover_text(match wrong {
+        Some(a) => format!("{}\n\n{ended}", a.in_words),
+        None => ended,
     });
 }
 

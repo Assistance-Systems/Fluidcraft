@@ -40,12 +40,12 @@ fn session(dir: &Path) -> Session {
     s
 }
 
-/// A steady laminar flow of a few iterations round the plate in `stl`, on some thousand cells.
+/// A few iterations of a steady flow, laminar at Reynolds numbers of a few hundred, round the plate in `stl`, on some thousand cells.
 fn set_up(s: &mut Session, stl: &Path) {
     ok(s, "case.new", json!({}));
     ok(s, "geometry.import", json!({"path": stl, "unit": "m"}));
-    ok(s, "case.set", json!({"speed": 1.0}));
-    ok(s, "mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 1.0, "prism_layers": 0}}));
+    ok(s, "case.set", json!({"speed": 1.0, "nu": 0.01}));
+    ok(s, "mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 1.0, "prism_layers": 1}}));
     ok(s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
     ok(s, "solver.use_mesh", json!({"mesh": "Auto"}));
     ok(s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"}));

@@ -480,6 +480,9 @@ pub enum RunEvent {
     Note(String),
     /// Where the Courant number was largest at the end of a stretch of a run in time.
     CourantSpot(fluidcraft_case::solver::CourantSpot),
+    /// Where the flow at the end of a stretch of a steady run holds more energy than it can, when it
+    /// does.
+    EnergySpot(Option<fluidcraft_case::solver::EnergySpot>),
     /// Every zone and field, for the scenes ([`RunSpec::live_fields`]): when a scene is due and
     /// once at the end of the run.
     Fields(Arc<FieldSet>),
@@ -1527,6 +1530,8 @@ pub struct Progress {
     pub courant_peak: (f64, f64),
     /// Where the Courant number was largest at the end of the latest stretch.
     pub courant_spot: Option<fluidcraft_case::solver::CourantSpot>,
+    /// Where the flow at the end of the latest stretch is wrong: it holds more energy there than it can.
+    pub energy_spot: Option<fluidcraft_case::solver::EnergySpot>,
     /// The time step the run picked for itself ([`RunEvent::TimeStep`]).
     pub time_step: Option<fluidcraft_case::Resolved<f64>>,
     pub ctx: Option<ReportContext>,
@@ -1632,6 +1637,7 @@ impl RunHandle {
                 inner_at_max: (0, 0),
                 courant_peak: (0.0, 0.0),
                 courant_spot: None,
+                energy_spot: None,
                 time_step: None,
                 ctx: None,
                 samples: vec![],
@@ -1673,6 +1679,7 @@ impl RunHandle {
                         p.inner_at_max = (0, 0);
                         p.courant_peak = (0.0, 0.0);
                         p.courant_spot = None;
+                        p.energy_spot = None;
                         p.started = Instant::now();
                         p.elapsed_s = 0.0;
                         if !precursor {
@@ -1739,6 +1746,7 @@ impl RunHandle {
                     RunEvent::Fields(f) => p.fields = Some(f.clone()),
                     RunEvent::Wind(w) => p.wind = Some(w.clone()),
                     RunEvent::CourantSpot(c) => p.courant_spot = Some(c.clone()),
+                    RunEvent::EnergySpot(e) => p.energy_spot = e.clone(),
                     RunEvent::Slice { .. } | RunEvent::Exported(_) => {}
                 }
             }

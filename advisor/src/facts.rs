@@ -921,6 +921,9 @@ pub struct RunFacts {
     /// A finite-volume run in time: how its Courant number went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub courant: Option<crate::CourantRunFacts>,
+    /// Where the flow it ended with holds more energy than it can: its answer is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_spot: Option<fluidcraft_case::solver::EnergySpot>,
 }
 
 /// How many iterations the answer of a steady run has to stand still for, as the stopping criterion

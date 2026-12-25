@@ -133,6 +133,13 @@ with a button that goes on from there (**Run 200 more iterations**). After a Dra
 runs the same case with cells half the size, and says what that costs. When a run fails, the box says
 why, with a button for the change to try when there is one.
 
+**When the answer is not to be used.** A run can come to its end with a flow that is wrong somewhere,
+most often in cells that are too coarse or too thin for it round a sharp edge. The solver finds that
+out where the flow holds far more energy than what drives it, which no steady flow can. The box then
+says **Do not use this answer** in red under the numbers, however still they stand, and the advice says
+where in the flow it is. The way out is a finer fidelity, or finer cells there. Other runs are not
+compared with such a run, and a parameter study leaves its values out.
+
 **Beside the run before it.** After the next run the box also says how far each number is from the last
 one, and what you changed in between ("Speed 10 → 20 m/s"), so that you see what the change did. When
 you change the set-up after a run, the box says what is different now, and whether an earlier run had
@@ -1529,10 +1536,11 @@ each plot the same way (a plot's `in_report`): reports, residuals, XY plots and 
 `report.html` with `run`, `step`, `scenes`, `title` and `lang`, and set a scene's `in_report`
 (or a plot's) with `object.set`.
 
-The page opens with how far to trust the run, and why: *Rough answer* (a Draft or a coarse mesh, a
-run that was stopped, or a value that has not settled) or *Not verified* (every value has settled,
-but one case alone does not tell how far they are from the truth). A line under it counts the errors
-and warnings, which stand at the end of the page. Then come the values, first the one Studio answers
+The page opens with how far to trust the run, and why: *Not to be used* (the flow it ended with is
+wrong somewhere), *Rough answer* (a Draft or a coarse mesh, a run that was stopped, or a value that has
+not settled) or *Not verified* (every value has settled, but one case alone does not tell how far they
+are from the truth). A line under it counts the errors and warnings, which stand at the end of the
+page. Then come the values, first the one Studio answers
 the run with, each with whether it has settled in the words of the Report values table, and right
 after them the pictures. A report with *a value for each surface* has a row for each under its own.
 The page shows your home folder as `~`, as it is made to be passed on.

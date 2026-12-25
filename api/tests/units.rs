@@ -158,12 +158,12 @@ fn a_case_keeps_its_own_units() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A ball that makes heat in a slow stream of air at 20 °C, run for 5 iterations on a coarse mesh.
+/// A ball that makes heat in a slow, viscous stream at 20 °C, run for 5 iterations on a coarse mesh.
 fn warm_ball() -> (Session, std::path::PathBuf) {
     let (mut s, dir) = ball("warm");
     for (id, p) in [
-        ("case.set", json!({"speed": 1.0, "out": dir.join("out")})),
-        ("mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 1.0, "prism_layers": 0}})),
+        ("case.set", json!({"speed": 1.0, "nu": 0.01, "out": dir.join("out")})),
+        ("mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 1.0, "prism_layers": 1}})),
         ("solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}})),
         ("solver.use_mesh", json!({"mesh": "Auto"})),
         ("physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"})),

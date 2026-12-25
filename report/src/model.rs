@@ -247,6 +247,9 @@ pub struct RunInfo {
     /// Why it ended (the stopping criterion that was met, or the error).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// It ended with a flow that cannot be: its values are no result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrong: bool,
     pub steps: usize,
     /// It counted iterations towards a steady flow, not time steps: it has no simulated time, and
     /// what a value passes through on the way is no peak of the flow.

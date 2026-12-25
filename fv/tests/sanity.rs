@@ -134,7 +134,7 @@ fn a_steady_flow_with_more_energy_than_comes_in_is_told() {
     for i in 0..150 {
         step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
         // nor while it settles
-        assert!(i % 10 != 4 || s.warnings().is_empty(), "iteration {i}: {:?}", s.warnings());
+        assert!(i % 10 != 4 || s.warnings().is_empty() && s.energy_spot().is_none(), "iteration {i}: {:?}", s.warnings());
     }
     let e = most_energy(&s.flow).unwrap();
     println!("the most energy: {e:?}");
@@ -147,6 +147,9 @@ fn a_steady_flow_with_more_energy_than_comes_in_is_told() {
     assert!(e.cell == 1000 && e.past == 1 && e.times > LIMIT, "{e:?}");
     let w = s.warnings();
     assert!(w.len() == 1 && w[0].contains("more energy than what drives it") && w[0].contains("moves at 2."), "{w:?}");
+    // the same for the run's answer, by numbers
+    let spot = s.energy_spot().unwrap();
+    assert_eq!((spot.at, spot.speed, spot.cells), (s.flow.m.mesh.cell_centres()[1000], e.speed, 1));
 
     // where the rule does not hold nothing is said: a wall that drags a laminar flow along can add to it
     let walls = s.flow.m.mesh.patches().iter().position(|p| p.name == "walls").unwrap();

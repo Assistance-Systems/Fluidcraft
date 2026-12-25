@@ -5,6 +5,7 @@
 use crate::simple::Simple;
 use crate::turbulence::TurbBc;
 use crate::V3;
+use fluidcraft_case::solver::EnergySpot;
 use fluidcraft_mesh::geom::{dot, norm};
 
 /// The speed past which a flow has run away, m/s. Nothing this program computes comes near it (a capsule enters the atmosphere at
@@ -72,12 +73,17 @@ pub fn most_energy(flow: &Simple) -> Option<Energy> {
     Some(Energy { cell: c, speed: norm(cell(c)), times: times(c), past: (0..m.n_cells()).filter(|&c| times(c) > LIMIT).count() })
 }
 
-/// The line a finished run ends with when its flow holds more energy than can have come in ([`most_energy`], [`LIMIT`]).
-pub fn excess(flow: &Simple) -> Option<String> {
-    let e = most_energy(flow).filter(|e| e.past > 0)?;
-    let [x, y, z] = flow.m.mesh.cell_centres()[e.cell];
-    Some(format!(
+/// Where a flow holds more energy than can have come in, when it does ([`most_energy`], [`LIMIT`]).
+pub fn excess(flow: &Simple) -> Option<EnergySpot> {
+    let e = most_energy(flow).filter(|e| e.past > 0 && e.times.is_finite())?;
+    Some(EnergySpot { at: flow.m.mesh.cell_centres()[e.cell], speed: e.speed, times: e.times, cells: e.past })
+}
+
+/// The line a finished run ends with when its flow holds that much.
+pub fn note(e: &EnergySpot) -> String {
+    let [x, y, z] = e.at;
+    format!(
         "the flow holds {:.0} times more energy than what drives it at ({x:.4}, {y:.4}, {z:.4}) m, where it moves at {:.3e} m/s ({} cells like it). No steady flow gains energy on its way, so the solution is wrong there: check the mesh near that point, and let the run go on until its residuals have fallen",
-        e.times, e.speed, e.past
-    ))
+        e.times, e.speed, e.cells
+    )
 }

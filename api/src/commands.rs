@@ -896,7 +896,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "run.status",
                 true,
-                "Progress of the current run: state, steps, speed, time left, the latest report values, the latest residuals as the case's residual plot shows them (with its normalisation) and the solver's notes (such as the wall y+ check at the end of a RANS run). A finite-volume run gives the wall-clock seconds per step and the memory its process holds instead of the lattice's MLUPS; a steady one counts iterations (steps_are), with no simulated time. A finite-volume run in time also gives its time step, the largest and mean Courant number and the inner iterations of the latest step, and how many time steps took the most inner iterations they may. While a finite-volume run makes its mesh (state starting), `meshing` says where the mesher is (stage, percent, text, seconds); run.stop ends the run there. `answer` is what the run is for: its main report's values (the drag coefficient and the force it stands for), whether they have settled (`trend`) and a line that says so (`in_words`); while the run goes it holds the values so far. `before` compares it with the case's run before it: what was `changed` since then in plain words, and what the answer `was`, with how far this one is from it. With wait_s, waits up to that long for the run to move on or end.",
+                "Progress of the current run: state, steps, speed, time left, the latest report values, the latest residuals as the case's residual plot shows them (with its normalisation) and the solver's notes (such as the wall y+ check at the end of a RANS run). A finite-volume run gives the wall-clock seconds per step and the memory its process holds instead of the lattice's MLUPS; a steady one counts iterations (steps_are), with no simulated time. A finite-volume run in time also gives its time step, the largest and mean Courant number and the inner iterations of the latest step, and how many time steps took the most inner iterations they may. While a finite-volume run makes its mesh (state starting), `meshing` says where the mesher is (stage, percent, text, seconds); run.stop ends the run there. `answer` is what the run is for: its main report's values (the drag coefficient and the force it stands for), whether they have settled (`trend`) and a line that says so (`in_words`); `wrong` is there when the solver found that the flow the run ended with cannot be, and the values are not to be used then. While the run goes it holds the values so far. `before` compares it with the case's run before it: what was `changed` since then in plain words, and what the answer `was`, with how far this one is from it. With wait_s, waits up to that long for the run to move on or end.",
                 run_status,
             ),
             cmd(
@@ -951,7 +951,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "report.get",
                 true,
-                "The Report values table: every report of the case (forces, moments, coefficients, probes, frontal areas) with its latest value, the mean, minimum and maximum over the last quarter of the run (over its window, *_over_window, for a report with average_over), unit, number of samples, source (run 3, or geometry for reports that need no run), what it did over the last fifth of the run, or over the last `over_iterations` of a steady run that was cut short, or of a long one that ended because its answer had settled (`trend`: settled, swings or changing; `moves`: by how much, as a share of its mean, for a temperature of how far it has gone from the one the flow starts at, with `moved`: the same in K) and, for coefficients, the reference values used and where each came from. A report added or changed after a finite-volume run has its value at once, that of the flow the run ended with (`made_after`); while a report has no value yet, `pending` says when it gets one. By name under reports, in order under table. Values are in each report's display unit (si_unit says what they are kept in when it differs). From the session's run; with run, from a stored run of results.list; in a case opened again that has not run since, from its newest stored run (from_run says which run was read). Without a run only reports that need no run have values.",
+                "The Report values table: every report of the case (forces, moments, coefficients, probes, frontal areas) with its latest value, the mean, minimum and maximum over the last quarter of the run (over its window, *_over_window, for a report with average_over), unit, number of samples, source (run 3, or geometry for reports that need no run), what it did over the last fifth of the run, or over the last `over_iterations` of a steady run that was cut short, or of a long one that ended because its answer had settled (`trend`: settled, swings or changing; `moves`: by how much, as a share of its mean, for a temperature of how far it has gone from the one the flow starts at, with `moved`: the same in K) and, for coefficients, the reference values used and where each came from. A report added or changed after a finite-volume run has its value at once, that of the flow the run ended with (`made_after`); while a report has no value yet, `pending` says when it gets one. `wrong` is there when the solver found that the flow the run ended with cannot be, and says why no value of it is to be used. By name under reports, in order under table. Values are in each report's display unit (si_unit says what they are kept in when it differs). From the session's run; with run, from a stored run of results.list; in a case opened again that has not run since, from its newest stored run (from_run says which run was read). Without a run only reports that need no run have values.",
                 report_get,
             ),
             cmd(
@@ -4544,7 +4544,7 @@ fn run_status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
         // a steady finite-volume run counts iterations: its "time" is their count
         let steady = p.status.is_some_and(|x| x.steady());
         let rows = crate::report_table::run_rows(s, &r.spec, p);
-        let answer = crate::report_table::answer(&s.case, &rows, p.state.active());
+        let answer = crate::report_table::answer(&s.case, &rows, p.state.active(), p.energy_spot.as_ref());
         json!({
             "state": p.state,
             // how far the mesh is that the run makes first (null once it is made)
@@ -4815,6 +4815,13 @@ fn report_get(s: &mut Session, p: RunRef) -> Result<Output, ApiError> {
     };
     let case = stored.as_ref().map_or_else(|| s.case_of_run(), |st| s.case.as_run(&st.case));
     let mut out = json!({"reports": report_map(&case, &table), "table": table});
+    let wrong = match &stored {
+        Some(st) => st.manifest.energy_spot.clone().filter(|_| st.manifest.finished_ms.is_some()),
+        None => s.run.as_ref().and_then(|r| r.progress(|p| p.energy_spot.clone().filter(|_| !p.state.active()))),
+    };
+    if let Some(e) = wrong {
+        out["wrong"] = json!(format!("Do not use these values: {}.", crate::report_table::wrong_in_words(&e, false)));
+    }
     match (&stored, s.run.as_ref()) {
         (Some(st), _) => {
             out["state"] = json!(st.manifest.state);
@@ -5840,6 +5847,7 @@ fn run_data<'a>(p: &'a crate::run::Progress) -> crate::report::RunData<'a> {
         panels: None,
         residuals: &p.residuals,
         summary: &p.summary,
+        energy_spot: p.energy_spot.as_ref(),
     }
 }
 

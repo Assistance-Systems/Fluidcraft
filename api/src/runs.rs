@@ -353,6 +353,7 @@ fn live(s: &Session, folder: PathBuf, mut manifest: RunManifest) -> Option<CaseR
         if !p.summary.is_empty() {
             manifest.summary = p.summary.clone();
         }
+        manifest.energy_spot = p.energy_spot.clone();
         crate::report_table::run_rows(s, &live.spec, p)
     });
     let mut case = s.case_at_run.clone()?;
@@ -363,13 +364,14 @@ fn live(s: &Session, folder: PathBuf, mut manifest: RunManifest) -> Option<CaseR
 // ------------------------------------------------------------------------ side by side
 
 impl CaseRun {
-    /// It ended, and not by a fault: its values can stand beside another run's.
+    /// It ended, not by a fault and with a flow that can be: its values can stand beside another run's.
     pub(crate) fn counts(&self) -> bool {
-        matches!(self.manifest.state.as_str(), "finished" | "stopped") && self.rows.iter().any(|r| r.step.is_some() && r.latest.is_some())
+        let m = &self.manifest;
+        matches!(m.state.as_str(), "finished" | "stopped") && m.energy_spot.is_none() && self.rows.iter().any(|r| r.step.is_some() && r.latest.is_some())
     }
 
     pub fn answer(&self) -> Option<Answer> {
-        answer(&self.case, &self.rows, self.manifest.finished_ms.is_none())
+        answer(&self.case, &self.rows, self.manifest.finished_ms.is_none(), self.manifest.energy_spot.as_ref())
     }
 
     /// Whether it was made with the set-up of `case`, whose part has the digest `shape`; the numbers
@@ -419,7 +421,8 @@ impl CaseRun {
             before: then.run,
             changed: between(&then.case, &self.case, shape_of(then.manifest.shape.as_deref(), self.manifest.shape.as_deref()), &names),
             goes_on: self.manifest.resumed_from.is_some(),
-            was: were(&self.rows, then, names.iter().copied()),
+            // (how far the values of a wrong flow are from another run's says nothing)
+            was: if self.manifest.energy_spot.is_some() { vec![] } else { were(&self.rows, then, names.iter().copied()) },
         }
     }
 
@@ -621,6 +624,7 @@ mod tests {
     use super::*;
     use fluidcraft::case::ReportContext;
     use fluidcraft::tunnel::Sample;
+    use fluidcraft_case::solver::EnergySpot;
 
     /// A run of a new case with `most` iterations that ended after `n` of them, with the force `fx` at each.
     fn ended(most: usize, n: usize, fx: impl Fn(usize) -> f64) -> CaseRun {
@@ -637,6 +641,28 @@ mod tests {
         c.stopping.0.retain(|x| !matches!(x.kind, StopKind::Steps { .. }));
         c.stopping.0.push(StopCriterion { name: "Maximum steps".into(), enabled: true, logic: Default::default(), group: None, kind: StopKind::Steps { steps: most } });
         c
+    }
+
+    /// However still its values stand, a run whose flow is wrong somewhere has no answer to use, and none
+    /// that another run is compared with.
+    #[test]
+    fn a_wrong_flow_gives_no_answer_to_compare_with() {
+        let sound = ended(500, 300, |_| 10.0);
+        let mut wrong = sound.clone();
+        wrong.manifest.finished_ms = Some(1);
+        wrong.manifest.energy_spot = Some(EnergySpot { at: [1.0, 0.0, 0.25], speed: 471.0, times: 246.0, cells: 12 });
+        assert!(sound.counts() && !wrong.counts());
+        let a = wrong.answer().unwrap();
+        assert_eq!((a.wrong, a.trend, a.line().as_str()), (true, None, "Drag coefficient 1.000, Drag force 10.00 N"));
+        assert_eq!(a.in_words, "Do not use this answer: the flow is wrong in 12 cells, which hold up to 246 times more energy than what drives it.");
+        assert!(wrong.beside(&sound).was.is_empty() && !sound.beside(&sound).was.is_empty());
+        // while the run goes on nothing is said of the flow it had
+        wrong.manifest.finished_ms = None;
+        assert!(!wrong.answer().unwrap().wrong);
+        // it stays in the run's folder, and folders from before it was kept can still be read
+        let kept = serde_json::to_string(&wrong.manifest).unwrap();
+        assert_eq!(serde_json::from_str::<RunManifest>(&kept).unwrap(), wrong.manifest);
+        assert!(!serde_json::to_string(&sound.manifest).unwrap().contains("energy_spot"));
     }
 
     /// Another limit on its length makes another run only where the run would have ended elsewhere.

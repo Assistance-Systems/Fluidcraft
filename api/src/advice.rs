@@ -1265,6 +1265,7 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             unyielded_share,
             inner_at_max,
             courant,
+            energy_spot: p.energy_spot.clone().filter(|_| finished),
         })
     })
 }
@@ -1577,7 +1578,7 @@ impl Session {
             let t = std::fs::read_to_string(run.folder.join(FACTS)).ok()?;
             let f: RunFacts = serde_json::from_str(&t).ok()?;
             let settled = settling::of_its_own(&run.case, run.rows.iter().filter_map(|r| r.settling.clone()).collect());
-            (!f.stopped_early).then_some(RunFacts { settled, ..f })
+            (!f.stopped_early).then_some(RunFacts { settled, energy_spot: run.manifest.energy_spot.clone(), ..f })
         };
         self.facts_once(self.shown_key().filter(|_| self.reads_stored_run())?, kept)
     }

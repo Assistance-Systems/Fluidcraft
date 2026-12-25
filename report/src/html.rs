@@ -205,7 +205,9 @@ pub fn render(r: &Report) -> String {
     // how far to trust the results: nothing to say of a case that has none
     let badge = match r.fidelity {
         _ if r.goals.is_empty() => String::new(),
-        _ if r.run.state == "failed" => format!("<span class=\"badge b-failed\">{}</span> ", t(lang, "run_failed")),
+        _ if r.run.state == "failed" || r.run.wrong => {
+            format!("<span class=\"badge b-failed\">{}</span> ", t(lang, if r.run.wrong { "run_wrong" } else { "run_failed" }))
+        }
         f => {
             let class = match f {
                 Fidelity::Preview => "b-preview",

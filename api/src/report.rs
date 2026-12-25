@@ -14,6 +14,7 @@ use fluidcraft::preflight::{level_of, Level};
 use fluidcraft::reports::Window;
 use fluidcraft::tunnel::{bytes_per_cell, cells_in, collision_name, lattice_speed, layout, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
 use fluidcraft_case::results::PanelRecord;
+use fluidcraft_case::solver::EnergySpot;
 use fluidcraft_motion::panels::{Panel, PanelHistory};
 use fluidcraft_report::sections::PanelSection;
 use fluidcraft_report::goals::{ConvergenceRule, GoalStats};
@@ -49,6 +50,8 @@ pub struct RunData<'a> {
     /// What the run said of itself when it started: its solver, its cells, and what its set-up
     /// made it warn about.
     pub summary: &'a str,
+    /// Where the flow it ended with is wrong, when the solver found that it is.
+    pub energy_spot: Option<&'a EnergySpot>,
 }
 
 /// A run read back from its folder (`<output>/runs/<NNN>/`, see [`fluidcraft_case::results`]):
@@ -218,6 +221,7 @@ impl StoredRun {
             panels: self.panels.as_ref(),
             residuals: &self.residuals,
             summary: &m.summary,
+            energy_spot: m.energy_spot.as_ref(),
         }
     }
 
@@ -658,10 +662,12 @@ pub fn build(i: Inputs) -> Report {
     let mut made_after: Vec<String> = vec![];
     let mut plots = vec![];
     let mut run_info = RunInfo { state: t(i.lang, "not_run").into(), ..Default::default() };
+    let wrong = i.run.as_ref().filter(|r| r.state != "running").and_then(|r| r.energy_spot);
     if let Some(r) = &i.run {
         run_info = RunInfo {
             state: r.state.clone(),
             reason: r.reason.as_ref().map(|why| ended_by(c, why)),
+            wrong: wrong.is_some(),
             steps: r.samples.last().map_or(0, |s| s.step),
             steady,
             simulated_time_s: r.samples.last().map_or(0.0, |s| s.time),
@@ -681,7 +687,7 @@ pub fn build(i: Inputs) -> Report {
             made_after = rows.iter().filter(|x| x.made_after).map(|x| x.name.clone()).collect();
             // what the run was mostly made for comes first, as in Studio's answer; a report split by
             // surface has a row for each surface right under it
-            let lead = crate::report_table::answer(c, &rows, going).map_or(vec![], |a| a.values);
+            let lead = crate::report_table::answer(c, &rows, going, None).map_or(vec![], |a| a.values);
             let mut place = 0;
             let mut found = vec![];
             for (i, (rep, row)) in reports.iter().zip(&rows).enumerate() {
@@ -722,6 +728,7 @@ pub fn build(i: Inputs) -> Report {
 
     let mut findings: Vec<Finding> =
         c.check().into_iter().map(|is| Finding { severity: if is.error { Severity::Error } else { Severity::Warning }, message: is.message, fix: None }).collect();
+    findings.extend(wrong.map(|e| wrong_finding(e, nb)));
     findings.extend(mach_finding(c, nb));
     // what the run itself noted when it was set up
     let noted = i.run.iter().flat_map(|r| crate::fv::notes_of(r.summary));
@@ -749,7 +756,7 @@ pub fn build(i: Inputs) -> Report {
     // how far to trust it, by a rule that is printed with it
     let of_the_flow = |g: &&Goal| c.reports.by_name(&g.name).is_some_and(|r| !r.of_the_run());
     let results: Vec<&Goal> = goals.iter().filter(|g| g.stats.latest.is_some() && of_the_flow(g) && !made_after.contains(&g.name)).collect();
-    let (fidelity, notices) = trust(c, &run_info, &results, Studied::by(&i.uncertainty), nb);
+    let (fidelity, notices) = trust(c, &run_info, wrong, &results, Studied::by(&i.uncertainty), nb);
 
     // advice set aside on purpose, by the rule's own title
     let accepted = c
@@ -877,7 +884,7 @@ impl Studied {
 }
 
 /// How far to trust the values of a run, `results`, and what the page says of it at its top.
-fn trust(c: &Case, run: &RunInfo, results: &[&Goal], studied: Studied, nb: bool) -> (Fidelity, Vec<String>) {
+fn trust(c: &Case, run: &RunInfo, wrong: Option<&EnergySpot>, results: &[&Goal], studied: Studied, nb: bool) -> (Fidelity, Vec<String>) {
     let words = |en: &str, no: &str| if nb { no.to_string() } else { en.to_string() };
     let ran = matches!(run.state.as_str(), "finished" | "stopped" | "failed" | "running");
     if !ran {
@@ -885,6 +892,10 @@ fn trust(c: &Case, run: &RunInfo, results: &[&Goal], studied: Studied, nb: bool)
     }
     if run.state == "failed" {
         return (Fidelity::Preview, vec![words("The run failed: it has no result to trust.", "Kjøringen feilet: den har ikke noe resultat å stole på.")]);
+    }
+    if let Some(e) = wrong {
+        let why = crate::report_table::wrong_in_words(e, nb);
+        return (Fidelity::Preview, vec![if nb { format!("Resultatet kan ikke brukes: {why}.") } else { format!("The result cannot be used: {why}.") }]);
     }
     let moving: Vec<&str> = results.iter().filter(|g| g.stats.light != Light::Green).map(|g| g.name.as_str()).collect();
     let rough = if run.state == "running" {
@@ -1071,6 +1082,25 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
     ];
     groups.push(RunGroup { title: if nb { "Residualer: hvor mye de falt" } else { "Residuals: how far they fell" }.into(), rows: residuals });
     RunDetails { groups }
+}
+
+/// The finding for a run that ended with more energy in its flow at `e` than it can have there.
+fn wrong_finding(e: &EnergySpot, nb: bool) -> Finding {
+    let why = crate::report_table::wrong_in_words(e, nb);
+    let why = why[..1].to_uppercase() + &why[1..];
+    let [x, y, z] = e.at.map(|v| preferred(v, "m"));
+    let speed = preferred(e.speed, "m/s");
+    let (message, fix) = match nb {
+        false => (
+            format!("{why}. No steady flow gains energy on its way. It is worst at x = {x}, y = {y}, z = {z}, where the flow moves at {speed}."),
+            "Do not use the values of this run. Run at a finer fidelity, or make the cells finer in that place.",
+        ),
+        true => (
+            format!("{why}. Ingen stasjonær strøm får mer energi på veien. Verst er det ved x = {x}, y = {y}, z = {z}, der strømmen går i {speed}."),
+            "Ikke bruk verdiene fra denne kjøringen. Kjør med en finere fidelity, eller gjør cellene finere på det stedet.",
+        ),
+    };
+    Finding { severity: Severity::Error, message, fix: Some(fix.into()) }
 }
 
 /// The finding for a gas flow too fast for a constant density (Mach 0.3 and up): the lattice
@@ -1365,6 +1395,7 @@ mod tests {
             panels: None,
             residuals: &[],
             summary: "",
+            energy_spot: None,
         };
         let r = build(Inputs {
             case: &case,
@@ -1521,6 +1552,7 @@ mod tests {
             panels,
             residuals: &[],
             summary: "",
+            energy_spot: None,
         };
         let says = |f: &[Finding], what: &str| f.iter().any(|f| f.message.contains(what));
         let fine: &'static PanelRecord = Box::leak(Box::new(slam(1e-4, 12)));
@@ -1638,6 +1670,7 @@ mod run_section_tests {
             panels: None,
             residuals: &[],
             summary: "",
+            energy_spot: None,
         };
         let ended = |r: RunData| run_details(&case, &r, false).groups.iter().find(|g| g.title == "How the run ended").unwrap().rows[0].value.clone();
         assert_eq!(ended(run("stopped", Some("stopped by the user"))), "stopped by hand");
@@ -1684,6 +1717,7 @@ mod page_tests {
             panels: None,
             residuals: &[],
             summary: "Pressure-based solver; 136590 cells; steady",
+            energy_spot: None,
         }
     }
 
@@ -1753,6 +1787,28 @@ mod page_tests {
         assert!(r.goals.iter().all(|g| !g.standing.as_ref().unwrap().sentence.contains("moved")), "{:?}", r.goals);
     }
 
+    /// A run whose values stand still in a flow that cannot be: the page says at its head that they are no
+    /// result, and where the flow is wrong.
+    #[test]
+    fn a_wrong_flow_is_told_at_the_head_of_the_page() {
+        let c = steady(Level::Standard);
+        let samples = iterations(300, |_| [10.0, 0.0, 0.0]);
+        let spot = EnergySpot { at: [1.0, 0.0, 0.25], speed: 471.0, times: 246.4, cells: 12 };
+        let of = |lang| page(&c, Some(RunData { energy_spot: Some(&spot), ..run("finished", &samples) }), lang);
+        let (r, html) = of(Lang::En);
+        assert_eq!((r.fidelity, r.notices.len()), (Fidelity::Preview, 1));
+        assert_eq!(r.notices[0], "The result cannot be used: the flow is wrong in 12 cells, which hold up to 246 times more energy than what drives it.");
+        let f = r.findings.iter().find(|f| f.severity == Severity::Error).unwrap();
+        assert!(f.message.starts_with("The flow is wrong in 12 cells") && f.message.contains("the flow moves at 471") && f.fix.as_ref().unwrap().contains("finer"), "{f:?}");
+        assert!(html.contains("The result cannot be used") && html.contains(">Not to be used</span>") && !html.contains(">Rough answer</span>"));
+        let (r, _) = of(Lang::Nb);
+        assert!(r.notices[0].starts_with("Resultatet kan ikke brukes: strømmen er feil i 12 celler"), "{:?}", r.notices);
+        // a run that goes on is not judged, nor is one with a sound flow told off
+        let (r, _) = page(&c, Some(RunData { energy_spot: Some(&spot), ..run("running", &samples) }), Lang::En);
+        assert!(r.findings.iter().all(|f| f.severity != Severity::Error));
+        assert!(page(&c, Some(run("finished", &samples)), Lang::En).0.notices[0].contains("every value has settled"));
+    }
+
     #[test]
     fn the_coefficients_of_a_2d_section_say_that_they_divide_by_its_chord() {
         let pitch = ReportKind::MomentCoefficient {
@@ -1788,7 +1844,7 @@ mod page_tests {
         let c = steady(Level::Standard);
         let samples = iterations(300, three);
         let ctx = run("finished", &samples).ctx.unwrap();
-        let answer = crate::report_table::answer(&c, &rows(&c.reports_with_parameters(), &samples, Some(&ctx), "", RunKind::Steady), false).unwrap();
+        let answer = crate::report_table::answer(&c, &rows(&c.reports_with_parameters(), &samples, Some(&ctx), "", RunKind::Steady), false, None).unwrap();
         let (r, _) = page(&c, Some(run("finished", &samples)), Lang::En);
         let first: Vec<&str> = r.goals.iter().take(answer.values.len()).map(|g| g.name.as_str()).collect();
         assert_eq!(first, answer.values.iter().map(|f| f.report.as_str()).collect::<Vec<_>>());
@@ -1920,7 +1976,7 @@ mod page_tests {
         assert_eq!(r.fidelity, Fidelity::Draft);
         assert!(r.notices[1].contains("too large"), "{:?}", r.notices);
         // a Draft stays a rough answer, whatever is known of its mesh
-        let rough = trust(&steady(Level::Draft), &r.run, &r.goals.iter().collect::<Vec<_>>(), Studied::Yes, false);
+        let rough = trust(&steady(Level::Draft), &r.run, None, &r.goals.iter().collect::<Vec<_>>(), Studied::Yes, false);
         assert_eq!(rough.0, Fidelity::Preview);
     }
 

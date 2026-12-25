@@ -14,6 +14,7 @@ use fluidcraft::tunnel::Sample;
 pub use fluidcraft_advisor::Trend;
 use fluidcraft_advisor::{Ended, Settling};
 use fluidcraft_case::setup::HeatSource;
+use fluidcraft_case::solver::EnergySpot;
 use fluidcraft_case::thermal::ThermalBc;
 use serde::Serialize;
 
@@ -21,7 +22,7 @@ use serde::Serialize;
 pub const GEOMETRY: &str = "geometry";
 
 /// One report's values.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Row {
     pub name: String,
     /// "N", "N m", "m²", … ("" for a number without one).
@@ -465,10 +466,14 @@ pub struct Answer {
     /// How far the solid that makes heat is over the flow that comes in ([`Over`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub over: Option<String>,
-    /// Where the first of them stands at the end of the run.
+    /// Where the first of them stands at the end of the run; none when the flow is wrong.
     pub trend: Option<Trend>,
-    /// The same in a sentence.
+    /// The same in a sentence, or that the flow is wrong.
     pub in_words: String,
+    /// The solver found that the flow behind the values is wrong somewhere ([`EnergySpot`]): they are
+    /// no answer to use, however still they stand.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wrong: bool,
 }
 
 impl Answer {
@@ -478,9 +483,21 @@ impl Answer {
     }
 }
 
-/// What the run behind `rows` (of `case`'s reports) found; `going`: it is not at its end yet.
-/// None before it has a value.
-pub fn answer(case: &Case, rows: &[Row], going: bool) -> Option<Answer> {
+/// What is wrong with a flow that holds more energy at `e` than it can: "the flow is wrong in 12 cells,
+/// which hold up to 246 times more energy than what drives it", in Norwegian with `nb`.
+pub fn wrong_in_words(e: &EnergySpot, nb: bool) -> String {
+    let times = format!("{:.0}", e.times);
+    match (e.cells, nb) {
+        (0 | 1, false) => format!("the flow is wrong in one cell, which holds {times} times more energy than what drives it"),
+        (n, false) => format!("the flow is wrong in {n} cells, which hold up to {times} times more energy than what drives it"),
+        (0 | 1, true) => format!("strømmen er feil i én celle, som har {times} ganger mer energi enn det som driver den"),
+        (n, true) => format!("strømmen er feil i {n} celler, som har opptil {times} ganger mer energi enn det som driver den"),
+    }
+}
+
+/// What the run behind `rows` (of `case`'s reports) found; `going`: it is not at its end yet, and
+/// `wrong`: where the flow it ended with cannot be as it is. None before it has a value.
+pub fn answer(case: &Case, rows: &[Row], going: bool, wrong: Option<&EnergySpot>) -> Option<Answer> {
     const TEMPERATURES: usize = 2;
     let mut names: Vec<&str> = vec![];
     if let Some(head) = case.flow_report() {
@@ -500,7 +517,12 @@ pub fn answer(case: &Case, rows: &[Row], going: bool) -> Option<Answer> {
     }
     let mut found = names.iter().filter_map(|n| rows.iter().find(|r| r.name == *n)).filter_map(|r| Some((r, Found { report: r.name.clone(), value: at_a_glance(r)? }))).peekable();
     let first = found.peek()?.0;
-    Some(Answer { trend: first.trend, in_words: in_words(first, going), over: over(case, first).map(|o| o.in_words(false)), values: found.map(|f| f.1).collect() })
+    let wrong = wrong.filter(|_| !going);
+    let (trend, in_words) = match wrong {
+        Some(e) => (None, format!("Do not use this answer: {}.", wrong_in_words(e, false))),
+        None => (first.trend, in_words(first, going)),
+    };
+    Some(Answer { trend, in_words, wrong: wrong.is_some(), over: over(case, first).map(|o| o.in_words(false)), values: found.map(|f| f.1).collect() })
 }
 
 /// How far the solid that makes heat is over the flow that comes in, as a heat sink's data sheet gives
@@ -542,7 +564,7 @@ pub fn over(case: &Case, row: &Row) -> Option<Over> {
 
 /// [`answer`] for the session's run as far as it has gone.
 pub fn run_answer(s: &Session) -> Option<Answer> {
-    s.run.as_ref()?.progress(|p| answer(&s.case, &run_rows(s, &s.run.as_ref()?.spec, p), p.state.active()))
+    s.run.as_ref()?.progress(|p| answer(&s.case, &run_rows(s, &s.run.as_ref()?.spec, p), p.state.active(), p.energy_spot.as_ref()))
 }
 
 /// The column headings of [`text`].
@@ -687,7 +709,7 @@ mod tests {
 
     #[test]
     fn the_answer_of_a_run_says_the_drag_and_whether_it_has_settled() {
-        let get = |(case, rows): (Case, Vec<Row>), going: bool| answer(&case, &rows, going);
+        let get = |(case, rows): (Case, Vec<Row>), going: bool| answer(&case, &rows, going, None);
         let settled = |k: usize| 11.39 * (1.0 + (-(k as f64) / 20.0).exp());
         let a = get(after(300, settled), false).unwrap();
         assert_eq!((a.line().as_str(), a.trend), ("Drag coefficient 1.139, Drag force 11.39 N", Some(Trend::Settled)));
@@ -726,7 +748,7 @@ mod tests {
         let ctx = ReportContext::new(2.0, 1.0, 10.0, 1.0).starting_at(Some(293.15));
         let at = |case: &Case, n: usize| {
             let samples: Vec<Sample> = (1..=n).map(|k| Sample { step: k, time: k as f64, force: [11.39, 0.0, 0.0], surface_stats: vec![(key, warm(k))], ..EMPTY }).collect();
-            answer(case, &rows(&case.reports, &samples, Some(&ctx), "run 1", RunKind::Steady), false).unwrap()
+            answer(case, &rows(&case.reports, &samples, Some(&ctx), "run 1", RunKind::Steady), false, None).unwrap()
         };
         let names = |a: &Answer| a.values.iter().map(|f| f.report.clone()).collect::<Vec<_>>();
         let a = at(&case, 80);

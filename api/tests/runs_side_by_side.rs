@@ -30,12 +30,12 @@ fn session(dir: &Path) -> Session {
     s
 }
 
-/// A steady laminar flow of a few iterations round the part in `stl`, on some thousand cells.
+/// A few iterations of a steady flow, laminar at Reynolds numbers of a few hundred, round the part in `stl`, on some thousand cells.
 fn set_up(s: &mut Session, stl: &Path) {
     ok(s, "case.new", json!({}));
     ok(s, "geometry.import", json!({"path": stl, "unit": "m"}));
-    ok(s, "case.set", json!({"speed": 1.0}));
-    ok(s, "mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 1.0, "prism_layers": 0}}));
+    ok(s, "case.set", json!({"speed": 1.0, "nu": 0.01}));
+    ok(s, "mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 1.0, "prism_layers": 1}}));
     ok(s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
     ok(s, "solver.use_mesh", json!({"mesh": "Auto"}));
     ok(s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"}));
@@ -272,6 +272,64 @@ fn a_case_whose_folder_moved_has_the_set_up_its_runs_had() {
     let mut t = session(&dir);
     ok(&mut t, "case.open", json!({"path": new.join("two.fluidcraft.toml")}));
     assert_eq!(since(&t), ["Part: another shape than before, in the same file"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run can come to its end with a flow that cannot be, however still its values stand. The case says so wherever it
+/// tells them, also when it is opened again; a later run is compared with the last sound one, and a study leaves the
+/// values out.
+#[test]
+fn a_run_with_a_wrong_flow_gives_no_answer() {
+    let dir = tmp("wrong");
+    let stl = dir.join("ball.stl");
+    ball(&stl, 0.5);
+    let file = dir.join("ball.fluidcraft.toml");
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    ok(&mut s, "case.save", json!({"path": file}));
+    run(&mut s);
+    ok(&mut s, "case.set", json!({"speed": 2.0}));
+    let st = run(&mut s);
+    assert!(st["answer"].get("wrong").is_none() && ok(&mut s, "report.get", json!({})).get("wrong").is_none(), "{st}");
+    ok(&mut s, "case.save", json!({}));
+    let manifest = s.run_dir.clone().unwrap().join("run.json");
+    drop(s);
+    // as the run writes it when the solver finds cells that hold more energy than what drives the flow
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    assert!(m.get("energy_spot").is_none(), "a sound flow has none: {m}");
+    m["energy_spot"] = json!({"at": [0.5, 0.0, 0.25], "speed": 40.0, "times": 399.0, "cells": 3});
+    std::fs::write(&manifest, m.to_string()).unwrap();
+
+    let mut s = session(&dir);
+    ok(&mut s, "case.open", json!({"path": file}));
+    let why = "the flow is wrong in 3 cells, which hold up to 399 times more energy than what drives it";
+    assert_eq!(ok(&mut s, "report.get", json!({}))["wrong"], json!(format!("Do not use these values: {why}.")));
+    assert!(ok(&mut s, "report.get", json!({"run": 1})).get("wrong").is_none());
+    let advice = ok(&mut s, "advice.list", json!({}));
+    let told = advice["advice"].as_array().unwrap().iter().find(|i| i["rule"] == "bp.convergence.energy").unwrap_or_else(|| panic!("{advice}"));
+    assert!(told["message"].as_str().unwrap().contains("near [0.5, 0, 0.25] m"), "{told}");
+
+    // the next run stands beside the first one, whose flow is sound
+    ok(&mut s, "case.set", json!({"speed": 3.0}));
+    let st = run(&mut s);
+    assert_eq!((&st["before"]["compared_with_run"], &st["before"]["changed"]), (&json!(1), &json!(["Speed 1 → 3 m/s"])), "{st}");
+    let l = ok(&mut s, "results.list", json!({}));
+    let second = &l["runs"][1];
+    assert_eq!((&second["answer"]["wrong"], &second["answer"]["trend"]), (&json!(true), &Value::Null), "{second}");
+    assert_eq!(second["answer"]["in_words"], json!(format!("Do not use this answer: {why}.")));
+
+    // the study takes the three runs as they are, and compares the two that count
+    ok(&mut s, "study.start", json!({"parameters": [{"key": "speed", "values": [1, 2, 3]}]}));
+    let mut st = ok(&mut s, "study.status", json!({"wait_s": 60}));
+    while st["state"] == "running" {
+        st = ok(&mut s, "study.status", json!({"wait_s": 60}));
+    }
+    let of = |i: usize, key: &str| st["outcomes"][i].get(key).cloned().unwrap_or(Value::Null);
+    assert_eq!([of(0, "run"), of(1, "run"), of(2, "run")], [json!(1), json!(2), json!(3)], "{st}");
+    assert_eq!([of(0, "error"), of(1, "error"), of(2, "error")], [Value::Null, json!(why), Value::Null], "{st}");
+    assert_eq!(of(1, "goals"), json!({}));
+    let drag = st["envelope"]["goals"].as_array().unwrap().iter().find(|g| g["goal"] == "Drag force").unwrap();
+    assert_eq!(drag["count"], json!(2), "{drag}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -133,8 +133,7 @@ mod tests {
     #[test]
     fn what_one_surface_carries_does_not_hold_the_result_back() {
         // the drag of a car is flat, and one of its mirrors still moves by a quarter of the little it has
-        let mut case = Case::default();
-        case.reports = [Report::force("Drag force", [1.0, 0.0, 0.0])].into_iter().collect();
+        let case = Case { reports: [Report::force("Drag force", [1.0, 0.0, 0.0])].into_iter().collect(), ..Case::default() };
         let mut mirror = Report::force("Drag force: Part/Mirror", [1.0, 0.0, 0.0]);
         mirror.surfaces = vec!["Part/Mirror".into()];
         let s = settling(&[case.reports.0[0].clone(), mirror], &[series(100, 758.0, 0.5, 0.0), series(100, 2.0, 0.01, 0.025)], Ended::AtRest, None);

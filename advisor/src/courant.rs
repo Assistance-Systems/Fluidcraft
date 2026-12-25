@@ -108,7 +108,7 @@ impl CourantRunFacts {
 }
 
 /// `x` with three significant digits, in plain words.
-fn short(x: f64) -> String {
+pub(crate) fn short(x: f64) -> String {
     if x == 0.0 || !x.is_finite() {
         return format!("{x}");
     }
@@ -120,7 +120,7 @@ fn short(x: f64) -> String {
     if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t }
 }
 
-fn place(at: Option<[f64; 3]>) -> String {
+pub(crate) fn place(at: Option<[f64; 3]>) -> String {
     at.map_or(String::new(), |p| format!(" near [{}, {}, {}] m", short(p[0]), short(p[1]), short(p[2])))
 }
 

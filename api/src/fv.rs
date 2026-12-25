@@ -1522,6 +1522,14 @@ fn run_solver(
         if let Some(spot) = solver.courant_spot(last_dt).filter(|_| stepped && last_dt > 0.0) {
             sink(RunEvent::CourantSpot(spot));
         }
+        // where that flow is wrong, which its answer has to say
+        if stepped {
+            let spot = solver.energy_spot();
+            if let Some((w, _)) = rec.as_mut() {
+                w.manifest.energy_spot = spot.clone();
+            }
+            sink(RunEvent::EnergySpot(spot));
+        }
         let walls = if sea_mesh { WallMesh::Sea } else { WallMesh::of(case) };
         let y_note = if density { gas_wall_y_plus_note(solver.fields(), phys, walls) } else { wall_y_plus_note(solver.fields(), phys, walls) };
         if let Some(n) = y_note.filter(|_| stepped) {

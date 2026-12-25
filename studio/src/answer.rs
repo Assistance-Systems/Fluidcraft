@@ -27,7 +27,7 @@ pub struct Value {
     pub text: String,
     /// Where it comes from and whether it has settled.
     pub tip: String,
-    /// The run ended while it still changed.
+    /// The run ended while it still changed, or with a flow that is wrong.
     pub unsettled: bool,
 }
 
@@ -102,7 +102,11 @@ impl Answers {
             Some(st) => st.case.solver.method.run_kind(),
             None => s.run.as_ref().map_or_else(|| s.case.solver.method.run_kind(), |r| report_table::kind_of(&r.spec)),
         });
-        self.answer = if key.samples > 0 { report_table::answer(&s.case, &rows, going) } else { None };
+        let wrong = match stored {
+            Some(st) => st.manifest.energy_spot.clone(),
+            None => s.run.as_ref().and_then(|r| r.progress(|p| p.energy_spot.clone())),
+        };
+        self.answer = if key.samples > 0 { report_table::answer(&s.case, &rows, going, wrong.as_ref()) } else { None };
         // what is changed from run to run is looked up when it can have become something else, not
         // for every sample of a run that goes
         let same_run = |k: Key| (k.run, k.going, k.revision) == (key.run, key.going, key.revision);
@@ -120,22 +124,25 @@ impl Answers {
         if let (Some(b), Some(then), Some(a)) = (&mut self.beside, &self.then, &self.answer) {
             b.was = runs::were(&rows, then, a.values.iter().map(|f| f.report.as_str()));
         }
-        self.values = rows.iter().filter_map(|r| Some((r.name.clone(), value(r, going, what)?))).collect();
+        let wrong = self.answer.as_ref().filter(|a| a.wrong).map(|a| a.in_words.as_str());
+        self.values = rows.iter().filter_map(|r| Some((r.name.clone(), value(r, going, what, wrong)?))).collect();
         self.rows = rows;
         self.key = Some(key);
         self.at = Some(Instant::now());
     }
 }
 
-/// The value of `r` in the tree, if it has one; `what` is the word for a step of its run.
-fn value(r: &Row, going: bool, what: &str) -> Option<Value> {
+/// The value of `r` in the tree, if it has one; `what` is the word for a step of its run, and `wrong`
+/// what is wrong with the flow it ended with.
+fn value(r: &Row, going: bool, what: &str, wrong: Option<&str>) -> Option<Value> {
     let text = report_table::at_a_glance(r)?;
     let Some(step) = r.step else {
         return Some(Value { text, tip: "From the part and the flow alone: it needs no run.".into(), unsettled: false });
     };
     let mean = r.mean.filter(|_| !r.made_after).map(|m| format!("\nMean over the last quarter of the run: {}", report_table::number(m))).unwrap_or_default();
-    let tip = format!("From {} at {what} {step}. {}{mean}", r.source, report_table::in_words(r, going));
-    Some(Value { text, tip, unsettled: !going && r.trend == Some(Trend::Changing) })
+    let stands = wrong.map_or_else(|| report_table::in_words(r, going), String::from);
+    let tip = format!("From {} at {what} {step}. {stands}{mean}", r.source);
+    Some(Value { text, tip, unsettled: wrong.is_some() || !going && r.trend == Some(Trend::Changing) })
 }
 
 /// Where the run stands, for the box above the tree.
@@ -208,11 +215,13 @@ const CHANGES: usize = 3;
 /// that, and what was changed since the run before it.
 fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
     let answer = said.answer;
-    let numbers = |tone| answer.map(|_| (tone, String::new()));
+    // (the numbers of a wrong flow are drawn as those of a set-up that is no more: not to be used)
+    let numbers = |tone| answer.map(|a| (if a.wrong { Tone::Old } else { tone }, String::new()));
     let over = answer.and_then(|a| a.over.as_ref()).map(|o| (Tone::Plain, format!("{o}.")));
     let beside = answer.and(said.beside).map(|b| (Tone::Changed, format!("{}.", b.line(CHANGES))));
     let trust = answer.map(|a| {
         let tone = match a.trend {
+            _ if a.wrong => Tone::Bad,
             Some(Trend::Settled) => Tone::Good,
             Some(Trend::Changing) => Tone::Warn,
             _ => Tone::Plain,
@@ -383,7 +392,7 @@ mod tests {
 
     fn found(trend: Option<Trend>) -> Answer {
         let of = |report: &str, value: &str| report_table::Found { report: report.into(), value: value.into() };
-        Answer { values: vec![of("Drag coefficient", "1.139"), of("Drag force", "12.31 N")], over: None, trend, in_words: "It is so.".into() }
+        Answer { values: vec![of("Drag coefficient", "1.139"), of("Drag force", "12.31 N")], over: None, trend, in_words: "It is so.".into(), wrong: false }
     }
 
     #[test]
@@ -415,6 +424,22 @@ mod tests {
         assert_eq!(failed(fluidcraft::tunnel::DIVERGED)[0].1, "The run failed: the flow diverged. The Output window says more.");
         assert_eq!(failed("")[0].1, "The run failed: the Output window says why.");
         assert!(cause(&"a long word ".repeat(20)).chars().count() <= 92);
+    }
+
+    /// A flow that the solver found to be wrong: the numbers are drawn as no answer, and the line under
+    /// them says so however still they stand.
+    #[test]
+    fn the_numbers_of_a_wrong_flow_are_no_answer() {
+        let a = Answer { wrong: true, trend: None, in_words: "Do not use this answer: the flow is wrong in 12 cells.".into(), ..found(Some(Trend::Settled)) };
+        for stand in [Stand::Done, Stand::Stopped(Some("iteration 300".into())), Stand::Stored("Run 3, finished 2 h ago".into())] {
+            let v = lines(&stand, Said { answer: Some(&a), ..Said::default() });
+            assert_eq!(v[..2], [(Tone::Old, String::new()), (Tone::Bad, a.in_words.clone())], "{stand:?}");
+        }
+        // the values in the tree have it on their hover, in the colour of what is not final
+        let r = Row { name: "Drag force".into(), latest: Some(10.0), step: Some(300), trend: Some(Trend::Settled), ..Row::default() };
+        let v = value(&r, false, "iteration", Some(&a.in_words)).unwrap();
+        assert!(v.unsettled && v.tip.contains("the flow is wrong in 12 cells") && !v.tip.contains("Settled"), "{v:?}");
+        assert!(!value(&r, false, "iteration", None).unwrap().unsettled);
     }
 
     /// Under the numbers stands what was changed since the run before, and once something is changed

@@ -142,6 +142,7 @@ fn run_checks_residuals_settling_and_y_plus() {
         unyielded_share: None,
         inner_at_max: None,
         courant: None,
+        energy_spot: None,
     });
     let r = rules(&f);
     for want in ["bp.convergence.residuals", "bp.convergence.settled", "bp.mesh.wall_y_plus", "bp.verification.grid_study"] {
@@ -164,6 +165,27 @@ fn run_checks_residuals_settling_and_y_plus() {
     assert_eq!(verdict(&advise(&f), None, &f.study).label, "Ready to run");
     f.study.uncertainty = true;
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Verified);
+}
+
+#[test]
+fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    let spot = fluidcraft_case::solver::EnergySpot { at: [1.02, 0.03, 0.0], speed: 471.3, times: 246.2, cells: 12 };
+    let run = RunFacts { finished: true, steady: true, draft: true, steps: 500, energy_spot: Some(spot), ..Default::default() };
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.convergence.energy");
+    f.run = Some(run.clone());
+    let i = told(&f).unwrap();
+    assert!(i.severity == Severity::Warning && i.message.contains("wrong near [1.02, 0.03, 0] m: it moves at 471 m/s there and holds 246 times more energy"), "{}", i.message);
+    assert!(i.message.contains("(12 cells like it)") && i.hint.as_ref().unwrap().contains("Standard"), "{i:?}");
+    assert!(plain_for(&i).unwrap().starts_with("Run at a finer fidelity, or make the cells finer"));
+    // a Draft that found no more than a rough answer is not where this case stands
+    assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::AgainstBestPractice);
+    // from Standard on the way out is finer cells where it is wrong
+    f.run = Some(RunFacts { draft: false, ..run.clone() });
+    assert!(told(&f).unwrap().hint.unwrap().starts_with("make the cells finer there"));
+    // nothing before the run has ended
+    f.run = Some(RunFacts { finished: false, ..run });
+    assert!(told(&f).is_none());
 }
 
 #[test]

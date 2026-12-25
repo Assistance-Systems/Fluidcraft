@@ -1810,8 +1810,9 @@ impl Studio {
                     run.started = std::time::Instant::now();
                 }
                 FromWorker::Limit(total) => run.total = total,
-                // the advisor reads where the Courant number was largest from the session's run
-                FromWorker::CourantSpot(_) => {}
+                // the advisor reads where the Courant number was largest from the session's run, and the
+                // answer whether its flow is wrong
+                FromWorker::CourantSpot(_) | FromWorker::EnergySpot(_) => {}
                 // the study of the wind comfort reads it from the runs of its own
                 FromWorker::Wind(_) => {}
                 FromWorker::Met(m) => run.met = m,

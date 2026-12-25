@@ -687,6 +687,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: ERCOFTAC,
     },
     RuleInfo {
+        id: "bp.convergence.energy",
+        category: Category::Convergence,
+        title: "More energy in a steady flow than what drives it",
+        why: "Friction only takes energy from a steady flow on its way, and nothing in it adds any. Cells that hold far more than what comes in are too coarse or too thin for the flow there: the solution is wrong, however low its residuals are and however still its reports stand.",
+        source: "The maximum principle of the total pressure of a steady flow (Gilbarg and Weinberger 1974, Russ. Math. Surv. 29, 109–123)",
+    },
+    RuleInfo {
         id: "bp.convergence.run_outdated",
         category: Category::Convergence,
         title: "Run of an earlier setup",
@@ -3841,6 +3848,20 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     }
     if !r.finished {
         return;
+    }
+    // the solver itself found that its solution cannot be: that comes before how still it stands
+    if let Some(e) = &r.energy_spot {
+        let like = if e.cells > 1 { format!(" ({} cells like it)", e.cells) } else { String::new() };
+        let (near, speed) = (crate::courant::place(Some(e.at)), crate::courant::short(e.speed));
+        let text = format!(
+            "the flow is wrong{near}: it moves at {speed} m/s there and holds {:.0} times more energy than what drives it{like}. No steady flow gains energy on its way, so the answer cannot be used",
+            e.times
+        );
+        v.push(Issue::warning("solvers/solver", text).rule("bp.convergence.energy").hint(if r.draft {
+            "run at Standard: its cells are half the size"
+        } else {
+            "make the cells finer there (a refinement box), or run at a finer fidelity. If the answer still moves, let the run go on first"
+        }));
     }
     let unsteady = v.iter().any(|i| i.rule == "bp.physics.unsteady_flow");
     let beside = |s: &crate::Settling| r.steady && beside_the_answer(f, r, s);

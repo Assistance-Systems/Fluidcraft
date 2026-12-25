@@ -1201,7 +1201,7 @@ impl Work {
             Some(run) => outcome(v, &run, &self.params, false),
             None => (Outcome { id: v.id.clone(), ..Default::default() }, vec![]),
         };
-        (out.state, out.error, out.seconds) = (state.into(), error, Some(seconds));
+        (out.state, out.error, out.seconds) = (state.into(), error.or(out.error), Some(seconds));
         (out, first)
     }
 }
@@ -1221,14 +1221,17 @@ fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) ->
     let m = &r.manifest;
     let reports = &r.case.reports;
     let kept = |x: &Row| Some(values_in(reports, reports.by_name(&x.name)?, &x.unit).si(runs::value(x)?));
+    // (the values of a wrong flow are none to compare: one of them would be the lowest or the highest)
+    let wrong = m.energy_spot.as_ref().map(|e| crate::report_table::wrong_in_words(e, false));
+    let sound = |_: &&Row| wrong.is_none();
     let out = Outcome {
         id: v.id.clone(),
         state: m.state.clone(),
-        goals: r.rows.iter().filter_map(|x| Some((x.name.clone(), kept(x)?))).collect(),
-        error: None,
+        goals: r.rows.iter().filter(sound).filter_map(|x| Some((x.name.clone(), kept(x)?))).collect(),
+        error: wrong.clone(),
         run: (r.run > 0).then_some(r.run),
         folder: (r.run > 0).then(|| crate::session::absolute(&r.folder)),
-        still_changing: r.rows.iter().filter(|x| on_its_way(x)).map(|x| x.name.clone()).collect(),
+        still_changing: r.rows.iter().filter(sound).filter(|x| on_its_way(x)).map(|x| x.name.clone()).collect(),
         seconds: m.finished_ms.map(|t| t.saturating_sub(m.started_ms) as f64 / 1000.0),
         from_before,
     };
@@ -1397,8 +1400,11 @@ pub fn grid_uncertainty(s: &Session) -> Result<Vec<Estimate>, String> {
     if !others_fixed {
         return Err("the study varies more than `cells`; an uncertainty estimate needs a grid family with everything else fixed".into());
     }
-    let done: Vec<(f64, &Outcome)> =
-        p.variants.iter().filter_map(|v| p.outcomes.iter().find(|o| o.id == v.id && o.state == "finished").and_then(|o| Some((1.0 / v.values[ci].number()?, o)))).collect();
+    let done: Vec<(f64, &Outcome)> = p
+        .variants
+        .iter()
+        .filter_map(|v| p.outcomes.iter().find(|o| o.id == v.id && o.state == "finished" && o.error.is_none()).and_then(|o| Some((1.0 / v.values[ci].number()?, o))))
+        .collect();
     if done.len() < 3 {
         return Err(format!("{} finished grids; three are needed", done.len()));
     }
