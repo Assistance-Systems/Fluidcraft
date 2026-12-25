@@ -9,6 +9,12 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Added
+- **Advancing layers, a mesher for parts with sharp edges.** A fourth choice in the automated mesh's row "Mesher"
+  (`value.set` field `mesher`, `"advancing_layers"`), after the advancing layer mesher of STAR-CCM+. It lays even
+  triangles on the part, with every sharp edge as an edge of the mesh, grows the prism layers out from them and fills
+  the rest with polyhedra. @@TABLE@@
+
 ## [0.13.0] – 2026-12-25
 
 ### Available in this alpha

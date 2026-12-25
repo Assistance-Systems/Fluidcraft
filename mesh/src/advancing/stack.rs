@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The directions and heights of the stacks: every point of the surface mesh moves out into the
 //! fluid, and the layers lie between where it was and where it goes.
 //!

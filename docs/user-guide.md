@@ -1712,7 +1712,7 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 
 | Row | Automatic | Yours to set |
 |---|---|---|
-| Mesher | Trimmed (hexahedra) | **Polyhedra** or **Tetrahedra** |
+| Mesher | Trimmed (hexahedra) | **Polyhedra**, **Tetrahedra** or **Advancing layers** (sharp edges) |
 | Base size | a quarter of the part's length | in metres; every other size follows it |
 | Surface cell size | the base size halved four times (6.25 %) | in mm, or **% of base**, which follows the base size |
 | Curvature refinement | off | points per circle, 4 to 200 (36 is common) |
@@ -1730,8 +1730,8 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 | Prism layer ratio (stretching) | what fills the total thickness (1.05 to 1.5) | 1 to 2; the layer count follows |
 | Prism layer total thickness | up to 0.45 of the surface cell | in mm or % of base; the ratio, else the first layer, follows |
 
-**Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral and Tetrahedral meshers).
-All three start from the same octree of cubes, refined by the same sizes. **Trimmed** (the
+**Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral, Tetrahedral and Advancing
+Layer meshers). The first three start from the same octree of cubes, refined by the same sizes. **Trimmed** (the
 default) makes hexahedra: the fastest per cell.
 **Polyhedra** make a cell round every corner and every centre of the octree's cubes (about 2.3
 times as many cells as the trimmed mesh at the same sizes), mostly of 14 faces, so each has 14
@@ -1741,7 +1741,7 @@ surface, so there is no snapping (a polyhedral cell at the wall has one wall fac
 leave a few small cells on the wall that the quality check reports. Both build the tetrahedra
 first, so they stop at fewer cells than the trimmed mesh's 20 million: about 19 million
 tetrahedra or 3.5 million polyhedra (`cell_limit` in the plan says which). Prism layers stand
-on the walls of all three. On a tetrahedral or polyhedral mesh they are made the way STAR-CCM+
+on the walls of all of them. On a tetrahedral or polyhedral mesh they are made the way STAR-CCM+
 makes them: the part's surface is inflated by the thickness of the stack, the mesh is cut against
 the inflated surface, and the stack is extruded from there back to the part (on a tetrahedral
 wall over its triangles, on a polyhedral one over its wall polygons), so a stack has its whole
@@ -1752,7 +1752,26 @@ the domain, or would have more than 3 % of its wall faces bare, gets its layers 
 cut mesh instead, where a polyhedral wall cell (the dual of one wall point) is thin and the
 stack is thinned to fit; the warnings say why, and on how many wall faces the stack carries
 under half the planned thickness. Agents set the choice with `value.set`
-field `mesher` (`"trimmed"`, `"tet"` or `"polyhedral"`); in the case file it is `controls.mesher`.
+field `mesher` (`"trimmed"`, `"tet"`, `"polyhedral"` or `"advancing_layers"`); in the case file it
+is `controls.mesher`.
+
+**Advancing layers** is the one to pick for a part with sharp edges: a box, a building, a wing with a
+sharp trailing edge, a car made of blocks. It works the other way round. First it lays even
+triangles on the part, with every sharp edge and corner as an edge and a corner of the mesh. Then the
+prism layers grow out from there: at an edge they meet in the bisecting line, so they go round it at
+their whole thickness, and they fill an inward corner in the same way. Polyhedra take the room that
+is left, as fine as the other sizes ask for. The mesh follows the part's edges to the last digit, and
+it takes about as long to make as a trimmed one. It has about 1.3 to 1.7 times as many cells, and
+a run costs more per cell. Good to know:
+
+* Parts that run into each other or stand on each other, such as a cabin on a body, are joined into one
+  surface first. Each keeps its own name and forces.
+* Under a wheel that rests on the ground the room for the flow goes down to nothing. The part is
+  taken to go straight down to the ground from where it is half a surface cell above it.
+* Where another wall is close ahead, the layers take a third of the way to it, and the warnings say
+  so when many are thin.
+* A surface with holes, or parts that touch only along a line or at a point, cannot be meshed this way.
+  The polyhedral mesher takes over, and the mesh's warnings say why.
 
 **Curvature refinement** (STAR-CCM+'s Surface Curvature, Fluent's curvature size function) and
 **gap refinement** (Surface Proximity, Fluent's proximity) give finer surface cells where the

@@ -19,6 +19,7 @@
 //! * [`iges`]    – read IGES B-spline surfaces (hull lines) and triangulate them
 //! * [`implicit`] – closed triangle surfaces from signed distance functions (marching tetrahedra)
 //! * [`octree`]  – hex-dominant octree mesher: refinement around surfaces, boxes and the free surface
+//! * [`advancing`] – prism layers grown out from an even mesh of the surface, polyhedra in the rest
 //! * [`foam`]    – read and write OpenFOAM `polyMesh` directories (ASCII)
 //! * [`vtk`]     – write VTK unstructured grids (`.vtu`) for ParaView
 //! * [`quality`] – non-orthogonality, skewness, closedness and other checks

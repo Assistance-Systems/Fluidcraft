@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The room outside the stacks, filled with tetrahedra whose boundary is the outside of the stacks.
 //!
 //! The points are those of the outermost front, a row of points one cell off it, and the octree's

@@ -42,6 +42,12 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
+* The advancing layer mesher (the Mesher row of an automated mesh) keeps sharp edges and its layers whole
+  round them, but it needs a closed surface: a part with holes, or parts that touch only along a
+  line or at a point, go to the polyhedral mesher with a warning. It takes the ground under a wheel
+  as part of the wheel where the gap is under half a surface cell. Edges sharper than about 60°
+  get layers that are thinner across the edge itself, since the stack goes out at most twice its height
+  there. Like the polyhedral mesher it stops near 3.5 million cells.
 * The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
   default) make their prism layers the way STAR-CCM+ does: the part's surface is inflated by the
   thickness of the stack, the mesh is cut against the inflated surface, and the stack is

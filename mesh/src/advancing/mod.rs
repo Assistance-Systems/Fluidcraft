@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The advancing layer mesher: layers that grow out from an even mesh of the part's surface, and
 //! polyhedra in the room that is left.
 //!
@@ -113,8 +114,10 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
     let (smooth, done) = crate::optimise::improve(&made.mesh, LIMIT, SWEEPS);
     made.mesh = smooth;
     say(&format!("smoothed: {done:?}"));
-    let used: Vec<f64> = (0..m.x.len()).filter(|&p| !m.of[p].is_empty()).map(|p| fronts.share[p]).collect();
-    let thin = m.live().filter(|&t| m.tris[t as usize].iter().map(|&p| fronts.share[p as usize]).sum::<f64>() < 1.5).count();
+    // on a surface with layers
+    let layered = |t: u32| skins[patch(m.region[t as usize]) as usize].layers;
+    let used: Vec<f64> = (0..m.x.len()).filter(|&p| !m.of[p].is_empty() && m.of[p].iter().all(|&t| layered(t))).map(|p| fronts.share[p]).collect();
+    let thin = m.live().filter(|&t| layered(t) && m.tris[t as usize].iter().map(|&p| fronts.share[p as usize]).sum::<f64>() < 1.5).count();
     let report = if n == 0 {
         LayerReport::default()
     } else {

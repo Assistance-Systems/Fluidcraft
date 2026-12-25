@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! One surface round parts that run through each other or stand against each other.
 //!
 //! A car drawn as a body, a cabin and four wheels is six closed surfaces, and the flow is outside

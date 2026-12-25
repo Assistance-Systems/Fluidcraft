@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The surface mesh the layers start from: even triangles on the part's surface, whose sharp edges
 //! are lines of mesh edges and whose corners are mesh points.
 //!

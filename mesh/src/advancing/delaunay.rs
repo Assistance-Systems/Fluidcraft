@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! Delaunay tetrahedralisation of points in a box, one point at a time.
 //!
 //! Method: A. Bowyer, "Computing Dirichlet tessellations", and D. F. Watson, "Computing the

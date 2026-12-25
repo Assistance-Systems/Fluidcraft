@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 //! The cells: a polyhedron round every point of the core's tetrahedra, and a stack of prisms on
 //! each of its wall faces.
 //!
@@ -333,12 +334,19 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
         let spread = |v: u32| (0..10).fold(0u32, |s, b| s | (v >> b & 1) << (3 * b));
         order.sort_by_cached_key(|&c| { let q = at(c); (spread(q[0]) | spread(q[1]) << 1 | spread(q[2]) << 2, c) });
     }
+    // a point without a stack (on a surface that gets none, or at its border) is its own bottom
+    let stands = |q: u32| norm(fronts.reach[core.wall[q as usize] as usize]) > 0.0;
+    let tall = |k: &Node| match *k {
+        Node::Point(a) => stands(a),
+        Node::Edge(a, b) => stands(a) || stands(b),
+        Node::Face(f) => f.iter().any(|&q| stands(q)),
+    };
     let mut prisms = 0;
     for c in order {
         out.push(std::mem::take(&mut cells[c]));
         for (f, which) in &stacks[c] {
             let top: Vec<usize> = f.iter().map(|&k| pts.get(k, core)).collect();
-            if n == 0 {
+            if n == 0 || !f.iter().any(tall) {
                 let mut k = top;
                 k.sort_unstable();
                 bottom.insert(k, *which);
@@ -364,17 +372,25 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
                     first
                 })
                 .collect();
-            let level = |i: usize, k: usize| if k == n { top[i] } else { low[i] + k };
+            let high: Vec<bool> = f.iter().map(tall).collect();
+            let level = |i: usize, k: usize| if k == n || !high[i] { top[i] } else { low[i] + k };
             for k in (0..n).rev() {
                 let mut faces: Vec<Vec<usize>> = vec![(0..f.len()).map(|i| level(i, k)).collect(), (0..f.len()).map(|i| level(i, k + 1)).collect()];
                 for i in 0..f.len() {
                     let j = (i + 1) % f.len();
-                    faces.push(vec![level(i, k), level(j, k), level(j, k + 1), level(i, k + 1)]);
+                    let mut side = vec![level(i, k), level(j, k), level(j, k + 1), level(i, k + 1)];
+                    side.dedup();
+                    if side[0] == side[side.len() - 1] {
+                        side.pop();
+                    }
+                    if side.len() > 2 {
+                        faces.push(side);
+                    }
                 }
                 out.push(faces);
                 prisms += 1;
             }
-            let mut k: Vec<usize> = low;
+            let mut k: Vec<usize> = (0..f.len()).map(|i| level(i, 0)).collect();
             k.sort_unstable();
             bottom.insert(k, *which);
         }
