@@ -166,9 +166,10 @@ impl Site {
 
     /// The room and the cells for the buildings of `case`.
     fn of(case: &Case, wish: &Wish) -> Result<Site, String> {
+        let table = Turntable::new(case)?;
+        let case = table.case();
         let level = wish.level.or_else(|| crate::preflight::steady_level(case)).or_else(|| crate::preflight::level_of(case)).unwrap_or(Level::Standard);
         let roughness_length = wish.roughness_length.or(case.tunnel_faces().free_wind.map(|w| w.roughness_length)).unwrap_or(Land::default().roughness_length());
-        let table = Turntable::new(case)?;
         let tris = crate::parts::surface(&case.tunnel.parts, std::path::Path::new("."))?.mesh().tris;
         let (lo, hi) = table.bounds(0.0);
         let tall = hi[2] - lo[2];
@@ -363,6 +364,7 @@ mod tests {
     use super::*;
     use crate::parts::{Part, PartSource, Placement};
     use crate::wind_comfort::{turn, WindPlan};
+    use fluidcraft_case::setup::Frame;
 
     fn house(name: &str, size: [f64; 3], at: [f64; 2]) -> Part {
         let placement = Placement { translate: [at[0], at[1], 0.5 * size[2]], ..Placement::default() };
@@ -416,6 +418,18 @@ mod tests {
             let wrong: Vec<String> = p.case(from).check().into_iter().filter(|i| i.error).map(|i| i.message).collect();
             assert!(wrong.is_empty(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn a_quarter_in_a_frame_gets_the_room_it_needs_where_it_stands() {
+        let mut c = quarter();
+        c.setup.frames.0.push(Frame { name: "Site".into(), origin: [300.0, 0.0, 2.0], x: [1.0, 3.0, 0.0], ..Frame::lab() });
+        c.tunnel.parts.iter_mut().for_each(|p| p.placement.frame = Some("Site".into()));
+        let mut placed = c.clone();
+        assert!(placed.resolve_frames().is_empty());
+        let (site, same) = (prepare(&mut c, &STANDARD).unwrap(), prepare(&mut placed, &STANDARD).unwrap());
+        assert_eq!(site, same);
+        assert!(c.tunnel.parts.iter().all(|p| p.placement.frame.is_some()), "the case keeps its frames");
     }
 
     #[test]
