@@ -5,11 +5,11 @@
 //! ghost layer filled before each and the parent restricted after), so a chunk of coarse
 //! steps is one queue submission and the GPU never waits for the CPU.
 
-use crate::gpu::{entry, lattice_header, refine_source, storage, GpuContext, GpuSolver, PendingPick, RING};
-use crate::refine::Refined;
+use crate::gpu::{coupling_source, entry, storage, GpuContext, GpuSolver, PendingPick, RING};
+use crate::refine::{shares, Refined};
 use crate::sim::RESIDUAL_EVERY;
-use crate::solver::{Residuals, Solver, ZoneLoad};
-use std::collections::{HashMap, VecDeque};
+use crate::solver::{Face, Residuals, Solver, ZoneLoad};
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
 
@@ -30,8 +30,9 @@ struct RefineParams {
     inc: u32,
     ples: u32,
     cles: u32,
-    pad0: u32,
-    pad1: u32,
+    /// The sides of the parent's and of the child's grid that are a mirror and those that move ([`sides`]).
+    psides: u32,
+    csides: u32,
 }
 
 /// The coupling of level l (child) to level l−1 (parent).
@@ -99,6 +100,26 @@ pub struct GpuRefined {
     ctx: GpuContext,
 }
 
+/// The sides of the grid of `s` that are a mirror, a bit for each: −x, +x, −y and so on; and from bit 8 those that move.
+fn sides(s: &Solver) -> u32 {
+    let bits = |of: &dyn Fn(usize, usize) -> bool| (0..6).filter(|i| of(i / 2, i % 2)).map(|i| 1u32 << i).sum::<u32>();
+    bits(&|a, side| s.faces[a][side] == Face::Symmetry) | bits(&|a, side| s.walls.sides[a][side].is_some()) << 8
+}
+
+/// How each of those sides moves, as `motions` in `refine.wgsl` has it.
+fn motions(s: &Solver) -> Vec<f32> {
+    let motion = |i: usize| {
+        let (axis, side) = (i / 2, i % 2);
+        let m = s.walls.sides[axis][side].unwrap_or_default();
+        // the wall beside the cell (0, 0, 0)
+        let mut x = s.grid.origin;
+        x[axis] += [-0.5, 0.5][side] * s.grid.dx;
+        let (u, turn) = (m.at(x), m.turn.map(|v| v * s.grid.dx));
+        [u[0], u[1], u[2], 0.0, turn[0], turn[1], turn[2], s.ramp_steps as f64].map(|v| v as f32)
+    };
+    (0..6).flat_map(motion).collect()
+}
+
 fn dispatch(enc: &mut wgpu::CommandEncoder, pipe: &wgpu::ComputePipeline, bg: &wgpu::BindGroup, count: u32) {
     if count == 0 {
         return;
@@ -130,7 +151,7 @@ impl GpuRefined {
         let levels = cpu.levels.iter().enumerate().map(|(l, lv)| GpuSolver::on(&ctx, &lv.solver, soa, &|i| cpu.answers(l, lv.solver.grid.coords3(i)))).collect::<Result<Vec<_>, _>>()?;
         let module = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refine.wgsl"),
-            source: wgpu::ShaderSource::Wgsl((lattice_header(&cpu.levels[0].solver, soa) + refine_source(levels[0].zones.is_some()) + include_str!("refine.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(coupling_source(&cpu.levels[0].solver, soa).into()),
         });
         let mut links = vec![];
         for l in 1..cpu.levels.len() {
@@ -162,22 +183,14 @@ impl GpuRefined {
             })
         };
         let (sample, ghost, moments, restrict) = (pipe("sample_macro"), pipe("fill_ghost"), pipe("child_moments"), pipe("restrict_down"));
-        // the parent cells the ghosts are interpolated from, each once
-        let mut slot: HashMap<usize, u32> = HashMap::new();
-        let mut plist: Vec<u32> = vec![];
-        let mut gdata: Vec<u32> = Vec::with_capacity(child.ghosts.len() * 17);
+        let plist: Vec<u32> = child.near.iter().map(|&c| c as u32).collect();
+        let mut gdata: Vec<u32> = Vec::with_capacity(child.ghosts.len() * 12);
         for g in &child.ghosts {
             gdata.push(g.cell as u32);
-            for &(c, w) in &g.from {
-                let s = *slot.entry(c).or_insert_with(|| {
-                    plist.push(c as u32);
-                    plist.len() as u32 - 1
-                });
-                gdata.push(s);
-                gdata.push(w.to_bits());
-            }
+            gdata.extend(g.t.map(|t| (t as f32).to_bits()));
+            gdata.extend(g.from);
         }
-        let cover: Vec<u32> = child.covered.iter().flat_map(|c| std::iter::once(c.cell as u32).chain(c.children.iter().map(|&k| k as u32))).collect();
+        let cover: Vec<u32> = child.covered.iter().flat_map(|c| std::iter::once(c.cell as u32 | u32::from(c.edge) << 31).chain(c.children.iter().map(|&k| k as u32))).collect();
         let (pd, cd) = (ps.grid.dims(), cs.grid.dims());
         let (pr, cr) = (ps.relax, cs.relax);
         let rp = RefineParams {
@@ -195,21 +208,24 @@ impl GpuRefined {
             inc: pr.inc as u32,
             ples: pr.les as u32,
             cles: cr.les as u32,
-            pad0: 0,
-            pad1: 0,
+            psides: sides(ps),
+            csides: sides(cs),
         };
         let double = ps.precision() == crate::case::Precision::Double;
         let w = if double { 8 } else { 4 };
-        let rp = crate::gpu::uniform_bytes(&rp, &[pr.tau0, pr.cs2, cr.tau0, cr.cs2], double);
+        // (of a level with a turbulence model the kernel finds them itself, from the eddy viscosity)
+        let ([podd, peven], [codd, ceven]) = (shares(pr.tau0, &pr), shares(cr.tau0, &cr));
+        let rp = crate::gpu::uniform_bytes(&rp, &[pr.tau0, pr.cs2, cr.tau0, cr.cs2, podd, peven, codd, ceven], double);
         let uni = |label: &str, bytes: &[u8]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage: wgpu::BufferUsages::UNIFORM });
         let rp_buf = uni("refine params", &rp);
         let t_buf = [0.0f32, 0.5, 1.0].map(|t| uni("ghost time", bytemuck::cast_slice(&[t, 0.0, 0.0, 0.0])));
         let none = wgpu::BufferUsages::empty();
         let plist_buf = storage(device, "sampled parent cells", bytemuck::cast_slice(&plist), none);
-        let mac = [0, 1].map(|_| storage(device, "parent macro", &vec![0u8; plist.len().max(1) * 10 * w], none));
+        let mac = [0, 1].map(|_| storage(device, "parent macro", &vec![0u8; (plist.len() + 1) * 16 * w], none));
         let ghosts_buf = storage(device, "ghosts", bytemuck::cast_slice(&gdata), none);
         let cmom = storage(device, "child moments", &vec![0u8; cs.grid.n() * 4 * w], none);
         let cover_buf = storage(device, "covered", bytemuck::cast_slice(&cover), none);
+        let motions = storage(device, "moving sides", bytemuck::cast_slice(&[motions(ps), motions(cs)].concat()), none);
         // what acts on the parent's fluid and on the child's
         let acts_p: Vec<_> = pg.zones.iter().flat_map(|z| z.tables(12)).collect();
         let acts_c: Vec<_> = cg.zones.iter().flat_map(|z| z.tables(14)).collect();
@@ -217,14 +233,16 @@ impl GpuRefined {
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &p.get_bind_group_layout(0), entries: &[e, acts].concat() })
         };
         let bg_sample = [0usize, 1].map(|pc| {
-            [0usize, 1].map(|t| bg("sample", &sample, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(5, &plist_buf), entry(6, &mac[t])], &acts_p))
+            [0usize, 1].map(|t| bg("sample", &sample, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(5, &plist_buf), entry(6, &mac[t]), entry(16, &motions), entry(17, &pg.clock)], &acts_p))
         });
         let bg_ghost = [0usize, 1].map(|cc| {
-            [0usize, 1, 2].map(|t| bg("ghost", &ghost, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(6, &mac[0]), entry(7, &mac[1]), entry(8, &ghosts_buf), entry(11, &t_buf[t])], &acts_c))
+            [0usize, 1, 2].map(|t| bg("ghost", &ghost, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(6, &mac[0]), entry(7, &mac[1]), entry(8, &ghosts_buf), entry(11, &t_buf[t]), entry(16, &motions)], &acts_c))
         });
         let bg_moments = [0usize, 1].map(|cc| bg("moments", &moments, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(4, &cg.flags_buf), entry(9, &cmom)], &acts_c));
-        let bg_restrict = [0usize, 1]
-            .map(|pc| bg("restrict", &restrict, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(4, &cg.flags_buf), entry(9, &cmom), entry(10, &cover_buf)], &acts_p));
+        let bg_restrict = [0usize, 1].map(|pc| {
+            let of_both = [entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(4, &cg.flags_buf), entry(9, &cmom), entry(10, &cover_buf), entry(16, &motions), entry(18, &cg.clock)];
+            bg("restrict", &restrict, &of_both, &acts_p)
+        });
         Link {
             sample,
             ghost,
@@ -278,6 +296,7 @@ impl GpuRefined {
             self.ready.push_back(r);
         }
         let nl = self.levels.len();
+        let ramps = self.levels[nl - 1].ramps(k << (nl - 1));
         // about 200 finest steps per command buffer
         let per = (200usize >> (nl - 1)).max(1);
         let device = self.levels[0].device.clone();
@@ -336,7 +355,7 @@ impl GpuRefined {
                 rx
             };
             let force = map(&self.levels[nl - 1].staging[slot]);
-            self.levels[nl - 1].map_surface(slot);
+            self.levels[nl - 1].map_surface(slot, ramps);
             self.levels.iter_mut().filter_map(|g| g.zones.as_mut()).for_each(|z| z.map(slot));
             let res = residual.then(|| map(&self.levels[0].staging[slot]));
             let picks = picks
@@ -450,7 +469,10 @@ impl GpuRefined {
         assert!(self.pending.is_empty() && self.ready.is_empty(), "rebuild with chunks in flight");
         self.links.clear();
         self.levels.clear();
+        let since_res = self.since_res;
         *self = Self::on(self.ctx.clone(), cpu)?;
+        // the next residual comes when it would have come on the old grids, as on the CPU
+        self.since_res = since_res;
         Ok(())
     }
 }

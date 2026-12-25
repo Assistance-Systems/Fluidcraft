@@ -8,8 +8,9 @@
 //! gone ([`record_throughput`]), so the second estimate is much better than the first.
 
 use crate::case::{converged_default, step_limit, Basis, Case, Logic, MeshKind, PolySource, Precision, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
+use crate::geometry::Grid;
 use crate::solver::Collision;
-use crate::tunnel::{cells_in, lattice_speed, layout, memory_of, most_across, InitMode, TunnelOpts};
+use crate::tunnel::{grids_of, lattice_speed, level_cells, memory_of, most_across, InitMode, TunnelOpts};
 use fluidcraft_case::regime::{self, Passage};
 use fluidcraft_case::setup::{Continuum, MeshLevel};
 use fluidcraft_case::{Input, Resolved, Source};
@@ -690,7 +691,11 @@ impl GpuFit {
 pub struct Estimate {
     pub level: Option<Level>,
     pub cells_across: usize,
+    /// The cells along each axis, on the coarsest level.
     pub dims: [usize; 3],
+    /// Levels of cells inside each other: 1 without refinement.
+    pub levels: usize,
+    /// The cells of all levels.
     pub cells: usize,
     /// Solver memory, bytes.
     pub memory: u64,
@@ -700,7 +705,7 @@ pub struct Estimate {
     pub mlups: f64,
     /// The throughput was measured by an earlier run on this computer.
     pub measured: bool,
-    /// Steps of one flow-through.
+    /// Steps of one flow-through, on the coarsest level: each finer one takes twice as many.
     pub steps_per_pass: usize,
     /// Steps to the step limit of the stopping criteria (`None`: runs until stopped).
     pub steps: Option<usize>,
@@ -746,8 +751,10 @@ pub fn estimate(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCriterion
 
 /// [`estimate`] with the GPU given (`None`: the case asks for the CPU), for tests.
 pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCriterion>, size: [f64; 3], gpu: Option<Result<GpuInfo, String>>) -> Estimate {
-    let (dims, dx) = layout(size, o.cells, o.domain.as_ref());
-    let cells = cells_in(dims);
+    let grids = grids_of(size, o);
+    let (dims, dx) = (grids[0].dims(), grids[0].dx);
+    // (a finer level is worked through more often)
+    let (cells, updates) = level_cells(&grids);
     let memory = memory_of(cells, o);
     let q: u64 = match o.collision {
         Collision::Trt => 19,
@@ -760,10 +767,11 @@ pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCrit
         None => GpuFit::NotAsked,
         Some(Err(e)) => GpuFit::NoGpu { reason: e.clone() },
         Some(Ok(g)) => {
-            let need_of = |cells: usize| (cells as u64).saturating_mul(4 * q);
-            let need = need_of(cells);
+            // each level has memory of its own on the card
+            let need_of = |grids: &[Grid]| grids.iter().map(|g| g.n() as u64).max().unwrap_or(0).saturating_mul(4 * q);
+            let need = need_of(&grids);
             if need > g.max_buffer {
-                let max_cells = most_across(o.cells, |n| need_of(cells_in(layout(size, n, o.domain.as_ref()).0)) <= g.max_buffer).max(4);
+                let max_cells = most_across(o.cells, |n| need_of(&grids_of(size, &TunnelOpts { cells: n, ..o.clone() })) <= g.max_buffer).max(4);
                 GpuFit::TooBig { name: g.name.clone(), need_mb: need >> 20, allow_mb: g.max_buffer >> 20, max_cells }
             } else {
                 GpuFit::Fits { name: g.name.clone() }
@@ -786,13 +794,12 @@ pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCrit
     let steps_per_pass = (pass / dt).ceil() as usize;
     let steps = step_limit(stopping, dt, pass);
     let rate = mlups * 1e6;
-    let seconds_per_pass = cells as f64 * steps_per_pass as f64 / rate;
-    let mut seconds = steps.map(|n| cells as f64 * n as f64 / rate);
+    let seconds_per_pass = updates as f64 * steps_per_pass as f64 / rate;
+    let mut seconds = steps.map(|n| updates as f64 * n as f64 / rate);
     if let (Some(s), Some(p)) = (seconds.as_mut(), o.precursor().filter(|_| o.init.mode == InitMode::Precursor)) {
-        let (pd, _) = layout(size, p.cells, p.domain.as_ref());
-        let pc = cells_in(pd) as f64;
+        let before = grids_of(size, &p);
         let (pm, _) = throughput(gpu_used, p.collision);
-        *s += pc * (pd[0] as f64 / u_lat) * p.flow_throughs / (pm * 1e6);
+        *s += level_cells(&before).1 as f64 * (before[0].nx as f64 / u_lat) * p.flow_throughs / (pm * 1e6);
     }
     let l = size[1].max(size[2]);
     let reynolds = o.speed * l / o.nu;
@@ -801,6 +808,7 @@ pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCrit
         level: Level::of(o.cells, flow_throughs_of(stopping)),
         cells_across: o.cells,
         dims,
+        levels: grids.len(),
         cells,
         memory,
         gpu: fit,
@@ -847,6 +855,27 @@ mod tests {
         let r = s.seconds.unwrap() / d.seconds.unwrap();
         assert!(r > 15.0 && r < 35.0, "{r}");
         assert!(d.under_resolved, "the default sphere at 10 m/s is under-resolved");
+    }
+
+    /// Finer boxes round the part cost what their cells do, and not what the whole tunnel on the finest of them would.
+    #[test]
+    fn finer_boxes_cost_what_their_cells_do() {
+        let size = [1.0; 3];
+        let one = TunnelOpts { cells: 32, ..Default::default() };
+        let refinement = crate::tunnel::RefineOpts { mode: crate::tunnel::RefineMode::Fixed, levels: 2, ..Default::default() };
+        let boxes = TunnelOpts { refinement, ..one.clone() };
+        let g = GpuInfo { name: "test".into(), max_buffer: 128 << 20, software: false, integrated: false, f64: true };
+        let [a, b] = [&one, &boxes].map(|o| estimate_with(o, &stops(3.0), size, Some(Ok(g.clone()))));
+        assert_eq!((a.levels, b.levels), (1, 3));
+        let grids = crate::tunnel::level_grids(size, &boxes).unwrap();
+        let (cells, updates) = level_cells(&grids);
+        assert_eq!((b.cells, b.dims), (cells, grids[0].dims()));
+        assert!(b.cells < a.cells / 3 && b.memory < a.memory / 3, "{} of {}", b.cells, a.cells);
+        // the steps are those of the largest cells: in one of them the wind goes as many cells ahead on both grids
+        assert_eq!(b.steps.unwrap() * a.dims[0], a.steps.unwrap() * b.dims[0]);
+        assert!((b.seconds.unwrap() - updates as f64 * b.steps.unwrap() as f64 / (b.mlups * 1e6)).abs() < 1e-6);
+        // the card takes one level at a time
+        assert!(!a.gpu.on_gpu() && b.gpu.on_gpu());
     }
 
     #[test]

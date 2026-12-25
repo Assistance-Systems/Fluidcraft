@@ -5,7 +5,7 @@
 use fluidcraft::geometry::{TriMesh, V3};
 use fluidcraft::lbm;
 use fluidcraft::solver::{Collision, Face};
-use fluidcraft::tunnel::{RefineMode, RefineOpts, TunnelCase, TunnelFaces, TunnelOpts, U_LAT};
+use fluidcraft::tunnel::{Planes, RefineMode, RefineOpts, TunnelCase, TunnelFaces, TunnelOpts, U_LAT};
 use fluidcraft_case::setup::{Domain, DomainUnit, FluidSide, ZoneShape};
 use fluidcraft_case::vegetation::Vegetation;
 use fluidcraft_case::zones::{advance_speed, ActuatorDisk, DiskMode, Distribution, Fan, FanPoint, Inflow, OpenWaterPoint, PhysicsZone, Porous, Rotation, ZoneModel};
@@ -226,6 +226,36 @@ fn a_saved_run_goes_on_as_if_it_had_not_stopped() {
         engine.end_step().unwrap();
     }
     assert_eq!(lbm::state_bytes(&mut engine.case), lbm::state_bytes(&mut whole));
+}
+
+/// How many steps a run takes in one go follows the speed of the computer. Its flow and what its zones do come out the same,
+/// here with two chunks under way at a time, as on a graphics card, and one after the other.
+#[test]
+fn the_steps_may_be_cut_up_in_any_way() {
+    for refined in [false, true] {
+        let new = || {
+            let (mesh, o) = mixed(refined);
+            let mut c = TunnelCase::new(mesh, &o, false).unwrap();
+            c.total_steps = 250;
+            c
+        };
+        let end = |c: &mut TunnelCase| (c.zones().figures(), lbm::state_bytes(c), c.sim.levels().zone_loads());
+        let mut whole = new();
+        assert!(whole.longest_chunk() < 60, "{}: too few looks at the zones", whole.longest_chunk());
+        whole.advance(250);
+        let whole = end(&mut whole);
+        for chunks in [&[usize::MAX][..], &[1], &[5, 2, 7], &[11, 60, 13]] {
+            let mut c = new();
+            let mut next = chunks.iter().cycle();
+            while !c.done() || c.in_flight() > 0 {
+                while c.in_flight() < 2 && c.submit(*next.next().unwrap(), Planes::default()) > 0 {}
+                c.collect(1).unwrap();
+            }
+            let cut = end(&mut c);
+            assert_eq!(cut.0, whole.0, "{chunks:?}, refined: {refined}");
+            assert!(cut.1 == whole.1 && cut.2 == whole.2, "{chunks:?}, refined: {refined}: the flow is another");
+        }
+    }
 }
 
 /// What cannot be in the tunnel is said before the run, and what the lattice slows down for is the fastest flow in it.

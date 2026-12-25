@@ -67,7 +67,9 @@ round.
 ### Fans and propellers follow the flow
 
 The push of a fan, and that of a propeller on its open-water curve, depend on the flow through them. The run
-finds them again each time the flow has moved half of the disk's radius on.
+looks at that flow each time it has moved half of the smallest disk's radius on, always at the same steps, and what
+it finds holds from the next look on. The figures at the end of a run are means of the same looks. So a run gives
+the same numbers every time, however busy the computer is and however many steps it takes in one go.
 
 * **Fan.** Where its curve falls, Δp = a − b Q, the part with b goes into the step as a resistance. It answers
   the flow at once, so a steep curve does not make the flow swing.
@@ -161,8 +163,8 @@ collision:
 |---|---|---|
 | Filter across a duct, pressure drop | the medium's own law | 0.05 %; 0.3 % with the cumulant collision, whose fluid is a little compressible |
 | Hedge, force | the drag of its leaves at the speed among them | below 2 % |
-| Propeller with a given thrust, speed at the disk | momentum theory | −2.4 % with 4 cells along the radius |
-| Propeller on its curve, thrust | the curve and momentum theory | +3.7 % with the speed at the disk, −1.4 % upstream |
+| Propeller with a given thrust, speed at the disk | momentum theory | −1.8 % with 4 cells along the radius |
+| Propeller on its curve, thrust | the curve and momentum theory | +2.9 % with the speed at the disk, −1.7 % upstream |
 | Fan on a falling, a rising and a very steep curve | the curve | below 0.5 % |
 
 **In both solvers** (`api/tests/zones_in_both_solvers.rs`). The same round crown and the same fan in a channel, on
@@ -171,10 +173,10 @@ cells get smaller:
 
 | Apart | Crown six cells across, fan eight | Cells half as large |
 |---|---|---|
-| Force on the crown | 0.4 % | 0.4 % |
-| The wind behind the crown, of the stream | up to 5.7 % | up to 2.0 % |
-| The air through the fan | 2.6 % | 0.2 % |
-| The fan's pressure rise | 5.3 % | 0.3 % |
+| Force on the crown | 0.7 % | 0.2 % |
+| The wind behind the crown, of the stream | up to 5.7 % | up to 2.3 % |
+| The air through the fan | 2.7 % | 0.1 % |
+| The fan's pressure rise | 5.5 % | 0.2 % |
 
 **On the graphics card.** A tree, a slanted filter and a propeller disk through one another, on one, two and
 three grids, with every collision: the flow is the processor's within 0.0001 % of the stream in single

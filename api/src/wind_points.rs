@@ -12,6 +12,7 @@
 use crate::fields::Snapshots;
 use fluidcraft::mean_wind::{MeanWind, WindMean};
 use fluidcraft_case::field::FieldSource;
+use fluidcraft_case::scene::FieldRef;
 use fluidcraft_post::geom::norm;
 use fluidcraft_post::interp::Sampler;
 use rayon::prelude::*;
@@ -32,6 +33,8 @@ pub fn latest_end(steps: usize) -> usize {
 pub(crate) struct FvWind {
     mean: MeanWind,
     steady: bool,
+    /// Whether the turbulence model of the run has the energy of the gusts.
+    energy: bool,
     /// Steps from one look at the flow to the next.
     every: usize,
     /// The step and the time of the latest look.
@@ -41,13 +44,15 @@ pub(crate) struct FvWind {
 }
 
 impl FvWind {
-    /// From step `step` at time `time` on, in a run that ends at step `total` when that is known.
-    pub fn new(points: Arc<Vec<[f64; 3]>>, steady: bool, total: Option<usize>, step: usize, time: f64) -> FvWind {
+    /// From step `step` at time `time` on, in a run that ends at step `total` when that is known. `energy` says whether it
+    /// has the energy of its turbulence ([`has_energy`]).
+    pub fn new(points: Arc<Vec<[f64; 3]>>, steady: bool, energy: bool, total: Option<usize>, step: usize, time: f64) -> FvWind {
         let steps = total.unwrap_or(0).saturating_sub(step);
         // a look costs a small part of a step: 500 in the half of a run in time that counts, 50 in that of a steady one
         let every = if steady { (steps / 100).max(5) } else { (steps / 1000).max(1) };
         let mean = if steady { MeanWind::of_velocity(points) } else { MeanWind::new(points) };
-        FvWind { mean, steady, every, seen: (step, time), ended: None }
+        let mean = if energy { mean.with_energy() } else { mean };
+        FvWind { mean, steady, energy, every, seen: (step, time), ended: None }
     }
 
     /// Look at the flow after step `step` when it is time to, or at the end of a stretch (`end`).
@@ -58,14 +63,18 @@ impl FvWind {
         }
         let weight = if self.steady { steps as f64 } else { time - self.seen.1 };
         self.seen = (step, time);
-        let set = snaps.velocity(src, time, step as u64);
-        let Ok(at) = Sampler::<3>::vector(&set, &set, VELOCITY) else { return };
-        let wind: Vec<[f64; 3]> = self.mean.points().par_iter().map(|p| at.at(*p).unwrap_or([f64::NAN; 3])).collect();
-        if self.steady {
-            self.mean.add(weight, wind.into_iter().flatten());
-        } else {
-            self.mean.add(weight, wind.into_iter().map(norm));
-        }
+        let set = snaps.wind(src, time, step as u64);
+        let Ok(velocity) = Sampler::<3>::vector(&set, &set, VELOCITY) else { return };
+        let Ok(energy) = self.energy.then(|| Sampler::<1>::scalar(&set, &set, &FieldRef::new(ENERGY))).transpose() else { return };
+        let each = if self.steady { 3 } else { 1 };
+        let at = |p: &[f64; 3]| {
+            let u = velocity.at(*p).unwrap_or([f64::NAN; 3]);
+            let k = energy.as_ref().map(|k| k.at(*p).map_or(f64::NAN, |[k]| k));
+            let u = if self.steady { u } else { [norm(u), 0.0, 0.0] };
+            u.into_iter().take(each).chain(k)
+        };
+        let numbers: Vec<f64> = self.mean.points().par_iter().flat_map_iter(at).collect();
+        self.mean.add(weight, numbers.into_iter());
     }
 
     /// Why the criteria ended the run that goes on for the mean.
@@ -107,8 +116,15 @@ impl FvWind {
     }
 }
 
-/// The name every solver gives its velocity.
+/// The names every solver gives its velocity, and the energy of its turbulence when a model has it.
 pub(crate) const VELOCITY: &str = "Velocity";
+pub(crate) const ENERGY: &str = "Turbulent kinetic energy";
+
+/// Whether a run has the energy of its turbulence everywhere: the k-ε and k-ω models and those that grew out of them do,
+/// Spalart-Allmaras does not.
+pub(crate) fn has_energy(src: &dyn FieldSource) -> bool {
+    (0..src.zones().len()).all(|z| src.names(z).iter().any(|f| f.name == ENERGY))
+}
 
 #[cfg(test)]
 mod tests {
@@ -116,7 +132,7 @@ mod tests {
 
     /// A steady run whose one point has the velocity `at(step)`, looked at every fifth step from the first on.
     fn run(at: impl Fn(usize) -> [f64; 3], ends: usize) -> (usize, String, WindMean) {
-        let mut w = FvWind::new(Arc::new(vec![[0.0; 3]]), true, Some(500), 0, 0.0);
+        let mut w = FvWind::new(Arc::new(vec![[0.0; 3]]), true, false, Some(500), 0, 0.0);
         assert_eq!((w.every, w.end(Some(500)), w.end(None)), (5, Some(750), None));
         for step in 1.. {
             if step % w.every == 0 {
@@ -164,7 +180,7 @@ mod tests {
     /// A run in time ends where its criteria end it.
     #[test]
     fn a_run_in_time_ends_as_it_would() {
-        let mut w = FvWind::new(Arc::new(vec![[0.0; 3]]), false, Some(4000), 0, 0.0);
+        let mut w = FvWind::new(Arc::new(vec![[0.0; 3]]), false, false, Some(4000), 0, 0.0);
         assert_eq!((w.every, w.end(Some(4000)), w.over(1000, "x".into())), (4, Some(4000), Some("x".into())));
         assert!(w.ended().is_none());
     }

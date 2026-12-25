@@ -130,6 +130,7 @@ pub mod vegetation;
 pub mod ventilation;
 pub mod profile;
 pub mod given;
+pub mod gusts;
 pub mod wind;
 pub mod wind_comfort;
 pub mod zones;

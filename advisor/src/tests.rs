@@ -2738,7 +2738,7 @@ fn a_temperature_is_judged_by_how_far_it_has_gone() {
 fn buildings() -> Facts {
     let study = WindStudyFacts { tall: 20.0, room: [100.0, 300.0, 100.0, 100.0], blockage: 0.02, height: 1.75, cell: Some(0.6), draft: false };
     let mut f = fv(Turbulence::KOmegaSst, 5.0);
-    f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, study: Some(study) });
+    f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study: Some(study) });
     // a town 300 m long, with less than two of its lengths in front
     f.domain = Some(DomainFacts { region: "Town".into(), x_min: 0.33, x_max: 1.0, y_min: 0.33, y_max: 0.33, z_min: 0.0, z_max: 0.33, body: 300.0, cross_section: 50.0 });
     f
@@ -2772,14 +2772,18 @@ fn the_wind_round_buildings_gets_room_and_cells_by_their_height() {
     assert!(i.severity == Severity::Warning && i.message.contains("first cell"), "{i:?}");
     assert_eq!(i.fix.unwrap().params["cell_size"], 0.84);
     assert!(found(&{ let mut f = buildings(); study(&mut f).cell = None; f }).is_empty());
-    // a lattice, which has no cells to say it of
-    let i = one(&|f| (f.solver, study(f).cell) = (SolverKind::Lbm, Some(3.0)), "bp.wind_comfort.lattice");
-    assert_eq!(i.fix.unwrap().params["solver"], "finite_volume");
+    // a lattice in a wind without gusts and in one that has them, with cells that see people and with larger ones
+    let i = one(&|f| f.solver = SolverKind::Lbm, "bp.wind_comfort.lattice");
+    assert_eq!(i.fix.unwrap().params["solver"], "lattice");
+    let lattice = |f: &mut Facts| (f.solver, f.wind.as_mut().unwrap().gusts) = (SolverKind::Lbm, true);
+    assert!(found(&{ let mut f = buildings(); lattice(&mut f); f }).is_empty());
+    let i = one(&|f| { lattice(f); study(f).cell = Some(1.2) }, "bp.wind_comfort.cells");
+    assert_eq!((i.severity, i.fix.unwrap().params), (Severity::Info, serde_json::json!({"solver": "lattice", "cell_size": 0.84})));
     // an even start, also without a study; not where the run is in time
     let even = |f: &mut Facts| f.wind.as_mut().unwrap().starts_from_it = false;
     assert_eq!(one(&even, "bp.convergence.wind_start").fix.unwrap().params["initial"]["type"], "from_inlets");
     let mut f = fv(Turbulence::KOmegaSst, 5.0);
-    f.wind = Some(WindFacts { region: "Tunnel".into(), starts_from_it: false, study: None });
+    f.wind = Some(WindFacts { region: "Tunnel".into(), starts_from_it: false, gusts: false, study: None });
     assert_eq!(found(&f).len(), 1);
     f.physics.as_mut().unwrap().time = Time::Transient;
     assert!(found(&f).is_empty());

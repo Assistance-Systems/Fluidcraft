@@ -61,7 +61,7 @@ fn advance(c: &mut TunnelCase, k: usize) -> Sample {
     let scale = rho * c.dx * c.dx * (c.dx / c.dt).powi(2);
     let (mut f, mut t, mut n) = ([0f64; 3], [0f64; 3], 0);
     while n < k {
-        let ch = c.run_chunk((k - n).min(c.longest_chunk()));
+        let ch = c.run_chunk(k - n);
         for a in 0..3 {
             f[a] += ch.force[a];
             t[a] += ch.torque[a];
@@ -85,7 +85,7 @@ fn write_state(case: &TunnelCase, w: &mut Writer) {
     w.bytes("populations", &b);
     // how hard its fans and propellers push, which follows the flow with a delay
     if !case.zones().is_empty() {
-        w.f64s("zone_loads", &case.zones().state());
+        w.f64s("zone_loads", &case.zones().state(case.step));
     }
 }
 

@@ -545,9 +545,16 @@ pub fn edit_for(s: &Setup, node: &SetupNode, key: &str, new: Value) -> Option<(&
                     None if new.as_bool()? => w,
                     None => Value::Null,
                     Some(k) => {
-                        bd.wind?;
-                        w.get(k)?;
-                        w[k] = new;
+                        let gusts = bd.wind?.gusts;
+                        match k.strip_prefix("gusts.") {
+                            Some(k @ ("intensity" | "length")) if gusts.is_some() => w["gusts"][k] = new,
+                            Some(_) => return None,
+                            None if k == "gusts" => w[k] = if new.as_bool()? { json!({}) } else { Value::Null },
+                            None => {
+                                w.get(k)?;
+                                w[k] = new;
+                            }
+                        }
                         w
                     }
                 };
@@ -2230,8 +2237,8 @@ impl Panel<'_> {
             crate::app::field(ui, "   Reynolds number used");
             ui.label(format!("{:.0}", (o.speed * l / o.nu).min(o.precursor_re_cap(fluidcraft::tunnel::lattice_speed(&o, size)))));
             ui.end_row();
-            let (d_pre, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref());
-            let (d_full, _) = fluidcraft::tunnel::layout(size, o.cells, o.domain.as_ref());
+            let (d_pre, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref(), o.faces.as_ref());
+            let (d_full, _) = fluidcraft::tunnel::layout(size, o.cells, o.domain.as_ref(), o.faces.as_ref());
             let work = |d: [usize; 3], ft: f64| fluidcraft::tunnel::cells_in(d) as f64 * ft * d[0] as f64;
             let mut share = work(d_pre, p.flow_throughs) / work(d_full, o.flow_throughs);
             if p.collision == fluidcraft::solver::Collision::Cumulant && o.collision == fluidcraft::solver::Collision::Trt {
@@ -2907,6 +2914,15 @@ impl Panel<'_> {
                     me.num(ui, "wind.reference_height", "Wind given at height", w.reference_height, "m", Dim::LENGTH);
                     me.num(ui, "wind.roughness_length", "Roughness length (sea 0.0002)", w.roughness_length, "m", Dim::LENGTH);
                     me.wind_from(ui, region, b);
+                    // for the solver that follows them; the finite volumes have them in their turbulence model
+                    if w.gusts.is_some() || lattice_region(me.c, region) {
+                        me.check(ui, "wind.gusts", "Gusts come in with the wind", w.gusts.is_some(), None);
+                    }
+                    if let Some(g) = w.gusts {
+                        let land = fluidcraft_case::gusts::Gusts::default().of(&w, 1.0);
+                        me.auto_num(ui, "wind.gusts.intensity", "How much it swings", g.intensity, land.along, "%", Dim::NONE);
+                        me.auto_num(ui, "wind.gusts.length", "Length of the gusts", g.length, land.length, "m", Dim::LENGTH);
+                    }
                 }
             }
             me.boundary_heat(ui, region, b);
@@ -4079,7 +4095,10 @@ mod tests {
                 match t {
                     "calm_sea" => v.extend([("kind.level", json!(0.2)), ("kind.pressure", json!(10.0))]),
                     "outlet" => v.push(("kind.pressure", json!(5.0))),
-                    "inlet" if bd.wind.is_some() => v.extend([("kind.speed", json!(2.0)), ("wind.roughness_length", json!(0.03)), ("wind", json!(false))]),
+                    "inlet" if bd.wind.is_some() => {
+                        v.extend([("kind.speed", json!(2.0)), ("wind.roughness_length", json!(0.03)), ("wind.gusts", json!(true)), ("wind.gusts.intensity", json!(0.2))]);
+                        v.extend([("wind.gusts.length", json!(60.0)), ("wind.gusts.length", Value::Null), ("wind.gusts", json!(false)), ("wind", json!(false))]);
+                    }
                     "inlet" => v.extend([("kind.speed", json!(2.0)), ("wind", json!(true))]),
                     "wall" => v.extend([("contact_angle", json!(1.0)), ("solar.transmissivity", json!(0.7)), ("solar.absorptivity", json!(0.1)), ("solar.black", Value::Null), ("type", json!("slip_wall"))]),
                     "slip_wall" => v.extend([("contact_angle", json!(1.0)), ("type", json!("wall"))]),

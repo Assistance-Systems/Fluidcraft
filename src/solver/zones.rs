@@ -114,8 +114,8 @@ impl Act {
 
 /// What a zone does to the fluid in it, in the lattice units of the coarsest grid.
 pub enum Action {
-    /// A law that may differ from point to point (m).
-    Law(Box<dyn Fn(V3) -> Act + Send + Sync>),
+    /// A law that may differ from point to point (m) and with the size of the cells (m).
+    Law(Box<dyn Fn(V3, f64) -> Act + Send + Sync>),
     /// A disk that pushes along its axis and turns the flow about it.
     Disk(Disk),
     /// Nothing: the flow in the zone is measured, for a cylinder further than `hub` (m) from its axis.
@@ -649,7 +649,7 @@ impl ForceZone {
         let look = |cut: &mut Cut, weight: f64, p: V3| match &self.action {
             Action::Law(f) => {
                 cut.share += weight;
-                cut.act.add(weight, &f(p));
+                cut.act.add(weight, &f(p, g.dx));
             }
             Action::Measure { hub } => {
                 if *hub <= 0.0 || from_axis(p).1 >= *hub {
@@ -757,7 +757,7 @@ mod tests {
     }
 
     fn holds(a: Act) -> Action {
-        Action::Law(Box::new(move |_| a))
+        Action::Law(Box::new(move |_, _| a))
     }
 
     #[test]

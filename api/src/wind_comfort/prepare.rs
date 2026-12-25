@@ -21,8 +21,8 @@ pub enum StudySolver {
     /// The steady flow with a turbulence model on a mesh with fine cells where people walk.
     #[default]
     FiniteVolume,
-    /// The lattice Boltzmann method on the graphics card: a quick estimate, in which the ground takes no speed off the
-    /// wind.
+    /// The lattice Boltzmann method on the graphics card: the flow in time, with the gusts that a wind over that land
+    /// carries with it.
     Lattice,
 }
 
@@ -38,7 +38,8 @@ pub struct Prepare {
     /// `draft` (a first look), `standard` or `final`. Default: the case's fidelity.
     pub level: Option<Level>,
     /// The size of the cells people walk among, m. Default: 0.6 m at Standard, so that the height the wind is judged at
-    /// is in the third cell, twice that at Draft and half at Final; larger where the buildings cover much ground.
+    /// is in the third cell, twice that at Draft and half at Final; larger where the buildings cover much ground, and on a
+    /// lattice where a graphics card has no room for that many.
     pub cell_size: Option<f64>,
     /// `finite_volume` or `lattice`. Default: finite volumes.
     #[serde(default)]
@@ -70,7 +71,18 @@ fn done(s: &Session, site: &Site) -> Vec<String> {
         ),
     ];
     v.push(match s.case.solver.method {
-        SolverMethod::Lbm { .. } => format!("The lattice has cells of {} everywhere. Its ground takes no speed off the wind, so the study is a quick estimate.", m(site.lattice_cell)),
+        SolverMethod::Lbm { .. } => {
+            let gusts = wind.and_then(|w| Some(w.gusts?.of(&w, 1.0)));
+            let swings = gusts.map_or(String::new(), |g| {
+                format!(" Gusts come in with the wind: {} above the ground it swings by {} % of its speed, in gusts {} long.", m(g.height), tidy(100.0 * g.along, 0), m(g.length))
+            });
+            let far = site.lattice_cell * f64::from(1 << site.lattice_boxes);
+            let cells = match site.lattice_boxes {
+                0 => format!("The lattice has cells of {} everywhere.", m(site.lattice_cell)),
+                _ => format!("The lattice has cells of {} where people walk and round the buildings, and of {} far from them.", m(site.lattice_cell), m(far)),
+            };
+            format!("{cells}{swings}")
+        }
         _ => format!(
             "The cells are {} where people walk, {} on the buildings, {} on the land round them and up to {} in the air far from everything.",
             m(site.cell),

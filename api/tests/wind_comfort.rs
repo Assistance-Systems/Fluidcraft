@@ -32,7 +32,7 @@ fn house() -> Session {
     let ground = "Tunnel sides \u{2212}Z";
     run(&mut s, "boundary.type", json!({"region": "Tunnel", "name": ground, "type": "wall"}));
     run(&mut s, "boundary.roughness", json!({"region": "Tunnel", "name": ground, "roughness": {"type": "roughness_length", "length": 0.1}}));
-    run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 16.5, "x_max": 30.5, "y_min": 16.5, "y_max": 16.5, "z_min": 0.0, "z_max": 18.0}}));
+    run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 16.0, "x_max": 30.0, "y_min": 16.0, "y_max": 16.0, "z_min": 0.0, "z_max": 18.0}}));
     run(&mut s, "case.set", json!({"speed": 8.0}));
     s
 }
@@ -143,6 +143,31 @@ fn a_study_runs_every_direction_and_judges_the_ground_by_any_standard() {
     let lawson = run(&mut s, "wind_comfort.results", json!({}));
     assert_eq!((&lawson["height_m"], &nen["height_m"]), (&json!(1.5), &json!(1.75)));
     assert!(lawson["classes"] != nen["classes"] && (whole(&lawson, "classes") - 100.0).abs() < 0.3, "{lawson}");
+    // the City of London's guidelines count gusts beside the mean: no new run for that either
+    let beside = json!({"at": [[8.0, 0.0], [5.0, 5.0]]});
+    run(&mut s, "wind_comfort.set", json!({"standard": "lawson_lddc"}));
+    let gusty = run(&mut s, "wind_comfort.results", beside.clone());
+    let set = run(&mut s, "wind_comfort.set", json!({"gusts": false}));
+    let even = run(&mut s, "wind_comfort.results", beside.clone());
+    assert!(set["settings"]["gusts"] == false && set["note"].is_null() && gusty["note"] != even["note"], "{set}");
+    for i in 0..2 {
+        let (g, e) = (&gusty["at"][i], &even["at"][i]);
+        let passed = |p: &Value| p["speed_passed_5_percent_ms"].as_f64().unwrap();
+        assert!(g["mean_ms"] == e["mean_ms"] && passed(g) >= passed(e), "{g} and {e}");
+        assert!(g["wind_by_direction"].as_array().unwrap().iter().all(|d| d["deviation_share"].as_f64().is_some_and(|s| s >= 0.0)), "{g}");
+    }
+    // measured before the gusts were: they are asked for, and the mean is still there
+    let old = dir.join("out/wind_comfort/from_090.json");
+    let kept = std::fs::read_to_string(&old).unwrap();
+    let mut one: Value = serde_json::from_str(&kept).unwrap();
+    one.as_object_mut().unwrap().remove("swings").unwrap();
+    std::fs::write(&old, one.to_string()).unwrap();
+    assert_eq!(run(&mut s, "wind_comfort.results", beside.clone())["classes"], even["classes"]);
+    run(&mut s, "wind_comfort.set", json!({"gusts": null}));
+    assert!(refused(&mut s, "wind_comfort.results", json!({})).contains("from 90°"));
+    std::fs::write(&old, kept).unwrap();
+    assert_eq!(run(&mut s, "wind_comfort.results", beside), gusty);
+    run(&mut s, "wind_comfort.set", json!({"standard": "lawson"}));
     // the case saved, and opened again somewhere else: still there
     run(&mut s, "case.save", json!({"path": file}));
     let moved = dir.join("moved");
@@ -202,6 +227,11 @@ fn the_finite_volumes_measure_the_wind_too() {
     // along the middle of the lee, where the wind blows back towards the house
     let lee = (5..=10).map(|t| share(f64::from(t), f64::from(t))).sum::<f64>() / 6.0;
     println!("{} of the inlet's wind before the house, {inlet} at the inlet, {lee} behind it", share(-9.5, -9.5));
+    // and how much it swings, by the energy in the turbulence model: before the house as the wind of the inlet does
+    let swings = |x: f64, y: f64| m["swings"][1][map.nearest(x, y).unwrap()].as_f64().unwrap();
+    let of_the_inlet = known.plan.wind.intensity();
+    println!("swings {} before the house, {of_the_inlet} at the inlet, {} behind it", swings(-9.5, -9.5), swings(8.0, 8.0));
+    assert!((swings(-9.5, -9.5) / of_the_inlet - 1.0).abs() < 0.3, "{} and {of_the_inlet}", swings(-9.5, -9.5));
     assert!((share(-9.5, -9.5) / inlet - 1.0).abs() < 0.15, "{} and {inlet}", share(-9.5, -9.5));
     assert!(lee < 0.6 * inlet, "{lee}");
     // the same case from its file has the same direction done
@@ -216,6 +246,12 @@ fn the_finite_volumes_measure_the_wind_too() {
     run(&mut turned, "case.open", json!({"path": dir.join("out/wind_comfort/from_225.fluidcraft.toml")}));
     let r = run(&mut turned, "mesh.status", json!({}));
     assert!(r["in_memory"].is_null(), "{r}");
+    // where gusts count, a turbulence model without their energy cannot tell them
+    let r = run(&mut again, "wind_comfort.set", json!({"standard": "lawson_lddc"}));
+    assert!(r["note"].is_null(), "{r}");
+    run(&mut again, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "spalart_allmaras"}}));
+    let r = run(&mut again, "wind_comfort.plan", json!({}));
+    assert!(r["note"].as_str().is_some_and(|n| n.contains("k-ω SST")), "{r}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -262,9 +298,9 @@ fn a_tunnel_is_made_ready_for_buildings_in_one_step() {
     assert!(refused(&mut s, "wind_comfort.prepare", json!({"roughness_length": 30.0})).contains("30 m"));
     assert_eq!(s.case, was);
 
-    // a lattice, for a quick estimate
+    // a lattice, which follows the gusts of the wind
     let r = run(&mut s, "wind_comfort.prepare", json!({"solver": "lattice"}));
-    assert!(r["ready"] == true && r["did"][3].as_str().is_some_and(|d| d.contains("quick estimate")), "{r}");
+    assert!(r["ready"] == true && r["did"][3].as_str().is_some_and(|d| d.contains("Gusts come in with the wind")), "{r}");
 
     // and back, with cells of your own: the wind reaches the buildings as it came in
     let r = run(&mut s, "wind_comfort.prepare", json!({"cell_size": 1.5}));

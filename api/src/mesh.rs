@@ -1041,7 +1041,7 @@ fn lattice_cells(case: &Case, cells: usize, part_box: Option<PartBox>) -> Option
     match fluidcraft::tunnel::level_grids(size, &o) {
         Ok(g) => Some(fluidcraft::tunnel::level_cells(&g).0),
         Err(_) => {
-            let (d, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref());
+            let (d, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref(), o.faces.as_ref());
             Some(fluidcraft::tunnel::cells_in(d))
         }
     }

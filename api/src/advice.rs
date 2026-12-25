@@ -1479,7 +1479,7 @@ impl Session {
     }
 
     /// An error when the lattice's refinement boxes cannot be laid out around the part, such as
-    /// for a part standing on the floor: the run would refuse to start with the same words.
+    /// for one that reaches to an inlet: the run would refuse to start with the same words.
     fn refinement_issue(&self) -> Option<CaseIssue> {
         let part = self.part.as_ref()?;
         let o = self.case.tunnel_opts();

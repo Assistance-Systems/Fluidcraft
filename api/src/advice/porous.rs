@@ -25,8 +25,8 @@ pub(super) fn base_size(case: &Case, part: Option<[f64; 3]>) -> Option<f64> {
 fn lattice_cell(case: &Case, x: [f64; 3]) -> Option<f64> {
     let g = crate::session::case_part_geometry(case)?;
     let grids = fluidcraft::tunnel::level_grids([0, 1, 2].map(|k| g.hi[k] - g.lo[k]), &case.tunnel_opts()).ok()?;
-    // (their origin is the part's lowest corner)
-    let holds = |b: &&Grid| (0..3).all(|k| (0.0..=(b.dims()[k] - 1) as f64 * b.dx).contains(&(x[k] - g.lo[k] - b.origin[k])));
+    // (their origin is the part's lowest corner, and a cell reaches half its size round its centre: down to the ground)
+    let holds = |b: &&Grid| (0..3).all(|k| (-0.5..=b.dims()[k] as f64 - 0.5).contains(&((x[k] - g.lo[k] - b.origin[k]) / b.dx)));
     grids.iter().rev().find(holds).or(grids.first()).map(|b| b.dx)
 }
 

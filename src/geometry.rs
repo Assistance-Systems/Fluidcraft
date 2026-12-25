@@ -34,6 +34,18 @@ pub fn cross(a: V3, b: V3) -> V3 {
     ]
 }
 
+/// The point a fraction `t` of the way from `a` to `b`.
+#[inline]
+pub(crate) fn along(a: V3, b: V3, t: f64) -> V3 {
+    std::array::from_fn(|i| a[i] + t * (b[i] - a[i]))
+}
+
+/// `a` at length one; `None` for a vector without a length.
+pub(crate) fn unit(a: V3) -> Option<V3> {
+    let l = dot(a, a).sqrt();
+    (l > 0.0 && l.is_finite()).then(|| a.map(|x| x / l))
+}
+
 /// A uniform cartesian grid. Cell `(x, y, z)` has its centre at `origin + (x, y, z) * dx`.
 #[derive(Clone, Copy, Debug)]
 pub struct Grid {
@@ -107,6 +119,10 @@ pub trait Shape: Send + Sync {
     fn hit_surface(&self, _a: V3, _b: V3) -> Option<u32> {
         None
     }
+    /// The unit normal, either way round, of the surface where the segment `a → b` first crosses it (`None`: not known).
+    fn hit_normal(&self, _a: V3, _b: V3) -> Option<V3> {
+        None
+    }
     /// Build acceleration structures for a given grid (optional).
     fn prepare(&self, _grid: &Grid) {}
     /// Indices of all cells whose centre is inside the solid.
@@ -158,6 +174,10 @@ impl Shape for Sphere {
         let t = (-qb - disc.sqrt()) / (2.0 * qa);
         (-1e-12..=1.0 + 1e-12).contains(&t).then_some(t.clamp(0.0, 1.0))
     }
+    fn hit_normal(&self, a: V3, b: V3) -> Option<V3> {
+        let t = self.hit(a, b)?;
+        unit(sub(along(a, b, t), self.c))
+    }
     fn bounds(&self) -> (V3, V3) {
         let r = self.r;
         ([self.c[0] - r, self.c[1] - r, self.c[2] - r], [self.c[0] + r, self.c[1] + r, self.c[2] + r])
@@ -191,6 +211,10 @@ impl Shape for Cylinder {
         }
         let t = (-qb - disc.sqrt()) / (2.0 * qa);
         (-1e-12..=1.0 + 1e-12).contains(&t).then_some(t.clamp(0.0, 1.0))
+    }
+    fn hit_normal(&self, a: V3, b: V3) -> Option<V3> {
+        let p = along(a, b, self.hit(a, b)?);
+        unit([p[0] - self.cx, p[1] - self.cy, 0.0])
     }
     fn bounds(&self) -> (V3, V3) {
         (
@@ -226,6 +250,13 @@ impl Shape for Cuboid {
         }
         (t0 <= t1 && (-1e-12..=1.0 + 1e-12).contains(&t0)).then_some(t0.clamp(0.0, 1.0))
     }
+    fn hit_normal(&self, a: V3, b: V3) -> Option<V3> {
+        let p = along(a, b, self.hit(a, b)?);
+        // of the six planes, the one the point lies on
+        let off = |k: usize| (p[k] - self.lo[k]).abs().min((p[k] - self.hi[k]).abs());
+        let k = (0..3).filter(|&k| a[k] != b[k]).min_by(|&j, &k| off(j).total_cmp(&off(k)))?;
+        Some(std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 }))
+    }
     fn bounds(&self) -> (V3, V3) {
         (self.lo, self.hi)
     }
@@ -248,6 +279,9 @@ impl Shape for HalfSpace {
         }
         let t = (self.d - dot(self.n, a)) / den;
         (-1e-12..=1.0 + 1e-12).contains(&t).then_some(t.clamp(0.0, 1.0))
+    }
+    fn hit_normal(&self, _a: V3, _b: V3) -> Option<V3> {
+        unit(self.n)
     }
     fn bounds(&self) -> (V3, V3) {
         let mut lo = [f64::NEG_INFINITY; 3];
@@ -424,12 +458,40 @@ impl TriMesh {
         (self.lo, self.hi)
     }
 
+    /// Which of its named surfaces each triangle is on; empty when it has none.
+    pub(crate) fn groups(&self) -> &[u32] {
+        &self.tri_group
+    }
+
     fn key(origin: V3, dx: f64, p: V3) -> (i32, i32, i32) {
         (
             ((p[0] - origin[0]) / dx).round() as i32,
             ((p[1] - origin[1]) / dx).round() as i32,
             ((p[2] - origin[2]) / dx).round() as i32,
         )
+    }
+
+    /// The nearest triangle the segment `a → b` crosses; of several at the same distance, the first in the mesh.
+    fn nearest(&self, a: V3, b: V3) -> Option<usize> {
+        let d = sub(b, a);
+        let best = |ids: &mut dyn Iterator<Item = usize>| {
+            let mut m: Option<(f64, usize)> = None;
+            for i in ids {
+                if let Some(t) = seg_tri(a, d, &self.tris[i]) {
+                    if m.is_none_or(|(bt, _)| t < bt) {
+                        m = Some((t, i));
+                    }
+                }
+            }
+            m.map(|(_, i)| i)
+        };
+        match self.buckets.get() {
+            Some(bk) => {
+                let k = TriMesh::key(bk.origin, bk.dx, a);
+                bk.map.get(&k).and_then(|ids| best(&mut ids.iter().map(|&i| i as usize)))
+            }
+            None => best(&mut (0..self.tris.len())),
+        }
     }
 }
 
@@ -642,30 +704,16 @@ impl Shape for TriMesh {
         &self.group_names
     }
 
-    /// The surface of the nearest triangle the segment crosses; of several at the same distance, the first in the mesh.
     fn hit_surface(&self, a: V3, b: V3) -> Option<u32> {
         if self.tri_group.is_empty() {
             return None;
         }
-        let d = sub(b, a);
-        let best = |ids: &mut dyn Iterator<Item = usize>| {
-            let mut m: Option<(f64, usize)> = None;
-            for i in ids {
-                if let Some(t) = seg_tri(a, d, &self.tris[i]) {
-                    if m.is_none_or(|(bt, _)| t < bt) {
-                        m = Some((t, i));
-                    }
-                }
-            }
-            m.map(|(_, i)| self.tri_group[i])
-        };
-        match self.buckets.get() {
-            Some(bk) => {
-                let k = TriMesh::key(bk.origin, bk.dx, a);
-                bk.map.get(&k).and_then(|ids| best(&mut ids.iter().map(|&i| i as usize)))
-            }
-            None => best(&mut (0..self.tris.len())),
-        }
+        self.nearest(a, b).map(|i| self.tri_group[i])
+    }
+
+    fn hit_normal(&self, a: V3, b: V3) -> Option<V3> {
+        let t = &self.tris[self.nearest(a, b)?];
+        unit(cross(sub(t[1], t[0]), sub(t[2], t[0])))
     }
 
     fn prepare(&self, grid: &Grid) {

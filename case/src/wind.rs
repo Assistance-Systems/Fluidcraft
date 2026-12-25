@@ -58,6 +58,10 @@ pub struct WindProfile {
     /// Height of the ground or sea surface, m (None: the bottom of the domain).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<f64>,
+    /// The gusts the wind carries, for the lattice Boltzmann solver, which follows them through the domain (None: a
+    /// steady wind). The finite volumes have them in their turbulence model instead. See [`crate::gusts`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gusts: Option<crate::gusts::Gusts>,
 }
 
 impl Default for WindProfile {
@@ -66,6 +70,7 @@ impl Default for WindProfile {
             reference_height: 10.0,
             roughness_length: WindProfile::OPEN_SEA,
             ground: None,
+            gusts: None,
         }
     }
 }
@@ -138,7 +143,7 @@ impl WindProfile {
         if self.ground.is_some_and(|g| !g.is_finite()) {
             return Some("the ground height must be a number".into());
         }
-        None
+        self.gusts.and_then(|g| g.problem())
     }
 }
 

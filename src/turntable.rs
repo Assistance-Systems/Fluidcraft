@@ -102,9 +102,16 @@ impl Turntable {
             (hi[1] - lo[1]).max(hi[2] - lo[2])
         };
         let stretch = across(degrees) / across(0.0);
+        // (as far as before round the buildings and behind them, which is given in their breadth)
+        let r = &mut c.tunnel.refinement;
+        (r.margin, r.wake) = (r.margin / stretch, r.wake / stretch);
         for m in c.meshes.0.iter_mut() {
             match &mut m.kind {
-                MeshKind::Lattice { cells } => *cells = ((*cells as f64 * stretch).round() as usize).max(1),
+                // (as many as the boxes of finer cells can halve, or theirs would be larger than before)
+                MeshKind::Lattice { cells } => {
+                    let whole = 1 << c.tunnel.refinement.levels_for(*cells);
+                    *cells = ((*cells as f64 * stretch / whole as f64).round() as usize).max(1) * whole;
+                }
                 MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } } => zones.iter_mut().for_each(|z| z.shape = z.shape.turned(degrees)),
                 MeshKind::Polyhedral { .. } => {}
             }
@@ -118,6 +125,7 @@ impl Turntable {
 mod tests {
     use super::*;
     use crate::parts::{Part, PartSource};
+    use crate::tunnel::{level_grids, RefineMode, RefineOpts};
     use fluidcraft_case::scene::{DerivedPart, PartShape};
     use fluidcraft_case::setup::{MeshZone, ZoneShape};
     use fluidcraft_case::vegetation::Vegetation;
@@ -181,11 +189,20 @@ mod tests {
             [0, 1, 2].map(|k| p.iter().map(|v| v[k]).fold(f64::NEG_INFINITY, f64::max) - p.iter().map(|v| v[k]).fold(f64::INFINITY, f64::min))
         };
         c.meshes.0[0].kind = MeshKind::Lattice { cells: 120 };
-        let dx = |c: &Case| crate::tunnel::layout(size(c), c.tunnel_opts().cells, None).1;
+        let dx = |c: &Case| crate::tunnel::layout(size(c), c.tunnel_opts().cells, None, None).1;
         let table = Turntable::new(&c).unwrap();
         for degrees in [30.0, 60.0, 90.0, 135.0] {
             let t = table.at(degrees);
             assert!((dx(&t) / dx(&c) - 1.0).abs() < 0.01, "{degrees}: {} m, {} m before", dx(&t), dx(&c));
+        }
+        // and the smallest of them where there are boxes of finer cells inside each other
+        let mut boxes = c.clone();
+        boxes.tunnel.refinement = RefineOpts { mode: RefineMode::Fixed, levels: 2, wake: 0.0, ..Default::default() };
+        let spacings = |c: &Case| level_grids(size(c), &c.tunnel_opts()).unwrap().iter().map(|g| g.dx).collect::<Vec<_>>();
+        let (table, before) = (Turntable::new(&boxes).unwrap(), spacings(&boxes));
+        for degrees in [30.0, 60.0, 90.0, 135.0] {
+            let now = spacings(&table.at(degrees));
+            assert!(now.len() == 3 && now.iter().zip(&before).all(|(a, b)| (a / b - 1.0).abs() < 0.02), "{degrees}: {now:?} m, {before:?} m before");
         }
         let zone = MeshZone { name: "Square".into(), shape: ZoneShape::Box { min: [0.0; 3], max: [10.0, 10.0, 3.0] }, size: 0.5 };
         let automated = MeshKind::Polyhedral { source: PolySource::Automated { base_size: 0.0, prism_layers: 0, zones: vec![zone.clone()], controls: Default::default() } };

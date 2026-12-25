@@ -88,22 +88,46 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   blew through a case's physics zones as if they were not there. Now plants and porous media hold its flow back,
   and fans and propeller disks push it, with the settings, the curves and the figures at the end of the run that
   the finite volumes have. A hedge or a filter thinner than a cell keeps all of its resistance, zones may lie
-  across grids of different spacing, and a saved run goes on with the push its fans had. A filter takes its
-  pressure drop within 0.001 % in an exact flow and 0.05 % in the tunnel, a fan runs on its curve within 0.5 %, and
-  the graphics card gives the processor's flow (`lbm-zones-media`, `lbm-zones-disks`). The case check says which
-  zones the lattice still leaves out: nets, rotating zones, actuator lines and propeller disks on blade elements.
+  across grids of different spacing, a saved run goes on with the push its fans had, and a run gives the same numbers
+  every time, however busy the computer is. A filter takes its pressure drop within 0.001 % in an exact flow and 0.05 %
+  in the tunnel, a fan runs on its curve within 0.5 %, and the graphics card gives the processor's flow
+  (`lbm-zones-media`, `lbm-zones-disks`). The case check says which zones the lattice still leaves out: nets, rotating
+  zones, actuator lines and propeller disks on blade elements.
   See [Zones in the lattice Boltzmann solver](docs/models/lattice-zones.md).
 - **Wind comfort for people on foot round buildings.** How much of the time does it blow too hard to walk, stand or sit
   there? **New case** > **Wind comfort round buildings** takes a map file or a model of the buildings, the terrain
-  round them and a file from a weather station (seklima.met.no, KNMI, Open-Meteo or any CSV file). FluidCraft gives the tunnel
-  the room, the ground, the wind and the cells that the guidelines of the Architectural Institute of Japan and of COST
-  Action 732 ask for, and runs the wind from every direction, one after the other. **Tools** > **Wind comfort…** draws
-  the ground in the classes of NEN 8100, Lawson or the City of London, marks where the wind is dangerous, and writes a
-  page to hand over, in English or Norwegian. Another weather station or standard needs no new run, and a study goes on
-  where it was stopped. Agents have `wind_comfort.*` and the template `wind_comfort`. Round a tower among low blocks in
-  a wind tunnel the mean wind over 105 places came out as measured, and 8 % over it with finer cells; a single
-  place is often a quarter off (`fv-wind-tower`). See [Wind comfort](docs/models/wind-comfort.md), also for what it
-  leaves out: gusts and hills.
+  round them and a file from a weather station (seklima.met.no, KNMI, Open-Meteo or any CSV file). FluidCraft gives the
+  tunnel the room, the ground, the wind and the cells that the guidelines of the Architectural Institute of Japan and
+  of COST Action 732 ask for, and runs the wind from every direction, one after the other. **Tools** > **Wind
+  comfort…** draws the ground in the classes of NEN 8100, Lawson or the City of London, marks where the wind is
+  dangerous, and writes a page to hand over, in English or Norwegian. The criteria of the City of London count the
+  gusts of a place beside its mean wind, and so does a study that goes by them; with the other two you choose. Another
+  weather station or standard needs no new run, and a study goes on where it was stopped. Agents have `wind_comfort.*`
+  and the template `wind_comfort`. Round a tower among low blocks in a wind tunnel the mean wind over 105 places came
+  out as measured, and 8 % over it with finer cells; a single place is often a quarter off (`fv-wind-tower`). See
+  [Wind comfort](docs/models/wind-comfort.md), also for what it leaves out.
+- **Gusts in the wind of the lattice Boltzmann solver, and ground that holds it back.** Over land the wind swings by a
+  tenth to a third of its speed, and that decides how far the wake of a building reaches. Tick **Gusts come in with the
+  wind** on an inlet with an atmospheric wind (`gusts` of `boundary.wind`), and the wind comes in with the swings and
+  the stress of the land in front of the tunnel, while a ground with a roughness length takes off it what that land
+  does. Over flat land it stays as it came in: the mean within 6 % at every height on cells of 5 and of 2 m, and within
+  7 % from 1.5 m up over a suburb on cells of 0.6 m (`lbm-wind-over-land`). On the processor and on the graphics card, and
+  with your own strength and length of the gusts. A tunnel that is made ready for a study of the wind comfort on a
+  lattice has them. See [A wind with gusts](docs/models/gusts.md).
+- **Finer cells down to the ground in the lattice Boltzmann solver.** With local refinement on, a part that stands on the
+  ground was refused, so a car or a building needed small cells in the whole tunnel. Now the boxes of finer cells stand on
+  the ground, a wall or a mirror of the tunnel with the part, also when they follow the flow, on the processor and on the
+  graphics card. A block on the ground gets the drag it has with small cells everywhere within 0.6 %, with a quarter of the
+  cells. **Room round the part** says how far they reach round it: round a low, wide part, such as a town, less than the
+  half part length that they always had spares many cells high over the roofs. A study of the wind comfort on a lattice has
+  them where people walk. See [Finer cells round the part](docs/models/lattice-refinement.md).
+- **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on
+  a wall was for the finite volumes only, and a lattice run with it was refused. Now the lattice slides a wall and turns
+  one about its own axis, on the processor and on the graphics card, also where finer cells stand on it, and the forces
+  on such a wall are there with the others. A belt shears the fluid as the exact solution says, a cylinder that turns in
+  another has its torque within 0.2 %, and the lid of a cavity at a Reynolds number of 100 stirs it within 0.5 % of its
+  speed of the published table (`lbm-moving-walls`). A wall that goes more than twice as fast as the wind makes the
+  run's steps shorter. Rotating zones still need the finite volumes.
 - **Buildings from a map in the finite-volume solver too.** It refused them, because buildings on a map share walls and
   overlap. The mesher now takes what they fill together. Before, only the lattice solver ran them.
 - **Boxes at a slant.** A physics zone, a zone of finer cells and a derived part can be a **Turned box**: a hedge along
@@ -141,6 +165,13 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A run that has ended by itself reads "iteration 250", not "250 / 500 (50 %)", and has the number of its result folder everywhere in Studio.
 - Text fields, lists and buttons have an edge in light mode, where a field was white on white.
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
+- **The sides of a lattice tunnel lie where the domain has them**, whatever the size of the cells. A wall or an open side
+  lay half a cell inside it, and a mirror half a cell outside it. Forces change a little with that: a sphere with 16 cells
+  across it has a drag coefficient of 1.279 where it had 1.276.
+- The layer that damps sound at the open sides of a lattice tunnel is as deep and as strong with local refinement as
+  without it. It was deeper the larger the cells were there.
+- Boxes that follow the flow go by what a cell has more than half the cells at its height, and by the cells they can reach.
+  A wind that is sheared all the way up drew them out over the whole ground.
 
 ### Fixed
 - **A long run that ended because its answer had settled is not called unsettled.** It was judged over its last fifth, so a run of 850 iterations whose drag had stood still for the last 100, which is what ends it, read "Not settled: it still moved by 1.9 %". One that still creeps is judged over the last fifth as before.
@@ -186,6 +217,15 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   takes a rough ground as a mirror, and across the mirror the inlet let in the speed on the ground itself, which is none.
   Now what comes in at an inlet is what the lattice carries on, also where the speed changes along it. The lowest cells
   keep their speed within 2 %, and a flow that comes in at one speed is the same as before.
+- **The edges of the finer boxes in the lattice Boltzmann solver no longer hold the flow back.** Between the large cells the
+  flow was drawn with straight lines where it curves. A channel lost 4 to 6 % of its speed to a box in the middle of it, and
+  vortices that die away were 8 to 10 % off. Now the curve goes along, with what each of the collisions has in a cell beside
+  it, and what goes into a box comes out of it as it was: the channel is as without the box, and the vortices are within
+  0.7 %. Forces from runs with local refinement change with that: a sphere in a stream has the drag of small cells everywhere
+  within 0.1 % with one box, and was 0.6 % off.
+- **What a run with local refinement costs is told as it is.** The time and the memory before **Run**, the cells in the
+  report and Studio's mesh panel were those of a whole tunnel in the smallest cells: many times too many.
+- A part between two mirrors of a lattice tunnel, which goes from the one to the other, had a gap of one cell at one end.
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.

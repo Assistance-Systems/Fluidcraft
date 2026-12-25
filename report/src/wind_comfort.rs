@@ -46,6 +46,8 @@ pub struct WindComfortReport {
     /// What the reader must know of it, in words of the page's language.
     pub notes: Vec<String>,
     pub standard: WindStandard,
+    /// Whether gusts count beside the mean wind.
+    pub gusts: bool,
     /// The height the wind was measured at, m above the ground.
     pub height: f64,
     pub climate: WindClimate,
@@ -629,14 +631,20 @@ pub fn render(r: &WindComfortReport) -> String {
             points.push(format!("Løser: {}.", esc(&r.solver)));
             points.push(format!("Vinden inn i modellen (hastighet, referansehøyde, ruhetslengde): {profile}."));
             points.push(format!("Vinden er middelet over siste halvdel av hver kjøring, av minst {samples} bilder av strømningen.{}", drift.map_or(String::new(), |d| format!(" De to halvdelene av den skiller {:.1} % på det meste.", 100.0 * d))));
-            points.push("Bare middelvinden over en time er med. Vindkast er det ikke, og ved hjørner og mellom bygg kan de være det folk merker mest. Bakken er flat.".into());
+            points.push(match r.gusts {
+                true => "Vindkast teller med: der middelvinden og 3,5 standardavvik, delt på 1,85, er mer enn middelvinden, er det den vinden stedet har (vindkastets ekvivalente middelvind, som i retningslinjene til City of London). Kartene for hver retning viser middelvinden. Bakken er flat.",
+                false => "Bare middelvinden over en time er med. Vindkast er det ikke, og ved hjørner og mellom bygg kan de være det folk merker mest. Bakken er flat.",
+            }.into());
         }
         _ => {
             points.push("The flow round the buildings was run once for each direction of the wind. Round sharp edges it looks the same at every speed, so the speed at a point is a fixed share of the wind at the weather station.".into());
             points.push(format!("Solver: {}.", esc(&r.solver)));
             points.push(format!("The wind that enters the model (speed, reference height, roughness length): {profile}."));
             points.push(format!("The wind is the mean over the last half of each run, of at least {samples} pictures of the flow.{}", drift.map_or(String::new(), |d| format!(" The two halves of that part are {:.1} % apart at most.", 100.0 * d))));
-            points.push("Only the mean wind of an hour is in it. Gusts are not, and at corners and between buildings they can be what people notice most. The ground is flat.".into());
+            points.push(match r.gusts {
+                true => "Gusts count: where the mean wind and 3.5 standard deviations, divided by 1.85, is more than the mean wind, that is the wind of the place (the gust-equivalent mean, as in the guidelines of the City of London). The maps of each direction show the mean wind. The ground is flat.",
+                false => "Only the mean wind of an hour is in it. Gusts are not, and at corners and between buildings they can be what people notice most. The ground is flat.",
+            }.into());
         }
     }
     points.extend(r.notes.iter().map(|n| esc(n)));
@@ -706,9 +714,10 @@ mod tests {
             solver: "Finite volume RANS, steady, k-ω SST".into(),
             notes: vec!["A note.".into()],
             standard,
+            gusts: standard.counts_gusts(),
             height: standard.height(),
             climate,
-            wind: WindProfile { reference_height: 10.0, roughness_length: 0.1, ground: None },
+            wind: WindProfile { reference_height: 10.0, roughness_length: 0.1, ground: None, gusts: None },
             speed: 8.0,
             y_axis: 30.0,
             map,

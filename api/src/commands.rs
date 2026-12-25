@@ -3065,8 +3065,9 @@ pub struct CaseSet {
     /// part, in part lengths. `cells` stays across the part on the finest level. With
     /// `dynamic` the boxes follow the flow: `criterion` vorticity or velocity_gradient above
     /// `threshold` (0.005 to 1, default 0.05), checked every `interval` flow-throughs, at
-    /// most `max_cells_m` million cells (0: no limit). The boxes stay clear of the domain's sides, the
-    /// floor included: a part on the floor cannot be refined, and preflight says so.
+    /// most `max_cells_m` million cells (0: no limit). The boxes stand on a ground, a wall or a mirror with
+    /// the part and stay clear of the other sides of the domain: a part that reaches an inlet or an outlet
+    /// cannot be refined, and preflight says so.
     pub refinement: Option<RefineOpts>,
     /// Shortcut: grid cells across the part's largest frontal dimension (8 to 1024) of the
     /// solver's lattice mesh. Memory grows with the cube; check `derived.memory_gb`.
@@ -3154,6 +3155,9 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     if let Some(v) = p.refinement {
         if !(v.wake.is_finite() && (0.0..=20.0).contains(&v.wake)) || v.levels > 4 {
             return Err(bad("refinement: levels must be 0 to 4 and wake 0 to 20 part lengths"));
+        }
+        if !(v.margin.is_finite() && (0.0..=5.0).contains(&v.margin)) {
+            return Err(bad("refinement: margin must be 0 to 5 part lengths"));
         }
         if !(v.threshold.is_finite() && (0.005..=1.0).contains(&v.threshold)) || !(v.interval.is_finite() && (0.005..=10.0).contains(&v.interval)) || !(v.max_cells_m.is_finite() && v.max_cells_m >= 0.0) {
             return Err(bad("refinement: threshold must be 0.005 to 1, interval 0.005 to 10 flow-throughs and max_cells_m 0 or more"));

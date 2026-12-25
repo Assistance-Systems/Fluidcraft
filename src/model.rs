@@ -16,6 +16,7 @@ use crate::tunnel::{TunnelFaces, TunnelOpts};
 use fluidcraft_case::issue::NodePath;
 use fluidcraft_case::provenance::Provenance;
 use fluidcraft_case::setup::templates::{self, Lifeboat};
+use fluidcraft_case::rotation::WallMotion;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Domain, Initial, InletGiven, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
 use fluidcraft_case::units::Quantity;
 use fluidcraft_case::wind::Land;
@@ -109,8 +110,8 @@ pub fn lbm_boundary_problems(r: &Region) -> Vec<(String, String, bool)> {
         if matches!(b.kind, BoundaryKind::Outlet { .. }) && (!b.backflow.is_default() || b.target_mass_flow.is_some()) {
             v.push((b.name.clone(), format!("Outlet \"{}\": the lattice Boltzmann solver has no backflow setting or target mass flow; it runs as a plain pressure outlet", b.name), false));
         }
-        if let Some(m) = &b.motion {
-            v.push((b.name.clone(), format!("Boundary \"{}\" {}; the lattice Boltzmann solver does not have moving walls yet (use the finite-volume solver)", b.name, m.describe()), true));
+        if let Some(m @ WallMotion::WithZone { .. }) = &b.motion {
+            v.push((b.name.clone(), format!("Boundary \"{}\" {}; the lattice Boltzmann solver has no rotating zones (use the finite-volume solver)", b.name, m.describe()), true));
         }
     }
     v
@@ -1115,7 +1116,10 @@ impl Case {
         };
         let free_stream = main.map_or([0.0; 3], |(_, d)| d.map(|x| x * speed));
         let free_wind = main_inlet(r).and_then(|b| b.wind);
-        let mut f = TunnelFaces { kinds: [[Face::Wall; 2]; 3], velocity: [[[0.0; 3]; 2]; 3], free_stream, wind: [[None; 2]; 3], free_wind };
+        // a wind without gusts has none of the turbulence that brings the ground what its friction takes, and would only
+        // slow down
+        let rough_ground = free_wind.filter(|w| w.gusts.is_some()).and(frictionless_ground(r)).and_then(|b| b.roughness).map(|h| h.length());
+        let mut f = TunnelFaces { kinds: [[Face::Wall; 2]; 3], velocity: [[[0.0; 3]; 2]; 3], free_stream, wind: [[None; 2]; 3], free_wind, rough_ground };
         for (i, surface) in DOMAIN_SURFACES.iter().enumerate() {
             let (a, side) = (i / 2, i % 2);
             let Some(b) = r.boundaries.iter().find(|b| b.surfaces.iter().any(|x| x == surface)) else { continue };
@@ -1832,7 +1836,7 @@ mod tests {
         };
         rough(&mut c, true);
         assert_eq!(c.tunnel_faces().kinds[2][0], Face::Wall, "without a wind it is a wall");
-        let wind = fluidcraft_case::wind::WindProfile { reference_height: 10.0, roughness_length: 1.0, ground: None };
+        let wind = fluidcraft_case::wind::WindProfile { reference_height: 10.0, roughness_length: 1.0, ground: None, gusts: None };
         c.setup.apply(SetupEdit::SetBoundaryWind { region: "Tunnel".into(), name: "Inlet".into(), wind: Some(wind) }).unwrap();
         assert_eq!(c.tunnel_faces().kinds[2][0], Face::Symmetry);
         // and the case does not say the roughness goes unused

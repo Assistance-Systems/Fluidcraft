@@ -32,7 +32,7 @@ USAGE:
                               [--init-coarsen 2] [--init-re 500] [--init-passes 1]
                               (precursor: a laminar TRT run, Re capped, on a coarser grid,
                                whose field starts the full run)
-                              [--refine off|auto|1..4] [--refine-wake 1]
+                              [--refine off|auto|1..4] [--refine-margin 0.5] [--refine-wake 1]
                               (nested grid levels around the part and wake; --cells is
                                across the part on the finest level)
                               [--refine-follow [vorticity|gradient]] [--refine-threshold 0.05]
@@ -185,7 +185,7 @@ fn known_options(args: &[String]) -> Option<&'static [&'static str]> {
         ("validate", Some("square")) => &["--max-error", "--n", "--span", "--cs"],
         ("validate", _) => &["--max-error"],
         ("tunnel", _) => &[
-            "--scale", "--speed", "--nu", "--rho", "--cells", "--passes", "--out", "--save", "--init", "--init-coarsen", "--init-re", "--init-passes", "--refine", "--refine-wake", "--refine-follow", "--refine-threshold",
+            "--scale", "--speed", "--nu", "--rho", "--cells", "--passes", "--out", "--save", "--init", "--init-coarsen", "--init-re", "--init-passes", "--refine", "--refine-margin", "--refine-wake", "--refine-follow", "--refine-threshold",
             "--refine-every", "--refine-max-cells",
         ],
         ("run", _) => &["--resume"],
@@ -331,6 +331,7 @@ fn main() {
                 domain: None,
                 zones: Vec::new(),
                 up: [0.0, 0.0, 1.0],
+                moving: Vec::new(),
                 collision: fluidcraft::sim::collision(),
                 init: tunnel::InitOpts {
                     mode: match opt(&args, "--init", String::from("freestream")).as_str() {
@@ -350,6 +351,7 @@ fn main() {
                 refinement: tunnel::RefineOpts {
                     mode: refine_mode,
                     levels: refine_levels,
+                    margin: opt(&args, "--refine-margin", 0.5),
                     wake: opt(&args, "--refine-wake", 1.0),
                     dynamic: follow.is_some(),
                     criterion: match follow.flatten().unwrap_or("vorticity") {

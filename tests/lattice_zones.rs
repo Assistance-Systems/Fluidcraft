@@ -29,7 +29,7 @@ fn setup(dims: [usize; 3], faces: [[Face; 2]; 3], nu: f64, (collision, smagorins
 
 /// A box in which `act` acts everywhere.
 fn block(min: V3, max: V3, act: Act) -> ForceZone {
-    ForceZone { name: "Zone".into(), shape: ZoneShape::Box { min, max }, action: Action::Law(Box::new(move |_| act)), through: true }
+    ForceZone { name: "Zone".into(), shape: ZoneShape::Box { min, max }, action: Action::Law(Box::new(move |_, _| act)), through: true }
 }
 
 const ALL: ([f64; 3], [f64; 3]) = ([-1e3; 3], [1e3; 3]);
@@ -288,7 +288,7 @@ mod gpu {
         let axis = [0.8, 0.6, 0.0];
         let frame = [axis, [-0.6, 0.8, 0.0], [0.0, 0.0, 1.0]];
         let uneven = Act::along(frame, [2e-3, 0.2, 0.05], [0.1, 3.0, 0.7]);
-        let law = |shape, act: Act| ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(move |p: V3| Act { linear: act.linear.map(|d| d * (1.0 + 0.1 * p[1])), ..act })), through: true };
+        let law = |shape, act: Act| ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(move |p: V3, _| Act { linear: act.linear.map(|d| d * (1.0 + 0.1 * p[1])), ..act })), through: true };
         let slab = |centre| ZoneShape::Cylinder { centre, axis, radius: 4.3, length: 1.7 };
         r.set_zones(vec![
             law(ZoneShape::Sphere { centre: [9.0, 9.0, 8.0], radius: 3.4 }, Act::even(0.0, 0.4)),

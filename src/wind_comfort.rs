@@ -8,7 +8,7 @@ use crate::geometry::{Grid, Shape, V3};
 use crate::turntable::Turntable;
 use fluidcraft_case::setup::turned_by;
 use fluidcraft_case::wind::WindProfile;
-use fluidcraft_case::wind_comfort::{at_bearing, bearings, round_up, GroundMap, PointWind, WindComfort, WindStandard};
+use fluidcraft_case::wind_comfort::{at_bearing, bearings, gust_equivalent, round_up, GroundMap, PointWind, WindComfort, WindStandard};
 use std::collections::HashMap;
 
 /// The points along the longer side of a map that says no spacing: at most this many.
@@ -22,6 +22,8 @@ pub struct WindPlan {
     pub wind: WindProfile,
     /// Its speed at the profile's reference height, m/s.
     pub speed: f64,
+    /// Whether its gusts are in a turbulence model, and not in the flow itself.
+    pub modelled: bool,
     /// The bearing the y axis of the case points to, degrees clockwise from north.
     pub y_axis: f64,
     /// The bearings the wind comes from.
@@ -121,7 +123,7 @@ impl WindPlan {
             mesh.voxelize(&grid).into_iter().for_each(|i| v[i] = true);
             v
         });
-        Ok(WindPlan { inside: inside.collect(), surface: mesh.tris, settings: settings.clone(), wind: wind.over(ground), speed: faces.free_stream[0], y_axis, bearings, map, ground, heights, table })
+        Ok(WindPlan { inside: inside.collect(), surface: mesh.tris, settings: settings.clone(), wind: wind.over(ground), speed: faces.free_stream[0], modelled: case.solver.method.is_fv(), y_axis, bearings, map, ground, heights, table })
     }
 
     /// The case as it runs when the wind comes from `bearing`: turned, without studies of its own and without the
@@ -218,8 +220,20 @@ impl WindPlan {
     /// What it would be like on the open land without the buildings, by `settings`.
     pub fn open_land(&self, settings: &WindComfort) -> Option<PointWind> {
         let climate = settings.climate.as_ref().filter(|c| c.problem().is_none())?;
-        let there = climate.at_site(&self.wind) * self.wind.speed(1.0, self.ground + settings.height());
-        Some(climate.judge(settings.standard, |_| there))
+        let (site, mean) = (climate.at_site(&self.wind), self.wind.speed(1.0, self.ground + settings.height()));
+        let there = if settings.counts_gusts() { mean.max(gust_equivalent(mean, self.swings(settings.height()))) } else { mean };
+        let p = climate.judge(settings.standard, |_| site * there);
+        Some(PointWind { mean: climate.mean_at(|_| site * mean), ..p })
+    }
+
+    /// The standard deviation of the wind that comes in, `height` m above the ground, for 1 m/s at its reference height:
+    /// what the solver has of it.
+    fn swings(&self, height: f64) -> f64 {
+        match self.wind.gusts {
+            _ if self.modelled => self.wind.intensity(),
+            Some(g) => g.of(&self.wind, 1.0).along_at(height),
+            None => 0.0,
+        }
     }
 }
 
@@ -309,7 +323,7 @@ mod tests {
     use fluidcraft_case::setup::{BoundaryKind, Domain, DomainUnit, SetupEdit};
     use fluidcraft_case::wind_comfort::{WindClimate, WindSector};
 
-    const LAND: WindProfile = WindProfile { reference_height: 10.0, roughness_length: 0.3, ground: None };
+    const LAND: WindProfile = WindProfile { reference_height: 10.0, roughness_length: 0.3, ground: None, gusts: None };
 
     fn cuboid(name: &str, size: V3, at: V3) -> Part {
         let placement = Placement { translate: at, ..Placement::default() };
@@ -520,6 +534,20 @@ mod tests {
                 let p = judged[i].unwrap();
                 assert!(p.class == want.class && near(p.percent, want.percent, 1e-4) && near(p.mean, want.mean, 1e-5) && near(p.strong, want.strong, 1e-5), "{p:?} and {want:?}");
             }
+        }
+        // gusts, where they count: none on a lattice without them, those of the wind with them, and with finite volumes what
+        // the turbulence model has of them
+        let london = WindComfort { standard: WindStandard::LawsonLddc, ..settings.clone() };
+        let gusty = WindProfile { gusts: Some(Default::default()), ..LAND };
+        let ours = [WindPlan { wind: LAND, ..plan.clone() }, WindPlan { wind: gusty, ..plan.clone() }, WindPlan { modelled: true, ..plan.clone() }];
+        let (mean, friction) = (LAND.speed(1.0, 1.5), LAND.friction_velocity(1.0));
+        for (p, swings) in ours.iter().zip([0.0, (2.4 * friction).min(0.6 * mean), (2.0f64 / 3.0 / 0.3).sqrt() * friction]) {
+            let there = mean.max((mean + 3.5 * swings) / 1.85);
+            let want = climate.judge(WindStandard::LawsonLddc, |_| climate.at_site(&LAND) * there);
+            let open = p.open_land(&london).unwrap();
+            assert!(near(open.percent, want.percent, 1e-9) && near(open.strong, want.strong, 1e-9) && near(open.mean, climate.at_site(&LAND) * mean * climate.mean(), 1e-9), "{open:?} and {want:?}");
+            let by_mean = p.open_land(&WindComfort { gusts: Some(false), ..london.clone() }).unwrap();
+            assert!(if swings > 0.0 { open.strong > 1.1 * by_mean.strong } else { open == by_mean }, "{open:?} and {by_mean:?}");
         }
         // where one direction is not known there is no answer
         let unknown = plan.shares(&vec![f32::NAN; 2 * n]);

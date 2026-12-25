@@ -191,22 +191,23 @@ impl Snapshots {
         s
     }
 
-    /// The velocity of every zone of `src` now, and nothing else.
-    pub(crate) fn velocity(&mut self, src: &dyn FieldSource, time: f64, step: u64) -> FieldSet {
-        FieldSet::from_source(&VelocityOf(src), time, step, self.reference, &mut self.meshes)
+    /// The velocity of every zone of `src` now and the energy of its turbulence, and nothing else.
+    pub(crate) fn wind(&mut self, src: &dyn FieldSource, time: f64, step: u64) -> FieldSet {
+        FieldSet::from_source(&WindOf(src), time, step, self.reference, &mut self.meshes)
     }
 }
 
-/// The velocity of a source, as if it had no other field.
-struct VelocityOf<'a>(&'a dyn FieldSource);
+/// The velocity of a source and the energy of its turbulence, as if it had no other field.
+struct WindOf<'a>(&'a dyn FieldSource);
 
-impl FieldSource for VelocityOf<'_> {
+impl FieldSource for WindOf<'_> {
     fn zones(&self) -> Vec<ZoneInfo> {
         self.0.zones()
     }
 
     fn names(&self, zone: usize) -> Vec<FieldInfo> {
-        self.0.names(zone).into_iter().filter(|f| f.name == crate::wind_points::VELOCITY).collect()
+        use crate::wind_points::{ENERGY, VELOCITY};
+        self.0.names(zone).into_iter().filter(|f| f.name == VELOCITY || f.name == ENERGY).collect()
     }
 
     fn cell_values(&self, zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {

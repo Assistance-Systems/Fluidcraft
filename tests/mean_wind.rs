@@ -27,7 +27,7 @@ fn lift(refined: bool) -> f64 {
 /// A block 4 m wide and deep and 6 m high in a wind over a town, with cells of 1 m, or 0.5 m near it on two grids.
 fn town(refined: bool, gpu: bool) -> TunnelCase {
     let up = lift(refined);
-    let wind = WindProfile { reference_height: 10.0, roughness_length: 0.5, ground: None };
+    let wind = WindProfile { reference_height: 10.0, roughness_length: 0.5, ground: None, gusts: None };
     let mut faces = TunnelFaces::legacy(WIND);
     faces.kinds = [[Face::Velocity, Face::Pressure], [Face::Symmetry; 2], [Face::Wall, Face::Symmetry]];
     (faces.wind[0][0], faces.free_wind) = (Some(wind), Some(wind));
@@ -84,7 +84,7 @@ fn the_mean_wind_at_a_point_is_what_a_probe_there_reads() {
         // no wind in the block or outside the tunnel
         assert!(m.speed[5].is_nan() && m.speed[6].is_nan(), "{:?}", m.speed);
         // before the block the wind of the profile, faster past its corner than there, a lee behind it
-        let free = WindProfile { reference_height: 10.0, roughness_length: 0.5, ground: Some(0.0) }.speed(WIND, points[0][2]);
+        let free = WindProfile { reference_height: 10.0, roughness_length: 0.5, ground: Some(0.0), gusts: None }.speed(WIND, points[0][2]);
         let u = &m.speed;
         assert!((u[0] as f64 / free - 1.0).abs() < 0.35, "{} m/s before the block, {free} in the profile", u[0]);
         assert!(u[1] > 1.15 * u[0] && u[3] < 0.6 * u[0], "{u:?}");
