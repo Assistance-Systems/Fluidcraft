@@ -19,12 +19,15 @@ use super::fill::Core;
 use super::stack::{sector_normal, sectors, Fronts};
 use super::surface::{sides_of, unit, SurfaceMesh};
 use crate::build::{build, PatchSpec};
-use crate::geom::{add, dot, scale, sub};
+use crate::geom::{add, dot, norm, scale, sub};
 use crate::{MeshError, PatchKind, PolyMesh, V3};
 use std::collections::HashMap;
 
 /// A side is cut from another where the surface turns outwards by more than this, degrees.
 const CUT_FROM: f64 = 40.0;
+
+/// A tetrahedron is flat when six times its volume is less than this share of a cube on its largest face.
+const FLAT: f64 = 0.05;
 
 type Edge = (u32, u32);
 
@@ -408,6 +411,16 @@ fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMa
         }
     }
     let cos = CUT_FROM.to_radians().cos();
+    // A tetrahedron with no height goes with the one across its largest face: a face of a cell that
+    // ends in it would have no area.
+    let flat = |t: u32| {
+        let p = d.v[t as usize].map(|k| d.x[k as usize]);
+        let area = FACES.map(|f| norm(super::surface::normal_of(f.map(|k| p[k]))));
+        // a face that keeps all its points on sharp edges
+        let Some(i) = (0..4).filter(|&i| !sides.contains_key(&d.v[t as usize][i])).max_by(|&i, &j| area[i].total_cmp(&area[j])) else { return None };
+        let u = d.n[t as usize][i];
+        (super::fill::volume(p).abs() < FLAT * area[i].powf(1.5) && nr[u as usize] != u32::MAX).then_some(u)
+    };
     for (&q, round) in &at {
         let s = &sides[&q];
         let p = core.wall[q as usize];
@@ -432,28 +445,51 @@ fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMa
         }
         let mut mine: HashMap<u32, usize> = HashMap::new();
         for &t in round {
-            let v = d.v[t as usize];
+            let v = d.v[flat(t).unwrap_or(t) as usize];
             // The points of one tetrahedron along a sharp edge count to the same side, or their cells
-            // would meet slantwise: they are measured from their common middle, and a face of the front
-            // under the tetrahedron decides for all of them.
-            let on: Vec<V3> = v.iter().filter(|k| sides.contains_key(k)).map(|&k| d.x[k as usize]).collect();
-            let mid = scale(on.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / on.len() as f64);
+            // would meet slantwise. A face of the front under the tetrahedron decides, or else the
+            // way from their common middle to its own, and which side that is the nearest to at the
+            // point with the most sides.
+            let on: Vec<u32> = d.v[t as usize].iter().copied().filter(|k| sides.contains_key(k)).collect();
+            let mid = scale(on.iter().fold([0.0; 3], |s, &k| add(s, d.x[k as usize])), 1.0 / on.len() as f64);
             let p = v.map(|k| d.x[k as usize]);
-            let mut c = unit(sub(scale(add(add(p[0], p[1]), add(p[2], p[3])), 0.25), mid));
+            let out = unit(sub(scale(add(add(p[0], p[1]), add(p[2], p[3])), 0.25), mid));
+            let mut c = out;
+            let nearest = |s: &[(V3, Vec<u32>)], c: V3| {
+                (0..s.len())
+                    .max_by(|&i, &j| {
+                        let (a, b) = (dot(s[i].0, c), dot(s[j].0, c));
+                        // of two sides as near, the one whose normal comes first
+                        if (a - b).abs() > 1e-6 { a.total_cmp(&b) } else { first(s[i].0, s[j].0) }
+                    })
+                    .unwrap_or(0)
+            };
             if let Some(&w) = FACES.iter().find_map(|f| front.get(&sorted(f.map(|k| v[k])))) {
                 c = unit(super::surface::normal_of(m.tri(w)));
+            } else if let Some(k) = on.iter().max_by_key(|&&k| (sides[&k].len(), std::cmp::Reverse(k))) {
+                let s = &sides[k];
+                c = s[nearest(s, c)].0;
             }
-            // of two sides as near, the one whose normal comes first
-            let i = (0..s.len())
-                .max_by(|&i, &j| {
-                    let (a, b) = (dot(s[i].0, c), dot(s[j].0, c));
-                    if (a - b).abs() > 1e-6 { a.total_cmp(&b) } else { first(s[i].0, s[j].0) }
-                })
-                .unwrap_or(0);
+            // which may be a side this point does not have
+            let i = Some(nearest(s, c)).filter(|&i| dot(s[i].0, c) > 0.8).unwrap_or_else(|| nearest(s, out));
+            let v = d.v[t as usize];
             let stands = (0..4).filter(|&i| v[i] != q).find_map(|i| front.get(&sorted(FACES[i].map(|k| v[k]))).and_then(|&w| which(w)));
             let i = stands.unwrap_or(i);
             mine.insert(t, group[i]);
         }
+        // a flat tetrahedron between two sides goes with the side most of its neighbours at the point
+        // are on, or it would be a piece of a face with no area
+        let flips: Vec<(u32, usize)> = round
+            .iter()
+            .filter(|&&t| flat(t).is_some())
+            .filter_map(|&t| {
+                let v = d.v[t as usize];
+                let by: Vec<usize> = (0..4).filter(|&i| v[i] != q).filter_map(|i| mine.get(&d.n[t as usize][i]).copied()).collect();
+                let on_wall = (0..4).any(|i| v[i] != q && front.contains_key(&sorted(FACES[i].map(|k| v[k]))));
+                (!on_wall && by.len() == 3).then(|| if by[0] == by[1] || by[0] == by[2] { by[0] } else { by[1] }).map(|g| (t, g))
+            })
+            .collect();
+        mine.extend(flips);
         // a piece that does not hang together with its wall goes to the side it touches most
         for _ in 0..8 {
             let mut done: HashMap<u32, usize> = HashMap::new();

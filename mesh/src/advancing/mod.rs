@@ -55,6 +55,10 @@ impl Stack {
 /// The most points of the surface mesh.
 const MOST_SURFACE_POINTS: usize = 2_000_000;
 
+/// Faces further than this off orthogonal have the points round them moved, degrees.
+const LIMIT: f64 = 60.0;
+const SWEEPS: usize = 20;
+
 /// Mesh the room round `skins`. `spec` gives the domain and the sizes in it, its surfaces standing
 /// for how fine the cells near the parts are.
 pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Progress) -> Result<(PolyMesh, LayerReport), MeshError> {
@@ -82,7 +86,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
     let patch = |region: u32| reference.patch[region as usize];
     let mut fronts = if n > 0 { stack::grow(&m, lo, hi, total, |r| skins[patch(r) as usize].layers) } else { stack::Fronts { reach: vec![[0.0; 3]; m.x.len()], share: vec![0.0; m.x.len()] } };
     say("stacks");
-    let lattice = bcc_lattice(spec, progress)?;
+    let lattice = bcc_lattice(&even(spec), progress)?;
     say(&format!("lattice: {} points", lattice.points.len()));
     let core = fill::fill(&mut m, &mut fronts, &lattice, lo, hi, progress)?;
     drop(lattice);
@@ -96,8 +100,11 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         levels[n] = 1.0;
     }
     let names: Vec<String> = skins.iter().map(|s| s.name.clone()).collect();
-    let made = cells::cells(&m, &fronts, &core, &levels, &names, patch, lo, hi)?;
+    let mut made = cells::cells(&m, &fronts, &core, &levels, &names, patch, lo, hi)?;
     say(&format!("cells: {}", made.mesh.n_cells()));
+    let (smooth, done) = crate::optimise::improve(&made.mesh, LIMIT, SWEEPS);
+    made.mesh = smooth;
+    say(&format!("smoothed: {done:?}"));
     let used: Vec<f64> = (0..m.x.len()).filter(|&p| !m.of[p].is_empty()).map(|p| fronts.share[p]).collect();
     let thin = m.live().filter(|&t| m.tris[t as usize].iter().map(|&p| fronts.share[p as usize]).sum::<f64>() < 1.5).count();
     let report = if n == 0 {
@@ -115,4 +122,20 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         }
     };
     Ok((made.mesh, report))
+}
+
+/// `spec` with its sizes a little larger where the domain is no whole number of base sizes long: the
+/// octree halves its cells along each axis by itself until they are no larger than asked, and a root
+/// cell a hundredth too long along one axis would make cells half as long along that one.
+fn even(spec: &OctreeSpec) -> OctreeSpec {
+    let mut s = spec.clone();
+    let longest = (0..3).map(|a| { let n = (spec.max[a] - spec.min[a]) / spec.base_size; n / n.round().max(1.0) }).fold(1.0, f64::max);
+    if longest < 1.3 {
+        let k = longest * (1.0 + 1e-9);
+        s.surfaces.iter_mut().filter_map(|x| x.size.as_mut()).for_each(|h| *h *= k);
+        s.boxes.iter_mut().for_each(|x| x.size *= k);
+        s.spheres.iter_mut().for_each(|x| x.size *= k);
+        s.cylinders.iter_mut().for_each(|x| x.size *= k);
+    }
+    s
 }
