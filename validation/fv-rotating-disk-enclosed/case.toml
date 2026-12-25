@@ -4,24 +4,54 @@ title = "Enclosed rotating disk: moment coefficient (Daily and Nece 1960)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "validated"
 work_package = "VAL-MRF"
-tests = "Torque on a disk turning in a closed cylindrical casing, over the four flow regimes; the quick tier checks rotating walls and the torque report on circular Couette flow"
-doc = ""
+tests = "Torque on a disk turning in a closed cylindrical casing over the four flow regimes, laminar and with k-ω SST; a turning wall against a rotating zone"
+doc = "VALIDATION.md#rotating-parts-a-disk-in-a-closed-casing-daily--nece"
 runner = "cargo-test"
 
-# Not set up yet: the disk-in-casing runs. Meanwhile the quick tier runs the rotating-wall
-# torque check it builds on.
 [[harness.run]]
-grid = "couette-wall-32x8"
+grid = "laminar-1632"
 tier = "quick"
 package = "fluidcraft-fv"
-test = "rotating"
-filter = "a_rotating_inner_cylinder_drives_circular_couette_flow"
+test = "rotating_disk_enclosed"
+filter = "a_laminar_disk_takes_the_measured_torque"
+
+[[harness.run]]
+grid = "zone-against-wall-1632"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotating_disk_enclosed"
+filter = "a_disk_in_a_rotating_zone_takes_the_torque_of_a_turning_wall"
+
+[[harness.run]]
+grid = "sst-6784"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "rotating_disk_enclosed"
+filter = "a_turbulent_disk_takes_the_measured_torque"
+ignored = true
+
+[[harness.run]]
+grid = "sst-three-grids"
+tier = "full"
+package = "fluidcraft-fv"
+test = "rotating_disk_enclosed"
+filter = "the_torque_of_a_turbulent_disk_does_not_hang_on_the_grid"
+ignored = true
+
+[[harness.run]]
+grid = "chart-32-disks"
+tier = "full"
+package = "fluidcraft-fv"
+test = "rotating_disk_enclosed"
+filter = "the_chart_of_daily_and_nece"
+ignored = true
 
 [setup]
-geometry = "disk of radius a and thickness t turning in a closed cylindrical casing, axial gap s on each face, small radial tip clearance; axisymmetric (a wedge) or 3D"
-parameters = "G = s / a (gap over disk radius), Re = ω a² / ν (Daily & Nece: up to about 1e7)"
-walls = "disk faces and rim: wall motion 'rotating' about the shaft (or 'turns with zone' with a rotating zone around the disk); casing at rest"
-report = "torque on the disk about the shaft; C_M = 2 |T| / (ρ ω² a⁵) with T on both faces (the run's rotor summary gives it; per face it is half as large)"
-regimes = "I laminar, merged boundary layers; II laminar, separate; III turbulent, merged; IV turbulent, separate"
+geometry = "disk of radius a = 0.25 m and thickness 0.05 a on a shaft of radius 0.1 a in a closed cylindrical casing: axial gap s on each face, 0.0255 a at the rim; one face and half the rim as a wedge of 4°"
+parameters = "G = s / a = 0.0255, 0.0637, 0.115 and 0.217 (Daily and Nece's four gaps); Re = ω a² / ν = 1e3 to 1e7"
+walls = "disk, rim and shaft: wall motion 'rotating' (or 'turns with zone' with a rotating zone that holds all of the liquid); casing at rest; symmetry at half the disk's thickness"
+turbulence = "laminar up to Re 1e5, k-ω SST from 1e5 with the first cells at y+ 1"
+report = "torque on the disk's face about the shaft; C_M = 2 T / (ρ ω² a⁵) with T on both faces"
+solver = "steady, momentum relaxation 0.95 and turbulence 0.9 (a closed casing has no pressure drop); the liquid starts with 0.4 of the disk's speed"

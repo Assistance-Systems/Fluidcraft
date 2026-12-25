@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A disk that turns in a closed casing (validation case `fv-rotating-disk-enclosed`): the torque against the measurements of
 //! J. W. Daily and R. E. Nece (1960), "Chamber dimension effects on induced flow and frictional resistance of enclosed
-//! rotating disks", J. Basic Eng. 82, 217-232.
+//! rotating disks", J. Basic Eng. 82, 217-230.
 //!
 //! Their moment coefficient `C_M = 2 T / (ρ ω² a⁵)` of both faces, with the gap `G = s/a` between disk and casing over the
 //! disk's radius `a` and `Re = ω a²/ν`, falls into four regimes, each with a law of its own:

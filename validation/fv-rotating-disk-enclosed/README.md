@@ -1,56 +1,73 @@
 # Enclosed rotating disk: moment coefficient (`fv-rotating-disk-enclosed`)
 
+Full write-up: [VALIDATION.md, a disk in a closed casing](../../VALIDATION.md#rotating-parts-a-disk-in-a-closed-casing-daily--nece).
+
 ## Purpose
 A disk turning inside a closed casing (a pump's impeller shroud, a turbine disk, a viscous
-coupling) is the classic check of the torque a rotating wall feels, from fully laminar Couette
-flow in a thin gap to turbulent boundary layers on disk and casing with a core of fluid turning
-at about half the disk's rate. It exercises rotating walls (or a rotating zone around the disk),
-the rotor torque report and, in regimes III and IV, the turbulence model in strongly swirling
-flow.
+coupling) is the classic check of the torque a rotating wall feels, from laminar Couette flow in
+a thin gap to turbulent boundary layers on disk and casing with a core of liquid that turns at a
+good third of the disk's speed. It exercises turning walls, a rotating zone round the disk, the
+report of a moment and, in the turbulent regimes, k-ω SST in a strongly swirling flow.
 
 ## Reference
-J. W. Daily and R. E. Nece (1960): experiments on disks of radius a in closed cylindrical
-casings with axial gaps s on both faces, over a range of gap ratios G = s/a and Reynolds numbers
-Re = ω a²/ν up to about 1e7. They identified four flow regimes (I laminar with merged boundary
-layers, II laminar with separate boundary layers, III turbulent merged, IV turbulent separate),
-measured the torque and fitted the moment coefficient C_M = 2 T / (ρ ω² a⁵) in each regime.
-
-reference.csv holds only the exact laminar small-gap limit (regime I): with torsional Couette
-flow across each gap, τ = μ ω r / s, and with T the torque on both faces, C_M = 2π / (G Re).
-Later references quote Daily and Nece's correlations both for both faces and per face (half as
-large), and not always with the same exponents: the measured coefficients of regimes II to IV
-are to be transcribed from the original paper (figure and equation numbers) before the case is
-run.
+J. W. Daily and R. E. Nece (1960) measured the torque on disks of radius a in closed cylindrical
+casings, with gaps s of 0.0255, 0.0637, 0.115 and 0.217 a on both faces and Re = ω a²/ν from 1e3
+to 1e7. They found four regimes (laminar or turbulent, with the layers on disk and casing merged
+or apart) and fitted a law for the moment coefficient C_M = 2 T / (ρ ω² a⁵) to the measurements in
+each. reference.csv has the four laws, as open sources quote them. The torque is that of the
+regime with the largest value.
 
 ## Set-up
-To be set up: a disk of radius a and thickness t, axial gaps s on both faces, a small radial
-clearance at the rim, in a closed casing; axisymmetric (a thin wedge with periodic sides, or a
-2D axisymmetric mesh when FluidCraft has one) or full 3D. The disk's faces and rim turn
-(wall motion *rotating* about the shaft, or *turns with zone* inside a rotating zone around the
-disk, whose surface stays a cylinder about the shaft); the casing is at rest. Report: the
-torque on the disk about the shaft; the run's summary gives the torque, the shaft power and the
-moment coefficient with R the disk's radius. Suggested points: G = 0.02, 0.06 and 0.2 at
-Re = 1e3 (laminar), 1e5 and 1e6 (k-ω SST on low-y+ meshes), placed in their regimes with
-Daily and Nece's regime map.
+`fv/tests/rotating_disk_enclosed.rs`: one face of the disk and half its rim as a wedge of 4° with
+rotational periodic sides, on a grid of rings that gets finer towards all walls. Disk, rim and
+shaft turn as walls (`rotating`), or stand in a rotating zone that holds all of the liquid
+(`with_zone`); the casing is at rest. Laminar up to Re 1e5, k-ω SST with the first cells at y+ 1
+from Re 1e5. The liquid starts with 0.4 of the disk's speed. A closed casing has no pressure drop
+to follow, so the swirl settles five times as fast with a momentum relaxation of 0.95.
 
 ## Results
-None yet. The quick tier runs the rotating-wall torque check on circular Couette flow
-(`fv-couette-rotating`), which the disk builds on.
+FluidCraft 0.13.0. The torque against the measured law, in per cent, k-ω SST, 6784 cells (8576
+from Re 3e6):
+
+| Gap s/a | Re 1e5 | 3e5 | 1e6 | 3e6 | 1e7 |
+|---|---|---|---|---|---|
+| 0.0255 | +10.7 | +1.5 | +1.4 | +5.1 | +6.8 |
+| 0.0637 | +9.1 | +8.7 | +1.8 | +0.6 | +1.5 |
+| 0.115 | +5.9 | +6.4 | −0.0 | −1.6 | −0.1 |
+| 0.217 | +9.2 | +8.3 | +2.3 | +0.4 | +3.5 |
+
+Laminar, 4120 cells:
+
+| Gap s/a | Re 1e3 | 1e4 | 1e5 |
+|---|---|---|---|
+| 0.0255 | +2.9 | +12.8 | +3.9 |
+| 0.0637 | +15.7 | +1.1 | +6.0 |
+| 0.115 | −5.5 | +0.1 | +6.9 |
+| 0.217 | −2.1 | +0.2 | +11.8 (not at rest) |
+
+At Re 1e6 to 1e7 the torque is within −2 and +7 % of the measurements for all four gaps. The large
+differences stand at the borders between two regimes (Re 1e4 with the narrowest gap, 1e3 with the
+next), where the flow passes gradually from one law to the other and the laws have a corner, and
+at Re 1e5, where the measured flow is still laminar and k-ω SST is not. A rotating zone and a
+turning wall give the same torque to 0.06 %, and the difference falls with the grid.
 
 ## Tolerances
-See tolerances.toml (targets, not yet asserted).
+See tolerances.toml (the tests assert them).
 
 ## Known limitations
-Not run yet. In regimes III and IV, eddy-viscosity models without rotation or curvature
-corrections are known to misplace transition and the core's swirl in rotor–stator cavities;
-expect the turbulent regimes to need care.
+* The laws are fits, with their own scatter of some per cent; the measured points are not tabled
+  in an open source.
+* Half the rim and one face are run, so the flow is the same on both sides of the disk.
+* The turning core needs thousands of iterations with the widest gap.
 
 ## How to run
-`cargo xtask validate fv-rotating-disk-enclosed` (quick tier: the Couette torque check).
+`cargo xtask validate fv-rotating-disk-enclosed` (seconds), `--tier standard` (eight turbulent
+disks, some minutes), `--tier full` (three grids and the whole chart, about two hours).
 
 ## Sources (clean-room)
 * J. W. Daily and R. E. Nece, "Chamber dimension effects on induced flow and frictional
-  resistance of enclosed rotating disks", *Journal of Basic Engineering* 82(1), 217–230, 1960.
-* H. Schlichting and K. Gersten, *Boundary-Layer Theory*, 9th ed., Springer, 2017 (flows on
-  rotating disks).
+  resistance of enclosed rotating disks", *Journal of Basic Engineering* 82(1), 217–230, 1960; the
+  laws as quoted in the report <https://core.ac.uk/download/159151628.pdf>.
+* S. Poncet, M. P. Chauve and R. Schiestel, "Turbulent rotating disk flow with inward
+  throughflow", *Physics of Fluids* 17, 075110, 2005, <https://arxiv.org/pdf/1305.2882>.
 * docs/models/rotating-frames.md.

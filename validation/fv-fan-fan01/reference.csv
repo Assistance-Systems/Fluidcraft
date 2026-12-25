@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# FAN-01: F. Krömer, C. Junger, S. Becker, M. Kaltenbacher, F. Czwielong and S. Schoder, "FAN 01 Benchmark: Low pressure Axial Fan in a short Duct", an open data set: an axial fan measured in an ISO 5801 inlet test chamber, with its CAD model (https://zenodo.org/records/20037409, CC BY 4.0; described in https://arxiv.org/pdf/2211.12014).
+# The whole characteristic is in characteristic.csv, the velocities in velocities.csv.
+flow=1.4032,rise_Pa,126.46,,,"measured characteristic, 1486 rpm"
+flow=1.4032,power_W,333.30,,,"measured characteristic, 1486 rpm"
+flow=1.4032,efficiency_total_to_static,0.532,,,"flow times rise over power"
