@@ -50,7 +50,7 @@ struct Row {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Given {
-    /// Numbers as typed: "5, 10, 20", "10..30 / 5", "36, 72 km/h".
+    /// Numbers as typed: "5, 10, 20", "10..30 step 5", "36, 72 km/h".
     Typed(String),
     /// Those picked of the input's choices.
     Picked(Vec<Setting>),
@@ -119,8 +119,8 @@ fn short(x: f64) -> String {
 }
 
 /// The values typed for an input in `unit`, each a number in it: a list ("5, 10, 20", "0,5 1,5",
-/// "36, 72 km/h") or evenly spaced ones ("10..30 / 5" is five, from 10 to 30). A design's own
-/// parameters have no unit here and take one each ("40 mm").
+/// "36, 72 km/h") or a range, with how far apart they are ("10..30 step 5") or how many ("0..30 / 4"
+/// is four, evenly apart). A design's own parameters have no unit here and take one each ("40 mm").
 fn read_values(text: &str, unit: &str) -> Result<Vec<Setting>, String> {
     let text = text.trim();
     let Some((from, rest)) = text.split_once("..") else {
@@ -135,9 +135,16 @@ fn read_values(text: &str, unit: &str) -> Result<Vec<Setting>, String> {
         }
         return parts.iter().map(|(n, u)| value(n, u, unit)).collect();
     };
-    let how = || "say how many values the range has: 10..30 / 5".to_string();
-    let (to, count) = rest.rsplit_once('/').ok_or_else(how)?;
-    let count: usize = count.trim().parse().ok().filter(|n| *n > 0).ok_or_else(how)?;
+    if let Some(at) = rest.to_ascii_lowercase().find("step") {
+        return stepped(number_and_unit(from), number_and_unit(&rest[..at]), number_and_unit(&rest[at + 4..]), unit);
+    }
+    let how = || "say how far apart the values are: 10..30 step 5".to_string();
+    let (to, typed) = rest.rsplit_once('/').ok_or_else(how)?;
+    let ((from, to), typed) = ((from.trim(), to.trim()), typed.trim());
+    let count: usize = typed.parse().ok().filter(|n| *n > 0).ok_or_else(|| match units::read_number(typed) {
+        Ok(x) if x > 0.0 => format!("a number after / is how many values there are. For one every {typed}: {from}..{to} step {typed}"),
+        _ => how(),
+    })?;
     let ((a, mut ua), (b, ub)) = (number_and_unit(from), number_and_unit(to));
     if ua.is_empty() {
         ua = ub.clone();
@@ -147,6 +154,25 @@ fn read_values(text: &str, unit: &str) -> Result<Vec<Setting>, String> {
         Setting::Text(t) => Err(format!("a range takes plain numbers, not {t}")),
     };
     fluidcraft_report::study::Values::Range { from: number(&a, &ua)?, to: number(&b, &ub)?, count }.expand()
+}
+
+/// The values `from`, `from` + `step` and so on up to `to`, each a number with its unit as typed
+/// ("10..30 step 5", "36..72 km/h step 18"), in `unit`. They are counted in the unit they are typed in,
+/// since a step of 10 °C is not the temperature 10 °C.
+fn stepped(from: (String, String), to: (String, String), step: (String, String), unit: &str) -> Result<Vec<Setting>, String> {
+    let units: Vec<&String> = [&to.1, &from.1, &step.1].into_iter().filter(|u| !u.is_empty()).collect();
+    let typed = units.first().map_or("", |u| u.as_str());
+    if units.iter().any(|u| *u != typed) {
+        return Err("give the range and its step in one unit, such as 36..72 km/h step 18".into());
+    }
+    let (a, b) = (units::read_number(&from.0)?, units::read_number(&to.0)?);
+    let step = units::read_number(&step.0).ok().map(f64::abs).filter(|s| *s > 0.0).ok_or("say how far apart the values are: 10..30 step 5")?;
+    // as many as there is room for (a hair more, for steps such as 0.1)
+    let n = ((b - a).abs() / step + 1e-6).floor();
+    if n >= 1000.0 {
+        return Err(format!("{n:.0} steps are too many"));
+    }
+    (0..=n as usize).map(|k| value(&format!("{:.12e}", a + (b - a).signum() * step * k as f64), typed, unit)).collect()
 }
 
 /// The values typed for `input` ([`read_values`]); a wind goes by its name too ("north, south-west").
@@ -662,12 +688,12 @@ fn values(ui: &mut egui::Ui, n: usize, i: &Input, v: &mut Given) -> bool {
                 let wind = i.key == WIND_FROM;
                 let (hint, how) = match wind {
                     true => (
-                        "0, 90, 180, 270  or  0..315 / 8",
-                        "A list, such as 0, 45, 90 or north, north-east, east, or a range with how many values it has: 0..315 / 8 is every 45°.",
+                        "0, 90, 180, 270  or  0..315 step 45",
+                        "A list, such as 0, 45, 90 or north, north-east, east, or a range: 0..315 step 45 is one every 45°.",
                     ),
                     false => (
-                        "5, 10, 20  or  10..30 / 5",
-                        "A list, such as 5, 10, 20, or a range with how many values it has: 10..30 / 5 is 10, 15, 20, 25, 30. A unit may follow the last: 36, 72 km/h.",
+                        "5, 10, 20  or  10..30 step 5",
+                        "A list, such as 5, 10, 20, or a range: 10..30 step 5 is 10, 15, 20, 25, 30, and 0..30 / 4 is four values from 0 to 30. A unit may follow the last: 36, 72 km/h.",
                     ),
                 };
                 let field = ui.add(egui::TextEdit::singleline(t).id_salt(("study values", n)).desired_width(230.0).hint_text(hint));
@@ -986,6 +1012,12 @@ mod tests {
             ("0,5; 1", &[0.5, 1.0]),
             ("-5, 0, 5", &[-5.0, 0.0, 5.0]),
             ("1e-5, 2e-5", &[1e-5, 2e-5]),
+            ("10..30 step 5", &[10.0, 15.0, 20.0, 25.0, 30.0]),
+            ("0,5..2 step 0,5", &[0.5, 1.0, 1.5, 2.0]),
+            ("0.1..0.3 step 0.1", &[0.1, 0.2, 0.3]),
+            ("30..10 Step 10", &[30.0, 20.0, 10.0]),
+            ("0..10 step 4", &[0.0, 4.0, 8.0]),
+            ("-5..5 step 5", &[-5.0, 0.0, 5.0]),
             ("10..30 / 5", &[10.0, 15.0, 20.0, 25.0, 30.0]),
             ("0,1..0,3/3", &[0.1, 0.2, 0.3]),
             ("5, 10,", &[5.0, 10.0]),
@@ -995,19 +1027,29 @@ mod tests {
         assert_eq!(numbers("36, 72 km/h", "m/s"), [10.0, 20.0], "the unit goes for both");
         assert_eq!(numbers("36 km/h 20 m/s", "m/s"), [10.0, 20.0]);
         assert_eq!(numbers("36..72 km/h / 3", "m/s"), [10.0, 15.0, 20.0]);
+        assert_eq!(numbers("36..72 km/h step 18", "m/s"), [10.0, 15.0, 20.0]);
+        assert_eq!(numbers("36..72 step 18 km/h", "m/s"), [10.0, 15.0, 20.0]);
+        assert_eq!(numbers("20..40 °C step 10", "K"), [293.15, 303.15, 313.15], "a step of 10 °C is one of 10 K");
+        assert!(read_values("1..2 m step 50 cm", "m").unwrap_err().contains("one unit"));
         assert_eq!(numbers("5 deg, 10°", "°"), [5.0, 10.0]);
         // a design's own parameter has a unit of its own
         assert_eq!(read_values("40, 60 mm", "").unwrap(), [Setting::from("40 mm"), "60 mm".into()]);
         assert!(read_values("", "").unwrap_err().contains("such as"));
         assert!(read_values("ten", "").is_err());
-        assert!(read_values("10..30", "m/s").unwrap_err().contains("how many"));
+        for text in ["10..30", "10..30 step", "10..30 step 0", "10..30 / 0"] {
+            assert_eq!(read_values(text, "m/s").unwrap_err(), "say how far apart the values are: 10..30 step 5", "{text}");
+        }
+        // a step typed as the number of values is told what it is, with what was meant
+        assert!(read_values("0.5..3 / 0.5", "m/s").unwrap_err().ends_with("For one every 0.5: 0.5..3 step 0.5"));
+        assert!(read_values("0..1 step 1e-9", "m/s").unwrap_err().contains("too many"));
         assert!(read_values("5 kg", "m/s").unwrap_err().contains("mass"));
 
         // the wind goes by its name too
         let wind = Input { key: WIND_FROM.into(), label: "Wind from".into(), unit: "°".into(), group: String::new(), now: None, start: vec![], choices: vec![] };
         let from = |text: &str| read_typed(text, &wind).map(|v| v.iter().map(|v| v.number().unwrap()).collect::<Vec<_>>());
         assert_eq!(from("north, South-West, 300").unwrap(), [0.0, 225.0, 300.0]);
-        assert_eq!(from("0..315 / 8").unwrap(), [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0]);
+        assert_eq!(from("0..315 step 45").unwrap(), [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0]);
+        assert_eq!(from("0..315 / 8"), from("0..315 step 45"));
         assert!(from("somewhere").is_err());
     }
 

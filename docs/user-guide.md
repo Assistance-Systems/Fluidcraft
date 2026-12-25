@@ -169,10 +169,10 @@ with it when its file is renamed or its folder is moved or copied. Agents have `
 **Study > Parameter study** runs the case for several values of one thing or more: the speed, where
 the wind comes from, the angle of attack of a wing section, the angle or the size of a part, a
 boundary's number, a cell size, a fidelity, or several files of the same part. Pick what to vary and
-type the values: `5, 10, 20`, or `10..30 / 5` for five of them from 10 to 30. They are in the unit
-that stands beside them, the one you [prefer](#preferred-units); `5, 10, 20 kn` gives another. The
-tab says how many runs that makes, how many of them the case has already, and what the rest take,
-before any of them starts.
+type the values: `5, 10, 20`, or `10..30 step 5` for one every 5 from 10 to 30 (`0..30 / 4` is four of
+them, evenly apart). They are in the unit that stands beside them, the one you
+[prefer](#preferred-units); `5, 10, 20 kn` gives another. The tab says how many runs that makes, how
+many of them the case has already, and what the rest take, before any of them starts.
 
 When a run is done its answer is in the table and on the chart, and the lowest and the highest value
 are named. A study that turns the part or changes its size shows the force first, since each run then
@@ -225,7 +225,7 @@ also with the buildings of a map file.
 
 **The worst wind is often not the one onto the widest wall**, so try several directions: **Study >
 Parameter study** starts with *Wind from* the four sides of the building. Type others in degrees or by
-name (`north, north-east`), or `0..315 / 8` for every 45°. Each direction is a run of its own, and under
+name (`north, north-east`), or `0..315 step 45` for every 45°. Each direction is a run of its own, and under
 the chart stands which of them gives the lowest and the highest value of the force, the moment or the
 pressure you look at. Trees, screens and [mesh zones](#meshes-for-the-finite-volume-solver) turn with
 the building.
