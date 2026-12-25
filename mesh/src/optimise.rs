@@ -356,17 +356,19 @@ pub fn improve(mesh: &PolyMesh, limit: f64, sweeps: usize) -> (PolyMesh, Optimis
     improve_with(mesh, limit, sweeps, TetCentre::Mesh)
 }
 
-/// [`improve`] that leaves the points `held` where they are, besides those on walls.
-pub fn improve_held(mesh: &PolyMesh, limit: f64, sweeps: usize, held: &[usize]) -> (PolyMesh, OptimiseReport) {
-    improve_all(mesh, limit, sweeps, TetCentre::Mesh, held)
+/// [`improve`] of a mesh in the box from `lo` to `hi` that leaves the points `held` where they are,
+/// besides those on walls, and lets none out of the box: a cell with a corner pushed out through its
+/// flat face on a side of the domain can have better angles, and its volume does not tell.
+pub fn improve_in_box(mesh: &PolyMesh, limit: f64, sweeps: usize, held: &[usize], (lo, hi): (V3, V3)) -> (PolyMesh, OptimiseReport) {
+    improve_all(mesh, limit, sweeps, TetCentre::Mesh, held, Some((lo, hi)))
 }
 
 /// [`improve`] with the centre of a tetrahedron taken as `tets` says.
 pub fn improve_with(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre) -> (PolyMesh, OptimiseReport) {
-    improve_all(mesh, limit, sweeps, tets, &[])
+    improve_all(mesh, limit, sweeps, tets, &[], None)
 }
 
-fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held: &[usize]) -> (PolyMesh, OptimiseReport) {
+fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held: &[usize], domain: Option<(V3, V3)>) -> (PolyMesh, OptimiseReport) {
     let mut l = Local::with(mesh, tets);
     let mut fr = freedoms(mesh);
     held.iter().for_each(|&p| fr[p] = Freedom::Fixed);
@@ -442,6 +444,11 @@ fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held
             }
             // the worst face around the point after a move to `x`, if the move is allowed
             let score = |l: &Local, x: V3| -> Option<f64> {
+                // no nearer to a side of the box than a fifth of what it was
+                let near = |(lo, hi): (V3, V3)| (0..3).any(|a| x0[a] != lo[a] && x0[a] != hi[a] && (x[a] - lo[a] < 0.2 * (x0[a] - lo[a]) || hi[a] - x[a] < 0.2 * (hi[a] - x0[a])));
+                if domain.is_some_and(near) {
+                    return None;
+                }
                 let next = l.evaluate(p, x, &faces)?;
                 let skew_ok = next.iter().zip(&now).all(|(a, b)| a.1 <= b.1.max(MAX_SKEW));
                 skew_ok.then(|| next.iter().map(|x| x.0).fold(0.0f64, f64::max))

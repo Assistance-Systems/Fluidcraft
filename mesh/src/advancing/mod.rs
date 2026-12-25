@@ -109,7 +109,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
     let names: Vec<String> = skins.iter().map(|s| s.name.clone()).collect();
     let mut made = cells::cells(&m, &fronts, &core, &levels, &names, patch, lo, hi)?;
     say(&format!("cells: {}", made.mesh.n_cells()));
-    let (smooth, done) = crate::optimise::improve_held(&made.mesh, LIMIT, SWEEPS, &made.held);
+    let (smooth, done) = crate::optimise::improve_in_box(&made.mesh, LIMIT, SWEEPS, &made.held, (lo, hi));
     made.mesh = smooth;
     say(&format!("smoothed: {done:?}"));
     // on a surface with layers

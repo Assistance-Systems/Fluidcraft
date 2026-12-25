@@ -178,3 +178,16 @@ fn the_same_part_gives_the_same_mesh() {
     let (a, b) = (mesh(std::slice::from_ref(&t), false).unwrap().0, mesh(&[t], false).unwrap().0);
     assert_eq!(a.points(), b.points());
 }
+
+/// Turned by hardly anything, the house gets other cells. In some of those meshes the smoothing moved
+/// a point close to the ground out through it (found on Windows, whose sines differ in the last digit).
+#[test]
+fn no_point_leaves_the_domain_whatever_the_rounding() {
+    for k in [18, 31, 43] {
+        let (s, c) = (0.39 + f64::from(k) * 1e-15).sin_cos();
+        let t = moved(prism(&[[0.0, 0.0], [0.7, 0.0], [0.7, 0.35], [0.35, 0.6], [0.0, 0.35]], 1.0), |p| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]);
+        let (m, r) = mesh(std::slice::from_ref(&t), true).unwrap();
+        good("a house turned a little", &m, &r, volume(&t));
+        assert!(m.points().iter().all(|p| p[2] >= 0.0), "{k}");
+    }
+}
