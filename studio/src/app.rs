@@ -19,7 +19,7 @@ use fluidcraft_api::Session;
 use eframe::egui::{self, Color32, RichText, TextureHandle, TextureOptions};
 use fluidcraft::case::{
     Basis, Case, Edit, Kind, Logic, MeshKind, Normalisation, ObjectList, PolySource, Precision, Progress, RansModel, RefArea, ReferenceValues, Report, ReportContext, ReportKind,
-    RunKind, SceneKind, SolverMethod, StopCriterion, StopKind, TimeScheme, XAxis,
+    RunKind, SceneKind, SolverMethod, StopCriterion, StopKind, TimeScheme, XAxis, REST_OF_THE_FORCE,
 };
 use fluidcraft::geometry::Grid;
 use fluidcraft::solver::Collision;
@@ -4396,6 +4396,7 @@ impl Studio {
         };
         let timing = self.timing();
         let reports: Vec<String> = self.session.case.reports.iter().map(|r| r.name.clone()).collect();
+        let whole_force: Vec<String> = self.session.case.reports.iter().filter(|r| r.is_whole_force()).map(|r| r.name.clone()).collect();
         // what the numbers of a criterion on one of them are
         let (all, none) = (crate::watched::Watched::all(&self.session.case), crate::watched::Watched::default());
         let watched = |name: &str| all.iter().find(|w| w.name == name).unwrap_or(&none);
@@ -4595,7 +4596,10 @@ impl Studio {
                         badge(ui, "start", &mut asked);
                     });
                     ui.end_row();
-                    field(ui, "Max. variation");
+                    let row = field(ui, "Max. variation");
+                    if steady && *relative && whole_force.contains(report) {
+                        row.on_hover_text(format!("the rest of the force on the part must stand still too, within {} % of the whole force: a drag can stand still for a while with the lift on its way", fmt_num((REST_OF_THE_FORCE * *tolerance * 1e6).round() / 1e4)));
+                    }
                     in_row(ui, |ui| {
                         // bound, the tolerance is a fraction (0.01 for 1 %)
                         fx.number(ui, "tolerance", &mut asked, |ui| {

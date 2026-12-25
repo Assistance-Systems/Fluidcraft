@@ -852,7 +852,13 @@ fn standing(rep: &fluidcraft::case::Report, r: &Row, going: bool, kind: RunKind,
         Some(Trend::Settled) => say(light, "har satt seg", &format!("Har satt seg: den flyttet seg {by} over {over}.")),
         _ if about_zero(r).is_some() => say(light, "omtrent null", &format!("Omtrent null: over {over} flyttet den seg {by} av «{}».", about_zero(r).unwrap_or_default())),
         Some(Trend::Swings) => say(light, &format!("svinger med {by}"), &format!("Svinger med {by} og setter seg ikke på én verdi: dette er middelverdien.")),
-        _ => say(light, "endrer seg fortsatt", &format!("Har ikke satt seg: den flyttet seg fortsatt {by} over {over}.")),
+        _ => match r.settling.as_ref().and_then(|s| s.rest).filter(|_| r.rest.is_some()) {
+            Some((axis, moves)) => {
+                let (axis, moves) = (["X", "Y", "Z"][axis], format!("{:.1}", 100.0 * moves).replace('.', ","));
+                say(light, "endrer seg fortsatt", &format!("Har ikke satt seg: den står stille, men kraften langs {axis} flyttet seg {moves} % av hele kraften over {over}."))
+            }
+            None => say(light, "endrer seg fortsatt", &format!("Har ikke satt seg: den flyttet seg fortsatt {by} over {over}.")),
+        },
     }
 }
 
@@ -1742,9 +1748,9 @@ mod page_tests {
         (r, html)
     }
 
-    /// The drag settles, the lift still climbs and the side force swings.
+    /// The drag settles, the lift still climbs, by little of the whole force, and the side force swings.
     fn three(k: f64) -> [f64; 3] {
-        [11.39 * (1.0 + (-k / 20.0).exp()), 10.0 + 0.5 * (k * 0.9).sin(), 8.0 + 0.02 * k]
+        [11.39 * (1.0 + (-k / 20.0).exp()), 10.0 + 0.5 * (k * 0.9).sin(), 2.0 + 0.004 * k]
     }
 
     #[test]

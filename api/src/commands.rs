@@ -889,7 +889,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "case.level",
                 false,
-                "Set the fidelity level: draft (a rough answer in minutes), standard or final. Sets the grid and the run length together: for the lattice solver the cells across the part and the flow-throughs; for a finite-volume run the cell sizes of its automated mesh (the base size becomes automatic: twice the standard size for draft, half of it for final) and when a steady run stops (the drag coefficient stays within 1 %, 0.5 % or 0.2 % over 100 iterations; a draft takes 500 iterations at most). A block mesh or an imported one has no level. run.preflight says what each level costs.",
+                "Set the fidelity level: draft (a rough answer in minutes), standard or final. Sets the grid and the run length together: for the lattice solver the cells across the part and the flow-throughs; for a finite-volume run the cell sizes of its automated mesh (the base size becomes automatic: twice the standard size for draft, half of it for final) and when a steady run stops (the drag coefficient stays within 1 %, 0.5 % or 0.2 % over 100 iterations, and the rest of the force within 4 times that share of the whole force; a draft takes 500 iterations at most). A block mesh or an imported one has no level. run.preflight says what each level costs.",
                 case_level,
             ),
             cmd("run.start", false, "Start the simulation in the background. Returns at once; follow it with run.status. The run stops when the case's stopping criteria say so.", run_start),

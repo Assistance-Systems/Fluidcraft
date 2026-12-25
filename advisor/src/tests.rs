@@ -124,6 +124,35 @@ fn a_grounded_body_in_uniform_wind_is_offered_a_wind_profile() {
     assert!(!rules(&f).contains(&"bp.boundary.wind_profile".to_string()));
 }
 
+/// A drag that stands still has not settled while the lift is on its way down: one line tells of it, for the drag
+/// and its coefficient, and a report of the lift tells it itself.
+#[test]
+fn a_force_has_not_settled_while_the_rest_of_it_is_on_its_way() {
+    use crate::rest_on_its_way;
+    let force = |lift: fn(f64) -> f64| (1..=400).map(|k| (k as f64, [10.0, 0.0, lift(k as f64)])).collect::<Vec<_>>();
+    let falls = rest_on_its_way(&force(|k| 12.0 - 0.01 * k), Ended::Cut).unwrap();
+    // 0.99 N in its last 100 iterations, of 13.1 N
+    assert!(falls.0 == 2 && (falls.1 - 0.0754).abs() < 1e-3, "{falls:?}");
+    assert_eq!(rest_on_its_way(&force(|k| 12.0 - 0.01 * k), Ended::InTime), None, "a run in time may move");
+    assert_eq!(rest_on_its_way(&force(|k| 8.0 + (0.4 * k).sin()), Ended::Cut), None, "it swings about 8 N");
+    assert_eq!(rest_on_its_way(&force(|k| 8.0 - 0.004 * k), Ended::Cut), None, "3 % of the force");
+    assert_eq!(rest_on_its_way(&force(|_| 0.0), Ended::Cut), None);
+    assert_eq!(rest_on_its_way(&[], Ended::Cut), None);
+
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    f.stopping.watched = vec!["Drag coefficient".into()];
+    let still = |report: &str| Settling { report: report.into(), mean: 0.43, spread: 0.004, drift: 0.003, scale: None, of_largest: None, change: None, over: Some(100), rest: Some(falls) };
+    let run = |settled: Vec<Settling>| Some(RunFacts { finished: true, steady: true, steps: 330, residual_drop: Some(("p".into(), 3.4)), settled, ..Default::default() });
+    let told = |f: &Facts| advise(f).into_iter().filter(|i| i.rule == "bp.convergence.settled").map(|i| i.message).collect::<Vec<_>>();
+    f.run = run(vec![still("Drag coefficient"), still("Drag force")]);
+    let said = "Drag coefficient stands still, but the force along Z moved by 7.5 % of the whole force over the last 100 iterations: the flow is still on its way, and may take it along";
+    assert_eq!(told(&f), [said]);
+    let lift = Settling { report: "Lift force".into(), mean: 8.5, spread: 0.117, drift: 0.117, of_largest: Some(0.85), rest: None, ..still("") };
+    f.run = run(vec![still("Drag force"), lift]);
+    let told = told(&f);
+    assert!(told.len() == 1 && told[0].starts_with("Lift force still moves by 11.7 %"), "{told:?}");
+}
+
 #[test]
 fn run_checks_residuals_settling_and_y_plus() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
@@ -134,7 +163,7 @@ fn run_checks_residuals_settling_and_y_plus() {
         draft: false,
         steps: 500,
         residual_drop: Some(("Ux".into(), 2.0)),
-        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None, over: None }],
+        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None, over: None, rest: None }],
         wall_y_plus: YPlus::of(&[0.5, 0.8, 40.0, 400.0, 500.0], WallTreatment::AllYPlus.y_plus_range()),
         failed: None,
         laminar_share: None,
@@ -155,7 +184,7 @@ fn run_checks_residuals_settling_and_y_plus() {
         finished: true,
         steady: true,
         residual_drop: Some(("Ux".into(), 4.0)),
-        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.002, drift: 0.001, scale: None, of_largest: None, change: None, over: None }],
+        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.002, drift: 0.001, scale: None, of_largest: None, change: None, over: None, rest: None }],
         ..Default::default()
     });
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
@@ -191,7 +220,7 @@ fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
 #[test]
 fn a_draft_that_ends_before_all_has_settled_is_sent_on_to_standard() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
-    let still = |report: &str| Settling { report: report.into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None, over: None };
+    let still = |report: &str| Settling { report: report.into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None, over: None, rest: None };
     let run = RunFacts { finished: true, steady: true, steps: 250, residual_drop: Some(("Uy".into(), 2.1)), settled: vec![still("Side force")], ..Default::default() };
     let convergence = |f: &Facts| {
         advise(f).into_iter().filter(|i| i.rule.starts_with("bp.convergence.") && i.rule != "bp.convergence.criterion").map(|i| (i.rule.clone(), i.severity)).collect::<Vec<_>>()
@@ -212,8 +241,8 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     // the drag and still moves by 4 % of itself, which is 0.2 % of the drag
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
     f.stopping.watched = vec!["Drag coefficient".into()];
-    let drag = Settling { report: "Drag coefficient".into(), mean: 1.14, spread: 0.0046, drift: 0.004, scale: None, of_largest: None, change: None, over: None };
-    let side = |moves: f64| Settling { report: "Side force".into(), mean: 0.0154, spread: moves, drift: moves, scale: None, of_largest: Some(0.046), change: None, over: None };
+    let drag = Settling { report: "Drag coefficient".into(), mean: 1.14, spread: 0.0046, drift: 0.004, scale: None, of_largest: None, change: None, over: None, rest: None };
+    let side = |moves: f64| Settling { report: "Side force".into(), mean: 0.0154, spread: moves, drift: moves, scale: None, of_largest: Some(0.046), change: None, over: None, rest: None };
     let run =
         |side: Settling| RunFacts { finished: true, steady: true, steps: 360, residual_drop: Some(("Uy".into(), 2.1)), settled: vec![drag.clone(), side], ..Default::default() };
     f.run = Some(run(side(0.042)));
@@ -252,9 +281,10 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
         of_largest: None,
         change: Some(32.4),
         over: None,
+        rest: None,
     };
-    let drag = Settling { report: "Drag force".into(), mean: 1.4e-3, spread: 0.009, drift: 0.004, scale: None, of_largest: None, change: None, over: None };
-    let lift = |swings: f64| Settling { report: "Lift force".into(), mean: -4.7e-4, spread: swings, drift: 0.02, scale: None, of_largest: Some(0.34), change: None, over: None };
+    let drag = Settling { report: "Drag force".into(), mean: 1.4e-3, spread: 0.009, drift: 0.004, scale: None, of_largest: None, change: None, over: None, rest: None };
+    let lift = |swings: f64| Settling { report: "Lift force".into(), mean: -4.7e-4, spread: swings, drift: 0.02, scale: None, of_largest: Some(0.34), change: None, over: None, rest: None };
     let run = |warm: Settling, lift: Settling| {
         Some(RunFacts { finished: true, steady: true, steps: 313, residual_drop: Some(("Uz".into(), 1.9)), settled: vec![warm, drag.clone(), lift], ..Default::default() })
     };
@@ -291,7 +321,7 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
 #[test]
 fn where_a_report_stands_at_the_end_of_a_run() {
     let at =
-        |spread: f64, drift: f64, steady: bool| Settling { report: "Drag".into(), mean: 1.0, spread, drift, scale: None, of_largest: None, change: None, over: None }.trend(steady);
+        |spread: f64, drift: f64, steady: bool| Settling { report: "Drag".into(), mean: 1.0, spread, drift, scale: None, of_largest: None, change: None, over: None, rest: None }.trend(steady);
     assert_eq!((at(0.004, 0.002, true), at(0.004, 0.002, false)), (Trend::Settled, Trend::Settled));
     // a steady run that moves more is on its way, or swings and never settles
     assert_eq!((at(0.03, 0.03, true), at(0.03, 0.001, true), at(0.3, 0.05, true)), (Trend::Changing, Trend::Changing, Trend::Swings));
@@ -302,7 +332,7 @@ fn where_a_report_stands_at_the_end_of_a_run() {
 #[test]
 fn a_run_stopped_during_its_start_up_is_not_judged() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
-    let swinging = Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.4, drift: 0.05, scale: None, of_largest: None, change: None, over: None };
+    let swinging = Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.4, drift: 0.05, scale: None, of_largest: None, change: None, over: None, rest: None };
     let run = RunFacts { steady: true, steps: 51, residual_drop: Some(("Ux".into(), 0.8)), settled: vec![swinging], ..Default::default() };
     // ended there it would be told that the flow never settles, and to run in time
     f.run = Some(RunFacts { finished: true, ..run.clone() });
@@ -328,7 +358,7 @@ fn oscillating_steady_run_points_to_transient() {
         finished: true,
         steady: true,
         residual_drop: Some(("p".into(), 1.2)),
-        settled: vec![Settling { report: "Lift coefficient".into(), mean: 0.1, spread: 0.4, drift: 0.01, scale: None, of_largest: None, change: None, over: None }],
+        settled: vec![Settling { report: "Lift coefficient".into(), mean: 0.1, spread: 0.4, drift: 0.01, scale: None, of_largest: None, change: None, over: None, rest: None }],
         ..Default::default()
     });
     let all = advise(&f);

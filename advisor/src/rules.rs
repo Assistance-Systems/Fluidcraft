@@ -3892,8 +3892,22 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     if unsteady {
         return;
     }
+    // the drag stands still, but the rest of the force does not: told once, unless a report of its own tells it
+    let load = |s: &crate::Settling| s.scale.is_some() || s.of_largest.is_some();
+    let mut told = r.settled.iter().any(|s| load(s) && s.own_trend(true) == Trend::Changing && !hardly_counts(f, s));
     for s in &r.settled {
         let node = NodePath::new(&["reports", &s.report]);
+        if let Some(rest) = s.rest_in_words().filter(|_| s.own_trend(r.steady) == Trend::Settled) {
+            if !std::mem::replace(&mut told, true) {
+                let text = format!("{} stands still, but {rest} over {}: the flow is still on its way, and may take it along", s.report, crate::judged_over(s.over));
+                v.push(if r.draft {
+                    Issue::info(node, text).rule("bp.convergence.settled").hint("a Draft is a quick look: run at Standard for a result to use")
+                } else {
+                    Issue::warning(node, text).rule("bp.convergence.settled").hint("run more iterations, until the whole force stands still")
+                });
+            }
+            continue;
+        }
         // a mean about zero is judged against the case's largest load: say so, and by what
         let of = match &s.scale {
             Some((load, size)) => format!(" (its mean {} is about zero beside \"{load}\", {}, so the share is of that)", short(s.mean), short(*size)),

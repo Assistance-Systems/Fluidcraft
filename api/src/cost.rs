@@ -287,8 +287,10 @@ fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
     let percent = |v: f64| format!("{} %", (v * 100.0 * 1e6).round() / 1e6);
     let when = |k: &StopKind| match k {
         StopKind::Asymptotic { report, window, tolerance, relative, basis, .. } => {
+            let steady = *basis == Basis::Iterations;
+            let rest = if steady && *relative { case.rest_within(report, *tolerance) } else { String::new() };
             let within = if *relative { percent(*tolerance) + case.share_of(report) } else { format!("{tolerance}") };
-            format!("\"{report}\" stays within {within} over {window} {}", if *basis == Basis::Iterations { "iterations" } else { "s" })
+            format!("\"{report}\" stays within {within}{rest} over {window} {}", if steady { "iterations" } else { "s" })
         }
         StopKind::Residual { equations, below } if equations.is_empty() => format!("every residual is below {below:e}"),
         StopKind::Residual { equations, below } => format!("the residuals of {} are below {below:e}", equations.join(", ")),
@@ -595,7 +597,7 @@ mod tests {
         let d = estimate_for(&c, 100_000, false, None, none).unwrap();
         assert_eq!(d.steps, Some(500));
         assert!((d.seconds.unwrap() * 4.0 - e.seconds.unwrap()).abs() < 1e-6 * e.seconds.unwrap());
-        assert!(d.sooner.contains(&"\"Drag coefficient\" stays within 1 % over 100 iterations".to_string()), "{:?}", d.sooner);
+        assert!(d.sooner.contains(&"\"Drag coefficient\" stays within 1 % and the rest of the force within 4 % over 100 iterations".to_string()), "{:?}", d.sooner);
         // its criterion looks at the drag from iteration 200: the shortest the run can be
         assert_eq!(d.seconds_at_least, d.seconds_per_step.map(|s| 200.0 * s));
         assert!(e.seconds_at_least.is_none(), "the residuals alone tell nothing about the time: {e:?}");

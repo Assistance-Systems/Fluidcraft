@@ -1007,6 +1007,37 @@ pub struct Settling {
     /// run ([`Ended`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub over: Option<usize>,
+    /// For the force on the whole part in a steady run: the axis (0 to 2) along which the rest of that
+    /// force is still on its way to another value, and how far it goes there, as a share of the whole
+    /// force ([`rest_on_its_way`]). The flow is not at rest then, however still this force stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<(usize, f64)>,
+}
+
+/// The lift and the side force may move by this share of the whole force while the drag is called
+/// settled: 4 times the 1 % that it may move itself, as the stopping criterion of a run has it.
+pub const REST_STANDS: f64 = 0.04;
+
+/// The axis (0 to 2) along which the force on the whole part is still on its way to another value at the
+/// end of a steady run that `ended` so, by more than [`REST_STANDS`] of the whole force, and how far it
+/// goes there. `force` has it at each step. None where it stands still, or swings about one value.
+pub fn rest_on_its_way(force: &[(f64, [f64; 3])], ended: Ended) -> Option<(usize, f64)> {
+    if ended == Ended::InTime {
+        return None;
+    }
+    let last = &force[force.len() - force.len().min(STANDS_STILL)..];
+    let mean = |i: usize| last.iter().map(|f| f.1[i]).sum::<f64>() / last.len() as f64;
+    let size = (0..3).map(|i| mean(i).powi(2)).sum::<f64>().sqrt();
+    let along = |i: usize| {
+        let values: Vec<(f64, f64)> = force.iter().map(|(at, f)| (*at, f[i])).collect();
+        let s = judged(values.len(), ended, |last| {
+            let s = Settling::over_last(last, "", &values, None)?;
+            let by = s.mean.abs() / size;
+            Some(Settling { spread: s.spread * by, drift: s.drift * by, ..s })
+        })?;
+        (s.spread.is_finite() && s.spread > REST_STANDS && !s.swings()).then_some((i, s.spread))
+    };
+    (0..3).filter_map(along).max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// What a report's value does at the end of a run ([`Settling::trend`]).
@@ -1077,8 +1108,16 @@ impl Settling {
     }
 
     /// Where the value stands: a converged `steady` run ends flat, a run in time may swing as
-    /// long as its mean stays.
+    /// long as its mean stays. A force has not settled while the rest of it is on its way.
     pub fn trend(&self, steady: bool) -> Trend {
+        match self.own_trend(steady) {
+            Trend::Settled if self.rest.is_some() => Trend::Changing,
+            own => own,
+        }
+    }
+
+    /// [`Settling::trend`] of the value alone, whatever the rest of the force does.
+    pub fn own_trend(&self, steady: bool) -> Trend {
         if self.spread <= 0.01 && self.drift <= 0.01 {
             Trend::Settled
         } else if if steady { self.swings() } else { self.drift <= 0.02 } {
@@ -1128,6 +1167,7 @@ impl Settling {
             of_largest: None,
             change: None,
             over: None,
+            rest: None,
         })
     }
 
@@ -1140,6 +1180,13 @@ impl Settling {
             let by = s.mean.abs() / change;
             Some(Settling { spread: s.spread * by, drift: s.drift * by, change: Some(change), ..s })
         })
+    }
+
+    /// What the rest of the force does while this one stands still, in words: "the force along Z moved by
+    /// 7.1 % of the whole force".
+    pub fn rest_in_words(&self) -> Option<String> {
+        let (axis, moves) = self.rest?;
+        Some(format!("the force along {} moved by {:.1} % of the whole force", ["X", "Y", "Z"][axis], 100.0 * moves))
     }
 
     /// A movement of `share` (its spread or drift) in words: "3.6 %", for a temperature "0.93 K".

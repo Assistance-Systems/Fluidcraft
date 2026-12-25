@@ -11,7 +11,8 @@
 //! far it has gone from the one the flow starts at ([`Settling::of_temperature`]).
 
 use fluidcraft::case::{Case, Report, ReportKind};
-use fluidcraft_advisor::{Ended, Settling};
+use fluidcraft::tunnel::Sample;
+use fluidcraft_advisor::{rest_on_its_way, Ended, Settling};
 
 /// The kinds of load whose reports share a scale: a force is compared with the case's largest
 /// force, a coefficient with its largest coefficient of that kind.
@@ -75,6 +76,15 @@ pub(crate) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>], ended: En
             None => s.clone(),
         })
         .collect()
+}
+
+/// [`settling`] of the reports of a run with these `samples`. The force on the whole part has settled in a
+/// steady run when the rest of it stands still too ([`Settling::rest`]).
+pub(crate) fn settling_of(reports: &[Report], samples: &[Sample], values: &[Vec<(f64, f64)>], ended: Ended, start: Option<f64>) -> Vec<Settling> {
+    let force: Vec<(f64, [f64; 3])> = samples.iter().map(|s| (s.time, s.force)).collect();
+    let rest = rest_on_its_way(&force, ended);
+    let whole = |s: &Settling| reports.iter().any(|r| r.name == s.report && r.is_whole_force());
+    settling(reports, values, ended, start).into_iter().map(|s| Settling { rest: rest.filter(|_| whole(&s)), ..s }).collect()
 }
 
 /// Those of `settled` that are of the reports of `case` itself, which the advice goes by. What one

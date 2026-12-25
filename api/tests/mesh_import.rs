@@ -294,23 +294,25 @@ fn a_steady_run_is_as_long_as_its_mesh_asks() {
         (within, kinds().find_map(|k| if let StopKind::Steps { steps } = k { Some(*steps) } else { None }))
     };
     let said = |r: &Value| r["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|n| n.starts_with("the run")).map(String::from);
-    let stops =
-        |within: &str, most: usize| Some(format!("the run stops when \"Drag coefficient\" stays within {within} % over 100 iterations, at the latest after {most} iterations"));
+    let stops = |within: &str, rest: &str, most: usize| {
+        let settled = format!("\"Drag coefficient\" stays within {within} % and the rest of the force within {rest} % over 100 iterations");
+        Some(format!("the run stops when {settled}, at the latest after {most} iterations"))
+    };
     execute(&mut s, "case.level", json!({"level": "draft"})).unwrap();
     assert_eq!(length(&s), (Some(0.01), Some(500)));
 
     let r = execute(&mut s, "mesh.import", json!({"path": channel})).unwrap().json;
-    assert_eq!((length(&s), said(&r)), ((Some(0.002), Some(2000)), stops("0.2", 2000)), "{r}");
+    assert_eq!((length(&s), said(&r)), ((Some(0.002), Some(2000)), stops("0.2", "0.8", 2000)), "{r}");
     // it is FluidCraft's choice there, as the Draft's is on its mesh, not one of yours
     let yours = |s: &mut Session| execute(s, "value.list", json!({"changed_only": true})).unwrap().json["values"].to_string().contains("stopping/");
     assert!(!yours(&mut s));
     let r = execute(&mut s, "solver.use_mesh", json!({"mesh": auto})).unwrap().json;
-    assert_eq!((length(&s), said(&r)), ((Some(0.01), Some(500)), stops("1", 500)), "{r}");
+    assert_eq!((length(&s), said(&r)), ((Some(0.01), Some(500)), stops("1", "4", 500)), "{r}");
     assert!(!yours(&mut s));
 
     execute(&mut s, "value.set", json!({"node": "stopping/Drag coefficient converged", "field": "tolerance", "value": 0.004})).unwrap();
     let r = execute(&mut s, "solver.use_mesh", json!({"mesh": "channel_2d_v22"})).unwrap().json;
-    assert_eq!((length(&s), said(&r)), ((Some(0.004), Some(2000)), stops("0.4", 2000)), "{r}");
+    assert_eq!((length(&s), said(&r)), ((Some(0.004), Some(2000)), stops("0.4", "1.6", 2000)), "{r}");
     execute(&mut s, "object.delete", json!({"kind": "mesh", "name": "channel_2d_v22"})).unwrap();
     assert_eq!(length(&s), (Some(0.004), Some(500)));
     std::fs::remove_dir_all(&dir).ok();

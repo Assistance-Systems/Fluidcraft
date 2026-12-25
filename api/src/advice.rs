@@ -1204,7 +1204,7 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
                 let ended = End::of(run_kind, &s.case.stopping, p.reason.as_deref()).ended;
-                settling::of_its_own(&case, settling::settling(&reports.0, &values, ended, ctx.start))
+                settling::of_its_own(&case, settling::settling_of(&reports.0, &p.samples, &values, ended, ctx.start))
             }
             None => vec![],
         };

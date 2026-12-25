@@ -64,6 +64,10 @@ pub struct Row {
     /// `moves` is a share of that one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about_zero_beside: Option<String>,
+    /// The force stands still, but the rest of the force on the part is on its way: "the force along Z
+    /// moved by 7.1 % of the whole force". It has not settled then ([`Settling::rest`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest: Option<String>,
     /// What the trend was judged by.
     #[serde(skip)]
     pub settling: Option<Settling>,
@@ -105,7 +109,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
     let series = ctx.map(|c| fluidcraft::reports::Series::new(reports, samples, c));
     let settled = series.as_ref().map(|all| {
         let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| samples.iter().zip(all.at(i).iter()).map(|(x, v)| (x.time, *v)).collect()).collect();
-        crate::advice::settling::settling(&reports.0, &values, ended, ctx.and_then(|c| c.start))
+        crate::advice::settling::settling_of(&reports.0, samples, &values, ended, ctx.and_then(|c| c.start))
     });
     reports
         .iter()
@@ -132,6 +136,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                 moves: None,
                 moved: None,
                 about_zero_beside: None,
+                rest: None,
                 settling: None,
                 made_after: false,
                 pending: None,
@@ -169,6 +174,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                         moves: end.map(|s| s.spread),
                         moved: end.and_then(|s| Some(shown.of(s.spread * s.change?) - shown.of(0.0))),
                         about_zero_beside: end.and_then(|s| Some(s.scale.as_ref()?.0.clone())),
+                        rest: end.filter(|s| s.own_trend(kind == RunKind::Steady) == Trend::Settled).and_then(Settling::rest_in_words),
                         settling: end.cloned(),
                         made_after: made_after(reports, &slots, i, samples, 0),
                         ..base
@@ -442,6 +448,7 @@ pub fn in_words(r: &Row, going: bool) -> String {
         Some(Trend::Settled) => format!("Settled: it moved by {moves} over {over}."),
         Some(_) if about_zero(r).is_some() => format!("About zero: over {over} it moved by {moves} of \"{}\".", about_zero(r).unwrap_or_default()),
         Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
+        Some(Trend::Changing) if r.rest.is_some() => format!("Not settled: it stands still, but {} over {over}.", r.rest.as_deref().unwrap_or_default()),
         Some(Trend::Changing) => format!("Not settled: it still moved by {moves} over {over}."),
         None if constant(r) => "The same at every step.".into(),
         None if r.made_after => "Made or changed after the run: this is its value in the flow the run ended with.".into(),
@@ -769,6 +776,31 @@ mod tests {
         // a report of something else in the solid, or of a temperature in the air, is not among them
         case.reports.0.last_mut().unwrap().kind = Report::highest_temperature("Tunnel").kind;
         assert_eq!(names(&at(&case, 200)), ["Drag coefficient", "Drag force"]);
+    }
+
+    /// The drag of a car with a steep rear stood still for 100 iterations with the lift on its way down: it had not
+    /// settled, and went on to another value.
+    #[test]
+    fn a_drag_has_not_settled_while_the_lift_is_on_its_way() {
+        let case = Case::starting(Default::default());
+        let ctx = ReportContext::new(2.0, 1.0, 10.0, 1.0);
+        let at_the_end = |lift: &dyn Fn(f64) -> f64, kind: RunKind| {
+            let samples: Vec<Sample> = (1..=400).map(|k| Sample { step: k, time: k as f64, force: [10.0 + 0.001 * (k % 3) as f64, 0.0, lift(k as f64)], ..EMPTY }).collect();
+            let v = rows(&case.reports, &samples, Some(&ctx), "run 1", kind);
+            (answer(&case, &v, false, None).unwrap(), v)
+        };
+        let (a, v) = at_the_end(&|k| 12.0 - 0.01 * k, RunKind::Steady);
+        assert_eq!(a.trend, Some(Trend::Changing));
+        // 0.79 N of the 13.1 N it all is
+        assert_eq!(a.in_words, "Not settled: it stands still, but the force along Z moved by 6.0 % of the whole force over the last fifth of the run.");
+        let drag = v.iter().find(|r| r.name == "Drag force").unwrap();
+        assert!(on_its_way(drag) && trend_words(drag) == "still changing" && drag.moves.unwrap() < 0.001, "{drag:?}");
+        // one that swings about a mean leaves the drag as it is, and so does one that moves a little
+        for lift in [&(|k: f64| 4.0 + (0.4 * k).sin()) as &dyn Fn(f64) -> f64, &|k| 8.0 - 0.001 * k] {
+            assert_eq!(at_the_end(lift, RunKind::Steady).0.trend, Some(Trend::Settled));
+        }
+        // a run in time is judged by the mean of each load alone
+        assert_eq!(at_the_end(&|k| 12.0 - 0.01 * k, RunKind::Transient).0.trend, Some(Trend::Settled));
     }
 
     #[test]
