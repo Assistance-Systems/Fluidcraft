@@ -461,11 +461,7 @@ impl Studio {
         let repaint = cc.egui_ctx.clone();
         let mut session = Session::new(Arc::new(|| {}));
         // a case that was never saved writes its results to Documents, not to the working folder
-        session.unsaved_output_root = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(|h| std::path::PathBuf::from(h).join("Documents"))
-            .filter(|d| d.is_dir())
-            .map(|d| d.join("FluidCraft"));
+        session.unsaved_output_root = crate::examples::own_folder().map(|d| d.join("FluidCraft"));
         if fluidcraft_api::recovery::autosave_wanted() {
             session.enable_autosave(fluidcraft_api::recovery::recovery_dir());
         }
@@ -7754,7 +7750,7 @@ impl Studio {
             Some(StartAct::OpenRecent(p)) => self.ask(Pending::Open(Some(p))),
             Some(StartAct::OpenExample(k)) => match crate::examples::open_path(&self.examples[k]) {
                 Ok(p) => self.ask(Pending::Open(Some(p))),
-                Err(e) => self.start_error = Some(format!("The example could not be copied to your Documents folder: {e}")),
+                Err(e) => self.start_error = Some(format!("The example could not be copied to {}: {e}", crate::examples::copy_dir(&self.examples[k]).display())),
             },
             Some(StartAct::Forget(p)) => self.recent.remove(&p),
             Some(StartAct::Pin(p, pin)) => self.recent.set_pinned(&p, pin),

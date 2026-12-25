@@ -205,6 +205,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A mesh you delete takes its boundaries with it.** They stayed on surfaces that nothing had, and the case could not run until you had deleted them one by one. The error about such a surface now has a button.
 - **A wing section opens on the wing.** The mesh and the pictures of a body that is tiny in its domain, such as a section in the middle of a circle 200 chords across, showed a disc of one colour. They start at the body; **Fit** shows it all, and **Fit part** goes back.
 - The tutorial on the wing section follows Studio as it is, with the numbers its run gives. It compared them with 0.00828, which is NASA's for a variant of the turbulence model; for the one that runs it is 0.0081.
+- The examples open from a copy in your Documents folder on Linux in other languages too, where it has another name (*Dokumenter*). The copies went to the folder for temporary files, and the results of a case never saved to the folder Studio was started in. Without such a folder both go to your home folder.
 
 ## [0.13.0] – 2026-12-24
 

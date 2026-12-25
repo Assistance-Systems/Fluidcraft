@@ -178,7 +178,10 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                     ui.add_space(6.0);
                     crate::app::cards(ui, |ui| {
                         for (k, e) in examples.iter().enumerate() {
-                            if example_card(ui, e).on_hover_text("Opens a copy in your Documents folder, under FluidCraft examples").clicked() {
+                            let card = example_card(ui, e).on_hover_ui(|ui| {
+                                ui.label(crate::examples::on_click());
+                            });
+                            if card.clicked() {
                                 act = Some(StartAct::OpenExample(k));
                             }
                         }
