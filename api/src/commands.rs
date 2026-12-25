@@ -1087,7 +1087,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "study.inputs",
                 true,
-                "What a parameter study of this case can vary, each with its key, its unit, what the case has now and values to start from: the speed, where the wind comes from, the fidelity, the parts' positions, angles, sizes and files, the case's parameters, and every other number of the setup and its mesh.",
+                "What a parameter study of this case can vary, each with its key, its unit, what the case has now and values to start from: the speed, where the wind comes from, the angle of attack of a wing section, the fidelity, the parts' positions, angles, sizes and files, the case's parameters, and every other number of the setup and its mesh that the run reads.",
                 study_inputs,
             ),
             cmd(

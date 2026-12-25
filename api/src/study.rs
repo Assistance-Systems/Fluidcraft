@@ -17,6 +17,7 @@ use crate::session::{Part, Session};
 use fluidcraft::case::{shown_as, values_in, Case, MeshKind, RefArea, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::PartSource;
 use fluidcraft::preflight::{duration, flow_throughs_of, level_of, takes_level, Level};
+use fluidcraft_case::setup::Continuum;
 use fluidcraft_case::units::{self, Quantity};
 use fluidcraft_case::wind::named_bearing;
 use fluidcraft_case::{params, results};
@@ -419,7 +420,7 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     let setup = &case.setup;
     let mut nodes: Vec<String> = vec![];
     for r in setup.regions.iter() {
-        nodes.extend(r.boundaries.iter().map(|b| format!("regions/{}/{}", r.name, b.name)));
+        nodes.extend(r.boundaries.iter().filter(|b| case.on_mesh(b)).map(|b| format!("regions/{}/{}", r.name, b.name)));
         nodes.push(format!("regions/{}", r.name));
         nodes.push(format!("physics/{}", r.physics));
     }
@@ -435,9 +436,14 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     // (numbers that this case's run does not read)
     let heat = case.start_temperature().is_some();
     let steady = case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady;
-    let idle = |n: &str, f: &str| match n.split('/').next() {
-        Some("materials") => !heat && (f.starts_with("thermal.") || f.starts_with("sutherland.")),
-        Some("physics") => steady && (f == "time_step" || f.starts_with("initial.")),
+    let idle = |n: &str, f: &str| match n.split_once('/') {
+        Some(("materials", _)) => !heat && (f.starts_with("thermal.") || f.starts_with("sutherland.")),
+        Some(("physics", p)) => {
+            let started = f == "time_step" || f == "initial_pressure" || f.starts_with("initial.");
+            steady && started || f == "reference_pressure" && setup.physics.by_name(p).is_some_and(only_differences)
+        }
+        // (an imported mesh is as large as it is)
+        Some(("regions", _)) => setup.file_mesh && f.starts_with("domain."),
         _ => false,
     };
     let mut seen: Vec<String> = vec![];
@@ -453,6 +459,14 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     // the mesh's sizes from one plan of it, which reads the parts
     let sizes = sizes.iter().flatten().filter_map(|row| mesh_input(case, &mesh, row).ok());
     keys.iter().filter_map(|k| input(case, k, size).ok()).chain(sizes).collect()
+}
+
+/// Whether a flow of physics `p` knows its pressure only as differences: one fluid of one density, so the pressure it is
+/// at has no say in the answer. (That of a gas decides its density, and of a liquid where it boils.)
+fn only_differences(p: &Continuum) -> bool {
+    let one_fluid = !p.free_surface() && p.cavitation.is_none() && p.multiphase.is_none() && p.mixture.is_none() && p.species.is_none();
+    let stays = p.evaporation.is_none() && p.film.is_none() && p.particles.is_none();
+    one_fluid && stays && p.equation_of_state.is_constant_density()
 }
 
 /// The input that number `field` of tree node `node` is, by its key: the tunnel's inlet speed is

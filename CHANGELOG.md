@@ -163,6 +163,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - The New case window keeps its place while you fill it in, and Enter in a field makes the case. It moved when a file had been read and when you picked another card, so a click could miss its button.
 - The time bar knows at once when a run has ended, and says which run the state on show is of. It could go on saying that new states would come. It is not there when a run has only one saved state, which the scenes show anyway.
 - **Every point of a plot is in view when the plot is not of a run.** The vertical range left out the first tenth of any plot, as it does for the start of a run. So the peak of the suction at the nose of a wing section, the lowest values of a histogram and the first value of a parameter study could lie outside the picture.
+- A boundary on an imported mesh, such as a wing section's, is offered the surfaces of that mesh. The list had the sides of the wind tunnel too, which are not on it.
 - A picture that names a boundary or a part as the tree does ("Part surface") shows it. It was empty unless it had the mesh's own names of the surfaces.
 - **A box keeps its edges in the finite-volume mesh, and each of its sides its own faces.** So does every part whose
   sides have names of their own: a box or a cylinder made in FluidCraft, a STEP or 3MF part with named faces, buildings

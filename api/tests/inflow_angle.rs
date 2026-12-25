@@ -147,6 +147,14 @@ fn one_mesh_serves_a_study_of_several_angles() {
     let angle = of("angle_of_attack").unwrap_or_else(|| panic!("{inputs}"));
     assert_eq!((&angle["label"], &angle["unit"], &angle["now"], &angle["try"]), (&json!("Angle of attack"), &json!("°"), &json!(0.0), &json!([0.0, 4.0, 8.0])), "{angle}");
     assert!(of("wind_from").is_none());
+    // of the other numbers only those that this case's run reads: not the sides of the wind tunnel that the case had
+    // before it got this mesh, the outlet there, or the pressure that a flow of one density is at
+    let keys: Vec<&str> = inputs["inputs"].as_array().unwrap().iter().filter_map(|i| i["key"].as_str()).collect();
+    let (region, _) = inlet(&s);
+    assert!(keys.contains(&format!("regions/{region}/outlet/pressure").as_str()) && !keys.contains(&format!("regions/{region}/Outlet/pressure").as_str()), "{keys:?}");
+    assert!(!keys.iter().any(|k| k.contains("domain.") || k.contains("initial_pressure") || k.contains("reference_pressure")), "{keys:?}");
+    assert!(keys.iter().any(|k| k.ends_with("/viscosity")), "{keys:?}");
+
     let params: Vec<Parameter> = serde_json::from_value(json!([{"key": "angle_of_attack", "values": [-4, 0, "0.1 rad"]}])).unwrap();
     let plan = run(&mut s, "study.plan", json!({"parameters": params}));
     assert_eq!(plan["variants"].as_array().map(Vec::len), Some(3), "{plan}");

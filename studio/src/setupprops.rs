@@ -1833,13 +1833,15 @@ impl Panel<'_> {
     }
 
     /// Tick boxes for the surfaces an object covers. Surfaces it names that no part has are
-    /// listed too, in red; `taken` names the other object that has a surface.
+    /// listed too, in red; `taken` names the other object that has a surface. An imported mesh the
+    /// solver runs on has no sides of a region, so there they are not offered.
     fn surfaces(&mut self, ui: &mut egui::Ui, chosen: &[String], taken: &[(String, String)]) {
         let mut known = self.s.surfaces();
         // and the surfaces of the imported meshes
         let mesh: Vec<String> = self.s.mesh_surfaces.iter().filter(|m| !known.contains(m)).cloned().collect();
         known.extend(mesh);
-        let mut all = known.clone();
+        let offered = |x: &&String| !self.s.file_mesh || !x.starts_with("domain/") || chosen.contains(x);
+        let mut all: Vec<String> = known.iter().filter(offered).cloned().collect();
         all.extend(chosen.iter().filter(|c| !known.contains(c)).cloned());
         ui.add_space(4.0);
         let title = format!("Surfaces ({} of {})", chosen.len(), all.len());
@@ -4426,6 +4428,23 @@ mod tests {
         let inlet = tunnel.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
         let text = panel_text(&tunnel.case, &inlet);
         assert!(["Angle of attack", "Yaw angle", "+Z"].iter().all(|t| text.iter().any(|x| x == t)), "{text:?}");
+    }
+
+    /// The surfaces a boundary can take are those of the mesh the solver runs on: the sides of the region on one made
+    /// here, and not on an imported one.
+    #[test]
+    fn a_boundary_is_offered_the_surfaces_of_the_mesh_in_use() {
+        let mut s = fluidcraft_api::Session::default();
+        let of_the_inlet = |s: &fluidcraft_api::Session| {
+            let inlet = s.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
+            let text = panel_text(&s.case, &inlet);
+            (text.iter().filter(|t| t.starts_with("Region side ")).count(), text)
+        };
+        let (sides, text) = of_the_inlet(&s);
+        assert!(sides == 6 && text.iter().any(|t| t.starts_with("Surfaces (1 of ")), "{text:?}");
+        fluidcraft_api::execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let (sides, text) = of_the_inlet(&s);
+        assert!(sides == 0 && ["inlet", "outlet", "wall_airfoil"].iter().all(|x| text.iter().any(|t| t == x)), "{text:?}");
     }
 
     /// Where a wind comes from is a bearing on the inlet of a case that has one, and a bearing typed
