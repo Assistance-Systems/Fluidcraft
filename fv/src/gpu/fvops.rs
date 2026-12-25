@@ -687,10 +687,7 @@ impl FvDevice {
     /// `None` when [`FvDevice::lsq_kept`] is off, when the field has other empty patches than the mesh (the matrix of a
     /// cell depends on which of its patches are empty, and the kept one is the mesh's) or when the arrays do not fit.
     fn lsq_for(&self, phi: &GpuField) -> Option<&Lsq> {
-        if !self.lsq_kept {
-            return None;
-        }
-        if phi.bcs.len() != self.geom.patches.len() || phi.bcs.iter().zip(&self.geom.patches).any(|(b, (_, kind))| (*b == Bc::Empty) != (*kind == PatchKind::Empty)) {
+        if !self.lsq_kept || !self.empty_as_the_mesh(phi) {
             return None;
         }
         if let Some(l) = self.lsq.get() {
@@ -698,6 +695,20 @@ impl FvDevice {
         }
         let made = self.make_lsq().ok();
         self.lsq.get_or_init(|| made).as_ref()
+    }
+
+    /// Whether `phi` is empty on the mesh's empty patches and on no other.
+    fn empty_as_the_mesh(&self, phi: &GpuField) -> bool {
+        phi.bcs.len() == self.geom.patches.len() && phi.bcs.iter().zip(&self.geom.patches).all(|(b, (_, kind))| (*b == Bc::Empty) == (*kind == PatchKind::Empty))
+    }
+
+    /// Append the gradient `out` of `phi` in the cells of crushed stacks ([`FvMesh::crushed`]), made another way than the
+    /// least-squares gradient of all cells before it. (A field with other empty patches than the mesh keeps that one: its
+    /// fit has other faces than the list.)
+    fn unfold(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+        let Some(l) = self.geom.unfolded.as_ref().filter(|_| self.empty_as_the_mesh(phi)) else { return Ok(()) };
+        let buffers = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ig, &l.buf), (Oa, &out.buf)];
+        self.push(plan, self.op("k_grad_unfolded", &[Own, Nbr, Cst, Cfc], &buffers, &[], &[l.stride as u32], l.len))
     }
 
     fn make_lsq(&self) -> Result<Lsq, String> {
@@ -724,7 +735,7 @@ impl FvDevice {
 
     /// Make what the device keeps of the mesh's geometry again, for a mesh whose geometry buffers have changed (a moving
     /// mesh): the least-squares matrices, in place, so that plans made before stay valid. Nothing to do (and no
-    /// dispatch) while no gradient has asked for them yet.
+    /// dispatch) while no gradient has asked for them yet. (The lists of crushed stacks stay as they were uploaded.)
     pub fn refresh_geometry(&self) -> Result<(), String> {
         match self.lsq.get() {
             Some(Some(l)) => self.fill_lsq(l),
@@ -757,7 +768,8 @@ impl FvDevice {
                 self.n_cells(),
             ),
         };
-        self.push(plan, op)
+        self.push(plan, op)?;
+        self.unfold(plan, phi, out)
     }
 
     /// The least-squares gradient of `phi` again after [`FvDevice::update_boundary`] with that gradient has changed the
@@ -798,7 +810,8 @@ impl FvDevice {
             &[],
             cells.len(),
         );
-        self.push(plan, op)
+        self.push(plan, op)?;
+        self.unfold(plan, phi, out)
     }
 
     /// The Green-Gauss gradient of `phi` ([`grad::green_gauss`](crate::grad::green_gauss)).

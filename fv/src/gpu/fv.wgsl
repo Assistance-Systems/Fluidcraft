@@ -295,6 +295,39 @@ fn k_grad_lsl(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     ls_apply(u32(ig[i]));
 }
 
+// the number of a cell or a face in a list (GpuList), of its two parts
+fn whole(thousands: real, ones: real) -> u32 { return u32(thousands) * 4096u + u32(ones); }
+
+// The least-squares gradient of the cells of crushed stacks, after the one of all cells: the sum of v dphi over the
+// cell's faces with the vectors v made on the host (grad::unfolded).  own, nbr, cst, cfc; ia phi, ib boundary values;
+// ig the list, p.i0 numbers for each cell: its number and the v of its faces in their order; oa gradient.
+@compute @workgroup_size(256)
+fn k_grad_unfolded(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    var at = i * p.i0;
+    let c = whole(ig[at], ig[at + 1u]);
+    at = at + 2u;
+    let vc = ia[c];
+    var r = V(real(0), real(0), real(0));
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        var x: real;
+        if (f >= p.ni) {
+            x = ib[f - p.ni] - vc;
+        } else if (own[f] == c) {
+            x = ia[nbr[f]] - vc;
+        } else {
+            x = ia[own[f]] - vc;
+        }
+        r = V(r.x + ig[at] * x, r.y + ig[at + 1u] * x, r.z + ig[at + 2u] * x);
+        at = at + 3u;
+    }
+    oa[c] = r.x;
+    oa[p.nc + c] = r.y;
+    oa[2u * p.nc + c] = r.z;
+}
+
 // Green-Gauss gradient (grad::green_gauss).  ia phi, ib boundary values, ic conditions; oa gradient.
 @compute @workgroup_size(256)
 fn k_grad_gg(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {

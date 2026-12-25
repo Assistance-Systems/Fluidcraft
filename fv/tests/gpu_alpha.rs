@@ -9,6 +9,9 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::needless_range_loop)]
 
+#[path = "common/crushed.rs"]
+mod crushed;
+
 use fluidcraft_fv::field::{Bc, ScalarField};
 use fluidcraft_fv::gpu::{self, FvDevice, FvKernels, GpuAlpha, GpuArray, GpuContext, GpuGeom, GpuMixture, GpuSimple, Kernels, Precision};
 use fluidcraft_fv::ops;
@@ -335,6 +338,21 @@ fn translating_step_with_inflow_matches_cpu() {
         for p in precisions(&ctx) {
             compare(&format!("{name} CICSAM"), &ctx, p, m, &a0, settings(InterfaceScheme::Cicsam, true), 0.05, 22, &|_| f.clone(), &pattern, false);
         }
+    }
+}
+
+/// Over a ridge with crushed layers, whose cells have their gradient made another way at the folds
+/// (`FvMesh::crushed`).
+#[test]
+fn a_step_over_crushed_layers_matches_cpu() {
+    let Some(ctx) = device() else { return };
+    let m = crushed::Stack { layer: Some(1e-3), lean: 0.5, bump: 0.0, pushed: 0.1 }.over_a_ridge(0.25);
+    let f = ops::flux_of(&m, |_| [1.0, 0.35, 0.0]);
+    // water below a slope that goes through the layers on the ridge
+    let a0 = start_2d(&m, |x| x[1] < 0.35 - 0.1 * x[0]);
+    for p in precisions(&ctx) {
+        // (a step takes the thirtieth part of a layer)
+        compare("crushed layers on a ridge", &ctx, p, &m, &a0, settings(InterfaceScheme::Hric, true), 1e-4, 22, &|_| f.clone(), &pattern, false);
     }
 }
 

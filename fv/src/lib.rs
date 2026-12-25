@@ -139,6 +139,8 @@ pub struct FvMesh {
     /// The internal faces between a crushed cell and a much larger one ([`ops::LOPSIDED`]):
     /// none on most meshes.
     pub lopsided: Vec<usize>,
+    /// The cells under them and the faces beside those (see [`FvMesh::crushed`]).
+    crushed: std::sync::OnceLock<Crushed>,
     /// The factored least-squares gradient matrices (see `grad::least_squares`).
     pub(crate) lsq: std::sync::Mutex<grad::LsqCache>,
     /// Per face the geometry of a diffusive flux (see `ops::diffusion_geometry`).
@@ -194,6 +196,69 @@ impl Neighbours {
     }
 }
 
+/// The stacks of layers crushed against a boundary: those under an [`ops::LOPSIDED`] face. Most of them had no
+/// room and were thinned to a tenth of their height or less. A stack with all its height under a cell twenty
+/// times as thick as its last layer counts too, and loses nothing by it.
+///
+/// Their cells are a small part of their width high, and where the wall turns, or the next stack is
+/// thicker, the cells beside them lie many times that height out of their plane. What a field does
+/// across such a cell says nothing about it so far off: [`grad`] lays those neighbours into the plane,
+/// and the flow through the faces beside the cells is that of their velocities
+/// (`simple::beside_crushed`).
+#[derive(Debug, Default)]
+pub struct Crushed {
+    /// Their cells, in rising order.
+    pub cells: Vec<CrushedCell>,
+    /// The internal faces beside those cells (not the ones between the layers), in rising order.
+    pub sides: Vec<usize>,
+}
+
+/// A cell of a stack in [`Crushed`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrushedCell {
+    pub cell: usize,
+    /// The boundary face under the stack, counted from the first boundary face.
+    pub under: usize,
+    /// The cell's face toward the top of the stack, and the one toward the boundary.
+    pub above: usize,
+    pub below: usize,
+}
+
+impl Crushed {
+    /// From each lopsided face of `m` the way goes through the thin cell to the face opposite and on
+    /// until the boundary; one that turns, or comes out in a thicker cell, was not in a stack.
+    fn of(m: &FvMesh) -> Crushed {
+        let (own, nb, sf, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas(), m.n_internal());
+        let mut found = std::collections::BTreeMap::new();
+        for &top in &m.lopsided {
+            let mut cell = if m.weight[top] > 0.5 { own[top] } else { nb[top] };
+            let (mut above, mut stack) = (top, vec![]);
+            loop {
+                // the cosine between the ways out of the cell through a face and through the one above
+                let out = |f: usize| if own[f] == cell { sf[f] } else { sf[f].map(|s| -s) };
+                let along = |f: usize| dot(out(f), out(above)) / (dot(sf[f], sf[f]) * dot(sf[above], sf[above])).sqrt();
+                let others = m.mesh.cell_faces(cell).iter().copied().filter(|&f| f != above);
+                let Some(below) = others.min_by(|&a, &b| along(a).total_cmp(&along(b))).filter(|&f| along(f) < -0.5) else { break };
+                stack.push((cell, above, below));
+                if below >= ni {
+                    found.extend(stack.iter().map(|&(cell, above, below_it)| (cell, CrushedCell { cell, under: below - ni, above, below: below_it })));
+                    break;
+                }
+                // the next cell, and its share of the way between the two centres
+                let (next, share) = if own[below] == cell { (nb[below], m.weight[below]) } else { (own[below], 1.0 - m.weight[below]) };
+                if share > 2.0 / 3.0 || stack.iter().any(|&(c, ..)| c == next) {
+                    break;
+                }
+                (cell, above) = (next, below);
+            }
+        }
+        let cells: Vec<CrushedCell> = found.into_values().collect();
+        let between: std::collections::HashSet<usize> = cells.iter().flat_map(|c| [c.above, c.below]).collect();
+        let sides: std::collections::BTreeSet<usize> = cells.iter().flat_map(|c| m.mesh.cell_faces(c.cell)).copied().filter(|f| *f < ni && !between.contains(f)).collect();
+        Crushed { cells, sides: sides.into_iter().collect() }
+    }
+}
+
 fn lopsided_faces(weight: &[f64]) -> Vec<usize> {
     (0..weight.len()).filter(|&f| ops::lopsided(weight[f])).collect()
 }
@@ -246,7 +311,20 @@ impl FvMesh {
         let rough = rough_cells(&mesh, &delta);
         let poor = rough.iter().any(|&r| r);
         let lopsided = lopsided_faces(&weight);
-        FvMesh { mesh, weight, delta, face_patch, rough, poor, lopsided, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
+        FvMesh {
+            mesh,
+            weight,
+            delta,
+            face_patch,
+            rough,
+            poor,
+            lopsided,
+            crushed: Default::default(),
+            lsq: Default::default(),
+            diffusion: Default::default(),
+            neighbours: Default::default(),
+            blocks: Default::default(),
+        }
     }
 
     /// A mesh of `cells` cells of which only the addressing counts, for the matrix of several
@@ -258,7 +336,20 @@ impl FvMesh {
         owner.push(cells.saturating_sub(1));
         let end = fluidcraft_mesh::Patch { name: "end".into(), kind: PatchKind::Patch, start: ni, len: 1 };
         let mesh = PolyMesh::new(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![vec![0, 1, 2]; ni + 1], owner, neighbour, vec![end])?;
-        Ok(FvMesh { mesh, weight: vec![], delta: vec![], face_patch: vec![0], rough: vec![], poor: false, lopsided: vec![], lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() })
+        Ok(FvMesh {
+            mesh,
+            weight: vec![],
+            delta: vec![],
+            face_patch: vec![0],
+            rough: vec![],
+            poor: false,
+            lopsided: vec![],
+            crushed: Default::default(),
+            lsq: Default::default(),
+            diffusion: Default::default(),
+            neighbours: Default::default(),
+            blocks: Default::default(),
+        })
     }
 
     /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow
@@ -273,6 +364,13 @@ impl FvMesh {
         self.delta = delta;
         self.lsq.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
         self.diffusion = Default::default();
+        self.crushed = Default::default();
+    }
+
+    /// The stacks of layers crushed against a boundary, kept for the life of the geometry: none on
+    /// most meshes.
+    pub fn crushed(&self) -> &Crushed {
+        self.crushed.get_or_init(|| Crushed::of(self))
     }
 
     /// Per face `|S|²`, `d·S` (floored, see `ops::diffusion_ds`) and the non-orthogonal

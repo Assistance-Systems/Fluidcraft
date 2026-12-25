@@ -97,6 +97,27 @@ pub(crate) fn from_planes(p: &[f64]) -> Vec<V3> {
     (0..n).map(|i| [p[i], p[n + i], p[2 * n + i]]).collect()
 }
 
+/// A list of cells or faces on the device, in real numbers: for each of the `len` its number in two parts,
+/// thousands and ones of 4096 (exact in 32 bits too), and what the list has of it, `stride` in all.
+pub struct GpuList {
+    pub buf: wgpu::Buffer,
+    pub len: usize,
+    pub stride: usize,
+}
+
+impl GpuList {
+    /// The list of `rows`, the shorter ones filled up with zeros; `None` when there are none.
+    fn upload(ctx: &GpuContext, prec: Precision, label: &str, rows: &[(usize, Vec<f64>)]) -> Option<GpuList> {
+        let stride = 2 + rows.iter().map(|(_, v)| v.len()).max()?;
+        let mut numbers = vec![0.0; stride * rows.len()];
+        for ((i, v), row) in rows.iter().zip(numbers.chunks_mut(stride)) {
+            row[..2].copy_from_slice(&[(i / 4096) as f64, (i % 4096) as f64]);
+            row[2..2 + v.len()].copy_from_slice(v);
+        }
+        Some(GpuList { buf: ctx.storage_from(label, &pack(prec, &numbers)), len: rows.len(), stride })
+    }
+}
+
 /// A mesh's geometry on the device, for one precision.
 pub struct GpuGeom {
     pub ctx: Arc<GpuContext>,
@@ -111,6 +132,12 @@ pub struct GpuGeom {
     pub poor: bool,
     /// Whether the mesh has faces between a crushed cell and a much larger one ([`FvMesh::lopsided`]).
     pub lopsided: bool,
+    /// The cells of crushed stacks whose gradient is made another way ([`FvMesh::crushed`]): each cell's number
+    /// and the vector of every one of its faces in their order (`grad::unfolded_cells`), for fields that are
+    /// empty on the mesh's empty patches.
+    pub unfolded: Option<GpuList>,
+    /// The faces beside the cells of those stacks: their numbers.
+    pub beside_crushed: Option<GpuList>,
     /// Name and kind of every patch (the order of the boundary-condition tables).
     pub patches: Vec<(String, PatchKind)>,
     /// Cell volumes (`n_cells`).
@@ -183,6 +210,9 @@ impl GpuGeom {
             None
         };
         let patches = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect::<Vec<_>>();
+        let empty: Vec<bool> = patches.iter().map(|(_, kind)| *kind == PatchKind::Empty).collect();
+        let unfolded: Vec<(usize, Vec<f64>)> = crate::grad::unfolded_cells(m, &empty).into_iter().map(|(c, v)| (c, v.concat())).collect();
+        let beside: Vec<(usize, Vec<f64>)> = m.crushed().sides.iter().map(|&f| (f, vec![])).collect();
         Ok(GpuGeom {
             ctx: ctx.clone(),
             prec,
@@ -193,6 +223,8 @@ impl GpuGeom {
             n_patches: patches.len(),
             poor: m.poor,
             lopsided: !m.lopsided.is_empty(),
+            unfolded: GpuList::upload(ctx, prec, "unfolded-cells", &unfolded),
+            beside_crushed: GpuList::upload(ctx, prec, "faces-beside-crushed-cells", &beside),
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),
             cc: up("cell-centres", &planes(m.mesh.cell_centres())),

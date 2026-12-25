@@ -821,7 +821,8 @@ impl Simple {
     /// velocity, as the bottom of the boundary layer they are in, and recompute the fluxes; the cells,
     /// each with the wall's boundary face. They are so thin that the part of the starting flow that
     /// points through a curved wall there, a hundredth of its speed, took 1000 m²/s² of pressure to stop
-    /// in the first iteration, and that threw the cells above to hundreds of m/s.
+    /// in the first iteration, and that threw the cells above to hundreds of m/s. The turbulence near the
+    /// walls starts as in a boundary layer then too ([`Turbulence::start_near_walls`]).
     pub fn rest_crushed_cells(&mut self) -> Vec<(usize, usize)> {
         let crushed = self.crushed_cells();
         if !crushed.is_empty() {
@@ -829,43 +830,18 @@ impl Simple {
                 self.u.iter_mut().for_each(|u| u.cells[c] = u.boundary[b]);
             }
             self.update_flux_from_u();
+            if let Some(t) = self.turbulence.as_mut() {
+                t.start_near_walls();
+            }
         }
         crushed
     }
 
-    /// The cells between a no-slip wall and a lopsided face, each with the boundary face (index face −
-    /// internal faces) of the wall under it. From the face the way goes through the thin cell to the
-    /// face opposite and on until the wall; one that turns, or comes out in a thicker cell, was not in
-    /// a stack.
+    /// The cells between a no-slip wall and a lopsided face ([`FvMesh::crushed`]), each with the boundary
+    /// face (index face − internal faces) of the wall under it.
     fn crushed_cells(&self) -> Vec<(usize, usize)> {
-        let m = &self.m;
-        let (own, nb, sf, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas(), m.n_internal());
-        let mut found = std::collections::BTreeMap::new();
-        for &top in &m.lopsided {
-            let mut cell = if m.weight[top] > 0.5 { own[top] } else { nb[top] };
-            let (mut above, mut stack) = (top, vec![]);
-            loop {
-                stack.push(cell);
-                // the cosine between the ways out of the cell through a face and through the one above
-                let out = |f: usize| if own[f] == cell { sf[f] } else { sf[f].map(|s| -s) };
-                let along = |f: usize| dot(out(f), out(above)) / (dot(sf[f], sf[f]) * dot(sf[above], sf[above])).sqrt();
-                let others = m.mesh.cell_faces(cell).iter().copied().filter(|&f| f != above);
-                let Some(below) = others.min_by(|&a, &b| along(a).total_cmp(&along(b))).filter(|&f| along(f) < -0.5) else { break };
-                if below >= ni {
-                    if self.kinds[m.face_patch[below - ni]] == TurbBc::Wall {
-                        found.extend(stack.iter().map(|&c| (c, below - ni)));
-                    }
-                    break;
-                }
-                // the next cell, and its share of the way between the two centres
-                let (next, share) = if own[below] == cell { (nb[below], m.weight[below]) } else { (own[below], 1.0 - m.weight[below]) };
-                if share > 2.0 / 3.0 || stack.contains(&next) {
-                    break;
-                }
-                (cell, above) = (next, below);
-            }
-        }
-        found.into_iter().collect()
+        let on_wall = |c: &&crate::CrushedCell| self.kinds[self.m.face_patch[c.under]] == TurbBc::Wall;
+        self.m.crushed().cells.iter().filter(on_wall).map(|c| (c.cell, c.under)).collect()
     }
 
     fn update_flux_from_u(&mut self) {
@@ -1232,7 +1208,9 @@ impl Simple {
             self.u[i].update_boundary(m, Some(g));
         }
         let mut flux_hbya = self.face_flux(&hbya);
-        carry_along_the_way(m, &r_at, &r_at_f, |c| through_faces.as_ref().map_or(gp[c], |(b, _)| [0, 1, 2].map(|i| gp[c][i] - b[c][i])), &mut flux_hbya);
+        // the pressure gradient that is left in the cells after those forces
+        let left = |c: usize| through_faces.as_ref().map_or(gp[c], |(b, _)| [0, 1, 2].map(|i| gp[c][i] - b[c][i]));
+        carry_along_the_way(m, &r_at, &r_at_f, left, &mut flux_hbya);
         if let Some((_, bf)) = &through_faces {
             let (sf, ni) = (m.mesh.face_areas(), m.n_internal());
             for f in 0..m.mesh.n_faces() {
@@ -1270,6 +1248,8 @@ impl Simple {
             }
         }
         self.variable_density_face_terms(&r_a, &r_at_f, &mut flux_hbya);
+        // (last of these: the flux beside a crushed cell has none of the terms above)
+        beside_crushed(m, &r_at_f, &self.p, |c| [0, 1, 2].map(|i| hbya[i][c] - r_at[c] * left(c)[i]), &mut flux_hbya);
         // flow-split outlets take their share of what comes in; outlets that prevent backflow
         // close the faces the flow would come in through
         self.split_outflows(&mut flux_hbya);
@@ -2160,6 +2140,35 @@ fn carry_along_the_way(m: &FvMesh, r_at: &[f64], r_at_f: &[f64], g: impl Fn(usiz
         let (o, n, w, r) = (own[f], nb[f], m.weight[f], r_at_f[f]);
         let v = 1.0 - w;
         flux_hbya[f] += (r * v - w * r_at[o]) * dot(g(o), sf[f]) + (r * w - v * r_at[n]) * dot(m.from_neighbour(f, g(n)), sf[f]);
+    }
+}
+
+/// The flux of HbyA through the faces beside the cells of a crushed stack ([`FvMesh::crushed`]): that of
+/// the cells' velocities `u`, as they are at the pressure `p` the pressure equation starts from, and
+/// what that equation takes out for `p`. A new pressure changes the flux then by the change in the
+/// pressure's difference across the face.
+///
+/// Elsewhere the flux also has the difference between the pressure gradient in the two cells and that
+/// across the face (Rhie & Chow 1983), and the velocity follows its gradient to the face. Both reach
+/// from the centre of a crushed cell out to a point many times its height away, with the steep
+/// gradient across it: at the corner of a house's roof (cells of 0.1 mm beside some of 1 mm) they
+/// drove 600 m/s through the sides of cells at rest, the pressure of the stack followed that, and
+/// the run blew up.
+///
+/// That goes for every face beside those cells, also where the wall is flat: the pressure along the
+/// thin cells is that of the cell over the stack, which has both terms. With only the faces that lead
+/// out of a cell's plane treated so, the drag of a wing and a car was the same within 0.3 %, but stacks
+/// that lean blew up again or kept a residual.
+fn beside_crushed(m: &FvMesh, r_at_f: &[f64], p: &ScalarField, u: impl Fn(usize) -> V3, flux_hbya: &mut [f64]) {
+    let sides = &m.crushed().sides;
+    if sides.is_empty() {
+        return;
+    }
+    let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
+    let by_pressure = ops::laplacian_flux(m, r_at_f, p, Some(&grad::least_squares(m, p)));
+    for &f in sides {
+        let (w, a, b) = (m.weight[f], u(own[f]), m.from_neighbour(f, u(nb[f])));
+        flux_hbya[f] = dot([0, 1, 2].map(|i| w * a[i] + (1.0 - w) * b[i]), sf[f]) + by_pressure[f];
     }
 }
 

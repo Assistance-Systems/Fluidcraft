@@ -484,6 +484,8 @@ pub struct Turbulence {
     /// The molecular viscosity of every cell and boundary face when it varies (None: the
     /// scalar `nu` everywhere), set by the flow before each update ([`Turbulence::set_local_nu`]).
     pub local_nu: Option<LocalNu>,
+    /// What the fields started from.
+    start: Inflow,
 }
 
 /// The molecular kinematic viscosity μ/ρ where it varies from place to place (m²/s): a
@@ -577,7 +579,33 @@ impl Turbulence {
             Model::EllipticBlendingKEpsilon => Box::new(ebke::EllipticBlending::new(m, bcs, start, nu)),
         };
         wall.law = model.wall_law();
-        Ok(Turbulence { model, y, wall, convection: Convection::LimitedLinear, curvature: None, qcr: None, local_nu: None })
+        Ok(Turbulence { model, y, wall, convection: Convection::LimitedLinear, curvature: None, qcr: None, local_nu: None, start })
+    }
+
+    /// Start the turbulence near the walls with eddies that have room there: an eddy viscosity of at most
+    /// `κ y C_μ^¼ √k`, as in the log layer of a boundary layer, and the ω, ε or ν̃ that goes with it.
+    ///
+    /// The fields start from the inflow's turbulence everywhere. In the wind on a house that is an eddy
+    /// viscosity of 3 m²/s, also in cells 0.1 mm from the wall: they were so stiff that the first iteration
+    /// took pressures of 3·10⁵ m²/s², and the stacks of crushed layers ([`FvMesh::crushed`]) kept a k of
+    /// 10³ m²/s² and speeds of 100 m/s from it. Other meshes forget it within 50 iterations.
+    pub fn start_near_walls(&mut self) {
+        let k0 = self.start.k;
+        // the share of its eddy viscosity each cell has room for
+        let share: Vec<f64> = {
+            let (nut, k) = (self.model.nut(), self.model.k());
+            let room = |c: usize| KAPPA * self.y[c] * C_MU.powf(0.25) * k.map_or(k0, |k| k[c]).max(0.0).sqrt();
+            (0..nut.len()).map(|c| if nut[c] > room(c) { (room(c) / nut[c]).max(1e-12) } else { 1.0 }).collect()
+        };
+        for field in self.model.fields_mut() {
+            let of_share: fn(f64, f64) -> f64 = match field.name.as_str() {
+                "omega" | "epsilon" => |v, share| v / share,
+                "nu_tilde" => |v, share| v * share,
+                _ => continue,
+            };
+            field.cells.iter_mut().zip(&share).for_each(|(v, &s)| *v = of_share(*v, s));
+        }
+        self.model.nut_mut().iter_mut().zip(&share).for_each(|(v, s)| *v *= s);
     }
 
     pub fn nut(&self) -> &[f64] {

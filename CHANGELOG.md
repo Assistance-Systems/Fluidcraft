@@ -99,6 +99,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
 
 ### Fixed
+- **A run holds where the layers at a wall are squeezed together round an edge**, such as the corner of a roof that meets the wind. Air went through the sides of the thin cells there at hundreds of metres a second, and a house with the wind from 202.5° was lost after 13 iterations. Most automated meshes of a part with sharp edges have such layers, so their answers move, toward what a finer mesh gives: the drag coefficient of a wing on the default mesh goes from 0.254 to 0.232, where five times the cells give 0.19, and the lift of a car from 111 to 175 N, where three times the cells give 175 with the old solver and 200 with the new. The drag of that car goes up by 3 %. A mesh without such layers gives the same numbers as before.
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.

@@ -451,7 +451,7 @@ fn crushed_layers_on_a_wall_are_the_cpus() {
                 Precision::F32 => 1e-3,
             };
             let stack = crushed::Stack { layer: Some(layer), lean, bump: 0.2, pushed };
-            assert!(!stack.mesh().lopsided.is_empty());
+            assert!(!stack.mesh().lopsided.is_empty() && !stack.mesh().crushed().sides.is_empty());
             compare(&format!("channel with layers of {layer} m leaning {lean}, core pushed {pushed}"), &ctx, &|| stack.channel(), p, 15);
         }
     }

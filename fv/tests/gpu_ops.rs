@@ -8,6 +8,9 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::needless_range_loop)]
 
+#[path = "common/crushed.rs"]
+mod crushed;
+
 use fluidcraft_fv::field::{Bc, ScalarField};
 use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, Kernels, Precision, Transport, TransportOptions};
 use fluidcraft_fv::grad;
@@ -343,6 +346,37 @@ fn kept_least_squares_geometry() {
                 assert_eq!(used, vec![("k_grad_ls", 1)], "{tag}: a field with other empty patches");
                 check_vectors(&out.download_vectors().unwrap(), &grad::least_squares(&m, &other), t, &format!("{tag}: other empty patches"));
             }
+        }
+    }
+}
+
+/// In the cells of crushed layers at a fold of the wall the gradient is made another way (`FvMesh::crushed`), and the
+/// device does the same: with the kept matrices, without them, and where only the cells of the boundary are made again.
+#[test]
+fn the_gradient_over_a_fold_of_crushed_layers_matches_cpu() {
+    let Some(ctx) = device() else { return };
+    let m = crushed::Stack { layer: Some(1e-4), lean: 0.5, bump: 0.0, pushed: 0.1 }.over_a_ridge(0.25);
+    let mut phi = mixed_field(&m, rough);
+    let first = grad::least_squares(&m, &phi);
+    let before = phi.clone();
+    phi.update_boundary(&m, Some(&first));
+    let then = grad::least_squares(&m, &phi);
+    for p in precisions(&ctx) {
+        for kept in [true, false] {
+            let mut d = dev_for(&ctx, &m, p);
+            d.attach_topology(&m);
+            d.lsq_kept = kept;
+            // the stacks on both sides of the ridge and of its two feet
+            assert!(d.geom.unfolded.as_ref().is_some_and(|l| l.len >= 4 * crushed::LAYERS));
+            let (gp, out) = (d.field_from(&before).unwrap(), d.cell_vector("g").unwrap());
+            d.exec(|pl| d.grad_least_squares(pl, &gp, &out)).unwrap();
+            check_vectors(&out.download_vectors().unwrap(), &first, tol(p), &format!("{p:?}, kept {kept}"));
+            d.exec(|pl| {
+                d.update_boundary(pl, &gp, Some(&out))?;
+                d.grad_least_squares_again(pl, &gp, &out)
+            })
+            .unwrap();
+            check_vectors(&out.download_vectors().unwrap(), &then, tol(p), &format!("{p:?}, kept {kept}: again"));
         }
     }
 }

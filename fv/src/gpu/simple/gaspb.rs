@@ -180,17 +180,27 @@ pub(super) struct GpuPbGas {
 /// `A x = b` by BiCGStab, and where `controls` ask for the solution itself (a tolerance with no relative part) verified: the
 /// recurrence of the method can claim convergence for a matrix that is nearly triangular (upwind convection of a flow with no
 /// diffusion to speak of, a gas duct's temperature) while the true residual is a thousandth of the start's, so the solve is run
-/// again until one that starts from the true residual finds nothing left to do. Returns the first solve's report (its initial
-/// residual is the equation's residual of the outer iteration).
+/// again until one that starts from the true residual finds nothing left to do. Over thin cells the true residual stays above a
+/// tight tolerance in 32-bit numbers, and now and then a solve leaves tens of times more than it started from: the last one is
+/// followed by a solve that asks for about the least there was. Returns the first solve's report (its initial residual is the
+/// equation's residual of the outer iteration), as one that has not converged when a later one has not.
 pub(super) fn solve_verified(dev: &mut FvDevice, a: &DeviceMatrix, x: &GpuArray, controls: &Controls) -> Result<SolveInfo, String> {
     let first = dev.solve(a, x, DeviceMethod::BiCgStab, controls)?;
-    if controls.rel_tol == 0.0 && first.iterations > 0 {
-        for _ in 0..4 {
-            if dev.solve(a, x, DeviceMethod::BiCgStab, controls)?.iterations == 0 {
-                break;
-            }
-        }
+    if controls.rel_tol != 0.0 || first.iterations == 0 {
+        return Ok(first);
     }
+    let mut least = f64::INFINITY;
+    for _ in 0..4 {
+        let again = dev.solve(a, x, DeviceMethod::BiCgStab, controls)?;
+        if again.iterations == 0 {
+            return Ok(first);
+        }
+        if !(again.converged && again.initial_residual.is_finite()) {
+            return Ok(SolveInfo { converged: false, ..first });
+        }
+        least = least.min(again.initial_residual);
+    }
+    dev.solve(a, x, DeviceMethod::BiCgStab, &Controls { tolerance: 2.0 * least, ..*controls })?;
     Ok(first)
 }
 
@@ -567,19 +577,18 @@ impl GpuPbGas {
 
     /// The plan of the steps after the flux of HbyA: the divergence of `r_f flux_hbya` plus the density's change in time (the
     /// pressure equation's source `div_hbya`), and the face coefficient `r_at_f = r_f rAt_f`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn tail(
         &mut self,
         dev: &FvDevice,
         plan: &mut Plan,
         flux_hbya: &GpuArray,
-        r_at: &GpuArray,
-        gp: &GpuArray,
+        predicted: &super::Predicted,
         r_at_f: &GpuArray,
         div_hbya: &GpuArray,
     ) -> Result<(), String> {
         let nf = dev.n_faces();
-        super::pressure_coefficient(dev, plan, r_at, gp, flux_hbya, &self.tmpf)?;
+        super::pressure_coefficient(dev, plan, predicted.r_at, predicted.gp, flux_hbya, &self.tmpf)?;
+        super::beside_crushed(dev, plan, predicted, &self.tmpf, &self.corr0, flux_hbya)?;
         put(plan, dev.op("k_pg_mul", &[], &[(Ia, &self.rf.buf), (Ib, &flux_hbya.buf), (Oa, &self.rflux.buf)], &[], &[], nf))?;
         let div = self.divm.clone();
         dev.divergence(plan, &self.rflux, &div)?;
