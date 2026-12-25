@@ -1,4 +1,4 @@
-FluidCraft 0.13.0  (24 December 2026)
+FluidCraft 0.13.0  (25 December 2026)
 ====================================
 
 Available in this alpha
@@ -32,6 +32,10 @@ Rerun finite-volume cases on automated meshes from 0.12.0 or earlier.
   little less friction on a flat plate than before (0.6 to 0.8 %).
 - A part that stands on the ground could get a drag far too high, or one that
   means nothing, most of all on rough ground.
+- A free-fall lifeboat that drops into calm water meets a sea at rest. The sea
+  floor went with the boat and drew the water down, so the loads came out four
+  to nine times too small in the impact and three times too high after it. Run
+  such cases again.
 - A run whose turbulence cannot be solved stops with a message. With
   Spalart-Allmaras on a car it went on without turbulence and gave an answer.
 - Parts that overlap are one solid, and a part too thin for the mesh is named.
