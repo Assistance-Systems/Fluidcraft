@@ -548,8 +548,10 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     let per_cube = fluidcraft_fv::auto_mesh::cells_per_cube(p.controls.mesher);
     match p.controls.mesher {
         fluidcraft::case::Mesher::Trimmed => (cubes + prisms).round() as usize,
-        // a whole stack on every wall face, whose even triangles give 1.15 points to a square cell
-        fluidcraft::case::Mesher::AdvancingLayers => (per_cube * cubes + 1.15 * prisms).round() as usize,
+        // A whole stack on every wall face, whose even triangles give 1.15 points to a square cell; the
+        // stacks take the place of the finest cubes. With 0.75 it is within 20 % of what a wing, a car, a
+        // box and a ball got (238, 217, 217 and 344 thousand cells).
+        fluidcraft::case::Mesher::AdvancingLayers => (0.75 * (per_cube * cubes + 1.15 * prisms)).round() as usize,
         _ => (per_cube * cubes).round() as usize,
     }
 }

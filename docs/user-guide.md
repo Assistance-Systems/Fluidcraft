@@ -1758,11 +1758,11 @@ is `controls.mesher`.
 **Advancing layers** is the one to pick for a part with sharp edges: a box, a building, a wing with a
 sharp trailing edge, a car made of blocks. It works the other way round. First it lays even
 triangles on the part, with every sharp edge and corner as an edge and a corner of the mesh. Then the
-prism layers grow out from there: at an edge they meet in the bisecting line, so they go round it at
-their whole thickness, and they fill an inward corner in the same way. Polyhedra take the room that
-is left, as fine as the other sizes ask for. The mesh follows the part's edges to the last digit, and
-it takes about as long to make as a trimmed one. It has about 1.3 to 1.7 times as many cells, and
-a run costs more per cell. Good to know:
+prism layers grow out from there. At an edge like that of a box they meet in the bisecting line, round
+a sharper one, such as a trailing edge, they go like a fan, and they fill an inward corner too, at
+their whole thickness everywhere. Polyhedra take the room that
+is left, as fine as the other sizes ask for. It has about 1.2 to 1.9 times as many cells as a trimmed
+mesh with the same sizes, and a run costs more per cell. Good to know:
 
 * Parts that run into each other or stand on each other, such as a cabin on a body, are joined into one
   surface first. Each keeps its own name and forces.

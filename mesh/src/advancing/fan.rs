@@ -47,8 +47,8 @@ pub fn is_strip(m: &SurfaceMesh, t: u32) -> bool {
 }
 
 /// The ways out from point `p`, from one side of its sharp edge to the other, and the place in that
-/// row each of its sectors has. `None` where the point keeps one way out.
-fn ways(m: &SurfaceMesh, p: u32, height: f64) -> Option<(Vec<V3>, Vec<(Vec<u32>, usize)>)> {
+/// row each of its triangles has. `None` where the point keeps one way out.
+fn ways(m: &SurfaceMesh, p: u32, height: f64) -> Option<(Vec<V3>, HashMap<u32, usize>)> {
     let s = sectors(m, p);
     if s.len() < 2 {
         return None;
@@ -93,7 +93,7 @@ fn ways(m: &SurfaceMesh, p: u32, height: f64) -> Option<(Vec<V3>, Vec<(Vec<u32>,
         row.push(shortest(&all).filter(|d| norm(*d) <= MITRE)?);
     }
     let place = |k: usize| if k == i { 0 } else if k == j { steps } else { steps / 2 };
-    Some((row, s.into_iter().enumerate().map(|(k, t)| (t, place(k))).collect()))
+    Some((row, s.iter().enumerate().flat_map(|(k, t)| t.iter().map(move |&t| (t, place(k)))).collect()))
 }
 
 /// Give the points on very sharp edges their fans. `total` is the height of a whole stack.
@@ -104,7 +104,7 @@ pub fn open(m: &mut SurfaceMesh, fronts: &mut Fronts, total: f64) {
         if share == 0.0 {
             continue;
         }
-        let Some((row, sides)) = ways(m, p, total * share) else { continue };
+        let Some((row, of)) = ways(m, p, total * share) else { continue };
         let ids = row
             .iter()
             .enumerate()
@@ -119,7 +119,7 @@ pub fn open(m: &mut SurfaceMesh, fronts: &mut Fronts, total: f64) {
                 m.copy(p)
             })
             .collect();
-        chains.insert(p, Chain { ids, of: sides.into_iter().flat_map(|(t, k)| t.into_iter().map(move |t| (t, k))).collect() });
+        chains.insert(p, Chain { ids, of });
     }
     if chains.is_empty() {
         return;

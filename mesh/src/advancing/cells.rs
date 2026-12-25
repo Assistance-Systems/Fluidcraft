@@ -602,7 +602,7 @@ fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMa
         let p = d.v[t as usize].map(|k| d.x[k as usize]);
         let area = FACES.map(|f| norm(super::surface::normal_of(f.map(|k| p[k]))));
         // a face that keeps all its points on sharp edges
-        let Some(i) = (0..4).filter(|&i| !sides.contains_key(&d.v[t as usize][i])).max_by(|&i, &j| area[i].total_cmp(&area[j])) else { return None };
+        let i = (0..4).filter(|&i| !sides.contains_key(&d.v[t as usize][i])).max_by(|&i, &j| area[i].total_cmp(&area[j]))?;
         let u = d.n[t as usize][i];
         (super::fill::volume(p).abs() < FLAT * area[i].powf(1.5) && nr[u as usize] != u32::MAX).then_some(u)
     };
@@ -758,8 +758,8 @@ fn fans(q: u32, tris: &[[u32; 3]], middle: &std::collections::HashSet<Edge>, par
     let mut out = vec![];
     // the open fans from one end, then the closed
     let mut starts: Vec<(usize, u32, bool)> = vec![];
-    for i in 0..tris.len() {
-        for e in ends[i] {
+    for (i, two) in ends.iter().enumerate() {
+        for &e in two {
             if next(i, e, &none).is_none() {
                 starts.push((i, e, true));
             }
