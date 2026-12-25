@@ -51,14 +51,17 @@ def cells(n):
     return f"{n / 1e6:.2f} million cells" if n >= 1e6 else f"{round(n, -3):,} cells".replace(",", " ")
 
 
+MESHES = ["Standard", "8 mm", "6 mm", "4 mm"]
+
+
 def ahmed():
     if not (out / "ahmed.csv").exists():
         return
     ref = measured("fv-ahmed-body")
-    runs = read(out / "ahmed.csv")
-    fig, axes = plt.subplots(2, 2, figsize=(10, 4.6), dpi=150, sharex="col")
+    runs = [r for r in read(out / "ahmed.csv") if not r["variant"]]
+    fig, axes = plt.subplots(2, 2, figsize=(10, 4.8), dpi=150, sharex="col")
     for row, slant in zip(axes, ("25", "35")):
-        mine = sorted((r for r in runs if r["slant_deg"] == slant), key=lambda r: int(r["cells"]))
+        mine = sorted((r for r in runs if r["slant_deg"] == slant), key=lambda r: -MESHES.index(r["mesh"]))
         names = [f"{r['mesh']}, {cells(r['cells'])}" for r in mine]
         for ax, key, metric, what in zip(row, ("drag_without_legs", "lift"), ("drag_coefficient_without_legs", "lift_coefficient"), ("drag", "lift")):
             m = ref[(f"ahmed-{slant}", metric)]
@@ -68,11 +71,14 @@ def ahmed():
             ax.hlines(y, [m] * len(v), v, color=LIGHT, lw=2)
             ax.scatter(v, y, s=46, color=BLUE, zorder=3)
             for a, b in zip(v, y):
-                ax.annotate(f"{a:.3f}", (a, b), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=8, color=TEXT)
+                ax.annotate(f"{a:.3f}", (a, b), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=8, color=TEXT,
+                            bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.8}, zorder=4)
             ax.set_yticks(list(y), names if what == "drag" else [""] * len(v))
             ax.set_ylim(-0.6, len(v) - 0.2)
             style(ax, f"{slant}° slant, {what} (line: measured, {m:.3f})", f"{what.capitalize()} coefficient" if slant == "35" else "")
             ax.grid(axis="y", visible=False)
+    axes[0][0].set_xlim(0.24, 0.34)
+    axes[0][1].set_xlim(-0.05, 0.45)
     fig.tight_layout()
     fig.savefig(out / "ahmed.png")
     plt.close(fig)
@@ -101,10 +107,13 @@ def simple_bodies():
         ends = [v for v in (m, near, far) if v is not None]
         ax.hlines(y, min(ends), max(ends), color=GRID, lw=2, zorder=1)
         if near is not None:
-            ax.scatter(near, y, s=46, color=LIGHT, zorder=3, label="FluidCraft, 2 lengths of room (as the template)" if y == 0 else None)
+            ax.scatter(near, y, s=46, color=LIGHT, zorder=3)
         if far is not None:
-            ax.scatter(far, y, s=46, color=BLUE, zorder=4, label="FluidCraft, 5 lengths of room" if y == 0 else None)
-        ax.scatter(m, y, s=46, color=TEXT, marker="D", zorder=5, label="Measured (Hoerner)" if y == 0 else None)
+            ax.scatter(far, y, s=46, color=BLUE, zorder=4)
+        ax.scatter(m, y, s=46, color=TEXT, marker="D", zorder=5)
+    ax.scatter([], [], s=46, color=TEXT, marker="D", label="Measured (Hoerner)")
+    ax.scatter([], [], s=46, color=BLUE, label="FluidCraft, 5 lengths of room to the sides")
+    ax.scatter([], [], s=46, color=LIGHT, label="FluidCraft, 2 lengths, as the template has it")
     ax.set_yticks(range(len(rows)), [n for _, _, n in rows])
     ax.set_ylim(-0.6, len(rows) - 0.4)
     style(ax, "Drag of simple shapes", "Drag coefficient")

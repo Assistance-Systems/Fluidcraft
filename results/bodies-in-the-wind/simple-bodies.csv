@@ -1,0 +1,5 @@
+body,room_lengths,speed_m_per_s,mesh,cells,iterations,drag,measured
+cube,2,30,standard,282932,2000,1.4432,1.0500
+cube,5,30,standard,324980,2000,1.1262,1.0500
+disc,2,30,standard,181556,2000,1.3409,1.1700
+disc,5,30,standard,249748,2000,1.1985,1.1700
