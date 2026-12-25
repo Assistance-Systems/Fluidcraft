@@ -209,7 +209,7 @@ fn renames_follow_into_reports_scenes_studies_and_bindings() {
     let on_report = |s: &Session| s.case.issues().into_iter().filter(|i| i.node.0 == "reports/Top speed").map(|i| i.message).collect::<Vec<_>>();
     assert!(on_report(&s).is_empty(), "{:?}", on_report(&s));
     ok(&mut s, "object.patch", json!({"kind": "report", "name": "Top speed", "path": "/parts", "value": ["Sky"]}));
-    assert!(on_report(&s).concat().contains("no region, solid or derived part with cells in it called \"Sky\""), "{:?}", on_report(&s));
+    assert!(on_report(&s).concat().contains("no region, solid or derived part with a volume called \"Sky\""), "{:?}", on_report(&s));
     ok(&mut s, "case.undo", json!({}));
 
     // each rename is one undo step
