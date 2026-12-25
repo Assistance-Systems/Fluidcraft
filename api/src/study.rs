@@ -407,10 +407,14 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
         keys.push("speed".into());
     }
     keys.push(FIDELITY.into());
-    for name in part_names(case) {
+    // (the one part that the fluid is inside takes it along wherever it stands, and only gravity knows how it is turned)
+    let names = part_names(case);
+    let anywhere = case.fluid_inside() && names.len() == 1 && case.setup.physics.iter().all(|p| p.gravity.is_none());
+    for name in names {
         let Some(p) = part_named(case, &name) else { continue };
         keys.push(format!("{name}/file"));
-        keys.extend(p.variables().into_iter().map(|(var, _)| format!("{name}/{var}")));
+        let variables = p.variables().into_iter().filter(|(var, _)| !anywhere || !var.starts_with("translate") && !var.starts_with("rotate"));
+        keys.extend(variables.map(|(var, _)| format!("{name}/{var}")));
     }
     keys.extend(case.parameters.iter().map(|p| params::reference(&p.name)));
     if lattice {
@@ -435,9 +439,10 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     }
     // (numbers that this case's run does not read)
     let heat = case.start_temperature().is_some();
+    let boils = setup.physics.iter().any(|p| p.cavitation.is_some() || p.evaporation.is_some());
     let steady = case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady;
     let idle = |n: &str, f: &str| match n.split_once('/') {
-        Some(("materials", _)) => !heat && (f.starts_with("thermal.") || f.starts_with("sutherland.")),
+        Some(("materials", _)) => !heat && (f.starts_with("thermal.") || f.starts_with("sutherland.")) || !boils && f == "vapour_pressure",
         Some(("physics", p)) => {
             let started = f == "time_step" || f == "initial_pressure" || f.starts_with("initial.");
             steady && started || f == "reference_pressure" && setup.physics.by_name(p).is_some_and(only_differences)

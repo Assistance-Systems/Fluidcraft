@@ -122,6 +122,20 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     // and it can run as it is
     let ready = run(&mut s, "run.preflight", json!({}));
     assert_eq!(ready["can_run"], true, "{ready}");
+    // a study leaves out what changes nothing here: where the pipe is, how it is turned while there is no gravity,
+    // and when the water boils
+    let varied = |s: &mut Session| -> Vec<String> {
+        let v = run(s, "study.inputs", json!({}));
+        v["inputs"].as_array().unwrap().iter().map(|i| i["key"].as_str().unwrap().to_string()).collect()
+    };
+    let has = |keys: &[String], end: &str| keys.iter().any(|k| k.ends_with(end));
+    let keys = varied(&mut s);
+    assert!(has(&keys, "/viscosity") && has(&keys, "Part/scale") && has(&keys, "Part/file"), "{keys:?}");
+    assert!(!["Part/translate.x", "Part/rotate.y", "/vapour_pressure"].iter().any(|k| has(&keys, k)), "{keys:?}");
+    run(&mut s, "physics.set", json!({"name": "Fluid", "gravity": [0.0, 0.0, -9.81]}));
+    let keys = varied(&mut s);
+    assert!(has(&keys, "Part/rotate.y"), "{keys:?}");
+    run(&mut s, "case.undo", json!({}));
     // one step back
     run(&mut s, "case.undo", json!({}));
     assert!(s.case == old);
