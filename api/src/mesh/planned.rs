@@ -146,8 +146,8 @@ fn inside(p: &MeshPlan, w: &Within) -> usize {
 }
 
 /// About how many cells the automated mesh of `p` will have, without meshing: within 30 % on the
-/// parts it was measured on. Around the parts, finer cells for the curvature of a surface or a
-/// narrow gap are not counted.
+/// parts it was measured on, and within a factor of two where curvature or gap refinement makes
+/// most of the cells.
 pub fn estimate_cells(p: &MeshPlan) -> usize {
     if let Some(w) = &p.inside {
         return inside(p, w);
@@ -157,9 +157,20 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     let buffer = fluidcraft_fv::sea_mesh::buffer_layers(p.growth.value) as f64;
     let mut sources: Vec<Source> = vec![];
     let mut prisms = 0.0;
-    for (i, (_, tris)) in p.parts.iter().enumerate().filter(|(_, part)| !part.1.is_empty()) {
+    // each part's surface with its own cell size, less what curves or lies close to another and gets finer cells
+    let local = p.local_refinement();
+    let mut patches: Vec<(usize, f64, Vec<&[V3; 3]>)> = vec![];
+    for (i, (_, tris)) in p.parts.iter().enumerate() {
+        let mut coarse = vec![true; tris.len()];
+        for (size, which) in &local[i] {
+            patches.push((i, *size, which.iter().map(|k| &tris[*k]).collect()));
+            which.iter().for_each(|k| coarse[*k] = false);
+        }
+        let size = p.surfaces.get(i).map_or(p.surface_size.value, |o| o.size);
+        patches.push((i, size, tris.iter().zip(coarse).filter(|(_, c)| *c).map(|(t, _)| t).collect()));
+    }
+    for (i, size, tris) in patches.into_iter().filter(|(_, _, tris)| !tris.is_empty()) {
         let own = p.surfaces.get(i);
-        let size = own.map_or(p.surface_size.value, |o| o.size);
         let (mut lo, mut hi, mut area, mut seen) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0.0, [0.0; 3]);
         for t in tris {
             let edge = |k: usize| -> V3 { [0, 1, 2].map(|a| t[k][a] - t[0][a]) };

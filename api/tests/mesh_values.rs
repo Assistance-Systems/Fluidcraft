@@ -162,6 +162,62 @@ fn a_size_you_change_marks_the_generated_mesh_out_of_date() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Every setting of an automated mesh is a part of what it was made from: change one, and the mesh is out of date, says
+/// which it was, and is up to date again when it is taken back. Until 2026-12-25 the curvature and gap refinement were
+/// left out, so a mesh made without them was taken for one made with them.
+#[test]
+fn a_mesh_is_out_of_date_whichever_setting_was_changed() {
+    let dir = temp("mesh-values-each");
+    let mut s = ball(&dir);
+    set(&mut s, "base_size", json!(0.5));
+    set(&mut s, "prism_layers", json!(2));
+    execute(&mut s, "mesh.make", json!({})).unwrap();
+    let state = |s: &mut Session| -> (bool, String) {
+        let st = execute(s, "mesh.status", json!({})).unwrap().json;
+        (st["up_to_date"] == true, st["why"].to_string())
+    };
+    // what each is changed to, and what is told of it
+    let changes = [
+        ("mesher", json!("polyhedra"), "mesher changed: Trimmed (hexahedra) → Polyhedra"),
+        ("adaptive_quality", json!("on"), "adaptive mesh quality changed: off → on"),
+        ("base_size", json!(0.4), "base size changed: 0.500 m → 0.400 m"),
+        ("surface_size", json!("2 cm"), "surface cell size changed: 31.25 mm → 20.00 mm"),
+        ("curvature", json!(36), "curvature refinement changed: off → 36 points per circle"),
+        ("proximity", json!(2), "gap refinement changed: off → 2 cells per gap"),
+        ("min_surface_size", json!("1 cm"), "minimum surface size changed: automatic → 10.00 mm"),
+        ("wake", json!("off"), "wake refinement changed: automatic → off"),
+        ("wake_direction", json!("-z"), "wake refinement changed"),
+        ("wake_length", json!(3), "wake refinement changed"),
+        ("wake_spread", json!(10), "wake refinement changed"),
+        ("wake_size", json!("20 cm"), "wake cell size changed: 0.125 m → 0.200 m"),
+        ("growth", json!(1.5), "growth rate changed: 1.2 → 1.5"),
+        ("prism_layers", json!(3), "prism layers changed: 2 → 3"),
+        ("y_plus", json!(300), "first layer thickness changed"),
+        ("first_layer", json!("2 mm"), "first layer thickness changed"),
+        ("prism_ratio", json!(1.9), "prism layer ratio changed"),
+        ("total_thickness", json!("3 mm"), "first layer thickness changed: "),
+    ];
+    assert_eq!(changes.each_ref().map(|c| c.0), fluidcraft_api::values::MESH_FIELDS, "every setting is tried");
+    for (field, value, told) in changes {
+        // the finest size there is belongs to the two refinements, and does nothing without them
+        let refined = field == "min_surface_size";
+        if refined {
+            set(&mut s, field, value.clone());
+            assert!(state(&mut s).0, "{field} without a refinement: {:?}", state(&mut s));
+            execute(&mut s, "case.undo", json!({})).unwrap();
+            set(&mut s, "curvature", json!(36));
+        }
+        set(&mut s, field, value);
+        let (same, why) = state(&mut s);
+        assert!(!same && why.contains(told), "{field}: {why}");
+        for _ in 0..1 + usize::from(refined) {
+            execute(&mut s, "case.undo", json!({})).unwrap();
+        }
+        assert!(state(&mut s).0, "{field} taken back: {:?}", state(&mut s));
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn the_wake_refinement_is_yours_to_set() {
     let dir = temp("mesh-values-wake");

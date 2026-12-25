@@ -149,6 +149,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A parameter study of a case that has not been saved keeps its runs with the case, not in the folder the program was started from, and what a study gave goes away with its case when you open another.
 - Studio reads "0,5 1,5" in a study's values as two numbers with a decimal comma.
 - A side of the domain that follows a parameter does so also while the domain is automatic, and a mesh's smallest surface size can follow one.
+- **A mesh is made again when you ask for finer cells where the part curves.** With *Curvature refinement*, *Gap refinement* or *Minimum surface size* switched on or changed after the mesh was made, FluidCraft called the mesh up to date, and the run went on without the finer cells. The number of cells told beforehand counts them now as well.
 - File > Saved states lists each moment of a run once, with all you can do with it. The end of a run stood there twice, as the fields you look at and as what a run goes on from, and a steady run was told in seconds, which it does not have.
 - The New case window keeps its place while you fill it in, and Enter in a field makes the case. It moved when a file had been read and when you picked another card, so a click could miss its button.
 - The time bar knows at once when a run has ended, and says which run the state on show is of. It could go on saying that new states would come. It is not there when a run has only one saved state, which the scenes show anyway.

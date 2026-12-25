@@ -169,7 +169,8 @@ impl Inputs {
             "wake refinement" => Some("automatic".to_string()),
             // and its kind of cells
             "mesher" => Some(fluidcraft::case::Mesher::Trimmed.label().to_string()),
-            "adaptive mesh quality" => Some("off".into()),
+            "adaptive mesh quality" | "curvature refinement" | "gap refinement" => Some("off".into()),
+            "minimum surface size" => Some("automatic".to_string()),
             "2D thickness" => Some(format!("{} m", fluidcraft::case::THICKNESS_2D)),
             _ => None,
         };
@@ -333,6 +334,16 @@ impl Recipe {
                 }
                 i.length("base size", p.base_size.value);
                 i.length("surface cell size", p.surface_size.value);
+                // finer cells where a surface curves or lies close to another, only when they are asked
+                // for (so a mesh made without them stays up to date)
+                for (what, v, of) in [("curvature refinement", p.curvature.value, "points per circle"), ("gap refinement", p.proximity.value, "cells per gap")] {
+                    if let Some(v) = v {
+                        i.add(what, format!("{v} {of}"));
+                    }
+                }
+                if p.curvature.value.or(p.proximity.value).is_some() && !p.min_surface_size.is_auto() {
+                    i.length("minimum surface size", p.min_surface_size.value);
+                }
                 i.length("wake cell size", p.wake_size.value);
                 let mut w = Digest::default();
                 for (lo, hi) in p.wake_boxes() {

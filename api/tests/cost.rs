@@ -208,11 +208,20 @@ fn the_cells_planned_are_about_the_cells_made_also_round_a_slender_part() {
     execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
     execute(&mut s, "case.set", json!({"speed": 5.0, "out": dir.join("out")})).unwrap();
     let mesh = format!("meshes/{}", s.case.solver.mesh);
+    let mut without = 0.0;
     for base in [1.4, 1.6] {
         execute(&mut s, "value.set", json!({"node": mesh, "field": "base_size", "value": base})).unwrap();
         let planned = execute(&mut s, "mesh.status", json!({})).unwrap().json["planned_cells"].as_f64().unwrap();
         let made = execute(&mut s, "mesh.make", json!({})).unwrap().json["cells"].as_f64().unwrap();
         assert!((0.6..1.6).contains(&(planned / made)), "base size {base}: planned {planned}, made {made}");
+        without = made;
     }
+    // finer cells where the rod curves are most of a mesh that has them, and count too
+    execute(&mut s, "value.set", json!({"node": mesh, "field": "curvature", "value": 12})).unwrap();
+    execute(&mut s, "value.set", json!({"node": mesh, "field": "min_surface_size", "value": "5 cm"})).unwrap();
+    let planned = execute(&mut s, "mesh.status", json!({})).unwrap().json["planned_cells"].as_f64().unwrap();
+    let made = execute(&mut s, "mesh.make", json!({})).unwrap().json["cells"].as_f64().unwrap();
+    assert!((0.6..1.6).contains(&(planned / made)), "12 points per circle: planned {planned}, made {made}");
+    assert!(made > 1.5 * without, "12 points per circle: {made} cells, {without} without");
     std::fs::remove_dir_all(&dir).ok();
 }
