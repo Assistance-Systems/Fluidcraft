@@ -606,7 +606,7 @@ impl StudyTab {
         if let Some(plot) = x.and_then(|x| chart(&p.spec.parameters, &p.variants, outcomes, &goal, unit, x)) {
             // (in a low window the table is to be seen beside it)
             let height = (0.42 * ui.clip_rect().height()).clamp(170.0, 340.0);
-            ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| crate::plotview::draw(ui, "study chart", &plot, None, &[], ui.visuals().dark_mode));
+            ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| crate::plotview::draw(ui, "study chart", &plot, None, &[], true));
         }
         ui.add_space(4.0);
         if let Some(id) = rows(ui, p, outcomes, &goals, self.picked.as_deref()) {

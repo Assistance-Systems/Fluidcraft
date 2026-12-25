@@ -6486,7 +6486,7 @@ impl Studio {
             };
             ui.weak(why);
         }
-        let shown = crate::plotview::draw(ui, name, &plot, pre.as_ref(), &limits, ui.visuals().dark_mode);
+        let shown = crate::plotview::draw(ui, name, &plot, pre.as_ref(), &limits, false);
         let bounds = shown.inner.bounds;
         let locked = plot.style.x.locked() || plot.style.y.locked();
         shown.response.context_menu(|ui| {

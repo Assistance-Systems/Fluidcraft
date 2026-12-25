@@ -123,13 +123,14 @@ fn round_beside(first: (f64, f64), second: (f64, f64), n: usize, flip: bool) -> 
 /// run's residual limits. A sliding window or a locked range holds the view; otherwise it shows
 /// the range the report draws (without the run's start-up transient) until you zoom or drag it
 /// (a double click gives it back). A click on a name in the legend hides or shows its curve; a
-/// plot with many curves has the legend in a list beside it, not over the curves.
-pub fn draw(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, marks: &[(String, f64)], dark: bool) -> egui_plot::PlotResponse<Shown> {
+/// plot with many curves has the legend in a list beside it, not over the curves. `in_a_page`: the
+/// plot is in a page that scrolls, so the mouse wheel moves that and not the curves too.
+pub fn draw(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, marks: &[(String, f64)], in_a_page: bool) -> egui_plot::PlotResponse<Shown> {
     let d = drawn(plot);
     let listed: Vec<usize> = (0..plot.series.len()).filter(|&i| d[i].visible).collect();
     let beside = listed.len() > LEGEND_BESIDE;
     if !beside {
-        return draw_curves(ui, id, plot, before, marks, dark, false);
+        return draw_curves(ui, id, plot, before, marks, in_a_page, false);
     }
     // the curves a click in the list hid are neither drawn nor in the range
     let key = egui::Id::unique(("plot legend hidden", id));
@@ -137,24 +138,24 @@ pub fn draw(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, mar
     let named: Vec<(&str, Color32, bool)> = listed
         .iter()
         .map(|&i| {
-            let c = d[i].rgb(dark);
+            let c = d[i].rgb(ui.visuals().dark_mode);
             (plot.series[i].name.as_str(), Color32::from_rgb(c[0], c[1], c[2]), d[i].dashed)
         })
         .collect();
     let hidden = legend_beside(ui, id, &named, hidden);
     ui.data_mut(|m| m.insert_temp(key, hidden.clone()));
     if hidden.is_empty() {
-        return draw_curves(ui, id, plot, before, marks, dark, true);
+        return draw_curves(ui, id, plot, before, marks, in_a_page, true);
     }
     let mut view = plot.clone();
     for name in hidden {
         view.style.series.entry(name).or_default().visible = false;
     }
-    draw_curves(ui, id, &view, before, marks, dark, true)
+    draw_curves(ui, id, &view, before, marks, in_a_page, true)
 }
 
 /// The curves of `draw`; `beside`: their names are listed beside the plot, so it has no legend.
-fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, marks: &[(String, f64)], dark: bool, beside: bool) -> egui_plot::PlotResponse<Shown> {
+fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, marks: &[(String, f64)], in_a_page: bool, beside: bool) -> egui_plot::PlotResponse<Shown> {
     let d = drawn(plot);
     let rg = ranges(plot);
     let sx = plot.style.x.clone();
@@ -204,6 +205,7 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
                 .formatter(move |m, shown| number(m, shown, &fs2, |c| value(&fs2, from_first(c)))),
         );
     }
+    let dark = ui.visuals().dark_mode;
     let palette = |i: usize, own: Option<[u8; 3]>| {
         let colours = if dark { fluidcraft_report::plot::PALETTE_DARK } else { fluidcraft_report::plot::PALETTE };
         let c = own.unwrap_or(colours[i % colours.len()]);
@@ -253,7 +255,7 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
     // zoom; a double click gives it back
     let y_key = egui::Id::unique(("plot y range", id));
     let y_state: YRange = ui.data(|d| d.get_temp(y_key)).unwrap_or_default();
-    let mut plot_widget = empty(format!("monitor-{id}")).cursor_color(ui.visuals().weak_text_color());
+    let mut plot_widget = empty(format!("monitor-{id}")).cursor_color(ui.visuals().weak_text_color()).allow_scroll(!in_a_page);
     // (the coordinate along a logarithmic axis is a power of ten)
     if sx.log {
         plot_widget = plot_widget.x_grid_spacer(log_grid_spacer(10));
@@ -609,6 +611,30 @@ mod tests {
         // the run starts at 1000 N and settles near 100 N: the first tenth of it is clipped, as in the report
         let b = settle(&egui::Context::default(), &plot(2), 4);
         assert!(b.max()[1] < 200.0 && b.min()[1] > 50.0, "{b:?}");
+    }
+
+    /// The mouse wheel over a plot moves its curves, but in a page that scrolls it moves the page alone.
+    #[test]
+    fn the_wheel_leaves_a_plot_in_a_page_where_it_is() {
+        for in_a_page in [true, false] {
+            let (ctx, p) = (egui::Context::default(), plot(2));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+            let frame = |events: Vec<egui::Event>| {
+                let mut bounds = None;
+                let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    bounds = Some(draw(ui, "test", &p, None, &[], in_a_page).inner.bounds);
+                });
+                out.textures_delta.clear();
+                bounds.expect("a frame was drawn").min()[1]
+            };
+            (0..3).for_each(|_| _ = frame(vec![egui::Event::PointerMoved(screen.center())]));
+            let before = frame(vec![]);
+            let (unit, phase, source) = (egui::MouseWheelUnit::Point, egui::TouchPhase::Move, egui::MouseWheelSource::Wheel);
+            frame(vec![egui::Event::MouseWheel { unit, delta: egui::vec2(0.0, -200.0), phase, source, modifiers: egui::Modifiers::NONE }]);
+            (0..10).for_each(|_| _ = frame(vec![]));
+            let after = frame(vec![]);
+            assert_eq!(before == after, in_a_page, "from {before} to {after}, in a page: {in_a_page}");
+        }
     }
 
     #[test]
