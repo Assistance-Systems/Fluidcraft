@@ -1804,29 +1804,7 @@ fn mesh_airfoil(s: &mut Session, p: MeshAirfoil) -> Result<Output, ApiError> {
         spec.around = n;
     }
     let made = fluidcraft_mesh::airfoil::generate(&spec).map_err(bad)?;
-    // the file goes next to the case (a folder of its own), else to a temporary folder
-    let dir = match s.case_path.as_ref().and_then(|c| c.parent()).filter(|d| !d.as_os_str().is_empty()) {
-        Some(d) => d.join("meshes"),
-        None => std::env::temp_dir().join("fluidcraft-meshes"),
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| state(format!("cannot make {}: {e}", dir.display())))?;
-    // next to a case the file is the case's; in the temporary folder it is named by what is in it
-    let file = if s.case_path.is_some() {
-        dir.join(format!("naca{code}.msh"))
-    } else {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        made.msh.hash(&mut h);
-        dir.join(format!("naca{code}-{:08x}.msh", h.finish() as u32))
-    };
-    // the same section made again leaves the file as it is: another case or window that has read it
-    // would take a new one for a change, and not know its cells until it read it again
-    if !std::fs::read(&file).is_ok_and(|old| old == made.msh.as_bytes()) {
-        // written whole under another name and moved into place, so a reader never sees half of it
-        static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let part = file.with_extension(format!("tmp{}-{}", std::process::id(), WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        std::fs::write(&part, &made.msh).and_then(|_| std::fs::rename(&part, &file)).map_err(|e| state(format!("cannot write {}: {e}", file.display())))?;
-    }
+    let file = crate::mesh::ownfiles::write(s.case_path.as_deref(), &format!("naca{code}"), &made.msh).map_err(state)?;
     let name = p.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("NACA {code}"));
     // the flow comes in along the angle of attack at the speed the Reynolds number asks for; the
     // case's drag and lift are along it and square to it (Case::follow_the_mesh)
@@ -2961,8 +2939,10 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
         if s.case_path.as_deref() == Some(path.as_path()) {
             return Err(bad("that is the case's own file: save it without `copy`"));
         }
-        s.case.save(&path).map_err(|e| save_failed(&path, e))?;
-        let mut notes = crate::mesh::keep_with_case(&s.case, s.case_path.as_deref(), &path);
+        let mut copy = s.case.clone();
+        let mut notes = crate::mesh::ownfiles::take_along(&mut copy, &path);
+        copy.save(&path).map_err(|e| save_failed(&path, e))?;
+        notes.extend(crate::mesh::keep_with_case(&copy, s.case_path.as_deref(), &path));
         if let Err(e) = crate::recovery::save_versions(&path, &s.versions) {
             notes.push(format!("the named versions could not be saved with the copy: {e}"));
         }
@@ -2978,6 +2958,12 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
         Some(p) => resolve(s, &p),
         None => s.case_path.clone().ok_or_else(|| bad("the case has no file yet: give a path"))?,
     };
+    // the mesh files FluidCraft made for it, such as a wing section's, lie with it
+    let mut notes = crate::mesh::ownfiles::take_along(&mut s.case, &path);
+    if let Some(ran) = s.case_at_run.as_mut() {
+        // the run's own is the same mesh, so its solution still goes on
+        crate::mesh::ownfiles::take_along(ran, &path);
+    }
     s.case.save(&path).map_err(|e| save_failed(&path, e))?;
     let same = s.case_path.as_deref() == Some(path.as_path());
     let runs = if same { vec![] } else { s.runs_of_case() };
@@ -2987,7 +2973,7 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
     let before = s.case_path.replace(path.clone());
     s.mark_saved();
     // the generated meshes, the named versions and the runs made so far go with the case file
-    let mut notes = crate::mesh::keep_with_case(&s.case, before.as_deref(), &path);
+    notes.extend(crate::mesh::keep_with_case(&s.case, before.as_deref(), &path));
     notes.extend(s.take_runs(&runs).err());
     let mut r = json!({"saved": path});
     if let Err(e) = crate::recovery::save_versions(&path, &s.versions) {

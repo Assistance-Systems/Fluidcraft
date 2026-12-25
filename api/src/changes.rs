@@ -12,7 +12,7 @@
 use crate::labels::{field_words, num, upper_first};
 use crate::recovery::case_value;
 use crate::site::bearing;
-use fluidcraft::case::{Case, RansModel, SolverMethod, TimeScheme};
+use fluidcraft::case::{Case, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::parts::{LengthUnit, Part, PartSource};
 use fluidcraft::preflight::{level_of, set_level};
 use fluidcraft_case::setup::Phases;
@@ -105,6 +105,7 @@ pub fn between(before: &Case, after: &Case, shape: Shape, reports: &[&str]) -> V
     let mut t = Telling { a: before.clone(), b: after.clone(), out: vec![], new_part: false, new_length: false };
     t.a.sync_setup();
     t.b.sync_setup();
+    t.mesh_files();
     let shape = t.wind(shape);
     t.part(shape);
     t.parameters();
@@ -130,6 +131,19 @@ struct Telling {
 impl Telling {
     fn tell(&mut self, what: impl Into<String>, from: impl Into<String>, to: impl Into<String>) {
         self.out.push(Changed::new(what, from, to));
+    }
+
+    /// A mesh file FluidCraft made goes along when the case gets a file of its own: the same mesh.
+    fn mesh_files(&mut self) {
+        for m in &mut self.a.meshes.0 {
+            let now = self.b.meshes.by_name(&m.name).map(|m| &m.kind);
+            if let (Some(MeshKind::Polyhedral { source: PolySource::File { path: now, .. } }), MeshKind::Polyhedral { source: PolySource::File { path, .. } }) = (now, &mut m.kind)
+            {
+                if crate::mesh::ownfiles::same(path, now) {
+                    path.clone_from(now);
+                }
+            }
+        }
     }
 
     /// Where the wind comes from, and with it how everything on the site stands and the room round a

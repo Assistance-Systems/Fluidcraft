@@ -16,6 +16,7 @@
 //! saved case names are written there, the others removed. Until then a file may outlive the
 //! state that named it, and an undone state finds its mesh in memory or in its file.
 
+pub(crate) mod ownfiles;
 mod planned;
 pub use planned::estimate_cells;
 
