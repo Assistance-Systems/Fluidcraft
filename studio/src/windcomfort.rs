@@ -472,6 +472,13 @@ fn colour(c: [u8; 3]) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// Whether the lines of a danger go through this dot of the map, which has `n` dots to a point. As on the report's
+/// page each danger has lines of its own: the worse one's lie closer together, and slant the other way.
+fn hatched(danger: usize, column: usize, row: usize, n: usize) -> bool {
+    let (apart, slant) = if danger == 0 { (5 * n, 1) } else { (3 * n, 3 * n - 1) };
+    (column + slant * row) % apart < n
+}
+
 /// Whether the lines of the buildings go round the place `[x, y]`.
 fn in_a_building(lines: &[Vec<[f64; 2]>], [x, y]: [f64; 2]) -> bool {
     // how often they cross the line east of it, upwards less downwards
@@ -510,9 +517,8 @@ fn picture(k: &Known, g: &Ground, dark: bool) -> egui::ColorImage {
                 continue;
             }
             let (column, row) = ((i % nx) * n + a, (i / nx) * n + b);
-            // danger is hatched
-            let hatched = like.danger.is_some_and(|d| (column + row) % ((4 - d.min(1)) * n) < n);
-            from_south[row * nx * n + column] = if hatched { colour(RISK_COLOUR) } else { classes[like.class.min(4)] };
+            let risk = like.danger.is_some_and(|d| hatched(d, column, row, n));
+            from_south[row * nx * n + column] = if risk { colour(RISK_COLOUR) } else { classes[like.class.min(4)] };
         }
     }
     egui::ColorImage::new([nx * n, ny * n], from_south.chunks(nx * n).rev().flatten().copied().collect())
@@ -573,6 +579,22 @@ fn say(ui: &mut egui::Ui, standard: WindStandard, p: &PointWind) {
     }
 }
 
+/// A small square with the lines of a danger, for the key.
+fn hatching(ui: &mut egui::Ui, danger: usize) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+    let risk = colour(RISK_COLOUR);
+    // the dots of the map in one mesh: egui shows nothing of a rectangle as small as a dot
+    let mut dots = egui::Mesh::default();
+    for (column, row) in (0..14).flat_map(|row| (0..14).map(move |column| (column, row))) {
+        if hatched(danger, column, row, 2) {
+            let corner = r.left_bottom() + egui::vec2(column as f32, -1.0 - row as f32);
+            dots.add_colored_rect(egui::Rect::from_min_size(corner, egui::Vec2::splat(1.0)), risk);
+        }
+    }
+    ui.painter().add(dots);
+    ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, risk), egui::StrokeKind::Inside);
+}
+
 /// The classes with their colours, how much of the ground is in each, and what the land would be like without the
 /// buildings.
 fn key(ui: &mut egui::Ui, g: &Ground) {
@@ -593,7 +615,7 @@ fn key(ui: &mut egui::Ui, g: &Ground) {
             ui.end_row();
         }
         for (i, (d, v)) in s.dangers().iter().zip(&g.shares.dangers).enumerate() {
-            swatch(ui, colour(RISK_COLOUR));
+            hatching(ui, i);
             ui.label("");
             ui.label(format!("{} %", small_share(100.0 * v)));
             ui.add(egui::Label::new(d.what).wrap()).on_hover_text(danger_limit(Lang::En, s.dangers(), i));
@@ -750,6 +772,19 @@ mod tests {
             assert_eq!((near(west - 0.6 * dot, 0.0), near(west + 0.6 * dot, 0.0) == near(0.0, 0.0)), (calm, true));
             assert!(!CLASS_COLOURS[usize::from(dark)].map(colour).contains(&near(0.0, 0.0)), "a house has no class");
             assert!(p.pixels.contains(&colour(RISK_COLOUR)), "danger is hatched");
+        }
+    }
+
+    /// Limited risk and danger are told apart by their lines, not by the colour alone.
+    #[test]
+    fn each_danger_has_lines_of_its_own() {
+        for n in [1, 2, 6] {
+            let share = |danger| (0..900).filter(|i| hatched(danger, i % 30, i / 30, n)).count() as f64 / 900.0;
+            assert!((share(0) - 0.2).abs() < 1e-9 && (share(1) - 1.0 / 3.0).abs() < 0.05, "{n}: {} {}", share(0), share(1));
+            for (x, y) in (0..30).flat_map(|x| (1..30).map(move |y| (x, y))) {
+                assert_eq!(hatched(0, x, y, n), hatched(0, x + 1, y - 1, n), "one falls");
+                assert_eq!(hatched(1, x, y, n), hatched(1, x + 1, y + 1, n), "the other rises");
+            }
         }
     }
 }
