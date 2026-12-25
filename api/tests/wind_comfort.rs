@@ -23,6 +23,14 @@ fn refused(s: &mut Session, id: &str, p: Value) -> String {
     execute(s, id, p).err().unwrap_or_else(|| panic!("{id} went well")).message
 }
 
+/// The file of the wind from `from` with this ending, in the folder `study` that a study keeps its directions in.
+fn of_direction(study: &Path, from: &str, ending: &str) -> PathBuf {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(study).unwrap().map(|f| f.unwrap().path()).collect();
+    found.retain(|f| f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&format!("from_{from}-")) && n.ends_with(ending)));
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
+}
+
 /// A house 8 × 8 × 6 m on the ground, the wind of open farmland on it, 8 m/s at 10 m. The points of a lattice 1 m
 /// apart are half a metre from its walls, whichever way it is turned.
 fn house() -> Session {
@@ -157,7 +165,7 @@ fn a_study_runs_every_direction_and_judges_the_ground_by_any_standard() {
         assert!(g["wind_by_direction"].as_array().unwrap().iter().all(|d| d["deviation_share"].as_f64().is_some_and(|s| s >= 0.0)), "{g}");
     }
     // measured before the gusts were: they are asked for, and the mean is still there
-    let old = dir.join("out/wind_comfort/from_090.json");
+    let old = of_direction(&dir.join("out/wind_comfort"), "090", ".json");
     let kept = std::fs::read_to_string(&old).unwrap();
     let mut one: Value = serde_json::from_str(&kept).unwrap();
     one.as_object_mut().unwrap().remove("swings").unwrap();
@@ -179,7 +187,7 @@ fn a_study_runs_every_direction_and_judges_the_ground_by_any_standard() {
     run(&mut again, "case.open", json!({"path": moved.join("house.fluidcraft.toml")}));
     assert_eq!(run(&mut again, "wind_comfort.results", json!({})), lawson);
     // each direction is a case of its own, with the flow in it
-    let one = moved.join("out/wind_comfort/from_090.fluidcraft.toml");
+    let one = of_direction(&moved.join("out/wind_comfort"), "090", ".fluidcraft.toml");
     let mut from_east = Session::default();
     run(&mut from_east, "case.open", json!({"path": one}));
     assert!(run(&mut from_east, "results.list", json!({}))["runs"].as_array().is_some_and(|r| !r.is_empty()));
@@ -195,7 +203,7 @@ fn a_study_runs_every_direction_and_judges_the_ground_by_any_standard() {
 fn the_finite_volumes_measure_the_wind_too() {
     let dir = folder("fv");
     let mut s = house();
-    s.case.tunnel.out = dir.join("out");
+    s.unsaved_output_root = Some(dir.join("FluidCraft"));
     wind(&mut s);
     run(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}));
     let mesh = format!("meshes/{}", s.case.solver.mesh);
@@ -217,7 +225,8 @@ fn the_finite_volumes_measure_the_wind_too() {
     assert!(r["state"] == "finished" && r["failed"].is_null(), "{r}");
     let done = &r["done"][0];
     assert!(done["from"] == 225.0 && done["samples"].as_u64().is_some_and(|n| n > 1) && done["drift_percent"].as_f64().is_some_and(|d| d < 10.0), "{r}");
-    let text = std::fs::read_to_string(dir.join("out/wind_comfort/from_225.json")).unwrap();
+    let study = dir.join("FluidCraft/Untitled/out/wind_comfort");
+    let text = std::fs::read_to_string(of_direction(&study, "225", ".json")).unwrap();
     let m: Value = serde_json::from_str(&text).unwrap();
     // from the south-west: the open corner of the map there has the wind of the inlet, the north-east side is in the lee
     let known = fluidcraft_api::wind_comfort::Known::of(&s.case, &s.output_dir()).unwrap();
@@ -234,7 +243,8 @@ fn the_finite_volumes_measure_the_wind_too() {
     assert!((swings(-9.5, -9.5) / of_the_inlet - 1.0).abs() < 0.3, "{} and {of_the_inlet}", swings(-9.5, -9.5));
     assert!((share(-9.5, -9.5) / inlet - 1.0).abs() < 0.15, "{} and {inlet}", share(-9.5, -9.5));
     assert!(lee < 0.6 * inlet, "{lee}");
-    // the same case from its file has the same direction done
+    // saved for the first time, which gives it another output folder, and opened from its file, the case has the same
+    // direction done
     let file = dir.join("house.fluidcraft.toml");
     run(&mut s, "case.save", json!({"path": file}));
     let mut again = Session::default();
@@ -243,7 +253,7 @@ fn the_finite_volumes_measure_the_wind_too() {
     assert_eq!(r["done"].as_array().map(|d| d.iter().map(|d| d["from"].clone()).collect::<Vec<_>>()), Some(vec![json!(225.0)]), "{r}");
     // the mesh the wind from there was run on is not kept: those of all directions would fill the memory
     let mut turned = Session::default();
-    run(&mut turned, "case.open", json!({"path": dir.join("out/wind_comfort/from_225.fluidcraft.toml")}));
+    run(&mut turned, "case.open", json!({"path": of_direction(&study, "225", ".fluidcraft.toml")}));
     let r = run(&mut turned, "mesh.status", json!({}));
     assert!(r["in_memory"].is_null(), "{r}");
     // where gusts count, a turbulence model without their energy cannot tell them

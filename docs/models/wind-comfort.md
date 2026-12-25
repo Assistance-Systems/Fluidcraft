@@ -58,8 +58,10 @@ round the parts that are there; **It is ready as it is** leaves a tunnel that yo
 ```
 
 The settings are in the case file (`[wind_comfort]`). The wind from each direction is in the folder `wind_comfort`
-of the case's output, each with its case (`from_030.fluidcraft.toml`), which opens as any other: **Open the flow
-from…** in the window shows how the wind goes round the corners.
+of the case's output, each with its case (`from_030-5f2c81d0.fluidcraft.toml`), which opens as any other: **Open the
+flow from…** in the window shows how the wind goes round the corners. The end of the name stands for all that the flow
+is made from, so two cases that share an output folder do not write over each other's directions. A case that is saved
+for the first time, or in another file, keeps the directions that have been run.
 
 ## How it is reckoned
 

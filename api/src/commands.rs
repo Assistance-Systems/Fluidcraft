@@ -2982,6 +2982,7 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
             notes.push(format!("the named versions could not be saved with the copy: {e}"));
         }
         notes.extend(s.list_runs_with(&s.runs_of_case(), &path).err());
+        notes.extend(s.take_wind_comfort_to(&path).err());
         s.take_study_to(&path, true);
         let mut r = json!({"saved": path, "copy": true, "case_file": s.case_path, "unsaved_changes": s.dirty()});
         if !notes.is_empty() {
@@ -3004,6 +3005,7 @@ fn case_save(s: &mut Session, p: CaseSave) -> Result<Output, ApiError> {
     let runs = if same { vec![] } else { s.runs_of_case() };
     if !same {
         s.take_study_to(&path, false);
+        notes.extend(s.take_wind_comfort_to(&path).err());
     }
     let before = s.case_path.replace(path.clone());
     s.mark_saved();

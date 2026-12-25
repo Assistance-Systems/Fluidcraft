@@ -440,11 +440,11 @@ impl WindComfortWindow {
                     run(asked, "wind_comfort.report", json!({"path": path}));
                 }
             }
-            if let Some(k) = self.plan().filter(|k| k.measured.iter().any(|m| m.is_some())) {
+            if let Some(k) = self.plan().filter(|k| k.flows().next().is_some()) {
                 egui::ComboBox::from_id_salt("wind_comfort_open").selected_text("Open the flow from…").width(160.0).show_ui(ui, |ui| {
-                    for m in k.measured.iter().flatten() {
-                        if ui.selectable_label(false, bearing(Lang::En, m.from)).clicked() {
-                            asked.push(Asked::Open(fluidcraft_api::wind_comfort::case_file(&s.output_dir(), m.from)));
+                    for (from, case) in k.flows() {
+                        if ui.selectable_label(false, bearing(Lang::En, from)).clicked() {
+                            asked.push(Asked::Open(case.to_path_buf()));
                         }
                     }
                 });
@@ -776,7 +776,7 @@ mod tests {
         let (ctx, mut seen) = (egui::Context::default(), vec![]);
         // (the first frames lay out)
         for _ in 0..3 {
-            let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(760.0, 260.0)));
+            let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(760.0, 130.0)));
             let frame = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| w.ui(ui, &s, &mut vec![]));
             let text = |c: &egui::epaint::ClippedShape| match &c.shape {
                 egui::Shape::Text(t) if c.clip_rect.contains_rect(t.visual_bounding_rect()) => Some(t.galley.text().to_string()),
