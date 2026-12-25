@@ -34,6 +34,10 @@ format or the command layer. The Windows package carries the newest version's no
 - **A resumed run that chooses its time step itself goes on with the step it had come to**, not with the one it began with.
 - **A report over the whole flow works in a free-surface run by the region's name.** It said there that no region had that name, and the check
   warned of it in every case. A renamed region or solid takes its volume reports and histograms with it.
+- **The air along a wall no longer jumps where the wall layers get thinner or thicker.** The centre of a thin cell was worked out in two ways, and
+  where two neighbours got one each a false step in pressure came between them: in a nozzle the speed along the wall went from 130 to 147 m/s
+  from one cell to the next, and the run never came to rest. All thin cells follow one rule now. Drag moves a little on automated meshes with
+  wall layers: a car 3 % lower, a wing 0.2 %.
 
 ## [0.13.0] – 2026-12-24
 

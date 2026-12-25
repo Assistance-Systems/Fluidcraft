@@ -96,9 +96,16 @@ pub(crate) fn face_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<V3>) {
         .unzip()
 }
 
-/// A cell is thin when its volume is under this fraction of its largest face's area times that
-/// area's square root: its thickness is under a tenth of its width.
+/// A cell is thin when its thickness is under this fraction of its width, as its faces' areas tell the
+/// two: half the area of its sides over the area of its two wide faces, which is h/w for a slab of
+/// w by w by h, and h/2w for a long strip of width w. (Not its volume over its widest face's area to
+/// the power 3/2: by that a cell of a two-dimensional mesh would be thin or not by the mesh's depth.)
+/// From there to twice that it is thin in part.
 const THIN_CELL: f64 = 0.1;
+
+/// The volumes and the centres that the two rules of [`cell_centre_volume`] give a cell are the same
+/// when they differ by no more than this share of the volume and of the cell's thickness.
+const ROUNDING: f64 = 1e-6;
 
 /// Where the geometry of one cell comes from: the mesh as it is ([`cell_geometry`]), or a mesh with
 /// one point moved (the trial moves of the optimiser). The rule that makes a centre and a volume
@@ -211,10 +218,21 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
     // face between them by far more than the cells are thick. A thin cell has its volume
     // from the triangles round each warped face's points' mean (the ones its area vector
     // and centre are made of), and its centre where its faces' centres are: the mean of
-    // them weighted by area, half a thickness from the wall face. The same rule for every
-    // thin cell of a stack keeps the centres of neighbouring layers consistent. Thick
-    // cells are left as they were, with warped faces or not: the pyramids are close
-    // enough there.
+    // them, each weighted by its area as seen along the normal of the widest, half a
+    // thickness from the wall face. The same rule for every thin cell of a stack keeps the
+    // centres of neighbouring layers consistent. Thick cells are left as they were, with
+    // warped faces or not: the pyramids are close enough there.
+    //
+    // Nothing may switch from one rule to the other between two neighbours. The two centres lie a little
+    // apart along the layer. Where the pressure changes along the wall, two cells on top of each other
+    // that go by different rules see a difference in pressure across the layer that is not there: a few
+    // pascals, but over the thickness of a layer that is a steep gradient. A cell whose two centres
+    // were within a tenth of its thickness used to keep its pyramids', and where the taper of the
+    // layers passed that limit, the air at the wall of a nozzle (cells of 1 mm by 50 mm) went from 130
+    // to 147 m/s from one cell to the next, and the run never came to rest. So every thin cell goes by
+    // the one rule, and from there its centre goes over into the other one little by little. Its volume
+    // stays the triangles' all that way: neighbours that both have it that way add up to the volume of
+    // the two together, whatever moves between them.
     let mut exact3 = vol3;
     if faces.iter().any(|&f| src.own_points(f, c) && src.warped(f)) {
         exact3 = 0.0;
@@ -240,23 +258,41 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
         }
     }
     if exact3 > 0.0 {
-        let (mut widest, mut total, mut mid) = (0.0f64, 0.0f64, [0.0; 3]);
+        // the widest face, which a thin cell lies along, and the middle of its faces: each weighs by its
+        // area as seen along that face's normal, so that the sides of a prism weigh nothing. (Weighed by
+        // their own area they draw the centre of a prism on a triangle off the line between its two
+        // ends, by a quarter of its thickness on a triangle of 30, 60 and 90 degrees, and another way in
+        // each prism.)
+        let (mut widest, mut along) = (0.0f64, [0.0; 3]);
+        for &f in faces {
+            let s = src.seen(f, c).1;
+            let a = norm(s);
+            if a > widest {
+                (widest, along) = (a, scale(s, 1.0 / a));
+            }
+        }
+        let (mut total, mut mid, mut sides) = (0.0f64, [0.0; 3], 0.0f64);
         for &f in faces {
             let (x, s) = src.seen(f, c);
-            let a = norm(s);
-            widest = widest.max(a);
+            let a = dot(s, along).abs();
             total += a;
             mid = add(mid, scale(x, a));
+            sides += norm(cross(s, along));
         }
-        if total > 0.0 && exact3 / 3.0 < THIN_CELL * widest * widest.sqrt() {
-            let centre = scale(mid, 1.0 / total);
-            // Where the pyramids give the same volume and a centre within a tenth of the
-            // cell's thickness of this one (a box or a slab with parallel faces: any
-            // thin cell of a structured mesh), they stay: their result is the cell's own.
+        // how thin: 1 up to THIN_CELL, 0 from twice that
+        let thin = (2.0 - 0.5 * sides / (THIN_CELL * total)).min(1.0);
+        if total > 0.0 && thin > 0.0 {
+            let mean = scale(mid, 1.0 / total);
+            if vol3 <= 0.0 {
+                return (mean, exact3 / 3.0);
+            }
+            let own = scale(ctr, 1.0 / vol3);
+            // a box or a slab with parallel faces: the two are the same but for the rounding, and
+            // the pyramids' stays
             let thickness = exact3 / 3.0 / widest;
-            let same = vol3 > 0.0 && (vol3 - exact3).abs() <= 0.1 * exact3 && norm(sub(centre, scale(ctr, 1.0 / vol3))) <= 0.1 * thickness;
+            let same = (vol3 - exact3).abs() <= ROUNDING * exact3 && norm(sub(mean, own)) <= ROUNDING * thickness;
             if !same {
-                return (centre, exact3 / 3.0);
+                return (add(scale(mean, thin), scale(own, 1.0 - thin)), exact3 / 3.0);
             }
         }
     }
@@ -380,6 +416,71 @@ mod tests {
             let hit = add(cc[m.owner()[0]], scale(d, along));
             let skew = norm(sub(fc[0], hit)) / norm(d);
             assert!(skew < 1.0, "t = {t}: the line of the centres misses the face between the layers by {skew:e} times the distance between them");
+        }
+    }
+
+    /// A layer along a flat wall, one cell deep, that gets thinner along the wall, slowly at first and then
+    /// faster, as in a nozzle: every cell's centre is over the middle of its wall face. Cells of so little
+    /// taper that their volume centroid lay within a tenth of their thickness of there had their centre
+    /// in the centroid, and their neighbours not: a step along the wall from one cell to the next.
+    #[test]
+    fn a_layer_that_tapers_more_and_more_has_all_its_centres_by_one_rule() {
+        let n = 40;
+        let thick = |i: usize| 0.02 * (1.0 - 0.45 * (0.5 - 0.5 * (std::f64::consts::PI * i as f64 / n as f64).cos()));
+        let pts: Vec<V3> = (0..=n).flat_map(|i| [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(y, up)| [i as f64, y, up * thick(i)])).collect();
+        let cells: Vec<Vec<Vec<usize>>> = (0..n)
+            .map(|i| {
+                // the points at the start (a) and the end (b) of the cell: bottom, bottom, top, top
+                let (a, b) = ([4 * i, 4 * i + 1, 4 * i + 2, 4 * i + 3], [4 * i + 4, 4 * i + 5, 4 * i + 6, 4 * i + 7]);
+                vec![
+                    vec![a[0], a[1], b[1], b[0]],
+                    vec![a[3], b[3], b[2], a[2]],
+                    vec![a[0], a[3], a[2], a[1]],
+                    vec![b[0], b[1], b[2], b[3]],
+                    vec![a[0], b[0], b[3], a[3]],
+                    vec![a[1], a[2], b[2], b[1]],
+                ]
+            })
+            .collect();
+        let m = build(pts, &cells, &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap();
+        for c in 0..n {
+            let (x, h) = (m.cell_centres()[c], 0.5 * (thick(c) + thick(c + 1)));
+            assert!(m.cell_volumes()[c] > 0.0 && (m.cell_volumes()[c] / h - 1.0).abs() < 1e-9);
+            assert!((x[0] - (c as f64 + 0.5)).abs() < 0.01 * h, "cell {c}: its centre is {:.3} of its thickness along the wall from its middle", (x[0] - (c as f64 + 0.5)) / h);
+            assert!((x[2] - 0.5 * h).abs() < 0.01 * h, "cell {c}: its centre is {:.3} of its thickness above the wall", x[2] / h);
+        }
+    }
+
+    /// The same taper on cells from thin to thick: the centre goes over from the middle of the faces to the
+    /// volume centroid (a sixtieth of the width away here) without a step.
+    #[test]
+    fn a_tapered_cell_goes_over_from_thin_to_thick_little_by_little() {
+        let along = |t: f64| {
+            let mut pts: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+            for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                pts.push([x, y, t * (0.9 + 0.2 * x)]);
+            }
+            one_cell(pts).cell_centres()[0][0] - 0.5
+        };
+        assert!(along(0.02).abs() < 2e-3 && (along(0.5) - 0.2 / 12.0).abs() < 1e-3, "{} {}", along(0.02), along(0.5));
+        let mut t = 0.02;
+        while t < 0.5 {
+            let (a, b) = (along(t), along(1.01 * t));
+            assert!((b - a).abs() < 0.005 * t, "{t:.3} thick: the centre goes from {a:.4} to {b:.4} along the cell when it gets one per cent thicker");
+            t *= 1.01;
+        }
+    }
+
+    /// A thin prism with parallel ends on a triangle of 30, 60 and 90 degrees keeps its centroid.
+    #[test]
+    fn a_thin_prism_on_a_triangle_has_its_centre_in_its_centroid() {
+        for t in [1e-2, 1e-4] {
+            let base = [(0.0, 0.0), (1.0, 0.0), (0.0, 3f64.sqrt())];
+            let pts: Vec<V3> = [0.0, t].iter().flat_map(|&z| base.map(|(x, y)| [x, y, z])).collect();
+            let cell = vec![vec![0, 2, 1], vec![3, 4, 5], vec![0, 1, 4, 3], vec![1, 2, 5, 4], vec![2, 0, 3, 5]];
+            let m = build(pts, &[cell], &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap();
+            let off = norm(sub(m.cell_centres()[0], [1.0 / 3.0, 1.0 / 3f64.sqrt(), 0.5 * t]));
+            assert!(off < 1e-6 * t, "{t} thick: the centre is {:.3} of the thickness from the centroid", off / t);
         }
     }
 

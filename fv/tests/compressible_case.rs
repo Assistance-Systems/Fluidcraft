@@ -182,7 +182,13 @@ fn a_converging_nozzle_from_the_case_follows_the_area_mach_relation() {
     // (the solver's own nozzle test: first-order momentum convection on this stretched mesh)
     s.flow.settings.convection = Convection::Upwind;
     let (it, res) = s.flow.solve(1e-9, 2500, |_, _| {});
-    assert!(res.u[0] < 1e-5 && res.u[1] < 2e-4 && res.p < 1e-5, "the nozzle does not settle: {res:?}");
+    assert!(res.u[0] < 1e-5 && res.u[1] < 6e-5 && res.p < 1e-5, "the nozzle does not settle: {res:?}");
+    // the air in the row at the wall speeds up evenly. (Two rules for the centres of thin cells, one of
+    // them here and the other next door, made it go from 130 to 147 m/s from one cell to the next.)
+    let u = |i: usize| s.flow.u[0].cells[i];
+    for i in 1..nx - 3 {
+        assert!((u(i + 1) - 2.0 * u(i) + u(i - 1)).abs() < 0.01 * u(i), "the speed along the wall has a step at column {i}: {:.1}, {:.1} and {:.1} m/s", u(i - 1), u(i), u(i + 1));
+    }
     s.sync_fields();
     let mach = field(&s, "Mach number");
     let temp = field(&s, "Temperature");
