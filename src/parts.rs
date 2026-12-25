@@ -539,6 +539,8 @@ impl Surface {
                 self.sides.resize(self.tris.len(), Side::Lid(n));
             }
         }
+        // its bodies are closed by the lids together, so they are read as one
+        self.parts = std::iter::once(0..self.tris.len()).collect();
     }
 
     /// The part as the flow around it sees it: with lids on its openings it is a closed body, and
@@ -549,9 +551,9 @@ impl Surface {
             return self;
         }
         let keep: Vec<bool> = self.sides.iter().map(|s| !matches!(s, Side::Hollow(_))).collect();
-        // solids are runs of triangles: what is left of each is one still
+        // solids and parts are runs of triangles: what is left of each is one still
         let before: Vec<usize> = std::iter::once(0).chain(keep.iter().scan(0, |n, k| { *n += usize::from(*k); Some(*n) })).collect();
-        for r in &mut self.solids {
+        for r in self.solids.iter_mut().chain(&mut self.parts) {
             *r = before[r.start]..before[r.end];
         }
         let mut k = keep.iter();
