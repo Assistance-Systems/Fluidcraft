@@ -378,3 +378,21 @@ fn no_wall_point_off_the_ground_goes_onto_the_edge_a_box_has_there() {
         assert_eq!(rep.held_back, 0, "{s}: {rep:?}");
     }
 }
+
+/// A mesh of one cell between its front and its back: the wall points moved apart stay in those planes.
+#[test]
+fn the_steps_of_a_flat_mesh_move_apart_in_its_plane() {
+    // a long slope of 1 in 12 on a wedge, across the depth of the mesh
+    let ring = [[-1.0, 0.03], [1.0, -0.21], [1.0, 0.2]];
+    let tris = prism(&ring, -1.0, 1.0);
+    let mut spec = OctreeSpec::new([-2.0, -2.0, 0.0], [2.0, 2.0, 0.0625], 0.0625);
+    spec.two_d = true;
+    spec.surfaces.push(Surface { name: "wedge".into(), triangles: tris.clone(), size: None, remove_inside: true });
+    let mut m = generate(&spec).unwrap().mesh;
+    let before = m.points().to_vec();
+    let rep = snap(&mut m, &[("wedge", &tris)], 3);
+    println!("{rep:?}, {} cells", m.n_cells());
+    assert!(rep.snapped > 100, "{rep:?}");
+    assert!(m.points().iter().zip(&before).all(|(a, b)| (a[2] - b[2]).abs() < 1e-12));
+    assert!(m.points() != before);
+}

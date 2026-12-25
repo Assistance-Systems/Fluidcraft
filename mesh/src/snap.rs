@@ -459,6 +459,8 @@ fn diffuse(free: &[usize], nbrs: &[Vec<usize>], held: &Held, layers: usize, delt
 
 /// The snapped wall of a mesh, point by point.
 struct Wall {
+    /// Its faces.
+    faces: Vec<usize>,
     /// The points each one is joined to by an edge of a wall face.
     nbrs: Vec<Vec<usize>>,
     /// The areas of the wall faces round it, added up.
@@ -470,8 +472,9 @@ struct Wall {
 impl Wall {
     fn new(mesh: &PolyMesh, patches: &[(String, std::ops::Range<usize>)], snapped: &[&str]) -> Wall {
         let np = mesh.n_points();
-        let mut w = Wall { nbrs: vec![Vec::new(); np], area: vec![[0.0; 3]; np], size: vec![0.0; np] };
-        for f in patches.iter().filter(|(name, _)| snapped.contains(&name.as_str())).flat_map(|(_, faces)| faces.clone()) {
+        let faces = patches.iter().filter(|(name, _)| snapped.contains(&name.as_str())).flat_map(|(_, faces)| faces.clone()).collect();
+        let mut w = Wall { faces, nbrs: vec![Vec::new(); np], area: vec![[0.0; 3]; np], size: vec![0.0; np] };
+        for &f in &w.faces {
             let pts = mesh.face(f);
             let a = mesh.face_areas()[f];
             for i in 0..pts.len() {
@@ -636,9 +639,12 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
 ///
 /// A point goes onto an edge when its snapped position is within [`LOCK_DISTANCE`] of its wall
 /// faces' size from it ([`CORNER_LOCK_DISTANCE`] where the wall turns a corner, and those points go
-/// first), unless a neighbour of it is on the same place already; the point nearest to each corner
-/// goes onto the corner. A wall face is never left with three points on one line, or two diagonal
-/// ones (the line would run across the face): the farthest of its points then stay off the edge.
+/// first), unless a neighbour of it is on the same place already, or by itself less than half as far
+/// from it: under the ridge of a roof in line with the mesh the top step is two cells wide, and its
+/// corners on either side went onto the ridge along with its middle, a row of faces a thousandth of
+/// a cell wide. The point nearest to each corner goes onto the corner. A wall face is never left with
+/// three points on one line, or two diagonal ones (the line would run across the face): the farthest
+/// of its points then stay off the edge.
 /// An edge or a corner in the plane of another boundary, where a box stands on the ground, gets none
 /// of them: it is for the feet of the walls ([`put_feet`]).
 ///
@@ -702,9 +708,10 @@ fn lock_features(
     let mut rim: HashSet<usize> = HashSet::new();
     for (first, d, p, c) in near_edge {
         let taken = |q: &usize| cand.get(q).is_some_and(|(there, _)| norm(sub(*there, c)) < 0.5 * norm(sub(x[p], x[*q])));
+        let nearer = |q: &usize| target[*q].is_some_and(|t| norm(sub(t, c)) < 0.5 * d);
         if first == 0 {
             rim.insert(p);
-        } else if wall.nbrs[p].iter().any(taken) {
+        } else if wall.nbrs[p].iter().any(|q| taken(q) || nearer(q)) {
             continue;
         }
         cand.insert(p, (c, d));
@@ -824,6 +831,16 @@ const PINCHED: f64 = 0.02;
 /// while points inside a surface are evened out ([`relax_wall`]).
 const PINCHED_ON_EDGE: f64 = 0.5;
 
+/// A wall face that its places on the surface leave less than this share of its width has fallen on a
+/// line.
+const FLATTENED: f64 = 0.25;
+
+/// How wide the polygon `pts` is across its longest extent, on average.
+fn width(pts: &[V3]) -> f64 {
+    let longest = pts.iter().flat_map(|a| pts.iter().map(move |b| norm(sub(*a, *b)))).fold(0.0, f64::max);
+    norm(polygon(pts).1) / longest.max(1e-300)
+}
+
 /// Move the places apart of wall points that snapping would put on one another; returns how many
 /// points got a new place.
 ///
@@ -835,6 +852,14 @@ const PINCHED_ON_EDGE: f64 = 0.5;
 /// share the space up to the points on either side of them: each goes to the middle of the places
 /// round it, on the surface, or on the sharp edge it was put on. `rim`: the points between two
 /// named surfaces.
+///
+/// So do all the points of a step that falls on a line ([`FLATTENED`]), as one does where the surface
+/// slopes along the step and hardly across it: its long sides meet, while the ends of its short ones lie
+/// well apart along them. The cells it would have flattened held its points back, a hair's width from
+/// one another, and [`relax_wall`] leaves such points where they are. The prism layers on that needle
+/// leaned over and were crushed between the ones beside them: a mirror housing, smooth all over, had 24
+/// of them, and the air went by them at 500 m/s in a wind of 30. (The faces at a sharp edge are left as
+/// they are: the points on the edge see to them.)
 #[allow(clippy::too_many_arguments)]
 fn part_places(
     mesh: &PolyMesh,
@@ -850,8 +875,18 @@ fn part_places(
     let x = mesh.points();
     let near = |p: usize, q: usize| if rim.contains(&p) && rim.contains(&q) { PINCHED_ON_EDGE } else { PINCHED };
     let meets = |p: usize, q: usize| matches!((target[p], target[q]), (Some(a), Some(b)) if norm(sub(a, b)) < near(p, q) * norm(sub(x[p], x[q])));
+    let mut flattened: HashSet<usize> = HashSet::new();
+    for face in wall.faces.iter().map(|&f| mesh.face(f)).filter(|face| !face.iter().any(|p| locked.contains_key(p))) {
+        let (steps, places): (Vec<V3>, Vec<V3>) = face.iter().map(|&p| (x[p], target[p].unwrap_or(x[p]))).unzip();
+        if width(&places) < FLATTENED * width(&steps) {
+            flattened.extend(face.iter().filter(|p| target[**p].is_some()));
+        }
+    }
     // the point at a corner stays there
-    let moving: Vec<usize> = (0..x.len()).filter(|&p| locked.get(&p) != Some(&true) && wall.nbrs[p].iter().any(|&q| meets(p, q))).collect();
+    let moves = |p: usize| flattened.contains(&p) || wall.nbrs[p].iter().any(|&q| meets(p, q));
+    let moving: Vec<usize> = (0..x.len()).filter(|&p| locked.get(&p) != Some(&true) && moves(p)).collect();
+    // the points of a 2D mesh stay in the plane of its front or its back
+    let across = mesh.patches().iter().find(|p| p.kind == crate::PatchKind::Empty && p.len > 0).map(|p| mesh.face_areas()[p.start]);
     // ten rounds or so take them there
     for _ in 0..40 {
         let places: Vec<V3> = moving
@@ -865,7 +900,8 @@ fn part_places(
                     return here;
                 }
                 let middle = scale(round.iter().fold([0.0; 3], |s, &q| add(s, q)), 1.0 / round.len() as f64);
-                let to = add(here, scale(sub(middle, here), 0.7));
+                let way = scale(sub(middle, here), 0.7);
+                let to = add(here, across.map_or(way, |a| sub(way, scale(a, dot(a, way) / dot(a, a)))));
                 match held.plane(p) {
                     Some(n) => near.find_foot(add(here, held.along(p, sub(to, here))), reach[p], n, [0.0; 3], ON_PLANE * 0.5 * reach[p]),
                     None if on_edge => near.features.nearest(to, reach[p], MIN_CHAIN * 0.5 * reach[p]),
