@@ -223,7 +223,7 @@ impl Studio {
     fn saved_state_note(&mut self, ui: &mut egui::Ui) {
         if let Some(o) = &self.session.opened {
             ui.separator();
-            let text = format!("Showing saved state: {}", o.state.moment());
+            let text = format!("Showing saved state: {}", o.state.of_run());
             let tip = format!("{} (read-only), from {}. Click to close it and show the run's own fields.", o.state.describe(), o.state.file.display());
             if ui.button(RichText::new(text).color(crate::preflight::warning_text(ui))).on_hover_text(tip).clicked() {
                 self.session.opened = None;
@@ -583,7 +583,7 @@ mod tests {
         studio.ribbon_tab = Some(Tab::Solve);
         window(&mut studio);
         let drawn = window(&mut studio);
-        assert!(drawn.contains_key("Showing saved state: iteration 5"), "{:?}", drawn.keys());
+        assert!(drawn.contains_key("Showing saved state: run 1, iteration 5"), "{:?}", drawn.keys());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

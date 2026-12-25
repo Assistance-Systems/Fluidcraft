@@ -89,6 +89,7 @@ pub use pressure_solver::{ForcedSolver, PressureSolverFacts, AMG_SMALL_CELLS, DI
 pub use properties::PropertyFacts;
 pub use rotation::{RotationFacts, RotorFacts, RotorSurface};
 pub use load_parts::LoadPartFacts;
+pub use rules::SWINGS_BESIDE_THE_ANSWER;
 pub use roughness::{FirstCells, GroundWall, HullWall, RoughWall, RoughnessFacts, WindOverGround};
 pub use solar::SolarFacts;
 pub use spray::{breakup_time_scale, DropletFacts, ErosionRunFacts, SprayFacts, IMPACTS_PER_FACE};

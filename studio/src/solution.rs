@@ -276,7 +276,7 @@ pub fn longer_button(ui: &mut egui::Ui, st: &State) -> Option<usize> {
 pub fn done_dialog(ctx: &egui::Context, sol: &mut SolutionUi, st: &State, finer: Option<(Level, String)>) -> Option<Next> {
     let done = sol.done.as_mut()?;
     let (mut picked, mut cancel) = (None, false);
-    let m = crate::modal::new("run is finished").show(ctx, |ui| {
+    let m = crate::modal::new(ctx, "run is finished").show(ctx, |ui| {
         ui.set_width(520.0);
         ui.heading(format!("Run {} is finished", st.run));
         ui.add_space(4.0);
@@ -321,7 +321,7 @@ pub fn done_dialog(ctx: &egui::Context, sol: &mut SolutionUi, st: &State, finer:
 pub fn clear_dialog(ctx: &egui::Context, sol: &mut SolutionUi, run: u64) -> Option<(bool, bool)> {
     let (mut fields, mut history) = sol.clear?;
     let mut answer = None;
-    let m = crate::modal::new("clear solution").show(ctx, |ui| {
+    let m = crate::modal::new(ctx, "clear solution").show(ctx, |ui| {
         ui.set_width(420.0);
         ui.heading("Clear solution");
         ui.add_space(4.0);

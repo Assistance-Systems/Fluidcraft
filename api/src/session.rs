@@ -23,8 +23,8 @@ pub(crate) fn absolute(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// Run facts by (run number, progress sequence).
-pub(crate) type RunFactsCache = ((u64, u64), Option<fluidcraft_advisor::RunFacts>);
+/// The run facts of the run shown ([`crate::runs::ShownKey`]), and of one that goes.
+pub(crate) type RunFactsCache = (crate::runs::ShownKey, Option<fluidcraft_advisor::RunFacts>);
 
 pub struct Session {
     pub case: Case,
@@ -66,8 +66,7 @@ pub struct Session {
     /// The case as it was when the latest run started: the advisor checks that run only while
     /// the setup is unchanged.
     pub case_at_run: Option<Case>,
-    /// The advisor's facts of the latest run, by run number and progress sequence (they are
-    /// read every frame in Studio).
+    /// The advisor's facts of the latest run (they are read every frame in Studio).
     pub(crate) run_facts_cache: std::sync::Mutex<Option<RunFactsCache>>,
     /// Which of the cases this session has had it is at: a new case, and one opened, gets the next
     /// number, and undo goes back to the one before it.
@@ -139,11 +138,15 @@ impl Session {
         self.run.as_ref().is_some_and(|r| r.progress(|p| p.state.active()))
     }
 
-    /// The case is another one from here on: a new one, or one opened.
+    /// The case is another one from here on: a new one, or one opened. A run that has ended goes with the
+    /// case it is of, so this one shows the runs of its own ([`Session::reads_stored_run`]).
     pub(crate) fn another_case(&mut self) {
         self.new_study(None);
         self.cases += 1;
         self.case_no = self.cases;
+        if !self.running() {
+            (self.run, self.run_dir, self.run_no, self.opened) = (None, None, None, None);
+        }
     }
 
     /// Read an STL part. Returns a note when the units were guessed.
@@ -290,7 +293,15 @@ impl Session {
 
     /// The case, its file and its part as they are now, for an undo point.
     pub fn snapshot(&self, label: &str) -> Snapshot {
-        Snapshot { label: label.to_string(), case: self.case.clone(), case_path: self.case_path.clone(), case_no: self.case_no, part: self.part.clone(), at_ms: 0, by: String::new() }
+        Snapshot {
+            label: label.to_string(),
+            case: self.case.clone(),
+            case_path: self.case_path.clone(),
+            case_no: self.case_no,
+            part: self.part.clone(),
+            at_ms: 0,
+            by: String::new(),
+        }
     }
 
     /// Put back a snapshot. A running case gets the restored stopping criteria and reports.
@@ -580,6 +591,12 @@ impl Session {
         self.run_no.map(u64::from).or_else(folder).unwrap_or(self.run_id)
     }
 
+    /// Another number once a command, or a change of the preferred units, may have made what was
+    /// worked out from the case out of date: what is kept between frames is kept until then.
+    pub fn revision(&self) -> u64 {
+        self.history.last_seq() + fluidcraft_case::units::changes()
+    }
+
     /// The latest run has ended with its solution still in memory, so Run and Step can go on
     /// with it ([`Session::continue_run`]).
     pub fn live_solution(&self) -> bool {
@@ -714,13 +731,15 @@ impl Session {
 
     /// The stored run a command reads: run `n` of results.list when given, else the newest one
     /// while the session reads it ([`Session::reads_stored_run`]). None: the command reads the
-    /// session's own run, or there is no run at all.
+    /// session's own run, or there is no run at all. Its values are those of the reports as the case
+    /// has them now ([`crate::report::StoredRun::read_by`]).
     pub fn stored_run(&self, n: Option<u32>) -> Result<Option<crate::report::StoredRun>, String> {
-        match n {
-            Some(n) => crate::report::StoredRun::find(&self.output_dir(), Some(n)).map(Some),
-            None if self.reads_stored_run() => Ok(self.newest_run().and_then(|(n, _)| crate::report::StoredRun::find(&self.output_dir(), Some(n)).ok())),
-            None => Ok(None),
-        }
+        let found = match n {
+            Some(n) => Some(crate::report::StoredRun::find(&self.output_dir(), Some(n))?),
+            None if self.reads_stored_run() => self.newest_run().and_then(|(n, _)| crate::report::StoredRun::find(&self.output_dir(), Some(n)).ok()),
+            None => None,
+        };
+        Ok(found.map(|run| run.read_by(&self.case)))
     }
 
     /// A snapshot of every zone and field of the current run now, also after it has ended (until
@@ -911,7 +930,7 @@ impl Session {
         let output = self.output_dir();
         let mut candidates = match run {
             Some(_) => fluidcraft_case::results::list(&output),
-            None => self.runs_of_case(),
+            None => self.runs_newest_first(),
         };
         if candidates.is_empty() {
             return Err(format!("no runs in {}", output.display()));
@@ -922,7 +941,7 @@ impl Session {
                 return Err(format!("there is no run {n} (results.list)"));
             }
         }
-        for (n, dir) in candidates.into_iter().rev() {
+        for (n, dir) in candidates {
             if let Some((info, _, damaged)) = fluidcraft_case::restart::RestartDir::new(dir.join("restart"), 1).latest() {
                 return Ok((n, info, damaged));
             }
@@ -936,6 +955,6 @@ impl Session {
     /// The case's newest run that has a restart file, with that file's step: a quick look at the
     /// folder names only (nothing is read), for enabling a "Continue" button.
     pub fn newest_restart(&self) -> Option<(u32, u64)> {
-        self.runs_of_case().into_iter().rev().find_map(|(n, dir)| fluidcraft_case::restart::RestartDir::new(dir.join("restart"), 1).list().last().map(|f| (n, f.step)))
+        self.runs_newest_first().into_iter().find_map(|(n, dir)| fluidcraft_case::restart::RestartDir::new(dir.join("restart"), 1).list().last().map(|f| (n, f.step)))
     }
 }

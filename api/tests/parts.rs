@@ -328,7 +328,7 @@ fn several_files_are_imported_with_a_unit_each() {
 
     let r = execute(&mut s, "geometry.import", json!({"files": [{"path": ball, "unit": "ft"}, {"path": two}]})).unwrap().json;
     assert_eq!(r["added"], json!(["ball", "two"]), "{r}");
-    assert!(r["note"].as_str().unwrap().contains("two.stl is taken to be in m"), "{r}");
+    assert!(r["note"].as_str().unwrap().contains("the unit of two.stl is taken to be m"), "{r}");
     assert_eq!(s.case.tunnel.parts[0].source, PartSource::Discrete { file: ball.clone(), unit: LengthUnit::Ft, solid: None });
     let (lo, hi) = s.case.tunnel.parts[0].surface(&dir).unwrap().aabb();
     assert!((hi[0] - lo[0] - 0.3048).abs() < 1e-9, "a foot across: {lo:?} {hi:?}");

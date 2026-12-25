@@ -12,6 +12,7 @@ use fluidcraft_advisor::AcousticFacts;
 use fluidcraft_case::regime::Passage;
 use fluidcraft_case::setup::{BoundaryKind, Phases};
 use serde_json::json;
+use std::path::Path;
 
 mod blades;
 mod eulerian;
@@ -1045,7 +1046,7 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
         _ => None,
     };
     let only_part = (s.parts.len() == 1).then(|| s.parts.get(0).map(|p| p.name.clone())).flatten();
-    let temperatures = c.reports.iter().any(|r| r.unit() == "K");
+    let temperatures = c.reports.iter().any(|r| fluidcraft::reports::gives_temperatures(&c.reports.0, r));
     s.solids
         .iter()
         .map(|x| {
@@ -1297,7 +1298,7 @@ fn rheology_shares(f: &crate::fields::FieldSet, nn: &fluidcraft_case::rheology::
 /// differ only in how fine their cells are ([`crate::meshstudy`]), or from a parameter study that
 /// varies the grid.
 pub fn study_facts(s: &Session) -> StudyFacts {
-    let varied = s.study.as_ref().and_then(|h| h.progress(crate::study::grid_uncertainty).ok()).unwrap_or_default();
+    let varied = crate::study::grid_uncertainty(s).unwrap_or_default();
     if varied.iter().any(|e| e.u.is_some()) {
         return StudyFacts { grids: 3, uncertainty: true, ..StudyFacts::default() };
     }
@@ -1365,7 +1366,7 @@ impl Session {
         let part = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         let changes = self.run_changes();
         let current = changes.as_ref().is_some_and(|c| c.is_empty());
-        let run = if current { self.cached_run_facts() } else { None };
+        let run = if current { self.cached_run_facts() } else { self.stored_run_facts() };
         let mut f = facts(&self.case, part, run, study_facts(self));
         if f.fv_mesh.is_some() {
             f.mesh_quality = measured_mesh_quality(self, mesh_current);
@@ -1542,17 +1543,57 @@ impl Session {
     }
 
     fn cached_run_facts(&self) -> Option<RunFacts> {
-        let seq = self.run.as_ref()?.progress(|p| p.seq);
-        let key = (self.run_id, seq);
-        let mut cache = crate::guard::lock(&self.run_facts_cache);
-        if let Some((k, f)) = cache.as_ref() {
-            if *k == key {
-                return f.clone();
+        let (seq, ended) = self.run.as_ref()?.progress(|p| (p.seq, !p.state.active()));
+        let facts = || {
+            let f = run_facts(self);
+            if let (true, Some(f), Some(dir)) = (ended, &f, &self.run_dir) {
+                keep_facts(dir, f);
             }
+            f
+        };
+        self.facts_once((self.run_id, seq, self.case_no, u64::MAX), facts)
+    }
+
+    /// Keep what the checks go by of the session's run beside its results once it has ended, so that
+    /// the case is judged by it when it is opened again.
+    pub(crate) fn keep_run_facts(&self) {
+        if self.run_is_current() && !self.running() {
+            self.cached_run_facts();
         }
-        let f = run_facts(self);
+    }
+
+    /// What the checks go by of the stored run whose answer a case opened again shows, as long as
+    /// nothing but when the run stops was changed since. (A run that went on after it had ended and
+    /// was cut short has those of its first end.)
+    fn stored_run_facts(&self) -> Option<RunFacts> {
+        let kept = || {
+            let run = crate::runs::shown(self).filter(|r| r.manifest.finished_ms.is_some() && r.checks_hold(self))?;
+            let t = std::fs::read_to_string(run.folder.join(FACTS)).ok()?;
+            serde_json::from_str(&t).ok().filter(|f: &RunFacts| !f.stopped_early)
+        };
+        self.facts_once(self.shown_key().filter(|_| self.reads_stored_run())?, kept)
+    }
+
+    /// `facts`, worked out once for each `key`: Studio asks for them in every frame.
+    fn facts_once(&self, key: crate::runs::ShownKey, facts: impl FnOnce() -> Option<RunFacts>) -> Option<RunFacts> {
+        let mut cache = crate::guard::lock(&self.run_facts_cache);
+        if let Some((_, f)) = cache.as_ref().filter(|(k, _)| *k == key) {
+            return f.clone();
+        }
+        let f = facts();
         *cache = Some((key, f.clone()));
         f
+    }
+}
+
+/// In a run's folder: what the checks go by of it ([`RunFacts`]).
+const FACTS: &str = "checks.json";
+
+/// Write `f` to the folder `dir` of its run. (Without the file the case is judged by its set-up alone when it is
+/// opened again, which is no reason to stop.)
+fn keep_facts(dir: &Path, f: &RunFacts) {
+    if let Ok(t) = serde_json::to_string_pretty(f) {
+        let _ = std::fs::write(dir.join(FACTS), t);
     }
 }
 

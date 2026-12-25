@@ -1257,7 +1257,7 @@ fn run_solver(
                             (specs, probes, surface_specs) = report_specs(&reports);
                             let changed = crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
                             if let Some((w, _)) = rec.as_mut().filter(|_| others || changed) {
-                                crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                                crate::surface_reports::rewrite_values(w, &reports, &columns, stats.as_ref(), &samples, sink);
                             }
                             total = limit(budget, from, &stopping);
                             sink(RunEvent::Limit(total));
@@ -1414,7 +1414,7 @@ fn run_solver(
                 }
                 let r = w.sample(steps as u64, sample.time, &row);
                 written(w, "samples.csv", r, sink);
-                crate::surface_reports::write_values(w, &reports, &columns, &sample, sink);
+                crate::surface_reports::write_values(w, &reports, &columns, stats.as_ref(), &sample, sink);
                 // one snapshot of the fields for a saved state and the pictures due at this step
                 let save_now = saves.due(steps as u64, sample.time);
                 let draw_now = pictures.as_ref().is_some_and(|p| p.due(steps as u64, sample.time));
@@ -1586,7 +1586,7 @@ fn run_solver(
                         s.clone()
                     });
                     if let Some((w, _)) = rec.as_mut().filter(|_| others || changed || completed.is_some()) {
-                        crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                        crate::surface_reports::rewrite_values(w, &reports, &columns, stats.as_ref(), &samples, sink);
                     }
                     sink(RunEvent::Reports(if changed { samples.clone() } else { completed.into_iter().collect() }));
                 }

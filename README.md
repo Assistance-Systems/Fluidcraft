@@ -215,7 +215,7 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
    walks through it in ten minutes. For your own part, choose **New case** and give it an STL, 3MF or
    STEP file: **Wind tunnel** for the flow around it, **Flow inside a part** for a pipe, a duct, a
-   valve or a tank.
+   valve or a tank, **Wind on a building**, or **Cooling a hot part**.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 
@@ -245,7 +245,7 @@ The start page has ready-to-run examples (supersonic flow around Santa and Rudol
 ball, the tip vortices of a wing, water through a pipe bend, a house behind trees, a chip with a heat
 sink), each with its pictures already set up, and a new case starts from a template:
 
-![Studio's start page](docs/images/studio-start-page-dark.png)
+![Studio's start page: six examples with a picture each, the tutorials, and a card for each kind of new case](docs/images/studio-start-page-dark.png)
 
 Before a run, Studio says what it will do and how long it should take, and checks the setup:
 

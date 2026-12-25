@@ -168,7 +168,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, key, label, si, unit, dim, 90.0, hint) {
                 self.change(key, json!(v));
             }
-            crate::app::unit_after(ui, unit);
             let optional = ["weight", "diameter", "density", "mbl", "segments", "mass_per_length", "drag_normal", "drag_tangential", "added_mass_normal", "added_mass_tangential", "damping_ratio", "seabed_stiffness", "seabed_damping", "slip_speed"]
                 .iter()
                 .any(|f| key.ends_with(&format!(".{f}")));
@@ -225,6 +224,7 @@ impl Panel<'_> {
                 use egui_plot::{Line, Plot, PlotPoints};
                 let pts: Vec<[f64; 2]> = curve.iter().map(|c| [c.offset, along(&c.force) / 1e3]).collect();
                 Plot::new(self.id("curve plot"))
+                    .grid_spacing(crate::plotview::GRID)
                     .height(140.0)
                     .width(250.0)
                     .allow_scroll(false)
@@ -266,6 +266,7 @@ impl Panel<'_> {
                 ui.add_space(4.0);
                 crate::app::field(ui, "Line shapes at the start");
                 Plot::new(self.id("shape plot"))
+                    .grid_spacing(crate::plotview::GRID)
                     .height(140.0)
                     .width(250.0)
                     .allow_scroll(false)

@@ -25,7 +25,7 @@ pub fn sources(s: &Session, xy: &XyPlot, run: Option<u32>) -> Result<Vec<Arc<Fie
     if xy.steps.is_empty() {
         return match run {
             Some(n) => s.load_fields(n, None).map(|f| vec![f]),
-            None => s.fields().or_else(|e| s.runs_of_case().iter().rev().find_map(|(n, _)| s.load_fields(*n, None).ok()).ok_or(e)).map(|f| vec![f]),
+            None => s.fields().or_else(|e| s.runs_newest_first().iter().find_map(|(n, _)| s.load_fields(*n, None).ok()).ok_or(e)).map(|f| vec![f]),
         };
     }
     let n = run_of(s, run).ok_or("the plot's steps are saved steps of a run: run the case first (with Save fields every …), or give run (results.list)")?;
@@ -88,7 +88,7 @@ pub fn plot_with(case: &Case, m: &Monitor, sets: &[Arc<FieldSet>], meshes: &[Geo
         [f] => f.label(),
         _ => String::new(),
     };
-    Ok((Plot { title: m.name.clone(), x_label: xy.x.label().into(), y_label, series, style: m.style.clone() }, notes))
+    Ok((Plot { title: m.name.clone(), x_label: xy.x.label().into(), y_label, series, history: false, style: m.style.clone() }, notes))
 }
 
 /// The points of a series (horizontal, vertical) and a note on how they were taken.

@@ -5,12 +5,14 @@
 //! is one of the case's own, in the Runs tab with the others.
 
 use crate::preflight::{error_text, ok_text, warning_text};
+use crate::runs::{heading, row_clicked};
 use eframe::egui::{self, RichText};
 use fluidcraft_api::meshstudy;
 use fluidcraft_api::report_table::number;
-use fluidcraft_api::study::{self, Input, StudyProgress};
+use fluidcraft_api::study::{self, Input, StudyProgress, WIND_FROM};
 use fluidcraft_api::{execute, runs, Session};
 use fluidcraft_case::units::{self, Dim, Quantity};
+use fluidcraft_case::wind::named_bearing;
 use fluidcraft_report::study::{axes, chart, Design, Outcome, Parameter, Setting, Variant};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -69,13 +71,29 @@ impl Given {
     /// The values, in the unit of `input`.
     fn read(&self, input: &Input) -> Result<Vec<Setting>, String> {
         match self {
-            Given::Typed(t) => read_values(t, &input.unit),
+            Given::Typed(t) => {
+                // (what the case has, also where a line shows less of its digits: its run is not made again)
+                let has = input.now.as_ref().and_then(Setting::number);
+                let own = |v: Setting| match (v.number(), has) {
+                    (Some(x), Some(has)) if short(x) == short(has) => Setting::Number(has),
+                    _ => v,
+                };
+                Ok(read_typed(t, input)?.into_iter().map(own).collect())
+            }
             Given::Picked(v) if v.is_empty() => Err("tick the ones to try".into()),
             // in the order of the choices, whatever order they were ticked in
             Given::Picked(v) => Ok(input.choices.iter().filter(|c| v.contains(c)).cloned().collect()),
             Given::Files(v) if v.is_empty() => Err("add the files to try".into()),
             Given::Files(v) => Ok(v.iter().map(|p| Setting::Text(p.to_string_lossy().into_owned())).collect()),
         }
+    }
+}
+
+/// Value `v` of `input` as `study.plan` takes it: a number with its unit, "72 km/h".
+fn given(v: Setting, input: &Input) -> Setting {
+    match v {
+        Setting::Number(x) if !input.unit.is_empty() => Setting::Text(format!("{x} {}", input.unit)),
+        v => v,
     }
 }
 
@@ -129,10 +147,20 @@ fn read_values(text: &str, unit: &str) -> Result<Vec<Setting>, String> {
     fluidcraft_report::study::Values::Range { from: number(&a, &ua)?, to: number(&b, &ub)?, count }.expand()
 }
 
+/// The values typed for `input` ([`read_values`]); a wind goes by its name too ("north, south-west").
+fn read_typed(text: &str, input: &Input) -> Result<Vec<Setting>, String> {
+    let parts = split(text);
+    if input.key != WIND_FROM || !parts.iter().any(|t| named_bearing(t).is_some()) {
+        return read_values(text, &input.unit);
+    }
+    let degrees: Vec<String> = parts.iter().map(|t| named_bearing(t).map_or_else(|| t.clone(), |d| d.to_string())).collect();
+    read_values(&degrees.join("; "), &input.unit)
+}
+
 /// The values of a list, apart: by semicolons when it has any; else by a comma with a space after
 /// it, and by a space with a number after it, so a comma inside a number is its decimal mark
 /// ("0,5 1,5"). A text with commas alone ("5,10,20") is parted by them.
-fn split(text: &str) -> Vec<String> {
+pub(crate) fn split(text: &str) -> Vec<String> {
     if text.contains(';') {
         return text.split(';').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect();
     }
@@ -183,12 +211,22 @@ fn value(n: &str, u: &str, unit: &str) -> Result<Setting, String> {
     Ok(Setting::Number(format!("{x:.12e}").parse().unwrap_or(x)))
 }
 
+/// The values typed as `text` in unit `was`, typed in unit `is`: "10, 20" of m/s as "36, 72" of km/h.
+fn in_unit(text: &str, was: &str, is: &str) -> String {
+    let one = |v: Setting| match v {
+        Setting::Number(x) => Some(Setting::Number(units::from_si(units::to_si(x, was).ok()?, is).ok()?)),
+        v => Some(v),
+    };
+    let values = || read_values(text, was).ok()?.into_iter().map(one).collect::<Option<Vec<_>>>();
+    if was == is { None } else { values() }.map_or_else(|| text.to_string(), |v| list(&v))
+}
+
 /// Where a number's "Try several values…" leaves its node and field.
 pub fn asked_id() -> egui::Id {
     egui::Id::unique("study-of-a-number-asked")
 }
 
-/// What the plan was made from: the inputs as given, the commands so far and how many runs the
+/// What the plan was made from: the inputs as given, the case's revision and how many runs the
 /// case has.
 type PlanKey = (String, u64, usize);
 
@@ -208,7 +246,7 @@ pub struct StudyTab {
     one_at_a_time: bool,
     /// The rows are the user's: they no longer follow the case and its last study.
     touched: bool,
-    /// What the case can vary, and the commands so far when it was looked up.
+    /// What the case can vary, in the units you prefer, and the case's revision when it was looked up.
     inputs: Vec<Input>,
     inputs_at: Option<u64>,
     /// The last plan (`study.plan`), or why it could not be made.
@@ -217,7 +255,7 @@ pub struct StudyTab {
     took: Duration,
     changed: Option<(PlanKey, Instant)>,
     /// The study at hand and what came out, read again when it or the case moved on.
-    shown: Option<((u64, u64, u64), StudyProgress, Vec<Outcome>)>,
+    shown: Option<([u64; 3], StudyProgress)>,
     /// The report the chart is of, and the input along its axis.
     goal: Option<String>,
     along: usize,
@@ -244,19 +282,27 @@ impl StudyTab {
     /// Look up what the case can vary, when it can have become something else. Rows that nobody has
     /// touched are those of the case's last study, or of what most studies vary first.
     fn update_inputs(&mut self, s: &mut Session) {
-        let at = Some(s.history.last_seq());
+        let at = Some(s.revision());
         if self.inputs_at == at && !self.inputs.is_empty() {
             return;
         }
         s.find_study();
         let size = s.part.as_ref().map(|p| p.size.iter().fold(0.0, |a: f64, b| a.max(*b)) * s.case.tunnel.scale);
-        (self.inputs, self.inputs_at) = (study::inputs(&s.case, size), at);
+        let inputs = study::inputs(&s.case, size).into_iter().map(Input::in_preferred_units).collect();
+        let before = std::mem::replace(&mut self.inputs, inputs);
+        self.inputs_at = at;
         // (an input that is gone goes from the study too)
         self.rows.retain(|r| self.inputs.iter().any(|i| i.key == r.key));
+        for r in &mut self.rows {
+            let of = |all: &[Input]| all.iter().find(|i| i.key == r.key).map(|i| i.unit.clone());
+            if let (Given::Typed(t), Some(was), Some(is)) = (&mut r.values, of(&before), of(&self.inputs)) {
+                *t = in_unit(t, &was, &is);
+            }
+        }
         if self.touched {
             return;
         }
-        let kept = s.study.as_ref().map(|h| h.progress(|p| (p.spec.parameters.clone(), p.spec.design)));
+        let kept = s.study.as_ref().map(|h| h.progress(|p| (study::to_read(&p.spec.parameters, &[]).0, p.spec.design)));
         let (params, design) = kept.unwrap_or_default();
         let row = |p: &Parameter| Some(Row { key: p.key.clone(), values: Given::of(self.inputs.iter().find(|i| i.key == p.key)?, &p.values.expand().ok()?) });
         self.rows = params.iter().filter_map(row).collect();
@@ -272,7 +318,8 @@ impl StudyTab {
     fn params(&self) -> Result<Value, String> {
         let row = |r: &Row| {
             let i = self.inputs.iter().find(|i| i.key == r.key).ok_or_else(|| format!("the case has no {} any more", r.key))?;
-            Ok(json!({"key": r.key, "values": r.values.read(i).map_err(|e| format!("{}: {e}", i.label))?}))
+            let values = r.values.read(i).map_err(|e| format!("{}: {e}", i.label))?;
+            Ok(json!({"key": r.key, "values": values.into_iter().map(|v| given(v, i)).collect::<Vec<_>>()}))
         };
         let rows: Vec<Value> = self.rows.iter().map(row).collect::<Result<_, String>>()?;
         if rows.is_empty() {
@@ -284,8 +331,8 @@ impl StudyTab {
     /// Make the plan again when what it was made from has changed; one that takes long, when the
     /// typing rests.
     fn update_plan(&mut self, s: &mut Session, params: &Result<Value, String>, ctx: &egui::Context) {
-        let runs = self.shown.as_ref().map_or(0, |x| x.2.len());
-        let key = (format!("{params:?}"), s.history.last_seq(), runs);
+        let runs = self.shown.as_ref().map_or(0, |x| x.1.outcomes.len());
+        let key = (format!("{params:?}"), s.revision(), runs);
         if self.plan.as_ref().is_some_and(|p| p.0 == key) {
             return;
         }
@@ -400,6 +447,8 @@ impl StudyTab {
                 ask = params.clone().ok().map(Ask::Start);
             }
             match plan {
+                // (how long the one that runs still takes stands with it)
+                _ if running => {}
                 Some(Ok(p)) => {
                     ui.label(takes(p));
                 }
@@ -450,19 +499,19 @@ impl StudyTab {
             self.shown = None;
             return;
         };
-        let key = (h.progress(|p| p.seq), s.history.last_seq(), h.id());
+        let key = [h.id(), h.progress(|p| p.seq), s.revision()];
         if self.shown.as_ref().is_none_or(|x| x.0 != key) {
-            if self.shown.as_ref().is_some_and(|x| x.0 .2 != key.2) {
+            if self.shown.as_ref().is_some_and(|x| x.0[0] != key[0]) {
                 (self.goal, self.picked, self.along) = (None, None, 0);
             }
-            let p = h.progress(StudyProgress::clone);
-            self.shown = Some((key, p, s.study_outcomes()));
+            self.shown = s.study_to_read().map(|p| (key, p));
         }
     }
 
     /// How the study stands and what came out.
     fn results(&mut self, ui: &mut egui::Ui, s: &Session) -> Option<Ask> {
-        let (_, p, outcomes) = self.shown.as_ref()?;
+        let (_, p) = self.shown.as_ref()?;
+        let outcomes = &p.outcomes[..];
         let mut ask = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new(&p.spec.name).strong().size(15.0));
@@ -475,7 +524,7 @@ impl StudyTab {
                 None => {
                     ui.weak(match p.state.as_str() {
                         "stopped" => format!("stopped, {} of {} runs done", outcomes.len(), p.variants.len()),
-                        _ => format!("{} runs", outcomes.len()),
+                        _ => format!("{} run{}", outcomes.len(), if outcomes.len() == 1 { "" } else { "s" }),
                     });
                 }
             }
@@ -524,7 +573,9 @@ impl StudyTab {
         }
         let unit = p.units.get(&goal).map(String::as_str).unwrap_or_default();
         if let Some(plot) = x.and_then(|x| chart(&p.spec.parameters, &p.variants, outcomes, &goal, unit, x)) {
-            ui.allocate_ui(egui::vec2(ui.available_width(), 260.0), |ui| crate::plotview::draw(ui, "study chart", &plot, None, &[], ui.visuals().dark_mode));
+            // (in a low window the table is to be seen beside it)
+            let height = (0.42 * ui.clip_rect().height()).clamp(170.0, 340.0);
+            ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| crate::plotview::draw(ui, "study chart", &plot, None, &[], ui.visuals().dark_mode));
         }
         ui.add_space(4.0);
         if let Some(id) = rows(ui, p, outcomes, &goals, self.picked.as_deref()) {
@@ -596,16 +647,26 @@ fn values(ui: &mut egui::Ui, n: usize, i: &Input, v: &mut Given) -> bool {
     match v {
         Given::Typed(t) => {
             ui.horizontal(|ui| {
-                let hint = "5, 10, 20  or  10..30 / 5";
+                let wind = i.key == WIND_FROM;
+                let (hint, how) = match wind {
+                    true => (
+                        "0, 90, 180, 270  or  0..315 / 8",
+                        "A list, such as 0, 45, 90 or north, north-east, east, or a range with how many values it has: 0..315 / 8 is every 45°.",
+                    ),
+                    false => (
+                        "5, 10, 20  or  10..30 / 5",
+                        "A list, such as 5, 10, 20, or a range with how many values it has: 10..30 / 5 is 10, 15, 20, 25, 30. A unit may follow the last: 36, 72 km/h.",
+                    ),
+                };
                 let field = ui.add(egui::TextEdit::singleline(t).id_salt(("study values", n)).desired_width(230.0).hint_text(hint));
-                changed = field
-                    .on_hover_text("A list, such as 5, 10, 20, or a range with how many values it has: 10..30 / 5 is 10, 15, 20, 25, 30. A unit may follow the last: 36, 72 km/h.")
-                    .changed();
-                if !i.unit.is_empty() {
+                changed = field.on_hover_text(how).changed();
+                if wind {
+                    ui.weak("° clockwise from north");
+                } else if !i.unit.is_empty() {
                     ui.weak(&i.unit);
                 }
             });
-            match read_values(t, &i.unit) {
+            match read_typed(t, i) {
                 Ok(v) => {
                     // as typed there is nothing to add but how many; read otherwise, what was read
                     let read = list(&v);
@@ -683,6 +744,11 @@ fn takes(p: &Value) -> String {
     }
 }
 
+/// What `study.start` answered, in words.
+pub fn started(r: &Value) -> String {
+    format!("the study has started. {}", takes(&json!({"count": r["variants"], "to_run": r["to_run"], "time": r["time"]})))
+}
+
 /// A study that is running, in a line for the box above the tree: "Study: run 2 of 6, about 12 min
 /// left."
 pub fn in_a_line(s: &Session) -> Option<String> {
@@ -722,12 +788,12 @@ fn goals(p: &StudyProgress, outcomes: &[Outcome]) -> Vec<String> {
     all
 }
 
-/// "Lowest 0.312 with Inlet speed 8 m/s, highest 0.345 with Inlet speed 12 m/s."
+/// "Lowest 0.312: Inlet speed 8 m/s. Highest 0.345: Inlet speed 12 m/s."
 fn lowest_and_highest(p: &StudyProgress, outcomes: &[Outcome], goal: &str) -> Option<String> {
     let env = fluidcraft_report::study::envelope(outcomes, &Default::default());
     let e = env.goals.into_iter().find(|e| e.goal == goal).filter(|e| e.count > 1)?;
     let unit = p.units.get(goal).filter(|u| !u.is_empty()).map(|u| format!(" {u}")).unwrap_or_default();
-    let one = |v: f64, id: &str| format!("{}{unit} with {}", number(v), words_of(p, id));
+    let one = |v: f64, id: &str| format!("{}{unit}: {}", number(v), words_of(p, id));
     Some(format!("Lowest {}. Highest {}.", one(e.best_value, &e.best_variant), one(e.worst_value, &e.worst_variant)))
 }
 
@@ -738,10 +804,10 @@ fn rows(ui: &mut egui::Ui, p: &StudyProgress, outcomes: &[Outcome], goals: &[Str
     egui::ScrollArea::horizontal().id_salt("study results").show(ui, |ui| {
         egui::Grid::new("study results").striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
             for x in &p.spec.parameters {
-                ui.strong(with_unit(x.label(), &x.unit));
+                ui.strong(heading(&with_unit(x.label(), &x.unit)));
             }
             for g in goals {
-                ui.strong(with_unit(g, p.units.get(g).map(String::as_str).unwrap_or_default()));
+                ui.strong(heading(&with_unit(g, p.units.get(g).map(String::as_str).unwrap_or_default())));
             }
             for h in ["At the end", "Run", "Took"] {
                 ui.strong(h);
@@ -749,8 +815,11 @@ fn rows(ui: &mut egui::Ui, p: &StudyProgress, outcomes: &[Outcome], goals: &[Str
             ui.end_row();
             for v in &p.variants {
                 let o = outcomes.iter().find(|o| o.id == v.id);
+                let mut first = egui::Rect::NOTHING;
                 for x in &v.values {
-                    if ui.selectable_label(picked == Some(&v.id), x.words()).clicked() {
+                    let r = ui.selectable_label(picked == Some(&v.id), x.words());
+                    first = first.union(r.rect);
+                    if r.clicked() {
                         clicked = Some(v.id.clone());
                     }
                 }
@@ -761,13 +830,16 @@ fn rows(ui: &mut egui::Ui, p: &StudyProgress, outcomes: &[Outcome], goals: &[Str
                         None => ui.weak("–"),
                     };
                 }
-                stands(ui, o, running.as_ref() == Some(&v.id));
+                stands(ui, o, &p.first, running.as_ref() == Some(&v.id));
                 ui.label(o.and_then(|o| o.run).map_or("–".into(), |n| n.to_string()));
-                match o {
+                let last = match o {
                     Some(o) if o.from_before => ui.weak("run before").on_hover_text("The case had this run already, so the study did not make it again"),
                     Some(o) => ui.label(o.seconds.map_or("–".into(), fluidcraft::preflight::duration)),
                     None => ui.weak("–"),
                 };
+                if row_clicked(ui, first, &last) {
+                    clicked = Some(v.id.clone());
+                }
                 ui.end_row();
             }
         });
@@ -775,15 +847,16 @@ fn rows(ui: &mut egui::Ui, p: &StudyProgress, outcomes: &[Outcome], goals: &[Str
     clicked
 }
 
-/// How a run of the study stands.
-fn stands(ui: &mut egui::Ui, o: Option<&Outcome>, running: bool) {
+/// How a run of the study stands: `first` is what the case is run for, and each of the other values
+/// has a mark of its own.
+fn stands(ui: &mut egui::Ui, o: Option<&Outcome>, first: &[String], running: bool) {
     match o {
         None if running => ui.colored_label(ok_text(ui), "running"),
         None => ui.weak("waiting"),
         Some(o) => match (&o.error, o.state.as_str()) {
             (Some(e), _) => ui.colored_label(error_text(ui), format!("failed: {}", crate::answer::cause(e))).on_hover_text(e),
             (_, "stopped") => ui.label("stopped"),
-            _ if !o.still_changing.is_empty() => {
+            _ if o.still_changing.iter().any(|g| first.is_empty() || first.contains(g)) => {
                 ui.colored_label(warning_text(ui), "still changing").on_hover_text(format!("These had not settled: {}", o.still_changing.join(", ")))
             }
             _ => ui.label("settled"),
@@ -857,6 +930,14 @@ fn text(p: &StudyProgress, outcomes: &[Outcome]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_long_heading_takes_two_lines() {
+        assert_eq!(heading("Highest temperature of heatsink [°C]"), "Highest temperature\nof heatsink [°C]");
+        assert_eq!(heading("Changed since the run before"), "Changed since\nthe run before");
+        assert_eq!(heading("Drag coefficient"), "Drag coefficient");
+        assert_eq!(heading("Mitteltemperaturverteilung"), "Mitteltemperaturverteilung");
+    }
+
     fn numbers(text: &str, unit: &str) -> Vec<f64> {
         read_values(text, unit).unwrap_or_else(|e| panic!("{text}: {e}")).iter().map(|v| v.number().unwrap()).collect()
     }
@@ -890,6 +971,13 @@ mod tests {
         assert!(read_values("ten", "").is_err());
         assert!(read_values("10..30", "m/s").unwrap_err().contains("how many"));
         assert!(read_values("5 kg", "m/s").unwrap_err().contains("mass"));
+
+        // the wind goes by its name too
+        let wind = Input { key: WIND_FROM.into(), label: "Wind from".into(), unit: "°".into(), group: String::new(), now: None, start: vec![], choices: vec![] };
+        let from = |text: &str| read_typed(text, &wind).map(|v| v.iter().map(|v| v.number().unwrap()).collect::<Vec<_>>());
+        assert_eq!(from("north, South-West, 300").unwrap(), [0.0, 225.0, 300.0]);
+        assert_eq!(from("0..315 / 8").unwrap(), [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0]);
+        assert!(from("somewhere").is_err());
     }
 
     /// The tab starts with what most studies vary, around what the case has; an input asked for
@@ -918,6 +1006,37 @@ mod tests {
         assert_eq!(keys(&t), ["fidelity"]);
     }
 
+    /// The values are in the units you prefer, and those typed follow when you pick others. What the
+    /// case has is the case, however few of its digits the line shows.
+    #[test]
+    fn the_values_are_in_the_units_you_prefer() {
+        use fluidcraft_case::units::{preferring, Preferred};
+        let mut s = Session::default();
+        execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "speed": 30.0}})).unwrap();
+        execute(&mut s, "parts.add", json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}})).unwrap();
+        let mut t = StudyTab::default();
+        for key in ["speed", "Ball/radius", "Ball/rotate.y"] {
+            t.add_input(&mut s, key);
+        }
+        let typed = |t: &StudyTab| -> Vec<String> { t.rows.iter().map(|r| if let Given::Typed(t) = &r.values { t.clone() } else { panic!("{r:?}") }).collect() };
+        let si = ["24, 30, 36", "0.4, 0.5, 0.6", "-5, 0, 5"];
+        assert_eq!(typed(&t), si);
+        for (preset, want) in [
+            ("SI (mm, km/h, °C, kN)", ["86.4, 108, 129.6", "400, 500, 600", "-5, 0, 5"]),
+            ("US (ft, kn, °F, lbf, psi)", ["46.65227, 58.31533, 69.9784", "1.312336, 1.64042, 1.968504", "-5, 0, 5"]),
+            ("SI", si),
+        ] {
+            preferring(Preferred::preset(preset).unwrap(), || {
+                t.inputs_at = None;
+                t.update_inputs(&mut s);
+                assert_eq!(typed(&t), want, "{preset}");
+                let plan = execute(&mut s, "study.plan", t.params().unwrap()).unwrap().json;
+                let same: Vec<usize> = (0..27).filter(|n| plan["variants"][n]["is_the_case_as_it_is"] == true).collect();
+                assert_eq!((plan["count"].as_u64(), same), (Some(27), vec![13]), "{preset}: the middle of each");
+            });
+        }
+    }
+
     #[test]
     fn what_a_study_takes_in_words() {
         let p = |count: u64, to_run: u64, invalid: u64| takes(&json!({"count": count, "to_run": to_run, "invalid": invalid, "time": "about 12 min"}));
@@ -925,5 +1044,7 @@ mod tests {
         assert_eq!(p(3, 1, 0), "1 run to make, about 12 min in all. The case has 2 of the 3 already.");
         assert_eq!(p(3, 0, 0), "The case has all 3 runs already, so this takes no time.");
         assert_eq!(p(3, 2, 1), "2 runs, about 12 min in all.");
+        let r = json!({"variants": 3, "to_run": 2, "time": "about 12 min"});
+        assert_eq!(started(&r), "the study has started. 2 runs to make, about 12 min in all. The case has 1 of the 3 already.");
     }
 }

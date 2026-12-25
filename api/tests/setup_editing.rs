@@ -155,6 +155,16 @@ fn renames_follow_into_reports_scenes_studies_and_bindings() {
     let scene = json!({"name": "On the hull", "type": "field", "displayers": [
         {"name": "Hull", "shape": {"type": "surfaces", "names": ["Hull/surface", "Top"]}, "color": {"type": "field", "field": {"name": "Pressure"}}}]});
     ok(&mut s, "scene.add", json!({"scene": scene}));
+    let names = |s: &Session| match &s.case.scenes.by_name("On the hull").unwrap().kind {
+        fluidcraft::case::SceneKind::Field(f) => f.displayers[0].surface_names().iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+        _ => unreachable!(),
+    };
+    // (the command puts a boundary's surfaces in place of its name; a case file may have the name)
+    assert_eq!(names(&s), ["Hull/surface", "domain/z+"]);
+    let i = s.case.scenes.find("On the hull").unwrap();
+    if let fluidcraft::case::SceneKind::Field(f) = &mut s.case.scenes.0[i].kind {
+        f.displayers[0].surface_names_mut().unwrap()[1] = "Top".into();
+    }
     ok(&mut s, "mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 0.0, "prism_layers": 3}}));
     // (a sea's mesh takes its sizes from its plan: the control is put in by hand)
     let i = s.case.meshes.find("Auto").unwrap();
@@ -170,10 +180,6 @@ fn renames_follow_into_reports_scenes_studies_and_bindings() {
     let r = ok(&mut s, "setup.rename", json!({"kind": "part", "name": "Hull", "new_name": "Boat hull"}));
     assert_eq!(r["node"], "geometry/Boat hull");
     assert_eq!(s.case.reports.by_name("Hull drag").unwrap().surfaces, ["Boat hull/*"]);
-    let names = |s: &Session| match &s.case.scenes.by_name("On the hull").unwrap().kind {
-        fluidcraft::case::SceneKind::Field(f) => f.displayers[0].surface_names().iter().map(|n| n.to_string()).collect::<Vec<_>>(),
-        _ => unreachable!(),
-    };
     assert_eq!(names(&s), ["Boat hull/surface", "Top"]);
     assert_eq!(s.case.study.variables[0].target, "Boat hull/scale");
     let controls = |s: &Session| match &s.case.meshes.by_name("Auto").unwrap().kind {

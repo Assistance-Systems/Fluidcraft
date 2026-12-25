@@ -217,7 +217,7 @@ fn run_dir(s: &Session, run: Option<u32>, has: impl Fn(&Path) -> bool, missing: 
     let out = s.output_dir();
     match run {
         Some(n) => fluidcraft_case::results::list(&out).into_iter().find(|r| r.0 == n).ok_or_else(|| bad(format!("no run {n} in {}", out.display()))),
-        None => s.runs_of_case().into_iter().rev().find(|r| has(&r.1)).ok_or_else(|| state(format!("no run in {} {missing}", out.display()))),
+        None => s.runs_newest_first().into_iter().find(|r| has(&r.1)).ok_or_else(|| state(format!("no run in {} {missing}", out.display()))),
     }
 }
 

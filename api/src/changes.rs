@@ -6,16 +6,17 @@
 //! flow, a fidelity the sizes of the mesh and the length of the run. So each change is given to a
 //! copy of the earlier case with all that follows from it, and what still differs then is told
 //! setting by setting. What does not bear on the answer (scenes, plots, the output folder) is left
-//! out, and so are the automatic values, which FluidCraft worked out from the rest.
-//! [`crate::recovery::diff`] is the whole list, as the case file has it.
+//! out, and so are the automatic values, which FluidCraft worked out from the rest. Numbers are in
+//! the units the person prefers. [`crate::recovery::diff`] is the whole list, as the case file has it.
 
 use crate::labels::{field_words, num, upper_first};
 use crate::recovery::case_value;
+use crate::site::bearing;
 use fluidcraft::case::{Case, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::parts::{LengthUnit, Part, PartSource};
 use fluidcraft::preflight::{level_of, set_level};
 use fluidcraft_case::setup::Phases;
-use fluidcraft_case::units::Dim;
+use fluidcraft_case::units::{self, Dim};
 use serde::Serialize;
 use serde_json::Value;
 use std::path::Path;
@@ -104,6 +105,7 @@ pub fn between(before: &Case, after: &Case, shape: Shape, reports: &[&str]) -> V
     let mut t = Telling { a: before.clone(), b: after.clone(), out: vec![], new_part: false, new_length: false };
     t.a.sync_setup();
     t.b.sync_setup();
+    let shape = t.wind(shape);
     t.part(shape);
     t.parameters();
     t.speed();
@@ -130,6 +132,26 @@ impl Telling {
         self.out.push(Changed::new(what, from, to));
     }
 
+    /// Where the wind comes from, and with it how everything on the site stands and the room round a
+    /// building. A part that stands otherwise has another shape in the case: nothing to tell then.
+    fn wind(&mut self, shape: Shape) -> Shape {
+        let (Some(from), Some(to)) = (self.a.wind_from(), self.b.wind_from()) else { return shape };
+        if from == to {
+            return shape;
+        }
+        self.tell("Wind from", bearing(from), bearing(to));
+        self.a.stand_as_in(&self.b);
+        if let (Some(r), Some(now)) = (self.a.setup.regions.0.first_mut(), self.b.setup.regions.get(0)) {
+            if (r.domain.unit, r.domain.automatic) == (now.domain.unit, now.domain.automatic) {
+                r.domain = now.domain.clone();
+            }
+        }
+        match shape {
+            Shape::Another => Shape::Unknown,
+            shape => shape,
+        }
+    }
+
     fn part(&mut self, shape: Shape) {
         let (told, scale) = (self.out.len(), (self.a.tunnel.scale, self.b.tunnel.scale));
         match (self.a.tunnel.parts.is_empty(), self.b.tunnel.parts.is_empty()) {
@@ -144,7 +166,7 @@ impl Telling {
             (true, true) => {}
             // the case's one part, kept as a part of a case made of parts: the same part
             _ if shape == Shape::Same && (self.a.tunnel.parts.is_empty() || self.b.tunnel.parts.is_empty()) => {}
-            _ => self.parts(),
+            _ => self.parts(shape),
         }
         if shape == Shape::Another && self.out.len() == told {
             self.out.push(Changed::said("Part: another shape than before, in the same file"));
@@ -154,9 +176,16 @@ impl Telling {
         self.a.tunnel.parts = self.b.tunnel.parts.clone();
     }
 
-    /// The parts of a case made of parts, one by one.
-    fn parts(&mut self) {
-        let (a, b) = (std::mem::take(&mut self.a.tunnel.parts), self.b.tunnel.parts.clone());
+    /// The parts of a case made of parts, one by one. Where they have the shape they had, one from another file is
+    /// the same part.
+    fn parts(&mut self, shape: Shape) {
+        let (mut a, b) = (std::mem::take(&mut self.a.tunnel.parts), self.b.tunnel.parts.clone());
+        for p in a.iter_mut().filter(|_| shape == Shape::Same) {
+            let now = b.iter().find(|q| q.name == p.name).map(|q| &q.source);
+            if let (PartSource::Discrete { file, .. }, Some(PartSource::Discrete { file: now, .. })) = (&mut p.source, now) {
+                file.clone_from(now);
+            }
+        }
         for q in &b {
             match a.iter().find(|p| p.name == q.name) {
                 Some(p) if p == q => {}
@@ -347,7 +376,9 @@ impl Telling {
                 !follows_the_parts && !matches!(at(1), "parts" | "other_inlets" | "mesh_surfaces" | "file_mesh")
             }
             "meshes" => at(1) == self.b.solver.mesh,
-            "solver" => !matches!(at(1), "mesh" | "method" | "time" | "turbulence" | "collision" | "gpu" | "collision_choice" | "autosave" | "save_fields" | "criteria_shown" | "step_size"),
+            "solver" => {
+                !matches!(at(1), "mesh" | "method" | "time" | "turbulence" | "collision" | "gpu" | "collision_choice" | "autosave" | "save_fields" | "criteria_shown" | "step_size")
+            }
             // the lattice's own; the finite-volume solvers do not read them
             "tunnel" => !fv && matches!(at(1), "init" | "refinement"),
             "reports" => reports.contains(&at(1)) && d.path.len() > 2,
@@ -372,7 +403,11 @@ fn file_names(a: &Path, b: &Path) -> (String, String) {
 
 /// The name of a turbulence model in a sentence.
 fn model(m: RansModel) -> String {
-    if m == RansModel::Laminar { "laminar".into() } else { m.label().to_string() }
+    if m == RansModel::Laminar {
+        "laminar".into()
+    } else {
+        m.label().to_string()
+    }
 }
 
 /// What a value of a part ([`Part::variables`]) is called, and its unit.
@@ -389,12 +424,31 @@ pub(crate) fn part_value(key: &str) -> (String, &'static str) {
     }
 }
 
-/// Two numbers, the second with the unit: ("20", "25 m/s"); with as many digits as it takes to
-/// tell them apart.
+/// A number in `unit` as it is shown: in the unit preferred for its kind, else as it is. One in
+/// kelvin is a temperature here, not a difference of two.
+pub(crate) fn shown(v: f64, unit: &str) -> (f64, &str) {
+    let to = units::shown_in(unit);
+    match units::to_si(v, unit).and_then(|si| units::from_si(si, to)) {
+        Ok(x) if to != unit => (x, to),
+        _ => (v, unit),
+    }
+}
+
+/// A number in `unit` as [`shown`], with its unit: "72 km/h".
+pub(crate) fn with_unit(v: f64, unit: &str) -> String {
+    let (v, unit) = shown(v, unit);
+    format!("{} {unit}", num(v))
+}
+
+/// Two numbers in `unit`, the second with the unit they are shown in: ("20", "25 m/s");
+/// with as many digits as it takes to tell them apart.
 fn numbers(a: f64, b: f64, unit: &str) -> (String, String) {
+    let ((a, _), (b, unit)) = (shown(a, unit), shown(b, unit));
     let (mut from, mut to) = (num(a), num(b));
     if from == to && a != b {
-        (from, to) = (format!("{a}"), format!("{b}"));
+        // (without what a conversion leaves in the last digits)
+        let all = |v: f64| format!("{v:.9e}").parse::<f64>().unwrap_or(v).to_string();
+        (from, to) = (all(a), all(b));
     }
     match unit {
         "" => {}
@@ -432,7 +486,7 @@ fn resolved(v: &Value) -> Option<(&Value, bool)> {
 fn mesh_length(v: &Value) -> Option<String> {
     let m = v.as_object().filter(|m| m.len() == 1)?;
     let of = |k: &str| m.get(k).and_then(Value::as_f64);
-    of("percent_of_base").map(|p| format!("{} % of the base size", num(p))).or_else(|| of("metres").map(|x| format!("{} m", num(x))))
+    of("percent_of_base").map(|p| format!("{} % of the base size", num(p))).or_else(|| of("metres").map(|x| shown(x, "m")).map(|(x, unit)| format!("{} {unit}", num(x))))
 }
 
 /// Everything that differs from `a` to `b`, setting by setting; automatic values and what
@@ -601,15 +655,16 @@ fn value_words(v: &Value, name: &str) -> Option<String> {
     if let Some(l) = mesh_length(v) {
         return Some(l);
     }
-    let unit = unit_of(name);
+    let si = unit_of(name);
+    let (value, unit) = (|v: f64| num(shown(v, &si).0), shown(0.0, &si).1);
     let with_unit = |t: String| if unit.is_empty() { t } else { format!("{t} {unit}") };
     match v {
         Value::Number(n) if name == "intensity" => Some(format!("{} %", num(100.0 * n.as_f64()?))),
-        Value::Number(n) => Some(with_unit(num(n.as_f64()?))),
+        Value::Number(n) => Some(with_unit(value(n.as_f64()?))),
         Value::Bool(on) => Some(if *on { "on" } else { "off" }.into()),
         Value::String(t) if t.chars().count() <= 60 => Some(t.replace('_', " ")),
         Value::Array(a) if (1..=3).contains(&a.len()) && a.iter().all(Value::is_number) => {
-            Some(with_unit(format!("({})", a.iter().filter_map(Value::as_f64).map(num).collect::<Vec<_>>().join(", "))))
+            Some(with_unit(format!("({})", a.iter().filter_map(Value::as_f64).map(value).collect::<Vec<_>>().join(", "))))
         }
         // a choice with settings of its own ("type": "uniform")
         Value::Object(m) => m.get("type").and_then(Value::as_str).filter(|_| m.len() == 1).map(|t| t.replace('_', " ")),
@@ -661,6 +716,27 @@ mod tests {
         assert_eq!(both, ["Speed 20 → 25 m/s", "Fluid Air → Sea water", "Fidelity Standard → Draft"]);
     }
 
+    /// The numbers are in the units the person prefers, as in the fields they were typed in.
+    #[test]
+    fn numbers_are_in_the_units_you_prefer() {
+        use fluidcraft_case::units::{preferring, Preferred};
+        let metric = || Preferred::preset("SI (mm, km/h, °C, kN)").unwrap();
+        let mut s = tunnel();
+        let before = s.case.clone();
+        ok(&mut s, "case.set", json!({"speed": 25.0}));
+        ok(&mut s, "value.set", json!({"node": "meshes/Automated mesh", "field": "base_size", "value": "20 mm"}));
+        let after = s.case.clone();
+        assert_eq!(told_of(&before, &after, Shape::Unknown), ["Speed 20 → 25 m/s", "Base size of mesh \"Automated mesh\" automatic → 0.02 m"]);
+        let words = preferring(metric(), || told_of(&before, &after, Shape::Unknown));
+        assert_eq!(words, ["Speed 72 → 90 km/h", "Base size of mesh \"Automated mesh\" automatic → 20 mm"]);
+        // a temperature by the zero of its unit; angles and plain numbers as they are
+        let two = |a: f64, b: f64, unit: &str| preferring(metric(), || numbers(a, b, unit));
+        assert_eq!(two(293.15, 303.15, "K"), ("20".into(), "30 °C".into()));
+        assert_eq!(two(20.0, 20.0004, "m/s"), ("72".into(), "72.00144 km/h".into()));
+        assert_eq!((two(1.0, 2.0, "°"), two(1.0, 2.0, "")), (("1°".into(), "2°".into()), ("1".into(), "2".into())));
+        assert_eq!(preferring(metric(), || value_words(&json!([0.0, 10.0, 0.0]), "velocity")).as_deref(), Some("(0, 36, 0) km/h"));
+    }
+
     /// Two numbers that read the same in four digits are told apart.
     #[test]
     fn close_numbers_are_told_apart() {
@@ -697,6 +773,16 @@ mod tests {
         ok(&mut s, "parts.delete", json!({"name": "Ball"}));
         assert_eq!(told_of(&before, &s.case, Shape::Another), ["Part \"Plate\" turned about Z 0° → 15°", "Part \"Ball\" removed"]);
         assert_eq!(told_of(&s.case, &before, Shape::Another)[0], "Part \"Ball\" added");
+
+        // the same shape from another file is no change, how it stands is
+        let mut b = s.case.clone();
+        let of = |file: &str| PartSource::Discrete { file: file.into(), unit: LengthUnit::M, solid: None };
+        s.case.tunnel.parts[0].source = of("a/plate.stl");
+        b.tunnel.parts[0].source = of("b/plate copy.stl");
+        assert_eq!(told_of(&s.case, &b, Shape::Unknown), ["Part \"Plate\" plate.stl → plate copy.stl"]);
+        assert_eq!(told_of(&s.case, &b, Shape::Same), [""; 0]);
+        b.tunnel.parts[0].placement.translate[0] = 4.0;
+        assert_eq!(told_of(&s.case, &b, Shape::Same), ["Part \"Plate\" moved along X 3 → 4 m"]);
     }
 
     /// Any other setting goes by its name and the object it belongs to.

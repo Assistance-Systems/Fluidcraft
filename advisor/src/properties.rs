@@ -148,7 +148,7 @@ fn constant_over_range(m: &Material, lo: f64, hi: f64, v: &mut Vec<Issue>) {
 }
 
 /// "a, b and c".
-fn join(v: &[String]) -> String {
+pub(crate) fn join(v: &[String]) -> String {
     match v {
         [] => String::new(),
         [one] => one.clone(),

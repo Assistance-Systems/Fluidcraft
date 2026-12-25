@@ -8,7 +8,7 @@
 
 use crate::expr_input::Fx;
 use crate::preflight::WARN;
-use crate::quantity::{in_unit, si_of, with_fx, Num, Range, Typed};
+use crate::quantity::{in_unit, shown_unit, si_of, with_fx, Num, Range, Typed};
 use crate::tree::Command;
 use crate::viewport::Preview;
 use eframe::egui;
@@ -280,7 +280,7 @@ pub fn value_rows(ui: &mut egui::Ui, mesh: &str, plan: &Plan, fx: &Fx, more: &mu
             // or when you switched it there
             let share = r.percent_of_base;
             let percent = share.is_some() && ui.data_mut(|d| d.get_temp::<bool>(id.with("percent"))).unwrap_or(r.relative);
-            let (si, shown_unit) = match (percent, share) {
+            let (si, given_in) = match (percent, share) {
                 (true, Some(pc)) => (si_of(pc, "%"), "%"),
                 _ => (r.value, unit),
             };
@@ -291,7 +291,7 @@ pub fn value_rows(ui: &mut egui::Ui, mesh: &str, plan: &Plan, fx: &Fx, more: &mu
             let fx = (share.is_none() || percent == kept_share).then_some(fx);
             let dim = if unit.is_empty() || percent { Dim::NONE } else { Dim::LENGTH };
             let o = with_fx(ui, fx, &path, if percent { "" } else { unit }, binds, |values| {
-                let n = Num::new(id, Some(si), shown_unit, dim).range(range_of(r.field)).follows(values).width(70.0).source(r.auto);
+                let n = Num::new(id, Some(si), given_in, dim).range(range_of(r.field)).follows(values).width(70.0).source(r.auto);
                 let n = if r.field == "prism_layers" { n.whole() } else { n };
                 match share {
                     // the unit picker shows the unit
@@ -313,7 +313,7 @@ pub fn value_rows(ui: &mut egui::Ui, mesh: &str, plan: &Plan, fx: &Fx, more: &mu
             }
             let mut asked = o.and_then(|o| o.typed);
             if let Some(pc) = share {
-                let (m, p) = (ui.selectable_label(!percent, unit_of(r.field)), ui.selectable_label(percent, "% of base"));
+                let (m, p) = (ui.selectable_label(!percent, shown_unit(unit_of(r.field), Dim::LENGTH)), ui.selectable_label(percent, "% of base"));
                 let p = p.on_hover_text("As a share of the base size, it follows the base size when that changes");
                 let to = if m.clicked() && percent { Some(false) } else if p.clicked() && !percent { Some(true) } else { None };
                 if let Some(to) = to {
@@ -549,7 +549,7 @@ pub fn control_rows(ui: &mut egui::Ui, mesh: &str, c: &SurfaceControl, plan: &Pl
             _ => {}
         }
         // a length, or a share of the base size that follows it
-        let (m, p) = (ui.selectable_label(unit == "mm", "mm"), ui.selectable_label(unit == "%", "% of base"));
+        let (m, p) = (ui.selectable_label(unit == "mm", shown_unit("mm", Dim::LENGTH)), ui.selectable_label(unit == "%", "% of base"));
         let p = p.on_hover_text("As a share of the base size, it follows the base size when that changes");
         if m.clicked() && unit == "%" && base > 0.0 {
             out.push(serde_json::json!({"size": format!("{} m", size.metres(base))}));

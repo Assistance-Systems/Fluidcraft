@@ -859,7 +859,10 @@ impl StudyFacts {
             ([one], _) => format!("run it at {one} too, with nothing else changed: {WHY}"),
             ([a, b], _) => format!("run it at {a} and at {b} too, with nothing else changed: {WHY}"),
             (_, 3..) => {
-                let open = self.moves.as_ref().map_or_else(|| "the three meshes do not come closer to each other yet".to_string(), |by| format!("a finer mesh may still move the result by {by}"));
+                let open = self
+                    .moves
+                    .as_ref()
+                    .map_or_else(|| "the three meshes do not come closer to each other yet".to_string(), |by| format!("a finer mesh may still move the result by {by}"));
                 format!("{open}: give the mesh a smaller base size and run it again")
             }
             (_, 2) => format!("run it on a third mesh, with cells about 1.4 times smaller or larger: {WHY}"),
@@ -967,9 +970,16 @@ pub enum Trend {
 /// judged against the load (see [`Settling::of_scaled`]).
 pub const ABOUT_ZERO_SHARE: f64 = 0.02;
 
-/// The least a temperature's movement is a share of, K ([`Settling::of_temperature`]): moving by
-/// less than a hundredth of it, 0.02 K, it has settled wherever it is.
+/// The least a temperature's movement is a share of, K ([`temperature_change`]): moving by less than
+/// a hundredth of it, 0.02 K, it has settled wherever it is.
 pub const LEAST_CHANGE: f64 = 2.0;
+
+/// What the movement of a temperature about `at` is a share of, K, in a flow that starts at `start`:
+/// how far it has gone from there (it counts from absolute zero, which says nothing), or
+/// [`LEAST_CHANGE`] when that is more, so that one that hardly changes settles too.
+pub fn temperature_change(at: f64, start: f64) -> f64 {
+    (at - start).abs().max(LEAST_CHANGE)
+}
 
 /// Wall y+ of the first cells.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1063,11 +1073,10 @@ impl Settling {
     }
 
     /// [`Settling::of`] for a temperature (K) in a flow that starts at `start`: its spread and drift
-    /// are relative to how far it has gone from there, or to [`LEAST_CHANGE`] when that is more, so
-    /// that a temperature that hardly changes settles too.
+    /// are relative to how far it has gone from there ([`temperature_change`]).
     pub fn of_temperature(report: &str, values: &[(f64, f64)], start: f64) -> Option<Settling> {
         let s = Settling::of(report, values)?;
-        let change = (s.mean - start).abs().max(LEAST_CHANGE);
+        let change = temperature_change(s.mean, start);
         let by = s.mean.abs() / change;
         Some(Settling { spread: s.spread * by, drift: s.drift * by, change: Some(change), ..s })
     }
@@ -1080,11 +1089,16 @@ impl Settling {
 
 /// A step in temperature in words: "0.93 K", "3.1 K", "31 K".
 pub fn kelvin(step: f64) -> String {
+    degrees(step, "K")
+}
+
+/// A step of `step` `unit`s (K, °C, °F) in words: "0.93 °C", "3.1 °F".
+pub fn degrees(step: f64, unit: &str) -> String {
     match step.abs() {
-        k if k < 0.01 => "less than 0.01 K".into(),
-        k if k < 1.0 => format!("{k:.2} K"),
-        k if k < 10.0 => format!("{k:.1} K"),
-        k => format!("{k:.0} K"),
+        d if d < 0.01 => format!("less than 0.01 {unit}"),
+        d if d < 1.0 => format!("{d:.2} {unit}"),
+        d if d < 10.0 => format!("{d:.1} {unit}"),
+        d => format!("{d:.0} {unit}"),
     }
 }
 

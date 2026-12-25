@@ -66,6 +66,7 @@ pub mod scenes;
 pub mod selection;
 pub mod session;
 pub mod setupedit;
+pub mod site;
 pub mod states;
 pub mod surface_reports;
 pub mod tables;

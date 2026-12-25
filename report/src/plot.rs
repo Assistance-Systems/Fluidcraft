@@ -14,7 +14,7 @@ use fluidcraft_post::raster::Image;
 
 const W: f64 = 760.0;
 const H: f64 = 300.0;
-/// Fraction of the x range at the start left out of the y range (start-up transient).
+/// Fraction of a run's x range at the start left out of the y range (start-up transient).
 pub const SKIP: f64 = 0.1;
 /// Series colours of the light theme: the HTML report's `c0`…`c5`.
 pub const PALETTE: [[u8; 3]; 10] = [
@@ -178,12 +178,14 @@ pub fn drawn(p: &Plot) -> Vec<Drawn> {
         .enumerate()
         .map(|(i, s)| {
             let st = p.style.series_style(&s.name);
+            let own = st.colour.as_deref().and_then(parse_colour);
             Drawn {
                 axis: st.axis.unwrap_or(if s.unit != first { Axis::Second } else { Axis::First }),
                 palette: i,
-                colour: st.colour.as_deref().and_then(parse_colour),
+                colour: own,
                 width: st.width.filter(|w| (0.5..=10.0).contains(w)).unwrap_or(LINE_WIDTH),
-                dashed: st.dashed,
+                // (the eleventh curve has the colour of the first: dashed, nobody takes it for that one)
+                dashed: st.dashed || (own.is_none() && i / PALETTE.len() % 2 == 1),
                 markers: st.markers,
                 visible: st.visible,
             }
@@ -400,8 +402,8 @@ struct Parts {
 
 /// The ranges a plot is drawn over: the horizontal axis's, and each vertical axis's that has a
 /// visible series on it. A range comes from the data in view (the last `window` of the run, or
-/// all of it but its first tenth for a vertical axis, so the start-up does not flatten the rest)
-/// unless the axis is locked.
+/// all of it; a vertical axis leaves out the first tenth of a run's history, so the start-up does
+/// not flatten the rest) unless the axis is locked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ranges {
     pub x: (f64, f64),
@@ -431,7 +433,7 @@ pub fn ranges(p: &Plot) -> Ranges {
     // the horizontal range: the data's, the last `window` of it, or what is locked
     let xr = range(shown.iter().flat_map(|&i| pts[i].iter().map(|q| q.0)).filter(|x| !sx.log || *x > 0.0));
     let (mut x0, mut x1) = xr.unwrap_or((0.0, 1.0));
-    let full = sx.window.is_none() && !sx.locked();
+    let full = p.history && sx.window.is_none() && !sx.locked();
     if let Some(win) = sx.window.filter(|w| *w > 0.0 && w.is_finite()) {
         x0 = x0.max(x1 - win);
     }
@@ -443,7 +445,9 @@ pub fn ranges(p: &Plot) -> Ranges {
     }
     // a vertical range for each axis, from the points in the horizontal range; the y range of
     // the whole run leaves out its start-up transient (the first `SKIP` of it), which would
-    // otherwise flatten the part of the run that matters: the curve is clipped instead
+    // otherwise flatten the part of the run that matters: the curve is clipped instead. A plot
+    // of anything but the run has no start-up: the peak of the suction at the nose of a wing
+    // section and the first value of a study are in the first tenth too
     let yrange = |axis: Axis, a: &AxisStyle| -> Option<(f64, f64)> {
         let on: Vec<usize> = shown.iter().copied().filter(|&i| d[i].axis == axis).collect();
         if on.is_empty() {
@@ -487,7 +491,14 @@ fn layout(p: &Plot, w: f64, h: f64, m: Metrics, parts: Parts) -> Figure {
     let pts: Vec<Vec<(f64, f64)>> = p.series.iter().map(points).collect();
     let rg = ranges(p);
     let empty = rg.empty;
-    let (x0, x1) = rg.x;
+    let (mut x0, mut x1) = rg.x;
+    // some room beside the first and the last point of a plot that is not of a run: on the frame
+    // itself their marks are cut in two, and a curve that rises straight from its first point (the
+    // pressure at a nose) cannot be told from the frame
+    if !p.history && !sx.log && !sx.locked() && sx.window.is_none() {
+        let room = 0.02 * (x1 - x0);
+        (x0, x1) = (x0 - room, x1 + room);
+    }
     let (r1, second) = match (rg.first, rg.second) {
         (Some(a), b) => (a, b),
         // everything shown is on the second axis: it is the only one, on the first's side
@@ -656,8 +667,11 @@ pub fn svg(p: &Plot) -> String {
     o += "</svg>";
     if f.legend.len() > 1 {
         o += "<div class=\"legend\">";
-        for (s, paint, _, _) in &f.legend {
-            let (c, _) = class(paint);
+        for (s, paint, _, dashed) in &f.legend {
+            let (mut c, _) = class(paint);
+            if *dashed {
+                c += " da";
+            }
             let own = match paint {
                 Paint::Series(_, Some(rgb)) => format!(" style=\"background:{}\"", fluidcraft_case::plotstyle::colour_hex(*rgb)),
                 _ => String::new(),
@@ -909,7 +923,7 @@ mod tests {
     }
 
     fn plot(series: Vec<Series>) -> Plot {
-        Plot { title: "Forces".into(), x_label: "Physical time [s]".into(), y_label: String::new(), series, style: PlotStyle::default() }
+        Plot { title: "Forces".into(), x_label: "Physical time [s]".into(), y_label: String::new(), series, history: true, style: PlotStyle::default() }
     }
 
     #[test]
@@ -989,6 +1003,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_run_has_a_start_up_to_leave_out() {
+        // the suction round a wing section: strongest just behind the nose
+        let mut p = plot(vec![series("Pressure coefficient", "", |x| -3.0 * (-20.0 * x).exp())]);
+        let of_the_run = ranges(&p).first.unwrap();
+        assert!(of_the_run.0 > -0.1, "{of_the_run:?}");
+        p.history = false;
+        let along = ranges(&p).first.unwrap();
+        assert!(along.0 < -3.0, "every point is in view: {along:?}");
+    }
+
+    #[test]
     fn locked_ranges_and_log_axes() {
         let mut p = plot(vec![series("Drag force", "N", |t| 100.0 * t)]);
         p.style.y = AxisStyle { min: Some(50.0), max: Some(150.0), ..Default::default() };
@@ -1040,5 +1065,22 @@ mod tests {
         let d = drawn(&plot((0..10).map(|k| series(&format!("Curve {k}"), "N", |t| t)).collect()));
         let colours: Vec<[u8; 3]> = d.iter().map(|x| x.rgb(false)).collect();
         assert!(colours.iter().enumerate().all(|(i, a)| colours.iter().skip(i + 1).all(|b| a != b)), "{colours:?}");
+    }
+
+    #[test]
+    fn a_curve_that_gets_a_colour_again_is_dashed() {
+        // the drag of a car and of its eight surfaces, the side force, and the lift
+        let mut p = plot((0..11).map(|k| series(&format!("Curve {k}"), "N", |t| t)).collect());
+        let dashed = |p: &Plot| drawn(p).iter().map(|d| d.dashed).collect::<Vec<_>>();
+        let last = [vec![false; 10], vec![true]].concat();
+        assert_eq!(dashed(&p), last);
+        assert_eq!(drawn(&p)[10].rgb(false), PALETTE[0]);
+        // its name in the web page has a dashed sample too, and only that one
+        let page = svg(&p);
+        assert_eq!(page.matches("class=\"sw c0 da\"").count(), 1, "{page}");
+        assert_eq!((page.matches(" da\"").count(), page.matches("stroke-dasharray").count()), (1, 1), "{page}");
+        // a colour of its own needs no dashes
+        p.style.series.insert("Curve 10".into(), SeriesStyle { colour: Some("#123456".into()), ..Default::default() });
+        assert_eq!(dashed(&p), vec![false; 11]);
     }
 }

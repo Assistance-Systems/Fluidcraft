@@ -160,3 +160,30 @@ fn derived_parts_are_drawn_probed_and_followed_by_scenes() {
     assert_eq!(back.derived_parts, s.case.derived_parts);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_scene_may_name_boundaries_and_parts_as_the_tree_does() {
+    let dir = tmp("names");
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    s.case = fluidcraft::case::Case::starting(Default::default());
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    let wall = s.case.setup.regions.get(0).unwrap().boundaries.by_name("Part surface").unwrap().surfaces.clone();
+    let [surface] = &wall[..] else { panic!("one surface: {wall:?}") };
+    let part = surface.split_once('/').expect("a surface of the part").0;
+    let drawn = |s: &Session| -> Vec<String> {
+        let fluidcraft::case::SceneKind::Field(f) = &s.case.scenes.by_name("Wall").unwrap().kind else { panic!("a field scene") };
+        f.displayers[0].surface_names().into_iter().map(str::to_string).collect()
+    };
+    // the solution knows a surface by its own name, and that is what the scene gets
+    let shape = json!({"type": "surfaces", "names": ["Part surface"]});
+    let scene = json!({"name": "Wall", "type": "field", "displayers": [{"name": "Wall", "shape": shape, "color": {"type": "solid", "rgb": [0.5, 0.5, 0.5]}}]});
+    execute(&mut s, "scene.add", json!({ "scene": scene })).unwrap();
+    assert_eq!(drawn(&s), wall);
+    // so with a part's name, each surface once; a surface's own name and one that nothing has stay
+    let names = json!([part, "domain/z-", "Part surface", "Nobody"]);
+    execute(&mut s, "object.patch", json!({"kind": "scene", "name": "Wall", "path": "/displayers/0/shape/names", "value": names})).unwrap();
+    assert_eq!(drawn(&s), [surface.as_str(), "domain/z-", "Nobody"]);
+    std::fs::remove_dir_all(&dir).ok();
+}

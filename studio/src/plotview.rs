@@ -55,6 +55,9 @@ struct YRange {
 const LEGEND_BESIDE: usize = 4;
 /// The width of that list, points.
 const LEGEND_WIDTH: f32 = 210.0;
+/// How far apart grid lines are, points, from those too close to draw to those drawn in the text's
+/// own colour: lines as far apart as a plot has them stay faint beside its curves.
+pub const GRID: egui::Rangef = egui::Rangef { min: 8.0, max: 2400.0 };
 
 /// Draw `plot` (and `before`, the simplified initialisation run's samples, dimmed) in its style,
 /// with `marks` (name, value on the first axis) as dashed lines across it, such as a steady
@@ -72,11 +75,11 @@ pub fn draw(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, mar
     // the curves a click in the list hid are neither drawn nor in the range
     let key = egui::Id::unique(("plot legend hidden", id));
     let hidden: Vec<String> = ui.data(|m| m.get_temp(key)).unwrap_or_default();
-    let named: Vec<(&str, Color32)> = listed
+    let named: Vec<(&str, Color32, bool)> = listed
         .iter()
         .map(|&i| {
             let c = d[i].rgb(dark);
-            (plot.series[i].name.as_str(), Color32::from_rgb(c[0], c[1], c[2]))
+            (plot.series[i].name.as_str(), Color32::from_rgb(c[0], c[1], c[2]), d[i].dashed)
         })
         .collect();
     let hidden = legend_beside(ui, id, &named, hidden);
@@ -132,7 +135,7 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
     };
     let label1 = axis_label(plot, Some(if only_second { Axis::Second } else { Axis::First }));
     let (fa1, fs2, fsx) = (a1.clone(), s2.clone(), sx.clone());
-    let mut y_axes = vec![AxisHints::new_y().label(label1).formatter(move |m, _| tick_label(value(&fa1, m.value), &fa1))];
+    let mut y_axes = vec![AxisHints::new_y().label(label1.clone()).formatter(move |m, _| tick_label(value(&fa1, m.value), &fa1))];
     if map2.is_some() {
         y_axes.push(AxisHints::new_y().label(axis_label(plot, Some(Axis::Second))).placement(HPlacement::Right).formatter(move |m, _| tick_label(value(&fs2, from_first(m.value)), &fs2)));
     }
@@ -185,8 +188,8 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
     // zoom; a double click gives it back
     let y_key = egui::Id::unique(("plot y range", id));
     let y_state: YRange = ui.data(|d| d.get_temp(y_key)).unwrap_or_default();
-    let mut plot_widget = egui_plot::Plot::new(format!("monitor-{id}"));
-    if !beside {
+    let mut plot_widget = egui_plot::Plot::new(format!("monitor-{id}")).grid_spacing(GRID).cursor_color(ui.visuals().weak_text_color());
+    if !beside && !named_by_its_axis(&label1, &series, !pre.is_empty() || !marks.is_empty()) {
         plot_widget = plot_widget.legend(Legend::default());
     }
     let shown = plot_widget
@@ -246,17 +249,29 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
     shown
 }
 
-/// The list beside a plot with many curves: a line in each curve's colour and its name, a click
-/// hides or shows it. `hidden`: the names hidden now; gives the names hidden after this frame's clicks.
-fn legend_beside(ui: &mut egui::Ui, id: &str, named: &[(&str, Color32)], hidden: Vec<String>) -> Vec<String> {
+/// Whether the plot's axis names its one curve and nothing else in it needs a name (`more`: a
+/// limit, the initialisation's curve): a legend would only lie over the end of the curve.
+fn named_by_its_axis(label: &str, series: &[(String, Vec<[f64; 2]>, usize)], more: bool) -> bool {
+    matches!(series, [(name, ..)] if !more && label.contains(name.as_str()))
+}
+
+/// The list beside a plot with many curves: a line in each curve's colour, dashed like the curve, and
+/// its name, a click hides or shows it. `hidden`: the names hidden now; gives the names hidden after
+/// this frame's clicks.
+fn legend_beside(ui: &mut egui::Ui, id: &str, named: &[(&str, Color32, bool)], hidden: Vec<String>) -> Vec<String> {
     let mut now = hidden;
     egui::Panel::right(egui::Id::unique(("plot legend", id))).resizable(false).exact_size(LEGEND_WIDTH).frame(egui::Frame::new()).show_separator_line(false).show(ui, |ui| {
         egui::ScrollArea::vertical().id_salt(("plot legend scroll", id)).auto_shrink([false, false]).show(ui, |ui| {
-            for &(name, colour) in named {
+            for &(name, colour, dashed) in named {
                 let off = now.iter().any(|h| h == name);
                 ui.horizontal(|ui| {
                     let (swatch, _) = ui.allocate_exact_size(egui::vec2(16.0, ui.text_style_height(&egui::TextStyle::Body)), egui::Sense::hover());
-                    ui.painter().line_segment([swatch.left_center(), swatch.right_center()], egui::Stroke::new(3.0, if off { colour.gamma_multiply(0.3) } else { colour }));
+                    let (ends, line) = ([swatch.left_center(), swatch.right_center()], egui::Stroke::new(3.0, if off { colour.gamma_multiply(0.3) } else { colour }));
+                    if dashed {
+                        ui.painter().extend(egui::Shape::dashed_line(&ends, line, 6.0, 4.0));
+                    } else {
+                        ui.painter().line_segment(ends, line);
+                    }
                     let text = if off { RichText::new(name).weak().strikethrough() } else { RichText::new(name) };
                     let tip = format!("{name}\nClick to {} this curve", if off { "show" } else { "hide" });
                     if ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click())).on_hover_text(tip).clicked() {
@@ -455,7 +470,7 @@ mod tests {
         let series = (0..curves)
             .map(|k| Series { name: format!("Force {k}"), x: x.clone(), y: x.iter().map(|&i| 100.0 + k as f64 + (900.0 * (20.0 - i) / 20.0).max(0.0)).collect(), unit: "N".into() })
             .collect();
-        Plot { title: "Drag".into(), x_label: "Iteration".into(), y_label: String::new(), series, style: Default::default() }
+        Plot { title: "Drag".into(), x_label: "Iteration".into(), y_label: String::new(), series, history: true, style: Default::default() }
     }
 
     /// The bounds the plot is in after a few frames of `ctx`.
@@ -491,6 +506,21 @@ mod tests {
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("plot legend hidden", "test")), vec!["Force 0".to_string()]));
         let without = settle(&ctx, &p, 4);
         assert!(without.max()[1] < 300.0, "{without:?}");
+    }
+
+    #[test]
+    fn the_list_beside_the_plot_shows_which_curves_are_dashed() {
+        // the eleventh and the twelfth have the colours of the first two, and are dashed
+        let ctx = egui::Context::default();
+        let p = plot(12);
+        settle(&ctx, &p, 2);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            draw(ui, "test", &p, None, &[], false);
+        });
+        out.textures_delta.clear();
+        let samples = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.width == 3.0)).count();
+        assert_eq!(samples, 10 + 2 * 2, "one line for each of the ten, two dashes for each of the others");
     }
 
     #[test]

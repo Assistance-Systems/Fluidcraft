@@ -61,6 +61,24 @@ impl What {
         }
     }
 
+    /// The derived parts and field functions it reads.
+    fn of(&self, parts: &[DerivedPart], functions: &[FieldFunction]) -> Of {
+        let parts: Vec<DerivedPart> = self.on().into_iter().filter_map(|n| parts.iter().find(|d| d.name == *n)).cloned().collect();
+        let mut read = vec![];
+        self.field().into_iter().chain(parts.iter().filter_map(|d| d.field())).for_each(|f| functions_in(&f.name, functions, &mut read));
+        Of { functions: read.into_iter().cloned().collect(), parts }
+    }
+
+    /// Whether the fields of a run's cells give just what the run itself does: at points, in cells
+    /// and on derived parts. The values on the faces of a boundary are not saved with them.
+    fn is_in_cells(&self, parts: &[DerivedPart]) -> bool {
+        match self {
+            What::Probe { .. } | What::Volume { .. } => true,
+            What::Surface { .. } | What::Drop { .. } => self.on().into_iter().all(|p| parts.iter().any(|d| d.name == *p)),
+            What::Load { .. } | What::Cop { .. } => false,
+        }
+    }
+
     /// A key for what it gives a value of, whatever the derived parts and field functions are
     /// called: the shape of each part, and the expression of each function with what that reads.
     fn content(&self, parts: &[DerivedPart], functions: &[FieldFunction]) -> u64 {
@@ -86,6 +104,23 @@ fn definition(name: &str, functions: &[FieldFunction], depth: usize) -> String {
     let Some(f) = functions.iter().find(|f| f.name == name).filter(|_| depth < 8) else { return name.into() };
     let read = functions.iter().filter(|g| fluidcraft_post::expr::reads(f, g));
     read.fold(f.expression.clone(), |all, g| format!("{all}; {} = {}", g.name, definition(&g.name, functions, depth + 1)))
+}
+
+/// What the values of a report are of, besides the report: the derived parts and field functions it
+/// reads as they were when the values were taken. A run keeps it with the report's definition.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Of {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<DerivedPart>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    functions: Vec<FieldFunction>,
+}
+
+/// Put the field functions that `name` is worked out from in `found`, itself first when it is one.
+fn functions_in<'a>(name: &str, all: &'a [FieldFunction], found: &mut Vec<&'a FieldFunction>) {
+    let Some(f) = all.iter().find(|f| f.name == name).filter(|f| !found.iter().any(|g| g.name == f.name)) else { return };
+    found.push(f);
+    all.iter().filter(|g| fluidcraft_post::expr::reads(f, g)).for_each(|g| functions_in(&g.name, all, found));
 }
 
 /// Where a run's sample keeps what the solver gives for a report, by the key it has there.
@@ -126,7 +161,7 @@ impl Slot {
     }
 
     /// Give `s` the value `v` there, unless it has one.
-    fn put(self, s: &mut Sample, v: f64) {
+    pub fn put(self, s: &mut Sample, v: f64) {
         if self.held(s).is_some_and(f64::is_finite) {
             return;
         }
@@ -201,6 +236,7 @@ struct Spec {
 }
 
 /// The surface statistics of a run: what they compute and where, from the case as it ran.
+#[derive(Clone)]
 pub struct Recorder {
     specs: Vec<Spec>,
     /// (region, boundary, surfaces) of every boundary of the setup.
@@ -301,6 +337,25 @@ impl Recorder {
         Some(Recorder { specs, boundaries, meshes: meshes(case, &parts), parts, functions, rho, regions: regions(case), solids: solids(case), taken, said: HashSet::new() })
     }
 
+    /// For a run of `case` read back from its folder, whose values are of what `taken` has
+    /// ([`read_into`]).
+    pub fn stored(case: &Case, taken: BTreeMap<u64, u64>) -> Recorder {
+        let boundaries = case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect();
+        let (parts, functions) = (crate::scenes::derived_parts(case), crate::scenes::functions(case));
+        Recorder {
+            specs: vec![],
+            boundaries,
+            meshes: meshes(case, &parts),
+            parts,
+            functions,
+            rho: f64::NAN,
+            regions: regions(case),
+            solids: solids(case),
+            taken,
+            said: HashSet::new(),
+        }
+    }
+
     /// The recorder of a run (`now`, None while the run has no such reports) after its reports
     /// changed to `reports`, on `case`: the one the run started with, and the derived parts and
     /// field functions of now ([`crate::run::ReportsOn`]). The values that the run's `samples` have
@@ -316,7 +371,9 @@ impl Recorder {
         }
     }
 
-    fn take(&mut self, case: &Case, reports: &ObjectList<Report>, samples: &mut [Sample]) -> bool {
+    /// Read the values in `samples` as `reports` ask for them now, on the derived parts and field
+    /// functions that `case` has now ([`Recorder::follow`]).
+    pub fn take(&mut self, case: &Case, reports: &ObjectList<Report>, samples: &mut [Sample]) -> bool {
         let parts = crate::scenes::derived_parts(case);
         if parts != self.parts {
             self.meshes = meshes(case, &parts);
@@ -340,6 +397,23 @@ impl Recorder {
             changed |= rekey(samples, of, s.key) || same.is_some_and(|k| share(samples, k, s.key));
         }
         changed
+    }
+
+    /// What `reports` ask for that a stored run has no value of at its last sample `last`, and the
+    /// fields it saved can give; none when there is nothing.
+    pub fn lacking(&self, reports: &ObjectList<Report>, last: &Sample) -> Option<Lacking> {
+        let mut of: Vec<(Slot, Spec)> = vec![];
+        for r in normalised(reports).iter() {
+            let Some(slot) = Slot::of(r).filter(|s| s.held(last).is_none() && !of.iter().any(|x| x.0 == *s)) else { continue };
+            let what = match &r.kind {
+                ReportKind::Probe { at, quantity, field: None, .. } => Some(What::Probe { field: quantity.as_field(), at: *at, part: None }),
+                _ => self.specs.iter().find(|s| s.key == slot.key()).map(|s| s.what.clone()),
+            };
+            if let Some(what) = what.filter(|w| w.is_in_cells(&self.parts)) {
+                of.push((slot, Spec { key: slot.key(), name: r.name.clone(), what }));
+            }
+        }
+        (!of.is_empty()).then(|| Lacking { rec: self.clone(), of })
     }
 
     /// Whether there is nothing to compute.
@@ -478,6 +552,28 @@ impl Recorder {
             return Err("its parts hold no cells".into());
         }
         Ok(statistic.of(&cells))
+    }
+}
+
+/// What the reports of a case ask for and a stored run of it has no value of ([`Recorder::lacking`]).
+pub struct Lacking {
+    rec: Recorder,
+    of: Vec<(Slot, Spec)>,
+}
+
+impl Lacking {
+    /// The values, from the fields the run saved with its last sample: NaN where they have none (a
+    /// point outside the mesh).
+    pub fn from(mut self, saved: &FieldSet) -> Vec<(Slot, f64)> {
+        self.rec.rho = saved.reference.density;
+        let (slots, specs): (Vec<Slot>, Vec<Spec>) = self.of.into_iter().unzip();
+        let (values, _) = self.rec.values(&specs, &crate::particles::SetSource(saved), Some(saved), &[]);
+        slots.into_iter().zip(values).map(|(slot, (_, v))| (slot, v)).collect()
+    }
+
+    /// Whether the value kept at `slot` is one of them.
+    pub fn has(&self, slot: Slot) -> bool {
+        self.of.iter().any(|x| x.0 == slot)
     }
 }
 
@@ -904,8 +1000,8 @@ pub type Started = (Vec<ProbeSpec>, Vec<SurfaceLoadSpec>);
 
 /// The columns of `reports.csv` for `reports`: one per distinct value the solver gives that has
 /// none in `samples.csv` ([`Started`]), named after the first report that reads it, with its
-/// definition.
-fn columns(reports: &ObjectList<Report>, started: &Started) -> Vec<(Slot, fluidcraft_case::results::Column, serde_json::Value)> {
+/// definition and what the values are of as `rec` has it (`of`, [`Of`]).
+fn columns(reports: &ObjectList<Report>, started: &Started, rec: Option<&Recorder>) -> Vec<(Slot, fluidcraft_case::results::Column, serde_json::Value)> {
     let mut v: Vec<(Slot, fluidcraft_case::results::Column, serde_json::Value)> = vec![];
     for r in normalised(reports).iter() {
         let Some(slot) = Slot::of(r) else { continue };
@@ -922,7 +1018,12 @@ fn columns(reports: &ObjectList<Report>, started: &Started) -> Vec<(Slot, fluidc
                 Some(LoadKind::Moment { .. }) if raw => "N m".into(),
                 _ => r.unit().into_owned(),
             };
-            v.push((slot, fluidcraft_case::results::Column { name: r.name.clone(), unit }, serde_json::to_value(r).unwrap_or_default()));
+            let mut def = serde_json::to_value(r).unwrap_or_default();
+            let spec = rec.and_then(|x| Some((x, x.specs.iter().find(|s| s.key == slot.key())?)));
+            if let Some(of) = spec.map(|(x, s)| s.what.of(&x.parts, &x.functions)).filter(|of| !of.parts.is_empty() || !of.functions.is_empty()) {
+                def["of"] = serde_json::to_value(of).unwrap_or_default();
+            }
+            v.push((slot, fluidcraft_case::results::Column { name: r.name.clone(), unit }, def));
         }
     }
     v
@@ -935,9 +1036,16 @@ fn slot_of(def: &serde_json::Value) -> Option<Slot> {
 }
 
 /// Write the values a run keeps in its folder (`reports.csv`) again from all its `samples`, once
-/// its reports have changed to `reports`. A report that went keeps its column.
-pub fn rewrite_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, started: &Started, samples: &[Sample], sink: &dyn Fn(crate::run::RunEvent)) {
-    let mut cols = columns(reports, started);
+/// its reports have changed to `reports`, computed by `rec`. A report that went keeps its column.
+pub fn rewrite_values(
+    w: &mut fluidcraft_case::results::RunWriter,
+    reports: &ObjectList<Report>,
+    started: &Started,
+    rec: Option<&Recorder>,
+    samples: &[Sample],
+    sink: &dyn Fn(crate::run::RunEvent),
+) {
+    let mut cols = columns(reports, started, rec);
     for (c, def) in w.report_columns() {
         if let Some(slot) = slot_of(def).filter(|slot| !cols.iter().any(|x| x.0 == *slot || x.1.name == c.name)) {
             cols.push((slot, c.clone(), def.clone()));
@@ -951,11 +1059,18 @@ pub fn rewrite_values(w: &mut fluidcraft_case::results::RunWriter, reports: &Obj
     crate::run::written(w, "reports.csv", r, sink);
 }
 
-/// Keep the values the solver gives for `reports` at `sample` in the run folder (`reports.csv`),
-/// but those in `samples.csv`; nothing when there are none. Like the run's other files, a failure
-/// does not stop the run.
-pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, started: &Started, sample: &Sample, sink: &dyn Fn(crate::run::RunEvent)) {
-    let cols = columns(reports, started);
+/// Keep the values the solver and `rec` give for `reports` at `sample` in the run folder
+/// (`reports.csv`), but those in `samples.csv`; nothing when there are none. Like the run's other
+/// files, a failure does not stop the run.
+pub fn write_values(
+    w: &mut fluidcraft_case::results::RunWriter,
+    reports: &ObjectList<Report>,
+    started: &Started,
+    rec: Option<&Recorder>,
+    sample: &Sample,
+    sink: &dyn Fn(crate::run::RunEvent),
+) {
+    let cols = columns(reports, started, rec);
     if cols.is_empty() {
         return;
     }
@@ -965,8 +1080,10 @@ pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &Objec
     crate::run::written(w, "reports.csv", r, sink);
 }
 
-/// Put the values a run kept in its folder `dir` (`reports.csv`) on its samples, matched by step.
-pub fn read_into(dir: &std::path::Path, samples: &mut [Sample]) -> Result<(), String> {
+/// Put the values a run of `case` kept in its folder `dir` (`reports.csv`) on its samples, matched by
+/// step. What the values under each report's key are of ([`What::content`]): the derived parts and
+/// field functions the run kept with them, or those of its case in a run from before it did.
+pub fn read_into(dir: &std::path::Path, case: &Case, samples: &mut [Sample]) -> Result<BTreeMap<u64, u64>, String> {
     let (defs, _, rows) = fluidcraft_case::results::read_reports(dir).map_err(|e| format!("{}: {e}", dir.join("reports.csv").display()))?;
     let slots: Vec<Option<Slot>> = defs.iter().map(slot_of).collect();
     let at: std::collections::HashMap<usize, usize> = samples.iter().enumerate().map(|(i, s)| (s.step, i)).collect();
@@ -978,5 +1095,14 @@ pub fn read_into(dir: &std::path::Path, samples: &mut [Sample]) -> Result<(), St
             }
         }
     }
-    Ok(())
+    let (parts, functions) = (crate::scenes::derived_parts(case), crate::scenes::functions(case));
+    let mut taken = BTreeMap::new();
+    for def in &defs {
+        let Ok(r) = serde_json::from_value::<Report>(def.clone()) else { continue };
+        let kept: Option<Of> = def.get("of").and_then(|of| serde_json::from_value(of.clone()).ok());
+        for s in specs(case, &ObjectList(vec![r])) {
+            taken.insert(s.key, kept.as_ref().map_or_else(|| s.what.content(&parts, &functions), |of| s.what.content(&of.parts, &of.functions)));
+        }
+    }
+    Ok(taken)
 }

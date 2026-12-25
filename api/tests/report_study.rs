@@ -94,6 +94,8 @@ fn plan_and_run_a_study() {
     let env = &st["envelope"]["goals"];
     let drag = env.as_array().unwrap().iter().find(|g| g["goal"] == "Drag force").unwrap();
     assert_eq!(drag["worst_variant"], "V02", "{st}");
+    // the speed leaves the part's area as it is, so the coefficient the run settles on goes first
+    assert_eq!(st["goals"], json!(["Drag coefficient", "Drag force"]), "{st}");
     // every variant's goals come from its own stored run
     let runs: Vec<u64> = st["outcomes"].as_array().unwrap().iter().map(|o| o["run"].as_u64().expect("stored run")).collect();
     assert_eq!(runs.len(), 2);

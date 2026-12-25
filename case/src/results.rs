@@ -33,6 +33,9 @@
 //!   `step,time [s]`, a column per equation as the solver scales it, then the same columns over
 //!   their largest of the run's first 5 measurements (`<equation> (first 5)`) and not normalised
 //!   (`<equation> (off)`). Read with [`read_residuals`].
+//! - `checks.json`: what the checks go by of a run that has ended (how far its residuals fell, how
+//!   much its reports still move, its y+), written by the session that ran it, so that a case
+//!   opened again is judged by its run and not as one that has not run.
 //!
 //! A run that is still going (or that crashed) has `finished_ms: null` and `state: "running"`.
 //!

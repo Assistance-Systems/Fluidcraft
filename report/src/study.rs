@@ -157,9 +157,13 @@ impl Variant {
         params.iter().zip(&self.values).map(|(p, v)| (p.key.clone(), j(v))).collect()
     }
 
-    /// What the variant is: "Inlet speed 12 m/s, Fidelity Draft".
+    /// What the variant is: "Inlet speed 12 m/s, Fidelity Draft", "Wind from the south".
     pub fn words(&self, params: &[Parameter]) -> String {
         let one = |(p, v): (&Parameter, &Setting)| {
+            // a wind has a name people know
+            if let Some(from) = v.number().filter(|_| p.key == "wind_from") {
+                return format!("{} {}", p.label(), fluidcraft_case::wind::bearing(from));
+            }
             let unit = match p.unit.as_str() {
                 _ if v.number().is_none() => String::new(),
                 // (a degree sign stands by its number)
@@ -372,13 +376,14 @@ pub fn chart(params: &[Parameter], variants: &[Variant], outcomes: &[Outcome], g
         return None;
     }
     let with_unit = |name: &str, unit: &str| if unit.is_empty() { name.to_string() } else { format!("{name} [{unit}]") };
-    let mut style = fluidcraft_case::plotstyle::PlotStyle::default();
-    style.series = curves.iter().map(|c| (c.0.clone(), fluidcraft_case::plotstyle::SeriesStyle { markers: true, ..Default::default() })).collect();
+    let series = curves.iter().map(|c| (c.0.clone(), fluidcraft_case::plotstyle::SeriesStyle { markers: true, ..Default::default() })).collect();
+    let style = fluidcraft_case::plotstyle::PlotStyle { series, ..Default::default() };
     Some(Plot {
         title: goal.to_string(),
         x_label: with_unit(p.label(), &p.unit),
         y_label: with_unit(goal, unit),
         series: curves.into_iter().map(|(name, at)| Series { name, x: at.iter().map(|p| p.0).collect(), y: at.iter().map(|p| p.1).collect(), unit: unit.to_string() }).collect(),
+        history: false,
         style,
     })
 }
@@ -387,6 +392,9 @@ pub fn chart(params: &[Parameter], variants: &[Variant], outcomes: &[Outcome], g
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StudyReport {
     pub title: String,
+    /// What it is a study of, told under the title: the case, and how fine its runs are
+    /// ("heatsink, Draft").
+    pub of: String,
     pub lang: Lang,
     pub parameters: Vec<Parameter>,
     pub design: Design,
@@ -415,8 +423,9 @@ pub fn render(s: &StudyReport) -> String {
     let vu = |v: f64, g: &str| if unit(g).is_empty() { num(v) } else { format!("{} {}", num(v), unit(g)) };
     let words = |id: &str| s.variants.iter().find(|v| v.id == id).map(|v| v.words(&s.parameters)).unwrap_or_default();
     let mut o = html::head(&s.title, lang);
+    let of = if s.of.is_empty() { String::new() } else { format!(" {} {}", t(lang, "study_of"), esc(&s.of)) };
     o += &format!(
-        "<h1>{}</h1><p class=\"muted small\">{} · {} {} · {}</p>",
+        "<h1>{}</h1><p class=\"muted small\">{}{of} · {} {} · {}</p>",
         esc(&s.title),
         t(lang, "study"),
         html::software_attribution(&s.stamp.software),
@@ -572,8 +581,9 @@ mod tests {
         let params = vec![p("speed", vec![10.0, 20.0])];
         let variants = design(&params, Design::Full).unwrap();
         let outcomes = vec![Outcome { run: Some(4), still_changing: vec!["Cd".into()], ..found("V01", 0.3) }, found("V02", 0.28)];
-        let study = StudyReport { title: "Speed sweep".into(), parameters: params, variants, outcomes, ..Default::default() };
+        let study = StudyReport { title: "Speed sweep".into(), of: "wing, Draft".into(), parameters: params, variants, outcomes, ..Default::default() };
         let h = render(&study);
+        assert!(h.contains("Parameter study of wing, Draft ·"), "{h}");
         assert!(h.contains("<svg") && h.contains("V01") && h.contains("Lowest") && h.contains("in V02: speed 20"), "{h}");
         // one that has not settled is marked, and the run is named
         assert!(h.contains("0.3000*") && h.contains("run 4"), "{h}");
@@ -591,12 +601,18 @@ mod tests {
         let params = vec![fidelity, speed];
         let variants = design(&params, Design::Full).unwrap();
         assert_eq!(variants[0].words(&params), "Fidelity Draft, Speed 20 m/s");
+        let wind = [Parameter { label: "Wind from".into(), unit: "°".into(), ..p("wind_from", vec![225.0, 210.0]) }];
+        let from: Vec<String> = design(&wind, Design::Full).unwrap().iter().map(|v| v.words(&wind)).collect();
+        assert_eq!(from, ["Wind from the south-west", "Wind from 210°"]);
         assert_eq!(axes(&params, &variants), [1]);
         let outcomes: Vec<Outcome> = [("V01", 0.3), ("V02", 0.31), ("V03", 0.28), ("V04", 0.29)].iter().map(|x| found(x.0, x.1)).collect();
         let c = chart(&params, &variants, &outcomes, "Cd", "", 1).unwrap();
         assert_eq!(c.x_label, "Speed [m/s]");
         let curves: Vec<(&str, &[f64], &[f64])> = c.series.iter().map(|s| (s.name.as_str(), &s.x[..], &s.y[..])).collect();
         assert_eq!(curves, [("Fidelity Draft", &[10.0, 20.0][..], &[0.31, 0.3][..]), ("Fidelity Standard", &[10.0, 20.0][..], &[0.29, 0.28][..])]);
+        // every value is in view, that of the first speed too
+        let y = crate::plot::ranges(&c).first.unwrap();
+        assert!(y.0 < 0.28 && y.1 > 0.31, "{y:?}");
         // a file is called by its name, and a number is as it was given
         assert_eq!(Setting::from("/parts/wing b.stl").words(), "wing b.stl");
         assert_eq!([10.0, 12.5, -0.0015, 0.1 + 0.2, 0.0, 1.5e-5, 2.5e8].map(|x| Setting::from(x).words()), ["10", "12.5", "-0.0015", "0.3", "0", "1.5e-5", "2.5e8"]);

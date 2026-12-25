@@ -43,6 +43,7 @@ pub mod process;
 pub mod reference;
 pub mod reports;
 pub mod sim;
+pub mod site;
 pub mod solidcraft;
 pub mod solver;
 pub mod stl;

@@ -271,7 +271,7 @@ pub(crate) fn steady_length(case: &Case) -> Option<String> {
     let on = || case.stopping.iter().filter(|c| c.enabled && c.logic == Logic::Or);
     let settles = on().find_map(|c| match &c.kind {
         StopKind::Asymptotic { report, window, tolerance, relative: true, basis: Basis::Iterations, .. } if headline == Some(report) => {
-            Some(format!("stops when \"{report}\" stays within {} % over {window} iterations", (tolerance * 1e6).round() / 1e4))
+            Some(format!("stops when \"{report}\" stays within {} %{} over {window} iterations", (tolerance * 1e6).round() / 1e4, case.share_of(report)))
         }
         _ => None,
     });

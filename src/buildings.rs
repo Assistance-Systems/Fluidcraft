@@ -122,6 +122,19 @@ pub struct Built {
     pub report: Report,
 }
 
+/// How far to turn a drawing with x to the east and y to the north about the vertical axis, degrees
+/// counter-clockwise seen from above (−180 < turn ≤ 180), so that the wind from the bearing
+/// `wind_from` (degrees clockwise from north) runs along +X.
+pub fn turn_into_wind(wind_from: f64) -> f64 {
+    // a wind from the west, 270°, runs along +X as the drawing is
+    let t = (wind_from - 270.0).rem_euclid(360.0);
+    if t > 180.0 {
+        t - 360.0
+    } else {
+        t
+    }
+}
+
 /// The buildings of the map file `file`.
 pub fn read(file: &Path, o: &Options) -> Result<Built, String> {
     let shown = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
@@ -232,18 +245,7 @@ pub fn build(text: &str, o: &Options) -> Result<Built, String> {
         });
     }
 
-    // the wind from bearing β goes towards (−sin β, −cos β): that direction is turned onto +X
-    let turn = o.wind_from.map_or(0.0, |b| {
-        let (s, c) = b.to_radians().sin_cos();
-        let mut t = -(-c).atan2(-s).to_degrees();
-        while t <= -180.0 {
-            t += 360.0;
-        }
-        while t > 180.0 {
-            t -= 360.0;
-        }
-        t
-    });
+    let turn = o.wind_from.map_or(0.0, turn_into_wind);
     let (s, c) = turn.to_radians().sin_cos();
     let turned = |p: P| [c * p[0] - s * p[1], s * p[0] + c * p[1]];
     report.turned_deg = turn;

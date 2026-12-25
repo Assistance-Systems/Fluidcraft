@@ -19,8 +19,8 @@ a road that moves with the wind (step 4). Everything else is an ordinary wind-tu
 
 1. **File > New case** (Ctrl+N; Studio asks first if you have unsaved changes). Pick **Wind
    tunnel**. Next to **Part** press **Browse…** and choose `car.stl`. Leave **Units** on *guess
-   from the part's size* and read the **Size** under it: "4.2 × 1.7 × 1.4 m, taken to be in mm" is a
-   car. If it comes out 4 500 m long, pick **mm** yourself. Set **Velocity** to 30 m/s, leave the
+   from the part's size* and read the **Size** under it: "4.2 × 1.7 × 1.4 m, if the file is in mm" is
+   a car. If it comes out 4 500 m long, pick **mm** yourself. Set **Velocity** to 30 m/s, leave the
    fluid on **Air**, tick **Ground at the part's lowest point** (the car stands on the road) and
    press **Create**.
 2. The unit can be changed later too: select **Geometry > Parts > Part** in the tree, whose panel
@@ -98,8 +98,8 @@ each surface, and offers a button **Use the finite-volume solver**.
 ## 5. The mesh
 
 **Fidelity**, in the box above the tree and on the **Solve** tab, decides how fine the mesh is and
-when the run stops. A new case has **Draft**: some 40 000 cells for a simple car, and a rough answer
-in a minute or a few. **Standard** gave about 200 000 cells for the test car, and **Final** has about
+when the run stops. A new case has **Draft**: some 35 000 cells for a simple car, and a rough answer
+in a minute or a few. **Standard** gave about 180 000 cells for the test car, and **Final** has about
 four times as many. The list says what each one costs on your computer. Stay on Draft until the
 set-up is right.
 
@@ -127,7 +127,7 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
    **Surfaces** of each force report and press **Add**, which takes every surface of the part and
    nothing else.)
 2. Do the same on **Drag coefficient**. Its panel shows the reference area it divides by: the car's
-   frontal area along X (1.97 m² for the test car). The coefficient is the force divided by
+   frontal area along X (1.96 m² for the test car). The coefficient is the force divided by
    ½ρU² times that area.
 3. The **Force monitor** plot under **Plots** has **Show each surface**: one line for each surface.
 

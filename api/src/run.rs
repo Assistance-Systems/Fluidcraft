@@ -238,7 +238,7 @@ impl Rec {
         let r = self.w.sample(x.step as u64, x.time, &row);
         written(&mut self.w, "samples.csv", r, sink);
         // the system reports, and what was made since the run started
-        crate::surface_reports::write_values(&mut self.w, reports, &self.started, x, sink);
+        crate::surface_reports::write_values(&mut self.w, reports, &self.started, None, x, sink);
         // one snapshot of the fields for a saved state and the pictures due at this step
         let save_now = self.saves.due(x.step as u64, x.time);
         let draw_now = self.pictures.as_ref().is_some_and(|p| p.due(x.step as u64, x.time));
@@ -1232,7 +1232,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                             let changed = r != reports;
                             (stopping, reports) = (applicable(&s, RunKind::Lattice), r);
                             if let Some(r) = rec.as_mut().filter(|_| changed) {
-                                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples, sink);
+                                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, None, &samples, sink);
                             }
                             pump.set_reports(&reports);
                             case.set_probes(fluidcraft::case::probe_specs(&reports));
@@ -1332,7 +1332,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             let changed = re != reports;
             (stopping, reports, scenes, pump.read) = (applicable(&st, RunKind::Lattice), re, sc, no);
             if let Some(r) = rec.as_mut().filter(|_| changed) {
-                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples, sink);
+                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, None, &samples, sink);
             }
             pump.set_reports(&reports);
             case.set_probes(fluidcraft::case::probe_specs(&reports));

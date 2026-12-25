@@ -48,6 +48,25 @@ pub fn in_unit(si: f64, unit: &str) -> f64 {
     units::from_si(si, unit).unwrap_or(si)
 }
 
+/// A value in the SI unit `unit` to be read, in the preferred unit of its kind: "40 mm", "0.5 m²".
+pub fn told(si: f64, unit: &str) -> String {
+    let unit = units::shown_in(unit);
+    format!("{} {unit}", show_in(si, unit))
+}
+
+/// The sides of a box, m, to be read in the preferred unit of length: "40 × 40 × 20 mm".
+pub fn sides(m: [f64; 3]) -> String {
+    let unit = units::shown_in("m");
+    format!("{} {unit}", m.map(|v| show_in(v, unit)).join(" × "))
+}
+
+/// A point, m, to be read in the preferred unit of length: "X 40, Y 0, Z 20 mm".
+pub fn point(m: [f64; 3]) -> String {
+    let unit = units::shown_in("m");
+    let [x, y, z] = m.map(|v| show_in(v, unit));
+    format!("X {x}, Y {y}, Z {z} {unit}")
+}
+
 /// A number to six significant digits, without trailing zeros.
 pub fn sig6(v: f64) -> String {
     if v == 0.0 {
@@ -80,6 +99,13 @@ pub fn kind_of(unit: &str, dim: Dim) -> Dim {
         return dim;
     }
     parse_unit(unit).map(|u| u.1).unwrap_or(Dim::NONE)
+}
+
+/// The unit a number of kind `dim` given in `unit` is shown in: the one preferred for its kind
+/// (Settings > Units), else its own. A row that writes the unit itself, once for several fields,
+/// writes this one.
+pub fn shown_unit(unit: &str, dim: Dim) -> &str {
+    units::preferred_for(kind_of(unit, dim)).unwrap_or(unit)
 }
 
 /// "= 16.67 m/s": an SI value in `unit`, for a preview.
@@ -338,7 +364,7 @@ fn field_menu(
                     }
                 }
                 ui.separator();
-                if ui.button("Units…").on_hover_text("Tools > Units: a unit for every kind of quantity").clicked() {
+                if ui.button("Units…").on_hover_text("Settings > Units: a unit for every kind of quantity").clicked() {
                     ui.data_mut(|d| d.insert_temp(crate::unitswindow::asked_id(), ("window".to_string(), "open".to_string())));
                     ui.close();
                 }
@@ -389,9 +415,7 @@ impl<'a> Num<'a> {
     /// The field `id` showing SI value `si` (None: empty, with the hint) in `unit`, holding
     /// values of kind `dim` (a plain number: the unit's own kind, see [`kind_of`]).
     pub fn new(id: egui::Id, si: Option<f64>, unit: &'a str, dim: Dim) -> Num<'a> {
-        let dim = kind_of(unit, dim);
-        // the unit the person prefers for this kind of quantity (Tools > Units), else the field's own
-        let unit = units::preferred_for(dim).unwrap_or(unit);
+        let (unit, dim) = (shown_unit(unit, dim), kind_of(unit, dim));
         Num {
             id,
             si,

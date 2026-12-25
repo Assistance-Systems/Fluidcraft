@@ -6,7 +6,9 @@
 //! FluidCraft's default, "default" when untouched, and "auto" with the rule and its inputs when
 //! FluidCraft computed it (grid, cell size, time step, Reynolds number, LES switch).
 
+use crate::changes::shown;
 use crate::report_table::{Row, Trend};
+use crate::surface_reports::{Lacking, Recorder, Slot};
 use fluidcraft::case::{Case, Logic, RefArea, ReportContext, ReportKind, RunKind, SolverMethod, XAxis};
 use fluidcraft::preflight::{level_of, Level};
 use fluidcraft::reports::Window;
@@ -64,6 +66,11 @@ pub struct StoredRun {
     /// The residuals the run measured (`residuals.csv`), read in the normalisation of the
     /// stored case's residual plot; none for a run from before 0.10, which kept none.
     pub residuals: Vec<crate::run::ResidualRow>,
+    /// What its values of the reports on derived parts and of field functions are of.
+    recorder: Recorder,
+    /// How often its values have become others since it was read ([`StoredRun::follow`],
+    /// [`StoredRun::give`]).
+    pub given: usize,
 }
 
 impl StoredRun {
@@ -119,7 +126,7 @@ impl StoredRun {
             s.courant = [get(r, cmax), get(r, cmean)];
         }
         // surface statistics and pressure drops: reports.csv, a column per report
-        crate::surface_reports::read_into(dir, &mut samples)?;
+        let taken = crate::surface_reports::read_into(dir, &case, &mut samples)?;
         // the reference values the run kept; runs from before 0.10 kept none, and their
         // reference area is recovered from Fx/Cd = ½ ρ U² A
         let ctx = match &manifest.reference {
@@ -138,7 +145,42 @@ impl StoredRun {
         };
         let read = case.residual_normalisation();
         let residuals = fluidcraft_case::results::read_residuals(dir).map(|v| v.iter().map(|l| crate::run::ResidualRow::of_line(l, read)).collect()).unwrap_or_default();
-        Ok(StoredRun { dir: dir.to_path_buf(), manifest, case, samples, ctx, panels: None, residuals })
+        let recorder = Recorder::stored(&case, taken);
+        Ok(StoredRun { dir: dir.to_path_buf(), manifest, case, samples, ctx, panels: None, residuals, recorder, given: 0 })
+    }
+
+    /// Read its values as the reports of `case` ask for them, the case it is a run of as that is
+    /// now: those of a derived part from before it was moved, or of a field function from before it
+    /// was changed, are put aside, and are back when it is put back.
+    pub fn follow(&mut self, case: &Case) {
+        self.given += usize::from(self.recorder.take(case, &case.reports_with_parameters(), &mut self.samples));
+    }
+
+    /// What the reports of `case` ask for that the run has no value of at its end, where the fields it
+    /// saved then can give it, and the file of those.
+    pub fn lacking(&self, case: &Case) -> Option<(Lacking, std::path::PathBuf)> {
+        let last = self.samples.last()?;
+        let saved = self.manifest.post_file(None).filter(|p| p.step >= last.step as u64)?;
+        Some((self.recorder.lacking(&case.reports_with_parameters(), last)?, self.dir.join(&saved.file)))
+    }
+
+    /// Give its last sample the values that were lacking.
+    pub fn give(&mut self, values: Vec<(Slot, f64)>) {
+        if let Some(last) = self.samples.last_mut() {
+            values.into_iter().for_each(|(slot, v)| slot.put(last, v));
+            self.given += 1;
+        }
+    }
+
+    /// It as the reports of `case` read it ([`StoredRun::follow`]), with what was lacking.
+    pub fn read_by(mut self, case: &Case) -> StoredRun {
+        self.follow(case);
+        if let Some((lacking, file)) = self.lacking(case) {
+            if let Ok(saved) = crate::fields::read_post(&file) {
+                self.give(lacking.from(&saved));
+            }
+        }
+        self
     }
 
     /// With the hull panel pressures (`panels.csv`) read, for the report's panel section; studies,
@@ -222,12 +264,19 @@ fn src_of<T: PartialEq>(v: T, default: T) -> Source {
     }
 }
 
+/// A number in `unit`, in the unit preferred for its kind: "36.00 km/h".
+fn preferred(v: f64, unit: &str) -> String {
+    let (v, unit) = shown(v, unit);
+    format!("{} {unit}", num(v))
+}
+
 /// The settings the run used, with their sources.
 pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setting> {
     let d = TunnelOpts::default();
     let o = case.tunnel_opts();
     let (phys, mesh, solver, run) = if nb { ("Fysikk", "Mesh", "Løser", "Kjøring") } else { ("Physics", "Mesh", "Solver", "Run") };
-    let mut v = vec![Setting::new(phys, if nb { "Innløpshastighet" } else { "Inlet speed" }, num(o.speed), "m/s", src_of(o.speed, d.speed))];
+    let (speed, speed_unit) = shown(o.speed, "m/s");
+    let mut v = vec![Setting::new(phys, if nb { "Innløpshastighet" } else { "Inlet speed" }, num(speed), speed_unit, src_of(o.speed, d.speed))];
     // the fluid is the setup's material: the library's as it is (the default), else yours
     match case.tunnel_material() {
         Some(m) => {
@@ -428,14 +477,14 @@ fn kind_definition(k: &ReportKind, section: bool, nb: bool) -> String {
         RefArea::Auto if section => if nb { "A = korde × tykkelse" } else { "A = chord × thickness" }.to_string(),
         RefArea::Auto if nb => "A = frontareal langs X".to_string(),
         RefArea::Auto => "A = frontal area along X".to_string(),
-        RefArea::Value(a) => format!("A = {} m²", num(*a)),
+        RefArea::Value(a) => format!("A = {}", preferred(*a, "m²")),
         RefArea::Report { report } if nb => format!("A = rapporten «{report}»"),
         RefArea::Report { report } => format!("A = report \"{report}\""),
     };
     let flow = |speed: &Option<f64>, density: &Option<f64>| {
         let mut s = String::new();
         if let Some(u) = speed {
-            s += &format!(", U = {} m/s", num(*u));
+            s += &format!(", U = {}", preferred(*u, "m/s"));
         }
         if let Some(r) = density {
             s += &format!(", ρ = {} kg/m³", num(*r));
@@ -584,7 +633,7 @@ pub fn build(i: Inputs) -> Report {
         None => format!("ν = {} m²/s, ρ = {} kg/m³", num(o.nu), num(o.rho)),
     };
     summary.push(("Fluid".into(), fluid));
-    summary.push((if nb { "Innløpshastighet" } else { "Inlet speed" }.into(), format!("{} m/s", num(o.speed))));
+    summary.push((if nb { "Innløpshastighet" } else { "Inlet speed" }.into(), preferred(o.speed, "m/s")));
     summary.push((if nb { "Løser" } else { "Solver" }.into(), c.solver.method.describe()));
     if let Some(m) = c.active_mesh() {
         let kind = m.kind.describe();
@@ -633,12 +682,15 @@ pub fn build(i: Inputs) -> Report {
                     place = lead.iter().position(|f| f.report == rep.name).unwrap_or(lead.len());
                 }
                 // in the report's display unit
-                let f = rep.shown_factor();
-                let y: Vec<f64> = series.at(i).iter().map(|v| v / f).collect();
-                let (light, standing) = standing(rep, row, going, kind, nb);
+                let shown = fluidcraft::case::shown_as(&reports, rep);
+                let y: Vec<f64> = series.at(i).iter().map(|v| shown.of(*v)).collect();
+                let (light, mut standing) = standing(rep, row, going, kind, nb);
+                if let Some(over) = lead.first().filter(|f| f.report == rep.name).and_then(|_| crate::report_table::over(c, row)) {
+                    standing.sentence = format!("{} {}.", standing.sentence, over.in_words(nb));
+                }
                 let stats = GoalStats { latest: row.latest, mean: row.mean, min: row.min, max: row.max, light, ..GoalStats::of(&at, &y, ConvergenceRule::default()) };
                 let definition = if detail { String::new() } else { definition(rep, ctx.section, nb) };
-                found.push((place, Goal { name: rep.name.clone(), unit: rep.shown_unit(), definition, stats, transient: false, detail, standing: Some(standing) }));
+                found.push((place, Goal { name: rep.name.clone(), unit: shown.unit, definition, stats, transient: false, detail, standing: Some(standing) }));
             }
             found.sort_by_key(|(place, _)| *place);
             goals = found.into_iter().map(|(_, g)| g).collect();
@@ -727,7 +779,7 @@ pub fn build(i: Inputs) -> Report {
 /// A value and where it stands at the end of the run, with its light, as Studio's answer and its
 /// report table give them ([`crate::report_table`]); `going`: the run is not there yet.
 fn standing(rep: &fluidcraft::case::Report, r: &Row, going: bool, kind: RunKind, nb: bool) -> (Light, Standing) {
-    use crate::report_table::{at_a_glance, constant, in_words, moves_by, trend_words, GEOMETRY};
+    use crate::report_table::{about_zero, at_a_glance, constant, in_words, moves_by, trend_words, GEOMETRY};
     let say = |light, short: &str, sentence: &str| (light, Standing { value: at_a_glance(r).unwrap_or_else(|| "–".into()), short: short.into(), sentence: sentence.into() });
     let words = |en: &'static str, no: &'static str| if nb { no } else { en };
     if r.source == GEOMETRY {
@@ -744,6 +796,7 @@ fn standing(rep: &fluidcraft::case::Report, r: &Row, going: bool, kind: RunKind,
     }
     let light = match r.trend {
         Some(Trend::Settled) => Light::Green,
+        Some(_) if about_zero(r).is_some() => Light::Green,
         // a run in time may swing as long as its mean stays: the mean is its value
         Some(Trend::Swings) if kind != RunKind::Steady => Light::Green,
         Some(Trend::Changing) if r.moves.is_none_or(|m| m > ConvergenceRule::default().yellow) => Light::Red,
@@ -766,6 +819,9 @@ fn standing(rep: &fluidcraft::case::Report, r: &Row, going: bool, kind: RunKind,
     let by = moves_by(r).unwrap_or_default().replace("less than", "mindre enn").replace('.', ",");
     match r.trend {
         Some(Trend::Settled) => say(light, "har satt seg", &format!("Har satt seg: den flyttet seg {by} over den siste femdelen av kjøringen.")),
+        _ if about_zero(r).is_some() => {
+            say(light, "omtrent null", &format!("Omtrent null: over den siste femdelen av kjøringen flyttet den seg {by} av «{}».", about_zero(r).unwrap_or_default()))
+        }
         Some(Trend::Swings) => say(light, &format!("svinger med {by}"), &format!("Svinger med {by} og setter seg ikke på én verdi: dette er middelverdien.")),
         _ => say(light, "endrer seg fortsatt", &format!("Har ikke satt seg: den flyttet seg fortsatt {by} over den siste femdelen av kjøringen.")),
     }
@@ -854,7 +910,12 @@ fn trust(c: &Case, run: &RunInfo, results: &[&Goal], studied: Studied, nb: bool)
     let why = rough.unwrap_or_else(|| {
         let steady = c.solver.method.run_kind() == RunKind::Steady;
         let (en, no) = match studied {
-            Studied::Yes => return words("every value has settled, and runs on three meshes give the numerical uncertainty", "alle verdier har satt seg, og kjøringer på tre mesh gir den numeriske usikkerheten"),
+            Studied::Yes => {
+                return words(
+                    "every value has settled, and runs on three meshes give the numerical uncertainty",
+                    "alle verdier har satt seg, og kjøringer på tre mesh gir den numeriske usikkerheten",
+                )
+            }
             Studied::Open => ("three meshes leave the values too uncertain", "tre mesh lar verdiene være for usikre"),
             Studied::Roughly => ("only two meshes tell how far the values hang on them", "bare to mesh sier hvor mye verdiene avhenger av dem"),
             Studied::No if steady => ("no mesh study has been done", "det er ikke gjort noen meshstudie"),
@@ -865,11 +926,12 @@ fn trust(c: &Case, run: &RunInfo, results: &[&Goal], studied: Studied, nb: bool)
     });
     let lang = if nb { Lang::Nb } else { Lang::En };
     let approval = match studied {
-        Studied::Yes => words(
-            "The numerical uncertainty is below. It says nothing of errors in the models.",
-            "Den numeriske usikkerheten står under. Den sier ikke noe om feil i modellene.",
-        ),
-        Studied::Open => words("The numerical uncertainty below is too large: not a basis for approval.", "Den numeriske usikkerheten under er for stor: ikke grunnlag for godkjenning."),
+        Studied::Yes => {
+            words("The numerical uncertainty is below. It says nothing of errors in the models.", "Den numeriske usikkerheten står under. Den sier ikke noe om feil i modellene.")
+        }
+        Studied::Open => {
+            words("The numerical uncertainty below is too large: not a basis for approval.", "Den numeriske usikkerheten under er for stor: ikke grunnlag for godkjenning.")
+        }
         Studied::Roughly => words(
             "The numerical uncertainty below is a first idea, from two meshes: not a basis for approval.",
             "Den numeriske usikkerheten under er et første anslag, fra to mesh: ikke grunnlag for godkjenning.",
@@ -1630,6 +1692,23 @@ mod page_tests {
     }
 
     #[test]
+    fn a_hot_part_is_told_over_the_flow_in_both_languages() {
+        let mut c = steady(Level::Standard);
+        c.setup.physics.0[0].energy = Some(serde_json::from_value(serde_json::json!({"initial_temperature": 293.15})).unwrap());
+        let chip = serde_json::json!({"name": "Chip", "shape": {"type": "part", "part": "Part"}, "material": "Copper", "heat_source": {"type": "total", "value": 5.0}});
+        c.setup.solids.add(serde_json::from_value(chip).unwrap());
+        c.reports.add(CaseReport::highest_temperature("Chip"));
+        let key = c.reports.by_name("Highest temperature of Chip").and_then(CaseReport::solver_key).unwrap();
+        let samples: Vec<Sample> = iterations(300, three).into_iter().map(|s| Sample { surface_stats: vec![(key, 325.0)], ..s }).collect();
+        for (lang, says) in [(Lang::En, " 31.85 K over the flow that comes in (6.370 K/W)."), (Lang::Nb, " 31,85 K over strømmen som kommer inn (6,370 K/W).")] {
+            let (r, html) = page(&c, Some(run("finished", &samples)), lang);
+            let first = &r.goals[0];
+            let said = &first.standing.as_ref().unwrap().sentence;
+            assert!(first.name == "Highest temperature of Chip" && said.ends_with(says) && html.contains(says.trim()), "{}: {said}", first.name);
+        }
+    }
+
+    #[test]
     fn a_steady_run_counts_iterations_and_says_what_studio_says_of_its_values() {
         let c = steady(Level::Standard);
         let samples = iterations(300, three);
@@ -1743,6 +1822,8 @@ mod page_tests {
             ctx: run("finished", &samples).ctx,
             panels: None,
             residuals: vec![],
+            recorder: Recorder::stored(&c, Default::default()),
+            given: 0,
         };
         let means = stored.goal_means();
         assert_eq!(means.keys().map(String::as_str).collect::<Vec<_>>(), {
@@ -1811,7 +1892,13 @@ mod page_tests {
         };
         let r = on(&[12.0, 11.6, 11.5]);
         assert_eq!(r.fidelity, Fidelity::Verified);
-        assert_eq!(r.notices, ["Verified: every value has settled, and runs on three meshes give the numerical uncertainty.", "The numerical uncertainty is below. It says nothing of errors in the models."]);
+        assert_eq!(
+            r.notices,
+            [
+                "Verified: every value has settled, and runs on three meshes give the numerical uncertainty.",
+                "The numerical uncertainty is below. It says nothing of errors in the models."
+            ]
+        );
         let r = on(&[12.0, 11.6]);
         assert_eq!(r.fidelity, Fidelity::Draft);
         assert!(r.notices[0].ends_with("but only two meshes tell how far the values hang on them.") && r.notices[1].contains("a first idea"), "{:?}", r.notices);

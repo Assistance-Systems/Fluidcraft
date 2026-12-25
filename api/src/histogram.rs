@@ -22,7 +22,7 @@ pub fn source(s: &Session, h: &Histogram) -> Result<Arc<FieldSet>, String> {
             let n = own.or_else(|| s.newest_run().map(|r| r.0)).ok_or("the histogram's step is a saved step of a run: run the case first (with Save fields every …)")?;
             s.load_fields(n, Some(step))
         }
-        (None, None) => s.fields().or_else(|e| s.runs_of_case().iter().rev().find_map(|(n, _)| s.load_fields(*n, None).ok()).ok_or(e)),
+        (None, None) => s.fields().or_else(|e| s.runs_newest_first().iter().find_map(|(n, _)| s.load_fields(*n, None).ok()).ok_or(e)),
     }
 }
 
@@ -65,7 +65,7 @@ pub fn plot(case: &Case, m: &Monitor, set: &FieldSet) -> Result<(Plot, Bins, Vec
     let name = if h.cumulative { format!("Cumulative {}", h.weighting.label().to_lowercase()) } else { h.weighting.label().to_string() };
     let x_label = if unit.is_empty() { h.field.label() } else { format!("{} [{unit}]", h.field.label()) };
     let series = vec![Series { name, x, y, unit: h.weighting.unit().into() }];
-    Ok((Plot { title: m.name.clone(), x_label, y_label, series, style: m.style.clone() }, b, notes))
+    Ok((Plot { title: m.name.clone(), x_label, y_label, series, history: false, style: m.style.clone() }, b, notes))
 }
 
 /// What a histogram can be taken on, with a word for each: the regions (their cells), derived

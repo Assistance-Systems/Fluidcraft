@@ -42,7 +42,7 @@ pub fn change(before: &Case, after: &Case) -> String {
 
 /// Bookkeeping fields of the case file that follow other settings: not what a person changed.
 fn hidden(path: &str) -> bool {
-    path.starts_with("template_inputs") || path.starts_with("inlet_synced") || path == "fluidcraft_case"
+    path.starts_with("template_inputs") || path.starts_with("inlet_synced") || path.starts_with("answer_synced") || path == "fluidcraft_case"
 }
 
 // ------------------------------------------------------------------------------- commands
@@ -453,6 +453,11 @@ pub(crate) fn upper_first(t: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// A new value that the case has in `unit`, in the unit the person prefers for its kind: "30 m/s", "108 km/h".
+fn in_unit(v: &Value, unit: &str) -> String {
+    v.as_f64().map_or_else(|| value_text(v), |v| crate::changes::with_unit(v, unit))
+}
+
 /// `case.set`: each field it was given, "set inlet speed to 30 m/s, density to 998 kg/m³".
 fn case_set(p: &Value) -> Option<String> {
     let o = p.as_object()?;
@@ -460,9 +465,10 @@ fn case_set(p: &Value) -> Option<String> {
     for (k, v) in o {
         let n = || v.as_f64().map(num).unwrap_or_else(|| value_text(v));
         parts.push(match k.as_str() {
-            "speed" => format!("inlet speed to {} m/s", n()),
-            "nu" => format!("kinematic viscosity to {} m²/s", n()),
-            "rho" => format!("density to {} kg/m³", n()),
+            "speed" => format!("inlet speed to {}", in_unit(v, "m/s")),
+            "wind_from" => format!("the wind to come from {}", v.as_f64().map_or_else(n, crate::site::bearing)),
+            "nu" => format!("kinematic viscosity to {}", in_unit(v, "m²/s")),
+            "rho" => format!("density to {}", in_unit(v, "kg/m³")),
             "unit" => format!("the part's unit to {}", value_text(v)),
             "scale" => format!("the part's scale to {}", n()),
             "fluid" => format!("the fluid to {}", value_text(v)),
@@ -627,11 +633,11 @@ fn describe(c: &Change) -> String {
         "removed" if field.is_empty() => format!("delete {owner}"),
         _ => {
             let words = if field.is_empty() { String::new() } else { field_words(&field.replace('/', ".")) };
-            let unit = match (parts.first().copied(), field.as_str()) {
-                (Some("tunnel"), "speed") => " m/s",
-                (Some("tunnel"), "nu") => " m²/s",
-                (Some("tunnel"), "rho") => " kg/m³",
-                _ => "",
+            let new = |v: &Value| match (parts.first().copied(), field.as_str()) {
+                (Some("tunnel"), "speed") => in_unit(v, "m/s"),
+                (Some("tunnel"), "nu") => in_unit(v, "m²/s"),
+                (Some("tunnel"), "rho") => in_unit(v, "kg/m³"),
+                _ => value_text(v),
             };
             let words = match (parts.first().copied(), field.as_str()) {
                 (Some("tunnel"), "speed") => "inlet speed".to_string(),
@@ -641,9 +647,9 @@ fn describe(c: &Change) -> String {
                 (Some(Value::Bool(on)), false) if field == "enabled" => format!("switch {owner} {}", if *on { "on" } else { "off" }),
                 (Some(v), false) if !matches!(v, Value::Object(_)) && value_text(v) != "a new value" => {
                     if owner == "the wind tunnel" {
-                        format!("set {words} to {}{unit}", value_text(v))
+                        format!("set {words} to {}", new(v))
                     } else {
-                        format!("set {words} of {owner} to {}{unit}", value_text(v))
+                        format!("set {words} of {owner} to {}", new(v))
                     }
                 }
                 (_, false) => format!("change {words} of {owner}"),
@@ -730,6 +736,12 @@ mod tests {
         let mut b = a.clone();
         b.tunnel.speed = 30.0;
         assert_eq!(change(&a, &b), "set inlet speed to 30 m/s");
+        // in the unit the person prefers
+        let metric = fluidcraft_case::units::Preferred::preset("SI (mm, km/h, °C, kN)").unwrap();
+        fluidcraft_case::units::preferring(metric, || {
+            assert_eq!(change(&a, &b), "set inlet speed to 108 km/h");
+            assert_eq!(label("case.set", json!({"speed": 30.0, "rho": 998.0})), "set density to 998 kg/m³, inlet speed to 108 km/h");
+        });
         let mut c = a.clone();
         let name = c.stopping.get(0).unwrap().name.clone();
         c.stopping.0[0].enabled = false;

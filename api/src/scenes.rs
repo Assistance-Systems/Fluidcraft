@@ -352,13 +352,13 @@ pub fn report_values(reports: &fluidcraft::case::ObjectList<fluidcraft::case::Re
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            let size = r.shown_factor();
+            let shown = fluidcraft::case::shown_as(reports, r);
             let v = match (ctx, &series) {
-                (Some(c), _) if !r.needs_run() => r.value(&crate::report_table::EMPTY, c) / size,
-                (Some(_), Some(series)) => nearest.map_or(f64::NAN, |k| series.at(i)[k] / size),
+                (Some(c), _) if !r.needs_run() => shown.of(r.value(&crate::report_table::EMPTY, c)),
+                (Some(_), Some(series)) => nearest.map_or(f64::NAN, |k| shown.of(series.at(i)[k])),
                 _ => f64::NAN,
             };
-            (r.name.clone(), v, r.shown_unit())
+            (r.name.clone(), v, shown.unit)
         })
         .collect()
 }
@@ -604,6 +604,25 @@ pub fn shown_surfaces(case: &Case, items: &[String]) -> Result<(Vec<String>, Vec
     Ok((out, names))
 }
 
+/// A solution has surfaces, by their own names ("House/walls"). Where a displayer of `scene` names a
+/// boundary or a part, as the tree does, put its surfaces ([`shown_surfaces`]); any other name stays.
+pub fn name_surfaces(case: &Case, scene: &mut Scene) {
+    let SceneKind::Field(f) = &mut scene.kind else { return };
+    let own: Vec<String> = case.report_surfaces().into_iter().chain(derived_parts(case).into_iter().map(|p| p.name)).collect();
+    for names in f.displayers.iter_mut().filter_map(Displayer::surface_names_mut) {
+        let mut on: Vec<String> = vec![];
+        for n in std::mem::take(names) {
+            let of = if own.contains(&n) { None } else { shown_surfaces(case, std::slice::from_ref(&n)).ok() };
+            for x in of.map_or_else(|| vec![n], |(surfaces, _)| surfaces) {
+                if !on.contains(&x) {
+                    on.push(x);
+                }
+            }
+        }
+        *names = on;
+    }
+}
+
 /// The surfaces displayer Show in scene adds for `items` ([`shown_surfaces`]) to field scene
 /// `scene` (None: to a new one), named after what it shows (or `name`): coloured by `color`, else
 /// like the scene's first displayer, sharing its colour bar when both span the same values (its
@@ -675,8 +694,15 @@ fn time_text(t: f64) -> String {
 
 /// What a picture shows, as JSON: its colour scales and notes.
 pub fn drawing_json(d: &Drawing) -> Value {
-    let scales: Vec<Value> =
-        d.scales.iter().map(|s| json!({"field": s.title, "unit": s.unit, "min": s.min, "max": s.max, "map": format!("{:?}", s.map), "levels": s.levels, "log": s.log})).collect();
+    let one = |s: &fluidcraft_post::Scale| {
+        let mut j = json!({"field": s.title, "unit": s.unit, "min": s.min, "max": s.max, "map": format!("{:?}", s.map), "levels": s.levels, "log": s.log});
+        // (the numbers on the picture's own bar)
+        if let Some(u) = &s.shown {
+            j["bar_in"] = json!(u.unit);
+        }
+        j
+    };
+    let scales: Vec<Value> = d.scales.iter().map(one).collect();
     json!({"colour_scales": scales, "notes": d.notes})
 }
 

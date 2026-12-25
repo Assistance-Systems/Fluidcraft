@@ -47,7 +47,7 @@ pub struct RunsTab {
     picked: Option<u32>,
     /// What the runs say of the mesh of the one picked, and its number.
     mesh: Option<(u32, Option<MeshStudy>)>,
-    /// What the lines were made from: the commands so far, the session's run and whether it goes.
+    /// What the lines were made from: the case's revision, the session's run and whether it goes.
     key: Option<(u64, u64, bool)>,
     at: Option<Instant>,
 }
@@ -55,7 +55,7 @@ pub struct RunsTab {
 impl RunsTab {
     /// Read the runs, a bit in each frame until all are here.
     fn update(&mut self, s: &Session, ctx: &egui::Context) {
-        let key = Some((s.history.last_seq(), s.run_id, s.running()));
+        let key = Some((s.revision(), s.run_id, s.running()));
         let due = self.at.is_none_or(|t| t.elapsed() >= EVERY);
         if self.left == 0 && self.key == key && !due {
             return;
@@ -85,7 +85,11 @@ impl RunsTab {
     pub fn show(&mut self, ui: &mut egui::Ui, s: &Session) -> Option<Ask> {
         self.update(s, ui.ctx());
         if self.lines.is_empty() {
-            let t = if self.left > 0 { "Reading the runs …" } else { "No runs yet. Each run of the case comes to stand here, with its answer and what was changed since the run before it." };
+            let t = if self.left > 0 {
+                "Reading the runs …"
+            } else {
+                "No runs yet. Each run of the case comes to stand here, with its answer and what was changed since the run before it."
+            };
             ui.centered_and_justified(|ui| ui.weak(t));
             return None;
         }
@@ -135,18 +139,20 @@ impl RunsTab {
         let mut pick = None;
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             let since = if self.with.is_some() { "Changed since that run" } else { "Changed since the run before" };
-            egui::Grid::new("runs").striped(true).num_columns(8 + 2 * reports.len()).spacing([14.0, 4.0]).show(ui, |ui| {
+            // the widest value of each report: what it changed by stands in line after it
+            let widest = |n: &String| self.lines.iter().filter_map(|l| Some(at_a_glance(l.of(n)?)?.chars().count())).max().unwrap_or(1);
+            let columns: Vec<(&String, usize)> = reports.iter().map(|n| (n, widest(n))).collect();
+            egui::Grid::new("runs").striped(true).num_columns(8 + reports.len()).spacing([14.0, 4.0]).show(ui, |ui| {
                 ui.strong("Run");
                 for r in &reports {
-                    ui.strong(r);
-                    ui.label("");
+                    ui.strong(heading(r));
                 }
                 for h in [since, "At the end", "Fidelity", "Cells", "Took", "Started"] {
-                    ui.strong(h);
+                    ui.strong(heading(h));
                 }
                 ui.end_row();
                 for l in &self.lines {
-                    if row(ui, l, &reports, self.picked == Some(l.run)) {
+                    if row(ui, l, &columns, self.picked == Some(l.run)) {
                         pick = Some(l.run);
                     }
                 }
@@ -160,39 +166,53 @@ impl RunsTab {
     }
 }
 
-/// A run's row of the table; true when it was clicked.
-fn row(ui: &mut egui::Ui, l: &Line, reports: &[String], picked: bool) -> bool {
+/// A column's heading, on two lines when it is long: a column is as wide as the values in it need.
+pub fn heading(t: &str) -> String {
+    const LONG: usize = 18;
+    let middle = t.len() / 2;
+    match t.match_indices(' ').min_by_key(|(i, _)| i.abs_diff(middle)).filter(|_| t.chars().count() > LONG) {
+        Some((i, _)) => format!("{}\n{}", &t[..i], &t[i + 1..]),
+        None => t.to_string(),
+    }
+}
+
+/// A run's row of the table, with its `reports` and how wide each one's values are; true when it was
+/// clicked.
+fn row(ui: &mut egui::Ui, l: &Line, reports: &[(&String, usize)], picked: bool) -> bool {
     let r = ui.selectable_label(picked, l.run.to_string());
+    let first = r.rect;
     let mut clicked = match &l.variant {
         Some(v) => r.on_hover_text(format!("Made by a parameter study, with {v}")),
         None => r,
     }
     .clicked();
-    let of = |n: &str| l.rows.iter().find(|r| r.name == n);
-    for n in reports {
-        match of(n).and_then(|r| Some((r, at_a_glance(r)?))) {
-            Some((r, v)) => {
-                ui.monospace(v).on_hover_text(whole(r));
+    for (n, wide) in reports {
+        ui.horizontal(|ui| {
+            match l.of(n).and_then(|r| Some((r, at_a_glance(r)?))) {
+                Some((r, v)) => ui.monospace(format!("{v:<wide$}")).on_hover_text(whole(r)),
+                None => ui.weak("–"),
+            };
+            if let Some((w, c)) = was(l, n).and_then(|w| Some((w, w.change.clone()?))) {
+                ui.label(c).on_hover_text(format!("{} in run {}", w.value, l.beside.as_ref().map_or(0, |b| b.before)));
             }
-            None => {
-                ui.weak("–");
-            }
-        }
-        match was(l, n).and_then(|w| Some((w, w.change.clone()?))) {
-            Some((w, c)) => ui.label(c).on_hover_text(format!("{} in run {}", w.value, l.beside.as_ref().map_or(0, |b| b.before))),
-            None => ui.label(""),
-        };
+        });
     }
     let (short, all) = changed(l);
     let r = ui.add(egui::Label::new(short).sense(egui::Sense::click()));
     clicked |= if all.is_empty() { r } else { r.on_hover_text(all) }.clicked();
-    ending(ui, l, reports.first().and_then(|n| of(n)));
+    ending(ui, l, reports.first().and_then(|(n, _)| l.of(n)));
     ui.label(l.fidelity.unwrap_or("–"));
     ui.label(l.cells.map_or("–".into(), |n| fluidcraft_api::meshcheck::count(n as usize)));
     ui.label(l.took_s.map_or("–".into(), fluidcraft::preflight::duration));
-    ui.label(crate::manage::ago(l.started_ms));
+    let last = ui.label(crate::manage::ago(l.started_ms));
+    clicked |= row_clicked(ui, first, &last);
     ui.end_row();
     clicked
+}
+
+/// Whether the row of a table from the rectangle `first` to `last` was clicked, wherever on it.
+pub fn row_clicked(ui: &egui::Ui, first: egui::Rect, last: &egui::Response) -> bool {
+    ui.rect_contains_pointer(first.union(last.rect)) && ui.input(|i| i.pointer.primary_clicked())
 }
 
 fn was<'a>(l: &'a Line, report: &str) -> Option<&'a Was> {
@@ -257,15 +277,21 @@ fn details(ui: &mut egui::Ui, l: &Line, mesh: Option<&MeshStudy>, is_base: bool)
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.strong(format!("Run {}", l.run));
-        let flow = ui.add_enabled(l.state != "running", egui::Button::new("Show its flow")).on_hover_text("The scenes show the flow this run ended with, until you close it or run the case again");
+        let flow = ui
+            .add_enabled(l.state != "running", egui::Button::new("Show its flow"))
+            .on_hover_text("The scenes show the flow this run ended with, until you close it or run the case again");
         if flow.clicked() {
             asked = Some(Details::Ask(Ask::Flow(l.run)));
         }
-        let again = ui.button("Use its set-up").on_hover_text("The part, the physics, the mesh and the solver settings as this run had them. Scenes, plots and reports stay as they are now, and Undo brings back what you have.");
+        let again = ui.button("Use its set-up").on_hover_text(
+            "The part, the physics, the mesh and the solver settings as this run had them. Scenes, plots and reports stay as they are now, and Undo brings back what you have.",
+        );
         if again.clicked() {
             asked = Some(Details::Ask(Ask::SetUp(l.run)));
         }
-        let base = ui.add_enabled(!is_base, egui::Button::new("Compare the others with it")).on_hover_text("Every run then says what differs from this one, instead of from the run before it");
+        let base = ui
+            .add_enabled(!is_base, egui::Button::new("Compare the others with it"))
+            .on_hover_text("Every run then says what differs from this one, instead of from the run before it");
         if base.clicked() {
             asked = Some(Details::CompareWith(l.run));
         }
@@ -277,7 +303,8 @@ fn details(ui: &mut egui::Ui, l: &Line, mesh: Option<&MeshStudy>, is_base: bool)
         ui.label(format!("Made by a parameter study, with {v}. The case itself was not changed."));
     }
     if let Some(a) = &l.answer {
-        ui.label(format!("{}. {}", a.line(), a.in_words));
+        let over = a.over.as_ref().map(|o| format!("{o}. ")).unwrap_or_default();
+        ui.label(format!("{}. {over}{}", a.line(), a.in_words));
     }
     if let Some(m) = mesh {
         ui.label(&m.in_words).on_hover_text(crate::answer::how_far(m));

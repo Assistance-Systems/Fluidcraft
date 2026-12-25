@@ -65,6 +65,19 @@ const BY_MESSAGE: &[(&str, &str, &str)] = &[
         "it needs the first cells at y+ about 1",
         "The cells next to the wall are too thick for this solver, which has no wall functions. Make the first prism layer thinner.",
     ),
+    (
+        "bp.convergence.settled",
+        "but the answer has settled",
+        "What this run was made for has come to rest. This force keeps swinging: read its mean, or run in time if it is what you need.",
+    ),
+    ("bp.convergence.settled", "of the case's largest load", "This force still moves, but by next to nothing beside the largest one. The answer holds."),
+    ("bp.convergence.residuals", "but the answer has settled", "The error measure hasn't dropped as far as it might, but the answer has come to rest."),
+    ("bp.convergence.residuals", "but the forces are flat", "The error measure hasn't dropped as far as it might, but the forces have come to rest."),
+    (
+        "bp.convergence.residuals",
+        "a Draft stops as soon as",
+        "A Draft stops once its answer has roughly settled, before the error measure has dropped far. That is as it should be.",
+    ),
 ];
 
 const PLAIN: &[(&str, &str)] = &[
@@ -173,9 +186,9 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.time.courant_limit", "The limit you set allows the flow to move more than a cell per step. Lower the limit."),
     ("bp.run.courant", "During the run the flow crossed more than a cell per step somewhere. Results there may be poor. Shorten the step or refine small cells."),
     ("bp.time.run_length", "The run is too short for the start-up effects to die out. Run longer before averaging."),
-    ("bp.convergence.criterion", "Only watching residuals doesn't tell you the answer has settled. Also watch the forces you report."),
+    ("bp.convergence.criterion", "Only watching residuals doesn't tell you the answer has settled. Also watch the value the run is for."),
     ("bp.convergence.residuals", "The error measure hasn't dropped enough. The run may not be finished yet."),
-    ("bp.convergence.settled", "The forces are still changing at the end. The answer is not final yet. Run longer."),
+    ("bp.convergence.settled", "The value is still changing at the end of the run. The answer is not final yet. Run longer."),
     ("bp.convergence.run_outdated", "You changed the setup after this run, so its checks no longer apply. Run again."),
     ("bp.time.autosave", "Long runs should save restart files. Otherwise a crash means starting over."),
     ("bp.convergence.inner_iterations", "Each time step ends before it has settled. The error carries into the next step. Allow more iterations or use a shorter step."),

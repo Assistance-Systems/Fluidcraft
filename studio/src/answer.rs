@@ -32,7 +32,7 @@ pub struct Value {
 }
 
 /// What the values were worked out from: the run and its samples, whether it goes, and the
-/// commands so far (a changed report or reference value).
+/// case's revision (a changed report or reference value, other units).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Key {
     run: u64,
@@ -40,7 +40,7 @@ struct Key {
     /// How many times the run has given changed reports their values ([`fluidcraft_api::run::Progress::reports_taken`]).
     reports_taken: usize,
     going: bool,
-    commands: u64,
+    revision: u64,
 }
 
 /// The run's values as shown, kept between frames.
@@ -81,11 +81,11 @@ impl Answers {
     pub fn update(&mut self, s: &Session, stored: Option<&StoredRun>, ctx: &egui::Context) {
         let stored = stored.filter(|_| s.run.is_none());
         let (run, samples, reports_taken, going) = match (stored, s.run.as_ref()) {
-            (Some(st), _) => (st.manifest.run as u64, st.samples.len(), 0, false),
+            (Some(st), _) => (st.manifest.run as u64, st.samples.len(), st.given, false),
             (None, Some(r)) => r.progress(|p| (s.run_id, p.samples.len(), p.reports_taken, p.state.active())),
             (None, None) => (0, 0, 0, false),
         };
-        let key = Key { run, samples, reports_taken, going, commands: s.history.last_seq() };
+        let key = Key { run, samples, reports_taken, going, revision: s.revision() };
         if self.key == Some(key) {
             return;
         }
@@ -105,7 +105,7 @@ impl Answers {
         self.answer = if key.samples > 0 { report_table::answer(&s.case, &rows, going) } else { None };
         // what is changed from run to run is looked up when it can have become something else, not
         // for every sample of a run that goes
-        let same_run = |k: Key| (k.run, k.going, k.commands) == (key.run, key.going, key.commands);
+        let same_run = |k: Key| (k.run, k.going, k.revision) == (key.run, key.going, key.revision);
         if !self.key.is_some_and(same_run) {
             let shown = runs::shown(s);
             self.runs = s.runs_of_case().len();
@@ -207,6 +207,7 @@ const CHANGES: usize = 3;
 fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
     let answer = said.answer;
     let numbers = |tone| answer.map(|_| (tone, String::new()));
+    let over = answer.and_then(|a| a.over.as_ref()).map(|o| (Tone::Plain, format!("{o}.")));
     let beside = answer.and(said.beside).map(|b| (Tone::Changed, format!("{}.", b.line(CHANGES))));
     let trust = answer.map(|a| {
         let tone = match a.trend {
@@ -217,7 +218,7 @@ fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
         (tone, a.in_words.clone())
     });
     // how sure it is: whether it has settled, and how far the mesh decides it
-    let trust = trust.into_iter().chain(answer.and(said.mesh).map(|m| (Tone::Mesh, m.in_words.clone())));
+    let trust = over.into_iter().chain(trust).chain(answer.and(said.mesh).map(|m| (Tone::Mesh, m.in_words.clone())));
     let mut v = vec![];
     if let (true, Some(old)) = (said.outdated.is_some() || said.since.is_some(), numbers(Tone::Old)) {
         v.push(old);
@@ -328,7 +329,11 @@ pub fn how_far(m: &MeshStudy) -> String {
     let runs: Vec<String> = m.grids.iter().map(|g| format!("run {} with {} cells", g.run, fluidcraft_api::meshcheck::count(g.cells as usize))).collect();
     let numbers: Vec<String> = m.estimates.iter().map(one).collect();
     let more = if m.grids.len() < 3 { " A third fidelity gives a better estimate." } else { "" };
-    format!("{}.\n\nWorked out from how far the answer moved between {}, with the same set-up otherwise.{more} It says nothing of errors in the models.", numbers.join("\n"), runs.join(", "))
+    format!(
+        "{}.\n\nWorked out from how far the answer moved between {}, with the same set-up otherwise.{more} It says nothing of errors in the models.",
+        numbers.join("\n"),
+        runs.join(", ")
+    )
 }
 
 /// The answer's numbers, a row each: the report, its value and how far that is from the run before
@@ -355,7 +360,11 @@ fn numbers(ui: &mut egui::Ui, said: Said, old: bool, going: bool) -> bool {
         format!("In run {}, before it: {}.\n\n", b.before, was.join(", "))
     });
     let r = r.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    r.on_hover_text(format!("{}The run's main report, the force behind it and how warm the solids are. Click for every report with its mean, minimum and maximum.", then.unwrap_or_default())).clicked()
+    r.on_hover_text(format!(
+        "{}The run's main report, the force behind it and how warm the solids are. Click for every report with its mean, minimum and maximum.",
+        then.unwrap_or_default()
+    ))
+    .clicked()
 }
 
 /// The value after a report's name in the tree.
@@ -371,7 +380,7 @@ mod tests {
 
     fn found(trend: Option<Trend>) -> Answer {
         let of = |report: &str, value: &str| report_table::Found { report: report.into(), value: value.into() };
-        Answer { values: vec![of("Drag coefficient", "1.139"), of("Drag force", "12.31 N")], trend, in_words: "It is so.".into() }
+        Answer { values: vec![of("Drag coefficient", "1.139"), of("Drag force", "12.31 N")], over: None, trend, in_words: "It is so.".into() }
     }
 
     #[test]
@@ -411,7 +420,7 @@ mod tests {
     fn the_box_says_what_was_changed_from_run_to_run() {
         let (a, b) = (Case::default(), {
             let mut b = Case::default();
-            b.tunnel.speed = 2.0 * b.tunnel.speed;
+            b.tunnel.speed *= 2.0;
             b
         });
         let changed = changes::between(&a, &b, Default::default(), &[]);

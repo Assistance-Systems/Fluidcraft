@@ -20,6 +20,29 @@ use serde::{Deserialize, Serialize};
 /// von Kármán's constant.
 pub const KAPPA: f64 = 0.41;
 
+/// The points of the compass a wind may come from, clockwise from north, 45° apart.
+pub const COMPASS: [&str; 8] = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+
+/// Where a wind comes from in words, for a bearing in degrees clockwise from north: "the
+/// south-west", "210°".
+pub fn bearing(from: f64) -> String {
+    let from = from.rem_euclid(360.0);
+    let eighth = from / 45.0;
+    if (eighth - eighth.round()).abs() < 1e-6 {
+        format!("the {}", COMPASS[eighth.round() as usize % 8])
+    } else {
+        format!("{}°", (from * 100.0).round() / 100.0)
+    }
+}
+
+/// The bearing a wind comes from that is given by its name: "south-west", "the North East", "SW".
+pub fn named_bearing(name: &str) -> Option<f64> {
+    let said = name.trim().to_lowercase();
+    let said: String = said.strip_prefix("the ").unwrap_or(&said).chars().filter(|c| c.is_alphabetic()).collect();
+    let short = |point: &str| point.split('-').map(|w| &w[..1]).collect::<String>();
+    COMPASS.iter().position(|p| p.replace('-', "") == said || short(p) == said).map(|i| 45.0 * i as f64)
+}
+
 /// A logarithmic wind profile at an inlet. The inlet's speed is the wind at the reference
 /// height.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -122,6 +145,17 @@ impl WindProfile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wind_is_named_by_where_it_comes_from() {
+        let said: Vec<String> = [0.0, 45.0, 270.0, 360.0, -90.0, 210.0, 22.5].map(bearing).to_vec();
+        assert_eq!(said, ["the north", "the north-east", "the west", "the north", "the west", "210°", "22.5°"]);
+        for (i, point) in COMPASS.iter().enumerate() {
+            assert_eq!(named_bearing(point), Some(45.0 * i as f64));
+        }
+        let known = ["SW", "the South West", " n ", "Nord", "", "south-south-west"].map(named_bearing);
+        assert_eq!(known, [Some(225.0), Some(225.0), Some(0.0), None, None, None]);
+    }
 
     #[test]
     fn the_profile_meets_its_reference_speed_and_is_consistent() {

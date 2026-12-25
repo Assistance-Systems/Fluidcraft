@@ -12,6 +12,7 @@ use fluidcraft_case::scene::{
     Annotation, BarOrientation, ClipPlane, ColorBy, ColorScaleSpec, Colormap, Component, Displayer, FieldRef, Fill, FieldScene, Lighting, Mirror, MirrorAxis, NumberFormat, RangeSpec, Seeds,
     Shape, StreamDirection, VectorSites, View, MAX_CLIP_PLANES,
 };
+use fluidcraft_case::units::{self, ShownAs};
 use fluidcraft_post::{FieldInfo, FieldKind, Origin};
 use std::collections::HashMap;
 
@@ -35,6 +36,9 @@ pub struct Context<'a> {
     pub speed: f64,
     /// The domain's box, from its smallest to its largest corner (once there is a solution), m.
     pub domain: Option<([f64; 3], [f64; 3])>,
+    /// What the scene's colour bars span as it is drawn: their titles, the lowest and the highest
+    /// value.
+    pub ranges: &'a [(String, f64, f64)],
     /// The case's reports: name and display unit, for the Insert menu of an annotation's text.
     pub reports: &'a [(String, String)],
     /// The domain sides the setup makes symmetry boundaries: the axis, and whether it is the + side.
@@ -373,7 +377,7 @@ fn clip_row(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context) {
                         ui.label(format!("Hide {} {}", axis_name(a), if hide_positive { ">" } else { "<" }));
                         let step = 0.01 * cx.size.max(1e-6);
                         let mut at = c.point[a];
-                        if ui.add(egui::DragValue::new(&mut at).speed(step).suffix(" m").custom_parser(crate::quantity::drag_parser("m", fluidcraft_case::units::Dim::LENGTH))).on_hover_text(format!("where the plane cuts the {} axis", axis_name(a))).changed() {
+                        if ui.add(crate::xyz::dragged(&mut at, "m", step)).on_hover_text(format!("where the plane cuts the {} axis", axis_name(a))).changed() {
                             c.point = [0.0; 3];
                             c.point[a] = at;
                         }
@@ -466,8 +470,7 @@ fn displayer_mirror_row(ui: &mut egui::Ui, d: &mut Displayer, cx: &Context) {
             }
         });
         if let Some(m) = &mut d.mirror {
-            ui.add(egui::DragValue::new(&mut m.at).speed(0.01 * cx.size.max(1e-6)).suffix(" m").custom_parser(crate::quantity::drag_parser("m", fluidcraft_case::units::Dim::LENGTH)))
-                .on_hover_text("where the mirror plane cuts its axis");
+            ui.add(crate::xyz::dragged(&mut m.at, "m", 0.01 * cx.size.max(1e-6))).on_hover_text("where the mirror plane cuts its axis");
         }
     });
     ui.end_row();
@@ -1084,13 +1087,13 @@ fn seeds_ui(ui: &mut egui::Ui, s: &mut Seeds, cx: &Context) {
                 xyz(ui, origin, step);
                 ui.label("normal");
                 normal(ui, n);
-                ui.add(egui::DragValue::new(size).speed(step).range(0.0..=f64::MAX).suffix(" m wide").custom_parser(crate::quantity::drag_parser("m", fluidcraft_case::units::Dim::LENGTH)));
+                ui.add(crate::xyz::dragged(size, "m", step).range(0.0..=f64::MAX).prefix("width "));
                 ui.add(egui::DragValue::new(count).range(1..=200).prefix("grid ").suffix(" × same"));
             }
             Seeds::Sphere { centre, radius, count } => {
                 ui.label("centre");
                 xyz(ui, centre, step);
-                ui.add(egui::DragValue::new(radius).speed(step).range(0.0..=f64::MAX).prefix("radius ").suffix(" m").custom_parser(crate::quantity::drag_parser("m", fluidcraft_case::units::Dim::LENGTH)));
+                ui.add(crate::xyz::dragged(radius, "m", step).range(0.0..=f64::MAX).prefix("radius "));
                 ui.add(egui::DragValue::new(count).range(1..=5000).prefix("seeds "));
             }
             Seeds::Surfaces { names, count } => {
@@ -1159,7 +1162,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             field(ui, "Value");
             let unit = cx.catalog.iter().find(|i| i.name == f.name).map_or(String::new(), |i| i.unit.clone());
             let speed = 0.01 * value.abs().max(1e-6);
-            ui.add(egui::DragValue::new(value).speed(speed).suffix(format!(" {unit}")).custom_parser(crate::quantity::drag_parser(&unit, fluidcraft_case::units::Dim::NONE)));
+            ui.add(crate::xyz::dragged(value, &unit, speed));
             ui.end_row();
         }
         Shape::Streamlines { field: f, seeds, direction, max_length, step: dt, max_steps } => {
@@ -1312,7 +1315,7 @@ fn length_or_auto(ui: &mut egui::Ui, v: &mut f64, step: f64, auto_means: &str) {
             *v = if auto { 0.0 } else { 100.0 * step };
         }
         if !auto {
-            ui.add(egui::DragValue::new(v).speed(step).range(0.0..=f64::MAX).suffix(" m").custom_parser(crate::quantity::drag_parser("m", fluidcraft_case::units::Dim::LENGTH)));
+            ui.add(crate::xyz::dragged(v, "m", step).range(0.0..=f64::MAX));
         }
     });
 }
@@ -1342,6 +1345,28 @@ fn number_format_ui(ui: &mut egui::Ui, f: &mut NumberFormat) {
     });
 }
 
+/// The unit the numbers of `scale` for field `f`, whose own unit is `own`, are read in on the
+/// picture, as its drawing takes it.
+fn read_in(own: &str, f: &FieldRef, scale: &ColorScaleSpec) -> ShownAs {
+    let asked = Some(scale.unit.trim()).filter(|u| !u.is_empty()).unwrap_or_else(|| units::shown_in(own));
+    let shown = units::in_unit(own, f.is_temperature(), asked).ok().filter(|s| !(scale.log && s.is_shifted()));
+    shown.unwrap_or_else(|| ShownAs::own(own))
+}
+
+/// The range a scale starts from when it becomes a fixed one: what its colour bar spans now, out to
+/// round numbers of the unit it is read in; before there is a picture 0 to 100 °C for a temperature,
+/// and up to the inlet's speed for the rest.
+fn fixed_range(cx: &Context, f: &FieldRef, scale: &ColorScaleSpec, shown: &ShownAs) -> RangeSpec {
+    let title = Some(scale.title.trim()).filter(|t| !t.is_empty()).map_or_else(|| f.label(), str::to_string);
+    let Some((_, lo, hi)) = cx.ranges.iter().find(|r| r.0 == title && r.2 > r.1) else {
+        let (min, max) = if f.is_temperature() { (273.15, 373.15) } else { (0.0, cx.speed.max(1.0)) };
+        return RangeSpec::Fixed { min, max };
+    };
+    let (lo, hi) = (shown.of(*lo), shown.of(*hi));
+    let step = fluidcraft_post::colormap::nice_step(0.02 * (hi - lo));
+    RangeSpec::Fixed { min: shown.si((lo / step + 1e-6).floor() * step), max: shown.si((hi / step - 1e-6).ceil() * step) }
+}
+
 fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
     field(ui, "Colour by");
     crate::app::in_row(ui, |ui| {
@@ -1364,6 +1389,20 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
             field(ui, "Field");
             field_picker(ui, "color_field", f, cx, false, true);
             ui.end_row();
+            // (a plain number has no other unit)
+            let own = cx.catalog.iter().find(|i| i.name == f.name).map(|i| i.unit.as_str()).unwrap_or_default();
+            if !own.is_empty() {
+                field(ui, "Display unit")
+                    .on_hover_text("What the colour bar and the value under the pointer are read in. Without one of its own it is the preferred unit (Settings > Units)");
+                let mut unit = Some(scale.unit.clone()).filter(|u| !u.trim().is_empty());
+                let mut state = (false, false);
+                crate::app::display_unit_row(ui, &format!("colour bar {:?}", ui.scope_id()), &mut unit, (own, f.is_temperature()), &mut state);
+                if state.1 {
+                    scale.unit = unit.unwrap_or_default();
+                }
+                ui.end_row();
+            }
+            let shown = read_in(own, f, scale);
             field(ui, "Colour map");
             crate::app::in_row(ui, |ui| {
                 egui::ComboBox::from_id_salt("colormap").selected_text(scale.map.label()).show_ui(ui, |ui| {
@@ -1400,6 +1439,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
             field(ui, "Colour range");
             ui.vertical(|ui| {
                 crate::app::in_row(ui, |ui| {
+                    let now = fixed_range(cx, f, scale, &shown);
                     let r = &mut scale.range;
                     if ui.selectable_label(*r == RangeSpec::Auto, "whole solution").clicked() {
                         *r = RangeSpec::Auto;
@@ -1408,14 +1448,25 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
                         *r = RangeSpec::Visible;
                     }
                     if ui.selectable_label(matches!(r, RangeSpec::Fixed { .. }), "fixed").clicked() && !matches!(r, RangeSpec::Fixed { .. }) {
-                        *r = RangeSpec::Fixed { min: 0.0, max: cx.speed.max(1.0) };
+                        *r = now;
                     }
                 });
                 if let RangeSpec::Fixed { min, max } = &mut scale.range {
                     crate::app::in_row(ui, |ui| {
-                        let s = 0.01 * min.abs().max(max.abs()).max(1e-6);
-                        ui.add(egui::DragValue::new(min).speed(s).prefix("from "));
-                        ui.add(egui::DragValue::new(max).speed(s).prefix("to "));
+                        let speed = 0.01 * shown.of(*min).abs().max(shown.of(*max).abs()).max(1e-6);
+                        for (v, before) in [(&mut *min, "from "), (&mut *max, "to ")] {
+                            // (what is read back from the unit differs in the last digits)
+                            let mut x = shown.of(*v);
+                            if (x - x.round()).abs() < 1e-9 * x.abs().max(1.0) {
+                                x = x.round();
+                            }
+                            if ui.add(egui::DragValue::new(&mut x).speed(speed).prefix(before)).changed() {
+                                *v = shown.si(x);
+                            }
+                        }
+                        if !shown.unit.is_empty() {
+                            ui.label(&shown.unit);
+                        }
                     });
                     if *min >= *max {
                         ui.colored_label(WARN, "the first number must be smaller");
@@ -1565,7 +1616,19 @@ mod tests {
     #[test]
     fn presets_are_placed_around_the_part_and_named_apart() {
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector), info("Water fraction", Origin::Solver, FieldKind::Scalar)];
-        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [1.0, 2.0, 3.0], size: 2.0, speed: 10.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+        let cx = Context {
+            catalog: &catalog,
+            surfaces: &[],
+            parts: &[],
+            centre: [1.0, 2.0, 3.0],
+            size: 2.0,
+            speed: 10.0,
+            domain: None,
+            reports: &[],
+            ranges: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
         let ps = presets(&cx);
         assert!(ps.iter().any(|(l, _)| l.starts_with("Free surface")), "water fraction gives the free-surface preset");
         let mut ds: Vec<Displayer> = vec![];
@@ -1591,7 +1654,19 @@ mod tests {
     fn the_flow_inside_a_part_is_seen_through_its_walls_from_its_inlets() {
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector)];
         let inlets = ["Pipe/Opening 1".to_string()];
-        let around = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+        let around = Context {
+            catalog: &catalog,
+            surfaces: &[],
+            parts: &[],
+            centre: [0.0; 3],
+            size: 1.0,
+            speed: 5.0,
+            domain: None,
+            reports: &[],
+            ranges: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
         for (inlets_inside, opacity) in [(None, 1.0), (Some(&inlets[..]), 0.15), (Some(&[][..]), 0.15)] {
             let cx = Context { inlets_inside, ..around };
             for s in [Starter::Streamlines, Starter::StreamlineScene] {
@@ -1618,7 +1693,19 @@ mod tests {
             info("Schlieren", Origin::Solver, FieldKind::Scalar),
         ];
         catalog.extend(VENTILATION_SECTIONS.iter().map(|v| info(v.0, Origin::Solver, FieldKind::Scalar)));
-        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: Some(([0.0; 3], [4.0, 3.0, 2.7])), reports: &[], symmetry: &[], inlets_inside: None };
+        let cx = Context {
+            catalog: &catalog,
+            surfaces: &[],
+            parts: &[],
+            centre: [0.0; 3],
+            size: 1.0,
+            speed: 5.0,
+            domain: Some(([0.0; 3], [4.0, 3.0, 2.7])),
+            reports: &[],
+            ranges: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
         for s in Starter::ALL {
             let f = new_scene(&cx, s);
             match s {
@@ -1651,7 +1738,19 @@ mod tests {
     fn ticking_a_part_gives_it_its_own_displayer_and_unticking_takes_it_away() {
         let catalog = [info("Pressure", Origin::Solver, FieldKind::Scalar)];
         let surfaces = vec!["Hull".to_string(), "Deck".to_string()];
-        let cx = Context { catalog: &catalog, surfaces: &surfaces, parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+        let cx = Context {
+            catalog: &catalog,
+            surfaces: &surfaces,
+            parts: &[],
+            centre: [0.0; 3],
+            size: 1.0,
+            speed: 5.0,
+            domain: None,
+            reports: &[],
+            ranges: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
         let mut f = FieldScene::default();
         f.displayers.push(Displayer::new("Walls", Shape::Surfaces { names: vec![] }, colored("Pressure", Component::Magnitude, Colormap::CoolWarm)));
         let names = |f: &FieldScene, i: usize| match &f.displayers[i].shape {
@@ -1674,7 +1773,19 @@ mod tests {
     #[test]
     fn a_melting_run_offers_its_melt_front() {
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector), info("Liquid fraction", Origin::Solver, FieldKind::Scalar)];
-        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 0.1, speed: 0.01, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+        let cx = Context {
+            catalog: &catalog,
+            surfaces: &[],
+            parts: &[],
+            centre: [0.0; 3],
+            size: 0.1,
+            speed: 0.01,
+            domain: None,
+            reports: &[],
+            ranges: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
         let ps = presets(&cx);
         let (_, make) = ps.iter().find(|(l, _)| l.starts_with("Melt front")).expect("the melt front");
         let Shape::Isosurface { field, value } = make().shape else { panic!() };
@@ -1688,7 +1799,19 @@ mod tests {
     #[test]
     fn a_mixing_plane_offers_its_bands() {
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector)];
-        let cx = Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+        let cx = Context {
+            catalog: &catalog,
+            surfaces: &[],
+            parts: &[],
+            centre: [0.0; 3],
+            size: 1.0,
+            speed: 5.0,
+            domain: None,
+            reports: &[],
+            ranges: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
         assert!(!presets(&cx).iter().any(|(l, _)| l.starts_with("Mixing plane")));
         let catalog = [info("Velocity", Origin::Solver, FieldKind::Vector), info("Mixing plane band", Origin::Solver, FieldKind::Scalar)];
         let cx = Context { catalog: &catalog, ..cx };
@@ -1719,6 +1842,7 @@ mod tests {
                 size: 4.2,
                 speed: 30.0,
                 domain: Some(([-10.5; 3], [30.25; 3])),
+                ranges: &[],
                 reports: &[],
                 symmetry: &[(MirrorAxis::Y, false)],
                 inlets_inside: None,
@@ -1771,5 +1895,35 @@ mod tests {
                 assert!(past.is_empty(), "{name}: {} things are cut off:\n{}", past.len(), past.join("\n"));
             }
         }
+    }
+
+    #[test]
+    fn a_fixed_range_starts_from_what_the_bar_spans_in_the_unit_it_is_read_in() {
+        let ranges = [("Temperature".to_string(), 294.2, 331.7)];
+        let cx = Context {
+            catalog: &[],
+            surfaces: &[],
+            parts: &[],
+            centre: [0.0; 3],
+            size: 1.0,
+            speed: 12.0,
+            domain: None,
+            ranges: &ranges,
+            reports: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
+        let (warm, scale) = (FieldRef::new("Temperature"), ColorScaleSpec { unit: "°C".into(), ..Default::default() });
+        let shown = read_in("K", &warm, &scale);
+        let RangeSpec::Fixed { min, max } = fixed_range(&cx, &warm, &scale, &shown) else { panic!("a fixed range") };
+        assert!((shown.of(min) - 21.0).abs() < 1e-9 && (shown.of(max) - 59.0).abs() < 1e-9, "{min} to {max} K");
+        // before there is a picture
+        let cx = Context { ranges: &[], ..cx };
+        assert_eq!(fixed_range(&cx, &warm, &scale, &shown), RangeSpec::Fixed { min: 273.15, max: 373.15 });
+        let speed = FieldRef::new("Velocity");
+        assert_eq!(fixed_range(&cx, &speed, &scale, &ShownAs::own("m/s")), RangeSpec::Fixed { min: 0.0, max: 12.0 });
+        // a unit of another kind, and °C on a log scale, leave the field's own
+        assert_eq!(read_in("K", &warm, &ColorScaleSpec { unit: "bar".into(), ..Default::default() }).unit, "K");
+        assert_eq!(read_in("K", &warm, &ColorScaleSpec { log: true, ..scale }).unit, "K");
     }
 }

@@ -110,7 +110,14 @@ pub fn grid(h: &[f64], f: &[f64], formal_order: f64) -> (Convergence, Option<f64
     if let [fine, coarse] = pairs[..] {
         // (the form is the time step's: two sizes and the formal order)
         let u = time_step([fine.0, coarse.0], [fine.1, coarse.1], formal_order);
-        return (Convergence::TwoGrids, None, None, 3.0, u, format!("GCI for two grids: U = 3·|f₂ − f₁|/(r^p − 1) with the order p = {formal_order} the scheme should have; a third grid would show the order it has"));
+        return (
+            Convergence::TwoGrids,
+            None,
+            None,
+            3.0,
+            u,
+            format!("GCI for two grids: U = 3·|f₂ − f₁|/(r^p − 1) with the order p = {formal_order} the scheme should have; a third grid would show the order it has"),
+        );
     }
     if pairs.len() < 3 {
         return (Convergence::Divergent, None, None, 3.0, None, "needs two grids, and three to show the order".into());
@@ -166,7 +173,21 @@ pub fn estimate(goal: &str, unit: &str, grids: &[(f64, f64)], steps: Option<[(f6
         rule += &format!("; Δt: 3·|f(Δt) − f(Δt/r)|/(r^{formal_order} − 1); combined as √(U_grid² + U_Δt²)");
     }
     let u = ug.map(|g| (g * g + udt.unwrap_or(0.0).powi(2)).sqrt());
-    let e = Estimate { goal: goal.into(), unit: unit.into(), value, extrapolated: extrap, convergence: conv, order, safety_factor: fs, u_grid: ug, u_dt: udt, u, u_rel: None, light: Light::Red, rule };
+    let e = Estimate {
+        goal: goal.into(),
+        unit: unit.into(),
+        value,
+        extrapolated: extrap,
+        convergence: conv,
+        order,
+        safety_factor: fs,
+        u_grid: ug,
+        u_dt: udt,
+        u,
+        u_rel: None,
+        light: Light::Red,
+        rule,
+    };
     e.relative_to(value)
 }
 

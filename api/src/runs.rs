@@ -4,10 +4,11 @@
 //! mesh does to its answer, so a run is told beside the one before it. `results.list`,
 //! `run.status` and Studio (the box above the tree, the Runs tab) all take it from here.
 
-use crate::changes::{between, Changed, Shape};
+use crate::changes::{between, Bears, Changed, Shape};
 use crate::report::StoredRun;
 use crate::report_table::{answer, number, rows, Answer, Row, Trend};
 use crate::session::Session;
+use crate::states::{Listing, Meant};
 use fluidcraft::case::{Case, ObjectList};
 use fluidcraft::preflight::level_of;
 use fluidcraft::reference::PartGeometry;
@@ -61,6 +62,13 @@ pub struct Line {
     pub rows: Vec<Row>,
 }
 
+impl Line {
+    /// The report `name` as it stood in the run.
+    pub fn of(&self, name: &str) -> Option<&Row> {
+        self.rows.iter().find(|r| r.name == name)
+    }
+}
+
 /// A run beside an earlier one of the same case.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Beside {
@@ -105,8 +113,12 @@ impl Beside {
 /// The files of a run folder that its values are read from.
 const FILES: [&str; 3] = ["run.json", "samples.csv", "reports.csv"];
 
-/// The size and time of each of [`FILES`] when the run was read.
-type Stamp = [Option<(u64, SystemTime)>; 3];
+/// The size and time of each of [`FILES`] when the run was read, and the units its values are shown
+/// in.
+type Stamp = ([Option<(u64, SystemTime)>; 3], Units);
+
+/// The changes of the preferred units so far, and the reports of the case with a display unit.
+type Units = (u64, Vec<(String, String)>);
 
 /// A line of the table, and the two runs it was made from.
 struct KeptLine {
@@ -115,8 +127,10 @@ struct KeptLine {
     line: Arc<Line>,
 }
 
-fn stamp(dir: &Path) -> Stamp {
-    FILES.map(|f| std::fs::metadata(dir.join(f)).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH))))
+fn stamp(s: &Session, dir: &Path) -> Stamp {
+    let files = FILES.map(|f| std::fs::metadata(dir.join(f)).ok().map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH))));
+    let own = s.case.reports.iter().filter_map(|r| Some((r.name.clone(), r.display_unit.clone()?))).collect();
+    (files, (fluidcraft_case::units::changes(), own))
 }
 
 /// The runs read so far: reading one takes a while, and a run that has ended does not change.
@@ -131,9 +145,14 @@ pub(crate) struct Read {
     variants: HashMap<PathBuf, bool>,
     /// The part whose digest was taken last, and the digest.
     shape: Option<(Weak<PartGeometry>, String)>,
-    /// What the runs say of the mesh of the session's own ([`Session::own_mesh_study`]).
-    pub(crate) study: Option<(crate::meshstudy::Key, Option<Arc<crate::meshstudy::MeshStudy>>)>,
+    /// What the runs say of the mesh of the one shown ([`Session::own_mesh_study`]).
+    pub(crate) study: Option<(ShownKey, Option<Arc<crate::meshstudy::MeshStudy>>)>,
 }
+
+/// What the run whose answer a case shows is known by while nothing about it changes: the session's
+/// run and what it did last (for a stored one, how many runs a study has come to), the case and its
+/// revision (a changed report, other units).
+pub(crate) type ShownKey = (u64, u64, u64, u64);
 
 impl Session {
     /// The runs of this case, by number: those it made since it was made or opened, and those stored
@@ -181,9 +200,39 @@ impl Session {
     /// The case's newest run in its output folder ([`Session::runs_of_case`]): one of the case as it
     /// was, not one a study made with something else in it, where there is one.
     pub fn newest_run(&self) -> Option<(u32, PathBuf)> {
+        self.runs_newest_first().into_iter().next()
+    }
+
+    /// The runs of this case in the order its solution is looked for in them: those of the case as it
+    /// was, the newest first, and after them those a study made with something else in them. The
+    /// answer, the pictures and the plots of a case opened again are then all of the same run.
+    pub fn runs_newest_first(&self) -> Vec<(u32, PathBuf)> {
         let mut runs = self.runs_of_case();
-        let i = runs.iter().rposition(|r| !self.is_variant(&r.1)).or(runs.len().checked_sub(1))?;
-        Some(runs.swap_remove(i))
+        runs.reverse();
+        runs.sort_by_cached_key(|r| self.is_variant(&r.1));
+        runs
+    }
+
+    /// The [`ShownKey`] of the case; none while its run goes.
+    pub(crate) fn shown_key(&self) -> Option<ShownKey> {
+        let did = match &self.run {
+            Some(r) => r.progress(|p| (!p.state.active()).then_some(p.seq))?,
+            None => self.study.as_ref().map_or(0, |h| h.progress(|p| p.outcomes.len() as u64)),
+        };
+        Some((self.run_id, did, self.case_no, self.revision()))
+    }
+
+    /// The saved states in the case's output folder. The run meant where none is named is the first
+    /// of [`Session::runs_newest_first`] that saved any, and never another case's.
+    pub fn saved_states(&self) -> Result<Listing, String> {
+        let mut l = crate::states::list(&self.output_dir())?;
+        let own = self.runs_newest_first().into_iter().map(|r| r.0).find(|n| l.states.iter().any(|s| s.run == Some(*n)));
+        l.meant = match own {
+            Some(n) => Meant::Run(n),
+            None if l.states.iter().any(|s| s.run.is_some()) => Meant::NotOne,
+            None => Meant::Newest,
+        };
+        Ok(l)
     }
 
     /// The case has the set-up of its run `run` now: when a study made that one, it is the case's
@@ -215,17 +264,21 @@ impl Session {
         Some(digest)
     }
 
-    /// Have the runs of this case go with it to the file `to`, when that is another than it had
-    /// ([`results::go_along`]): the case opened again from there finds them.
-    pub(crate) fn take_runs_to(&mut self, runs: &[(u32, PathBuf)], to: &Path) -> Result<(), String> {
-        let output = self.output_dir_of(Some(to));
+    /// List `runs` with the case file `to` ([`results::go_along`]): the case opened from it finds them.
+    pub(crate) fn list_runs_with(&self, runs: &[(u32, PathBuf)], to: &Path) -> Result<(), String> {
         let Some(name) = file_name(to).filter(|_| !runs.is_empty()) else { return Ok(()) };
         let folders: Vec<PathBuf> = runs.iter().map(|r| crate::session::absolute(&r.1)).collect();
-        results::go_along(&output, &name, &folders).map_err(|e| format!("the runs made so far could not be listed with the case: {e}"))?;
-        // the session's run is called what its new folder calls it
-        self.made_runs.extend(folders.iter().map(|d| (self.case_no, d.clone())));
+        results::go_along(&self.output_dir_of(Some(to)), &name, &folders).map_err(|e| format!("the runs made so far could not be listed with the case: {e}"))
+    }
+
+    /// The case has got the file it is in now, and `runs`, which were its own, go with it. The
+    /// session's run is called what the case's folder calls it from here on.
+    pub(crate) fn take_runs(&mut self, runs: &[(u32, PathBuf)]) -> Result<(), String> {
+        let Some(file) = self.case_path.clone().filter(|_| !runs.is_empty()) else { return Ok(()) };
+        self.list_runs_with(runs, &file)?;
+        self.made_runs.extend(runs.iter().map(|r| (self.case_no, crate::session::absolute(&r.1))));
         if let Some(dir) = self.run_dir.as_deref().map(crate::session::absolute) {
-            self.run_no = results::list(&output).into_iter().find(|r| r.1 == dir).map(|r| r.0);
+            self.run_no = results::list(&self.output_dir()).into_iter().find(|r| r.1 == dir).map(|r| r.0);
             self.run_dir = Some(dir);
         }
         Ok(())
@@ -236,15 +289,32 @@ fn file_name(p: &Path) -> Option<String> {
     Some(p.file_name()?.to_string_lossy().into_owned())
 }
 
+/// Have the case of a stored run use the files the session's case has, when its folder has been moved or copied since
+/// the run ([`Case::move_with`]).
+pub(crate) fn move_with_the_case(s: &Session, st: &mut StoredRun) {
+    let folder = |file: Option<&Path>| Some(crate::session::absolute(file?).parent()?.to_path_buf());
+    let (Some(then), Some(now)) = (folder(st.manifest.case_file.as_deref()), folder(s.case_path.as_deref())) else { return };
+    if then != now {
+        st.case.move_with(&s.case, &then, &now);
+    }
+}
+
 /// Run `run` in the folder `dir`, read from there or, when it has not changed since, kept from the
-/// last time.
+/// last time. The reports that the case still has are shown in the units they have there now, so that
+/// the runs can stand beside each other.
 pub fn stored(s: &Session, run: u32, dir: &Path) -> Result<Arc<CaseRun>, String> {
-    let now = stamp(dir);
+    let now = stamp(s, dir);
     let kept = |r: &Read| r.runs.get(dir).filter(|(was, r)| *was == now && r.run == run).map(|x| x.1.clone());
     if let Some(r) = s.runs_read.lock().ok().and_then(|r| kept(&r)) {
         return Ok(r);
     }
-    let st = StoredRun::load(dir)?;
+    let mut st = StoredRun::load(dir)?;
+    move_with_the_case(s, &mut st);
+    for r in &mut st.case.reports.0 {
+        if let Some(now) = s.case.reports.by_name(&r.name).filter(|now| now.unit() == r.unit()) {
+            r.display_unit = now.display_unit.clone();
+        }
+    }
     let reports = st.case.reports_with_parameters();
     let rows = rows(&reports, &st.samples, st.ctx.as_ref(), &format!("run {run}"), st.case.solver.method.run_kind());
     let r = Arc::new(CaseRun { run, folder: dir.to_path_buf(), manifest: st.manifest, case: st.case, rows });
@@ -311,6 +381,14 @@ impl CaseRun {
         known && between(&self.case, case, shapes, reports).is_empty()
     }
 
+    /// Whether what the checks found of it holds for the session's case: nothing but when it stops was
+    /// changed since. (The checks read the solver's settings and the reports too.)
+    pub(crate) fn checks_hold(&self, s: &Session) -> bool {
+        let shapes = shape_of(self.manifest.shape.as_deref(), s.shape().as_deref());
+        let names: Vec<&str> = s.case.reports.iter().map(|r| r.name.as_str()).collect();
+        between(&self.case, &s.case, shapes, &names).iter().all(|c| c.bears == Bears::Length)
+    }
+
     /// The cells of its mesh, as it said when it started.
     pub fn cells(&self) -> Option<f64> {
         cells_said(&self.manifest.summary)
@@ -374,7 +452,11 @@ pub fn were<'a>(rows: &[Row], then: &CaseRun, names: impl Iterator<Item = &'a st
 
 /// The value a run is judged by: the latest, or the mean of one that swings.
 pub(crate) fn value(r: &Row) -> Option<f64> {
-    if r.trend == Some(Trend::Swings) { r.mean } else { r.latest }
+    if r.trend == Some(Trend::Swings) {
+        r.mean
+    } else {
+        r.latest
+    }
 }
 
 /// What the report of `now` was in an earlier run, `then`; none without a value in either, or in
@@ -386,10 +468,12 @@ fn was(now: &Row, then: &Row) -> Option<Was> {
     }
     let unit = if then.unit.is_empty() { String::new() } else { format!(" {}", then.unit) };
     let swing = |r: &Row| if r.trend == Some(Trend::Swings) { 0.5 * (r.max.unwrap_or(0.0) - r.min.unwrap_or(0.0)) } else { 0.0 };
-    let change = match then.unit.as_str() {
-        _ if (new - old).abs() <= 5e-4 * new.abs().max(old.abs()) => Some("the same".to_string()),
-        "K" | "°C" => Some(format!("{}{}", if new > old { "+" } else { "-" }, fluidcraft_advisor::kelvin(new - old))),
-        "°F" => Some(format!("{:+.1} °F", new - old)),
+    // (a share of a temperature would depend on where its unit has its zero)
+    let warm = matches!(then.unit.as_str(), "K" | "°C" | "°F");
+    let same = if warm { 0.01 } else { 5e-4 * new.abs().max(old.abs()) };
+    let change = match new - old {
+        step if step.abs() <= same => Some("the same".to_string()),
+        step if warm => Some(format!("{}{}", if step > 0.0 { "+" } else { "-" }, fluidcraft_advisor::degrees(step, &then.unit))),
         // a share of a value about zero, or of one that turned round, says nothing
         _ if old * new <= 0.0 || old.abs() <= swing(then).max(swing(now)) => None,
         _ => {
@@ -397,7 +481,7 @@ fn was(now: &Row, then: &Row) -> Option<Was> {
             Some(match share.abs() {
                 p if p < 9.95 => format!("{share:+.1} %"),
                 p if p < 1000.0 => format!("{share:+.0} %"),
-                _ => format!("{} times as much", number(new / old)),
+                _ => format!("{:.0} times as much", new / old),
             })
         }
     };

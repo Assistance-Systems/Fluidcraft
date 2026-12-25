@@ -93,6 +93,7 @@ svg.plot{width:100%;height:auto;background:var(--card);border:1px solid var(--li
 svg .grid{stroke:var(--line);stroke-width:1}svg .frame{fill:none;stroke:var(--muted);stroke-width:1}svg .tick,svg .axis{fill:var(--muted);font-size:12px}
 svg .line{fill:none;stroke-width:1.6;stroke-linejoin:round}svg .pt{fill:var(--card);stroke-width:2}
 .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;margin:6px 0 0}.sw{display:inline-block;width:14px;height:3px;margin-right:6px;vertical-align:middle}
+.sw.da{-webkit-mask:repeating-linear-gradient(90deg,#000 0 5px,#0000 5px 9px);mask:repeating-linear-gradient(90deg,#000 0 5px,#0000 5px 9px)}
 figure{margin:12px 0}figure img{max-width:100%;border:1px solid var(--line);border-radius:6px}figcaption{font-size:13px;color:var(--muted)}
 nav.toc{font-size:14px;margin:16px 0}nav.toc a{margin-right:14px;text-decoration:none}
 tr.hl td{background:color-mix(in srgb,var(--red) 10%,transparent)}code{font-size:12px;word-break:break-all}

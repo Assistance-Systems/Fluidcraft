@@ -6,19 +6,22 @@
 //! every report of a run gives (the last one, or the mean of one that swings), read back from the
 //! run's folder, so a study, a report and `results.get` share one source.
 
+use crate::changes::shown;
 use crate::commands::{execute, resolve, stl_part, stl_part_name_of, stl_part_placeable};
 use crate::guard::lock;
 use crate::labels::field_words;
-use crate::report_table::Trend;
+use crate::report_table::{on_its_way, Row};
 use crate::run::{RunState, RunWatch};
 use crate::runs::{self, CaseRun};
 use crate::session::{Part, Session};
-use fluidcraft::case::{Case, MeshKind};
+use fluidcraft::case::{shown_as, values_in, Case, MeshKind, RefArea, ReportKind};
 use fluidcraft::parts::PartSource;
 use fluidcraft::preflight::{duration, flow_throughs_of, level_of, takes_level, Level};
 use fluidcraft_case::units::{self, Quantity};
+use fluidcraft_case::wind::named_bearing;
 use fluidcraft_case::{params, results};
-use fluidcraft_report::study::{design, tidy, Design, Outcome, Parameter, Setting, Variant, Worst};
+use fluidcraft_report::study::{design, tidy, Design, Outcome, Parameter, Setting, Values, Variant, Worst};
+use fluidcraft_report::uncertainty::Estimate;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -31,7 +34,8 @@ use std::time::{Duration, Instant};
 
 /// Settings of the case a study may vary by a name of their own. Any other number of the case is
 /// named by its place in the tree ([`inputs`]).
-const SETTINGS: [(&str, &str, &str); 6] = [
+const SETTINGS: [(&str, &str, &str); 7] = [
+    (WIND_FROM, "Wind from", "°"),
     ("speed", "Inlet speed", "m/s"),
     ("nu", "Kinematic viscosity", "m²/s"),
     ("rho", "Density", "kg/m³"),
@@ -42,6 +46,8 @@ const SETTINGS: [(&str, &str, &str); 6] = [
 
 /// The key of the fidelity.
 pub const FIDELITY: &str = "fidelity";
+/// The key of where the wind comes from, degrees clockwise from north.
+pub const WIND_FROM: &str = "wind_from";
 
 /// Something a study of the case can vary.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -63,6 +69,58 @@ pub struct Input {
     /// The only values it takes; empty for a number or a file.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<Setting>,
+}
+
+impl Input {
+    /// The input with its numbers in the unit the person prefers for their kind, as every field of
+    /// the case has them.
+    pub fn in_preferred_units(mut self) -> Input {
+        let one = |v: &Setting| preferred(&self.key, &self.unit, v).0;
+        (self.now, self.start) = (self.now.as_ref().map(one), self.start.iter().map(one).collect());
+        self.unit = preferred_unit(&self.key, &self.unit);
+        self
+    }
+}
+
+/// The unit input `key`, whose values are in `unit`, is shown in: the one the person prefers. Whether
+/// a parameter of the case in kelvin is a temperature or a difference of two cannot be told, so that
+/// one stays.
+fn preferred_unit(key: &str, unit: &str) -> String {
+    let either = unit == "K" && key.starts_with("${");
+    if either { unit } else { units::shown_in(unit) }.to_string()
+}
+
+/// Value `v` of input `key`, in `unit`, as it is shown ([`preferred_unit`]).
+fn preferred(key: &str, unit: &str, v: &Setting) -> (Setting, String) {
+    let to = preferred_unit(key, unit);
+    match v {
+        // (with all its digits: typed back, it is the value it was)
+        Setting::Number(x) if to != unit => (Setting::Number(shown(*x, unit).0), to),
+        _ => (v.clone(), to),
+    }
+}
+
+/// A study's parameters and variants to be read, their numbers in the units the person prefers. The
+/// study itself counts in those of its inputs.
+pub fn to_read(params: &[Parameter], variants: &[Variant]) -> (Vec<Parameter>, Vec<Variant>) {
+    // (seven digits: 20 m/s are 44.73873 mph)
+    let seven = |v: Setting, p: &Parameter| match v {
+        Setting::Number(x) if preferred_unit(&p.key, &p.unit) != p.unit => Setting::Number(format!("{x:.6e}").parse().unwrap_or(x)),
+        v => v,
+    };
+    let one = |p: &Parameter, v: &Setting| seven(preferred(&p.key, &p.unit, v).0, p);
+    let read = |p: &Parameter| {
+        let values = p.values.expand().map_or_else(|_| p.values.clone(), |v| Values::List(v.iter().map(|v| one(p, v)).collect()));
+        Parameter { values, unit: preferred_unit(&p.key, &p.unit), ..p.clone() }
+    };
+    let row = |v: &Variant| Variant { id: v.id.clone(), values: params.iter().zip(&v.values).map(|(p, v)| one(p, v)).collect() };
+    (params.iter().map(read).collect(), variants.iter().map(row).collect())
+}
+
+/// What variant `v` is, in the units the person prefers: "Inlet speed 72 km/h, Fidelity Draft".
+pub fn words(v: &Variant, params: &[Parameter]) -> String {
+    let (p, v) = to_read(params, std::slice::from_ref(v));
+    v[0].words(&p)
 }
 
 /// What an input's key names.
@@ -141,6 +199,7 @@ fn no_such_setting(case: &Case, key: &str) -> Option<String> {
             let instead = if takes_level(case) { "vary `fidelity` instead (Draft, Standard, Final)" } else { "its mesh has the cells it was given" };
             Some(format!("`cells` is the resolution of the lattice solver, and this case runs on a mesh: {instead}"))
         }
+        WIND_FROM => case.wind_stays().map(|why| format!("`{WIND_FROM}`: {why}")),
         "flow_throughs" if steady => Some("`flow_throughs` is how long a run in time lasts; this case's flow is steady, and its run ends when the answer has settled".into()),
         _ => None,
     }
@@ -175,7 +234,7 @@ pub fn input(case: &Case, key: &str, size: Option<f64>) -> Result<Input, String>
     // the value it has in full, those beside it with four digits
     let has = |x: f64| Setting::Number(tidy(x));
     let near = |x: f64| Setting::Number(round(x));
-    // what it is now and a fifth less and more, or five degrees
+    // what it is now and a fifth less and more, or a step to each side
     let around = |x: f64, step: Option<f64>| match step {
         Some(d) => vec![near(x - d), has(x), near(x + d)],
         None if x == 0.0 => vec![],
@@ -204,6 +263,7 @@ pub fn input(case: &Case, key: &str, size: Option<f64>) -> Result<Input, String>
             }
             let (_, label, unit) = SETTINGS.iter().find(|s| s.0 == k).expect("a setting");
             let now = match k {
+                WIND_FROM => case.wind_from(),
                 "speed" => Some(case.tunnel.speed),
                 "nu" => Some(case.tunnel.nu),
                 "rho" => Some(case.tunnel.rho),
@@ -212,6 +272,12 @@ pub fn input(case: &Case, key: &str, size: Option<f64>) -> Result<Input, String>
                 _ => flow_throughs_of(&case.stopping),
             };
             let start = match (k, now) {
+                // onto each of the four sides
+                (WIND_FROM, Some(x)) => {
+                    let mut sides = [x, x + 90.0, x + 180.0, x + 270.0].map(|x| x.rem_euclid(360.0));
+                    sides.sort_by(f64::total_cmp);
+                    sides.map(has).to_vec()
+                }
                 // (whole numbers, each grid about 1.4 times as fine as the one before)
                 ("cells", Some(n)) => [n / 1.4, n, 1.4 * n].iter().map(|x| Setting::Number(x.round())).collect(),
                 (_, Some(x)) if x > 0.0 => around(x, None),
@@ -268,8 +334,10 @@ pub fn input(case: &Case, key: &str, size: Option<f64>) -> Result<Input, String>
             let unit = unit_of(&n, &f);
             let now = Some(from_si(case.number_at(&n, &f).map_err(|e| format!("`{key}`: {e}"))?, &unit));
             let object = node.rsplit('/').next().unwrap_or(node);
-            let words = domain_side(case, node, field).unwrap_or_else(|| field_words(field));
-            made(format!("{object}: {words}"), &unit, object, now.map(has), now.map(|x| around(x, None)).unwrap_or_default())
+            let (words, unit) = domain_side(case, node, field).unwrap_or_else(|| (field_words(field), unit));
+            // (a fifth of a temperature is far more than what one would try)
+            let start = |x: f64| if unit == "K" { vec![has(x - 10.0), has(x), has(x + 10.0)] } else { around(x, None) };
+            made(format!("{object}: {words}"), &unit, object, now.map(has), now.map(start).unwrap_or_default())
         }
     })
 }
@@ -294,17 +362,17 @@ fn mesh_input(case: &Case, node: &str, row: &serde_json::Value) -> Result<Input,
     Ok(Input { key, label, unit, group: mesh.into(), now, start, choices: vec![] })
 }
 
-/// A length of a region's domain in words, with what it is in: "free length towards +X, in part
-/// lengths".
-fn domain_side(case: &Case, node: &str, field: &str) -> Option<String> {
+/// A length of a region's domain in words, and its unit: "free length towards +X, in part lengths",
+/// which has none.
+fn domain_side(case: &Case, node: &str, field: &str) -> Option<(String, String)> {
     use fluidcraft_case::setup::{DomainUnit, AXIS_SIDES};
     let side = AXIS_SIDES[crate::values::DOMAIN_FIELDS.iter().position(|f| *f == field)?];
     let region = case.setup.regions.by_name(node.strip_prefix("regions/")?)?;
-    let unit = match region.domain.unit {
-        DomainUnit::PartLengths => ", in part lengths",
-        DomainUnit::Metres => ", in m",
-    };
-    Some(format!("free length towards {side}{unit}"))
+    let free = format!("free length towards {side}");
+    Some(match region.domain.unit {
+        DomainUnit::PartLengths => (format!("{free}, in part lengths"), String::new()),
+        DomainUnit::Metres => (free, "m".into()),
+    })
 }
 
 /// "40 mm" as its number and the rest; none for an expression.
@@ -313,7 +381,11 @@ fn with_unit(t: &str) -> Option<(f64, &str)> {
     let end = t.find(|c: char| c.is_alphabetic() || c == '°' || c.is_whitespace()).unwrap_or(t.len());
     let unit = t[end..].trim();
     let one_word = !unit.contains(|c: char| "+-*/()$".contains(c));
-    Some((t[..end].parse().ok()?, unit)).filter(|_| one_word)
+    if one_word {
+        Some((t[..end].parse().ok()?, unit))
+    } else {
+        None
+    }
 }
 
 /// Everything a study of the case can vary: what a study is mostly of first (the speed, the
@@ -321,7 +393,8 @@ fn with_unit(t: &str) -> Option<(f64, &str)> {
 /// the object they belong to.
 pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
     let lattice = !case.solver.method.is_fv();
-    let mut keys: Vec<String> = vec![];
+    // (a wind's bearing before its speed: that more wind gives more force is known)
+    let mut keys: Vec<String> = vec![WIND_FROM.into()];
     if has_speed(case) {
         keys.push("speed".into());
     }
@@ -378,6 +451,9 @@ pub fn inputs(case: &Case, size: Option<f64>) -> Vec<Input> {
 /// The input that number `field` of tree node `node` is, by its key: the tunnel's inlet speed is
 /// `speed`, a part's `placement.rotate.1` its `rotate.y`. An error says why a study cannot vary it.
 pub fn key_of(case: &Case, node: &str, field: &str) -> Result<String, String> {
+    if field == "wind.from" {
+        return input(case, WIND_FROM, None).map(|i| i.key);
+    }
     let (node, field) = crate::parameters::canonical(case, node, field)?;
     let key = if node == "tunnel" || (field == "speed" && has_speed(case) && is_main_inlet(case, &node)) {
         field
@@ -444,6 +520,9 @@ fn read(s: &Session, input: &Input, v: &Setting) -> Result<Setting, String> {
     if input.key.contains("/param.") {
         return Ok(text.trim().parse::<f64>().map_or_else(|_| v.clone(), Setting::Number));
     }
+    if let Some(from) = named_bearing(text).filter(|_| input.key == WIND_FROM) {
+        return Ok(Setting::Number(from));
+    }
     let q = Quantity::parse(text)?;
     let (_, want) = units::parse_unit(&input.unit).unwrap_or((1.0, units::Dim::NONE));
     if q.dim == units::Dim::NONE {
@@ -467,8 +546,14 @@ pub fn check(p: &mut [Parameter], s: &Session) -> Result<(), String> {
     for p in p.iter_mut() {
         let input = input(case, &p.key, None)?;
         let given = p.values.expand().map_err(|e| format!("{}: {e}", p.key))?;
+        // (a unit given for the values is that of its numbers; one that is no unit is only shown)
+        let other = Some(p.unit.clone()).filter(|u| *u != input.unit && units::parse_unit(u).is_ok_and(|u| u.1 != units::Dim::NONE));
         let mut values = vec![];
         for v in &given {
+            let v = match (v, &other) {
+                (Setting::Number(x), Some(unit)) => &Setting::Text(format!("{x} {unit}")),
+                _ => v,
+            };
             let v = read(s, &input, v).map_err(|e| format!("{} = {}: {e}", p.key, v.words()))?;
             if p.key == "cells" && v.number().is_some_and(|x| x.fract() != 0.0) {
                 return Err(format!("cells must be whole numbers, got {}", v.words()));
@@ -479,12 +564,12 @@ pub fn check(p: &mut [Parameter], s: &Session) -> Result<(), String> {
             values.push(v);
         }
         if values != given {
-            p.values = fluidcraft_report::study::Values::List(values);
+            p.values = Values::List(values);
         }
         if p.label.is_empty() {
             p.label = input.label;
         }
-        if p.unit.is_empty() {
+        if p.unit.is_empty() || other.is_some() {
             p.unit = input.unit;
         }
     }
@@ -645,6 +730,9 @@ pub struct Planned {
     pub is_the_case: bool,
     /// The run the case has of it already.
     pub run: Option<u32>,
+    /// Its part has been made, so what `run` says is certain. A run of a part that has not been made had
+    /// the same parts from the same files; the study looks again when it has made them.
+    pub made: bool,
     pub cost: Cost,
 }
 
@@ -654,19 +742,19 @@ pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<Cas
     let session = variant_session(s, params, v);
     let vs = match &session {
         Ok(vs) => vs,
-        Err(e) => return Planned { cannot: Some(e.clone()), session, is_the_case: false, run: None, cost: Cost::default() },
+        Err(e) => return Planned { cannot: Some(e.clone()), session, is_the_case: false, run: None, made: false, cost: Cost::default() },
     };
     let cannot = vs.missing_for_run().or_else(|| vs.case.check().into_iter().find(|i| i.error).map(|i| i.message));
     let is_the_case = same_case(&vs.case, &s.case);
-    // (the shape of a part that has not been made is not known: only the study itself can tell then)
-    let same_part = vs.case.tunnel.parts == s.case.tunnel.parts && vs.case.tunnel.stl == s.case.tunnel.stl;
-    let run = same_part.then(|| run_from_before(vs, before)).flatten().map(|r| r.run);
+    // (the shape of a part that has not been made is not known)
+    let made = vs.case.tunnel.parts == s.case.tunnel.parts && vs.case.tunnel.stl == s.case.tunnel.stl;
+    let run = if made { run_from_before(vs, before) } else { run_of_the_parts(vs, before) }.map(|r| r.run);
     let cost = match (vs.estimate(), vs.fv_estimate(None)) {
         (Some(e), _) => Cost { cells: Some(e.cells), seconds: e.seconds.map(|s| (s, s)) },
         (_, Some(e)) => Cost { cells: Some(e.cells), seconds: e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most)) },
         _ => Cost::default(),
     };
-    Planned { cannot, is_the_case, run, cost, session }
+    Planned { cannot, is_the_case, run, made, cost, session }
 }
 
 fn same_case(a: &Case, b: &Case) -> bool {
@@ -691,10 +779,46 @@ pub fn finished(s: &Session) -> Vec<Arc<CaseRun>> {
 
 /// The run among `before` that had the set-up `vs` has, with a value of each of its reports.
 fn run_from_before(vs: &Session, before: &[Arc<CaseRun>]) -> Option<Arc<CaseRun>> {
-    let (shape, reports) = (vs.shape(), &vs.case.reports);
+    let shape = vs.shape();
+    before.iter().find(|r| answers(r, vs, shape.as_deref())).cloned()
+}
+
+/// [`run_from_before`] for a variant whose part has not been made: one with the same parts, made from
+/// files that have not been written since.
+fn run_of_the_parts(vs: &Session, before: &[Arc<CaseRun>]) -> Option<Arc<CaseRun>> {
+    let parts = parts_read(&vs.case);
+    let written = parts.iter().filter_map(|p| file_of(&p.source)).map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect::<Option<Vec<_>>>()?;
+    let since = |r: &CaseRun| written.iter().any(|t| *t > std::time::UNIX_EPOCH + Duration::from_millis(r.manifest.started_ms));
+    before.iter().find(|r| parts_read(&r.case) == parts && !since(r) && answers(r, vs, r.manifest.shape.as_deref())).cloned()
+}
+
+/// Whether run `r` had the set-up of `vs`, whose part has the digest `shape`, and has a value of each
+/// of its reports.
+fn answers(r: &CaseRun, vs: &Session, shape: Option<&str>) -> bool {
+    let reports = &vs.case.reports;
     let names: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
-    let has_all = |r: &CaseRun| reports.iter().filter(|x| x.needs_run()).all(|x| r.rows.iter().any(|y| y.name == x.name && runs::value(y).is_some()));
-    before.iter().find(|r| has_all(r) && r.had(&vs.case, shape.as_deref(), &names)).cloned()
+    let has_all = reports.iter().filter(|x| x.needs_run()).all(|x| r.rows.iter().any(|y| y.name == x.name && runs::value(y).is_some()));
+    has_all && r.had(&vs.case, shape, &names)
+}
+
+/// The case's parts, each with the full path of the file it is read from. The case's one STL file is a
+/// part of its own.
+fn parts_read(case: &Case) -> Vec<fluidcraft::parts::Part> {
+    let mut parts: Vec<_> = part_names(case).iter().filter_map(|n| part_named(case, n)).collect();
+    for p in &mut parts {
+        if let PartSource::Parametric { design: f, .. } | PartSource::Discrete { file: f, .. } | PartSource::Buildings { file: f, .. } = &mut p.source {
+            *f = crate::session::absolute(f);
+        }
+    }
+    parts
+}
+
+/// The file a part is read from.
+fn file_of(source: &PartSource) -> Option<&Path> {
+    match source {
+        PartSource::Parametric { design: f, .. } | PartSource::Discrete { file: f, .. } | PartSource::Buildings { file: f, .. } => Some(f),
+        _ => None,
+    }
 }
 
 // ------------------------------------------------------------------------------- the study
@@ -720,7 +844,8 @@ pub struct StudyProgress {
     #[serde(skip_deserializing)]
     pub current: Option<usize>,
     pub elapsed_s: f64,
-    /// Goal → unit.
+    /// Goal → the unit of its values: the one the case keeps them in, whatever unit they are shown in
+    /// ([`Session::study_to_read`]).
     pub units: BTreeMap<String, String>,
     /// The goals the case is run for ([`crate::report_table::answer`]), the first of them first.
     #[serde(default)]
@@ -738,30 +863,51 @@ impl StudyProgress {
         self.variants.get(self.current?)
     }
 
+    /// Take in what a variant gave, in the order of the variants, and the goals the case is run for.
+    fn add(&mut self, out: Outcome, first: Vec<String>) {
+        let variants = &self.variants;
+        self.outcomes.push(out);
+        self.outcomes.sort_by_key(|o| variants.iter().position(|v| v.id == o.id));
+        if self.first.is_empty() {
+            self.first = first;
+        }
+    }
+
     /// How long the rest takes, s, at least and at most: what was expected of each variant that is
-    /// left, and of them all together as much more or less as those that are done took. `gone`: how
-    /// long the one that runs has run.
-    pub fn left(&self, gone: f64) -> Option<(f64, f64)> {
+    /// left, and of them all together as much more or less as those that are done took. Until one is
+    /// done, the one that runs tells how fast it goes. `now`: the step it is at, the step it ends at
+    /// the latest, and how long it has run, s. None when nothing tells.
+    pub fn left(&self, now: Option<(usize, Option<usize>, f64)>) -> Option<(f64, f64)> {
         if self.state != "running" {
             return None;
         }
-        let done: Vec<(f64, f64)> = self
-            .variants
-            .iter()
-            .zip(&self.expected)
-            .filter_map(|(v, e)| {
-                let o = self.outcomes.iter().find(|o| o.id == v.id && !o.from_before && o.state == "finished")?;
-                Some((o.seconds?, (*e)?.1))
-            })
-            .collect();
-        let left: Vec<(f64, f64)> =
-            self.variants.iter().zip(&self.expected).filter(|(v, _)| !self.outcomes.iter().any(|o| o.id == v.id)).map(|(_, e)| *e).collect::<Option<_>>()?;
-        let (least, most) = left.iter().fold((0.0, 0.0), |a, e| (a.0 + e.0, a.1 + e.1));
-        let took = done.iter().fold((0.0, 0.0), |a, d| (a.0 + d.0, a.1 + d.1));
-        Some(match took.1 > 0.0 {
-            true => ((most * took.0 / took.1 - gone).max(0.0), (most * took.0 / took.1 - gone).max(0.0)),
-            false => ((least - gone).max(0.0), (most - gone).max(0.0)),
-        })
+        let out = |v: &Variant| self.outcomes.iter().find(|o| o.id == v.id);
+        let done = self.variants.iter().zip(&self.expected).filter_map(|(v, e)| {
+            let o = out(v).filter(|o| !o.from_before && o.state == "finished")?;
+            Some((o.seconds?, (*e)?.1))
+        });
+        let took = done.fold((0.0, 0.0), |a, d| (a.0 + d.0, a.1 + d.1));
+        // (its first steps also have the time it took to get ready)
+        let pace = || {
+            let (step, last, gone) = now.filter(|n| n.0 >= 20)?;
+            let most = (*self.expected.get(self.current?)?)?.1;
+            (most > 0.0).then_some(gone / step as f64 * last? as f64 / most)
+        };
+        let k = if took.1 > 0.0 { took.0 / took.1 } else { pace().unwrap_or(1.0) };
+        let (mut least, mut most) = (0.0, 0.0);
+        for (i, (_, e)) in self.variants.iter().zip(&self.expected).enumerate().filter(|(_, (v, _))| out(v).is_none()) {
+            let (a, b) = (*e)?;
+            let (mut a, mut b) = (k * if took.1 > 0.0 { b } else { a }, k * b);
+            if let Some((step, last, gone)) = now.filter(|_| self.current == Some(i)) {
+                (a, b) = ((a - gone).max(0.0), b - gone);
+                if b <= 0.0 {
+                    // longer than it should take: it can last as long as its steps
+                    b = last.filter(|_| step > 0).map_or(0.0, |l| gone / step as f64 * l.saturating_sub(step) as f64);
+                }
+            }
+            (least, most) = (least + a, most + b);
+        }
+        (most > 0.0).then_some((least, most))
     }
 }
 
@@ -813,17 +959,26 @@ impl Drop for StudyHandle {
 }
 
 impl StudyHandle {
-    /// Start running the study on copies of `base`'s case. `expected`: what each variant costs, s.
-    pub fn start(base: &Session, spec: StudySpec, variants: Vec<Variant>, expected: Vec<Option<(f64, f64)>>) -> StudyHandle {
+    /// Start running the study on copies of `base`'s case. `planned`: each variant as it was looked at
+    /// ([`look_at`]). What the case has a run of is there at once, where that is certain.
+    pub fn start(base: &Session, spec: StudySpec, variants: Vec<Variant>, planned: &[Planned]) -> StudyHandle {
         let units: BTreeMap<String, String> = base.case.reports.iter().map(|r| (r.name.clone(), r.unit().to_string())).collect();
-        let progress = StudyProgress { spec: spec.clone(), variants: variants.clone(), state: "running".into(), units, expected, ..Default::default() };
+        let before = finished(base);
+        let expected = planned.iter().map(|x| if x.run.is_some() { Some((0.0, 0.0)) } else { x.cost.seconds }).collect();
+        let mut progress = StudyProgress { spec: spec.clone(), variants: variants.clone(), state: "running".into(), units, expected, ..Default::default() };
+        for (v, x) in variants.iter().zip(planned).filter(|(_, x)| x.made) {
+            if let Some(r) = before.iter().find(|r| Some(r.run) == x.run) {
+                let (out, first) = outcome(v, r, &spec.parameters, true);
+                progress.add(out, first);
+            }
+        }
         let place = base.case_path.as_deref().map(|c| Place::of(base, c));
         let h = StudyHandle::with(progress, base.case_no, place.clone());
         let work = Work {
             // each variant's session is made when its turn comes, on the study's thread: a part
             // value may need SolidCraft to rebuild a design
             base: Base::of(base),
-            before: finished(base),
+            before,
             params: spec.parameters,
             shared: h.shared.clone(),
             stop: h.stop.clone(),
@@ -884,8 +1039,8 @@ impl StudyHandle {
 
     /// How long the rest takes, s, at least and at most ([`StudyProgress::left`]).
     pub fn left(&self) -> Option<(f64, f64)> {
-        let gone = self.run_now().map_or(0.0, |r| r.2);
-        self.progress(|p| p.left(gone))
+        let now = self.run_now();
+        self.progress(|p| p.left(now))
     }
 
     /// The folders of the runs it has made, each with the case of the session it is of.
@@ -930,7 +1085,8 @@ impl Work {
 
     fn run_all(self, variants: Vec<Variant>) {
         let t0 = Instant::now();
-        for (i, v) in variants.iter().enumerate() {
+        let there: Vec<String> = lock(&self.shared.0).outcomes.iter().map(|o| o.id.clone()).collect();
+        for (i, v) in variants.iter().enumerate().filter(|(_, v)| !there.contains(&v.id)) {
             if self.stop.load(Ordering::SeqCst) {
                 break;
             }
@@ -943,11 +1099,8 @@ impl Work {
             *lock(&self.now) = None;
             let (out, first) = out.unwrap_or_else(|e| (failed(v, e), vec![]));
             self.update(|p| {
-                p.outcomes.push(out);
+                p.add(out, first);
                 p.elapsed_s = t0.elapsed().as_secs_f64();
-                if p.first.is_empty() {
-                    p.first = first;
-                }
             });
             self.keep();
         }
@@ -975,10 +1128,10 @@ impl Work {
     /// case is run for.
     fn run_one(&self, mut s: Session, v: &Variant) -> (Outcome, Vec<String>) {
         if let Some(r) = run_from_before(&s, &self.before) {
-            return outcome(v, &r, true);
+            return outcome(v, &r, &self.params, true);
         }
         // what was varied goes with the run, but one that is the case as it is is its ordinary run
-        s.variant = (!same_case(&s.case, &self.base.case)).then(|| v.words(&self.params));
+        s.variant = (!same_case(&s.case, &self.base.case)).then(|| words(v, &self.params));
         if let Err(e) = s.start_run() {
             return (failed(v, e), vec![]);
         }
@@ -1000,11 +1153,12 @@ impl Work {
             };
             (state, p.error.clone(), p.elapsed_s)
         });
+        s.keep_run_facts();
         // Values come from the run folder (one source with reports and results.get); a session
         // that records nothing falls back to the samples in memory.
         let stored = s.run_dir.clone().and_then(|d| runs::stored(&s, folder_number(&d)?, &d).ok());
         let (mut out, first) = match stored.or_else(|| runs::unsaved(&s).map(Arc::new)) {
-            Some(run) => outcome(v, &run, false),
+            Some(run) => outcome(v, &run, &self.params, false),
             None => (Outcome { id: v.id.clone(), ..Default::default() }, vec![]),
         };
         (out.state, out.error, out.seconds) = (state.into(), error, Some(seconds));
@@ -1021,21 +1175,41 @@ fn failed(v: &Variant, e: String) -> Outcome {
     Outcome { id: v.id.clone(), state: "failed".into(), error: Some(e), ..Default::default() }
 }
 
-/// What run `r` gave variant `v`, and the goals the case is run for.
-fn outcome(v: &Variant, r: &CaseRun, from_before: bool) -> (Outcome, Vec<String>) {
+/// What run `r` gave variant `v` of a study of `params`, in the units the case keeps its reports in,
+/// and the goals it is run for.
+fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) -> (Outcome, Vec<String>) {
     let m = &r.manifest;
+    let reports = &r.case.reports;
+    let kept = |x: &Row| Some(values_in(reports, reports.by_name(&x.name)?, &x.unit).si(runs::value(x)?));
     let out = Outcome {
         id: v.id.clone(),
         state: m.state.clone(),
-        goals: r.rows.iter().filter_map(|x| Some((x.name.clone(), runs::value(x)?))).collect(),
+        goals: r.rows.iter().filter_map(|x| Some((x.name.clone(), kept(x)?))).collect(),
         error: None,
         run: (r.run > 0).then_some(r.run),
         folder: (r.run > 0).then(|| crate::session::absolute(&r.folder)),
-        still_changing: r.rows.iter().filter(|x| x.trend == Some(Trend::Changing)).map(|x| x.name.clone()).collect(),
+        still_changing: r.rows.iter().filter(|x| on_its_way(x)).map(|x| x.name.clone()).collect(),
         seconds: m.finished_ms.map(|t| t.saturating_sub(m.started_ms) as f64 / 1000.0),
         from_before,
     };
-    (out, r.answer().map(|a| a.values.into_iter().map(|f| f.report).collect()).unwrap_or_default())
+    let first = r.answer().map(|a| a.values.into_iter().map(|f| f.report).collect()).unwrap_or_default();
+    (out, force_first(first, &r.case, params))
+}
+
+/// The goals `first` that `case` is run for, as a study of `params` has them. One that changes how
+/// large the part is, or how it stands in the flow, divides each run's coefficient by another area:
+/// two can be alike where one part takes twice the force. The force goes first there.
+fn force_first(first: Vec<String>, case: &Case, params: &[Parameter]) -> Vec<String> {
+    let another_area = params.iter().any(|p| match of(case, &p.key) {
+        Ok(Of::Set(k)) => k == WIND_FROM || k == "scale",
+        Ok(Of::Value(_, var)) => !var.starts_with("translate"),
+        Ok(Of::File(_)) => true,
+        _ => false,
+    });
+    let by_it = |g: &String| matches!(case.reports.by_name(g).map(|r| &r.kind), Some(ReportKind::ForceCoefficient { reference_area: RefArea::Auto, .. }));
+    let (coefficients, mut goals): (Vec<String>, Vec<String>) = first.into_iter().partition(|g| another_area && by_it(g));
+    goals.extend(coefficients);
+    goals
 }
 
 // -------------------------------------------------------------------------- kept with the case
@@ -1078,17 +1252,28 @@ impl Session {
         }
     }
 
-    /// The outcomes of the session's study, each run by the number the case's output folder has for
-    /// it now (a case saved in another folder has its runs there under numbers that were free).
-    pub fn study_outcomes(&self) -> Vec<Outcome> {
-        let Some(h) = &self.study else { return vec![] };
+    /// The session's study to be read: its inputs in the units the person prefers, its goals in those
+    /// the case's reports are shown in, and each run by the number the case's output folder has for it
+    /// now (a case saved in another folder has its runs there under numbers that were free).
+    pub fn study_to_read(&self) -> Option<StudyProgress> {
+        let mut p = self.study.as_ref()?.progress(|p| p.clone());
+        (p.spec.parameters, p.variants) = to_read(&p.spec.parameters, &p.variants);
         let runs = self.runs_of_case();
-        let mut all = h.progress(|p| p.outcomes.clone());
-        for o in &mut all {
+        for o in &mut p.outcomes {
             let now = o.folder.as_ref().and_then(|d| runs.iter().find(|r| crate::session::absolute(&r.1) == *d)).map(|r| r.0);
             o.run = now.or(o.run);
         }
-        all
+        let reports = &self.case.reports;
+        for (goal, unit) in &mut p.units {
+            // (a report changed to another quantity since says nothing of the study's)
+            let Some(r) = reports.by_name(goal).filter(|r| r.unit() == *unit) else { continue };
+            let shown = shown_as(reports, r);
+            for v in p.outcomes.iter_mut().filter_map(|o| o.goals.get_mut(goal)) {
+                *v = round_off(shown.of(*v));
+            }
+            *unit = shown.unit;
+        }
+        Some(p)
     }
 
     /// Put study `h` in place of the one the session has, whose runs stay the case's.
@@ -1100,22 +1285,27 @@ impl Session {
     }
 }
 
-/// How long something takes that takes `least` to `most` seconds: "about 12 min", "5 to 20 min".
+/// How long something takes that takes `least` to `most` seconds: "about 12 min", "5 to 20 min", "at
+/// most 40 s".
 pub fn time_words((least, most): (f64, f64)) -> String {
     let (a, b) = (duration(least), duration(most));
     match (a.split_once(' '), b.split_once(' ')) {
+        _ if least <= 0.0 && most > 0.0 => format!("at most {b}"),
         _ if a == b => format!("about {b}"),
         (Some((n, unit)), Some((_, u))) if unit == u => format!("{n} to {b}"),
         _ => format!("{a} to {b}"),
     }
 }
 
-/// Grid uncertainty of every goal from a study that varies `cells` (the lattice resolution)
+/// Grid uncertainty of every goal from a study of the case that varies `cells` (the lattice resolution)
 /// and nothing else. The representative cell size of a variant is 1/cells; LBM is second
 /// order in space and time together, so the formal order is 2.
-pub fn grid_uncertainty(p: &StudyProgress) -> Result<Vec<fluidcraft_report::uncertainty::Estimate>, String> {
+pub fn grid_uncertainty(s: &Session) -> Result<Vec<Estimate>, String> {
+    let h = s.study.as_ref().ok_or("the case has no study")?;
+    let ci = h.progress(|p| p.spec.parameters.iter().position(|x| x.key == "cells"));
+    let ci = ci.ok_or("the study does not vary `cells`: run one with three or more grid resolutions")?;
+    let p = s.study_to_read().expect("it has one");
     let params = &p.spec.parameters;
-    let ci = params.iter().position(|x| x.key == "cells").ok_or("the study does not vary `cells`: run one with three or more grid resolutions")?;
     let others_fixed = (0..params.len()).filter(|&i| i != ci).all(|i| p.variants.iter().all(|v| v.values[i] == p.variants[0].values[i]));
     if !others_fixed {
         return Err("the study varies more than `cells`; an uncertainty estimate needs a grid family with everything else fixed".into());
@@ -1132,7 +1322,7 @@ pub fn grid_uncertainty(p: &StudyProgress) -> Result<Vec<fluidcraft_report::unce
         .into_iter()
         .map(|g| {
             let pts: Vec<(f64, f64)> = done.iter().filter_map(|(h, o)| o.goals.get(g).map(|v| (*h, *v))).collect();
-            fluidcraft_report::uncertainty::estimate(g, p.units.get(g).map_or("", |u| u.as_str()), &pts, None, 2.0)
+            crate::meshstudy::judged(&s.case, fluidcraft_report::uncertainty::estimate(g, p.units.get(g).map_or("", |u| u.as_str()), &pts, None, 2.0))
         })
         .collect())
 }

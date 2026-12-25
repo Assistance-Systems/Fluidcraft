@@ -220,6 +220,11 @@ pub struct Plot {
     /// The first axis's title; from the series on it when empty.
     pub y_label: String,
     pub series: Vec<Series>,
+    /// Its horizontal axis is the run, by step or by time: the first of it is a start-up, left out
+    /// of the automatic vertical range ([`crate::plot::ranges`]). In any other plot (along a part,
+    /// a histogram, a study) every point counts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history: bool,
     /// How it looks: title, axes and series ([`crate::plot`] draws it).
     #[serde(default, skip_serializing_if = "fluidcraft_case::plotstyle::PlotStyle::is_default")]
     pub style: fluidcraft_case::plotstyle::PlotStyle,

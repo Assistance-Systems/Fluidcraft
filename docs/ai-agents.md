@@ -245,7 +245,11 @@ The advisor places every case on a ladder:
 | Ready to run | the setup follows best practice; the run will show whether the result does too |
 | Rough answer | the setup follows best practice, and its Draft run gave a rough answer on a coarse mesh (`stage` is `ready_to_run` still) |
 | Valid simulation | the run converged and its checks pass: the result is a valid simulation of this setup |
-| Verified | valid, and a grid study gives the numerical uncertainty of the results |
+| Verified | valid, and runs on three meshes give the numerical uncertainty of the results |
+
+Three runs of the case that differ only in the mesh are enough for the last step, and Draft, Standard
+and Final are such runs: `run_status` then says how far the mesh decides the answer (`mesh_study`),
+after two of them already.
 
 `advice_list` returns the step, the next thing to do, and every piece of advice: what the rule
 checks, why it matters, the guideline it follows and, where there is one, the fix as a command
@@ -283,13 +287,17 @@ do not base safety, design-approval or certification decisions on its results.
 Every tool is a command of the shared command layer (crate `fluidcraft-api`), the same commands
 Studio's buttons and menus run, so an agent can do what a person can do in the app:
 
-* **Set up:** import parts (STL, 3MF, STEP), [buildings from map data](parts.md#buildings-from-map-data), templates, the simulation tree (regions,
+* **Set up:** import parts (STL, 3MF, STEP), [buildings from map data](parts.md#buildings-from-map-data), the
+  [ready-made starts](user-guide.md#ready-made-starts) (`template_list`, `template_apply`: a wind tunnel, the flow inside a part, the
+  wind on a building, the cooling of a hot part), the simulation tree (regions,
   boundaries, physics, meshes, solvers, stopping criteria, reports, plots, scenes), parameters
   and expressions, units.
 * **Mesh and run:** plan and generate meshes, start, step, continue and stop runs, queue jobs to
-  run while you are away, parameter studies (`study_plan`, `study_start`, `study_report`).
+  run while you are away, parameter studies (`study_inputs` lists what can vary, `study_plan`, `study_start`, `study_report`).
 * **Check:** the advisor (`advice_list`, `advice_rules`), the case check, undo, redo and the
   history of every change, a journal of every command that can be saved and run again.
+* **Compare:** what was changed from one run to the next, and what the answer was then (`results_list`, `run_status`),
+  and back to the set-up of an earlier run (`version_restore` with `run 3`).
 * **Read results:** report values and their history, plots and scenes as pictures (the agent
   can look at them), probes along lines and on surfaces, HTML reports.
 * **Export:** CSV, VTK for ParaView, EnSight, OpenFOAM meshes, animations, and photo-realistic

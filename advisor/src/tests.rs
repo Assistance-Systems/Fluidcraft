@@ -201,6 +201,8 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     assert!(severity == Severity::Info && text.contains("moves by 4.2 %") && text.contains("only 0.2 % of the case's largest load"), "{text}");
     let (severity, text) = of(&all, "bp.convergence.residuals").unwrap();
     assert!(severity == Severity::Info && text.contains("the forces are flat"), "{text}");
+    let plainly = |rule: &str| plain_for(all.iter().find(|i| i.rule == rule).unwrap()).unwrap();
+    assert!(plainly("bp.convergence.settled").contains("The answer holds") && plainly("bp.convergence.residuals").contains("have come to rest"));
     assert_eq!(verdict(&all, f.run.as_ref(), &f.study).stage, Stage::Valid);
     // swinging as little it says nothing about the flow, and moving by 1.4 % of the drag it counts
     f.run = Some(run(Settling { drift: 0.01, ..side(0.1) }));
@@ -211,6 +213,48 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     f.stopping.watched.push("Side force".into());
     f.run = Some(run(side(0.042)));
     assert_eq!(of(&advise(&f), "bp.convergence.settled").unwrap().0, Severity::Warning);
+}
+
+#[test]
+fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
+    // a heat sink in a slow stream at Standard, ended by its criterion on how hot it gets: the lift is
+    // a third of the drag and swings by a third of itself, an eighth of the drag
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    f.stopping.watched = vec!["Highest temperature of Sink".into()];
+    let warm = |moves: f64| Settling { report: "Highest temperature of Sink".into(), mean: 325.6, spread: moves, drift: moves, scale: None, of_largest: None, change: Some(32.4) };
+    let drag = Settling { report: "Drag force".into(), mean: 1.4e-3, spread: 0.009, drift: 0.004, scale: None, of_largest: None, change: None };
+    let lift = |swings: f64| Settling { report: "Lift force".into(), mean: -4.7e-4, spread: swings, drift: 0.02, scale: None, of_largest: Some(0.34), change: None };
+    let run = |warm: Settling, lift: Settling| {
+        Some(RunFacts { finished: true, steady: true, steps: 313, residual_drop: Some(("Uz".into(), 1.9)), settled: vec![warm, drag.clone(), lift], ..Default::default() })
+    };
+    let of = |f: &Facts, rule: &str| advise(f).into_iter().find(|i| i.rule == rule);
+    f.run = run(warm(0.0034), lift(0.32));
+    assert!(of(&f, "bp.physics.unsteady_flow").is_none(), "{:?}", advise(&f));
+    let i = of(&f, "bp.convergence.settled").unwrap();
+    assert_eq!((i.severity, i.node.0.as_str()), (Severity::Info, "reports/Lift force"));
+    assert_eq!(i.message, "Lift force keeps swinging by 32 % at the end of the steady run, but the answer has settled (Highest temperature of Sink)");
+    assert!(plain_for(&i).unwrap().contains("has come to rest"), "{:?}", plain_for(&i));
+    let i = of(&f, "bp.convergence.residuals").unwrap();
+    assert!(i.severity == Severity::Info && i.message.ends_with("but the answer has settled"), "{}", i.message);
+    assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
+    // a lift about zero swings by a share of the drag itself
+    let about_zero = |swings: f64| Settling { scale: Some(("Drag force".into(), 1.4e-3)), of_largest: None, ..lift(swings) };
+    f.run = run(warm(0.0034), about_zero(0.12));
+    assert!(of(&f, "bp.convergence.settled").unwrap().message.contains("swinging by 12 % of \"Drag force\""));
+    // the flow is told to be unsteady when the swing is large beside the drag, when the answer moves
+    // too, and when the load that swings is what the run watches or nothing is watched
+    let unsteady = |f: &Facts| of(f, "bp.physics.unsteady_flow").is_some_and(|i| i.severity == Severity::Warning && i.message.starts_with("Lift force keeps swinging"));
+    f.run = run(warm(0.0034), lift(0.7));
+    assert!(unsteady(&f));
+    f.run = run(warm(0.0034), about_zero(0.3));
+    assert!(unsteady(&f));
+    f.run = run(warm(0.03), lift(0.32));
+    assert!(unsteady(&f));
+    f.run = run(warm(0.0034), lift(0.32));
+    for watched in [vec!["Highest temperature of Sink".to_string(), "Lift force".into()], vec![]] {
+        f.stopping.watched = watched;
+        assert!(unsteady(&f), "{:?}", f.stopping.watched);
+    }
 }
 
 #[test]

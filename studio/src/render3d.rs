@@ -2334,13 +2334,13 @@ fn colour_bar(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, centre: f32,
     let target = if s.labels > 0 { (s.labels as usize).clamp(2, 30) } else { ((w / 70.0).round() as usize).clamp(2, 8) };
     let mut right = f32::NEG_INFINITY;
     let mut ticks = vec![];
-    for v in colormap::ticks(s.min, s.max, target, log) {
+    for (v, label) in s.numbers(target) {
         let f = frac(v);
         if !(-1e-6..=1.0 + 1e-6).contains(&f) {
             continue;
         }
         let x = bar.left() + f as f32 * w;
-        let g = ctx.fonts_mut(|fo| fo.layout_no_wrap(colormap::label_in(&s.format, v), FontId::proportional(11.0), col.text));
+        let g = ctx.fonts_mut(|fo| fo.layout_no_wrap(label, FontId::proportional(11.0), col.text));
         let left = x - 0.5 * g.size().x;
         let shown = left >= right + 4.0;
         if shown {
@@ -2349,8 +2349,7 @@ fn colour_bar(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, centre: f32,
         ticks.push((x, shown.then_some((pos2(left, bar.bottom() + 4.0), g))));
     }
     // "title (unit)" above it
-    let title = if s.unit.is_empty() { s.title.clone() } else { format!("{} ({})", s.title, s.unit) };
-    let tg = ctx.fonts_mut(|fo| fo.layout_no_wrap(title, FontId::proportional(12.0), col.text));
+    let tg = ctx.fonts_mut(|fo| fo.layout_no_wrap(s.heading(), FontId::proportional(12.0), col.text));
     let top = bar.top() - 2.0 - tg.size().y;
     let title_at = pos2(centre - 0.5 * tg.size().x, top);
     let mut panel = Rect::from_min_max(pos2(bar.left(), top), pos2(bar.right(), bottom)).union(Rect::from_min_size(title_at, tg.size()));
@@ -2410,15 +2409,15 @@ fn colour_bar_vertical(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, mid
         }
     };
     let target = if s.labels > 0 { (s.labels as usize).clamp(2, 30) } else { ((h / 40.0).round() as usize).clamp(2, 10) };
-    let labels: Vec<(f32, std::sync::Arc<egui::Galley>)> = colormap::ticks(s.min, s.max, target, log)
+    let labels: Vec<(f32, std::sync::Arc<egui::Galley>)> = s
+        .numbers(target)
         .into_iter()
-        .filter_map(|v| {
+        .filter_map(|(v, label)| {
             let f = frac(v);
-            (-1e-6..=1.0 + 1e-6).contains(&f).then(|| (f as f32, ctx.fonts_mut(|fo| fo.layout_no_wrap(colormap::label_in(&s.format, v), FontId::proportional(11.0), col.text))))
+            (-1e-6..=1.0 + 1e-6).contains(&f).then(|| (f as f32, ctx.fonts_mut(|fo| fo.layout_no_wrap(label, FontId::proportional(11.0), col.text))))
         })
         .collect();
-    let title = if s.unit.is_empty() { s.title.clone() } else { format!("{} ({})", s.title, s.unit) };
-    let tg = ctx.fonts_mut(|fo| fo.layout_no_wrap(title, FontId::proportional(12.0), col.text));
+    let tg = ctx.fonts_mut(|fo| fo.layout_no_wrap(s.heading(), FontId::proportional(12.0), col.text));
     let wide = labels.iter().map(|l| l.1.size().x).fold(0.0, f32::max);
     let total_w = (W + 8.0 + wide).max(tg.size().x);
     // keep the whole bar, with its title and numbers, inside the picture

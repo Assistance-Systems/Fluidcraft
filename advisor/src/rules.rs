@@ -668,7 +668,7 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.convergence.criterion",
         category: Category::Convergence,
-        title: "Convergence criterion on a force",
+        title: "Convergence criterion on a report",
         why: "Residuals alone do not say that the result has settled; best practice is to watch the quantities you report and stop when they no longer change.",
         source: ERCOFTAC,
     },
@@ -676,14 +676,14 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.convergence.residuals",
         category: Category::Convergence,
         title: "Residual drop of a steady run",
-        why: "A steady run is converged when its residuals have fallen by at least three orders of magnitude and the reported forces no longer change.",
+        why: "A steady run is converged when its residuals have fallen by at least three orders of magnitude and the reported values no longer change.",
         source: ERCOFTAC,
     },
     RuleInfo {
         id: "bp.convergence.settled",
         category: Category::Convergence,
-        title: "Forces settled at the end of the run",
-        why: "A force still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
+        title: "Reports settled at the end of the run",
+        why: "A force or a temperature still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
         source: ERCOFTAC,
     },
     RuleInfo {
@@ -2373,15 +2373,9 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
     }
     if let Some(r) = &f.run {
         if r.steady && r.finished && p.time == Time::Steady {
-            if let Some(s) = r.settled.iter().find(|s| s.swings() && !hardly_counts(f, s)) {
-                // a force about zero swings against the case's largest load, not its own mean
-                let by = match (&s.scale, s.change) {
-                    (Some((load, _)), _) => format!("{:.0} % of \"{load}\"", 100.0 * s.spread),
-                    (None, Some(_)) => s.moves_by(s.spread),
-                    (None, None) => format!("{:.0} %", 100.0 * s.spread),
-                };
+            if let Some(s) = r.settled.iter().find(|s| s.swings() && !hardly_counts(f, s) && !beside_the_answer(f, r, s)) {
                 v.push(
-                    Issue::warning(node, format!("{} keeps swinging by {by} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report))
+                    Issue::warning(node, format!("{} keeps swinging by {} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report, swings_by(s)))
                         .rule("bp.physics.unsteady_flow")
                         .fix("Make the run transient", "physics.set", json!({"name": p.name, "time": "transient"}))
                         .hint("then average the forces over several swings"),
@@ -3746,10 +3740,43 @@ fn hardly_counts(f: &Facts, s: &crate::Settling) -> bool {
     !wanted && s.of_largest.is_some_and(|share| share * s.spread.max(s.drift) < 0.01)
 }
 
+/// A load across the flow that swings by less than this share of the case's largest load, from its
+/// lowest to its highest, leaves an answer that has settled as it is. What the swing adds to the drag
+/// is the same to either side, so it grows with the square of the swing: a cylinder at a Reynolds
+/// number of 100 swings by nearly half its drag and has a quarter more of it than in the same flow
+/// kept steady (1.33 beside 1.058, Fornberg, J. Fluid Mech. 98, 1980). A fifth stands for about 5 %.
+pub const SWINGS_BESIDE_THE_ANSWER: f64 = 0.2;
+
+/// Whether the answer of the steady run `r` stands although `s` swings to its end: all that the
+/// stopping criteria watch has settled, `s` is a load that none of them watches, and it swings by
+/// little beside the largest one.
+fn beside_the_answer(f: &Facts, r: &crate::RunFacts, s: &crate::Settling) -> bool {
+    let of_load = if s.scale.is_some() { Some(s.spread) } else { s.of_largest.map(|share| share * s.spread) };
+    let watched = |x: &crate::Settling| f.stopping.watched.contains(&x.report);
+    s.swings() && !watched(s) && of_load.is_some_and(|x| x < SWINGS_BESIDE_THE_ANSWER) && answer(f, r).is_some()
+}
+
+/// What the stopping criteria watch, when all of it has settled in the steady run `r`.
+fn answer(f: &Facts, r: &crate::RunFacts) -> Option<String> {
+    let watched: Vec<&crate::Settling> = r.settled.iter().filter(|s| f.stopping.watched.contains(&s.report)).collect();
+    let names: Vec<String> = watched.iter().map(|s| s.report.clone()).collect();
+    (!watched.is_empty() && watched.iter().all(|s| s.trend(true) == Trend::Settled)).then(|| crate::properties::join(&names))
+}
+
+/// How much `s` swings, in words: a force about zero against the case's largest load, not its own mean.
+fn swings_by(s: &crate::Settling) -> String {
+    match (&s.scale, s.change) {
+        (Some((load, _)), _) => format!("{:.0} % of \"{load}\"", 100.0 * s.spread),
+        (None, Some(_)) => s.moves_by(s.spread),
+        (None, None) => format!("{:.0} %", 100.0 * s.spread),
+    }
+}
+
 fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     let steady_fv = f.solver == SolverKind::Fv && f.physics.as_ref().is_some_and(|p| p.time == Time::Steady && !p.free_surface);
     if steady_fv && f.stopping.watched.is_empty() {
-        let i = Issue::info("stopping", "no stopping criterion watches a force: the run stops at its residual limit or maximum steps whether or not the forces have settled").rule("bp.convergence.criterion");
+        let i = Issue::info("stopping", "no stopping criterion watches the answer: the run stops at its residual limit or maximum steps whether or not the answer has settled")
+            .rule("bp.convergence.criterion");
         v.push(match &f.stopping.suggest {
             Some((report, params)) => i.fix(format!("Stop when \"{report}\" settles"), "stopping.add", params.clone()),
             None => i,
@@ -3783,13 +3810,15 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let unsteady = v.iter().any(|i| i.rule == "bp.physics.unsteady_flow");
-    let settled = r.settled.iter().all(|s| (s.spread < 0.01 && s.drift < 0.01) || hardly_counts(f, s)) && !r.settled.is_empty();
+    let beside = |s: &crate::Settling| r.steady && beside_the_answer(f, r, s);
+    let settled = r.settled.iter().all(|s| (s.spread < 0.01 && s.drift < 0.01) || hardly_counts(f, s) || beside(s)) && !r.settled.is_empty();
     if r.steady {
         if let Some((eq, orders)) = &r.residual_drop {
             if *orders < 3.0 && !unsteady {
                 let text = format!("the {eq} residual fell only {orders:.1} orders of magnitude (best practice: at least 3)");
                 v.push(if settled {
-                    Issue::info("plots", format!("{text}, but the forces are flat")).rule("bp.convergence.residuals")
+                    let flat = if r.settled.iter().any(beside) { "the answer has settled" } else { "the forces are flat" };
+                    Issue::info("plots", format!("{text}, but {flat}")).rule("bp.convergence.residuals")
                 } else if r.draft {
                     // more iterations on its coarse mesh make no result to use: Standard does
                     Issue::info("plots", format!("{text}: a Draft stops as soon as its answer has roughly settled")).rule("bp.convergence.residuals")
@@ -3820,6 +3849,13 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
                 let text = format!("{} still moves by {moves:.1} % over the last fifth of the run, but that is {of_load} of the case's largest load", s.report);
                 v.push(Issue::info(node, text).rule("bp.convergence.settled"));
             }
+        } else if beside(s) {
+            let of_what = answer(f, r).unwrap_or_default();
+            v.push(
+                Issue::info(node, format!("{} keeps swinging by {} at the end of the steady run, but the answer has settled ({of_what})", s.report, swings_by(s)))
+                    .rule("bp.convergence.settled")
+                    .hint("if you need this load too, make the run transient and average it over several swings"),
+            );
         } else if r.steady && trend != Trend::Settled {
             // a temperature is judged by how far it has gone, not by its value
             let flat = s.change.map_or("1 %".to_string(), |c| format!("{}, 1 % of how far it has gone", crate::kelvin(0.01 * c)));
@@ -3862,7 +3898,11 @@ fn verification(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let text = format!("the result has no numerical uncertainty yet: for numbers to hand over, {}", f.study.next());
-    v.push(Issue::info("study", text).rule("bp.verification.grid_study").hint("the box above the tree, uncertainty.estimate and report.html then say how far a finer mesh may still move the result"));
+    v.push(
+        Issue::info("study", text)
+            .rule("bp.verification.grid_study")
+            .hint("the box above the tree, uncertainty.estimate and report.html then say how far a finer mesh may still move the result"),
+    );
 }
 
 pub(crate) fn sci(x: f64) -> String {

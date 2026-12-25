@@ -135,6 +135,15 @@ fn the_runs_of_a_case_follow_it_when_it_is_saved() {
     // another case beside it, which writes to the same folder: neither shows the other's answer
     set_up(&mut s, &other);
     assert_eq!(listed(&mut s), ["(1)", "(2)"], "the case before it is another one");
+    // asked for its flow it says that it has none, and opens another case's only when told to
+    let e = execute(&mut s, "results.open", json!({})).unwrap_err().to_string();
+    assert!(e.contains("no run of this case has saved states"), "{e}");
+    execute(&mut s, "export.vtk", json!({"path": dir.join("flow.vtu")})).unwrap_err();
+    // (what Render in Blender does)
+    let e = fluidcraft_api::blender::export(&s, &Default::default(), &mut |_, _| {}).map(|_| ()).unwrap_err();
+    assert!(e.contains("no run of this case has saved fields yet"), "{e}");
+    assert_eq!(ok(&mut s, "results.open", json!({"run": 1}))["opened"]["run"], 1);
+    ok(&mut s, "results.close", json!({}));
     let st = run(&mut s);
     assert_eq!((s.run_number(), &st["before"]), (3, &Value::Null), "the folder of the unsaved cases counts on");
     ok(&mut s, "case.save", json!({"path": work.join("small.fluidcraft.toml")}));
@@ -163,6 +172,71 @@ fn the_runs_of_a_case_follow_it_when_it_is_saved() {
     ok(&mut t, "case.open", json!({ "path": renamed }));
     assert_eq!(listed(&mut t).last().unwrap(), "5");
     assert!(listed(&mut t).contains(&"(4)".to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_copy_takes_the_runs_along_and_leaves_the_session_with_its_own() {
+    let dir = tmp("copy");
+    let (work, other) = (dir.join("work"), dir.join("other"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let stl = dir.join("ball.stl");
+    ball(&stl, 0.5);
+    // a case in the copy's folder has a run there already
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    ok(&mut s, "case.save", json!({"path": other.join("before.fluidcraft.toml")}));
+    run(&mut s);
+
+    set_up(&mut s, &stl);
+    ok(&mut s, "case.save", json!({"path": work.join("ball.fluidcraft.toml")}));
+    run(&mut s);
+    ok(&mut s, "case.save", json!({"path": other.join("copy.fluidcraft.toml"), "copy": true}));
+    assert_eq!((s.run_number(), listed(&mut s)), (1, vec!["1".to_string()]), "the session's run is still the first of its folder");
+    run(&mut s);
+    assert_eq!((s.run_number(), listed(&mut s)), (2, vec!["1".to_string(), "2".to_string()]));
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({"path": other.join("copy.fluidcraft.toml")}));
+    assert_eq!(listed(&mut t), ["(1)", "2"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The folder of a case can be moved, copied or passed on: its runs had the parts that lie beside it now, not those of
+/// where it was.
+#[test]
+fn a_case_whose_folder_moved_has_the_set_up_its_runs_had() {
+    let dir = tmp("moved");
+    let (old, new) = (dir.join("old"), dir.join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    ball(&old.join("ball.stl"), 0.5);
+    ball(&old.join("small.stl"), 0.25);
+    let mut s = session(&dir);
+    set_up(&mut s, &old.join("ball.stl"));
+    ok(&mut s, "parts.add", json!({"name": "Small", "source": {"type": "discrete", "file": old.join("small.stl"), "unit": "m"}, "placement": {"translate": [2.0, 0.0, 0.0]}}));
+    ok(&mut s, "case.save", json!({"path": old.join("two.fluidcraft.toml")}));
+    run(&mut s);
+    drop(s);
+    std::fs::rename(&old, &new).unwrap();
+
+    let since = |s: &Session| fluidcraft_api::runs::since(s, &fluidcraft_api::runs::shown(s).expect("its run")).iter().map(|c| c.text()).collect::<Vec<_>>();
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({"path": new.join("two.fluidcraft.toml")}));
+    assert_eq!((listed(&mut t), since(&t)), (vec!["1".to_string()], vec![]));
+    ok(&mut t, "case.set", json!({"speed": 2.0}));
+    assert_eq!(since(&t), ["Speed 1 → 2 m/s"]);
+    // back at the run's set-up, with the files that are there now
+    ok(&mut t, "version.restore", json!({"name": "run 1"}));
+    let files: Vec<PathBuf> =
+        t.case.tunnel.parts.iter().filter_map(|p| if let fluidcraft::parts::PartSource::Discrete { file, .. } = &p.source { Some(file.clone()) } else { None }).collect();
+    assert_eq!((t.case.tunnel.speed, files), (1.0, vec![new.join("ball.stl"), new.join("small.stl")]));
+    assert_eq!(run(&mut t)["before"]["changed"], json!([]));
+
+    // the file beside the case holds another part than the run had
+    ball(&new.join("small.stl"), 0.3);
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({"path": new.join("two.fluidcraft.toml")}));
+    assert_eq!(since(&t), ["Part: another shape than before, in the same file"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

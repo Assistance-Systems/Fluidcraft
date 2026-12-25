@@ -85,6 +85,8 @@ enum Show {
 
 /// A run's mesh made room for others in memory before a scene showed it.
 const MESH_GONE: &str = "the mesh of the run is not in memory any more";
+/// How high the strip that explains a property is.
+const STRIP_HEIGHT: f32 = 76.0;
 
 struct Run {
     /// The session's number for this run.
@@ -415,6 +417,7 @@ struct SceneContext {
     size: f64,
     speed: f64,
     domain: Option<([f64; 3], [f64; 3])>,
+    ranges: Vec<(String, f64, f64)>,
     reports: Vec<(String, String)>,
     symmetry: Vec<(fluidcraft_case::scene::MirrorAxis, bool)>,
     inlets_inside: Option<Vec<String>>,
@@ -422,7 +425,19 @@ struct SceneContext {
 
 impl SceneContext {
     fn editor(&self) -> crate::scene_editor::Context<'_> {
-        crate::scene_editor::Context { catalog: &self.catalog, surfaces: &self.surfaces, parts: &self.parts, centre: self.centre, size: self.size, speed: self.speed, domain: self.domain, reports: &self.reports, symmetry: &self.symmetry, inlets_inside: self.inlets_inside.as_deref() }
+        crate::scene_editor::Context {
+            catalog: &self.catalog,
+            surfaces: &self.surfaces,
+            parts: &self.parts,
+            centre: self.centre,
+            size: self.size,
+            speed: self.speed,
+            domain: self.domain,
+            ranges: &self.ranges,
+            reports: &self.reports,
+            symmetry: &self.symmetry,
+            inlets_inside: self.inlets_inside.as_deref(),
+        }
     }
 }
 
@@ -757,7 +772,11 @@ impl Studio {
                     self.info("part looks like it is in millimetres; units set to mm");
                 }
                 if from_parts {
-                    self.info(format!("made {} part(s) of the case from their sources ({} triangles)", self.session.case.tunnel.parts.len(), tris.len()));
+                    let made = match self.session.case.tunnel.parts.len() {
+                        1 => "the case's part".to_string(),
+                        n => format!("the case's {n} parts"),
+                    };
+                    self.info(format!("made {made} ({} triangles)", tris.len()));
                 } else {
                     self.info(format!("loaded {} ({} triangles)", p.display(), tris.len()));
                 }
@@ -853,6 +872,8 @@ impl Studio {
             .filter_map(|d| d.touched.as_ref())
             .filter_map(|t| t.kind.filter(|k| matches!(k, Kind::Monitor | Kind::Scene)).map(|k| NodeId::obj(k, &t.name)))
             .collect();
+        // an agent that only looks around leaves you the start page
+        let changed = done.iter().any(|d| d.error.is_none() && fluidcraft_api::find(&d.command).is_none_or(|c| !c.read_only));
         // the last part the agent added, to select as the tree's menu does, or the part it
         // renamed while it was selected
         let named = |c: &str| done.iter().rev().filter(|d| d.command == c && d.error.is_none()).find_map(|d| d.node.clone());
@@ -879,7 +900,7 @@ impl Studio {
         }
         // show the case the agent works on, and the plots and scenes it adds, as the tree's
         // menus do, so you can watch what it makes
-        self.start_page = false;
+        self.start_page &= !changed;
         // (unless a later command of the same frame renamed or deleted it)
         let added: Vec<NodeId> = added.into_iter().filter(|n| n.exists(&self.session.case)).collect();
         for n in added {
@@ -921,6 +942,8 @@ impl Studio {
         self.anchor = None;
         self.paste_into = None;
         self.strip_term = None;
+        // what you looked for in the case before would hide most of this one
+        self.tree_filter.clear();
         self.solution.show_numerics = None;
         // plots and quick scenes have the same names in every case, so the tabs of the case before
         // would stay, with nothing in them yet
@@ -955,7 +978,7 @@ impl Studio {
     /// The solution kept with the case just opened: its field scenes show the last saved fields,
     /// its plots and Report values its newest run.
     fn show_kept_solution(&mut self) {
-        self.field_views.load_saved(self.session.output_dir(), self.session.runs_of_case());
+        self.field_views.load_saved(self.session.output_dir(), self.session.runs_newest_first());
     }
 
     /// Save the case to a file (`case.save`).
@@ -997,7 +1020,7 @@ impl Studio {
         let Some(p) = self.ask_save.take() else { return };
         let name = self.session.case_path.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "The new case".into());
         let mut answer = None;
-        let m = crate::modal::new("save first").show(ctx, |ui| {
+        let m = crate::modal::new(ctx, "save first").show(ctx, |ui| {
             ui.set_width(400.0);
             ui.heading("Save changes first?");
             ui.add_space(4.0);
@@ -1055,12 +1078,11 @@ impl Studio {
         }
         self.reset_case_views();
         self.ribbon_tab = Some(crate::ribbon::Tab::Geometry);
-        // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes
-        if !crate::setuptree::is_setup_case(&self.session.case) {
-            let _ = fluidcraft::preflight::set_level(&mut self.session.case, fluidcraft::preflight::Level::Draft);
-            if empty {
-                self.session.mark_saved();
-            }
+        // a new case starts at Draft: the first run gives a rough answer in minutes (a mesh whose
+        // cells the template gave has no fidelity to pick, and keeps them)
+        let _ = fluidcraft::preflight::set_level(&mut self.session.case, fluidcraft::preflight::Level::Draft);
+        if empty {
+            self.session.mark_saved();
         }
         self.after_agent();
         if let Some(g) = self.session.case.scenes.iter().find(|s| s.kind == SceneKind::Geometry).map(|s| NodeId::obj(Kind::Scene, &s.name)) {
@@ -1624,7 +1646,7 @@ impl Studio {
         }
         match self.session.run.as_ref().map(|r| r.fields()) {
             Some(Ok(f)) => self.field_views.set_fields(f),
-            _ => self.field_views.load_saved(self.session.output_dir(), self.session.runs_of_case()),
+            _ => self.field_views.load_saved(self.session.output_dir(), self.session.runs_newest_first()),
         }
     }
 
@@ -1709,7 +1731,7 @@ impl Studio {
         self.notices.watch_jobs(ctx);
         self.mesh_status.update(&self.session.case, self.session.case_path.as_deref(), ctx);
         self.field_views.poll();
-        self.stored.poll(&self.session);
+        self.stored.poll(&self.session, ctx);
         self.answers.update(&self.session, self.stored.get(), ctx);
         let mut msgs = vec![];
         while let Ok(m) = self.run_rx.try_recv() {
@@ -1977,7 +1999,7 @@ impl Studio {
                             (None, Some(run)) => serde_json::json!({ "path": p, "run": run }),
                         };
                         match self.exec("export.ensight", params) {
-                            Ok(v) => self.info(format!("wrote {} ({} state(s))", p.display(), v["states"])),
+                            Ok(v) => self.info(format!("wrote {} ({} {})", p.display(), v["states"], if v["states"] == 1 { "state" } else { "states" })),
                             Err(e) => self.error(format!("export EnSight: {e}")),
                         }
                     }
@@ -3512,7 +3534,7 @@ impl Studio {
             });
             ui.end_row();
             if let (Some(sz), Some(v)) = (self.part_size, &self.part) {
-                row(ui, "Size", format!("{:.4} × {:.4} × {:.4} m", sz[0] * now, sz[1] * now, sz[2] * now));
+                row(ui, "Size", crate::quantity::sides(sz.map(|v| v * now)));
                 row(ui, "Triangles", v.triangle_count().to_string());
             }
         });
@@ -3617,7 +3639,7 @@ impl Studio {
                     if let Some((dims, dx)) = stats {
                         let nc = cells_in(dims);
                         field(ui, "Cell size");
-                        ui.label(format!("{dx:.3e} m"));
+                        ui.label(crate::quantity::told(dx, "m"));
                         ui.end_row();
                         field(ui, "Grid");
                         ui.label(format!("{} × {} × {}", dims[0], dims[1], dims[2]));
@@ -3695,9 +3717,9 @@ impl Studio {
                                     let uniform = g[0].n() as f64 * 8f64.powi(g.len() as i32 - 1);
                                     field(ui, "With refinement");
                                     ui.label(format!(
-                                        "{} levels, coarsest {:.3e} m, {:.2} M cells in all ({:.0}× fewer)",
+                                        "{} levels, coarsest {}, {:.2} M cells in all ({:.0}× fewer)",
                                         g.len(),
-                                        g[0].dx,
+                                        crate::quantity::told(g[0].dx, "m"),
                                         n as f64 / 1e6,
                                         uniform / n as f64
                                     ));
@@ -4296,6 +4318,9 @@ impl Studio {
         };
         let timing = self.timing();
         let reports: Vec<String> = self.session.case.reports.iter().map(|r| r.name.clone()).collect();
+        // what the numbers of a criterion on one of them are
+        let (all, none) = (crate::watched::Watched::all(&self.session.case), crate::watched::Watched::default());
+        let watched = |name: &str| all.iter().find(|w| w.name == name).unwrap_or(&none);
         let run_kind = self.session.case.solver.method.run_kind();
         let steady = run_kind == RunKind::Steady;
         let equations = self.session.case.residual_equations();
@@ -4502,10 +4527,10 @@ impl Studio {
                                     *tolerance = pct / 100.0;
                                 }
                             } else {
-                                ui.add(egui::DragValue::new(&mut *tolerance).range(0.0..=1e9).speed(1e-4).custom_formatter(|v, _| fmt_num(v)));
+                                ui.add(egui::DragValue::new(&mut *tolerance).range(0.0..=1e9).speed(1e-4).custom_formatter(|v, _| fmt_num(v)).suffix(watched(report).suffix()));
                             }
                         });
-                        ui.checkbox(relative, "relative to mean");
+                        watched(report).relative(ui, relative);
                         badge(ui, "tolerance", &mut asked);
                     });
                     ui.end_row();
@@ -4522,9 +4547,7 @@ impl Studio {
                     in_row(ui, |ui| {
                         ui.selectable_value(above, false, "Below").on_hover_text("the report has dropped below the value (STAR-CCM+: Minimum)");
                         ui.selectable_value(above, true, "Above").on_hover_text("the report has risen above the value (STAR-CCM+: Maximum)");
-                        fx.number(ui, "value", &mut asked, |ui| {
-                            ui.add(egui::DragValue::new(value).speed(1e-3).custom_formatter(|v, _| fmt_num(v)));
-                        });
+                        watched(report).limit(ui, &fx, value, &mut asked);
                     });
                     ui.end_row();
                     let unit = if *basis == Basis::Time { "s" } else if steady { "iterations" } else { "time steps" };
@@ -4556,10 +4579,10 @@ impl Studio {
                                     *below = pct / 100.0;
                                 }
                             } else {
-                                ui.add(egui::DragValue::new(&mut *below).range(0.0..=1e9).speed(1e-4).custom_formatter(|v, _| fmt_num(v)));
+                                ui.add(egui::DragValue::new(&mut *below).range(0.0..=1e9).speed(1e-4).custom_formatter(|v, _| fmt_num(v)).suffix(watched(report).suffix()));
                             }
                         });
-                        ui.checkbox(relative, "relative to mean");
+                        watched(report).relative(ui, relative);
                     });
                     ui.end_row();
                     let unit = if *basis == Basis::Time { "s" } else if steady { "iterations" } else { "time steps" };
@@ -4710,6 +4733,9 @@ impl Studio {
             ReportKind::Expression { .. } => (self.session.case.reports.clone(), self.session.case.parameter_values()),
             _ => Default::default(),
         };
+        // the unit its values are shown in; a temperature has a zero of its own in °C
+        let unit = fluidcraft::case::shown_as(&self.session.case.reports, &cur).unit;
+        let temperature = fluidcraft::reports::gives_temperatures(&self.session.case.reports.0, &cur);
         let mut asked = vec![];
         let now_at = self.session.run.as_ref().and_then(|r| r.progress(|p| p.samples.last().map(|x| (x.step, x.time))));
         // the surfaces a list has the mouse over, for the 3D views to highlight
@@ -4719,8 +4745,6 @@ impl Studio {
             field(ui, "Type");
             ui.label(report_kind_label(&r.kind));
             ui.end_row();
-            // values in the report's display unit
-            let unit = r.shown_unit();
             let si_unit = r.unit().into_owned();
             if let ReportKind::Probe { at, quantity, field: fref, at_part, .. } = &mut draft.kind {
                 field(ui, "Point").on_hover_text("Where the field is read, in the part's coordinates (STAR-CCM+: point probe). Outside the flow there is no value");
@@ -4900,7 +4924,7 @@ impl Studio {
                             state.1 |= ui.selectable_value(&mut plane.axis, a, format!("across {}", a.label())).changed();
                         }
                     });
-                    state.1 |= ui.add(egui::DragValue::new(&mut plane.value).speed(0.01).suffix(" m")).changed();
+                    state.1 |= ui.add(crate::xyz::dragged(&mut plane.value, "m", 0.01)).changed();
                 });
                 ui.end_row();
                 field(ui, "Gives").on_hover_text("The coordinate of the point this report gives");
@@ -5069,7 +5093,7 @@ impl Studio {
             }
             // the glossary's Display unit explains it on hover
             field(ui, "Display unit");
-            display_unit_row(ui, &r.name, &mut draft.display_unit, &si_unit, &mut state);
+            display_unit_row(ui, &r.name, &mut draft.display_unit, (&si_unit, temperature), &mut state);
             ui.end_row();
         });
         self.asked(ui, asked);
@@ -5342,7 +5366,19 @@ impl Studio {
         grid(ui, &mut |ui| {
             field(ui, "Field").on_hover_text("The field whose values are sorted into bins: any field of the solution, a derived field or a field function (STAR-CCM+: histogram plot, the scalar)");
             let before = h.field.clone();
-            let cx = crate::scene_editor::Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+            let cx = crate::scene_editor::Context {
+                catalog: &catalog,
+                surfaces: &[],
+                parts: &[],
+                centre: [0.0; 3],
+                size: 1.0,
+                speed: 1.0,
+                domain: None,
+                reports: &[],
+                ranges: &[],
+                symmetry: &[],
+                inlets_inside: None,
+            };
             crate::scene_editor::field_picker(ui, "histogram field", &mut h.field, &cx, false, true);
             state.1 |= h.field != before;
             ui.end_row();
@@ -5625,10 +5661,10 @@ impl Studio {
         };
         let parts = case.derived_parts.iter().map(|p| (p.name.clone(), p.shape.label(), p.shape.is_surface())).collect();
         let domain = set.as_deref().and_then(|s| s.bounds());
-        let reports = case.reports.iter().map(|r| (r.name.clone(), r.shown_unit())).collect();
+        let reports = case.reports.iter().map(|r| (r.name.clone(), fluidcraft::case::shown_as(&case.reports, r).unit)).collect();
         let symmetry = fluidcraft_api::scenes::symmetry_sides(case);
         let inlets_inside = fluidcraft_api::scenes::inlets_inside(case);
-        SceneContext { catalog, surfaces, parts, centre, size, speed: case.tunnel.speed, domain, reports, symmetry, inlets_inside }
+        SceneContext { catalog, surfaces, parts, centre, size, speed: case.tunnel.speed, domain, ranges: vec![], reports, symmetry, inlets_inside }
     }
 
     /// A derived part placed around the part ("Derived parts > New"); a surface from a file
@@ -5770,6 +5806,7 @@ impl Studio {
     /// A field scene's editor: its displayers and every field the solution has to colour them by.
     fn field_scene_props(&mut self, ui: &mut egui::Ui, i: usize, name: &str) {
         let mut c = self.scene_context();
+        c.ranges = self.field_views.ranges(name);
         // a scene draws the physics zones by their names too
         c.parts.extend(fluidcraft_api::scenes::zone_parts(&self.session.case).into_iter().map(|z| (z.name, crate::scene_editor::ZONE, true)));
         let cx = c.editor();
@@ -5891,7 +5928,7 @@ impl Studio {
                             }
                             (None, Some(f), _) => {
                                 self.scene_extras();
-                                let asked = self.field_views.ui(ui, &self.session.case, name, &f, running);
+                                let asked = self.field_views.ui(ui, &self.session.case, name, &f, running, self.session.opened.is_some());
                                 self.commands(ui.ctx(), asked);
                             }
                             (None, None, _) if self.field_views.fields.is_some() => {
@@ -5912,7 +5949,7 @@ impl Studio {
                         let running = self.running();
                         self.mesh_fields_before_run();
                         self.scene_extras();
-                                let asked = self.field_views.ui(ui, &self.session.case, name, &f, running);
+                        let asked = self.field_views.ui(ui, &self.session.case, name, &f, running, self.session.opened.is_some());
                         self.commands(ui.ctx(), asked);
                     }
                 }
@@ -6066,7 +6103,7 @@ impl Studio {
         use crate::study::Ask;
         match self.study.show(ui, &mut self.session) {
             Some(Ask::Start(p)) => match self.exec("study.start", p) {
-                Ok(r) => self.info(format!("the study has started: {} runs{}", r["variants"], r["time"].as_str().map(|t| format!(", {t} in all")).unwrap_or_default())),
+                Ok(r) => self.info(crate::study::started(&r)),
                 Err(e) => self.error(e),
             },
             // (without waiting for the run to end, as study.stop does)
@@ -6111,7 +6148,7 @@ impl Studio {
     /// maximum over the last quarter of the run, unit, samples, source and a coefficient's
     /// reference values: the table report.get gives, updated as the run goes.
     fn report_values_view(&mut self, ui: &mut egui::Ui) {
-        use fluidcraft_api::report_table::{in_words, number, reference_words, text, trend_words, Trend};
+        use fluidcraft_api::report_table::{in_words, number, on_its_way, reference_words, text, trend_words};
         // (the file's columns, with what a value has come to beside it: at the end of the line it is out of view)
         const HEADINGS: [&str; 10] = ["Report", "Latest", "Mean", "Minimum", "Maximum", "Unit", "At the end of the run", "Samples", "Source", "Reference values"];
         let rows = self.answers.rows.clone();
@@ -6194,7 +6231,7 @@ impl Studio {
                     }
                     ui.label(&r.unit);
                     match r.trend {
-                        Some(Trend::Changing) if !going => ui.colored_label(crate::preflight::warning_text(ui), trend_words(r)).on_hover_text(in_words(r, going)),
+                        Some(_) if !going && on_its_way(r) => ui.colored_label(crate::preflight::warning_text(ui), trend_words(r)).on_hover_text(in_words(r, going)),
                         Some(_) => ui.label(trend_words(r)).on_hover_text(in_words(r, going)),
                         None if r.made_after => ui.weak(trend_words(r)).on_hover_text(in_words(r, going)),
                         None => ui.weak(""),
@@ -6314,9 +6351,9 @@ impl Studio {
             } else {
                 for r in m.reports.iter().filter_map(|r| self.session.case.reports.by_name(r)) {
                     let Some(row) = self.report_row(r) else { continue };
-                    let number = fluidcraft_api::report_table::number;
+                    let told = |v: f64| format!("{} {}", fluidcraft_api::report_table::number(v), row.unit).trim_end().to_string();
                     match (row.latest, row.mean, row.pending) {
-                        (Some(now), Some(mean), _) => ui.label(format!("{}: {}, mean of last quarter {}   ", r.name, number(now), number(mean))),
+                        (Some(now), Some(mean), _) => ui.label(format!("{}: {}, mean of last quarter {}   ", r.name, told(now), told(mean))),
                         // added while the run goes: its curve starts later
                         (None, _, Some(p)) => ui.weak(format!("{}: {p}   ", r.name)).on_hover_text(pending_hint(p)),
                         _ => continue,
@@ -6683,7 +6720,7 @@ impl Studio {
         ui.horizontal(|ui| match &self.run {
             None => {
                 if !Self::meshing_status(ui) {
-                    ui.weak("ready");
+                    ui.weak(crate::study::in_a_line(&self.session).unwrap_or_else(|| "ready".into()));
                 }
             }
             Some(r) => {
@@ -6893,12 +6930,33 @@ pub(crate) fn keep_together(ui: &mut egui::Ui, width: f32) {
 }
 
 /// What a property panel at its narrowest cuts off: what it draws past its edge, each with where
-/// it ends, the texts cut short with "…", those written over each other and the units written twice.
-/// For the tests of the panels, which want none. A table that scrolls sideways in a place of its own
-/// does not count, nor a text longer than the box it is typed in.
+/// it ends, the texts cut short with "…", those written over each other, the units written twice, and
+/// those of numbers that are shown in another. For the tests of the panels, which want none. A table
+/// that scrolls sideways in a place of its own does not count, nor a text longer than the box it is
+/// typed in.
 #[cfg(test)]
 pub(crate) fn past_the_edge(mut panel: impl FnMut(&mut egui::Ui)) -> Vec<String> {
-    drawn_past(276.0, |ui| egui::ScrollArea::both().show(ui, &mut panel).content_size.x)
+    let mut v = drawn_past(276.0, |ui| egui::ScrollArea::both().show(ui, &mut panel).content_size.x);
+    v.extend(other_units(&mut panel));
+    v
+}
+
+/// The units a panel writes after its numbers that are not the ones it shows them in, when a person
+/// prefers feet and pounds.
+#[cfg(test)]
+fn other_units(panel: &mut impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    use fluidcraft_case::units::{preferring, shown_in, Preferred};
+    preferring(Preferred::preset("US").expect("a preset"), || {
+        let (shapes, _) = drawn(276.0, |ui| egui::ScrollArea::both().show(ui, &mut *panel).content_size.x);
+        let lines = lines(&shapes);
+        // (the unit of a file, on the button that picks it, has no number before it in its row)
+        let after_a_number = |at: &egui::Rect| {
+            let before = lines.iter().filter(|(r, _)| (r.center().y - at.center().y).abs() < 4.0 && r.max.x <= at.min.x);
+            before.max_by(|a, b| a.0.max.x.total_cmp(&b.0.max.x)).is_some_and(|(_, t)| t.replace(',', ".").parse::<f64>().is_ok())
+        };
+        let other = lines.iter().filter(|(r, t)| shown_in(t) != t && after_a_number(r));
+        other.map(|(_, t)| format!("\"{t}\" is written after a number in {}", shown_in(t))).collect()
+    })
 }
 
 /// [`past_the_edge`] for a page that fills a window `wide` points wide and does not scroll sideways.
@@ -7060,7 +7118,7 @@ fn counted<'a>(v: &'a mut f64, min: f64, unit: &str) -> egui::DragValue<'a> {
     }
 }
 
-fn fmt_num(v: f64) -> String {
+pub(crate) fn fmt_num(v: f64) -> String {
     let a = v.abs();
     if v == 0.0 || (1e-3..1e5).contains(&a) {
         let s = format!("{v:.6}");
@@ -7171,7 +7229,8 @@ impl eframe::App for Studio {
         self.ask_next(&ctx);
         self.watch_study();
         let output = self.session.output_dir();
-        for (err, line) in self.animation.show(&ctx, &self.session.case, &output) {
+        let session = &self.session;
+        for (err, line) in self.animation.show(&ctx, &session.case, &output, &|| session.saved_states()) {
             if err {
                 self.error(line);
             } else {
@@ -7179,7 +7238,8 @@ impl eframe::App for Studio {
             }
         }
         let views = &self.field_views;
-        for (ok, line) in self.blender.show(&ctx, &self.session.case, &output, &|n: &str| views.camera(n)) {
+        let run = || fluidcraft_api::blender::run_drawn(&self.session);
+        for (ok, line) in self.blender.show(&ctx, &self.session.case, &output, &run, &|n: &str| views.camera(n)) {
             if ok {
                 self.info(line);
             } else {
@@ -7344,7 +7404,9 @@ impl Studio {
         match self.strip_term.and_then(fluidcraft_api::glossary::lookup) {
             Some(t) => {
                 ui.label(RichText::new(t.term).strong());
-                egui::ScrollArea::vertical().id_salt("description_text").show(ui, |ui| {
+                // (a scroll area takes 64 points at least when it is not told otherwise: more than the
+                // strip has left, so the title went out of it)
+                egui::ScrollArea::vertical().id_salt("description_text").min_scrolled_height(0.0).show(ui, |ui| {
                     ui.label(RichText::new(fluidcraft_api::glossary::tooltip(t)).small());
                 });
             }
@@ -7355,9 +7417,13 @@ impl Studio {
     }
 
     fn description_strip(&self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("description").exact_size(76.0).resizable(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 0 })).show(ui, |ui| {
-            self.field_description(ui);
-        });
+        egui::Panel::bottom("description")
+            .exact_size(STRIP_HEIGHT)
+            .resizable(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 0 }))
+            .show(ui, |ui| {
+                self.field_description(ui);
+            });
     }
 
     /// A node's default action asked for its first field: once one takes the keyboard it is done;
@@ -7579,6 +7645,10 @@ impl Studio {
             return;
         }
         let Some((_, line)) = self.log.last() else { return };
+        // it stands there already while it is the note of the moment
+        if self.status_note.as_ref().is_some_and(|(note, _)| note == line) {
+            return;
+        }
         ui.separator();
         let text = RichText::new(line.lines().next().unwrap_or_default()).weak();
         let r = ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click()));
@@ -7689,10 +7759,17 @@ impl Studio {
         let stand = self.stand(facts);
         let outdated = if self.running() || self.session.run.is_none() { None } else { self.session.solution_outdated() };
         let no_part = self.part.is_none() && self.session.missing_for_run().is_some();
-        let run_fix = self.run.as_ref().and_then(|r| r.fix.as_ref()).map(|f| f.label.clone()).filter(|_| matches!(stand, Some(Stand::Failed(_))) && outdated.is_none());
-        // a Draft has done its part: the same case at Standard is the next step, one click away
-        let finer = (stand == Some(Stand::Done) && outdated.is_none() && fluidcraft::preflight::level_of(&self.session.case) == Some(fluidcraft::preflight::Level::Draft))
-            .then_some(fluidcraft::preflight::Level::Standard);
+        // a study goes on with its tab closed too; the case can start no run meanwhile, so nothing
+        // here asks for one
+        let study = crate::study::in_a_line(&self.session);
+        let can_run = study.is_none();
+        let failed = matches!(stand, Some(Stand::Failed(_))) && outdated.is_none();
+        let run_fix = self.run.as_ref().and_then(|r| r.fix.as_ref()).map(|f| f.label.clone()).filter(|_| failed && can_run);
+        // a Draft has done its part: the same case at Standard is the next step, one click away (also
+        // in a case opened again that is as its last run was made)
+        let done = stand == Some(Stand::Done) || matches!(stand, Some(Stand::Stored(_))) && facts.run.as_ref().is_some_and(|r| r.finished);
+        let draft_done = done && outdated.is_none() && fluidcraft::preflight::level_of(&self.session.case) == Some(fluidcraft::preflight::Level::Draft);
+        let finer = (draft_done && can_run).then_some(fluidcraft::preflight::Level::Standard);
         let mut fix = None;
         let mut import = false;
         let mut go_to = None;
@@ -7706,17 +7783,23 @@ impl Studio {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
-            // a study goes on with its tab closed too
-            if let Some(t) = crate::study::in_a_line(&self.session) {
+            if let Some(t) = study {
                 let r = ui.add(egui::Label::new(RichText::new(t).color(crate::preflight::ok_text(ui))).sense(egui::Sense::click()));
                 open_study = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click for the study: what each value has given so far, and Stop").clicked();
             }
             // the run first: how it stands and what it found
             if let Some(stand) = &stand {
-                let said = crate::answer::Said { answer: self.answers.answer.as_ref(), mesh: self.answers.mesh.as_ref(), beside: self.answers.beside.as_ref(), since: self.answers.since.as_ref().filter(|_| !self.running()), outdated: outdated.as_deref() };
+                let said = crate::answer::Said {
+                    answer: self.answers.answer.as_ref(),
+                    mesh: self.answers.mesh.as_ref(),
+                    beside: self.answers.beside.as_ref(),
+                    since: self.answers.since.as_ref().filter(|_| !self.running()),
+                    outdated: outdated.as_deref(),
+                };
                 open_table = crate::answer::show(ui, stand, said);
             }
-            let says_next = no_part || first.is_some() || stand.is_none() || run_fix.is_some();
+            let ready = stand.is_none() && can_run;
+            let says_next = no_part || first.is_some() || ready || run_fix.is_some();
             let next = |ui: &mut egui::Ui| {
                 // (a finite-volume case on an imported mesh runs without a part)
                 if no_part {
@@ -7743,10 +7826,10 @@ impl Studio {
                         if ui.button(&f.label).clicked() {
                             fix = Some((i.rule.clone(), i.node.0.clone()));
                         }
-                    } else if i.rule == crate::solution::RUN_LONGER && stand == Some(Stand::Done) {
+                    } else if i.rule == crate::solution::RUN_LONGER && stand == Some(Stand::Done) && can_run {
                         longer = crate::solution::longer_button(ui, &self.solution_state(None));
                     }
-                } else if stand.is_none() {
+                } else if ready {
                     ui.colored_label(crate::preflight::ok_text(ui), "Ready: press Run.");
                 }
                 if let Some(label) = &run_fix {
@@ -7793,8 +7876,10 @@ impl Studio {
                 });
             }
             let verdict = fluidcraft_advisor::verdict(issues, facts.run.as_ref(), &facts.study);
-            // (a run that goes is past "Ready to run", and is judged when it ends)
-            let past = self.running() && verdict.stage == fluidcraft_advisor::Stage::ReadyToRun;
+            // a run that goes is past "Ready to run", and is judged when it ends; so is a stored one of the case as
+            // it is, whose checks were not kept when it was made (by an earlier version)
+            let ran = matches!(stand, Some(Stand::Stored(_))) && self.answers.since.is_none() && facts.run.is_none();
+            let past = (self.running() || !can_run || ran) && verdict.stage == fluidcraft_advisor::Stage::ReadyToRun;
             if !no_part && !past && crate::advisor::ladder(ui, &verdict) {
                 self.advisor.open = true;
             }
@@ -8235,7 +8320,7 @@ fn reference_rows(
     });
     ui.vertical(|ui| {
         match used {
-            Some(u) if u.area.is_finite() => ui.label(format!("{} m² ({})", fmt_num(u.area), u.area_from)),
+            Some(u) if u.area.is_finite() => ui.label(format!("{} ({})", crate::quantity::told(u.area, "m²"), u.area_from)),
             Some(u) => ui.label(RichText::new(format!("no value ({})", u.area_from)).color(crate::preflight::warning_text(ui))),
             None => ui.weak(format!("({}; import a part to see it)", area.describe())),
         };
@@ -8302,12 +8387,15 @@ fn reference_rows(
     ui.end_row();
 }
 
-/// The Display unit row of report `report`'s panel: its SI unit `si`, a unit of the same kind
-/// picked from a list, or one typed in (checked when it is let go: "kN m" is taken, "m/s" is
-/// refused on a force, and so is a unit FluidCraft does not know).
-fn display_unit_row(ui: &mut egui::Ui, report: &str, unit: &mut Option<String>, si: &str, state: &mut (bool, bool)) {
-    // with no display unit of its own, a report is shown in the preferred unit of its kind (Tools > Units)
-    let preferred = fluidcraft_case::units::shown_in(si);
+/// The unit the values of `of` are shown in (a report's display unit, a colour bar's unit): their SI
+/// unit `si`, a unit of the same kind picked from a list, or one typed in (checked when it is let go:
+/// "kN m" is taken, "m/s" is refused on a force, and so is a unit FluidCraft does not know).
+/// `temperature`: whether the values are temperatures, which can be shown in °C, and not differences
+/// of them.
+pub(crate) fn display_unit_row(ui: &mut egui::Ui, of: &str, unit: &mut Option<String>, (si, temperature): (&str, bool), state: &mut (bool, bool)) {
+    use fluidcraft::case::in_unit;
+    // with no unit of their own they are shown in the preferred unit of their kind (Settings > Units)
+    let preferred = Some(fluidcraft_case::units::shown_in(si)).filter(|u| in_unit(si, temperature, u).is_ok()).unwrap_or(si);
     let si_label = if si.is_empty() {
         "none (a plain number)".to_string()
     } else if preferred != si {
@@ -8315,28 +8403,31 @@ fn display_unit_row(ui: &mut egui::Ui, report: &str, unit: &mut Option<String>, 
     } else {
         format!("{si} (SI)")
     };
-    let id = egui::Id::unique(("other display unit", report));
+    let id = egui::Id::unique(("other display unit", of));
     let (mut text, mut problem) = ui.data_mut(|d| d.get_temp::<(String, String)>(id)).unwrap_or_default();
     let mut pick: Option<Option<String>> = None;
     ui.vertical(|ui| {
         in_row(ui, |ui| {
             let now = unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
-            egui::ComboBox::from_id_salt("report display unit").selected_text(now.map_or(si_label.clone(), str::to_string)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(("display unit", of)).selected_text(now.map_or(si_label.clone(), str::to_string)).show_ui(ui, |ui| {
                 if ui.selectable_label(now.is_none(), &si_label).clicked() {
                     pick = Some(None);
                 }
-                for u in fluidcraft::case::display_units(si).into_iter().filter(|u| *u != si) {
+                for u in fluidcraft::case::display_units(si).into_iter().filter(|u| *u != si && in_unit(si, temperature, u).is_ok()) {
                     if ui.selectable_label(now == Some(u), u).clicked() {
                         pick = Some(Some(u.to_string()));
                     }
                 }
             });
-            let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("other unit").desired_width(70.0)).on_hover_text("Type a unit of the same kind, such as kN m or km/h, then Enter");
+            keep_together(ui, 84.0);
+            let r = ui
+                .add(egui::TextEdit::singleline(&mut text).hint_text("other unit").desired_width(84.0))
+                .on_hover_text("Type a unit of the same kind, such as kN m or km/h, then Enter");
             if r.changed() {
                 problem.clear();
             }
             if r.lost_focus() && !text.trim().is_empty() {
-                match fluidcraft::case::display_factor(si, text.trim()) {
+                match in_unit(si, temperature, text.trim()) {
                     Ok(_) => {
                         pick = Some(Some(text.trim().to_string()));
                         text.clear();
@@ -8396,10 +8487,12 @@ fn headline(msg: &str) -> String {
 }
 
 /// What it means that a report "starts at the next sample", is "being worked out from the run's
-/// solution" or "takes effect when the run restarts or resumes", on hover.
+/// solution", "takes effect when the run restarts or resumes" or "gets a value from the next run", on
+/// hover.
 fn pending_hint(p: &str) -> &'static str {
-    use fluidcraft_api::report_table::{FROM_SOLUTION, NEXT_RUN};
+    use fluidcraft_api::report_table::{ANOTHER_RUN, FROM_SOLUTION, NEXT_RUN};
     match p {
+        ANOTHER_RUN => "Added or changed after the run, and the case has been opened again since: the fields the run saved give values at points, in cells and on derived parts, but not on the faces of a surface",
         NEXT_RUN => "The running solver cannot take this report as it goes (a force on named surfaces in a lattice Boltzmann run that started without any): it gets values in the next run (Solution > Start over), or when a run resumes from a restart file",
         FROM_SOLUTION => "Added or changed after the run: it gets its value from the flow the run ended with, in a moment",
         _ => "Added or changed since the run started: the run samples it from its next sample on, and its curves in the plots start there",
@@ -8600,6 +8693,42 @@ mod run_tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn an_agent_that_only_looks_around_leaves_the_start_page() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        assert!(studio.start_page);
+        let did = |command: &str, error: Option<&str>| vec![fluidcraft_api::control::Done { command: command.into(), error: error.map(String::from), touched: None, node: None }];
+        for (command, error) in [("case.get", None), ("run.status", None), ("template.list", None), ("parts.add", Some("no such file"))] {
+            studio.agent_did(did(command, error));
+            assert!(studio.start_page, "{command}");
+        }
+        studio.agent_did(did("parts.add", None));
+        assert!(!studio.start_page, "you see what the agent makes");
+    }
+
+    /// Every card of the New case window makes a case that a first run is done with in minutes.
+    #[test]
+    fn a_new_case_starts_at_draft_whatever_it_is_made_for() {
+        use fluidcraft::preflight::{level_of, Level};
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        let dir = std::env::temp_dir().join(format!("fluidcraft-new-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ball = dir.join("ball.stl");
+        fluidcraft::stl::write_stl(&ball, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 1)).unwrap();
+        let ids: Vec<String> = studio.newcase.forms.iter().map(|f| f.id.clone()).collect();
+        assert!(ids.len() >= 4, "{ids:?}");
+        for id in ids {
+            studio.create_case(crate::newcase::Create::Template(json!({"template": id, "part": ball})));
+            assert_eq!((level_of(&studio.session.case), studio.part.is_some()), (Some(Level::Draft), true), "{id}");
+            // (the wind tunnel has the file itself, the others a part of the case made from it)
+            let said = if studio.session.case.tunnel.parts.is_empty() { "loaded " } else { "made the case's part (80 triangles)" };
+            assert!(studio.log.iter().any(|(_, l)| l.starts_with(said)), "{id}: {:?}", studio.log);
+        }
+        studio.create_case(crate::newcase::Create::Empty);
+        assert_eq!((level_of(&studio.session.case), studio.session.dirty()), (Some(Level::Draft), false));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Studio's fields change the case itself. What a run that has ended takes of it reaches the
     /// run once the mouse is let go, and the values come back to the plots and the tree.
     #[test]
@@ -8732,6 +8861,125 @@ mod row_tests {
             "{wing}"
         );
         assert!(!wing.contains("mport part") && !wing.contains("mport the part"), "{wing}");
+    }
+
+    /// While a study runs the case can start no run of its own: the box and the status bar say how
+    /// far the study has come, and nothing asks for a run.
+    #[test]
+    fn while_a_study_runs_nothing_asks_for_a_run() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-studio-study-goes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        studio.exec("parts.add", serde_json::json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}})).unwrap();
+        studio.exec("case.save", serde_json::json!({"path": dir.join("ball.fluidcraft.toml")})).unwrap();
+        let says = |studio: &mut Studio| {
+            let ctx = egui::Context::default();
+            let mut v = texts_on(330.0, |ui| drop(studio.tree_card(ui, &ctx, false)));
+            v.extend(texts_on(600.0, |ui| studio.status_bar(ui)));
+            v.into_iter().map(|t| t.0).collect::<Vec<_>>()
+        };
+        let count = |v: &[String], t: &str| v.iter().filter(|x| x.contains(t)).count();
+        let before = says(&mut studio);
+        assert_eq!((count(&before, "Ready: press Run."), count(&before, "Ready to run"), count(&before, "Study: ")), (1, 1, 0), "{before:?}");
+        studio.exec("study.start", serde_json::json!({"parameters": [{"key": "speed", "values": [10, 20]}]})).unwrap();
+        let goes = says(&mut studio);
+        studio.exec("study.stop", serde_json::json!({})).unwrap();
+        assert_eq!((count(&goes, "press Run"), count(&goes, "Ready to run")), (0, 0), "{goes:?}");
+        // (the status bar says it too, unless it has a mesh to tell of)
+        assert!(count(&goes, "Study: run 1 of 2") >= 1 && !goes.iter().any(|t| t == "ready"), "{goes:?}");
+        let after = says(&mut studio);
+        assert_eq!((count(&after, "Ready: press Run."), count(&after, "Study: ")), (1, 0), "{after:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A case opened again stands where its last run left it: a Draft has given a rough answer, and
+    /// Standard is one click away. A run whose checks were not kept is not one still to be made.
+    #[test]
+    fn a_case_opened_again_goes_on_from_its_last_run() {
+        use fluidcraft_case::results::{Column, RunManifest, RunWriter};
+        let dir = std::env::temp_dir().join(format!("fluidcraft-studio-opened-again-{}", std::process::id()));
+        let path = dir.join("ball.fluidcraft.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        let new_studio = || Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        let mut studio = new_studio();
+        studio.exec("parts.add", serde_json::json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}})).unwrap();
+        studio.exec("case.level", serde_json::json!({"level": "draft"})).unwrap();
+        studio.exec("case.save", serde_json::json!({ "path": path })).unwrap();
+        let column = |(name, unit): (&str, &str)| Column { name: name.into(), unit: unit.into() };
+        let mut manifest = RunManifest::new(0, "fv_rans");
+        manifest.case_file = Some(path.clone());
+        manifest.columns = [("Fx", "N"), ("Fy", "N"), ("Fz", "N"), ("Cd", "-")].map(column).to_vec();
+        let mut run = RunWriter::create(&studio.session.output_dir(), manifest, &studio.session.case.to_toml().unwrap()).unwrap();
+        for i in 1..=50 {
+            run.sample(i, i as f64, &[1.0, 0.0, 0.0, 0.5]).unwrap();
+        }
+        run.finish("finished", None).unwrap();
+
+        let says = || {
+            let (mut studio, ctx) = (new_studio(), egui::Context::default());
+            studio.exec("case.open", serde_json::json!({ "path": path })).unwrap();
+            studio.stored.poll(&studio.session, &ctx);
+            studio.answers.update(&studio.session, studio.stored.get(), &ctx);
+            texts_on(330.0, |ui| drop(studio.tree_card(ui, &ctx, false))).into_iter().map(|t| t.0).collect::<Vec<_>>()
+        };
+        let has = |v: &[String], t: &str| v.iter().any(|x| x.contains(t));
+        let unchecked = says();
+        assert!(has(&unchecked, "Run 1, finished") && has(&unchecked, "0.5"), "{unchecked:?}");
+        assert!(!has(&unchecked, "Ready to run") && !has(&unchecked, "press Run") && !has(&unchecked, "Run at Standard"), "{unchecked:?}");
+        let checks = fluidcraft_advisor::RunFacts { finished: true, steady: true, draft: true, steps: 50, ..Default::default() };
+        std::fs::write(run.dir.join("checks.json"), serde_json::to_string(&checks).unwrap()).unwrap();
+        let checked = says();
+        assert!(has(&checked, "Rough answer") && has(&checked, "Run at Standard") && !has(&checked, "press Run"), "{checked:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What was looked for in the tree of one case does not hide the tree of the next.
+    #[test]
+    fn another_case_shows_its_whole_tree() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        let dir = std::env::temp_dir().join(format!("fluidcraft-studio-whole-tree-{}", std::process::id()));
+        let path = dir.join("ball.fluidcraft.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        studio.exec("case.save", serde_json::json!({ "path": path })).unwrap();
+        studio.tree_filter.text = "drag force".into();
+        studio.tree_filter.mine = true;
+        studio.open_case(&path);
+        assert!(!studio.tree_filter.active());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What has just happened stands once in the status bar: as the note of the moment, then as the
+    /// latest line of the Output.
+    #[test]
+    fn a_note_stands_once_in_the_status_bar() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        studio.note("the study has ended");
+        let says = |studio: &mut Studio| {
+            let texts = texts_on(600.0, |ui| {
+                studio.status_note(ui);
+                studio.latest_line(ui);
+            });
+            texts.into_iter().filter(|t| t.0 == "the study has ended").count()
+        };
+        assert_eq!(says(&mut studio), 1);
+        studio.status_note = None;
+        assert_eq!(says(&mut studio), 1);
+        studio.note("another");
+        assert_eq!(says(&mut studio), 0);
+    }
+
+    /// An explanation longer than its strip is scrolled below its title, which stays whole.
+    #[test]
+    fn the_title_of_a_long_description_is_whole() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        studio.strip_term = Some("Filter");
+        let mut bottom = 0.0;
+        let texts = texts_on(320.0, |ui| {
+            bottom = ui.max_rect().bottom();
+            studio.description_strip(ui);
+        });
+        let title = texts.iter().find(|t| t.0 == "Filter").expect("a title");
+        assert!(title.1.y >= bottom - STRIP_HEIGHT, "the title starts at {}, the strip at {}", title.1.y, bottom - STRIP_HEIGHT);
     }
 
     /// A steady run saves its fields every so many iterations: it has no time to simulate.

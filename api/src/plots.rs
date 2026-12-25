@@ -112,13 +112,13 @@ pub fn monitor_plot(case: &Case, m: &Monitor, kind: RunKind, samples: &[Sample],
         for n in names {
             let Some(r) = reports.by_name(n) else { continue };
             // in the report's display unit
-            let f = r.shown_factor();
-            let all: Vec<f64> = values.as_ref().and_then(|v| v.of(&r.name)).map(|y| y.iter().map(|v| v / f).collect()).unwrap_or_default();
+            let shown = fluidcraft::case::shown_as(&reports, r);
+            let all: Vec<f64> = values.as_ref().and_then(|v| v.of(&r.name)).map(|y| y.iter().map(|v| shown.of(*v)).collect()).unwrap_or_default();
             let y: Vec<f64> = if all.len() == samples.len() { picked.iter().map(|&i| all[i]).collect() } else { all };
             let xs = if ctx.is_some() && y.len() == x.len() { x.clone() } else { vec![] };
             if let (Some(w), false) = (&m.show_mean, xs.is_empty()) {
                 // its running mean over the window, dashed in its colour
-                let from_all: Vec<f64> = values.as_ref().and_then(|v| v.of(&r.name)).map(|y| y.iter().map(|v| v / f).collect()).unwrap_or_default();
+                let from_all: Vec<f64> = values.as_ref().and_then(|v| v.of(&r.name)).map(|y| y.iter().map(|v| shown.of(*v)).collect()).unwrap_or_default();
                 let mean_all = fluidcraft::reports::running(fluidcraft::reports::SampleStat::Mean, w, samples, &from_all);
                 let mean: Vec<f64> = picked.iter().filter_map(|&i| mean_all.get(i).copied()).collect();
                 let at = out.len();
@@ -128,17 +128,17 @@ pub fn monitor_plot(case: &Case, m: &Monitor, kind: RunKind, samples: &[Sample],
                 let st = style.series.entry(own.clone()).or_default();
                 st.dashed = true;
                 st.colour.get_or_insert(colour);
-                out.push(Series { name: r.name.clone(), x: xs.clone(), y, unit: r.shown_unit() });
-                out.push(Series { name: own, x: xs, y: mean, unit: r.shown_unit() });
+                out.push(Series { name: r.name.clone(), x: xs.clone(), y, unit: shown.unit.clone() });
+                out.push(Series { name: own, x: xs, y: mean, unit: shown.unit });
             } else {
-                out.push(Series { name: r.name.clone(), x: xs, y, unit: r.shown_unit() });
+                out.push(Series { name: r.name.clone(), x: xs, y, unit: shown.unit });
             }
         }
         out
     };
     let mut series: Vec<Series> = series.into_iter().map(thinned).collect();
     series.extend(table_series(case, m));
-    Plot { title: m.name.clone(), x_label: x_label(m.x_axis, kind).into(), y_label: String::new(), series, style }
+    Plot { title: m.name.clone(), x_label: x_label(m.x_axis, kind).into(), y_label: String::new(), series, history: true, style }
 }
 
 /// The column pairs of file tables a plot draws, as series: measured data beside the results. A row with

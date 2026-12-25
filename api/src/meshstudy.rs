@@ -10,7 +10,9 @@ use crate::changes::{between, Bears};
 use crate::report_table::{number, Row, Trend};
 use crate::runs::{self, CaseRun};
 use crate::session::Session;
+use fluidcraft::case::{values_in, Case};
 use fluidcraft::preflight::{level_of, Level};
+use fluidcraft::reports::gives_temperatures;
 use fluidcraft_case::results::{self, RunManifest};
 use fluidcraft_report::model::Light;
 use fluidcraft_report::uncertainty::{estimate, Estimate};
@@ -71,20 +73,7 @@ impl MeshStudy {
             let Some(of) = of else { continue };
             let Some(points) = of.iter().map(|(h, r)| Some((*h, runs::value(r)?))).collect::<Option<Vec<_>>>() else { continue };
             let unit = of[0].1.unit.clone();
-            let e = estimate(&f.report, &unit, &points, None, ORDER);
-            // a temperature is judged by how far it has come from the one the flow starts at
-            let start = finest.case.start_temperature().and_then(|t| match unit.as_str() {
-                "K" => Some(t),
-                "°C" => Some(t - 273.15),
-                _ => None,
-            });
-            estimates.push(match start {
-                Some(t) => {
-                    let come = e.value - t;
-                    e.relative_to(come)
-                }
-                None => e,
-            });
+            estimates.push(judged(&finest.case, estimate(&f.report, &unit, &points, None, ORDER)));
         }
         let grids: Vec<Grid> = grids.iter().rev().map(|r| Grid { run: r.run, fidelity: level_of(&r.case).map(Level::label), cells: r.cells().unwrap_or_default() }).collect();
         let mut m = MeshStudy { grids, estimates, in_words: String::new() };
@@ -134,6 +123,19 @@ impl MeshStudy {
     }
 }
 
+/// Estimate `e` of a report of `case`; that of a temperature is judged by how far it has come from the
+/// one the flow starts at, since a share of a temperature says nothing.
+pub(crate) fn judged(case: &Case, e: Estimate) -> Estimate {
+    let warm = case.reports.by_name(&e.goal).filter(|r| gives_temperatures(&case.reports.0, r));
+    match warm.and_then(|r| Some(values_in(&case.reports, r, &e.unit).of(case.start_temperature()?))) {
+        Some(start) => {
+            let come = e.value - start;
+            e.relative_to(come)
+        }
+        None => e,
+    }
+}
+
 /// "a, b and c".
 fn and(list: &[String]) -> String {
     match list {
@@ -147,7 +149,7 @@ fn and(list: &[String]) -> String {
 pub fn move_of(e: &Estimate) -> Option<String> {
     let u = e.u?;
     Some(match (e.unit.as_str(), e.u_rel) {
-        ("K" | "°C", _) => fluidcraft_advisor::kelvin(u),
+        (unit @ ("K" | "°C" | "°F"), _) => fluidcraft_advisor::degrees(u, unit),
         // about zero a share says nothing
         (_, Some(share)) if share < 1.0 => match 100.0 * share {
             p if p < 0.1 => "less than 0.1 %".into(),
@@ -172,7 +174,8 @@ pub fn of_run(s: &Session, run: &CaseRun) -> Option<MeshStudy> {
     let names: Vec<String> = run.answer()?.values.into_iter().map(|f| f.report).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     // what a run says when it starts rules most of them out, without reading its values
-    let could = |m: &RunManifest| runs::cells_said(&m.summary).is_some_and(|n| n <= COARSER * cells) && m.shape.as_ref().zip(run.manifest.shape.as_ref()).is_none_or(|(a, b)| a == b);
+    let could =
+        |m: &RunManifest| runs::cells_said(&m.summary).is_some_and(|n| n <= COARSER * cells) && m.shape.as_ref().zip(run.manifest.shape.as_ref()).is_none_or(|(a, b)| a == b);
     let mut others: Vec<Arc<CaseRun>> = vec![];
     for (n, dir) in s.runs_of_case().iter().rev().filter(|r| r.1 != run.folder) {
         if !results::read_manifest(dir).is_ok_and(|m| could(&m)) {
@@ -193,20 +196,15 @@ pub fn of_shown(s: &Session) -> Option<MeshStudy> {
     of_run(s, &*runs::shown(s)?)
 }
 
-/// What the study of the session's own run was worked out from: the run and what it did last, the
-/// case and the commands so far (a changed report).
-pub(crate) type Key = (u64, u64, u64, u64);
-
 impl Session {
-    /// The mesh study of the session's own run once it has ended, kept until something changes:
-    /// Studio asks for the advisor's facts in every frame.
+    /// The mesh study of the run whose answer the case shows ([`runs::shown`]) once it has ended, kept
+    /// until something changes: Studio asks for the advisor's facts in every frame.
     pub(crate) fn own_mesh_study(&self) -> Option<Arc<MeshStudy>> {
-        let seq = self.run.as_ref()?.progress(|p| (!p.state.active()).then_some(p.seq))?;
-        let key: Key = (self.run_id, seq, self.case_no, self.history.last_seq());
+        let key = self.shown_key()?;
         if let Some((_, m)) = self.runs_read.lock().ok()?.study.as_ref().filter(|(k, _)| *k == key) {
             return m.clone();
         }
-        let m = runs::own(self).and_then(|r| of_run(self, &r)).map(Arc::new);
+        let m = runs::shown(self).and_then(|r| of_run(self, &r)).map(Arc::new);
         self.runs_read.lock().ok()?.study = Some((key, m.clone()));
         m
     }
@@ -242,7 +240,10 @@ mod tests {
     fn run(n: u32, level: &str, cells: usize, drag: f64) -> Arc<CaseRun> {
         let case = case(level);
         let none = crate::report_table::rows(&case.reports, &[], None, "", case.solver.method.run_kind());
-        let rows = none.into_iter().map(|r| if r.name == "Drag coefficient" { Row { latest: Some(drag), step: Some(400), trend: Some(Trend::Settled), source: format!("run {n}"), ..r } } else { r }).collect();
+        let rows = none
+            .into_iter()
+            .map(|r| if r.name == "Drag coefficient" { Row { latest: Some(drag), step: Some(400), trend: Some(Trend::Settled), source: format!("run {n}"), ..r } } else { r })
+            .collect();
         let summary = format!("finite volumes; {cells} cells; steady");
         let manifest = RunManifest { state: "finished".into(), finished_ms: Some(1), summary, ..RunManifest::new(n, "fv_rans") };
         Arc::new(CaseRun { run: n, folder: format!("runs/{n:03}").into(), manifest, case, rows })
@@ -254,7 +255,7 @@ mod tests {
         // alone a run says nothing of its mesh
         assert_eq!(MeshStudy::of(&standard, &[]), None);
         // two give a first idea: three times the difference over r² - 1, with cells about half the size
-        let m = MeshStudy::of(&standard, &[draft.clone()]).unwrap();
+        let m = MeshStudy::of(&standard, std::slice::from_ref(&draft)).unwrap();
         assert_eq!(m.grids.iter().map(|g| (g.run, g.fidelity)).collect::<Vec<_>>(), [(1, Some("Draft")), (2, Some("Standard"))]);
         let r = (300_000f64 / 40_000.0).cbrt();
         assert!((m.main().unwrap().u.unwrap() - 3.0 * 0.06 / (r * r - 1.0)).abs() < 1e-9, "{m:?}");
@@ -281,7 +282,7 @@ mod tests {
         moving.rows.iter_mut().for_each(|r| r.trend = Some(Trend::Changing));
         assert_eq!(MeshStudy::of(&standard, &[Arc::new(moving)]), None);
         let as_fine = run(3, "standard", 280_000, 0.361);
-        assert_eq!(MeshStudy::of(&standard, &[as_fine.clone()]), None);
+        assert_eq!(MeshStudy::of(&standard, std::slice::from_ref(&as_fine)), None);
         let m = MeshStudy::of(&standard, &[as_fine, draft]).unwrap();
         assert_eq!(m.grids.iter().map(|g| g.run).collect::<Vec<_>>(), [1, 2]);
     }
@@ -306,11 +307,13 @@ mod tests {
 
     #[test]
     fn how_far_a_value_may_move_reads_as_its_kind() {
-        let of = |unit: &str, value: f64, u: f64, size: f64| move_of(&Estimate { u: Some(u), ..estimate("X", unit, &[(1.0, value), (2.0, value)], None, 2.0) }.relative_to(size)).unwrap();
+        let of = |unit: &str, value: f64, u: f64, size: f64| {
+            move_of(&Estimate { u: Some(u), ..estimate("X", unit, &[(1.0, value), (2.0, value)], None, 2.0) }.relative_to(size)).unwrap()
+        };
         assert_eq!(of("", 0.3, 0.036, 0.3), "12 %");
         assert_eq!(of("N", 10.0, 0.123, 10.0), "1.2 %");
         assert_eq!(of("N", 10.0, 0.001, 10.0), "less than 0.1 %");
         assert_eq!(of("N", 0.001, 0.02, 0.001), "0.02000 N", "a share of a force about zero says nothing");
-        assert!(of("K", 350.0, 3.1, 20.0).ends_with(" K"));
+        assert_eq!((of("K", 350.0, 3.1, 20.0), of("°C", 76.9, 3.1, 20.0), of("°F", 170.3, 5.6, 36.0)), ("3.1 K".into(), "3.1 °C".into(), "5.6 °F".into()));
     }
 }

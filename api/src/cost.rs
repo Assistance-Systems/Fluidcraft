@@ -222,7 +222,7 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
         steps,
         seconds,
         seconds_at_least,
-        sooner: sooner(&list),
+        sooner: sooner(case, &list),
     })
 }
 
@@ -275,15 +275,15 @@ fn earliest(list: &ObjectList<StopCriterion>) -> Option<f64> {
 /// Whether something else than a limit can end the runs of `case`, so that its limit is the most
 /// they take.
 pub fn ends_sooner(case: &Case) -> bool {
-    !sooner(&applicable(&case.stopping, case.solver.method.run_kind())).is_empty()
+    !sooner(case, &applicable(&case.stopping, case.solver.method.run_kind())).is_empty()
 }
 
-/// What ends a run before its limit, in words.
-fn sooner(list: &ObjectList<StopCriterion>) -> Vec<String> {
+/// What ends a run of `case` before its limit, in words, from the criteria `list` that it checks.
+fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
     let percent = |v: f64| format!("{} %", (v * 100.0 * 1e6).round() / 1e6);
     let when = |k: &StopKind| match k {
         StopKind::Asymptotic { report, window, tolerance, relative, basis, .. } => {
-            let within = if *relative { percent(*tolerance) } else { format!("{tolerance}") };
+            let within = if *relative { percent(*tolerance) + case.share_of(report) } else { format!("{tolerance}") };
             format!("\"{report}\" stays within {within} over {window} {}", if *basis == Basis::Iterations { "iterations" } else { "s" })
         }
         StopKind::Residual { equations, below } if equations.is_empty() => format!("every residual is below {below:e}"),

@@ -67,6 +67,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         ),
         "contents" => ("Contents", "Innhold"),
         "study" => ("Parameter study", "Parameterstudie"),
+        "study_of" => ("of", "av"),
         "variant" => ("Variant", "Variant"),
         "envelope" => ("Envelope", "Envelope"),
         "worst" => ("Worst", "Verst"),
@@ -176,7 +177,11 @@ pub fn fidelity(lang: Lang, f: Fidelity) -> (&'static str, &'static str) {
         ),
         Fidelity::Verified => (
             if nb { "Verifisert" } else { "Verified" },
-            if nb { "Kjøringer på tre mesh gir den numeriske usikkerheten, som er oppgitt for hovedverdiene." } else { "Runs on three meshes give the numerical uncertainty, stated for the main values." },
+            if nb {
+                "Kjøringer på tre mesh gir den numeriske usikkerheten, som er oppgitt for hovedverdiene."
+            } else {
+                "Runs on three meshes give the numerical uncertainty, stated for the main values."
+            },
         ),
     }
 }

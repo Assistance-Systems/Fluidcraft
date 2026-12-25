@@ -893,7 +893,7 @@ pub fn track(s: &mut Session, p: Track) -> Result<Output, ApiError> {
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Fates {
-    /// Run number (results.list); default the latest.
+    /// Run number (results.list); default the case's newest, before those a study made.
     pub run: Option<u32>,
     /// Include up to this many tracks (thinned to 50 points each); default none.
     #[serde(default)]

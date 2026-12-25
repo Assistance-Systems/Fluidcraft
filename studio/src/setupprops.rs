@@ -17,7 +17,7 @@ use fluidcraft_api::values::field_dim;
 use fluidcraft_case::rheology::{label_of, NonNewtonian, ViscosityLaw};
 use fluidcraft_case::fsi::{Acceleration, BeamSpec, CouplingScheme, Structure, Transport};
 use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, FluidSide, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
-use crate::quantity::{sig6, with_fx, Num, Out, Range, Typed};
+use crate::quantity::{shown_unit, sig6, with_fx, Num, Out, Range, Typed};
 use fluidcraft_case::units::{parse_unit, Dim};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -528,6 +528,11 @@ pub fn edit_for(s: &Setup, node: &SetupNode, key: &str, new: Value) -> Option<(&
             }
             if key == "mass_flow" || key.starts_with("species.") {
                 return gases::boundary_edit(r, b, key, new);
+            }
+            if key == "wind.from" {
+                // the parts turn into it: the wind itself runs along +X
+                let degrees = (new.as_f64()?.to_degrees() * 1e9).round() / 1e9;
+                return Some(("case.set", json!({ "wind_from": degrees })));
             }
             if key == "wind" || key.starts_with("wind.") {
                 let mut w = serde_json::to_value(bd.wind.unwrap_or_default()).ok()?;
@@ -1325,6 +1330,7 @@ fn viscosity_curve(ui: &mut egui::Ui, nn: &NonNewtonian, id: egui::Id) {
         .collect();
     let tick = |v: f64| format!("{:.0e}", 10f64.powf(v));
     Plot::new(id)
+        .grid_spacing(crate::plotview::GRID)
         .height(120.0)
         .width(230.0)
         .allow_scroll(false)
@@ -1425,6 +1431,14 @@ impl Panel<'_> {
     /// `None` shows `hint`.
     #[allow(clippy::too_many_arguments)]
     fn num_box(&mut self, ui: &mut egui::Ui, key: &str, what: &str, si: Option<f64>, unit: &str, dim: Dim, width: f32, hint: &str) -> Option<f64> {
+        let o = Num::new(self.id(key), si, unit, dim).width(width).hint(hint).show(ui);
+        self.typed(what, o)
+    }
+
+    /// [`Props::num_box`] without its unit, for a row or a table that writes it once for all its
+    /// numbers ([`shown_unit`]).
+    #[allow(clippy::too_many_arguments)]
+    fn bare_box(&mut self, ui: &mut egui::Ui, key: &str, what: &str, si: Option<f64>, unit: &str, dim: Dim, width: f32, hint: &str) -> Option<f64> {
         let o = Num::new(self.id(key), si, unit, dim).width(width).hint(hint).no_unit().show(ui);
         self.typed(what, o)
     }
@@ -1557,6 +1571,27 @@ impl Panel<'_> {
         ui.end_row();
     }
 
+    /// Where the wind of the wind tunnel's inlet comes from, as the parts stand: a bearing to type
+    /// and the points of the compass to pick from.
+    fn wind_from(&mut self, ui: &mut egui::Ui, region: &str, b: &fluidcraft_case::setup::Boundary) {
+        let Some(from) = self.c.wind_from().filter(|_| self.c.tunnel_inlet() == Some((region, b.name.as_str()))) else { return };
+        crate::app::field(ui, "Wind from");
+        crate::app::in_row(ui, |ui| {
+            if let Some(why) = self.c.wind_stays() {
+                ui.label(fluidcraft_api::site::bearing(from)).on_hover_text(why);
+                return;
+            }
+            let typed = self.unit_box(ui, "wind.from", "Wind from", Some(from.to_radians()), "°", Dim::ANGLE, 60.0, "");
+            let points: Vec<(String, String, Option<String>)> = fluidcraft_api::site::COMPASS.iter().enumerate().map(|(i, p)| ((45 * i).to_string(), sentence(p), None)).collect();
+            let now = if from % 45.0 == 0.0 { from.to_string() } else { "between two".into() };
+            let picked = self.combo(ui, "wind.point", &now, &points, 100.0).and_then(|p| p.parse().ok()).map(f64::to_radians);
+            if let Some(v) = typed.or(picked) {
+                self.change("wind.from", json!(v));
+            }
+        });
+        ui.end_row();
+    }
+
     /// A row with three numbers (a point, a direction, three moments); a line for each of X, Y
     /// and Z when one follows an expression (ƒx).
     #[allow(clippy::too_many_arguments)]
@@ -1592,9 +1627,10 @@ impl Panel<'_> {
         crate::app::in_row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let font = egui::TextStyle::Body.resolve(ui.style());
+            let shown = shown_unit(unit, dim);
             for (i, p) in parts.iter().enumerate() {
                 // as wide as its number needs, so 100000 is never shown cut to 10000
-                let w = ui.fonts_mut(|f| f.layout_no_wrap(show_in(v[i], unit), font.clone(), egui::Color32::PLACEHOLDER).size().x);
+                let w = ui.fonts_mut(|f| f.layout_no_wrap(show_in(v[i], shown), font.clone(), egui::Color32::PLACEHOLDER).size().x);
                 // "${h}" typed in one of them makes that one follow it
                 let values = self.fx.can_bind(p).then(|| self.fx.values());
                 let o = Num::new(self.id(&format!("{key}.{i}")), Some(v[i]), unit, dim).width((w + 16.0).max(48.0)).no_unit().follows(values).show(ui);
@@ -1608,7 +1644,7 @@ impl Panel<'_> {
                     self.change(key, json!(n));
                 }
             }
-            crate::app::unit_after(ui, unit);
+            crate::app::unit_after(ui, shown);
             // its X first; then each component has its own
             if parts.iter().all(|p| self.fx.can_bind(p)) {
                 self.fx.button(ui, &parts[0]);
@@ -1861,8 +1897,7 @@ impl Panel<'_> {
             }
             match loaded.filter(|(f, ..)| same(f)) {
                 Some((_, size, tris)) => {
-                    let m = size.map(|v| sig6(v * p.scale));
-                    text(ui, "Size", format!("{} × {} × {} m", m[0], m[1], m[2]));
+                    text(ui, "Size", crate::quantity::sides(size.map(|v| v * p.scale)));
                     text(ui, "Triangles", tris.to_string());
                 }
                 None => text(ui, "Size", RichText::new("not read: the file is not loaded").weak()),
@@ -1911,7 +1946,6 @@ impl Panel<'_> {
                     if let Some(v) = me.num_box(ui, "vapour_pressure", "Vapour pressure", m.vapour_pressure, "Pa", Dim::PRESSURE, 90.0, "not known") {
                         me.change("vapour_pressure", json!(v));
                     }
-                    ui.weak("Pa");
                 });
                 ui.end_row();
             }
@@ -2317,7 +2351,6 @@ impl Panel<'_> {
                 if let Some(v) = self.num_box(ui, "scale_resolving.statistics_start", "Statistics start", given, "s", Dim::TIME, 90.0, "chosen by the solver") {
                     self.change("scale_resolving.statistics_start", json!(v));
                 }
-                ui.weak("s");
             });
             ui.end_row();
         }
@@ -2860,6 +2893,7 @@ impl Panel<'_> {
                 if let Some(w) = b.wind {
                     me.num(ui, "wind.reference_height", "Wind given at height", w.reference_height, "m", Dim::LENGTH);
                     me.num(ui, "wind.roughness_length", "Roughness length (sea 0.0002)", w.roughness_length, "m", Dim::LENGTH);
+                    me.wind_from(ui, region, b);
                 }
             }
             me.boundary_heat(ui, region, b);
@@ -3079,7 +3113,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, "contact_angle", "Contact angle", given, "°", Dim::ANGLE, 70.0, "90 (square)") {
                 self.change("contact_angle", json!(v));
             }
-            ui.weak("°");
             if b.contact_angle.is_some() && ui.small_button("90°").on_hover_text("No wall adhesion: the free surface meets the wall square").clicked() {
                 self.change("contact_angle", Value::Null);
             }
@@ -3101,7 +3134,7 @@ impl Panel<'_> {
                 Some(fluidcraft_case::setup::ThermalBc::Temperature { value }) => value,
                 _ => start,
             };
-            ("radiation.temperature", "Radiation temperature", r.temperature, "°C", Dim::TEMPERATURE, format!("{} °C", sig6(own - 273.15)))
+            ("radiation.temperature", "Radiation temperature", r.temperature, "°C", Dim::TEMPERATURE, show_in(own, shown_unit("°C", Dim::TEMPERATURE)))
         } else {
             return;
         };
@@ -3110,7 +3143,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, key, label, value, unit, dim, 90.0, &hint) {
                 self.change(key, json!(v));
             }
-            crate::app::unit_after(ui, unit);
         });
         ui.end_row();
     }
@@ -3172,12 +3204,11 @@ impl Panel<'_> {
                 let key = format!("scalar.{}", sc.name);
                 let hint = if inlet { format!("{} (start value)", sig6(sc.initial)) } else { "none".to_string() };
                 let (function, follows) = self.fx.function(&field);
-                let o = Num::new(self.id(&key), cond.map(|x| x.value), &sc.unit, Dim::NONE).width(90.0).hint(&hint).no_unit().function(function, follows).show(ui);
+                let o = Num::new(self.id(&key), cond.map(|x| x.value), &sc.unit, Dim::NONE).width(90.0).hint(&hint).function(function, follows).show(ui);
                 self.given(ui, &field, &o);
                 if let Some(v) = self.typed(&label, o) {
                     self.change(&key, json!(v));
                 }
-                ui.weak(&sc.unit);
                 if wall && cond.is_some() {
                     let mut f = cond.is_some_and(|x| x.flux);
                     if ui.checkbox(&mut f, "flux").changed() {
@@ -3370,7 +3401,6 @@ impl Panel<'_> {
                 if let Some(x) = me.num_box(ui, &k, what, Some(v), unit, dim, 60.0, "") {
                     me.change(&k, json!(x));
                 }
-                crate::app::unit_after(ui, unit);
             };
             match cur {
                 Some(SolidBc::Temperature { value }) => num(self, ui, "value", value, "°C", Dim::TEMPERATURE, "Temperature"),
@@ -3408,7 +3438,6 @@ impl Panel<'_> {
                 if let Some(x) = me.num_box(ui, &k, what, Some(v), unit, dim, 60.0, "") {
                     me.change(&k, json!(x));
                 }
-                ui.weak(unit);
             };
             match cur {
                 Some(Joint::Resistance { value }) => num(self, ui, "value", value, "m²·K/W", Dim::THERMAL_RESISTANCE, "Contact resistance"),
@@ -3685,7 +3714,6 @@ impl Panel<'_> {
                 if let Some(v) = me.num_box(ui, "morphing_radius", "Morphing radius", c.morphing.radius, "m", Dim::LENGTH, 90.0, "automatic") {
                     me.change("morphing_radius", json!(v));
                 }
-                ui.weak("m");
                 if c.morphing.radius.is_some() && ui.small_button("Auto").on_hover_text("Three times the size of the moving surfaces").clicked() {
                     me.change("morphing_radius", Value::Null);
                 }
@@ -4334,6 +4362,49 @@ mod tests {
         assert!(frame().commands.is_empty(), "nothing is handed over while typing");
         ctx.memory_mut(|m| m.surrender_focus(id));
         frame()
+    }
+
+    /// Where a wind comes from is a bearing on the inlet of a case that has one, and a bearing typed
+    /// there turns the site.
+    #[test]
+    fn a_bearing_typed_on_the_inlet_turns_the_site() {
+        let mut s = fluidcraft_api::Session::default();
+        let mut run = |id: &str, p: Value| drop(fluidcraft_api::execute(&mut s, id, p).unwrap_or_else(|e| panic!("{id}: {}", e.message)));
+        run("parts.add", json!({"name": "House", "source": {"type": "box", "size": [12.0, 8.0, 6.0]}, "placement": {"translate": [0.0, 0.0, 3.0]}}));
+        let inlet = {
+            let (region, name) = s.case.tunnel_inlet().map(|(r, b)| (r.to_string(), b.to_string())).unwrap();
+            SetupNode::Boundary(region, name)
+        };
+        let told = |c: &Case| -> Vec<String> {
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1200.0));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| drop(show(ui, c, None, &inlet)));
+            let text = painted_text(&std::mem::take(&mut out.shapes));
+            out.drop_without_applying_deltas();
+            text
+        };
+        assert!(!told(&s.case).iter().any(|t| t == "Wind from"), "a flow without a wind profile comes from nowhere on a map");
+        let (id, p) = edit_for(&s.case.setup, &inlet, "wind", json!(true)).unwrap();
+        fluidcraft_api::execute(&mut s, id, p).unwrap();
+        let text = told(&s.case);
+        for of in ["Wind from", "270", "West"] {
+            assert!(text.iter().any(|t| t == of), "{of}: {text:?}");
+        }
+        nothing_is_cut_off(&s.case);
+
+        let asked = typed_into(&s.case, &inlet, "wind.from", "210");
+        assert!(asked.errors.is_empty(), "{:?}", asked.errors);
+        let [Command::Exec(id, p)] = &asked.commands[..] else { panic!("one command, got {}", asked.commands.len()) };
+        assert_eq!((id.as_str(), p), ("case.set", &json!({"wind_from": 210.0})));
+        fluidcraft_api::execute(&mut s, id, p.clone()).unwrap();
+        assert_eq!(s.case.wind_from(), Some(210.0));
+        assert!(told(&s.case).iter().any(|t| t == "Between two"), "{:?}", told(&s.case));
+        nothing_is_cut_off(&s.case);
+        // a wind that cannot turn is told, not asked for
+        let zone = crate::setuptree::new_zones([0.0; 3], 1.0).into_iter().map(|(_, z)| z).next().unwrap();
+        let SetupNode::Boundary(region, _) = &inlet else { unreachable!() };
+        fluidcraft_api::execute(&mut s, "zone.add", json!({"region": region, "zone": zone})).unwrap();
+        assert!(s.case.wind_stays().is_some() && told(&s.case).iter().any(|t| t == "210°"), "{:?}", told(&s.case));
     }
 
     /// An expression of the parameters typed into a number makes it follow them (value.bind);

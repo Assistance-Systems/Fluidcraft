@@ -46,7 +46,7 @@ pub(crate) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>], start: Op
     let own: Vec<Option<Settling>> = reports
         .iter()
         .zip(values)
-        .map(|(r, v)| match start.filter(|_| r.unit() == "K") {
+        .map(|(r, v)| match start.filter(|_| fluidcraft::reports::gives_temperatures(reports, r)) {
             _ if r.of_the_run() => None,
             Some(t) => Settling::of_temperature(&r.name, v, t),
             None => Settling::of(&r.name, v),

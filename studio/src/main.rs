@@ -87,6 +87,7 @@ mod bugreport;
 mod updatecheck;
 mod viewport;
 mod views3d;
+mod watched;
 mod worker;
 mod xyplot;
 mod xyz;
