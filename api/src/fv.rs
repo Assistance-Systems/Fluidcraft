@@ -1576,6 +1576,7 @@ fn run_solver(
             }
             sink(RunEvent::Note(note));
         }
+        rx.forget_stops();
         sink(RunEvent::Finished { stopped, reason });
         // keep the solution, answering requests, until the owner drops the run or asks it to go
         // on; a criterion that is met already keeps it where it is

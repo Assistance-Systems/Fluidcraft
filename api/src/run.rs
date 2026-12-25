@@ -412,6 +412,14 @@ impl Requests {
         }
     }
 
+    /// The run is about to say that it has ended. A stop that came on its way there, such as while
+    /// it wrote its files, has nothing left to stop, and the solution stays; one that comes after
+    /// lets the run go.
+    pub(crate) fn forget_stops(&mut self) {
+        self.stop_asked();
+        self.kept.retain(|r| !matches!(r, RunRequest::Stop));
+    }
+
     /// Stop the run, as if it had been asked to.
     pub(crate) fn stop(&mut self) {
         self.kept.push_back(RunRequest::Stop);
@@ -1155,6 +1163,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                 if let Some(r) = rec.as_mut() {
                     close(&mut r.w, "stopped", "stopped by the user while initialising".into(), sink);
                 }
+                rx.forget_stops();
                 sink(RunEvent::Finished { stopped: true, reason: "stopped by the user".into() });
                 return idle_initialising(&mut pre, &opts, &mut rx, sink);
             }
@@ -1356,6 +1365,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             }
             close(&mut r.w, if stopped { "stopped" } else { "finished" }, reason.clone(), sink);
         }
+        rx.forget_stops();
         sink(RunEvent::Finished { stopped, reason });
         // the solution stays for pictures and exports, and to go on with; a criterion that is met
         // already keeps it where it is
@@ -1922,6 +1932,11 @@ mod tests {
         assert!(q.stop_asked() && q.stop_asked());
         assert!(matches!(q.try_recv(), Ok(RunRequest::Normalisation(_))));
         assert!(q.stop_asked() && matches!(q.try_recv(), Ok(RunRequest::Stop)) && !q.stop_asked());
+        // one that came while the run was on its way to its end is forgotten, and nothing else is
+        tx.send(RunRequest::Stop).unwrap();
+        tx.send(RunRequest::Normalisation(Normalisation::Off)).unwrap();
+        q.forget_stops();
+        assert!(!q.stop_asked() && matches!(q.try_recv(), Ok(RunRequest::Normalisation(_))));
         // an owner that has let the run go wants no mesh either
         drop(tx);
         assert!(q.stop_asked() && matches!(q.try_recv(), Err(TryRecvError::Disconnected)));
