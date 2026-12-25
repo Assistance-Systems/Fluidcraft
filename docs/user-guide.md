@@ -2159,8 +2159,9 @@ boundary, and the panel shows **Add boundary** next to it.
 **NACA airfoil, 2D** (right-click Meshes > New mesh, or Ctrl+K `naca`; `mesh.airfoil` for agents)
 makes such a mesh around a NACA four-digit section and gives it to the solver, with the flow at the
 Reynolds number and angle of attack you ask for. **Points around** is how fine it is: 240 points
-round the section make about 74 000 cells, twice as many about 266 000. The drag of a thin section
-needs a fine mesh; [Tutorial 2](tutorials/02-wing-section-2d.md) shows by how much.
+round the section make about 74 000 cells, twice as many about 266 000. They lie closest at the nose,
+where the wall turns fastest, and at the trailing edge. The drag of a thin section still depends on how
+many there are; [Tutorial 2](tutorials/02-wing-section-2d.md) shows by how much.
 
 **The boundaries follow the mesh.** The wind tunnel's boundaries are on the sides of the domain
 FluidCraft makes, which an imported mesh does not have. While the solver runs on an imported mesh

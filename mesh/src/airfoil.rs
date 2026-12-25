@@ -87,14 +87,6 @@ pub fn section(code: &str, sharp: bool, n: usize) -> Result<Vec<[f64; 2]>, Strin
         }
     };
     let side = n / 2;
-    // from the trailing edge (1) to the leading edge (0): a cosine spacing, which crowds the points at both
-    // ends, mixed with an even one so that the cells at the trailing edge are not too small
-    let xs: Vec<f64> = (0..=side)
-        .map(|i| {
-            let u = i as f64 / side as f64;
-            0.75 * 0.5 * (1.0 + (std::f64::consts::PI * u).cos()) + 0.25 * (1.0 - u)
-        })
-        .collect();
     let point = |x: f64, upper: bool| -> [f64; 2] {
         let (yc, dy) = camber(x);
         let th = dy.atan();
@@ -102,10 +94,46 @@ pub fn section(code: &str, sharp: bool, n: usize) -> Result<Vec<[f64; 2]>, Strin
         let y = half(x);
         [x - s * y * th.sin(), yc + s * y * th.cos()]
     };
-    let mut pts: Vec<[f64; 2]> = xs.iter().map(|&x| point(x, true)).collect();
+    let nose = 0.5 * (5.0 * t * 0.2969) * (5.0 * t * 0.2969);
+    let mut pts: Vec<[f64; 2]> = spaced(side, nose, |x| point(x, true)).into_iter().rev().map(|x| point(x, true)).collect();
     // a sharp edge is one point; a blunt one has its lower corner too
-    pts.extend(xs.iter().rev().skip(1).take(if sharp { side - 1 } else { side }).map(|&x| point(x, false)));
+    pts.extend(spaced(side, nose, |x| point(x, false)).into_iter().skip(1).take(if sharp { side - 1 } else { side }).map(|x| point(x, false)));
     Ok(pts)
+}
+
+/// Where along the chord (0 to 1) the ends of the `cells` cells of one side lie, from the leading edge to the
+/// trailing edge. Along the wall they start at a tenth of the nose's radius, so that it turns by about as many
+/// degrees from one to the next round a thin section as round a thick one, and at 0.2 % of the chord at the trailing
+/// edge, and grow by a tenth from one to the next up to 1.25 % of the chord in between. That takes about a hundred
+/// cells; with another number they are all smaller or larger by the same factor.
+///
+/// The pressure drag of a section is the small difference between the forces that push its front back and its rear
+/// forward. Cells that turn by 20 or 30° at the nose make most of the error in it.
+fn spaced(cells: usize, nose: f64, point: impl Fn(f64) -> [f64; 2]) -> Vec<f64> {
+    const FINE: usize = 20_000;
+    // x = v², which goes evenly along a round nose
+    let x = |i: usize| (i as f64 / FINE as f64).powi(2);
+    let mut along = vec![0.0; FINE + 1];
+    let mut last = point(0.0);
+    for i in 1..=FINE {
+        let p = point(x(i));
+        along[i] = along[i - 1] + (p[0] - last[0]).hypot(p[1] - last[1]);
+        last = p;
+    }
+    let size = |i: usize| (0.1 * nose + 0.1 * along[i]).min(0.002 + 0.1 * (along[FINE] - along[i])).min(0.0125);
+    // cells of that size from the leading edge to each fine point
+    let mut count = vec![0.0; FINE + 1];
+    for i in 1..=FINE {
+        count[i] = count[i - 1] + 0.5 * (along[i] - along[i - 1]) * (1.0 / size(i) + 1.0 / size(i - 1));
+    }
+    (0..=cells)
+        .map(|k| {
+            let want = count[FINE] * (k as f64 / cells as f64);
+            let i = count.partition_point(|c| *c < want).clamp(1, FINE);
+            let v = (i - 1) as f64 + (want - count[i - 1]) / (count[i] - count[i - 1]);
+            (v / FINE as f64).powi(2)
+        })
+        .collect()
 }
 
 /// Make the mesh file.
@@ -249,5 +277,30 @@ mod tests {
         assert!((s[0][0] - 1.0).abs() < 1e-12 && s[0][1].abs() < 1e-9, "{:?}", s[0]);
         let thick = s.iter().map(|p| p[1]).fold(f64::MIN, f64::max) * 2.0;
         assert!((thick - 0.12).abs() < 2e-3, "{thick}");
+    }
+
+    /// The cells round the section are fine enough to turn with it at the nose, whatever its thickness, and
+    /// none is much larger than the one before it. Until 2026-12-25 the wall turned by 30° at the nose of a
+    /// 0012 with 240 points and by 21° with 480, and the drag of tutorial 2 was a quarter too high.
+    #[test]
+    fn the_wall_turns_little_by_little_round_the_nose() {
+        for (code, sharp) in [("0006", false), ("0012", false), ("0012", true), ("0024", false), ("2412", false), ("4415", false)] {
+            let turns = |n: usize| -> f64 {
+                let s = section(code, sharp, n).unwrap();
+                assert_eq!(s.len(), if sharp { n } else { n + 1 });
+                let nose = (0..s.len()).find(|i| s[*i] == [0.0, 0.0]).unwrap();
+                assert_eq!(nose, n / 2);
+                assert!((s[0][0] - 1.0).abs() < 2e-3 && s.iter().all(|p| p[0] < 1.0 + 2e-3), "{code}: {:?}", s[0]);
+                let long: Vec<f64> = s.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).collect();
+                let step = long.windows(2).map(|w| (w[1] / w[0]).max(w[0] / w[1])).fold(0.0, f64::max);
+                let along: Vec<f64> = s.windows(2).map(|w| (w[1][1] - w[0][1]).atan2(w[1][0] - w[0][0]).to_degrees()).collect();
+                let turn = along.windows(2).map(|w| (w[1] - w[0]).rem_euclid(360.0)).map(|a| a.min(360.0 - a)).fold(0.0, f64::max);
+                println!("{code} {n}: {:.5} at the nose, {:.5} at the tail, step {step:.2}, turn {turn:.1}", long[nose], long[0]);
+                assert!(step < 1.0 + 0.12 * 240.0 / n as f64, "{code} with {n} points: a cell {step} times the one beside it");
+                turn
+            };
+            let (some, twice) = (turns(240), turns(480));
+            assert!(some < 7.5 && twice < 0.55 * some, "{code}: {some}° with 240 points, {twice}° with 480");
+        }
     }
 }

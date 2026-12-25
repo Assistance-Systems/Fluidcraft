@@ -53,31 +53,40 @@ transient wake above Reynolds number 190.
 
 The box above the tree says how many cells the mesh has and how long the run can take. Press **Run**,
 and it shows the drag coefficient as it comes down. The run stops by itself when that stays within
-0.2 % over 100 iterations, here after about 920 of them, and after 2000 at the latest (both are under
+0.2 % over 100 iterations, here after about 880 of them, and after 2000 at the latest (both are under
 **Stopping criteria**).
 
 ## 4. Read the answer
 
-The box says that the drag coefficient has settled at about **0.0101**. The lift coefficient is 0
+The box says that the drag coefficient has settled at about **0.0085**. The lift coefficient is 0
 but for rounding (below 0.00001), as it must be for a symmetric section in a flow without an angle.
 
 NASA's [Turbulence Modeling Resource](https://tmbwg.github.io/turbmodels/naca0012_val_sst.html) gives
 **0.0081** for the same flow and the same turbulence model, from three programs on a mesh of about
-230 000 cells. This run is 25 % above that, and the reports can show where it comes from. Right-click
-*Drag coefficient*, pick **Duplicate**, and set **Part of the force** of the copy to *Shear*: its value
-is the friction alone, and *Pressure* gives the rest. (Leave the report itself as it is, since the run
-stops by it.)
+230 000 cells. This run is 5 % above that. How much of it is the mesh? The quickest way to find out is
+a mesh with half the points: make it as in step 1, with **Points around** 120, and run it. It has
+22 000 cells, and its run takes a few minutes. The box then says how far its drag is from that of
+the run before: about 7 % higher.
+
+The reports can also show which part of the drag the mesh changes. Right-click *Drag coefficient*, pick
+**Duplicate**, and set **Part of the force** of the copy to *Shear*: its value is the friction alone, and
+*Pressure* gives the rest. (Leave the report itself as it is, since the run stops by it.)
 
 | Drag coefficient | Friction | Pressure | Together |
 |---|---|---|---|
-| This mesh, 240 points around | 0.0069 | 0.0032 | 0.0101 |
-| Twice as many, 480 points around | 0.0069 | 0.0021 | 0.0090 |
+| Half as many, 120 points around | 0.0071 | 0.0020 | 0.0091 |
+| This mesh, 240 points around | 0.0070 | 0.0015 | 0.0085 |
 | [Flow360](https://docs.flexcompute.com/projects/flow360/en/latest/caseStudies/NACA0012/NACA0012.html), k-ω SST, on a mesh of NASA's | 0.0067 | 0.0013 | 0.0080 |
 
-The friction is right to about 3 %. The pressure drag is not: it is the small difference between
-large forces that push the section back and forwards, and 240 points around are too few to get that
-difference right. Twice as many take a third off it, and the drag is then 11 % above NASA's. That
-mesh has 266 000 cells, and its run takes three quarters of an hour on four processor cores.
+Three times as many cells took 7 % off the drag, so the answer still depends on the mesh, and the next
+step would take less off it than this one did. The friction hardly moves. The pressure drag does: it is
+the small difference between large forces that push the section back and forwards, which is why the drag
+of a thin section needs a finer mesh than its lift or the pressure along it.
+
+That is what a run on one mesh cannot tell you. Before you quote a drag value, run it on two meshes,
+and on a third with 480 points (266 000 cells, three quarters of an hour on four processor cores) when
+the two do not agree well enough for what you need.
+
 
 That is the honest state of the quick mesh, not a reason to trust the number. Treat this tutorial as
 a check that the whole route works, and run a mesh study (twice the points, twice over) before you
