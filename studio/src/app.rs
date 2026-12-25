@@ -6325,7 +6325,9 @@ impl Studio {
                     match parent {
                         Some((total, surface)) => {
                             let of = rows.iter().find(|x| x.name == total).and_then(|x| x.latest);
-                            let share = r.latest.zip(of).filter(|(_, t)| *t != 0.0).map(|(v, t)| format!("  ({:.1} %)", 100.0 * v / t)).unwrap_or_default();
+                            // (what rounds to nothing has no sign)
+                            let percent = |v: f64, t: f64| Some(100.0 * v / t).filter(|p| p.abs() >= 0.05).unwrap_or(0.0);
+                            let share = r.latest.zip(of).filter(|(_, t)| *t != 0.0).map(|(v, t)| format!("  ({:.1} %)", percent(v, t))).unwrap_or_default();
                             ui.label(format!("      {surface}{share}")).on_hover_text(format!("The part of {total} on this surface, and its share of the total"));
                         }
                         None => {
