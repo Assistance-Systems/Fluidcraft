@@ -385,6 +385,11 @@ impl SurfaceMesh {
         self.of[a as usize].iter().copied().filter(|&t| self.tris[t as usize].contains(&b)).collect()
     }
 
+    /// Which corner of `t` `p` is.
+    fn at(&self, t: u32, p: u32) -> usize {
+        self.tris[t as usize].iter().position(|&q| q == p).unwrap_or(0)
+    }
+
     pub fn third(&self, t: u32, a: u32, b: u32) -> u32 {
         self.tris[t as usize].iter().copied().find(|&p| p != a && p != b).unwrap_or(a)
     }
@@ -748,8 +753,9 @@ pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<Surface
             }
         }
     }
-    // what the last slide left crowded: points with three triangles, and points close together
-    for _ in 0..4 {
+    // what the last slide left crowded: points with three triangles, points close together and
+    // points close to the edge across a triangle
+    for _ in 0..10 {
         let mut taken = 0;
         for p in 0..m.x.len() as u32 {
             if !matches!(m.hold[p as usize], Hold::Region(_)) || m.of[p as usize].is_empty() {
@@ -757,7 +763,8 @@ pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<Surface
             }
             let mut to: Vec<(f64, u32)> = m.round(p).into_iter().map(|q| (m.ratio(p, q), q)).collect();
             to.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            if to.len() == 3 || to[0].0 < 0.5 {
+            let low = m.of[p as usize].iter().any(|&t| { let v = m.tri(t); norm(normal_of(v)) < 0.35 * m.h[p as usize] * longest(v) && longest(v) == norm(sub(v[(m.at(t, p) + 1) % 3], v[(m.at(t, p) + 2) % 3])) });
+            if to.len() == 3 || to[0].0 < 0.5 || low {
                 taken += usize::from(to.into_iter().any(|(_, q)| m.collapse(p, q)));
             }
         }
