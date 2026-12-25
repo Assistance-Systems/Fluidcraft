@@ -110,17 +110,16 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
     // the boundary triangles, and which sheet of the boundary each is on: a side of the domain
     // (0 to 5) or a group of triangles of the front with no line between them round the point
     let front: HashMap<[u32; 3], u32> = m.live().map(|t| (sorted(m.tris[t as usize].map(|p| core.id[p as usize])), t)).collect();
-    let mut side_normals: HashMap<u32, Vec<(V3, Vec<u32>)>> = HashMap::new();
+    let mut sides: HashMap<u32, Vec<Side>> = HashMap::new();
     for p in 0..m.x.len() as u32 {
-        let s = sectors(m, p);
-        if s.len() > 1 {
-            side_normals.insert(core.id[p as usize], s.into_iter().map(|t| (sector_normal(m, p, &t), t)).collect());
+        if let Some(s) = sides_at(m, p) {
+            sides.insert(core.id[p as usize], s);
         }
     }
 
     // the cell of each corner of each tetrahedron: the corners at one point that join through faces,
     // cut into sides at the outward edges
-    let label = labels(m, core, &tets, &nr, &front, &side_normals);
+    let label = labels(m, core, &tets, &nr, &front, &sides);
     let (cell_of, n_cells) = join(core, &tets, &nr, &label);
 
     // a face of the tetrahedra across which some cell ends has its middle as a corner of the mesh
@@ -397,9 +396,67 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, levels: &[f64], name
     Ok(Made { mesh, walls, prisms })
 }
 
+/// The surface on one side of the lines through a point.
+struct Side {
+    normal: V3,
+    tris: Vec<u32>,
+    /// Sides with the same number are not cut from each other. A side that meets the others only at
+    /// inward edges (the roof a chimney stands on, at the chimney's corner) has none: the cut goes on
+    /// across it.
+    group: Option<usize>,
+}
+
+/// The sides at point `p`; `None` where the space over it is not cut.
+fn sides_at(m: &SurfaceMesh, p: u32) -> Option<Vec<Side>> {
+    let s = sectors(m, p);
+    if s.len() < 2 {
+        return None;
+    }
+    let which = |t: u32| s.iter().position(|x| x.contains(&t));
+    let cos = CUT_FROM.to_radians().cos();
+    let mut cut = vec![false; s.len()];
+    let mut inward = vec![];
+    for w in m.round(p).into_iter().filter(|&w| m.is_line(p, w)) {
+        let on = m.on_edge(p, w);
+        let [t, u] = on[..] else { continue };
+        let (Some(i), Some(j)) = (which(t), which(u)) else { continue };
+        // outwards when the far corner of one triangle is behind the other
+        let far = sub(m.x[m.third(u, p, w) as usize], m.x[p as usize]);
+        let nt = unit(super::surface::normal_of(m.tri(t)));
+        let nu = unit(super::surface::normal_of(m.tri(u)));
+        if dot(nt, far) >= 0.0 || dot(nt, nu) > cos {
+            inward.push((i, j));
+        } else if i != j {
+            (cut[i], cut[j]) = (true, true);
+        }
+    }
+    let mut group: Vec<usize> = (0..s.len()).collect();
+    for (i, j) in inward.into_iter().filter(|&(i, j)| cut[i] && cut[j]) {
+        let (a, b) = (group[i], group[j]);
+        group.iter_mut().filter(|g| **g == b).for_each(|g| *g = a);
+    }
+    let first = (0..s.len()).find(|&i| cut[i])?;
+    if (0..s.len()).all(|i| !cut[i] || group[i] == group[first]) {
+        return None;
+    }
+    Some(s.into_iter().enumerate().map(|(i, t)| Side { normal: sector_normal(m, p, &t), tris: t, group: cut[i].then_some(group[i]) }).collect())
+}
+
+/// The side that looks the most the way `c` does, and its group.
+fn nearest(s: &[Side], c: V3) -> (V3, usize) {
+    s.iter()
+        .filter_map(|x| Some((x.normal, x.group?)))
+        .max_by(|x, y| {
+            let (a, b) = (dot(x.0, c), dot(y.0, c));
+            // of two sides as near, the one whose normal comes first
+            if (a - b).abs() > 1e-6 { a.total_cmp(&b) } else { first(x.0, y.0) }
+        })
+        .unwrap_or(([0.0; 3], 0))
+}
+
 /// The side of the surface each corner of each tetrahedron counts to: 0 where the point has one
 /// side or its sides are not cut from each other.
-fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMap<[u32; 3], u32>, sides: &HashMap<u32, Vec<(V3, Vec<u32>)>>) -> Vec<[u8; 4]> {
+fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMap<[u32; 3], u32>, sides: &HashMap<u32, Vec<Side>>) -> Vec<[u8; 4]> {
     let d = &core.d;
     let mut label = vec![[0u8; 4]; tets.len()];
     let mut at: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -410,7 +467,6 @@ fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMa
             }
         }
     }
-    let cos = CUT_FROM.to_radians().cos();
     // A tetrahedron with no height goes with the one across its largest face: a face of a cell that
     // ends in it would have no area.
     let flat = |t: u32| {
@@ -423,26 +479,7 @@ fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMa
     };
     for (&q, round) in &at {
         let s = &sides[&q];
-        let p = core.wall[q as usize];
-        // the sides are kept together where the line between them turns inwards or little
-        let mut group: Vec<usize> = (0..s.len()).collect();
-        let which = |t: u32| s.iter().position(|x| x.1.contains(&t));
-        for w in m.round(p).into_iter().filter(|&w| m.is_line(p, w)) {
-            let on = m.on_edge(p, w);
-            let [t, u] = on[..] else { continue };
-            let (Some(i), Some(j)) = (which(t), which(u)) else { continue };
-            // outwards when the far corner of one triangle is behind the other
-            let far = sub(m.x[m.third(u, p, w) as usize], m.x[p as usize]);
-            let nt = unit(super::surface::normal_of(m.tri(t)));
-            let nu = unit(super::surface::normal_of(m.tri(u)));
-            if dot(nt, far) >= 0.0 || dot(nt, nu) > cos {
-                let (a, b) = (group[i], group[j]);
-                group.iter_mut().filter(|g| **g == b).for_each(|g| *g = a);
-            }
-        }
-        if group.iter().all(|&g| g == group[0]) {
-            continue;
-        }
+        let which = |t: u32| s.iter().find(|x| x.tris.contains(&t));
         let mut mine: HashMap<u32, usize> = HashMap::new();
         for &t in round {
             let v = d.v[flat(t).unwrap_or(t) as usize];
@@ -455,27 +492,20 @@ fn labels(m: &SurfaceMesh, core: &Core, tets: &[u32], nr: &[u32], front: &HashMa
             let p = v.map(|k| d.x[k as usize]);
             let out = unit(sub(scale(add(add(p[0], p[1]), add(p[2], p[3])), 0.25), mid));
             let mut c = out;
-            let nearest = |s: &[(V3, Vec<u32>)], c: V3| {
-                (0..s.len())
-                    .max_by(|&i, &j| {
-                        let (a, b) = (dot(s[i].0, c), dot(s[j].0, c));
-                        // of two sides as near, the one whose normal comes first
-                        if (a - b).abs() > 1e-6 { a.total_cmp(&b) } else { first(s[i].0, s[j].0) }
-                    })
-                    .unwrap_or(0)
-            };
             if let Some(&w) = FACES.iter().find_map(|f| front.get(&sorted(f.map(|k| v[k])))) {
-                c = unit(super::surface::normal_of(m.tri(w)));
-            } else if let Some(k) = on.iter().max_by_key(|&&k| (sides[&k].len(), std::cmp::Reverse(k))) {
-                let s = &sides[k];
-                c = s[nearest(s, c)].0;
+                if on.iter().all(|k| sides[k].iter().all(|x| x.group.is_some() || !x.tris.contains(&w))) {
+                    c = unit(super::surface::normal_of(m.tri(w)));
+                }
+            }
+            if let (true, Some(k)) = (c == out, on.iter().max_by_key(|&&k| (sides[&k].iter().filter(|x| x.group.is_some()).count(), std::cmp::Reverse(k)))) {
+                c = nearest(&sides[k], c).0;
             }
             // which may be a side this point does not have
-            let i = Some(nearest(s, c)).filter(|&i| dot(s[i].0, c) > 0.8).unwrap_or_else(|| nearest(s, out));
+            let (n, g) = nearest(s, c);
+            let g = if dot(n, c) > 0.8 { g } else { nearest(s, out).1 };
             let v = d.v[t as usize];
-            let stands = (0..4).filter(|&i| v[i] != q).find_map(|i| front.get(&sorted(FACES[i].map(|k| v[k]))).and_then(|&w| which(w)));
-            let i = stands.unwrap_or(i);
-            mine.insert(t, group[i]);
+            let stands = (0..4).filter(|&i| v[i] != q).find_map(|i| front.get(&sorted(FACES[i].map(|k| v[k]))).and_then(|&w| which(w)?.group));
+            mine.insert(t, stands.unwrap_or(g));
         }
         // a flat tetrahedron between two sides goes with the side most of its neighbours at the point
         // are on, or it would be a piece of a face with no area

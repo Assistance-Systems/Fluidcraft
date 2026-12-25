@@ -161,6 +161,7 @@ pub fn grow(m: &SurfaceMesh, lo: V3, hi: V3, total: f64, layered: impl Fn(u32) -
             share[i] = 0.0;
         }
     }
+    give_way(m, &mut dir);
     let live: Vec<u32> = m.live().collect();
     let bvh = Bvh::new(live.iter().map(|&t| Aabb::of_points(m.tri(t).iter())).collect());
     use rayon::prelude::*;
@@ -254,6 +255,35 @@ pub fn grow(m: &SurfaceMesh, lo: V3, hi: V3, total: f64, layered: impl Fn(u32) -
     }
     let reach = (0..n).map(|i| scale(dir[i], total * share[i])).collect();
     Fronts { reach, share }
+}
+
+/// Points beside an inward edge move along the surface out of the way of the edge's own points, which
+/// come at them by the whole height of the stack: the triangles there would shrink to a third or
+/// less. Each point takes over a share of what its neighbours push it by, so that the squeeze is
+/// spread over a few rows; how far it moves off the surface stays the same.
+fn give_way(m: &SurfaceMesh, dir: &mut [V3]) {
+    const PASS_ON: f64 = 0.6;
+    let base = dir.to_vec();
+    let free: Vec<u32> = (0..m.x.len() as u32).filter(|&p| matches!(m.hold[p as usize], super::surface::Hold::Region(_)) && !m.of[p as usize].is_empty() && norm(base[p as usize]) > 0.0).collect();
+    let round: Vec<Vec<u32>> = free.iter().map(|&p| m.round(p)).collect();
+    for _ in 0..6 {
+        let old = dir.to_vec();
+        for (&p, round) in free.iter().zip(&round) {
+            let p = p as usize;
+            let n = unit(base[p]);
+            let mut push = [0.0; 3];
+            for &q in round {
+                let d = old[q as usize];
+                let along = sub(d, scale(n, dot(d, n)));
+                let to = unit(sub(m.x[p], m.x[q as usize]));
+                // only what comes this way
+                push = add(push, scale(to, dot(along, to).max(0.0)));
+            }
+            // on a flat front two or three of the six neighbours push
+            dir[p] = add(base[p], scale(push, PASS_ON / 3.0));
+            dir[p] = add(dir[p], scale(n, dot(base[p], n) - dot(dir[p], n)));
+        }
+    }
 }
 
 #[cfg(test)]

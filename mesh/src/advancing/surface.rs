@@ -14,6 +14,7 @@
 //! surface in the last rounds.
 
 use super::delaunay::side;
+use super::unite::Soup;
 use crate::features::closest_on_segment;
 use crate::geom::{add, cross, dot, norm, scale, sub};
 use crate::progress::Progress;
@@ -70,9 +71,9 @@ pub(crate) fn sides_of(p: V3, lo: V3, hi: V3) -> u8 {
 }
 
 impl Reference {
-    /// `parts`: the triangles of every surface, facing out of the solid, and the cell size on each.
-    pub fn new(parts: &[(Vec<[V3; 3]>, Vec<f64>)], lo: V3, hi: V3) -> Result<Reference, MeshError> {
-        let all = Aabb::of_points(parts.iter().flat_map(|p| p.0.iter().flatten()));
+    /// `soup`: the triangles of every surface, with the surface each is of and the cell size on it.
+    pub fn new(soup: &Soup, lo: V3, hi: V3) -> Result<Reference, MeshError> {
+        let all = Aabb::of_points(soup.tris.iter().flatten());
         let length = (0..3).map(|a| all.hi[a] - all.lo[a]).fold(0.0, f64::max);
         if !(length.is_finite() && length > 0.0) {
             return Err(unsupported("the part has no size"));
@@ -83,37 +84,35 @@ impl Reference {
         let mut seen: HashSet<[u32; 3]> = HashSet::new();
         let mut x: Vec<V3> = vec![];
         let (mut tris, mut patch, mut size) = (vec![], vec![], vec![]);
-        for (k, (ts, hs)) in parts.iter().enumerate() {
-            for (t, &h) in ts.iter().zip(hs) {
-                // what lies on a side of the domain to within rounding lies on it
-                let mut poly: Vec<V3> = t.iter().map(|p| [0, 1, 2].map(|a| if (p[a] - lo[a]).abs() < near { lo[a] } else if (p[a] - hi[a]).abs() < near { hi[a] } else { p[a] })).collect();
-                for a in 0..3 {
-                    poly = cut(&poly, a, lo[a], 1.0);
-                    poly = cut(&poly, a, hi[a], -1.0);
-                }
-                // a face lying on a side of the domain has no flow at it
-                if poly.len() < 3 || poly.iter().fold(63, |s, &p| s & sides_of(p, lo, hi)) != 0 {
-                    continue;
-                }
-                let at: Vec<u32> = poly
-                    .iter()
-                    .map(|&p| {
-                        *ids.entry(p.map(|v| (v / quantum).round() as i64)).or_insert_with(|| {
-                            x.push(p);
-                            x.len() as u32 - 1
-                        })
+        for (t, &(k, h)) in soup.tris.iter().zip(&soup.from) {
+            // what lies on a side of the domain to within rounding lies on it
+            let mut poly: Vec<V3> = t.iter().map(|p| [0, 1, 2].map(|a| if (p[a] - lo[a]).abs() < near { lo[a] } else if (p[a] - hi[a]).abs() < near { hi[a] } else { p[a] })).collect();
+            for a in 0..3 {
+                poly = cut(&poly, a, lo[a], 1.0);
+                poly = cut(&poly, a, hi[a], -1.0);
+            }
+            // a face lying on a side of the domain has no flow at it
+            if poly.len() < 3 || poly.iter().fold(63, |s, &p| s & sides_of(p, lo, hi)) != 0 {
+                continue;
+            }
+            let at: Vec<u32> = poly
+                .iter()
+                .map(|&p| {
+                    *ids.entry(p.map(|v| (v / quantum).round() as i64)).or_insert_with(|| {
+                        x.push(p);
+                        x.len() as u32 - 1
                     })
-                    .collect();
-                for i in 1..at.len() - 1 {
-                    let t = [at[0], at[i], at[i + 1]];
-                    let mut sorted = t;
-                    sorted.sort_unstable();
-                    // a second copy of a triangle does not count
-                    if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] && seen.insert(sorted) {
-                        tris.push(t);
-                        patch.push(k as u32);
-                        size.push(h);
-                    }
+                })
+                .collect();
+            for i in 1..at.len() - 1 {
+                let t = [at[0], at[i], at[i + 1]];
+                let mut sorted = t;
+                sorted.sort_unstable();
+                // a second copy of a triangle does not count
+                if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] && seen.insert(sorted) {
+                    tris.push(t);
+                    patch.push(k);
+                    size.push(h);
                 }
             }
         }
@@ -324,7 +323,7 @@ fn root(parent: &mut [u32], mut i: u32) -> u32 {
 
 /// The part of the polygon where `sign * (p[a] - at)` is not below zero. The point on an edge does
 /// not depend on which way the edge runs, so that neighbours are cut alike.
-fn cut(poly: &[V3], a: usize, at: f64, sign: f64) -> Vec<V3> {
+pub(crate) fn cut(poly: &[V3], a: usize, at: f64, sign: f64) -> Vec<V3> {
     let d = |p: V3| sign * (p[a] - at);
     let mut out = vec![];
     for i in 0..poly.len() {
@@ -831,7 +830,7 @@ pub fn check(m: &SurfaceMesh, r: &Reference) -> Result<(), MeshError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub fn cube(lo: V3, hi: V3) -> Vec<[V3; 3]> {
@@ -839,10 +838,15 @@ mod tests {
         [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]].iter().flat_map(|q| [[c(q[0]), c(q[1]), c(q[2])], [c(q[0]), c(q[2]), c(q[3])]]).collect()
     }
 
+    fn soup(tris: Vec<[V3; 3]>, h: f64) -> Soup {
+        let from = vec![(0, h); tris.len()];
+        Soup { tris, from }
+    }
+
     #[test]
     fn a_box_keeps_its_edges_and_corners_and_gets_even_triangles() {
         let t = cube([0.0; 3], [1.0, 0.4, 0.3]);
-        let r = Reference::new(&[(t, vec![0.05; 12])], [-1.0; 3], [2.0; 3]).unwrap();
+        let r = Reference::new(&soup(t, 0.05), [-1.0; 3], [2.0; 3]).unwrap();
         let m = remesh(&r, 1_000_000, &Progress::NONE).unwrap();
         check(&m, &r).unwrap();
         assert_eq!(m.hold.iter().filter(|h| **h == Hold::Corner).count(), 8);
@@ -858,7 +862,7 @@ mod tests {
     fn a_box_through_the_floor_ends_on_it() {
         let t = cube([0.0, 0.0, -0.1], [1.0, 0.4, 0.3]);
         let (lo, hi) = ([-1.0, -1.0, 0.0], [2.0; 3]);
-        let r = Reference::new(&[(t, vec![0.05; 12])], lo, hi).unwrap();
+        let r = Reference::new(&soup(t, 0.05), lo, hi).unwrap();
         let m = remesh(&r, 1_000_000, &Progress::NONE).unwrap();
         check(&m, &r).unwrap();
         let foot: f64 = m.lines.iter().filter(|(_, &c)| r.curve_side[c as usize] == 16).map(|(&(a, b), _)| norm(sub(m.x[a as usize], m.x[b as usize]))).sum();
@@ -870,7 +874,7 @@ mod tests {
         let mut t = cube([0.0; 3], [1.0; 3]);
         let mut two = t.clone();
         two.extend(cube([0.5; 3], [1.5; 3]));
-        let new = |t: Vec<[V3; 3]>| { let n = t.len(); Reference::new(&[(t, vec![0.1; n])], [-9.0; 3], [9.0; 3]) };
+        let new = |t: Vec<[V3; 3]>| { Reference::new(&soup(t, 0.1), [-9.0; 3], [9.0; 3]) };
         assert!(matches!(new(two), Err(MeshError::Topology(e)) if e.contains("run through each other")));
         t.pop();
         assert!(matches!(new(t), Err(MeshError::Topology(e)) if e.contains("not closed")));

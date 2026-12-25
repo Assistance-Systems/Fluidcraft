@@ -6,7 +6,7 @@
 //! layers get what room there is. Here the order is the other way round, the one of the
 //! "advancing layer mesher" of STAR-CCM+:
 //!
-//! 1. [`surface`]: even triangles on the part, with its sharp edges as lines of mesh edges and its
+//! 1. [`unite`] makes one surface of parts that run through each other, and [`surface`] even triangles on the part, with its sharp edges as lines of mesh edges and its
 //!    corners as mesh points.
 //! 2. [`stack`]: every point moves out into the fluid, at a sharp edge to where the faces that meet
 //!    there cross when moved out. The layers lie between.
@@ -20,6 +20,7 @@ pub mod delaunay;
 pub mod fill;
 pub mod stack;
 pub mod surface;
+pub mod unite;
 
 use crate::layers::LayerReport;
 use crate::octree::{bcc_lattice, OctreeSpec};
@@ -70,8 +71,15 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         }
     };
     let (lo, hi) = (spec.min, spec.max);
-    let parts: Vec<(Vec<[V3; 3]>, Vec<f64>)> = skins.iter().map(|s| (s.triangles.clone(), s.sizes.clone())).collect();
-    let reference = surface::Reference::new(&parts, lo, hi)?;
+    let mut soup = unite::Soup::default();
+    for (i, s) in skins.iter().enumerate() {
+        soup.tris.extend(&s.triangles);
+        soup.from.extend(s.sizes.iter().map(|&h| (i as u32, h)));
+    }
+    let mut soup = unite::unite(soup);
+    let feet = unite::stand(&mut soup, lo, hi);
+    say(&format!("parts: {} triangles, {feet} feet", soup.tris.len()));
+    let reference = surface::Reference::new(&soup, lo, hi)?;
     let mut m = surface::remesh(&reference, MOST_SURFACE_POINTS, progress)?;
     surface::check(&m, &reference)?;
     say(&format!("surface: {} points, {} triangles", m.x.len(), m.tris.len()));
