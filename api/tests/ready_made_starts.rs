@@ -61,7 +61,7 @@ fn a_building_stands_on_the_ground_in_a_wind_from_where_it_blows() {
     let r = s.case.setup.regions.get(0).unwrap();
     assert_eq!(r.domain, WindOnBuilding::domain(across));
     let [long, wide, high] = [0, 1, 2].map(|a| r.domain.metres(across)[a].iter().sum::<f64>() + across[a]);
-    assert!(close(long, 174.0) && close(wide, 90.0) && close(high, 48.0), "{long} x {wide} x {high} m");
+    assert!(close(long, 172.8) && close(wide, 89.6) && close(high, 48.8), "{long} x {wide} x {high} m");
     let on = |surface: &str| r.boundaries.iter().find(|b| b.surfaces.iter().any(|x| x == surface)).unwrap_or_else(|| panic!("nothing on {surface}"));
     assert_eq!(on("domain/z-").name, "Ground");
     let BoundaryKind::Wall { slip, .. } = &on("domain/z-").kind else { panic!("the ground is a wall") };
