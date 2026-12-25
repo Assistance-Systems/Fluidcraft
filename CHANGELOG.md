@@ -190,6 +190,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **After a parameter study a case shows its own run again.** Opened later, it had the answer, the pictures and the saved states of the study's last run, which was made with another set-up.
 - **A report on a plane that has moved since the run gives the value where the plane is now**, also in a case you open again. There it gave the value from the old place, with nothing to say so. A run keeps what each of its values was taken on.
 - A parameter study of a case that has not been saved keeps its runs with the case, not in the folder the program was started from, and what a study gave goes away with its case when you open another.
+- **The page of a study of load cases names the case that is worst for the goals you gave a bad end.** Every other goal had a say too, so a side force of nothing but round-off could decide which case governs the design. The other goals have their lowest and highest value on the page, not a worst and a best.
 - Studio reads "0,5 1,5" in a study's values as two numbers with a decimal comma.
 - A page that an agent asks for without a path (a report, a study, the wind comfort) is beside the case's runs also before the case is saved, and the answer gives its whole path. It went to a folder `out` where the program was started.
 - A side of the domain that follows a parameter does so also while the domain is automatic, and a mesh's smallest surface size can follow one.

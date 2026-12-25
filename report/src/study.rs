@@ -286,12 +286,14 @@ pub struct Extreme {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Envelope {
     pub goals: Vec<Extreme>,
-    /// The variant that is worst for the most goals (ties: the earlier variant).
+    /// The variant that is worst for the most of the goals that have a bad end (ties: the earlier
+    /// variant). None when none has one.
     pub governing: Option<String>,
 }
 
-/// Worst and best variant per goal over the finished variants. `senses` gives the bad end of
-/// each goal; goals not in it count larger as worse.
+/// Worst and best variant per goal over the finished variants. `senses` gives the bad end of each
+/// goal. A goal that is not in it has its largest value as the worst, and no say in which variant
+/// governs: it may be a side force of nothing but round-off.
 pub fn envelope(outcomes: &[Outcome], senses: &BTreeMap<String, Worst>) -> Envelope {
     let mut names: Vec<&String> = vec![];
     for o in outcomes {
@@ -326,7 +328,7 @@ pub fn envelope(outcomes: &[Outcome], senses: &BTreeMap<String, Worst>) -> Envel
         });
     }
     let mut tally: Vec<(&str, usize)> = vec![];
-    for g in &goals {
+    for g in goals.iter().filter(|g| senses.contains_key(&g.goal)) {
         match tally.iter_mut().find(|(id, _)| *id == g.worst_variant) {
             Some(t) => t.1 += 1,
             None => tally.push((&g.worst_variant, 1)),
@@ -415,7 +417,6 @@ pub struct StudyReport {
 /// input with the most values.
 pub fn render(s: &StudyReport) -> String {
     let lang = s.lang;
-    let load_cases = !s.senses.is_empty();
     let mut env = envelope(&s.outcomes, &s.senses);
     let place = |g: &str| s.first.iter().position(|f| f == g).unwrap_or(s.first.len());
     env.goals.sort_by_key(|e| place(&e.goal));
@@ -435,21 +436,35 @@ pub fn render(s: &StudyReport) -> String {
     let done = s.outcomes.iter().filter(|o| !o.goals.is_empty()).count();
     o += &format!("<p>{} / {} {}</p>", done, s.variants.len(), if lang == Lang::Nb { "varianter har resultater" } else { "variants have results" });
 
-    o += &format!("<h2>{}</h2>", t(lang, if load_cases { "envelope" } else { "lowest_highest" }));
-    if let Some(g) = env.governing.as_ref().filter(|_| load_cases) {
-        o += &format!("<div class=\"notice\"><b>{}: {}</b> <span class=\"muted\">({}: {})</span></div>", t(lang, "governing"), esc(g), t(lang, "governing_note"), esc(&words(g)));
+    // the goals with a bad end have their worst and best value, the others their lowest and highest
+    let bad_end = |goal: &String| s.senses.contains_key(goal);
+    let (judged, others): (Vec<&Extreme>, Vec<&Extreme>) = env.goals.iter().partition(|e| bad_end(&e.goal));
+    for (goals, title, heads) in [(judged, "envelope", ["worst", "best"]), (others, "lowest_highest", ["lowest", "highest"])] {
+        if goals.is_empty() {
+            continue;
+        }
+        o += &format!("<h2>{}</h2>", t(lang, title));
+        if let Some(g) = env.governing.as_ref().filter(|_| title == "envelope") {
+            o += &format!(
+                "<div class=\"notice\"><b>{}: {}</b> <span class=\"muted\">({}: {})</span></div>",
+                t(lang, "governing"),
+                esc(g),
+                t(lang, "governing_note"),
+                esc(&words(g))
+            );
+        }
+        o += &format!("<div class=\"wrap\"><table><tr><th>{}</th><th>{}</th><th>{}</th></tr>", t(lang, "goal"), t(lang, heads[0]), t(lang, heads[1]));
+        for e in goals {
+            let ends = [(e.worst_value, &e.worst_variant), (e.best_value, &e.best_variant)];
+            // (without a bad end the largest value is taken as the worst)
+            let [a, b] = if bad_end(&e.goal) { ends } else { [ends[1], ends[0]] };
+            let cell = |(v, id): (f64, &String)| {
+                format!("<td class=\"n\">{} <span class=\"muted\">{} {}: {}</span></td>", vu(v, &e.goal), t(lang, "in_variant"), esc(id), esc(&words(id)))
+            };
+            o += &format!("<tr><td>{}</td>{}{}</tr>", esc(&e.goal), cell(a), cell(b));
+        }
+        o += "</table></div>";
     }
-    let heads = if load_cases { ["worst", "best"] } else { ["lowest", "highest"] };
-    o += &format!("<div class=\"wrap\"><table><tr><th>{}</th><th>{}</th><th>{}</th></tr>", t(lang, "goal"), t(lang, heads[0]), t(lang, heads[1]));
-    for e in &env.goals {
-        let ends = [(e.worst_value, &e.worst_variant), (e.best_value, &e.best_variant)];
-        // (without a bad end the largest value is taken as the worst)
-        let [a, b] = if load_cases { ends } else { [ends[1], ends[0]] };
-        let cell =
-            |(v, id): (f64, &String)| format!("<td class=\"n\">{} <span class=\"muted\">{} {}: {}</span></td>", vu(v, &e.goal), t(lang, "in_variant"), esc(id), esc(&words(id)));
-        o += &format!("<tr><td>{}</td>{}{}</tr>", esc(&e.goal), cell(a), cell(b));
-    }
-    o += "</table></div>";
 
     let goal_names: Vec<String> = env.goals.iter().map(|e| e.goal.clone()).collect();
     o += &format!("<h2>{}</h2><div class=\"wrap\"><table><tr><th>{}</th>", t(lang, "design_table"), t(lang, "variant"));
@@ -464,13 +479,13 @@ pub fn render(s: &StudyReport) -> String {
     o += &format!("<th>{}</th></tr>", t(lang, "status"));
     for v in &s.variants {
         let out = s.outcomes.iter().find(|o| o.id == v.id);
-        let hl = if load_cases && env.governing.as_deref() == Some(&v.id) { " class=\"hl\"" } else { "" };
+        let hl = if env.governing.as_deref() == Some(&v.id) { " class=\"hl\"" } else { "" };
         o += &format!("<tr{hl}><td>{}</td>", esc(&v.id));
         for x in &v.values {
             o += &format!("<td class=\"n\">{}</td>", esc(&x.words()));
         }
         for g in &goal_names {
-            let worst = load_cases && env.goals.iter().any(|e| &e.goal == g && e.worst_variant == v.id);
+            let worst = bad_end(g) && env.goals.iter().any(|e| &e.goal == g && e.worst_variant == v.id);
             let cell = out.and_then(|o| o.goals.get(g)).map(|x| num(*x)).unwrap_or_else(|| "–".into());
             // a value that had not settled is marked, with what that means under the table
             let cell = if out.is_some_and(|o| o.still_changing.contains(g)) { format!("{cell}*") } else { cell };
@@ -568,8 +583,13 @@ mod tests {
         assert_eq!((drag.worst_variant.as_str(), drag.best_variant.as_str()), ("V2", "V1"));
         let acc = e.goals.iter().find(|g| g.goal == "acc").unwrap();
         assert_eq!((acc.worst_variant.as_str(), acc.worst_value), ("V1", -9.0));
-        // V1 and V2 are worst once each: the earlier one governs
+        // only the goal with a bad end has a say in which one governs
         assert_eq!(e.governing.as_deref(), Some("V1"));
+        assert_eq!(envelope(&outs, &Default::default()).governing, None);
+        assert_eq!(envelope(&outs, &[("drag".to_string(), Worst::Max)].into()).governing.as_deref(), Some("V2"));
+        // V1 and V2 are worst once each: the earlier one governs
+        let senses = [("acc".to_string(), Worst::AbsMax), ("drag".to_string(), Worst::Max)].into();
+        assert_eq!(envelope(&outs, &senses).governing.as_deref(), Some("V1"));
     }
 
     fn found(id: &str, cd: f64) -> Outcome {
@@ -588,8 +608,14 @@ mod tests {
         // one that has not settled is marked, and the run is named
         assert!(h.contains("0.3000*") && h.contains("run 4"), "{h}");
         assert!(!h.contains("Governing variant"), "nothing says which end is the bad one");
-        let h = render(&StudyReport { senses: [("Cd".to_string(), Worst::Max)].into(), ..study });
-        assert!(h.contains("Governing variant") && h.contains("Worst"), "{h}");
+        let mut study = StudyReport { senses: [("Cd".to_string(), Worst::Max)].into(), ..study };
+        let h = render(&study);
+        assert!(h.contains("Governing variant") && h.contains("Worst") && !h.contains("Lowest"), "{h}");
+        // a goal without a bad end keeps its lowest and highest, and is not in bold
+        study.outcomes[1].goals.insert("Cs".into(), 1e-6);
+        let h = render(&study);
+        assert!(h.contains("Governing variant: V01") && h.contains("Worst") && h.contains("Lowest"), "{h}");
+        assert_eq!(h.matches("<td class=\"n\"><b>").count(), 1, "{h}");
     }
 
     /// A choice has no axis of its own: each of its values is a curve of its own, against the
