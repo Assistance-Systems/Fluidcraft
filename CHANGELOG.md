@@ -68,7 +68,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A wing section opens on the wing.** The mesh and the pictures of a body that is tiny in its domain, such as a section in the middle of a circle 200 chords across, showed a disc of one colour. They start at the body; **Fit** shows it all, and **Fit part** goes back.
 - The tutorial on the wing section follows Studio as it is, with the numbers its run gives. It compared them with 0.00828, which is NASA's for a variant of the turbulence model; for the one that runs it is 0.0081.
 
-## [0.13.0] – 2026-12-24
+## [0.13.0] – 2026-12-25
 
 ### Available in this alpha
 
@@ -322,6 +322,12 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   them. A cell on two walls takes its turbulence from the nearest, with every model, on the CPU and the GPU. The same holds where the layers
   end on any other side of the wind tunnel, and where crushed layers end on a heated part: a car had surface temperatures from −460 000 to
   1 400 000 K. All other runs give what they gave.
+- **A lifeboat that drops into calm water meets a sea at rest.** In calm water the whole sea region goes with the boat, and its floor went along
+  and drew the water down ahead of the hull. The run gave no warning, and the loads were wrong through the whole dive: far too small in the impact
+  and far too high after it. An 8 m boat of 14 t dropped from 4 m felt 8 kN after 0.1 s where 70 kN is right and 41 kN after 0.3 s where 150 to
+  166 kN is right, then 876 kN at the worst where 270 kN is right. Where the whole sea goes with the boat, a floor without friction now stands for
+  deep water and is open to the calm sea, as the sides are. Cases saved before come out right when they are run again. Runs with an overset mesh,
+  the choice for waves, did not have this fault.
 - **A turbulence equation without a solution stops the run.** The run went on without its turbulence and gave an answer, with no warning. A
   simple car with Spalart–Allmaras on the default mesh did so: a few crushed cells at its corners had a wall distance of zero, because the
   equation that gives the distance can come out below zero there. They now get the length of the way to the wall, and the car has a drag
