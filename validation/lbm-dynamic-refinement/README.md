@@ -14,8 +14,7 @@ the CPU.
 Code-to-code against FluidCraft's own wind tunnel on one uniform grid (`reference.csv`), plus
 the exact uniform-stream solution. The coupling between levels is the one of
 [lbm-refinement](../lbm-refinement/README.md). Cells a moved box shares with its old
-position keep their populations; new cells are filled from the parent like the ghost layer
-(trilinear density, velocity and strain, regularised populations).
+position keep their populations; new cells are filled from the parent like the ghost layer.
 
 ## Set-up
 Sphere of diameter D = 1 in the FluidCraft wind tunnel, Re = 100, 16 cells across on the
@@ -29,18 +28,21 @@ parent's edge. Two flow-throughs; C_D is the mean over the last fifth.
 
 | Run | C_D | Against uniform | Cells (all levels) |
 |---|---|---|---|
-| Uniform grid, 16 across | 1.2765 | – | 0.61 M |
-| Fixed boxes, wake 1.5 D | 1.2785 | +0.16 % | 0.07 M |
-| Dynamic, vorticity > 0.05 | 1.2751 | −0.11 % | 0.09 M |
-| Dynamic, vorticity > 0.1 | 1.2775 | +0.08 % | 0.07 M |
+| Uniform grid, 16 across | 1.2793 | – | 0.57 M |
+| Fixed boxes, wake 1.5 D | 1.2738 | −0.43 % | 0.09 M |
+| Dynamic, vorticity > 0.05 | 1.2741 | −0.41 % | 0.11 M |
+| Dynamic, vorticity > 0.1 | 1.2741 | −0.41 % | 0.11 M |
 
-Measured 2026-11-28 (`examples/tunnel_refine_check`, `DYN=vorticity THR=… WAKE=0`). The
-boxes moved four times in the first 400 coarse steps, while the wake formed, and then stayed.
+Measured 2026-12-25 (`examples/tunnel_refine_check`, `DYN=vorticity THR=… WAKE=0`). The
+boxes moved five times while the wake formed, and then stayed.
 
-A margin of three parent cells between a box and its parent's edge gave C_D = 1.2997
-(+1.8 %): the finest box then ended in the wake three coarse cells before its parent did, and
-the two interfaces so close together cost accuracy. Six cells gave the fixed-box result; the
-margin is now six.
+The uniform grid gave 1.2765 until then. The sides of the tunnel have been moved by half a cell
+since, to where the domain has them whatever the size of the cells, and the drag with them.
+
+A margin of three parent cells between a box and its parent's edge gave a drag 1.8 % too high,
+when it was tried in November 2026: the finest box then ended in the wake three coarse cells
+before its parent did, and the two interfaces so close together cost accuracy. Six cells gave the
+fixed-box result; the margin is six.
 
 GPU: after three regrids on a sphere case with three levels, the GPU and CPU fields agree to
 single-precision round-off and the regrids changed the same levels.

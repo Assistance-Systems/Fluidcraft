@@ -4,7 +4,8 @@
 
 ## Purpose
 Checks what a [study of the wind comfort](../../docs/models/wind-comfort.md) stands on: the mean wind people on foot
-meet between buildings, from the steady finite-volume solver with k-ω SST, taken from the run as a study takes it.
+meet between buildings, and how much it swings there, from the steady finite-volume solver with k-ω SST, taken from the
+run as a study takes them.
 
 ## Reference
 Y. Tominaga & M. Shirzadi (2021), Wind tunnel measurement dataset of 3D turbulent flow around a group of generic
@@ -13,9 +14,9 @@ buildings with and without a high-rise building. *Data in Brief* 39, 107504,
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Measured with a split-fibre probe in a wind tunnel of the
 Niigata Institute of Technology; the uncertainty they give is below 10 %.
 
-* [points.csv](points.csv): the mean velocity at 105 points in the plane z = 0.1 H, for the block with the high-rise
-  building (their file mmc5). The file repeats x/H = −1.4 in its 9th row, where the pattern of the points has −1.2; that
-  is used here.
+* [points.csv](points.csv): the mean velocity and the variances of its three parts at 105 points in the plane z = 0.1 H,
+  for the block with the high-rise building (their file mmc5). The file repeats x/H = −1.4 in its 9th row, where the
+  pattern of the points has −1.2; that is used here.
 * [approach.csv](approach.csv): the wind that comes in to the block, and its turbulence energy (their file mmc1).
 
 Kind: experiment.
@@ -59,6 +60,22 @@ stronger, and behind the tower it is a fifth too strong. So the result has not s
 ones hit the mean is partly luck, and finer ones do not by themselves come closer. At a single point a run is often a
 quarter off or more, mostly where the speed changes fast from one place to the next.
 
+The same run with 10 cells along a cube, for how much the wind swings and for the wind that counts with its gusts, all over
+the wind at the height H. The swings are the standard deviation of one part of the velocity: √(2k/3) from the run, and the
+square root of the mean of the three variances from the measurements. The wind that counts is the higher one of the mean U and
+the gust-equivalent mean (U + 3.5 σ)/1.85:
+
+| | σ measured | σ computed | With gusts, measured | With gusts, computed |
+|---|---|---|---|---|
+| All | 0.236 | 0.170 (−28 %) | 0.691 | 0.568 (−18 %) |
+| Between the tower and the row in front of it | 0.217 | 0.198 (−9 %) | 0.718 | 0.693 (−3.5 %) |
+| Beside the tower | 0.214 | 0.186 (−13 %) | 0.666 | 0.584 (−12 %) |
+| Behind the tower | 0.268 | 0.131 (−51 %) | 0.681 | 0.434 (−36 %) |
+
+In front of the tower and beside it the wind with its gusts is no further off than the wind without them. Behind it the wind
+swings twice as much as the run says. The wake of a tall building sways from side to side, and a steady run has the
+turbulence of its eddies but not the swaying. So with gusts counted, a place in the lee of a tower comes out too calm.
+
 25 December 2026, on the CPU of a machine that had other work: 25 minutes with two threads, and 33 minutes with three.
 
 ## Tolerances
@@ -66,13 +83,14 @@ The mean over the 105 points within 10 %, which is what the authors give for the
 mean in each of the three places within 25 %, the deviation the guideline VDI 3783 part 9 allows a value; the
 correlation of the speed above 0.7, and nine in ten points within a factor of two. For the wind between buildings that
 guideline asks for more: that two thirds of the single values are within a quarter of those of the wind tunnel. Here it
-is a little more than half, so the case counts as *partial*.
+is a little more than half, so the case counts as *partial*. The swings and the wind with its gusts are printed and not
+asserted.
 
 ## Known limitations
 * One direction of the wind on one simple block. A corner that points into the wind is not in it.
 * A steady run has no eddies that come and go: the wake of the tower is not mixed as it should, and swings slowly from
   iteration to iteration. Runs that follow the eddies in time do better there and cost many times more.
-* The mean wind only. The dataset has the turbulence too, and a study takes no gusts.
+* The swings of a tall building's wake are half of what they should be, as the results say.
 
 ## Sources
 * Tominaga & Shirzadi (2021), above.

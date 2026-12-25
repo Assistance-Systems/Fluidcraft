@@ -20,10 +20,11 @@
 //! # Loads that follow the flow
 //!
 //! A fan's push and that of a propeller on its open-water curve depend on the flow through them,
-//! so they are found again after every stretch of steps, from the mean velocity V through the disk
-//! at its end. A stretch is no longer than the flow takes for half of the disk's radius
-//! ([`TunnelZones::longest_stretch`]), and the next one may already be under way on the graphics
-//! card.
+//! so they are found again at every whole multiple of a fixed number of steps, from the mean
+//! velocity V through the disk there. Between two such looks the flow goes half of the disk's radius
+//! on ([`TunnelZones::next_look`]). What a look finds holds from the next one on: the steps up to
+//! that may already be under way on the graphics card. So a run gives the same numbers however many
+//! steps the lattice is asked for at a time, which follows the speed of the computer.
 //!
 //! * Where a fan's curve falls, Δp = a − b Q, the part −A² b V of its push goes into the step as a
 //!   resistance: it answers the flow at once, each part of the fan the speed there, and a steep
@@ -67,7 +68,12 @@ fn taken(o: &TunnelOpts) -> impl Iterator<Item = &PhysicsZone> {
 
 /// Whether anything of `o` acts in the flow besides its parts.
 pub fn any(o: &TunnelOpts) -> bool {
-    taken(o).next().is_some()
+    taken(o).next().is_some() || rough_ground(o).is_some()
+}
+
+/// The roughness length of the ground that takes its friction off the air on it ([`TunnelFaces::rough_ground`]), m.
+fn rough_ground(o: &TunnelOpts) -> Option<f64> {
+    o.faces.as_ref()?.rough_ground
 }
 
 /// The fastest anything in the flow may be, lattice units ([`crate::tunnel::WIND_PEAK_LAT`]).
@@ -164,11 +170,24 @@ enum What {
     },
     /// The plane upstream of a propeller, `diameters` from it.
     Plane { diameters: f64 },
+    /// The rough ground under a wind with gusts.
+    Ground,
 }
 
 struct Zone {
     name: String,
     what: What,
+}
+
+impl Zone {
+    /// The radius of a disk whose load changes with the flow.
+    fn follows(&self) -> Option<f64> {
+        match &self.what {
+            What::Fan { fan, radius, .. } if fan.curve.len() > 1 => Some(*radius),
+            What::Propeller { disk, radius, .. } if disk.mode == DiskMode::OpenWater => Some(*radius),
+            _ => None,
+        }
+    }
 }
 
 /// What a zone did at one time, or on average over some, in SI units.
@@ -199,7 +218,10 @@ impl Did {
     }
 }
 
-/// What the zones did over the steps up to `end`: the mean, and how many steps it is of.
+/// The cells the free stream passes between two looks at zones that do not follow the flow.
+const LOOK: f64 = 8.0;
+
+/// What the zones did at the look at step `end`, and how many steps it stands for.
 struct Stretch {
     end: usize,
     steps: f64,
@@ -218,12 +240,18 @@ pub struct TunnelZones {
     dt: f64,
     rho: f64,
     u: f64,
-    /// How hard the disks push from the next steps on.
+    /// Steps from one look at the zones to the next, and whether any load changes with the flow.
+    stretch: usize,
+    follows: bool,
+    /// How hard the disks push now.
     loads: Vec<Load>,
-    /// The stretches under way: their steps, and how hard the disks push in them.
+    /// What the looks so far say for later: how hard they push from which step on.
+    coming: VecDeque<(usize, Vec<Load>)>,
+    /// The chunks of steps under way: their length, and how hard the disks push in them.
     under_way: VecDeque<(usize, Vec<Load>)>,
-    /// Steps done.
+    /// Steps done, and the step that the run started or went on from.
     step: usize,
+    from: usize,
     history: Vec<Stretch>,
 }
 
@@ -231,7 +259,7 @@ impl TunnelZones {
     /// The zones of `o` on a lattice of spacing `dx` and time step `dt` (the coarsest grid's) with a free
     /// stream of `u` in its units, without those it leaves out ([`left_out`]); the same as the
     /// lattice takes them; and what the user has to know of them.
-    pub(crate) fn new(o: &TunnelOpts, dx: f64, dt: f64, u: f64) -> Result<(TunnelZones, Vec<ForceZone>, Vec<String>), String> {
+    pub(crate) fn new(o: &TunnelOpts, ground: Option<ForceZone>, dx: f64, dt: f64, u: f64) -> Result<(TunnelZones, Vec<ForceZone>, Vec<String>), String> {
         let (mut zones, mut acting, mut planes, mut notes) = (vec![], vec![], vec![], vec![]);
         let count = taken(o).count();
         for z in taken(o) {
@@ -247,12 +275,12 @@ impl TunnelZones {
                             z.name
                         ));
                     }
-                    (What::Medium, Action::Law(Box::new(move |_| act)))
+                    (What::Medium, Action::Law(Box::new(move |_, _| act)))
                 }
                 ZoneModel::Vegetation(v) => {
                     let resistance = v.resistance_in(&z.shape, o.up);
                     // (no leaves are so dense that the air stops within a step)
-                    (What::Plants, Action::Law(Box::new(move |p| Act::even(0.0, (resistance(p) * dx).min(1.0 / u)))))
+                    (What::Plants, Action::Law(Box::new(move |p, _| Act::even(0.0, (resistance(p) * dx).min(1.0 / u)))))
                 }
                 ZoneModel::Fan(f) => {
                     let (_, axis, radius, thickness) = cylinder(z)?;
@@ -281,8 +309,20 @@ impl TunnelZones {
             acting.push(ForceZone { name: name.clone(), shape, action: Action::Measure { hub }, through: false });
             zones.push(Zone { name, what: What::Plane { diameters } });
         }
+        if let Some(ground) = ground {
+            zones.push(Zone { name: ground.name.clone(), what: What::Ground });
+            acting.push(ground);
+        }
         let loads = vec![Load::default(); zones.len()];
-        Ok((TunnelZones { zones, dx, dt, rho: o.rho, u, loads, under_way: VecDeque::new(), step: 0, history: vec![] }, acting, notes))
+        // the smallest disk whose load changes with the flow says how often to look
+        let least = zones.iter().filter_map(Zone::follows).min_by(f64::total_cmp);
+        let stretch = match least.map_or(LOOK * dx, |radius| 0.5 * radius) {
+            // (ground that takes friction has no figures)
+            _ if zones.iter().all(|z| matches!(z.what, What::Ground)) => usize::MAX,
+            way => ((way / (dx * u)).round() as usize).max(1),
+        };
+        let (coming, under_way) = (VecDeque::new(), VecDeque::new());
+        Ok((TunnelZones { zones, dx, dt, rho: o.rho, u, stretch, follows: least.is_some(), loads, coming, under_way, step: 0, from: 0, history: vec![] }, acting, notes))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -304,17 +344,21 @@ impl TunnelZones {
         dot(l.mean_velocity(), axis) * self.speed()
     }
 
-    /// The share of its way to a new value that a load goes in `steps`: the flow's way over a
-    /// diameter 2 `radius` counts as one time constant. All of it at the start (None).
-    fn share(&self, steps: Option<usize>, radius: f64) -> f64 {
-        steps.map_or(1.0, |n| 1.0 - (-(n as f64) * self.u * self.dx / (2.0 * radius)).exp())
+    /// The share of its way to a new value that a load goes from one look to the next: the flow's way
+    /// over a diameter 2 `radius` counts as one time constant. All of it at the `start`.
+    fn share(&self, start: bool, radius: f64) -> f64 {
+        if start {
+            1.0
+        } else {
+            1.0 - (-(self.stretch as f64) * self.u * self.dx / (2.0 * radius)).exp()
+        }
     }
 
-    /// How hard zone `k` pushes from here on, where the lattice gives `now` after `steps` more of it (or at the start).
-    fn load(&self, k: usize, now: &[ZoneLoad], steps: Option<usize>) -> Load {
-        let old = self.loads[k];
+    /// How hard zone `k` shall push where a look (or the `start`) finds `now`.
+    fn load(&self, k: usize, now: &[ZoneLoad], start: bool) -> Load {
+        let old = self.coming.back().map_or(&self.loads, |(_, loads)| loads)[k];
         match &self.zones[k].what {
-            What::Medium | What::Plants | What::Plane { .. } => old,
+            What::Medium | What::Plants | What::Plane { .. } | What::Ground => old,
             What::Fan { fan, axis, radius, area, .. } => {
                 let v = self.along(&now[k], *axis);
                 let (rise, steep) = (fan.pressure_rise(area * v).0, fan.piece(area * v).1);
@@ -324,7 +368,7 @@ impl TunnelZones {
                 let per_speed = falls.clamp(0.0, 0.5 * now[k].volume);
                 let v = v / self.speed();
                 let (was, new) = (old.thrust - old.per_speed * v, area * rise * self.force());
-                let share = if per_speed == falls { 1.0 } else { self.share(steps, *radius) };
+                let share = if per_speed == falls { 1.0 } else { self.share(start, *radius) };
                 Load { thrust: was + share * (new - was) + per_speed * v, per_speed, torque: 0.0 }
             }
             What::Propeller { disk, axis, radius, area, plane, .. } => {
@@ -334,7 +378,7 @@ impl TunnelZones {
                     (DiskMode::OpenWater, None) => zones::settled_point(disk, diameter, *area, self.rho, v),
                     _ => OperatingPoint { thrust: disk.thrust, torque: disk.torque, ..Default::default() },
                 };
-                let share = if disk.mode == DiskMode::OpenWater { self.share(steps, *radius) } else { 1.0 };
+                let share = if disk.mode == DiskMode::OpenWater { self.share(start, *radius) } else { 1.0 };
                 let to = |old: f64, new: f64| old + share * (new - old);
                 Load { thrust: to(old.thrust, p.thrust * self.force()), per_speed: 0.0, torque: to(old.torque, disk.rotation.sign() * p.torque * self.force() / self.dx) }
             }
@@ -343,43 +387,51 @@ impl TunnelZones {
 
     /// The disks take the loads they have in the flow the run starts from, `now`.
     pub(crate) fn start(&mut self, now: &[ZoneLoad]) -> &[Load] {
-        self.loads = (0..self.zones.len()).map(|k| self.load(k, now, None)).collect();
+        self.coming.clear();
+        self.loads = (0..self.zones.len()).map(|k| self.load(k, now, true)).collect();
         &self.loads
     }
 
-    /// Whether a load changes with the flow, and then the most steps to take between two looks at it.
-    pub fn longest_stretch(&self) -> Option<usize> {
-        self.zones
-            .iter()
-            .filter_map(|z| match &z.what {
-                What::Fan { fan, radius, .. } if fan.curve.len() > 1 => Some(*radius),
-                What::Propeller { disk, radius, .. } if disk.mode == DiskMode::OpenWater => Some(*radius),
-                _ => None,
-            })
-            .map(|r| ((0.5 * r / (self.dx * self.u)).round() as usize).max(1))
-            .min()
+    /// The steps from `step` to the next look at the zones: no chunk of steps may go past it.
+    pub fn next_look(&self, step: usize) -> usize {
+        self.stretch - step % self.stretch
     }
 
-    /// The lattice was asked for `steps` more.
-    pub(crate) fn asked(&mut self, steps: usize) {
-        if !self.is_empty() {
-            self.under_way.push_back((steps, self.loads.clone()));
+    /// The lattice, at `step`, is asked for `steps` more, not past the next look: how hard the disks
+    /// push from there on, where that changes.
+    pub(crate) fn ask(&mut self, step: usize, steps: usize) -> Option<&[Load]> {
+        if self.is_empty() {
+            return None;
         }
+        let due = self.coming.iter().take_while(|(from, _)| *from <= step).count();
+        if let Some((_, loads)) = self.coming.drain(..due).next_back() {
+            self.loads = loads;
+        }
+        self.under_way.push_back((steps, self.loads.clone()));
+        (due > 0).then_some(&self.loads)
     }
 
-    /// The oldest stretch asked for is done, and `now` is what the zones do at its end: how hard the
-    /// disks push from the next one asked for on, where that has changed.
-    pub(crate) fn answered(&mut self, now: &[ZoneLoad]) -> Option<&[Load]> {
-        let (steps, pushed) = self.under_way.pop_front()?;
+    /// The oldest chunk asked for is done, and `now` is what the zones do at its end.
+    pub(crate) fn answered(&mut self, now: &[ZoneLoad]) {
+        let Some((steps, pushed)) = self.under_way.pop_front() else { return };
         self.step += steps;
         let did = self.zones.iter().zip(now).zip(&pushed).map(|((z, l), p)| self.did(z, l, p)).collect();
-        self.history.push(Stretch { end: self.step, steps: steps as f64, did });
+        // what counts is the look at the end of a stretch: until then the newest chunk stands for it
+        let start = (self.step.saturating_sub(1) / self.stretch * self.stretch).max(self.from);
+        if self.history.last().is_some_and(|s| s.end > start) {
+            self.history.pop();
+        }
+        self.history.push(Stretch { end: self.step, steps: (self.step - start) as f64, did });
+        if self.step % self.stretch != 0 {
+            return;
+        }
         if self.history.len() > MOST_STRETCHES {
             self.halve();
         }
-        self.longest_stretch()?;
-        self.loads = (0..self.zones.len()).map(|k| self.load(k, now, Some(steps))).collect();
-        Some(&self.loads)
+        if self.follows {
+            let loads = (0..self.zones.len()).map(|k| self.load(k, now, false)).collect();
+            self.coming.push_back((self.step + self.stretch, loads));
+        }
     }
 
     fn did(&self, z: &Zone, l: &ZoneLoad, pushed: &Load) -> Did {
@@ -411,17 +463,26 @@ impl TunnelZones {
             .collect();
     }
 
-    /// The loads of the disks as numbers, for a restart file.
-    pub(crate) fn state(&self) -> Vec<f64> {
-        self.loads.iter().flat_map(|l| [l.thrust, l.per_speed, l.torque]).collect()
+    /// The loads of the disks as numbers, for a restart file made at `step`: those they push with from
+    /// there on, and then each step from which others hold with those.
+    pub(crate) fn state(&self, step: usize) -> Vec<f64> {
+        let numbers = |loads: &[Load]| loads.iter().flat_map(|l| [l.thrust, l.per_speed, l.torque]).collect::<Vec<_>>();
+        let now = self.coming.iter().rev().find(|(from, _)| *from <= step).map_or(&self.loads, |(_, loads)| loads);
+        let later = self.coming.iter().filter(|(from, _)| *from > step);
+        numbers(now).into_iter().chain(later.flat_map(|(from, loads)| [vec![*from as f64], numbers(loads)].concat())).collect()
     }
 
     /// Go on from step `step` of a saved run, with nothing under way: with the loads of
     /// [`TunnelZones::state`], or those the flow `now` gives when they do not fit these zones.
     pub(crate) fn go_on(&mut self, step: usize, state: Option<&[f64]>, now: &[ZoneLoad]) -> &[Load] {
-        (self.step, self.under_way, self.history) = (step, VecDeque::new(), vec![]);
-        match state.filter(|s| s.len() == 3 * self.zones.len()) {
-            Some(s) => self.loads = s.chunks(3).map(|l| Load { thrust: l[0], per_speed: l[1], torque: l[2] }).collect(),
+        (self.step, self.from, self.under_way, self.history) = (step, step, VecDeque::new(), vec![]);
+        let n = 3 * self.zones.len();
+        let loads = |s: &[f64]| s.chunks(3).map(|l| Load { thrust: l[0], per_speed: l[1], torque: l[2] }).collect::<Vec<_>>();
+        match state.filter(|s| s.len() >= n && (s.len() - n) % (n + 1) == 0) {
+            Some(s) => {
+                self.loads = loads(&s[..n]);
+                self.coming = s[n..].chunks(n + 1).map(|c| (c[0] as usize, loads(&c[1..]))).collect();
+            }
             None => {
                 self.start(now);
             }
@@ -515,7 +576,7 @@ impl TunnelZones {
                 What::Plants => forces().chain([("mean speed among the leaves".to_string(), d.speed, "m/s")]).collect(),
                 What::Fan { axis, area, .. } => Fan::figures(area * dot(d.velocity, *axis), dot(d.force, *axis) / area, *area),
                 What::Propeller { disk, .. } => self.point(k, &did).map_or(vec![], |p| p.figures(disk.rps())),
-                What::Plane { .. } => vec![],
+                What::Plane { .. } | What::Ground => vec![],
             }
         };
         self.zones.iter().enumerate().flat_map(|(k, z)| of(k).into_iter().map(|f| (z.name.clone(), f))).collect()
@@ -608,7 +669,7 @@ mod tests {
     const DT: f64 = DX * U_LAT / 10.0;
 
     fn on(z: PhysicsZone) -> TunnelZones {
-        TunnelZones::new(&opts(vec![z]), DX, DT, U_LAT).unwrap().0
+        TunnelZones::new(&opts(vec![z]), None, DX, DT, U_LAT).unwrap().0
     }
 
     /// The push of load `l` on fluid at `v` (m/s), N.
@@ -647,8 +708,20 @@ mod tests {
         assert_eq!(trt(filter(100.0, 2.0)), U_LAT);
     }
 
+    /// The zones after `chunks` of steps in which the flow is at `v` m/s, and how hard they push from there on, N.
+    fn after(z: &mut TunnelZones, chunks: &[usize], v: f64) -> f64 {
+        for &n in chunks {
+            assert!(n <= z.next_look(z.step), "{n} steps go past the next look, {} from here", z.next_look(z.step));
+            z.ask(z.step, n);
+            z.answered(&flowing(v));
+        }
+        z.ask(z.step, 1);
+        z.under_way.clear();
+        newtons(z, z.loads[0], v)
+    }
+
     /// A fan starts on its curve. Where that falls, the step itself takes care of it; where it rises, the push goes
-    /// after the flow, by as much for two short stretches as for a long one.
+    /// after the flow. What a look finds holds from the next one on, however the steps are cut up.
     #[test]
     fn a_fan_s_push_follows_the_flow() {
         let area = PI * RADIUS * RADIUS;
@@ -659,31 +732,31 @@ mod tests {
         // 60 Pa at 10 m/s, and 4 Pa less for each m/s more without being asked again
         is(newtons(&falling, l, 10.0), 60.0 * area);
         is(newtons(&falling, l, 15.0), 40.0 * area);
-        falling.asked(1);
-        let l = falling.answered(&flowing(15.0)).unwrap()[0];
-        is(newtons(&falling, l, 15.0), 40.0 * area);
-        let rising = |stretches: &[usize]| {
+        is(after(&mut falling, &[100, 100], 15.0), 40.0 * area);
+        let rising = |chunks: &[usize]| {
             let mut z = on(fan(&[(0.0, 20.0), (flow(20.0), 100.0)]));
             let l = z.start(&flowing(5.0))[0];
             is(newtons(&z, l, 5.0), 40.0 * area);
             assert_eq!(l.per_speed, 0.0);
-            stretches.iter().for_each(|&n| {
-                z.asked(n);
-                z.answered(&flowing(15.0));
-            });
-            newtons(&z, z.loads[0], 15.0)
+            after(&mut z, chunks, 15.0)
         };
-        // the flow goes a tenth of the diameter in 40 steps
-        is(rising(&[40]), (80.0 - 40.0 * (-0.1f64).exp()) * area);
-        is(rising(&[15, 25]), rising(&[40]));
+        // the flow goes half of the disk's radius, a fourth of its diameter, in 100 steps: the look then holds from step 200 on
+        for before in [&[][..], &[100], &[30, 70, 99]] {
+            is(rising(before), 40.0 * area);
+        }
+        for once in [&[100, 100][..], &[30, 70, 1, 99], &[100, 100, 60]] {
+            is(rising(once), (80.0 - 40.0 * (-0.25f64).exp()) * area);
+        }
+        is(rising(&[100, 100, 100]), (80.0 - 40.0 * (-0.5f64).exp()) * area);
         // a curve too steep for the step: the push is right where it was found, and gives way with half of the speed a step
         let mut steep = on(fan(&[(0.0, 2e6), (flow(20.0), 0.0)]));
         let l = steep.start(&flowing(19.0))[0];
         is(newtons(&steep, l, 19.0), 1e5 * area);
         is(l.per_speed, 0.5 * flowing(1.0)[0].volume);
-        // half of the disk's radius on the way
-        assert_eq!(steep.longest_stretch(), Some(100));
-        assert_eq!(on(fan(&[(0.0, 50.0)])).longest_stretch(), None);
+        // half of the disk's radius on the way; a fan that always gives the same is only looked at for its figures
+        assert_eq!((steep.next_look(0), steep.next_look(30), steep.next_look(200)), (100, 70, 100));
+        let same = on(fan(&[(0.0, 50.0)]));
+        assert!(!same.follows && same.next_look(0) == (LOOK / U_LAT).round() as usize);
     }
 
     /// A propeller turns the fluid the way it goes round, and its load on a curve is taken up where a saved run left it.
@@ -698,13 +771,20 @@ mod tests {
         assert!(p.thrust > 10.0 && (newtons(&z, l, 0.0) / p.thrust - 1.0).abs() < 1e-9, "{p:?}");
         let mut other = of(fluidcraft_case::zones::Rotation::Anticlockwise);
         assert!(l.torque != 0.0 && other.start(&flowing(12.0))[0].torque == -l.torque);
-        z.asked(20);
-        let pushed = z.answered(&flowing(14.0)).unwrap().to_vec();
-        let state = z.state();
-        assert_eq!(other.go_on(20, Some(&state), &flowing(9.0)), pushed);
+        // saved between two looks: the first of them already says how it pushes from the second on
+        after(&mut z, &[100, 30], 14.0);
+        let state = z.state(130);
+        assert_eq!(other.go_on(130, Some(&state), &flowing(9.0)), [l]);
         assert_eq!(other.figures(), vec![]);
+        let pushed = after(&mut z, &[70], 9.0);
+        assert!(pushed < newtons(&z, l, 9.0) && after(&mut other, &[70], 9.0) == pushed);
+        // and saved at a look
+        let state = z.state(200);
+        assert_eq!(other.go_on(200, Some(&state), &flowing(12.0)), z.loads);
+        assert_eq!(after(&mut other, &[50, 50], 11.0), after(&mut z, &[100], 11.0));
         // the state of other zones is not taken: the load is the flow's
         assert_eq!(z.go_on(20, Some(&state[1..]), &flowing(12.0)), [l]);
+        assert_eq!(z.state(20).len(), 3);
     }
 
     /// A run reports the mean over its last quarter, whatever the stretches it was taken in and however many there were.
@@ -716,20 +796,25 @@ mod tests {
         assert!(z.figures().is_empty() && z.lines().is_empty());
         let unit = z.force();
         let go = |z: &mut TunnelZones, steps: usize, newtons: f64| {
-            z.asked(steps);
-            assert!(z.answered(&[ZoneLoad { force: [-newtons * unit, 0.0, 0.0], ..Default::default() }]).is_none());
+            assert!(steps <= z.next_look(z.step) && z.ask(z.step, steps).is_none());
+            z.answered(&[ZoneLoad { force: [-newtons * unit, 0.0, 0.0], ..Default::default() }]);
         };
-        // 100 steps, of which the last 30 and 10 end after the 75th
-        for (steps, newtons) in [(60, 9.0), (30, 2.0), (10, 6.0)] {
+        // a look every 160 steps; of these 600 the last three stretches end after the 450th, the last of them cut short
+        for (steps, newtons) in [(160, 50.0), (100, 70.0), (60, 9.0), (160, 2.0), (30, 80.0), (90, 6.0)] {
             go(&mut z, steps, newtons);
         }
-        assert!((force(&z) - 3.0).abs() < 1e-9);
+        assert_eq!(z.history.iter().map(|s| (s.end, s.steps)).collect::<Vec<_>>(), [(160, 160.0), (320, 160.0), (480, 160.0), (600, 120.0)]);
+        assert!((force(&z) - (160.0 * 2.0 + 120.0 * 6.0) / 280.0).abs() < 1e-9, "{}", force(&z));
         assert!(z.lines()[0].ends_with("(mean over the last quarter of the run)"));
-        // a force that grows by a newton with each of 20 000 steps, kept as stretches of 16
+        // a force that grows by a newton with each stretch, more of them than are kept
         let mut z = hedge();
-        (1..=20_000).for_each(|n| go(&mut z, 1, n as f64));
-        assert!(z.history.len() <= MOST_STRETCHES && z.history.iter().map(|s| s.steps).sum::<f64>() == 20_000.0);
-        assert!((force(&z) - 17_500.5).abs() < 16.0, "{}", force(&z));
+        let many = 10 * MOST_STRETCHES;
+        for n in 1..=many {
+            go(&mut z, 7, 0.0);
+            go(&mut z, 153, n as f64);
+        }
+        assert!(z.history.len() <= MOST_STRETCHES && z.history.iter().map(|s| s.steps).sum::<f64>() == 160.0 * many as f64);
+        assert!((force(&z) / (0.875 * many as f64) - 1.0).abs() < 2e-3, "{}", force(&z));
     }
 
     /// Next to nothing goes through a medium that takes more than all of the speed in a step, and the case says so; a medium
@@ -745,7 +830,7 @@ mod tests {
         }
         assert!((of([4e10; 3]).1 - 150.0).abs() < 1e-6);
         let rock = zone("Rock", ZoneShape::Sphere { centre: [0.0; 3], radius: 1.0 }, ZoneModel::Porous(porous([4e10; 3], [0.0; 3])));
-        let notes = TunnelZones::new(&opts(vec![rock]), DX, DT, U_LAT).unwrap().2;
+        let notes = TunnelZones::new(&opts(vec![rock]), None, DX, DT, U_LAT).unwrap().2;
         assert!(notes.len() == 1 && notes[0].contains("porous zone \"Rock\"") && notes[0].contains("150.0 times more open"), "{notes:?}");
     }
 
@@ -756,6 +841,6 @@ mod tests {
         assert_eq!(left_out(&blades), Some("a propeller disk on blade elements"));
         assert!(left_out(&fan(&[(0.0, 1.0)])).is_none());
         let o = opts(vec![blades]);
-        assert!(!any(&o) && TunnelZones::new(&o, DX, DT, U_LAT).unwrap().0.is_empty());
+        assert!(!any(&o) && TunnelZones::new(&o, None, DX, DT, U_LAT).unwrap().0.is_empty());
     }
 }

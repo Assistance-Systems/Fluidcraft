@@ -136,9 +136,13 @@ mod k64 {
     include!("solver/kernel.rs");
 }
 
+pub(crate) mod gusts;
 mod inlet;
+pub use gusts::Gusts;
 pub(crate) mod surface;
 pub use surface::{SurfLink, SurfLinks};
+pub(crate) mod walls;
+pub use walls::{Motion, MovingSurface, MovingWalls};
 pub(crate) mod zones;
 pub use zones::{Act, Action, Disk, ForceZone, Load, ZoneLoad};
 use zones::ZoneTable;
@@ -279,6 +283,48 @@ impl Pops {
         }
     }
 
+    /// Overwrite the `q` values of `n` cells in parallel: `cell(k)`, which rises with k, from `f(made, k, out)`, which writes
+    /// them in f64, or says false to leave the cell as it is. `made` is what `make` gave for the k of the piece, up to `each`
+    /// of them.
+    pub(crate) fn set_cells<M>(
+        &mut self,
+        q: usize,
+        n: usize,
+        cell: impl Fn(usize) -> usize + Sync,
+        each: usize,
+        make: impl Fn(std::ops::Range<usize>) -> M + Sync,
+        f: impl Fn(&M, usize, &mut [f64]) -> bool + Sync,
+    ) {
+        /// `v` in pieces that hold the cells of up to `each` k: those, the first cell in the piece, and the piece.
+        fn pieces<T>(v: &mut [T], q: usize, n: usize, cell: impl Fn(usize) -> usize, each: usize) -> Vec<(std::ops::Range<usize>, usize, &mut [T])> {
+            let (mut rest, mut from, mut out) = (v, 0, vec![]);
+            for a in (0..n).step_by(each.max(1)) {
+                let b = (a + each.max(1)).min(n);
+                let to = cell(b - 1) + 1;
+                let (piece, more) = rest.split_at_mut((to - from) * q);
+                out.push((a..b, from, piece));
+                (rest, from) = (more, to);
+            }
+            out
+        }
+        match self {
+            Pops::Single(v) => pieces(v, q, n, &cell, each).into_par_iter().for_each(|(ks, from, piece)| {
+                let (made, mut t) = (make(ks.clone()), [0f64; QMAX]);
+                for k in ks {
+                    if f(&made, k, &mut t[..q]) {
+                        piece[(cell(k) - from) * q..][..q].iter_mut().zip(&t).for_each(|(o, x)| *o = *x as f32);
+                    }
+                }
+            }),
+            Pops::Double(v) => pieces(v, q, n, &cell, each).into_par_iter().for_each(|(ks, from, piece)| {
+                let made = make(ks.clone());
+                for k in ks {
+                    f(&made, k, &mut piece[(cell(k) - from) * q..][..q]);
+                }
+            }),
+        }
+    }
+
     /// Set every cell in parallel from `f(cell, out)`, which writes `q` values in f64.
     pub fn fill_cells(&mut self, q: usize, f: impl Fn(usize, &mut [f64]) + Sync) {
         match self {
@@ -305,8 +351,13 @@ pub struct Solver {
     pub(crate) qs: Vec<[f32; QMAX]>,
     pub(crate) bcs: Vec<Bc>,
     /// per boundary cell and incoming direction: the velocity of a link through a velocity face
-    /// (inlet.rs; at the midpoint of the link where the flow through the face is even)
+    /// (inlet.rs; at the midpoint of the link where the flow through the face is even), and that of
+    /// the wall a link meets (walls.rs)
     pub(crate) uv: Vec<[[f32; 3]; QMAX]>,
+    /// the walls that move
+    pub(crate) walls: MovingWalls,
+    /// whether any does
+    pub(crate) moving: bool,
     /// extra viscosity per cell (sponge layer); empty when there is no sponge
     pub(crate) nu_extra: Vec<f32>,
     mirror: [[u8; QMAX]; 8],
@@ -331,6 +382,8 @@ pub struct Solver {
     pub(crate) surf: SurfLinks,
     /// See [`Solver::surface_loads`].
     pub(crate) surf_loads: Vec<[f64; 6]>,
+    /// The gusts that come in with the wind, for each face they do ([`Solver::set_gusts`]).
+    pub(crate) gusts: Vec<gusts::GustFace>,
     /// The volumes in which something acts on the fluid, on this grid ([`Solver::set_zones`]).
     pub(crate) zones: ZoneTable,
 }
@@ -431,8 +484,11 @@ pub fn classify(g: &Grid, faces: &[[Face; 2]; 3], obstacles: &[Obstacle]) -> (Ve
 }
 
 /// Sponge viscosity at cell `c`: grows quadratically to `numax` over `w` cells towards every
-/// velocity and pressure face, zero elsewhere.
-pub fn sponge_at(dims: [usize; 3], faces: &[[Face; 2]; 3], c: [usize; 3], w: usize, numax: f64) -> f64 {
+/// velocity and pressure face, zero elsewhere. On cells `coarser` times as large as those it is
+/// given for, it is physically as deep and as strong: the plane of a face lies half a cell inside
+/// the outermost layer on both.
+pub fn sponge_at(dims: [usize; 3], faces: &[[Face; 2]; 3], c: [usize; 3], w: usize, numax: f64, coarser: usize) -> f64 {
+    let (w, coarser) = (w as f64, coarser as f64);
     let mut v = 0f64;
     for a in 0..3 {
         for side in 0..2 {
@@ -440,9 +496,10 @@ pub fn sponge_at(dims: [usize; 3], faces: &[[Face; 2]; 3], c: [usize; 3], w: usi
                 continue;
             }
             let d = if side == 0 { c[a] } else { dims[a] - 1 - c[a] };
+            let d = ((d as f64 - 0.5) * coarser + 0.5).max(0.0);
             if d < w {
-                let t = (w - d) as f64 / w as f64;
-                v = v.max(numax * t * t);
+                let t = (w - d) / w;
+                v = v.max(numax / coarser * t * t);
             }
         }
     }
@@ -467,8 +524,23 @@ impl Residuals {
     }
 }
 
+/// How far the velocities at the boundaries have come up at `time`, over `steps` from nothing to their full size.
+pub(crate) fn ramp(time: usize, steps: usize) -> f32 {
+    if steps == 0 {
+        return 1.0;
+    }
+    let t = (time as f32 / steps as f32).min(1.0);
+    (0.5 * std::f32::consts::PI * t).sin().powi(2)
+}
+
 impl Solver {
     pub fn new(setup: Setup) -> Solver {
+        Solver::with_moving_walls(setup, &MovingWalls::default())
+    }
+
+    /// [`Solver::new`] with walls that move. What `walls` has for sides of the domain that are no walls, and for obstacles
+    /// that are not there, does nothing.
+    pub fn with_moving_walls(setup: Setup, walls: &MovingWalls) -> Solver {
         let lat: &'static Lat = match setup.collision {
             Collision::Trt => &D3Q19,
             Collision::Cumulant => &D3Q27,
@@ -490,8 +562,9 @@ impl Solver {
         let (flags, owner) = classify(&g, &faces, &setup.obstacles);
         const NONE: u16 = NO_OWNER;
 
-        // 3. wall distances for every fluid→solid link, and velocities for those to velocity faces
+        // 3. wall distances for every fluid→solid link, and velocities for those to velocity faces and walls that move
         let inlet = inlet::Inlet::of(&setup);
+        let moving = !walls.is_empty();
         let links: Vec<(usize, [f32; QMAX], [[f32; 3]; QMAX])> = (0..n)
             .into_par_iter()
             .filter_map(|idx| {
@@ -502,6 +575,7 @@ impl Solver {
                 let mut q = [0.5f32; QMAX];
                 let mut uv = [[0f32; 3]; QMAX];
                 let mut any = false;
+                let mut met = vec![];
                 for i in 1..lat.q {
                     let (nb, mirrored) = resolve(dims, &faces, p, lat.c[i], -1);
                     if flags[nb] == VEL {
@@ -525,6 +599,12 @@ impl Solver {
                         k => setup.obstacles[k as usize].shape.hit(a, b).unwrap_or(0.5),
                     };
                     q[d] = (t as f32).clamp(1e-3, 1.0);
+                    if moving {
+                        met.push(walls::WallLink { i, from: a, to: b, t: q[d] as f64, nb: g.coords3(nb), owner: owner[nb] });
+                    }
+                }
+                for (l, u) in met.iter().zip(walls::velocities(walls, &faces, dims, &setup.obstacles, &met)) {
+                    uv[l.i] = u.map(|v| v as f32);
                 }
                 any.then_some((idx, q, uv))
             })
@@ -579,7 +659,7 @@ impl Solver {
             None => Vec::new(),
             Some((w, numax)) => (0..n)
                 .into_par_iter()
-                .map(|idx| sponge_at(dims, &faces, g.coords3(idx), w, numax) as f32)
+                .map(|idx| sponge_at(dims, &faces, g.coords3(idx), w, numax, 1) as f32)
                 .collect(),
         };
 
@@ -607,6 +687,8 @@ impl Solver {
             qs,
             bcs,
             uv: uvs,
+            walls: walls.clone(),
+            moving,
             nu_extra,
             mirror,
             lat,
@@ -621,6 +703,7 @@ impl Solver {
             obstacles: setup.obstacles,
             surf,
             surf_loads: vec![],
+            gusts: vec![],
             zones: ZoneTable::default(),
         }
     }
@@ -680,16 +763,12 @@ impl Solver {
     }
 
     pub(crate) fn ramp_at(&self, time: usize) -> f32 {
-        if self.ramp_steps == 0 {
-            1.0
-        } else {
-            let t = (time as f32 / self.ramp_steps as f32).min(1.0);
-            (0.5 * std::f32::consts::PI * t).sin().powi(2)
-        }
+        ramp(time, self.ramp_steps)
     }
 
     /// Advance one time step.
     pub fn step(&mut self) {
+        self.blow(self.time + 1);
         match self.collision {
             Collision::Trt => self.step_impl::<Q19>(),
             Collision::Cumulant => self.step_impl::<Q27>(),
@@ -707,6 +786,7 @@ impl Solver {
             mirror: &self.mirror,
             relax: self.relax,
             uv: &self.uv,
+            moving: self.moving,
             nu_extra: &self.nu_extra,
             ramp,
             bcs: &self.bcs,
@@ -716,7 +796,7 @@ impl Solver {
         let (force, torque) = match (&self.src, &mut self.dst) {
             (Pops::Single(s), Pops::Single(d)) => k32::step::<L>(&c, s, d),
             (Pops::Double(s), Pops::Double(d)) => {
-                let c = k64::Ctx { grid: c.grid, faces: c.faces, flags: c.flags, bnd: c.bnd, qs: c.qs, mirror: c.mirror, relax: c.relax, uv: c.uv, nu_extra: c.nu_extra, ramp, bcs: c.bcs, moment_ref: c.moment_ref, zones: c.zones };
+                let c = k64::Ctx { grid: c.grid, faces: c.faces, flags: c.flags, bnd: c.bnd, qs: c.qs, mirror: c.mirror, relax: c.relax, uv: c.uv, moving: c.moving, nu_extra: c.nu_extra, ramp, bcs: c.bcs, moment_ref: c.moment_ref, zones: c.zones };
                 k64::step::<L>(&c, s, d)
             }
             _ => unreachable!("both population buffers share one precision"),
@@ -724,9 +804,10 @@ impl Solver {
         if !self.surf.links.is_empty() {
             // from the populations the step just read
             let (t, flags, mr) = (&self.surf, &self.flags, self.moment_ref_cells());
+            let push = |l: &SurfLink| if self.moving { ramp * self.wall_push(l) } else { 0.0 };
             self.surf_loads = match &self.src {
-                Pops::Single(s) => surface::regroup(&t.links, t.groups(), &self.grid, self.lat.c, mr, |_, l| k32::surface_m::<L>(s, flags, l)),
-                Pops::Double(s) => surface::regroup(&t.links, t.groups(), &self.grid, self.lat.c, mr, |_, l| k64::surface_m::<L>(s, flags, l)),
+                Pops::Single(s) => surface::regroup(&t.links, t.groups(), &self.grid, self.lat.c, mr, |_, l| k32::surface_m::<L>(s, flags, l) + push(l)),
+                Pops::Double(s) => surface::regroup(&t.links, t.groups(), &self.grid, self.lat.c, mr, |_, l| k64::surface_m::<L>(s, flags, l) + push(l)),
             };
         }
         self.time += 1;
@@ -735,11 +816,24 @@ impl Solver {
         self.torque = torque;
     }
 
+    /// What the motion of the wall adds to the population that comes back along the link `l`, when it moves at full speed
+    /// (nothing in a cell the step skips).
+    pub(crate) fn wall_push(&self, l: &SurfLink) -> f64 {
+        let cell = l.cell as usize;
+        if self.flags[cell] != FLUID {
+            return 0.0;
+        }
+        let i = self.lat.opp[l.d as usize];
+        let (c, u) = (self.lat.c[i], self.uv[self.bnd[cell] as usize][i]);
+        let cu: f64 = (0..3).map(|a| f64::from(c[a]) * f64::from(u[a])).sum();
+        6.0 * self.lat.w64[i] * cu * if l.q < 0.5 { 1.0 } else { 0.5 / f64::from(l.q) }
+    }
+
     /// Lay the sponge out again as if the outer faces were `faces`: a face given as periodic
     /// there gets none.
-    pub(crate) fn set_sponge(&mut self, faces: [[Face; 2]; 3], w: usize, numax: f64) {
+    pub(crate) fn set_sponge(&mut self, faces: [[Face; 2]; 3], w: usize, numax: f64, coarser: usize) {
         let (g, dims) = (self.grid, self.grid.dims());
-        self.nu_extra = (0..g.n()).into_par_iter().map(|i| sponge_at(dims, &faces, g.coords3(i), w, numax) as f32).collect();
+        self.nu_extra = (0..g.n()).into_par_iter().map(|i| sponge_at(dims, &faces, g.coords3(i), w, numax, coarser) as f32).collect();
     }
 
     /// [`Solver::moment_ref`] in cell indices of this grid (cell centres sit at whole numbers).
@@ -999,6 +1093,67 @@ fn chimera_inv(k0: f64, k1: f64, k2: f64, u: f64) -> (f64, f64, f64) {
     let m = 0.5 * (k0 * (u * u - u) + k1 * (2.0 * u - 1.0) + k2);
     let p = 0.5 * (k0 * (u * u + u) + k1 * (2.0 * u + 1.0) + k2);
     (m, k0 * (1.0 - u * u) - 2.0 * u * k1 - k2, p)
+}
+
+/// The populations of velocity (a−1, b−1, c−1) that the cumulant collision leaves in a cell of density `rho`, whose second
+/// central moments are `c` (xx, yy, zz, xy, xz, yz) and which it leaves with the velocity `u`.
+#[inline(always)]
+fn from_cumulants(rho: f64, c: [f64; 6], u: [f64; 3]) -> [[[f64; 3]; 3]; 3] {
+    let [c200, c020, c002, c110, c101, c011] = c;
+    // central moments: all cumulants of order ≥ 3 are zero, so third-order central moments vanish and the higher ones are
+    // products of order 2
+    let ir = 1.0 / rho;
+    let mut m = [[[0f64; 3]; 3]; 3];
+    m[0][0][0] = rho;
+    m[2][0][0] = c200;
+    m[0][2][0] = c020;
+    m[0][0][2] = c002;
+    m[1][1][0] = c110;
+    m[1][0][1] = c101;
+    m[0][1][1] = c011;
+    // fourth order
+    m[2][2][0] = (c200 * c020 + 2.0 * c110 * c110) * ir;
+    m[2][0][2] = (c200 * c002 + 2.0 * c101 * c101) * ir;
+    m[0][2][2] = (c020 * c002 + 2.0 * c011 * c011) * ir;
+    m[2][1][1] = (c200 * c011 + 2.0 * c110 * c101) * ir;
+    m[1][2][1] = (c020 * c101 + 2.0 * c110 * c011) * ir;
+    m[1][1][2] = (c002 * c110 + 2.0 * c101 * c011) * ir;
+    // fifth order: products of second and third order only, so zero
+    // sixth order
+    m[2][2][2] = (c200 * m[0][2][2] + c020 * m[2][0][2] + c002 * m[2][2][0] + 4.0 * (c110 * m[1][1][2] + c101 * m[1][2][1] + c011 * m[2][1][1])) * ir
+        - 2.0 * (c200 * c020 * c002 + 2.0 * (c200 * c011 * c011 + c020 * c101 * c101 + c002 * c110 * c110) + 8.0 * c110 * c101 * c011) * ir * ir;
+
+    // central moments → populations
+    for b in 0..3 {
+        for c in 0..3 {
+            let (fm, f0, fp) = chimera_inv(m[0][b][c], m[1][b][c], m[2][b][c], u[0]);
+            (m[0][b][c], m[1][b][c], m[2][b][c]) = (fm, f0, fp);
+        }
+    }
+    for a in 0..3 {
+        for c in 0..3 {
+            let (fm, f0, fp) = chimera_inv(m[a][0][c], m[a][1][c], m[a][2][c], u[1]);
+            (m[a][0][c], m[a][1][c], m[a][2][c]) = (fm, f0, fp);
+        }
+    }
+    for a in 0..3 {
+        for b in 0..3 {
+            let (fm, f0, fp) = chimera_inv(m[a][b][0], m[a][b][1], m[a][b][2], u[2]);
+            m[a][b] = [fm, f0, fp];
+        }
+    }
+    m
+}
+
+/// What the cumulant collision leaves in a cell of density `rho`, velocity `u` and post-collision stress `p` (xx, yy, zz, xy,
+/// xz, yz; without a trace), less the weights: `out` in the order of [`crate::lattice::C27`].
+pub(crate) fn cumulant_cell(rho: f64, u: [f64; 3], p: [f64; 6], out: &mut [f64]) {
+    let third = rho / 3.0;
+    let m = from_cumulants(rho, [third + p[0], third + p[1], third + p[2], p[3], p[4], p[5]], u);
+    for (i, (c, w)) in crate::lattice::C27.iter().zip(crate::lattice::W27_64).enumerate() {
+        let [a, b, c] = c.map(|v| (v + 1) as usize);
+        out[i] = m[a][b][c] - w;
+    }
 }
 
 /// Population index of D3Q27 for velocity (a−1, b−1, c−1).

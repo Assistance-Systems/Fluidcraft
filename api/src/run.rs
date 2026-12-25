@@ -32,11 +32,14 @@ pub fn timing(case: &fluidcraft::case::Case, size: Option<[f64; 3]>) -> Option<(
     let size = size?;
     match case.solver.method.run_kind() {
         RunKind::Lattice => {
-            let (dims, dx) = fluidcraft::tunnel::layout(size, case.lattice_cells()?, case.tunnel_domain().as_ref());
+            case.lattice_cells()?;
+            let o = case.tunnel_opts();
+            // (with finer boxes, the steps a run counts are those of the largest cells)
+            let g = fluidcraft::tunnel::grids_of(size, &o)[0];
             let speed = case.tunnel.speed;
             // a wind profile over a tall domain lowers the lattice speed, and the step with it
-            let u_lat = fluidcraft::tunnel::lattice_speed(&case.tunnel_opts(), size);
-            Some((dx * u_lat / speed, dims[0] as f64 * dx / speed))
+            let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
+            Some((g.dx * u_lat / speed, g.nx as f64 * g.dx / speed))
         }
         RunKind::Transient => {
             let region = case.setup.regions.get(0)?;
@@ -998,7 +1001,7 @@ impl Pump {
             self.rate.start(Instant::now());
             while case.in_flight() < 2 && !case.done() {
                 let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk)).min((case.total_steps / self.samples).max(1));
-                // a fan or a propeller looks at the flow again after so many steps
+                // a fan or a propeller looks at the flow again there
                 let k = k.min(case.longest_chunk());
                 let end = (case.step + k).min(case.total_steps);
                 let planes = self.schedule.due(end, case.dt);

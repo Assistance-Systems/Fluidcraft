@@ -13,7 +13,7 @@ use fluidcraft_case::setup::Initial;
 /// wind (m²).
 pub(super) fn wind_facts(case: &Case, part: Option<[f64; 3]>, frontal: f64) -> Option<WindFacts> {
     let r = case.setup.regions.get(0)?;
-    r.main_inlet()?.wind?;
+    let wind = r.main_inlet()?.wind?;
     let study = case.wind_comfort.as_ref().and_then(|w| {
         let b = mesh_box(case, r)?;
         // the box round the buildings, and where people walk round it: beside the middle of its sides and its corners
@@ -31,5 +31,5 @@ pub(super) fn wind_facts(case: &Case, part: Option<[f64; 3]>, frontal: f64) -> O
             draft: level_of(case) == Some(Level::Draft),
         })
     });
-    Some(WindFacts { region: r.name.clone(), starts_from_it: matches!(start_of(&case.setup, r), Some(Initial::FromInlets)), study })
+    Some(WindFacts { region: r.name.clone(), starts_from_it: matches!(start_of(&case.setup, r), Some(Initial::FromInlets)), gusts: wind.gusts.is_some(), study })
 }

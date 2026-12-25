@@ -47,6 +47,7 @@ fn the_inlet_carries_the_wind_profile() {
         reference_height: 10.0,
         roughness_length: 0.0002,
         ground: Some(-5.0),
+        gusts: None,
     };
     for model in ["k_omega_sst", "realizable_k_epsilon", "spalart_allmaras", "k_omega"] {
         let mut s = FvSolver::new(&setup(model), "Sea", mesh()).unwrap();

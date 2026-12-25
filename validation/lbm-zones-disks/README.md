@@ -38,12 +38,13 @@ around a small ball that stands out of the way (`tests/tunnel_zones.rs`).
 | Case | Got | Against |
 |---|---|---|
 | Thrust and torque given | 0.01206 N and 1.000·10⁻⁴ N·m | the same |
-| the speed at that disk | 2.356 m/s | 2.414 m/s (−2.4 %) |
-| Open-water curve, speed measured at the disk: thrust | 0.01251 N | 0.01206 N (+3.7 %) |
-| Open-water curve, speed measured upstream: thrust | 0.01190 N | 0.01206 N (−1.4 %) |
-| Fan on a falling, a rising and a very steep curve: pressure rise | 2.523, 2.358, 2.692 Pa | their curves at the flow, within 0.5 % |
-| the flow through those fans | 0.01076, 0.01067, 0.01101 m³/s | 0.01104 m³/s (−2.6, −3.4, −0.3 %) |
+| the speed at that disk | 2.370 m/s | 2.414 m/s (−1.8 %) |
+| Open-water curve, speed measured at the disk: thrust | 0.01241 N | 0.01206 N (+2.9 %) |
+| Open-water curve, speed measured upstream: thrust | 0.01186 N | 0.01206 N (−1.7 %) |
+| Fan on a falling, a rising and a very steep curve: pressure rise | 2.487, 2.366, 2.350 Pa | their curves at the flow, within 0.5 % |
+| the flow through those fans | 0.01084, 0.01075, 0.01105 m³/s | 0.01104 m³/s (−1.8, −2.6, +0.1 %) |
 | A run saved halfway | every number | the same run in one go, to the last digit |
+| The steps asked for one at a time, in odd lots, or two lots under way | every number | the same run in one go, to the last digit |
 | The graphics card, one grid and two | every figure | the processor's, within 0.002 % |
 
 In a wider tunnel the speed at a disk is 2.9 % below momentum theory with four cells along the radius and 2.0 %
@@ -53,15 +54,15 @@ with eight, and the same for a disk one or three cells thick.
 
 | | Lattice, 0.01 m | Finite volumes, 0.01 m | Lattice, 0.005 m | Finite volumes, 0.005 m |
 |---|---|---|---|---|
-| Crown: force, N | 0.007226 | 0.007199 | 0.006975 | 0.007000 |
-| Crown: mean speed among the leaves, m/s | 1.2696 | 1.2668 | 1.2456 | 1.2465 |
-| the wind 0.055, 0.105 and 0.205 m behind its middle, m/s | 0.511, 0.799, 1.284 | 0.598, 0.784, 1.171 | 0.564, 0.793, 1.229 | 0.583, 0.787, 1.189 |
-| Fan: flow, m³/s | 0.011813 | 0.012125 | 0.011894 | 0.011874 |
-| Fan: pressure rise, Pa | 2.475 | 2.350 | 2.442 | 2.450 |
-| the air at the same places behind it, m/s | 2.724, 2.822, 2.747 | 2.795, 2.820, 2.772 | 2.718, 2.757, 2.740 | 2.717, 2.749, 2.721 |
+| Crown: force, N | 0.007248 | 0.007199 | 0.006988 | 0.007000 |
+| Crown: mean speed among the leaves, m/s | 1.2706 | 1.2668 | 1.2468 | 1.2465 |
+| the wind 0.055, 0.105 and 0.205 m behind its middle, m/s | 0.507, 0.804, 1.284 | 0.598, 0.784, 1.171 | 0.567, 0.797, 1.235 | 0.583, 0.787, 1.189 |
+| Fan: flow, m³/s | 0.011800 | 0.012125 | 0.011889 | 0.011874 |
+| Fan: pressure rise, Pa | 2.480 | 2.350 | 2.444 | 2.450 |
+| the air at the same places behind it, m/s | 2.720, 2.816, 2.743 | 2.795, 2.820, 2.772 | 2.716, 2.755, 2.739 | 2.717, 2.749, 2.721 |
 
-The two come together as the cells get smaller: the fan's flow from 2.6 % apart to 0.2 %, and the wind furthest
-behind the crown from 5.7 % of the stream to 2.0 %. The quick tier runs the coarse cells.
+The two come together as the cells get smaller: the fan's flow from 2.7 % apart to 0.1 %, and the wind furthest
+behind the crown from 5.7 % of the stream to 2.3 %. The quick tier runs the coarse cells.
 
 ## Tolerances
 In `tolerances.toml`; the tests assert them.

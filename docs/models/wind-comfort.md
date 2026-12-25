@@ -39,7 +39,7 @@ round the parts that are there; **It is ready as it is** leaves a tunnel that yo
 |---|---|
 | `wind_comfort.prepare` | makes the tunnel ready for the buildings: `land` or `roughness_length`, `level`, `cell_size`, `solver` |
 | `wind_comfort.climate` | reads the wind of the place from a weather file |
-| `wind_comfort.set` | the standard, the number of directions, the height, the ground the map is of, where the y axis points, or a wind climate as a table |
+| `wind_comfort.set` | the standard, whether gusts count, the number of directions, the height, the ground the map is of, where the y axis points, or a wind climate as a table |
 | `wind_comfort.plan` | what the study will run, with the cells, the memory and the time of each direction |
 | `wind_comfort.start`, `.status`, `.stop` | run the directions in the background, follow them, stop them |
 | `wind_comfort.results` | how much of the ground is in each class, the windiest places, and what it is like at the places you name |
@@ -79,7 +79,7 @@ each other, or for half as many iterations again. The report says how far apart 
 
 ### The standards
 
-All three take the mean wind of an hour.
+All three take the mean wind of an hour. Lawson LDDC counts [gusts](#gusts) beside it.
 
 **NEN 8100** (the Netherlands, 2006) counts how much of the time the wind is above 5 m/s, 1.75 m above the ground:
 
@@ -107,6 +107,27 @@ Above 15 m/s, 0.05 % of the time is a limited risk and 0.3 % is dangerous.
 
 Lawson: 15 m/s in 0.023 % of the time (two hours a year) is unsafe for the frail and for cyclists, 20 m/s for all.
 Lawson LDDC: 15 m/s in 0.022 % of the time is unsafe.
+
+### Gusts
+
+Between buildings the wind can be gusty where its mean is low. The guidelines of the City of London therefore take the
+*gust-equivalent mean* of a place, where that is above its mean wind U:
+
+    (U + 3.5 σ) / 1.85
+
+σ is the standard deviation of the wind there, and U + 3.5 σ the strength of its gusts. A wind whose gusts are 1.85 times
+its mean, as they are at a head's height over open land, counts as its mean; a wind that is gustier counts as more.
+
+With Lawson LDDC the study does this for every place and every direction. With the other standards it goes by the mean
+wind, unless you ask for it (**Gusts** in the window, `gusts` of `wind_comfort.set`). It takes no new run.
+
+What a run tells of the gusts depends on the solver. The lattice shows the large ones come and go when
+[gusts come in with the wind](gusts.md). The steady finite-volume solver has all of them in the energy k of its turbulence
+model: σ = √(2k/3). Over open land that is 1.5 times the friction velocity, where a real wind swings by 2.4 times that along
+itself: the slow swings, over minutes, are not in the model. Nor is the swaying of the wake behind a tall building. Held
+against [the measured tower](#how-good-it-is) the finite volumes have the wind with its gusts 4 % too weak in front of it, 12 %
+beside it and 36 % behind it, so a calm place in the lee of a tower may be gustier than its class says. Spalart-Allmaras
+has no k, and a steady run with it does not tell the gusts.
 
 ### The wind of the place
 
@@ -150,9 +171,18 @@ For each direction the buildings are turned, and the tunnel round them stays. Zo
 turn with them: [trees and hedges](vegetation.md), [filters, screens and nets](porous-and-nets.md) and finer
 cells. So put the hedge you plan into the case, run the study again, and compare the two pages.
 
-**On the graphics card.** With the solver *Lattice Boltzmann* (`"solver": "lattice"`) a study is a quick estimate:
-the ground takes no speed off the wind there, so the wind near it is too strong in the open. Use the finite volumes
-for the numbers you decide by.
+**On a lattice.** With the solver *Lattice Boltzmann* (`"solver": "lattice"`) the runs follow the wind in time. The
+[gusts](gusts.md) of the land come in with it, the ground holds it back as the land does, and the mean and the swings are
+over the last half of the run. A lattice has cubes, so it takes many millions of them, and a graphics card. The smallest
+stand round the buildings, in one or two [boxes inside each other](lattice-refinement.md), as small as a card has room for
+in all: 20 million cells at Standard, 6 at Draft and 45 at Final. For a quarter 130 m across with a tower of 45 m that is
+0.67 m where people walk at Standard, and four times as much far away.
+
+The two solvers read the wind in different ways. The lattice gives the mean of the speed, as an anemometer on the spot
+does. A steady finite-volume run gives the speed of the mean wind. Where the wind blows along a street they are the same.
+Behind a tall building, where it comes from all sides in turn, the anemometer reads more: round the tower
+[below](#how-good-it-is) the measurements give 0.53 there in the one way and 0.32 in the other. With the gusts counted
+the two are close, 0.72 and 0.68.
 
 ## How good it is
 
@@ -183,8 +213,8 @@ of a place near the edge between two.
 
 ## What it leaves out
 
-* **Gusts.** The standards go by the mean wind of an hour, and so does the study. Behind a corner the wind can be
-  gusty where its mean is low.
+* **Gusts**, with NEN 8100 and Lawson: they go by the mean wind of an hour. Behind a corner the wind can be gusty where
+  its mean is low. Lawson LDDC [counts them](#gusts), and the others do when you ask for it.
 * **Hills.** The ground is flat.
 * **What is not in the model**: trees, fences, cars and the buildings further away. A map gives flat roofs, and a
   height it does not have is a guess: read how many buildings had one.

@@ -28,12 +28,14 @@ pub mod help;
 pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu_refine;
+mod gusts;
 pub mod inside;
 pub mod lattice;
 pub mod lbm;
 pub mod linear_solver;
 pub mod meshview;
 pub mod model;
+pub mod moving;
 pub mod output;
 pub mod mean_wind;
 pub mod parts;

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The wind people on foot meet round a tower among low blocks, against the wind tunnel of Tominaga & Shirzadi (2021):
 //! nine cubes with a side H of 0.1 m, H apart, the middle one three times as tall, and the mean wind at 105 points 0.1 H
-//! above the ground, measured in the run as a study of the wind comfort measures it. `validation/fv-wind-tower` has the
-//! points, the wind that came in to the cubes, their source and what is asked of the run.
+//! above the ground and how much it swings there, measured in the run as a study of the wind comfort measures it.
+//! `validation/fv-wind-tower` has the points, the wind that came in to the cubes, their source and what is asked of the
+//! run.
 
 use fluidcraft::mean_wind::WindMean;
 use fluidcraft_api::run::{RunRequest, RunState};
 use fluidcraft_api::{execute, Session};
+use fluidcraft_case::wind_comfort::gust_equivalent;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,9 +29,43 @@ fn rows(text: &str) -> Vec<Vec<f64>> {
     text.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split(',').map(|c| c.parse().unwrap()).collect()).collect()
 }
 
-/// The points of the wind tunnel: x and y over H, and the speed over U_H.
-fn measured() -> Vec<([f64; 2], f64)> {
-    rows(include_str!("../../validation/fv-wind-tower/points.csv")).iter().map(|n| ([n[0], n[1]], n[2].hypot(n[3]).hypot(n[4]))).collect()
+/// A point of the wind tunnel.
+struct Point {
+    /// x and y over H.
+    at: [f64; 2],
+    /// The mean velocity over U_H, and the variances of its three parts over U_H².
+    velocity: [f64; 3],
+    variances: [f64; 3],
+}
+
+impl Point {
+    /// What a steady run gives: the speed of the mean velocity, and the standard deviation of a wind that swings as much
+    /// in every direction with the same energy.
+    fn steady(&self) -> [f64; 2] {
+        let [u, v, w] = self.velocity;
+        [u.hypot(v).hypot(w), (self.variances.iter().sum::<f64>() / 3.0).sqrt()]
+    }
+
+    /// What a run in time gives, and an anemometer: the mean and the standard deviation of the speed. The square of the
+    /// speed has the mean of the measured velocity and variances, and the speed the one it has when the three parts of
+    /// the velocity swing each by itself, by the bell curve.
+    fn in_time(&self) -> [f64; 2] {
+        // four standard deviations to either side, in steps of a sixth
+        let bell: Vec<(f64, f64)> = (-24..=24).map(|i| f64::from(i) / 6.0).map(|t| (t, (-0.5 * t * t).exp())).collect();
+        let whole: f64 = bell.iter().map(|b| b.1).sum();
+        let part = |a: usize| -> Vec<(f64, f64)> { bell.iter().map(|(t, w)| ((self.velocity[a] + self.variances[a].sqrt() * t).powi(2), w / whole)).collect() };
+        let [x, y, z] = [0, 1, 2].map(part);
+        let flat: Vec<(f64, f64)> = x.iter().flat_map(|(u, a)| y.iter().map(move |(v, b)| (u + v, a * b))).collect();
+        let mean: f64 = z.iter().map(|(w, c)| flat.iter().map(|(uv, ab)| ab * c * (uv + w).sqrt()).sum::<f64>()).sum();
+        let square: f64 = (0..3).map(|a| self.velocity[a].powi(2) + self.variances[a]).sum();
+        [mean, (square - mean * mean).sqrt()]
+    }
+}
+
+/// The points of the wind tunnel.
+fn measured() -> Vec<Point> {
+    let point = |n: &Vec<f64>| Point { at: [n[0], n[1]], velocity: [n[2], n[3], n[4]], variances: [n[5], n[6], n[7]] };
+    rows(include_str!("../../validation/fv-wind-tower/points.csv")).iter().map(point).collect()
 }
 
 /// The wind that comes in at the height `z` over H: the mean speed over U_H and the turbulence energy over U_H², as
@@ -62,13 +99,8 @@ fn inlet(x: f64) -> String {
     text
 }
 
-/// The mean wind at the measured points, m/s, and what the run was: the steady solver with `cells` along the side of a
-/// cube in the streets, at most twice as large a cell on the land round them, and at most `iterations` before it goes on
-/// until the mean holds still.
-fn computed(cells: f64, iterations: u32, points: &[([f64; 2], f64)]) -> (WindMean, String) {
-    let dir = std::env::temp_dir().join(format!("fluidcraft-wind-tower-{cells}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let fine = H / cells;
+/// The nine cubes in a tunnel that has the room `x`, `side` and `above` round them, m.
+fn blocks(dir: &Path, method: Value, x: [f64; 2], side: f64, above: f64) -> Session {
     let mut s = Session::default();
     s.case.tunnel.out = dir.join("out");
     for i in [-1.0, 0.0, 1.0] {
@@ -78,14 +110,41 @@ fn computed(cells: f64, iterations: u32, points: &[([f64; 2], f64)]) -> (WindMea
             run(&mut s, "parts.add", json!({"name": format!("Block {i} {j}"), "source": {"type": "box", "size": [H, H, h]}, "placement": {"translate": at}}));
         }
     }
-    run(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}));
-    // the tunnel is 1.8 m wide and high
-    run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 1.0, "x_max": 2.5, "y_min": 0.65, "y_max": 0.65, "z_min": 0.0, "z_max": 1.5}}));
+    run(&mut s, "solver.set", json!({"method": method}));
+    run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": x[0], "x_max": x[1], "y_min": side, "y_max": side, "z_min": 0.0, "z_max": above}}));
     run(&mut s, "boundary.split", json!({"region": "Tunnel", "name": "Tunnel sides"}));
     let ground = "Tunnel sides \u{2212}Z";
     run(&mut s, "boundary.type", json!({"region": "Tunnel", "name": ground, "type": "wall"}));
     run(&mut s, "boundary.roughness", json!({"region": "Tunnel", "name": ground, "roughness": {"type": "roughness_length", "length": ROUGH}}));
     run(&mut s, "case.set", json!({"speed": U_H}));
+    s
+}
+
+/// Run it, and take the mean wind at the points. What the run was comes with it.
+fn wind_at(mut s: Session, points: &[Point]) -> (WindMean, String) {
+    run(&mut s, "run.start", json!({}));
+    let r = s.run.as_ref().unwrap();
+    r.request(RunRequest::MeasureWind(Arc::new(points.iter().map(|p| [H * p.at[0], H * p.at[1], 0.1 * H]).collect())));
+    let watch = r.watch();
+    while r.progress(|p| p.state.active()) {
+        watch.wait_end(Duration::from_secs(1));
+    }
+    let (state, step, reason, error, wind, seconds) = r.progress(|p| (p.state, p.step, p.reason.clone(), p.error.clone(), p.wind.clone(), p.elapsed_s));
+    assert!(state == RunState::Finished, "{state:?}: {error:?}");
+    let wind = wind.expect("the run measures the wind");
+    let told = format!("{step} steps in {seconds:.0} s ({}); the two halves of the mean differ by {:.1} %", reason.unwrap_or_default(), 100.0 * wind.drift.unwrap());
+    ((*wind).clone(), told)
+}
+
+/// The mean wind at the measured points, m/s, and what the run was: the steady solver with `cells` along the side of a
+/// cube in the streets, at most twice as large a cell on the land round them, and at most `iterations` before it goes on
+/// until the mean holds still.
+fn computed(cells: f64, iterations: u32, points: &[Point]) -> (WindMean, String) {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-wind-tower-{cells}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fine = H / cells;
+    // the tunnel is 1.8 m wide and high
+    let mut s = blocks(&dir, json!({"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}), [1.0, 2.5], 0.65, 1.5);
     // the cubes begin 2.5 H in front of the middle, and the inlet is 1 m in front of them
     let file = dir.join("inlet.csv");
     std::fs::write(&file, inlet(-2.5 * H - 1.0)).unwrap();
@@ -111,20 +170,9 @@ fn computed(cells: f64, iterations: u32, points: &[([f64; 2], f64)]) -> (WindMea
     run(&mut s, "stopping.add", json!({"criterion": {"name": "Enough", "type": "steps", "steps": iterations}}));
 
     let n = run(&mut s, "mesh.generate", json!({}))["cells"].as_u64().unwrap();
-    run(&mut s, "run.start", json!({}));
-    let r = s.run.as_ref().unwrap();
-    r.request(RunRequest::MeasureWind(Arc::new(points.iter().map(|([x, y], _)| [H * x, H * y, 0.1 * H]).collect())));
-    let watch = r.watch();
-    while r.progress(|p| p.state.active()) {
-        watch.wait_end(Duration::from_secs(1));
-    }
-    let (state, step, reason, error, wind, seconds) = r.progress(|p| (p.state, p.step, p.reason.clone(), p.error.clone(), p.wind.clone(), p.elapsed_s));
-    assert!(state == RunState::Finished, "{state:?}: {error:?}");
-    drop(s);
+    let (wind, told) = wind_at(s, points);
     std::fs::remove_dir_all(&dir).unwrap();
-    let wind = wind.expect("the run measures the wind");
-    let told = format!("{n} cells, {step} iterations in {seconds:.0} s ({}); the two halves of the mean differ by {:.1} %", reason.unwrap_or_default(), 100.0 * wind.drift.unwrap());
-    ((*wind).clone(), told)
+    (wind, format!("{n} cells, {told}"))
 }
 
 /// How a run stands to the measurements: the ratio of the two means, the correlation, the share of the points within a
@@ -139,27 +187,37 @@ fn agreement(measured: &[f64], computed: &[f64]) -> [f64; 4] {
     [b / a, r, share(&|q| (0.5..=2.0).contains(&q)), share(&|q| (0.75..=1.25).contains(&q))]
 }
 
-fn check(cells: f64, iterations: u32) {
+/// Run it and hold it against the measurements, as `gives` has a point of them: the mean wind and its standard deviation.
+fn check(run: impl Fn(&[Point]) -> (WindMean, String), gives: impl Fn(&Point) -> [f64; 2]) {
     let points = measured();
     assert_eq!(points.len(), 105);
-    let was: Vec<f64> = points.iter().map(|p| p.1).collect();
-    let (wind, told) = computed(cells, iterations, &points);
-    let is: Vec<f64> = wind.speed.iter().map(|u| *u as f64 / U_H).collect();
+    let was: Vec<[f64; 2]> = points.iter().map(gives).collect();
+    let (wind, told) = run(&points);
+    let swings = wind.deviation.as_ref().expect("the run tells how much the wind swings");
+    let is: Vec<[f64; 2]> = wind.speed.iter().zip(swings).map(|(u, s)| [*u, *s].map(|v| f64::from(v) / U_H)).collect();
     println!("{told}");
-    let [mean, r, twice, quarter] = agreement(&was, &is);
-    let off = (was.iter().zip(&is).map(|(m, c)| (c - m) * (c - m)).sum::<f64>() / was.len() as f64).sqrt();
-    println!("mean {mean:.3} of the measured, correlation {r:.3}, {:.1} % within a factor of two, {:.1} % within 25 %, root mean square {off:.3}", 100.0 * twice, 100.0 * quarter);
     // the streets in front of the tower and beside it, and its wake
     let place = |[x, y]: [f64; 2]| if x < -0.5 { 0 } else if x > 0.5 { 2 } else { assert!(y >= 0.5); 1 };
-    let at = |p: usize| {
-        let on: Vec<usize> = (0..points.len()).filter(|&i| place(points[i].0) == p).collect();
-        let mean = |v: &[f64]| on.iter().map(|&i| v[i]).sum::<f64>() / on.len() as f64;
-        (on.len(), mean(&was), mean(&is))
+    let held = |name: &str, of: &dyn Fn(&[f64; 2]) -> f64| {
+        let (was, is): (Vec<f64>, Vec<f64>) = (was.iter().map(of).collect(), is.iter().map(of).collect());
+        let all = agreement(&was, &is);
+        let [mean, r, twice, quarter] = all;
+        let off = (was.iter().zip(&is).map(|(m, c)| (c - m) * (c - m)).sum::<f64>() / was.len() as f64).sqrt();
+        println!("{name}: mean {mean:.3} of the measured, correlation {r:.3}, {:.1} % within a factor of two, {:.1} % within 25 %, root mean square {off:.3}", 100.0 * twice, 100.0 * quarter);
+        let at = |p: usize| {
+            let on: Vec<usize> = (0..points.len()).filter(|&i| place(points[i].at) == p).collect();
+            let mean = |v: &[f64]| on.iter().map(|&i| v[i]).sum::<f64>() / on.len() as f64;
+            (on.len(), mean(&was), mean(&is))
+        };
+        let parts = [0, 1, 2].map(at);
+        for (name, (n, was, is)) in ["in front of the tower", "beside it", "behind it"].iter().zip(parts) {
+            println!("    {name}: {n} points, {was:.3} measured, {is:.3} computed, {:+.1} %", 100.0 * (is / was - 1.0));
+        }
+        (all, parts)
     };
-    let parts = [0, 1, 2].map(at);
-    for (name, (n, was, is)) in ["in front of the tower", "beside it", "behind it"].iter().zip(parts) {
-        println!("{name}: {n} points, {was:.3} measured, {is:.3} computed, {:+.1} %", 100.0 * (is / was - 1.0));
-    }
+    let ([mean, r, twice, quarter], parts) = held("the mean wind", &|p| p[0]);
+    held("its standard deviation", &|p| p[1]);
+    held("the wind that counts with its gusts", &|p| p[0].max(gust_equivalent(p[0], p[1])));
     // the uncertainty that the measurements are given with, and the deviation VDI 3783 part 9 allows a value
     assert!((mean - 1.0).abs() < 0.1 && r > 0.7 && twice > 0.9, "{mean} {r} {twice} {quarter}");
     assert!(parts.iter().all(|(_, was, is)| (is / was - 1.0).abs() < 0.25), "{parts:?}");
@@ -169,9 +227,26 @@ fn check(cells: f64, iterations: u32) {
 fn the_points_are_those_of_the_wind_tunnel() {
     let p = measured();
     assert_eq!(p.len(), 105);
-    // the calmest and the windiest, and one beside the other in the table
-    assert!((p[0].1 - 0.7313).abs() < 1e-3 && p[8].0 == [-1.2, 1.4], "{p:?}");
-    let same: Vec<f64> = p.iter().map(|p| p.1).collect();
+    // the first, and one that the table has in the wrong place
+    let [first, swings] = p[0].steady();
+    assert!((first - 0.7313).abs() < 1e-3 && (swings - 0.1773).abs() < 1e-3 && p[8].at == [-1.2, 1.4], "{first} {swings}");
+    // the speed of a wind that swings much is higher than that of its mean, and one that hardly swings has the same
+    let [mean, about] = p[0].in_time();
+    assert!(mean > first && (mean * mean + about * about - first * first - 3.0 * swings * swings).abs() < 1e-9, "{mean} {about}");
+    let even = Point { at: [0.0; 2], velocity: [0.3, -0.4, 0.0], variances: [1e-8; 3] };
+    assert!((even.in_time()[0] - 0.5).abs() < 1e-7 && (even.in_time()[1] - 1e-4).abs() < 1e-7);
+    // without any mean, and as much in every direction: Maxwell's distribution
+    let still = Point { at: [0.0; 2], velocity: [0.0; 3], variances: [1.0; 3] };
+    let [mean, about] = still.in_time();
+    let maxwell = (8.0 / std::f64::consts::PI).sqrt();
+    assert!((mean / maxwell - 1.0).abs() < 2e-3 && (about / (3.0 - maxwell * maxwell).sqrt() - 1.0).abs() < 1e-2, "{mean} {about}");
+    // behind the tower the wind comes from all sides in turn, and the two are far apart until the gusts are counted
+    let wake: Vec<&Point> = p.iter().filter(|p| p.at[0] > 0.5).collect();
+    let behind = |of: &dyn Fn(&Point) -> f64| wake.iter().map(|p| of(p)).sum::<f64>() / wake.len() as f64;
+    let counts = |[mean, swings]: [f64; 2]| mean.max(gust_equivalent(mean, swings));
+    let both = [behind(&|p| p.in_time()[0]), behind(&|p| p.steady()[0]), behind(&|p| counts(p.in_time())), behind(&|p| counts(p.steady()))];
+    assert_eq!(both.map(|x| (x * 100.0).round() / 100.0), [0.53, 0.32, 0.72, 0.68]);
+    let same: Vec<f64> = p.iter().map(|p| p.steady()[0]).collect();
     assert_eq!(agreement(&same, &same).map(|x| (x * 1e9).round() / 1e9), [1.0; 4]);
     let twice: Vec<f64> = same.iter().map(|x| 2.0 * x).collect();
     assert_eq!(agreement(&same, &twice).map(|x| (x * 1e9).round() / 1e9), [2.0, 1.0, 1.0, 0.0]);
@@ -184,11 +259,11 @@ fn the_points_are_those_of_the_wind_tunnel() {
 #[test]
 #[ignore = "192 000 cells: 5 to 10 minutes; `cargo xtask validate fv-wind-tower --tier standard` runs it"]
 fn the_wind_round_a_tower_among_low_blocks() {
-    check(10.0, 500);
+    check(|points| computed(10.0, 500, points), Point::steady);
 }
 
 #[test]
 #[ignore = "553 000 cells: 20 to 40 minutes; `cargo xtask validate fv-wind-tower --tier full` runs it"]
 fn the_same_on_finer_cells() {
-    check(15.0, 450);
+    check(|points| computed(15.0, 450, points), Point::steady);
 }

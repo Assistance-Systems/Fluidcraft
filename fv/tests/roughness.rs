@@ -296,6 +296,7 @@ fn the_wind_profile_stays_over_ground_of_its_roughness() {
         reference_height: 10.0,
         roughness_length: z0,
         ground: Some(0.0),
+        gusts: None,
     };
     // the largest departure from the inlet profile at the last column of cells, up to 100 m
     let departure = |ground: serde_json::Value| {

@@ -9,7 +9,7 @@ use crate::lattice::{D3Q19, D3Q27};
 use crate::mean_wind::{MeanWind, WindMean};
 use crate::meshview::LatticeMesh;
 use crate::output;
-use crate::refine::{Refined, Region};
+use crate::refine::{self, Refined, Region};
 use crate::sim::Sim;
 use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
@@ -84,6 +84,10 @@ pub struct TunnelOpts {
     /// The direction plants grow in ([`fluidcraft_case::vegetation::up`]), filled in with `zones`.
     #[serde(skip, default = "upwards")]
     pub up: [f64; 3],
+    /// The walls that move: sides of the tunnel and surfaces of the parts (a full case's
+    /// [`crate::case::Case::tunnel_opts`] fills them in for a lattice run).
+    #[serde(skip)]
+    pub moving: Vec<crate::moving::MovingWall>,
 }
 
 fn upwards() -> [f64; 3] {
@@ -130,6 +134,9 @@ pub struct RefineOpts {
     pub mode: RefineMode,
     /// Levels of refinement with [`RefineMode::Fixed`] (each halves the spacing), 1 to 4.
     pub levels: usize,
+    /// Room between the part and the finest box's sides, in part lengths, and at least eight of its cells where that is
+    /// less than half a length; each coarser box has twice as much.
+    pub margin: f64,
     /// Length of the finest box behind the part, in part lengths; each coarser box reaches
     /// twice as far, up to the tunnel's sponge zone. With `dynamic` it is where the boxes start.
     pub wake: f64,
@@ -153,6 +160,7 @@ impl Default for RefineOpts {
         RefineOpts {
             mode: RefineMode::Off,
             levels: 2,
+            margin: 0.5,
             wake: 1.5,
             dynamic: false,
             criterion: crate::refine::Criterion::Vorticity,
@@ -181,6 +189,11 @@ impl RefineOpts {
             RefineMode::Fixed => self.levels.min(4),
         }
         .min(fit)
+    }
+
+    /// How far the finest box reaches round the part, and how much further behind it, in part lengths.
+    fn reach(&self) -> [f64; 2] {
+        [self.margin.max(0.0), self.wake.max(0.0)]
     }
 }
 
@@ -265,6 +278,7 @@ impl Default for TunnelOpts {
             domain: None,
             zones: Vec::new(),
             up: upwards(),
+            moving: Vec::new(),
         }
     }
 }
@@ -359,15 +373,43 @@ pub fn extents(size: [f64; 3], domain: Option<&fluidcraft_case::setup::Domain>) 
 }
 
 /// Tunnel size around a part of `size` (m) with `cells` across its largest frontal dimension,
-/// in the free lengths of [`extents`]. Returns grid dimensions and spacing.
-pub fn layout(size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::setup::Domain>) -> ([usize; 3], f64) {
+/// in the free lengths of [`extents`] and between the sides `faces` ([`tunnel_lattice`]). Returns
+/// grid dimensions and spacing.
+pub fn layout(size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::setup::Domain>, faces: Option<&TunnelFaces>) -> ([usize; 3], f64) {
+    let g = tunnel_lattice([0.0; 3], size, cells, domain, faces);
+    (g.dims(), g.dx)
+}
+
+/// The tunnel's lattice around a part of `size` (m) with its lowest corner at `lo`, `cells` of its
+/// cells across the part's largest frontal dimension.
+///
+/// The sides of the tunnel lie where the domain has them, however large the cells are: the plane in
+/// which a wall holds the flow, a mirror turns it and an open side sets it. All but a mirror have a
+/// layer of cells of their own outside that plane. The cells rarely fill the room between two sides
+/// exactly, and then a side lies up to half a cell off: the one further from the part, or both of
+/// them where the part is as far from each. The ground lies where it should. A part that goes from
+/// side to side keeps doing so: the room is as wide as it, or less.
+fn tunnel_lattice(lo: [f64; 3], size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::setup::Domain>, faces: Option<&TunnelFaces>) -> Grid {
     // far more cells than any computer holds, and few enough to count with
     const MOST: f64 = 1e12;
-    let l = size[1].max(size[2]);
-    let dx = l / cells as f64;
-    let e = extents(size, domain);
-    let dims = [0, 1, 2].map(|a| ((size[a] + e[a][0] + e[a][1]) / dx).ceil().min(MOST) as usize + 1);
-    (dims, dx)
+    let dx = size[1].max(size[2]) / cells as f64;
+    let (e, kinds) = (extents(size, domain), faces.map_or(TUNNEL_FACES, |f| f.kinds));
+    let (mut dims, mut origin) = ([0; 3], [0.0; 3]);
+    for a in 0..3 {
+        let room = (size[a] + e[a][0] + e[a][1]) / dx;
+        let across = if e[a] == [0.0; 2] { (room + 1e-6).floor() } else { room.round() }.clamp(1.0, MOST);
+        let more = (across - room) * dx;
+        let ground = a == 2 && matches!(kinds[a][0], Face::Wall | Face::Symmetry);
+        let before = match e[a] {
+            [near, far] if ground || near < far => 0.0,
+            [far, near] if near < far => more,
+            _ => 0.5 * more,
+        };
+        let own = kinds[a].map(|side| usize::from(!matches!(side, Face::Symmetry | Face::Periodic)));
+        dims[a] = across as usize + own[0] + own[1];
+        origin[a] = lo[a] - e[a][0] - before + (0.5 - own[0] as f64) * dx;
+    }
+    Grid::new(dims, origin, dx)
 }
 
 /// Approximate memory use of the solver per grid cell, bytes (two population arrays, 4 bytes
@@ -388,9 +430,9 @@ pub fn bytes_per_cell(c: Collision, p: Precision) -> usize {
 /// velocity on the four sides.
 pub const TUNNEL_FACES: [[Face; 2]; 3] = [[Face::Velocity, Face::Pressure], [Face::Velocity, Face::Velocity], [Face::Velocity, Face::Velocity]];
 
-/// What of the faces decides how the lattice looks ([`TunnelFaces::mesh_shape`]): the kinds, the
-/// kinds as damped, and whether there is a wind.
-pub type MeshShape = ([[Face; 2]; 3], [[Face; 2]; 3], bool);
+/// What of the faces decides how the lattice looks ([`TunnelFaces::mesh_shape`]): the kinds, and the
+/// kinds as damped.
+pub type MeshShape = ([[Face; 2]; 3], [[Face; 2]; 3]);
 
 /// The tunnel's six outer faces as the lattice solver takes them, made from the boundaries of a
 /// case's setup: what each face is and, on a velocity face, the velocity it holds.
@@ -407,6 +449,9 @@ pub struct TunnelFaces {
     pub wind: [[Option<WindProfile>; 2]; 3],
     /// The main inlet's wind profile, which `free_stream` follows.
     pub free_wind: Option<WindProfile>,
+    /// The roughness length of the ground under a wind with gusts, m: it is a mirror plane that takes its friction off
+    /// the air in the lowest cells. None: the ground takes none.
+    pub rough_ground: Option<f64>,
 }
 
 impl TunnelFaces {
@@ -414,7 +459,7 @@ impl TunnelFaces {
     /// the four sides.
     pub fn legacy(speed: f64) -> TunnelFaces {
         let v = [speed, 0.0, 0.0];
-        TunnelFaces { kinds: TUNNEL_FACES, velocity: [[v; 2]; 3], free_stream: v, wind: [[None; 2]; 3], free_wind: None }
+        TunnelFaces { kinds: TUNNEL_FACES, velocity: [[v; 2]; 3], free_stream: v, wind: [[None; 2]; 3], free_wind: None, rough_ground: None }
     }
 
     /// The faces with a damping layer: a face a wind profile comes in through has none, as the
@@ -424,10 +469,19 @@ impl TunnelFaces {
         std::array::from_fn(|a| std::array::from_fn(|s| if self.kinds[a][s] == Face::Velocity && self.wind[a][s].is_some() { Face::Periodic } else { self.kinds[a][s] }))
     }
 
-    /// What of the faces decides how the lattice looks: their kinds, those a wind comes in
-    /// through (no damping layer) and whether there is a wind at all (where the ground lies).
+    /// What of the faces decides how the lattice looks: their kinds, and those a wind comes in
+    /// through (no damping layer).
     pub fn mesh_shape(&self) -> MeshShape {
-        (self.kinds, self.damped(), self.free_wind.is_some())
+        (self.kinds, self.damped())
+    }
+
+    /// The height of the floor's plane (m) of a tunnel on `grid`: half a cell above the first layer of a wall (which is
+    /// solid) and half a cell below that of a mirror.
+    pub(crate) fn floor(&self, grid: &Grid) -> f64 {
+        match self.kinds[2][0] {
+            Face::Symmetry | Face::Periodic => grid.origin[2] - 0.5 * grid.dx,
+            _ => grid.origin[2] + 0.5 * grid.dx,
+        }
     }
 
     /// The velocity in lattice units at point `p` (m) of a tunnel on `grid`, for the solver's
@@ -441,12 +495,8 @@ impl TunnelFaces {
         let dims = grid.dims();
         let dx = grid.dx;
         let hi = [0, 1, 2].map(|a| lo[a] + (dims[a] as f64 - 1.0) * dx);
-        // the ground of a wind profile that names none: the floor's plane, half a cell above the
-        // first layer of a wall (which is solid) and half a cell below that of a mirror
-        let floor = match kinds[2][0] {
-            Face::Symmetry | Face::Periodic => lo[2] - 0.5 * dx,
-            _ => lo[2] + 0.5 * dx,
-        };
+        // the ground of a wind profile that names none
+        let floor = self.floor(grid);
         Box::new(move |p| {
             let mut best: Option<(f64, [f64; 3], Option<WindProfile>)> = None;
             for a in 0..3 {
@@ -480,11 +530,11 @@ pub fn lattice_speed(o: &TunnelOpts, size: [f64; 3]) -> f64 {
     let tunnel = std::array::from_fn(|a| size[a] + e[a][0] + e[a][1]);
     let zones = if crate::zones::any(o) {
         let coarse = (o.cells >> o.refinement.levels_for(o.cells)).max(1);
-        crate::zones::lattice_speed(o, tunnel, layout(size, coarse, o.domain.as_ref()).1)
+        crate::zones::lattice_speed(o, tunnel, layout(size, coarse, o.domain.as_ref(), o.faces.as_ref()).1)
     } else {
         U_LAT
     };
-    zones.min(wind_speed(o, tunnel[2]))
+    zones.min(wind_speed(o, tunnel[2])).min(crate::moving::lattice_speed(o))
 }
 
 /// The lattice speed a wind profile leaves in a tunnel `height` high (m): see [`lattice_speed`].
@@ -520,21 +570,7 @@ fn tunnel_grid(mesh: &TriMesh, cells: usize, domain: Option<&fluidcraft_case::se
     if !(l > 0.0) {
         return Err("the part has no frontal extent".into());
     }
-    let (dims, dx) = layout(size, cells, domain);
-    let e = extents(size, domain);
-    let origin = [lo[0] - e[0][0], lo[1] - e[1][0], lo[2] - e[2][0]];
-    let mut grid = Grid::new(dims, origin, dx);
-    seat_on_ground(&mut grid, faces);
-    Ok(TunnelGrid { grid, size, length: l })
-}
-
-/// Under a wind, ground that takes no friction off it is the domain's z_min: its mirror plane
-/// lies half a cell below the first layer of cells, so the layers move up by that half cell and
-/// the parts stand on the ground with no gap under them.
-fn seat_on_ground(grid: &mut Grid, faces: Option<&TunnelFaces>) {
-    if faces.is_some_and(|f| f.free_wind.is_some() && f.kinds[2][0] == Face::Symmetry) {
-        grid.origin[2] += 0.5 * grid.dx;
-    }
+    Ok(TunnelGrid { grid: tunnel_lattice(lo, size, cells, domain, faces), size, length: l })
 }
 
 /// The tunnel's lattice with every cell classified, for viewing the mesh without setting up
@@ -551,15 +587,15 @@ pub fn lattice_mesh(mesh: TriMesh, o: &TunnelOpts) -> Result<LatticeMesh, String
     let sponge = coarse_sponge(o.cells, levels);
     // the refinement boxes the run starts with (the solver builds the same ones)
     let (lo, hi) = mesh.aabb();
-    let (_, grids) = refine_regions(tg.grid, lo, hi, tg.length, levels, o.refinement.wake, sponge)?;
+    let kinds = o.faces.as_ref().map_or(TUNNEL_FACES, |f| f.kinds);
+    let (regions, grids) = refine_regions(tg.grid, &kinds, lo, hi, tg.length, levels, o.refinement.reach(), sponge)?;
     // what each cell is and whose, twice while it is worked out
     let takes = (level_cells(&grids).0 as u64).saturating_mul(4);
     if let Some(left) = Left::now().filter(|left| left.fit(takes) != Fit::Ram) {
         return Err(format!("the grid is too large to show: it takes {} of memory and this computer has {} left", memory::size(takes), memory::size(left.ram)));
     }
     let obstacles = vec![Obstacle { shape: Box::new(mesh), measure: true }];
-    let faces = o.faces.as_ref().map_or(TUNNEL_FACES, |f| f.kinds);
-    let mut m = LatticeMesh::build_refined(&grids, faces, &obstacles, sponge, lat);
+    let mut m = LatticeMesh::build_refined(tg.grid, &regions, kinds, &obstacles, damped_layers(o.cells, levels), lat)?;
     if let Some(f) = &o.faces {
         m.sponge_only(f.damped());
     }
@@ -575,60 +611,56 @@ fn coarse_sponge(cells: usize, levels: usize) -> usize {
     }
 }
 
-/// The refinement boxes around a part spanning `lo..hi` (m) with reference length `l`: box j
-/// in level j−1's cells. The finest box reaches half a length around the part and `wake`
-/// lengths behind it; each coarser box twice as far. Boxes are clipped to stay 2 cells inside
-/// their parent and clear of the coarsest level's sponge.
-fn refine_regions(base: Grid, lo: [f64; 3], hi: [f64; 3], l: f64, levels: usize, wake: f64, sponge: usize) -> Result<(Vec<Region>, Vec<Grid>), String> {
+/// How many layers of the coarsest level the sponge reaches into, the outermost included. The last
+/// of them has so little of it that a box of finer cells may come as near as [`coarse_sponge`] says.
+fn damped_layers(cells: usize, levels: usize) -> usize {
+    ((sponge_width(cells) as f64 - 0.5) / (1u64 << levels) as f64 + 0.5).ceil() as usize
+}
+
+/// The refinement boxes around a part spanning `lo..hi` (m) with reference length `l`, in a tunnel
+/// with the sides `faces`: box j in level j−1's cells. The finest box reaches `margin` lengths around
+/// the part and `wake` lengths behind that; each coarser box twice as far. A box stays 2 cells inside
+/// its parent and clear of the coarsest level's sponge, but for a closed side of the tunnel (its
+/// ground, a wall, a mirror): it goes all the way to one of those that it comes near.
+#[allow(clippy::too_many_arguments)]
+fn refine_regions(base: Grid, faces: &[[Face; 2]; 3], lo: [f64; 3], hi: [f64; 3], l: f64, levels: usize, [margin, wake]: [f64; 2], sponge: usize) -> Result<(Vec<Region>, Vec<Grid>), String> {
+    // (its outermost cells are the edge, and the flow by the part needs some on this side of that)
+    let least = (8.0 * base.dx / (1u64 << levels) as f64).min(0.5 * l);
     let mut regions = vec![];
-    let mut grids = vec![base];
-    let mut p = base;
+    let (mut grids, mut on) = (vec![base], vec![refine::sides(faces)]);
     for j in 1..=levels {
         let k = (1u64 << (levels - j)) as f64;
-        let m = 0.5 * l * k;
-        let blo = [lo[0] - m, lo[1] - m, lo[2] - m];
-        let bhi = [hi[0] + wake.max(0.0) * l * k + m, hi[1] + m, hi[2] + m];
-        let d = p.dims();
+        let m = (margin * l).max(least) * k;
+        let around = (lo.map(|x| x - m), [hi[0] + wake * l * k + m, hi[1] + m, hi[2] + m]);
         let edge = if j == 1 { sponge + 2 } else { 2 };
-        let cell = |x: f64, a: usize| (x - (p.origin[a] - 0.5 * p.dx)) / p.dx;
-        let mut r = Region { lo: [0; 3], hi: [0; 3] };
-        for a in 0..3 {
-            r.lo[a] = (cell(blo[a], a).floor().max(0.0) as usize).max(edge);
-            r.hi[a] = (cell(bhi[a], a).ceil().max(0.0) as usize).min(d[a].saturating_sub(edge));
-            if r.hi[a] < r.lo[a] + 4 {
-                return Err(format!("refinement level {j} does not fit in the tunnel; use fewer levels"));
-            }
-        }
-        let dx = p.dx / 2.0;
-        let origin = std::array::from_fn(|a| p.origin[a] + (r.lo[a] as f64 - 0.5) * p.dx + 0.5 * dx);
-        p = Grid::new(r.size().map(|n| 2 * n), origin, dx);
-        regions.push(r);
-        grids.push(p);
+        regions.push(refine::snap(&grids[j - 1], &on[j - 1], around, edge));
+        (grids, on) = refine::nest(base, faces, &regions).map_err(|_| format!("refinement level {j} does not fit in the tunnel; use fewer levels"))?;
     }
     if levels > 0 {
-        holds_part(&p, lo, hi, sponge)?;
+        holds_part(&grids[levels], &on[levels], lo, hi, sponge)?;
     }
     Ok((regions, grids))
 }
 
-/// Refuse boxes whose finest grid does not hold the part spanning `lo..hi`: only that level has
-/// the part in it, so what lies outside is neither in the flow nor in the forces. The outermost
-/// layer of cells is filled from the coarser grid, so the part must lie inside it. A box is cut
-/// short at the damping layer's distance from every side of the domain, a floor without one too.
-fn holds_part(finest: &Grid, lo: [f64; 3], hi: [f64; 3], sponge: usize) -> Result<(), String> {
+/// Refuse boxes whose finest grid, which stands on the sides `on` of the domain, does not hold the
+/// part spanning `lo..hi`: only that level has the part in it, so what lies outside is neither in
+/// the flow nor in the forces. The outermost layer of cells is filled from the coarser grid, so the
+/// part must lie inside it. A box is cut short at the damping layer's distance from every side of
+/// the domain where the flow comes in or goes out.
+fn holds_part(finest: &Grid, on: &refine::Sides, lo: [f64; 3], hi: [f64; 3], sponge: usize) -> Result<(), String> {
     const SIDES: [[&str; 2]; 3] = [["upstream of", "downstream of"], ["beyond the −Y side of", "beyond the +Y side of"], ["below", "above"]];
     let d = finest.dims();
     for a in 0..3 {
         let last = finest.origin[a] + (d[a] - 1) as f64 * finest.dx;
-        let side = if lo[a] <= finest.origin[a] {
+        let side = if on[a][0].is_none() && lo[a] <= finest.origin[a] {
             SIDES[a][0]
-        } else if hi[a] >= last {
+        } else if on[a][1].is_none() && hi[a] >= last {
             SIDES[a][1]
         } else {
             continue;
         };
         return Err(format!(
-            "grid refinement cannot hold the part: it reaches {side} the finest refinement box, which stays {} coarse cells clear of the domain's sides (the floor too), so the flow and the forces would miss it. Turn the refinement off (with more cells across for a finer grid), or give the domain more room on that side",
+            "grid refinement cannot hold the part: it reaches {side} the finest refinement box, which stays {} coarse cells clear of the sides where the flow comes in or goes out, so the flow and the forces would miss it. Turn the refinement off (with more cells across for a finer grid), or give the domain more room on that side",
             sponge + 2
         ));
     }
@@ -644,16 +676,20 @@ pub fn level_grids(size: [f64; 3], o: &TunnelOpts) -> Result<Vec<Grid>, String> 
     if !(l > 0.0) {
         return Err("the part has no frontal extent".into());
     }
-    let (dims, dx) = layout(size, coarse, o.domain.as_ref());
-    let e = extents(size, o.domain.as_ref());
-    let mut base = Grid::new(dims, [-e[0][0], -e[1][0], -e[2][0]], dx);
-    seat_on_ground(&mut base, o.faces.as_ref());
-    Ok(refine_regions(base, [0.0; 3], size, l, levels, o.refinement.wake, coarse_sponge(o.cells, levels))?.1)
+    let base = tunnel_lattice([0.0; 3], size, coarse, o.domain.as_ref(), o.faces.as_ref());
+    let faces = o.faces.as_ref().map_or(TUNNEL_FACES, |f| f.kinds);
+    Ok(refine_regions(base, &faces, [0.0; 3], size, l, levels, o.refinement.reach(), coarse_sponge(o.cells, levels))?.1)
 }
 
 /// Cells of all levels together and cell updates per coarse step (level j steps 2^j times).
 pub fn level_cells(grids: &[Grid]) -> (usize, usize) {
     grids.iter().enumerate().fold((0usize, 0usize), |(n, w), (j, g)| (n.saturating_add(g.n()), w.saturating_add(g.n().saturating_mul(1 << j))))
+}
+
+/// The grids a run of `o` around a part of `size` (m) has, coarsest first: those of its levels, or that of the whole tunnel
+/// on the finest where the finer ones do not fit, which the run says itself ([`level_grids`]).
+pub fn grids_of(size: [f64; 3], o: &TunnelOpts) -> Vec<Grid> {
+    level_grids(size, o).unwrap_or_else(|_| vec![tunnel_lattice([0.0; 3], size, o.cells, o.domain.as_ref(), o.faces.as_ref())])
 }
 
 /// The cells of a grid of `dims`, counted as [`Grid::n`] does.
@@ -1007,8 +1043,8 @@ impl TunnelCase {
     }
 
     fn build(mesh: TriMesh, o: &TunnelOpts, gpu: bool, re_cap: Option<f64>, seed: Option<TunnelCase>) -> Result<TunnelCase, SetupError> {
-        // the simplified run that initialises another case measures nothing per surface
-        let mesh = if re_cap.is_some() { mesh.without_groups() } else { mesh };
+        // the simplified run that initialises another case measures nothing per surface (one that moves keeps its name)
+        let mesh = if re_cap.is_some() && o.moving.is_empty() { mesh.without_groups() } else { mesh };
         let mesh = mesh.transformed(o.scale, [0.0; 3]);
         // with refinement, `o.cells` is across the part on the finest level
         let levels = o.refinement.levels_for(o.cells);
@@ -1034,6 +1070,7 @@ impl TunnelCase {
         // the outer faces as the setup's boundaries make them; the speed is the free stream's
         let faces = o.faces.clone().unwrap_or_else(|| TunnelFaces::legacy(o.speed));
         let to_lattice = if o.speed > 0.0 { u / o.speed } else { 0.0 };
+        let (walls, told) = crate::moving::on_lattice(o, &faces.kinds, &mesh, to_lattice);
         let setup = Setup {
             collision: o.collision,
             grid,
@@ -1045,18 +1082,18 @@ impl TunnelCase {
             ramp_steps: if o.init.mode == InitMode::Rest && seed.is_none() { (dims[0] as f64 / u * 0.5) as usize } else { 0 },
             incompressible: true,
             // absorb pressure waves and eddies before they reach the tunnel walls and outlet
-            sponge: Some((coarse_sponge(o.cells, levels), SPONGE_VISCOSITY)),
+            sponge: Some((sponge_width(o.cells), SPONGE_VISCOSITY)),
             precision: o.precision,
         };
         let sponge = coarse_sponge(o.cells, levels);
         let mut adapt = None;
         let mut solver = if levels == 0 {
-            Refined::single(Solver::new(setup))
+            Refined::single(Solver::with_moving_walls(setup, &walls))
         } else {
-            let (regions, _) = refine_regions(grid, mesh_lo, mesh_hi, l, levels, o.refinement.wake, sponge)?;
+            let (regions, _) = refine_regions(grid, &faces.kinds, mesh_lo, mesh_hi, l, levels, o.refinement.reach(), sponge)?;
             if o.refinement.dynamic {
                 // every box keeps the part with its margin; the wake is up to the flow
-                let (_, keep) = refine_regions(grid, mesh_lo, mesh_hi, l, levels, 0.0, sponge)?;
+                let (_, keep) = refine_regions(grid, &faces.kinds, mesh_lo, mesh_hi, l, levels, [o.refinement.margin, 0.0], sponge)?;
                 let r = &o.refinement;
                 let a = crate::refine::Adapt {
                     criterion: r.criterion,
@@ -1069,16 +1106,26 @@ impl TunnelCase {
                 let every = ((r.interval * dims[0] as f64 / u) as usize).max(1);
                 adapt = Some((a, every));
             }
-            Refined::new(setup, &regions, || faces.velocity_fn(&grid, to_lattice))?
+            Refined::with_moving_walls(setup, &regions, || faces.velocity_fn(&grid, to_lattice), &walls)?
         };
         let mut warnings = thin.map_or(Ok(vec![]), |t| t.lost(solver.finest(), o.cells))?;
         warnings.extend(slow);
-        // no damping layer where a wind profile comes in ([`TunnelFaces::damped`])
-        if faces.damped() != faces.kinds {
-            solver.levels[0].solver.set_sponge(faces.damped(), sponge, SPONGE_VISCOSITY);
+        // (the full case says it, not the simplified run before it)
+        warnings.extend(told.into_iter().filter(|_| re_cap.is_none()));
+        // no damping layer where a wind profile comes in ([`TunnelFaces::damped`]), and on larger cells one that is as
+        // deep and as strong
+        if faces.damped() != faces.kinds || levels > 0 {
+            solver.levels[0].solver.set_sponge(faces.damped(), sponge_width(o.cells), SPONGE_VISCOSITY, 1 << levels);
         }
         let dt = dx * u / o.speed;
-        let (mut zones, acting, notes) = crate::zones::TunnelZones::new(o, dx, dt, u)?;
+        // (the simplified run before the full case has a steady wind)
+        let averaged = 0.5 * o.flow_throughs * dims[0] as f64 * dx;
+        let turbulent = crate::gusts::of(&faces, &grid, dt, averaged).filter(|_| re_cap.is_none());
+        let (gusts, ground) = turbulent.map_or((None, None), |t| {
+            warnings.extend(t.notes);
+            (Some(t.gusts), t.ground)
+        });
+        let (mut zones, acting, notes) = crate::zones::TunnelZones::new(o, ground, dx, dt, u)?;
         if !zones.is_empty() {
             solver.set_zones(acting);
             let on = zones.on_lattice(&solver, &faces)?;
@@ -1087,6 +1134,7 @@ impl TunnelCase {
                 warnings.extend(notes.into_iter().chain(on));
             }
         }
+        solver.set_gusts(gusts.as_ref());
         let init_note = match seed {
             Some(mut pre) => {
                 let s = pre.sim.levels();
@@ -1210,8 +1258,8 @@ impl TunnelCase {
         let mut left = k;
         while left > 0 {
             let k = left.min(self.longest_chunk());
+            self.ask_zones(k);
             self.sim.submit(k);
-            self.zones.asked(k);
             self.planes.push_back(Planes::default());
             self.step += k;
             left -= k;
@@ -1224,25 +1272,27 @@ impl TunnelCase {
         Sample::joined(&parts)
     }
 
-    /// The most steps to ask for at a time: any number, or few enough to follow a fan's or a propeller's load.
+    /// The most steps to ask for at a time from here: any number, or up to the next look at the physics
+    /// zones, whose fans and propellers follow the flow.
     pub fn longest_chunk(&self) -> usize {
-        self.zones.longest_stretch().unwrap_or(usize::MAX)
+        self.zones.next_look(self.step)
     }
 
-    /// `k` steps on their own, with nothing else in flight; their loads and all go through `follow`.
+    /// Up to `k` steps on their own, with nothing else in flight.
     pub(crate) fn run_chunk(&mut self, k: usize) -> crate::sim::Chunk {
+        let k = k.min(self.longest_chunk());
+        self.ask_zones(k);
         self.sim.submit(k);
-        self.zones.asked(k);
         self.step += k;
         let c = self.sim.collect().expect("the chunk just submitted");
         self.collected += c.steps;
-        self.follow(&c);
+        self.zones.answered(&c.zones);
         c
     }
 
-    /// The zones' fans and propellers push from the next chunk on as the flow at the end of `c` says.
-    fn follow(&mut self, c: &crate::sim::Chunk) {
-        if let Some(loads) = self.zones.answered(&c.zones) {
+    /// Before the next `k` steps: the zones' fans and propellers push as they should from here on.
+    fn ask_zones(&mut self, k: usize) {
+        if let Some(loads) = self.zones.ask(self.step, k) {
             self.sim.set_disk_loads(loads);
         }
     }
@@ -1262,12 +1312,14 @@ impl TunnelCase {
         }
     }
 
-    /// Start up to `k` steps (not past the end) without waiting; returns how many. The result
-    /// comes from [`TunnelCase::collect`], in order, with pictures of `planes` at the chunk's
-    /// last step. Keeping a chunk queued while looking at the previous one keeps the GPU busy.
+    /// Start up to `k` steps (not past the end, nor [`TunnelCase::longest_chunk`]) without waiting;
+    /// returns how many. The result comes from [`TunnelCase::collect`], in order, with pictures of
+    /// `planes` at the chunk's last step. Keeping a chunk queued while looking at the previous one
+    /// keeps the GPU busy.
     pub fn submit(&mut self, k: usize, planes: Planes) -> usize {
-        let k = k.min(self.total_steps.saturating_sub(self.step));
+        let k = k.min(self.total_steps.saturating_sub(self.step)).min(self.longest_chunk());
         if k > 0 {
+            self.ask_zones(k);
             let probing = !self.probes.is_empty() || self.wind.is_some();
             // refined grids draw their pictures from all levels at collect time (CPU state)
             if (planes.any() || probing) && self.levels() == 1 {
@@ -1294,7 +1346,6 @@ impl TunnelCase {
             } else {
                 self.sim.submit(k);
             }
-            self.zones.asked(k);
             self.planes.push_back(planes);
             self.step += k;
         }
@@ -1348,7 +1399,7 @@ impl TunnelCase {
         let c = self.sim.collect()?;
         let planes = self.planes.pop_front().unwrap_or_default();
         self.collected += c.steps;
-        self.follow(&c);
+        self.zones.answered(&c.zones);
         let f = c.force.map(|v| v / c.steps.max(1) as f64 * self.force_scale);
         // lever arms are in finest cells
         let m = about_origin(self.moment_ref(), f, c.torque.map(|v| v / c.steps.max(1) as f64 * self.force_scale * self.sim.levels_cached().finest_dx()));
@@ -2389,15 +2440,15 @@ mod tests {
         assert!(s.force[2] > 0.0, "{:?}", s.force);
     }
 
-    /// The refinement boxes stay clear of the damping layer at the tunnel's sides, the floor
-    /// included, so none holds a part standing on the floor: that must be refused. Before, the
-    /// finest level (the only one with the part in it) lay above it and the run reported no drag.
+    /// The refinement boxes stay clear of the damping layer at the tunnel's open sides, so none
+    /// holds a part standing on a floor that is one: that must be refused. Before, the finest level
+    /// (the only one with the part in it) lay above it and the run reported no drag.
     #[test]
     fn a_part_the_refinement_boxes_cannot_hold_is_refused() {
-        // a slab from the floor (at z = 0) up, or floating at z
+        // a slab from the floor (at z = 0) up, or floating at z, where the floor holds the air at the
+        // speed of the stream
         let slab = |z: f64, h: f64| box_tris([0.0, 0.0, z], [1.0, 1.0, z + h]);
-        let mut faces = TunnelFaces::legacy(10.0);
-        faces.kinds[2][0] = Face::Wall;
+        let faces = TunnelFaces::legacy(10.0);
         let domain = fluidcraft_case::setup::Domain::part_lengths([2.0, 5.0, 1.5, 1.5, 0.0, 3.0]);
         let opts = |levels| {
             let refinement = RefineOpts { mode: if levels == 0 { RefineMode::Off } else { RefineMode::Fixed }, levels, wake: 1.0, ..Default::default() };
@@ -2418,12 +2469,99 @@ mod tests {
         }
     }
 
-    /// The simplified run's boxes stay further from the floor than the full run's: it runs
+    /// The sides of the tunnel lie where the domain has them on cells of every size, or up to half a cell off where the
+    /// cells do not fill the room: the ground and the side that is closest to the part never do. A part that goes from side
+    /// to side goes all the way.
+    #[test]
+    fn the_sides_of_the_tunnel_lie_where_the_domain_has_them() {
+        let (lo, size) = ([10.0, -4.0, 2.0], [1.3, 1.0, 0.7]);
+        for lengths in [[2.0, 5.0, 1.5, 1.5, 1.5, 1.5], [2.0, 5.0, 1.0, 2.0, 0.0, 3.0], [4.0, 3.0, 0.0, 0.0, 2.0, 1.0]] {
+            let domain = fluidcraft_case::setup::Domain::part_lengths(lengths);
+            let e = domain.metres(size);
+            for (side, ground) in [(Face::Velocity, Face::Velocity), (Face::Symmetry, Face::Wall), (Face::Wall, Face::Symmetry)] {
+                let mut faces = TunnelFaces::legacy(1.0);
+                faces.kinds[1..].copy_from_slice(&[[side; 2], [ground, side]]);
+                for cells in [4, 7, 16, 33] {
+                    let g = tunnel_lattice(lo, size, cells, Some(&domain), Some(&faces));
+                    assert_eq!(layout(size, cells, Some(&domain), Some(&faces)), (g.dims(), g.dx));
+                    for a in 0..3 {
+                        // a mirror acts half a cell outside the outermost cells' centres, any other side half a cell inside them
+                        let inside = faces.kinds[a].map(|f| if f == Face::Symmetry { -0.5 } else { 0.5 });
+                        let last = g.origin[a] + (g.dims()[a] - 1) as f64 * g.dx;
+                        let out = [(lo[a] - e[a][0] - g.origin[a]) / g.dx - inside[0], (last - lo[a] - size[a] - e[a][1]) / g.dx - inside[1]];
+                        let still = if (a, ground) != (2, Face::Velocity) && a == 2 || e[a][0] < e[a][1] { Some(0) } else { (e[a][1] < e[a][0]).then_some(1) };
+                        let said = format!("{lengths:?}, {side:?} on {ground:?}, {cells} cells, axis {a}: the sides are {out:?} cells further out");
+                        if e[a] == [0.0; 2] {
+                            assert!(out.iter().all(|o| (-0.5..1e-6).contains(o)), "{said}");
+                        } else {
+                            assert!((out[0] + out[1]).abs() < 0.5 + 1e-9, "{said}");
+                            assert!(still.map_or(out[0] - out[1], |s| out[s]).abs() < 1e-9, "{said}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The layer that damps waves has as much of its viscosity on larger cells, within a tenth, and reaches as deep.
+    #[test]
+    fn the_damping_layer_is_as_deep_and_as_strong_on_larger_cells() {
+        for cells in [16, 32, 100] {
+            let w = sponge_width(cells);
+            // physically, over the layers of cells inside the side's plane: what each has, and how thick it is
+            let all = |levels: usize| {
+                let larger = 1 << levels;
+                let dims = [w + 4; 3];
+                let faces = [[Face::Velocity, Face::Periodic], [Face::Periodic; 2], [Face::Periodic; 2]];
+                let layer = |i: usize| crate::solver::sponge_at(dims, &faces, [i, 5, 5], w, SPONGE_VISCOSITY, larger);
+                assert!(layer(damped_layers(cells, levels) - 1) > 0.0 && layer(damped_layers(cells, levels)) == 0.0, "{cells} cells, {levels} levels");
+                (1..dims[0]).map(|i| layer(i) * (larger * larger) as f64).sum::<f64>()
+            };
+            for levels in 1..=2 {
+                assert!((all(levels) / all(0) - 1.0).abs() < 0.1, "{cells} cells, {levels} levels: {} against {}", all(levels), all(0));
+            }
+        }
+    }
+
+    /// On ground that is a wall or slides along the finest box holds what stands on it, down to the ground itself, however
+    /// many levels there are: every level has the ground in the plane of the domain's z_min.
+    #[test]
+    fn a_part_on_the_ground_is_in_the_finest_box() {
+        let slab = || TriMesh::new(box_tris([0.0, 0.0, 3.0], [1.0, 1.0, 3.5]));
+        let domain = fluidcraft_case::setup::Domain::part_lengths([2.0, 5.0, 1.5, 1.5, 0.0, 3.0]);
+        for (ground, solid) in [(Face::Wall, 1), (Face::Symmetry, 0)] {
+            let mut faces = TunnelFaces::legacy(10.0);
+            faces.kinds[2][0] = ground;
+            let mut volume = vec![];
+            for levels in 0..3 {
+                let refinement = RefineOpts { mode: if levels == 0 { RefineMode::Off } else { RefineMode::Fixed }, levels, wake: 1.0, ..Default::default() };
+                let o = TunnelOpts { cells: 32, flow_throughs: 0.05, refinement, faces: Some(faces.clone()), domain: Some(domain.clone()), ..Default::default() };
+                let mut c = TunnelCase::new(slab(), &o, false).unwrap();
+                assert_eq!(c.levels(), levels + 1);
+                let force = c.advance(20).force;
+                assert!(force[0] > 0.0 && force.iter().all(|f| f.is_finite()), "{ground:?}, {levels} levels: {force:?}");
+                let r = c.sim.levels_cached();
+                for lv in &r.levels {
+                    let g = lv.solver.grid;
+                    assert!((g.origin[2] + (solid as f64 - 0.5) * g.dx - 3.0).abs() < 1e-9, "{ground:?}, {levels} levels: {:?} on cells of {}", g.origin, g.dx);
+                }
+                // all of the slab is in the finest box
+                let s = r.finest();
+                volume.push(s.flags.iter().filter(|f| **f == crate::solver::BODY).count());
+                let m = lattice_mesh(slab(), &o).unwrap();
+                assert_eq!(m.levels(), levels + 1);
+                assert_eq!(m.finer.last().map_or(m.grid.dims(), |f| f.grid.dims()), s.grid.dims());
+                assert_eq!(level_grids([1.0, 1.0, 0.5], &o).unwrap().iter().map(|g| g.n()).sum::<usize>(), r.cells().0);
+            }
+            assert_eq!(volume, [volume[0]; 3], "{ground:?}");
+        }
+    }
+
+    /// The simplified run's boxes stay further from an open floor than the full run's: it runs
     /// without them rather than refusing a case the full run can do.
     #[test]
     fn a_precursor_whose_boxes_miss_the_part_runs_without_them() {
-        let mut faces = TunnelFaces::legacy(10.0);
-        faces.kinds[2][0] = Face::Wall;
+        let faces = TunnelFaces::legacy(10.0);
         let domain = fluidcraft_case::setup::Domain::part_lengths([2.0, 5.0, 2.5, 2.5, 1.0, 3.0]);
         let refinement = RefineOpts { mode: RefineMode::Fixed, levels: 1, wake: 1.0, ..Default::default() };
         let init = InitOpts { mode: InitMode::Precursor, ..Default::default() };
@@ -2435,7 +2573,7 @@ mod tests {
 
     /// A wind profile over ground with roughness 0.5 m, wind 10 m/s at 10 m.
     fn town_wind() -> fluidcraft_case::wind::WindProfile {
-        fluidcraft_case::wind::WindProfile { reference_height: 10.0, roughness_length: 0.5, ground: None }
+        fluidcraft_case::wind::WindProfile { reference_height: 10.0, roughness_length: 0.5, ground: None, gusts: None }
     }
 
     /// The tunnel of a wind study: the wind's profile on the inlet, open sides and sky, a wall
@@ -2531,7 +2669,7 @@ mod tests {
         let size = [1.0; 3];
         let o = TunnelOpts { cells: 600, ..Default::default() };
         let left = Left { ram: 8_000_000_000, all: 12_000_000_000 };
-        let takes = |cells: usize| memory_of(cells_in(layout(size, cells, None).0), &o);
+        let takes = |cells: usize| memory_of(cells_in(layout(size, cells, None, None).0), &o);
         let (fit, words) = memory_problem(size, &o, left).unwrap();
         assert_eq!(fit, Fit::No);
         let most: usize = words.split("up to ").nth(1).and_then(|w| w.split(' ').next()).unwrap().parse().unwrap();
@@ -2554,7 +2692,8 @@ mod tests {
     /// walls as far away, also over the missing face but for some at its rim.
     #[test]
     fn a_box_without_a_face_has_the_walls_of_the_whole_box() {
-        let whole = box_tris([-0.5; 3], [0.5; 3]);
+        // (a cube with an even number of cells across has every wall halfway between them, where a missing face changes nothing)
+        let whole = box_tris([-0.5; 3], [0.42, 0.5, 0.45]);
         for cells in [8, 9] {
             let o = TunnelOpts { cells, speed: 10.0, ..Default::default() };
             // whether each cell is solid and, along every link of it, how far the wall is
@@ -2589,7 +2728,7 @@ mod tests {
         let mut d = fluidcraft_case::setup::Domain::part_lengths([1.0; 6]);
         d.unit = fluidcraft_case::setup::DomainUnit::Metres;
         (d.x_min, d.x_max, d.y_min, d.y_max, d.z_min, d.z_max) = (300.0, 40.0, 8.0, 8.0, 0.0, 92.0);
-        let wind = fluidcraft_case::wind::WindProfile { reference_height: 10.0, roughness_length: 1.0, ground: None };
+        let wind = fluidcraft_case::wind::WindProfile { reference_height: 10.0, roughness_length: 1.0, ground: None, gusts: None };
         let mut f = windy_faces();
         f.kinds[2][0] = Face::Symmetry;
         f.wind[0][0] = Some(wind);

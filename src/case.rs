@@ -2982,6 +2982,9 @@ impl Case {
             o.zones = r.zones.iter().cloned().collect();
             o.up = fluidcraft_case::vegetation::up(self.setup.physics.by_name(&r.physics).and_then(|c| c.gravity));
         }
+        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
+            o.moving = crate::moving::walls(self, &o);
+        }
         // the fluid is the material of the tunnel's physics; values set on the tunnel since the
         // setup was last made go to the material at the next sync, and a run before it has them
         if let Some(mut m) = self.tunnel_material() {

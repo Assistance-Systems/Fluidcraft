@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Moving walls through the command layer: a wind tunnel's −Z face as a moving ground, a wall
 //! that slides or turns (`boundary.motion`), what the checks say about a slip wall that moves,
-//! old cases without wall motion, the lattice solver's "not yet", and a slip wall's heat
-//! (a wall for heat, a symmetry plane a mirror).
+//! old cases without wall motion, the lattice solver, which has no wall that turns with a zone,
+//! and a slip wall's heat (a wall for heat, a symmetry plane a mirror).
 
 use fluidcraft_api::{execute, Session};
 use serde_json::{json, Value};
@@ -84,15 +84,24 @@ fn a_case_saved_before_wall_motion_opens_with_fixed_walls_and_a_rotating_wall_st
     assert!(matches!(m, fluidcraft_case::rotation::WallMotion::Rotating { .. }));
 }
 
+/// A new case runs on the lattice solver. It slides a ground and turns a wheel, but has no rotating zones.
 #[test]
-fn the_lattice_solver_says_not_yet_to_a_moving_wall() {
+fn the_lattice_solver_moves_walls_but_not_with_a_rotating_zone() {
     let mut s = ground_tunnel();
     let floor = "Tunnel sides \u{2212}Z";
     ok(&mut s, "boundary.set", json!({"region": "Tunnel", "name": floor, "kind": {"type": "wall", "slip": false}}));
-    ok(&mut s, "boundary.motion", json!({"region": "Tunnel", "name": floor, "motion": {"type": "slides", "velocity": [25.0, 0.0, 0.0]}}));
-    // (a new case runs on the lattice solver)
+    for motion in [json!({"type": "slides", "velocity": [25.0, 0.0, 0.0]}), json!({"type": "rotating", "rpm": 60.0, "origin": [0, 0, 0], "axis": [0, 0, 1]})] {
+        ok(&mut s, "boundary.motion", json!({"region": "Tunnel", "name": floor, "motion": motion}));
+        let check = ok(&mut s, "case.check", json!({}));
+        assert!(check["issues"].as_array().unwrap().iter().all(|i| i["rule"] != "lbm.boundary_unsupported"), "{check}");
+        assert_eq!(s.case.tunnel_opts().moving.iter().map(|w| w.surface.as_str()).collect::<Vec<_>>(), ["domain/z-"]);
+    }
+
+    let shape = json!({"type": "cylinder", "centre": [0, 0, 0], "axis": [0, 0, 1], "radius": 0.2, "length": 0.2});
+    ok(&mut s, "zone.add", json!({"region": "Tunnel", "zone": {"name": "Rotor", "shape": shape, "model": {"type": "rotating", "rpm": 60.0}}}));
+    ok(&mut s, "boundary.motion", json!({"region": "Tunnel", "name": floor, "motion": {"type": "with_zone", "zone": "Rotor"}}));
     let check = ok(&mut s, "case.check", json!({}));
-    let issue = check["issues"].as_array().unwrap().iter().find(|i| i["rule"] == "lbm.boundary_unsupported" && i["message"].as_str().unwrap().contains("moving walls")).unwrap_or_else(|| panic!("{check}")).clone();
+    let issue = check["issues"].as_array().unwrap().iter().find(|i| i["rule"] == "lbm.boundary_unsupported" && i["message"].as_str().unwrap().contains("no rotating zones")).unwrap_or_else(|| panic!("{check}")).clone();
     assert_eq!(check["can_run"], false, "{check}");
     assert!(issue["message"].as_str().unwrap().contains(floor), "{issue}");
     // the fix goes to the finite-volume solver, which has them
@@ -113,4 +122,37 @@ fn a_symmetry_plane_ignores_a_heat_condition_and_a_slip_wall_keeps_it() {
     let fix = i.fix.unwrap();
     ok(&mut s, &fix.command, fix.params);
     assert!(s.case.setup.issues().iter().all(|i| i.rule != "boundary.thermal_symmetry"));
+}
+
+/// Between a ball and a ground the wind is some tenth faster than what came in. In the lowest cells of a lattice run a ground
+/// that goes along with the wind slows it from there towards its own speed, and no further. One that stands still takes most
+/// of it.
+#[test]
+fn a_ground_that_goes_along_takes_nothing_from_the_wind() {
+    let floor = "Tunnel sides \u{2212}Z";
+    let [goes_along, slips, stands] = ["goes along", "slips", "stands"].map(|ground| {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-ground-that-{ground}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stl = dir.join("ball.stl");
+        fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+        let mut s = Session::default();
+        ok(&mut s, "geometry.import", json!({"path": stl, "unit": "m"}));
+        ok(&mut s, "case.set", json!({"cells": 8, "device": "cpu", "speed": 5.0, "flow_throughs": 1.0, "out": dir.join("out")}));
+        // (cells of 0.125 m, and a floor 1 m under the ball)
+        ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 2.0, "x_max": 4.0, "y_min": 1.5, "y_max": 1.5, "z_min": 1.0, "z_max": 1.5}}));
+        ok(&mut s, "boundary.split", json!({"region": "Tunnel", "name": "Tunnel sides"}));
+        ok(&mut s, "boundary.set", json!({"region": "Tunnel", "name": floor, "kind": {"type": "wall", "slip": ground == "slips"}}));
+        if ground == "goes along" {
+            ok(&mut s, "boundary.motion", json!({"region": "Tunnel", "name": floor, "motion": {"type": "slides", "velocity": [5.0, 0.0, 0.0]}}));
+        }
+        ok(&mut s, "report.add", json!({"report": {"name": "Low", "type": "probe", "at": [1.5, 0.0, -1.4375], "quantity": "velocity_x"}}));
+        ok(&mut s, "run.start", json!({}));
+        let st = ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+        assert_eq!(st["state"], "finished", "{st}");
+        let low = ok(&mut s, "report.get", json!({}))["reports"]["Low"]["latest"].as_f64().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        low / 5.0
+    });
+    println!("{goes_along} of the wind that came in, {slips} without friction, {stands} over a ground that stands still");
+    assert!((1.0..slips).contains(&goes_along) && (1.05..1.15).contains(&slips) && stands < 0.5, "{goes_along}, {slips}, {stands}");
 }

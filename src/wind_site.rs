@@ -13,8 +13,10 @@
 //! * The ground has the roughness of the wind that comes in, so that the wind over open land stays as it is.
 
 use crate::case::{Case, Edit, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
+use crate::geometry::V3;
 use crate::preflight::Level;
-use crate::solver::Collision;
+use crate::solver::{Collision, Face};
+use crate::tunnel::{level_cells, level_grids, RefineMode, RefineOpts, TunnelFaces, TunnelOpts};
 use crate::turntable::Turntable;
 use fluidcraft_case::roughness::WallRoughness;
 use fluidcraft_case::setup::{turned_by, BoundaryType, Domain, DomainUnit, FluidSide, Initial, MeshLength, MeshZone, SetupEdit, ZoneShape};
@@ -30,6 +32,11 @@ const CELL: f64 = 0.6;
 const IN_A_LAYER: f64 = 250_000.0;
 /// The cells the air far from everything may have, at any fidelity.
 const FAR: f64 = 300_000.0;
+/// The boxes of finer cells inside each other that a lattice has round the buildings, at most. With one more the wind
+/// would come to them over cells as high as a house.
+const BOXES: usize = 2;
+/// The innermost of them reaches half as far from the buildings as the tallest is high, and so far at least, m.
+const CLOSE: f64 = 10.0;
 /// Buildings are at least this high, m. Anything lower is a model, or was read in another unit.
 const LOWEST: f64 = 2.0;
 /// The bottom of the domain, as a boundary names it.
@@ -71,8 +78,10 @@ pub struct Site {
     pub far_cell: f64,
     /// The finer cells: [`ZONES`].
     pub zones: Vec<MeshZone>,
-    /// The cell of a lattice, the same everywhere, m.
+    /// The cells of a lattice where people walk, m: round the buildings, in the innermost of so many boxes. Those round
+    /// each box are twice as large as the ones in it.
     pub lattice_cell: f64,
+    pub lattice_boxes: usize,
     /// The roughness length of the land, m.
     pub roughness_length: f64,
 }
@@ -83,12 +92,78 @@ fn two_digits(v: f64) -> f64 {
     (v * k).round() / k
 }
 
+/// The room of a tunnel with so much of it in front of the buildings, behind them, and to each side and above, m. The
+/// ground is at their feet.
+fn room(upstream: f64, downstream: f64, sides: f64) -> Domain {
+    Domain {
+        x_min: upstream,
+        x_max: downstream,
+        y_min: sides,
+        y_max: sides,
+        z_min: 0.0,
+        z_max: sides,
+        unit: DomainUnit::Metres,
+        automatic: false,
+        fluid: FluidSide::Around,
+    }
+}
+
 /// The first of 1, 2, 4, 8, … that is at least `v`.
 fn doublings(v: f64) -> f64 {
     2f64.powi(v.max(1.0).log2().ceil() as i32)
 }
 
+/// What the cells of a lattice are counted across: buildings of `size` seen from where the wind comes.
+fn breadth(size: V3) -> f64 {
+    size[1].max(size[2])
+}
+
+/// The refinement of a lattice that has `boxes` of finer cells round buildings of `size`, and no further behind them: the
+/// wake goes another way for each direction of the wind.
+fn refinement(size: V3, boxes: usize) -> RefineOpts {
+    let mode = if boxes == 0 { RefineMode::Off } else { RefineMode::Fixed };
+    RefineOpts { mode, levels: boxes.max(1), margin: (0.5 * size[2]).max(CLOSE) / breadth(size), wake: 0.0, ..Default::default() }
+}
+
+/// The cells of `cell` m across buildings of `size`, as many as `boxes` of finer cells inside each other can halve.
+fn across(size: V3, cell: f64, boxes: usize) -> usize {
+    let whole = 1 << boxes;
+    ((breadth(size) / (cell * whole as f64)).round() as usize).max(1) * whole
+}
+
+/// The cells of a lattice round buildings that take up `sizes`, one for each way the wind comes from: how large they are
+/// where people walk, no smaller than `wanted` and no more of them in all than `most`, and in how many boxes. Of those
+/// with the same cells the one with the least work.
+fn lattice(sizes: &[V3], room: Domain, wanted: f64, most: f64) -> (f64, usize) {
+    let mut faces = TunnelFaces::legacy(1.0);
+    faces.kinds = [[Face::Velocity, Face::Pressure], [Face::Symmetry; 2], [Face::Symmetry; 2]];
+    let mut o = TunnelOpts { domain: Some(room), faces: Some(faces), ..Default::default() };
+    // the cells of all levels, and their steps in the time of one in the innermost box: the most of any direction
+    let mut takes = |boxes: usize, cell: f64| {
+        sizes.iter().fold([0.0f64; 2], |[cells, work], size| {
+            (o.cells, o.refinement) = (across(*size, cell, boxes), refinement(*size, boxes));
+            let (n, steps) = level_grids(*size, &o).map_or((f64::INFINITY, f64::INFINITY), |g| {
+                let (n, steps) = level_cells(&g);
+                (n as f64, steps as f64 / (1 << (g.len() - 1)) as f64)
+            });
+            [cells.max(n), work.max(steps)]
+        })
+    };
+    let smallest = |boxes: usize| {
+        let larger = (1..200).map(|k| two_digits(wanted * 1.05f64.powi(k)));
+        let (cell, [_, work]) = std::iter::once(wanted).chain(larger).map(|cell| (cell, takes(boxes, cell))).find(|(_, [cells, _])| *cells <= most)?;
+        Some((cell, work, boxes))
+    };
+    let best = (0..=BOXES).filter_map(smallest).min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    best.map_or((wanted, 0), |(cell, _, boxes)| (cell, boxes))
+}
+
 impl Site {
+    /// The room between the buildings and the sides of the tunnel.
+    fn room(&self) -> Domain {
+        room(self.upstream, self.downstream, self.sides)
+    }
+
     /// The room and the cells for the buildings of `case`.
     fn of(case: &Case, wish: &Wish) -> Result<Site, String> {
         let level = wish.level.or_else(|| crate::preflight::steady_level(case)).or_else(|| crate::preflight::level_of(case)).unwrap_or(Level::Standard);
@@ -101,25 +176,21 @@ impl Site {
             return Err(format!("the tallest part is {} m high, which is no building: the study is of the wind round people, at full size. Check the unit the parts were read in", two_digits(tall.max(1e-9))));
         }
 
-        // how wide the buildings are, and how much of the wind's way they fill, seen from each direction
-        let seen: Vec<(f64, f64)> = (0..12)
-            .map(|i| {
-                let turn = 15.0 * f64::from(i);
-                let (a, b) = table.bounds(turn);
-                (b[1] - a[1], crate::reference::projected_area(&tris, turned_by([1.0, 0.0, 0.0], -turn)))
-            })
-            .collect();
-        let widest = seen.iter().map(|s| s.0).fold(0.0, f64::max);
-        let fills = |room: f64| seen.iter().map(|(wide, area)| area / ((wide + 2.0 * room) * (tall + room))).fold(0.0, f64::max);
+        // how large the buildings are, and how much of the wind's way they fill, seen from each direction
+        let turns = || (0..12).map(|i| 15.0 * f64::from(i));
+        let sizes: Vec<V3> = turns().map(|turn| table.bounds(turn)).map(|(a, b)| std::array::from_fn(|k| b[k] - a[k])).collect();
+        let areas: Vec<f64> = turns().map(|turn| crate::reference::projected_area(&tris, turned_by([1.0, 0.0, 0.0], -turn))).collect();
+        let widest = sizes.iter().map(|s| s[1]).fold(0.0, f64::max);
+        let fills = |room: f64| sizes.iter().zip(&areas).map(|(s, area)| area / ((s[1] + 2.0 * room) * (tall + room))).fold(0.0, f64::max);
         let (upstream, downstream) = ((5.0 * tall).ceil(), (15.0 * tall).ceil());
-        let mut room = upstream;
-        while fills(room) > BLOCKAGE && room < 20.0 * tall {
-            room = (1.05 * room).ceil();
+        let mut sides = upstream;
+        while fills(sides) > BLOCKAGE && sides < 20.0 * tall {
+            sides = (1.05 * sides).ceil();
         }
-        let volume = (upstream + downstream + widest) * (widest + 2.0 * room) * (tall + room);
+        let volume = (upstream + downstream + widest) * (widest + 2.0 * sides) * (tall + sides);
 
         // the ground the map is of when nothing else is said reaches as far from the buildings as the tallest is high
-        let (finer, lattice) = match level {
+        let (finer, held) = match level {
             Level::Draft => (2.0, 6e6),
             Level::Standard => (1.0, 20e6),
             Level::Final => (0.5, 45e6),
@@ -137,6 +208,8 @@ impl Site {
         let coarser = |least: f64, wanted: f64| cell * least.max(doublings(wanted / cell));
         let land_cell = coarser(4.0, finer * out * (std::f64::consts::PI / IN_A_LAYER).sqrt());
         let far_cell = coarser(8.0, (volume / FAR).cbrt());
+        // a lattice has the cells a graphics card has room for, or those that were asked for
+        let (lattice_cell, lattice_boxes) = lattice(&sizes, room(upstream, downstream, sides), cell, if wish.cell.is_some() { f64::INFINITY } else { held });
 
         let highest = WindStandard::ALL.iter().map(|s| s.height()).fold(0.0, f64::max);
         let round = |out: f64, up: f64| ZoneShape::Box { min: [lo[0] - out, lo[1] - out, lo[2] - cell], max: [hi[0] + out, hi[1] + out, lo[2] + up] };
@@ -151,15 +224,16 @@ impl Site {
             tall,
             upstream,
             downstream,
-            sides: room,
-            above: room,
-            blockage: fills(room),
+            sides,
+            above: sides,
+            blockage: fills(sides),
             cell,
             wall_cell: 2.0 * cell,
             land_cell,
             far_cell,
             zones: ZONES.iter().zip(shapes).map(|(name, (shape, size))| MeshZone { name: name.to_string(), shape, size }).collect(),
-            lattice_cell: two_digits((volume / lattice).cbrt()),
+            lattice_cell,
+            lattice_boxes,
             roughness_length,
         })
     }
@@ -174,20 +248,11 @@ pub fn prepare(case: &mut Case, wish: &Wish) -> Result<Site, String> {
     ground(&mut c, &site)?;
     let region = c.setup.regions.get(0).ok_or("the case has no region")?;
     let (name, inlet) = (region.name.clone(), region.main_inlet().ok_or("the case has no velocity inlet the wind comes in through")?);
-    let wind = WindProfile { roughness_length: site.roughness_length, ground: None, ..inlet.wind.unwrap_or(WindProfile { reference_height: 10.0, ..WindProfile::default() }) };
+    let mut wind = WindProfile { roughness_length: site.roughness_length, ground: None, ..inlet.wind.unwrap_or(WindProfile { reference_height: 10.0, ..WindProfile::default() }) };
+    // the lattice follows the gusts, and the finite volumes have them in their turbulence model
+    wind.gusts = wish.lattice.then(|| wind.gusts.unwrap_or_default());
     let inlet = inlet.name.clone();
-    let room = Domain {
-        x_min: site.upstream,
-        x_max: site.downstream,
-        y_min: site.sides,
-        y_max: site.sides,
-        z_min: 0.0,
-        z_max: site.above,
-        unit: DomainUnit::Metres,
-        automatic: false,
-        fluid: FluidSide::Around,
-    };
-    c.setup.apply(SetupEdit::SetRegion { name: name.clone(), physics: None, domain: Some(room) })?;
+    c.setup.apply(SetupEdit::SetRegion { name: name.clone(), physics: None, domain: Some(site.room()) })?;
     c.setup.apply(SetupEdit::SetBoundaryWind { region: name.clone(), name: inlet, wind: Some(wind) })?;
     if !wish.lattice {
         // from the inlet's wind: one that starts the same at every height takes long to slow down near the ground
@@ -222,7 +287,7 @@ pub(crate) fn resize(case: &mut Case, level: Level) -> Option<String> {
     let site = Site::of(case, &Wish { roughness_length: None, level: Some(level), cell: None, lattice }).ok()?;
     cells(case, &site).ok()?;
     Some(match lattice {
-        true => format!("cells of {} m", site.lattice_cell),
+        true => format!("cells of {} m where people walk", site.lattice_cell),
         false => format!("cells of {} m where people walk", site.cell),
     })
 }
@@ -269,10 +334,11 @@ fn cells(c: &mut Case, site: &Site) -> Result<(), String> {
     let mesh = c.meshes.get_mut(i).ok_or("the case has no mesh")?;
     match &mut mesh.kind {
         MeshKind::Lattice { cells } => {
-            let n = (((hi[1] - lo[1]).max(hi[2] - lo[2]) / site.lattice_cell).round() as usize).max(1);
+            let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+            let n = across(size, site.lattice_cell, site.lattice_boxes);
             // (never a number that a fidelity gives across a part: it tells these cells from those, see `sized`)
-            *cells = n + usize::from(Level::of(n, None).is_some());
-            c.tunnel.cells = *cells;
+            *cells = if Level::of(n, None).is_some() { n + (1 << site.lattice_boxes) } else { n };
+            (c.tunnel.cells, c.tunnel.refinement) = (*cells, refinement(size, site.lattice_boxes));
         }
         MeshKind::Polyhedral { source: PolySource::Automated { base_size, prism_layers, zones, controls } } => {
             *base_size = site.far_cell;
@@ -426,17 +492,29 @@ mod tests {
         assert!(matches!(c.solver.method, SolverMethod::Lbm { .. }));
         assert_eq!(site.roughness_length, 0.03);
         let p = WindPlan::new(&c, c.wind_comfort.as_ref().unwrap()).unwrap();
-        assert_eq!(p.wind.roughness_length, 0.03);
+        // the lattice follows the gusts of the wind, and each direction has its own copy of them
+        assert_eq!((p.wind.roughness_length, p.wind.gusts), (0.03, Some(Default::default())));
         for from in [0.0, 60.0] {
             let t = p.case(from);
             let wrong: Vec<String> = t.check().into_iter().filter(|i| i.error).map(|i| i.message).collect();
             assert!(wrong.is_empty(), "{wrong:?}");
             let (lo, hi) = p.bounds(from);
             let size = [0, 1, 2].map(|a| hi[a] - lo[a]);
-            let (n, dx) = crate::tunnel::layout(size, t.tunnel_opts().cells, t.tunnel_opts().domain.as_ref());
-            let cells = n.iter().product::<usize>();
-            assert!((dx / site.lattice_cell - 1.0).abs() < 0.03 && (12_000_000..24_000_000).contains(&cells), "{cells} of {dx} m");
+            let grids = level_grids(size, &t.tunnel_opts()).unwrap();
+            let (cells, finest) = (level_cells(&grids).0, grids.last().unwrap());
+            println!("{from}: {} M cells, {:?}", cells as f64 / 1e6, grids.iter().map(|g| (g.dims(), g.dx)).collect::<Vec<_>>());
+            // two boxes of finer cells inside each other, both on the ground
+            assert!(site.lattice_boxes == 2 && grids.len() == 3 && grids.iter().all(|g| (g.origin[2] - 0.5 * g.dx).abs() < 1e-9), "{grids:?}");
+            assert!((finest.dx / site.lattice_cell - 1.0).abs() < 0.03 && (10_000_000..21_000_000).contains(&cells), "{cells} of {} m", finest.dx);
+            // the inner one has the buildings with room round them, whichever way they are turned, and people walk among its
+            // cells: the height they are judged at is in the third
+            let last: V3 = std::array::from_fn(|k| finest.origin[k] + (finest.dims()[k] - 1) as f64 * finest.dx - size[k]);
+            assert!([-finest.origin[0], -finest.origin[1], last[0], last[1], last[2]].iter().all(|r| (20.0..26.0).contains(r)), "{:?} {last:?}", finest.origin);
+            assert!(site.lattice_cell <= 0.5 * 1.75);
         }
+        // cells of your own are what the innermost box has, however many that takes
+        let own = prepare(&mut c.clone(), &Wish { lattice: true, cell: Some(0.55), ..STANDARD }).unwrap();
+        assert_eq!((own.lattice_cell, own.lattice_boxes), (0.55, 2));
         // the fidelity it has, and another
         use crate::preflight::{level_of, set_level};
         assert_eq!(level_of(&c), Some(Level::Standard));
@@ -444,6 +522,15 @@ mod tests {
         set_level(&mut c, Level::Draft).unwrap();
         assert_eq!(level_of(&c), Some(Level::Draft));
         assert!(c.tunnel.cells < was && c.tunnel.cells > 32, "{} {was}", c.tunnel.cells);
+        // gusts that were set stay with the lattice, and go when the finite volumes take over
+        let wind = |c: &Case| c.setup.regions.get(0).unwrap().main_inlet().unwrap().wind.unwrap();
+        let (region, name) = (c.setup.regions.get(0).unwrap().name.clone(), c.setup.regions.get(0).unwrap().main_inlet().unwrap().name.clone());
+        let long = fluidcraft_case::gusts::Gusts { length: Some(40.0), ..Default::default() };
+        c.setup.apply(SetupEdit::SetBoundaryWind { region, name, wind: Some(WindProfile { gusts: Some(long), ..wind(&c) }) }).unwrap();
+        prepare(&mut c, &Wish { lattice: true, ..STANDARD }).unwrap();
+        assert_eq!(wind(&c).gusts, Some(long));
+        prepare(&mut c, &STANDARD).unwrap();
+        assert_eq!(wind(&c).gusts, None);
     }
 
     #[test]

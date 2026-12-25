@@ -4,7 +4,7 @@
 //! is laminar and steady, in a channel with sides that no air passes, on cells of the same size.
 //!
 //! The cells are coarse, so each solver is some per cent off. With cells half as large the two come together:
-//! the fan's flow from 2.6 % apart to 0.2 %, the wind furthest behind the crown from 5.7 % of the stream to 2.0 %
+//! the fan's flow from 2.7 % apart to 0.1 %, the wind furthest behind the crown from 5.7 % of the stream to 2.3 %
 //! (validation/lbm-zones-disks).
 
 use fluidcraft::geometry::TriMesh;
@@ -39,15 +39,13 @@ type Flow = (Vec<(String, f64)>, [f64; 3]);
 fn lattice(zone: &PhysicsZone) -> Flow {
     let mesh = TriMesh::new(fluidcraft::stl::icosphere([0.27, 0.085, 0.085], 0.02, 2));
     let (lo, hi) = mesh.aabb();
-    // (the outermost cells of the lattice are the inlet, the outlet and the mirrors)
-    let side = HALF + 0.5 * DX;
     let domain = Domain {
         x_min: lo[0] - ENDS[0],
         x_max: ENDS[1] - hi[0],
-        y_min: lo[1] + side,
-        y_max: side - hi[1],
-        z_min: lo[2] + side,
-        z_max: side - hi[2],
+        y_min: lo[1] + HALF,
+        y_max: HALF - hi[1],
+        z_min: lo[2] + HALF,
+        z_max: HALF - hi[2],
         unit: DomainUnit::Metres,
         automatic: false,
         fluid: FluidSide::Around,
@@ -55,7 +53,8 @@ fn lattice(zone: &PhysicsZone) -> Flow {
     let faces = TunnelFaces { kinds: [[Face::Velocity, Face::Pressure], [Face::Symmetry; 2], [Face::Symmetry; 2]], ..TunnelFaces::legacy(U) };
     let o = TunnelOpts { speed: U, rho: RHO, nu: NU, cells: 4, domain: Some(domain), faces: Some(faces), zones: vec![zone.clone()], flow_throughs: 2.0, ..Default::default() };
     let mut c = TunnelCase::new(mesh, &o, false).unwrap();
-    assert!(c.dims == [49, 25, 25] && !c.les, "{:?}, eddy viscosity {}", c.dims, c.les);
+    // (its inlet and its outlet act between the outermost cells and the next)
+    assert!(c.dims == [50, 23, 23] && !c.les, "{:?}, eddy viscosity {}", c.dims, c.les);
     while !c.done() {
         c.advance(250);
     }

@@ -249,7 +249,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.rotation_solver",
         category: Category::Physics,
         title: "Rotating parts on a solver that does not turn them",
-        why: "Only FluidCraft's pressure-based finite-volume solver turns rotating zones and walls, in single-phase runs. The lattice Boltzmann method and the density-based solver leave them at rest, so a rotor there stands still and drives no flow. The free-surface solver leaves turning walls at rest and refuses rotating zones; a propeller under the free surface can be a propeller disk instead.",
+        why: "Only FluidCraft's pressure-based finite-volume solver has rotating zones, in single-phase runs and with a free surface. The lattice Boltzmann method turns a wall about an axis of its own, such as a wheel, and the density-based solver slides walls and turns none. A rotor in a zone stands still in both and drives no flow.",
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
@@ -389,8 +389,15 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.roughness_solver",
         category: Category::Physics,
         title: "Rough walls on a solver that has none",
-        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile.",
+        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
         source: "FluidCraft (set-up check)",
+    },
+    RuleInfo {
+        id: "bp.physics.gusts_solver",
+        category: Category::Physics,
+        title: "Gusts on a solver that models them",
+        why: "A wind over land is turbulent. The lattice Boltzmann solver follows the gusts one by one as they are carried through the domain, so it needs them at the inlet. The finite-volume solver has all of them in its turbulence model: the wind profile gives it the turbulent energy and the dissipation of the land upstream, and gusts at the inlet would count them twice.",
+        source: "Richards & Hoxey (1993), Appropriate boundary conditions for computational wind engineering models using the k-ε turbulence model, J. Wind Eng. Ind. Aerodyn. 46–47, 145–153; FluidCraft (set-up check)",
     },
     RuleInfo {
         id: "bp.physics.roughness_low_y_plus",
@@ -1095,9 +1102,9 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.wind_comfort.lattice",
         category: Category::Physics,
-        title: "Wind comfort on a lattice",
-        why: "The lattice Boltzmann solver has no law of the wall for rough ground: the wind slides along it and keeps its speed. In the open the wind near the ground is then too strong, so a study on the lattice tells windy corners from calm ones quickly, but its classes are too strict. The finite-volume solver holds the wind over rough land.",
-        source: "FluidCraft (src/tunnel.rs: rough ground under a wind is a mirror plane on the lattice)",
+        title: "Wind comfort in a wind without gusts",
+        why: "Over land the ground slows the wind down, and gusts bring faster air to the ground just as quickly: the two keep each other in balance, and the gusts fill the wake behind a building. The finite volumes have the gusts in their turbulence model. The lattice Boltzmann solver follows them one by one, so they have to come in with the wind. Without them the ground takes no friction off the wind on the lattice, since the wind would only get weaker on its way to the buildings: near the ground it blows too hard in the open, and the calm behind a building reaches too far.",
+        source: "Tominaga et al. (2008), AIJ guidelines for practical applications of CFD to pedestrian wind environment around buildings, J. Wind Eng. Ind. Aerodyn. 96, 1749–1761 (large eddy simulation, turbulence at the inflow); FluidCraft (src/gusts.rs)",
     },
     RuleInfo {
         id: "bp.phase_change.time_step",

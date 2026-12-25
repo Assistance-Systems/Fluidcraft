@@ -195,10 +195,10 @@ fn a_wind_that_lowers_the_lattice_speed_shortens_the_time_step() {
     assert!(after < 0.95 * before, "{before} {after}");
 }
 
-/// The refinement's finest box does not reach the ground the buildings stand on: preflight says
-/// so and the run does not start. Before, it ran with no drag and the wind as if there were none.
+/// The boxes of finer cells go down to the ground that the buildings stand on, so the run can start with them. Before, it was
+/// refused, and once it ran with no drag and the wind as if there were no buildings.
 #[test]
-fn refinement_of_buildings_on_the_ground_is_refused() {
+fn refinement_of_buildings_goes_down_to_the_ground() {
     let dir = tmp("refine");
     let mut s = Session::default();
     s.case.tunnel.out = dir.join("out");
@@ -210,9 +210,13 @@ fn refinement_of_buildings_on_the_ground_is_refused() {
     for levels in [1, 2] {
         ok(&mut s, "case.set", json!({"speed": 10.0, "cells": 96, "refinement": {"mode": "fixed", "levels": levels}}));
         let r = ok(&mut s, "run.preflight", json!({}));
-        assert_eq!(r["can_run"], false, "{r}");
-        let why = |i: &Value| i["message"].as_str().is_some_and(|m| m.contains("refinement cannot hold the part") && m.contains("below"));
-        assert!(r["issues"].as_array().is_some_and(|l| l.iter().any(why)), "{r}");
+        assert_eq!(r["can_run"], true, "{r}");
+        let refused = |i: &Value| i["message"].as_str().is_some_and(|m| m.contains("refinement cannot hold the part"));
+        assert!(!r["issues"].as_array().unwrap().iter().any(refused), "{r}");
+        // (one box takes 96 cells across the buildings to a fifth of the cells of a whole tunnel with them, two to less)
+        let cells = r["estimate"]["cells"].as_f64().unwrap();
+        println!("{levels} levels: {cells} cells");
+        assert!(cells < 12e6, "{r}");
     }
     // fewer cells too: 96 across a grid without levels are 49 million in all, which take 11 GB
     ok(&mut s, "case.set", json!({"cells": 40, "refinement": {"mode": "off"}}));

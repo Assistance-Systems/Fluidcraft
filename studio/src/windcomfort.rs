@@ -10,7 +10,7 @@ use crate::preflight::{error_text, ok_text};
 use eframe::egui::{self, Color32, Pos2, Stroke, TextureHandle, TextureOptions};
 use fluidcraft::case::Case;
 use fluidcraft::preflight::{level_of, Level};
-use fluidcraft_api::wind_comfort::{outlook, shares, time_left, Known, Outlook, Shares, StudySolver};
+use fluidcraft_api::wind_comfort::{all, outlook, shares, time_left, without_gusts, Known, Outlook, Shares, StudySolver};
 use fluidcraft_api::Session;
 use fluidcraft_case::wind::Land;
 use fluidcraft_case::wind_comfort::{PointWind, WindComfort, WindStandard};
@@ -32,6 +32,8 @@ struct Study {
 struct Ground {
     settings: WindComfort,
     points: Vec<Option<PointWind>>,
+    /// The bearing most of the hard wind comes from at each of them.
+    from: Vec<Option<f64>>,
     shares: Shares,
     buildings: Vec<Vec<[f64; 2]>>,
     open_land: Option<PointWind>,
@@ -41,7 +43,10 @@ impl Study {
     fn of(known: Known, settings: WindComfort) -> Study {
         let ground = known.judged(&settings).and_then(|points| {
             let buildings = known.plan.buildings(known.plan.level(&settings)?);
-            Ok(Ground { shares: shares(settings.standard, &points), open_land: known.plan.open_land(&settings), buildings, points, settings })
+            let found = known.winds(&settings)?;
+            let winds = all(&found);
+            let from = (0..points.len()).map(|i| known.plan.mostly_from(&settings, &winds, i)).collect();
+            Ok(Ground { shares: shares(settings.standard, &points), open_land: known.plan.open_land(&settings), buildings, from, points, settings })
         });
         Study { outlook: outlook(&known), known, ground }
     }
@@ -91,7 +96,7 @@ const DIRECTIONS: [usize; 5] = [8, 12, 16, 24, 36];
 fn solver_name(x: StudySolver) -> &'static str {
     match x {
         StudySolver::FiniteVolume => "Finite volume, steady",
-        StudySolver::Lattice => "Lattice Boltzmann, a quick estimate",
+        StudySolver::Lattice => "Lattice Boltzmann, with gusts",
     }
 }
 
@@ -201,7 +206,7 @@ impl WindComfortWindow {
             });
             ui.end_row();
 
-            ui.label("Solver").on_hover_text("Finite volume holds the wind over rough land and gives the numbers to use. In the lattice the ground takes no speed off the wind.");
+            ui.label("Solver").on_hover_text("Finite volume has the gusts of the wind in a turbulence model and finds the mean wind. The lattice follows the gusts in time, which takes a graphics card.");
             egui::ComboBox::from_id_salt("wind_comfort_solver").selected_text(solver_name(t.solver)).width(230.0).show_ui(ui, |ui| {
                 for x in [StudySolver::FiniteVolume, StudySolver::Lattice] {
                     ui.selectable_value(&mut t.solver, x, solver_name(x));
@@ -258,6 +263,14 @@ impl WindComfortWindow {
             });
             if standard != w.standard {
                 run(asked, "wind_comfort.set", json!({"standard": standard}));
+            }
+            ui.end_row();
+
+            ui.label("Gusts").on_hover_text("Between buildings the wind can be gusty where its mean is low. With gusts, a place has the wind (mean + 3.5 standard deviations)/1.85 where that is more than the mean, as the City of London's guidelines ask for. NEN 8100 goes by the mean.");
+            let mut gusts = w.counts_gusts();
+            if ui.checkbox(&mut gusts, "count beside the mean wind").changed() {
+                let own = (gusts != w.standard.counts_gusts()).then_some(gusts);
+                run(asked, "wind_comfort.set", json!({"gusts": own}));
             }
             ui.end_row();
 
@@ -330,6 +343,9 @@ impl WindComfortWindow {
                 match k.outlook.iter().find_map(|d| d.errors.first()) {
                     Some(e) => drop(ui.colored_label(error_text(ui), e)),
                     None => ready = true,
+                }
+                if let Some(note) = without_gusts(&s.case) {
+                    ui.colored_label(crate::preflight::warning_text(ui), note);
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(takes(&k.outlook));
@@ -527,9 +543,8 @@ fn map(ui: &mut egui::Ui, k: &Known, g: &Ground, picture: &TextureHandle) {
         ui.weak(format!("x {x:.1} m, y {y:.1} m"));
         match &g.points[i] {
             Some(p) => {
-                let from = k.shares().ok().and_then(|winds| k.plan.mostly_from(&g.settings, &winds, i));
                 say(ui, g.settings.standard, p);
-                if let Some(b) = from {
+                if let Some(b) = g.from[i] {
                     ui.label(format!("Hard wind mostly from {}", bearing(Lang::En, b)));
                 }
             }
@@ -583,7 +598,7 @@ fn key(ui: &mut egui::Ui, g: &Ground) {
     if let Some(p) = &g.open_land {
         ui.weak(format!("Without the buildings: class {}, {:.1} m/s in the mean", s.classes()[p.class].name, p.mean));
     }
-    ui.weak("The mean wind of an hour: gusts are not in it.");
+    ui.weak(if g.settings.counts_gusts() { "The mean wind of an hour, or its gusts divided by 1.85 where that is more" } else { "The mean wind of an hour: gusts are not in it" });
 }
 
 #[cfg(test)]
@@ -673,14 +688,17 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         let mut k = find(&s).known;
         let (plan, west) = (k.plan.clone(), |i: usize| k.plan.map.point(i)[0] < 0.0);
-        let over = |inside: &Vec<bool>| inside.iter().enumerate().map(|(i, house)| (!house).then(|| if west(i) { 0.1 } else { 1.6 })).collect();
-        let share: Vec<Vec<Option<f32>>> = plan.inside.iter().map(over).collect();
+        let over = |in_the_west: f32, in_the_east: f32| -> Vec<Vec<Option<f32>>> {
+            let level = |inside: &Vec<bool>| inside.iter().enumerate().map(|(i, house)| (!house).then(|| if west(i) { in_the_west } else { in_the_east })).collect();
+            plan.inside.iter().map(level).collect()
+        };
+        let (share, swings) = (over(0.1, 1.6), over(1.0, 0.1));
         for (m, from) in k.measured.iter_mut().zip(&plan.bearings) {
             let (key, version, ended) = Default::default();
-            *m = Some(Arc::new(Measured { from: *from, key, version, ended, drift: None, samples: 1, seconds: 60.0, heights: plan.heights.clone(), share: share.clone() }));
+            *m = Some(Arc::new(Measured { from: *from, key, version, ended, drift: None, samples: 1, seconds: 60.0, heights: plan.heights.clone(), share: share.clone(), swings: Some(swings.clone()) }));
         }
         let settings = s.case.wind_comfort.clone().unwrap();
-        w.found = Some(((s.case.clone(), out, 0), Ok(Study::of(k, settings))));
+        w.found = Some(((s.case.clone(), out.clone(), 0), Ok(Study::of(k, settings))));
         let t = says(&mut w, &s);
         assert!(t.contains("All 12 directions have been run") && t.contains("Write report…") && t.contains("NEN 8100") && !t.contains("no danger anywhere"), "{t}");
         assert_eq!(click(&mut w, &s, "Run the directions"), vec![], "they have been run");
@@ -704,5 +722,14 @@ mod tests {
             assert!(!CLASS_COLOURS[usize::from(dark)].map(colour).contains(&near(0.0, 0.0)), "a house has no class");
             assert!(p.pixels.contains(&colour(RISK_COLOUR)), "danger is hatched");
         }
+
+        // the calm side has hard gusts, which count with the City of London's guidelines
+        run(&mut s, "wind_comfort.set", json!({"standard": "lawson_lddc"}));
+        let Some((_, Ok(Study { known, .. }))) = w.found.take() else { unreachable!() };
+        let gusty = Study::of(known, s.case.wind_comfort.clone().unwrap());
+        let there = gusty.ground.as_ref().unwrap().points[plan.map.nearest(-10.0, 0.0).unwrap()].unwrap();
+        assert!(there.class == 4 && there.danger.is_some() && there.mean < 1.5, "{there:?}");
+        w.found = Some(((s.case.clone(), out, 0), Ok(gusty)));
+        assert_eq!(click(&mut w, &s, "count beside the mean wind"), vec![Asked::Run("wind_comfort.set", json!({"gusts": false}))]);
     }
 }

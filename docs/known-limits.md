@@ -110,9 +110,17 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * The [lattice Boltzmann solver](models/lattice-zones.md) takes porous media, plants, fans and propeller disks.
   It leaves out nets, rotating zones, actuator lines and propeller disks on blade elements, and the case
   check says so before a run.
-* A study of the [wind comfort round buildings](models/wind-comfort.md) takes the mean wind over flat ground: no
-  gusts, no hills and no upstream buildings beyond those in the model. On the lattice the ground does not slow the
-  wind, so use the finite volumes for the numbers you decide by.
+* [Finer cells round a part](models/lattice-refinement.md) on the lattice are boxes inside each other, not cells
+  that follow its surface, and a run with them saves nothing to go on from. With fewer than eight of the
+  largest cells across the part its drag is about half a per cent off. Just inside a box a wind over rough
+  ground is up to 40 % too strong in the lowest of the finer cells and 7 % too weak in the third and fourth, and
+  right further in.
+* Beside sides with a given velocity, which `fluidcraft tunnel` has when it runs without a case, the lattice has
+  a layer that damps sound, and that layer raises the drag of a part by 3 to 5 %. A new case has slip walls
+  there and no such layer.
+* A study of the [wind comfort round buildings](models/wind-comfort.md) has the wind over flat ground: no hills, and
+  no upstream buildings beyond those in the model. It counts the gusts with Lawson LDDC, and with the other standards
+  when you ask for it. Behind a tall building the steady finite-volume solver has about half of them.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 

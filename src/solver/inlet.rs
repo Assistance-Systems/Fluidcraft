@@ -12,10 +12,12 @@
 //! with u₀ straight before the link's own cell, u₁ before the one at its other end, and a prime for the change per cell on
 //! the way from the one to the other. b = (1 − τ)/2 where a collision leaves only the stress of what is out of balance
 //! (large eddies, cumulants). In the two-relaxation-time collision with its Λ = 3/16 it is 2Λ/3 = 1/8, which is the
-//! velocity in the middle of the link: there its walls stand too. Cumulants also carry the stress along with the flow,
-//! which adds
+//! velocity in the middle of the link: there its walls stand too. Both the cumulants and the two-relaxation-time collision
+//! also carry the stress along with the flow, which adds
 //!
-//!   b/3 times the sum over the two of 9 (c·u)(c·u′) − 3 (u·u′ + c·(u·∇)u),  u′ = (c·∇)u.
+//!   a/3 times the sum over the two of 9 (c·u)(c·u′) − 3 (u·u′ + c·(u·∇)u),  u′ = (c·∇)u,
+//!
+//! with a = b for the cumulants, and (1 − τ₋)/2 with the other of the two relaxation times, τ₋ = Λ/(τ − ½) + ½.
 //!
 //! So a wind that blows along the ground goes on through the face as it is, whatever its profile. That matters most where
 //! the speed falls off steeply towards a mirror, as over open land. The way to the cell beyond the mirror is one to the
@@ -32,16 +34,20 @@ pub(super) struct Inlet<'a> {
     velocity: &'a VelocityFn,
     /// b above.
     bend: f64,
-    /// Whether the collision carries the stress along with the flow.
-    carries: bool,
+    /// a above; 0 for a collision that does not carry the stress along with the flow.
+    carry: f64,
 }
 
 impl<'a> Inlet<'a> {
     pub(super) fn of(setup: &'a Setup) -> Inlet<'a> {
-        let carries = setup.collision == Collision::Cumulant;
         // τ = 3ν + ½
-        let bend = if carries || setup.smagorinsky.is_some() { 0.25 - 1.5 * setup.nu } else { 2.0 / 3.0 * super::MAGIC };
-        Inlet { grid: &setup.grid, faces: &setup.faces, velocity: &setup.velocity, bend, carries }
+        let balance = 0.25 - 1.5 * setup.nu;
+        let (bend, carry) = match (setup.collision, setup.smagorinsky) {
+            (Collision::Cumulant, _) => (balance, balance),
+            (Collision::Trt, Some(_)) => (balance, 0.0),
+            (Collision::Trt, None) => (2.0 / 3.0 * super::MAGIC, 0.25 - super::MAGIC / (6.0 * setup.nu)),
+        };
+        Inlet { grid: &setup.grid, faces: &setup.faces, velocity: &setup.velocity, bend, carry }
     }
 
     /// The velocity of the link along `c` to the fluid cell `p` from the velocity cell `from`, where `mirrored` has a bit
@@ -71,9 +77,9 @@ impl<'a> Inlet<'a> {
         let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let q = |u: V3| 4.5 * dot(c, u).powi(2) - 1.5 * dot(u, u);
         let mut more = (q(u1) - q(u0)) / 6.0;
-        if self.carries {
+        if self.carry != 0.0 {
             let with_the_flow = |u: V3, change: V3, down: V3| 9.0 * dot(c, u) * dot(c, change) - 3.0 * (dot(u, change) + dot(c, down));
-            more += self.bend / 3.0 * (with_the_flow(u0, d0, along(p, u0)) + with_the_flow(u1, d1, turn(along(from, seen))));
+            more += self.carry / 3.0 * (with_the_flow(u0, d0, along(p, u0)) + with_the_flow(u1, d1, turn(along(from, seen))));
         }
         std::array::from_fn(|a| u[a] + more / dot(c, c) * c[a])
     }

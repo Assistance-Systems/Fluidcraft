@@ -7,12 +7,14 @@
 
 use crate::sim::RESIDUAL_EVERY;
 use crate::solver::surface::{regroup, SurfLink, NO_SECOND};
-use crate::solver::{Face, Pops, Residuals, Solver, ZoneLoad, FLUID};
+use crate::solver::{ramp, Face, Pops, Residuals, Solver, ZoneLoad, FLUID};
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
 
+mod gusts;
 mod zones;
-pub(crate) use zones::{refine_source, ZoneGpu};
+use gusts::GustGpu;
+pub(crate) use zones::ZoneGpu;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -125,9 +127,13 @@ pub(crate) struct SurfGpu {
     staging: Vec<wgpu::Buffer>,
     /// per slot: the map request of a chunk not yet read
     mapped: Vec<Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>>,
+    /// per slot: the chunk's steps, each as much as the walls had come up to speed in it
+    ramps: [f64; RING],
     /// number of links
     n: u32,
     links: std::sync::Arc<[SurfLink]>,
+    /// what the motion of the wall adds to each at full speed; empty when none moves
+    push: Vec<f64>,
     /// rows of the load table
     groups: usize,
     grid: crate::geometry::Grid,
@@ -211,6 +217,8 @@ pub struct GpuSolver {
     pub(crate) bg_tick: wgpu::BindGroup,
     pub(crate) f: [wgpu::Buffer; 2],
     pub(crate) flags_buf: wgpu::Buffer,
+    /// the steps taken, counted during the start-up ramp only
+    pub(crate) clock: wgpu::Buffer,
     pub(crate) params_buf: wgpu::Buffer,
     pub(crate) facc: wgpu::Buffer,
     /// read-back buffers for the per-chunk force sums
@@ -237,6 +245,8 @@ pub struct GpuSolver {
     pub(crate) surf: Option<SurfGpu>,
     /// what acts on the fluid; `None` when nothing does
     pub(crate) zones: Option<ZoneGpu>,
+    /// the gusts at each face a wind comes in through
+    gusts: Vec<GustGpu>,
 }
 
 pub(crate) fn storage(device: &wgpu::Device, label: &str, data: &[u8], extra: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -257,7 +267,12 @@ pub(crate) fn storage(device: &wgpu::Device, label: &str, data: &[u8], extra: wg
 
 /// The WGSL kernel with the lattice tables of `cpu`'s velocity set prepended, and what acts on its fluid.
 pub(crate) fn shader_source(cpu: &Solver, soa: bool) -> String {
-    lattice_header(cpu, soa) + zones::step_source(!cpu.zones.of.is_empty()) + include_str!("lbm.wgsl")
+    lattice_header(cpu, soa) + zones::step_source(!cpu.zones.of.is_empty()) + include_str!("cumulant.wgsl") + include_str!("lbm.wgsl")
+}
+
+/// The kernels that couple two levels of the same velocity set as `cpu`, `cpu` being one of them.
+pub(crate) fn coupling_source(cpu: &Solver, soa: bool) -> String {
+    lattice_header(cpu, soa) + zones::refine_source(!cpu.zones.of.is_empty()) + include_str!("cumulant.wgsl") + include_str!("refine.wgsl")
 }
 
 /// The kernel of the forces per named surface (`surface.wgsl`) for a run in single or double precision.
@@ -381,7 +396,7 @@ impl GpuSolver {
             }
         }
         let r = cpu.relax;
-        let misc = (r.les as u32) | ((r.inc as u32) << 1) | ((!cpu.nu_extra.is_empty() as u32) << 2);
+        let misc = (r.les as u32) | ((r.inc as u32) << 1) | ((!cpu.nu_extra.is_empty() as u32) << 2) | ((cpu.moving as u32) << 3);
         let head = Params {
             nx: g.nx as u32,
             ny: g.ny as u32,
@@ -433,6 +448,7 @@ impl GpuSolver {
 
         let zones = ZoneGpu::new(&device, &limits, &module, cpu, &params_buf, &f, counted)?;
 
+        let gusts = GustGpu::new(&device, cpu, &uv_buf);
         let bg_main = [0usize, 1].map(|c| {
             let mut entries = vec![
                 entry(0, &params_buf),
@@ -526,7 +542,9 @@ impl GpuSolver {
                     entries: &[entry(0, &f[c]), entry(1, &links_buf), entry(2, &lacc)],
                 })
             });
-            Some(SurfGpu { pipe, bg, lacc, staging, mapped: (0..RING).map(|_| None).collect(), n: nl as u32, links, groups: cpu.surf.groups(), grid: g, c: cpu.lat.c, mr })
+            let push = if cpu.moving { links.iter().map(|l| cpu.wall_push(l)).collect() } else { vec![] };
+            let mapped = (0..RING).map(|_| None).collect();
+            Some(SurfGpu { pipe, bg, lacc, staging, mapped, ramps: [0.0; RING], n: nl as u32, links, push, groups: cpu.surf.groups(), grid: g, c: cpu.lat.c, mr })
         };
         Ok(GpuSolver {
             device,
@@ -544,6 +562,7 @@ impl GpuSolver {
             bg_tick,
             f,
             flags_buf,
+            clock,
             params_buf,
             facc,
             staging,
@@ -563,6 +582,7 @@ impl GpuSolver {
             adapter_name,
             surf,
             zones,
+            gusts,
         })
     }
 
@@ -570,6 +590,9 @@ impl GpuSolver {
         for _ in 0..k {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("step"), timestamp_writes: None });
+                for g in &self.gusts {
+                    g.encode(&mut pass);
+                }
                 pass.set_pipeline(&self.main);
                 pass.set_bind_group(0, &self.bg_main[self.cur], &[]);
                 pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
@@ -616,6 +639,7 @@ impl GpuSolver {
             let r = self.finish_oldest();
             self.ready.push_back(r);
         }
+        let ramps = self.ramps(k);
         let mut left = k;
         while left > 0 {
             // one command buffer per 200 steps keeps each submission short
@@ -655,7 +679,7 @@ impl GpuSolver {
             self.staging[slot].slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
             });
-            self.map_surface(slot);
+            self.map_surface(slot, ramps);
             if let Some(z) = &mut self.zones {
                 z.map(slot);
             }
@@ -758,9 +782,18 @@ impl GpuSolver {
         }
     }
 
-    /// After the chunk was submitted: ask for its per-link sums in `slot`.
-    pub(crate) fn map_surface(&mut self, slot: usize) {
+    /// The next `k` steps, each counted as much as the velocities at the boundaries have come up in it.
+    pub(crate) fn ramps(&self, k: usize) -> f64 {
+        if self.time >= self.ramp_steps {
+            return k as f64;
+        }
+        (1..=k).map(|i| f64::from(ramp(self.time + i, self.ramp_steps))).sum()
+    }
+
+    /// After the chunk was submitted: ask for its per-link sums in `slot`. Its steps are `ramps` ([`GpuSolver::ramps`]).
+    pub(crate) fn map_surface(&mut self, slot: usize, ramps: f64) {
         if let Some(s) = &mut self.surf {
+            s.ramps[slot] = ramps;
             let (tx, rx) = mpsc::channel();
             s.staging[slot].slice(..).map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx.send(r);
@@ -778,7 +811,8 @@ impl GpuSolver {
         let out = {
             let view = s.staging[slot].slice(..).get_mapped_range().expect("mapped range");
             let v: &[f32] = bytemuck::cast_slice(&view);
-            regroup(&s.links, s.groups, &s.grid, s.c, s.mr, |k, _| v[2 * k] as f64 - v[2 * k + 1] as f64)
+            let push = |k: usize| s.push.get(k).map_or(0.0, |p| s.ramps[slot] * p);
+            regroup(&s.links, s.groups, &s.grid, s.c, s.mr, |k, _| v[2 * k] as f64 - v[2 * k + 1] as f64 + push(k))
         };
         s.staging[slot].unmap();
         out
@@ -1011,7 +1045,7 @@ mod tests {
                     });
                     if zones {
                         let shape = fluidcraft_case::setup::ZoneShape::Box { min: [0.0; 3], max: [2.0; 3] };
-                        s.set_zones(vec![ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(|_| Act::even(0.1, 1.0))), through: true }]);
+                        s.set_zones(vec![ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(|_, _| Act::even(0.1, 1.0))), through: true }]);
                     }
                     let what = format!("{collision:?}, {precision:?}, zones {zones}");
                     let step = shader_source(&s, true);
@@ -1019,8 +1053,7 @@ mod tests {
                     if zones {
                         validates(&step, "zone_sums", &what);
                     }
-                    let couple = lattice_header(&s, true) + refine_source(zones) + include_str!("refine.wgsl");
-                    validates(&couple, "restrict_down", &what);
+                    validates(&coupling_source(&s, true), "restrict_down", &what);
                 }
             }
         }

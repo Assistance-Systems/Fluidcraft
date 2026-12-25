@@ -49,7 +49,7 @@ pub(super) fn step_source(zones: bool) -> &'static str {
 }
 
 /// The same for the kernels that couple two grid levels.
-pub(crate) fn refine_source(zones: bool) -> &'static str {
+pub(super) fn refine_source(zones: bool) -> &'static str {
     if zones {
         concat!(include_str!("../law.wgsl"), "\n", include_str!("../refine_zones.wgsl"), "\n")
     } else {

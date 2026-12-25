@@ -11,7 +11,7 @@
 
 use crate::fields::{fields_due, save_post, Sent, Snapshots};
 use crate::run::{written, Budget, More, Normaliser, Requests, ResidualRow, RunEvent, RunRequest, StepStatus};
-use crate::wind_points::FvWind;
+use crate::wind_points::{has_energy, FvWind};
 use fluidcraft::case::PolySource;
 use fluidcraft::case::{
     applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, Logic, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
@@ -1275,7 +1275,7 @@ fn run_solver(
                         Some(RunRequest::Numerics(n)) => take_numerics(solver.as_mut(), &mut numerics, n, case, steps, sink),
                         Some(RunRequest::Normalisation(n)) => read = n,
                         Some(RunRequest::MeasureWind(points)) => {
-                            wind = Some(FvWind::new(points, !transient, total, steps, solver.time()));
+                            wind = Some(FvWind::new(points, !transient, has_energy(solver.fields()), total, steps, solver.time()));
                             sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
                         }
                         _ => {}

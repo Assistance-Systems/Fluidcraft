@@ -10,7 +10,7 @@ use crate::report_table::{Row, Trend};
 use fluidcraft::case::{Case, Logic, RefArea, ReportContext, ReportKind, RunKind, SolverMethod, XAxis};
 use fluidcraft::preflight::{level_of, Level};
 use fluidcraft::reports::Window;
-use fluidcraft::tunnel::{bytes_per_cell, cells_in, collision_name, lattice_speed, layout, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
+use fluidcraft::tunnel::{bytes_per_cell, collision_name, grids_of, lattice_speed, layout, level_cells, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
 use fluidcraft_case::results::PanelRecord;
 use fluidcraft_motion::panels::{Panel, PanelHistory};
 use fluidcraft_report::sections::PanelSection;
@@ -269,8 +269,11 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     }
     let size = size.map(|x| x * o.scale);
     let l = size[1].max(size[2]);
-    let (dims, dx) = layout(size, o.cells, o.domain.as_ref());
-    let cells = cells_in(dims);
+    let grids = grids_of(size, &o);
+    // (the finest cells are at the part, and only the largest go from end to end of the tunnel)
+    let (coarsest, dx) = (grids[0], grids[grids.len() - 1].dx);
+    let (dims, long) = (coarsest.dims(), coarsest.nx as f64 * coarsest.dx);
+    let cells = level_cells(&grids).0;
     let re = o.speed * l / o.nu;
     let u_lat = lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
@@ -304,12 +307,18 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     v.push(Setting::new(
         mesh,
         if nb { "Gitter" } else { "Grid" },
-        format!("{} × {} × {} = {} {}", dims[0], dims[1], dims[2], cells, if nb { "celler" } else { "cells" }),
+        match (grids.len(), nb) {
+            (1, _) => format!("{} × {} × {} = {} {}", dims[0], dims[1], dims[2], cells, if nb { "celler" } else { "cells" }),
+            (2, true) => format!("{} × {} × {} celler på {} m og én boks med finere celler rundt parten, {} celler til sammen", dims[0], dims[1], dims[2], num(coarsest.dx), cells),
+            (n, true) => format!("{} × {} × {} celler på {} m og {} bokser med finere celler inni hverandre rundt parten, {} celler til sammen", dims[0], dims[1], dims[2], num(coarsest.dx), n - 1, cells),
+            (2, false) => format!("{} × {} × {} cells of {} m and a box of finer cells round the part, {} cells together", dims[0], dims[1], dims[2], num(coarsest.dx), cells),
+            (n, false) => format!("{} × {} × {} cells of {} m and {} boxes of finer cells inside each other round the part, {} cells together", dims[0], dims[1], dims[2], num(coarsest.dx), n - 1, cells),
+        },
         "",
         source::auto(
             "lbm.tunnel_layout",
             if nb { "tunnel rundt parten: 2 L oppstrøms, 5 L nedstrøms, 1,5 L til sidene" } else { "tunnel around the part: 2 L upstream, 5 L downstream, 1.5 L to the sides" },
-            &[s("L", l), s("Δx", dx)],
+            &[s("L", l), s("Δx", coarsest.dx)],
         ),
     ));
     v.push(Setting::new(
@@ -330,8 +339,14 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
         "s",
         source::auto(
             "lbm.time_step",
-            // (a wind that is faster high up slows it down, or a physics zone: src/zones.rs)
+            // (a wind that is faster high up slows it down, or a physics zone: src/zones.rs, or a wall that moves: src/moving.rs)
             match (nb, u_lat < U_LAT) {
+                (true, true) if u_lat < lattice_speed(&TunnelOpts { moving: vec![], ..o.clone() }, size) => {
+                    format!("Δt = Δx · u_lat / U, med gitterhastighet u_lat = {u_lat:.4}, lavere enn 0,05 fordi en vegg beveger seg mer enn dobbelt så fort som strømmen").replace("0.0", "0,0")
+                }
+                (false, true) if u_lat < lattice_speed(&TunnelOpts { moving: vec![], ..o.clone() }, size) => {
+                    format!("Δt = Δx · u_lat / U, with lattice speed u_lat = {u_lat:.4}, below 0.05 because a wall moves more than twice as fast as the flow")
+                }
                 (true, true) if u_lat < lattice_speed(&TunnelOpts { zones: vec![], ..o.clone() }, size) => {
                     format!("Δt = Δx · u_lat / U, med gitterhastighet u_lat = {u_lat:.4}, lavere enn 0,05 fordi en fysikksone gir en rask stråle eller holder igjen hele strømmen").replace("0.0", "0,0")
                 }
@@ -370,9 +385,9 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     v.push(Setting::new(
         run,
         if nb { "Gjennomstrømningstid" } else { "Flow-through time" },
-        num(dims[0] as f64 * dx / o.speed),
+        num(long / o.speed),
         "s",
-        source::auto("tunnel.flow_through_time", if nb { "tunnellengde / U" } else { "tunnel length / U" }, &[s("length", dims[0] as f64 * dx), s("U", o.speed)]),
+        source::auto("tunnel.flow_through_time", if nb { "tunnellengde / U" } else { "tunnel length / U" }, &[s("length", long), s("U", o.speed)]),
     ));
     v
 }
@@ -1216,7 +1231,7 @@ pub fn resolution_inputs(case: &Case, part_size: Option<[f64; 3]>) -> Option<flu
     let o = case.tunnel_opts();
     let size = part_size?.map(|x| x * o.scale);
     let l = size[1].max(size[2]);
-    let (_, dx) = layout(size, o.cells, o.domain.as_ref());
+    let (_, dx) = layout(size, o.cells, o.domain.as_ref(), o.faces.as_ref());
     (l > 0.0).then_some(fluidcraft_report::resolution::Inputs { speed: o.speed, length: l, nu: o.nu, dx, integral: None, dissipation: None, wall_model: false })
 }
 

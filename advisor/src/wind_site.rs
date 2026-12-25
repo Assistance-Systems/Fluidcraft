@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Advice on the wind round buildings: a steady run under a wind that starts the same at every height, and for a study of
-//! the wind comfort the room round the buildings, the cells where people walk, and a lattice whose ground does not slow
-//! the wind down. The catalog entries are in `rules.rs` (`bp.wind_comfort.*`, `bp.convergence.wind_start`).
+//! the wind comfort the room round the buildings, the cells where people walk, and a lattice whose wind has no gusts. The
+//! catalog entries are in `rules.rs` (`bp.wind_comfort.*`, `bp.convergence.wind_start`).
 
 use crate::rules::blockage_text;
 use crate::{Facts, SolverKind};
@@ -17,6 +17,9 @@ pub struct WindFacts {
     pub region: String,
     /// The flow starts with the wind of the inlet at every height, or from another run.
     pub starts_from_it: bool,
+    /// It carries gusts, which a lattice Boltzmann run follows.
+    #[serde(default)]
+    pub gusts: bool,
     /// The case's study of the wind comfort round its buildings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub study: Option<WindStudyFacts>,
@@ -73,14 +76,21 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         );
     }
     let Some(s) = &w.study else { return };
-    if f.solver == SolverKind::Lbm {
+    if f.solver == SolverKind::Lbm && !w.gusts {
         v.push(
-            Issue::info(NodePath::new(&["solver"]), "the study of the wind comfort runs on a lattice, whose ground takes no speed off the wind: a quick estimate, too windy in the open")
-                .rule("bp.wind_comfort.lattice")
-                .fix("Use the finite volumes", "wind_comfort.prepare", json!({"solver": "finite_volume"})),
+            Issue::warning(
+                NodePath::new(&["solver"]),
+                "the study of the wind comfort runs on a lattice under a wind without gusts: the ground takes no speed off it, so it blows too hard in the open, and the calm behind the buildings reaches too far",
+            )
+            .rule("bp.wind_comfort.lattice")
+            .fix("Let gusts come in with the wind", "wind_comfort.prepare", json!({"solver": "lattice"})),
         );
     }
-    let prepare = |i: Issue| i.fix("Make the tunnel ready for the buildings", "wind_comfort.prepare", json!({"solver": if f.solver == SolverKind::Lbm { "lattice" } else { "finite_volume" }}));
+    let (solver, mesh) = match f.solver {
+        SolverKind::Lbm => ("lattice", f.lattice.as_ref().map(|l| &l.mesh)),
+        _ => ("finite_volume", f.fv_mesh.as_ref().map(|m| &m.mesh)),
+    };
+    let prepare = |i: Issue| i.fix("Make the tunnel ready for the buildings", "wind_comfort.prepare", json!({"solver": solver}));
     let names = ["in front of the buildings", "behind them", "beside them", "above them"];
     let little: Vec<String> = (0..4)
         .filter(|i| s.room[*i] < (ROOM[*i] - 0.01) * s.tall)
@@ -93,13 +103,13 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         let i = if s.blockage > 0.05 { Issue::warning(region.clone(), blockage_text(s.blockage)) } else { Issue::info(region.clone(), blockage_text(s.blockage)) };
         v.push(prepare(i.rule("bp.wind_comfort.room")));
     }
-    if let Some(c) = s.cell.filter(|c| f.solver == SolverKind::Fv && *c > 0.5 * s.height) {
-        let mesh = f.fv_mesh.as_ref().map_or(region, |m| NodePath::new(&["meshes", &m.mesh]));
+    if let Some(c) = s.cell.filter(|c| *c > 0.5 * s.height) {
+        let mesh = mesh.map_or(region, |m| NodePath::new(&["meshes", m]));
         let cells = format!("the cells are {} m where people walk, so the wind {} m up is taken from the {} cell above the ground", short(c), s.height, if c > s.height { "first" } else { "second" });
         let i = if c > s.height { Issue::warning(mesh, cells) } else { Issue::info(mesh, cells) }.rule("bp.wind_comfort.cells");
         v.push(match s.draft {
             true => i.fix("Set the fidelity to Standard", "case.level", json!({"level": "standard"})),
-            false => i.fix("Make the cells there smaller", "wind_comfort.prepare", json!({"cell_size": (100.0 * 0.48 * s.height).floor() / 100.0})),
+            false => i.fix("Make the cells there smaller", "wind_comfort.prepare", json!({"solver": solver, "cell_size": (100.0 * 0.48 * s.height).floor() / 100.0})),
         });
     }
 }

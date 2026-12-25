@@ -333,6 +333,18 @@ impl WindStandard {
     pub fn danger_of(self, above: impl Fn(f64) -> f64) -> Option<usize> {
         self.dangers().iter().rposition(|d| above(d.speed) >= d.share)
     }
+
+    /// Whether gusts count in it beside the mean wind ([`gust_equivalent`]): in the guidelines of the City of London.
+    pub fn counts_gusts(self) -> bool {
+        self == WindStandard::LawsonLddc
+    }
+}
+
+/// The gust-equivalent mean: how strong an even wind is as hard to be in as the gusts of one with the mean speed `mean` and
+/// the standard deviation `swings`. The gusts are 3.5 deviations above the mean, and 1.85 times the mean is what they are
+/// in a wind that swings as wind mostly does.
+pub fn gust_equivalent(mean: f64, swings: f64) -> f64 {
+    (mean + 3.5 * swings) / 1.85
 }
 
 // ---------------------------------------------------------------- the study
@@ -362,6 +374,10 @@ pub struct WindComfort {
     /// Metres from one point of the map to the next. None: a round number that gives about 150 along its longer side.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spacing: Option<f64>,
+    /// Whether gusts count: the wind at a place is then the gust-equivalent mean where that is above the mean
+    /// ([`gust_equivalent`]). None: as the standard has it ([`WindStandard::counts_gusts`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gusts: Option<bool>,
     /// The wind of the place. The directions run without it; the classes need it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub climate: Option<WindClimate>,
@@ -369,7 +385,7 @@ pub struct WindComfort {
 
 impl Default for WindComfort {
     fn default() -> Self {
-        WindComfort { directions: 12, standard: WindStandard::default(), height: None, y_axis: None, area: None, spacing: None, climate: None }
+        WindComfort { directions: 12, standard: WindStandard::default(), height: None, y_axis: None, area: None, spacing: None, gusts: None, climate: None }
     }
 }
 
@@ -384,7 +400,7 @@ pub struct PointWind {
     pub percent: f64,
     /// The speed the wind passes 5 % of the time, m/s.
     pub strong: f64,
-    /// The mean speed over the years, m/s.
+    /// The mean speed over the years, m/s, whether gusts count or not.
     pub mean: f64,
 }
 
@@ -416,6 +432,11 @@ impl WindComfort {
     pub fn height(&self) -> f64 {
         self.height.unwrap_or(self.standard.height())
     }
+
+    /// Whether gusts count beside the mean wind.
+    pub fn counts_gusts(&self) -> bool {
+        self.gusts.unwrap_or(self.standard.counts_gusts())
+    }
 }
 
 impl WindClimate {
@@ -434,8 +455,12 @@ impl WindClimate {
                 hi = mid;
             }
         }
-        let mean = self.sectors.iter().filter(|s| s.percent > 0.0).map(|s| s.percent * share(s.from) * s.mean()).sum::<f64>() / self.total();
-        PointWind { class: standard.class_of(above), danger: standard.danger_of(above), percent: 100.0 * above(standard.classes()[0].speed), strong: hi, mean }
+        PointWind { class: standard.class_of(above), danger: standard.danger_of(above), percent: 100.0 * above(standard.classes()[0].speed), strong: hi, mean: self.mean_at(&share) }
+    }
+
+    /// The mean speed over the years at such a point, m/s.
+    pub fn mean_at(&self, share: impl Fn(f64) -> f64) -> f64 {
+        self.sectors.iter().filter(|s| s.percent > 0.0).map(|s| s.percent * share(s.from) * s.mean()).sum::<f64>() / self.total()
     }
 }
 
@@ -723,14 +748,14 @@ mod tests {
     #[test]
     fn the_wind_over_the_site_follows_its_ground() {
         let station = climate(vec![sector(0.0, 100.0, 5.0, 2.0)]);
-        let same = WindProfile { reference_height: 10.0, roughness_length: 0.03, ground: None };
+        let same = WindProfile { reference_height: 10.0, roughness_length: 0.03, ground: None, gusts: None };
         assert!((station.at_site(&same) - 1.0).abs() < 1e-12);
         // over a town at 10 m: EN 1991-1-4 has c_r = 0.19 (z0/0.05)^0.07 ln(z/z0), 0.669 over a town (z0 0.5 m)
         // and 1.065 over grass land (0.03 m)
         let town = WindProfile { roughness_length: 0.5, ..same };
         assert!((station.at_site(&town) / (0.669 / 1.065) - 1.0).abs() < 0.02, "{}", station.at_site(&town));
         // higher up there is more of it, and the ground matters less
-        let high = |z0: f64| station.at_site(&WindProfile { reference_height: 60.0, roughness_length: z0, ground: None });
+        let high = |z0: f64| station.at_site(&WindProfile { reference_height: 60.0, roughness_length: z0, ground: None, gusts: None });
         assert!(high(0.03) > 1.3 && high(0.5) / high(0.03) > 0.75, "{} {}", high(0.03), high(0.5));
     }
 
@@ -762,6 +787,18 @@ mod tests {
         assert_eq!((calm.class, calm.danger, calm.percent, calm.strong, calm.mean), (0, None, 0.0, 0.0, 0.0));
         // twice the wind of the station: dangerous
         assert_eq!(c.judge(WindStandard::Nen8100, |_| 2.0).danger, Some(1));
+    }
+
+    #[test]
+    fn a_gusty_wind_counts_as_the_even_one_that_is_as_hard_to_be_in() {
+        // a wind whose gusts are 1.85 times its mean counts as it is, one that swings as much as it blows as 2.4 times that
+        assert!((gust_equivalent(4.0, 4.0 * 0.85 / 3.5) - 4.0).abs() < 1e-12);
+        assert!((gust_equivalent(1.0, 1.0) - 4.5 / 1.85).abs() < 1e-12);
+        // the City of London asks for it, the others go by the mean, and a study can say otherwise
+        assert_eq!(WindStandard::ALL.map(WindStandard::counts_gusts), [false, false, true]);
+        let counts = |standard, gusts| WindComfort { standard, gusts, ..Default::default() }.counts_gusts();
+        assert!(!counts(WindStandard::Nen8100, None) && counts(WindStandard::Nen8100, Some(true)));
+        assert!(counts(WindStandard::LawsonLddc, None) && !counts(WindStandard::LawsonLddc, Some(false)));
     }
 
     #[test]
