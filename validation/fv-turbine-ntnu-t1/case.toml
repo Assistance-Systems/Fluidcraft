@@ -18,7 +18,7 @@ test = "wind_turbine_blades"
 filter = "a_coarse_turbine_gives_about_the_measured_power_and_thrust"
 
 [[harness.run]]
-grid = "blade-69648"
+grid = "blade-155756"
 tier = "standard"
 package = "fluidcraft-fv"
 test = "wind_turbine_blades"
@@ -26,11 +26,11 @@ filter = "the_power_curve"
 ignored = true
 
 [[harness.run]]
-grid = "blade-155756-and-finer"
+grid = "blade-320000"
 tier = "full"
 package = "fluidcraft-fv"
 test = "wind_turbine_blades"
-filter = "the_design_point_on_finer_grids"
+filter = "the_design_point_on_a_finer_grid"
 ignored = true
 
 [setup]

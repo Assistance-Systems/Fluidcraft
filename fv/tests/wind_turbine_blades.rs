@@ -173,18 +173,17 @@ fn a_coarse_turbine_gives_about_the_measured_power_and_thrust() {
     compared(6.0, 0.4, 200, [0.08, 0.10]);
 }
 
+/// With 70 000 cells the power is still 7 % low at the design point, 14 % at the ratio 8 and 37 % at 10.
 #[test]
-#[ignore = "minutes: 70 000 cells, four tip speed ratios (standard tier)"]
+#[ignore = "half an hour: 156 000 cells, four tip speed ratios (standard tier)"]
 fn the_power_curve() {
     for tsr in [4.5, 6.0, 8.0, 10.0] {
-        compared(tsr, 0.6, 700, [0.06, 0.08]);
+        compared(tsr, 0.8, 900, [0.06, 0.08]);
     }
 }
 
 #[test]
-#[ignore = "an hour: 165 000 and 320 000 cells at the design point (full tier)"]
-fn the_design_point_on_finer_grids() {
-    for fine in [0.8, 1.0] {
-        compared(6.0, fine, 700, [0.03, 0.05]);
-    }
+#[ignore = "half an hour: 320 000 cells at the design point (full tier)"]
+fn the_design_point_on_a_finer_grid() {
+    compared(6.0, 1.0, 900, [0.03, 0.05]);
 }
