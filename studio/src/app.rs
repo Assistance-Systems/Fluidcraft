@@ -290,6 +290,10 @@ pub struct Studio {
     study: crate::study::StudyTab,
     /// The study that ran in the last frame ([`fluidcraft_api::study::StudyHandle::id`]).
     study_ran: Option<u64>,
+    /// Whether a study of the wind comfort was running a frame ago.
+    wind_comfort_ran: bool,
+    /// The Wind comfort window.
+    wind_comfort: crate::windcomfort::WindComfortWindow,
     /// The Render in Blender window.
     blender: crate::blender_window::BlenderWindow,
     /// The time bar over the field scenes (playback of the solution history) and Tools > Export animation.
@@ -555,6 +559,8 @@ impl Studio {
             import_parts: Default::default(),
             study: Default::default(),
             study_ran: None,
+            wind_comfort_ran: false,
+            wind_comfort: Default::default(),
             blender: Default::default(),
             timebar: Default::default(),
             ribbon_tab: None,
@@ -935,6 +941,7 @@ impl Studio {
         self.answers = Default::default();
         self.study.reset();
         self.mesh_job = None;
+        self.wind_comfort.another_case();
         self.field_views.reset_case();
         self.link_sync.reset();
         self.stored = Default::default();
@@ -1079,8 +1086,12 @@ impl Studio {
         self.reset_case_views();
         self.ribbon_tab = Some(crate::ribbon::Tab::Geometry);
         // a new case starts at Draft: the first run gives a rough answer in minutes (a mesh whose
-        // cells the template gave has no fidelity to pick, and keeps them)
-        let _ = fluidcraft::preflight::set_level(&mut self.session.case, fluidcraft::preflight::Level::Draft);
+        // cells the template gave has no fidelity to pick, and keeps them; a study of the wind round
+        // buildings has it picked with its other inputs)
+        let round_buildings = self.session.case.wind_comfort.is_some();
+        if !round_buildings {
+            let _ = fluidcraft::preflight::set_level(&mut self.session.case, fluidcraft::preflight::Level::Draft);
+        }
         if empty {
             self.session.mark_saved();
         }
@@ -1091,6 +1102,11 @@ impl Studio {
         self.selected = crate::setuptree::first_input(&self.session.case, self.part.is_some());
         self.reveal = true;
         self.start_page = false;
+        // the rest of a study of the wind comfort is in its window: what was done to the tunnel, and the runs
+        if round_buildings {
+            self.wind_comfort.open = true;
+            self.wind_comfort.done("wind_comfort.prepare", &serde_json::json!({"did": r["notes"]}));
+        }
         self.info(if empty { "new empty case".to_string() } else { format!("new case from the template \"{title}\"; save it to keep it") });
     }
 
@@ -1776,6 +1792,8 @@ impl Studio {
                 FromWorker::Limit(total) => run.total = total,
                 // the advisor reads where the Courant number was largest from the session's run
                 FromWorker::CourantSpot(_) => {}
+                // the study of the wind comfort reads it from the runs of its own
+                FromWorker::Wind(_) => {}
                 FromWorker::Met(m) => run.met = m,
                 FromWorker::HistoryCleared => {
                     run.history_cleared = true;
@@ -2110,6 +2128,9 @@ impl Studio {
             ui.menu_button("Tools", |ui| {
                 if ui.button("Parameter study…").on_hover_text("Try several speeds, angles, sizes, files or anything else the case has: a run for each, and what they gave side by side").clicked() {
                     self.open_tab(NodeId::Study);
+                }
+                if ui.button("Wind comfort…").on_hover_text("How often it blows too hard for people on foot round the buildings: the wind from every direction, by NEN 8100 or Lawson").clicked() {
+                    self.wind_comfort.open = true;
                 }
                 if ui.button("Jobs…").on_hover_text("Runs that go on in the background, also when Studio is closed").clicked() {
                     self.jobs.open = true;
@@ -3072,6 +3093,9 @@ impl Studio {
         if self.session.study.as_ref().is_some_and(|h| h.running()) {
             return Some("A parameter study is running: wait for it, or stop it in the Study tab".into());
         }
+        if self.session.wind_comfort.as_ref().is_some_and(|h| h.running()) {
+            return Some("A wind comfort study is running: wait for it, or stop it in Tools > Wind comfort".into());
+        }
         let blocker = self.session.case.check().into_iter().find(|i| i.error).map(|i| i.message);
         // a finite-volume run on an imported mesh needs no part: the mesh file holds the geometry
         blocker.or_else(|| self.session.missing_for_run().map(|m| upper_first(&m)))
@@ -3234,6 +3258,7 @@ impl Studio {
             Act::Level(l) => self.action(ctx, crate::preflight::Action::Level(l)),
             Act::Report => self.report_window.open_for(&self.session),
             Act::Study => self.open_tab(NodeId::Study),
+            Act::WindComfort => self.wind_comfort.open = true,
             Act::Blender => self.blender.open = true,
             Act::DarkTheme => {
                 let dark = ctx.theme() == egui::Theme::Dark;
@@ -6127,16 +6152,27 @@ impl Studio {
         }
     }
 
-    /// The study once a frame, also with its tab closed: say when one has ended.
+    /// The studies once a frame, also with their tab or window closed: say when one has ended.
     fn watch_study(&mut self) {
         self.session.find_study();
         let running = self.session.study.as_ref().filter(|h| h.running()).map(|h| h.id());
         let ended = std::mem::replace(&mut self.study_ran, running).filter(|_| running.is_none());
-        let Some(h) = self.session.study.as_ref().filter(|h| ended == Some(h.id())) else { return };
-        let (name, state, failed, done) = h.progress(|p| (p.spec.name.clone(), p.state.clone(), p.outcomes.iter().filter(|o| o.error.is_some()).count(), p.outcomes.len()));
-        let runs = |n: usize| format!("{n} run{}", if n == 1 { "" } else { "s" });
+        if let Some(h) = self.session.study.as_ref().filter(|h| ended == Some(h.id())) {
+            let (name, state, failed, done) = h.progress(|p| (p.spec.name.clone(), p.state.clone(), p.outcomes.iter().filter(|o| o.error.is_some()).count(), p.outcomes.len()));
+            self.study_ended(&format!("{name}: {state}"), "run", done, failed);
+        }
+        let running = self.session.wind_comfort.as_ref().is_some_and(|h| h.running());
+        let ended = std::mem::replace(&mut self.wind_comfort_ran, running) && !running;
+        if let Some(h) = self.session.wind_comfort.as_ref().filter(|_| ended) {
+            let (state, failed, done) = h.progress(|p| (p.state, p.ended.iter().flatten().count(), p.ended.len()));
+            self.study_ended(&format!("Wind comfort: {state}"), "direction", done, failed);
+        }
+    }
+
+    /// Say how a study ended: `done` of its runs were made, `failed` of them without an answer.
+    fn study_ended(&mut self, how: &str, run: &str, done: usize, failed: usize) {
         let not = if failed > 0 { format!(", {failed} of which failed") } else { String::new() };
-        let line = format!("{name}: {state} after {}{not}", runs(done));
+        let line = format!("{how} after {done} {run}{}{not}", if done == 1 { "" } else { "s" });
         if failed > 0 {
             self.error(line);
         } else {
@@ -6977,7 +7013,7 @@ pub(crate) fn texts_on(wide: f32, mut page: impl FnMut(&mut egui::Ui)) -> Vec<(S
     });
     shapes
         .iter()
-        .filter_map(|s| match s {
+        .filter_map(|(_, s)| match s {
             egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
             _ => None,
         })
@@ -6994,7 +7030,7 @@ fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> 
     if over {
         v.push(format!("it is {wide:.0} wide"));
     }
-    v.extend(shapes.iter().filter_map(|s| match s {
+    v.extend(shapes.iter().filter_map(|(_, s)| match s {
         egui::Shape::Text(t) if t.galley.elided => Some(format!("cut short: {}", t.galley.text())),
         egui::Shape::Text(t) if past(t.pos.x + t.galley.rect.max.x) => Some(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
         egui::Shape::Rect(r) if past(r.rect.max.x) => Some(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
@@ -7005,19 +7041,19 @@ fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> 
     v
 }
 
-/// Each line of the texts drawn, with where it stands.
+/// Each line of the texts drawn, with where it is seen: a field shows as much of a long path as it has room for.
 #[cfg(test)]
-fn lines(shapes: &[egui::Shape]) -> Vec<(egui::Rect, String)> {
+fn lines(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<(egui::Rect, String)> {
     // (not the names of a plot's upright axes, which are turned)
-    let texts = shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = s { Some(t) } else { None }).filter(|t| t.angle == 0.0);
+    let texts = shapes.iter().filter_map(|(seen, s)| if let egui::Shape::Text(t) = s { Some((*seen, t)) } else { None }).filter(|(_, t)| t.angle == 0.0);
     // (in a row that goes on below, a text's lines start at the row's left, and its first at its place)
-    let rows = texts.flat_map(|t| t.galley.rows.iter().map(|r| (r.rect_without_leading_space().translate(t.pos.to_vec2()), r.text().trim().to_string())));
+    let rows = texts.flat_map(|(seen, t)| t.galley.rows.iter().map(move |r| (r.rect_without_leading_space().translate(t.pos.to_vec2()).intersect(seen), r.text().trim().to_string())));
     rows.filter(|(_, text)| !text.is_empty()).collect()
 }
 
 /// The units that are written twice: "0.2 m" with an "m" of its own right after it.
 #[cfg(test)]
-fn unit_twice(shapes: &[egui::Shape]) -> Vec<String> {
+fn unit_twice(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<String> {
     let lines = lines(shapes);
     let after = |a: &egui::Rect, b: &egui::Rect| (a.center().y - b.center().y).abs() < 4.0 && (0.0..24.0).contains(&(b.min.x - a.max.x));
     // (two numbers side by side are no units)
@@ -7028,7 +7064,7 @@ fn unit_twice(shapes: &[egui::Shape]) -> Vec<String> {
 
 /// The texts that are written over each other: a row whose last line lies behind the next row.
 #[cfg(test)]
-fn written_over(shapes: &[egui::Shape]) -> Vec<String> {
+fn written_over(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<String> {
     // (the boxes of two lines right below each other touch)
     let lines: Vec<(egui::Rect, String)> = lines(shapes).into_iter().map(|(r, t)| (r.shrink(2.0), t)).filter(|(r, _)| r.is_positive()).collect();
     let mut v = vec![];
@@ -7038,13 +7074,14 @@ fn written_over(shapes: &[egui::Shape]) -> Vec<String> {
     v
 }
 
-/// The shapes `draw` draws in a high window `wide` points wide, and what it returns.
+/// The shapes `draw` draws in a high window `wide` points wide, each with the part of the window it is seen in, and
+/// what `draw` returns.
 #[cfg(test)]
-fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<egui::Shape>, f32) {
-    fn each(s: egui::Shape, all: &mut Vec<egui::Shape>) {
+fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<(egui::Rect, egui::Shape)>, f32) {
+    fn each(seen: egui::Rect, s: egui::Shape, all: &mut Vec<(egui::Rect, egui::Shape)>) {
         match s {
-            egui::Shape::Vec(v) => v.into_iter().for_each(|s| each(s, all)),
-            s => all.push(s),
+            egui::Shape::Vec(v) => v.into_iter().for_each(|s| each(seen, s, all)),
+            s => all.push((seen, s)),
         }
     }
     let ctx = egui::Context::default();
@@ -7054,7 +7091,7 @@ fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<egui::Sh
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide, 4000.0))), ..Default::default() };
         last = (vec![], 0.0);
         let out = ctx.run_ui(input, |ui| last.1 = draw(ui));
-        out.shapes.iter().for_each(|s| each(s.shape.clone(), &mut last.0));
+        out.shapes.iter().for_each(|s| each(s.clip_rect, s.shape.clone(), &mut last.0));
         out.drop_without_applying_deltas();
     }
     last
@@ -7228,6 +7265,27 @@ impl eframe::App for Studio {
         }
         self.ask_next(&ctx);
         self.watch_study();
+        for asked in self.wind_comfort.show(&ctx, &self.session) {
+            match asked {
+                crate::windcomfort::Asked::Open(p) => self.open_path(p),
+                crate::windcomfort::Asked::Run(id, p) => match self.exec(id, p) {
+                    Ok(r) => {
+                        self.after_agent();
+                        self.notes(&r);
+                        self.wind_comfort.done(id, &r);
+                        // (whose data the buildings are)
+                        if let Some(c) = r["credit"].as_str() {
+                            self.info(c);
+                        }
+                        if let Some(p) = r["wrote"].as_str().filter(|_| id == "wind_comfort.report") {
+                            self.info(format!("wrote {p}"));
+                            open_in_browser(Path::new(p));
+                        }
+                    }
+                    Err(e) => self.error(format!("wind comfort: {e}")),
+                },
+            }
+        }
         let output = self.session.output_dir();
         let session = &self.session;
         for (err, line) in self.animation.show(&ctx, &session.case, &output, &|| session.saved_states()) {
@@ -7780,12 +7838,15 @@ impl Studio {
         let mut longer = None;
         let mut open_table = None;
         let mut open_study = false;
+        let round_buildings = self.session.case.wind_comfort.is_some();
+        let every_wind = round_buildings && self.wind_comfort.all_run(ui.ctx(), &self.session);
+        let mut open_wind_comfort = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
             if let Some(t) = study {
                 let r = ui.add(egui::Label::new(RichText::new(t).color(crate::preflight::ok_text(ui))).sense(egui::Sense::click()));
-                open_study = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click for the study: what each value has given so far, and Stop").clicked();
+                open_study = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click for the study: what has been run so far, and Stop").clicked();
             }
             // the run first: how it stands and what it found
             if let Some(stand) = &stand {
@@ -7829,6 +7890,10 @@ impl Studio {
                     } else if i.rule == crate::solution::RUN_LONGER && stand == Some(Stand::Done) && can_run {
                         longer = crate::solution::longer_button(ui, &self.solution_state(None));
                     }
+                } else if ready && round_buildings {
+                    // (Run is the wind from one side alone; the button is the next in the row)
+                    ui.colored_label(crate::preflight::ok_text(ui), if every_wind { "All directions run: see" } else { "Ready: run the directions in" });
+                    open_wind_comfort = crate::windcomfort::button(ui);
                 } else if ready {
                     ui.colored_label(crate::preflight::ok_text(ui), "Ready: press Run.");
                 }
@@ -7865,20 +7930,30 @@ impl Studio {
             let prepared: Vec<String> = self.session.case.scenes.iter().filter(|s| s.kind != SceneKind::Geometry).map(|s| s.name.clone()).collect();
             // (while a run makes its mesh or sets its solver up they have nothing to show)
             let shown = self.run.as_ref().map_or(self.session.case_path.is_some(), |r| r.preparing().is_none());
-            if !prepared.is_empty() && shown {
-                ui.menu_button(format!("Scenes ({})", prepared.len()), |ui| {
-                    for n in &prepared {
-                        if ui.button(n).clicked() {
-                            open_scene = Some(n.clone());
-                            ui.close();
-                        }
+            let scenes = !prepared.is_empty() && shown;
+            // (unless the line that says what is next has it)
+            let comfort = round_buildings && !(ready && first.is_none() && !no_part);
+            if scenes || comfort {
+                ui.horizontal_wrapped(|ui| {
+                    if scenes {
+                        ui.menu_button(format!("Scenes ({})", prepared.len()), |ui| {
+                            for n in &prepared {
+                                if ui.button(n).clicked() {
+                                    open_scene = Some(n.clone());
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                    if comfort {
+                        open_wind_comfort = crate::windcomfort::button(ui);
                     }
                 });
             }
             let verdict = fluidcraft_advisor::verdict(issues, facts.run.as_ref(), &facts.study);
             // a run that goes is past "Ready to run", and is judged when it ends; so is a stored one of the case as
-            // it is, whose checks were not kept when it was made (by an earlier version)
-            let ran = matches!(stand, Some(Stand::Stored(_))) && self.answers.since.is_none() && facts.run.is_none();
+            // it is, whose checks were not kept when it was made (by an earlier version), and one whose study has run
+            let ran = every_wind || matches!(stand, Some(Stand::Stored(_))) && self.answers.since.is_none() && facts.run.is_none();
             let past = (self.running() || !can_run || ran) && verdict.stage == fluidcraft_advisor::Stage::ReadyToRun;
             if !no_part && !past && crate::advisor::ladder(ui, &verdict) {
                 self.advisor.open = true;
@@ -7888,7 +7963,9 @@ impl Studio {
         if let Some(n) = open_scene {
             self.open_tab(NodeId::obj(Kind::Scene, &n));
         }
-        if open_study {
+        if open_wind_comfort || open_study && self.session.wind_comfort.as_ref().is_some_and(|h| h.running()) {
+            self.wind_comfort.open = true;
+        } else if open_study {
             self.open_tab(NodeId::Study);
         }
         if let Some(t) = open_table {
@@ -8889,6 +8966,38 @@ mod row_tests {
         assert!(count(&goes, "Study: run 1 of 2") >= 1 && !goes.iter().any(|t| t == "ready"), "{goes:?}");
         let after = says(&mut studio);
         assert_eq!((count(&after, "Ready: press Run."), count(&after, "Study: ")), (1, 0), "{after:?}");
+
+        // nor while the wind comfort round a house is studied, which says so when it is over
+        for (id, p) in [
+            ("case.new", serde_json::json!({})),
+            ("parts.add", serde_json::json!({"name": "House", "source": {"type": "box", "size": [8.0, 8.0, 6.0]}, "placement": {"translate": [0.0, 0.0, 3.0]}})),
+            ("boundary.wind", serde_json::json!({"region": "Tunnel", "name": "Inlet", "wind": {"reference_height": 10.0, "roughness_length": 0.1, "ground": 0.0}})),
+            ("case.set", serde_json::json!({"cells": 8, "speed": 8.0})),
+            ("wind_comfort.set", serde_json::json!({"directions": 4})),
+            ("case.save", serde_json::json!({"path": dir.join("house.fluidcraft.toml")})),
+            ("wind_comfort.start", serde_json::json!({})),
+        ] {
+            studio.exec(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+        studio.watch_study();
+        let goes = says(&mut studio);
+        studio.exec("wind_comfort.stop", serde_json::json!({})).unwrap();
+        assert_eq!((count(&goes, "press Run"), count(&goes, "Ready to run")), (0, 0), "{goes:?}");
+        assert!(count(&goes, "Wind comfort: direction 1 of 4") >= 1 && !goes.iter().any(|t| t == "ready"), "{goes:?}");
+        while studio.exec("wind_comfort.status", serde_json::json!({"wait_s": 5})).unwrap()["state"] == "running" {}
+        studio.watch_study();
+        assert!(studio.log.iter().any(|(_, l)| l.starts_with("Wind comfort: stopped after")), "{:?}", studio.log);
+        let after = says(&mut studio);
+        assert_eq!((count(&goes, "Wind comfort…"), count(&after, "Wind comfort…"), count(&after, "Wind comfort: direction")), (1, 1, 0), "{after:?}");
+        // in a tunnel with room for the house the study is what the case is for: Run is the wind from one side alone
+        assert_eq!((count(&after, "Make the tunnel ready for the buildings"), count(&after, "press Run")), (1, 0), "{after:?}");
+        studio.exec("wind_comfort.prepare", serde_json::json!({"level": "draft"})).unwrap();
+        let ready = says(&mut studio);
+        assert_eq!((count(&ready, "Ready: run the directions in"), count(&ready, "Wind comfort…"), count(&ready, "press Run")), (1, 1, 0), "{ready:?}");
+        // and once they have been run it is there to be read
+        studio.wind_comfort = crate::windcomfort::all_run(&studio.session, studio.session.output_dir(), |_| 0.5);
+        let run = says(&mut studio);
+        assert_eq!((count(&run, "All directions run: see"), count(&run, "Wind comfort…"), count(&run, "Ready")), (1, 1, 0), "{run:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

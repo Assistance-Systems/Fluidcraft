@@ -176,6 +176,7 @@ pub fn groups(tab: Tab, plots: &[String]) -> Vec<Group> {
                 "Study",
                 vec![
                     p("Parameter study", Icon::Sliders, "Try several speeds, angles, sizes or files: a run for each", Pal::Study),
+                    p("Wind comfort", Icon::Streamlines, "How often it blows too hard for people on foot round the buildings", Pal::WindComfort),
                     p("New parameter", Icon::Function, "A named value that numbers follow", Pal::NewParameter),
                 ],
             ),

@@ -9,7 +9,7 @@ use super::{text, Panel};
 use eframe::egui;
 use fluidcraft_case::setup::{Setup, ZoneShape};
 use fluidcraft_case::units::Dim;
-use fluidcraft_case::zones::ZoneModel;
+use fluidcraft_case::zones::{PhysicsZone, ZoneModel};
 use serde_json::{json, Value};
 
 mod blades;
@@ -66,11 +66,18 @@ pub(super) fn shape_id(s: &ZoneShape) -> &'static str {
         ZoneShape::Sphere { .. } => "sphere",
         ZoneShape::Box { .. } => "box",
         ZoneShape::Cylinder { .. } => "cylinder",
+        ZoneShape::TurnedBox { .. } => "turned_box",
     }
 }
 
+/// The shapes a zone can have, as a list offers them: kind and name.
+pub(super) const SHAPES: [(&str, &str); 4] = [("sphere", "Sphere"), ("box", "Box"), ("turned_box", "Turned box"), ("cylinder", "Cylinder")];
+
 /// `shape` turned into a shape of kind `kind`, keeping its place and size as far as it can.
 pub(super) fn reshaped(shape: &ZoneShape, kind: &str) -> Option<ZoneShape> {
+    if kind == shape_id(shape) {
+        return Some(shape.clone());
+    }
     let (lo, hi) = shape.bounds();
     let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
     let half = (0..3).map(|a| 0.5 * (hi[a] - lo[a])).fold(0.0, f64::max);
@@ -78,35 +85,62 @@ pub(super) fn reshaped(shape: &ZoneShape, kind: &str) -> Option<ZoneShape> {
         "sphere" => ZoneShape::Sphere { centre, radius: half },
         "box" => ZoneShape::Box { min: lo, max: hi },
         "cylinder" => ZoneShape::Cylinder { centre, axis: [1.0, 0.0, 0.0], radius: half, length: half },
+        "turned_box" => ZoneShape::TurnedBox { centre, size: [0, 1, 2].map(|a| hi[a] - lo[a]), turn: 0.0 },
         _ => return None,
     })
 }
 
+/// What the lattice Boltzmann solver, the case's own, leaves out of zone `z`: nothing is said when it takes it all.
+fn on_the_lattice(ui: &mut egui::Ui, z: &PhysicsZone) {
+    if fluidcraft::zones::left_out(z).is_some() {
+        let t = "The lattice Boltzmann solver leaves this zone out: use the finite-volume solver";
+        text(ui, "", egui::RichText::new(t).color(crate::preflight::WARN));
+    } else if matches!(z.model, ZoneModel::Vegetation(_)) {
+        let t = "On the lattice the leaves only hold the wind back: the eddies behind them are in the flow, and there is no heat";
+        text(ui, "", egui::RichText::new(t).weak());
+    }
+}
+
 impl Panel<'_> {
+    /// The rows of a shape's own numbers: `key` is the shape's in the panel's object ("shape"), `indent` goes before
+    /// each label.
+    pub(super) fn shape_rows(&mut self, ui: &mut egui::Ui, key: &str, indent: &str, shape: &ZoneShape) {
+        let (k, l) = (|f: &str| format!("{key}.{f}"), |t: &str| format!("{indent}{t}"));
+        match *shape {
+            ZoneShape::Sphere { centre, radius } => {
+                self.vec3(ui, &k("centre"), &l("Centre"), centre, "m", Dim::LENGTH);
+                self.num(ui, &k("radius"), &l("Radius"), radius, "m", Dim::LENGTH);
+            }
+            ZoneShape::Box { min, max } => {
+                self.vec3(ui, &k("min"), &l("From corner"), min, "m", Dim::LENGTH);
+                self.vec3(ui, &k("max"), &l("To corner"), max, "m", Dim::LENGTH);
+            }
+            ZoneShape::TurnedBox { centre, size, turn } => {
+                self.vec3(ui, &k("centre"), &l("Centre"), centre, "m", Dim::LENGTH);
+                self.vec3(ui, &k("size"), &l("Length, width, height"), size, "m", Dim::LENGTH);
+                self.plain_num(ui, &k("turn"), &l("Turned from X towards Y"), turn, "°");
+            }
+            ZoneShape::Cylinder { centre, axis, radius, length } => {
+                self.vec3(ui, &k("centre"), &l("Centre"), centre, "m", Dim::LENGTH);
+                self.vec3(ui, &k("axis"), &l("Axis direction"), axis, "", Dim::NONE);
+                self.num(ui, &k("radius"), &l("Radius"), radius, "m", Dim::LENGTH);
+                self.num(ui, &k("length"), &l("Length along the axis"), length, "m", Dim::LENGTH);
+            }
+        }
+    }
+
     /// Physics zone `name` of region `region`.
     pub(super) fn zone(&mut self, ui: &mut egui::Ui, region: &str, name: &str) {
         let Some(z) = self.s.regions.by_name(region).and_then(|r| r.zones.by_name(name)).cloned() else { return };
-        let shapes = [("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")].map(|(v, l)| (v.to_string(), l.to_string(), None));
+        let shapes = SHAPES.map(|(v, l)| (v.to_string(), l.to_string(), None));
         self.grid(ui, "zone", |me, ui| {
             me.name(ui);
             text(ui, "Model", z.model.label());
-            me.pick(ui, "shape.type", "Shape", shape_id(&z.shape), &shapes);
-            match z.shape {
-                ZoneShape::Sphere { centre, radius } => {
-                    me.vec3(ui, "shape.centre", "Centre", centre, "m", Dim::LENGTH);
-                    me.num(ui, "shape.radius", "Radius", radius, "m", Dim::LENGTH);
-                }
-                ZoneShape::Box { min, max } => {
-                    me.vec3(ui, "shape.min", "From corner", min, "m", Dim::LENGTH);
-                    me.vec3(ui, "shape.max", "To corner", max, "m", Dim::LENGTH);
-                }
-                ZoneShape::Cylinder { centre, axis, radius, length } => {
-                    me.vec3(ui, "shape.centre", "Centre", centre, "m", Dim::LENGTH);
-                    me.vec3(ui, "shape.axis", "Axis direction", axis, "", Dim::NONE);
-                    me.num(ui, "shape.radius", "Radius", radius, "m", Dim::LENGTH);
-                    me.num(ui, "shape.length", "Length along the axis", length, "m", Dim::LENGTH);
-                }
+            if !me.c.solver.method.is_fv() {
+                on_the_lattice(ui, &z);
             }
+            me.pick(ui, "shape.type", "Shape", shape_id(&z.shape), &shapes);
+            me.shape_rows(ui, "shape", "", &z.shape);
             me.refine_row(ui, &z);
             let Ok(Value::Object(m)) = serde_json::to_value(&z.model) else { return };
             // porous zones and nets show some settings of their own (porous::porous_rows),
@@ -184,6 +218,34 @@ mod tests {
     use super::*;
     use fluidcraft_case::zones::{ActuatorDisk, PhysicsZone, ZoneModel};
 
+    /// In a lattice run a zone that the solver leaves out says so and a tree says what its leaves do; in the finite
+    /// volumes neither does.
+    #[test]
+    fn a_zone_says_what_the_lattice_leaves_out_of_it() {
+        let air = fluidcraft_case::setup::material("Air").unwrap();
+        let mut c = fluidcraft::case::Case { setup: fluidcraft_case::setup::templates::wind_tunnel("part.stl".into(), 1.0, 10.0, air), ..Default::default() };
+        let region = c.setup.regions.0[0].name.clone();
+        let shape = json!({"type": "cylinder", "centre": [0, 0, 5], "axis": [0, 0, 1], "radius": 2, "length": 4});
+        for (name, model) in [("Tree", json!({"type": "vegetation", "plant": "tree"})), ("Cage", json!({"type": "net", "twine_diameter": 0.003, "bar_length": 0.025})), ("Fan", json!({"type": "fan", "curve": [{"flow": 0, "pressure_rise": 50}]}))] {
+            c.setup.regions.0[0].zones.add(serde_json::from_value(json!({"name": name, "shape": shape, "model": model})).unwrap());
+        }
+        let ctx = egui::Context::default();
+        let panel = |c: &fluidcraft::case::Case, name: &str| {
+            let n = crate::setuptree::SetupNode::Zone(region.clone(), name.into());
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 3000.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                crate::setupprops::show(ui, c, None, &n);
+            });
+            let said = crate::setupprops::tests::painted_text(&std::mem::take(&mut out.shapes)).join(" ").replace('\n', " ");
+            out.drop_without_applying_deltas();
+            (said.contains("solver leaves this zone out"), said.contains("only hold the wind back"))
+        };
+        c.solver.method = serde_json::from_value(json!({"method": "lbm", "collision": "cumulant"})).unwrap();
+        assert_eq!(["Tree", "Cage", "Fan"].map(|z| panel(&c, z)), [(false, true), (true, false), (false, false)]);
+        c.solver.method = serde_json::from_value(json!({"method": "fv_rans"})).unwrap();
+        assert_eq!(["Tree", "Cage", "Fan"].map(|z| panel(&c, z)), [(false, false); 3]);
+    }
+
     #[test]
     fn zone_settings_become_zone_set_commands() {
         let air = fluidcraft_case::setup::material("Air").unwrap();
@@ -207,5 +269,14 @@ mod tests {
         let e: fluidcraft_case::setup::SetupEdit = serde_json::from_value(json!({"command": "zone.set", "region": r, "zone": p["zone"]})).unwrap();
         s.apply(e).unwrap();
         assert!(matches!(s.regions.0[0].zones.by_name("Prop").unwrap().shape, ZoneShape::Box { .. }));
+        // a hedge along a street at a slant: a turned box in the same place, then its angle
+        for (key, new) in [("shape.type", json!("turned_box")), ("shape.turn", json!(30.0))] {
+            let (_, p) = zone_edit(&s, &r, "Prop", key, new).unwrap();
+            let e: fluidcraft_case::setup::SetupEdit = serde_json::from_value(json!({"command": "zone.set", "region": r, "zone": p["zone"]})).unwrap();
+            s.apply(e).unwrap();
+        }
+        let shape = &s.regions.0[0].zones.by_name("Prop").unwrap().shape;
+        assert!(matches!(shape, ZoneShape::TurnedBox { centre: [0.0, 0.0, 0.0], turn: 30.0, .. }), "{shape:?}");
+        assert_eq!((shape_id(shape), reshaped(shape, "turned_box").unwrap()), ("turned_box", shape.clone()));
     }
 }

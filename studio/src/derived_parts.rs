@@ -352,6 +352,20 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
                 ui.end_row();
             }
         }
+        PartShape::TurnedBox { centre, size, turn } => {
+            field(ui, "Centre");
+            xyz(ui, centre, step, bind, "centre");
+            ui.end_row();
+            field(ui, "Length, width, height");
+            xyz(ui, size, step, bind, "size");
+            ui.end_row();
+            field(ui, "Turned from X towards Y");
+            crate::app::in_row(ui, |ui| {
+                crate::xyz::number(ui, turn, "", fluidcraft_case::units::Dim::NONE, 1.0, crate::quantity::Range::ANY, None, None, "");
+                crate::app::unit_after(ui, "°");
+            });
+            ui.end_row();
+        }
         PartShape::Cylinder { from, to, radius } => {
             field(ui, "From (end centre)");
             xyz(ui, from, step, bind, "from");

@@ -166,9 +166,12 @@ coefficient that looks like one given with the ½, and more cooling than the sun
 
 ## What it leaves out
 
-* The lattice Boltzmann solver and the density-based solver do not have vegetation yet. Their runs
-  blow through the zones as if nothing stood there, and the advisor says so.
-* Runs with vegetation are on the processor, not on the graphics card.
+* The density-based solver does not have vegetation yet. Its runs blow through the zones as if nothing
+  stood there, and the advisor says so.
+* In the [lattice Boltzmann solver](lattice-zones.md) the leaves hold the wind back and do not cool it, and
+  the eddies behind the crowns are in the flow itself.
+* Finite-volume runs with vegetation are on the processor. The lattice Boltzmann solver has it on the
+  graphics card too.
 * The leaves have the same drag coefficient in any wind. Real leaves fold and branches bend in a strong
   one, which lowers it: set a lower C_d for a storm.
 * No shade: the sun shines through the crowns in the [solar model](solar-loads.md). The vapour the

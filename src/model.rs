@@ -18,6 +18,7 @@ use fluidcraft_case::provenance::Provenance;
 use fluidcraft_case::setup::templates::{self, Lifeboat};
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Domain, Initial, InletGiven, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
 use fluidcraft_case::units::Quantity;
+use fluidcraft_case::wind::Land;
 use serde::{Deserialize, Serialize};
 
 /// What a case has from the mesh it runs on, as it was before that mesh changed
@@ -132,6 +133,7 @@ pub fn template_list() -> Vec<(&'static str, &'static str)> {
             "wind_on_building",
             "The wind on a building, a mast or anything else that stands on the ground: the force on it, the pressure on its walls and the wind around it. Inputs: part file, unit, wind speed, where the wind comes from, terrain.",
         ),
+        ("wind_comfort", "The wind round buildings, and how often it blows too hard for people on foot there (NEN 8100, Lawson). Inputs: the buildings (a map file or a model), the terrain, the wind of the place."),
         (
             "hot_part",
             "A part that makes heat, cooled by the air or water that flows past it: how hot it gets. Inputs: part file, unit, material, heat, speed, temperature, fluid.",
@@ -160,7 +162,50 @@ pub enum TemplateInputs {
     /// A part that makes heat in a stream of air or water: the part conducts it, the flow takes it
     /// away, and the run goes on until the part's highest temperature has settled.
     HotPart(HotPart),
+    /// The wind round buildings, and how often it blows too hard for people on foot there. The
+    /// tunnel is made ready for them, and the wind is run from every direction.
+    WindComfort(WindRoundBuildings),
     FreeFallLifeboat(Lifeboat),
+}
+
+/// The inputs of the template for the wind comfort round buildings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WindRoundBuildings {
+    /// The buildings at full size: a map file (an OpenStreetMap reply from the Overpass API with
+    /// `out geom`, or GeoJSON), or a model of them, an STL, 3MF or STEP file with z up and y to
+    /// the north.
+    pub buildings: std::path::PathBuf,
+    /// Factor from an STL file's units to metres (metres when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// The land round them, which the wind comes in over: `sea`, `open`, `farmland`, `suburb`
+    /// (when left out) or `city`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<Land>,
+    /// How fine the cells are where people walk, and how long each direction runs: `draft` (a first
+    /// look, when left out), `standard` or `final`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<crate::preflight::Level>,
+    /// The wind of the place: a CSV file of measured hours with the wind's speed and the direction
+    /// it comes from, as seklima.met.no, KNMI and Open-Meteo give them. Read it later
+    /// (`wind_comfort.climate`) when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<std::path::PathBuf>,
+}
+
+impl WindRoundBuildings {
+    /// Whether the buildings are a map's, and not a model.
+    pub fn from_a_map(&self) -> bool {
+        crate::buildings::is_map(&self.buildings)
+    }
+
+    /// The buildings as a part on the ground of a tunnel: what the case is until the tunnel is made
+    /// ready for them. Those of a map come in after.
+    pub fn tunnel(&self) -> WindTunnel {
+        let model = !self.from_a_map();
+        WindTunnel { part: model.then(|| self.buildings.clone()), scale: model.then(|| self.scale.unwrap_or(1.0)), speed: None, fluid: None, ground: Some(true) }
+    }
 }
 
 /// The inputs of the template for the flow inside a part.
@@ -222,11 +267,9 @@ pub struct WindOnBuilding {
     /// when left out), whose wind runs along the drawing's +X.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wind_from: Option<f64>,
-    /// How rough the land around the building is, as its aerodynamic roughness length, m: one of the
-    /// terrain categories of EN 1991-1-4 ([`WindOnBuilding::TERRAIN`]) or a length of your own. Open
-    /// fields with a few houses and trees, 0.05 m, when left out.
+    /// The land the wind comes in over: `sea`, `open`, `farmland` (when left out), `suburb` or `city`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub roughness_length: Option<f64>,
+    pub land: Option<Land>,
 }
 
 impl WindOnBuilding {
@@ -237,20 +280,8 @@ impl WindOnBuilding {
     /// The largest size, in the file's units, of a building in metres: a larger one is taken to be in
     /// millimetres (no building is a kilometre high; a shed in millimetres is larger than 1000).
     pub const LARGEST: f64 = 1000.0;
-    /// The terrain categories 0 to IV of EN 1991-1-4, Table 4.1, in plain words, with their
-    /// roughness length, m.
-    pub const TERRAIN: [(&'static str, f64); 5] = [
-        ("Open sea or its coast", 0.003),
-        ("Lake or flat land with nothing on it", 0.01),
-        ("Fields with a few houses and trees", 0.05),
-        ("Suburb, village or forest", 0.3),
-        ("Town centre", 1.0),
-    ];
-
-    /// The roughness length of the land around the building, m.
-    pub fn roughness(&self) -> f64 {
-        self.roughness_length.unwrap_or(Self::TERRAIN[2].1)
-    }
+    /// The land around the building when it is left out.
+    pub const LAND: Land = Land::Farmland;
 
     /// The tunnel the case starts as, before it has the building and the ground.
     pub fn tunnel(&self) -> WindTunnel {
@@ -1610,6 +1641,7 @@ impl Case {
             TemplateInputs::InternalFlow(i) => Case::from_template(&TemplateInputs::WindTunnel(i.tunnel())),
             TemplateInputs::WindOnBuilding(b) => Case::from_template(&TemplateInputs::WindTunnel(b.tunnel())),
             TemplateInputs::HotPart(h) => Case::from_template(&TemplateInputs::WindTunnel(h.tunnel())),
+            TemplateInputs::WindComfort(w) => Case::from_template(&TemplateInputs::WindTunnel(w.tunnel())),
             TemplateInputs::WindTunnel(w) => {
                 let mut o = TunnelOpts::default();
                 if let Some(p) = &w.part {

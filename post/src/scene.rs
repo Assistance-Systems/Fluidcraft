@@ -569,7 +569,7 @@ impl<'a> Builder<'a> {
                 }
                 Built::Surface(surface, edges.then_some(lines))
             }
-            PartShape::Sphere { .. } | PartShape::Cuboid { .. } | PartShape::Cylinder { .. } => {
+            PartShape::Sphere { .. } | PartShape::Cuboid { .. } | PartShape::TurnedBox { .. } | PartShape::Cylinder { .. } => {
                 let Some(level) = parts::signed_distance(&p.shape) else {
                     self.note(format!("\"{name}\" has no size: give it a radius or a length"));
                     return None;

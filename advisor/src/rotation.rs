@@ -104,14 +104,7 @@ impl RotorSurface {
     /// Zone shape `shape` against the free surface of physics `p` in region `r`.
     pub fn of(shape: &ZoneShape, p: &fluidcraft_case::setup::Continuum, r: &fluidcraft_case::setup::Region) -> RotorSurface {
         let up = p.gravity.and_then(|g| unit(g.map(|x| -x))).unwrap_or([0.0, 0.0, 1.0]);
-        let (centre, half) = match *shape {
-            ZoneShape::Sphere { centre, radius } => (dot(centre, up), radius),
-            ZoneShape::Box { min, max } => (0.5 * (dot(min, up) + dot(max, up)), (0..3).map(|k| 0.5 * (max[k] - min[k]).abs() * up[k].abs()).sum()),
-            ZoneShape::Cylinder { centre, axis, radius, length } => {
-                let a = dot(unit(axis).unwrap_or([1.0, 0.0, 0.0]), up);
-                (dot(centre, up), 0.5 * length * a.abs() + radius * (1.0 - a * a).max(0.0).sqrt())
-            }
-        };
+        let (bottom, top) = shape.extent(up);
         // the region's own start, else its physics', as the free-surface run starts
         let level = match r.initial.as_ref().unwrap_or(&p.initial) {
             Initial::CalmWater { level } => Some(*level),
@@ -120,7 +113,7 @@ impl RotorSurface {
                 _ => None,
             }),
         };
-        RotorSurface { bottom: centre - half, top: centre + half, level }
+        RotorSurface { bottom, top, level }
     }
 
     /// The still water level when it runs through the zone.
@@ -275,8 +268,8 @@ fn shape(z: &RotorFacts, spin: &Spin, node: &NodePath, v: &mut Vec<Issue>) {
     let name = &z.zone.name;
     let tell = |text: String, label: &str, params: serde_json::Value| Issue::warning(node.clone(), text).rule("bp.physics.rotating_zone_shape").fix(label, "zone.set", params);
     match &z.zone.shape {
-        ZoneShape::Box { min, max } => {
-            let c = enclosing_cylinder(spin, min, max);
+        ZoneShape::Box { .. } | ZoneShape::TurnedBox { .. } => {
+            let c = enclosing_cylinder(spin, &z.zone.shape.corners());
             v.push(tell(
                 format!("zone \"{name}\" is a box: as the rotor turned, its corners would sweep through the stator; a rotating zone is round about its axis"),
                 "Make it a cylinder about the axis",
@@ -572,12 +565,11 @@ fn set_zone(z: &RotorFacts, change: impl FnOnce(&mut PhysicsZone)) -> serde_json
     json!({"region": z.region, "zone": j})
 }
 
-/// The cylinder about `spin`'s axis around the box from `min` to `max` (radius and length
+/// The cylinder about `spin`'s axis around the box with these corners (radius and length
 /// rounded up to three digits).
-fn enclosing_cylinder(spin: &Spin, min: &[f64; 3], max: &[f64; 3]) -> ZoneShape {
+fn enclosing_cylinder(spin: &Spin, corners: &[[f64; 3]]) -> ZoneShape {
     let (mut lo, mut hi, mut radius) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
-    for i in 0..8 {
-        let p = [[min[0], max[0]][i & 1], [min[1], max[1]][(i >> 1) & 1], [min[2], max[2]][(i >> 2) & 1]];
+    for &p in corners {
         let along = dot(sub(p, spin.origin), spin.axis);
         lo = lo.min(along);
         hi = hi.max(along);

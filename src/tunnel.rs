@@ -6,6 +6,7 @@
 
 use crate::geometry::{Grid, Shape, TriMesh};
 use crate::lattice::{D3Q19, D3Q27};
+use crate::mean_wind::{MeanWind, WindMean};
 use crate::meshview::LatticeMesh;
 use crate::output;
 use crate::refine::{Refined, Region};
@@ -14,11 +15,13 @@ use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_mesh::memory::{self, Fit, Left};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use crate::case::Precision;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +76,18 @@ pub struct TunnelOpts {
     /// automatic domain: the lattice's own tunnel ([`extents`]).
     #[serde(skip)]
     pub domain: Option<fluidcraft_case::setup::Domain>,
+    /// The physics zones in the flow (trees, porous media, fans, propeller disks): the wind tunnel
+    /// region's (a full case's [`crate::case::Case::tunnel_opts`] fills them in). What the lattice
+    /// takes of them is in [`crate::zones`].
+    #[serde(skip)]
+    pub zones: Vec<fluidcraft_case::zones::PhysicsZone>,
+    /// The direction plants grow in ([`fluidcraft_case::vegetation::up`]), filled in with `zones`.
+    #[serde(skip, default = "upwards")]
+    pub up: [f64; 3],
+}
+
+fn upwards() -> [f64; 3] {
+    fluidcraft_case::vegetation::up(None)
 }
 
 fn is_single(p: &Precision) -> bool {
@@ -248,6 +263,8 @@ impl Default for TunnelOpts {
             faces: None,
             fluid: None,
             domain: None,
+            zones: Vec::new(),
+            up: upwards(),
         }
     }
 }
@@ -456,12 +473,23 @@ pub const WIND_PEAK_LAT: f64 = 0.1;
 
 /// The lattice speed that stands for the tunnel's speed around a part of `size` (m): [`U_LAT`],
 /// or less when a wind profile would take the flow at the top of the domain past
-/// [`WIND_PEAK_LAT`] (the speed at the reference height is then slower on the lattice, and the
-/// time step shorter).
+/// [`WIND_PEAK_LAT`], or a zone the flow in it ([`crate::zones`]): the speed at the reference height
+/// is then slower on the lattice, and the time step shorter.
 pub fn lattice_speed(o: &TunnelOpts, size: [f64; 3]) -> f64 {
-    let Some(f) = &o.faces else { return U_LAT };
     let e = extents(size, o.domain.as_ref());
-    let height = size[2] + e[2][0] + e[2][1];
+    let tunnel = std::array::from_fn(|a| size[a] + e[a][0] + e[a][1]);
+    let zones = if crate::zones::any(o) {
+        let coarse = (o.cells >> o.refinement.levels_for(o.cells)).max(1);
+        crate::zones::lattice_speed(o, tunnel, layout(size, coarse, o.domain.as_ref()).1)
+    } else {
+        U_LAT
+    };
+    zones.min(wind_speed(o, tunnel[2]))
+}
+
+/// The lattice speed a wind profile leaves in a tunnel `height` high (m): see [`lattice_speed`].
+fn wind_speed(o: &TunnelOpts, height: f64) -> f64 {
+    let Some(f) = &o.faces else { return U_LAT };
     let peak = f.wind.iter().flatten().chain([&f.free_wind]).flatten().map(|w| WindProfile { ground: None, ..*w }.speed(1.0, height)).fold(0.0, f64::max);
     if peak * U_LAT > WIND_PEAK_LAT {
         WIND_PEAK_LAT / peak
@@ -647,9 +675,11 @@ pub(crate) fn most_across(across: usize, fits: impl Fn(usize) -> bool) -> usize 
     most
 }
 
-/// The memory a run on `cells` cells takes, bytes ([`bytes_per_cell`]).
+/// The memory a run on `cells` cells takes, bytes ([`bytes_per_cell`], and what each cell keeps of
+/// the zones in the flow).
 pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
-    (cells as u64).saturating_mul(bytes_per_cell(o.collision, o.precision) as u64)
+    let zones = if crate::zones::any(o) { 4 } else { 0 };
+    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones) as u64)
 }
 
 /// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
@@ -708,6 +738,23 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// One sample for stretches of a run in a row, each with its steps: means of what is averaged over a
+    /// stretch, and the last one's values of what is read at its end.
+    fn joined(parts: &[(usize, Sample)]) -> Sample {
+        let mut s = parts.last().expect("a stretch").1.clone();
+        if parts.len() > 1 {
+            let steps = parts.iter().map(|(n, _)| *n as f64).sum::<f64>();
+            let mean = |of: &dyn Fn(&Sample) -> f64| parts.iter().map(|(n, p)| *n as f64 * of(p)).sum::<f64>() / steps;
+            s.force = std::array::from_fn(|a| mean(&|p| p.force[a]));
+            s.moment = std::array::from_fn(|a| mean(&|p| p.moment[a]));
+            s.cd = mean(&|p| p.cd);
+            for (k, l) in s.loads.iter_mut().enumerate() {
+                l.1 = mean(&|p| p.loads[k].1);
+            }
+        }
+        s
+    }
+
     /// The value of the probe with key `key`, NaN when this sample has none.
     pub fn probe(&self, key: u64) -> f64 {
         self.probes.iter().find(|(k, _)| *k == key).map_or(f64::NAN, |(_, v)| *v)
@@ -790,8 +837,21 @@ pub struct TunnelCase {
     surface_specs: Vec<crate::case::SurfaceLoadSpec>,
     /// Per report, the rows of the chunks' surface loads it takes in.
     surface_cover: Vec<Vec<u32>>,
+    /// Points whose mean wind the run measures (see [`TunnelCase::measure_wind`]).
+    wind: Option<WindPoints>,
     /// Regrids that changed the grid: step and what changed (for the output window).
     pub regrids: Vec<(usize, crate::refine::RegridReport)>,
+    /// The physics zones in the flow.
+    zones: crate::zones::TunnelZones,
+}
+
+/// Points whose mean wind a run measures.
+struct WindPoints {
+    mean: MeanWind,
+    /// Whether each point is in the flow, not in a solid or outside the tunnel.
+    in_flow: Vec<bool>,
+    /// Per level, the cells the points it holds are read from.
+    cells: Vec<Vec<u32>>,
 }
 
 /// A collected chunk: its sample, pictures and residuals.
@@ -935,7 +995,7 @@ impl TunnelCase {
         if level_grids(std::array::from_fn(|a| (hi[a] - lo[a]) * po.scale), &po).is_err() {
             po.refinement = RefineOpts::default();
         }
-        let u_lat = lattice_speed(&po, std::array::from_fn(|a| hi[a] - lo[a]));
+        let u_lat = lattice_speed(&po, std::array::from_fn(|a| (hi[a] - lo[a]) * po.scale));
         TunnelCase::build(mesh, &po, gpu, Some(o.precursor_re_cap(u_lat)), None).map(Some)
     }
 
@@ -1017,6 +1077,16 @@ impl TunnelCase {
         if faces.damped() != faces.kinds {
             solver.levels[0].solver.set_sponge(faces.damped(), sponge, SPONGE_VISCOSITY);
         }
+        let dt = dx * u / o.speed;
+        let (mut zones, acting, notes) = crate::zones::TunnelZones::new(o, dx, dt, u)?;
+        if !zones.is_empty() {
+            solver.set_zones(acting);
+            let on = zones.on_lattice(&solver, &faces)?;
+            // (the full case says it, not the simplified run before it)
+            if re_cap.is_none() {
+                warnings.extend(notes.into_iter().chain(on));
+            }
+        }
         let init_note = match seed {
             Some(mut pre) => {
                 let s = pre.sim.levels();
@@ -1036,6 +1106,10 @@ impl TunnelCase {
             },
         };
         let cell_counts = solver.cells();
+        if !zones.is_empty() {
+            let loads = zones.start(&solver.zone_loads());
+            solver.set_disk_loads(loads);
+        }
         // the one step that needs the device: when it fails on the GPU, the same case may still work on the CPU
         let sim = Sim::with_levels(solver, gpu).map_err(|e| if gpu { SetupError::Device(e) } else { SetupError::Case(e) })?;
         Ok(TunnelCase {
@@ -1046,7 +1120,7 @@ impl TunnelCase {
             frontal_area: area,
             re,
             dx,
-            dt: dx * u / o.speed,
+            dt,
             tau,
             les,
             u_lat: u,
@@ -1061,7 +1135,9 @@ impl TunnelCase {
             probes: vec![],
             surface_specs: vec![],
             surface_cover: vec![],
+            wind: None,
             regrids: vec![],
+            zones,
             is_precursor: re_cap.is_some(),
             init_note,
             warnings,
@@ -1130,14 +1206,60 @@ impl TunnelCase {
     /// Waits for chunks submitted earlier too, and returns the last one's sample.
     pub fn advance(&mut self, k: usize) -> Sample {
         let k = k.min(self.total_steps.saturating_sub(self.step)).max(1);
-        self.sim.submit(k);
-        self.planes.push_back(Planes::default());
-        self.step += k;
-        let mut last = None;
-        while let Some((s, _, _)) = self.collect(1) {
-            last = Some(s);
+        let mut parts: Vec<(usize, Sample)> = vec![];
+        let mut left = k;
+        while left > 0 {
+            let k = left.min(self.longest_chunk());
+            self.sim.submit(k);
+            self.zones.asked(k);
+            self.planes.push_back(Planes::default());
+            self.step += k;
+            left -= k;
+            let mut last = None;
+            while let Some((s, _, _)) = self.collect(1) {
+                last = Some(s);
+            }
+            parts.push((k, last.expect("a collected chunk")));
         }
-        last.expect("a collected chunk")
+        Sample::joined(&parts)
+    }
+
+    /// The most steps to ask for at a time: any number, or few enough to follow a fan's or a propeller's load.
+    pub fn longest_chunk(&self) -> usize {
+        self.zones.longest_stretch().unwrap_or(usize::MAX)
+    }
+
+    /// `k` steps on their own, with nothing else in flight; their loads and all go through `follow`.
+    pub(crate) fn run_chunk(&mut self, k: usize) -> crate::sim::Chunk {
+        self.sim.submit(k);
+        self.zones.asked(k);
+        self.step += k;
+        let c = self.sim.collect().expect("the chunk just submitted");
+        self.collected += c.steps;
+        self.follow(&c);
+        c
+    }
+
+    /// The zones' fans and propellers push from the next chunk on as the flow at the end of `c` says.
+    fn follow(&mut self, c: &crate::sim::Chunk) {
+        if let Some(loads) = self.zones.answered(&c.zones) {
+            self.sim.set_disk_loads(loads);
+        }
+    }
+
+    /// The physics zones in the flow, and what they have done to it.
+    pub fn zones(&self) -> &crate::zones::TunnelZones {
+        &self.zones
+    }
+
+    /// Go on with the zones at the step the case is at, with their saved `state` if there is one
+    /// that fits them, or else with what the flow says.
+    pub(crate) fn go_on_with_zones(&mut self, state: Option<&[f64]>) {
+        if !self.zones.is_empty() {
+            let now = self.sim.levels().zone_loads();
+            let loads = self.zones.go_on(self.step, state, &now);
+            self.sim.set_disk_loads(loads);
+        }
     }
 
     /// Start up to `k` steps (not past the end) without waiting; returns how many. The result
@@ -1146,7 +1268,7 @@ impl TunnelCase {
     pub fn submit(&mut self, k: usize, planes: Planes) -> usize {
         let k = k.min(self.total_steps.saturating_sub(self.step));
         if k > 0 {
-            let probing = !self.probes.is_empty();
+            let probing = !self.probes.is_empty() || self.wind.is_some();
             // refined grids draw their pictures from all levels at collect time (CPU state)
             if (planes.any() || probing) && self.levels() == 1 {
                 let mut cells = vec![];
@@ -1158,16 +1280,21 @@ impl TunnelCase {
                 }
                 // after the planes, so the pictures find their cells where they expect them
                 cells.extend(self.probe_cells().swap_remove(0));
+                cells.extend(self.wind.iter().flat_map(|w| &w.cells[0]));
                 self.sim.submit_picking(k, Some(&cells[..]));
             } else if planes.any() || probing {
                 let mut picks = self.level_plane_cells(planes);
                 for (p, c) in picks.iter_mut().zip(self.probe_cells()) {
                     p.extend(c);
                 }
+                if let Some(w) = &self.wind {
+                    picks.iter_mut().zip(&w.cells).for_each(|(p, c)| p.extend(c));
+                }
                 self.sim.submit_level_picks(k, picks);
             } else {
                 self.sim.submit(k);
             }
+            self.zones.asked(k);
             self.planes.push_back(planes);
             self.step += k;
         }
@@ -1202,6 +1329,10 @@ impl TunnelCase {
             Ok(r) if r.any() => {
                 self.cell_counts = self.sim.levels_cached().cells();
                 self.regrids.push((self.collected, r));
+                if let Some(mut w) = self.wind.take() {
+                    (w.in_flow, w.cells) = self.wind_cells(w.mean.points());
+                    self.wind = Some(w);
+                }
             }
             Ok(_) => {}
             Err(e) => eprintln!("   refinement left as it was: {e}"),
@@ -1217,10 +1348,12 @@ impl TunnelCase {
         let c = self.sim.collect()?;
         let planes = self.planes.pop_front().unwrap_or_default();
         self.collected += c.steps;
+        self.follow(&c);
         let f = c.force.map(|v| v / c.steps.max(1) as f64 * self.force_scale);
         // lever arms are in finest cells
         let m = about_origin(self.moment_ref(), f, c.torque.map(|v| v / c.steps.max(1) as f64 * self.force_scale * self.sim.levels_cached().finest_dx()));
         let probes = self.probe_values();
+        self.sum_wind(c.steps);
         let loads = self.surface_values(&c);
         let mut pics = Pictures::default();
         if let Some((cells, pops)) = &c.picked {
@@ -1352,23 +1485,62 @@ impl TunnelCase {
     /// Per level, the cells the probes interpolate from (the eight around each point).
     fn probe_cells(&self) -> Vec<Vec<u32>> {
         let r = self.sim.levels_cached();
-        r.levels
+        r.levels.iter().map(|lv| self.probes.iter().flat_map(|s| lv.solver.cells_around(s.at)).map(|c| c as u32).collect()).collect()
+    }
+
+    /// Measure the mean wind at `points` (m, in the axes of the parts) from now on: how fast the air goes there,
+    /// whatever way, at the end of every chunk from [`TunnelCase::submit`]. [`TunnelCase::mean_wind`] gives it.
+    pub fn measure_wind(&mut self, points: Arc<Vec<[f64; 3]>>) {
+        let (in_flow, cells) = self.wind_cells(&points);
+        self.wind = Some(WindPoints { mean: MeanWind::new(points), in_flow, cells });
+    }
+
+    /// The mean wind at the points of [`TunnelCase::measure_wind`] over the last `share` of the run so far.
+    pub fn mean_wind(&self, share: f64) -> Option<WindMean> {
+        self.wind.as_ref()?.mean.over_last(share)
+    }
+
+    /// Which of `points` are in the flow, and per level the cells those it holds are read from, each once.
+    fn wind_cells(&self, points: &[[f64; 3]]) -> (Vec<bool>, Vec<Vec<u32>>) {
+        let r = self.sim.levels_cached();
+        let mut cells = vec![vec![]; r.levels.len()];
+        let in_flow = points
             .iter()
-            .map(|lv| {
-                let g = lv.solver.grid;
-                let d = g.dims();
-                let mut cells = vec![];
-                for s in &self.probes {
-                    let f: [f64; 3] = std::array::from_fn(|a| ((s.at[a] - g.origin[a]) / g.dx).clamp(0.0, (d[a] - 1) as f64));
-                    let i0: [usize; 3] = std::array::from_fn(|a| (f[a].floor() as usize).min(d[a].saturating_sub(2)));
-                    for n in 0..8 {
-                        let c: [usize; 3] = std::array::from_fn(|a| (i0[a] + (n >> a & 1)).min(d[a] - 1));
-                        cells.push(g.idx(c[0], c[1], c[2]) as u32);
-                    }
+            .map(|p| {
+                let l = r.level_read_at(*p);
+                let s = &r.levels[l].solver;
+                let (g, d) = (s.grid, s.grid.dims());
+                let near = [0, 1, 2].map(|a| ((p[a] - g.origin[a]) / g.dx).round());
+                let held = (0..3).all(|a| near[a] >= 0.0 && near[a] < d[a] as f64) && !crate::solver::is_solid(s.flags[g.idx(near[0] as usize, near[1] as usize, near[2] as usize)]);
+                if held {
+                    cells[l].extend(s.cells_around(*p).map(|c| c as u32));
                 }
-                cells
+                held
             })
-            .collect()
+            .collect();
+        for c in &mut cells {
+            c.sort_unstable();
+            c.dedup();
+        }
+        (in_flow, cells)
+    }
+
+    /// Add the wind at the points it is measured at, from the populations the last chunk of `steps` brought back.
+    fn sum_wind(&mut self, steps: usize) {
+        let Some(w) = self.wind.as_mut() else { return };
+        let r = self.sim.levels_cached();
+        let to_speed = self.speed / self.u_lat;
+        let speeds: Vec<f64> = w
+            .mean
+            .points()
+            .par_iter()
+            .zip(&w.in_flow)
+            .map(|(p, held)| {
+                let u = r.sample_moments(*p).1;
+                if *held { crate::geometry::dot(u, u).sqrt() * to_speed } else { f64::NAN }
+            })
+            .collect();
+        w.mean.add(steps as f64, speeds.into_iter());
     }
 
     /// The probes' values (physical units) from the populations the last chunk brought back.
@@ -1915,6 +2087,9 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
         fm[2],
         case.cd(fm[0])
     );
+    for l in case.zones().lines().into_iter().chain(case.zones().warnings()) {
+        println!("{l}");
+    }
     let mut reports = vec![];
     let series = crate::reports::Series::new(&bound, &samples, &ctx);
     for r in c.reports.iter() {

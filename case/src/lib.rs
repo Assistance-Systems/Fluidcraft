@@ -131,6 +131,7 @@ pub mod ventilation;
 pub mod profile;
 pub mod given;
 pub mod wind;
+pub mod wind_comfort;
 pub mod zones;
 
 pub use checkpoint::{CheckpointError, Checkpointable, Reader, Writer};

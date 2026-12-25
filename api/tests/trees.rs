@@ -122,14 +122,19 @@ fn the_trees_stay_when_the_wind_changes_and_the_advice_knows_them() {
     run(&mut again, "case.open", json!({"path": file}));
     assert_eq!(zones(&again), ["Linden"]);
     assert_eq!(serde_json::to_value(&again.case.setup.regions).unwrap(), serde_json::to_value(&s.case.setup.regions).unwrap());
-    // the lattice Boltzmann solver has no trees: the advice says so, and its fix is the solver that has
+    // the density-based solver has no trees: the advice says so, and its fix is the solver that has
     let solver = |s: &mut Session| advice(s).into_iter().filter(|a| a["rule"] == "bp.vegetation.solver").collect::<Vec<_>>();
     assert!(solver(&mut s).is_empty());
-    run(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant"}}));
+    run(&mut s, "solver.set", json!({"method": {"method": "fv_density"}}));
     let a = solver(&mut s);
     assert!(a.len() == 1 && a[0]["message"].as_str().unwrap().contains("Linden"), "{a:?}");
     let fix = &a[0]["fix"];
     run(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone());
     assert!(solver(&mut s).is_empty() && zones(&s) == ["Linden"]);
+    // the lattice Boltzmann solver has them too, and gets the same advice on the room around them
+    run(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant"}}));
+    let a = advice(&mut s);
+    let has = |rule: &str| a.iter().any(|a| a["rule"] == rule);
+    assert!(!has("bp.vegetation.solver") && has("bp.vegetation.room"), "{a:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

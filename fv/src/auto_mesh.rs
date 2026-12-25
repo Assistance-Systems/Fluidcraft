@@ -25,7 +25,7 @@ use fluidcraft_case::{Input, Resolved, Source};
 use fluidcraft_mesh::layers::{add_layers_with, LayerReport, LayerSpec};
 use fluidcraft_mesh::progress::{Progress, Stage};
 use fluidcraft_mesh::MeshError;
-use fluidcraft_mesh::octree::{OctreeSpec, RefinementBox, RefinementCylinder, RefinementSphere, Surface};
+use fluidcraft_mesh::octree::{OctreeSpec, RefinementBox, RefinementCylinder, RefinementSphere, RefinementTurnedBox, Surface};
 use fluidcraft_mesh::offset_layers::{extrude, inflate, Cap, Extruded, Stack};
 use fluidcraft_mesh::snap::SnapReport;
 use fluidcraft_mesh::{PolyMesh, V3};
@@ -897,6 +897,7 @@ impl MeshPlan {
                 ZoneShape::Box { min, max } => s.boxes.push(RefinementBox { min, max, size: z.size }),
                 // as a cylinder, not its bounding box: a long tilted one gets no more cells than it needs
                 ZoneShape::Cylinder { centre, axis, radius, length } => s.cylinders.push(RefinementCylinder { centre, axis, radius, length, size: z.size }),
+                ZoneShape::TurnedBox { centre, size, turn } => s.turned_boxes.push(RefinementTurnedBox { centre, extent: size, turn, size: z.size }),
             }
         }
         if let Some(w) = &self.inside {

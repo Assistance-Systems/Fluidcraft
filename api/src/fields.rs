@@ -8,7 +8,7 @@
 
 use fluidcraft::case::{Case, ObjectList, Scene, SolverMethod, UpdateUnit};
 use fluidcraft::tunnel::TunnelCase;
-use fluidcraft_case::field::{CellType, FieldSource};
+use fluidcraft_case::field::{CellType, FieldInfo, FieldSource, MeshView, ZoneInfo};
 use fluidcraft_case::motion::Transform;
 use fluidcraft_case::results::RunWriter;
 use fluidcraft_case::setup::{BoundaryKind, Phases};
@@ -17,6 +17,7 @@ use fluidcraft_mesh::PolyMesh;
 use fluidcraft_post::data::next_revision;
 use fluidcraft_post::io::ValueType;
 pub use fluidcraft_post::{Field, FieldKind, FieldSet, Reference, Zone, ZoneMesh};
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -188,6 +189,36 @@ impl Snapshots {
         s.steady = self.steady;
         s.particles = self.particles.clone();
         s
+    }
+
+    /// The velocity of every zone of `src` now, and nothing else.
+    pub(crate) fn velocity(&mut self, src: &dyn FieldSource, time: f64, step: u64) -> FieldSet {
+        FieldSet::from_source(&VelocityOf(src), time, step, self.reference, &mut self.meshes)
+    }
+}
+
+/// The velocity of a source, as if it had no other field.
+struct VelocityOf<'a>(&'a dyn FieldSource);
+
+impl FieldSource for VelocityOf<'_> {
+    fn zones(&self) -> Vec<ZoneInfo> {
+        self.0.zones()
+    }
+
+    fn names(&self, zone: usize) -> Vec<FieldInfo> {
+        self.0.names(zone).into_iter().filter(|f| f.name == crate::wind_points::VELOCITY).collect()
+    }
+
+    fn cell_values(&self, zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+        self.0.cell_values(zone, name)
+    }
+
+    fn cell_mask(&self, zone: usize) -> Cow<'_, [CellType]> {
+        self.0.cell_mask(zone)
+    }
+
+    fn mesh_view(&self, zone: usize) -> MeshView<'_> {
+        self.0.mesh_view(zone)
     }
 }
 

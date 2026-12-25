@@ -76,6 +76,9 @@ pub struct Facts {
     /// Trees and other vegetation of the region.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vegetation: Vec<crate::VegetationFacts>,
+    /// The wind over land or sea that comes into the region, and the case's study of the wind comfort in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<crate::WindFacts>,
     /// Rotating zones (frozen rotor) and the walls that turn.
     #[serde(default)]
     pub rotation: Option<crate::RotationFacts>,
@@ -1118,7 +1121,8 @@ pub struct DiskFacts {
     pub hub: f64,
     pub thickness: f64,
     /// The automated mesh and the cell size it gives the disk: its base size, refined to the
-    /// finest refinement zone that holds the disk's centre, m. None for other meshes.
+    /// finest refinement zone that holds the disk's centre, m; or the lattice and the size of its
+    /// cells there. None for other meshes.
     pub mesh: Option<(String, f64)>,
     /// The speed the flow comes in at (the inlet's or the free stream's), m/s, and the fluid's
     /// density, kg/m³.

@@ -26,6 +26,7 @@ mod reactions;
 mod roughness;
 pub(crate) mod settling;
 mod vegetation;
+mod wind_site;
 
 /// Free length of the lattice Boltzmann tunnel in frontal sizes towards −X, +X and the other
 /// sides, when it sizes its tunnel itself ([`fluidcraft::tunnel::extents`]).
@@ -274,6 +275,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         stream: stream_of(&c),
         porous: porous::porous_facts(&c, part),
         vegetation: vegetation::vegetation_facts(&c, part),
+        wind: wind_site::wind_facts(&c, part, flow.as_ref().map_or(0.0, |f| f.frontal_area)),
         rotation: fluidcraft_advisor::RotationFacts::of(&c.setup).map(|r| r.ending(run_end(&c, phys))),
         roughness: fluidcraft_advisor::RoughnessFacts::of(&c.setup),
         load_parts: load_part_facts(&c),
@@ -499,7 +501,8 @@ fn acoustic_facts(c: &Case, phys: Option<&fluidcraft_case::setup::Continuum>, pa
 /// The propeller disks and fans of `region` (physics `phys`, flow coming in at `speed`), with
 /// the cell size the case's automated mesh gives each: its base size, halved down to the finest
 /// refinement zone that holds the disk's centre (the mesh's own, or a physics zone's "Refine the
-/// mesh here", the disk's included).
+/// mesh here", the disk's included). On a lattice, the spacing of its finest grid that holds the
+/// disk's centre, and only the disks that solver takes.
 fn disk_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>, phys: Option<&fluidcraft_case::setup::Continuum>, speed: f64) -> Vec<fluidcraft_advisor::DiskFacts> {
     use fluidcraft_case::setup::ZoneShape;
     use fluidcraft_case::zones::{DiskMode, ZoneModel};
@@ -515,8 +518,11 @@ fn disk_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>, phys: O
         MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, .. } } => Some((m.name.clone(), *base_size, zones.clone())),
         _ => None,
     });
+    let lattice = matches!(c.solver.method, SolverMethod::Lbm { .. });
     r.zones
         .iter()
+        // (the case check says it of a disk the lattice leaves out)
+        .filter(|z| !lattice || fluidcraft::zones::left_out(z).is_none())
         .filter_map(|z| {
             let ZoneShape::Cylinder { centre, radius, length, .. } = z.shape else { return None };
             let mut d = fluidcraft_advisor::DiskFacts { region: r.name.clone(), zone: z.name.clone(), radius, thickness: length, speed, density, ..Default::default() };
@@ -537,6 +543,10 @@ fn disk_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>, phys: O
                     d.hub = f.hub_radius;
                 }
                 _ => return None,
+            }
+            if lattice {
+                d.mesh = porous::cell_at(c, None, centre).map(|h| (c.solver.mesh.clone(), h));
+                return Some(d);
             }
             d.mesh = automated.as_ref().and_then(|(name, base, zones)| {
                 let own = r.zones.iter().filter(|p| p.shape.contains(centre)).filter_map(|p| p.refine.size(&p.model, *base));
@@ -793,7 +803,7 @@ fn species_facts(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcra
 /// weigh them against the surface (`fluidcraft_advisor::RotationFacts`).
 fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>) -> Vec<fluidcraft_advisor::SurfaceZoneFacts> {
     use fluidcraft_advisor::SurfaceZoneKind;
-    use fluidcraft_case::setup::{unit, Initial, ZoneShape};
+    use fluidcraft_case::setup::{unit, Initial};
     use fluidcraft_case::zones::ZoneModel;
     let Some(r) = region else { return vec![] };
     let Some(p) = c.setup.physics.by_name(&r.physics).filter(|p| p.free_surface()) else { return vec![] };
@@ -806,7 +816,6 @@ fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>)
     };
     let Some(level) = level else { return vec![] };
     let up = p.gravity.and_then(|g| unit(g.map(|x| -x))).unwrap_or([0.0, 0.0, 1.0]);
-    let dot = |a: [f64; 3]| a[0] * up[0] + a[1] * up[1] + a[2] * up[2];
     r.zones
         .iter()
         .filter_map(|z| {
@@ -820,16 +829,9 @@ fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>)
                 // a free-surface run by the set-up check
                 ZoneModel::Rotating(_) | ZoneModel::ActuatorLine(_) => return None,
             };
-            // the shape's centre along the upward direction and its half height there
-            let (centre, half) = match z.shape {
-                ZoneShape::Sphere { centre, radius } => (dot(centre), radius),
-                ZoneShape::Box { min, max } => (0.5 * (dot(min) + dot(max)), (0..3).map(|k| 0.5 * (max[k] - min[k]).abs() * up[k].abs()).sum()),
-                ZoneShape::Cylinder { centre, axis, radius, length } => {
-                    let a = dot(unit(axis).unwrap_or([1.0, 0.0, 0.0]));
-                    (dot(centre), 0.5 * length * a.abs() + radius * (1.0 - a * a).max(0.0).sqrt())
-                }
-            };
-            Some(fluidcraft_advisor::SurfaceZoneFacts { region: r.name.clone(), zone: z.name.clone(), kind, bottom: centre - half, top: centre + half, level })
+            // where the shape begins and ends along the upward direction
+            let (bottom, top) = z.shape.extent(up);
+            Some(fluidcraft_advisor::SurfaceZoneFacts { region: r.name.clone(), zone: z.name.clone(), kind, bottom, top, level })
         })
         .collect()
 }

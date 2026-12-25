@@ -7,6 +7,7 @@
 
 use super::{chimera, chimera_inv, eq_state_f64, Bc, Relax, BODY, FLUID, IDX27, MAGIC, VEL, WALL};
 use super::surface::{SurfLink, NO_SECOND};
+use super::zones::{Law, ZoneTable};
 use super::{is_solid, resolve, Face};
 use crate::geometry::Grid;
 use crate::lattice::{Lattice, QMAX, W27_64, W64};
@@ -113,6 +114,8 @@ pub(super) struct Ctx<'a> {
     pub(super) bcs: &'a [Bc],
     /// The point moments are taken about, in cell indices of this grid (may be fractional).
     pub(super) moment_ref: [f64; 3],
+    /// What acts on the fluid, where something does.
+    pub(super) zones: &'a ZoneTable,
 }
 
 struct Kernel<'a> {
@@ -125,6 +128,7 @@ struct Kernel<'a> {
     uv: &'a [[[f32; 3]; QMAX]],
     nu_extra: &'a [f32],
     ramp: R,
+    zones: &'a ZoneTable,
 }
 
 /// One time step from `src` into `dst`; returns the force on measured bodies and its moment
@@ -148,6 +152,7 @@ pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R]) -> ([f64; 3], 
         uv: c.uv,
         nu_extra: c.nu_extra,
         ramp: c.ramp as R,
+        zones: c.zones,
     };
     let flags = c.flags;
     let mr = c.moment_ref;
@@ -271,11 +276,7 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
             // SAFETY: `nbr` always returns an in-range cell index and mirror entries are < Q
             g[i] = unsafe { *src.get_unchecked(nb * L::Q + *mirror.get_unchecked(mask).get_unchecked(i) as usize) };
         }
-        if L::Q == 27 {
-            collide_cumulant(&g, &local_relax(k, idx), out);
-        } else {
-            collide(&g, &local_relax(k, idx), out);
-        }
+        meet::<L>(k, idx, &g, out);
         return;
     }
     for i in 1..L::Q {
@@ -318,10 +319,39 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
             g[i] = src[nb * L::Q + mirror[mask][i] as usize];
         }
     }
+    meet::<L>(k, idx, &g, out);
+}
+
+/// The collision of cell `idx`, and what acts on its fluid.
+#[inline(always)]
+fn meet<L: Lattice>(k: &Kernel, idx: usize, g: &[R; QMAX], out: &mut [R]) {
+    let r = local_relax(k, idx);
+    let law = k.zones.at(idx);
     if L::Q == 27 {
-        collide_cumulant(&g, &local_relax(k, idx), out);
+        collide_cumulant(g, &r, law, out);
     } else {
-        collide(&g, &local_relax(k, idx), out);
+        collide(g, &r, out);
+        if let Some(law) = law {
+            accelerate::<L>(g, r.inc, law, out);
+        }
+    }
+}
+
+/// Accelerate the fluid of a cell that came in as `g` and has collided into `out` by the force of
+/// `law`: the populations gain what the equilibrium gains from the velocity before to the one
+/// after (zones.rs).
+fn accelerate<L: Lattice>(g: &[R; QMAX], inc: bool, law: &Law, out: &mut [R]) {
+    let (rho, v) = moments(L::C, &g[..L::Q], inc);
+    let u = law.meet(v);
+    let f = law.force(u).map(|x| x as R);
+    let u = u.map(|x| x as R);
+    let rho = if inc { 1.0 } else { rho as R };
+    let uf = u[0] * f[0] + u[1] * f[1] + u[2] * f[2];
+    for i in 0..L::Q {
+        let c = L::C[i];
+        let cu = c[0] as R * u[0] + c[1] as R * u[1] + c[2] as R * u[2];
+        let cf = c[0] as R * f[0] + c[1] as R * f[1] + c[2] as R * f[2];
+        out[i] += w::<L>(i) * rho * (3.0 * cf + 9.0 * cu * cf - 3.0 * uf);
     }
 }
 
@@ -413,8 +443,11 @@ fn collide(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
 /// hydrodynamic ones, which is what keeps the scheme stable close to τ = 1/2. The transform runs
 /// in double precision in both storage precisions, so the shifted storage needs no special
 /// well-conditioned form.
+///
+/// Where something acts on the fluid (`law`), all of it is accelerated by the force after the
+/// collision: the central moments stay, about the velocity it then has (zones.rs).
 #[inline(always)]
-fn collide_cumulant(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
+fn collide_cumulant(g: &[R; QMAX], r: &Rx, law: Option<&Law>, out: &mut [R]) {
     let mut f = [[[0f64; 3]; 3]; 3];
     let (mut rho, mut j) = (0f64, [0f64; 3]);
     for a in 0..3 {
@@ -500,6 +533,11 @@ fn collide_cumulant(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
     // sixth order
     m[2][2][2] = (c200 * m[0][2][2] + c020 * m[2][0][2] + c002 * m[2][2][0] + 4.0 * (c110 * m[1][1][2] + c101 * m[1][2][1] + c011 * m[2][1][1])) * ir
         - 2.0 * (c200 * c020 * c002 + 2.0 * (c200 * c011 * c011 + c020 * c101 * c101 + c002 * c110 * c110) + 8.0 * c110 * c101 * c011) * ir * ir;
+
+    let u = match law {
+        None => u,
+        Some(law) => law.after(law.meet(u)),
+    };
 
     // central moments → populations
     for b in 0..3 {

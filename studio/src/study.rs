@@ -750,12 +750,18 @@ pub fn started(r: &Value) -> String {
 }
 
 /// A study that is running, in a line for the box above the tree: "Study: run 2 of 6, about 12 min
-/// left."
+/// left.", "Wind comfort: direction 3 of 12, 40 min left."
 pub fn in_a_line(s: &Session) -> Option<String> {
-    let h = s.study.as_ref().filter(|h| h.running())?;
-    let (done, all) = h.progress(|p| (p.outcomes.len(), p.variants.len()));
-    let to_go = h.left().map(|l| format!(", {} left", study::time_words(l))).unwrap_or_default();
-    Some(format!("Study: run {} of {all}{to_go}.", (done + 1).min(all)))
+    if let Some(h) = s.study.as_ref().filter(|h| h.running()) {
+        let (done, all) = h.progress(|p| (p.outcomes.len(), p.variants.len()));
+        let to_go = h.left().map(|l| format!(", {} left", study::time_words(l))).unwrap_or_default();
+        return Some(format!("Study: run {} of {all}{to_go}.", (done + 1).min(all)));
+    }
+    let h = s.wind_comfort.as_ref().filter(|h| h.running())?;
+    h.progress(|p| {
+        let to_go = p.seconds_left().map(|t| format!(", {} left", fluidcraft::preflight::duration(t))).unwrap_or_default();
+        Some(format!("Wind comfort: direction {} of {}{to_go}.", (p.ended.len() + 1).min(p.todo.len()), p.todo.len()))
+    })
 }
 
 /// How far the study has come.

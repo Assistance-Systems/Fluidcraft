@@ -5,6 +5,7 @@
 //! number.
 
 use fluidcraft::case::{Case, MeshKind, PolySource, SolverMethod};
+use fluidcraft::geometry::Grid;
 use fluidcraft_advisor::PorousFacts;
 use fluidcraft_case::porous::{screen_coefficients, twine_reynolds};
 use fluidcraft_case::setup::{BoundaryKind, Phases, ZoneShape};
@@ -20,8 +21,21 @@ pub(super) fn base_size(case: &Case, part: Option<[f64; 3]>) -> Option<f64> {
     part.map(|s| 0.25 * s[0].max(s[1]).max(s[2]))
 }
 
-/// The automated mesh's cell size at `x`, m: the base size, or a refinement zone's.
+/// The lattice's cell size at `x`, m: that of the finest of its grids around the parts that holds it.
+fn lattice_cell(case: &Case, x: [f64; 3]) -> Option<f64> {
+    let g = crate::session::case_part_geometry(case)?;
+    let grids = fluidcraft::tunnel::level_grids([0, 1, 2].map(|k| g.hi[k] - g.lo[k]), &case.tunnel_opts()).ok()?;
+    // (their origin is the part's lowest corner)
+    let holds = |b: &&Grid| (0..3).all(|k| (0.0..=(b.dims()[k] - 1) as f64 * b.dx).contains(&(x[k] - g.lo[k] - b.origin[k])));
+    grids.iter().rev().find(holds).or(grids.first()).map(|b| b.dx)
+}
+
+/// The mesh's cell size at `x`, m: the automated mesh's base size or that of a refinement zone, or
+/// the lattice's.
 pub(super) fn cell_at(case: &Case, part: Option<[f64; 3]>, x: [f64; 3]) -> Option<f64> {
+    if matches!(case.solver.method, SolverMethod::Lbm { .. }) {
+        return lattice_cell(case, x);
+    }
     let Some(MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } }) = case.active_mesh().map(|m| &m.kind) else { return None };
     let base = base_size(case, part)?;
     Some(zones.iter().filter(|z| z.shape.contains(x)).map(|z| z.cell_size(base)).fold(base, f64::min))
@@ -39,13 +53,13 @@ pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFac
     let Some(mat) = mat else { return vec![] };
     let (nu, rho) = (mat.nu(), mat.density);
     // the solvers that do not build porous zones and nets (fv/src/solver.rs does, and
-    // fv/src/vof/zones.rs for free-surface runs)
-    let ignored_by = match (&case.solver.method, &p.phases) {
-        (SolverMethod::Lbm { .. }, _) => Some("the lattice Boltzmann solver"),
-        (SolverMethod::FvDensity { .. }, _) => Some("the density-based solver"),
+    // fv/src/vof/zones.rs for free-surface runs; the lattice has no nets, src/zones.rs)
+    let lattice = matches!(case.solver.method, SolverMethod::Lbm { .. });
+    let ignored_by = |net: bool| match &case.solver.method {
+        SolverMethod::Lbm { .. } if net => Some("the lattice Boltzmann solver".to_string()),
+        SolverMethod::FvDensity { .. } => Some("the density-based solver".to_string()),
         _ => None,
-    }
-    .map(String::from);
+    };
     // the fastest inlet: the speed and direction the zones see
     let (speed, dir) = r
         .boundaries
@@ -68,7 +82,9 @@ pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFac
                 zone: z.name.clone(),
                 net: false,
                 across: None,
-                cell: cell_at(case, part, centre),
+                // (the lattice's cells share a porous zone's volume, so it loses no pressure however
+                // thin it is)
+                cell: if lattice { None } else { cell_at(case, part, centre) },
                 loss: None,
                 typed: None,
                 mu: nu * rho,
@@ -77,7 +93,7 @@ pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFac
                 screen: None,
                 twine_re: None,
                 zone_json: j,
-                ignored_by: ignored_by.clone(),
+                ignored_by: ignored_by(matches!(z.model, ZoneModel::Net(_))),
             };
             match &z.model {
                 ZoneModel::Porous(pm) => {
@@ -95,6 +111,7 @@ pub(super) fn porous_facts(case: &Case, part: Option<[f64; 3]>) -> Vec<PorousFac
                     let sn = n.sn();
                     let across = match z.shape {
                         ZoneShape::Box { min, max } => Some((0..3).map(|k| max[k] - min[k]).fold(f64::INFINITY, f64::min)),
+                        ZoneShape::TurnedBox { size, .. } => Some(size.into_iter().fold(f64::INFINITY, f64::min)),
                         _ => n.thickness,
                     };
                     let re = (speed > 0.0).then(|| twine_reynolds(speed, n.twine_diameter, nu, sn));
@@ -142,11 +159,13 @@ mod tests {
         assert!((cage.twine_re.unwrap() - 1500.0 / (1.0 - cage.solidity.unwrap())).abs() < 1e-6);
         assert_eq!(cage.zone_json["model"]["type"], "net");
         assert!(cage.zone_json.get("provenance").is_none());
-        // a new case runs the lattice Boltzmann tunnel, which leaves the zones out; the
-        // pressure-based finite-volume solver includes them
+        // a new case runs the lattice Boltzmann tunnel, which has porous zones of any thickness, but no
+        // nets; the pressure-based finite-volume solver has both, and the density-based one neither
         assert!(matches!(case.solver.method, SolverMethod::Lbm { .. }));
-        assert!(f.iter().all(|p| p.ignored_by.as_deref() == Some("the lattice Boltzmann solver")));
+        assert!(filter.ignored_by.is_none() && filter.cell.is_none() && cage.ignored_by.as_deref() == Some("the lattice Boltzmann solver"));
         case.solver.method = SolverMethod::FvRans { time: fluidcraft::case::TimeScheme::Steady, turbulence: fluidcraft::case::RansModel::KOmegaSst };
         assert!(porous_facts(&case, None).iter().all(|p| p.ignored_by.is_none()));
+        case.solver.method = SolverMethod::FvDensity { flux: Default::default(), time: fluidcraft::case::TimeScheme::Steady };
+        assert!(porous_facts(&case, None).iter().all(|p| p.ignored_by.as_deref() == Some("the density-based solver")));
     }
 }

@@ -3,7 +3,6 @@
 //! about a city block: import, import again, save and open, and the tunnel the reply's next
 //! steps describe.
 
-use fluidcraft::case::{RansModel, SolverMethod, TimeScheme};
 use fluidcraft::parts::PartSource;
 use fluidcraft::solver::Face;
 use fluidcraft_api::{execute, Session};
@@ -140,16 +139,46 @@ fn the_tunnel_of_the_next_steps_has_the_buildings_on_its_ground() {
     assert!(cells > 50_000, "{cells} cells");
 }
 
+/// Buildings as maps draw them: two that share a wall, a third that lies half in each of them. The mesh of the finite
+/// volumes goes round what they make together, with no wall or air inside it.
 #[test]
-fn the_finite_volume_solver_refuses_buildings() {
+fn the_finite_volume_mesh_goes_round_buildings_that_touch_and_overlap() {
     let dir = tmp("fv");
     let mut s = Session::default();
     s.case.tunnel.out = dir.join("out");
-    ok(&mut s, "geometry.import_buildings", json!({"path": two_blocks(&dir)}));
-    s.case.solver.method = SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst };
-    assert!(s.case.issues().iter().any(|i| i.is_error() && i.message.contains("map data")), "{:?}", s.case.issues());
-    let e = fluidcraft_api::fv::automated_plan(&s.case).unwrap_err();
-    assert!(e.contains("map data"), "{e}");
+    let row = [way(1, 10.0, r#""building":"yes","height":"40""#), way(2, 10.001, r#""building":"yes","height":"12""#), way(3, 10.0005, r#""building":"yes","height":"20""#)];
+    let r = ok(&mut s, "geometry.import_buildings", json!({"path": map(&dir, "row.json", &row)}));
+    ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 100.0, "x_max": 200.0, "y_min": 100.0, "y_max": 100.0, "z_min": 0.0, "z_max": 100.0}}));
+    ok(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}));
+    let mesh = format!("meshes/{}", s.case.solver.mesh);
+    for (field, value) in [("base_size", json!("20 m")), ("surface_size", json!("2.5 m")), ("prism_layers", json!(0))] {
+        ok(&mut s, "value.set", json!({"node": mesh, "field": field, "value": value}));
+    }
+    assert!(s.case.issues().iter().all(|i| !i.is_error()), "{:?}", s.case.issues());
+    let (_, made) = fluidcraft_api::fv::automated_mesh(&s.case).unwrap();
+    let mesh = &made.mesh;
+    let size: Vec<f64> = r["added"]["size_m"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let (long, deep) = (size[0], size[1]);
+    // 40 m over the first block, 20 m over the half of the second that the third lies in, 12 m over the rest
+    let solid = deep * long * (0.5 * 40.0 + 0.25 * 20.0 + 0.25 * 12.0);
+    let (lo, hi) = (0..3).fold(([0.0; 3], [0.0; 3]), |(mut lo, mut hi), k| {
+        lo[k] = mesh.points().iter().map(|p| p[k]).fold(f64::INFINITY, f64::min);
+        hi[k] = mesh.points().iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max);
+        (lo, hi)
+    });
+    let filled = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]) - mesh.cell_volumes().iter().sum::<f64>();
+    assert!((filled / solid - 1.0).abs() < 2e-3, "the mesh leaves out {filled} m³, the buildings are {solid} m³");
+    // and the walls are those that meet the air: round the outline, and the steps from one height to the next. Where a
+    // wall stands on the roof of another building no triangle has an edge, and the mesh cuts the corner between them:
+    // some of the wall counts as roof there
+    let area = |name: &str| {
+        let p = mesh.patches().iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name}: {:?}", mesh.patches()));
+        p.faces().map(|f| mesh.face_areas()[f].iter().map(|x| x * x).sum::<f64>().sqrt()).sum::<f64>()
+    };
+    let walls = deep * (40.0 + 20.0 + 8.0 + 12.0) + 2.0 * long * (0.5 * 40.0 + 0.25 * 20.0 + 0.25 * 12.0);
+    println!("{filled} of {solid} m³, walls {} of {walls} m², roofs {} of {} m²", area("Buildings/Walls"), area("Buildings/Roofs"), deep * long);
+    assert!((area("Buildings/Walls") / walls - 1.0).abs() < 0.02, "{} and {walls} m²", area("Buildings/Walls"));
+    assert!((area("Buildings/Roofs") / (deep * long) - 1.0).abs() < 0.03, "{} m²", area("Buildings/Roofs"));
 }
 
 #[test]

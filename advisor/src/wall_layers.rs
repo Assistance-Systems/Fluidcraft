@@ -87,6 +87,9 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let Some(m) = &f.fv_mesh else { return };
     let Some(l) = &m.layers else { return };
     let node = format!("meshes/{}", m.mesh);
+    if l.none && f.wind_study() {
+        return;
+    }
     if l.none {
         v.push(
             Issue::warning(

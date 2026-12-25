@@ -208,6 +208,7 @@ pub fn zone_parts(case: &Case) -> Vec<DerivedPart> {
         let shape = match z.shape {
             ZoneShape::Sphere { centre, radius } => PartShape::Sphere { centre, radius },
             ZoneShape::Box { min, max } => PartShape::Cuboid { min, max },
+            ZoneShape::TurnedBox { centre, size, turn } => PartShape::TurnedBox { centre, size, turn },
             ZoneShape::Cylinder { centre, axis, radius, length } => {
                 let half = fluidcraft_post::geom::scale(axis, 0.5 * length / fluidcraft_post::geom::norm(axis).max(1e-300));
                 PartShape::Cylinder { from: fluidcraft_post::geom::sub(centre, half), to: fluidcraft_post::geom::add(centre, half), radius }
@@ -660,7 +661,7 @@ pub fn displayer_showing(
         [a, rest @ ..] => format!("{a} and {} more", rest.len()),
         [] => "Surfaces".into(),
     });
-    let closed = derived.len() == surfaces.len() && derived.iter().all(|p| matches!(p.shape, PartShape::Sphere { .. } | PartShape::Cuboid { .. } | PartShape::Cylinder { .. }));
+    let closed = derived.len() == surfaces.len() && derived.iter().all(|p| p.shape.is_solid());
     let mut d = Displayer::new(name, Shape::Surfaces { names: surfaces }, color);
     if closed {
         d.opacity = 0.6;

@@ -121,7 +121,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
         PartSource::Parametric { .. } => "A SolidCraft design, rebuilt by SolidCraft with these parameter values (a few seconds when one changes).",
         PartSource::Discrete { file, .. } if is_step(file) => "A STEP file, read by SolidCraft: its shape stays as it is, but it can be moved, turned and scaled.",
         PartSource::Discrete { .. } => "A triangle file: its triangles stay as they are, but it can be moved, turned and scaled.",
-        PartSource::Buildings { .. } => "Buildings from a map file, in metres with the ground at z = 0. The lattice Boltzmann solver takes them.",
+        PartSource::Buildings { .. } => "Buildings from a map file, in metres with the ground at z = 0. Tools > Wind comfort… runs the wind round them from every direction.",
         PartSource::Box { .. } => "A box, centred on its position.",
         PartSource::Sphere { .. } => "A sphere about its position.",
         PartSource::Cylinder { .. } => "A cylinder along an axis, centred on its position.",

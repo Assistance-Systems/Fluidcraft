@@ -285,6 +285,7 @@ fn house_and_trees(s: &mut Session, dir: &Path) -> Vec<String> {
     ok(execute(s, "boundary.type", json!({"region": "Tunnel", "name": floor, "type": "wall"})));
     ok(execute(s, "boundary.roughness", json!({"region": "Tunnel", "name": floor, "roughness": {"type": "roughness_length", "length": 0.05}})));
     ok(execute(s, "boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": {"reference_height": 10.0, "roughness_length": 0.05}})));
+    ok(execute(s, "region.initial", json!({"region": "Tunnel", "initial": {"type": "from_inlets"}})));
     let trees = ["Tree", "Tree 2", "Tree 3"];
     for (name, y) in trees.iter().zip([0.0, 8.0, -8.0]) {
         let crown = json!({"type": "cylinder", "centre": [-12.0, y, 6.5], "axis": [0.0, 0.0, 1.0], "radius": 3.0, "length": 7.0});

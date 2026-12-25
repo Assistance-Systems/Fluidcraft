@@ -270,7 +270,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.disk.cells",
         category: Category::Mesh,
         title: "Cells in a propeller disk or fan",
-        why: "A disk's force acts on the cells inside it. With fewer than 10 cells along its radius the load across the radius and the slipstream's contraction are smeared, and with fewer than 3 through its thickness its pressure jump sits in one or two cell layers, where the velocities wiggle next to it. A refinement zone around the disk gives it its own cells.",
+        why: "A disk's force acts on the cells inside it. With fewer than 10 cells along its radius the load across the radius and the slipstream's contraction are smeared, and with fewer than 3 through its thickness its pressure jump sits in one or two cell layers, where the velocities wiggle next to it. A refinement zone around the disk gives it its own cells. The cells of a lattice share the disk's volume, so there its thickness is of no consequence; they follow from the part and the refinement boxes around it.",
         source: "ITTC 7.5-03-03-01 (2024), Practical guidelines for ship self-propulsion CFD, §2.1.2 (at least 10 cells along the propeller's radius, 10 through its axial extent)",
     },
     RuleInfo {
@@ -984,8 +984,8 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.porous.solver",
         category: Category::Physics,
         title: "A porous zone or net the solver does not include",
-        why: "Porous zones and nets are momentum sources of the pressure-based finite-volume solver, in single-phase runs and in free-surface (VOF) runs, where each fluid in a cell takes its own share. The lattice Boltzmann tunnel and the density-based solver do not include them yet, so in their runs the zone has no effect.",
-        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/solver.rs and, for free-surface runs, fv/src/vof/zones.rs; the other solvers do not read them)",
+        why: "Porous zones and nets are momentum sources of the pressure-based finite-volume solver, in single-phase runs and in free-surface (VOF) runs, where each fluid in a cell takes its own share. The lattice Boltzmann tunnel has porous zones, but not nets, and the density-based solver has neither, so in their runs such a zone has no effect.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/solver.rs and, for free-surface runs, fv/src/vof/zones.rs, and the lattice's are in src/zones.rs)",
     },
     RuleInfo {
         id: "bp.porous.cells_across",
@@ -1026,8 +1026,8 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.vegetation.solver",
         category: Category::Physics,
         title: "Trees the solver leaves out",
-        why: "Trees, hedges and other vegetation act on the wind through sources in the momentum, turbulence and energy equations of the pressure-based finite-volume solver, in single-phase runs and in free-surface runs. The lattice Boltzmann tunnel and the density-based solver do not have them yet, so in their runs the wind blows through the zone as if nothing stood there.",
-        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/vegetation.rs; the other solvers do not read them)",
+        why: "Trees, hedges and other vegetation act on the wind through sources in the momentum, turbulence and energy equations of the pressure-based finite-volume solver, in single-phase runs and in free-surface runs, and through a force in the lattice Boltzmann tunnel. The density-based solver does not have them, so in its runs the wind blows through the zone as if nothing stood there.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/vegetation.rs, the lattice's are in src/zones.rs; the density-based solver does not read them)",
     },
     RuleInfo {
         id: "bp.vegetation.room",
@@ -1070,6 +1070,34 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "Trees that cool more than the sun heats",
         why: "Leaves cool the air by turning water into vapour, with heat from the sun and from the air. On a clear summer day the sun gives about 1000 W to each square metre of ground at noon, so a crown that takes more than that from the air over each square metre has a cooling set too high. The setting is per cubic metre of the zone: simulations of street trees take 250 to 350 W/m³ over crowns a few metres high.",
         source: "Gromke et al. (2015), CFD analysis of transpirational cooling by vegetation, Build. Environ. 83, 11–26",
+    },
+    RuleInfo {
+        id: "bp.convergence.wind_start",
+        category: Category::Convergence,
+        title: "A run under a wind that starts the same at every height",
+        why: "The wind over land is slow near the ground. A run that starts with one speed everywhere has too much of it there, and only the friction of the ground takes it out, a little in each iteration: 300 m into open land the wind at a person's height was a third too strong after 60 iterations and 9 % after 150, and it took some 400 to come down to the inlet's. A run that starts from the wind of the inlet has it from the first iteration.",
+        source: "FluidCraft numerics, measured on 300 m of open land (docs/models/wind-comfort.md); Blocken, Stathopoulos & Carmeliet (2007), Atmos. Environ. 41(2), 238–252 (the wind of the inlet must reach the buildings unchanged)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.room",
+        category: Category::Domain,
+        title: "Room round the buildings",
+        why: "An inlet, sides or a top close to the buildings squeeze the wind past them, and it blows harder in the streets than it would in the open. The guidelines ask for five heights of the tallest building in front, to the sides and above, ten to fifteen behind, and buildings that fill at most 3 % of the tunnel's cross-section.",
+        source: "Tominaga et al. (2008), AIJ guidelines for practical applications of CFD to pedestrian wind environment around buildings, J. Wind Eng. Ind. Aerodyn. 96, 1749–1761; COST Action 732 (Franke et al., 2007)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.cells",
+        category: Category::Mesh,
+        title: "Cells where people walk",
+        why: "The wind changes fast close to the ground. In the first cell it is the law of the wall that says how strong it is, not the flow round the buildings, so the height the wind is judged at (1.5 to 1.75 m) should be in the third cell above the ground or higher.",
+        source: "Tominaga et al. (2008), J. Wind Eng. Ind. Aerodyn. 96, 1749–1761 (evaluation height in the third grid cell or higher)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.lattice",
+        category: Category::Physics,
+        title: "Wind comfort on a lattice",
+        why: "The lattice Boltzmann solver has no law of the wall for rough ground: the wind slides along it and keeps its speed. In the open the wind near the ground is then too strong, so a study on the lattice tells windy corners from calm ones quickly, but its classes are too strict. The finite-volume solver holds the wind over rough land.",
+        source: "FluidCraft (src/tunnel.rs: rough ground under a wind is a mirror plane on the lattice)",
     },
     RuleInfo {
         id: "bp.phase_change.time_step",
@@ -1996,6 +2024,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     periodic(f, &mut v);
     crate::porous::rules(f, &mut v);
     crate::vegetation::rules(f, &mut v);
+    crate::wind_site::rules(f, &mut v);
     crate::phase_change::rules(f, &mut v);
     cht(f, &mut v);
     particles(f, &mut v);
@@ -2500,6 +2529,10 @@ fn domain_json(sides: [f64; 6]) -> serde_json::Value {
 }
 
 fn domain(f: &Facts, v: &mut Vec<Issue>) {
+    // buildings need room by how tall they are, not by how far the town reaches: `wind_site` has that
+    if f.wind_study() {
+        return;
+    }
     if let (Some(d), Some(flow)) = (&f.domain, &f.flow) {
         let node = NodePath::new(&["regions", &d.region]);
         let have = [d.x_min, d.x_max, d.y_min, d.y_max, d.z_min, d.z_max];
@@ -2776,7 +2809,7 @@ fn multiphase(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
-fn blockage_text(b: f64) -> String {
+pub(crate) fn blockage_text(b: f64) -> String {
     format!("the body blocks {:.1} % of the domain's cross-section (best practice: at most 3 %), which speeds the flow up around it", 100.0 * b)
 }
 

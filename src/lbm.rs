@@ -59,9 +59,9 @@ impl LbmSolver {
 fn advance(c: &mut TunnelCase, k: usize) -> Sample {
     let rho = c.report_context().rho;
     let scale = rho * c.dx * c.dx * (c.dx / c.dt).powi(2);
-    c.sim.submit(k);
     let (mut f, mut t, mut n) = ([0f64; 3], [0f64; 3], 0);
-    while let Some(ch) = c.sim.collect() {
+    while n < k {
+        let ch = c.run_chunk((k - n).min(c.longest_chunk()));
         for a in 0..3 {
             f[a] += ch.force[a];
             t[a] += ch.torque[a];
@@ -73,7 +73,6 @@ fn advance(c: &mut TunnelCase, k: usize) -> Sample {
     // lever arms are in finest cells
     let lever = c.sim.levels_cached().finest_dx();
     let m = crate::tunnel::about_origin(c.moment_ref(), f, t.map(|v| v / n * scale * lever));
-    c.step += k;
     Sample { step: c.step, time: c.step as f64 * c.dt, force: f, moment: m, cd: c.cd(f[0]), probes: Default::default(), loads: Default::default(), courant: [f64::NAN; 2], surface_stats: vec![] }
 }
 
@@ -84,6 +83,10 @@ fn write_state(case: &TunnelCase, w: &mut Writer) {
     w.u64("cells", case.cells() as u64);
     let b = st.populations().to_le_bytes();
     w.bytes("populations", &b);
+    // how hard its fans and propellers push, which follows the flow with a delay
+    if !case.zones().is_empty() {
+        w.f64s("zone_loads", &case.zones().state());
+    }
 }
 
 /// A tunnel's state in the checkpoint format, as [`LbmSolver`] saves it (for the solution
@@ -117,6 +120,9 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
         return Err(CheckpointError::Mismatch(e));
     }
     case.set_step(step);
+    // (a state from before the case had its zones has no loads of theirs)
+    let loads = if r.has("zone_loads") { Some(r.f64s("zone_loads")?) } else { None };
+    case.go_on_with_zones(loads.as_deref());
     Ok(())
 }
 

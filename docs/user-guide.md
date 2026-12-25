@@ -36,8 +36,9 @@ Studio remembers the workspace between sessions. **View > Layout** still control
 
 Start with **File > New case**, or a card on the start page: **Wind tunnel** for the flow around a
 part, **Flow inside a part** for the flow through a pipe, a duct, a valve or a tank, **Wind on a
-building**, or **Cooling a hot part** ([Ready-made starts](#ready-made-starts)). Pick the part (an
-STL, 3MF or STEP file), the speed and the few other values it asks for, and press **Create**. The dialog shows how large the part becomes,
+building**, **Wind comfort round buildings**, or **Cooling a hot part** ([Ready-made
+starts](#ready-made-starts)). Pick the part (an STL, 3MF or STEP file), the speed and the few other
+values it asks for, and press **Create**. The dialog shows how large the part becomes,
 so a file in millimetres read as metres is seen before the case is made. Then pick a
 [fidelity](#a-run-from-start-to-answer) and press **Run**. **Import part** (or a file dropped on the
 window) adds parts later. It takes one or more STL,
@@ -191,6 +192,7 @@ can be changed afterwards.
 | **Wind tunnel** | the part, the speed, the fluid, and whether it stands on the ground | the drag and the other forces |
 | **Flow inside a part** | the part, the speed at the inlet, the fluid | the pressure drop ([Internal flow](models/internal-flow.md)) |
 | **Wind on a building** | the building, the wind, where it comes from, the terrain | the forces, the moment that tips it over, the highest pressure and the strongest suction on its walls |
+| **Wind comfort round buildings** | the buildings, from a map or a model, the terrain, a file of measured wind | how often it blows too hard for people on foot ([Wind comfort](models/wind-comfort.md)) |
 | **Cooling a hot part** | the part, its material, the heat it makes, the speed and the temperature of the air or water | how hot the part gets |
 
 #### Wind on a building
@@ -205,8 +207,8 @@ height along Z. An STL file larger than 1000 units is taken to be in millimetres
   The building is turned so that the wind runs along +X, the way of the tunnel. *Wind from* on the
   inlet of the finished case turns it again for another direction, with everything that stands beside
   it, and makes the room around it fit.
-* **Terrain** is how rough the land around it is, in the terrain categories of EN 1991-1-4. It sets how
-  much the wind grows with the height.
+* **Terrain** is the land the wind comes in over, from the open sea to a town centre. The rougher it is,
+  the slower the wind near the ground ([the roughness lengths](models/wind-comfort.md#the-tunnel-round-the-buildings)).
 
 The case gets the ground as a rough wall under the building, a wind at the inlet that follows the
 logarithmic law of that ground, and the room that the guidelines ask for: 5 building heights before
@@ -215,15 +217,15 @@ more to the sides where the building would fill over 3 % of the wind's way.
 
 The run gives the mean wind and what it does. **Gusts are not in it**: the wind load of a design code
 has them on top, and this does not replace that. The cells near the ground are also too large for the
-wind that people feel at walking height; put a finer [mesh zone](#meshes-for-the-finite-volume-solver) there first.
-For the buildings of a map file, see [Buildings from map data](parts.md#buildings-from-map-data).
+wind that people feel at walking height. That is what the start *Wind comfort round buildings* is for,
+also with the buildings of a map file.
 
 **The worst wind is often not the one onto the widest wall**, so try several directions: **Study >
 Parameter study** starts with *Wind from* the four sides of the building. Type others in degrees or by
 name (`north, north-east`), or `0..315 / 8` for every 45°. Each direction is a run of its own, and under
 the chart stands which of them gives the lowest and the highest value of the force, the moment or the
-pressure you look at. A [mesh zone](#meshes-for-the-finite-volume-solver) turns with the building; trees
-given as a box can only do so by quarter turns.
+pressure you look at. Trees, screens and [mesh zones](#meshes-for-the-finite-volume-solver) turn with
+the building.
 
 #### Cooling a hot part
 
@@ -856,6 +858,8 @@ cases set up for each and what they will compare.
   with Darcy–Forchheimer resistances, and aquaculture nets with screen models.
 * [Trees and other vegetation in the wind](models/vegetation.md): crowns, hedges, forests and reeds as
   zones whose leaves hold the wind back, make turbulence and cool the air.
+* [Wind comfort for people on foot round buildings](models/wind-comfort.md): the wind from every direction,
+  weighed with the wind statistics of the place, as a map of the classes of NEN 8100 or Lawson.
 * [Rotating zones and turning walls](models/rotating-frames.md): pumps, fans, mixers and rotating
   disks with a frozen rotor or a sliding mesh (rotor–stator), walls that turn, and rotor torque and
   power.
@@ -871,6 +875,8 @@ cases set up for each and what they will compare.
   Williams–Hawkings, Curle), with spectra, third octaves and dB(A), and broadband source fields.
 * [Propeller disks and fans](models/propeller-disk.md): a propeller or fan as a body force in a
   disk-shaped zone (thrust and torque, open-water curve, fan curve), without meshing the blades.
+* [Trees, filters, fans and propellers in the lattice Boltzmann solver](models/lattice-zones.md): the
+  same zones in a run on the lattice, also on the graphics card, and how many cells they need.
 * [Cavitation](models/cavitation.md): a liquid boiling where its pressure falls below the vapour
   pressure (Schnerr–Sauer, Zwart, Kunz, Merkle) on the VOF solver, with the cavitation number.
 * [More fluids](models/multiphase-vof.md): three or more immiscible fluids on a free surface, each
@@ -1667,6 +1673,7 @@ commands FluidCraft Studio uses, so an agent can do what a person can do:
 |---|---|
 | `geometry_import` | import the STL part (`unit` m, cm, mm, um, in or ft, guessed when absent), or several STL, 3MF or STEP files at once (`files: [{path, unit}]`), a part each or (`parts: per_solid`) a part for each solid |
 | `geometry_import_buildings` | make [building solids from a map file](parts.md#buildings-from-map-data) (an Overpass `out geom` reply or GeoJSON) and add them as a part; `wind_from` turns the model so the wind runs along +X |
+| `wind_comfort_prepare`, `wind_comfort_climate`, `wind_comfort_set`, `wind_comfort_plan`, `wind_comfort_start`, `wind_comfort_status`, `wind_comfort_stop`, `wind_comfort_results`, `wind_comfort_report` | [wind comfort for people on foot](models/wind-comfort.md): make the tunnel ready for the buildings, read the wind of the place from a weather file, run the wind from every direction, and get the classes of NEN 8100 or Lawson as numbers and as a page |
 | `tool_schema {tool}` | the full JSON Schema of one tool's input, with all its definitions: the tool list carries compact input schemas, so read this before filling in a parameter shown as an object with no properties. The server's own tool, not a command of the shared layer: it needs no case, and it works the same headless and driving Studio |
 | `case_open`, `case_save`, `case_new` | `*.fluidcraft.toml` case files, the same ones Studio opens |
 | `case_get`, `case_set` | the whole case (simulation tree, problems, grid size, memory, Reynolds number); speed, fluid, initial condition, resolution, collision model, device, flow-throughs |
@@ -1766,9 +1773,10 @@ force is about twice the measurement), so the panel pressures are for informatio
 | Equilibrium | Incompressible model of He & Luo (1997), so density acts only as pressure |
 | Curved walls | Linear interpolated bounce-back (Bouzidi et al. 2001), using exact wall distances from the geometry |
 | Forces | Momentum exchange on every wall link |
-| Inlet / outlet | Velocity faces by velocity bounce-back (moving-wall form, exact mass flux per link); pressure outlet by regularised non-equilibrium extrapolation (Latt et al. 2008) |
+| Inlet / outlet | Velocity faces by velocity bounce-back (moving-wall form, exact mass flux per link). Where the speed changes along the face, a link lets in what the two cells it joins carry on, so a wind over land keeps its profile; pressure outlet by regularised non-equilibrium extrapolation (Latt et al. 2008) |
 | Atmospheric wind | An inlet's wind profile (`boundary.wind`) is the log law above the ground, on the inlet faces and in the starting field; the inlet's speed is the wind at its reference height. No turbulence comes in with it |
 | Other faces | Periodic, symmetry (free-slip mirror), no-slip wall; optional sponge layer that absorbs pressure waves (on by default in `tunnel`) |
+| Physics zones | [Trees, porous media, fans and propeller disks](models/lattice-zones.md) as forces in the cells they cover (Guo, Zheng & Shi 2002), with resistances solved for in the step (Guo & Zhao 2002) |
 | Geometry | Analytic shapes and STL meshes (binary or ASCII). Voxelised by winding number, so parts, bodies and shells that overlap make their union and a surface with [small faults](known-limits.md#importing-geometry-parts) still holds, with wall distances from exact segment–triangle intersection |
 | Output | Force history (CSV), PNG slices, legacy VTK for ParaView; photo-realistic pictures and videos through Blender (Studio: Tools > Render in Blender) |
 | Parallelism | Multithreaded on the CPU (rayon), or on the GPU with wgpu (`--features gpu`) |

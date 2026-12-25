@@ -21,7 +21,6 @@ const GROUND: &str = "domain/z-";
 pub(super) fn set_up(s: &mut Session, b: &WindOnBuilding) -> Result<Vec<String>, ApiError> {
     within("speed", b.speed, 1e-6, 1e4)?;
     within("wind_from", b.wind_from, -360.0, 360.0)?;
-    within("roughness_length", b.roughness_length, 1e-6, 10.0)?;
     let from = b.wind_from.unwrap_or(WindOnBuilding::WEST);
     let turn = turn_into_wind(from);
     let (name, unit) = import(s, &b.part, b.scale, WindOnBuilding::LARGEST, turn)?;
@@ -43,7 +42,7 @@ pub(super) fn set_up(s: &mut Session, b: &WindOnBuilding) -> Result<Vec<String>,
     let walls: Vec<String> = of.boundaries.iter().filter(|b| b.surfaces.iter().any(|x| x.starts_with(&format!("{name}/")))).map(|b| b.name.clone()).collect();
     step(s, "boundary.set", json!({"region": region, "name": sides, "surfaces": rest}))?;
     step(s, "boundary.add", json!({"region": region, "boundary": {"name": "Ground", "surfaces": [GROUND], "type": "wall"}}))?;
-    let wind = WindProfile { roughness_length: b.roughness(), ..WindProfile::default() };
+    let wind = WindProfile { roughness_length: b.land.unwrap_or(WindOnBuilding::LAND).roughness_length(), ..WindProfile::default() };
     step(s, "boundary.roughness", json!({"region": region, "name": "Ground", "roughness": {"type": "roughness_length", "length": wind.roughness_length}}))?;
     step(s, "boundary.wind", json!({"region": region, "name": inlet, "wind": wind}))?;
     let speed = b.speed.unwrap_or(WindOnBuilding::SPEED);

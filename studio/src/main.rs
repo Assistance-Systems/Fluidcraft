@@ -88,6 +88,7 @@ mod updatecheck;
 mod viewport;
 mod views3d;
 mod watched;
+mod windcomfort;
 mod worker;
 mod xyplot;
 mod xyz;

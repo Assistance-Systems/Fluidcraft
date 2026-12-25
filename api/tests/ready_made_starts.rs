@@ -57,7 +57,7 @@ fn a_building_stands_on_the_ground_in_a_wind_from_where_it_blows() {
     assert!(notes.iter().any(|n| n.contains("12 m along the wind, 8 m across it and 8 m high")), "{notes:?}");
     assert!(notes.iter().any(|n| n.contains("from the south runs along +X")), "{notes:?}");
 
-    // the room around it, on ground as rough as open fields, and a wind that knows that ground
+    // the room around it, on ground as rough as farmland, and a wind that knows that ground
     let r = s.case.setup.regions.get(0).unwrap();
     assert_eq!(r.domain, WindOnBuilding::domain(across));
     let [long, wide, high] = [0, 1, 2].map(|a| r.domain.metres(across)[a].iter().sum::<f64>() + across[a]);
@@ -66,10 +66,10 @@ fn a_building_stands_on_the_ground_in_a_wind_from_where_it_blows() {
     assert_eq!(on("domain/z-").name, "Ground");
     let BoundaryKind::Wall { slip, .. } = &on("domain/z-").kind else { panic!("the ground is a wall") };
     assert!(!slip);
-    assert!(matches!(on("domain/z-").roughness, Some(WallRoughness::RoughnessLength { length }) if close(length, 0.05)), "{:?}", on("domain/z-").roughness);
+    assert!(matches!(on("domain/z-").roughness, Some(WallRoughness::RoughnessLength { length }) if close(length, 0.1)), "{:?}", on("domain/z-").roughness);
     assert_eq!(on("domain/y-").surfaces, ["domain/y-", "domain/y+", "domain/z+"], "the sides and the roof slip past, and are no ground");
     let wind = on("domain/x-").wind.as_ref().expect("a wind that grows with the height");
-    assert!(close(wind.roughness_length, 0.05) && close(wind.reference_height, 10.0));
+    assert!(close(wind.roughness_length, 0.1) && close(wind.reference_height, 10.0));
     assert!(close(s.case.tunnel.speed, 12.0));
 
     // what the wind does to it
@@ -138,6 +138,11 @@ fn the_wind_can_be_tried_from_every_side() {
     let words: Vec<&str> = plan.iter().filter_map(|v| v["in_words"].as_str()).collect();
     assert_eq!(words, ["Wind from 30°", "Wind from the north-east", "Wind from the west"], "{plan:?}");
     assert!(plan.iter().all(|v| v.get("cannot_run").is_none()) && plan[2]["is_the_case_as_it_is"] == true, "{plan:?}");
+
+    // a study of the wind comfort runs the wind from every direction by itself
+    run(&mut s, "wind_comfort.set", json!({}));
+    let e = execute(&mut s, "case.set", json!({"wind_from": 90.0})).unwrap_err().message;
+    assert!(e.contains("Tools > Wind comfort") && from(&mut s) == 270.0, "{e}");
 
     // without a wind there is nowhere it comes from, and nothing of what was asked is done
     run(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": house, "speed": 5.0}}));
@@ -239,7 +244,7 @@ fn a_start_that_cannot_be_made_leaves_the_session_as_it_was() {
         (json!({"template": "wind_on_building", "part": missing}), "no such file"),
         (json!({"template": "wind_on_building", "part": flat}), "no volume"),
         (json!({"template": "wind_on_building", "part": file, "scale": 7.0}), "0.001 (mm)"),
-        (json!({"template": "wind_on_building", "part": file, "roughness_length": 0.0}), "roughness_length"),
+        (json!({"template": "wind_on_building", "part": file, "land": "moon"}), "farmland"),
     ] {
         let e = execute(&mut s, "template.apply", json!({ "inputs": inputs })).expect_err(&inputs.to_string());
         assert!(e.message.contains(says), "{inputs}: {}", e.message);

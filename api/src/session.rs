@@ -33,6 +33,8 @@ pub struct Session {
     pub run: Option<RunHandle>,
     /// A parameter study running in the background on copies of the case.
     pub study: Option<crate::study::StudyHandle>,
+    /// A wind comfort study that runs in the background on turned copies of the case, or has run.
+    pub wind_comfort: Option<crate::wind_comfort::StudyHandle>,
     pub(crate) notify: Arc<dyn Fn() + Send + Sync>,
     /// Gets every event of the runs this session starts, with the run's number (Studio's
     /// live view); runs then also send a velocity picture about once a second.
@@ -103,6 +105,7 @@ impl Session {
             part: None,
             run: None,
             study: None,
+            wind_comfort: None,
             notify,
             tap: None,
             run_id: 0,
@@ -142,6 +145,9 @@ impl Session {
     /// case it is of, so this one shows the runs of its own ([`Session::reads_stored_run`]).
     pub(crate) fn another_case(&mut self) {
         self.new_study(None);
+        // (a study of the wind comfort goes on, so that the flow of one direction can be looked at
+        // while the others run; what one that is over found is in files beside its case)
+        self.wind_comfort = self.wind_comfort.take().filter(|h| h.running());
         self.cases += 1;
         self.case_no = self.cases;
         if !self.running() {
@@ -533,6 +539,9 @@ impl Session {
         if self.study.as_ref().is_some_and(|s| s.running()) {
             return Err("a parameter study is running; wait for it or stop it (study.stop)".into());
         }
+        if self.wind_comfort.as_ref().is_some_and(|s| s.running()) {
+            return Err("a wind comfort study is running; wait for it or stop it (wind_comfort.stop)".into());
+        }
         let fv = self.case.solver.method.is_fv();
         let from_file = mesh_from_file(&self.case);
         if let Some(m) = self.missing_for_run() {
@@ -718,6 +727,11 @@ impl Session {
             },
             _ => out.clone(),
         }
+    }
+
+    /// What to call when something that goes on in the background has news.
+    pub(crate) fn notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.notify.clone()
     }
 
     /// Whether the case's plots, Report values and exports read its newest stored run: the case

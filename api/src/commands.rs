@@ -395,7 +395,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "geometry.import_buildings",
                 false,
-                "Make building solids from a map file and add them as a part (default name Buildings; a buildings part of that name takes the new file and settings). The file is an Overpass API reply with `out geom` or a GeoJSON FeatureCollection in longitude and latitude, fetched by you: nothing is downloaded. Heights come from `height`, else `building:levels`, else a default; courtyards are holes; building parts replace their outline. `wind_from` turns the model so the wind runs along +X. The reply says how many buildings, their extent, where the heights came from, what was left out and how far the model is turned. For the lattice Boltzmann solver. Credit OpenStreetMap on what you make from its data.",
+                "Make building solids from a map file and add them as a part (default name Buildings; a buildings part of that name takes the new file and settings). The file is an Overpass API reply with `out geom` or a GeoJSON FeatureCollection in longitude and latitude, fetched by you: nothing is downloaded. Heights come from `height`, else `building:levels`, else a default; courtyards are holes; building parts replace their outline. `wind_from` turns the model so the wind runs along +X. The reply says how many buildings, their extent, where the heights came from, what was left out and how far the model is turned. Both solvers run it, and wind_comfort.prepare makes the tunnel ready for it. Credit OpenStreetMap on what you make from its data.",
                 geometry_import_buildings,
             ),
             cmd(
@@ -701,13 +701,13 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "template.list",
                 true,
-                "The case templates (wind tunnel, flow inside a part, wind on a building, cooling of a hot part, free-fall lifeboat) with what they are for and their inputs as a form: for each input a label, the unit to show it in, a default (SI units) and a line of help.",
+                "The case templates (wind tunnel, flow inside a part, wind on a building, wind comfort round buildings, cooling of a hot part, free-fall lifeboat) with what they are for and their inputs as a form: for each input a label, the unit to show it in, a default (SI units) and a line of help.",
                 template_list,
             ),
             cmd(
                 "template.apply",
                 false,
-                "Start a new case from a template with physical inputs only; FluidCraft picks the numerics. wind_tunnel is the flow around a part, internal_flow the flow through a pipe, a duct, a valve or a tank: `notes` says which openings it found, region.inside shows which one is the inlet, and the answer is the pressure drop. wind_on_building turns the building so that its wind runs along +X, and gives it the ground, a wind that grows with the height and the room that the guidelines ask for. hot_part makes the part a solid that makes heat: the answer is how hot it gets, and the run goes on until that has settled. case.level sets the fidelity (run.preflight says what each one costs). A part can be an STL, 3MF or STEP file; when it cannot be read the case is made without it, and `part_not_read` says why. Stops any run. Undo brings the previous case back.",
+                "Start a new case from a template with physical inputs only; FluidCraft picks the numerics. wind_tunnel is the flow around a part, internal_flow the flow through a pipe, a duct, a valve or a tank: `notes` says which openings it found, region.inside shows which one is the inlet, and the answer is the pressure drop. wind_on_building turns the building so that its wind runs along +X, and gives it the ground, a wind that grows with the height and the room that the guidelines ask for. wind_comfort is the wind round buildings, from a map or a model: the tunnel is made ready for them, `notes` says how, and wind_comfort.plan, .start and .results go on from there. hot_part makes the part a solid that makes heat: the answer is how hot it gets, and the run goes on until that has settled. case.level sets the fidelity (run.preflight says what each one costs). A part can be an STL, 3MF or STEP file; when it cannot be read the case is made without it, and `part_not_read` says why. Stops any run. Undo brings the previous case back.",
                 template_apply,
             ),
             cmd(
@@ -753,6 +753,7 @@ pub fn registry() -> &'static [CommandSpec] {
         v.extend(crate::broadband::commands());
         v.extend(crate::solar::commands());
         v.extend(crate::mooring::commands());
+        v.extend(crate::wind_comfort::commands());
         v.extend([
             cmd(
                 "job.submit",
@@ -2436,6 +2437,14 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
     if let TemplateInputs::InternalFlow(i) = &inputs {
         inputs = TemplateInputs::WindTunnel(i.tunnel());
     }
+    // so do the buildings of a study of the wind round them; then the tunnel is made ready for them
+    let buildings = match &inputs {
+        TemplateInputs::WindComfort(w) => Some(w.clone()),
+        _ => None,
+    };
+    if let Some(w) = &buildings {
+        inputs = TemplateInputs::WindTunnel(w.tunnel());
+    }
     // the lifeboat names its hull's unit; a tunnel part's unit may be guessed from its size
     let mut unit_given = true;
     // a 3MF or STEP file, which carries its own unit, is imported as a part of the case
@@ -2490,6 +2499,9 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
             },
             _ => notes.push("the fluid is still around the part: when the part is imported, region.set with domain {\"fluid\": \"inside\"} puts it inside".into()),
         }
+    }
+    if let Some(w) = &buildings {
+        notes.extend(crate::wind_comfort::of_template(s, w, &mut not_read));
     }
     let mut r = whole_case(s);
     if let Some(e) = not_read {
@@ -3402,6 +3414,7 @@ fn geometry_import_buildings(s: &mut Session, p: ImportBuildings) -> Result<Outp
     out["buildings"] = serde_json::to_value(&report).map_err(|e| io(e.to_string()))?;
     out["credit"] = json!(buildings::CREDIT);
     out["next"] = json!([
+        "wind_comfort.prepare makes the tunnel ready in one step: the ground, the wind over the land round them, room enough, and cells for the height of people. With wind_comfort.climate and wind_comfort.start it goes on to how often it blows too hard there. The steps below are for a tunnel of your own.",
         "Ground and open sky: boundary.split the boundary \"Tunnel sides\", then boundary.type its \u{2212}Z piece to \"wall\" and give it the wind's roughness length (boundary.roughness), so the wind keeps its profile; region.set the domain in metres with z_min 0.",
         "Atmospheric wind: boundary.wind on \"Inlet\" (reference_height 10, roughness_length for the terrain upwind); case.set speed is the wind speed at that height, and case.set wind_from turns the site for a wind from elsewhere.",
         "case.set cells is the number of cells across the model's larger size in y or z, so the cell size is that size / cells.",
@@ -5986,6 +5999,9 @@ fn study_start(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
         return Err(state("a run is going; stop it first (run.stop)"));
     }
     no_study_running(s)?;
+    if s.wind_comfort.as_ref().is_some_and(|x| x.running()) {
+        return Err(state("a wind comfort study is running; wait for it or stop it (wind_comfort.stop)"));
+    }
     if let Some(m) = s.missing_for_run() {
         return Err(state(m));
     }

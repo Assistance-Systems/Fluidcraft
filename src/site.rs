@@ -13,8 +13,8 @@ use crate::geometry::{add, sub, V3};
 use crate::model::{inlet_velocity, main_inlet};
 use crate::parts::{Part, PartSource, Pivot};
 use fluidcraft_case::scene::PartShape;
-use fluidcraft_case::setup::ZoneShape;
-use fluidcraft_case::zones::ZoneModel;
+use fluidcraft_case::setup::{turned_by, ZoneShape};
+use fluidcraft_case::zones::{PhysicsZone, ZoneModel};
 use serde_json::Value;
 
 /// Without the last digits a turn leaves: nanometres, and billionths of a degree. What lands that near a
@@ -37,25 +37,16 @@ fn wind_past(turn: f64) -> f64 {
 }
 
 /// A turn about a vertical axis through `about` (its x and y are used), counter-clockwise seen from
-/// above.
+/// above. What it turns stays in the case, for people to read and edit, so its numbers are tidied. A
+/// copy that only runs is turned by [`crate::turntable::Turntable`].
 struct Turn {
     about: V3,
-    sin: f64,
-    cos: f64,
-    /// A quarter turn or several, which keep a box along the axes one.
-    quarters: bool,
+    degrees: f64,
 }
 
 impl Turn {
-    fn new(about: V3, degrees: f64) -> Turn {
-        let quarters = degrees % 90.0 == 0.0;
-        let (sin, cos) = degrees.to_radians().sin_cos();
-        let (sin, cos) = if quarters { (sin.round(), cos.round()) } else { (sin, cos) };
-        Turn { about, sin, cos, quarters }
-    }
-
     fn vector(&self, v: V3) -> V3 {
-        [self.cos * v[0] - self.sin * v[1], self.sin * v[0] + self.cos * v[1], v[2]].map(tidy)
+        turned_by(v, self.degrees).map(tidy)
     }
 
     fn point(&self, p: V3) -> V3 {
@@ -63,21 +54,57 @@ impl Turn {
         [tidy(self.about[0] + to[0]), tidy(self.about[1] + to[1]), p[2]]
     }
 
-    /// The box along the axes round the box from `min` to `max` turned: that box itself after a
-    /// quarter turn.
-    fn cuboid(&self, min: &mut V3, max: &mut V3) {
-        let corners = [[min[0], min[1]], [max[0], min[1]], [min[0], max[1]], [max[0], max[1]]].map(|c| self.point([c[0], c[1], 0.0]));
-        for a in 0..2 {
-            min[a] = corners.iter().map(|c| c[a]).fold(f64::INFINITY, f64::min);
-            max[a] = corners.iter().map(|c| c[a]).fold(f64::NEG_INFINITY, f64::max);
-        }
+    /// A box of `size` about `centre` that stands `turn` degrees round before. One whose sides come to
+    /// lie along x and y is a plain box (again).
+    fn cuboid(&self, centre: V3, size: V3, turn: f64) -> ZoneShape {
+        // (half way round it fills the same room)
+        let (centre, turn) = (self.point(centre), tidy(turn + self.degrees).rem_euclid(180.0));
+        let sides = match turn {
+            0.0 => size,
+            90.0 => [size[1], size[0], size[2]],
+            _ => return ZoneShape::TurnedBox { centre, size, turn },
+        };
+        let half = sides.map(|s| 0.5 * s);
+        ZoneShape::Box { min: sub(centre, half).map(tidy), max: add(centre, half).map(tidy) }
     }
 
-    fn zone(&self, shape: &mut ZoneShape) {
+    fn shape(&self, shape: &mut ZoneShape) {
         match shape {
             ZoneShape::Sphere { centre, .. } => *centre = self.point(*centre),
             ZoneShape::Cylinder { centre, axis, .. } => (*centre, *axis) = (self.point(*centre), self.vector(*axis)),
-            ZoneShape::Box { min, max } => self.cuboid(min, max),
+            ZoneShape::Box { min, max } => *shape = self.cuboid(add(*min, *max).map(|x| 0.5 * x), sub(*max, *min), 0.0),
+            ZoneShape::TurnedBox { centre, size, turn } => *shape = self.cuboid(*centre, *size, *turn),
+        }
+    }
+
+    /// A zone with the directions its model has of its own.
+    fn zone(&self, z: &mut PhysicsZone) {
+        self.shape(&mut z.shape);
+        match &mut z.model {
+            ZoneModel::Porous(p) => (p.direction_1, p.direction_2) = (self.vector(p.direction_1), self.vector(p.direction_2)),
+            ZoneModel::Rotating(r) => (r.origin, r.axis) = (r.origin.map(|o| self.point(o)), r.axis.map(|a| self.vector(a))),
+            // these follow the shape's axis, or have no direction
+            ZoneModel::ActuatorDisk(_) | ZoneModel::Net(_) | ZoneModel::Fan(_) | ZoneModel::ActuatorLine(_) | ZoneModel::Vegetation(_) => {}
+        }
+    }
+
+    fn derived_part(&self, shape: &mut PartShape) {
+        let cuboid = |centre, size, turn| match self.cuboid(centre, size, turn) {
+            ZoneShape::TurnedBox { centre, size, turn } => PartShape::TurnedBox { centre, size, turn },
+            plain => {
+                let (min, max) = plain.bounds();
+                PartShape::Cuboid { min, max }
+            }
+        };
+        match shape {
+            PartShape::Point { at } => *at = self.point(*at),
+            PartShape::Line { from, to, .. } | PartShape::Cylinder { from, to, .. } => (*from, *to) = (self.point(*from), self.point(*to)),
+            PartShape::Sphere { centre, .. } => *centre = self.point(*centre),
+            PartShape::Cuboid { min, max } => *shape = cuboid(add(*min, *max).map(|x| 0.5 * x), sub(*max, *min), 0.0),
+            PartShape::TurnedBox { centre, size, turn } => *shape = cuboid(*centre, *size, *turn),
+            PartShape::Grid { origin, u, v, .. } => (*origin, *u, *v) = (self.point(*origin), self.vector(*u), self.vector(*v)),
+            // cuts through the whole flow stay with the wind
+            PartShape::Plane { .. } | PartShape::Isosurface { .. } | PartShape::Threshold { .. } | PartShape::Stl { .. } => {}
         }
     }
 }
@@ -99,32 +126,40 @@ fn placed<'a>(v: &'a Value, mut name: &'a str) -> Option<&'a str> {
     }
 }
 
-impl Part {
-    /// The bearing of the wind along +X past the part as it stands; none when it stands in a frame.
-    fn wind_from(&self) -> Option<f64> {
-        let drawn = match self.source {
+/// How far the site of `case` has been turned from how it is drawn, with north along +Y, as its parts
+/// tell: degrees counter-clockwise from 0 up to 360, which is also the bearing that the case's +Y points
+/// to. A map knows where its north is; without one the parts must agree. None when they do not, or when
+/// one stands in a frame.
+pub fn turned(case: &Case) -> Option<f64> {
+    let of = |p: &Part| {
+        let drawn = match p.source {
             PartSource::Buildings { wind_from: Some(b), .. } => turn_into_wind(b),
             _ => 0.0,
         };
-        self.placement.frame.is_none().then(|| wind_past(drawn + self.placement.rotate[2]))
+        p.placement.frame.is_none().then(|| tidy(drawn + p.placement.rotate[2]).rem_euclid(360.0))
+    };
+    let parts = &case.tunnel.parts;
+    if let Some(map) = parts.iter().find(|p| matches!(p.source, PartSource::Buildings { .. })) {
+        return of(map);
     }
+    let mut all = parts.iter().map(of);
+    // (one file, not placed by the case yet, is as it was drawn)
+    let Some(first) = all.next() else { return Some(0.0) };
+    first.filter(|t| all.all(|other| other == Some(*t)))
 }
 
 impl Case {
     /// Where the wind comes from, degrees clockwise from north from 0 up to 360, in a wind tunnel
-    /// with a wind profile at its inlet: as the parts stand, each drawn with north along +Y. None in
-    /// another case, for a wind that does not run along +X, and when the parts do not agree on where
-    /// north is.
+    /// with a wind profile at its inlet, as the parts stand ([`turned`]; a study of the wind comfort can
+    /// say otherwise). None in another case, for a wind that does not run along +X, and when it is not
+    /// known where north is.
     pub fn wind_from(&self) -> Option<f64> {
         let inlet = self.setup.regions.get(0).and_then(main_inlet).filter(|b| b.wind.is_some() && b.direction_frame.is_none())?;
         let along_x = inlet_velocity(inlet).is_some_and(|(_, d)| d[0] > 1.0 - 1e-9);
         if !along_x || !self.is_tunnel_region() {
             return None;
         }
-        let mut parts = self.tunnel.parts.iter().map(Part::wind_from);
-        // (one file, not placed by the case yet, is as it was drawn)
-        let Some(first) = parts.next() else { return Some(wind_past(0.0)) };
-        first.filter(|b| parts.all(|p| p == Some(*b)))
+        self.wind_comfort.as_ref().and_then(|w| w.y_axis).or_else(|| turned(self)).map(wind_past)
     }
 
     /// Why the wind cannot be made to come from elsewhere, in words, as far as it does not depend on
@@ -137,16 +172,19 @@ impl Case {
             });
         }
         let stays = |what: &str, name: &str| Some(format!("{what} \"{name}\" has a place of its own in the case and cannot be turned with the parts"));
+        if self.wind_comfort.is_some() {
+            return Some("the study of the wind comfort round the buildings runs the wind from every direction by itself (Tools > Wind comfort)".into());
+        }
+        if let Some(p) = self.tunnel.parts.iter().find(|p| p.placement.frame.is_some()) {
+            return Some(format!("part \"{}\" stands in a coordinate frame, which cannot be turned with the other parts", p.name));
+        }
         if let Some(b) = self.setup.bodies.get(0) {
             return stays("body", &b.name);
         }
         if let Some(p) = self.derived_parts.iter().find(|p| matches!(p.shape, PartShape::Stl { .. })) {
             return stays("derived part", &p.name);
         }
-        // trees are turned; a fan or a filter has directions too
-        if let Some(z) = self.setup.regions.iter().flat_map(|r| r.zones.iter()).find(|z| !matches!(z.model, ZoneModel::Vegetation(_))) {
-            return stays("zone", &z.name);
-        }
+        // (the zones turn with the site)
         let mut setup = serde_json::to_value((&self.setup.regions, &self.setup.physics)).unwrap_or_default();
         for r in setup[0].as_array_mut().into_iter().flatten() {
             r["zones"] = Value::Null;
@@ -174,16 +212,7 @@ impl Case {
             _ => Ok(p.placement.translate),
         };
         let stand: Vec<V3> = self.tunnel.parts.iter().map(pivot).collect::<Result<_, String>>()?;
-        let turn = Turn::new(stand[self.tunnel.parts.iter().position(map).unwrap_or(0)], degrees);
-        if !turn.quarters {
-            // cells or trees in the corners of the box round a turned box are not where they were
-            let zones = self.setup.regions.iter().flat_map(|r| r.zones.iter()).filter(|z| matches!(z.shape, ZoneShape::Box { .. })).map(|z| ("zone", &z.name));
-            let boxes = self.derived_parts.iter().filter(|p| matches!(p.shape, PartShape::Cuboid { .. })).map(|p| ("derived part", &p.name));
-            if let Some((what, name)) = zones.chain(boxes).next() {
-                return Err(format!("{what} \"{name}\" is a box along X and Y, which can only be turned by quarter turns: the wind can come from {} here", quarters(was)));
-            }
-        }
-
+        let turn = Turn { about: stand[self.tunnel.parts.iter().position(map).unwrap_or(0)], degrees };
         for (p, at) in self.tunnel.parts.iter_mut().zip(stand) {
             let to = turn.point(at);
             for a in 0..2 {
@@ -201,21 +230,11 @@ impl Case {
                 _ => {}
             }
         }
-        for p in &mut self.derived_parts.0 {
-            match &mut p.shape {
-                PartShape::Point { at } => *at = turn.point(*at),
-                PartShape::Line { from, to, .. } | PartShape::Cylinder { from, to, .. } => (*from, *to) = (turn.point(*from), turn.point(*to)),
-                PartShape::Sphere { centre, .. } => *centre = turn.point(*centre),
-                PartShape::Cuboid { min, max } => turn.cuboid(min, max),
-                PartShape::Grid { origin, u, v, .. } => (*origin, *u, *v) = (turn.point(*origin), turn.vector(*u), turn.vector(*v)),
-                // cuts through the whole flow stay with the wind
-                PartShape::Plane { .. } | PartShape::Isosurface { .. } | PartShape::Threshold { .. } | PartShape::Stl { .. } => {}
-            }
-        }
-        self.setup.regions.0.iter_mut().flat_map(|r| &mut r.zones.0).for_each(|z| turn.zone(&mut z.shape));
+        self.derived_parts.0.iter_mut().for_each(|p| turn.derived_part(&mut p.shape));
+        self.setup.regions.0.iter_mut().flat_map(|r| &mut r.zones.0).for_each(|z| turn.zone(z));
         for m in &mut self.meshes.0 {
             if let MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } } = &mut m.kind {
-                zones.iter_mut().for_each(|z| turn.zone(&mut z.shape));
+                zones.iter_mut().for_each(|z| turn.shape(&mut z.shape));
             }
         }
         Ok(())
@@ -249,7 +268,15 @@ impl Case {
         }
         for r in &mut self.setup.regions.0 {
             let Some(o) = other.setup.regions.by_name(&r.name) else { continue };
-            r.zones.0.iter_mut().for_each(|z| z.shape = o.zones.by_name(&z.name).unwrap_or(z).shape.clone());
+            for z in &mut r.zones.0 {
+                let Some(there) = o.zones.by_name(&z.name) else { continue };
+                z.shape = there.shape.clone();
+                match (&mut z.model, &there.model) {
+                    (ZoneModel::Porous(p), ZoneModel::Porous(q)) => (p.direction_1, p.direction_2) = (q.direction_1, q.direction_2),
+                    (ZoneModel::Rotating(r), ZoneModel::Rotating(q)) => (r.origin, r.axis) = (q.origin, q.axis),
+                    _ => {}
+                }
+            }
         }
         for m in &mut self.meshes.0 {
             let of = |m: &crate::case::MeshSpec| match &m.kind {
@@ -262,13 +289,6 @@ impl Case {
             }
         }
     }
-}
-
-/// The four bearings a quarter turn or more from `bearing`, in words: "0°, 90°, 180° or 270°".
-fn quarters(bearing: f64) -> String {
-    let mut all = [0.0, 90.0, 180.0, 270.0].map(|q| wind_past(bearing + q - 270.0));
-    all.sort_by(f64::total_cmp);
-    format!("{}°, {}°, {}° or {}°", all[0], all[1], all[2], all[3])
 }
 
 #[cfg(test)]
@@ -346,42 +366,66 @@ mod tests {
         assert_eq!((&told.tunnel.parts, &told.reports), (&c.tunnel.parts, &c.reports));
     }
 
-    /// Trees and the mesh's zones turn with the site, a box of trees by quarter turns only.
+    /// Trees, screens and the mesh's zones turn with the site, whatever the angle, and stand as plain
+    /// boxes again where they can.
     #[test]
-    fn zones_turn_with_the_site_where_they_can() {
+    fn zones_turn_with_the_site() {
         use fluidcraft_case::setup::MeshZone;
-        use fluidcraft_case::zones::PhysicsZone;
+        use fluidcraft_case::zones::{Porous, Rotating};
         let mut c = site();
-        let zone = |min: V3, max: V3| ZoneShape::Box { min, max };
-        let trees = PhysicsZone {
-            name: "Hedge".into(),
-            shape: zone([4.0, 0.0, 0.0], [6.0, 20.0, 2.0]),
-            model: ZoneModel::Vegetation(Default::default()),
-            refine: Default::default(),
-            provenance: Default::default(),
-        };
-        c.setup.regions.0[0].zones.add(trees);
-        c.turn_to_wind_from(0.0, &centre).unwrap();
-        assert_eq!(c.setup.regions.0[0].zones.0[0].shape, zone([10.0, -6.0, 0.0], [30.0, -4.0, 2.0]), "west of the house is to the right of a north wind");
-        let e = c.turn_to_wind_from(45.0, &centre).unwrap_err();
-        assert!(e.contains("\"Hedge\" is a box") && e.contains("0°, 90°, 180° or 270°"), "{e}");
-        assert_eq!(c.wind_from(), Some(0.0), "and nothing turned");
-
-        let mut c = site();
-        let fine = MeshZone { name: "Yard".into(), shape: zone([24.0, 8.0, 0.0], [28.0, 12.0, 2.0]), size: 0.2 };
-        let zones = |c: &mut Case| match &mut c.meshes.0.iter_mut().find(|m| m.kind.describe() == "Automated mesh (FV)").unwrap().kind {
-            MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } } => std::mem::take(zones),
-            _ => unreachable!(),
-        };
-        zones(&mut c);
-        if let MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } } = &mut c.meshes.0.iter_mut().find(|m| m.kind.describe() == "Automated mesh (FV)").unwrap().kind
-        {
-            zones.push(fine);
+        let cuboid = |min: V3, max: V3| ZoneShape::Box { min, max };
+        let zone = |name: &str, shape: ZoneShape, model: ZoneModel| PhysicsZone { name: name.into(), shape, model, refine: Default::default(), provenance: Default::default() };
+        let screen = Porous { viscous: [0.0; 3], inertial: [4.0, 0.0, 0.0], direction_1: [1.0, 0.0, 0.0], direction_2: [0.0, 1.0, 0.0], porosity: 1.0, fit: None };
+        let fan: Rotating = serde_json::from_value(serde_json::json!({"rpm": 100.0, "origin": [20.0, 16.0, 4.0], "axis": [0.0, 1.0, 0.0]})).unwrap();
+        for z in [
+            zone("Hedge", cuboid([4.0, 0.0, 0.0], [6.0, 20.0, 2.0]), ZoneModel::Vegetation(Default::default())),
+            zone("Screen", cuboid([34.0, 8.0, 0.0], [34.2, 12.0, 3.0]), ZoneModel::Porous(screen)),
+            zone("Fan", ZoneShape::Cylinder { centre: [20.0, 16.0, 4.0], axis: [0.0, 1.0, 0.0], radius: 1.0, length: 0.5 }, ZoneModel::Rotating(fan)),
+        ] {
+            c.setup.regions.0[0].zones.add(z);
         }
+        for m in &mut c.meshes.0 {
+            if let MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } } = &mut m.kind {
+                *zones = vec![MeshZone { name: "Yard".into(), shape: cuboid([24.0, 8.0, 0.0], [28.0, 12.0, 2.0]), size: 0.2 }];
+            }
+        }
+        c.derived_parts.0.push(DerivedPart::new("Yard", PartShape::Cuboid { min: [24.0, 8.0, 0.0], max: [28.0, 12.0, 2.0] }));
+        let yard = |c: &Case| {
+            let zones = c.meshes.iter().find_map(|m| match &m.kind {
+                MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } } => Some(zones.clone()),
+                _ => None,
+            });
+            zones.unwrap()[0].shape.clone()
+        };
+        let first = c.clone();
+
+        // a north wind: what was west of the house is to the right of it
+        c.turn_to_wind_from(0.0, &centre).unwrap();
+        let shape = |c: &Case, i: usize| c.setup.regions.0[0].zones.0[i].shape.clone();
+        assert_eq!(shape(&c, 0), cuboid([10.0, -6.0, 0.0], [30.0, -4.0, 2.0]));
+        let ZoneModel::Porous(p) = &c.setup.regions.0[0].zones.0[1].model else { unreachable!() };
+        assert_eq!((p.direction_1, p.direction_2), ([0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]), "the screen resists the wind through it, wherever that comes from");
+
+        // from the south-west
         c.turn_to_wind_from(225.0, &centre).unwrap();
-        let ZoneShape::Box { min, max } = zones(&mut c)[0].shape else { unreachable!() };
-        // 4 m × 4 m turned by 45° fills 5.66 m × 5.66 m
-        assert!([0, 1].iter().all(|&a| (max[a] - min[a] - 4.0 * 2f64.sqrt()).abs() < 1e-6), "{min:?} {max:?}");
+        let side = 0.5f64.sqrt();
+        let near = |a: V3, b: V3| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-8);
+        let ZoneShape::TurnedBox { centre: at, size, turn } = shape(&c, 0) else { panic!("{:?}", shape(&c, 0)) };
+        assert!(near(at, [20.0 - 15.0 * side, 10.0 + 15.0 * side, 1.0]) && (size, turn) == ([20.0, 2.0, 2.0], 45.0), "{at:?} {size:?} {turn}");
+        let ZoneModel::Rotating(r) = &c.setup.regions.0[0].zones.0[2].model else { unreachable!() };
+        assert!(near(r.origin.unwrap(), [20.0 + 6.0 * side, 10.0 + 6.0 * side, 4.0]) && near(r.axis.unwrap(), [side, side, 0.0]), "{r:?}");
+        let ZoneShape::TurnedBox { centre: at, size, turn } = yard(&c) else { panic!("{:?}", yard(&c)) };
+        assert!(near(at, [20.0 + 6.0 * side, 10.0 - 6.0 * side, 1.0]) && (size, turn) == ([4.0, 4.0, 2.0], 45.0), "{at:?} {size:?} {turn}");
+        assert_eq!(c.derived_parts.0[1].shape, PartShape::TurnedBox { centre: at, size, turn });
+
+        // the same taken over from the case that has it
+        let mut told = first.clone();
+        told.stand_as_in(&c);
+        assert_eq!((&told.setup.regions.0[0].zones, &told.meshes), (&c.setup.regions.0[0].zones, &c.meshes));
+
+        // and home again, as it was given
+        c.turn_to_wind_from(270.0, &centre).unwrap();
+        assert_eq!((&c.setup.regions.0[0].zones, &c.meshes, &c.derived_parts), (&first.setup.regions.0[0].zones, &first.meshes, &first.derived_parts));
     }
 
     /// Without a wind, with parts that stand askew of each other, and with something that would stay
@@ -397,6 +441,14 @@ mod tests {
         assert_eq!(c.wind_from(), None);
         assert!(c.wind_stays().unwrap().contains("no wind with a bearing"));
         assert_eq!(site().wind_stays(), None);
+        // a part that hangs in a frame, and a case whose study tries every wind by itself
+        let mut c = site();
+        c.tunnel.parts[1].placement.frame = Some("Crane".into());
+        c.wind_comfort = Some(fluidcraft_case::wind_comfort::WindComfort { y_axis: Some(0.0), ..Default::default() });
+        assert!(c.wind_stays().unwrap().contains("Tools > Wind comfort"));
+        assert_eq!(c.wind_from(), Some(270.0), "as its study says");
+        c.wind_comfort = Some(Default::default());
+        assert_eq!(c.wind_from(), None, "north is not known");
         // a smoke source has a place of its own
         let v =
             serde_json::json!([[{"name": "Tunnel", "zones": null, "sources": [{"name": "Chimney", "shape": {"type": "sphere", "centre": [1.0, 2.0, 3.0], "radius": 0.5}}]}], []]);

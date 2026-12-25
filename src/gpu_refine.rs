@@ -5,10 +5,10 @@
 //! ghost layer filled before each and the parent restricted after), so a chunk of coarse
 //! steps is one queue submission and the GPU never waits for the CPU.
 
-use crate::gpu::{entry, lattice_header, storage, GpuContext, GpuSolver, PendingPick, RING};
+use crate::gpu::{entry, lattice_header, refine_source, storage, GpuContext, GpuSolver, PendingPick, RING};
 use crate::refine::Refined;
 use crate::sim::RESIDUAL_EVERY;
-use crate::solver::{Residuals, Solver};
+use crate::solver::{Residuals, Solver, ZoneLoad};
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
@@ -79,6 +79,8 @@ pub struct LevelChunk {
     /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]` (finest level), summed and averaged like `force` and `torque`.
     /// Empty when the bodies name no surfaces.
     pub surf: Vec<[f64; 6]>,
+    /// What each zone does to the flow after the chunk's last step ([`Refined::zone_loads`]). Empty without zones.
+    pub zones: Vec<ZoneLoad>,
 }
 
 pub struct GpuRefined {
@@ -119,10 +121,11 @@ impl GpuRefined {
         }
         let aos = std::env::var("FLUIDCRAFT_GPU_LAYOUT").is_ok_and(|v| v.eq_ignore_ascii_case("aos"));
         let soa = !aos;
-        let levels = cpu.levels.iter().map(|lv| GpuSolver::on(&ctx, &lv.solver, soa)).collect::<Result<Vec<_>, _>>()?;
+        // a cell under a finer level, or in a finer level's rim, is counted on the other level
+        let levels = cpu.levels.iter().enumerate().map(|(l, lv)| GpuSolver::on(&ctx, &lv.solver, soa, &|i| cpu.answers(l, lv.solver.grid.coords3(i)))).collect::<Result<Vec<_>, _>>()?;
         let module = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refine.wgsl"),
-            source: wgpu::ShaderSource::Wgsl((lattice_header(&cpu.levels[0].solver, soa) + include_str!("refine.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl((lattice_header(&cpu.levels[0].solver, soa) + refine_source(levels[0].zones.is_some()) + include_str!("refine.wgsl")).into()),
         });
         let mut links = vec![];
         for l in 1..cpu.levels.len() {
@@ -192,16 +195,21 @@ impl GpuRefined {
         let ghosts_buf = storage(device, "ghosts", bytemuck::cast_slice(&gdata), none);
         let cmom = storage(device, "child moments", &vec![0u8; cs.grid.n() * 4 * w], none);
         let cover_buf = storage(device, "covered", bytemuck::cast_slice(&cover), none);
-        let bg = |label: &str, p: &wgpu::ComputePipeline, e: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &p.get_bind_group_layout(0), entries: e });
+        // what acts on the parent's fluid and on the child's
+        let acts_p: Vec<_> = pg.zones.iter().flat_map(|z| z.tables(12)).collect();
+        let acts_c: Vec<_> = cg.zones.iter().flat_map(|z| z.tables(14)).collect();
+        let bg = |label: &str, p: &wgpu::ComputePipeline, e: &[wgpu::BindGroupEntry], acts: &[wgpu::BindGroupEntry]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &p.get_bind_group_layout(0), entries: &[e, acts].concat() })
+        };
         let bg_sample = [0usize, 1].map(|pc| {
-            [0usize, 1].map(|t| bg("sample", &sample, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(5, &plist_buf), entry(6, &mac[t])]))
+            [0usize, 1].map(|t| bg("sample", &sample, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(5, &plist_buf), entry(6, &mac[t])], &acts_p))
         });
         let bg_ghost = [0usize, 1].map(|cc| {
-            [0usize, 1, 2].map(|t| bg("ghost", &ghost, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(6, &mac[0]), entry(7, &mac[1]), entry(8, &ghosts_buf), entry(11, &t_buf[t])]))
+            [0usize, 1, 2].map(|t| bg("ghost", &ghost, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(6, &mac[0]), entry(7, &mac[1]), entry(8, &ghosts_buf), entry(11, &t_buf[t])], &acts_c))
         });
-        let bg_moments = [0usize, 1].map(|cc| bg("moments", &moments, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(4, &cg.flags_buf), entry(9, &cmom)]));
-        let bg_restrict =
-            [0usize, 1].map(|pc| bg("restrict", &restrict, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(4, &cg.flags_buf), entry(9, &cmom), entry(10, &cover_buf)]));
+        let bg_moments = [0usize, 1].map(|cc| bg("moments", &moments, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(4, &cg.flags_buf), entry(9, &cmom)], &acts_c));
+        let bg_restrict = [0usize, 1]
+            .map(|pc| bg("restrict", &restrict, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(4, &cg.flags_buf), entry(9, &cmom), entry(10, &cover_buf)], &acts_p));
         Link {
             sample,
             ghost,
@@ -278,6 +286,11 @@ impl GpuRefined {
             enc.clear_buffer(&fin.facc, 0, None);
             // only the finest level has bodies, so only it has wall links
             fin.encode_surface_copy(&mut enc, slot);
+            for g in &self.levels {
+                if let Some(z) = &g.zones {
+                    z.encode(&mut enc, g.cur, slot);
+                }
+            }
             self.since_res += k;
             let residual = self.since_res >= RESIDUAL_EVERY;
             if residual {
@@ -304,6 +317,7 @@ impl GpuRefined {
             };
             let force = map(&self.levels[nl - 1].staging[slot]);
             self.levels[nl - 1].map_surface(slot);
+            self.levels.iter_mut().filter_map(|g| g.zones.as_mut()).for_each(|z| z.map(slot));
             let res = residual.then(|| map(&self.levels[0].staging[slot]));
             let picks = picks
                 .into_iter()
@@ -340,6 +354,13 @@ impl GpuRefined {
                 *v /= sub;
             }
         }
+        // each level's part, in the coarsest level's units
+        let mut zones: Vec<ZoneLoad> = vec![];
+        for (l, z) in self.levels.iter_mut().enumerate().filter_map(|(l, g)| Some((l, g.zones.as_mut()?))) {
+            let part = z.read(p.slot);
+            zones.resize(part.len(), ZoneLoad::default());
+            zones.iter_mut().zip(&part).for_each(|(s, p)| s.add(&p.from_finer(l as u32)));
+        }
         let residual = p.residual.map(|rx| {
             rx.recv().expect("map callback").expect("map failed");
             let c = &self.levels[0];
@@ -368,7 +389,12 @@ impl GpuRefined {
                 })
             })
             .collect();
-        LevelChunk { force: f, torque: t, steps: p.steps, residual, picked, surf }
+        LevelChunk { force: f, torque: t, steps: p.steps, residual, picked, surf, zones }
+    }
+
+    /// Take over what `cpu`'s zones do after their disks' loads changed: steps submitted from now on read it.
+    pub(crate) fn set_laws(&self, cpu: &Refined) {
+        self.levels.iter().zip(&cpu.levels).for_each(|(g, lv)| g.set_laws(&lv.solver));
     }
 
     /// The oldest chunk not yet collected, waiting for it; `None` when none is in flight.

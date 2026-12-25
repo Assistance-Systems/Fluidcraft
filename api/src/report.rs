@@ -383,7 +383,14 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
         "s",
         source::auto(
             "lbm.time_step",
+            // (a wind that is faster high up slows it down, or a physics zone: src/zones.rs)
             match (nb, u_lat < U_LAT) {
+                (true, true) if u_lat < lattice_speed(&TunnelOpts { zones: vec![], ..o.clone() }, size) => {
+                    format!("Δt = Δx · u_lat / U, med gitterhastighet u_lat = {u_lat:.4}, lavere enn 0,05 fordi en fysikksone gir en rask stråle eller holder igjen hele strømmen").replace("0.0", "0,0")
+                }
+                (false, true) if u_lat < lattice_speed(&TunnelOpts { zones: vec![], ..o.clone() }, size) => {
+                    format!("Δt = Δx · u_lat / U, with lattice speed u_lat = {u_lat:.4}, below 0.05 because a physics zone makes a fast jet or holds the whole flow back")
+                }
                 (true, false) => "Δt = Δx · u_lat / U, med gitterhastighet u_lat = 0,05 (Mach ≈ 0,09 i gitteret)".to_string(),
                 (false, false) => "Δt = Δx · u_lat / U, with lattice speed u_lat = 0.05 (lattice Mach ≈ 0.09)".to_string(),
                 (true, true) => format!("Δt = Δx · u_lat / U, med gitterhastighet u_lat = {u_lat:.3}, lavere enn 0,05 fordi vindprofilen er raskere høyt oppe").replace("0.0", "0,0"),

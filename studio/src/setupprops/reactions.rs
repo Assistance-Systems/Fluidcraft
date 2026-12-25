@@ -210,24 +210,9 @@ impl Panel<'_> {
         } else {
             self.num(ui, &k("iterations"), "   Holds for (iterations)", z.iterations as f64, "", Dim::NONE);
         }
-        let shapes = [("sphere", "Ball"), ("box", "Box"), ("cylinder", "Cylinder")].map(|(v, l)| (v.to_string(), l.to_string(), None));
+        let shapes = [("sphere", "Ball"), ("box", "Box"), ("turned_box", "Turned box"), ("cylinder", "Cylinder")].map(|(v, l)| (v.to_string(), l.to_string(), None));
         self.pick(ui, &k("shape.type"), "   Shape", super::zones::shape_id(&z.shape), &shapes);
-        match z.shape {
-            ZoneShape::Sphere { centre, radius } => {
-                self.vec3(ui, &k("shape.centre"), "   Centre", centre, "m", Dim::LENGTH);
-                self.num(ui, &k("shape.radius"), "   Radius", radius, "m", Dim::LENGTH);
-            }
-            ZoneShape::Box { min, max } => {
-                self.vec3(ui, &k("shape.min"), "   From corner", min, "m", Dim::LENGTH);
-                self.vec3(ui, &k("shape.max"), "   To corner", max, "m", Dim::LENGTH);
-            }
-            ZoneShape::Cylinder { centre, axis, radius, length } => {
-                self.vec3(ui, &k("shape.centre"), "   Centre", centre, "m", Dim::LENGTH);
-                self.vec3(ui, &k("shape.axis"), "   Axis direction", axis, "", Dim::NONE);
-                self.num(ui, &k("shape.radius"), "   Radius", radius, "m", Dim::LENGTH);
-                self.num(ui, &k("shape.length"), "   Length along the axis", length, "m", Dim::LENGTH);
-            }
-        }
+        self.shape_rows(ui, &k("shape"), "   ", &z.shape);
     }
 }
 

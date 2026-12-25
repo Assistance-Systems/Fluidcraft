@@ -26,7 +26,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **How far the mesh decides the answer, from the runs you make anyway.** A Draft and a Standard run of the same set-up differ only in their cells, so FluidCraft now says how far a finer mesh may still move the answer, and with a Final more surely. With three that agree a case reaches *Verified* on the validity ladder, which no case of the finite-volume solver could before.
 - **Study > Parameter study fits the cases you make.** It varied six settings of the lattice Boltzmann solver, and four of them did nothing in a new case. Now it takes the speed, how a part is turned, placed or sized, its file, the case's parameters, the fidelity and any other number of the tree. It says which runs the case has already and what the rest take before any of them starts, and shows what they gave in a table and a chart. Each is an ordinary run of the case, with its flow and its set-up a click away.
 - **New case has a card for *Wind on a building*.** Give it the building, the wind speed ten metres up, where the wind comes from and what the ground around it is like. The building stands on the ground in a wind that grows with height as in the open, in a domain as large as the guidelines for wind on buildings ask for, with the force, the moment that tips it over, and the highest pressure and the strongest suction on its walls as its answers. Agents use the template `wind_on_building`.
-- **Try the wind from every side.** The inlet of a case with a wind profile has *Wind from*, in degrees clockwise from north or as you read it on a compass, and a parameter study starts with the four sides of the building. FluidCraft turns the building with all that is on the site: the other parts, the trees, the points you read and the point a moment is about. The room round it follows how wide it stands in the wind, and what was changed is told in one line: "Wind from the west → the south-west". Agents use `case.set` `wind_from`.
+- **Try the wind from every side.** The inlet of a case with a wind profile has *Wind from*, in degrees clockwise from north or as you read it on a compass, and a parameter study starts with the four sides of the building. FluidCraft turns the building with all that is on the site: the other parts, the trees and screens, the finer zones of the mesh, the points you read and the point a moment is about. The room round it follows how wide it stands in the wind, and what was changed is told in one line: "Wind from the west → the south-west". Agents use `case.set` `wind_from`.
 - **New case has a card for *Cooling a hot part*.** Give it the part, what it is made of, the heat it makes and the fluid that comes past it. The case has the heat, how hot the part gets as its answer with a plot of it, the temperature on its surface as its first picture, and a run that goes on until that temperature has settled. Agents use the template `hot_part`.
 - **How far a hot part is over the flow that comes in**, and what that makes for each watt, stands with how hot it gets: "32.4 °C over the flow that comes in (3.24 °C/W)", as in a heat sink's data sheet.
 - **The flow inside your parts: pipes, ducts, valves, manifolds and tanks.** Set a region's **Where the
@@ -78,6 +78,30 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   (`bp.vegetation.*`) speaks up about too few cells, too little room around the trees, a solver or a turbulence
   model that leaves them out and numbers that do not fit a plant. The wind in a deep forest comes within 0.14 % of the exact solution
   (`fv-vegetation-canopy`). See [Trees and other vegetation in the wind](docs/models/vegetation.md).
+- **Trees, filters, fans and propellers in the lattice Boltzmann solver, on the graphics card too.** A lattice run
+  blew through a case's physics zones as if they were not there. Now plants and porous media hold its flow back,
+  and fans and propeller disks push it, with the settings, the curves and the figures at the end of the run that
+  the finite volumes have. A hedge or a filter thinner than a cell keeps all of its resistance, zones may lie
+  across grids of different spacing, and a saved run goes on with the push its fans had. A filter takes its
+  pressure drop within 0.001 % in an exact flow and 0.05 % in the tunnel, a fan runs on its curve within 0.5 %, and
+  the graphics card gives the processor's flow (`lbm-zones-media`, `lbm-zones-disks`). The case check says which
+  zones the lattice still leaves out: nets, rotating zones, actuator lines and propeller disks on blade elements.
+  See [Zones in the lattice Boltzmann solver](docs/models/lattice-zones.md).
+- **Wind comfort for people on foot round buildings.** How much of the time does it blow too hard to walk, stand or sit
+  there? **New case** > **Wind comfort round buildings** takes a map file or a model of the buildings, the terrain
+  round them and a file from a weather station (seklima.met.no, KNMI, Open-Meteo or any CSV file). FluidCraft gives the tunnel
+  the room, the ground, the wind and the cells that the guidelines of the Architectural Institute of Japan and of COST
+  Action 732 ask for, and runs the wind from every direction, one after the other. **Tools** > **Wind comfort…** draws
+  the ground in the classes of NEN 8100, Lawson or the City of London, marks where the wind is dangerous, and writes a
+  page to hand over, in English or Norwegian. Another weather station or standard needs no new run, and a study goes on
+  where it was stopped. Agents have `wind_comfort.*` and the template `wind_comfort`. Round a tower among low blocks in
+  a wind tunnel the mean wind over 105 places came out as measured, and 8 % over it with finer cells; a single
+  place is often a quarter off (`fv-wind-tower`). See [Wind comfort](docs/models/wind-comfort.md), also for what it
+  leaves out: gusts and hills.
+- **Buildings from a map in the finite-volume solver too.** It refused them, because buildings on a map share walls and
+  overlap. The mesher now takes what they fill together. Before, only the lattice solver ran them.
+- **Boxes at a slant.** A physics zone, a zone of finer cells and a derived part can be a **Turned box**: a hedge along
+  a street that runs at an angle, or a net across it. The mesher refines along the box's own sides.
 - **Physics zones in the 3D views.** The geometry scene draws the trees, fans, propellers, porous media and
   rotating frames in outline; click one to select it. Right-click a zone > **Show in scene** puts its shape,
   see-through, into a picture of the flow, and the scene editor lists the zones beside the derived parts.
@@ -129,6 +153,18 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - The time bar knows at once when a run has ended, and says which run the state on show is of. It could go on saying that new states would come. It is not there when a run has only one saved state, which the scenes show anyway.
 - **Every point of a plot is in view when the plot is not of a run.** The vertical range left out the first tenth of any plot, as it does for the start of a run. So the peak of the suction at the nose of a wing section, the lowest values of a histogram and the first value of a parameter study could lie outside the picture.
 - A picture that names a boundary or a part as the tree does ("Part surface") shows it. It was empty unless it had the mesh's own names of the surfaces.
+- **A box keeps its edges in the finite-volume mesh, and each of its sides its own faces.** So does every part whose
+  sides have names of their own: a box or a cylinder made in FluidCraft, a STEP or 3MF part with named faces, buildings
+  from a map. The mesh followed the sharp edges inside one surface only and cut off those between two, by up to a cell,
+  and a strip along an edge could count as the side round the corner: on a coarse mesh the area of a roof was up to 11 %
+  off, and the force on it with it. Now the points between two sides all go onto the edge they share, so the box in the
+  mesh is the box itself, and the end of a pipe is round. The same box from an STL file, which is one surface, had its
+  edges all along. Forces on such parts change a little.
+- **A wind over land keeps its speed through the inlet of the lattice Boltzmann solver.** The air of the lowest cells lost
+  up to 40 % of its speed on the first few cells down the tunnel, so the wind on a low building was too weak. That solver
+  takes a rough ground as a mirror, and across the mirror the inlet let in the speed on the ground itself, which is none.
+  Now what comes in at an inlet is what the lattice carries on, also where the speed changes along it. The lowest cells
+  keep their speed within 2 %, and a flow that comes in at one speed is the same as before.
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.

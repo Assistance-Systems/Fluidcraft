@@ -368,6 +368,13 @@ fn fan(pts: &[V3], o: &mut Outline) {
     o.lines.push(l);
 }
 
+/// The six sides of a box, whose corner `i` has the larger number along axis `k` where bit `k` of `i` is set.
+fn sides(corner: impl Fn(usize) -> V3, o: &mut Outline) {
+    for q in [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]] {
+        fan(&q.map(&corner), o);
+    }
+}
+
 /// A circle of `n` points about `c` in the plane of `u` and `v` (unit vectors), radius `r`.
 fn circle(c: V3, u: V3, v: V3, r: f32, n: usize) -> Vec<V3> {
     (0..=n)
@@ -400,9 +407,11 @@ pub fn derived_shape(shape: &PartShape, k: f64, lo: V3, hi: V3) -> Option<Outlin
         }
         PartShape::Cuboid { min, max } => {
             let (a, b) = (f(min), f(max));
-            for q in [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]] {
-                fan(&q.map(|i| corner(a, b, i)), &mut o);
-            }
+            sides(|i| corner(a, b, i), &mut o);
+        }
+        PartShape::TurnedBox { centre, size, turn } => {
+            let at = fluidcraft_case::setup::ZoneShape::TurnedBox { centre: *centre, size: *size, turn: *turn }.corners();
+            sides(|i| f(&at[i]), &mut o);
         }
         PartShape::Sphere { centre, radius } => {
             let (c, r) = (f(centre), len(*radius));

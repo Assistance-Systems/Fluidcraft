@@ -142,6 +142,56 @@ impl WindProfile {
     }
 }
 
+/// The land or sea a wind blows over, by the roughness length it is usually given (Wieringa 1992; the terrain
+/// categories 0 to IV of EN 1991-1-4, 4.3.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Land {
+    /// Open sea, or a coast that faces it.
+    Sea,
+    /// Flat land with grass and nothing in the way, as round a weather station.
+    Open,
+    /// Farmland with hedges, trees and houses far apart.
+    Farmland,
+    /// A suburb, a village, an industrial area or a wood.
+    #[default]
+    Suburb,
+    /// The middle of a town.
+    City,
+}
+
+impl Land {
+    pub const ALL: [Land; 5] = [Land::Sea, Land::Open, Land::Farmland, Land::Suburb, Land::City];
+
+    /// Its aerodynamic roughness length, m.
+    pub fn roughness_length(self) -> f64 {
+        match self {
+            Land::Sea => WindProfile::OPEN_SEA,
+            Land::Open => 0.03,
+            Land::Farmland => 0.1,
+            Land::Suburb => 0.5,
+            Land::City => 1.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Land::Sea => "Open sea",
+            Land::Open => "Open, flat land",
+            Land::Farmland => "Farmland, scattered houses",
+            Land::Suburb => "Suburb, village or wood",
+            Land::City => "Town centre",
+        }
+    }
+
+    /// The land whose roughness is nearest to `length` (m), by its logarithm.
+    pub fn nearest(length: f64) -> Land {
+        let off = |l: &Land| (length.max(1e-9) / l.roughness_length()).ln().abs();
+        Land::ALL.into_iter().min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +205,16 @@ mod tests {
         }
         let known = ["SW", "the South West", " n ", "Nord", "", "south-south-west"].map(named_bearing);
         assert_eq!(known, [Some(225.0), Some(225.0), Some(0.0), None, None, None]);
+    }
+
+    #[test]
+    fn land_is_known_by_its_roughness() {
+        assert!(Land::ALL.windows(2).all(|w| w[0].roughness_length() < w[1].roughness_length()));
+        for l in Land::ALL {
+            assert_eq!(Land::nearest(l.roughness_length()), l);
+        }
+        assert_eq!((Land::nearest(0.01), Land::nearest(0.2), Land::nearest(2.0)), (Land::Open, Land::Farmland, Land::City));
+        assert_eq!(serde_json::to_value(Land::Farmland).unwrap(), "farmland");
     }
 
     #[test]

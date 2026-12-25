@@ -279,6 +279,9 @@ fn spec_digest(s: &OctreeSpec, surfaces: bool) -> Digest {
     for c in &s.cylinders {
         d.point(c.centre).point(c.axis).f64(c.radius).f64(c.length).f64(c.size);
     }
+    for b in &s.turned_boxes {
+        d.point(b.centre).point(b.extent).f64(b.turn).f64(b.size);
+    }
     if let Some(b) = &s.band {
         d.f64(b.z).f64(b.half_thickness).f64(b.dz).f64(b.dx).f64(b.wave_height);
         for v in b.horizontal.iter().flatten() {
@@ -673,6 +676,11 @@ pub fn remember(m: Arc<Made>) {
 pub fn recall(hash: &str) -> Option<Arc<Made>> {
     let s = store().lock().unwrap_or_else(|e| e.into_inner());
     s.iter().rev().find(|m| m.hash == hash).cloned()
+}
+
+/// Let go of a mesh in memory that nobody will ask for again.
+pub(crate) fn forget(hash: &str) {
+    store().lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m.hash != hash);
 }
 
 /// The folder a case file keeps its generated meshes in: `<case name>.meshes` beside it.

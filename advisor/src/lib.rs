@@ -65,6 +65,7 @@ mod vegetation;
 mod ventilation;
 mod vof;
 mod wall_layers;
+mod wind_site;
 
 pub use blade::BladeFacts;
 pub use broadband::BroadbandFacts;
@@ -101,6 +102,7 @@ pub use viscous_stress::ViscousStressFacts;
 pub use vegetation::{takes_the_terms, RoomFacts, VegetationFacts};
 pub use ventilation::VentilationFacts;
 pub use vof::{SurfaceTensionFacts, SurfaceZoneFacts, SurfaceZoneKind};
+pub use wind_site::{WindFacts, WindStudyFacts};
 
 /// What part of the simulation a rule looks at, in the order a user sets a case up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

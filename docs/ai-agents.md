@@ -293,7 +293,9 @@ Studio's buttons and menus run, so an agent can do what a person can do in the a
   boundaries, physics, meshes, solvers, stopping criteria, reports, plots, scenes), parameters
   and expressions, units.
 * **Mesh and run:** plan and generate meshes, start, step, continue and stop runs, queue jobs to
-  run while you are away, parameter studies (`study_inputs` lists what can vary, `study_plan`, `study_start`, `study_report`).
+  run while you are away, parameter studies (`study_inputs` lists what can vary, `study_plan`, `study_start`,
+  `study_report`), the [wind comfort round buildings](models/wind-comfort.md) with the wind from every
+  direction (`wind_comfort_prepare`, `wind_comfort_start`, `wind_comfort_results`).
 * **Check:** the advisor (`advice_list`, `advice_rules`), the case check, undo, redo and the
   history of every change, a journal of every command that can be saved and run again.
 * **Compare:** what was changed from one run to the next, and what the answer was then (`results_list`, `run_status`),

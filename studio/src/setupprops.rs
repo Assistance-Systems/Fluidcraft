@@ -4400,10 +4400,8 @@ mod tests {
         assert_eq!(s.case.wind_from(), Some(210.0));
         assert!(told(&s.case).iter().any(|t| t == "Between two"), "{:?}", told(&s.case));
         nothing_is_cut_off(&s.case);
-        // a wind that cannot turn is told, not asked for
-        let zone = crate::setuptree::new_zones([0.0; 3], 1.0).into_iter().map(|(_, z)| z).next().unwrap();
-        let SetupNode::Boundary(region, _) = &inlet else { unreachable!() };
-        fluidcraft_api::execute(&mut s, "zone.add", json!({"region": region, "zone": zone})).unwrap();
+        // a wind that cannot turn is told, not asked for: here a study runs it from every direction
+        fluidcraft_api::execute(&mut s, "wind_comfort.set", json!({})).unwrap();
         assert!(s.case.wind_stays().is_some() && told(&s.case).iter().any(|t| t == "210°"), "{:?}", told(&s.case));
     }
 

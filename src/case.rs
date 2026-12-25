@@ -2615,6 +2615,8 @@ pub struct Case {
     pub views: ObjectList<fluidcraft_case::scene::NamedView>,
     /// The parameter study over part values (`[study]`), empty when there is none.
     pub study: crate::study::Study,
+    /// The study of the wind comfort round the case's buildings (`[wind_comfort]`), None when there is none.
+    pub wind_comfort: Option<fluidcraft_case::wind_comfort::WindComfort>,
     /// What is simulated, in solver-neutral terms (`[setup]`): parts, physics, regions with
     /// boundaries, bodies. Objects the wind-tunnel template made follow `tunnel` (see
     /// [`Case::sync_setup`]).
@@ -2753,6 +2755,7 @@ impl Case {
             derived_parts: ObjectList::default(),
             views: ObjectList::default(),
             study: Default::default(),
+            wind_comfort: None,
             setup: Case::wind_tunnel_setup(&o),
             template_inputs: crate::model::template_inputs(&o),
             inlet_synced: crate::model::Memo(Some(o.speed)),
@@ -2975,6 +2978,11 @@ impl Case {
         // region's domain gives it when you set one
         o.faces = Some(self.tunnel_faces());
         o.domain = self.tunnel_domain();
+        // the zones of the tunnel's region, and which way plants grow in them
+        if let Some(r) = self.setup.regions.get(0).filter(|_| self.is_tunnel_region()) {
+            o.zones = r.zones.iter().cloned().collect();
+            o.up = fluidcraft_case::vegetation::up(self.setup.physics.by_name(&r.physics).and_then(|c| c.gravity));
+        }
         // the fluid is the material of the tunnel's physics; values set on the tunnel since the
         // setup was last made go to the material at the next sync, and a run before it has them
         if let Some(mut m) = self.tunnel_material() {
@@ -3096,6 +3104,7 @@ impl Case {
                     );
                 }
             }
+            v.extend(self.zones_left_out());
         }
         // melting and solidification run in the pressure-based finite-volume solver, in time
         if !matches!(self.solver.method, SolverMethod::FvRans { .. }) {
@@ -3404,9 +3413,6 @@ impl Case {
                 ));
             }
         }
-        if let Some(why) = crate::parts::unmeshable(&self.tunnel.parts).filter(|_| self.solver.method.is_fv() && !own_mesh) {
-            v.push(CaseIssue::error(NodePath::new(&["geometry", "parts"]), why).rule("part.buildings_lbm_only").hint("Pick the lattice Boltzmann solver (solver.set), or delete the buildings part."));
-        }
         v.extend(self.inside_issues());
         // the wind tunnel's one STL file, imported with geometry.import (the file of a case that is
         // not a wind tunnel is not what it is made from)
@@ -3422,6 +3428,31 @@ impl Case {
         v.extend(fluidcraft_motion::setup::motion_issues(&synced.setup, |_| None));
         v.extend(synced.parameter_issues());
         v
+    }
+
+    /// The physics zones that have no effect in a lattice Boltzmann run ([`crate::zones::left_out`]). The
+    /// advisor says it of nets (`bp.porous.solver`) and rotating zones (`bp.physics.rotation_solver`).
+    fn zones_left_out(&self) -> Vec<CaseIssue> {
+        use fluidcraft_case::zones::ZoneModel;
+        let Some(r) = self.setup.regions.get(0) else { return vec![] };
+        let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        r.zones
+            .iter()
+            .filter(|z| !matches!(z.model, ZoneModel::Net(_) | ZoneModel::Rotating(_)))
+            .filter_map(|z| {
+                let what = crate::zones::left_out(z)?;
+                let issue = CaseIssue::warning(
+                    NodePath::new(&["regions", &r.name, "zones", &z.name]),
+                    format!("zone \"{}\" has no effect in this run: it is {what}, which the lattice Boltzmann solver leaves out of the flow", z.name),
+                )
+                .rule("solver.zone_lattice")
+                .fix("Use the pressure-based finite-volume solver", "solver.set", json!({ "method": fv }));
+                Some(match z.model {
+                    ZoneModel::ActuatorDisk(_) => issue.hint("To keep the lattice solver, give the disk a thrust and a torque, or its open-water curve (zone.set)."),
+                    _ => issue.hint("Actuator lines need a run in time of the pressure-based finite-volume solver."),
+                })
+            })
+            .collect()
     }
 
     /// What stops a run of the fluid inside the parts ([`Case::fluid_inside`]).
@@ -3847,7 +3878,7 @@ impl Case {
     pub fn volume_part_choices(&self) -> Vec<String> {
         let mut v: Vec<String> = self.setup.regions.iter().map(|r| r.name.clone()).collect();
         v.extend(self.setup.solids.iter().filter(|s| s.part_name().is_some()).map(|s| s.name.clone()));
-        v.extend(self.derived_parts.iter().filter(|p| matches!(p.shape, fluidcraft_case::scene::PartShape::Cuboid { .. } | fluidcraft_case::scene::PartShape::Sphere { .. } | fluidcraft_case::scene::PartShape::Cylinder { .. } | fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
+        v.extend(self.derived_parts.iter().filter(|p| p.shape.is_solid() || matches!(p.shape, fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
         v
     }
 
@@ -4512,6 +4543,7 @@ impl Case {
         if let Some(v) = f.study {
             c.study = v;
         }
+        c.wind_comfort = f.wind_comfort;
         if let Some(v) = f.setup {
             c.setup = v;
             // an inlet's profile file is written beside the case file: made absolute here, as the
@@ -4748,6 +4780,7 @@ impl Case {
             derived_parts: (!self.derived_parts.is_empty()).then(|| self.derived_parts.clone()),
             views: (!self.views.is_empty()).then(|| self.views.clone()),
             study: (!self.study.is_empty()).then(|| self.study.clone()),
+            wind_comfort: self.wind_comfort.clone(),
             tables: self.tables.clone(),
             setup: Some(me.setup),
             accepted: self.accepted.clone(),
@@ -5292,6 +5325,8 @@ struct CaseFile {
     views: Option<ObjectList<fluidcraft_case::scene::NamedView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     study: Option<crate::study::Study>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wind_comfort: Option<fluidcraft_case::wind_comfort::WindComfort>,
     /// Tables (`[[tables]]`): a file table's rows are in its file under `tables/` next to the case
     /// file; an extracted table keeps how it is made, and its rows are read from a run's fields.
     #[serde(default, skip_serializing_if = "ObjectList::is_empty")]
@@ -6318,6 +6353,32 @@ mod tests {
         assert_eq!(i.fix.unwrap().command, "solver.set");
         c.solver.method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
         assert!(rule(&c).is_none());
+    }
+
+    /// A lattice run says which zones it leaves out of the flow, and not of those it takes.
+    #[test]
+    fn a_zone_the_lattice_leaves_out_is_said() {
+        use fluidcraft_case::zones::PhysicsZone;
+        let mut c = Case::default();
+        assert!(matches!(c.solver.method, SolverMethod::Lbm { .. }));
+        let disk = json!({ "type": "cylinder", "centre": [0, 0, 0], "axis": [1, 0, 0], "radius": 0.5, "length": 0.1 });
+        for (name, model) in [
+            ("Told", json!({ "type": "actuator_disk", "thrust": 5.0 })),
+            ("Fan", json!({ "type": "fan", "curve": [{ "flow": 0.0, "pressure_rise": 20.0 }] })),
+            ("Lime", json!({ "type": "vegetation" })),
+            ("Blades", json!({ "type": "actuator_disk", "mode": "blade_element" })),
+            ("Turbine", json!({ "type": "actuator_line", "rpm": 100.0 })),
+        ] {
+            let z: PhysicsZone = serde_json::from_value(json!({ "name": name, "shape": disk, "model": model })).unwrap_or_else(|e| panic!("{name}: {e}"));
+            c.setup.regions.0[0].zones.add(z);
+        }
+        let said = |c: &Case| c.issues().into_iter().filter(|i| i.rule == "solver.zone_lattice").collect::<Vec<_>>();
+        let v = said(&c);
+        assert_eq!(v.iter().map(|i| i.node.to_string()).collect::<Vec<_>>(), ["regions/Tunnel/zones/Blades", "regions/Tunnel/zones/Turbine"]);
+        assert!(v.iter().all(|i| !i.is_error() && i.fix.as_ref().unwrap().command == "solver.set"));
+        assert!(v[0].message.contains("a propeller disk on blade elements") && v[0].hint.as_deref().unwrap().contains("open-water curve"), "{v:?}");
+        c.solver.method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        assert!(said(&c).is_empty());
     }
 
     /// A report below or above a value, its standard deviation over the last samples, its
