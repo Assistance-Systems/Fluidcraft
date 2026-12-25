@@ -332,7 +332,7 @@ fn diverged_fix() -> fluidcraft_case::issue::Fix {
     fluidcraft_case::issue::Fix {
         label: "Switch to the finite-volume solver".into(),
         command: "solver.set".into(),
-        params: serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}),
+        params: serde_json::json!({"method": {"method": "fv_rans", "time": "steady"}}),
     }
 }
 

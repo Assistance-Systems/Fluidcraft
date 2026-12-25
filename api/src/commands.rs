@@ -218,10 +218,24 @@ fn edit_commands() -> Vec<CommandSpec> {
             if let Edit::AddScene { scene } = &mut e {
                 crate::scenes::name_surfaces(&s.case, scene);
             }
+            // a turbulence model the command names is your pick; without one the solver's stays
+            let model = v.pointer("/method/turbulence").is_some_and(|t| !t.is_null());
+            if let (Edit::SetSolver { method: SolverMethod::FvRans { turbulence, .. } }, SolverMethod::FvRans { turbulence: now, .. }, false) = (&mut e, &s.case.solver.method, model) {
+                *turbulence = *now;
+            }
             // the inlets and the standard reports follow the mesh, which is said
             let another_mesh = matches!(e, Edit::UseMesh { .. } | Edit::SetSolver { .. } | Edit::Delete { kind: Kind::Mesh, .. });
             let before = another_mesh.then(|| s.case.clone());
-            let t = s.apply(e).map_err(bad)?;
+            let switched = matches!(e, Edit::SetSolver { .. });
+            let mut t = s.apply(e).map_err(bad)?;
+            if switched {
+                if model {
+                    s.case.pick_the_solvers_turbulence();
+                }
+                // the reply names the model the run has: an automatic one follows the flow
+                s.refresh_auto();
+                t.name = s.case.solver.method.describe();
+            }
             let mut r = json!({"touched": t, "issues": issues(s)});
             if let Some(notes) = before.map(|b| s.case.followed_the_mesh(&b)).filter(|n| !n.is_empty()) {
                 r["notes"] = json!(notes);
@@ -348,7 +362,7 @@ fn edit_summary(id: &str) -> &'static str {
         "object.duplicate" => "Duplicate an object under a new unique name.",
         "object.delete" => "Delete an object.",
         "object.move" => "Move an object up (by -1) or down (by +1) in its list, or further (by 3: three places later), the others closing up.",
-        "solver.set" => "Switch the solver method (LBM with a collision model and device, FV RANS, or density-based FV for compressible flow: method fv_density with a flux; its physics is inviscid, laminar or k-omega SST).",
+        "solver.set" => "Switch the solver method (LBM with a collision model and device, FV RANS, or density-based FV for compressible flow: method fv_density with a flux; its physics is inviscid, laminar or k-omega SST). FV RANS: a `turbulence` model you name is kept, whatever the flow. Leave it out to keep the one the case has, which in a new case is automatic and follows the Reynolds number; `touched.name` says which model the run uses.",
         "solver.use_mesh" => "Pick the mesh the solver runs on. An inlet that is not on it is put aside with its settings and comes back with the mesh it is on; the drag, lift and side force of the case's own reports turn into the plane of a 2D mesh, and a steady run gets the length of the mesh's fidelity (that of Final on a mesh whose cells are given). `notes` says what moved.",
         "stopping.enable" => "Switch a stopping criterion on or off.",
         "stopping.enable_all" => "Switch every stopping criterion on (enabled true) or off at once, as one undo step: the Stopping criteria folder's Enable all / Disable all.",

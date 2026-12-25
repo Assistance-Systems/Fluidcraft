@@ -102,7 +102,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             Issue::warning(node, format!("{who} does not carry the mixture model: the run computes the fluid alone, without the dispersed phase")).rule("bp.mixture.solver").fix(
                 "Use the finite-volume method",
                 "solver.set",
-                json!({"method": {"method": "fv_rans", "time": time, "turbulence": "k_omega_sst"}}),
+                json!({"method": {"method": "fv_rans", "time": time}}),
             ),
         );
         return;

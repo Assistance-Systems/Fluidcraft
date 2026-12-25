@@ -2433,6 +2433,12 @@ impl Studio {
 
     /// Change the case, then select what changed and keep tabs pointing at live objects.
     fn edit(&mut self, e: Edit) {
+        let params = serde_json::to_value(&e).unwrap_or_default();
+        self.edit_with(e, params);
+    }
+
+    /// [`App::edit`] with the parameters `params` of its command, which may leave a choice to the case.
+    fn edit_with(&mut self, e: Edit, params: serde_json::Value) {
         let id = e.id();
         let renamed = match &e {
             Edit::Rename { kind, name, .. } => Some(NodeId::obj(*kind, name)),
@@ -2444,7 +2450,6 @@ impl Studio {
         };
         self.reveal = true;
         // through the command layer, as an agent would: journal, undo point, autosave
-        let params = serde_json::to_value(&e).unwrap_or_default();
         let r = self.exec(id, params).and_then(|o| serde_json::from_value::<fluidcraft::case::Touched>(o["touched"].clone()).map_err(|e| e.to_string()));
         match r {
             Ok(t) => {
@@ -4376,7 +4381,8 @@ impl Studio {
             }
         }
         if let Some(m) = set {
-            self.edit(Edit::SetSolver { method: m });
+            let params = fluidcraft_api::nodeactions::switch_to(&m);
+            self.edit_with(Edit::SetSolver { method: m }, params);
         }
         self.apply_rans(None, wall_pick);
         if let (Some(t), Some(name)) = (flow_pick, run_physics(&self.session.case).map(|c| c.name.clone())) {

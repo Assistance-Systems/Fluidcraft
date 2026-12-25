@@ -153,11 +153,14 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let lbm = (f.solver == SolverKind::Lbm).then(|| "the lattice Boltzmann solver".to_string());
     if let Some(who) = x.ignored_by.clone().or(lbm) {
         let time = if f.physics.as_ref().is_some_and(|p| p.time == Time::Transient) { "transient" } else { "steady" };
-        let turbulence = if f.physics.as_ref().is_some_and(|p| p.turbulence == Turbulence::Laminar) { "laminar" } else { "k_omega_sst" };
+        let mut method = json!({"method": "fv_rans", "time": time});
+        if f.physics.as_ref().is_some_and(|p| p.turbulence == Turbulence::Laminar) {
+            method["turbulence"] = json!("laminar");
+        }
         v.push(
             Issue::warning(node, format!("{who} does not carry the liquid film: the run leaves the film out, and droplets sent to it are counted but their liquid is lost"))
                 .rule("bp.film.solver")
-                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": time, "turbulence": turbulence}})),
+                .fix("Use the finite-volume method", "solver.set", json!({ "method": method })),
         );
         return;
     }

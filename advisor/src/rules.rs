@@ -2088,7 +2088,7 @@ fn acoustics(f: &Facts, v: &mut Vec<Issue>) {
         v.push(
             Issue::warning(node, "far-field noise is recorded by finite-volume runs only: this lattice Boltzmann run leaves it without a record")
                 .rule("bp.acoustics.solver")
-                .fix("Use the finite-volume method, transient", "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}})),
+                .fix("Use the finite-volume method, transient", "solver.set", json!({"method": {"method": "fv_rans", "time": "transient"}})),
         );
         return;
     }
@@ -2974,7 +2974,7 @@ fn heat(f: &Facts, v: &mut Vec<Issue>) {
             v.push(
                 Issue::warning(enode, format!("the lattice Boltzmann method ignores {}: it computes the flow alone, so the run leaves {them} out", what.join(" and ")))
                     .rule("bp.heat.ignored_by_lbm")
-                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
             );
         }
         return;
@@ -3180,7 +3180,7 @@ fn periodic(f: &Facts, v: &mut Vec<Issue>) {
         let i = Issue::warning(node.clone(), format!("region \"{}\" has {what}, which the {solver} does not join: the run leaves them out or stops. The pressure-based finite-volume solver joins them", j.region))
             .rule("bp.physics.periodic_solver");
         v.push(match f.solver {
-            SolverKind::Lbm => i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+            SolverKind::Lbm => i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
             SolverKind::Fv => i,
         });
     }
@@ -3362,7 +3362,7 @@ fn species(f: &Facts, v: &mut Vec<Issue>) {
             v.push(
                 Issue::warning(node, "the lattice Boltzmann method ignores the gases and the density model: it computes the flow of one fluid alone")
                     .rule("bp.species.ignored_by_lbm")
-                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
             );
         }
         return;

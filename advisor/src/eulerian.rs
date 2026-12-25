@@ -89,7 +89,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         v.push(
             Issue::warning(node, format!("{who} does not carry the Eulerian multiphase model: it runs on the pressure-based finite-volume solver, in time"))
                 .rule("bp.eulerian.solver")
-                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}})),
+                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "transient"}})),
         );
         return;
     }

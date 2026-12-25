@@ -44,7 +44,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         v.push(
             Issue::warning(node, "the lattice Boltzmann method computes the flow alone: the age of air, comfort and humidity are worked out by the finite-volume method")
                 .rule("bp.ventilation.ignored_by_lbm")
-                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
         );
         return;
     }

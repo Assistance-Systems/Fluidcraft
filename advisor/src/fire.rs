@@ -75,7 +75,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         v.push(Issue::warning(node, "the lattice Boltzmann method ignores the fires: it computes the flow of one fluid alone, without heat").rule("bp.fire.ignored_by_lbm").fix(
             "Use the finite-volume method",
             "solver.set",
-            json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}}),
+            json!({"method": {"method": "fv_rans", "time": "transient"}}),
         ));
         return;
     }

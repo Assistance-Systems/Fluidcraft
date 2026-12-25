@@ -578,6 +578,12 @@ impl RansModel {
     }
 }
 
+/// The pressure-based finite-volume solver as `solver.set` takes it, without a turbulence model: the case's own then
+/// stays, or FluidCraft picks one.
+fn finite_volume(time: TimeScheme) -> serde_json::Value {
+    json!({ "method": "fv_rans", "time": time })
+}
+
 impl SolverMethod {
     pub fn describe(&self) -> String {
         match self {
@@ -2804,6 +2810,17 @@ impl Case {
         }
     }
 
+    /// Make the finite-volume solver's turbulence model your pick, which stays whatever the flow. [`Edit::SetSolver`]
+    /// takes k-ω SST, the default, for a choice left to FluidCraft, and it is none where a command names it.
+    pub fn pick_the_solvers_turbulence(&mut self) {
+        let SolverMethod::FvRans { turbulence, .. } = self.solver.method else { return };
+        for c in self.setup.physics.0.iter_mut() {
+            c.pick_turbulence(turbulence.turbulence());
+        }
+        self.setup.resolve();
+        self.setup.refresh_auto();
+    }
+
     /// A case a person starts: [`Case::from_tunnel`] on the pressure-based finite-volume solver
     /// (the established engineering method) with its automated mesh. The lattice Boltzmann
     /// solver stays one pick away (Solver > Method), and [`Case::default`] stays on it.
@@ -3102,7 +3119,7 @@ impl Case {
         // the density-based run stops at conducting solids, at the first region's periodic pairs and
         // mesh interfaces and at its particles (api/src/fv.rs): the pressure-based solver takes them
         if let SolverMethod::FvDensity { .. } = self.solver.method {
-            let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+            let fv = finite_volume(TimeScheme::default());
             let first = self.setup.regions.get(0);
             if !self.setup.solids.is_empty() {
                 v.push(
@@ -3140,7 +3157,7 @@ impl Case {
             for c in self.setup.physics.iter() {
                 let fluidcraft_case::setup::Phases::Single { material } = &c.phases else { continue };
                 if self.setup.material(material.as_str()).is_some_and(|m| m.non_newtonian.is_some()) {
-                    let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+                    let fv = finite_volume(TimeScheme::default());
                     v.push(
                         CaseIssue::error(
                             NodePath::new(&["physics", &c.name]),
@@ -3159,7 +3176,7 @@ impl Case {
             for c in self.setup.physics.iter() {
                 let fluidcraft_case::setup::Phases::Single { material } = &c.phases else { continue };
                 if self.setup.material(material.as_str()).is_some_and(|m| m.phase_change.is_some()) {
-                    let fv = SolverMethod::FvRans { time: TimeScheme::Transient, turbulence: RansModel::default() };
+                    let fv = finite_volume(TimeScheme::Transient);
                     v.push(
                         CaseIssue::error(
                             NodePath::new(&["physics", &c.name]),
@@ -3173,7 +3190,7 @@ impl Case {
         }
         // an FSI coupling runs in the pressure-based finite-volume solver
         if let Some(f) = self.setup.fsi.get(0).filter(|_| !matches!(self.solver.method, SolverMethod::FvRans { .. })) {
-            let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+            let fv = finite_volume(TimeScheme::default());
             v.push(
                 CaseIssue::error(NodePath::new(&["fsi", &f.name]), format!("FSI \"{}\" runs with the pressure-based finite-volume solver, and the solver is {}", f.name, self.solver.method.describe()))
                     .rule("fsi.solver")
@@ -3292,7 +3309,7 @@ impl Case {
         // the lattice solver runs the wind tunnel: its boundaries must be ones it has
         if matches!(self.solver.method, SolverMethod::Lbm { .. }) && self.is_tunnel_region() {
             if let Some(r) = self.setup.regions.get(0) {
-                let fv = SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst };
+                let fv = finite_volume(TimeScheme::Steady);
                 for (b, why, blocks) in crate::model::lbm_boundary_problems(r) {
                     let node = NodePath::new(&["regions", &r.name, &b]);
                     let i = if blocks { CaseIssue::error(node, why) } else { CaseIssue::warning(node, why) };
@@ -3483,7 +3500,7 @@ impl Case {
     fn zones_left_out(&self) -> Vec<CaseIssue> {
         use fluidcraft_case::zones::ZoneModel;
         let Some(r) = self.setup.regions.get(0) else { return vec![] };
-        let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        let fv = finite_volume(TimeScheme::default());
         r.zones
             .iter()
             .filter(|z| !matches!(z.model, ZoneModel::Net(_) | ZoneModel::Rotating(_)))
@@ -3509,7 +3526,7 @@ impl Case {
         let Some(r) = self.setup.regions.get(0).filter(|r| r.domain.is_inside()) else { return v };
         let node = NodePath::new(&["regions", &r.name]);
         if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
-            let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+            let fv = finite_volume(TimeScheme::default());
             v.push(
                 CaseIssue::error(node.clone(), format!("the fluid of region \"{}\" is inside the parts, and the lattice Boltzmann solver runs the flow around them only", r.name))
                     .rule("solver.inside_lattice")
@@ -3720,7 +3737,7 @@ impl Case {
                 // a force or moment on the parts' surfaces is the lattice solver's too; what it cannot give is the
                 // split of that load (a value for each surface, the pressure's share or the friction's)
                 let load = r.load_of().is_some() || matches!(r.kind, ReportKind::CentreOfPressure { .. });
-                let fv = SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst };
+                let fv = finite_volume(TimeScheme::Steady);
                 let issue = if load {
                     let what = match (r.per_surface, r.part.is_total()) {
                         (true, true) => "a value for each surface".to_string(),

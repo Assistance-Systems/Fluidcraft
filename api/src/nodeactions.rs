@@ -1147,7 +1147,7 @@ fn solver(case: &Case, st: State) -> Vec<NodeAction> {
         .into_iter()
         .map(|(t, m)| {
             let on = case.solver.method == m;
-            NodeAction::kind(t).run("solver.set", json!({ "method": m })).checked(on)
+            NodeAction::kind(t).run("solver.set", switch_to(&m)).checked(on)
         })
         .collect();
     v.push(NodeAction::kind("Switch solver").items(switch).locked(st.busy));
@@ -1180,6 +1180,16 @@ fn solver(case: &Case, st: State) -> Vec<NodeAction> {
         v.push(NodeAction::kind("Run on").items(on).locked(st.busy));
     }
     v
+}
+
+/// What `solver.set` takes to switch to `method` from a menu: the finite-volume solver without its turbulence model, so
+/// that one you picked stays and an automatic one still follows the flow.
+pub fn switch_to(method: &SolverMethod) -> Value {
+    let mut m = json!(method);
+    if let Some(m) = m.as_object_mut() {
+        m.remove("turbulence");
+    }
+    json!({ "method": m })
 }
 
 /// The solver methods to switch between. Finite volume keeps the turbulence model the case

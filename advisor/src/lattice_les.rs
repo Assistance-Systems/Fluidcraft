@@ -30,7 +30,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             .hint(
                 "More cells across the body where memory allows (the Final level has 48: case.level) bring the grid nearer the Reynolds number, but the lattice solver's turbulent results are not validated at any resolution yet, so more cells alone do not make the forces numbers to use. The finite-volume RANS solver is validated on turbulent flat-plate friction and a backward-facing step, not on the forces of a bluff body (its steady sphere drag at Re 6.7e5 to 1.1e6 came out 10 to 30 % above published values): compare any result with a reference.",
             )
-            .fix("Switch to the finite-volume solver", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+            .fix("Switch to the finite-volume solver", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
     );
 }
 

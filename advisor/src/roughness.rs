@@ -351,7 +351,7 @@ fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
     )
     .rule("bp.physics.roughness_solver");
     v.push(if lbm {
-        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}))
+        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}}))
     } else {
         i.hint("for the friction of rough walls, run single-phase on the pressure-based finite-volume solver; otherwise remove the roughness, or add its effect to the results afterwards")
     });

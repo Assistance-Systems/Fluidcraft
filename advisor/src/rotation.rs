@@ -231,7 +231,7 @@ fn not_turned(lbm: bool, rot: &RotationFacts, v: &mut Vec<Issue>) {
     let i = Issue::warning(node, format!("{solver}: it leaves {} at rest; the pressure-based finite-volume solver turns them", what.join(" and ")))
         .rule("bp.physics.rotation_solver");
     v.push(if lbm {
-        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}))
+        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}}))
     } else {
         i.hint("run the rotor single-phase on the pressure-based finite-volume solver, or leave the rotation out")
     });
