@@ -178,15 +178,13 @@ section { padding-block: clamp(56px, 5vw, 84px) }
   .highlights article + article { padding-left: 3vw }
   .highlights article:nth-child(odd) { border-left: 0; padding-left: 0 }
 }
-.workbench { display: grid; align-items: center; grid-template-columns: 4fr 6fr; gap: 6vw }
-.workbench .action { margin-top: 8px }
 .gallery { min-width: 0 }
-.views { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 26px }
+.views { display: flex; flex-wrap: wrap; gap: 8px; margin: 24px 0 18px }
 .views button { font-size: .9rem; font-weight: 650; padding: 7px 14px; border-radius: 999px; border: 1px solid var(--rule); background: var(--panel) }
 .views button:hover { border-color: var(--accent) }
 .views button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink) }
 .shot { width: 100%; height: auto; display: block; border-radius: 9px; box-shadow: 0 14px 32px -12px #0d285d55 }
-.workbench figcaption { margin-top: 15px; font-size: .84rem }
+.gallery figcaption { margin-top: 15px; max-width: 90ch }
 .features { margin: 48px 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px 42px }
 .features div { border-top: 1px solid var(--rule); padding-top: 22px }
 .features dt { font-weight: 730; font-size: 1.15rem; letter-spacing: -.025em }
@@ -429,7 +427,6 @@ footer .links a { margin-right: 16px; }
   .hero .btn { padding: 13px 12px; font-size: .92rem }
   .hero .buttons { gap: 9px }
   .intro .systems { font-size: .78rem }
-  .workbench { grid-template-columns: 1fr; gap: 28px }
   .highlights h3 { font-size: 1.1rem }
 }
 @media (max-width: 760px) {

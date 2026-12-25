@@ -157,40 +157,35 @@
 
   <section id="features">
     <div class="wrap">
-      <div class="workbench">
-        <div>
-          <h2>Inside FluidCraft Studio</h2>
-          <p class="lede">Start with a ball in a 10 m/s wind. Watch the wake develop, read the drag and see whether the grid is fine enough to trust the result.</p>
-          <a class="action" href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/00-first-run.md">Your first run in 10 minutes <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
-          <div class="views" role="group" aria-label="Choose a screenshot" hidden>
-            <button type="button" aria-controls="view-results" aria-pressed="true">Results</button>
-            <button type="button" aria-controls="view-mesh" aria-pressed="false">Mesh check</button>
-            <button type="button" aria-controls="view-start" aria-pressed="false">Examples</button>
-          </div>
-        </div>
-        <div class="gallery">
-          <figure id="view-results">
-            <a href="images/studio-results.webp" aria-label="Open full-size screenshot of the results view">
-              <picture>
-                <source srcset="images/studio-results-dark.webp" media="(prefers-color-scheme: dark)">
-                <img class="shot" src="images/studio-results.webp" alt="FluidCraft Studio shows the vortices behind a ball, coloured by speed. A note above the model tree says the forces are still changing." width="1600" height="983" loading="lazy">
-              </picture>
-            </a>
-            <figcaption>The Wind past a ball example after a Draft run. Studio warns that the forces are still changing, so the answer is not final.</figcaption>
-          </figure>
-          <figure id="view-mesh" hidden>
-            <a href="images/studio-mesh.webp" aria-label="Open full-size screenshot of the mesh check">
-              <img class="shot" src="images/studio-mesh.webp" alt="FluidCraft Studio shows two neighbouring mesh cells on their own, a large one and a very small one, with their volumes." width="1600" height="983" loading="lazy">
-            </a>
-            <figcaption>A mesh around a simplified car body. Studio finds the two neighbouring cells whose volumes differ most, here 141 to 1.</figcaption>
-          </figure>
-          <figure id="view-start" hidden>
-            <a href="images/studio-start.webp" aria-label="Open full-size screenshot of the start page">
-              <img class="shot" src="images/studio-start.webp" alt="The FluidCraft Studio start page with three examples, Santa and Rudolph at Mach 3.5, wind past a ball and wing tip vortices, followed by tutorials." width="1600" height="983" loading="lazy">
-            </a>
-            <figcaption>The start page: examples that are ready to run, tutorials and new cases.</figcaption>
-          </figure>
-        </div>
+      <div class="section-heading">
+        <h2>See the flow</h2>
+        <a class="action" href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/00-first-run.md">Your first run in 10 minutes <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+      </div>
+      <p class="lede">These are results from FluidCraft 0.13.0. The first two pictures are rendered in Blender from the exported results, and the last one is Studio itself.</p>
+      <div class="views" role="group" aria-label="Choose a picture" hidden>
+        <button type="button" aria-controls="view-car" aria-pressed="true">Airflow</button>
+        <button type="button" aria-controls="view-rocket" aria-pressed="false">Supersonic</button>
+        <button type="button" aria-controls="view-studio" aria-pressed="false">In Studio</button>
+      </div>
+      <div class="gallery">
+        <figure id="view-car">
+          <a href="images/flow-car.webp" aria-label="Open the full-size picture of the car">
+            <img class="shot" src="images/flow-car.webp" alt="A dark sports car in thin glowing lines that follow the air around it, blue in the free stream and orange where the air speeds up over the roof." width="2000" height="1229" loading="lazy">
+          </a>
+          <figcaption>A coupé at 120 km/h on a moving road, with turning wheels. FluidCraft solved it with finite volumes and k-ω SST on about 370,000 cells. The lines follow the air, and their colour shows its speed.</figcaption>
+        </figure>
+        <figure id="view-rocket" hidden>
+          <a href="images/flow-rocket.webp" aria-label="Open the full-size picture of the rocket">
+            <img class="shot" src="images/flow-rocket.webp" alt="A silver rocket with red bands, seen from the side. Thin blue shock waves spread from its nose and fins, and purple and red behind the fins mark heated air." width="2000" height="1229" loading="lazy">
+          </a>
+          <figcaption>A finned rocket at Mach 3, solved as inviscid flow with the density-based solver on about 1.7 million cells. The plane through it shows the shock waves from the nose and the fins, and warm colours mark where the air is heated.</figcaption>
+        </figure>
+        <figure id="view-studio" hidden>
+          <a href="images/studio-car.webp" aria-label="Open the full-size screenshot of Studio">
+            <img class="shot" src="images/studio-car.webp" alt="FluidCraft Studio with the car case open: the model tree on the left, and in the 3D view the car coloured by pressure, with streamlines coloured by air speed." width="1599" height="980" loading="lazy">
+          </a>
+          <figcaption>The same car in FluidCraft Studio: pressure on the body, and streamlines coloured by the speed of the air.</figcaption>
+        </figure>
       </div>
       <dl class="features">
         <div><dt>Finite-volume solver</dt><dd>Run steady or transient RANS, free surfaces (VOF), heat transfer and buoyancy, with air as an ideal gas up to about Mach 0.8. A separate density-based solver handles supersonic flow and shocks.</dd></div>
