@@ -76,6 +76,53 @@ fn runs(s: &mut Session) -> Vec<(u64, String)> {
     l["runs"].as_array().unwrap().iter().filter(|r| r.get("of_case").is_none()).map(of).collect()
 }
 
+/// The runs of a study that a limit ended before they had settled get twice the time, and the others are not made
+/// again. (Until 2026-12-25 another limit meant that every run was.)
+#[test]
+fn the_runs_that_had_not_settled_get_more_time() {
+    let dir = tmp("longer");
+    let mut s = session(&dir);
+    ok(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10}));
+    ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 60}}));
+    // a section at 8° ends by its lift, one at 0° has none
+    ok(
+        &mut s,
+        "stopping.add",
+        json!({"criterion": {"name": "Lift reached", "type": "report_limit", "report": "Lift force", "value": 0.3, "above": true, "start": 12, "basis": "iterations"}}),
+    );
+    let st = study(&mut s, json!({"parameters": [{"key": "angle_of_attack", "values": [0, 8]}], "name": "Two angles"}));
+    let ended_by = |s: &mut Session| -> Vec<(u64, String, u64)> {
+        let l = ok(s, "results.list", json!({}));
+        l["runs"].as_array().unwrap().iter().map(|r| (r["run"].as_u64().unwrap(), r["reason"].as_str().unwrap().to_string(), r["steps"].as_u64().unwrap())).collect()
+    };
+    let first = ended_by(&mut s);
+    assert_eq!(first[0], (1, "Maximum steps".to_string(), 60));
+    assert!(first[1].1 == "Lift reached" && first[1].2 < 60, "{first:?}");
+    assert!(st["outcomes"][0]["still_changing"].as_array().is_some_and(|v| v.contains(&json!("Drag force"))), "{st}");
+
+    let l = s.study_longer().expect("the limit that ended the first run, twice as long");
+    assert_eq!((l.was.as_str(), l.to.as_str(), l.runs), ("60 iterations", "120 iterations", 1));
+    let next = st["next"].as_str().unwrap();
+    assert!(next.contains("make the run that \"Maximum steps\" ended at 60 iterations again, with 120 iterations"), "{next}");
+    ok(&mut s, "object.set", json!({"kind": "stop", "name": l.criterion.name, "object": l.criterion}));
+    assert_eq!(s.study_longer(), None, "the case has another limit now: running the study again does it");
+    let again = s.study.as_ref().unwrap().progress(|p| p.spec.given());
+    let plan = ok(&mut s, "study.plan", again.clone());
+    assert_eq!((&plan["to_run"], &plan["variants"][1]["already_run"]), (&json!(1), &json!(2)), "{plan}");
+    let st = study(&mut s, again);
+    assert_eq!((&st["name"], &st["outcomes"][0]["run"], &st["outcomes"][1]["run"]), (&json!("Two angles"), &json!(3), &json!(2)), "{st}");
+    let now = ended_by(&mut s);
+    assert_eq!((now.len(), now[2].2), (3, 120), "{now:?}");
+
+    // the case has the answer of a run that would have ended there all the same, and not of the one that would not
+    let has = |s: &mut Session, angle: f64| {
+        ok(s, "case.set", json!({ "angle_of_attack": angle }));
+        fluidcraft_api::runs::as_now(s).map(|r| r.run)
+    };
+    assert_eq!((has(&mut s, 8.0), has(&mut s, 0.0)), (Some(2), Some(3)));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 fn drag(o: &Value) -> f64 {
     o["goals"]["Drag force"].as_f64().unwrap_or_else(|| panic!("no drag: {o}"))
 }

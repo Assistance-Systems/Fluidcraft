@@ -6,10 +6,10 @@
 
 use crate::changes::{between, Bears, Changed, Shape};
 use crate::report::StoredRun;
-use crate::report_table::{answer, number, rows, Answer, End, Row, Trend};
+use crate::report_table::{answer, number, on_its_way, rows, Answer, End, Row, Trend};
 use crate::session::Session;
 use crate::states::{Listing, Meant};
-use fluidcraft::case::{Case, ObjectList};
+use fluidcraft::case::{Case, ObjectList, RunKind, StopCriterion, StopKind};
 use fluidcraft::preflight::level_of;
 use fluidcraft::reference::PartGeometry;
 use fluidcraft_case::results::{self, RunManifest};
@@ -378,7 +378,24 @@ impl CaseRun {
         let shapes = shape_of(self.manifest.shape.as_deref(), shape);
         // (the shape has to be known: a file may hold another part than when it ran)
         let known = shapes == Shape::Same || shape.is_none() && self.manifest.shape.is_none();
-        known && between(&self.case, case, shapes, reports).is_empty()
+        known && between(&self.case, case, shapes, reports).iter().all(|c| c.bears == Bears::Length && self.ends_as_with(case))
+    }
+
+    /// It has the answer that the criteria of `case` give too: they are the ones it had, but for limits that it did not
+    /// come to. A run that settled after 900 iterations is the same with 2000 of them at most and with 4000. A steady
+    /// one that had settled when its limit ended it needs no longer one either.
+    fn ends_as_with(&self, case: &Case) -> bool {
+        let judged = self.rows.iter().any(|r| r.trend.is_some());
+        let done = self.case.solver.method.run_kind() == RunKind::Steady && judged && !self.rows.iter().any(on_its_way);
+        let of = |c: &Case| -> Vec<StopCriterion> {
+            let no_matter = |x: &StopCriterion| match x.kind {
+                StopKind::Steps { steps } => steps as u64 > self.manifest.steps || done && steps as u64 == self.manifest.steps,
+                StopKind::PhysicalTime { seconds } => seconds > self.manifest.time,
+                _ => false,
+            };
+            c.stopping.iter().filter(|x| !no_matter(x)).cloned().collect()
+        };
+        of(&self.case) == of(case)
     }
 
     /// Whether what the checks found of it holds for the session's case: nothing but when it stops was
@@ -597,4 +614,48 @@ fn line_of(s: &Session, run: &Arc<CaseRun>, then: Option<&Arc<CaseRun>>) -> Arc<
         read.lines.insert(key, KeptLine { run: run.clone(), then: then.cloned(), line: line.clone() });
     }
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft::case::ReportContext;
+    use fluidcraft::tunnel::Sample;
+
+    /// A run of a new case with `most` iterations that ended after `n` of them, with the force `fx` at each.
+    fn ended(most: usize, n: usize, fx: impl Fn(usize) -> f64) -> CaseRun {
+        let mut case = with_limit(&Case::starting(Default::default()), most);
+        case.sync_setup();
+        let samples: Vec<Sample> = (1..=n).map(|k| Sample { step: k, time: k as f64, force: [fx(k), 0.0, 0.0], ..crate::report_table::EMPTY }).collect();
+        let rows = rows(&case.reports, &samples, Some(&ReportContext::new(2.0, 1.0, 10.0, 1.0)), "run 1", RunKind::Steady);
+        let manifest = RunManifest { steps: n as u64, state: "finished".into(), ..RunManifest::new(1, "fv") };
+        CaseRun { run: 1, folder: PathBuf::new(), manifest, case, rows }
+    }
+
+    fn with_limit(case: &Case, most: usize) -> Case {
+        let mut c = case.clone();
+        c.stopping.0.retain(|x| !matches!(x.kind, StopKind::Steps { .. }));
+        c.stopping.0.push(StopCriterion { name: "Maximum steps".into(), enabled: true, logic: Default::default(), group: None, kind: StopKind::Steps { steps: most } });
+        c
+    }
+
+    /// Another limit on its length makes another run only where the run would have ended elsewhere.
+    #[test]
+    fn a_longer_limit_asks_for_a_new_run_only_where_it_changes_the_answer() {
+        let (steady, drifts) = (|_: usize| 10.0, |k: usize| 10.0 + 0.01 * k as f64);
+        let had = |r: &CaseRun, most: usize| r.had(&with_limit(&r.case, most), None, &[]);
+        // ended by itself, before the limit
+        let r = ended(500, 300, drifts);
+        assert!(had(&r, 500) && had(&r, 1000) && had(&r, 301), "it would have ended there all the same");
+        assert!(!had(&r, 300) && !had(&r, 200), "with a limit that it came to");
+        // ended by the limit: a new one when it was still on its way, or nobody can tell
+        assert!(had(&ended(300, 300, steady), 600));
+        assert!(!had(&ended(300, 300, drifts), 600));
+        assert!(!had(&ended(20, 20, steady), 600));
+        assert!(!had(&ended(300, 300, steady), 200));
+        // another criterion is another run
+        let mut other = with_limit(&r.case, 1000);
+        other.stopping.0.push(StopCriterion::new(StopKind::Residual { equations: vec![], below: 1e-9 }));
+        assert!(!r.had(&other, None, &[]));
+    }
 }

@@ -756,6 +756,11 @@ impl Session {
         self.run.is_none() && self.run_dir.is_none() && (self.case_path.is_some() || self.all_made().iter().any(|r| r.0 == self.case_no))
     }
 
+    /// Whether the case's study is making the stored run `run` now, so its values are those so far.
+    pub fn study_makes(&self, run: &crate::report::StoredRun) -> bool {
+        run.manifest.finished_ms.is_none() && self.study.as_ref().is_some_and(|h| h.makes(&run.dir))
+    }
+
     /// The stored run a command reads: run `n` of results.list when given, else the newest one
     /// while the session reads it ([`Session::reads_stored_run`]). None: the command reads the
     /// session's own run, or there is no run at all. Its values are those of the reports as the case

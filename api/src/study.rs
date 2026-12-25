@@ -14,7 +14,7 @@ use crate::report_table::{on_its_way, Row};
 use crate::run::{RunState, RunWatch};
 use crate::runs::{self, CaseRun};
 use crate::session::{Part, Session};
-use fluidcraft::case::{shown_as, values_in, Case, MeshKind, RefArea, ReportKind};
+use fluidcraft::case::{shown_as, values_in, Case, MeshKind, RefArea, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::PartSource;
 use fluidcraft::preflight::{duration, flow_throughs_of, level_of, takes_level, Level};
 use fluidcraft_case::units::{self, Quantity};
@@ -840,6 +840,13 @@ pub struct StudySpec {
     pub senses: BTreeMap<String, Worst>,
 }
 
+impl StudySpec {
+    /// It as `study.start` takes it, to be made once more.
+    pub fn given(&self) -> serde_json::Value {
+        json!({"parameters": self.parameters, "design": self.design, "name": self.name, "worst": self.senses})
+    }
+}
+
 /// Where a study is.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct StudyProgress {
@@ -1054,6 +1061,12 @@ impl StudyHandle {
     /// The folders of the runs it has made, each with the case of the session it is of.
     pub(crate) fn made(&self) -> Vec<(u64, PathBuf)> {
         lock(&self.made).iter().map(|d| (self.case_no, d.clone())).collect()
+    }
+
+    /// Whether the newest run it has made is the one in `dir`, and it goes on.
+    pub(crate) fn makes(&self, dir: &Path) -> bool {
+        let newest = lock(&self.made).last().map(|d| crate::session::absolute(d));
+        self.running() && newest == Some(crate::session::absolute(dir))
     }
 
     /// Wait up to `t` for the next variant to finish (or the study to end).
@@ -1291,6 +1304,53 @@ impl Session {
         }
         self.no_study = None;
     }
+}
+
+/// More time for the runs of a study whose values still changed when a limit of the case ended them: that
+/// limit, twice as long.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Longer {
+    /// The criterion with its new limit.
+    pub criterion: StopCriterion,
+    /// The limit in words, as it is and as it would be: "2000 iterations", "4000 iterations".
+    pub was: String,
+    pub to: String,
+    /// How many runs the study makes again then. The others have the answer already: they would end where
+    /// they did, or are steady and had settled.
+    pub runs: usize,
+}
+
+impl Session {
+    /// What gives the runs of the session's study that had not settled more time, where a limit on their
+    /// length ended them and the case still has it.
+    pub fn study_longer(&self) -> Option<Longer> {
+        let outcomes = self.study.as_ref()?.progress(|p| (p.state != "running").then(|| p.outcomes.clone()))?;
+        // the limit that ended a run, as the case has it still
+        let limit = |o: &Outcome| {
+            let folder = o.folder.as_deref()?;
+            let run = runs::stored(self, o.run?, folder).ok()?;
+            let ended = run.manifest.reason.as_deref()?;
+            self.case.stopping.by_name(ended).filter(|now| run.case.stopping.by_name(ended) == Some(*now)).cloned()
+        };
+        let ended: Vec<Option<StopCriterion>> = outcomes.iter().map(limit).collect();
+        let now = outcomes.iter().zip(&ended).filter(|(o, _)| !o.still_changing.is_empty()).find_map(|(_, c)| c.as_ref().filter(|c| twice(&c.kind).is_some()))?;
+        let criterion = StopCriterion { kind: twice(&now.kind)?, ..now.clone() };
+        let kind = self.case.solver.method.run_kind();
+        let words = |c: &StopCriterion| c.kind.describe_for(kind);
+        let again = |o: &Outcome| kind != RunKind::Steady || !o.still_changing.is_empty();
+        let runs = outcomes.iter().zip(&ended).filter(|(o, c)| c.as_ref() == Some(now) && again(o)).count();
+        Some(Longer { was: words(now), to: words(&criterion), criterion, runs })
+    }
+}
+
+/// A limit on how long a run goes, for one twice as long.
+fn twice(limit: &StopKind) -> Option<StopKind> {
+    Some(match limit {
+        StopKind::Steps { steps } => StopKind::Steps { steps: 2 * steps },
+        StopKind::PhysicalTime { seconds } => StopKind::PhysicalTime { seconds: 2.0 * seconds },
+        StopKind::FlowThroughs { passes } => StopKind::FlowThroughs { passes: 2.0 * passes },
+        _ => return None,
+    })
 }
 
 /// How long something takes that takes `least` to `most` seconds: "about 12 min", "5 to 20 min", "at

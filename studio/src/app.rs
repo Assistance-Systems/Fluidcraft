@@ -2847,8 +2847,13 @@ impl Studio {
                 }
             }
             Act::Results(Source::Job { run_dir, .. }) => self.states.show_folder(run_dir),
-            Act::Log(Source::Run { .. }) => {}
+            Act::Results(Source::Study) => {
+                self.start_page = false;
+                self.open_tab(NodeId::Study);
+            }
+            Act::Results(Source::WindComfort) => self.wind_comfort.open = true,
             Act::Log(Source::Job { .. }) => self.jobs.open = true,
+            Act::Log(_) => {}
         }
         ctx.request_repaint();
     }
@@ -6138,10 +6143,15 @@ impl Studio {
     fn study_view(&mut self, ui: &mut egui::Ui) {
         use crate::study::Ask;
         match self.study.show(ui, &mut self.session) {
-            Some(Ask::Start(p)) => match self.exec("study.start", p) {
-                Ok(r) => self.info(crate::study::started(&r)),
-                Err(e) => self.error(e),
-            },
+            Some(Ask::Start(p)) => self.start_study(p),
+            Some(Ask::Longer(l)) => {
+                let Some(again) = self.session.study.as_ref().map(|h| h.progress(|p| p.spec.given())) else { return };
+                if let Err(e) = self.exec("object.set", serde_json::json!({"kind": "stop", "name": l.criterion.name, "object": l.criterion})) {
+                    return self.error(e);
+                }
+                self.info(format!("{}: {} → {}{}", l.criterion.name, l.was, l.to, crate::undo::hint(&self.session)));
+                self.start_study(again);
+            }
             // (without waiting for the run to end, as study.stop does)
             Some(Ask::Stop) => {
                 if let Some(h) = &self.session.study {
@@ -6163,31 +6173,52 @@ impl Studio {
         }
     }
 
-    /// The studies once a frame, also with their tab or window closed: say when one has ended.
-    fn watch_study(&mut self) {
-        self.session.find_study();
-        let running = self.session.study.as_ref().filter(|h| h.running()).map(|h| h.id());
-        let ended = std::mem::replace(&mut self.study_ran, running).filter(|_| running.is_none());
-        if let Some(h) = self.session.study.as_ref().filter(|h| ended == Some(h.id())) {
-            let (name, state, failed, done) = h.progress(|p| (p.spec.name.clone(), p.state.clone(), p.outcomes.iter().filter(|o| o.error.is_some()).count(), p.outcomes.len()));
-            self.study_ended(&format!("{name}: {state}"), "run", done, failed);
-        }
-        let running = self.session.wind_comfort.as_ref().is_some_and(|h| h.running());
-        let ended = std::mem::replace(&mut self.wind_comfort_ran, running) && !running;
-        if let Some(h) = self.session.wind_comfort.as_ref().filter(|_| ended) {
-            let (state, failed, done) = h.progress(|p| (p.state, p.ended.iter().flatten().count(), p.ended.len()));
-            self.study_ended(&format!("Wind comfort: {state}"), "direction", done, failed);
+    fn start_study(&mut self, p: serde_json::Value) {
+        match self.exec("study.start", p) {
+            Ok(r) => self.info(crate::study::started(&r)),
+            Err(e) => self.error(e),
         }
     }
 
-    /// Say how a study ended: `done` of its runs were made, `failed` of them without an answer.
-    fn study_ended(&mut self, how: &str, run: &str, done: usize, failed: usize) {
+    /// The studies once a frame, also with their tab or window closed: say when one has ended.
+    fn watch_study(&mut self, ctx: &egui::Context) {
+        use crate::notice::Source;
+        self.session.find_study();
+        let running = self.session.study.as_ref().filter(|h| h.running()).map(|h| h.id());
+        let before = std::mem::replace(&mut self.study_ran, running);
+        if running.is_some() && running != before {
+            self.notices.study_began();
+        }
+        if let Some(h) = self.session.study.as_ref().filter(|h| running.is_none() && before == Some(h.id())) {
+            let (name, state, failed, done) = h.progress(|p| (p.spec.name.clone(), p.state.clone(), p.outcomes.iter().filter(|o| o.error.is_some()).count(), p.outcomes.len()));
+            let found = self.session.study_to_read().and_then(|p| crate::study::found(&p));
+            self.study_ended(ctx, Source::Study, (&name, &state), "run", (done, failed), found);
+        }
+        let running = self.session.wind_comfort.as_ref().is_some_and(|h| h.running());
+        let before = std::mem::replace(&mut self.wind_comfort_ran, running);
+        if running && !before {
+            self.notices.study_began();
+        }
+        if let Some(h) = self.session.wind_comfort.as_ref().filter(|_| before && !running) {
+            let (state, failed, done) = h.progress(|p| (p.state, p.ended.iter().flatten().count(), p.ended.len()));
+            self.study_ended(ctx, Source::WindComfort, ("Wind comfort", state), "direction", (done, failed), None);
+        }
+    }
+
+    /// Say how the study `name` ended: `done` of its runs were made, `failed` of them without an answer. One that was not
+    /// stopped has a notice too, with what it `found`.
+    fn study_ended(&mut self, ctx: &egui::Context, source: crate::notice::Source, (name, state): (&str, &str), run: &str, (done, failed): (usize, usize), found: Option<String>) {
         let not = if failed > 0 { format!(", {failed} of which failed") } else { String::new() };
-        let line = format!("{how} after {done} {run}{}{not}", if done == 1 { "" } else { "s" });
+        let how_many = format!("{done} {run}{}{not}", if done == 1 { "" } else { "s" });
+        let line = format!("{name}: {state} after {how_many}");
         if failed > 0 {
             self.error(line);
         } else {
             self.note(line);
+        }
+        if state != "stopped" {
+            let detail = found.map_or_else(|| format!("{how_many}."), |f| format!("{how_many}. {f}"));
+            self.notices.push(ctx, crate::notice::Notice { title: format!("{name} {state}"), detail, failed: failed > 0, source });
         }
     }
 
@@ -7272,7 +7303,7 @@ impl eframe::App for Studio {
             self.clear_solution(fields, history);
         }
         self.ask_next(&ctx);
-        self.watch_study();
+        self.watch_study(&ctx);
         for asked in self.wind_comfort.show(&ctx, &self.session) {
             match asked {
                 crate::windcomfort::Asked::Open(p) => self.open_path(p),
@@ -7864,6 +7895,7 @@ impl Studio {
                     beside: self.answers.beside.as_ref(),
                     since: self.answers.since.as_ref().filter(|_| !self.running()),
                     outdated: outdated.as_deref(),
+                    waits: !can_run,
                 };
                 open_table = crate::answer::show(ui, stand, said);
             }
@@ -8008,11 +8040,12 @@ impl Studio {
     }
 
     /// Where the run stands, for the box above the tree: Studio's run, or in a case opened again
-    /// its newest stored one; none before the case has run.
+    /// its newest stored one, which its study can be making now; none before the case has run.
     fn stand(&self, facts: &fluidcraft_advisor::Facts) -> Option<crate::answer::Stand> {
         use crate::answer::Stand;
         let Some(run) = &self.run else {
-            return self.stored.get().filter(|_| self.session.run.is_none()).map(|st| Stand::Stored(crate::stored::StoredRuns::label(st)));
+            let stored = self.stored.get().filter(|_| self.session.run.is_none());
+            return stored.map(|st| if self.session.study_makes(st) { Stand::Running } else { Stand::Stored(crate::stored::StoredRuns::label(st)) });
         };
         let Some((stopped, reason)) = &run.finished else {
             return Some(run.preparing().map_or(Stand::Running, Stand::NoValues));
@@ -9010,14 +9043,15 @@ mod row_tests {
         ] {
             studio.exec(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
         }
-        studio.watch_study();
+        studio.watch_study(&egui::Context::default());
         let goes = says(&mut studio);
         studio.exec("wind_comfort.stop", serde_json::json!({})).unwrap();
         assert_eq!((count(&goes, "press Run"), count(&goes, "Ready to run")), (0, 0), "{goes:?}");
         assert!(count(&goes, "Wind comfort: direction 1 of 4") >= 1 && !goes.iter().any(|t| t == "ready"), "{goes:?}");
         while studio.exec("wind_comfort.status", serde_json::json!({"wait_s": 5})).unwrap()["state"] == "running" {}
-        studio.watch_study();
+        studio.watch_study(&egui::Context::default());
         assert!(studio.log.iter().any(|(_, l)| l.starts_with("Wind comfort: stopped after")), "{:?}", studio.log);
+        assert!(studio.notices.list().is_empty(), "stopped by hand: {:?}", studio.notices.list());
         let after = says(&mut studio);
         assert_eq!((count(&goes, "Wind comfort…"), count(&after, "Wind comfort…"), count(&after, "Wind comfort: direction")), (1, 1, 0), "{after:?}");
         // in a tunnel with room for the house the study is what the case is for: Run is the wind from one side alone
@@ -9029,6 +9063,43 @@ mod row_tests {
         studio.wind_comfort = crate::windcomfort::all_run(&studio.session, studio.session.output_dir(), |_| 0.5);
         let run = says(&mut studio);
         assert_eq!((count(&run, "All directions run: see"), count(&run, "Wind comfort…"), count(&run, "Ready")), (1, 1, 0), "{run:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A study that ended by itself comes up in the corner with what it found, in the place of the notice of the run
+    /// before it, and leads to its table.
+    #[test]
+    fn a_study_that_ends_has_a_notice_with_its_answer() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-studio-study-ends-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        for (id, p) in [
+            ("parts.add", serde_json::json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}})),
+            ("mesh.add", serde_json::json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}})),
+            ("solver.use_mesh", serde_json::json!({"mesh": "Block"})),
+            ("physics.set", serde_json::json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"})),
+            ("object.set", serde_json::json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 5}})),
+            ("case.save", serde_json::json!({"path": dir.join("ball.fluidcraft.toml")})),
+        ] {
+            studio.exec(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+        studio.notices.run_ended(&ctx, false, "the run before");
+        studio.exec("study.start", serde_json::json!({"parameters": [{"key": "speed", "values": [1, 2]}], "name": "Two speeds"})).unwrap();
+        // (as a frame finds it: it goes, then it has ended)
+        let id = studio.session.study.as_ref().unwrap().id();
+        studio.study_ran = Some(id);
+        while studio.exec("study.status", serde_json::json!({"wait_s": 5})).unwrap()["state"] == "running" {}
+        studio.notices.study_began();
+        studio.watch_study(&ctx);
+        let list = studio.notices.list();
+        assert!(list.len() == 1 && list[0].title == "Two speeds finished" && !list[0].failed, "{list:?}");
+        assert!(list[0].detail.starts_with("2 runs. Drag coefficient. Lowest ") && list[0].detail.contains("Inlet speed 1 m/s"), "{list:?}");
+        studio.watch_study(&ctx);
+        assert_eq!(studio.notices.list().len(), 1, "told once");
+        let source = studio.notices.list()[0].source.clone();
+        studio.notice_act(&ctx, crate::notice::Act::Results(source));
+        assert!(studio.tabs.contains(&NodeId::Study));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

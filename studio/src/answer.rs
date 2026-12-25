@@ -81,7 +81,7 @@ impl Answers {
     pub fn update(&mut self, s: &Session, stored: Option<&StoredRun>, ctx: &egui::Context) {
         let stored = stored.filter(|_| s.run.is_none());
         let (run, samples, reports_taken, going) = match (stored, s.run.as_ref()) {
-            (Some(st), _) => (st.manifest.run as u64, st.samples.len(), st.given, false),
+            (Some(st), _) => (st.manifest.run as u64, st.samples.len(), st.given, s.study_makes(st)),
             (None, Some(r)) => r.progress(|p| (s.run_id, p.samples.len(), p.reports_taken, p.state.active())),
             (None, None) => (0, 0, 0, false),
         };
@@ -197,6 +197,8 @@ pub struct Said<'a> {
     /// The same as the solver sees it ([`Session::solution_outdated`]), for a change that `since`
     /// does not tell.
     pub outdated: Option<&'a str>,
+    /// A study goes on, and the case can start no run before it has ended.
+    pub waits: bool,
 }
 
 /// How many changes a line of the box writes out.
@@ -229,10 +231,11 @@ fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
         // (a run may have been made with what the case has now: by a study, or before a change was
         // taken back)
         let next = match said.since.and_then(|s| s.now.as_ref()) {
-            Some((run, answer)) => format!("Run {run} had the set-up as it is now: {answer}."),
-            None => "Run makes a new run.".into(),
+            Some((run, answer)) => format!(" Run {run} had the set-up as it is now: {answer}."),
+            None if said.waits => String::new(),
+            None => " Run makes a new run.".into(),
         };
-        v.push((tone, format!("{why}. {next}")));
+        v.push((tone, format!("{why}.{next}")));
         return v;
     }
     match stand {
@@ -442,6 +445,8 @@ mod tests {
         let mut since = Since { run: 9, changed, now: None };
         let v = lines(&Stand::Stored("Run 9, finished 2 h ago".into()), Said { since: Some(&since), ..said });
         assert_eq!(v, [(Tone::Old, String::new()), (Tone::Changed, format!("Changed since run 9: {speed}. Run makes a new run."))]);
+        // while a study goes on there is no Run to press
+        assert_eq!(lines(&Stand::Done, Said { since: Some(&since), waits: true, ..said })[1].1, format!("Changed since run 9: {speed}."));
         // a study made one with what the case has now
         since.now = Some((12, "Drag coefficient 0.351".into()));
         let v = lines(&Stand::Done, Said { since: Some(&since), ..said });
@@ -485,6 +490,32 @@ mod tests {
         std::thread::sleep(EVERY);
         a.update(&s, None, &ctx);
         assert!(a.values.contains_key("Pull") && !a.values.contains_key("Drag force"), "{:?}", a.values.keys());
+        // a study's run of the case as it is counts as its newest: while it goes, these are its values so far
+        ok(&mut s, "case.set", json!({"speed": 2.0}));
+        ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 1_000_000}}));
+        let file = dir.join("ball.fluidcraft.toml");
+        ok(&mut s, "case.save", json!({"path": file}));
+        let mut s = Session::default();
+        ok(&mut s, "case.open", json!({"path": file}));
+        let mut a = Answers::default();
+        a.update(&s, s.stored_run(None).unwrap().as_ref(), &ctx);
+        assert_eq!(a.since.as_ref().map(|x| x.run), Some(1), "the speed was changed since");
+        ok(&mut s, "study.start", json!({"parameters": [{"key": "speed", "values": [2]}]}));
+        let t = std::time::Instant::now();
+        let going = loop {
+            assert!(t.elapsed().as_secs() < 60, "the study's run gives no values");
+            std::thread::sleep(EVERY);
+            match s.stored_run(None).unwrap() {
+                Some(st) if st.manifest.run == 2 && !st.samples.is_empty() => break st,
+                _ => {}
+            }
+        };
+        assert!(s.study_makes(&going));
+        a.update(&s, Some(&going), &ctx);
+        assert!(a.since.is_none() && a.answer.as_ref().is_some_and(|x| x.in_words.starts_with("So far")), "{:?}", a.answer);
+        ok(&mut s, "study.stop", json!({}));
+        let ended = s.stored_run(None).unwrap().unwrap();
+        assert!(ended.manifest.run == 2 && !s.study_makes(&ended));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

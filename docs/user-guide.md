@@ -176,10 +176,11 @@ before any of them starts.
 
 When a run is done its answer is in the table and on the chart, and the lowest and the highest value
 are named. A study that turns the part or changes its size shows the force first, since each run then
-divides its coefficient by another area. Each run of a study is one of the case's own: it is in the
-**Runs** tab with the others, with its flow and its set-up a click away, and **Stop** leaves what there
-is, to go on with later. **Write a report…** puts the table and the charts on a page that opens in any
-browser.
+divides its coefficient by another area. A value with a star still changed when its run ended, so it is
+not final: **Run it twice as long** under the table makes those runs again with twice the iterations
+and keeps the others. Each run of a study is one of the case's own: it is in the **Runs** tab with the
+others, with its flow and its set-up a click away, and **Stop** leaves what there is, to go on with
+later. **Write a report…** puts the table and the charts on a page that opens in any browser.
 
 ![The Study tab after a house was tried with the wind from five directions: what to vary and the values, the chart of the drag force, and the table of all the answers](images/studio-study-dark.png)
 
@@ -1432,12 +1433,13 @@ them, from its own folder.
 
 #### When a run or a job ends
 
-When a run or a background job (Tools > Jobs) finishes or fails, a notice comes up in the corner
-of the window with **Open results** (the case's plots; for a job, its saved states) and **Show
-log** (what the run wrote; for a job, the job queue with why it ended). When Studio is not the
-window in front, its taskbar button asks for attention too, so a long run that ends while you
-work in another program is not missed. A run you stop yourself, or a job you cancel, gives no
-notice, and a run's notice goes when the next run starts.
+When a run, a study or a background job (Tools > Jobs) finishes or fails, a notice comes up in the
+corner of the window with what it found and **Open results** (the case's plots; for a study, its
+table; for a job, its saved states). **Show log** has what a run wrote, and for a job the job queue
+with why it ended. When Studio is not the window in front, its taskbar button asks for attention
+too, so a long run or a study that ends while you work in another program is not missed. A run or a
+study you stop yourself, or a job you cancel, gives no notice, and the notice of a run or a study
+goes when the next one starts.
 
 Each row of **Tools > Jobs** has **Show log** (the job's output in a window: its notes, the
 iteration table and how it ended, kept as the job runs), **Run again** (the same case and

@@ -6096,6 +6096,14 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
     let (now, left, parameters) = (h.run_now(), h.left(), h.progress(|p| p.spec.parameters.clone()));
     let pr = s.study_to_read().ok_or_else(|| state("no study: call study.start"))?;
     let words = |v: &fluidcraft_report::study::Variant| v.words(&pr.spec.parameters);
+    let next = s.study_longer().map(|l| {
+        let to = json!({"kind": "stop", "name": l.criterion.name, "object": l.criterion});
+        let runs = if l.runs == 1 { "the run".to_string() } else { format!("the {} runs", l.runs) };
+        format!(
+            "values under still_changing are not final. object.set {to} and study.start with these parameters make {runs} that \"{}\" ended at {} again, with {}, and keep the others",
+            l.criterion.name, l.was, l.to
+        )
+    });
     let told: Vec<Value> = pr
         .outcomes
         .iter()
@@ -6122,6 +6130,7 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
         "units": pr.units,
         "outcomes": told,
         "envelope": fluidcraft_report::study::envelope(&pr.outcomes, &pr.spec.senses),
+        "next": next,
     })
     .into())
 }

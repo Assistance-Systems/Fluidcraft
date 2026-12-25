@@ -9,7 +9,7 @@ use crate::runs::{heading, row_clicked};
 use eframe::egui::{self, RichText};
 use fluidcraft_api::meshstudy;
 use fluidcraft_api::report_table::number;
-use fluidcraft_api::study::{self, Input, StudyProgress, WIND_FROM};
+use fluidcraft_api::study::{self, Input, Longer, StudyProgress, WIND_FROM};
 use fluidcraft_api::{execute, runs, Session};
 use fluidcraft_case::units::{self, Dim, Quantity};
 use fluidcraft_case::wind::named_bearing;
@@ -27,6 +27,8 @@ const REST: Duration = Duration::from_millis(400);
 pub enum Ask {
     /// `study.start` with these parameters.
     Start(Value),
+    /// Give the runs that had not settled more time.
+    Longer(Longer),
     Stop,
     /// Look at the flow this run ended with.
     Flow(u32),
@@ -256,6 +258,8 @@ pub struct StudyTab {
     changed: Option<(PlanKey, Instant)>,
     /// The study at hand and what came out, read again when it or the case moved on.
     shown: Option<([u64; 3], StudyProgress)>,
+    /// What gives its runs that had not settled more time.
+    longer: Option<Longer>,
     /// The report the chart is of, and the input along its axis.
     goal: Option<String>,
     along: usize,
@@ -505,6 +509,7 @@ impl StudyTab {
                 (self.goal, self.picked, self.along) = (None, None, 0);
             }
             self.shown = s.study_to_read().map(|p| (key, p));
+            self.longer = s.study_longer();
         }
     }
 
@@ -584,6 +589,13 @@ impl StudyTab {
         }
         if outcomes.iter().any(|o| !o.still_changing.is_empty()) {
             ui.colored_label(warning_text(ui), "* This value still changed when the run ended, so it is not final: let the runs go on for longer, or compare with care.");
+            if let Some(l) = &self.longer {
+                let (which, them) = if l.runs == 1 { ("it".to_string(), "this run") } else { (format!("these {}", l.runs), "these runs") };
+                let tip = format!("\"{}\" goes from {} to {} in the case, and the study makes {them} again. It keeps the others.", l.criterion.name, l.was, l.to);
+                if ui.add_enabled(!s.running(), egui::Button::new(format!("Run {which} twice as long"))).on_hover_text(tip).clicked() {
+                    ask = Some(Ask::Longer(l.clone()));
+                }
+            }
         }
         match self.picked.as_ref().and_then(|id| outcomes.iter().find(|o| o.id == *id)) {
             Some(o) => ask = details(ui, s, p, o).or(ask),
@@ -792,6 +804,19 @@ fn goals(p: &StudyProgress, outcomes: &[Outcome]) -> Vec<String> {
         }
     }
     all
+}
+
+/// What the study gave, in a line: "Drag coefficient. Lowest 0.312: Inlet speed 8 m/s. Highest …", and whether some of
+/// it is not final. None without two values to compare.
+pub fn found(p: &StudyProgress) -> Option<String> {
+    let goal = goals(p, &p.outcomes).into_iter().next()?;
+    let both = lowest_and_highest(p, &p.outcomes, &goal)?;
+    let not_final = match p.outcomes.iter().filter(|o| !o.still_changing.is_empty()).count() {
+        0 => String::new(),
+        1 => " One run had not settled when it ended.".into(),
+        n => format!(" {n} runs had not settled when they ended."),
+    };
+    Some(format!("{goal}. {both}{not_final}"))
 }
 
 /// "Lowest 0.312: Inlet speed 8 m/s. Highest 0.345: Inlet speed 12 m/s."
