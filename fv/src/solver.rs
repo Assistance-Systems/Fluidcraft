@@ -64,7 +64,9 @@ const STEP_TOLERANCE: f64 = 1e-5;
 /// between the upwind and the linearly interpolated one and runs both; a cell-wise
 /// Barth–Jespersen limit also runs, but closes the wake far too early (C_D 0.06 against 0.16 to
 /// 0.18). On the backward-facing step it moves reattachment by 0.25 %
-/// (validation/fv-backstep/README.md). Laminar runs keep linear upwind.
+/// (validation/fv-backstep/README.md). Laminar runs keep linear upwind, with the gradient limited in the
+/// cells beside a bend that would carry the change across a layer along it
+/// ([`FvMesh::overreaching`](crate::FvMesh::overreaching)).
 fn momentum_convection(turbulent: bool) -> crate::ops::Convection {
     if turbulent {
         crate::ops::Convection::LimitedLinear
@@ -1275,10 +1277,6 @@ impl FvSolver {
         if !transient && !(5.0..=8.0).contains(&per_cell) {
             flow.settings.alpha_p = 0.7;
         }
-        // Prism layers crushed against the wall under core cells of ordinary size: the wall pressures
-        // follow every solve there. Left one behind, they made a stack of such layers on a car run
-        // away after 50 quiet iterations. Other meshes keep the steps they always took, to the bit.
-        flow.settings.fresh_boundary |= !flow.m.lopsided.is_empty();
         // Convection gradient: on a mesh of tetrahedra (4 faces to every cell) it stays limited
         // (Barth–Jespersen) for the whole run, steady or in time; on other meshes the limiter is
         // released after the robust start. Unlimited, a disturbance grew upstream of the Re 100
@@ -2304,7 +2302,8 @@ impl Solver for FvSolver {
         // a steady run starts with the convection gradient limited, until the flow has
         // settled from its starting field: unlimited from the first iteration, the default
         // sphere's prism layers diverge within two iterations, while released after
-        // start_iterations (LIMITED_START unless set) it runs on to the unlimited (and more accurate) solution
+        // start_iterations (LIMITED_START unless set) it runs on to the more accurate solution with the full
+        // gradient in all cells but the few that overreach (grad::for_convection)
         // (with a turbulence model the face values are bounded per face as well, see
         // momentum_convection)
         self.flow.limit_convection = if self.transient { self.tetrahedral } else { self.steps < self.start_iterations };

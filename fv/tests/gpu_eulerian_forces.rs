@@ -455,8 +455,6 @@ fn reference_assembly(s: &TwoFluid, dt: f64, lateral: bool) -> HashMap<&'static 
     let pr = s.settings.pair;
     let (rc, rd) = (pr.rho_c, pr.rho_d);
     let g = s.settings.gravity;
-    let kb = 1.0 - rc / rd;
-    let fb = [g[0] * kb, g[1] * kb, g[2] * kb];
     let ac: Vec<f64> = s.alpha.iter().map(|a| (1.0 - a).max(1e-6)).collect();
     let ad: Vec<f64> = s.alpha.iter().map(|a| a.max(1e-6)).collect();
     let uc_at = |c: usize| [s.uc[0].cells[c], s.uc[1].cells[c], s.uc[2].cells[c]];
@@ -473,8 +471,10 @@ fn reference_assembly(s: &TwoFluid, dt: f64, lateral: bool) -> HashMap<&'static 
         kdv[c] = kd;
         bd[c] = kd / rd;
         bc[c] = kd * a / ac[c] / rc;
-        cvd[c] = pr.virtual_mass * rc / rd;
-        cvc[c] = pr.virtual_mass * a / ac[c];
+        // the added mass, no more than the liquid there is
+        let vm = pr.virtual_mass.min(ac[c] / a.max(1e-300));
+        cvd[c] = vm * rc / rd;
+        cvc[c] = vm * a / ac[c];
         nu_bit[c] = s.settings.bit * a * pr.diameter * urm;
         nu_c[c] = pr.mu_c / rc + nu_bit[c];
         nu_d[c] = pr.mu_d / rd;
@@ -519,7 +519,8 @@ fn reference_assembly(s: &TwoFluid, dt: f64, lateral: bool) -> HashMap<&'static 
                 continue;
             }
             let inflow = (-gflux[f]).max(0.0) * (1.0 + cv[p]);
-            let d = if u[0].bcs[m.face_patch[b]] == Bc::Fixed { gamma[f] * coef[f] } else { 0.0 };
+            // (on a slip plane the velocity along the normal has a value)
+            let d = if u.iter().any(|c| c.bcs[m.face_patch[b]] == Bc::Fixed) { gamma[f] * coef[f] } else { 0.0 };
             let t = (inflow + d) / a[p];
             e[p] += t;
             for (i, sc) in src.iter_mut().enumerate() {
@@ -540,7 +541,7 @@ fn reference_assembly(s: &TwoFluid, dt: f64, lateral: bool) -> HashMap<&'static 
     };
     let (e_c, up_c, lo_c, h_c) = operator(&s.gc, &gam_c, &cvc, &ac, &s.uc);
     let (e_d, up_d, lo_d, h_d) = operator(&s.gd, &gam_d, &cvd, &ad, &s.ud);
-    // the partial elimination of drag
+    // the partial elimination of drag: the velocities where the pressure carries the mixture, and what the net force on it does to them
     let mut hbya = vec![0.0; 6 * n];
     let mut d4 = vec![0.0; 4 * n];
     for c in 0..n {
@@ -549,17 +550,24 @@ fn reference_assembly(s: &TwoFluid, dt: f64, lateral: bool) -> HashMap<&'static 
         let b_d = v * (bd[c] + cvd[c] / dt);
         let (a_c, a_d) = (e_c[c] + b_c, e_d[c] + b_d);
         let det = b_c * e_d[c] + e_c[c] * b_d + e_c[c] * e_d[c];
+        let (d_c, d_d) = (v * (a_d / rc + b_c / rd) / det, v * (a_c / rd + b_d / rc) / det);
+        // the buoyancy (1 - rho_c / rho_d) g of the dispersed phase through the elimination, less what the pressure gradient that carries the
+        // weight of the mixture beyond the continuous phase's does
+        let a = s.alpha[c];
+        let weight = a * (rd - rc);
+        let s_c = v * b_c / det * (1.0 - rc / rd) - d_c * weight;
+        let s_d = v * a_c / det * (1.0 - rc / rd) - d_d * weight;
         for i in 0..3 {
             let (oc, od) = (s.uc[i].cells[c], s.ud[i].cells[c]);
             let hc = h_c[i][c] + v * ((1.0 + cvc[c]) * oc / dt - cvc[c] * od / dt + fc[c][i]);
             let hd = h_d[i][c] + v * ((1.0 + cvd[c]) * od / dt - cvd[c] * oc / dt + fdx[c][i]);
-            hbya[i * n + c] = (a_d * hc + b_c * hd) / det;
-            hbya[(3 + i) * n + c] = (a_c * hd + b_d * hc) / det;
+            hbya[i * n + c] = (a_d * hc + b_c * hd) / det + s_c * g[i];
+            hbya[(3 + i) * n + c] = (a_c * hd + b_d * hc) / det + s_d * g[i];
         }
-        d4[c] = v * (a_d / rc + b_c / rd) / det;
-        d4[n + c] = v * (a_c / rd + b_d / rc) / det;
-        d4[2 * n + c] = v * b_c / det;
-        d4[3 * n + c] = v * a_c / det;
+        d4[c] = d_c;
+        d4[n + c] = d_d;
+        d4[2 * n + c] = (1.0 - a) * d_c + a * d_d;
+        d4[3 * n + c] = weight;
     }
     // the predicted fluxes and the pressure equation
     let lerp = |w: f64, a: f64, b: f64| w * a + (1.0 - w) * b;
@@ -567,15 +575,19 @@ fn reference_assembly(s: &TwoFluid, dt: f64, lateral: bool) -> HashMap<&'static 
     let (mut diag, mut upper, mut lower, mut source) = (vec![0.0; n], vec![0.0; ni], vec![0.0; ni], vec![0.0; n]);
     for f in 0..ni {
         let (p, q, w) = (own[f], nb[f], m.weight[f]);
-        let sb = dot(fb, sf[f]);
-        let hc_f = [0, 1, 2].map(|i| lerp(w, hbya[i * n + p], hbya[i * n + q]));
-        let hd_f = [0, 1, 2].map(|i| lerp(w, hbya[(3 + i) * n + p], hbya[(3 + i) * n + q]));
-        star_c[f] = dot(hc_f, sf[f]) + lerp(w, d4[2 * n + p], d4[2 * n + q]) * sb;
-        star_d[f] = dot(hd_f, sf[f]) + lerp(w, d4[3 * n + p], d4[3 * n + q]) * sb;
-        let (df_c, df_d) = (lerp(w, d4[p], d4[q]), lerp(w, d4[n + p], d4[n + q]));
+        // the volume and the slip through the face, each between what the two cells have of it
+        let through = |k: usize| {
+            let (c, d) = (dot([0, 1, 2].map(|i| hbya[i * n + k]), sf[f]), dot([0, 1, 2].map(|i| hbya[(3 + i) * n + k]), sf[f]));
+            [(1.0 - s.alpha[k]) * c + s.alpha[k] * d, d - c]
+        };
+        let [volume, slip] = [0, 1].map(|i| lerp(w, through(p)[i], through(q)[i]));
+        let (d, d_slip) = (lerp(w, d4[2 * n + p], d4[2 * n + q]), lerp(w, d4[n + p] - d4[p], d4[n + q] - d4[q]));
+        let carried = lerp(w, d4[3 * n + p], d4[3 * n + q]) * dot(g, m.delta[f]);
         let af = face_alpha(f);
-        let gamma = ((1.0 - af) * df_c + af * df_d) * coef[f];
-        let phi = (1.0 - af) * star_c[f] + af * star_d[f];
+        star_c[f] = volume - af * slip + (d - af * d_slip) * coef[f] * carried;
+        star_d[f] = volume + (1.0 - af) * slip + (d + (1.0 - af) * d_slip) * coef[f] * carried;
+        let gamma = d * coef[f];
+        let phi = volume + gamma * carried;
         phat[f] = phi;
         diag[p] += gamma;
         diag[q] += gamma;

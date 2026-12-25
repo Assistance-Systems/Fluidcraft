@@ -114,7 +114,12 @@ fn fingerprints() -> [u64; 2] {
 /// is strong (16715669686988764550). Both were taken again on 2026-12-24, when the reported wall
 /// shear stress and y+ took the density and the viscosity of the gas at the wall (they were
 /// 2335355248016412054 and 4675330955460890367): every other field was the same to the last bit.
-const BEFORE: [u64; 2] = [3083309240518612892, 10433456524506585036];
+/// Both were taken again on 2026-12-25 (they were 3083309240518612892 and 10433456524506585036). The
+/// room, in time, when the face fluxes took in what the iterations of a step hold back, and kept what
+/// they have over the interpolated velocity for a time that goes by the flow and not by the step: in
+/// its first steps the speed along the wall moved by up to 6 % and the one across it, 0.07 m/s at
+/// most, by up to 24 %. In the channel every field is the same within 10⁻¹³ of itself.
+const BEFORE: [u64; 2] = [10544580390898226892, 12942246693303819281];
 
 /// Species runs without reactions give the same results as before, bit for bit.
 #[test]

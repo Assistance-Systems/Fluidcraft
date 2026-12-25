@@ -126,7 +126,9 @@ fn saved(c: &Cloud) -> Reader {
 #[test]
 fn particles_go_on_as_if_the_run_had_not_stopped() {
     let mesh = duct();
-    let kinds: [(&str, f64, Box<dyn Fn() -> Cloud>); 4] = [
+    // what it is, the speed of the air, and how the cloud starts
+    type Kind<'a> = (&'a str, f64, Box<dyn Fn() -> Cloud + 'a>);
+    let kinds: [Kind; 4] = [
         ("sand that wears the walls", 10.0, Box::new(|| dust(&mesh))),
         ("drops that burst", 40.0, Box::new(|| water(&mesh, BreakupModel::Tab))),
         ("drops that are stripped", 10.0, Box::new(|| water(&mesh, BreakupModel::KhRt))),

@@ -541,8 +541,8 @@ impl GpuPbGas {
     // ---- HbyA and the pressure equation ------------------------------------------------------------
 
     /// The transient Rhie-Chow terms of the density's old levels (`Simple::variable_density_face_terms`): after the incompressible
-    /// terms of each level, `flux_hbya += c (r_a (r_level − 1)/dt)_f (F_old − F(u_old))`, with `fu` the flux of the old velocity that
-    /// the level's own terms have made.
+    /// terms of each level, `flux_hbya += c (V/diag · (r_level − 1)/dt)_f (F_old − F(u_old))`, with `fu` the flux of the old velocity that
+    /// the level's own terms have made and `diag` the diagonal the old levels are carried with (`Simple::old_share`).
     pub(super) fn rc_levels(&mut self, dev: &FvDevice, diag: &GpuArray, fl: [&GpuArray; 2], fu: &GpuArray, flux_hbya: &GpuArray, dt: f64) -> Result<(), String> {
         let coef_c = dev.cell_scalar("gas-rhie-chow-coefficient")?;
         let coef_f = dev.face_scalar("gas-rhie-chow-coefficient-face")?;
@@ -566,19 +566,17 @@ impl GpuPbGas {
 
     /// The plan of the steps after the flux of HbyA: the divergence of `r_f flux_hbya` plus the density's change in time (the
     /// pressure equation's source `div_hbya`), and the face coefficient `r_at_f = r_f rAt_f`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn tail(
         &mut self,
         dev: &FvDevice,
         plan: &mut Plan,
         flux_hbya: &GpuArray,
         r_at: &GpuArray,
-        gp: &GpuArray,
         r_at_f: &GpuArray,
         div_hbya: &GpuArray,
     ) -> Result<(), String> {
         let nf = dev.n_faces();
-        super::pressure_coefficient(dev, plan, r_at, gp, flux_hbya, &self.tmpf)?;
+        super::pressure_coefficient(dev, plan, r_at, &self.tmpf)?;
         put(plan, dev.op("k_pg_mul", &[], &[(Ia, &self.rf.buf), (Ib, &flux_hbya.buf), (Oa, &self.rflux.buf)], &[], &[], nf))?;
         let div = self.divm.clone();
         dev.divergence(plan, &self.rflux, &div)?;

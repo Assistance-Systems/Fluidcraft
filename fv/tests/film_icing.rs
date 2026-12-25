@@ -129,7 +129,9 @@ fn film_fingerprints() -> [u64; 3] {
 /// The fingerprints of these runs before heat, evaporation and icing went into the film
 /// (computed with the code of e2959fb on the reference machine's floating point, see
 /// `golden/mod.rs`).
-const FILMS_BEFORE: [u64; 3] = [517612029811563897, 5264249733872997609, 12620882387336065771];
+/// The third was taken again on 2026-12-25 (it was 12620882387336065771), when the face fluxes of
+/// the gas were worked out in another order: every field is the same within 2·10⁻¹³ of itself.
+const FILMS_BEFORE: [u64; 3] = [517612029811563897, 5264249733872997609, 3255266177589443522];
 
 /// Film runs without heat, evaporation or icing give the same results as before, bit for bit.
 #[test]

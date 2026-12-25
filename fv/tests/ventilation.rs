@@ -194,11 +194,13 @@ fn moist(mut s: Setup) -> Setup {
 /// Taken on main before the ventilation results went in (41b6370), on the reference machine's
 /// floating point (see `golden/mod.rs`), except the first, a k-ω SST run: SST takes the cell mean of its ω sources
 /// next to walls since 2026-12-19, so it was taken again then (it was 0x7c31_1f3e_2451_935e).
-const BEFORE: [u64; 3] = [
-    0x9e6e_d4b5_5527_2763,
-    0x80f6_182d_881f_afef,
-    0xa762_2833_4320_9cb0,
-];
+/// All three were taken again on 2026-12-25 (they were 0x9e6e_d4b5_5527_2763, 0x80f6_182d_881f_afef and
+/// 0xa762_2833_4320_9cb0). The second, in time, when the face fluxes took in what the iterations of a step hold
+/// back, and kept what they have over the interpolated velocity for a time that goes by the flow and not by the
+/// step: after its first steps from rest its speeds are up to 9 % from what they were, and its pressure, 0.02 Pa
+/// at most, up to 42 %. A run of such a room with cells and steps eight times finer is as far from the one as from
+/// the other. In the other two every field is the same within 5·10⁻¹² of itself.
+const BEFORE: [u64; 3] = [0xeb4d_03bd_6608_98cd, 0xee25_8a8e_3647_8b85, 0xc53c_81d7_0774_6ed3];
 
 #[test]
 fn runs_without_ventilation_results_are_unchanged() {

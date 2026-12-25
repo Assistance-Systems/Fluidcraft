@@ -170,7 +170,14 @@ fn fingerprints() -> [u64; 5] {
 /// round them (`ops::transport_bounded`): the flame's highest temperature went from 2533.8 to 2534.3 K.
 /// The two gas rooms (9489749684806049088 and 2167131811447994513), when the reported wall shear
 /// stress and y+ took the density of the gas at the wall: every other field was the same to the last bit.
-const BEFORE: [u64; 5] = [13904430077441532103, 12260524105602420604, 14848340323612726532, 3453577037839020625, 10722980573781049804];
+/// All five were taken again on 2026-12-25 (they were 13904430077441532103, 12260524105602420604,
+/// 14848340323612726532, 3453577037839020625 and 10722980573781049804). The last three, in time, when the
+/// face fluxes took in what the iterations of a step hold back, and kept what they have over the
+/// interpolated velocity for a time that goes by the flow and not by the step: in the first steps of the
+/// two gas rooms the speed along the wall moved by up to 6 % and the one across it, 0.08 m/s at most, by
+/// up to 28 %; the speeds of the flame moved by up to 9 %. In the first two every field is the same
+/// within 10⁻¹³ of itself.
+const BEFORE: [u64; 5] = [3938849603023576969, 8203115532954604383, 15007752752951659444, 631363552074649956, 2099270869205557168];
 
 /// Runs with constant properties (and the gas runs with their built-in laws) give the same
 /// results as before, bit for bit.

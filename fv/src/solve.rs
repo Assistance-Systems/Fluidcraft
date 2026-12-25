@@ -534,13 +534,89 @@ pub fn bicgstab_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, ext
     info
 }
 
+/// Solve a symmetric system `a x = source` in which the `held` cells have no equation of their own but follow the
+/// others, as the interpolated cells of an overset case follow their donors: the meshes are solved as one. Held
+/// at the values they had, the way [`pcg`] takes the frozen matrix, they let the meshes know of each other once a
+/// solve, and it takes a dozen solves or more before a pressure that one mesh makes is felt in the other.
+///
+/// `follow` gives the held cells of a change of `x` what the rest of the change makes of them; it is linear. The
+/// held cells of `x` fit the others on entry and still do at the end. `alone` is `a` with the held cells frozen:
+/// BiCGStab has its preconditioner from it, the one [`pcg`] would take, and the residual is measured against it.
+/// In 64 bits also with [`Arith::Mixed`].
+pub fn joined(a: &LduMatrix, alone: &LduMatrix, m: &FvMesh, x: &mut [f64], held: &[bool], follow: &dyn Fn(&mut [f64]), c: &Controls) -> SolveInfo {
+    let norm = alone.norm_factor(m, x);
+    let clear = |v: &mut [f64]| v.iter_mut().zip(held).filter(|(_, h)| **h).for_each(|(v, _)| *v = 0.0);
+    let residual = |x: &[f64]| {
+        let mut r = a.residual(m, x);
+        clear(&mut r);
+        r
+    };
+    let mut r = residual(x);
+    let r0 = l1(&r) / norm;
+    let mut info = SolveInfo { iterations: 0, initial_residual: r0, final_residual: r0, converged: done(c, r0, r0) };
+    if info.converged || hopeless(r0) {
+        return info;
+    }
+    let mut go = |precond: &mut dyn FnMut(&[f64], &mut [f64])| {
+        // from the start again where the recurrence breaks down or drifts off
+        for _ in 0..3 {
+            let mut apply = |p: &[f64], y: &mut [f64], v: &mut [f64]| {
+                precond(p, y);
+                clear(y);
+                follow(y);
+                a.mul(m, y, v);
+                clear(v);
+            };
+            bicgstab_core(x, &mut r, norm, c, &mut info, &mut apply);
+            r = residual(x);
+            info.final_residual = l1(&r) / norm;
+            info.converged = done(c, r0, info.final_residual);
+            if info.converged || hopeless(info.final_residual) || info.iterations >= c.max_iter {
+                break;
+            }
+        }
+    };
+    let s = amg_settings();
+    let amg = match sym_solver() {
+        SymSolver::Amg => true,
+        SymSolver::Dic => false,
+        _ => held.len() >= s.auto_min_cells,
+    };
+    if amg {
+        let mut h = amg::take();
+        let suits = h.update(alone, m, &s) && h.prepare64(alone);
+        if suits {
+            let mut ws = h.ws64();
+            go(&mut |r, z| h.apply64(&mut ws, r, z));
+        }
+        amg::note(|t| if suits { t.solves += 1 } else { t.fallbacks += 1 });
+        amg::give(h);
+        if suits {
+            return info;
+        }
+    }
+    let blocks = m.block_faces();
+    let rd = ilu_diag(alone, m, blocks);
+    go(&mut |r, z| ilu_apply(alone, m, blocks, &rd, r, z));
+    info
+}
+
 /// BiCGStab in 64 bits from `x` with residual `r`, counting on from `info.iterations`.
 fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo) {
     let (a, m) = (sys.a, sys.m);
-    let n = x.len();
-    let r0 = info.initial_residual;
     let blocks = m.block_faces();
     let rd = ilu_diag(a, m, blocks);
+    bicgstab_core(x, r, norm, c, info, &mut |p, y, v| {
+        ilu_apply(a, m, blocks, &rd, p, y);
+        sys.mul(y, v);
+    });
+}
+
+/// The iterations of BiCGStab: `apply(p, y, v)` gives `y` = M⁻¹ p and `v` = A y.
+#[allow(clippy::type_complexity)]
+fn bicgstab_core(x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo, apply: &mut dyn FnMut(&[f64], &mut [f64], &mut [f64])) {
+    let n = x.len();
+    let r0 = info.initial_residual;
     let rhat = r.to_vec();
     let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
     let mut v = vec![0.0; n];
@@ -560,8 +636,7 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
             let (r, v) = (&*r, &v);
             each(&mut p, |i, pi| *pi = r[i] + beta * (*pi - omega * v[i]));
         }
-        ilu_apply(a, m, blocks, &rd, &p, &mut y);
-        sys.mul(&y, &mut v);
+        apply(&p, &mut y, &mut v);
         alpha = rho / dotv(&rhat, &v);
         {
             let (r, v) = (&*r, &v);
@@ -575,8 +650,7 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
             info.converged = true;
             break;
         }
-        ilu_apply(a, m, blocks, &rd, &s, &mut zz);
-        sys.mul(&zz, &mut t);
+        apply(&s, &mut zz, &mut t);
         omega = dotv(&t, &s) / dotv(&t, &t);
         each(x, |i, xi| *xi += alpha * y[i] + omega * zz[i]);
         each(r, |i, ri| *ri = s[i] - omega * t[i]);

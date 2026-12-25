@@ -46,6 +46,42 @@ format or the command layer. The Windows package carries the newest version's no
   where two neighbours got one each a false step in pressure came between them: in a nozzle the speed along the wall went from 130 to 147 m/s
   from one cell to the next, and the run never came to rest. All thin cells follow one rule now. Drag moves a little on automated meshes with
   wall layers: a car 3 % lower, a wing 0.2 %.
+- **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
+  in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
+  with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more
+  than the flow round it has.
+- **Forces settle faster in runs in time.** The drag of a wing that starts at once in 10 m/s was −376 to −41 N in the first eleven steps, since the
+  flow through the cells' faces lost a part of itself in every step, however short. It swings between 83 and −29 N there now, and has settled
+  at 16 N after 40 steps. And where wall layers are crushed to some micrometres a little noise in a closed room grew until the run was lost. It
+  dies out now.
+- **Small eddies keep more of their energy in large eddy simulation.** The solver took more of it the longer the time step was: a vortex of
+  eight cells lost 8 to 13 % in two turns with the steps such a run takes. It loses 3 to 5 % now. A mesh that is too coarse for its eddies shows
+  that more clearly than before, since more energy is left in the smallest of them.
+- **Free-surface runs reckon with cells that slant.** The solver did as if every face stood square to the line between the cells on its two sides.
+  On a mesh that slants by 11° on average the speed under water came out 10 % wrong. It is 0.3 % now, on a straight mesh 0.2 %. Over a steep ridge
+  with thin wall layers water at 1 m/s went up to 78 m/s, or the run was lost.
+- **A trace of air in water, or of water in air, sets nothing in motion.** On cells that slant, as little as 1e-10 of the other fluid gave the cell
+  beside it the whole weight of water in air as a force, and still water along a slanted wall began to swirl with several centimetres a second.
+- **One folded cell in an imported mesh no longer spoils a run.** It drove still water to 2.5 m/s and the water round bubbles to 147 m/s.
+- **A body that gains or loses speed in water feels the right force on overset meshes.** A cylinder pushed from rest under water felt 32 N/m the
+  wrong way, where the water holds it back with 73 N/m. One that falls into water now keeps within 0.3 % of the speed it has when the whole
+  mesh goes with it, before within 2.2 %. The meshes' pressure is solved as one, so what happens on one is felt on the other in the same step.
+- **The force on a body that moves in water no longer jumps when the time step changes.** With steps that get shorter and longer, as a run
+  chooses them itself, it went from 76 to 435 N/m and then to −117 N/m where 73 N/m is right.
+- **Walls that are not part of a moving body stand still.** When the whole mesh went with a body through a water surface, the floor and the sides
+  of the tank went too and drew the water along, at up to half a metre a second, and a wedge that should float kept sinking.
+- **Thick liquids with a free surface flow at the right speed.** At the time steps a run chooses itself most of the friction in a liquid like
+  honey came too late: the front of a block 100 mm long that is let go had moved 25 mm after 0.15 s, where 55 mm is right. It moves 55 mm now,
+  and the pressure on the floor is right too. Waves on such a liquid kept a frequency up to 23 % too low on fine meshes, now 1 % off. Water
+  and air are solved as before.
+- **Bubbles, drops and particles in a thick liquid move at the right speed.** In glycerol a cloud of bubbles rose a third too short a way in its
+  first second. It is within 2 % now, and so is oil that rises and sand that sinks in it.
+- **What lies still stays still in runs with bubbles, drops or particles.** Settled sand kept moving at 0.12 to 0.14 m/s (3 mm/s now), oil at
+  rest on water moved faster and faster, and gas that gathered under a ceiling stopped the run with "the Eulerian solution diverged". In a
+  deep column the speed of the water went up and down by up to 20 mm/s from cell to cell. It is smooth now.
+- **Slow and thick flow beside a symmetry plane or a slip wall is right.** The friction of a flow towards such a plane was given to the flow
+  along it too, so the speed across the stream was 17 times further off than now at a Reynolds number of 20, and 38 times at 1. Fast flow
+  hardly changes.
 
 ## [0.13.0] – 2026-12-24
 

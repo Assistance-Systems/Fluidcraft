@@ -8,6 +8,9 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::needless_range_loop)]
 
+#[path = "common/thin_layers.rs"]
+mod thin_layers;
+
 use fluidcraft_fv::field::{Bc, ScalarField};
 use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, Kernels, Precision, Transport, TransportOptions};
 use fluidcraft_fv::grad;
@@ -237,6 +240,34 @@ fn gradients_and_limiter_match_cpu() {
                 // cell_limited: the limited gradient on a poor mesh, the gradient itself otherwise
                 d.exec(|pl| d.cell_limited(pl, &gp, &g_in, &lim)).unwrap();
                 check_vectors(&lim.download_vectors().unwrap(), &grad::cell_limited(&m, &phi, &ls), t, &format!("{tag}: cell_limited (poor {})", m.poor));
+            }
+        }
+    }
+}
+
+/// The gradient that convection takes (`grad::for_convection`), scheme by scheme, on a mesh with cells of thin wall layers
+/// that overreach at the bends of the wall, and on one without any.
+#[test]
+fn the_gradient_of_the_convection_matches_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for ridge in [true, false] {
+            let m = thin_layers::mesh(1e-3, ridge);
+            let d = dev_for(&ctx, &m, p);
+            assert_eq!(d.geom.overreaching.is_some(), ridge);
+            let mut phi = ScalarField::uniform(&m, "u", 0.0, Bc::ZeroGradient);
+            for (c, v) in phi.cells.iter_mut().enumerate() {
+                *v = rough(m.mesh.cell_centres()[c]);
+            }
+            phi.update_boundary(&m, None);
+            let ls = grad::least_squares(&m, &phi);
+            let (gp, g_in, out) = (d.field_from(&phi).unwrap(), upload_vectors(&d, &ls), d.cell_vector("lim").unwrap());
+            for scheme in [Convection::Upwind, Convection::LinearUpwind, Convection::Central, Convection::LimitedLinear, Convection::BoundedCentral, Convection::Hybrid] {
+                d.exec(|pl| d.for_convection(pl, &gp, &g_in, scheme, &out)).unwrap();
+                let cpu = grad::for_convection(&m, &phi, &ls, scheme);
+                check_vectors(&out.download_vectors().unwrap(), &cpu, tol(p), &format!("ridge {ridge} {scheme:?} {p:?}"));
+                let limited = (0..m.n_cells()).filter(|&c| cpu[c] != ls[c]).count();
+                assert_eq!(limited > 0, ridge && matches!(scheme, Convection::LinearUpwind | Convection::Hybrid), "{scheme:?}: {limited} cells limited");
             }
         }
     }

@@ -8,7 +8,7 @@
 //! |---|---|
 //! | [`grad::least_squares`](crate::grad::least_squares) | [`FvDevice::grad_least_squares`] |
 //! | [`grad::green_gauss`](crate::grad::green_gauss) | [`FvDevice::grad_green_gauss`] |
-//! | [`grad::barth_jespersen`](crate::grad::barth_jespersen), [`grad::cell_limited`](crate::grad::cell_limited) | [`FvDevice::barth_jespersen`], [`FvDevice::cell_limited`] |
+//! | [`grad::barth_jespersen`](crate::grad::barth_jespersen), [`grad::cell_limited`](crate::grad::cell_limited), [`grad::for_convection`](crate::grad::for_convection) | [`FvDevice::barth_jespersen`], [`FvDevice::cell_limited`], [`FvDevice::for_convection`] |
 //! | [`ops::interpolate`], `ScalarField::face_value` | [`FvDevice::interpolate`], [`FvDevice::interpolate_field`] |
 //! | [`ops::laplacian`] (with the non-orthogonal correction) | [`FvDevice::laplacian`] |
 //! | [`ops::laplacian_flux`] | [`FvDevice::laplacian_flux`] |
@@ -843,6 +843,20 @@ impl FvDevice {
         }
     }
 
+    /// [`grad::for_convection`](crate::grad::for_convection): [`FvDevice::cell_limited`], and for a `scheme` that
+    /// carries a cell's value to its faces with the gradient the limited one in the cells that overreach too
+    /// ([`FvMesh::overreaching`]).
+    pub fn for_convection(&self, plan: &mut Plan, phi: &GpuField, g: &GpuArray, scheme: Convection, out: &GpuArray) -> Result<(), String> {
+        let Some(over) = self.geom.overreaching.as_ref().filter(|_| crate::grad::extrapolates(scheme)) else {
+            return self.cell_limited(plan, phi, g, out);
+        };
+        self.expect_field(phi)?;
+        self.expect("gradient", g, self.n_cells(), 3)?;
+        self.expect("limited gradient", out, self.n_cells(), 3)?;
+        let io = [(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ie, &g.buf), (Ig, over), (Oa, &out.buf)];
+        self.push(plan, self.op("k_bj_marked", &[Own, Nbr, Cst, Cfc, Cc, Fc, Fcn], &io, &[], &[], self.n_cells()))
+    }
+
     // ---- faces ------------------------------------------------------------------------------------
 
     /// Linear interpolation of the cell values `v` to all faces; a boundary face takes the owner's
@@ -1237,6 +1251,22 @@ impl FvDevice {
         let op = self.op("k_relax", &[Own, Cst, Cfc], &[(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &x_old.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf)], &[alpha], &[], self.n_cells())?;
         plan.push(Step::Dispatch(op.clone()));
         Ok(op)
+    }
+
+    /// The largest and the smallest diagonal of the velocity components' momentum matrices `a`, which the pressure equation
+    /// makes its coefficients with ([`Simple::iterate`](crate::simple::Simple::iterate)). They differ beside the patches where
+    /// some components of `u` have a value and others a zero gradient (symmetry planes and slip walls); without such a patch
+    /// they are the first matrix's own, and nothing is added to the plan.
+    pub(super) fn diagonal_span(&self, plan: &mut Plan, u: &[ScalarField; 3], a: &[DeviceMatrix]) -> Result<(GpuArray, GpuArray), String> {
+        let fixed = |i: usize, k: usize| u[i].bcs[k] == Bc::Fixed;
+        if !(0..u[0].bcs.len()).any(|k| (1..a.len()).any(|i| fixed(i, k) != fixed(0, k))) {
+            return Ok((a[0].diag.clone(), a[0].diag.clone()));
+        }
+        let (most, least) = (self.cell_scalar("largest-diagonal")?, self.cell_scalar("smallest-diagonal")?);
+        let of = |i: usize| &a[i.min(a.len() - 1)].diag.buf;
+        let op = self.op("k_diag_span", &[], &[(Ia, of(0)), (Ib, of(1)), (Ic, of(2)), (Oa, &most.buf), (Ob, &least.buf)], &[], &[], self.n_cells());
+        self.push(plan, op)?;
+        Ok((most, least))
     }
 
     /// Make the rows whose diagonal is over `limit` times `own`, the one without their sinks, count

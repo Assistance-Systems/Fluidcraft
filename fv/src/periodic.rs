@@ -240,7 +240,14 @@ pub fn turn_explicit(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatr
     let vel = |c: usize| [u[0].cells[c], u[1].cells[c], u[2].cells[c]];
     // the velocity gradient of a cell, one row per component, and as convection limits it
     let tensor = |c: usize| [0, 1, 2].map(|j| gradient_at(m, u, j, c));
-    let limited = |c: usize, g: [V3; 3]| if limit || m.poor { [0, 1, 2].map(|j| grad::barth_jespersen_at(m, &u[j], g[j], c)) } else { g };
+    let over = m.overreaching().filter(|_| grad::extrapolates(scheme));
+    let limited = |c: usize, g: [V3; 3]| {
+        if limit || m.poor || over.is_some_and(|o| o[c]) {
+            [0, 1, 2].map(|j| grad::barth_jespersen_at(m, &u[j], g[j], c))
+        } else {
+            g
+        }
+    };
     let times = |g: &[V3; 3], x: V3| [dot(g[0], x), dot(g[1], x), dot(g[2], x)];
     for cf in c.faces() {
         let f = cf.face;
@@ -448,7 +455,7 @@ impl FlowDriver {
                     continue;
                 }
                 let s = sf[f];
-                let ds = dot(m.delta[f], s);
+                let ds = crate::ops::diffusion_ds(m.delta[f], s);
                 let diff = if ds > 0.0 { ctx.nu * dot(s, s) / ds } else { 0.0 };
                 // the flux out of c
                 let out = if own[f] == c { ctx.flux[f] } else { -ctx.flux[f] };

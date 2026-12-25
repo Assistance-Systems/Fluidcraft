@@ -352,10 +352,13 @@ fn wall_layers_that_end_on_another_wall_iterate_like_the_cpu() {
 fn the_backward_facing_step_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };
     // 32-bit numbers: the first iterations only (the start of the step's flow is a violent transient, see gpu_sst.rs), and
-    // ν̃ and ν_t to 1e-2: the eddy viscosity ν̃ f_v1 carries the relative error of ν̃ up to three times over where χ is a
-    // few (f_v1 ~ χ³), in the cells of the shear layer where the start's transient is.
+    // ν̃ and ν_t to 2e-2: the eddy viscosity ν̃ f_v1 carries the relative error of ν̃ up to three times over where χ is a
+    // few (f_v1 ~ χ³), in the cells of the shear layer where the start's transient is. What the second iteration has
+    // there goes by how the rounding of the first one's fluxes falls: 3.6e-3 to 1.3e-2 when the pressure is solved to
+    // 5e-7, 1e-6, 2e-6 and 4e-6, and 4.0e-3 to 7.4e-3 before the change of 2026-12-25 to the pressure on the walls. (The
+    // limit was 1e-2. In 64-bit numbers the two agree to 1e-10.)
     for p in precisions(&ctx) {
-        let (n, turb) = if p == Precision::F64 { (15, None) } else { (5, Some(1e-2)) };
+        let (n, turb) = if p == Precision::F64 { (15, None) } else { (5, Some(2e-2)) };
         compare_loose("backward-facing step, all y+", &ctx, &|| backstep_small(WallTreatment::AllYPlus), p, n, turb);
     }
 }

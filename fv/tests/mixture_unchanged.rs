@@ -87,7 +87,11 @@ fn variable_density_fingerprints() -> [u64; 2] {
 /// floating point (see `golden/mod.rs`). Taken again on 2026-12-24, when the temperature and the gas
 /// shares were kept between what is round them (`ops::transport_bounded`): they were
 /// 4595196787273066347 and 8602327662450619703.
-const BEFORE: [u64; 2] = [7979054096916277161, 6240316179297740401];
+/// Both were taken again on 2026-12-25 (they were 7979054096916277161 and 6240316179297740401). The
+/// first, in time, when the face fluxes took in what the iterations of a step hold back, and kept
+/// what they have over the interpolated velocity for a time that goes by the flow and not by the
+/// step: its speeds moved by up to 9 %. In the other every field is the same within 10⁻¹¹ of itself.
+const BEFORE: [u64; 2] = [8956957044236060318, 15363531778663900474];
 
 #[test]
 fn variable_density_path_is_unchanged_bit_for_bit() {

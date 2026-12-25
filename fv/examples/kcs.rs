@@ -763,9 +763,8 @@ fn main() {
     let mut run = FreeSurfaceRun::new(s, control);
     if !a.fixed {
         let patches = vec!["hull".into(), "hull-dry".into()];
-        // The mesh round the hull follows it, the tank's bottom, sides and ends stay. Moving
-        // the whole tank with the hull (KCS_WHOLE_DOMAIN) takes the water along: the released
-        // hull then has no restoring force and sank at about g.
+        // The mesh round the hull follows it, the tank's bottom, sides and ends stay in their places.
+        // With KCS_WHOLE_DOMAIN the whole mesh goes with the hull, inlet and outlet too.
         run = if std::env::var("KCS_WHOLE_DOMAIN").is_ok() {
             run.with_whole_domain_motion(start, patches)
         } else {

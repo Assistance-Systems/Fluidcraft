@@ -163,14 +163,12 @@ fn zoo_fingerprints() -> Vec<u64> {
 /// were 0x1350_fa7a_9801_871a, 0xff2f_0f13_eecb_be82 and 0x3853_0d0c_0e78_3316), and when their eddy
 /// viscosity got a bound where the strain is strong (0x8cd0_5d3b_7f81_a6af, 0x2b70_2211_e2fa_ab0e and
 /// 0x49e7_8f7b_0a94_556f).
-const ZOO_BEFORE: [u64; 6] = [
-    0xd3eb_38a0_7f36_3a4c,
-    0x629d_6ab8_23a5_9a38,
-    0x8ffd_d841_9f36_5a8c,
-    0x7e0b_df51_3044_6aa6,
-    0x9fb4_976a_791c_d214,
-    0x19b8_c0de_04e9_a8b1,
-];
+/// All six were taken again on 2026-12-25, when a symmetry plane and a slip wall got a speed of exactly
+/// zero across them (they were 0xd3eb_38a0_7f36_3a4c, 0x629d_6ab8_23a5_9a38, 0x8ffd_d841_9f36_5a8c,
+/// 0x7e0b_df51_3044_6aa6, 0x9fb4_976a_791c_d214 and 0x19b8_c0de_04e9_a8b1). In the five steady runs only
+/// the speed across the channel moved by more than 2·10⁻⁵ of itself, and it was 10⁻⁵ m/s at most. The
+/// SAS run had let 0.1 m/s through the planes.
+const ZOO_BEFORE: [u64; 6] = [0x3e66_8da1_89b4_17f2, 0xffbd_8510_964a_2499, 0x32b0_0d41_e180_8aaa, 0x8d5b_1536_232a_b608, 0xc66_45a6_3ca1_a187, 0xdf30_44da_aaa2_eb4b];
 
 #[test]
 fn the_models_that_were_there_are_unchanged() {

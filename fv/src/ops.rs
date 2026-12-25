@@ -96,7 +96,7 @@ pub(crate) fn lopsided(w: f64) -> bool {
 /// pressure passed the face, and the pressure of the stack under it drifted off
 /// (a car's cabin on its body, -8000 m²/s² beside -200, 2026-12-23).
 #[inline(always)]
-fn way_weight(w: f64) -> f64 {
+pub(crate) fn way_weight(w: f64) -> f64 {
     if lopsided(w) {
         1.0 - w
     } else {
@@ -112,8 +112,9 @@ pub fn strongly_non_orthogonal(s: V3, d: V3) -> bool {
     ds <= 0.0 || ds * ds < c * c * dot(d, d) * dot(s, s)
 }
 
-/// d·S of a face for the diffusion terms ([`laplacian`], [`laplacian_flux`]): at least
-/// cos 88° |d| |S|. On a valid mesh no face comes near; a broken one (a folded or overlapping
+/// d·S of a face for the diffusion terms ([`laplacian`], [`laplacian_flux`]) and for the forces that
+/// stand against the pressure's face difference: at least cos 88° |d| |S|, the same for all of them. On
+/// a valid mesh no face comes near; a broken one (a folded or overlapping
 /// cell, whose neighbour's centre lies behind the face) has d·S near zero or negative, which
 /// would make the face's diffusion coefficient huge or negative: anti-diffusion, and the run
 /// blew up in its first time step (an imported 2D cylinder mesh with two folded quadrilaterals,

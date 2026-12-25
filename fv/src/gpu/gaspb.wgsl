@@ -268,7 +268,8 @@ fn k_pg_mass(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     ob[f] = phi / ic[f];
 }
 
-// The coefficient of a time level of the density in the transient Rhie-Chow correction of the flux of HbyA, (V / a_P) (r_level - 1) / dt
+// The coefficient of a time level of the density in the transient Rhie-Chow correction of the flux of HbyA, (V / a) (r_level - 1) / dt
+// with the diagonal a of k_old_diag
 // (Simple::variable_density_face_terms: the face coefficient is its interpolation, and the correction on the inner faces is
 // flux_hbya += c coef_f (F_old - F(u_old)), the arithmetic of k_rc_add): vol; ia diag, ib r_level; oa out; sc[0] dt.
 @compute @workgroup_size(256)
