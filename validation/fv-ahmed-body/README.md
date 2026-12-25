@@ -82,8 +82,8 @@ the lift 0.04.
 * One wind speed and one turbulence model. No profile of the wake has been compared.
 
 ## How to run
-`cargo xtask validate fv-ahmed-body` checks the shapes. `--tier standard` runs both slants on the Standard mesh, and
-`--tier full` both on cells of 8 mm.
+`cargo xtask validate fv-ahmed-body` checks the shapes. `--tier standard` runs both slants on the Standard mesh, 12 to 20
+minutes each on four cores, and `--tier full` both on cells of 8 mm.
 
 ## Sources (clean-room)
 The papers above.

@@ -101,3 +101,11 @@ have to find them by trial. Each one is checked against the code or the docs of 
 
 * Not every model is validated. [VALIDATION.md](../VALIDATION.md) lists the status of each case.
   Do not base safety or design-approval decisions on FluidCraft results.
+* Blunt bodies need more room than the wind tunnel template gives. It puts the sides of the tunnel 2 lengths
+  of the body away: the drag of a cube on the ground comes out 37 % high there and that of a disc 15 %. With
+  5 lengths they are 7 % and 2 % high. A car fills about 1 % of the tunnel, so this hardly touches it.
+  [The case](../validation/fv-simple-bodies/README.md) has the numbers.
+* On a car with a slanted tail of about 25° to 35°, small things decide whether the flow stays on the slant,
+  and the lift follows from that. Look at the lift and at the flow over the slant, not only at the drag, and
+  compare two meshes. [The Ahmed body](../validation/fv-ahmed-body/README.md) shows both slants.
+* A wing with a long span (6 chords was tried) can diverge on the sizes the automated mesh picks by itself.
