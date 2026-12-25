@@ -34,6 +34,8 @@ format or the command layer. The Windows package carries the newest version's no
 - **A resumed run that chooses its time step itself goes on with the step it had come to**, not with the one it began with.
 - **A report over the whole flow works in a free-surface run by the region's name.** It said there that no region had that name, and the check
   warned of it in every case. A renamed region or solid takes its volume reports and histograms with it.
+- **The foot of a part stands where the part meets the ground in an automated mesh**, and so does the outline of half a part against a symmetry
+  plane. The points there stayed on the steps of the mesh, up to half a cell off, so the walls leaned over the lowest cells.
 - **The same part gets the same wall layers every time.** On a part with very fine triangles the layers of the polyhedral and the tetrahedral
   mesher came out slightly different from one time to the next.
 - **The air along a wall no longer jumps where the wall layers get thinner or thicker.** The centre of a thin cell was worked out in two ways, and

@@ -201,3 +201,77 @@ fn a_box_gets_whole_wall_faces_and_all_its_edges_wherever_it_stands_on_the_grid(
         assert!(corners >= 7 && on >= 130, "{s}: {on} points on the edges, {corners} corners");
     }
 }
+
+/// The triangles of the upright prism on the outline `ring` (counter-clockwise, seen from above) from
+/// `lo` to `hi` in z.
+fn prism(ring: &[[f64; 2]], lo: f64, hi: f64) -> Vec<[V3; 3]> {
+    let at = |i: usize, z: f64| [ring[i % ring.len()][0], ring[i % ring.len()][1], z];
+    let mut t = Vec::new();
+    for i in 0..ring.len() {
+        t.extend([[at(i, lo), at(i + 1, lo), at(i + 1, hi)], [at(i, lo), at(i + 1, hi), at(i, hi)]]);
+    }
+    for i in 1..ring.len() - 1 {
+        t.extend([[at(0, hi), at(i, hi), at(i + 1, hi)], [at(0, lo), at(i + 1, lo), at(i, lo)]]);
+    }
+    t
+}
+
+#[test]
+fn the_foot_of_a_wall_stands_on_the_line_where_the_surface_meets_the_ground() {
+    // Until 2026-12-24 the points that a wall shares with the ground stayed on the steps of the mesh, up to
+    // half a cell off the surface: the ground left free was 2.2 % off its true size beside a box, 3.5 % beside
+    // a chimney or half a ball.
+    let turned = |lx: f64, ly: f64, deg: f64, at: [f64; 2]| -> Vec<[f64; 2]> {
+        let (s, c) = f64::to_radians(deg).sin_cos();
+        [[-lx, -ly], [lx, -ly], [lx, ly], [-lx, ly]].iter().map(|[x, y]| [at[0] + 0.5 * (c * x - s * y), at[1] + 0.5 * (s * x + c * y)]).collect()
+    };
+    let circle = |r: f64, n: usize| -> Vec<[f64; 2]> { (0..n).map(|i| (2.0 * std::f64::consts::PI * i as f64 / n as f64).sin_cos()).map(|(s, c)| [r * c, r * s]).collect() };
+    let half_ball: Vec<[f64; 2]> = circle(0.5, 96);
+    let h = 0.0625;
+    // what it is, its surface, the outline of its foot, and how many corners that has
+    type Part = (&'static str, Vec<[V3; 3]>, Vec<[f64; 2]>, usize);
+    let cases: Vec<Part> = vec![
+        ("a box off the lines of the mesh", prism(&turned(1.21, 0.78, 0.0, [0.013, -0.021]), 0.0, 0.9), turned(1.21, 0.78, 0.0, [0.013, -0.021]), 4),
+        ("a turned box", prism(&turned(1.21, 0.78, 23.0, [0.013, -0.021]), 0.0, 0.9), turned(1.21, 0.78, 23.0, [0.013, -0.021]), 4),
+        ("the same a hair above the ground", prism(&turned(1.21, 0.78, 23.0, [0.013, -0.021]), 1e-7, 0.9), turned(1.21, 0.78, 23.0, [0.013, -0.021]), 4),
+        ("and sunk into it", prism(&turned(1.21, 0.78, 23.0, [0.013, -0.021]), -0.3, 0.9), turned(1.21, 0.78, 23.0, [0.013, -0.021]), 4),
+        ("a chimney", prism(&half_ball, 0.0, 0.9), half_ball.clone(), 0),
+        ("half a ball", sphere([0.0; 3], 0.5, 48), half_ball, 0),
+    ];
+    for (what, tris, ring, corners) in cases {
+        let mut spec = OctreeSpec::new([-2.0, -2.0, 0.0], [2.0; 3], 0.5);
+        spec.surfaces.push(Surface { name: "part".into(), triangles: tris.clone(), size: Some(h), remove_inside: true });
+        let mut m = generate(&spec).unwrap().mesh;
+        let ground = |m: &fluidcraft_mesh::PolyMesh| -> f64 {
+            let on = |f: &usize| m.face_centres()[*f][2].abs() < 1e-9 && m.face(*f).iter().all(|&p| m.points()[p][2].abs() < 1e-9);
+            (m.n_internal_faces()..m.n_faces()).filter(on).map(|f| norm(m.face_areas()[f])).sum()
+        };
+        let base: f64 = 0.5 * (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()])).map(|(a, b)| a[0] * b[1] - a[1] * b[0]).sum::<f64>();
+        let before = 16.0 - base - ground(&m);
+        let rep = fluidcraft_mesh::snap::snap_relaxed(&mut m, &[("part", &tris)], 3, 20, &fluidcraft_mesh::progress::Progress::NONE).unwrap();
+        let after = 16.0 - base - ground(&m);
+        // how far the foot is from the outline, and whether each corner has a point
+        let mut feet: Vec<usize> = m.patch("part").unwrap().faces().flat_map(|f| m.face(f).to_vec()).filter(|&p| m.points()[p][2].abs() < 1e-9).collect();
+        feet.sort_unstable();
+        feet.dedup();
+        let flat = |a: [f64; 2]| [a[0], a[1], 0.0];
+        let off = |p: usize| {
+            (0..ring.len())
+                .map(|i| norm(sub(fluidcraft_mesh::features::closest_on_segment(m.points()[p], flat(ring[i]), flat(ring[(i + 1) % ring.len()])), m.points()[p])))
+                .fold(f64::INFINITY, f64::min)
+        };
+        let far = feet.iter().filter(|&&p| off(p) > 1e-6).count();
+        let at_corner = ring.iter().filter(|c| feet.iter().any(|&p| norm(sub(flat(**c), m.points()[p])) < 1e-6)).count();
+        let q = fluidcraft_mesh::quality::check(&m);
+        println!(
+            "{what}: {} points of the foot, {far} off the outline, {at_corner} corners, base area off by {:.3} % before and {:.4} % after\n  {rep:?}\n{q}",
+            feet.len(),
+            100.0 * before / base,
+            100.0 * after / base
+        );
+        assert!(q.ok() && q.n_negative_volumes == 0 && q.max_non_orthogonality < 70.0, "{what}: {q}");
+        assert!(feet.len() > 40 && far * 20 <= feet.len(), "{what}: {far} of {} points of the foot are off the outline", feet.len());
+        assert!(at_corner >= corners, "{what}: {at_corner} corners");
+        assert!(after.abs() < 2e-3 * base, "{what}: the base is {:.3} % off", 100.0 * after / base);
+    }
+}
