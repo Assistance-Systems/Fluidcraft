@@ -152,6 +152,7 @@ impl QualitySummary {
 }
 
 mod adaptive;
+mod advancing;
 pub mod clearance;
 mod diagonal;
 pub use adaptive::Adaptation;
@@ -930,7 +931,9 @@ pub fn generate_observed(
     mut observe: impl FnMut(TrimmedStage, &PolyMesh),
 ) -> Result<AutoMesh, String> {
     let spec = plan.spec();
-    let mut made = if plan.controls.mesher != Mesher::Trimmed {
+    let mut made = if plan.controls.mesher == Mesher::AdvancingLayers {
+        advancing::generate(plan, &spec, progress)?
+    } else if plan.controls.mesher != Mesher::Trimmed {
         generate_cut(plan, &spec, progress)?
     } else if plan.controls.adaptive_quality {
         adaptive::generate(plan, &spec, progress, &mut observe)?
@@ -1193,7 +1196,7 @@ fn trimmed(
 pub fn cells_per_cube(mesher: Mesher) -> f64 {
     match mesher {
         Mesher::Trimmed => 1.0,
-        Mesher::Polyhedral => 2.3,
+        Mesher::Polyhedral | Mesher::AdvancingLayers => 2.3,
         Mesher::Tet => 12.5,
     }
 }
@@ -1209,7 +1212,7 @@ const CUT_TETS_PER_CUBE: usize = 13;
 pub fn cube_limit(mesher: Mesher) -> usize {
     match mesher {
         Mesher::Trimmed => fluidcraft_mesh::octree::MAX_CELLS,
-        Mesher::Polyhedral | Mesher::Tet => (fluidcraft_mesh::octree::MAX_CELLS / CUT_TETS_PER_CUBE).max(1),
+        Mesher::Polyhedral | Mesher::AdvancingLayers | Mesher::Tet => (fluidcraft_mesh::octree::MAX_CELLS / CUT_TETS_PER_CUBE).max(1),
     }
 }
 
