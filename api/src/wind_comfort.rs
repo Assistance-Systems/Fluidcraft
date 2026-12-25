@@ -13,9 +13,11 @@ use crate::guard::lock;
 use crate::mesh::Digest;
 use crate::run::{RunRequest, RunState};
 use crate::session::{Part, Session};
-use fluidcraft::case::{Case, SolverMethod, TimeScheme};
+use fluidcraft::case::{Case, ReportKind, SolverMethod, TimeScheme};
+use fluidcraft::reports::needs;
 use fluidcraft::wind_comfort::WindPlan;
 use fluidcraft_case::broadband::has_k_and_epsilon;
+use fluidcraft_case::params::references_in;
 use fluidcraft_case::wind_comfort::{gust_equivalent, read_hours, PointWind, WindClimate, WindComfort, WindStandard};
 use fluidcraft_report::wind_comfort::{FromDirection, WindComfortReport, WindyPlace};
 use fluidcraft_report::Lang;
@@ -99,16 +101,56 @@ fn key(plan: &WindPlan, from: f64) -> String {
         p.file = PathBuf::new();
     }
     (c.solver.autosave, c.solver.save_fields, c.solver.step_size) = (None, None, None);
-    // the reports a criterion stops the run by
-    let stops = serde_json::to_string(&c.stopping).unwrap_or_default();
-    let named = |name: &str| stops.contains(&serde_json::to_string(name).unwrap_or_default());
-    let watched: Vec<_> = c.reports.iter().filter(|r| named(&r.name)).collect();
     let mut d = Digest::default();
-    d.json(&c.tunnel).json(&c.setup).json(&c.solver).json(&c.active_mesh()).json(&watched).text(&stops).tris(&plan.surface);
+    d.json(&c.tunnel).json(&c.setup).json(&c.solver).json(&c.active_mesh()).tris(&plan.surface);
+    followed(&c, &mut d);
+    stopped_by(&c, &mut d);
     for p in plan.points(from) {
         d.point(p);
     }
     d.hex()
+}
+
+/// What the boundaries of `c` name and a run looks up: the numbers of their tables, and the parameters of their functions.
+fn followed(c: &Case, d: &mut Digest) {
+    let (values, variables) = (c.parameter_values(), fluidcraft_case::function::names());
+    for b in c.setup.regions.iter().flat_map(|r| r.boundaries.iter()) {
+        for t in b.table_names().into_iter().filter_map(|n| c.tables.by_name(n)) {
+            d.json(t).json(&*t.rows);
+        }
+        for n in b.functions.iter().flat_map(|f| references_in(&f.expression, &variables)) {
+            d.text(&n).json(&values.get(&n).and_then(|v| v.as_ref().ok()));
+        }
+    }
+}
+
+/// What a run of `c` is stopped by: its criteria, the reports they look at, and what those are worked out from.
+fn stopped_by(c: &Case, d: &mut Digest) {
+    let stops = as_json(&c.stopping);
+    let names = |text: &str, name: &str| text.contains(&as_json(name));
+    let reports = c.reports_with_parameters();
+    let mut watched: Vec<_> = reports.iter().filter(|r| names(&stops, &r.name)).collect();
+    let mut k = 0;
+    while let Some(r) = watched.get(k) {
+        let more: Vec<_> = needs(r).iter().filter_map(|n| reports.by_name(n)).filter(|m| watched.iter().all(|w| w.name != m.name)).collect();
+        watched.extend(more);
+        k += 1;
+    }
+    d.text(&stops);
+    for r in watched {
+        let made = as_json(r);
+        d.text(&made);
+        if let ReportKind::Expression { parameters, .. } = &r.kind {
+            d.json(parameters);
+        }
+        // where it is taken, and of what
+        d.json(&c.derived_parts.iter().filter(|p| names(&made, &p.name)).collect::<Vec<_>>());
+        d.json(&c.field_functions.iter().filter(|f| names(&made, &f.name)).collect::<Vec<_>>());
+    }
+}
+
+fn as_json<T: Serialize + ?Sized>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_default()
 }
 
 /// The wind at each point of the map from one direction, for each height.
@@ -1015,4 +1057,76 @@ fn report(s: &mut Session, p: Report) -> Result<Output, ApiError> {
     }
     std::fs::write(&path, html).map_err(|e| io(format!("{}: {e}", path.display())))?;
     Ok(json!({"wrote": path}).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::execute;
+
+    /// What the wind from the north has to be measured on, for `c` as it stands.
+    fn made_from(c: &Case) -> String {
+        key(&WindPlan::new(c, c.wind_comfort.as_ref().unwrap()).unwrap(), 0.0)
+    }
+
+    /// A house in the finite volumes. The air behind it follows a parameter and the warmth of the wind a table, and the run
+    /// stops when the drag per metre has settled.
+    fn house() -> Case {
+        let csv = std::env::temp_dir().join(format!("fluidcraft-wind-comfort-day-{}.csv", std::process::id()));
+        std::fs::write(&csv, "t [s],T [°C]\n0,5\n60,9\n").unwrap();
+        let mut s = Session::default();
+        let ground = "Tunnel sides \u{2212}Z";
+        for (id, p) in [
+            ("parts.add", json!({"name": "House", "source": {"type": "box", "size": [8.0, 8.0, 6.0]}, "placement": {"translate": [0.0, 0.0, 3.0]}})),
+            ("boundary.split", json!({"region": "Tunnel", "name": "Tunnel sides"})),
+            ("boundary.type", json!({"region": "Tunnel", "name": ground, "type": "wall"})),
+            ("region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 30.0, "x_max": 60.0, "y_min": 30.0, "y_max": 30.0, "z_min": 0.0, "z_max": 30.0}})),
+            ("boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": {"reference_height": 10.0, "roughness_length": 0.1}})),
+            ("solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+            ("energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 280.0}})),
+            ("parameter.add", json!({"name": "Half", "value": "3 Pa"})),
+            ("parameter.add", json!({"name": "Suction", "value": "2 * Half"})),
+            ("parameter.add", json!({"name": "Width", "value": "8 m"})),
+            ("parameter.add", json!({"name": "Trees", "value": "12"})),
+            ("boundary.function", json!({"region": "Tunnel", "name": "Outlet", "field": "pressure", "expression": "value - Suction * z / 10 m"})),
+            ("table.import", json!({"path": csv, "name": "Day"})),
+            ("boundary.thermal", json!({"region": "Tunnel", "name": "Inlet", "thermal": {"type": "temperature", "value": 280.0}})),
+            ("boundary.table", json!({"region": "Tunnel", "name": "Inlet", "quantity": "temperature", "table": {"name": "Day", "time": "t", "value": "T"}})),
+            ("report.add", json!({"report": {"name": "Per metre", "type": "expression", "expression": "${Drag force} / Width"}})),
+            ("stopping.add", json!({"criterion": {"name": "Settled", "type": "asymptotic", "report": "Per metre", "window": 50.0, "tolerance": 0.01, "relative": true, "basis": "iterations"}})),
+            ("wind_comfort.set", json!({"directions": 4})),
+        ] {
+            execute(&mut s, id, p).unwrap_or_else(|e| panic!("{id}: {}", e.message));
+        }
+        std::fs::remove_file(&csv).unwrap();
+        s.case.clone()
+    }
+
+    /// A direction is run again when what its run looks up by name is another, and only then.
+    #[test]
+    fn a_direction_is_run_again_when_what_its_run_looks_up_has_changed() {
+        let case = house();
+        let before = made_from(&case);
+        assert_eq!(made_from(&case.clone()), before);
+        let set = |c: &mut Case, name: &str, to: &str| c.parameters.0.iter_mut().filter(|p| p.name == name).for_each(|p| p.expression = to.into());
+        type Change<'a> = (&'a str, bool, &'a dyn Fn(&mut Case));
+        let changes: [Change; 7] = [
+            ("the parameter of a boundary's function", true, &|c| set(c, "Suction", "7 Pa")),
+            ("a parameter that one is worked out from", true, &|c| set(c, "Half", "4 Pa")),
+            ("a number in the table a boundary follows", true, &|c| Arc::make_mut(&mut c.tables.0[0].rows)[1][1] = 10.0),
+            ("the parameter of the report the run stops by", true, &|c| set(c, "Width", "9 m")),
+            ("the report that one is worked out from", true, &|c| {
+                for r in c.reports.0.iter_mut().filter(|r| r.name == "Drag force") {
+                    r.kind = ReportKind::Force { direction: [0.0, 1.0, 0.0] };
+                }
+            }),
+            ("a parameter the run does not use", false, &|c| set(c, "Trees", "13")),
+            ("a picture", false, &|c| c.scenes.0.clear()),
+        ];
+        for (what, again, change) in changes {
+            let mut c = case.clone();
+            change(&mut c);
+            assert_eq!(made_from(&c) != before, again, "{what}");
+        }
+    }
 }

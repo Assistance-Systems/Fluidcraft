@@ -43,8 +43,8 @@ pub struct WindPlan {
 }
 
 /// The bearing the y axis of `case` points to, as its parts say: buildings from a map lie with y to the north, or
-/// turned for the wind they were imported for. None when no part says.
-pub fn y_axis_of(case: &Case) -> Option<f64> {
+/// turned for the wind they were imported for. None when no part says. No part stands in a frame ([`Turntable::case`]).
+fn y_axis_of(case: &Case) -> Option<f64> {
     case.tunnel.parts.iter().find_map(|p| match p.source {
         PartSource::Buildings { wind_from, .. } => Some(wind_from.map_or(0.0, |b| b + 90.0) + p.placement.rotate[2]),
         _ => None,
@@ -58,6 +58,7 @@ impl WindPlan {
             return Err(p);
         }
         let table = Turntable::new(case)?;
+        let case = table.case();
         let faces = case.tunnel_faces();
         let wind = faces.free_wind.ok_or(
             "the inlet has the same wind at every height: give it the wind over the land the buildings stand in (boundary.wind on the inlet, \
@@ -329,7 +330,7 @@ pub fn turn(bearing: f64, y_axis: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::parts::{Part, Placement};
-    use fluidcraft_case::setup::{BoundaryKind, Domain, DomainUnit, SetupEdit};
+    use fluidcraft_case::setup::{BoundaryKind, Domain, DomainUnit, Frame, SetupEdit};
     use fluidcraft_case::wind_comfort::{WindClimate, WindSector};
 
     const LAND: WindProfile = WindProfile { reference_height: 10.0, roughness_length: 0.3, ground: None, gusts: None };
@@ -421,7 +422,36 @@ mod tests {
                 assert!(apart < 1e-6, "from {b}: {apart} m apart");
             }
         }
+        // turned as much in a frame that looks down
+        let mut c = windy(vec![part(Some(225.0), -45.0)], 300.0);
+        c.setup.frames.0.push(Frame { name: "Site".into(), z: [0.0, 0.0, -1.0], ..Frame::lab() });
+        c.tunnel.parts[0].placement.frame = Some("Site".into());
+        let y_axis = WindPlan::new(&c, &WindComfort { directions: 8, ..Default::default() }).unwrap().y_axis;
+        assert!(near(y_axis.min(360.0 - y_axis), 0.0, 1e-9), "{y_axis}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn buildings_in_a_frame_are_on_the_map_where_the_frame_puts_them() {
+        let mut c = windy(town(), 200.0);
+        // x of the frame is y of the case
+        c.setup.frames.0.push(Frame { name: "Site".into(), origin: [40.0, -25.0, 0.0], x: [0.0, 1.0, 0.0], ..Frame::lab() });
+        c.tunnel.parts.iter_mut().for_each(|p| p.placement.frame = Some("Site".into()));
+        let p = WindPlan::new(&c, &WindComfort { directions: 8, ..Default::default() }).unwrap();
+        // the tower and the hall, from corner to corner: the frame says where they stand, and turns neither
+        let blocks = [[35.0, -35.0, 45.0, -15.0], [32.0, 2.0, 48.0, 14.0]];
+        for i in 0..p.map.len() {
+            let [x, y] = p.map.point(i);
+            let deep = blocks.map(|[x0, y0, x1, y1]: [f64; 4]| (x - x0).min(x1 - x).min(y - y0).min(y1 - y)).into_iter().fold(f64::MIN, f64::max);
+            // (a point on a wall may be on either side)
+            assert!(near(deep, 0.0, 1e-6) || p.inside[1][i] == (deep > 0.0), "{x}, {y}");
+        }
+        let mut lines = p.buildings(1);
+        lines.sort_by(|a, b| area(b).total_cmp(&area(a)));
+        assert_eq!(lines.len(), 2);
+        for (line, [x0, y0, x1, y1]) in lines.iter().zip(blocks) {
+            assert!(line.iter().all(|p| near(p[0].clamp(x0, x1), p[0], 1e-9) && near(p[1].clamp(y0, y1), p[1], 1e-9)) && near(area(line), (x1 - x0) * (y1 - y0), 1e-6), "{line:?}");
+        }
     }
 
     #[test]

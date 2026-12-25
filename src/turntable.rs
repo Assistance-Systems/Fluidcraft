@@ -63,6 +63,11 @@ impl Turntable {
         Ok(Turntable { case, pivots, points })
     }
 
+    /// The case as it stands, with what a frame places placed along the global axes, which is where the parts are.
+    pub fn case(&self) -> &Case {
+        &self.case
+    }
+
     /// The box round the parts turned `degrees`, from corner to corner, m.
     pub fn bounds(&self, degrees: f64) -> (V3, V3) {
         let mut b = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
