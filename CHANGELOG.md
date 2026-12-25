@@ -122,6 +122,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   set up and runs on the CPU in a few minutes.
 
 ### Changed
+- **Draft, Standard and Final have the cells they promise.** The largest cells of an automated mesh fill the domain a whole number of times. Where they came out a little larger than the base size, all finer ones were halved once more: a mesh could have four times the cells asked for, and lose them again when the part became a little larger. A mirror housing had 143 000 cells at Draft and 157 000 at Standard, and its drag at Draft moved by 17 % when it was made 4 % higher. The cells are now as large as asked for or a little smaller, and hardly change from one version of a part to the next. A Draft of that housing takes a third of the time. Answers on automated meshes move, and a mesh that had more cells than it should is coarser now.
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
   old result give the pair the contact *No heat crosses*.
 - **Studio keeps to the units you prefer in more places**: what was changed between two runs ("Speed 72 → 90 km/h"), the speed that *Undo* takes back, the numbers of the New case window, lengths in the scene editor, the size of a part, areas, and where in a picture the pointer is.

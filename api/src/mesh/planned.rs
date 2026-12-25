@@ -13,7 +13,6 @@
 
 use fluidcraft_fv::auto_mesh::inside::Within;
 use fluidcraft_fv::auto_mesh::{cells_per_cube, MeshPlan};
-use fluidcraft_mesh::octree::OctreeSpec;
 use fluidcraft_mesh::V3;
 
 /// Wall faces of the finished mesh to a surface cell's face, about: a small cut cell joins its
@@ -153,7 +152,7 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
         return inside(p, w);
     }
     let base = p.base_size.value.max(1e-12);
-    let grid = OctreeSpec::new(p.min, p.max, base);
+    let grid = p.grid();
     let buffer = fluidcraft_fv::sea_mesh::buffer_layers(p.growth.value) as f64;
     let mut sources: Vec<Source> = vec![];
     let mut prisms = 0.0;

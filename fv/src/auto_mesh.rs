@@ -853,9 +853,19 @@ impl MeshPlan {
         sizes.iter().enumerate().map(|(i, s)| crate::surface_size::bins(s, coarse(i), floor)).collect()
     }
 
+    /// The octree's grid of root cells: the base size, or a little smaller where the domain is no
+    /// whole number of base sizes long. Root cells a little larger would be halved once more than
+    /// the base size itself wherever finer cells are asked for, and so double their number.
+    pub fn grid(&self) -> OctreeSpec {
+        let base = self.base_size.value;
+        let mut s = OctreeSpec::new(self.min, self.max, base);
+        s.root = Some([0, 1, 2].map(|a| ((self.max[a] - self.min[a]) / base - 1e-6).ceil().max(1.0) as usize));
+        s
+    }
+
     /// The octree mesh spec of this plan.
     pub fn spec(&self) -> OctreeSpec {
-        let mut s = OctreeSpec::new(self.min, self.max, self.base_size.value);
+        let mut s = self.grid();
         s.buffer_layers = buffer_layers(self.growth.value);
         for (i, (name, tris)) in self.parts.iter().enumerate() {
             s.surfaces.push(Surface {
@@ -1862,6 +1872,21 @@ mod tests {
         Domain::automatic()
     }
 
+    /// The domain is rarely a whole number of base sizes long. Its cells are a little smaller than
+    /// asked for then, not half of it, and hardly change from one version of a part to the next.
+    #[test]
+    fn cells_are_hardly_smaller_than_asked_for() {
+        let flow = Flow { speed: 30.0, nu: 1.46e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
+        for width in [0.2, 1.0, 1.4, 1.8, 2.2, 2.6, 4.0] {
+            let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [4.0, width, 1.4]))];
+            let p = plan(&parts, &domain(), 0.0, 5, flow).unwrap();
+            for asked in [p.base_size.value, p.wake_size.value, p.surface_size.value] {
+                let cell = p.grid().cell_size(asked);
+                assert!(cell.iter().all(|c| *c <= asked * (1.0 + 1e-9) && *c > 0.9 * asked), "{width} m wide: {cell:?} for {asked}");
+            }
+        }
+    }
+
     #[test]
     fn plan_explains_its_sizes() {
         let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [4.0, 1.8, 1.4]))];
@@ -2280,8 +2305,12 @@ mod tests {
         let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
         let off = SurfaceControl { name: "B".into(), surfaces: vec!["B/*".into()], size: None, prism_layers: SurfaceLayers::Off };
         let controls = AutoMeshControls { mesher: Mesher::Tet, surfaces: vec![off], ..Default::default() };
-        let p = plan_with(&parts, &domain(), 2.0, 0, &controls, flow).unwrap();
-        let a = generate(&p).unwrap();
+        let made = |parts: &[(String, Vec<[V3; 3]>)]| {
+            let p = plan_with(parts, &domain(), 2.0, 0, &controls, flow).unwrap();
+            let a = generate(&p).unwrap();
+            (p, a)
+        };
+        let (p, a) = made(&parts);
         let (walls_a, walls_b) = (a.mesh.patch("A/surface").unwrap().len, a.mesh.patch("B/surface").unwrap().len);
         println!("stack {} m of {} layers; wall faces A {walls_a}, B {walls_b}; {} cells, bad {}; {:?}; {:?}", p.total_thickness.value, p.prism_layers.value, a.quality.cells, a.quality.bad_cells, a.layers, a.warnings);
         // every prism stands under a wall face of A: none under B's
@@ -2290,9 +2319,12 @@ mod tests {
         assert!(stacks > 0 && stacks + a.layers.unlayered_faces <= walls_a, "{stacks} stacks and {} bare faces under {walls_a} wall faces of A", a.layers.unlayered_faces);
         assert!(a.layers.unlayered_faces * 33 <= walls_a, "{:?}", a.layers);
         assert_eq!(a.quality.bad_cells, 0, "{:?}", a.quality);
-        // where the balls face each other the stack takes 0.4 of the way to B's wall, 0.1 m off
+        // where the balls face each other the stack takes 0.4 of the way to B's wall, 0.1 m off, or a little less where
+        // the cells between them, about as large as the gap, need the room; without B it is whole
         let share = 0.4 * 0.1 / p.total_thickness.value;
-        assert!(a.layers.thinned_points > 0 && (a.layers.min_share - share).abs() < 0.02, "{share}: {:?}", a.layers);
+        assert!(a.layers.thinned_points > 0 && a.layers.min_share < share + 0.02 && a.layers.min_share > 0.6 * share, "{share}: {:?}", a.layers);
+        let (_, alone) = made(&parts[..1]);
+        assert!(alone.layers.min_share > 0.9, "{:?}", alone.layers);
     }
 
     #[test]
@@ -2618,11 +2650,11 @@ mod tests {
         assert!(!on.curvature.is_auto());
         let (h_off, n_off) = finest(&off);
         let (h_on, n_on) = finest(&on);
-        assert!(h_off > 0.03 && h_on < 0.6 * h_off && n_on > n_off, "{h_off} {h_on} {n_off} {n_on}");
+        assert!(h_off > 0.025 && h_on < 0.6 * h_off && n_on > n_off, "{h_off} {h_on} {n_off} {n_on}");
         // the minimum surface size bounds it
         let floor = plan(AutoMeshControls { curvature: Some(36.0), min_surface_size: Some(MeshLength::Metres(0.02)), ..base });
         let f = finest(&floor).0;
-        assert!(f > 0.0155 && f > 2.0 * h_on, "{f}");
+        assert!(f > 0.0125 && f > 2.0 * h_on, "{f}");
         assert!(AutoMeshControls { curvature: Some(2.0), ..Default::default() }.problem().unwrap().contains("points per circle"));
     }
 

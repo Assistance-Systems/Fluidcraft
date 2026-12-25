@@ -1947,7 +1947,7 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 | Row | Automatic | Yours to set |
 |---|---|---|
 | Mesher | Trimmed (hexahedra) | **Polyhedra** or **Tetrahedra** |
-| Base size | a quarter of the part's length | in metres; every other size follows it |
+| Base size | a quarter of the part's length | in metres; every other size follows it. The largest cells come out that large or a little smaller, to fill the domain a whole number of times |
 | Surface cell size | the base size halved four times (6.25 %) | in mm, or **% of base**, which follows the base size |
 | Curvature refinement | off | points per circle, 4 to 200 (36 is common) |
 | Gap refinement | off | cells across a narrow gap, 1 to 50 (2 or more is usual) |
