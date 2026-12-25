@@ -162,7 +162,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-ventilation-tracer-decay | ventilation-tracer-decay | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
-| fv-wind-tower | wind-tower | finite volume | partial | up to date | PASS | quick + GPU | 0.13.0 | 2026-12-25 17:17:40 | a853d3c6 | vm |
+| fv-wind-tower | wind-tower | finite volume | partial | up to date | PASS | standard | 0.13.0 | 2026-12-25 17:30:01 | 2cc50ec3 | vm |
 | kcs-hull-roughness | kcs-hull-roughness | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | kcs-resistance | kcs-resistance | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | kcs-self-propulsion-body-force | kcs-self-propulsion-body-force | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
