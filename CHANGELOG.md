@@ -9,6 +9,9 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+- On Linux, Studio no longer crashes at start when the keyboard library `libxkbcommon-x11` is
+  missing. It names the library and the command that installs it.
+
 ## [0.13.0] – 2026-12-25
 
 ### Available in this alpha

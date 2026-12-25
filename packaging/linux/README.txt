@@ -18,6 +18,11 @@ AppImage:   make the file executable and run it
 Studio needs a graphics driver with Vulkan or OpenGL. On a PC without a strong graphics card
 the runs use the CPU; they are slower, and the Fidelity box shows the time to expect.
 
+On an X11 desktop Studio also needs libxkbcommon-x11, which most desktops already have. If it is
+missing, Studio says so when it is started from a terminal:
+                sudo apt install libxkbcommon-x11-0      (Debian, Ubuntu, Mint)
+                sudo dnf install libxkbcommon-x11        (Fedora)
+
 Try an example
 --------------
 Studio's start page shows "Try an example": click a card (a ball in the wind, a wing, Santa
