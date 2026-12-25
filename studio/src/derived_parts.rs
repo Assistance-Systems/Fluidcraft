@@ -12,7 +12,7 @@ use crate::quantity::Range;
 use crate::tree::{Command, NodeId};
 use crate::xyz::{Bind, AXES};
 use eframe::egui::{self, RichText};
-use egui_plot::{Line, Plot, PlotPoints};
+use egui_plot::{Line, PlotPoints};
 use fluidcraft::case::{Case, Kind, SceneKind};
 use fluidcraft_case::units::Dim;
 use fluidcraft_case::scene::{Component, DerivedPart, FieldRef, PartShape, ThresholdMode};
@@ -564,8 +564,7 @@ fn part_props(ui: &mut egui::Ui, part: &mut DerivedPart, case: &Case, cx: &Conte
                 ui.label(format!("max {}", num(&v["max"])));
             });
             let label = panel.field.label();
-            Plot::new("line_probe")
-                .grid_spacing(crate::plotview::GRID)
+            crate::plotview::empty("line_probe")
                 .height(220.0)
                 .allow_scroll(false)
                 .allow_zoom(false)

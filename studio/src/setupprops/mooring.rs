@@ -221,10 +221,9 @@ impl Panel<'_> {
             // the restoring force along the direction moved: x, y or up (z for the usual gravity)
             let along = |f: &[f64; 3]| f[if dir == 2 { 2 } else { dir }];
             {
-                use egui_plot::{Line, Plot, PlotPoints};
+                use egui_plot::{Line, PlotPoints};
                 let pts: Vec<[f64; 2]> = curve.iter().map(|c| [c.offset, along(&c.force) / 1e3]).collect();
-                Plot::new(self.id("curve plot"))
-                    .grid_spacing(crate::plotview::GRID)
+                crate::plotview::empty(self.id("curve plot"))
                     .height(140.0)
                     .width(250.0)
                     .allow_scroll(false)
@@ -262,11 +261,10 @@ impl Panel<'_> {
             crate::app::note(ui, RichText::new(format!("Largest offset {:.2} m: {}. body.mooring_curve gives other ranges.", sum.max_offset, sum.max_offset_source)).weak());
             {
                 // the lines' shapes at the start, side on (a dynamic line's nodes lie on this curve at the start)
-                use egui_plot::{Line, Plot, PlotPoints};
+                use egui_plot::{Line, PlotPoints};
                 ui.add_space(4.0);
                 crate::app::field(ui, "Line shapes at the start");
-                Plot::new(self.id("shape plot"))
-                    .grid_spacing(crate::plotview::GRID)
+                crate::plotview::empty(self.id("shape plot"))
                     .height(140.0)
                     .width(250.0)
                     .allow_scroll(false)

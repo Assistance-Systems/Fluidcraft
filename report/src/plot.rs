@@ -89,21 +89,29 @@ pub fn log_ticks(lo: f64, hi: f64) -> Vec<f64> {
     v
 }
 
-/// Short label for a tick value.
-pub fn fmt_tick(v: f64) -> String {
-    auto_number(v)
+/// A tick label as an axis writes it: in its number format or, where that is automatic, with as
+/// many digits as tell the tick from the next, `step` away ("0.01125", not "0.0113"). An axis whose
+/// largest number, `most`, is a million or more, or less than a thousandth, has powers of ten all
+/// along it ("1.5e6"). A log axis has them below 0.01 and from 100 000 ("1e-4", "0.01", "1000").
+pub fn tick_label(v: f64, step: f64, most: f64, a: &AxisStyle) -> String {
+    if a.format != NumberFormat::Auto {
+        return a.format.format(v);
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    let size = v.abs();
+    // how far off the label may be, and whether it is written out
+    let (off, plain) = if a.log { (1e-4 * size, (0.00999..99999.0).contains(&size)) } else { (0.01 * step, (1e-3..1e6).contains(&most)) };
+    let digits = |n: usize| if plain { format!("{v:.n$}") } else { format!("{v:.n$e}") };
+    (0..=12).map(digits).find(|s| s.parse::<f64>().is_ok_and(|s| (s - v).abs() <= off)).unwrap_or_else(|| auto_number(v))
 }
 
-/// A tick label as an axis writes it: its number format, and powers of ten on a log axis
-/// written short ("1e-4", "0.01", "1000").
-pub fn tick_label(v: f64, a: &AxisStyle) -> String {
-    if a.log && a.format == NumberFormat::Auto {
-        let k = v.log10().round();
-        if (v / 10f64.powf(k) - 1.0).abs() < 1e-9 && !(-2.0..=4.0).contains(&k) {
-            return format!("1e{k}");
-        }
-    }
-    a.format.format(v)
+/// The ticks `at` along an axis, each with its label.
+pub fn labelled(at: Vec<f64>, a: &AxisStyle) -> Vec<(f64, String)> {
+    let most = at.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+    let step = at.windows(2).next().map_or(0.01 * most, |w| w[1] - w[0]);
+    at.into_iter().map(|v| (v, tick_label(v, step, most, a))).collect()
 }
 
 /// Keep at most about `2 * cols` points: the first, the min and max of each column, the last.
@@ -508,9 +516,9 @@ fn layout(p: &Plot, w: f64, h: f64, m: Metrics, parts: Parts) -> Figure {
     let only_second = rg.first.is_none() && rg.second.is_some();
     let (style1, style2) = if only_second { (sy2.clone(), sy1.clone()) } else { (sy1.clone(), sy2.clone()) };
     let tick_list = |lo: f64, hi: f64, a: &AxisStyle, n: usize| if a.log { log_ticks(lo, hi) } else { ticks(lo, hi, n) };
-    let t1: Vec<(f64, String)> = tick_list(r1.0, r1.1, &style1, 5).into_iter().map(|t| (t, tick_label(t, &style1))).collect();
-    let t2: Vec<(f64, String)> = second.map(|(lo, hi)| tick_list(lo, hi, &style2, 5).into_iter().map(|t| (t, tick_label(t, &style2))).collect()).unwrap_or_default();
-    let tx: Vec<(f64, String)> = tick_list(x0, x1, &sx, 7).into_iter().map(|t| (t, tick_label(t, &sx))).collect();
+    let t1 = labelled(tick_list(r1.0, r1.1, &style1, 5), &style1);
+    let t2 = second.map(|(lo, hi)| labelled(tick_list(lo, hi, &style2, 5), &style2)).unwrap_or_default();
+    let tx = labelled(tick_list(x0, x1, &sx, 7), &sx);
     let label1 = axis_label(p, Some(if only_second { Axis::Second } else { Axis::First }));
     let label2 = if second.is_some() { axis_label(p, Some(Axis::Second)) } else { String::new() };
     let labelx = axis_label(p, None);
@@ -936,7 +944,26 @@ mod tests {
         assert_eq!(log_ticks(1e-4, 2.0), [1e-4, 1e-3, 1e-2, 1e-1, 1.0]);
         assert_eq!(log_ticks(3.0, 60.0), [5.0, 10.0, 20.0, 50.0]);
         let log = AxisStyle { log: true, ..Default::default() };
-        assert_eq!((tick_label(1e-4, &log), tick_label(0.01, &log), tick_label(1000.0, &log)), ("1e-4".to_string(), "0.01".to_string(), "1000".to_string()));
+        let written = |at: &[f64], a: &AxisStyle| labelled(at.to_vec(), a).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        assert_eq!(written(&[2e-5, 1e-4, 0.01, 0.05, 1000.0, 20_000.0, 1e5], &log), ["2e-5", "1e-4", "0.01", "0.05", "1000", "20000", "1e5"]);
+    }
+
+    /// The numbers along an axis say where they stand, and are all written the same way.
+    #[test]
+    fn a_tick_has_the_digits_that_tell_it_from_the_next() {
+        let written = |lo: f64, hi: f64, n: usize| labelled(ticks(lo, hi, n), &AxisStyle::default()).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        // (four decimals said 0.0113 and 0.0108 here)
+        assert_eq!(written(0.01, 0.01125, 5), ["0.01", "0.01025", "0.0105", "0.01075", "0.011", "0.01125"]);
+        // a pressure close to that of the air: each of them was 1.01e5
+        assert_eq!(written(101_315.0, 101_335.0, 4), ["101315", "101320", "101325", "101330", "101335"]);
+        assert_eq!(written(0.0, 2e5, 4), ["0", "50000", "100000", "150000", "200000"]);
+        assert_eq!(written(0.0, 2e6, 4), ["0", "5e5", "1e6", "1.5e6", "2e6"]);
+        assert_eq!(written(-1e-4, 1.5e-4, 5), ["-1e-4", "-5e-5", "0", "5e-5", "1e-4", "1.5e-4"]);
+        assert_eq!(written(0.0, 0.002, 4), ["0", "0.0005", "0.001", "0.0015", "0.002"]);
+        // an axis of one value, and one with a format of its own
+        assert_eq!(written(3.25, 3.25, 5), ["3.25"]);
+        let two = AxisStyle { format: NumberFormat::Fixed(2), ..Default::default() };
+        assert_eq!(tick_label(0.01125, 0.00025, 0.012, &two), "0.01");
     }
 
     #[test]

@@ -6,10 +6,11 @@
 
 use eframe::egui;
 use egui::{Color32, RichText};
-use egui_plot::{AxisHints, HLine, HPlacement, Legend, Line, LineStyle, PlotBounds, PlotPoints, Points};
+use egui_plot::{log_grid_spacer, AxisHints, GridInput, GridMark, HLine, HPlacement, Legend, Line, LineStyle, PlotBounds, PlotPoints, Points};
 use fluidcraft_case::plotstyle::{colour_hex, Axis, AxisStyle, NumberFormat, PlotStyle, SeriesStyle};
 use fluidcraft_report::model::Plot;
-use fluidcraft_report::plot::{axis_label, drawn, ranges, thin, tick_label};
+use fluidcraft_report::plot::{axis_label, drawn, ranges, thin, tick_label, ticks};
+use std::ops::RangeInclusive;
 
 /// Plot coordinates of a value on an axis: its logarithm on a log axis (None at or below zero).
 fn coord(a: &AxisStyle, v: f64) -> Option<f64> {
@@ -58,6 +59,64 @@ const LEGEND_WIDTH: f32 = 210.0;
 /// How far apart grid lines are, points, from those too close to draw to those drawn in the text's
 /// own colour: lines as far apart as a plot has them stay faint beside its curves.
 pub const GRID: egui::Rangef = egui::Rangef { min: 8.0, max: 2400.0 };
+/// How far apart the numbers on an axis are at least, points: along the horizontal axis, where they
+/// stand beside each other, and along the vertical one. egui writes them faint when they are nearer.
+const BESIDE: f64 = 80.0;
+const STACKED: f64 = 30.0;
+
+/// An empty plot as all of Studio's are: with a faint grid, and numbers on its axes where the
+/// report's plots have them.
+pub fn empty<'a>(id: impl egui::AsIdSalt) -> egui_plot::Plot<'a> {
+    let written = |m: GridMark, shown: &RangeInclusive<f64>| number(m, shown, &AxisStyle::default(), |v| v);
+    egui_plot::Plot::new(id)
+        .grid_spacing(GRID)
+        .x_grid_spacer(|i| round_values(i, BESIDE))
+        .y_grid_spacer(|i| round_values(i, STACKED))
+        .x_axis_formatter(written)
+        .y_axis_formatter(written)
+}
+
+/// The lines across an axis, each with its number, at round values that are `apart` points from
+/// each other or more. (egui has them at whole powers of ten, or a tenth of one: an axis from 0.0091
+/// to 0.0100 then has a single number.)
+fn round_values(i: GridInput, apart: f64) -> Vec<GridMark> {
+    let (lo, hi) = i.bounds;
+    // (the step egui recommends is as long as the least of `GRID`)
+    let length = (hi - lo) / i.base_step_size * f64::from(GRID.min);
+    let at = ticks(lo, hi, (length / apart) as usize);
+    let step_size = at.windows(2).next().map_or(hi - lo, |w| w[1] - w[0]);
+    at.into_iter().map(|value| GridMark { value, step_size }).collect()
+}
+
+/// The number of the line `m` across an axis that shows `shown`. `own` gives the value it stands
+/// for at a place along the axis.
+fn number(m: GridMark, shown: &RangeInclusive<f64>, a: &AxisStyle, own: impl Fn(f64) -> f64) -> String {
+    let [v, next, from, to] = [m.value, m.value + m.step_size, *shown.start(), *shown.end()].map(own);
+    tick_label(v, (next - v).abs(), from.abs().max(to.abs()), a)
+}
+
+/// The range of the second axis, which goes over `second`, widened so that it has round values
+/// at the lines of the first, which goes over `first` with `n` steps or so. `flip`: they go in
+/// opposite directions.
+fn round_beside(first: (f64, f64), second: (f64, f64), n: usize, flip: bool) -> (f64, f64) {
+    let ((c0, c1), (v0, v1)) = (first, second);
+    let Some(step) = ticks(c0, c1, n).windows(2).next().map(|w| w[1] - w[0]) else { return second };
+    let least = (v1 - v0) * step / (c1 - c0);
+    if !(least > 0.0 && least.is_finite()) {
+        return second;
+    }
+    // the second's value at `c` along the first is `slope * c`, and a whole number of its own steps
+    let mag = 10f64.powf(least.log10().floor());
+    for own in [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0].map(|m| m * mag) {
+        let slope = if flip { -own / step } else { own / step };
+        let (lo, hi) = (slope * if flip { c1 } else { c0 }, slope * if flip { c0 } else { c1 });
+        let steps = ((v1 - hi) / own - 1e-6).ceil();
+        if steps <= (v0 - lo) / own + 1e-6 {
+            return (lo + steps * own, hi + steps * own);
+        }
+    }
+    second
+}
 
 /// Draw `plot` (and `before`, the simplified initialisation run's samples, dimmed) in its style,
 /// with `marks` (name, value on the first axis) as dashed lines across it, such as a steady
@@ -109,7 +168,8 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
             let (c0, c1) = (coord(&s1, f.0).unwrap_or(0.0), coord(&s1, f.1).unwrap_or(1.0));
             let (v0, v1) = (coord(&s2, s.0).unwrap_or(0.0), coord(&s2, s.1).unwrap_or(1.0));
             let flip = s2.reverse != s1.reverse;
-            Some((c0, c1, v0, v1, flip))
+            let own = if s1.log || s2.log || s2.locked() { (v0, v1) } else { round_beside((c0, c1), (v0, v1), (f64::from(ui.available_height()) / STACKED) as usize, flip) };
+            Some((c0, c1, own.0, own.1, flip))
         }
         _ => None,
     };
@@ -135,9 +195,14 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
     };
     let label1 = axis_label(plot, Some(if only_second { Axis::Second } else { Axis::First }));
     let (fa1, fs2, fsx) = (a1.clone(), s2.clone(), sx.clone());
-    let mut y_axes = vec![AxisHints::new_y().label(label1.clone()).formatter(move |m, _| tick_label(value(&fa1, m.value), &fa1))];
+    let mut y_axes = vec![AxisHints::new_y().label(label1.clone()).formatter(move |m, shown| number(m, shown, &fa1, |c| value(&fa1, c)))];
     if map2.is_some() {
-        y_axes.push(AxisHints::new_y().label(axis_label(plot, Some(Axis::Second))).placement(HPlacement::Right).formatter(move |m, _| tick_label(value(&fs2, from_first(m.value)), &fs2)));
+        y_axes.push(
+            AxisHints::new_y()
+                .label(axis_label(plot, Some(Axis::Second)))
+                .placement(HPlacement::Right)
+                .formatter(move |m, shown| number(m, shown, &fs2, |c| value(&fs2, from_first(c)))),
+        );
     }
     let palette = |i: usize, own: Option<[u8; 3]>| {
         let colours = if dark { fluidcraft_report::plot::PALETTE_DARK } else { fluidcraft_report::plot::PALETTE };
@@ -188,13 +253,20 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
     // zoom; a double click gives it back
     let y_key = egui::Id::unique(("plot y range", id));
     let y_state: YRange = ui.data(|d| d.get_temp(y_key)).unwrap_or_default();
-    let mut plot_widget = egui_plot::Plot::new(format!("monitor-{id}")).grid_spacing(GRID).cursor_color(ui.visuals().weak_text_color());
+    let mut plot_widget = empty(format!("monitor-{id}")).cursor_color(ui.visuals().weak_text_color());
+    // (the coordinate along a logarithmic axis is a power of ten)
+    if sx.log {
+        plot_widget = plot_widget.x_grid_spacer(log_grid_spacer(10));
+    }
+    if a1.log {
+        plot_widget = plot_widget.y_grid_spacer(log_grid_spacer(10));
+    }
     if !beside && !named_by_its_axis(&label1, &series, !pre.is_empty() || !marks.is_empty()) {
         plot_widget = plot_widget.legend(Legend::default());
     }
     let shown = plot_widget
         .x_axis_label(axis_label(plot, None))
-        .x_axis_formatter(move |m, _| tick_label(value(&fsx, m.value), &fsx))
+        .x_axis_formatter(move |m, shown| number(m, shown, &fsx, |c| value(&fsx, c)))
         .custom_y_axes(y_axes)
         .invert_x(sx.reverse)
         .invert_y(a1.reverse)
@@ -463,6 +535,51 @@ pub fn editing(ctx: &egui::Context) -> bool {
 mod tests {
     use super::*;
     use fluidcraft_report::model::Series;
+
+    /// Every axis has several numbers, at round values with room for them, whatever it goes from and to.
+    #[test]
+    fn an_axis_has_round_numbers_all_along_it() {
+        let at = |bounds: (f64, f64), points: f64, apart: f64| -> Vec<f64> {
+            let marks = round_values(GridInput { bounds, base_step_size: (bounds.1 - bounds.0) / points * f64::from(GRID.min) }, apart);
+            let room = |m: &GridMark| m.step_size * points / (bounds.1 - bounds.0);
+            assert!(marks.iter().all(|m| room(m) > 0.999 * apart), "{marks:?}");
+            marks.iter().map(|m| m.value).collect()
+        };
+        let written = |v: &[f64]| -> Vec<String> { fluidcraft_report::plot::labelled(v.to_vec(), &AxisStyle::default()).into_iter().map(|t| t.1).collect() };
+        // the drag of a wing section at 0 and 5 degrees, in the chart of a study
+        assert_eq!(written(&at((0.009074, 0.010015), 165.0, STACKED)), ["0.0092", "0.0094", "0.0096", "0.0098", "0.01"]);
+        assert_eq!(at((-0.5, 15.5), 1000.0, BESIDE), [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0]);
+        assert_eq!(at((0.0, 2000.0), 480.0, BESIDE), [0.0, 500.0, 1000.0, 1500.0, 2000.0]);
+        assert_eq!(at((-3.0, 1200.0), 200.0, STACKED), [0.0, 250.0, 500.0, 750.0, 1000.0]);
+        // an axis with next to no room, or of one value, breaks nothing
+        for (bounds, points) in [((0.0, 7.0), 10.0), ((0.0, 7.0), 1.0), ((2.0, 2.0), 100.0)] {
+            assert!(round_values(GridInput { bounds, base_step_size: 8.0 * (bounds.1 - bounds.0) / points }, BESIDE).len() < 3);
+        }
+    }
+
+    /// The numbers of a second axis stand at the lines of the first, and are round there too.
+    #[test]
+    fn a_second_axis_has_round_numbers_at_the_lines_of_the_first() {
+        for flip in [false, true] {
+            for (first, second) in [((0.0, 1200.0), (0.0131, 0.0274)), ((-3.2, 7.1), (293.15, 341.7)), ((0.0091, 0.01), (-1.3, 0.2)), ((41.0, 43.0), (1.0e5, 1.02e5))] {
+                let own = round_beside(first, second, 8, flip);
+                let (shown, asked) = (own.1 - own.0, second.1 - second.0);
+                assert!(own.0 <= second.0 + 1e-6 * asked && own.1 >= second.1 - 1e-6 * asked && shown < 1.6 * asked, "{first:?} {second:?}: {own:?}");
+                let at = |c: f64| {
+                    let f = (c - first.0) / (first.1 - first.0);
+                    own.0 + if flip { 1.0 - f } else { f } * shown
+                };
+                let marks: Vec<f64> = ticks(first.0, first.1, 8).into_iter().map(at).collect();
+                let step = (marks[1] - marks[0]).abs();
+                assert!(marks.iter().all(|v| (v / step - (v / step).round()).abs() < 1e-6), "{first:?} {second:?}: {marks:?}");
+                let figure = step / 10f64.powf(step.log10().floor());
+                assert!((2.0 * figure - (2.0 * figure).round()).abs() < 1e-6, "{step}");
+            }
+        }
+        // one value on either axis changes nothing
+        assert_eq!(round_beside((2.0, 2.0), (0.1, 0.3), 8, false), (0.1, 0.3));
+        assert_eq!(round_beside((0.0, 1.0), (0.3, 0.3), 8, false), (0.3, 0.3));
+    }
 
     /// A force plot of a run: `curves` curves that start at about 1000 N and settle near 100 N.
     fn plot(curves: usize) -> Plot {

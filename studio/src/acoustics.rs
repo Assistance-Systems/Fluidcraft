@@ -278,7 +278,7 @@ fn signal_round(x: f64) -> String {
 
 /// A plot of level against frequency, the frequency axis log or not.
 fn level_plot(id: &str, log: bool) -> Plot<'static> {
-    let p = Plot::new(id).grid_spacing(crate::plotview::GRID).height(240.0).legend(Legend::default()).allow_scroll(false).y_axis_label("level [dB]");
+    let p = crate::plotview::empty(id).height(240.0).legend(Legend::default()).allow_scroll(false).y_axis_label("level [dB]");
     if !log {
         return p.x_axis_label("frequency [Hz]");
     }
@@ -346,8 +346,7 @@ fn bands(ui: &mut egui::Ui, sp: &farfield::Spectrum, p_ref: f64, a_weighted: boo
 fn pressure_plot(ui: &mut egui::Ui, sig: &Signal) {
     let idx = signal::thin(&(0..sig.len()).collect::<Vec<_>>(), 4000);
     let series = |v: &[f64]| -> Vec<[f64; 2]> { idx.iter().map(|k| [sig.time(*k), v[*k]]).collect() };
-    Plot::new("far field pressure")
-        .grid_spacing(crate::plotview::GRID)
+    crate::plotview::empty("far field pressure")
         .height(240.0)
         .legend(Legend::default())
         .allow_scroll(false)
