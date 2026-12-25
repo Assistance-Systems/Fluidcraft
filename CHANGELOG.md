@@ -38,6 +38,8 @@ format or the command layer. The Windows package carries the newest version's no
   warned of it in every case. A renamed region or solid takes its volume reports and histograms with it.
 - **The foot of a part stands where the part meets the ground in an automated mesh**, and so does the outline of half a part against a symmetry
   plane. The points there stayed on the steps of the mesh, up to half a cell off, so the walls leaned over the lowest cells.
+- **The wall layers round a building are no longer crushed at the ground** where fine and coarse cells meet on its wall. A point half way up a
+  coarse cell went for the building's lower edge, and stopped a tenth of a cell above the ground.
 - **The same part gets the same wall layers every time.** On a part with very fine triangles the layers of the polyhedral and the tetrahedral
   mesher came out slightly different from one time to the next.
 - **The air along a wall no longer jumps where the wall layers get thinner or thicker.** The centre of a thin cell was worked out in two ways, and

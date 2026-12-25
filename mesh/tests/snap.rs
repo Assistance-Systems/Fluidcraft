@@ -275,3 +275,27 @@ fn the_foot_of_a_wall_stands_on_the_line_where_the_surface_meets_the_ground() {
         assert!(after.abs() < 2e-3 * base, "{what}: the base is {:.3} % off", 100.0 * after / base);
     }
 }
+
+#[test]
+fn no_wall_point_off_the_ground_goes_onto_the_edge_a_box_has_there() {
+    // The cells are half as large behind the middle of the box. Where its walls lie about half way between
+    // the lines of the coarse cells, the wall has a step there, and the point half way up the first coarse
+    // cell of the step is within reach of the box's lower edge. Until 2026-12-25 it went for that edge,
+    // was stopped a tenth of a cell above the ground, and the prism layers there were a hundredth as wide
+    // as their neighbours.
+    let (h, fine) = (0.125, 0.0625);
+    for i in 0..16 {
+        let s = h * i as f64 / 16.0;
+        let (lo, hi) = ([-0.53, -0.75 + s, 0.0], [0.61, 0.5 + s, 0.75]);
+        let tris = cuboid(lo, hi);
+        let mut spec = OctreeSpec::new([-2.0, -2.0, 0.0], [2.0; 3], 0.5);
+        spec.surfaces.push(Surface { name: "box".into(), triangles: tris.clone(), size: Some(h), remove_inside: true });
+        spec.boxes.push(RefinementBox { min: [0.05, -1.0, 0.0], max: [1.5, 1.0, 1.0], size: fine });
+        let mut m = generate(&spec).unwrap().mesh;
+        let rep = fluidcraft_mesh::snap::snap_relaxed(&mut m, &[("box", &tris)], 3, 20, &fluidcraft_mesh::progress::Progress::NONE).unwrap();
+        let lowest = m.patch("box").unwrap().faces().flat_map(|f| m.face(f).to_vec()).map(|p| m.points()[p][2]).filter(|z| *z > 0.0).fold(f64::INFINITY, f64::min);
+        println!("{s:.4}: {rep:?}, the lowest point off the ground is {:.2} fine cells above it", lowest / fine);
+        assert!(lowest > 0.7 * fine, "{s}: a wall point {lowest} m above the ground, with cells of {fine} m");
+        assert_eq!(rep.held_back, 0, "{s}: {rep:?}");
+    }
+}

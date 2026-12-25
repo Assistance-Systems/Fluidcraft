@@ -248,6 +248,13 @@ impl Held {
         held
     }
 
+    /// Is the place `x` on one of the planes, within `tol`? An edge the surface has there, such as the lower
+    /// edge of a box that stands on the ground, is for the feet of its walls ([`put_feet`]). Half way up a
+    /// coarse cell a wall point is within reach of it too, and would flatten the cell under it.
+    fn has(&self, x: V3, tol: f64) -> bool {
+        self.planes.iter().any(|&(n, d)| (dot(n, x) - d).abs() <= tol)
+    }
+
     fn free(&self, p: usize) -> bool {
         self.by[p] == 0
     }
@@ -606,6 +613,8 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
 /// first), unless a neighbour of it is on the same place already; the point nearest to each corner
 /// goes onto the corner. A wall face is never left with three points on one line, or two diagonal
 /// ones (the line would run across the face): the farthest of its points then stay off the edge.
+/// An edge or a corner in the plane of another boundary, where a box stands on the ground, gets none
+/// of them: it is for the feet of the walls ([`put_feet`]).
 /// Returns the points on an edge, and whether each is at a corner.
 #[allow(clippy::too_many_arguments)]
 fn lock_features(
@@ -616,6 +625,7 @@ fn lock_features(
     patch_of: &[usize],
     reach: &[f64],
     wall: &Wall,
+    held: &Held,
     target: &mut [Option<V3>],
 ) -> HashMap<usize, bool> {
     let np = target.len();
@@ -629,7 +639,8 @@ fn lock_features(
         }
         let h = 0.5 * reach[p];
         let turns = wall.turns(p);
-        if let Some(c) = nears[idx].features.nearest(t, if turns { CORNER_LOCK_DISTANCE } else { LOCK_DISTANCE } * h, MIN_CHAIN * h) {
+        let within = if turns { CORNER_LOCK_DISTANCE } else { LOCK_DISTANCE } * h;
+        if let Some(c) = nears[idx].features.nearest_where(t, within, MIN_CHAIN * h, |c| !held.has(c, ON_PLANE * h)) {
             near_edge.push((!turns, norm(sub(c, t)), p, c));
         }
     }
@@ -650,7 +661,7 @@ fn lock_features(
         let pts: Vec<usize> = (0..np).filter(|&p| patch_of[p] == idx && target[p].is_some()).collect();
         let widest = pts.iter().map(|&p| 0.5 * reach[p]).fold(0.0f64, f64::max);
         let bvh = Bvh::new(pts.iter().map(|&p| Aabb::of_points([target[p].unwrap()].iter())).collect());
-        for &(c, chain) in &near.features.corners {
+        for &(c, chain) in near.features.corners.iter().filter(|(c, _)| !held.has(*c, ON_PLANE * widest)) {
             let r = CORNER_DISTANCE * widest;
             let q = Aabb { lo: [c[0] - r, c[1] - r, c[2] - r], hi: [c[0] + r, c[1] + r, c[2] + r] };
             let mut best: Option<(f64, usize)> = None;
@@ -872,7 +883,7 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         nears.push(near);
     }
     // sharp edges of the surfaces: the wall points nearest to them go onto them
-    let mut on_edges = lock_features(mesh, &patches, &names, &nears, &patch_of, &reach, &the_wall, &mut target);
+    let mut on_edges = lock_features(mesh, &patches, &names, &nears, &patch_of, &reach, &the_wall, &held, &mut target);
     let feet = put_feet(mesh, &the_wall, &held, &nears, &patch_of, &reach, &mut on_edges, &mut target);
     let parted = part_places(mesh, &the_wall, &held, &nears, &patch_of, &reach, &on_edges, &mut target);
     if std::env::var("FC_DBG_SNAP").is_ok() {

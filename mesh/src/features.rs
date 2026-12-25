@@ -158,6 +158,11 @@ impl FeatureLines {
     /// The point nearest to `p` of the lines that belong to a chain at least `min_chain` long, if
     /// one is within `r` of it: a short chain is a detail of the surface, not an edge to follow.
     pub fn nearest(&self, p: V3, r: f64, min_chain: f64) -> Option<V3> {
+        self.nearest_where(p, r, min_chain, |_| true)
+    }
+
+    /// The same among the places that are `wanted`.
+    pub fn nearest_where(&self, p: V3, r: f64, min_chain: f64, wanted: impl Fn(V3) -> bool) -> Option<V3> {
         let q = Aabb { lo: [p[0] - r, p[1] - r, p[2] - r], hi: [p[0] + r, p[1] + r, p[2] + r] };
         let mut best: Option<(f64, V3)> = None;
         self.bvh.query_box(&q, |i| {
@@ -166,7 +171,7 @@ impl FeatureLines {
             }
             let c = closest_on_segment(p, self.segs[i][0], self.segs[i][1]);
             let d = norm(sub(c, p));
-            if d <= r && best.is_none_or(|(bd, _)| d < bd) {
+            if d <= r && best.is_none_or(|(bd, _)| d < bd) && wanted(c) {
                 best = Some((d, c));
             }
         });
