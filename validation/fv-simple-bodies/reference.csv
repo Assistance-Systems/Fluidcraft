@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+disc,drag_coefficient,1.17,,,"S. F. Hoerner, Fluid-Dynamic Drag (1965), chapter 3, the figure with the drag of simple shapes; read in the notes of MIT course 16.01, Fluids, lecture 10 (ocw.mit.edu)"
+cone-60-degrees-point-first,drag_coefficient,0.50,,,"The same figure"
+half-ball-round-side-first,drag_coefficient,0.42,,,"The same figure"
+half-ball-flat-side-first,drag_coefficient,1.17,,,"The same figure"
+cube-on-the-floor,drag_coefficient,1.05,,,"The same figure"
+cube-on-edge-on-the-floor,drag_coefficient,0.80,,,"The same figure"

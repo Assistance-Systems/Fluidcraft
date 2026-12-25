@@ -1,0 +1,2 @@
+# Runs as `cargo test --release -p fluidcraft-api --test bodies_in_the_wind -- --ignored <filter>`; the test asserts its own
+# tolerances (api/tests/bodies_in_the_wind.rs). No [[check]] tables: the harness reads the test's exit status.

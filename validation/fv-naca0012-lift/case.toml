@@ -1,0 +1,42 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-naca0012-lift"
+title = "Lift curve and drag of the section NACA 0012 (Ladson 1988)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-04"
+tests = "A wing section in 2D as tutorial 2 makes it: the program's own mesh with its first cells at y+ 1, k-omega SST, steady; lift and drag from 0 degrees to near the stall at a Reynolds number of 6 million"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "set-up"
+tier = "quick"
+package = "fluidcraft-api"
+test = "airfoil_2d"
+filter = "an_airfoil_comes_in_as_a_2d_case_with_chord_times_thickness_as_its_area"
+
+[[harness.run]]
+grid = "4-degrees"
+tier = "standard"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_section_at_four_degrees"
+ignored = true
+
+[[harness.run]]
+grid = "curve"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_lift_curve_of_the_section"
+ignored = true
+
+[setup]
+geometry = "the section NACA 0012 with a chord of 1 m and its blunt trailing edge, one cell thick"
+wind = "Reynolds number 6 million; the angle of attack turns the wind"
+domain = "a circle with a radius of 100 chords"
+models = "k-omega SST, steady (SIMPLEC, second order), fully turbulent"
+mesh = "the program's own mesh for a section: 240 points around it, 73 746 cells, the first cells at y+ 1"
+measured = "lift and drag coefficients with the transition fixed near the nose"

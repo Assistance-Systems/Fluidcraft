@@ -1,0 +1,85 @@
+# Drag and lift of the Ahmed body, 25° and 35° slants (`fv-ahmed-body`)
+
+<!-- Validation write-up in the style of a published validation manual. Keep every section. -->
+
+## Purpose
+Checks the way most users start: a car in the [wind tunnel template](../../docs/tutorials/01-car-drag-per-part.md), with
+the automated mesh at the sizes it picks by itself. The Ahmed body is a simple car whose drag and lift have been measured in
+several wind tunnels. What its flow does hangs on the slant at the back: at 25° it stays on the slant between two strong
+vortices, which gives lift, and at 35° it leaves the slant and the lift is gone. A solver has to get both right.
+
+## Reference
+* W. Meile, G. Brenn, A. Reppenhagen, B. Lechner, A. Fuchs (2011), Experiments and numerical simulations on the aerodynamics
+  of the Ahmed body. *CFD Letters* 3 (1), 32–39,
+  [paper](https://www.akademiabaru.com/doc/CFDLV3_N1_P32_39.pdf). The coefficients are printed in Figure 4. 40 m/s, a
+  Reynolds number of 2.78 million on the length, an open test section over a ground plate. They measured the load on the
+  legs by itself and took it off.
+* The shape: S. R. Ahmed, G. Ramm, G. Faltin (1984), Some salient features of the time-averaged ground vehicle wake.
+  SAE Technical Paper 840300.
+
+Kind: experiment. For the spread between wind tunnels: Ahmed et al. measured drag coefficients of 0.285 at 25° and 0.260 at
+35° at 60 m/s, 5 and 7 % under those of Meile et al.
+
+## Set-up
+* The body is 1.044 m long, 0.389 m wide and 0.288 m high, with front edges rounded with 0.1 m and a slant 0.222 m long. It
+  stands on four legs 30 mm thick, 50 mm over the ground. `api/tests/bodies/mod.rs` makes it as an STL file with a named
+  surface for the nose, the sides, the roof, the floor, the slant, the base and the legs.
+* The wind tunnel template with that file, 40 m/s and *Stands on the ground*, and the turbulence model set to k-ω SST. All
+  else is as the template makes it: air, 1 % turbulence, 2 lengths of the body before it, 6 behind it and 2 beside and over
+  it, and a ground without friction.
+* Standard mesh: the automated mesh untouched. It asks for cells of 16 mm on the body, and rounding to whole cells makes
+  them 16 mm along the wind and 8 mm across it. 10 wall layers, wall functions (median y⁺ 16).
+* Finer meshes: *Base size* halved to 0.13 m, for cells of 8 mm every way, and *Base size* 0.20 m, which rounds to 6 mm
+  every way.
+* Steady, second order. The coefficients are the mean over the last quarter of the iterations, on the frontal area without
+  the legs, 0.112 m².
+
+## Results
+FluidCraft 0.13.0, 2000 iterations on the graphics card of a Windows computer. The differences are from Meile et al.
+
+| Slant | Cells on the body | Cells | Drag coefficient | Lift coefficient |
+|---|---|---|---|---|
+| 25° | 16 × 8 × 8 mm (Standard) | 228 694 | 0.295 (−1.4 %) | 0.292 (−15 %) |
+| 25° | 8 mm | 223 561 | 0.299 (−0.1 %) | 0.334 (−3.1 %) |
+| 25° | 6 mm | 619 590 | 0.288 (−3.9 %) | 0.346 (+0.4 %) |
+| 25° | measured | | 0.299 | 0.345 |
+| 35° | 16 × 8 × 8 mm (Standard) | 227 852 | 0.284 (+1.9 %) | 0.025 (+0.021) |
+| 35° | 8 mm | 221 783 | 0.290 (+3.9 %) | 0.002 (−0.002) |
+| 35° | 6 mm | 613 622 | 0.287 (+2.9 %) | **0.324 (+0.320)** |
+| 35° | measured | | 0.279 | 0.004 |
+
+![Drag and lift, computed and measured](../../results/bodies-in-the-wind/ahmed.png)
+
+On the mesh the program picks by itself both slants have the right flow: lift at 25° and none at 35°. The drag is within 2 %
+and the lift at 25° is 15 % low. Cells half as large bring that lift within 3 %.
+
+On the finest of the three meshes the flow stays on the slant at 35°, and the lift is 0.32 where hardly any was measured. The
+drag does not show it, since it is still within 3 %. Look at the lift too, or at the flow over the slant.
+
+At 35° every run starts with the flow on the slant. On the two coarser meshes it leaves between iterations 200 and 430, and
+the lift falls from 0.5 to its final value. A run that ends while the lift still falls has the wrong flow, so the tests wait
+until both the drag and the lift have come to rest.
+
+What each part has of the drag, on cells of 8 mm:
+
+| Slant | Nose | Sides | Roof | Floor | Slant | Base | Legs (not in the sum) |
+|---|---|---|---|---|---|---|---|
+| 25° | 0.031 | 0.019 | 0.010 | 0.012 | 0.144 | 0.082 | 0.046 |
+| 35° | 0.033 | 0.018 | 0.010 | 0.013 | 0.117 | 0.100 | 0.046 |
+
+## Tolerances
+The tests in `api/tests/bodies_in_the_wind.rs` compare the mean over the last quarter of the iterations with Meile et al. On the
+Standard mesh the drag may be 0.03 off, the lift 0.07 at 25° and 0.05 at 35°. On cells of 8 mm the drag may be 0.02 off and
+the lift 0.04.
+
+## Known limitations
+* The 35° slant on cells of 6 mm, above. Why the flow stays on the slant there is not known yet.
+* The ground has no friction, as the template makes it. In the wind tunnel it was a plate that stood still.
+* One wind speed and one turbulence model. No profile of the wake has been compared.
+
+## How to run
+`cargo xtask validate fv-ahmed-body` checks the shapes. `--tier standard` runs both slants on the Standard mesh, and
+`--tier full` both on cells of 8 mm.
+
+## Sources (clean-room)
+The papers above.

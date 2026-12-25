@@ -3,7 +3,7 @@
 # Validation
 
 Start with the [case catalogue](validation/README.md) to find a particular solver or flow.
-The [summary table](#summary) gives the main results. The five examples below show how to
+The [summary table](#summary) gives the main results. The six examples below show how to
 read them. A percentage is the signed difference from the named reference, divided by that
 reference. A negative value means FluidCraft predicted less.
 
@@ -70,6 +70,22 @@ In the current coupling, drag alone has to lift the beads. The pressure gradient
 carry part of that load. The case remains unvalidated because the onset of fluidisation
 matters when choosing a flow rate.
 [Fluidised bed force balance and onset](validation/dem-fluidised-bed/README.md)
+
+### The car that kept its lift
+
+The Ahmed body is a wind tunnel model shaped like a simple car. With its rear slant at 25° the
+air follows the slant down and lifts the tail. At 35° it lets go at the edge of the roof, and
+[Meile and others](https://www.akademiabaru.com/doc/CFDLV3_N1_P32_39.pdf) measured almost no
+lift: a coefficient of 0.004, against 0.345 at 25°.
+
+We put both in the wind tunnel template and left the mesh as the program made it. The drag
+coefficients were 0.295 and 0.284, 1.4% below and 1.9% above the measured ones. The lift
+coefficients were 0.292 and 0.025. With cells half as large they were 0.334 and 0.002.
+
+Then we made the cells smaller still. At 25° the lift came within 0.4%. At 35° the air stayed
+on the slant and gave a lift of 0.324, while the drag was only 2.9% high. The drag alone would
+have let the wrong flow pass.
+[Meshes, parts of the drag and how long to run](validation/fv-ahmed-body/README.md)
 
 ## Reading the results
 
