@@ -234,6 +234,7 @@ fn unfolded(m: &FvMesh, empty: &[bool], k: &crate::CrushedCell) -> Option<Unfold
 
 /// The cells [`least_squares`] makes another way ([`unfolded`]), for a field that is empty on the patches
 /// `empty`: each with the vector `v` of every one of its faces, in their order. For the graphics card.
+#[cfg(feature = "gpu")]
 pub(crate) fn unfolded_cells(m: &FvMesh, empty: &[bool]) -> Vec<(usize, Vec<V3>)> {
     let of_faces = |k: Unfolded| {
         let v = |f: &usize| k.faces.iter().find(|(g, ..)| g == f).map_or([0.0; 3], |&(.., v)| v);

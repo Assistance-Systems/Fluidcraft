@@ -239,6 +239,13 @@ impl Crushed {
                 let along = |f: usize| dot(out(f), out(above)) / (dot(sf[f], sf[f]) * dot(sf[above], sf[above])).sqrt();
                 let others = m.mesh.cell_faces(cell).iter().copied().filter(|&f| f != above);
                 let Some(below) = others.min_by(|&a, &b| along(a).total_cmp(&along(b))).filter(|&f| along(f) < -0.5) else { break };
+                // a layer is widest across the stack: a cell with a larger side is thin another way, and in the stack
+                // that goes that way
+                let size = |f: usize| dot(sf[f], sf[f]);
+                let sides = m.mesh.cell_faces(cell).iter().filter(|&&f| f != above && f != below);
+                if sides.map(|&f| size(f)).fold(0.0, f64::max) > size(above).max(size(below)) {
+                    break;
+                }
                 stack.push((cell, above, below));
                 if below >= ni {
                     found.extend(stack.iter().map(|&(cell, above, below_it)| (cell, CrushedCell { cell, under: below - ni, above, below: below_it })));

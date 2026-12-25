@@ -17,7 +17,8 @@ use fluidcraft_fv::scalar::{ScalarBc, ScalarSpec};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
 use fluidcraft_fv::solve::Controls;
 use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
-use fluidcraft_fv::{grad, ops, Bc, ScalarField};
+use fluidcraft_fv::{grad, ops, Bc, FvMesh, ScalarField};
+use fluidcraft_mesh::block::BlockMesh;
 
 /// The flow after 200 iterations: the force on the floor, with the largest residual of the last one.
 fn settled(stack: Stack) -> ([f64; 3], f64) {
@@ -109,6 +110,22 @@ fn the_cells_of_a_crushed_stack_are_found() {
     let room = shape(0.02).mesh().mesh.points().to_vec();
     m.set_points(room);
     assert!(m.crushed().cells.is_empty() && m.crushed().sides.is_empty());
+}
+
+/// A cell on the wall that is thin along it is in the stack that goes that way, on the side of a small step in
+/// the wall, and no layer on the wall under it. Taken for one, the faces between the layers of its own stack counted as
+/// the sides of a layer, and a wing with fine cells round its nose was lost with 570 m/s through them.
+#[test]
+fn a_cell_that_is_thin_along_the_wall_is_no_layer_on_it() {
+    // a column 0.1 mm wide between two of 1 m, over a lowest row 10 mm high under cells of 2 m
+    let mut m = FvMesh::new(BlockMesh::new_2d(3, 2, [0.0, 0.0], [3.0, 2.0], 0.1).build().unwrap());
+    let points = m.mesh.points().iter().map(|&[x, y, z]| {
+        let x = [0.0, 1.0, 1.0001, 2.0][x.round() as usize];
+        [x, if y == 1.0 { 0.01 } else { y }, z]
+    });
+    let points = points.collect();
+    m.set_points(points);
+    assert_eq!(m.crushed().cells.iter().map(|k| k.cell).collect::<Vec<_>>(), [0, 2]);
 }
 
 /// What a field does across the layers says nothing about its slope along the wall, where the wall folds
