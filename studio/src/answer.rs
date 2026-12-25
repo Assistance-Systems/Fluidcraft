@@ -439,7 +439,7 @@ mod tests {
         // without an answer there is nothing to set beside another
         assert_eq!(lines(&Stand::Done, Said { answer: None, ..said }).len(), 1);
         // how far a finer mesh may move it stands with how far it has settled
-        let mesh = MeshStudy { grids: vec![], estimates: vec![], in_words: "A finer mesh may still move it by about 4 %.".into() };
+        let mesh = MeshStudy { grids: vec![], estimates: vec![], finest: None, in_words: "A finer mesh may still move it by about 4 %.".into() };
         let v = lines(&Stand::Done, Said { mesh: Some(&mesh), ..said });
         assert_eq!(v.iter().map(|l| l.0).collect::<Vec<_>>(), [Tone::Numbers, Tone::Good, Tone::Mesh, Tone::Changed]);
         let mut since = Since { run: 9, changed, now: None };

@@ -50,6 +50,41 @@ fn run(s: &mut Session) -> Value {
     st
 }
 
+/// Runs that differ only in their cells say how far the mesh decides the answer, in whatever order they
+/// were made: the one with the finest cells may be an earlier one.
+#[test]
+fn a_finer_run_made_before_says_how_far_the_mesh_decides_the_answer() {
+    let dir = tmp("cells");
+    let stl = dir.join("ball.stl");
+    ball(&stl, 0.5);
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    let cells_of = |s: &mut Session, m: f64| ok(s, "value.set", json!({"node": "meshes/Auto", "field": "base_size", "value": m}));
+    cells_of(&mut s, 0.5);
+    let first = run(&mut s);
+    assert_eq!(first["mesh_study"], Value::Null, "alone a run says nothing of its mesh");
+    let answer = |st: &Value| st["answer"]["values"][0]["value"].as_str().unwrap().to_string();
+
+    let runs = |m: &Value| m["grids"].as_array().unwrap().iter().map(|g| g["run"].as_u64().unwrap()).collect::<Vec<_>>();
+    cells_of(&mut s, 2.0);
+    let st = run(&mut s);
+    let m = &st["mesh_study"];
+    assert_eq!((runs(m), &m["finest"]), (vec![2, 1], &json!({"run": 1, "gave": answer(&first)})), "{m}");
+    assert!(m["in_words"].as_str().unwrap().ends_with(&format!(" Run 1, with finer cells, gave {}.", answer(&first))), "{m}");
+
+    cells_of(&mut s, 1.0);
+    let st = run(&mut s);
+    assert_eq!((runs(&st["mesh_study"]), &st["mesh_study"]["finest"]["run"]), (vec![2, 3, 1], &json!(1)), "{st}");
+    // the numbers are of the run's own answer
+    let e = ok(&mut s, "uncertainty.estimate", json!({}));
+    assert_eq!(e, st["mesh_study"]);
+    let goal = e["estimates"][0]["goal"].as_str().unwrap();
+    let own = ok(&mut s, "report.get", json!({"run": 3}))["reports"][goal]["latest"].as_f64().unwrap();
+    let value = e["estimates"][0]["value"].as_f64().unwrap();
+    assert!((value - own).abs() < 1e-9 * own.abs(), "{e} {own}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The runs `results.list` gives, by number: "3" for one of the case, "(3)" for another case's.
 fn listed(s: &mut Session) -> Vec<String> {
     let l = ok(s, "results.list", json!({}));

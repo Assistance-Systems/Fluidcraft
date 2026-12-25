@@ -142,7 +142,8 @@ just that set-up.
 cells, so what the answer moved by between them says how far a finer mesh may still move it. The box
 says that after the second fidelity ("A finer mesh may still move it by about 4 %"), and more surely
 after the third. With three of them the case can reach *Verified* on the
-[validity ladder](#best-practice-and-the-validity-ladder).
+[validity ladder](#best-practice-and-the-validity-ladder). The order does not matter: when an earlier
+run had finer cells, the box says what that one gave.
 
 **Run after a run.** After a run you stopped, **Run** goes on where it stopped. After one that ended by
 itself Studio asks what you want: the same case at the next fidelity, more iterations, or to start

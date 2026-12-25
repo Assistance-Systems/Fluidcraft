@@ -1081,7 +1081,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "uncertainty.estimate",
                 true,
-                "How far a finer mesh may still move the latest answer (its numerical uncertainty), from the runs of the case that differ only in how fine their cells are: a Draft, a Standard and a Final of one set-up need nothing more, and two of them give a first idea (in_words says it plainly). For each main report the value on the finest mesh ± u, the extrapolated value, the observed order and how the estimate was made (GCI with Eça–Hoekstra safety factors). A finished parameter study that varies only `cells` over three or more grids goes first. run.status and report.html include it too.",
+                "How far a finer mesh may still move the latest answer (its numerical uncertainty), from the runs of the case that differ only in how fine their cells are: a Draft, a Standard and a Final of one set-up need nothing more, in whatever order they were made, and two of them give a first idea (in_words says it plainly). For each main report the value ± u, the extrapolated value, the observed order and how the estimate was made (GCI with Eça–Hoekstra safety factors); finest is what a run on finer cells than the latest gave, where there is one. A finished parameter study that varies only `cells` over three or more grids goes first. run.status and report.html include it too.",
                 uncertainty_estimate,
             ),
             cmd(

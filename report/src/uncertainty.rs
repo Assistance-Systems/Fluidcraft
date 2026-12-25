@@ -81,6 +81,14 @@ impl Estimate {
         let u_rel = self.u.map(|u| u / size.abs().max(1e-300));
         Estimate { u_rel, light: light(u_rel), ..self }
     }
+
+    /// The estimate for a run on coarser cells, which gave `value`: the finest cells have moved it that
+    /// far already, and finer ones may move it on by as much as they may move the finest one's.
+    pub fn of_a_coarser(self, value: f64) -> Estimate {
+        let moved = (value - self.value).abs();
+        let rule = format!("{}, and |f − f₁| for a run on coarser cells than the finest", self.rule);
+        Estimate { value, u_grid: self.u_grid.map(|u| u + moved), u: self.u.map(|u| u + moved), rule, ..self }.relative_to(value)
+    }
 }
 
 /// Observed order p for three grids h1 < h2 < h3 (finest first) with solutions f1, f2, f3,

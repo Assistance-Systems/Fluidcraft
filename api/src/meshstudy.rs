@@ -3,11 +3,12 @@
 //!
 //! A Draft, a Standard and a Final of one set-up differ in nothing but how fine the cells are, and
 //! that is a grid study: the numerical uncertainty of the answer follows from how far it moved from
-//! one to the next ([`fluidcraft_report::uncertainty`]). Two of them give a first idea. So nobody
-//! has to set a study up to learn how far to trust a number; running at the next fidelity is enough.
+//! one to the next ([`fluidcraft_report::uncertainty`]). Two of them give a first idea, in whatever
+//! order they were made. So nobody has to set a study up to learn how far to trust a number; running
+//! at another fidelity is enough.
 
 use crate::changes::{between, Bears};
-use crate::report_table::{number, Row, Trend};
+use crate::report_table::{at_a_glance, number, Row, Trend};
 use crate::runs::{self, CaseRun};
 use crate::session::Session;
 use fluidcraft::case::{values_in, Case};
@@ -35,35 +36,47 @@ pub struct Grid {
     pub cells: f64,
 }
 
+/// The run with the finest cells of a mesh study, where that is not the one it is asked of.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Finest {
+    pub run: u32,
+    /// What its main report gave: "331.5 Pa".
+    pub gave: String,
+}
+
 /// What the runs of a case that differ only in how fine their cells are say of its answer.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MeshStudy {
-    /// Two or three, the coarsest first and the run whose answer it is last.
+    /// Two or three, the coarsest first.
     pub grids: Vec<Grid>,
     /// For each report of the answer, how far a finer mesh may still move it; the main one first.
     pub estimates: Vec<Estimate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finest: Option<Finest>,
     /// [`MeshStudy::words`].
     pub in_words: String,
 }
 
 impl MeshStudy {
-    /// The study of the run `finest` with the coarser ones of `others` that solve the same; none
-    /// when there is none of them, or no value to compare.
-    fn of(finest: &CaseRun, others: &[Arc<CaseRun>]) -> Option<MeshStudy> {
-        let answer = finest.answer()?;
-        let mut grids = vec![finest];
-        for r in others {
+    /// The study of `run` with those of `others`, the finest first, that solve the same on clearly
+    /// more cells or fewer; none when there is none of them, or no value to compare.
+    fn of(run: &CaseRun, others: &[Arc<CaseRun>]) -> Option<MeshStudy> {
+        let answer = run.answer()?;
+        let coarser = |a: &CaseRun, b: &CaseRun| a.cells().zip(b.cells()).is_some_and(|(x, y)| x <= COARSER * y);
+        let others = || others.iter().map(Arc::as_ref);
+        let mut grids: Vec<&CaseRun> = vec![];
+        for r in others().filter(|r| coarser(run, r)).chain([run]).chain(others().filter(|r| coarser(r, run))) {
             // the newest of those as fine as each other
-            let coarser = |a: &CaseRun, b: &CaseRun| a.cells().zip(b.cells()).is_some_and(|(x, y)| x <= COARSER * y);
-            if grids.len() < 3 && grids.last().is_some_and(|g| coarser(r, g)) {
+            if grids.len() < 3 && grids.last().is_none_or(|g| coarser(r, g)) {
                 grids.push(r);
             }
         }
         if grids.len() < 2 {
             return None;
         }
+        let finest = Some(grids[0]).filter(|r| r.folder != run.folder);
         // cells of a 2D mesh lie side by side in two directions
-        let directions = if finest.case.two_d().is_some() { 2.0 } else { 3.0 };
+        let directions = if run.case.two_d().is_some() { 2.0 } else { 3.0 };
         let size = |r: &CaseRun| r.cells().map_or(f64::NAN, |n| (1.0 / n).powf(1.0 / directions));
         let mut estimates = vec![];
         for f in &answer.values {
@@ -73,10 +86,17 @@ impl MeshStudy {
             let Some(of) = of else { continue };
             let Some(points) = of.iter().map(|(h, r)| Some((*h, runs::value(r)?))).collect::<Option<Vec<_>>>() else { continue };
             let unit = of[0].1.unit.clone();
-            estimates.push(judged(&finest.case, estimate(&f.report, &unit, &points, None, ORDER)));
+            let mut e = estimate(&f.report, &unit, &points, None, ORDER);
+            if finest.is_some() {
+                let Some(own) = row(run).and_then(|r| runs::value(&r)) else { continue };
+                e = e.of_a_coarser(own);
+            }
+            estimates.push(judged(&run.case, e));
         }
+        let main = estimates.first().map(|e| e.goal.clone());
+        let finest = finest.and_then(|r| Some(Finest { run: r.run, gave: at_a_glance(r.rows.iter().find(|x| Some(&x.name) == main.as_ref())?)? }));
         let grids: Vec<Grid> = grids.iter().rev().map(|r| Grid { run: r.run, fidelity: level_of(&r.case).map(Level::label), cells: r.cells().unwrap_or_default() }).collect();
-        let mut m = MeshStudy { grids, estimates, in_words: String::new() };
+        let mut m = MeshStudy { grids, estimates, finest, in_words: String::new() };
         m.in_words = m.words()?;
         Some(m)
     }
@@ -114,12 +134,14 @@ impl MeshStudy {
     fn words(&self) -> Option<String> {
         let e = self.main()?;
         let from = self.grids_in_words();
-        Some(match move_of(e) {
+        let finest = self.finest.as_ref().map(|f| format!(" Run {}, with finer cells, gave {}.", f.run, f.gave)).unwrap_or_default();
+        let by = match move_of(e) {
             Some(by) if self.grids.len() < 3 => format!("A finer mesh may still move it by about {by}: a first idea, from {from}."),
             Some(by) if e.u == Some(0.0) => format!("A finer mesh moves it by {by}, from {from}."),
             Some(by) => format!("A finer mesh may still move it by about {by}, from {from}."),
             None => format!("{from} do not come closer to each other yet, so how far the mesh decides it cannot be told."),
-        })
+        };
+        Some(by + &finest)
     }
 }
 
@@ -160,9 +182,9 @@ pub fn move_of(e: &Estimate) -> Option<String> {
     })
 }
 
-/// Whether `other` solves what `r` does, on coarser cells: only how fine they are differs, and with it
-/// how long the run was.
-fn same_but_coarser(r: &CaseRun, other: &CaseRun, names: &[&str]) -> bool {
+/// Whether `other` solves what `r` does on other cells: only how fine they are differs, and with it how
+/// long the run was.
+fn same_but_the_cells(r: &CaseRun, other: &CaseRun, names: &[&str]) -> bool {
     let shape = runs::shape_of(other.manifest.shape.as_deref(), r.manifest.shape.as_deref());
     between(&other.case, &r.case, shape, names).iter().all(|c| matches!(c.bears, Bears::Cells | Bears::Length))
 }
@@ -174,15 +196,15 @@ pub fn of_run(s: &Session, run: &CaseRun) -> Option<MeshStudy> {
     let names: Vec<String> = run.answer()?.values.into_iter().map(|f| f.report).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     // what a run says when it starts rules most of them out, without reading its values
-    let could =
-        |m: &RunManifest| runs::cells_said(&m.summary).is_some_and(|n| n <= COARSER * cells) && m.shape.as_ref().zip(run.manifest.shape.as_ref()).is_none_or(|(a, b)| a == b);
+    let other_cells = |n: f64| n <= COARSER * cells || cells <= COARSER * n;
+    let could = |m: &RunManifest| runs::cells_said(&m.summary).is_some_and(other_cells) && m.shape.as_ref().zip(run.manifest.shape.as_ref()).is_none_or(|(a, b)| a == b);
     let mut others: Vec<Arc<CaseRun>> = vec![];
     for (n, dir) in s.runs_of_case().iter().rev().filter(|r| r.1 != run.folder) {
         if !results::read_manifest(dir).is_ok_and(|m| could(&m)) {
             continue;
         }
         let Ok(r) = runs::stored(s, *n, dir) else { continue };
-        if r.counts() && same_but_coarser(run, &r, &names) {
+        if r.counts() && same_but_the_cells(run, &r, &names) {
             others.push(r);
         }
     }
@@ -275,6 +297,29 @@ mod tests {
         assert!(!m.verifies() && move_of(m.main().unwrap()).is_none());
     }
 
+    /// Whoever starts with Final and then runs at Draft and Standard has the same three runs as one who
+    /// went the other way: the box is told of the last run, and what the finest one gave.
+    #[test]
+    fn a_finer_run_made_before_counts_too() {
+        let (last, draft, standard) = (run(1, "final", 2_300_000, 0.345), run(2, "draft", 40_000, 0.420), run(3, "standard", 300_000, 0.360));
+        let m = MeshStudy::of(&draft, std::slice::from_ref(&last)).unwrap();
+        assert_eq!(m.grids.iter().map(|g| (g.run, g.fidelity)).collect::<Vec<_>>(), [(2, Some("Draft")), (1, Some("Final"))]);
+        // the finer cells have moved it by 0.075, and may move that one's by three times as much over r² - 1
+        let r = (2_300_000f64 / 40_000.0).cbrt();
+        let e = m.main().unwrap();
+        assert!(e.value == 0.420 && (e.u.unwrap() - 0.075 * (1.0 + 3.0 / (r * r - 1.0))).abs() < 1e-9, "{e:?}");
+        assert_eq!(m.in_words, "A finer mesh may still move it by about 22 %: a first idea, from Draft and Final. Run 1, with finer cells, gave 0.3450.");
+        assert!(!m.verifies());
+
+        let m = MeshStudy::of(&standard, &[last.clone(), draft.clone()]).unwrap();
+        let best = MeshStudy::of(&last, &[standard, draft]).unwrap();
+        let (own, finest) = (m.main().unwrap(), best.main().unwrap());
+        assert!(own.value == 0.360 && (own.u.unwrap() - 0.015 - finest.u.unwrap()).abs() < 1e-9, "{own:?} {finest:?}");
+        assert_eq!(m.in_words, "A finer mesh may still move it by about 5.9 %, from Draft, Standard and Final. Run 1, with finer cells, gave 0.3450.");
+        assert!(m.verifies() && best.verifies() && best.finest.is_none());
+        assert!(m.for_a_report()[0].rule.ends_with(", and |f − f₁| for a run on coarser cells than the finest. From runs 2 (Draft), 3 (Standard) and 1 (Final)"));
+    }
+
     #[test]
     fn a_run_still_on_its_way_and_one_as_fine_are_no_other_mesh() {
         let (draft, standard) = (run(1, "draft", 40_000, 0.420), run(2, "standard", 300_000, 0.360));
@@ -290,19 +335,19 @@ mod tests {
     #[test]
     fn only_the_cells_may_differ() {
         let (draft, standard) = (run(1, "draft", 40_000, 0.420), run(2, "standard", 300_000, 0.360));
-        assert!(same_but_coarser(&standard, &draft, &["Drag coefficient"]));
+        assert!(same_but_the_cells(&standard, &draft, &["Drag coefficient"]));
         let mut faster = (*draft).clone();
         faster.case.set_free_stream_speed(25.0);
         faster.case.sync_setup();
-        assert!(!same_but_coarser(&standard, &faster, &["Drag coefficient"]));
+        assert!(!same_but_the_cells(&standard, &faster, &["Drag coefficient"]));
         // another part under the same name
         let part = |r: &CaseRun, shape: &str| {
             let mut r = r.clone();
             r.manifest.shape = Some(shape.into());
             r
         };
-        assert!(same_but_coarser(&part(&standard, "a"), &part(&draft, "a"), &[]));
-        assert!(!same_but_coarser(&part(&standard, "a"), &part(&draft, "b"), &[]));
+        assert!(same_but_the_cells(&part(&standard, "a"), &part(&draft, "a"), &[]));
+        assert!(!same_but_the_cells(&part(&standard, "a"), &part(&draft, "b"), &[]));
     }
 
     #[test]
