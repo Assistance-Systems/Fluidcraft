@@ -75,6 +75,17 @@ fn mean_speed(name: &str, on: &str) -> Value {
     json!({"name": name, "type": "surface", "statistic": "area_average", "field": "Velocity", "parts": [on]})
 }
 
+/// The case of `s` saved in `dir` and opened in a new session, which reads the run from its folder.
+fn opened_again(mut s: Session, dir: &std::path::Path) -> Session {
+    let path = dir.join("case.fluidcraft.toml");
+    execute(&mut s, "case.save", json!({ "path": path })).unwrap();
+    drop(s);
+    let mut t = Session::default();
+    execute(&mut t, "case.open", json!({ "path": path })).unwrap();
+    assert!(t.run.is_none());
+    t
+}
+
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
 }
@@ -211,13 +222,7 @@ fn values_from_after_the_run_are_kept_with_it() {
     }
     assert_eq!(page["notices"], untouched["notices"]);
 
-    // opened again
-    let path = dir.join("case.fluidcraft.toml");
-    execute(&mut s, "case.save", json!({ "path": path })).unwrap();
-    drop(s);
-    let mut t = Session::default();
-    execute(&mut t, "case.open", json!({ "path": path })).unwrap();
-    assert!(t.run.is_none());
+    let mut t = opened_again(s, &dir);
     for (n, v) in names.iter().zip(values) {
         assert!(close(value(&mut t, n), v), "{n}: {} was {v}", value(&mut t, n));
     }
@@ -308,9 +313,39 @@ fn a_case_opened_again_has_the_values_its_reports_ask_for_now() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Eight probes and eight forces on named surfaces take every slot a sample has for them. One of each
+/// that is changed after the run keeps its new value too when the run is opened again.
+#[test]
+fn a_probe_and_a_force_changed_in_a_run_full_of_them_are_kept_with_it() {
+    let (mut s, dir) = ball("full", 10);
+    for i in 0..8 {
+        let x = 0.1 * i as f64;
+        add(&mut s, json!({"name": format!("Probe {i}"), "type": "probe", "at": [1.0 + x, 0.0, 0.0], "quantity": "speed"}));
+        add(&mut s, json!({"name": format!("Force {i}"), "type": "force", "direction": [1.0, x, 0.0], "surfaces": ["*"]}));
+    }
+    run(&mut s, "run.start", json!({}));
+    let before = ["Probe 7", "Force 7"].map(|n| value(&mut s, n));
+    for (name, path, new) in [("Probe 7", "/at", [1.0, 0.7, 0.0]), ("Force 7", "/direction", [1.0, 0.0, 0.7])] {
+        execute(&mut s, "object.patch", json!({"kind": "report", "name": name, "path": path, "value": new})).unwrap();
+    }
+    let names = ["Probe 0", "Probe 7", "Force 0", "Force 7"];
+    let values = names.map(|n| value(&mut s, n));
+    assert!(values[1] != before[0] && values[3] != before[1], "{before:?} {values:?}");
+    let mut t = opened_again(s, &dir);
+    for (n, v) in names.iter().zip(values) {
+        assert!(close(value(&mut t, n), v), "{n}: {} was {v}", value(&mut t, n));
+    }
+    // one that is moved in the case opened again has its value from the flow the run saved
+    execute(&mut t, "object.patch", json!({"kind": "report", "name": "Probe 6", "path": "/at", "value": [1.0, 0.0, -0.7]})).unwrap();
+    assert!((value(&mut t, "Probe 6") - values[1]).abs() < 0.05 * values[1], "beside the ball the flow is much the same on either side");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn reports_added_while_the_run_goes_are_sampled_from_the_next_step() {
     let (mut s, dir) = ball("goes", 400);
+    plane(&mut s, "Wake plane", 1.0);
+    add(&mut s, mean_speed("Plane speed", "Wake plane"));
     execute(&mut s, "run.start", json!({})).unwrap();
     let step = |s: &mut Session| execute(s, "run.status", json!({"wait_s": 30})).unwrap().json["step"].as_u64().unwrap_or(0);
     let t0 = std::time::Instant::now();
@@ -333,6 +368,12 @@ fn reports_added_while_the_run_goes_are_sampled_from_the_next_step() {
     let from = speed.iter().position(|v| v.is_finite()).expect("values");
     assert!(speed[from..].iter().all(|v| v.is_finite()) && n - from >= 4, "{speed:?}");
     assert!(pending(&mut s, "Wake speed").is_null());
+    // the run's folder has every value of both, though it was written again as the report came
+    let live = ["Plane speed [m/s]", "Wake speed [m/s]"].map(&col);
+    let mut t = opened_again(s, &dir);
+    let kept = ["Plane speed [m/s]", "Wake speed [m/s]"].map(history(&mut t));
+    let same = |a: &Vec<f64>, b: &Vec<f64>| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b || a.is_nan() && b.is_nan());
+    assert!(live[0].iter().all(|v| v.is_finite()) && live.iter().zip(&kept).all(|(a, b)| same(a, b)), "{live:?}\n{kept:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

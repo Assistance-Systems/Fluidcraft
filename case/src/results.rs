@@ -868,6 +868,11 @@ impl RunWriter {
     /// Write `reports.csv` again with these columns and these lines (step, time and a value for
     /// each column): the run's reports have changed.
     pub fn rewrite_report_values(&mut self, columns: Vec<(Column, serde_json::Value)>, rows: Vec<(u64, f64, Vec<f64>)>) -> std::io::Result<()> {
+        // lines that wait for the disk go to the old file now: once the new one is there, they would be
+        // written over it when the old one is closed
+        if let Some(old) = self.reports.as_mut() {
+            old.file.flush()?;
+        }
         let defs: Vec<&serde_json::Value> = columns.iter().map(|(_, d)| d).collect();
         std::fs::write(self.dir.join("reports.json"), serde_json::to_string_pretty(&defs).unwrap_or_default())?;
         let mut file = std::io::BufWriter::new(std::fs::File::create(self.dir.join("reports.csv"))?);
@@ -1118,6 +1123,28 @@ mod tests {
         w.finish("finished", None).unwrap();
         let rows = read(&w).2;
         assert!(rows.len() == 3 && rows[2][2].is_nan() && rows[2][3] == -3.0, "{rows:?}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// The reports change while the run goes, with lines that are not on the disk yet: they are not
+    /// written over the new file.
+    #[test]
+    fn report_values_are_written_again_while_lines_wait_for_the_disk() {
+        let out = std::env::temp_dir().join(format!("fluidcraft-reports-waiting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut w = RunWriter::create(&out, RunManifest::new(0, "fv_rans"), "").unwrap();
+        let col = |n: &str, u: &str| (Column { name: n.into(), unit: u.into() }, serde_json::json!({ "name": n }));
+        let two = [col("Inlet mass flow", "kg/s"), col("Speed", "m/s")];
+        for i in 1..=20 {
+            w.report_values(i, 0.1 * i as f64, &two[..1], &[-2.0]).unwrap();
+        }
+        let rows = |n: u64| (1..=n).map(|i| (i, 0.1 * i as f64, vec![-2.0, i as f64])).collect::<Vec<_>>();
+        w.rewrite_report_values(two.to_vec(), rows(20)).unwrap();
+        w.report_values(21, 2.1, &two, &[-2.0, 21.0]).unwrap();
+        w.finish("finished", None).unwrap();
+        let (_, head, back) = read_reports(&w.dir).unwrap();
+        assert_eq!(head, ["step", "time [s]", "Inlet mass flow [kg/s]", "Speed [m/s]"]);
+        assert_eq!(back, (1..=21).map(|i| vec![i as f64, 0.1 * i as f64, -2.0, i as f64]).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&out);
     }
 
