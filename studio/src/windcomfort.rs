@@ -8,7 +8,7 @@
 
 use crate::preflight::{error_text, ok_text};
 use eframe::egui::{self, Color32, Pos2, Stroke, TextureHandle, TextureOptions};
-use fluidcraft::case::Case;
+use fluidcraft::case::{Case, RunKind};
 use fluidcraft::preflight::{level_of, Level};
 use fluidcraft_api::wind_comfort::{all, outlook, shares, time_left, without_gusts, Known, Outlook, Shares, StudySolver};
 use fluidcraft_api::Session;
@@ -171,10 +171,9 @@ impl WindComfortWindow {
         let mut open = self.open;
         // tall enough for the whole map once there is one
         let judged = matches!(&self.found, Some((_, Ok(Study { ground: Ok(_), .. }))));
-        let least = if judged { 640f32.min(ctx.content_rect().height() - 220.0).max(200.0) } else { 0.0 };
-        crate::modal::window(ctx, "Wind comfort").open(&mut open).default_width(760.0).min_height(least).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.ui(ui, s, &mut asked));
-        });
+        let tall = 640f32.min(ctx.content_rect().height() - 220.0).max(200.0);
+        let least = if judged { tall } else { 0.0 };
+        crate::modal::window(ctx, "Wind comfort").open(&mut open).default_size([760.0, tall]).min_height(least).show(ctx, |ui| self.ui(ui, s, &mut asked));
         self.open = open;
         asked
     }
@@ -254,7 +253,18 @@ impl WindComfortWindow {
         }
     }
 
+    /// What the runs take, their buttons and how far they have come stay in sight at the foot of the window. The rest
+    /// scrolls over them.
     fn ui(&mut self, ui: &mut egui::Ui, s: &Session, asked: &mut Vec<Asked>) {
+        if s.case.wind_comfort.is_some() {
+            let foot = egui::Frame::NONE.inner_margin(egui::Margin { top: 6, ..Default::default() });
+            egui::Panel::bottom("wind_comfort_runs").resizable(false).frame(foot).show(ui, |ui| self.runs(ui, s, asked));
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| self.settings(ui, s, asked));
+    }
+
+    /// The wind tunnel, the standard and the wind of the place, and the map of what it is like there.
+    fn settings(&mut self, ui: &mut egui::Ui, s: &Session, asked: &mut Vec<Asked>) {
         ui.label("How often it blows too hard for people walking, standing and sitting round the buildings. The wind is run from each direction on a copy of the case; the case itself is not changed.");
         ui.add_space(6.0);
         let Some(w) = s.case.wind_comfort.clone() else {
@@ -346,9 +356,45 @@ impl WindComfortWindow {
             });
             ui.end_row();
         });
-        ui.add_space(4.0);
+        if let Some(h) = &s.wind_comfort {
+            went_wrong(ui, h);
+        }
 
-        // what it takes, and the runs
+        // what it is like there
+        if let Some((_, Ok(k))) = &self.found {
+            ui.separator();
+            match &k.ground {
+                Ok(g) => {
+                    let dark = ui.visuals().dark_mode;
+                    if self.picture.as_ref().is_none_or(|(d, _)| *d != dark) {
+                        self.picture = Some((dark, ui.ctx().load_texture("wind comfort", picture(&k.known, g, dark), TextureOptions::NEAREST)));
+                    }
+                    ui.horizontal_top(|ui| {
+                        if let Some((_, t)) = &self.picture {
+                            map(ui, &k.known, g, t);
+                        }
+                        ui.vertical(|ui| key(ui, g));
+                    });
+                }
+                Err(_) if running => {}
+                Err(e) => {
+                    let left = !k.known.missing().is_empty();
+                    let waits = match (left, w.climate.is_none()) {
+                        (true, true) => Some("every direction has been run and the wind of the place has been read"),
+                        (true, false) => Some("every direction has been run"),
+                        (false, true) => Some("the wind of the place has been read"),
+                        (false, false) => None,
+                    };
+                    ui.weak(waits.map_or(e.clone(), |w| format!("The map of the ground is drawn when {w}.")));
+                }
+            }
+        }
+    }
+
+    /// What the directions take, the buttons that run and stop them, and how far they have come.
+    fn runs(&mut self, ui: &mut egui::Ui, s: &Session, asked: &mut Vec<Asked>) {
+        let running = s.wind_comfort.as_ref().is_some_and(|h| h.running());
+        let run = |asked: &mut Vec<Asked>, id: &'static str, p: Value| asked.push(Asked::Run(id, p));
         let looking = self.finding.is_some();
         let (mut ready, mut left) = (false, 0);
         match self.found.as_ref().map(|(_, r)| r) {
@@ -372,7 +418,9 @@ impl WindComfortWindow {
             }
         }
         ui.horizontal_wrapped(|ui| {
-            let why = if s.running() {
+            let why = if running {
+                "The directions are being run"
+            } else if s.running() {
                 "Stop the running simulation first"
             } else if left == 0 {
                 "Every direction has been run for the case as it stands"
@@ -403,36 +451,7 @@ impl WindComfortWindow {
             }
         });
         if let Some(h) = &s.wind_comfort {
-            progress(ui, h);
-        }
-
-        // what it is like there
-        if let Some((_, Ok(k))) = &self.found {
-            ui.separator();
-            match &k.ground {
-                Ok(g) => {
-                    let dark = ui.visuals().dark_mode;
-                    if self.picture.as_ref().is_none_or(|(d, _)| *d != dark) {
-                        self.picture = Some((dark, ui.ctx().load_texture("wind comfort", picture(&k.known, g, dark), TextureOptions::NEAREST)));
-                    }
-                    ui.horizontal_top(|ui| {
-                        if let Some((_, t)) = &self.picture {
-                            map(ui, &k.known, g, t);
-                        }
-                        ui.vertical(|ui| key(ui, g));
-                    });
-                }
-                Err(_) if running => {}
-                Err(e) => {
-                    let waits = match (left > 0, w.climate.is_none()) {
-                        (true, true) => Some("every direction has been run and the wind of the place has been read"),
-                        (true, false) => Some("every direction has been run"),
-                        (false, true) => Some("the wind of the place has been read"),
-                        (false, false) => None,
-                    };
-                    ui.weak(waits.map_or(e.clone(), |w| format!("The map of the ground is drawn when {w}.")));
-                }
-            }
+            progress(ui, h, &s.case);
         }
     }
 
@@ -462,15 +481,22 @@ fn takes(all: &[Outlook]) -> String {
     t
 }
 
-/// Where the study is: a bar over the directions, the one that is running, and those that went wrong.
-fn progress(ui: &mut egui::Ui, h: &fluidcraft_api::wind_comfort::StudyHandle) {
+/// Where the study is: a bar over the directions, the one that is running and how far that has come.
+fn progress(ui: &mut egui::Ui, h: &fluidcraft_api::wind_comfort::StudyHandle, case: &Case) {
     h.progress(|p| {
         if p.state == "running" {
             let part = p.step.1.filter(|n| *n > 0).map_or(0.0, |n| (p.step.0 as f32 / n as f32).min(1.0));
             ui.horizontal_wrapped(|ui| {
                 ui.add(egui::ProgressBar::new((p.ended.len() as f32 + part) / p.todo.len().max(1) as f32).desired_width(260.0).text(format!("{} / {}", p.ended.len(), p.todo.len())));
                 if let Some(b) = p.current() {
-                    ui.label(format!("the wind from {}", bearing(Lang::En, b)));
+                    let step = if case.solver.method.run_kind() == RunKind::Steady { "iteration" } else { "step" };
+                    let there = match p.step {
+                        (0, _) if case.solver.method.is_fv() => "its mesh is being made".to_string(),
+                        (0, _) => "it starts".to_string(),
+                        (n, None) => format!("{step} {n}"),
+                        (n, Some(most)) => format!("{step} {n} of at most {most}"),
+                    };
+                    ui.label(format!("The wind from {}: {there}", bearing(Lang::En, b)));
                 }
                 if let Some(t) = p.seconds_left() {
                     ui.weak(format!("{} left", fluidcraft::preflight::duration(t)));
@@ -478,6 +504,12 @@ fn progress(ui: &mut egui::Ui, h: &fluidcraft_api::wind_comfort::StudyHandle) {
             });
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
         }
+    });
+}
+
+/// The directions that went wrong, and why.
+fn went_wrong(ui: &mut egui::Ui, h: &fluidcraft_api::wind_comfort::StudyHandle) {
+    h.progress(|p| {
         for (b, e) in p.todo.iter().zip(&p.ended).filter_map(|(b, e)| e.as_ref().map(|e| (b, e))) {
             ui.colored_label(error_text(ui), format!("The wind from {}: {e}", bearing(Lang::En, *b)));
         }
@@ -732,6 +764,29 @@ mod tests {
         assert!(w.tunnel.land.is_none() && t.contains("Farmland, scattered houses"), "{t}");
         w.another_case();
         assert!(!says(&mut w, &house()).contains("roughness length of"));
+    }
+
+    /// The button that runs the directions stays in sight in a window that is too low for the rest.
+    #[test]
+    fn the_runs_have_the_foot_of_the_window() {
+        let (mut s, mut w) = (house(), WindComfortWindow::default());
+        run(&mut s, "wind_comfort.prepare", json!({"level": "draft"}));
+        let out = PathBuf::from("no such folder");
+        w.found = Some(((s.case.clone(), out.clone(), 0), Ok(study(&s.case, &out).unwrap())));
+        let (ctx, mut seen) = (egui::Context::default(), vec![]);
+        // (the first frames lay out)
+        for _ in 0..3 {
+            let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(760.0, 260.0)));
+            let frame = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| w.ui(ui, &s, &mut vec![]));
+            let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+                egui::Shape::Text(t) if c.clip_rect.contains_rect(t.visual_bounding_rect()) => Some(t.galley.text().to_string()),
+                _ => None,
+            };
+            seen = frame.shapes.iter().filter_map(text).collect::<Vec<_>>();
+            frame.drop_without_applying_deltas();
+        }
+        let all = texts_on(760.0, |ui| w.ui(ui, &s, &mut vec![]));
+        assert!(seen.iter().any(|t| t == "Run the directions") && seen.len() + 5 < all.len(), "{seen:?} of {all:?}");
     }
 
     #[test]
