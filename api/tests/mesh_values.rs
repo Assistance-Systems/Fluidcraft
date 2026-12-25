@@ -418,7 +418,7 @@ fn surface_controls_give_some_surfaces_their_own_cells() {
     let mut s = ball(&dir);
     let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
     let ball_surface = plan["surfaces"][0]["surface"].as_str().unwrap_or_else(|| panic!("{plan}")).to_string();
-    assert_eq!(plan["surfaces"][0]["cell_size"], json!(0.015625), "{plan}");
+    assert_eq!(plan["surfaces"][0]["cell_size"], json!(0.0125), "{plan}");
 
     // the ball's surface: coarser cells and no prism layers
     let r = execute(&mut s, "mesh.control.add", json!({"surfaces": [ball_surface], "size": "2 cm", "prism_layers": "off"})).unwrap().json;
@@ -446,7 +446,8 @@ fn surface_controls_give_some_surfaces_their_own_cells() {
     assert_eq!((&r["control"]["name"], &r["control"]["size"], &r["control"]["covers"]), (&json!("Tip"), &json!({"percent_of_base": 5.0}), &json!([ball_surface])), "{r}");
     // the later control counts for the size; the layers stay off from the first
     let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
-    assert_eq!((&plan["surfaces"][0]["cell_size"], &plan["surfaces"][0]["prism_layers"]), (&json!(0.0125), &json!(false)), "{plan}");
+    let surface = &plan["surfaces"][0];
+    assert!((surface["cell_size"].as_f64().unwrap() - 0.01).abs() < 1e-12 && surface["prism_layers"] == false, "{plan}");
     assert_eq!(plan["surfaces"][0]["controls"], json!(["Tip", "Surface control 1"]), "{plan}");
     let r = execute(&mut s, "mesh.control.set", json!({"name": "Tip", "size": "same"})).unwrap().json;
     assert!(r["control"].get("size").is_none_or(Value::is_null) && r["control"]["cell_size_text"].as_str().unwrap().contains("surface cell size"), "{r}");

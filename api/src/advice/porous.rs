@@ -14,11 +14,11 @@ use fluidcraft_case::zones::ZoneModel;
 /// The automated mesh's base cell size, m: the case's, or the automatic one for a part of size
 /// `part` (m). None without an automated mesh.
 pub(super) fn base_size(case: &Case, part: Option<[f64; 3]>) -> Option<f64> {
-    let Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, .. } }) = case.active_mesh().map(|m| &m.kind) else { return None };
+    let Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, controls, .. } }) = case.active_mesh().map(|m| &m.kind) else { return None };
     if *base_size > 0.0 {
         return Some(*base_size);
     }
-    part.map(|s| 0.25 * s[0].max(s[1]).max(s[2]))
+    part.map(|s| controls.level.base_size(s[0].max(s[1]).max(s[2])))
 }
 
 /// The lattice's cell size at `x`, m: that of the finest of its grids around the parts that holds it.

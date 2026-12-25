@@ -29,10 +29,10 @@ fn the_automated_mesh_is_planned_and_checked() {
     let plan = execute(&mut s, "mesh.plan", json!({"mesh": "Auto"})).unwrap().json;
     let base = size(&plan, "base_size");
     assert_eq!(base["auto"], true, "{plan}");
-    assert!((base["value"].as_f64().unwrap() - 0.25).abs() < 1e-9, "a quarter of the 1 m ball: {plan}");
-    assert_eq!(base["text"], "0.250 m");
+    assert!((base["value"].as_f64().unwrap() - 0.2).abs() < 1e-9, "a fifth of the 1 m ball: {plan}");
+    assert_eq!(base["text"], "0.200 m");
     assert!(base["explain"].as_str().unwrap().contains("a fifth of the body length"), "{plan}");
-    assert!(size(&plan, "surface_size")["explain"].as_str().unwrap().contains("base size = 0.250 m"), "{plan}");
+    assert!(size(&plan, "surface_size")["explain"].as_str().unwrap().contains("base size = 0.200 m"), "{plan}");
     assert_eq!((&size(&plan, "prism_layers")["value"], &size(&plan, "prism_layers")["auto"]), (&json!(3.0), &json!(false)));
     assert_eq!(size(&plan, "y_plus")["auto"], true, "{plan}");
     assert_eq!(plan["body_length"], 1.0);
@@ -109,9 +109,9 @@ fn refinement_zones_are_planned_checked_and_saved() {
     let plan = execute(&mut s, "mesh.plan", json!({"mesh": "Auto"})).unwrap().json;
     let z = &plan["zones"][0];
     assert_eq!(z["name"], "Ahead", "{plan}");
-    // the 0.25 m base size halved until at most 0.02 m: four times
-    assert_eq!(z["cell_size"], 0.015625, "{plan}");
-    assert_eq!(z["cell_size_text"], "15.62 mm", "{plan}");
+    // the 0.2 m base size halved until at most 0.02 m: four times
+    assert_eq!(z["cell_size"], 0.0125, "{plan}");
+    assert_eq!(z["cell_size_text"], "12.50 mm", "{plan}");
     assert!(plan["change"].as_str().unwrap().contains("zones"), "{plan}");
 
     // the zone is saved with the case and read back
@@ -159,13 +159,13 @@ fn refinement_zones_are_added_changed_and_deleted_by_commands() {
     let z = &r["zone"];
     assert_eq!(z["shape"]["type"], "sphere", "{r}");
     assert!((z["shape"]["radius"].as_f64().unwrap() - 0.2).abs() < 1e-9, "{r}");
-    assert_eq!((&z["size"], &z["cell_size"]), (&json!(0.015625), &json!(0.015625)), "{r}");
-    // a disk of your own, its cell size with its unit: the 0.25 m base size halved to 15.6 mm
+    assert_eq!((&z["size"], &z["cell_size"]), (&json!(0.0125), &json!(0.0125)), "{r}");
+    // a disk of your own, its cell size with its unit: the 0.2 m base size halved to 12.5 mm
     let disk = json!({"type": "cylinder", "centre": [-0.8, 0.0, 0.0], "axis": [1.0, 0.0, 0.0], "radius": 0.4, "length": 0.1});
     let r = execute(&mut s, "mesh.zone.add", json!({"mesh": "Auto", "name": "Disk", "shape": disk, "size": "20 mm"})).unwrap().json;
-    assert_eq!((&r["zone"]["size"], &r["zone"]["cell_size"]), (&json!(0.02), &json!(0.015625)), "{r}");
+    assert_eq!((&r["zone"]["size"], &r["zone"]["cell_size"]), (&json!(0.02), &json!(0.0125)), "{r}");
     assert_eq!(r["zones"].as_array().unwrap().len(), 2, "{r}");
-    assert_eq!(r["text"], "Disk: cells of 15.62 mm inside", "{r}");
+    assert_eq!(r["text"], "Disk: cells of 12.50 mm inside", "{r}");
 
     // a taken name and a shape that encloses nothing are refused, and change nothing
     let e = execute(&mut s, "mesh.zone.add", json!({"mesh": "Auto", "name": "Disk"})).unwrap_err();
