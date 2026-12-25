@@ -1251,7 +1251,7 @@ fn part_box(case: &Case) -> Option<([f64; 3], [f64; 3])> {
         return None;
     }
     let plain = case.plain_part();
-    let g = fluidcraft::reference::part_geometry(&case.tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()?;
+    let g = fluidcraft::reference::part_geometry(&case.in_lab().tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()?;
     Some((g.lo, g.hi))
 }
 

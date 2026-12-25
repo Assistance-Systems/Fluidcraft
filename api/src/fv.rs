@@ -86,7 +86,7 @@ pub(crate) fn context(case: &Case, part_box: Option<([f64; 3], [f64; 3])>) -> Re
 /// The reference values of the case's part, read as the solvers read it (None when it cannot be).
 pub(crate) fn part_reference(case: &Case) -> Option<fluidcraft::reference::PartReference> {
     let plain = case.plain_part();
-    fluidcraft::reference::part_geometry(&case.tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok().map(|g| g.reference())
+    fluidcraft::reference::part_geometry(&case.in_lab().tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok().map(|g| g.reference())
 }
 
 /// Whether a run of `case` records the flow Courant number in samples.csv: a finite-volume run
@@ -788,7 +788,7 @@ pub fn automated_mesh(case: &Case) -> Result<(fluidcraft_fv::auto_mesh::MeshPlan
 /// The plan of [`automated_mesh`] without meshing, for showing its sizes.
 pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan, String> {
     use fluidcraft_fv::auto_mesh::{plan_with, Flow};
-    let mut case = case.clone();
+    let mut case = case.in_lab().into_owned();
     case.sync_setup();
     let (base_size, prism_layers, zones, controls) = match case.meshes.0.iter().find(|m| m.name == case.solver.mesh).map(|m| &m.kind) {
         Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, prism_layers, zones, controls } }) => (*base_size, *prism_layers, zones.clone(), controls.clone()),
@@ -1919,7 +1919,7 @@ fn free_body(setup: &Setup, gravity: Option<[f64; 3]>, water_level: f64, hull: O
 /// The case's part as a hull surface in metres, in the geometry's coordinates (the same as
 /// the body's CG): the launch calculator takes the skid line and the lowest point from it.
 fn hull_surface(case: &Case) -> Option<HullSurface> {
-    let tris = fluidcraft::tunnel::read_part(&case.tunnel_opts()).ok()?;
+    let tris = fluidcraft::tunnel::read_part(&case.in_lab().tunnel_opts()).ok()?;
     let k = case.tunnel.scale;
     (!tris.is_empty()).then(|| HullSurface { triangles: tris.iter().map(|t| t.map(|p| v3(p[0] * k, p[1] * k, p[2] * k))).collect() })
 }

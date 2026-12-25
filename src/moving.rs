@@ -58,6 +58,7 @@ fn peak(case: &Case, o: &TunnelOpts, surface: &str, m: &Motion) -> f64 {
         return slide;
     }
     let plain = case.plain_part();
+    let o = &TunnelOpts { parts: case.parts_in_lab().into_owned(), ..o.clone() };
     // (a part that cannot be read stops the run)
     let Ok(part) = part_geometry(o, plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))) else { return slide };
     let axis = m.turn.map(|x| x / rate);

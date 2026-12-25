@@ -442,7 +442,7 @@ fn parts_command(args: &[String]) {
         };
         println!("part \"{}\": {src}", p.name);
         println!("  values: {}", p.variables().into_iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join(", "));
-        match p.surface(std::path::Path::new(".")) {
+        match p.in_lab(&c.setup).and_then(|p| p.surface(std::path::Path::new("."))) {
             Ok(s) => {
                 let (lo, hi) = s.aabb();
                 println!("  {} triangles, size {:.4} × {:.4} × {:.4} m, volume {:.4e} m³", s.tris.len(), hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], fluidcraft::parts::volume(&s.tris));

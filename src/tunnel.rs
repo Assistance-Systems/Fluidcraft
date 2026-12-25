@@ -1923,6 +1923,7 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     for w in lattice_limits(c) {
         eprintln!("warning: {w}");
     }
+    let c = &*c.in_lab();
     let o = &c.tunnel_opts();
     fs::create_dir_all(&o.out)?;
     // --gpu forces the GPU, and a GPU that cannot be used is then an error; a case saved with "run on GPU" uses
@@ -3142,6 +3143,34 @@ mod tests {
         let (head, first) = (lines.next().unwrap(), lines.next().unwrap());
         let at = |n: &str| first[head.iter().position(|h| *h == n).unwrap()].parse::<f64>().unwrap();
         assert!(close(at("Mean drag"), at("Drag")), "{head:?} {first:?}");
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    /// A run from the command line has a part that is placed in a frame where the frame puts it.
+    #[test]
+    fn a_part_in_a_frame_runs_where_the_frame_puts_it() {
+        use crate::parts::{Part, PartSource, Placement};
+        use fluidcraft_case::setup::Frame;
+        let out = std::env::temp_dir().join(format!("fluidcraft-part-in-a-frame-{}", std::process::id()));
+        let at = |name: &str, translate: [f64; 3], frame: Option<&str>| Part {
+            name: name.into(),
+            source: PartSource::Box { size: [1.0; 3] },
+            placement: Placement { translate, frame: frame.map(str::to_string), ..Default::default() },
+            surface_ops: vec![],
+            feature_angle: crate::parts::auto_feature_angle(),
+        };
+        let force = |second: Part| {
+            let o = TunnelOpts { parts: vec![at("First", [0.0; 3], None), second], cells: 6, flow_throughs: 0.02, out: out.clone(), ..Default::default() };
+            let mut c = crate::case::Case::from_tunnel(o);
+            if let crate::case::SolverMethod::Lbm { gpu, .. } = &mut c.solver.method {
+                *gpu = false;
+            }
+            c.setup.frames.0.push(Frame { name: "Site".into(), origin: [2.0, 0.0, 0.0], x: [0.0, 1.0, 0.0], ..Frame::lab() });
+            run_from(&c, None).unwrap().force
+        };
+        // the frame's x axis is the y axis of the tunnel
+        let (framed, lab) = (force(at("Second", [0.5, 0.0, 0.0], Some("Site"))), force(at("Second", [2.0, 0.5, 0.0], None)));
+        assert!(lab[0] > 0.0 && (0..3).all(|a| (framed[a] - lab[a]).abs() <= 1e-9 * lab[0]), "{framed:?} against {lab:?}");
         let _ = fs::remove_dir_all(&out);
     }
 }

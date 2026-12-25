@@ -615,6 +615,17 @@ fn remember(key: String, made: Result<Vec<String>, String>) {
 }
 
 impl Part {
+    /// The part where it stands: one placed in a frame of `setup` with the placement that gives it in the lab
+    /// ([`Placement::in_lab`]). An error says what is wrong with the frame.
+    pub fn in_lab(&self, setup: &fluidcraft_case::setup::Setup) -> Result<Part, String> {
+        let of = |e: String| format!("part \"{}\": {e}", self.name);
+        let placement = match setup.frame_named(self.placement.frame.as_deref()).map_err(of)? {
+            None => Placement { frame: None, ..self.placement.clone() },
+            Some(f) => self.placement.in_lab(f).ok_or_else(|| of(format!("frame \"{}\" has axes that are zero or along each other", f.name)))?,
+        };
+        Ok(Part { placement, ..self.clone() })
+    }
+
     /// Make the part's surface as the flow around it sees it. Relative paths are taken from `base`
     /// (the case file's folder). A part whose openings are closed is a closed body: what lies
     /// behind its lids is left out ([`Surface::outside`]; [`Part::whole`] has it).

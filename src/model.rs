@@ -512,13 +512,10 @@ fn ways(parts: &[crate::parts::Part], now: Option<&Setup>) -> Ways {
 
 /// The fluid inside `parts`, those placed in a frame of `setup` where it puts them.
 fn made_inside(parts: &[crate::parts::Part], setup: Option<&Setup>) -> Result<std::sync::Arc<crate::inside::Inside>, String> {
-    let mut placed = parts.to_vec();
-    for p in placed.iter_mut() {
-        let (Some(name), Some(s)) = (p.placement.frame.as_deref(), setup) else { continue };
-        if let Some(f) = s.frame_named(Some(name))? {
-            p.placement = p.placement.in_lab(f).ok_or_else(|| format!("part \"{}\": frame \"{name}\" has axes that are zero or along each other", p.name))?;
-        }
-    }
+    let placed = match setup {
+        Some(s) => parts.iter().map(|p| p.in_lab(s)).collect::<Result<Vec<_>, _>>()?,
+        None => parts.to_vec(),
+    };
     crate::inside::inside(&placed, std::path::Path::new("."))
 }
 

@@ -3347,7 +3347,7 @@ fn geometry_import_buildings(s: &mut Session, p: ImportBuildings) -> Result<Outp
                 return Err(bad(format!("there is already a part \"{name}\", which is no buildings part: give another name")));
             }
             parts[i].source = source;
-            let made = parts[i].surface(Path::new(".")).map_err(bad)?;
+            let made = surface_of(s, &parts[i]).map_err(bad)?;
             let part = parts[i].clone();
             set_parts(s, parts)?;
             json!({"replaced": part_json(&part, &Ok(made)), "parts": part_names(s), "node": format!("geometry/parts/{name}"), "derived": derived(s)})
@@ -3467,6 +3467,11 @@ pub struct PartName {
 
 /// A part as the parts commands show it, with what making it gave: its named surfaces and
 /// size, or why it cannot be made.
+/// The surface of part `p` of the case, where the part stands.
+fn surface_of(s: &Session, p: &fluidcraft::parts::Part) -> Result<fluidcraft::parts::Surface, String> {
+    p.in_lab(&s.case.setup)?.surface(Path::new("."))
+}
+
 fn part_json(p: &fluidcraft::parts::Part, made: &Result<fluidcraft::parts::Surface, String>) -> Value {
     let values: Vec<Value> = p.variables().into_iter().map(|(k, v)| json!({"target": format!("{}/{k}", p.name), "value": v, "unit": fluidcraft::parts::unit(&k)})).collect();
     let kind = serde_json::to_value(&p.source).ok().and_then(|v| v["type"].as_str().map(str::to_string));
@@ -3600,21 +3605,26 @@ fn set_parts(s: &mut Session, parts: Vec<fluidcraft::parts::Part>) -> Result<(),
     Ok(())
 }
 
+/// Whether the case's parts are the setup tree's. A tunnel made of parts keeps them also when objects of your own (a
+/// boundary on a part's surface) make it a case of that tree, and a frame may be there before the part it is for.
+fn has_setup_parts(s: &Session) -> bool {
+    let but_for_frames = fluidcraft_case::setup::Setup { frames: Default::default(), ..s.case.setup.clone() };
+    s.case.tunnel.parts.is_empty() && crate::setupedit::is_setup_case(&but_for_frames)
+}
+
 /// The parts commands edit a wind tunnel's parts; a case set up in the setup tree has setup
 /// parts instead.
 fn tunnel_case(s: &Session) -> Result<(), ApiError> {
-    // a tunnel made of parts keeps them also when objects of your own (a boundary on a part's
-    // surface) make it a case of the setup tree
-    if s.case.tunnel.parts.is_empty() && crate::setupedit::is_setup_case(&s.case.setup) {
+    if has_setup_parts(s) {
         return Err(bad("the parts commands edit a wind tunnel's parts ([[tunnel.parts]]); this case is set up in the setup tree, whose parts are setup parts (setup.get shows them)"));
     }
     Ok(())
 }
 
 fn parts_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
-    let parts: Vec<Value> = s.case.tunnel.parts.iter().map(|p| part_json(p, &p.surface(Path::new(".")))).collect();
+    let parts: Vec<Value> = s.case.tunnel.parts.iter().map(|p| part_json(p, &surface_of(s, p))).collect();
     let mut out = json!({"parts": parts});
-    if s.case.tunnel.parts.is_empty() && crate::setupedit::is_setup_case(&s.case.setup) {
+    if has_setup_parts(s) {
         out["note"] = json!("the case is set up in the setup tree: its parts are setup parts (setup.get shows them)");
     } else if s.case.tunnel.parts.is_empty() {
         out["note"] = json!(match s.case.tunnel.stl.as_os_str().is_empty() {
@@ -3651,7 +3661,7 @@ fn parts_add(s: &mut Session, p: PartsAdd) -> Result<Output, ApiError> {
         surface_ops: vec![],
         feature_angle: fluidcraft::parts::auto_feature_angle(),
     };
-    let made = part.surface(Path::new(".")).map_err(bad)?;
+    let made = surface_of(s, &part).map_err(bad)?;
     parts.push(part.clone());
     set_parts(s, parts)?;
     let mut out = json!({"added": part_json(&part, &Ok(made)), "parts": part_names(s), "node": format!("geometry/parts/{}", part.name), "derived": derived(s)});
@@ -3695,7 +3705,7 @@ fn parts_set(s: &mut Session, p: PartsSet) -> Result<Output, ApiError> {
     for (k, v) in &p.values {
         part.set(k, &v.to_string()).map_err(bad)?;
     }
-    let made = part.surface(Path::new(".")).map_err(bad)?;
+    let made = surface_of(s, &part).map_err(bad)?;
     let mut parts = s.case.tunnel.parts.clone();
     parts[i] = part.clone();
     set_parts(s, parts)?;
@@ -3733,7 +3743,7 @@ fn part_set(s: &mut Session, p: PartSet) -> Result<Output, ApiError> {
     };
     parts[i].placement = placement;
     parts[i].check().map_err(bad)?;
-    let made = parts[i].surface(Path::new(".")).map_err(bad)?;
+    let made = surface_of(s, &parts[i]).map_err(bad)?;
     let part = parts[i].clone();
     set_parts(s, parts)?;
     let mut out = json!({"part": part_json(&part, &Ok(made)), "node": format!("geometry/parts/{}", part.name), "derived": derived(s)});

@@ -14,6 +14,7 @@ use crate::tunnel::{Sample, TunnelOpts};
 pub use fluidcraft_case::issue::{Fix, Issue as CaseIssue, NodePath, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -2941,18 +2942,38 @@ impl Case {
     /// could not be resolved, which [`Case::issues`] reports first.
     pub fn resolve_frames(&mut self) -> Vec<String> {
         let mut problems = self.setup.resolve_frames();
-        for p in self.tunnel.parts.iter_mut() {
-            let Some(f) = p.placement.frame.clone() else { continue };
-            match self.setup.frame_named(Some(&f)) {
-                Ok(None) => p.placement.frame = None,
-                Ok(Some(fr)) => match p.placement.in_lab(fr) {
-                    Some(lab) => p.placement = lab,
-                    None => problems.push(format!("part \"{}\": frame \"{f}\" has axes that are zero or along each other", p.name)),
-                },
-                Err(e) => problems.push(format!("part \"{}\": {e}", p.name)),
+        for p in self.tunnel.parts.iter_mut().filter(|p| p.placement.frame.is_some()) {
+            match p.in_lab(&self.setup) {
+                Ok(lab) => *p = lab,
+                Err(e) => problems.push(e),
             }
         }
         problems
+    }
+
+    /// The case as a run has it, with its parts where they stand: [`Case::resolve_frames`] on a copy of one that refers to
+    /// frames, else the case itself. What is measured, meshed or drawn before a run is made from this too.
+    pub fn in_lab(&self) -> Cow<'_, Case> {
+        if !self.parts_in_frames() && !self.setup.regions.iter().any(|r| r.boundaries.iter().any(|b| b.direction_frame.is_some())) {
+            return Cow::Borrowed(self);
+        }
+        let mut c = self.clone();
+        c.resolve_frames();
+        Cow::Owned(c)
+    }
+
+    /// The wind tunnel's parts where they stand, as [`Case::in_lab`] has them. A part whose frame cannot be resolved is as it
+    /// is written, and [`Case::issues`] says why.
+    pub fn parts_in_lab(&self) -> Cow<'_, [crate::parts::Part]> {
+        if !self.parts_in_frames() {
+            return Cow::Borrowed(&self.tunnel.parts);
+        }
+        Cow::Owned(self.tunnel.parts.iter().map(|p| p.in_lab(&self.setup).unwrap_or_else(|_| p.clone())).collect())
+    }
+
+    /// Whether one of the wind tunnel's parts is placed in a frame.
+    fn parts_in_frames(&self) -> bool {
+        self.tunnel.parts.iter().any(|p| p.placement.frame.is_some())
     }
 
     /// Tunnel settings for the solver, with grid, collision model and run length taken from

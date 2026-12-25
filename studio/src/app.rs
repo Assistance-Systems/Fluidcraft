@@ -704,11 +704,11 @@ impl Studio {
         let from_parts = !self.session.case.tunnel.parts.is_empty();
         // parts made again (a change, an undo, an agent) while a part is shown
         let remade = from_parts && self.part.is_some();
-        self.shown_parts = self.session.case.tunnel.parts.clone();
+        self.shown_parts = self.session.case.parts_in_lab().into_owned();
         self.part_surfaces.clear();
         let read = if from_parts {
-            // the parts in metres, shown in the case's unit as an STL part is
-            let parts = &self.session.case.tunnel.parts;
+            // the parts in metres where they stand, shown in the case's unit as an STL part is
+            let parts = &self.shown_parts;
             let k = 1.0 / self.session.case.tunnel.scale;
             fluidcraft::parts::surface(parts, Path::new(".")).map(|s| {
                 let names = parts.iter().map(|q| {
@@ -813,8 +813,9 @@ impl Studio {
     /// control channel.
     fn after_agent(&mut self) {
         let shown = self.part_path.clone();
-        // a case with parts has one path for them all: a change to the parts is seen by itself
-        let parts_changed = self.session.case.tunnel.parts != self.shown_parts;
+        // a case with parts has one path for them all: a change to the parts, or to a frame that one is
+        // placed in, is seen by itself
+        let parts_changed = *self.session.case.parts_in_lab() != self.shown_parts[..];
         match self.session.part.as_ref().map(|p| p.path.clone()) {
             None if shown.is_some() => self.clear_part(),
             Some(p) if shown.as_ref() != Some(&p) || parts_changed => self.load_stl_as(&p, false),
@@ -3917,7 +3918,8 @@ impl Studio {
     /// Part `part`'s feature curves as lines, with surface `surface`'s triangles see-through, in
     /// metres. Made once for the part, its angle and surface as they are.
     fn part_view(&self, part: &str, surface: Option<&str>) -> Option<crate::viewport::Preview> {
-        let p = self.session.case.tunnel.parts.iter().find(|p| p.name == part)?;
+        let parts = self.session.case.parts_in_lab();
+        let p = parts.iter().find(|p| p.name == part)?;
         let key = format!("{}|{surface:?}", serde_json::to_string(p).ok()?);
         if let Some((k, v)) = self.feature_view.borrow().as_ref() {
             if *k == key {
@@ -8511,6 +8513,20 @@ mod headline_tests {
 mod run_tests {
     use super::*;
     use serde_json::json;
+
+    /// The 3D view has a part that is placed in a frame where the frame puts it, also when the frame is moved.
+    #[test]
+    fn a_part_in_a_frame_is_shown_where_the_frame_puts_it() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        // (the frame's x axis is the y axis of the case)
+        let site = |x: f64| json!({"frame": {"name": "Site", "origin": [x, 0, 0], "x": [0, 1, 0], "z": [0, 0, 1]}});
+        let block = json!({"name": "Block", "source": {"type": "box", "size": [1, 1, 1]}, "placement": {"translate": [3, 0, 0], "frame": "Site"}});
+        for (command, params, x) in [("frame.add", site(5.0), None), ("parts.add", block, Some(5.0)), ("frame.set", site(7.0), Some(7.0))] {
+            studio.exec(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+            studio.after_agent();
+            assert_eq!(studio.part_box, x.map(|x| ([x - 0.5, 2.5, -0.5], [x + 0.5, 3.5, 0.5])), "after {command}");
+        }
+    }
 
     /// Studio's fields change the case itself. What a run that has ended takes of it reaches the
     /// run once the mouse is let go, and the values come back to the plots and the tree.

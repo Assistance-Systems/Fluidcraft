@@ -175,6 +175,11 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **What a run with local refinement costs is told as it is.** The time and the memory before **Run**, the cells in the
   report and Studio's mesh panel were those of a whole tunnel in the smallest cells: many times too many.
 - A part between two mirrors of a lattice tunnel, which goes from the one to the other, had a gap of one cell at one end.
+- **A part placed in a frame is shown, measured and meshed where the frame puts it.** The 3D view, the scenes, the part's
+  size, the cells, the memory and the time before **Run**, and a mesh generated before the run left the frame out: with the
+  part 5 m away in its frame, all of these had it at the middle of the case. The run itself had it in its place, but for a
+  lattice run from the command line, which also turned an inlet's direction in a frame wrong. A frame can now be made before
+  the first part.
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
