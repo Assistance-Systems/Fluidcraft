@@ -14,7 +14,8 @@
 //!   cell whose face neighbours do not reach all three directions (a corner tetrahedron, a cell next
 //!   to a hole) uses the cells that share a point with it instead. On a 2D mesh (one cell thick
 //!   between `Empty` patches) nothing varies across the thickness: the derivatives are in its plane.
-//!   A direction no neighbour reaches gets no derivative.
+//!   A direction no neighbour reaches gets no derivative, nor does the one across a plate one cell
+//!   thick, whose cells lie in a plane but for a hair.
 //!
 //! A scalar (1 value per cell) gives a vector (∂φ/∂x, ∂φ/∂y, ∂φ/∂z); a vector (3 values per cell)
 //! gives a tensor with G[i][j] = ∂u_i/∂x_j, row-major. Derivatives are along the global axes: in a
@@ -110,7 +111,7 @@ fn lattice_cell(zone: &Zone, dims: [usize; 3], h: f64, v: &[f64], n: usize, c: u
         }
     }
     let mut fit = [0.0; 9];
-    s.solve(n, &mut fit);
+    s.solve(n, &mut fit, |_| true);
     for a in (0..3).filter(|a| missing[*a]) {
         for k in 0..n {
             g[3 * k + a] = fit[3 * k + a];
@@ -164,7 +165,7 @@ where
                 }
             }
             let mut g = [0.0; 9];
-            if s.solve(n, &mut g) < dims {
+            if s.solve(n, &mut g, |_| true) < dims {
                 return Some(c);
             }
             finish(c, &mut g, o);
@@ -183,11 +184,11 @@ where
             others.dedup();
             let normal = if dims == 2 { plane(c) } else { None };
             let mut s = Lsq::default();
-            for o in others {
+            for &o in &others {
                 add(&mut s, normal, c, o);
             }
             let mut g = [0.0; 9];
-            s.solve(n, &mut g);
+            s.solve(n, &mut g, |e| reaches(e, cc[c], others.iter().map(|&o| cc[o]), cell_points(mesh, c).into_iter().map(|p| mesh.points()[p])));
             (c, g)
         })
         .collect();
@@ -253,33 +254,60 @@ impl Lsq {
         }
     }
 
-    /// The gradient by the pseudo-inverse of A: a direction whose eigenvalue is below 1e-9 of the
-    /// largest gets no derivative. Returns how many directions the neighbours reach well (eigenvalue
-    /// at least 1e-3 of the largest).
-    fn solve(&self, n: usize, g: &mut [f64; 9]) -> usize {
-        let (lam, vec) = sym_eigen(self.a);
-        let top = lam[0];
-        if top.is_nan() || top <= 0.0 {
-            return 0;
-        }
-        let mut p = [[0.0; 3]; 3];
-        for e in 0..3 {
-            if lam[e] > 1e-9 * top {
-                for i in 0..3 {
-                    for j in 0..3 {
-                        p[i][j] += vec[i][e] * vec[j][e] / lam[e];
-                    }
-                }
-            }
-        }
+    /// The gradient, with no derivative along the directions [`inverse`] leaves out. Returns how
+    /// many directions the neighbours reach well.
+    fn solve(&self, n: usize, g: &mut [f64; 9], enough: impl Fn([f64; 3]) -> bool) -> usize {
+        let (p, well) = inverse(self.a, enough);
         for k in 0..n {
             let b = self.b[k];
             for i in 0..3 {
                 g[3 * k + i] = p[i][0] * b[0] + p[i][1] * b[1] + p[i][2] * b[2];
             }
         }
-        lam.iter().filter(|l| **l >= 1e-3 * top).count()
+        well
     }
+}
+
+/// The pseudo-inverse of A = Σ w d dᵀ, and how many directions the neighbours reach well: with an
+/// eigenvalue of at least 1 % of the largest. A direction they hardly reach counts when it is
+/// `enough` ([`reaches`]), and one that none of them reaches never does.
+pub(crate) fn inverse(a: [[f64; 3]; 3], enough: impl Fn([f64; 3]) -> bool) -> ([[f64; 3]; 3], usize) {
+    // Nearly every cell's neighbours reach all three well, and then there is no need for the
+    // eigenvalues, which take longer than all the rest: with one of them below 1 % of the largest,
+    // the determinant is less than 0.04 times the cube of their mean.
+    let [[xx, xy, xz], [_, yy, yz], [_, _, zz]] = a;
+    let [c0, c1, c2] = [yy * zz - yz * yz, xz * yz - xy * zz, xy * yz - xz * yy];
+    let det = xx * c0 + xy * c1 + xz * c2;
+    if det > 0.04 * ((xx + yy + zz) / 3.0).powi(3) {
+        let (c3, c4, c5) = (xx * zz - xz * xz, xy * xz - xx * yz, xx * yy - xy * xy);
+        return ([[c0, c1, c2], [c1, c3, c4], [c2, c4, c5]].map(|row| row.map(|x| x / det)), 3);
+    }
+    let (lam, vec) = sym_eigen(a);
+    let mut p = [[0.0; 3]; 3];
+    let mut well = 0;
+    for (e, l) in lam.into_iter().enumerate() {
+        let along = vec.map(|row| row[e]);
+        let good = l >= 0.01 * lam[0];
+        if l > 1e-9 * lam[0] && (good || enough(along)) {
+            well += usize::from(good);
+            for i in 0..3 {
+                for j in 0..3 {
+                    p[i][j] += along[i] * along[j] / l;
+                }
+            }
+        }
+    }
+    (p, well)
+}
+
+/// Do the centres of the `cells` around a cell tell how a value changes along `e`, out to the
+/// cell's own `points`? They must reach a quarter as far from its centre. The cells of a plate one
+/// cell thick lie in a plane but for a hair, and what they differ by over that hair's breadth says
+/// nothing about the faces of the plate. Thin cells pushed along each other reach far enough,
+/// however flat they lie.
+pub(crate) fn reaches(e: [f64; 3], centre: [f64; 3], cells: impl Iterator<Item = [f64; 3]>, points: impl Iterator<Item = [f64; 3]>) -> bool {
+    let far = |x: [f64; 3]| ((x[0] - centre[0]) * e[0] + (x[1] - centre[1]) * e[1] + (x[2] - centre[2]) * e[2]).abs();
+    4.0 * cells.map(far).fold(0.0, f64::max) >= points.map(far).fold(0.0, f64::max)
 }
 
 /// Eigenvalues of a symmetric 3×3 matrix, largest first, and the eigenvectors as the columns of the
@@ -366,6 +394,14 @@ pub(crate) mod tests {
 
     pub(crate) fn block(n: [usize; 3], distortion: f64, shape: CellShape) -> ZoneMesh {
         ZoneMesh::Poly(Arc::new(BlockMesh::new(n, [0.0, 0.0, 0.0], [1.0, 0.8, 0.6]).distort(distortion).shape(shape).build().unwrap()))
+    }
+
+    /// A plate one cell thick, of 12 × 10 cells of 1, each point of its plane off it by up to
+    /// `uneven`, as a mesh snapped to a part leaves them.
+    pub(crate) fn plate(uneven: f64) -> PolyMesh {
+        let mut m = BlockMesh::new([12, 10, 1], [0.0; 3], [12.0, 10.0, 1.0]).build().unwrap();
+        m.set_points(m.points().iter().map(|p| [p[0], p[1], p[2] + uneven * (5.0 * p[0] + 3.0 * p[1]).sin()]).collect());
+        m
     }
 
     /// Values of `f` at the cell centres, `n` per cell.
@@ -472,6 +508,18 @@ pub(crate) mod tests {
         }
     }
 
+    /// The cells of a fin one cell thick lie in a plane but for a hair. What they differ by over
+    /// that hair's breadth is no derivative across the fin.
+    #[test]
+    fn a_plate_one_cell_thick_has_no_derivative_across_it() {
+        for uneven in [0.0, 1e-6, 1e-4, 1e-3, 1e-2, 5e-2] {
+            let z = zone(ZoneMesh::Poly(Arc::new(plate(uneven))), &|_| false);
+            let g = gradient(&z, &sample(&z, 1, &|p| vec![(0.3 * p[0]).cos() + 0.02 * p[1] * p[1]]), 1);
+            let e = worst(&z, &g, &|p| vec![-0.3 * (0.3 * p[0]).sin(), 0.04 * p[1], 0.0]);
+            assert!(e < 0.06, "uneven by {uneven}: error {e:.3}, where the slopes along it are up to 0.4");
+        }
+    }
+
     /// Largest and root-mean-square error of the gradient of a smooth field that is not linear.
     fn smooth_error(mesh: ZoneMesh) -> (f64, f64) {
         let z = zone(mesh, &|_| false);
@@ -524,6 +572,31 @@ pub(crate) mod tests {
         // a field with its values: the layout is the one a Field has
         let f = Field::new("p", "Pa", FieldKind::Scalar, v);
         assert_eq!(gradient(&z, &f.values, 1).len(), 3 * z.n_cells());
+    }
+
+    #[test]
+    fn a_direction_the_neighbours_hardly_reach_is_told() {
+        // spreads of 1, `b` and `c` along three axes turned in space
+        let q = quat_axis_angle([0.6, 0.0, 0.8], 0.7);
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| rotate(q, e));
+        let spread = |lam: [f64; 3]| [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|e| lam[e] * axes[e][i] * axes[e][j]).sum::<f64>()));
+        for b in [1.0, 0.5, 0.1, 0.02, 0.005] {
+            for c in [1.0, 0.3, 0.02, 0.011, 0.009, 1e-4, 1e-7, 1e-11] {
+                let a = spread([1.0, b, c]);
+                let well = [1.0, b, c].iter().filter(|l| **l >= 0.01).count();
+                for (all, least) in [(true, 1e-9), (false, 0.01)] {
+                    let (p, n) = inverse(a, |_| all);
+                    let want = spread([1.0, b, c].map(|l| if l > least { 1.0 / l } else { 0.0 }));
+                    assert_eq!(n, well, "spreads of 1, {b} and {c}");
+                    let largest = want.as_flattened().iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+                    for (x, y) in p.as_flattened().iter().zip(want.as_flattened()) {
+                        assert!((x - y).abs() < 1e-6 * largest, "spreads of 1, {b} and {c}: {p:?}, not {want:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(inverse([[0.0; 3]; 3], |_| true), ([[0.0; 3]; 3], 0));
+        assert_eq!(inverse([[f64::NAN; 3]; 3], |_| true).1, 0);
     }
 
     #[test]

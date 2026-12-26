@@ -163,9 +163,9 @@ pub fn render_view(d: &Drawing, view: &View, opts: &RenderOptions) -> Image {
 }
 
 /// The camera [`render_view`] sees `d` with: the view preset framed so the drawing fills the
-/// scene part of the picture.
+/// scene part of the picture, or the body in it when that is tiny ([`Drawing::focus`]).
 pub fn view_camera(d: &Drawing, view: &View, opts: &RenderOptions) -> Camera {
-    Camera::fit(view, bounds_of(d), opts.scene_aspect(d))
+    Camera::fit(view, d.focus.unwrap_or_else(|| bounds_of(d)), opts.scene_aspect(d))
 }
 
 /// The part of the picture `opts` makes of `d` that the scene is drawn in (beside the colour

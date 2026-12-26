@@ -326,11 +326,16 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
     let (k, ui) = (lay.k, lay.ui);
     let line = line_height(k);
     let m = px(10.0, ui);
-    let [sx0, _, sx1, sy1] = lay.scene.map(|v| v as i32);
+    let [sx0, sy0, sx1, sy1] = lay.scene.map(|v| v as i32);
 
-    for (i, l) in lay.title.iter().enumerate() {
+    // where line `i` of the title starts
+    let title_at = |i: usize, l: &str| {
         let x = sx0 + ((sx1 - sx0) - font::width(l, lay.title_k) as i32) / 2;
-        text(img, x.max(m), m / 2 + i as i32 * line_height(lay.title_k), l, lay.title_k, fg);
+        (x.max(m), m / 2 + i as i32 * line_height(lay.title_k))
+    };
+    for (i, l) in lay.title.iter().enumerate() {
+        let (x, y) = title_at(i, l);
+        text(img, x, y, l, lay.title_k, fg);
     }
 
     for bar in &lay.bars {
@@ -404,22 +409,43 @@ pub(super) fn draw(img: &mut Image, d: &Drawing, cam: &Camera, opts: &RenderOpti
 
     // the scene's own text, placed by fractions of the picture from its first pixel, centred on
     // its point; smaller when it would not fit across the picture, on a soft panel of the
-    // background's colour so it reads over any field. Placeholders are filled in from the
-    // drawing's live values.
+    // background's colour so it reads over any field. A line that would lie over the title goes
+    // below its strip, and the next one below that when it is in its way. Placeholders are filled
+    // in from the drawing's live values.
     let (pw, ph) = (lay.width as i32, lay.height as i32);
-    for a in &d.annotations {
+    let mut taken: Vec<[i32; 4]> = lay
+        .title
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let (x, y) = title_at(i, l);
+            [x, y, x + font::width(l, lay.title_k) as i32, sy0]
+        })
+        .collect();
+    let mut texts: Vec<&fluidcraft_case::scene::Annotation> = d.annotations.iter().collect();
+    texts.sort_by(|a, b| a.y.total_cmp(&b.y));
+    for a in texts {
         let words = crate::live::expand(&a.text, d.live.as_ref());
         let mut ka = ((a.size / 6.0 * ui).round() as u32).clamp(1, 12);
         while ka > 1 && font::width(&words, ka) as i32 > pw - 2 * m {
             ka -= 1;
         }
-        let (w, h) = (font::width(&words, ka) as i32, line_height(ka));
+        let (w, h, pad) = (font::width(&words, ka) as i32, line_height(ka), 2 * ka as i32);
         let x = (a.x.clamp(0.0, 1.0) * pw as f32).round() as i32 - w / 2;
         let y = (a.y.clamp(0.0, 1.0) * ph as f32).round() as i32 - h / 2;
-        let (x, y) = (x.clamp(0, (pw - w).max(0)), y.clamp(0, (ph - h).max(0)));
+        let (x, said) = (x.clamp(0, (pw - w).max(0)), y.clamp(0, (ph - h).max(0)));
+        let mut y = said;
+        while let Some(t) = taken.iter().find(|t| x - pad < t[2] && x + w + pad > t[0] && y - pad < t[3] && y + h > t[1]) {
+            y = t[3] + pad;
+        }
+        // (in a picture too small for both it stays where it says)
+        if y != said && y + h <= ph {
+            taken.push([x - pad, y - pad, x + w + pad, y + h]);
+        } else {
+            y = said;
+        }
         let bg = opts.background;
         if bg[3] > 0 {
-            let pad = 2 * ka as i32;
             fill(img, x - pad, y - pad, w + 2 * pad, h + pad, [bg[0], bg[1], bg[2], 200]);
         }
         text(img, x, y, &words, ka, fg);

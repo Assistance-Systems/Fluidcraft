@@ -441,6 +441,8 @@ pub fn automated_case(case: &Case, mesh: Option<&str>) -> Result<Case, String> {
         return Err("this case's automated mesh is made from its region's sea mesh plan (value.list lists its sizes)".into());
     }
     c.solver.mesh = name.to_string();
+    // the automated mesh's flow comes in at the tunnel's inlet, also while another mesh is used
+    c.inlets_follow_the_mesh();
     Ok(c)
 }
 

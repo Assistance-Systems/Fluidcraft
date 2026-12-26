@@ -18,6 +18,8 @@ pub struct TwoDFacts {
     pub thickness: f64,
     /// How far the body reaches along X, m; None when the walls are all as long as the domain.
     pub chord: Option<f64>,
+    /// A coefficient report divides by the chord: it has no reference values of its own.
+    pub chord_used: bool,
     /// Reynolds number on the chord, when the speed and the viscosity are known.
     pub reynolds: Option<f64>,
 }
@@ -32,7 +34,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let node = NodePath::new(&["meshes"]);
-    if x.chord.is_none() {
+    if x.chord.is_none() && x.chord_used {
         v.push(
             Issue::warning(
                 node,

@@ -59,6 +59,11 @@ pub fn root() -> PathBuf {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // wherever it stands: the gates and the suite take from minutes to hours
+    if flag(&args, "--help") || flag(&args, "-h") {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let rest = if args.is_empty() { &[][..] } else { &args[1..] };
     let ok = match args.first().map(String::as_str) {
         Some("validate") => validate::main(rest),

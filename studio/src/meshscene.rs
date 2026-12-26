@@ -308,6 +308,10 @@ pub struct MeshScene {
     pub layers: Vec<Layer>,
     lo: [f64; 3],
     hi: [f64; 3],
+    /// The body and the mesh next to it, when it is hardly to be seen in the whole: where the
+    /// section starts (Fit shows everything, Fit part this again).
+    focus: Option<([f64; 3], [f64; 3])>,
+    whole: bool,
     pub mode: Mode,
     pub axis: usize,
     /// Plane position as a fraction of the domain along `axis`.
@@ -352,6 +356,8 @@ impl MeshScene {
             layers: vec![],
             lo: [0.0; 3],
             hi: [1.0; 3],
+            focus: None,
+            whole: false,
             mode: Mode::Section,
             axis: 2,
             frac: 0.5,
@@ -411,6 +417,9 @@ impl MeshScene {
         }
         self.lo = lo;
         self.hi = hi;
+        // start at the body only when it is tiny in every mesh
+        let looks: Option<Vec<_>> = self.layers.iter().map(|l| l.mesh.first_look()).collect();
+        self.focus = looks.and_then(|v| v.into_iter().reduce(|(a, b), (c, d)| ([0, 1, 2].map(|k| a[k].min(c[k])), [0, 1, 2].map(|k| b[k].max(d[k])))));
         // look through the middle of the part by default
         if !self.placed && !self.part.is_empty() {
             let (mut plo, mut phi) = (f32::MAX, f32::MIN);
@@ -580,6 +589,10 @@ impl MeshScene {
             if ui.button("Fit").on_hover_text("Fit the view (or double-click it)").clicked() {
                 self.fit();
             }
+            if self.focus.is_some() && self.mode == Mode::Section && ui.button("Fit part").on_hover_text("The part and the cells next to it; Fit shows the whole mesh").clicked() {
+                self.fit();
+                self.whole = false;
+            }
         });
         // what the cells are coloured by, and only the bad ones
         ui.horizontal_wrapped(|ui| {
@@ -657,6 +670,7 @@ impl MeshScene {
     }
 
     fn fit(&mut self) {
+        self.whole = true;
         self.centre = None;
         self.ppm = None;
         self.yaw = -0.6;
@@ -706,9 +720,14 @@ impl MeshScene {
         let (paints, scale) = self.paints();
         let (h, v) = plane_axes(self.axis);
         let (wlo, whi) = ([self.lo[h], self.lo[v]], [self.hi[h], self.hi[v]]);
-        let fit = 0.95 * (rect.width() as f64 / (whi[0] - wlo[0]).max(1e-30)).min(rect.height() as f64 / (whi[1] - wlo[1]).max(1e-30));
-        let mut ppm = self.ppm.unwrap_or(fit);
-        let mut centre = self.centre.unwrap_or([0.5 * (wlo[0] + whi[0]), 0.5 * (wlo[1] + whi[1])]);
+        // pixels per metre that show the box (lo, hi)
+        let fits = |lo: [f64; 2], hi: [f64; 2]| 0.95 * (rect.width() as f64 / (hi[0] - lo[0]).max(1e-30)).min(rect.height() as f64 / (hi[1] - lo[1]).max(1e-30));
+        let fit = fits(wlo, whi);
+        let (slo, shi) = self.focus.map_or((wlo, whi), |(a, b)| ([a[h], a[v]], [b[h], b[v]]));
+        let near = fits(slo, shi);
+        let (slo, shi) = if self.whole { (wlo, whi) } else { (slo, shi) };
+        let mut ppm = self.ppm.unwrap_or(fits(slo, shi));
+        let mut centre = self.centre.unwrap_or([0.5 * (slo[0] + shi[0]), 0.5 * (slo[1] + shi[1])]);
         if resp.dragged() {
             let d = resp.drag_delta();
             centre[0] -= d.x as f64 / ppm;
@@ -721,7 +740,7 @@ impl MeshScene {
                 // zoom about the cursor
                 if let Some(m) = resp.hover_pos() {
                     let before = [centre[0] + (m.x - rect.center().x) as f64 / ppm, centre[1] - (m.y - rect.center().y) as f64 / ppm];
-                    let new = (ppm * (s as f64 * 0.002).exp()).clamp(fit * 0.2, fit * 2000.0);
+                    let new = (ppm * (s as f64 * 0.002).exp()).clamp(fit * 0.2, near * 2000.0);
                     centre = [before[0] - (m.x - rect.center().x) as f64 / new, before[1] + (m.y - rect.center().y) as f64 / new];
                     ppm = new;
                     self.ppm = Some(ppm);
@@ -1347,6 +1366,38 @@ mod tests {
         s.edges = false;
         let (off, _) = frame(&mut s, None);
         assert!(on > off * 3, "3D edges on {on}, off {off}");
+    }
+
+    /// The mesh of a wing section 200 chords across starts at the wing, not at a disc without one;
+    /// Fit shows all of it. With another mesh beside it, the view starts with both whole.
+    #[test]
+    fn the_section_starts_at_a_body_that_is_tiny_in_the_mesh() {
+        let mut spec = fluidcraft_mesh::airfoil::AirfoilSpec::new("0012", 1.0);
+        (spec.around, spec.radius) = (120, 100.0);
+        let wing: Arc<dyn MeshDisplay> = Arc::new(fluidcraft_mesh::gmsh::parse(&fluidcraft_mesh::airfoil::generate(&spec).unwrap().msh, 0.01).unwrap());
+        let cells: usize = wing.counts().iter().sum();
+        let in_view = |s: &mut MeshScene| {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 700.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| s.ui(ui));
+            let said = std::mem::take(&mut out.shapes).iter().find_map(|c| match &c.shape {
+                Shape::Text(t) => t.galley.text().strip_suffix(" cells in view").map(str::to_string),
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+            said.expect("how many cells are in view")
+        };
+        let mut s = MeshScene::empty();
+        s.set_layers(vec![("Wing".into(), wing.clone(), Arc::new(vec![]))]);
+        let start = in_view(&mut s);
+        assert_ne!(start, fmt_count(cells), "all {cells} cells are in view");
+        s.fit();
+        assert_eq!(in_view(&mut s), fmt_count(cells));
+        s.fit();
+        s.whole = false;
+        assert_eq!(in_view(&mut s), start);
+        s.set_layers(vec![("Wing".into(), wing, Arc::new(vec![])), ("Block".into(), block(4, 0.0, 1.0), Arc::new(vec![]))]);
+        assert!(s.focus.is_none());
     }
 
     #[test]

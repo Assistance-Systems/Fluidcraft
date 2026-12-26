@@ -7,16 +7,19 @@
 //! device and collision model and is replaced by what this computer measured once a run has
 //! gone ([`record_throughput`]), so the second estimate is much better than the first.
 
-use crate::case::{step_limit, Case, Logic, MeshKind, Precision, SolverMethod, StopCriterion, StopKind};
+use crate::case::{converged_default, step_limit, Basis, Case, Logic, MeshKind, PolySource, Precision, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
 use crate::solver::Collision;
 use crate::tunnel::{cells_in, lattice_speed, layout, memory_of, most_across, InitMode, TunnelOpts};
+use fluidcraft_case::setup::MeshLevel;
 use fluidcraft_case::{Input, Resolved, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
-/// How much accuracy to buy with run time. Each level sets the grid (cells across the part)
-/// and the run length (flow-throughs).
+/// How much accuracy to buy with run time. Each level sets the grid and the run length: for the
+/// lattice Boltzmann solver the cells across the part and the flow-throughs, for a finite-volume
+/// run the cell sizes of its automated mesh, how closely the drag settles before a steady run
+/// stops and the most iterations it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -31,6 +34,15 @@ pub enum Level {
 
 impl Level {
     pub const ALL: [Level; 3] = [Level::Draft, Level::Standard, Level::Final];
+
+    /// The next level up, whose result is worth more; none above Final.
+    pub fn finer(self) -> Option<Level> {
+        match self {
+            Level::Draft => Some(Level::Standard),
+            Level::Standard => Some(Level::Final),
+            Level::Final => None,
+        }
+    }
 
     /// Grid cells across the part's largest frontal dimension.
     pub fn cells(self) -> usize {
@@ -47,6 +59,25 @@ impl Level {
             Level::Draft => 2.0,
             Level::Standard => 3.0,
             Level::Final => 4.0,
+        }
+    }
+
+    /// The most iterations of a steady finite-volume run: a Draft is a first look, also when the
+    /// drag never quite settles; the others have as many as every steady run.
+    pub fn iterations(self) -> usize {
+        match self {
+            Level::Draft => 500,
+            Level::Standard | Level::Final => STEADY_ITERATION_CAP,
+        }
+    }
+
+    /// How closely the drag settles before a steady finite-volume run stops: it varies by no more
+    /// than this share of its mean over 100 iterations.
+    pub fn settles_within(self) -> f64 {
+        match self {
+            Level::Draft => 0.01,
+            Level::Standard => 0.005,
+            Level::Final => 0.002,
         }
     }
 
@@ -73,6 +104,26 @@ impl Level {
     }
 }
 
+impl From<Level> for MeshLevel {
+    fn from(l: Level) -> MeshLevel {
+        match l {
+            Level::Draft => MeshLevel::Draft,
+            Level::Standard => MeshLevel::Standard,
+            Level::Final => MeshLevel::Final,
+        }
+    }
+}
+
+impl From<MeshLevel> for Level {
+    fn from(l: MeshLevel) -> Level {
+        match l {
+            MeshLevel::Draft => Level::Draft,
+            MeshLevel::Standard => Level::Standard,
+            MeshLevel::Final => Level::Final,
+        }
+    }
+}
+
 /// The run length from the stopping criteria in flow-throughs, when the first enabled
 /// flow-through criterion sets it.
 pub fn flow_throughs_of(stopping: &crate::case::ObjectList<StopCriterion>) -> Option<f64> {
@@ -82,34 +133,222 @@ pub fn flow_throughs_of(stopping: &crate::case::ObjectList<StopCriterion>) -> Op
     })
 }
 
-/// Give `case` the grid and run length of `level`: the solver's lattice mesh gets the level's
-/// cells across the part, and the run stops after the level's flow-throughs (the first
-/// flow-through criterion is changed, or one is added). Returns what changed, in words.
+/// Whether `case` has a fidelity to pick: it runs on a lattice, an automated mesh or a sea's mesh
+/// plan. A block mesh and a mesh made elsewhere have the cells they were given.
+pub fn takes_level(case: &Case) -> bool {
+    match case.active_mesh().map(|m| &m.kind) {
+        Some(MeshKind::Lattice { .. }) => !case.solver.method.is_fv(),
+        Some(MeshKind::Polyhedral { source: PolySource::Automated { .. } }) => case.solver.method.is_fv(),
+        _ => false,
+    }
+}
+
+/// The fidelity `case` is set to; `None` when you gave it a grid or a run length of your own, or
+/// when it has none to pick ([`takes_level`]).
+pub fn level_of(case: &Case) -> Option<Level> {
+    if !takes_level(case) {
+        return None;
+    }
+    if case.meshes_from_sea_plan() && case.solver.method.is_fv() {
+        return case.setup.regions.get(0).and_then(|r| r.sea_mesh.as_ref()).map(|m| m.level.into());
+    }
+    match &case.active_mesh()?.kind {
+        MeshKind::Lattice { cells } => Level::of(*cells, flow_throughs_of(&case.stopping)),
+        MeshKind::Polyhedral { source: PolySource::Automated { base_size, controls, .. } } => (*base_size <= 0.0).then(|| controls.level.into()),
+        MeshKind::Polyhedral { .. } => None,
+    }
+}
+
+/// Give `case` the grid and run length of `level`, and say what changed, in words. A lattice gets
+/// the level's cells across the part, and the run stops after the level's flow-throughs (the
+/// first flow-through criterion is changed, or one is added). An automated mesh gets the level's
+/// cell sizes (its base size becomes automatic); a steady run then stops when the drag settles
+/// as closely as the level asks ([`Level::settles_within`]), or after its most iterations
+/// ([`Level::iterations`]) when a step limit ends it, and one in time after the level's
+/// flow-throughs when flow-throughs do. Fails for a mesh whose cells are given: a block, or a
+/// mesh made elsewhere; a sea's mesh plan has a level of its own (`case.level` sets it).
 pub fn set_level(case: &mut Case, level: Level) -> Result<String, String> {
     let i = case.meshes.find(&case.solver.mesh).ok_or_else(|| format!("the solver's mesh \"{}\" does not exist", case.solver.mesh))?;
+    let sea = case.meshes_from_sea_plan();
     let m = case.meshes.get_mut(i).expect("found");
+    let name = m.name.clone();
     match &mut m.kind {
-        MeshKind::Lattice { cells } => *cells = level.cells(),
-        _ => return Err("fidelity levels set the lattice Boltzmann grid and run length; a finite-volume run is sized on its mesh node (base size or cells) and its stopping criteria".into()),
+        MeshKind::Lattice { cells } => {
+            *cells = level.cells();
+            case.tunnel.cells = level.cells();
+            let passes = level.flow_throughs();
+            case.tunnel.flow_throughs = passes;
+            if !run_for(case, passes) {
+                case.stopping.add(StopCriterion::new(StopKind::FlowThroughs { passes }));
+            }
+            Ok(format!("{}: {} cells across the part, {} flow-throughs ({})", level.label(), level.cells(), passes, level.purpose()))
+        }
+        MeshKind::Polyhedral { source: PolySource::Automated { base_size, controls, .. } } if !sea => {
+            *base_size = 0.0;
+            controls.level = level.into();
+            let grid = match level {
+                Level::Draft => "cells twice the Standard size",
+                Level::Standard => "the Standard cell sizes",
+                Level::Final => "cells half the Standard size",
+            };
+            let length = match case.solver.method.run_kind() {
+                RunKind::Steady => iterate_for(case, level),
+                _ => run_for(case, level.flow_throughs()).then(|| format!("{} flow-throughs", level.flow_throughs())),
+            };
+            Ok(format!("{}: {grid}{} ({})", level.label(), length.map(|l| format!(", {l}")).unwrap_or_default(), level.purpose()))
+        }
+        MeshKind::Polyhedral { .. } => {
+            Err(format!("a fidelity level sizes the lattice or an automated mesh; the solver runs on \"{name}\", whose cells are given: change them on the mesh, or use an automated mesh (solver.use_mesh)"))
+        }
     }
-    case.tunnel.cells = level.cells();
-    let passes = level.flow_throughs();
-    case.tunnel.flow_throughs = passes;
-    let found = (0..case.stopping.len()).find(|&i| {
-        let c = case.stopping.get(i).expect("in range");
-        c.logic == Logic::Or && matches!(c.kind, StopKind::FlowThroughs { .. })
+}
+
+/// Bring the fidelity `level` of the solver a case ran on to the mesh of the one it runs on now.
+/// A mesh with sizes of its own keeps them, and so does a run with a length of its own.
+pub(crate) fn carry_level(case: &mut Case, level: Level) {
+    // (a lattice still has the cells of one level when the run in time before it has the
+    // flow-throughs of another: that is no size of your own)
+    let sized = match case.active_mesh().map(|m| &m.kind) {
+        Some(MeshKind::Lattice { cells }) => takes_level(case) && Level::of(*cells, None).is_some() && flow_throughs_of(&case.stopping).is_none_or(of_a_level),
+        _ => level_of(case).is_some(),
+    };
+    if !sized || level_of(case) == Some(level) {
+        return;
+    }
+    if !case.solver.method.is_fv() {
+        let _ = set_level(case, level);
+        return;
+    }
+    let mesh = case.solver.mesh.clone();
+    for m in case.meshes.0.iter_mut().filter(|m| m.name == mesh) {
+        if let MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } } = &mut m.kind {
+            controls.level = level.into();
+        }
+    }
+}
+
+/// Whether some level lets a run in time last `passes` flow-throughs.
+fn of_a_level(passes: f64) -> bool {
+    Level::ALL.iter().any(|l| l.flow_throughs() == passes)
+}
+
+/// Let a run in time last `passes` flow-throughs: the first flow-through criterion that alone
+/// stops the run says so. False when there is none.
+fn run_for(case: &mut Case, passes: f64) -> bool {
+    let Some(c) = case.stopping.0.iter_mut().find(|c| c.logic == Logic::Or && matches!(c.kind, StopKind::FlowThroughs { .. })) else { return false };
+    c.kind = StopKind::FlowThroughs { passes };
+    c.enabled = true;
+    true
+}
+
+/// The convergence criterion of `level` for a steady run: `report` stays within what it asks.
+fn settled(report: &str, level: Level) -> StopKind {
+    let mut kind = converged_default(report, RunKind::Steady, None);
+    if let StopKind::Asymptotic { tolerance, .. } = &mut kind {
+        *tolerance = level.settles_within();
+    }
+    kind
+}
+
+/// Give a steady run the length of `level`. It stops when the case's headline coefficient
+/// ([`Case::headline_report`]) stays within what the level asks: the criterion that watches it
+/// gets the level's tolerance, or one is added. The step limit that alone stops the run, when it
+/// has one, takes the level's iterations. A criterion that is switched off stays off. Returns
+/// when the run stops, in words; `None` when neither of the two does.
+fn iterate_for(case: &mut Case, level: Level) -> Option<String> {
+    if let Some(report) = case.headline_report().map(|r| r.name.clone()) {
+        let mine = |c: &StopCriterion| c.logic == Logic::Or && matches!(&c.kind, StopKind::Asymptotic { report: r, relative: true, basis: Basis::Iterations, .. } if *r == report);
+        match case.stopping.0.iter_mut().find(|c| mine(c)) {
+            Some(StopCriterion { kind: StopKind::Asymptotic { tolerance, .. }, .. }) => *tolerance = level.settles_within(),
+            _ => {
+                case.stopping.add(StopCriterion::new(settled(&report, level)));
+            }
+        }
+    }
+    if let Some(c) = case.stopping.0.iter_mut().find(|c| c.logic == Logic::Or && matches!(c.kind, StopKind::Steps { .. })) {
+        c.kind = StopKind::Steps { steps: level.iterations() };
+    }
+    steady_length(case)
+}
+
+/// When a steady run stops, in words: the criterion on the case's headline coefficient and the
+/// step limit. `None` when neither of the two stops it.
+pub(crate) fn steady_length(case: &Case) -> Option<String> {
+    let headline = case.headline_report().map(|r| &r.name);
+    let on = || case.stopping.iter().filter(|c| c.enabled && c.logic == Logic::Or);
+    let settles = on().find_map(|c| match &c.kind {
+        StopKind::Asymptotic { report, window, tolerance, relative: true, basis: Basis::Iterations, .. } if headline == Some(report) => {
+            Some(format!("stops when \"{report}\" stays within {} % over {window} iterations", (tolerance * 1e6).round() / 1e4))
+        }
+        _ => None,
     });
-    match found {
-        Some(i) => {
-            let c = case.stopping.get_mut(i).expect("in range");
-            c.kind = StopKind::FlowThroughs { passes };
-            c.enabled = true;
-        }
-        None => {
-            case.stopping.add(StopCriterion::new(StopKind::FlowThroughs { passes }));
-        }
+    let most = on().find_map(|c| match c.kind {
+        StopKind::Steps { steps } => Some(format!("after {steps} iterations")),
+        _ => None,
+    });
+    match (settles, most) {
+        (Some(s), Some(m)) => Some(format!("{s}, at the latest {m}")),
+        (None, Some(m)) => Some(format!("stops {m}")),
+        (s, None) => s,
     }
-    Ok(format!("{}: {} cells across the part, {} flow-throughs ({})", level.label(), level.cells(), passes, level.purpose()))
+}
+
+/// The solver of a steady run has moved from a mesh at fidelity `was` to another: what that
+/// fidelity made of the run's length becomes the new mesh's. A mesh whose cells are given has no
+/// fidelity, and its run goes on as long as FluidCraft suggests for any: until the drag settles as
+/// closely as at Final. Criteria you made or changed stay, and one that is off stays off.
+pub(crate) fn length_follows_the_mesh(case: &mut Case, was: Option<Level>) {
+    let (was, now) = (was.unwrap_or(Level::Final), steady_level(case).unwrap_or(Level::Final));
+    let headline = case.headline_report().map(|r| r.name.clone());
+    for c in case.stopping.0.iter_mut().filter(|c| c.logic == Logic::Or) {
+        c.kind = match &c.kind {
+            StopKind::Steps { steps } if *steps == was.iterations() => StopKind::Steps { steps: now.iterations() },
+            StopKind::Asymptotic { report, .. } if headline.as_ref() == Some(report) && c.kind == settled(report, was) => settled(report, now),
+            _ => continue,
+        };
+    }
+}
+
+/// The fidelity that gave the steady finite-volume run of `case` its length: its automated mesh's,
+/// also when that has got a base size of your own since. None for any other run.
+pub(crate) fn steady_level(case: &Case) -> Option<Level> {
+    if case.solver.method.run_kind() != RunKind::Steady {
+        return None;
+    }
+    match case.active_mesh().map(|m| &m.kind) {
+        Some(MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } }) if !case.meshes_from_sea_plan() => Some(controls.level.into()),
+        _ => level_of(case),
+    }
+}
+
+/// The fidelity that says how closely the report of criterion `c` settles: that of a steady
+/// finite-volume run, for the criterion on the case's headline coefficient. None for the others.
+pub fn level_of_criterion(case: &Case, c: &StopCriterion) -> Option<Level> {
+    let StopKind::Asymptotic { report, relative: true, basis: Basis::Iterations, .. } = &c.kind else { return None };
+    steady_level(case).filter(|_| c.logic == Logic::Or && case.headline_report().is_some_and(|r| r.name == *report))
+}
+
+/// Whether `c` is a criterion of a steady run just as `level` makes it.
+pub(crate) fn made_by(level: Level, c: &StopCriterion) -> bool {
+    match &c.kind {
+        StopKind::Steps { .. } => *c == StopCriterion::new(StopKind::Steps { steps: level.iterations() }),
+        StopKind::Asymptotic { report, .. } => *c == StopCriterion::new(settled(report, level)),
+        _ => false,
+    }
+}
+
+/// Give a case whose run has become steady, or has come to run in time, the length of the
+/// fidelity its automated mesh has: a steady one that of a Draft or a Final (at Standard its
+/// automatic criteria do), one in time the level's flow-throughs, unless you set your own.
+pub(crate) fn follow_level(case: &mut Case) {
+    let Some(level) = level_of(case).filter(|_| case.solver.method.is_fv()) else { return };
+    if case.solver.method.run_kind() == RunKind::Steady {
+        if level != Level::Standard {
+            iterate_for(case, level);
+        }
+    } else if flow_throughs_of(&case.stopping).is_some_and(of_a_level) {
+        run_for(case, level.flow_throughs());
+    }
 }
 
 /// Reynolds number above which the automatic collision model is the cumulant one.
@@ -340,6 +579,11 @@ pub fn record_throughput(gpu: bool, collision: Collision, mlups: f64) {
             m.insert(k, mlups);
         }
     }
+}
+
+/// The throughputs measured so far, each as [`record_throughput`] takes it.
+pub fn throughputs() -> Vec<(bool, Collision, f64)> {
+    measured().lock().map(|m| m.iter().map(|((class, collision), mlups)| (*class == DeviceClass::Gpu, *collision, *mlups)).collect()).unwrap_or_default()
 }
 
 /// Throughput, MLUPS, and whether it was measured here.
@@ -607,6 +851,186 @@ mod tests {
         set_level(&mut c, Level::Final).unwrap();
         assert_eq!(c.stopping.len(), n, "the existing criterion is changed, not a new one added");
         assert_eq!(c.tunnel_opts().cells, 48);
+    }
+
+    #[test]
+    fn a_level_sizes_the_automated_mesh_and_says_when_a_steady_run_has_settled() {
+        let mut c = Case::starting(TunnelOpts::default());
+        assert!(takes_level(&c));
+        assert_eq!(level_of(&c), Some(Level::Standard), "an automatic mesh is Standard until you pick");
+        let within = |c: &Case| {
+            c.stopping
+                .iter()
+                .filter_map(|x| if let StopKind::Asymptotic { report, tolerance, .. } = &x.kind { Some((report.clone(), *tolerance)) } else { None })
+                .collect::<Vec<_>>()
+        };
+        assert!(within(&c).is_empty());
+        let (lattice, n) = (c.meshes.by_name("Lattice").cloned(), c.stopping.len());
+        let said = set_level(&mut c, Level::Draft).unwrap();
+        assert!(said.contains("twice the Standard size") && said.contains("within 1 %") && said.contains("at the latest after 500 iterations"), "{said}");
+        assert_eq!((level_of(&c), within(&c)), (Some(Level::Draft), vec![("Drag coefficient".to_string(), 0.01)]));
+        assert_eq!((c.stopping.len(), step_limit(&c.stopping, 1.0, 1e9)), (n + 1, Some(500)));
+        // the same criteria follow the next pick, and the lattice, which the run does not use, stays
+        set_level(&mut c, Level::Final).unwrap();
+        assert_eq!((level_of(&c), within(&c), c.stopping.len()), (Some(Level::Final), vec![("Drag coefficient".to_string(), 0.002)], n + 1));
+        assert_eq!(step_limit(&c.stopping, 1.0, 1e9), Some(STEADY_ITERATION_CAP));
+        assert_eq!(c.meshes.by_name("Lattice").cloned(), lattice);
+        // a base size of your own is no level, until you pick one
+        let own = |c: &mut Case| {
+            let mesh = c.solver.mesh.clone();
+            let i = c.meshes.find(&mesh).unwrap();
+            let MeshKind::Polyhedral { source: PolySource::Automated { base_size, .. } } = &mut c.meshes.get_mut(i).unwrap().kind else { panic!("an automated mesh") };
+            *base_size = 0.2;
+        };
+        own(&mut c);
+        assert_eq!(level_of(&c), None);
+        set_level(&mut c, Level::Standard).unwrap();
+        assert_eq!(level_of(&c), Some(Level::Standard));
+        // a run in time lasts the level's flow-throughs, and does not watch the drag
+        let mut t = Case::starting(TunnelOpts::default());
+        t.apply(crate::case::Edit::SetSolver { method: SolverMethod::FvRans { time: crate::case::TimeScheme::Transient, turbulence: Default::default() } }).unwrap();
+        let said = set_level(&mut t, Level::Final).unwrap();
+        assert!(said.contains("4 flow-throughs") && within(&t).is_empty(), "{said}");
+        assert_eq!(flow_throughs_of(&t.stopping), Some(4.0));
+    }
+
+    #[test]
+    fn a_run_in_time_drops_what_a_level_gave_a_steady_one_and_back() {
+        use crate::case::{Edit, TimeScheme};
+        let volume = |time| Edit::SetSolver { method: SolverMethod::FvRans { time, turbulence: Default::default() } };
+        let names = |c: &Case| c.stopping.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let mut c = Case::starting(TunnelOpts::default());
+        set_level(&mut c, Level::Draft).unwrap();
+        let steady = names(&c);
+        assert!(steady.contains(&"Drag coefficient converged".to_string()) && steady.contains(&"Maximum steps".to_string()), "{steady:?}");
+        // 500 time steps, or a drag that varies little over 100 of them, would end a run in time long before it is done
+        c.apply(volume(TimeScheme::Transient)).unwrap();
+        let time = names(&c);
+        assert!(!time.contains(&"Drag coefficient converged".to_string()) && !time.contains(&"Maximum steps".to_string()), "{time:?}");
+        assert_eq!((level_of(&c), flow_throughs_of(&c.stopping)), (Some(Level::Draft), Some(2.0)));
+        c.apply(volume(TimeScheme::Steady)).unwrap();
+        let mut again = names(&c);
+        again.sort();
+        let mut before = steady;
+        before.sort();
+        assert_eq!((again, step_limit(&c.stopping, 1.0, 1e9)), (before, Some(500)));
+        // what you set yourself stays, both ways
+        let own = |c: &mut Case, k: StopKind| c.stopping.0.iter_mut().find(|s| std::mem::discriminant(&s.kind) == std::mem::discriminant(&k)).unwrap().kind = k.clone();
+        own(&mut c, StopKind::Steps { steps: 800 });
+        own(&mut c, StopKind::FlowThroughs { passes: 5.0 });
+        c.apply(volume(TimeScheme::Transient)).unwrap();
+        assert!(names(&c).contains(&"Maximum steps".to_string()));
+        assert_eq!(flow_throughs_of(&c.stopping), Some(5.0));
+    }
+
+    #[test]
+    fn a_drafts_limits_go_with_the_steady_run_when_the_mesh_has_a_size_of_its_own_since() {
+        use crate::case::{Edit, TimeScheme};
+        let mut draft = Case::starting(TunnelOpts::default());
+        set_level(&mut draft, Level::Draft).unwrap();
+        let mesh = draft.solver.mesh.clone();
+        let i = draft.meshes.find(&mesh).unwrap();
+        if let MeshKind::Polyhedral { source: PolySource::Automated { base_size, .. } } = &mut draft.meshes.get_mut(i).unwrap().kind {
+            *base_size = 0.1;
+        }
+        assert_eq!(level_of(&draft), None, "Custom");
+        let left = |c: &Case| c.stopping.iter().filter(|s| matches!(s.kind, StopKind::Steps { .. } | StopKind::Asymptotic { .. })).map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(left(&draft).len(), 2);
+        // to a run in time, by the physics as by the solver
+        let mut c = draft.clone();
+        c.setup.physics.0[0].time = fluidcraft_case::setup::Time::Transient;
+        c.sync_solver_from_physics();
+        assert_eq!((c.solver.method.run_kind(), left(&c)), (RunKind::Transient, vec![]));
+        let mut c = draft.clone();
+        c.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: TimeScheme::Transient, turbulence: Default::default() } }).unwrap();
+        assert_eq!(left(&c), Vec::<String>::new());
+        // and to a lattice with cells of its own
+        let mut c = draft.clone();
+        c.meshes.add(crate::case::MeshSpec::new("Lattice", MeshKind::Lattice { cells: 20 }));
+        for m in c.meshes.0.iter_mut() {
+            if let MeshKind::Lattice { cells } = &mut m.kind {
+                *cells = 20;
+            }
+        }
+        c.apply(Edit::SetSolver { method: SolverMethod::Lbm { collision: Collision::Trt, gpu: false } }).unwrap();
+        assert_eq!((c.lattice_cells(), left(&c)), (Some(20), vec![]));
+        // a criterion you added yourself is not one the Draft gave
+        let mut c = draft;
+        c.stopping.add(StopCriterion::new(converged_default("Lift force", RunKind::Steady, None)));
+        c.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: TimeScheme::Transient, turbulence: Default::default() } }).unwrap();
+        assert_eq!(left(&c), ["Lift force converged"]);
+    }
+
+    #[test]
+    fn a_criterion_switched_off_stays_off_at_every_level() {
+        let mut c = Case::starting(TunnelOpts::default());
+        set_level(&mut c, Level::Draft).unwrap();
+        for s in c.stopping.0.iter_mut() {
+            s.enabled = false;
+        }
+        let said = set_level(&mut c, Level::Final).unwrap();
+        assert!(c.stopping.iter().all(|s| !s.enabled), "{:?}", c.stopping);
+        assert!(!said.contains("stops"), "{said}");
+    }
+
+    #[test]
+    fn the_fidelity_comes_along_when_the_solver_changes() {
+        use crate::case::Edit;
+        let lattice = SolverMethod::Lbm { collision: Collision::Trt, gpu: false };
+        let volume = SolverMethod::FvRans { time: Default::default(), turbulence: Default::default() };
+        let mut c = Case::starting(TunnelOpts::default());
+        set_level(&mut c, Level::Draft).unwrap();
+        c.apply(Edit::SetSolver { method: lattice.clone() }).unwrap();
+        assert_eq!((level_of(&c), c.lattice_cells()), (Some(Level::Draft), Some(16)));
+        set_level(&mut c, Level::Final).unwrap();
+        c.apply(Edit::SetSolver { method: volume.clone() }).unwrap();
+        assert_eq!(level_of(&c), Some(Level::Final));
+        // a grid of your own stays yours, on either side
+        c.apply(Edit::SetSolver { method: lattice.clone() }).unwrap();
+        let i = c.meshes.find("Lattice").unwrap();
+        c.meshes.get_mut(i).unwrap().kind = MeshKind::Lattice { cells: 20 };
+        c.apply(Edit::SetSolver { method: volume }).unwrap();
+        assert_eq!(level_of(&c), Some(Level::Final), "no level to bring: the mesh keeps the one it had");
+        set_level(&mut c, Level::Draft).unwrap();
+        c.apply(Edit::SetSolver { method: lattice }).unwrap();
+        assert_eq!(c.lattice_cells(), Some(20));
+    }
+
+    #[test]
+    fn the_fidelity_comes_along_from_a_run_in_time_too() {
+        use crate::case::{Edit, TimeScheme};
+        let to = |method: SolverMethod| Edit::SetSolver { method };
+        let lattice = SolverMethod::Lbm { collision: Collision::Trt, gpu: false };
+        let in_time = SolverMethod::FvRans { time: TimeScheme::Transient, turbulence: Default::default() };
+        // the run in time has the flow-throughs of the level already, the lattice still its first cells
+        for l in Level::ALL {
+            let mut c = Case::starting(TunnelOpts::default());
+            set_level(&mut c, l).unwrap();
+            c.apply(to(in_time.clone())).unwrap();
+            assert_eq!(flow_throughs_of(&c.stopping), Some(l.flow_throughs()), "{l:?}");
+            c.apply(to(lattice.clone())).unwrap();
+            assert_eq!((level_of(&c), c.lattice_cells()), (Some(l), Some(l.cells())), "{l:?}");
+        }
+        // a run length of your own stays yours, with the cells it had
+        let mut c = Case::starting(TunnelOpts::default());
+        set_level(&mut c, Level::Final).unwrap();
+        c.apply(to(in_time)).unwrap();
+        run_for(&mut c, 5.0);
+        c.apply(to(lattice)).unwrap();
+        assert_eq!((level_of(&c), c.lattice_cells(), flow_throughs_of(&c.stopping)), (None, Some(32), Some(5.0)));
+    }
+
+    #[test]
+    fn a_mesh_with_given_cells_has_no_level() {
+        let mut c = Case::starting(TunnelOpts::default());
+        let mesh = c.solver.mesh.clone();
+        let i = c.meshes.find(&mesh).unwrap();
+        c.meshes.get_mut(i).unwrap().kind = MeshKind::Polyhedral { source: PolySource::Block { cells: [8, 8, 8] } };
+        let before = c.clone();
+        assert!(!takes_level(&c) && level_of(&c).is_none());
+        let e = set_level(&mut c, Level::Draft).unwrap_err();
+        assert!(e.contains(&mesh) && e.contains("solver.use_mesh"), "{e}");
+        assert_eq!(c, before);
     }
 
     #[test]

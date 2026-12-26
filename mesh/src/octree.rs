@@ -196,6 +196,15 @@ impl OctreeSpec {
         }
     }
 
+    /// The sizes along X, Y and Z of the cells made where cells of at most `h` are asked for: the
+    /// root cells, which fit the box a whole number of times along each axis, halved along each
+    /// until they are at most `h`. Root cells a little larger than the base size are halved once
+    /// more than the base size itself would be.
+    pub fn cell_size(&self, h: f64) -> V3 {
+        let grid = Lattice::new(self);
+        [0, 1, 2].map(|a| grid.size_for(a, h))
+    }
+
     /// A free-fall water-entry setup for a body (a lifeboat): a domain of about 100 m across
     /// for a 10 m body (150 m with waves), at least ten body lengths either way, reaching half
     /// as deep below the water and a quarter above the body; a regular band around the water
