@@ -64,6 +64,23 @@ test = "stirred_tank"
 filter = "the_power_falls_with_the_blades_thickness"
 ignored = true
 
+# the whole tank, its turbine turning past the baffles
+[[harness.run]]
+grid = "whole-tank-coarse-sliding"
+tier = "full"
+package = "fluidcraft-fv"
+test = "stirred_tank"
+filter = "a_turbine_that_slides_past_the_baffles_takes_the_measured_power"
+ignored = true
+
+[[harness.run]]
+grid = "whole-tank-fine-sliding"
+tier = "full"
+package = "fluidcraft-fv"
+test = "stirred_tank"
+filter = "a_finer_tank_with_the_turbine_sliding_past_the_baffles"
+ignored = true
+
 [setup]
 geometry = "flat-bottomed cylindrical tank of T = 294 mm, filled to T, with four baffles of T/10 and a six-blade Rushton turbine (D = T/3, blades D/4 by D/5 on a disk of 3D/4) at T/3 above the floor; thickness t of blades, disk and baffles 0.0082 to 0.0337 D; half of it, three blades and two baffles, between rotational periodic sides"
 fluid = "water at N D² / ν = 29 000 (181 rpm)"
