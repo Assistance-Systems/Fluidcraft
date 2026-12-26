@@ -1,0 +1,43 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-wind-tower"
+title = "Wind and gusts at pedestrian height round a tower among low blocks, on a lattice (Tominaga and Shirzadi 2021)"
+
+[harness]
+solver = "lbm"
+status = "partial"
+work_package = "PHYS-GUSTS"
+tests = "The lattice Boltzmann solver, with the gusts of the wind, for the wind people on foot meet round buildings: nine cubes in a wind over rough ground, the middle one three times as tall, and the mean wind and its swings at 105 places a tenth of a cube above the ground"
+doc = "docs/models/wind-comfort.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "points"
+tier = "quick"
+package = "fluidcraft-api"
+test = "wind_tower"
+filter = "the_points_are_those_of_the_wind_tunnel"
+
+[[harness.run]]
+grid = "8-cells-along-a-cube"
+tier = "standard"
+package = "fluidcraft-api"
+test = "wind_tower"
+filter = "the_wind_round_a_tower_on_a_lattice"
+ignored = true
+
+[[harness.run]]
+grid = "16-cells-along-a-cube"
+tier = "full"
+gpu = true
+package = "fluidcraft-api"
+test = "wind_tower"
+filter = "the_same_on_a_graphics_card"
+ignored = true
+
+[setup]
+geometry = "nine cubes with sides H = 0.1 m, H apart, the middle one 3 H tall, in a domain 14 H wide and 8 H high"
+inlet = "the wind over ground with a roughness length of 0.0002 m, 3.1 m/s at the height H, with gusts of 22 % that are 3.4 H long there"
+ground = "a wall with the same roughness length, which takes from the wind what that land does"
+models = "large-eddy simulation (Smagorinsky) with the cumulant collision and the law of the wall on the ground and the cubes; the wind passes eight times, sixteen on a graphics card, and the numbers are over the last half"
+mesh = "cells of H/4, and of H/8 in a box on the ground round the cubes: 0.30 million; on a graphics card cells half as large: 2.4 million"
+measured = "the mean of the speed and its standard deviation at 105 points at z = 0.1 H, against validation/fv-wind-tower/points.csv"

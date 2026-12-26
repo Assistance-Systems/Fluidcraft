@@ -1,0 +1,11 @@
+case,metric,value,lo,hi,source
+# A slant of 25 degrees. The first two are what the tests go by; the others tell where the drag comes from.
+ahmed25,C_D,0.299,0.285,0.299,"Meile, Brenn, Reppenhagen, Lechner & Fuchs (2011), CFD Letters 3(1), 32-39 (experiment, Re 2.78e6 by the length), as given in Ashton et al. (2024), arXiv 2407.20801, table 1; the lower end is that of Ahmed, Ramm & Faltin (1984), SAE 840300"
+ahmed25,C_L,0.345,,,"Meile et al. (2011), as above"
+ahmed25,C_D_nose,0.020,,,"Ahmed, Ramm & Faltin (1984), SAE 840300 (experiment, Re 4.29e6), as given in table 1 of COMSOL's application Airflow Over an Ahmed Body"
+ahmed25,C_D_slant,0.140,,,"as above"
+ahmed25,C_D_base,0.070,,,"as above"
+ahmed25,C_D_friction,0.055,,,"as above"
+# A slant of 35 degrees, which the runs get wrong: told in the README and not judged.
+ahmed35,C_D,0.279,0.260,0.279,"Meile et al. (2011), as above; the lower end is that of Ahmed, Ramm & Faltin (1984)"
+ahmed35,C_L,0.004,,,"Meile et al. (2011), as above"

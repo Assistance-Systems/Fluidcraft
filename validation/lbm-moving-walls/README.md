@@ -54,7 +54,8 @@ In the table and in `tolerances.toml`; the tests assert them.
 ## Known limitations
 * Only what a wall's motion has along the wall counts. A blade that turns does not push the fluid in front of it: that takes a
   rotating zone, which the finite volumes have.
-* The walls hold the flow without a law for what goes on closer to them than a cell, moving or not.
+* These walls hold the flow. Walls that take the friction of the law of the wall, moving or not, are in
+  [`lbm-wall-law`](../lbm-wall-law/README.md).
 * Nothing here is a measurement.
 
 ## How to run

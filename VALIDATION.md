@@ -107,6 +107,8 @@ redraws the charts.
 | Sphere, Re = 100 | 3D drag, symmetry planes, STL import | C_D +2.9 % at 20 cells per diameter, converging toward the reference. STL mesh matches the analytic sphere within 0.1 % |
 | GPU backend | Same results as the CPU | CPU and GPU agree to single-precision round-off (about 1e-7) |
 | Square cylinder, Re = 22 000 (turbulent) | LES, vortex shedding | **Not validated yet.** The cumulant collision removes the grid-scale noise of TRT; on 10 cells per side C_D is −11 % and Strouhal +20 %, so the next step is a finer grid (see section 6) |
+| Law of the wall, lattice Boltzmann solver | Friction on cells far larger than the layer beside the wall: turbulent channel, slanted walls and pipe at a friction Reynolds number of 2000 | Mean speed within 4 % with flat walls and 1 % with slanted ones (Lee & Moser), and within 3 % in the pipe (McKeon et al.). Walls that hold the fluid are 21 to 28 % off |
+| Ahmed body, 25° slant, Re = 2.78·10⁶, lattice Boltzmann solver | A car-like body on 32 cells with the law of the wall | **Partial.** C_D 0.285 (measured 0.299), C_L 0.197 (measured 0.345) |
 | Cumulant collision (D3Q27) | Same solver, collision for low viscosity | Cylinder Re = 20: C_D +2.1 % (10 cells), +0.37 % (20 cells). GPU and CPU agree to 3e-7 |
 | Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D +0.02 %, Δp −0.09 %, C_L −2.7 % (248 cylinder faces) |
 | Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
@@ -318,13 +320,54 @@ resolution problem, not a stability one. Next:
 
 1. **More cells:** 20–40 per side. On a CPU with 4 cores that takes about 10 hours; on a
    desktop GPU it should take minutes, so this run moves to a real GPU.
-2. **A wall model**, so the boundary layer need not be resolved.
+2. **A wall model**, so the boundary layer need not be resolved. The lattice has one now, the
+   [law of the wall](docs/models/lattice-wall-law.md), but by itself only from a Reynolds number of
+   500 000: at 22 000 much of the layer on the front of the square is laminar.
 3. **Local grid refinement** around the body, which these runs do not use.
 
 Laminar cases with the cumulant collision: the cylinder at Re = 20 gives C_D +2.06 % on 10 cells
 and +0.37 % on 20 cells per diameter (TRT: +0.63 % and +0.20 %), and the sphere at Re = 100 on
 12 cells gives +7.6 % (TRT: +5.8 %). TRT with its "magic" parameter places walls more exactly on
 coarse grids, so it stays the default for laminar flow.
+
+### 6c. With the law of the wall
+
+From a Reynolds number of 500 000, or when *Wall treatment* in the physics says so, the lattice's walls take the friction of
+[the law of the wall](docs/models/lattice-wall-law.md) instead of holding the fluid. Two cases check it:
+[`lbm-wall-law`](validation/lbm-wall-law/README.md) and [`lbm-ahmed`](validation/lbm-ahmed/README.md).
+
+**Between walls and in a pipe.** A push holds the friction at a friction Reynolds number of 2000, so the mean speed is the
+answer. There are 8 cells from the wall to the middle, and 12 in the pipe. The layer in which the fluid sticks to the wall is a
+50th of a cell. The rough pipe has sand on its wall, a 60th of the radius high, and a friction Reynolds number of 10 000.
+
+| flow | collision | mean speed over u_τ | error | friction | walls that hold the fluid |
+|---|---|---|---|---|---|
+| between flat walls | TRT | 21.63 | −0.7 % | +1.5 % | +61.6 % |
+| | cumulant | 20.91 | −4.1 % | +8.7 % | +92.1 % |
+| between walls that rise 1 cell on 2 | TRT | 21.88 | +0.4 % | −0.7 % | |
+| | cumulant | 21.61 | −0.8 % | +1.7 % | |
+| all eddies simulated (Lee & Moser 2015) | | 21.80 | | | |
+| in a round pipe | TRT | 20.28 | −1.6 % | +3.3 % | +89 % (8 cells to the middle) |
+| | cumulant | 20.10 | −2.4 % | +5.1 % | |
+| measured (McKeon et al. 2005) | | 20.61 | | | |
+| in a rough pipe | TRT | 14.57 | −2.7 % | +5.6 % | |
+| | cumulant | 14.34 | −4.3 % | +9.2 % | |
+| measured (Nikuradse 1933) | | 14.98 | | | |
+
+**The Ahmed body** with a slant of 25°, on 32 cells across it:
+
+| | measured | law of the wall | walls that hold the air |
+|---|---|---|---|
+| C_D | 0.299 (Meile et al. 2011) | 0.285 | 0.715 |
+| of it nose, slant, base and friction | 0.020, 0.140, 0.070, 0.055 (Ahmed et al. 1984) | 0.085, 0.099, 0.068, 0.033 | 0.552, 0.045, 0.065, 0.052 |
+| C_L | 0.345 (Meile et al. 2011) | 0.197 | 0.303 |
+
+The drag is right in part because errors cancel. The nose feels too much, since the air loses some of its speed to the
+turbulence model on its way round the edges, and the slant and the friction on the long sides are too weak. The lift is 43 %
+too low: the vortices that pull at the slant are only a few cells wide.
+
+With a slant of 35° the run is wrong: C_D 0.323 where 0.279 is measured, and C_L 0.356 where 0.004 is. The air leaves the real
+body at the edge before the slant, and in the run it stays on it. On 32 cells the lattice does not tell which of the two happens.
 
 ## 7. Initial conditions: start-up transient
 
@@ -356,13 +399,15 @@ cloud machine without a GPU.
 * **3D bodies need resolution.** At Re = 100, the sphere needs 20+ cells per diameter to get
   within a few percent, so detailed parts need many cells. Local grid refinement and the GPU
   backend (section 5) are there to bring the cost down; their speed-up is not measured here.
-* **Turbulent flow is not validated yet** (section 6). The LES mode switches on automatically
-  in `tunnel` when the grid is too coarse for the Reynolds number. It runs without blowing up,
-  but it develops grid-scale noise near bodies. A sphere at Re = 1000 on 16 cells per diameter
-  gives C_D ≈ 0.75, against about 0.44 from standard correlations. Treat high-Re numbers as
-  qualitative. The cumulant collision (section 6b) removes the grid-scale noise, but its
-  turbulent results are not validated yet either. The next validation targets are the Ahmed
-  body and the lift curve of the NACA 0012 airfoil.
+* **Turbulent flow round bodies is not validated yet** (section 6). The LES mode switches on
+  automatically in `tunnel` when the grid is too coarse for the Reynolds number. It runs without
+  blowing up, but it develops grid-scale noise near bodies. A sphere at Re = 1000 on 16 cells per
+  diameter gives C_D ≈ 0.75, against about 0.44 from standard correlations. Treat high-Re numbers
+  as qualitative. The cumulant collision (section 6b) removes the grid-scale noise, but its
+  turbulent results are not validated yet either. With the law of the wall (section 6c) the
+  friction between walls and in pipes is right, and the drag of a car-like body is within 5 %, but the parts of that drag are
+  not right, and its lift is 43 % too low. The next validation target is the
+  lift curve of the NACA 0012 airfoil.
 * **The boundaries reflect sound.** Velocity inlets and the pressure outlet reflect pressure
   waves, so forces carry a slowly decaying acoustic ripple after start-up. The sphere runs
   therefore average C_D over 500-step blocks before testing for convergence.
@@ -3063,6 +3108,7 @@ since.
 | Porous media and plants on the lattice | `lbm-zones-media` | Exact: a filter's own law; Brinkman's porous channel (1949), Appl. Sci. Res. A 1; the wind that dies out below the treetops as in Inoue (1963), J. Meteorol. Soc. Japan 41 | Pressure drop and force of filters on and off the cells and on two grids, velocity profiles, the graphics card against the processor | **Verified** (filter within 0.01 %, with the slightly compressible cumulant collision within 1 %; the porous channel second order, 0.02 % with 32 cells across; plants within 0.12 %; the card within 0.0001 % of the stream) |
 | Propeller disks and fans on the lattice | `lbm-zones-disks` | Momentum theory (Rankine 1865, Froude 1889; Glauert 1947), the disks' own curves, and the finite volumes with the same zones | Thrust, torque, speed at the disk, the point on open-water and fan curves; the same crown and fan in both solvers | **Verified** (thrust and torque as told, speed at the disk 2.4 % under momentum theory with 4 cells along the radius, fans within 0.5 % of their curves; both solvers' fan 2.6 % apart on coarse cells and 0.2 % on cells half as large) |
 | Wind comfort round buildings | `fv-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: a tower among low blocks in a wind tunnel | The mean wind at 105 places a tenth of a block's height above the ground | **Partial** (10 and 15 cells along a block: mean over the places −0.1 % and +7.9 %, in front of the tower +2 % and +7 %, beside it −11 % and −4 %, behind it +7 % and +21 %; 99 % of the places within a factor of two with both, 56 % and 55 % within 25 % where VDI 3783 part 9 asks for 66 %) |
+| Wind comfort round buildings on the lattice, with gusts | `lbm-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: the same tower | The mean of the speed and its standard deviation at the 105 places, as an anemometer has them | **Partial** (8 cells along a block, with the law of the wall: mean over the places −12 %, in front of the tower −6 %, beside it −15 %, behind it −17 %; 75 % of the places within 25 %, where VDI 3783 part 9 asks for 66 %, and 99 % within a factor of two; standard deviation −15 %. With walls that hold the air 61 % and 78 % of the places) |
 | Porous zone (Darcy–Forchheimer) | `fv-porous-channel` | Exact plug flow, Δp = (μ/K u + ½ ρ C2 u²) L | Pressure drop and velocity through the zone | Not validated yet (the quick tier runs the channel) |
 | Porous zone from Ergun | `fv-packed-bed-ergun` | Ergun (1952), Chem. Eng. Prog. 48 | Pressure drop through a packed bed against speed | Not validated yet |
 | Net panel (screen model) | `fv-net-panel-angle` | Patursson et al. (2010), Ocean Eng. 37; Patursson (2008), PhD thesis, UNH | Drag and lift against the angle of attack | Not validated yet: reference to be digitised |

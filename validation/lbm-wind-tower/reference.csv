@@ -1,0 +1,11 @@
+case,metric,value,lo,hi,source
+# The speed as an anemometer reads it, over that of the wind at the height H: its mean and its standard deviation, over the points of
+# validation/fv-wind-tower/points.csv in each place, from the measured mean velocity and variances (each part of the velocity swings by
+# itself, by the bell curve; api/tests/wind_tower.rs).
+wind-tower,mean_speed_all,0.588,,,"Y. Tominaga and M. Shirzadi, Data in Brief 39 (2021) 107504, doi 10.1016/j.dib.2021.107504 (CC BY 4.0), file mmc5: the velocity and its variances at 105 points in the plane z = 0.1 H, block with a high-rise building"
+wind-tower,mean_speed_in_front_of_the_tower,0.650,,,"The same, the 40 points between the tower and the row of cubes in front of it (x/H < -0.5)"
+wind-tower,mean_speed_beside_the_tower,0.575,,,"The same, the 25 points beside the tower (x/H from -0.5 to 0.5)"
+wind-tower,mean_speed_behind_the_tower,0.534,,,"The same, the 40 points between the tower and the row of cubes behind it (x/H > 0.5)"
+wind-tower,deviation_all,0.220,,,"The same, the standard deviation of the speed at all the points"
+wind-tower,gust_equivalent_mean_all,0.734,,,"The same, the higher of the mean and (mean + 3.5 deviations)/1.85"
+wind-tower,hit_rate_25_percent,,0.66,,"VDI 3783 part 9 for flow round buildings: two thirds of the values within 25 % of the measured"
