@@ -165,8 +165,7 @@ fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std:
     if old.as_ref().is_some_and(|p| p.readonly()) {
         return Err(Error::new(ErrorKind::PermissionDenied, "the file is read-only"));
     }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = path.with_file_name(format!(".{name}.partial"));
+    let tmp = unfinished(path);
     let mut f = match std::fs::File::create(&tmp) {
         // the folder takes no new files, but the file itself may still be written into
         Err(e) if e.kind() == ErrorKind::PermissionDenied && old.is_some() => return write_over(path, write),
@@ -191,6 +190,17 @@ fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std:
         }
     }
     Ok(())
+}
+
+/// The file beside `path` that it is written in before it is moved into place. Every save has one of
+/// its own: with one name for all, two saves of a file at once (two windows, an agent beside Studio)
+/// wrote into the same file, and the second found it gone when the first had moved it.
+fn unfinished(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SAVES: AtomicU64 = AtomicU64::new(0);
+    // the time too: another computer that saves in the same folder can have a program of the same number
+    let n = SAVES.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!(".fluidcraft-{}-{}-{n}.partial", crate::results::now_ms(), std::process::id()))
 }
 
 /// Write into the file `path` itself, and put back what it held when that fails. When even this
@@ -354,6 +364,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Two windows, or an agent beside Studio, can save one file at the same moment: each save goes
+    /// well, the file is whole whenever somebody reads it, and nothing is left beside it.
+    #[test]
+    fn saves_of_one_file_at_once_do_not_disturb_each_other() {
+        let d = tmp("at-once");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("materials.json");
+        // what thread i writes: one letter, as many times as the letter says
+        let text = |i: usize| vec![b'a' + i as u8; 20_000 + 5_000 * i];
+        write_atomic(&p, &text(0)).unwrap();
+        std::thread::scope(|s| {
+            for i in 0..4 {
+                let (p, text) = (&p, &text);
+                s.spawn(move || {
+                    for n in 0..25 {
+                        write_atomic(p, &text(i)).unwrap_or_else(|e| panic!("save {n} of thread {i}: {e}"));
+                        let read = std::fs::read(p).unwrap();
+                        assert!(read == text((read[0] - b'a') as usize), "half a file after save {n} of thread {i}");
+                    }
+                });
+            }
+        });
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temporary file is left behind");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_failed_write_into_the_file_itself_puts_back_what_it_held() {
         let d = tmp("over");
@@ -453,7 +489,7 @@ mod tests {
         assert!(d.latest().is_none());
         assert!(resolve("latest", &d.dir).is_err());
         // a save interrupted before the rename leaves a temporary file that is not listed
-        std::fs::write(d.dir.join(".restart-0000000040.fcck.partial"), b"FCCK").unwrap();
+        std::fs::write(unfinished(&d.path_for(40)), b"FCCK").unwrap();
         assert_eq!(d.list().len(), 2);
         let _ = std::fs::remove_dir_all(&d.dir);
     }

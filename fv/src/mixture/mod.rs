@@ -371,7 +371,7 @@ impl DriftFlux {
         let n = m.n_cells();
         let step = flow.transient.as_ref().map(|t| (t.time, t.dt));
         let acc: Option<Vec<V3>> = self.acceleration.then(|| {
-            let grads: Vec<Vec<V3>> = (0..3).map(|i| crate::grad::least_squares(m, &flow.u[i])).collect();
+            let grads = crate::periodic::velocity_gradients(m, &flow.u);
             (0..n)
                 .map(|c| {
                     let u = [flow.u[0].cells[c], flow.u[1].cells[c], flow.u[2].cells[c]];
@@ -460,25 +460,25 @@ impl DriftFlux {
         let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
         let ni = m.n_internal();
         let mut out = vec![[0.0; 3]; m.n_cells()];
-        // k u (u·S) in cell c through face f
-        let t = |c: usize, f: usize| {
-            let u = self.slip_cells[c];
+        // k u (u·S) in cell c, whose slip is u, through face f
+        let t = |c: usize, u: V3, f: usize| {
             let us = k[c] * dot(u, sf[f]);
             u.map(|x| x * us)
         };
         for f in 0..m.mesh.n_faces() {
             let (p, w) = (own[f], if f < ni { m.weight[f] } else { 1.0 });
-            let tp = t(p, f);
+            let tp = t(p, self.slip_cells[p], f);
             let v = if f < ni {
-                let tn = t(nb[f], f);
+                let tn = t(nb[f], m.from_neighbour(f, self.slip_cells[nb[f]]), f);
                 [0, 1, 2].map(|i| w * tp[i] + (1.0 - w) * tn[i])
             } else {
                 tp
             };
+            let into = if f < ni { m.from_owner(f, v) } else { v };
             for i in 0..3 {
                 out[p][i] -= v[i];
                 if f < ni {
-                    out[nb[f]][i] += v[i];
+                    out[nb[f]][i] += into[i];
                 }
             }
         }
@@ -530,7 +530,7 @@ impl DriftFlux {
             .map(|f| {
                 let u = if f < m.n_internal() {
                     let w = m.weight[f];
-                    let (p, q) = (self.slip_cells[own[f]], self.slip_cells[nb[f]]);
+                    let (p, q) = (self.slip_cells[own[f]], m.from_neighbour(f, self.slip_cells[nb[f]]));
                     [0, 1, 2].map(|i| w * p[i] + (1.0 - w) * q[i])
                 } else {
                     self.slip_cells[own[f]]

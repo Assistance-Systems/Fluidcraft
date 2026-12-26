@@ -2362,16 +2362,18 @@ mod tests {
     }
 
     /// A part whose layers are switched off gets none, and it is an obstacle to the stack of the
-    /// part next to it: two balls with a gap between them that is 0.4 of the stack's thickness or less.
+    /// part next to it: two balls with a gap between them less than twice as wide as the stack is thick.
     #[test]
     fn a_part_without_layers_is_an_obstacle_to_the_stack_of_the_part_next_to_it() {
         use fluidcraft_case::setup::{SurfaceControl, SurfaceLayers};
         let ball = |c: V3| fluidcraft_mesh::implicit::triangulate(&|p| norm(sub(p, c)) - 0.5, c.map(|v| v - 0.6), c.map(|v| v + 0.6), 0.04);
-        let parts = vec![("A/surface".to_string(), ball([0.5; 3])), ("B/surface".to_string(), ball([1.6, 0.5, 0.5]))];
+        let (gap, metres) = (0.2, |x: f64| Some(fluidcraft_case::setup::MeshLength::Metres(x)));
+        let parts = vec![("A/surface".to_string(), ball([0.5; 3])), ("B/surface".to_string(), ball([1.5 + gap, 0.5, 0.5]))];
         let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
         let off = SurfaceControl { name: "B".into(), surfaces: vec!["B/*".into()], size: None, prism_layers: SurfaceLayers::Off };
-        let controls = AutoMeshControls { mesher: Mesher::Tet, surfaces: vec![off], ..Default::default() };
-        // (the box is given: whether the gap, narrower than a cell, has cells of its own hangs on where the lattice lies)
+        // (two cells between the stack and B: where the cut closes a gap narrower than a cell, no stack stands on an inflated
+        // surface, and the layers are fitted into the cells there are)
+        let controls = AutoMeshControls { mesher: Mesher::Tet, surfaces: vec![off], surface_size: metres(0.0625), total_thickness: metres(0.1125), ..Default::default() };
         let room = Domain::part_lengths([2.0, 6.0, 2.0, 2.0, 2.0, 2.0]);
         let made = |parts: &[(String, Vec<[V3; 3]>)]| {
             let p = plan_with(parts, &room, 2.0, 0, &controls, flow).unwrap();
@@ -2387,10 +2389,9 @@ mod tests {
         assert!(stacks > 0 && stacks + a.layers.unlayered_faces <= walls_a, "{stacks} stacks and {} bare faces under {walls_a} wall faces of A", a.layers.unlayered_faces);
         assert!(a.layers.unlayered_faces * 33 <= walls_a, "{:?}", a.layers);
         assert_eq!(a.quality.bad_cells, 0, "{:?}", a.quality);
-        // where the balls face each other the stack takes 0.4 of the way to B's wall, 0.1 m off, or a little less where
-        // the cells between them, about as large as the gap, need the room; without B it is whole
-        let share = 0.4 * 0.1 / p.total_thickness.value;
-        assert!(a.layers.thinned_points > 0 && a.layers.min_share < share + 0.02 && a.layers.min_share > 0.6 * share, "{share}: {:?}", a.layers);
+        // where the balls face each other the stack takes 0.4 of the way to B's wall; without B it is whole
+        let share = 0.4 * gap / p.total_thickness.value;
+        assert!(a.layers.thinned_points > 0 && (a.layers.min_share - share).abs() < 0.02, "{share}: {:?}", a.layers);
         let (_, alone) = made(&parts[..1]);
         assert!(alone.layers.min_share > 0.9, "{:?}", alone.layers);
     }

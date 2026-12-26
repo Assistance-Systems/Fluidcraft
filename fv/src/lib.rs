@@ -470,6 +470,25 @@ impl FvMesh {
         }
     }
 
+    /// A tensor of the neighbour cell of internal face `f` (the gradient of a velocity, one row per component), in
+    /// its owner's frame.
+    #[inline]
+    pub fn tensor_from_neighbour(&self, f: usize, g: [V3; 3]) -> [V3; 3] {
+        match self.rotation(f) {
+            Some(t) => periodic::turned(g, |v| t.rotate_back(v)),
+            None => g,
+        }
+    }
+
+    /// A tensor of the owner cell of internal face `f`, in its neighbour's frame.
+    #[inline]
+    pub fn tensor_from_owner(&self, f: usize, g: [V3; 3]) -> [V3; 3] {
+        match self.rotation(f) {
+            Some(t) => periodic::turned(g, |v| t.rotate(v)),
+            None => g,
+        }
+    }
+
     /// From the centre of cell `c` (the owner or the neighbour of internal face `f`) to the
     /// other cell's centre, in `c`'s frame: [`FvMesh::delta`] from the owner, its opposite
     /// (turned across a rotational period) from the neighbour.

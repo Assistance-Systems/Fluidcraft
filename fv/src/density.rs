@@ -773,13 +773,12 @@ fn volume_error(m: &FvMesh, flux: &[f64], source: &[f64]) -> Vec<f64> {
 /// Cell vectors v from their face values v·S_f (`face`), by least squares: (Σ S Sᵀ/|S|) v =
 /// Σ S (v·S)/|S| over the cell's faces, exact for a uniform v.
 fn reconstruct(m: &FvMesh, face: &[f64]) -> Vec<V3> {
-    let sf = m.mesh.face_areas();
     (0..m.n_cells())
         .map(|c| {
             let mut t = [[0.0; 3]; 3];
             let mut b = [0.0; 3];
             for &f in m.mesh.cell_faces(c) {
-                let s = sf[f];
+                let s = m.area_seen_by(f, c);
                 let a = norm(s);
                 if a <= 0.0 {
                     continue;

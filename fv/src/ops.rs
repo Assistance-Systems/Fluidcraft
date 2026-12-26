@@ -140,7 +140,7 @@ pub(crate) fn diffusion_geometry(m: &FvMesh) -> Vec<[f64; 5]> {
 
 /// `w a + (1 − w) b`, written out (an array `map` here cost a tenth of the Laplacian).
 #[inline(always)]
-fn interpolate3(w: f64, a: V3, b: V3) -> V3 {
+pub(crate) fn interpolate3(w: f64, a: V3, b: V3) -> V3 {
     [w * a[0] + (1.0 - w) * b[0], w * a[1] + (1.0 - w) * b[1], w * a[2] + (1.0 - w) * b[2]]
 }
 

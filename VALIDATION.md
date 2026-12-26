@@ -2720,8 +2720,7 @@ stays between the two cells.
 The centres of thin cells have one rule since 2026-12-26 (`mesh/src/geom.rs`), and each direction of a
 cell goes by itself. Along a side ten times as long as the cell is thick the centre is in the middle of the
 cell's faces, and from there to a side five times as long it goes over to the centre of the volume little by
-little. A tetrahedron or a pyramid keeps the centre of its volume, unless it is the wedge that ends a layer,
-with one face over the whole of another. Before, two thin neighbours could go by one rule each, and a false
+little. This is for the cells of a layer, which have one wide face over another. Before, two thin neighbours could go by one rule each, and a false
 step in pressure stood between them. A nozzle that never came to rest does now
 (`fv/tests/compressible_case.rs`). The drag moves on automated meshes with wall layers (k-ω SST, 30 m/s, at
 rest after the iterations given):
@@ -2729,15 +2728,38 @@ rest after the iterations given):
 | Part | Cell centres up to 0.13.0 | Now |
 |---|---|---|
 | A car, 200 iterations | 0.645 | 0.626 |
-| A wing, 300 | 0.2517 | 0.2518 |
-| A ball of 1 m, 900 (190 911 cells) | 0.151 | 0.190 |
+| A wing, 300 | 0.2517 | 0.2514 |
+| A ball of 1 m, 900 (190 911 cells) | 0.151 | 0.144 |
 
 The flow lets go of a ball where the wall layer runs out of speed, so its drag is the one that hangs on the
-layer the most. Which of the two is nearer to a finer mesh has not been tried.
+layer the most: with the centres of the wedges where layers end in the middle of their faces too it was 0.190.
+Which of them is nearest to a finer mesh has not been tried.
 
 The cells at the edge of a propeller's blade are strips on a coarse mesh,
 18 to 23 mm long, 0.04 to 0.13 mm wide and 0.02 to 0.1 mm thick. A ship's propeller and a wind turbine with
 such cells settle at a thrust coefficient of 0.139 (0.141 before) and a power coefficient of 0.394 (0.394).
+
+A flat triangle or tetrahedron, and the wedge where a layer ends, have no wide face over their first one, and keep the centre
+of their volume. Up to 0.13.0 the thin ones had it in the middle of their faces. Two flat triangles side by side then lie nearly straight over
+each other, and the slope along them takes what goes up and down across them. The test
+(`fv/tests/uniform_stream.rs`) sends a stream of 4 m/s with a thousandth of noise in it between slip sides, through cells 5 cm
+high. How far the worst cell is from the even stream after 200 iterations, as a share of its speed, or the
+iteration in which the run was lost:
+
+| Cells | Length over height | Up to 0.13.0 | Now |
+|---|---|---|---|
+| Triangles in a mesh 1 m deep | 4, 8, 16 and 32 | lost in 28, 7, 4 and 3 | at most 3e-13 |
+| Quads there, uneven by a fifth of their size | 4, 8, 16 and 32 | 6.3, lost in 47, lost in 27, 8e-16 | at most 1e-15 |
+| Quads and triangles side by side there | 4, 8, 16 and 32 | 0.4, lost in 8, 5 and 3 | at most 4e-6 |
+| Prisms | 4, 8 and 32 | 1.2, 4e-15 and 50 | at most 2e-15 |
+| Tetrahedra | 4, 8 and 32 | 8e-4, 0.06 and 0.1 | 1e-12, 2e-9 and 3e-4 |
+| Hexahedra, prisms and tetrahedra, uneven by a fifth | 8 | 3.8, 1.5, lost in 68 | at most 2e-9 |
+| Polygons and polyhedra | 1 to 32 | at most 9e-10 | at most 5e-9 |
+
+This does not solve all of it. In space, with every corner moved each way by a tenth or a fifth of the cell, cells ten times as long as high or
+longer can still spoil an even stream, wherever their centres are: after 300 iterations 12 of 60 such meshes of hexahedra had cells that were
+between 1 % and all of the speed off, and prisms 14 to 32 times as long as high did worse. There the slopes take what goes up and down across
+uneven cells for a change along them.
 
 Source: S. Majumdar, "Role of underrelaxation in momentum interpolation for calculation of flow with
 nonstaggered grids", Numer. Heat Transfer 13, 1988, 125–132.

@@ -15,7 +15,9 @@
 //!   Science and Engineering, 1998): the error falls at second order as both sides are refined.
 #![allow(clippy::needless_range_loop)]
 
+use fluidcraft_case::rotation::Spin;
 use fluidcraft_fv::field::{Bc, ScalarField};
+use fluidcraft_fv::mrf::RotatingZone;
 use fluidcraft_fv::periodic::{DriveTarget, FlowDriver};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
 use fluidcraft_fv::{grad, ops, solve, FvMesh};
@@ -249,6 +251,36 @@ fn circular_couette_flow_across_a_rotational_pair() {
     }
     // (the error is the mesh's: 12 cells across the gap, 7.5° round)
     assert!(err < 0.01, "largest error in u_θ: {err}");
+}
+
+/// The Couette flow of [`couette`] with a rotating zone (a frozen rotor) of 1 rad/s over the whole
+/// annulus. The frame's force and flux are another way to write the same equations.
+fn couette_in_a_frame(mesh: PolyMesh) -> Simple {
+    let bcs = [("inner", FlowBc::inlet(move |x| [-x[1], x[0], 0.0])), ("outer", FlowBc::Wall([0.0; 3]))];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: 0.1, alpha_u: 0.7, ..Default::default() }).unwrap();
+    let spin = Spin { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], omega: 1.0 };
+    let cells = (0..s.m.n_cells()).collect();
+    let zone = RotatingZone::new(&s.m, "Rotor", spin, cells, &[]);
+    s.add_momentum_source(Box::new(zone));
+    let (it, r) = s.solve(1e-9, 4000, |_, _| {});
+    assert!(it < 4000, "not converged: {r:?}");
+    s
+}
+
+#[test]
+fn a_rotating_zone_across_a_rotational_pair() {
+    // the frame's force has to be turned across the pair as the velocity is: a 90° sector closed by a
+    // rotational pair has the same discrete solution as the full ring of four such sectors
+    let spec = pair("theta0", "theta1", PeriodicKind::Rotation { axis: [0.0, 0.0, 1.0], origin: [0.0; 3], angle: None });
+    let s = couette_in_a_frame(couple(&sector(12, 12, 90.0), &[spec]).unwrap().mesh);
+    let full = couette_in_a_frame(ring(12, 48));
+    let mut worst: f64 = 0.0;
+    for c in 0..s.m.n_cells() {
+        for i in 0..2 {
+            worst = worst.max((s.u[i].cells[c] - full.u[i].cells[c]).abs());
+        }
+    }
+    assert!(worst < 1e-7, "sector and ring differ by {worst}");
 }
 
 /// Two blocks side by side in x, 1 × 1 × 0.5 each, meshed differently (4r × 3r × 2r and

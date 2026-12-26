@@ -109,13 +109,39 @@ fn read_user() -> Result<Vec<Stored>, String> {
     }
 }
 
-fn write_user(v: &[Stored]) -> Result<(), String> {
+/// Change the user library with `change`, and write it when that says that it did. One change at a
+/// time, in this program and in others: a second one that had read the library before the first was
+/// written would put it back without what the first changed.
+fn change_user(change: impl FnOnce(&mut Vec<Stored>) -> bool) -> Result<bool, String> {
     let path = user_path();
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("cannot make the folder {}: {e}", d.display()))?;
     }
-    let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
-    fluidcraft_case::restart::write_atomic(&path, text.as_bytes()).map_err(|e| format!("cannot write the user material library {}: {e}", path.display()))
+    let _held = hold(&path)?;
+    let mut v = read_user()?;
+    if !change(&mut v) {
+        return Ok(false);
+    }
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    fluidcraft_case::restart::write_atomic(&path, text.as_bytes()).map_err(|e| format!("cannot write the user material library {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// The library is this change's alone until the file returned is dropped: a lock on a file beside
+/// it (every save puts a new file in the library's place, so a lock on the library itself would hold
+/// nobody back), which the system lets go when a program ends in the middle. None where the folder
+/// takes no new files or its disk has no locks: the change is made without one there.
+fn hold(path: &std::path::Path) -> Result<Option<std::fs::File>, String> {
+    use std::fs::TryLockError;
+    let Ok(f) = std::fs::File::options().create(true).append(true).open(path.with_extension("lock")) else { return Ok(None) };
+    for _ in 0..200 {
+        match f.try_lock() {
+            Ok(()) => return Ok(Some(f)),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(TryLockError::Error(_)) => return Ok(None),
+        }
+    }
+    Err(format!("the user material library {} has been in use by another program for 5 seconds: try again", path.display()))
 }
 
 /// Every material of the library: the user's first, then the compiled-in fluids and the case's
@@ -177,24 +203,27 @@ pub fn save(m: &Material, source: &str) -> Result<(), String> {
     if m.name.trim().is_empty() {
         return Err("a material needs a name to be saved".into());
     }
-    let mut v = read_user()?;
     let mut material = m.clone();
     material.provenance = Provenance::User;
-    v.retain(|s| !s.material.name.eq_ignore_ascii_case(&m.name));
-    v.push(Stored { material, source: source.into() });
-    write_user(&v)
+    change_user(|v| {
+        v.retain(|s| !s.material.name.eq_ignore_ascii_case(&m.name));
+        v.push(Stored { material, source: source.into() });
+        true
+    })?;
+    Ok(())
 }
 
 /// Delete a material from the user library. False when it has none of that name.
 pub fn delete(name: &str) -> Result<bool, String> {
-    let mut v = read_user()?;
-    let n = v.len();
-    v.retain(|s| !s.material.name.eq_ignore_ascii_case(name.trim()));
-    if v.len() == n {
+    let named = |s: &Stored| s.material.name.eq_ignore_ascii_case(name.trim());
+    if !read_user()?.iter().any(named) {
         return Ok(false);
     }
-    write_user(&v)?;
-    Ok(true)
+    change_user(|v| {
+        let n = v.len();
+        v.retain(|s| !named(s));
+        v.len() < n
+    })
 }
 
 #[cfg(test)]

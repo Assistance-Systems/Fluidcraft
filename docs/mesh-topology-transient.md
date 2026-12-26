@@ -1,30 +1,34 @@
 # Adaptive wall topology, core spacing and transient sphere tests
 
-The standard generator is unchanged. Adaptive trimmed meshing now has
-one geometry-specific fallback after its usual three attempts. Core
-subdivision remains an explicit experiment. No CPU or GPU equation,
-solver tolerance, CQR rule, automatic recommendation or default changed.
+*The tables are from before the ordinary mesh halved its coarse wall cells as
+well: [what the sphere has now](adaptive-mesh-quality.md#sphere-results).*
+
+These tests left the standard generator as it was. Adaptive trimmed
+meshing got one geometry-specific fallback after its usual three
+attempts. Core subdivision remains an explicit experiment. No CPU or GPU
+equation, solver tolerance, CQR rule, automatic recommendation or default
+changed.
 
 ## Geometry
 
 The [prior tests](mesh-validation.md) rejected both difficult fixtures
-in adaptive mode. The regular path still reproduces the incomplete
-stacks. The table shows full generation including rejected candidates.
+in adaptive mode. The regular path still leaves bare faces on the
+taper. The table shows full generation including rejected candidates.
 The timing ranges span two Linux runs with other jobs running on the
 same four vCPUs. They are indicative and include all retries.
 
 | Geometry and mode | Cells | Wall faces | Prisms | Bare faces | Cells at jumps | Peak internal angle | Peak boundary angle | Peak skew | Seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Wedge, standard | 9,340 | 456 | 1,540 | 7 | 65 | 69.47° | 78.04° | 2.49783 | 0.88–1.62 |
-| Wedge, adaptive | 9,528 | 416 | 1,664 | 0 | 0 | 59.61° | 63.20° | 0.49961 | 7.57–8.21 |
-| Taper, standard | 44,957 | 4,407 | 16,308 | 26 | 248 | 65.41° | 89.38° | 3.90219 | 4.99–6.37 |
-| Taper, adaptive | 157,736 | 894 | 3,576 | 0 | 0 | 8.86° | 3.58° | 0.17966 | 47.27–69.57 |
+| Wedge, standard | 9,336 | 384 | 1,536 | 0 | 0 | 57.34° | 55.23° | 1.02952 | 0.40–0.51 |
+| Wedge, adaptive | 9,528 | 416 | 1,664 | 0 | 0 | 59.86° | 67.65° | 0.49881 | 1.08–1.09 |
+| Taper, standard | 44,957 | 4,407 | 16,308 | 26 | 247 | 65.42° | 89.38° | 3.79181 | 3.26–3.68 |
+| Taper, adaptive | 157,736 | 894 | 3,576 | 0 | 0 | 4.86° | 3.58° | 0.10285 | 38.24–39.07 |
 
 Both adaptive cases retain four prisms per wall face with a projected
 first height of 4.375 mm. The independent trace checks every column.
 Both have zero invalid cells, internal faces and boundary faces in the
 finite-volume audit. The minimum internal neighbour volume ratios are
-0.05277 and 0.06648. A jump counts each smaller cell once at or below
+0.05487 and 0.06648. A jump counts each smaller cell once at or below
 0.01. That is a separate test from the spacing target below.
 
 ### Wedge
@@ -53,7 +57,7 @@ area of 1.7071068 m² agrees with the analytical area. Eighteen ridge
 points use a shorter total stack. The minimum projected first height
 survives, but the target growth profile changes locally. There are
 still 288 of 416 columns below the terminal spacing target, with a
-minimum of 0.13328. The boundary peak exceeds the preferred 60° and
+minimum of 0.13350. The boundary peak exceeds the preferred 60° and
 remains below the existing boundary threshold of 70°.
 
 ### Tapered slot
@@ -86,25 +90,25 @@ corresponds to a core height five times the last prism height.
 
 | Operation | Cells | Prism cells | Volume jumps | Minimum volume ratio | Columns below 0.2 | Minimum terminal ratio |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Standard | 59,476 | 23,832 | 72 | 0.007827 | 1,152 | 0.03822 |
-| Adaptive | 61,612 | 25,128 | 0 | 0.023964 | 1,296 | 0.08334 |
-| Adaptive and five smoothing passes | 61,612 | 25,128 | 0 | 0.023964 | 719 | 0.11681 |
-| Adaptive and local splits | 62,404 | 25,128 | 0 | 0.023964 | 576 | 0.12123 |
-| Splits followed by five smoothing passes | 62,404 | 25,128 | 0 | 0.023964 | 368 | 0.14935 |
+| Standard | 59,476 | 23,832 | 48 | 0.008581 | 1,104 | 0.04276 |
+| Adaptive | 61,612 | 25,128 | 0 | 0.023953 | 1,248 | 0.08761 |
+| Adaptive and five smoothing passes | 61,612 | 25,128 | 0 | 0.023953 | 678 | 0.11702 |
+| Adaptive and local splits | 62,428 | 25,128 | 0 | 0.023953 | 432 | 0.12918 |
+| Splits followed by five smoothing passes | 62,428 | 25,128 | 0 | 0.023953 | 386 | 0.14680 |
 
-The 792 extra cells increase the adaptive count by 1.29%. They reduce the
-number of columns below target by 48.8% relative to smoothing alone.
-Internal angle and skew remain
-53.60° and 0.48999. Two consecutive trials gave identical points,
-face lists, owners and neighbours. All 25,128 prism volumes, centres,
-faces and vertices and all boundary coordinates agree exactly with the
-input. Across eight timed repetitions splitting took 0.26–0.59 s and five
-sweeps 0.38–0.69 s on the prepared mesh. This excludes generation, the optional FV wrapper's
-copy and its final audit. The split has a relative volume guard of
-1e-10. Subsequent grading changes the planar approximation to warped
-core faces, and a cell that becomes thin gets its volume from the
-triangles of its faces instead. Summed FV volumes changed by 2.49e-9
-relative. The boundary geometry is checked independently.
+The 816 extra cells increase the adaptive count by 1.32%. They reduce
+the number of columns below target by 43.1% relative to smoothing alone.
+Internal angle and skew are 54.59° and 0.48999. Two consecutive trials
+gave identical points, face lists, owners and neighbours. All 25,128
+prism volumes, centres, faces and vertices and all boundary coordinates
+agree exactly with the input. Across eight timed repetitions splitting
+took 0.26–0.59 s and five sweeps 0.38–0.69 s on the prepared mesh. This
+excludes generation, the optional FV wrapper's copy and its final audit.
+The split has a relative volume guard of 1e-10. Subsequent grading
+changes the planar approximation to warped core faces, and a cell that
+becomes thin gets its volume from the triangles of its faces instead.
+Summed FV volumes changed by 2.60e-9 relative. The boundary geometry is
+checked independently.
 
 Call `fluidcraft_fv::auto_mesh::refine_core(&mut result, &walls, 5)`
 before allocating fields and supply every layered patch. This call is
@@ -113,7 +117,7 @@ indices. Eligible hexes have a unique prism cap and four free vertices
 on the opposite face. The last height sets a 45–50% split. A shared
 edge gets one point, also inserted in incident uncut polygons. Face
 winding and owner labels are updated on both sides. There are 864
-proposals and 792 retained after two trials. Each retained split must
+proposals and 816 retained after two trials. Each retained split must
 improve its own transition. An uncut column cannot cross below target
 or worsen an existing deficit. A failed signed triangle or a new
 quality violation cannot be offset by fixing a different cell.
@@ -131,20 +135,20 @@ Neither operation runs in the default generator.
 
 | Base size, m | Input | Cells | Columns | Below 0.2 before | Below 0.2 after | Minimum after | Peak internal angle | Peak skew |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1.0 | Adaptive | 23,217 | 744 | 432 | 0 | 0.201528 | 49.00° | 0.44165 |
-| 0.5 | Adaptive | 61,612 | 2,792 | 1,296 | 0 | 0.201490 | 50.26° | 0.48999 |
-| 0.5 | Split and smoothed | 62,404 | 2,792 | 368 | 2 | 0.198746 | 50.76° | 0.48999 |
-| 0.4 | Adaptive | 89,649 | 4,600 | 1,868 | 0 | 0.201793 | 49.13° | 0.47098 |
+| 1.0 | Adaptive | 23,217 | 744 | 432 | 0 | 0.201528 | 49.02° | 0.44165 |
+| 0.5 | Adaptive | 61,612 | 2,792 | 1,248 | 0 | 0.201805 | 51.39° | 0.48999 |
+| 0.5 | Split and smoothed | 62,428 | 2,792 | 386 | 0 | 0.200015 | 52.66° | 0.48999 |
+| 0.4 | Adaptive | 89,649 | 4,600 | 1,788 | 0 | 0.201908 | 54.80° | 0.47098 |
 
 All four cases have zero volume jumps. On the 0.5 m adaptive mesh the
-minimum neighbour volume ratio rose from 0.023964 to 0.025151. Moving
-2,550 free points took three sweeps. The summed FV volume changed by
-1.03e-8 relative, as some warped cells became thin. Two runs gave
+minimum neighbour volume ratio rose from 0.023953 to 0.025139. Moving
+2,526 free points took three sweeps. The summed FV volume changed by
+7.27e-9 relative, as some warped cells became thin. Two runs gave
 identical points. A third call on the balanced result made no moves. The
-split mesh took 1,099 point moves and keeps two columns within 1% of the
-target, however many sweeps it gets; its volume changed by 4.15e-10
-relative. Both 0.5 m checks compare all 25,128 prism cells and boundary
-points exactly and verify unchanged face lists, owners and neighbours.
+split mesh took 1,306 point moves in three sweeps; its volume changed by
+1.39e-9 relative. Both 0.5 m checks compare all 25,128 prism cells and
+boundary points exactly and verify unchanged face lists, owners and
+neighbours.
 
 A single point can be blocked by the angle on a shared face. The new
 pass moves the free points of neighbouring columns together. It
@@ -155,15 +159,15 @@ uses 80% of that displacement. The search aims at a spacing ratio of
 0.205 to leave a margin above the acceptance threshold of 0.2.
 
 A trial must reduce the number of weak columns, preserve every other
-column's lower bound, keep peak angle and skew within roundoff and retain
-the minimum neighbour volume ratio. Every changed cell must pass the
-signed triangle checks. The summed FV volume is no test: a cell with
+column's lower bound, keep peak angle and skew within roundoff and
+retain the minimum neighbour volume ratio. Every changed cell must pass
+the signed triangle checks. The summed FV volume is no test: a cell with
 warped faces gets another volume once it counts as thin, while the space
-that the cells fill stays the same. The
-algorithm keeps the best accepted positions and checks the rebuilt mesh
-before committing. Inspect `result.layers.handoff` after the call.
-Locked points or conflicting constraints can leave unresolved columns
-on other geometries. The test mode `balanced` rejects any such result.
+that the cells fill stays the same. The algorithm keeps the best
+accepted positions and checks the rebuilt mesh before committing.
+Inspect `result.layers.handoff` after the call. Locked points or
+conflicting constraints can leave unresolved columns on other
+geometries. The test mode `balanced` rejects any such result.
 
 On the last sweep the search can undo moves in cells that block
 a candidate and recheck the surrounding faces up to eight times.

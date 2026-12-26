@@ -1063,7 +1063,7 @@ impl Simple {
             }
             // the convected face values use a cell-limited gradient: no new extrema on skewed
             // or stretched cells (prism layers); diffusion keeps the full gradient
-            let gl = if self.limit_convection { grad::barth_jespersen(m, &self.u[i], &gu) } else { grad::for_convection(m, &self.u[i], &gu, st.convection) };
+            let gl = crate::periodic::convected_gradient(m, &self.u, i, &gu, st.convection, self.limit_convection);
             // detached-eddy simulation blends central and upwind with the model's weights
             let blend = self.turbulence.as_ref().and_then(|t| t.model.convection_blend()).filter(|_| st.convection == Convection::Hybrid);
             let mut a = match blend {
@@ -1129,7 +1129,7 @@ impl Simple {
             }
             a.relax(m, &self.u[i].cells, st.alpha_u);
             crate::periodic::turn_coupling(m, &self.u, i, &mut a);
-            crate::periodic::turn_explicit(m, &self.u, i, &mut a, &conv_flux, &nu_f, st.convection, self.limit_convection);
+            crate::periodic::turn_explicit(m, &self.u, i, &mut a, &conv_flux, &nu_f, st.convection, blend, self.limit_convection);
             if i < self.dims {
                 let mut b = a.clone();
                 for c in 0..n {
@@ -1190,7 +1190,9 @@ impl Simple {
                         .map(|f| {
                             if f < ni {
                                 let w = m.weight[f];
-                                [0, 1, 2].map(|i| w * b[own[f]][i] + (1.0 - w) * b[nb[f]][i])
+                                // (turned into the owner's frame across a rotational period, as its velocity is)
+                                let bn = m.from_neighbour(f, b[nb[f]]);
+                                [0, 1, 2].map(|i| w * b[own[f]][i] + (1.0 - w) * bn[i])
                             } else {
                                 b[own[f]]
                             }
@@ -1410,7 +1412,7 @@ impl Simple {
         if self.constraint.is_some() {
             self.refresh_constrained();
             for i in 0..self.dims {
-                let g = grad::least_squares(&self.m, &self.u[i]);
+                let g = crate::periodic::velocity_gradient(&self.m, &self.u, i);
                 self.u[i].update_boundary(&self.m, Some(&g));
             }
             let g = grad::least_squares(&self.m, &self.p);
@@ -1455,9 +1457,9 @@ impl Simple {
         }
         if let Some(t) = self.turbulence.as_mut().filter(|_| !self.freeze.turbulence) {
             let time = self.transient.as_ref().map(|tr| (tr.dt, tr.scheme));
-            for c in self.u.iter_mut() {
-                let g = grad::least_squares(&self.m, c);
-                c.update_boundary(&self.m, Some(&g));
+            let gu = crate::periodic::velocity_gradients(&self.m, &self.u);
+            for (u, g) in self.u.iter_mut().zip(&gu) {
+                u.update_boundary(&self.m, Some(g));
             }
             let vols = match &self.motion {
                 Some(mm) => (mm.vol_old.as_deref(), mm.vol_old_old.as_deref()),
@@ -2047,7 +2049,7 @@ impl Simple {
         let ni = m.n_internal();
         let sf = m.mesh.face_areas();
         let own = m.mesh.owner();
-        let gu: Vec<Vec<V3>> = (0..3).map(|i| grad::least_squares(m, &self.u[i])).collect();
+        let gu = crate::periodic::velocity_gradients(m, &self.u);
         let mut out = Vec::new();
         for (k, patch) in m.mesh.patches().iter().enumerate() {
             if self.kinds[k] != TurbBc::Wall {
@@ -2120,7 +2122,7 @@ impl Simple {
         let gp = grad::least_squares(m, &self.p);
         // Velocity gradients move the owner value to the point on the wall normal through the
         // face centre, so the shear is a true normal difference on skewed near-wall cells.
-        let gu: Vec<Vec<V3>> = (0..3).map(|i| grad::least_squares(m, &self.u[i])).collect();
+        let gu = crate::periodic::velocity_gradients(m, &self.u);
         let mut out = Vec::new();
         for patch in m.mesh.patches().iter().filter(|p| patches.contains(&p.name.as_str())) {
             let mut faces = Vec::with_capacity(patch.len);

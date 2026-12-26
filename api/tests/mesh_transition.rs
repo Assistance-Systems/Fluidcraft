@@ -195,7 +195,7 @@ fn sphere_transition() {
         // the ordinary mesh has its coarse wall cells halved as well now, so the 72 jumps of volume over their
         // stacks are gone, and there is nothing left for the smoothing to mend
         assert_eq!(before.worst_jumps().count(), 0);
-        assert!((quality::check(m).min_volume_change - 0.023984963035).abs() < 1e-10);
+        assert!((quality::check(m).min_volume_change - 0.023973373624).abs() < 1e-10);
         let frozen: Vec<_> = layer.iter().map(|&k| k != 0).collect();
         let t = Instant::now();
         let (out, stats) = fluidcraft_mesh::optimise::transition::smooth(m, &frozen, 8).unwrap();
@@ -431,7 +431,7 @@ fn sphere_adaptive() {
                 improved += usize::from(after > before + 1e-10);
             }
             println!("wall faces with increased first height={improved}");
-            assert_eq!(improved, 1800);
+            assert_eq!(improved, 216);
             for (c, &k) in layer.iter().enumerate() {
                 if k == 0 || k == 9 {
                     assert_eq!(
@@ -488,7 +488,7 @@ fn sphere_advice() {
     // advisor/src/mesh_quality.rs)
     assert_eq!(check(&mut s, "volume_jump_cells"), 0.0);
     let reference_ratio = check(&mut s, "last_layer");
-    assert!((reference_ratio - 0.08322557).abs() < 1e-6);
+    assert!((reference_ratio - 0.08745516).abs() < 1e-6);
     assert!(advice(&mut s).is_none());
     let mesh = format!("meshes/{}", s.case.solver.mesh);
     execute(&mut s, "value.set", json!({"node": mesh, "field": "adaptive_quality", "value": true})).unwrap();
@@ -497,7 +497,7 @@ fn sphere_advice() {
     assert_eq!(check(&mut s, "volume_jump_cells"), 0.0);
     assert!(check(&mut s, "min_volume_change") > 0.02);
     let adaptive_ratio = check(&mut s, "last_layer");
-    assert!((adaptive_ratio - 0.08334714).abs() < 1e-6);
+    assert!((adaptive_ratio - 0.08759661).abs() < 1e-6);
     let items = execute(&mut s, "advice.list", json!({})).unwrap().json;
     assert!(items["advice"].as_array().unwrap().iter().any(|v| v["rule"]
         == "bp.mesh.layer_transition"
@@ -542,13 +542,12 @@ fn sphere_handoff() {
         let q = quality::check(m);
         let a = inspect(m);
         println!("adaptive={adaptive} after={after:?} {stats:?} elapsed={elapsed:.4} angle={} skew={} min_volume_ratio={} aspect={}",q.max_non_orthogonality,q.max_skewness,q.min_volume_change,q.max_aspect_ratio);
-        assert!(stats.moves > 0 && after.min_ratio > 0.115 && after.below_target < 750);
-        assert_eq!((before.columns, before.below_target), (2792, 1272));
+        assert!(stats.moves > 0 && after.min_ratio > 0.115 && after.below_target < 700);
+        assert_eq!((before.columns, before.below_target), (2792, 1248));
         assert!(q.min_volume_change >= quality::check(&original).min_volume_change);
         assert!(
             // (what grading may bring any face up to)
-            q.max_skewness <= out.quality.max_skewness.max(0.49)
-                && q.max_non_orthogonality <= out.quality.max_non_orthogonality
+            q.max_skewness <= out.quality.max_skewness.max(0.49) && q.max_non_orthogonality <= out.quality.max_non_orthogonality
         );
         let mut repeat = original.clone();
         let mut repeated = out.layers.clone();
