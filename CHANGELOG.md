@@ -216,6 +216,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A report shows its values in the unit it says.** A field that is kept in another unit than the SI one was shown as many times
   too high as the SI unit is larger: a draught rate of 12 % as 1200 %, smoke of 2 g/m³ as 2000 g/m³, a gas in ppm a million times
   too high. Reports from the finite volumes had it too.
+- **A box in the middle of a lattice tunnel is alike on both sides in the cells too.** With the sides of the tunnel at some
+  distances from it, its own sides lay right on a row of cells: the row was in the box on one side and not on the other, and
+  the flow round it leaned to one. A part in the middle has whole cells on each side now.
 - **A part placed in a frame is shown, measured and meshed where the frame puts it.** The 3D view, the scenes, the part's
   size, the cells, the memory and the time before **Run**, and a mesh generated before the run left the frame out: with the
   part 5 m away in its frame, all of these had it at the middle of the case. The run itself had it in its place, but for a

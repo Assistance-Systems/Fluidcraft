@@ -422,6 +422,11 @@ pub fn layout(size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::set
 /// exactly, and then a side lies up to half a cell off: the one further from the part, or both of
 /// them where the part is as far from each. The ground lies where it should. A part that goes from
 /// side to side keeps doing so: the room is as wide as it, or less.
+///
+/// A part in the middle that is a whole number of cells wide, as its largest frontal dimension is, has
+/// as many whole cells on each side: its faces lie midway between two rows of centres. If they lay right
+/// on a row, that row would be in the part on one side and not on the other, and the flow round a part
+/// that is alike on both sides would lean to one.
 fn tunnel_lattice(lo: [f64; 3], size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::setup::Domain>, faces: Option<&TunnelFaces>) -> Grid {
     // far more cells than any computer holds, and few enough to count with
     const MOST: f64 = 1e12;
@@ -429,10 +434,19 @@ fn tunnel_lattice(lo: [f64; 3], size: [f64; 3], cells: usize, domain: Option<&fl
     let (e, kinds) = (extents(size, domain), faces.map_or(TUNNEL_FACES, |f| f.kinds));
     let (mut dims, mut origin) = ([0; 3], [0.0; 3]);
     for a in 0..3 {
-        let room = (size[a] + e[a][0] + e[a][1]) / dx;
-        let across = if e[a] == [0.0; 2] { (room + 1e-6).floor() } else { room.round() }.clamp(1.0, MOST);
-        let more = (across - room) * dx;
+        let (wide, room) = (size[a] / dx, (size[a] + e[a][0] + e[a][1]) / dx);
         let ground = a == 2 && matches!(kinds[a][0], Face::Wall | Face::Symmetry);
+        let beside = (e[a][0] / dx).round();
+        let in_the_middle = !ground && e[a][0] == e[a][1] && beside >= 1.0 && (wide - wide.round()).abs() < 1e-6;
+        let across = if e[a] == [0.0; 2] {
+            (room + 1e-6).floor()
+        } else if in_the_middle {
+            wide.round() + 2.0 * beside
+        } else {
+            room.round()
+        };
+        let across = across.clamp(1.0, MOST);
+        let more = (across - room) * dx;
         let before = match e[a] {
             [near, far] if ground || near < far => 0.0,
             [far, near] if near < far => more,
@@ -2567,13 +2581,40 @@ mod tests {
                         let out = [(lo[a] - e[a][0] - g.origin[a]) / g.dx - inside[0], (last - lo[a] - size[a] - e[a][1]) / g.dx - inside[1]];
                         let still = if (a, ground) != (2, Face::Velocity) && a == 2 || e[a][0] < e[a][1] { Some(0) } else { (e[a][1] < e[a][0]).then_some(1) };
                         let said = format!("{lengths:?}, {side:?} on {ground:?}, {cells} cells, axis {a}: the sides are {out:?} cells further out");
+                        let wide = size[a] / g.dx;
                         if e[a] == [0.0; 2] {
                             assert!(out.iter().all(|o| (-0.5..1e-6).contains(o)), "{said}");
+                        } else if still.is_none() && (wide - wide.round()).abs() < 1e-9 {
+                            // (whole cells on each side of a part that is a whole number of them wide)
+                            let beside = e[a][0] / g.dx + out[0];
+                            assert!((out[0] - out[1]).abs() < 1e-9 && out[0].abs() < 0.5 + 1e-9 && (beside - beside.round()).abs() < 1e-9, "{said}");
                         } else {
                             assert!((out[0] + out[1]).abs() < 0.5 + 1e-9, "{said}");
                             assert!(still.map_or(out[0] - out[1], |s| out[s]).abs() < 1e-9, "{said}");
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// A part in the middle that is alike on both sides is so in the cells too, however many of them go across it and wherever the
+    /// domain has its sides: as many cells as it is wide, and as many beside it on each side.
+    #[test]
+    fn a_part_in_the_middle_is_alike_on_both_sides_in_the_cells() {
+        for cells in [5, 8, 9, 16] {
+            for beside in [0.8, 1.0, 1.31, 1.5, 1.7] {
+                let domain = fluidcraft_case::setup::Domain::part_lengths([1.0, 1.0, beside, beside, beside, beside]);
+                let (lo, hi) = ([0.3, -0.5, 1.2], [0.8, 0.5, 2.2]);
+                let mut faces = TunnelFaces::legacy(1.0);
+                faces.kinds[1..].copy_from_slice(&[[Face::Pressure; 2]; 2]);
+                let g = tunnel_lattice(lo, [0, 1, 2].map(|a| hi[a] - lo[a]), cells, Some(&domain), Some(&faces));
+                let solid = TriMesh::new(box_tris(lo, hi)).voxelize(&g);
+                for a in 1..3 {
+                    let at = solid.iter().map(|&i| g.coords3(i)[a]);
+                    let (first, last) = (at.clone().min().unwrap(), at.max().unwrap());
+                    let said = format!("{cells} cells, {beside} beside, axis {a}: cells {first} to {last} of {}", g.dims()[a]);
+                    assert_eq!((last + 1 - first, first), (cells, g.dims()[a] - 1 - last), "{said}");
                 }
             }
         }
