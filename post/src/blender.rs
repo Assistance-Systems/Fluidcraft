@@ -237,13 +237,13 @@ fn ramp(s: &Scale) -> (Vec<(f32, [f32; 3])>, bool) {
     ((0..RAMP_STOPS).map(|k| k as f32 / (RAMP_STOPS - 1) as f32).map(|t| (t, c(t))).collect(), false)
 }
 
-/// The camera that frames everything in `frames` as the scene's view says, for a picture
-/// `aspect` wide.
+/// The camera that frames everything in `frames` as the scene's view says (or the body, where it
+/// is tiny in them: [`Drawing::focus`]), for a picture `aspect` wide.
 fn default_camera(scene: &FieldScene, frames: &[Frame], aspect: f32) -> Camera {
     let mut lo = [f32::INFINITY; 3];
     let mut hi = [f32::NEG_INFINITY; 3];
     for f in frames {
-        if let Some((a, b)) = f.drawing.bounds {
+        if let Some((a, b)) = f.drawing.focus.or(f.drawing.bounds) {
             for k in 0..3 {
                 lo[k] = lo[k].min(a[k]);
                 hi[k] = hi[k].max(b[k]);

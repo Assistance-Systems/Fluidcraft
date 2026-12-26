@@ -133,7 +133,7 @@ fn set(p: &MixingPlaneFacts, settings: MixingPlane) -> serde_json::Value {
 fn interaction(f: &Facts, p: &MixingPlaneFacts, node: &NodePath, v: &mut Vec<Issue>) {
     let rule = "bp.physics.mixing_plane_interaction";
     let sliding = "glue the interface (interface.mixing_plane with mixing_plane null), set the rotor's zone to sliding mesh and the physics to transient: the rotor then turns past the stator every time step";
-    let swinging = f.run.as_ref().filter(|r| r.steady && r.finished && r.failed.is_none()).and_then(|r| r.settled.iter().find(|s| s.spread > 0.05 && s.drift < 0.5 * s.spread));
+    let swinging = f.run.as_ref().filter(|r| r.steady && r.finished && r.failed.is_none()).and_then(|r| r.settled.iter().find(|s| s.swings()));
     v.push(match swinging {
         Some(s) => Issue::warning(
             node.clone(),
@@ -350,7 +350,10 @@ mod tests {
     #[test]
     fn a_steady_run_that_keeps_swinging_with_a_mixing_plane_asks_for_a_sliding_mesh() {
         let s = stage(json!({"type": "mixing_plane"}));
-        let run = RunFacts { settled: vec![Settling { report: "Torque".into(), mean: 10.0, spread: 0.2, drift: 0.01, scale: None }], ..finished().unwrap() };
+        let run = RunFacts {
+            settled: vec![Settling { report: "Torque".into(), mean: 10.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None }],
+            ..finished().unwrap()
+        };
         let v = found(&facts(&s, Some(run), &[]));
         // the plane's rule says it, not the frozen rotor's (whose position no longer matters)
         assert_eq!(v.len(), 1, "{v:?}");

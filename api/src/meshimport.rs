@@ -123,7 +123,7 @@ pub fn keep_surfaces(case: &mut Case, name: &str, surfaces: Vec<MeshSurface>) {
     if let Some(MeshKind::Polyhedral { source: PolySource::File { surfaces: s, .. } }) = case.meshes.find(name).and_then(|i| case.meshes.get_mut(i)).map(|m| &mut m.kind) {
         *s = surfaces;
     }
-    case.setup.mesh_surfaces = case.imported_surfaces();
+    case.note_meshes();
 }
 
 /// Give each of `surfaces` that nothing takes in a run of the first region a boundary of its

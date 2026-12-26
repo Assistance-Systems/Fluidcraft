@@ -540,7 +540,7 @@ impl Panel<'_> {
                     .map(fluidcraft_api::glossary::tooltip)
                     .unwrap_or_default(),
             );
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = self.num_box(ui, key, label, value, "", Dim::NONE, 90.0, hint) {
                     self.change(key, json!(v));
                 }
@@ -710,6 +710,7 @@ mod tests {
         ] {
             fluidcraft_api::execute(&mut session, id, params).unwrap();
         }
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

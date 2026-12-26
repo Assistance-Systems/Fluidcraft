@@ -674,4 +674,19 @@ mod tests {
         assert!(fx.check("2 m", Some(Dim::VELOCITY)).unwrap_err().contains("a speed"));
         assert!(Fx::of(&c, "tunnel").is_bound("speed"));
     }
+
+    #[test]
+    fn a_narrow_panel_shows_the_whole_of_a_parameter() {
+        let mut case = Case::default();
+        case.parameters.add(Parameter::new("U_inf", "36 km/h"));
+        case.parameters.add(Parameter {
+            description: "the speed of the air far from the car, from the test plan".into(),
+            ..Parameter::new("dynamic_pressure", "0.5 * 1.225 kg/m^3 * U_inf^2")
+        });
+        case.parameters.add(Parameter::new("wrong", "2 * nothing_by_this_name"));
+        for name in ["U_inf", "dynamic_pressure", "wrong"] {
+            let past = crate::app::past_the_edge(|ui| drop(parameter_props(ui, &case, name)));
+            assert!(past.is_empty(), "{name}: {past:#?}");
+        }
+    }
 }

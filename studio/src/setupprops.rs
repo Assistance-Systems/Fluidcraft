@@ -1300,9 +1300,9 @@ fn viscosity_curve(ui: &mut egui::Ui, nn: &NonNewtonian, id: egui::Id) {
 /// A read-only row.
 fn text(ui: &mut egui::Ui, label: &str, value: impl Into<egui::WidgetText>) {
     crate::app::field(ui, label);
-    // a long note (a wall's roughness help, the note under a turning wall) wraps at the edge of the
-    // panel: a row on one unbroken line made the panel wider than the window and pushed it out of it
-    ui.add(egui::Label::new(value).wrap());
+    // a long note (a wall's roughness help, the note under a turning wall) on one unbroken line
+    // made the panel wider than the window and pushed it out of it
+    crate::app::note(ui, value);
     ui.end_row();
 }
 
@@ -1341,7 +1341,9 @@ impl Panel<'_> {
 
     fn grid(&mut self, ui: &mut egui::Ui, salt: &str, body: impl FnOnce(&mut Self, &mut egui::Ui)) {
         let id = self.id(salt);
-        egui::Grid::new(id).num_columns(2).striped(true).spacing([10.0, 6.0]).show(ui, |ui| body(self, ui));
+        // a width at all is what makes a note in the second column wrap at the edge of the panel
+        let wide = ui.clip_rect().width();
+        egui::Grid::new(id).num_columns(2).max_col_width(wide).striped(true).spacing([10.0, 6.0]).show(ui, |ui| body(self, ui));
     }
 
     /// A text box that hands over what was typed once the user is done (Enter, Tab or a click
@@ -1472,7 +1474,7 @@ impl Panel<'_> {
     fn num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, si: f64, unit: &str, dim: Dim) {
         crate::app::field(ui, label);
         let f = self.bind_field(key);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             // a number that follows a table (Given as: Table (time)) shows the table's row
             if crate::given::table_row(ui, self.c, self.fx.node(), &f, unit, &mut self.out.commands) {
                 return;
@@ -1489,7 +1491,7 @@ impl Panel<'_> {
     pub(crate) fn num_in_unit(&mut self, ui: &mut egui::Ui, key: &str, label: &str, v: f64, unit: &str, dim: Dim) {
         crate::app::field(ui, label);
         let f = self.bind_field(key);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             let si = fluidcraft_case::units::to_si(v, unit).unwrap_or(v);
             if let Some(x) = self.fx_box(ui, key, &f, label, si, unit, dim, 90.0) {
                 self.change(key, json!(fluidcraft_case::units::from_si(x, unit).unwrap_or(x)));
@@ -1517,7 +1519,7 @@ impl Panel<'_> {
         if parts.iter().any(|p| self.fx.active(ui, p)) {
             ui.vertical(|ui| {
                 for (i, p) in parts.iter().enumerate() {
-                    ui.horizontal(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         ui.weak(["X", "Y", "Z"][i]);
                         if let Some(x) = self.fx_box(ui, &format!("{key}.{i}"), p, label, v[i], unit, dim, 70.0) {
                             let mut n = v;
@@ -1530,7 +1532,7 @@ impl Panel<'_> {
             ui.end_row();
             return;
         }
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let font = egui::TextStyle::Body.resolve(ui.style());
             for (i, p) in parts.iter().enumerate() {
@@ -1549,7 +1551,7 @@ impl Panel<'_> {
                     self.change(key, json!(n));
                 }
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
             // its X first; then each component has its own
             if parts.iter().all(|p| self.fx.can_bind(p)) {
                 self.fx.button(ui, &parts[0]);
@@ -1577,11 +1579,12 @@ impl Panel<'_> {
         ui.end_row();
     }
 
-    /// A drop-down of `options` (value, label, why it cannot be picked now); the value picked.
+    /// A drop-down of `options` (value, label, why it cannot be picked now); the value picked. It
+    /// ends at the edge of a narrow panel, where a long choice takes two lines.
     fn combo(&mut self, ui: &mut egui::Ui, key: &str, current: &str, options: &[(String, String, Option<String>)], width: f32) -> Option<String> {
         let shown = options.iter().find(|o| o.0 == current).map(|o| o.1.clone()).unwrap_or_else(|| choice_label(current));
         let mut picked = None;
-        egui::ComboBox::from_id_salt(self.id(key)).selected_text(shown).width(width).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(self.id(key)).selected_text(shown).width(width.min(crate::app::room(ui).max(60.0))).show_ui(ui, |ui| {
             for (v, l, why) in options {
                 let r = ui.add_enabled(why.is_none(), egui::Button::selectable(v == current, l.as_str()));
                 let r = match why {
@@ -1613,7 +1616,7 @@ impl Panel<'_> {
     /// A row of links to other nodes.
     fn links(&mut self, ui: &mut egui::Ui, label: &str, items: Vec<(String, SetupNode)>) {
         crate::app::field(ui, label);
-        ui.horizontal_wrapped(|ui| {
+        crate::app::in_row(ui, |ui| {
             if items.is_empty() {
                 ui.weak("none");
             }
@@ -1679,7 +1682,7 @@ impl Panel<'_> {
             let follows = r["value"].is_number() && fx.active(ui, &field);
             let explain = r["explain"].as_str().unwrap_or("").to_string();
             crate::app::field(ui, &label);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let key = format!("{vnode}:{field}");
                 // Reset or Keep, from the number's right-click menu or the badge beside it
                 let mut asked = None;
@@ -1744,7 +1747,7 @@ impl Panel<'_> {
                 // a side of the region by its axis, a part's surface by its tree path
                 let shown = if x.starts_with("domain/") { format!("Region side {}", fluidcraft_case::setup::surface_label(x)) } else { x.clone() };
                 let t = if missing { RichText::new(&shown).color(crate::preflight::ERR) } else { RichText::new(&shown) };
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let r = ui.checkbox(&mut on, t);
                     if r.hovered() {
                         // the 3D views highlight the surface the mouse is over
@@ -1847,7 +1850,7 @@ impl Panel<'_> {
             // the absolute pressure a liquid boils at, for cavitation (liquids only)
             if m.vapour_pressure.is_some() || m.density > 100.0 {
                 crate::app::field(ui, "Vapour pressure");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if let Some(v) = me.num_box(ui, "vapour_pressure", "Vapour pressure", m.vapour_pressure, "Pa", Dim::PRESSURE, 90.0, "not known") {
                         me.change("vapour_pressure", json!(v));
                     }
@@ -1918,7 +1921,7 @@ impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn auto_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, set: Option<f64>, auto: f64, unit: &str, dim: Dim) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.unit_box(ui, key, label, Some(set.unwrap_or(auto)), unit, dim, 90.0, "") {
                 self.change(key, json!(v));
             }
@@ -2176,7 +2179,7 @@ impl Panel<'_> {
         let set = |v: Value| Command::Exec("value.set".into(), json!({"node": vnode, "field": "time_stepping", "value": v}));
         let now = c.stepping();
         crate::app::field(ui, "Time stepping");
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             let kinds = [("fixed", "Fixed"), ("adaptive", "Adaptive (Courant)")].map(|(v, l)| (v.to_string(), l.to_string(), None));
             if let Some(v) = self.combo(ui, "time_stepping", if now.is_adaptive() { "adaptive" } else { "fixed" }, &kinds, 150.0) {
                 self.out.commands.push(set(json!(v)));
@@ -2202,7 +2205,7 @@ impl Panel<'_> {
         ];
         for (key, label, v, unit, limit) in rows {
             crate::app::field(ui, label);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let dim = if unit == "s" { Dim::TIME } else { Dim::NONE };
                 let shown = (!limit || v > 0.0).then_some(v);
                 // a Courant number above 0, a limit of 0 (none) or more, a growth of 1 or more
@@ -2224,7 +2227,7 @@ impl Panel<'_> {
         // 4.0 does not read as)
         if c.free_surface() {
             crate::app::field(ui, "Alpha sub-steps");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let id = self.id("time_stepping.max_alpha_substeps");
                 let o = Num::new(id, Some(max_alpha_substeps as f64), "", Dim::NONE).width(80.0).whole().range(Range::at_least(1.0)).drag(0.0).show(ui);
                 if let Some(x) = self.typed("Alpha sub-steps", o) {
@@ -2252,7 +2255,7 @@ impl Panel<'_> {
         self.pick(ui, "scale_resolving.statistics", "Time statistics", sr.statistics.id(), &o);
         if sr.statistics_on(c.turbulence.is_scale_resolving()) {
             crate::app::field(ui, "Statistics start");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let given = sr.statistics_start();
                 if let Some(v) = self.num_box(ui, "scale_resolving.statistics_start", "Statistics start", given, "s", Dim::TIME, 90.0, "chosen by the solver") {
                     self.change("scale_resolving.statistics_start", json!(v));
@@ -2358,7 +2361,7 @@ impl Panel<'_> {
         text(ui, "Fluids", all.iter().map(|f| format!("{f} ({})", rho(f))).collect::<Vec<_>>().join(", "));
         for (i, f) in mp.fluids.iter().enumerate() {
             crate::app::field(ui, &format!("Fluid in between {}", i + 1));
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = self.combo(ui, &format!("multiphase.fluid.{i}"), f, mats, 140.0) {
                     self.change(&format!("multiphase.fluid.{i}"), json!(v));
                 }
@@ -2382,7 +2385,7 @@ impl Panel<'_> {
                 StartRegion::Box { .. } => ("box", "Start box"),
             };
             crate::app::field(ui, label);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = self.combo(ui, &k("material"), &st.material, &fluids, 110.0) {
                     self.change(&k("material"), json!(v));
                 }
@@ -2612,7 +2615,8 @@ impl Panel<'_> {
             ui.end_row();
         }
         let (unit, dim) = match d.unit {
-            DomainUnit::PartLengths => ("part lengths", Dim::NONE),
+            // in one piece where the row goes on below
+            DomainUnit::PartLengths => ("part\u{a0}lengths", Dim::NONE),
             DomainUnit::Metres => ("m", Dim::LENGTH),
         };
         let sides = d.sides();
@@ -2622,11 +2626,11 @@ impl Panel<'_> {
         for (i, k) in ["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"].into_iter().enumerate() {
             let label = AXIS_SIDES[i];
             crate::app::field(ui, label).on_hover_text(format!("Free length from the parts' box to the domain's {label} side"));
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let key = format!("domain.{k}");
                 // the unit after the box is its drag handle; in part lengths a length typed
                 // ("3 m") is taken too, once the parts' size is known
-                let mut n = Num::new(self.id(&key), Some(sides[i]), unit, dim).width(80.0).range(Range::at_least(0.0)).drag(0.0).source(d.automatic);
+                let mut n = Num::new(self.id(&key), Some(sides[i]), unit, dim).width(48.0).fit().range(Range::at_least(0.0)).drag(0.0).source(d.automatic);
                 if dim == Dim::NONE && l.is_some() {
                     n = n.or_kind(Dim::LENGTH);
                 }
@@ -2699,6 +2703,9 @@ impl Panel<'_> {
         let mut keys: Vec<String> = kind.as_object().map(|o| o.keys().filter(|k| *k != "type" && !own(k.as_str())).cloned().collect()).unwrap_or_default();
         keys.sort_by_key(|k| (KIND_ORDER.iter().position(|x| x == k).unwrap_or(KIND_ORDER.len()), k.clone()));
         let damping = SetupNode::Damping(region.into(), name.into()).path();
+        if !self.c.on_mesh(b) {
+            ui.weak(format!("Not used now: the solver runs on mesh \u{201c}{}\u{201d}, which has none of its surfaces.", self.c.solver.mesh));
+        }
         self.grid(ui, "boundary", |me, ui| {
             me.name(ui);
             me.pick(ui, "type", "Boundary type", t.key, &types);
@@ -2796,7 +2803,7 @@ impl Panel<'_> {
                 self.vec3(ui, "kind.direction", "Direction", direction, "", Dim::NONE);
                 // along an axis at a click
                 ui.label("");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     for (k, a) in ["X", "Y", "Z"].iter().enumerate() {
                         for (sign, s) in [(1.0, "+"), (-1.0, "\u{2212}")] {
                             let mut u = [0.0; 3];
@@ -2813,7 +2820,7 @@ impl Panel<'_> {
                 if let Some((alpha, beta)) = fluidcraft_case::setup::angles_of(direction) {
                     for (i, label, hint, v) in [(0, "Angle of attack", "about Y, from +X towards +Z", alpha), (1, "Yaw angle", "about Z, from +X towards +Y", beta)] {
                         crate::app::field(ui, label);
-                        ui.horizontal(|ui| {
+                        crate::app::in_row(ui, |ui| {
                             // in degrees, or in any unit of an angle ("0.1 rad"); the ° is its drag handle
                             if let Some(x) = self.unit_box(ui, &format!("kind.angles.{i}"), label, Some(v), "°", Dim::ANGLE, 70.0, "") {
                                 let mut a = [alpha, beta];
@@ -2869,7 +2876,7 @@ impl Panel<'_> {
     /// choose it and one to take it off, and how a face takes its velocity from the points.
     fn inlet_profile(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary) {
         crate::app::field(ui, "Profile from file");
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             match &b.profile {
                 Some(p) => {
                     ui.label(p.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).on_hover_text(p.file.display().to_string());
@@ -2907,7 +2914,7 @@ impl Panel<'_> {
             return;
         }
         crate::app::field(ui, "Profile from table");
-        ui.horizontal_wrapped(|ui| {
+        crate::app::in_row(ui, |ui| {
             let name = cur.as_ref().map(|t| t.name.clone()).unwrap_or_default();
             let mut out = None;
             egui::ComboBox::from_id_salt(("profile.table", &b.name)).width(110.0).selected_text(if name.is_empty() { "none: the speed or file" } else { name.as_str() }).show_ui(ui, |ui| {
@@ -2957,7 +2964,7 @@ impl Panel<'_> {
         let s = self.s;
         let tension = s.regions.by_name(region).and_then(|r| s.physics.by_name(&r.physics)).is_some_and(|c| c.surface_tension.is_some());
         crate::app::field(ui, "Contact angle");
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             let given = b.contact_angle.map(f64::to_radians);
             if let Some(v) = self.num_box(ui, "contact_angle", "Contact angle", given, "°", Dim::ANGLE, 70.0, "90 (square)") {
                 self.change("contact_angle", json!(v));
@@ -2989,11 +2996,11 @@ impl Panel<'_> {
             return;
         };
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.num_box(ui, key, label, value, unit, dim, 90.0, &hint) {
                 self.change(key, json!(v));
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
         });
         ui.end_row();
     }
@@ -3050,9 +3057,9 @@ impl Panel<'_> {
             let cond = b.scalars.iter().find(|x| x.scalar == sc.name);
             let label = format!("{} ({})", sc.name, if cond.is_some_and(|x| x.flux) { "flux per m²" } else { "value" });
             crate::app::field(ui, &label);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let key = format!("scalar.{}", sc.name);
-                let hint = if inlet { format!("{} (starting value)", sig6(sc.initial)) } else { "none".to_string() };
+                let hint = if inlet { format!("{} (start value)", sig6(sc.initial)) } else { "none".to_string() };
                 if let Some(v) = self.num_box(ui, &key, &label, cond.map(|x| x.value), &sc.unit, Dim::NONE, 90.0, &hint) {
                     self.change(&key, json!(v));
                 }
@@ -3117,7 +3124,7 @@ impl Panel<'_> {
                 // moving along the axes on the first line, turning about them on the second
                 ui.vertical(|ui| {
                     for (row, names) in [(0, ["move X", "move Y", "move Z"]), (3, ["turn about X (roll)", "turn about Y (pitch)", "turn about Z (yaw)"])] {
-                        ui.horizontal(|ui| {
+                        crate::app::in_row(ui, |ui| {
                             for (k, l) in names.into_iter().enumerate() {
                                 let i = row + k;
                                 let mut on = j["motion"]["dofs"][i].as_bool().unwrap_or(true);
@@ -3136,7 +3143,7 @@ impl Panel<'_> {
                 me.vec3(ui, "initial_velocity", "Starting speed", b.initial_velocity, "m/s", Dim::VELOCITY);
             }
             crate::app::field(ui, "Launch");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if b.launch.is_some() {
                     if ui.link("from a ramp").clicked() {
                         me.go(SetupNode::Launch(name.into()));
@@ -3219,7 +3226,7 @@ impl Panel<'_> {
     fn condition(&mut self, ui: &mut egui::Ui, key: &str, label: &str, cur: Option<fluidcraft_case::solid::SolidBc>, fluid: Option<&str>) {
         use fluidcraft_case::solid::SolidBc;
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             let o = |v: &str, l: &str| (v.to_string(), l.to_string(), None);
             let mut opts = vec![];
             if let Some(f) = fluid {
@@ -3246,7 +3253,7 @@ impl Panel<'_> {
                 if let Some(x) = me.num_box(ui, &k, what, Some(v), unit, dim, 60.0, "") {
                     me.change(&k, json!(x));
                 }
-                ui.weak(unit);
+                crate::app::unit_after(ui, unit);
             };
             match cur {
                 Some(SolidBc::Temperature { value }) => num(self, ui, "value", value, "°C", Dim::TEMPERATURE, "Temperature"),
@@ -3266,7 +3273,7 @@ impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn optional_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, si: Option<f64>, unit: &str, dim: Dim, hint: &str, reset: &str) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.unit_box(ui, key, label, si, unit, dim, 90.0, hint) {
                 self.change(key, json!(v));
             }
@@ -3315,7 +3322,7 @@ impl Panel<'_> {
                 me.vec3(ui, "orthotropic_k", "Conductivity along x, y, z", k, "W/(m·K)", Dim::CONDUCTIVITY);
             }
             crate::app::field(ui, "Values");
-            ui.horizontal(|ui| match &x.properties.source {
+            crate::app::in_row(ui, |ui| match &x.properties.source {
                 fluidcraft_case::Source::Auto { formula, .. } => {
                     ui.weak("Auto").on_hover_text(formula);
                 }
@@ -3432,7 +3439,7 @@ impl Panel<'_> {
                 Structure::SpringMount(k) => {
                     me.num(ui, "mass", "Mass", k.mass, "kg", Dim::MASS);
                     crate::app::field(ui, "Free directions");
-                    ui.horizontal(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         for (i, l) in ["X", "Y", "Z"].into_iter().enumerate() {
                             let mut on = k.free[i];
                             if ui.checkbox(&mut on, l).changed() {
@@ -3450,7 +3457,7 @@ impl Panel<'_> {
                     me.vec3(ui, "size", "Solid size", sd.size, "m", Dim::LENGTH);
                     me.vec3(ui, "divisions", "Solid elements", [n(0), n(1), n(2)], "", Dim::NONE);
                     crate::app::field(ui, "Clamped sides");
-                    ui.horizontal_wrapped(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         for (side, l) in [("x_min", "x min"), ("x_max", "x max"), ("y_min", "y min"), ("y_max", "y max"), ("z_min", "z min"), ("z_max", "z max")] {
                             let mut on = serde_json::to_value(&sd.clamped).unwrap_or_default().as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(side)));
                             if ui.checkbox(&mut on, l).changed() {
@@ -3509,7 +3516,7 @@ impl Panel<'_> {
             let maps = [o("rbf", "Radial basis functions"), o("nearest", "Nearest node")];
             me.pick(ui, "mapping", "Load mapping", &word_of(serde_json::to_value(c.mapping).unwrap_or_default()), &maps);
             crate::app::field(ui, "Morphing radius");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = me.num_box(ui, "morphing_radius", "Morphing radius", c.morphing.radius, "m", Dim::LENGTH, 90.0, "automatic") {
                     me.change("morphing_radius", json!(v));
                 }
@@ -3523,7 +3530,7 @@ impl Panel<'_> {
                 Some(p) => me.vec3(ui, "monitor_point", "Monitor point", p, "m", Dim::LENGTH),
                 None => {
                     crate::app::field(ui, "Monitor point");
-                    ui.horizontal(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         ui.weak("automatic");
                         if ui.small_button("Pick a point").on_hover_text("Record the structure's displacement at a point of your own").clicked() {
                             me.change("monitor_point", json!([0.0, 0.0, 0.0]));
@@ -3984,6 +3991,46 @@ mod tests {
                 assert!(asked.commands.is_empty() && asked.errors.is_empty(), "{}: drawing asked for something", n.path());
             }
         }
+    }
+
+    /// Every text of every panel of `c` ends in sight in the browser as it is when Studio starts.
+    /// (A long label left no room for the value beside it, and the value was cut off at the edge.)
+    pub(super) fn nothing_is_cut_off(c: &Case) {
+        let cut: Vec<String> =
+            outline(&c.setup).iter().flat_map(|(n, _)| crate::app::past_the_edge(|ui| drop(show(ui, c, None, n))).into_iter().map(|t| format!("{}: {t}", n.path()))).collect();
+        assert!(cut.is_empty(), "{} things are cut off in a narrow panel:\n{}", cut.len(), cut.join("\n"));
+    }
+
+    #[test]
+    fn a_narrow_panel_shows_the_whole_of_every_value() {
+        nothing_is_cut_off(&lifeboat());
+        nothing_is_cut_off(&with_fsi().0.case);
+        nothing_is_cut_off(&conducting_ball().case);
+        // a wind tunnel with walls around it and a zone of each kind
+        let mut tunnel = fluidcraft_api::Session::default();
+        let (air, region) = (tunnel.case.setup.physics.0[0].name.clone(), tunnel.case.setup.regions.0[0].name.clone());
+        let mut run = |id: &str, p: Value| fluidcraft_api::execute(&mut tunnel, id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {}", e.message));
+        run("physics.set", json!({"name": air, "turbulence": "k_omega_sst"}));
+        run("boundary.type", json!({"region": region, "name": "Tunnel sides", "type": "wall"}));
+        for (_, z) in crate::setuptree::new_zones([0.0; 3], 1.0) {
+            run("zone.add", json!({"region": region, "zone": z}));
+        }
+        // the wind from the columns of a table, and cells of a size of its own in each zone
+        let csv = std::env::temp_dir().join(format!("fluidcraft_narrow_panel_{}.csv", std::process::id()));
+        std::fs::write(&csv, "X [m],Y [m],Z [m],Ux [m/s],Uy [m/s],Uz [m/s]\n0,0,0,1,0,0\n0,1,0,2,0,0\n").unwrap();
+        run("table.import", json!({"path": csv, "name": "Measured wind"}));
+        run(
+            "boundary.profile",
+            json!({"region": region, "name": "Inlet", "profile": {"table": {"name": "Measured wind", "x": "X", "y": "Y", "z": "Z", "value": ["Ux", "Uy", "Uz"]}}}),
+        );
+        let _ = std::fs::remove_file(csv);
+        nothing_is_cut_off(&tunnel.case);
+        let zones: Vec<String> = tunnel.case.setup.regions.0[0].zones.iter().map(|z| z.name.clone()).collect();
+        for z in zones {
+            let (id, p) = zones::zone_edit(&tunnel.case.setup, &region, &z, "refine", json!({"size": 0.0125})).unwrap();
+            fluidcraft_api::execute(&mut tunnel, id, p).unwrap_or_else(|e| panic!("{z}: {}", e.message));
+        }
+        nothing_is_cut_off(&tunnel.case);
     }
 
     #[test]

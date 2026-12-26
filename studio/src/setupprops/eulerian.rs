@@ -509,7 +509,7 @@ impl Panel<'_> {
                 self.num(ui, "eulerian.heat.nusselt", "   Nusselt number", value, "", Dim::NONE);
             }
             crate::app::field(ui, &format!("Starting temperature of {}", phase.name));
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let hint = "the physics' starting temperature";
                 if let Some(v) = self.num_box(ui, "eulerian.temperature", "Starting temperature", phase.temperature, "K", Dim::TEMPERATURE, 90.0, hint) {
                     self.change("eulerian.temperature", json!(v));
@@ -544,7 +544,7 @@ impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn resolved_pick(&mut self, ui: &mut egui::Ui, key: &str, label: &str, current: &str, opts: &[(String, String, Option<String>)], auto: bool, explain: String) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.combo(ui, key, current, opts, 190.0) {
                 self.change(key, json!(v));
             }
@@ -556,7 +556,7 @@ impl Panel<'_> {
     /// A diameter in mm of an automatic choice.
     fn resolved_num_mm(&mut self, ui: &mut egui::Ui, key: &str, label: &str, r: &Resolved<f64>) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.num_box(ui, key, label, Some(r.value), "mm", Dim::LENGTH, 90.0, "") {
                 self.change(key, json!(v));
             }
@@ -572,7 +572,7 @@ impl Panel<'_> {
     /// A number of an automatic choice: "Auto" with its reason, or "set by you" with a Reset.
     fn resolved_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, r: &Resolved<f64>, reset_hint: &str) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.num_box(ui, key, label, Some(r.value), "", Dim::NONE, 90.0, "") {
                 self.change(key, json!(v));
             }
@@ -603,7 +603,7 @@ impl Panel<'_> {
                 StartRegion::Box { .. } => ("box", "Start box"),
             };
             crate::app::field(ui, label);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = self.num_box(ui, &k("fraction"), label, Some(st.fraction), "", Dim::NONE, 60.0, "") {
                     self.change(&k("fraction"), json!(v));
                 }
@@ -647,7 +647,7 @@ impl Panel<'_> {
                 let label = format!("Volume fraction of {}", phase.name);
                 let hint = format!("{} (the starting value)", phase.initial);
                 crate::app::field(ui, &label);
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if let Some(v) = self.num_box(ui, "eulerian.fraction", &label, inflow.map(|i| i.fraction), "", Dim::NONE, 90.0, &hint) {
                         self.change("eulerian.fraction", json!(v));
                     }
@@ -660,7 +660,7 @@ impl Panel<'_> {
                     if c.energy.is_some() {
                         let label = format!("Temperature of {}", phase.name);
                         crate::app::field(ui, &label);
-                        ui.horizontal(|ui| {
+                        crate::app::in_row(ui, |ui| {
                             let hint = "its starting temperature";
                             if let Some(v) = self.num_box(ui, "eulerian.temperature", &label, inflow.and_then(|i| i.temperature), "K", Dim::TEMPERATURE, 90.0, hint) {
                                 self.change("eulerian.temperature", json!(v));
@@ -671,7 +671,7 @@ impl Panel<'_> {
                     if c.eulerian.as_ref().is_some_and(|e| e.population.is_some()) {
                         let label = format!("Bubble diameter of {}", phase.name);
                         crate::app::field(ui, &label);
-                        ui.horizontal(|ui| {
+                        crate::app::in_row(ui, |ui| {
                             if let Some(v) = self.num_box(ui, "eulerian.inlet_diameter", &label, inflow.and_then(|i| i.diameter), "mm", Dim::LENGTH, 90.0, "the phase's diameter") {
                                 self.change("eulerian.inlet_diameter", json!(v));
                             }
@@ -690,7 +690,7 @@ impl Panel<'_> {
                         }
                         None => {
                             crate::app::field(ui, &label);
-                            ui.horizontal(|ui| {
+                            crate::app::in_row(ui, |ui| {
                                 ui.weak("the continuous phase's");
                                 if ui.small_button("Give one").on_hover_text("A velocity of its own, as gas leaving a sparger").clicked() {
                                     self.change("eulerian.velocity", json!([0.0, 0.0, 0.1]));
@@ -840,6 +840,7 @@ mod tests {
         fluidcraft_api::execute(&mut session, "eulerian.set", json!({"physics": p, "eulerian": e})).unwrap();
         fluidcraft_api::execute(&mut session, "boundary.eulerian", json!({"region": region, "name": wall, "eulerian": {"type": "degassing"}})).unwrap();
         fluidcraft_api::execute(&mut session, "boundary.eulerian", json!({"region": region, "name": inlet, "eulerian": PhaseBc::gas_inlet("Air", [0.1, 0.0, 0.0])})).unwrap();
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
         let mut nodes = vec![SetupNode::Model(p.clone(), Model::Eulerian), SetupNode::Physics(p.clone())];

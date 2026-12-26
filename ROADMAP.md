@@ -83,7 +83,7 @@ validation suite so anyone can check that the results are right.
   incompressible. Above Mach 0.3 (about 100 m/s in air) their results leave density changes out,
   and from about Mach 0.7 they miss shock waves; the advisor warns. The pressure-based solver can
   let the gas compress (an ideal gas with heat, up to about Mach 0.8, laminar or k-ω SST, without
-  shock capturing; the model is built and checked against exact cases, and not validated yet). The density-based solver captures shock waves, and runs
+  shock capturing; partly validated). The density-based solver captures shock waves, and runs
   inviscid, laminar or k-ω SST flow (the turbulence model is wall-resolved, with no wall
   functions, and validated on supersonic flat plates only). The lattice Boltzmann method
   ignores heat and passive scalars (use the finite-volume method for them), and the

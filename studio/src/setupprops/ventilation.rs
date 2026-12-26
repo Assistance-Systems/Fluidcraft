@@ -356,7 +356,7 @@ impl Panel<'_> {
         }
         let label = "      Turbulence intensity for draught";
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             let hint = "from the turbulence (40 % without)";
             if let Some(x) = self.num_box(
                 ui,
@@ -509,6 +509,7 @@ mod tests {
         ] {
             fluidcraft_api::execute(&mut session, id, params).unwrap();
         }
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

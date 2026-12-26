@@ -2,11 +2,19 @@
 # with GitHub Pages. Runs only when started by hand (Actions tab → Pages → Run workflow); never
 # add push or schedule triggers (`cargo xtask check` refuses them).
 #
+# The field `ref` picks what to publish. Give it the last release when `main` already describes
+# the next one, or the site and its documentation will show features nobody can download yet.
+#
 # One-time set-up: Settings → Pages → Source: GitHub Actions, custom domain fluidcraft.io.
 name: Pages
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "What to publish: a branch, tag or commit (empty: the branch this runs on)"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -22,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Website and documentation

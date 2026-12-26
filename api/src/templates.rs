@@ -14,8 +14,9 @@ use serde_json::{json, Map, Value};
 
 /// One form per template, in the order of `list` (id, description):
 /// `{template, title, purpose, description, inputs: [{name, label, kind, unit, default,
-/// required, help, choices?, empty?}]}`. `kind` is `file`, `number`, `vector` (three numbers),
-/// `choice`, `bool` or `text`; `empty` says what leaving an optional input empty means.
+/// required, help, choices?, empty?, files?}]}`. `kind` is `file`, `number`, `vector` (three
+/// numbers), `choice`, `bool` or `text`; `empty` says what leaving an optional input empty means,
+/// `files` which file types a `file` may be (their extensions).
 pub fn forms(list: &[(&str, &str)], schema: &Value) -> Vec<Value> {
     list.iter()
         .map(|(id, what)| {
@@ -157,7 +158,7 @@ fn units(guess: bool) -> Value {
 /// Words, units, defaults and choices for the known inputs.
 fn look(template: &str, name: &str) -> Value {
     match (template, name) {
-        ("wind_tunnel", "part") => json!({"label": "Part", "kind": "file", "empty": "import the part later"}),
+        ("wind_tunnel", "part") => json!({"label": "Part", "kind": "file", "files": ["stl", "3mf", "step", "stp"], "empty": "import the part later"}),
         ("wind_tunnel", "scale") => json!({"label": "Units", "kind": "choice", "choices": units(true), "default": null}),
         ("wind_tunnel", "speed") => json!({"label": "Velocity", "unit": "m/s", "default": 10.0}),
         ("wind_tunnel", "fluid") => {
@@ -170,7 +171,9 @@ fn look(template: &str, name: &str) -> Value {
             "default": false,
             "help": "On: the part stands on the ground (a car on the road, a building) and the floor of the tunnel touches its lowest point. Off: the part floats in the middle of the tunnel, as a ball or a wing does."
         }),
-        ("free_fall_lifeboat", "hull") => json!({"label": "Hull file", "kind": "file", "help": "The hull geometry (an STL file), in the boat's own coordinates."}),
+        ("free_fall_lifeboat", "hull") => {
+            json!({"label": "Hull file", "kind": "file", "files": ["stl"], "help": "The hull geometry (an STL file), in the boat's own coordinates."})
+        }
         ("free_fall_lifeboat", "scale") => {
             json!({"label": "Units", "kind": "choice", "choices": units(false), "default": 1.0, "help": "The length unit the hull file was written in."})
         }
@@ -222,6 +225,9 @@ mod tests {
         assert_eq!(tunnel["inputs"].as_array().unwrap().len(), 5);
         let ground = tunnel["inputs"].as_array().unwrap().iter().find(|i| i["name"] == "ground").unwrap();
         assert_eq!((ground["kind"].as_str(), ground["default"].as_bool(), ground["required"].as_bool()), (Some("bool"), Some(false), Some(false)));
+        // a file input says which files it takes
+        let files = |t: &Value, name: &str| t["inputs"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap()["files"].clone();
+        assert_eq!((files(tunnel, "part"), files(boat, "hull")), (json!(["stl", "3mf", "step", "stp"]), json!(["stl"])));
         // every label explains itself on hover
         for i in f.iter().flat_map(|t| t["inputs"].as_array().unwrap()) {
             let l = i["label"].as_str().unwrap();
