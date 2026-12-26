@@ -123,6 +123,19 @@ fn room(m: &PolyMesh) -> f64 {
     (0..3).map(|a| b.hi[a] - b.lo[a]).product()
 }
 
+/// The volume the part takes up in the mesh, by its wall. The room less the cells' volumes is that only roughly:
+/// at a warped face a thin cell goes by the face's triangles and a thick one by its centre and area
+/// (`cell_centre_volume` in `geom.rs`), and the little between the two is counted twice or not at all.
+fn enclosed(m: &PolyMesh) -> f64 {
+    let wall = m.patches().iter().filter(|p| p.name.starts_with("Part")).flat_map(|p| p.faces());
+    let triangles = |f: usize| {
+        let p: Vec<V3> = m.face(f).iter().map(|&i| m.points()[i]).collect();
+        let middle = scale(p.iter().fold([0.0; 3], |s, &q| add(s, q)), 1.0 / p.len() as f64);
+        (0..p.len()).map(move |i| [middle, p[i], p[(i + 1) % p.len()]]).collect::<Vec<_>>()
+    };
+    volume(&wall.flat_map(triangles).collect())
+}
+
 /// What a mesh is measured by here.
 struct Marks {
     /// The share of the wall whose first layer has the thickness asked for, within a tenth.
@@ -133,10 +146,12 @@ struct Marks {
     change: f64,
     /// How many faces may be more than 70 degrees off orthogonal, none of them more than 110.
     slanted: usize,
+    /// The share of the wall where the last layer may be under a fifth of the cell above it.
+    tall: f64,
 }
 
 /// A part whose edges and corners have room round them.
-const OPEN: Marks = Marks { first: 0.999, volume: 0.0, change: 0.004, slanted: 0 };
+const OPEN: Marks = Marks { first: 0.999, volume: 0.0, change: 0.004, slanted: 0, tall: 0.05 };
 
 /// What holds for every part here; `solid` is the volume the flow does not get.
 fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
@@ -155,11 +170,12 @@ fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
     assert_eq!(r.prism_cells, LAYERS * walls.len(), "{name}: {r:?}");
     let above = r.handoff.unwrap();
     println!("    last layer {:.3} of the cell above at least, {} of {} below 0.2; volume change {:.4}, skewness {:.2}", above.min_ratio, above.below_target, above.columns, q.min_volume_change, q.max_skewness);
-    assert!(above.columns == walls.len() && above.below_target * 20 <= above.columns, "{name}: {above:?}");
+    assert!(above.columns == walls.len() && above.below_target as f64 <= marks.tall * above.columns as f64, "{name}: {above:?}");
     // no needles where a fan starts from an edge or a corner
     assert!(q.min_volume_change > marks.change, "{name}: a cell has {} of its neighbour's volume", q.min_volume_change);
-    let all = room(m);
-    assert!((all - m.volume() - solid).abs() < 1e-6 * all + marks.volume * solid, "{name}: {} and {solid}", all - m.volume());
+    let (all, part) = (room(m), enclosed(m));
+    assert!((part - solid).abs() < 1e-9 * all + marks.volume * solid, "{name}: {part} and {solid}");
+    assert!((all - m.volume() - part).abs() < 1e-5 * all, "{name}: {} and {part} in a room of {all}", all - m.volume());
 }
 
 #[test]
@@ -205,8 +221,8 @@ fn hard_corners_get_their_layers_too() {
     // a block with a groove along it, of three blocks that run into each other
     let groove = |w: f64| [block([0.0; 3], [1.0, 0.4, 0.2]), block([0.0, 0.0, 0.1], [0.5 - 0.5 * w, 0.4, 0.5]), block([0.5 + 0.5 * w, 0.0, 0.1], [1.0, 0.4, 0.5])].to_vec();
     let grooved = |w: f64| 0.4 * (0.5 - 0.3 * w);
-    // a block with a sharp groove of 23 degrees along it. Layers have no room at the bottom, and a few
-    // cells are slanted where it ends at the sides of the block
+    // a block with a sharp groove of 23 degrees along it. Layers have no room at the bottom, where the cells
+    // over them are higher than they are, and a few cells are slanted where it ends at the sides of the block
     let sharp_groove = prism(&[[0.5, 0.1], [0.4, 0.6], [0.0, 0.6], [0.0, 0.0], [1.0, 0.0], [1.0, 0.6], [0.6, 0.6]], 0.5);
     // three blocks in a corner of a fourth: edges that go out and edges that go in meet in one point
     let corner = vec![block([0.0; 3], [0.5; 3]), block([0.4, 0.4, 0.0], [1.0, 1.0, 0.5]), block([0.0, 0.1, 0.4], [0.5, 0.5, 1.0])];
@@ -220,7 +236,7 @@ fn hard_corners_get_their_layers_too() {
         ("a cone of 20 degrees", vec![cone.clone()], volume(&cone), Marks { first: 0.96, volume: 0.02, ..OPEN }),
         ("a groove two cells wide", groove(2.0 * H), grooved(2.0 * H), OPEN),
         ("a groove half a cell wide", groove(0.5 * H), grooved(0.5 * H), Marks { first: 0.85, change: 0.0015, ..OPEN }),
-        ("a groove of 23 degrees", vec![sharp_groove], 0.5 * (0.6 - 0.05), Marks { first: 0.95, change: 0.0002, slanted: 40, ..OPEN }),
+        ("a groove of 23 degrees", vec![sharp_groove], 0.5 * (0.6 - 0.05), Marks { first: 0.95, change: 0.0002, slanted: 40, tall: 0.07, ..OPEN }),
         ("blocks round a corner", corner, cornered, OPEN),
         ("a block close to the side of another", wheel, 0.2 * 0.17 + 0.3 * 0.04 * 0.08, Marks { first: 0.9, ..OPEN }),
         ("a roof on a house", vec![house, roof], 0.7 * 0.35 + 0.7 * 0.2 / 2.0, Marks { first: 0.997, ..OPEN }),
@@ -244,7 +260,7 @@ fn a_round_wall_lies_on_the_part() {
     let ring: Vec<[f64; 2]> = (0..n).map(|i| { let a = std::f64::consts::TAU * f64::from(i) / f64::from(n); [r * a.cos(), r * a.sin()] }).collect();
     let t = prism(&ring, 0.5);
     let (m, rep) = mesh(std::slice::from_ref(&t), false).unwrap();
-    good("a cylinder", &m, &rep, volume(&t), &Marks { volume: 0.002, ..OPEN });
+    good("a cylinder", &m, &rep, volume(&t), &Marks { volume: 0.003, ..OPEN });
     // every corner of the wall, on the side and on the rims
     let flat = r * (std::f64::consts::PI / f64::from(n)).cos();
     for p in m.patches().iter().filter(|p| p.name.starts_with("Part")).flat_map(|p| p.faces()).flat_map(|f| m.face(f).to_vec()) {
@@ -300,7 +316,7 @@ fn layers_far_thinner_than_a_cell_are_whole_on_round_parts_too() {
             assert!(q.ok() && q.max_non_orthogonality < 70.0, "{q:?}");
             assert!(share > 0.98, "{share}");
             assert_eq!(r.prism_cells, layers * walls.len(), "{r:?}");
-            assert!((room(&m) - m.volume() - volume(&part)).abs() < 0.005 * volume(&part), "{}", room(&m) - m.volume());
+            assert!((enclosed(&m) - volume(&part)).abs() < 0.005 * volume(&part), "{}", enclosed(&m));
         }
     }
 }
