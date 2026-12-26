@@ -348,6 +348,19 @@ enum Beyond {
     Wall { u: [f64; 3], du: [[f64; 3]; 3], slides: f64 },
 }
 
+impl Beyond {
+    /// The same beside the image of the cell in mirrors, across the axes that `turn` has a −1 for.
+    fn seen(self, turn: [f64; 3]) -> Beyond {
+        match self {
+            Beyond::Mirror => self,
+            Beyond::Wall { u, du, slides } => {
+                let du = std::array::from_fn(|a| std::array::from_fn(|b| turn[a] * turn[b] * du[a][b]));
+                Beyond::Wall { u: std::array::from_fn(|a| turn[a] * u[a]), du, slides }
+            }
+        }
+    }
+}
+
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -442,10 +455,15 @@ fn surround(t: [f64; 3], holds: bool, say: impl Fn(usize) -> Option<Local>, beyo
     let cells = std::array::from_fn(|k| {
         let of = (0..3).fold(k, |of, a| side[a].map_or(of, |s| (of & !(1 << a)) | (s << a)));
         let mut cell = say(of)?;
-        let mut turned = false;
+        let (mut turned, mut seen) = (false, [1.0; 3]);
         for a in 0..3 {
             if let Some(s) = side[a].filter(|&s| (k >> a) & 1 == s) {
-                cell = cell.image(a, s, &beyond(of, a, s));
+                // (a mirror shows the wall beside the cell too)
+                let side = beyond(of, a, s).seen(seen);
+                cell = cell.image(a, s, &side);
+                if let Beyond::Mirror = side {
+                    seen[a] = -1.0;
+                }
                 turned = true;
             }
         }
@@ -1445,6 +1463,43 @@ mod tests {
                 let step = |a: usize, by: f64| flow(std::array::from_fn(|k| x[k] + if k == a { by } else { 0.0 }));
                 let s = strain(&std::array::from_fn(|u| std::array::from_fn(|a| step(a, 0.5)[u] - step(a, -0.5)[u])));
                 assert!((0..6).all(|j| (m.s[j] - s[j]).abs() < 1e-12), "axis {b}, share {share}, {i:?}: {m:?}, not {s:?}");
+            }
+        }
+    }
+
+    /// In the corner between such a wall and a mirror, too: the wall goes along with the fluid there as the mirror shows both.
+    #[test]
+    fn a_child_in_the_corner_of_such_a_wall_and_a_mirror_has_the_flow_over_it() {
+        let ways = (0..3).flat_map(|b| [(b, (b + 1) % 3, (b + 2) % 3), (b, (b + 2) % 3, (b + 1) % 3)]);
+        for ((b, c, d), share) in ways.flat_map(|w| [0.35, 1.0].map(|s| (w, s))) {
+            // the wall lies across b with its plane at 1, and the mirror across c at 0
+            let pg = Grid::new([12; 3], [0.5; 3], 1.0);
+            let mut of = [[None; 2]; 3];
+            (of[b][0], of[c][0]) = (Some(Face::Wall), Some(Face::Symmetry));
+            let mut r = Region { lo: [2; 3], hi: [10; 3] };
+            (r.lo[b], r.lo[c]) = (1, 0);
+            let on = stands_on(&r, pg.dims(), &of);
+            let fg = child_grid(&pg, &r, &on);
+            let over = |x: V3| {
+                let mut u = [0.0; 3];
+                (u[c], u[d]) = (0.04 * x[c], 0.3 + 0.02 * x[d]);
+                u
+            };
+            let flow = |x: V3| over(x).map(|u| u * (share + 2.0 * (1.0 - share) * (x[b] - 1.0)));
+            let mut parent = level(&pg, b, Some(Face::Wall), |i| (1.0, flow(pg.center(i[0], i[1], i[2]))));
+            parent.mirror[c][0] = true;
+            for i in (0..pg.n()).map(|k| pg.coords3(k)).filter(|i| i[b] == 1) {
+                let slide = over(pg.center(i[0], i[1], i[2])).map(|u| share * u);
+                parent.slides.insert(parent.at(i), slide);
+            }
+            for i in (0..fg.n()).map(|k| fg.coords3(k)).filter(|i| i[b] >= 1) {
+                let x = fg.center(i[0], i[1], i[2]);
+                let (first, t) = around(&pg, &r, &on, x);
+                let (m, u) = (parent.among(first, t, None).0, flow(x));
+                assert!((0..3).all(|a| (m.u[a] - u[a]).abs() < 1e-12), "axes {b} and {c}, share {share}, {i:?}: {m:?}, not {u:?}");
+                let step = |a: usize, by: f64| flow(std::array::from_fn(|k| x[k] + if k == a { by } else { 0.0 }));
+                let s = strain(&std::array::from_fn(|u| std::array::from_fn(|a| step(a, 0.5)[u] - step(a, -0.5)[u])));
+                assert!((0..6).all(|j| (m.s[j] - s[j]).abs() < 1e-12), "axes {b} and {c}, share {share}, {i:?}: {m:?}, not {s:?}");
             }
         }
     }

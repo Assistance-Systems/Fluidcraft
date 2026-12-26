@@ -205,9 +205,9 @@ fn shares(j: u32, t: vec3<real>) -> Shares {
     return Shares(value.x * value.y * value.z, slope * other.yzx * other.zxy);
 }
 
-// What a parent cell says of the flow: its density and velocity, how they change (du[b] is ∂u/∂x_b), and what the walls
-// beside it slide with.
-struct Says { rho: real, drho: vec3<real>, u: vec3<real>, du: mat3x3<real>, slide: vec3<real> }
+// What a parent cell says of the flow: its density and velocity, how they change (du[b] is ∂u/∂x_b), what the walls beside it
+// slide with, and −1 for each axis across which a mirror shows it with those walls.
+struct Says { rho: real, drho: vec3<real>, u: vec3<real>, du: mat3x3<real>, slide: vec3<real>, seen: vec3<real> }
 
 // The velocity a wall has itself, and how it changes along itself.
 struct Wall { u: vec3<real>, du: mat3x3<real> }
@@ -226,8 +226,8 @@ fn wall_by(b: u32, s: u32, c: vec3<u32>, way: vec3<real>, up: real) -> Wall {
     return w;
 }
 
-// What its image says, beyond the domain's side `s` (0 or 1) across the axis `b`, `wall` if that is one: `Local::image` and
-// `Field::beyond` in src/refine.rs.
+// What its image says, beyond the domain's side `s` (0 or 1) across the axis `b`, `wall` if that is one: `Local::image`,
+// `Field::beyond` and `Beyond::seen` in src/refine.rs.
 fn image_says(c: Says, b: u32, s: u32, wall: Wall) -> Says {
     var r = c;
     r.drho[b] = -c.drho[b];
@@ -237,20 +237,22 @@ fn image_says(c: Says, b: u32, s: u32, wall: Wall) -> Says {
         r.u = turn * c.u;
         for (var k = 0u; k < 3u; k++) { r.du[k] = turn * c.du[k]; }
         r.du[b] = -r.du[b];
+        r.seen = turn * c.seen;
         return r;
     }
     // the share of what the fluid does that the wall goes along with
-    let slide = along(c.slide, b);
-    let over = along(c.u - wall.u, b);
+    let own = c.seen * wall.u;
+    let slide = along(c.seen * c.slide, b);
+    let over = along(c.u - own, b);
     var share = vec3<real>(clamp(dot(slide, over) / max(dot(over, over), real(1e-30)), 0.0, 1.0));
     share[b] = 0.0;
-    let w = wall.u + slide;
+    let w = own + slide;
     let into = select(real(-1.0), real(1.0), s == 0u);
     var across = c.du;
     let g = into * across[b];
     let u = c.u - w;
     r.u = w + g - 3.0 * u;
-    for (var k = 0u; k < 3u; k++) { r.du[k] = 2.0 * (1.0 - share) * wall.du[k] + (2.0 * share - 1.0) * c.du[k]; }
+    for (var k = 0u; k < 3u; k++) { r.du[k] = 2.0 * (1.0 - share) * c.seen[k] * c.seen * wall.du[k] + (2.0 * share - 1.0) * c.du[k]; }
     r.du[b] = into * (8.0 * u - 3.0 * g);
     return r;
 }
@@ -414,6 +416,7 @@ fn says(end: bool, s: u32) -> Says {
     c.rho = said(end, s, 0u);
     c.drho = vec3<real>(said(end, s, 1u), said(end, s, 2u), said(end, s, 3u));
     c.u = vec3<real>(said(end, s, 4u), said(end, s, 5u), said(end, s, 6u));
+    c.seen = vec3<real>(1.0);
     for (var b = 0u; b < 3u; b++) {
         c.du[b] = vec3<real>(said(end, s, 7u + 3u * b), said(end, s, 8u + 3u * b), said(end, s, 9u + 3u * b));
         if (SAID > 16u) { c.slide[b] = said(end, s, 16u + b); }
