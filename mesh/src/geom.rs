@@ -96,11 +96,8 @@ pub(crate) fn face_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<V3>) {
         .unzip()
 }
 
-/// A cell is thin when its thickness is under this fraction of its width, as its faces' areas tell the
-/// two: half the area of its sides over the area of its two wide faces, which is h/w for a slab of
-/// w by w by h, and h/2w for a long strip of width w. (Not its volume over its widest face's area to
-/// the power 3/2: by that a cell of a two-dimensional mesh would be thin or not by the mesh's depth.)
-/// From there to twice that it is thin in part.
+/// A cell is thin along a direction when its thickness is under this fraction of its length that way (see
+/// [`lengths`]). From there to twice that it is thin in part.
 const THIN_CELL: f64 = 0.1;
 
 /// The volumes and the centres that the two rules of [`cell_centre_volume`] give a cell are the same
@@ -217,8 +214,7 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
     // faces round it: between two such layers the line of the cells' centres then misses the
     // face between them by far more than the cells are thick. A thin cell has its volume
     // from the triangles round each warped face's points' mean (the ones its area vector
-    // and centre are made of), and its centre where its faces' centres are: the mean of
-    // them, each weighted by its area as seen along the normal of the widest, half a
+    // and centre are made of), and its centre where its faces' centres are ([`middle`]), half a
     // thickness from the wall face. The same rule for every thin cell of a stack keeps the
     // centres of neighbouring layers consistent. Thick cells are left as they were, with
     // warped faces or not: the pyramids are close enough there.
@@ -233,9 +229,22 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
     // the one rule, and from there its centre goes over into the other one little by little. Its volume
     // stays the triangles' all that way: neighbours that both have it that way add up to the volume of
     // the two together, whatever moves between them.
+    //
+    // Each direction goes by itself. At the edge of a propeller's blade the cells are 23 mm long,
+    // 0.13 mm wide and 0.02 to 0.1 mm thick: thin along the blade, all of them, but only the lowest ones
+    // across it. By the thickness and the width alone the centres of two layers on top of each other lay
+    // 0.2 mm apart along the blade and 0.04 mm across it. The gradient that is fitted through such
+    // neighbours takes what changes across the layers for a slope along the blade, and coarse grids round a
+    // propeller and a wind turbine were lost after some 60 iterations.
     let mut exact3 = vol3;
+    let mut moment = ctr;
     if faces.iter().any(|&f| src.own_points(f, c) && src.warped(f)) {
-        exact3 = 0.0;
+        (exact3, moment) = (0.0, [0.0; 3]);
+        let mut pyramid = |x: V3, s: V3| {
+            let v = dot(s, sub(x, est));
+            exact3 += v;
+            moment = add(moment, scale(add(scale(x, 0.75), scale(est, 0.25)), v));
+        };
         for &f in faces {
             if src.own_points(f, c) {
                 let sign = if src.owns(f, c) { 0.5 } else { -0.5 };
@@ -247,52 +256,37 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
                 mean = scale(mean, 1.0 / fp.len() as f64);
                 for i in 0..fp.len() {
                     let (a, b) = (src.point(fp[i]), src.point(fp[(i + 1) % fp.len()]));
-                    let s = scale(cross(sub(a, mean), sub(b, mean)), sign);
-                    let x = scale(add(add(a, b), mean), 1.0 / 3.0);
-                    exact3 += dot(s, sub(x, est));
+                    pyramid(scale(add(add(a, b), mean), 1.0 / 3.0), scale(cross(sub(a, mean), sub(b, mean)), sign));
                 }
             } else {
                 let (x, s) = src.seen(f, c);
-                exact3 += dot(s, sub(x, est));
+                pyramid(x, s);
             }
         }
     }
     if exact3 > 0.0 {
-        // the widest face, which a thin cell lies along, and the middle of its faces: each weighs by its
-        // area as seen along that face's normal, so that the sides of a prism weigh nothing. (Weighed by
-        // their own area they draw the centre of a prism on a triangle off the line between its two
-        // ends, by a quarter of its thickness on a triangle of 30, 60 and 90 degrees, and another way in
-        // each prism.)
-        let (mut widest, mut along) = (0.0f64, [0.0; 3]);
-        for &f in faces {
-            let s = src.seen(f, c).1;
-            let a = norm(s);
-            if a > widest {
-                (widest, along) = (a, scale(s, 1.0 / a));
-            }
-        }
-        let (mut total, mut mid, mut sides) = (0.0f64, [0.0; 3], 0.0f64);
-        for &f in faces {
-            let (x, s) = src.seen(f, c);
-            let a = dot(s, along).abs();
-            total += a;
-            mid = add(mid, scale(x, a));
-            sides += norm(cross(s, along));
-        }
-        // how thin: 1 up to THIN_CELL, 0 from twice that
-        let thin = (2.0 - 0.5 * sides / (THIN_CELL * total)).min(1.0);
-        if total > 0.0 && thin > 0.0 {
-            let mean = scale(mid, 1.0 / total);
+        let (short, ways) = lengths(faces.iter().map(|&f| src.seen(f, c).1));
+        // how thin along each way: 1 up to THIN_CELL, 0 from twice that; across the cell itself as along the
+        // shorter of the other two, so that a layer has all of its centre in the middle of its faces
+        let mut thin = short.map(|x| (2.0 - x / THIN_CELL).clamp(0.0, 1.0));
+        thin[0] = thin[1];
+        if thin[2] > 0.0 {
+            let (mid, widest) = middle(src, c, faces);
             if vol3 <= 0.0 {
-                return (mean, exact3 / 3.0);
+                return (mid, exact3 / 3.0);
             }
             let own = scale(ctr, 1.0 / vol3);
+            // a strip that is thin along itself alone keeps the centroid of the volume between its triangles in the
+            // other two directions, and a thick cell its pyramids'
+            let base = add(own, scale(sub(scale(moment, 1.0 / exact3), own), thin[2]));
+            let way = sub(mid, base);
+            let centre = (0..3).fold(base, |x, i| add(x, scale(ways[i], thin[i] * dot(way, ways[i]))));
             // a box or a slab with parallel faces: the two are the same but for the rounding, and
             // the pyramids' stays
             let thickness = exact3 / 3.0 / widest;
-            let same = (vol3 - exact3).abs() <= ROUNDING * exact3 && norm(sub(mean, own)) <= ROUNDING * thickness;
+            let same = (vol3 - exact3).abs() <= ROUNDING * exact3 && norm(sub(centre, own)) <= ROUNDING * thickness;
             if !same {
-                return (add(scale(mean, thin), scale(own, 1.0 - thin)), exact3 / 3.0);
+                return (centre, exact3 / 3.0);
             }
         }
     }
@@ -301,6 +295,91 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
     } else {
         (est, 0.0)
     }
+}
+
+/// The middle of the faces of cell `c`, and the area of its widest face: the mean of the faces' centres, each weighing by
+/// its area, which for a layer is the middle of its two wide faces, and for a long strip that gets narrower and thinner
+/// lies between the middle of its wide faces and that of its sides, by how wide and thick it is.
+///
+/// That mean alone would draw the centre of a prism on a triangle off the line between its two ends, by a quarter of its
+/// thickness on a triangle of 30, 60 and 90 degrees, and another way in each prism. So it only counts how far the
+/// taper of the cell takes the centre of each face, from the mean of the face's corners. The rest is the
+/// middle of these means, each weighing by the face's area as seen along the normal of the widest: the sides
+/// of a prism weigh nothing.
+fn middle<S: CellSource>(src: &S, c: usize, faces: &[usize]) -> (V3, f64) {
+    let (mut widest, mut along) = (0.0f64, [0.0; 3]);
+    for &f in faces {
+        let s = src.seen(f, c).1;
+        let a = norm(s);
+        if a > widest {
+            (widest, along) = (a, scale(s, 1.0 / a));
+        }
+    }
+    let (mut total, mut seen, mut mid, mut taper) = (0.0f64, 0.0f64, [0.0; 3], [0.0; 3]);
+    for &f in faces {
+        let (x, s) = src.seen(f, c);
+        // the corners of a triangle have their mean in its centre, and those of a face with more than four say nothing about
+        // its taper; of the other side of a coupled face only the centre is known
+        let fp = src.face_points(f);
+        let corners = if fp.len() == 4 && src.own_points(f, c) { scale(fp.iter().fold([0.0; 3], |a, &q| add(a, src.point(q))), 0.25) } else { x };
+        let (a, b) = (norm(s), dot(s, along).abs());
+        total += a;
+        seen += b;
+        mid = add(mid, scale(corners, b));
+        taper = add(taper, scale(sub(x, corners), a));
+    }
+    (add(scale(mid, 1.0 / seen), scale(taper, 1.0 / total)), widest)
+}
+
+/// The three directions of a cell with the outward areas `faces`, the way across it first and the way along it last, and how
+/// long the cell is across as a share of how long it is each way (1 across, then falling). The length of a box
+/// is its volume over the area it shows that way, so the shares are those of the areas: the eigenvalues of
+/// Σ S⊗S/|S|, with their eigenvectors for the directions.
+fn lengths(faces: impl Iterator<Item = V3>) -> ([f64; 3], [V3; 3]) {
+    let mut a = [[0.0f64; 3]; 3];
+    for s in faces {
+        let size = norm(s);
+        if size > 0.0 {
+            (0..3).for_each(|i| (0..3).for_each(|j| a[i][j] += s[i] * s[j] / size));
+        }
+    }
+    let (values, vectors) = eigen(a);
+    let mut order = [0, 1, 2];
+    order.sort_by(|&i, &j| values[j].total_cmp(&values[i]));
+    let most = values[order[0]].max(f64::MIN_POSITIVE);
+    (order.map(|i| values[i] / most), order.map(|i| vectors[i]))
+}
+
+/// The eigenvalues and the unit eigenvectors of the symmetric matrix `a`, by the rotations of Jacobi (1846) that make its largest
+/// elements off the diagonal zero in turn.
+fn eigen(mut a: [[f64; 3]; 3]) -> ([f64; 3], [V3; 3]) {
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let size = a[0][0].abs() + a[1][1].abs() + a[2][2].abs();
+    // three or four rounds bring a matrix of three rows down to the rounding
+    for _ in 0..8 {
+        let mut turned = false;
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            if a[p][q].abs() <= 1e-15 * size {
+                continue;
+            }
+            turned = true;
+            let cot = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+            let t = 1f64.copysign(cot) / (cot.abs() + (cot * cot + 1.0).sqrt());
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            for k in 0..3 {
+                (a[k][p], a[k][q]) = (c * a[k][p] - s * a[k][q], s * a[k][p] + c * a[k][q]);
+            }
+            for k in 0..3 {
+                (a[p][k], a[q][k]) = (c * a[p][k] - s * a[q][k], s * a[p][k] + c * a[q][k]);
+                (v[p][k], v[q][k]) = (c * v[p][k] - s * v[q][k], s * v[p][k] + c * v[q][k]);
+            }
+        }
+        if !turned {
+            break;
+        }
+    }
+    ([a[0][0], a[1][1], a[2][2]], v)
 }
 
 #[cfg(test)]
@@ -468,6 +547,50 @@ mod tests {
             let (a, b) = (along(t), along(1.01 * t));
             assert!((b - a).abs() < 0.005 * t, "{t:.3} thick: the centre goes from {a:.4} to {b:.4} along the cell when it gets one per cent thicker");
             t *= 1.01;
+        }
+    }
+
+    /// Six layers at the edge of a propeller's blade: strips 23 mm long along it, 0.13 mm wide, the lowest 16 µm thick and each
+    /// thicker than the one below, by more at the end where the stack is higher. All are thin along the blade, only the
+    /// lowest ones across it as well. The centres of two layers on top of each other lie no further apart along the blade
+    /// than some times the distance between them. (By the thickness and the width alone it was seven times at one pair.)
+    #[test]
+    fn long_strips_have_their_centres_over_each_other_whether_they_are_flat_or_not() {
+        let (length, layers) = (23e-3, 6);
+        // the corners across a strip (0 and 1 at one end, 2 and 3 at the other) at every height of the stack
+        let height = |k: i32, grows: f64| 16e-6 * (grows.powi(k) - 1.0) / (grows - 1.0);
+        let pts: Vec<V3> =
+            (0..=layers).flat_map(|k| [(0.0, 0.0, 1.5), (0.0, 0.13e-3, 1.5), (length, 0.12e-3, 1.65), (length, 0.0, 1.65)].map(|(x, y, grows)| [x, y, height(k, grows)])).collect();
+        let cells: Vec<Vec<Vec<usize>>> = (0..layers as usize)
+            .map(|k| {
+                let (a, b) = ([4 * k, 4 * k + 1, 4 * k + 2, 4 * k + 3], [4 * k + 4, 4 * k + 5, 4 * k + 6, 4 * k + 7]);
+                let mut cell = vec![vec![a[0], a[1], a[2], a[3]], vec![b[0], b[3], b[2], b[1]]];
+                cell.extend((0..4).map(|i| vec![a[i], b[i], b[(i + 1) % 4], a[(i + 1) % 4]]));
+                cell
+            })
+            .collect();
+        let m = build(pts, &cells, &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap();
+        assert!(m.cell_volumes().iter().all(|v| *v > 0.0));
+        for f in 0..m.n_internal_faces() {
+            let d = sub(m.neighbour_centre(f), m.cell_centres()[m.owner()[f]]);
+            let lean = d[0].abs() / d[2].abs();
+            assert!(lean < 3.0, "layers {f} and {}: their centres are {:.1} µm apart along the blade and {:.1} µm across the layers", f + 1, 1e6 * d[0].abs(), 1e6 * d[2].abs());
+        }
+    }
+
+    /// The three directions of a turned box and its lengths, whichever way it lies.
+    #[test]
+    fn a_turned_box_shows_its_three_directions_and_lengths() {
+        let ways = [[0.36, 0.48, -0.8], [-0.8, 0.6, 0.0], [0.48, 0.64, 0.6]];
+        let sizes = [0.5, 10.0, 2.0];
+        let faces = (0..3).flat_map(|i| {
+            let area = sizes.iter().product::<f64>() / sizes[i];
+            [scale(ways[i], area), scale(ways[i], -area)]
+        });
+        let (short, found) = lengths(faces);
+        for (k, i) in [0, 2, 1].into_iter().enumerate() {
+            assert!((short[k] - 0.5 / sizes[i]).abs() < 1e-12, "{short:?}");
+            assert!((dot(found[k], ways[i]).abs() - 1.0).abs() < 1e-12, "{found:?}");
         }
     }
 
