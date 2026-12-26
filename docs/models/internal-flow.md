@@ -132,8 +132,10 @@ factor on the automated mesh, over the last 40 % of the pipe:
 * **Laminar** (Re 50, 6 diameters long): within 0.2 % of Hagen and Poiseuille's 64/Re, in a pipe along
   the mesh's axis and in one that lies 25° askew to it.
 * **Turbulent** (Re 10⁵, k-ω SST, 20 diameters long): within 2.5 % of Petukhov's correlation for smooth
-  pipes, which is itself good to about 5 %: 2.3 % below it along the axis and 1.8 % above it askew. The
-  flow is not quite developed after 20 diameters.
+  pipes, which is itself good to about 5 %: 2.3 % below it along the axis and 2.0 % above it askew, and on
+  cells 0.7 times the size within 0.1 % askew. The flow is not quite developed after 20 diameters. Keep the
+  cell size the mesh picks, or a smaller one: with cells twice the size it goes over to wall functions, and
+  the friction is 6 to 16 % too high.
 * **Heat**: 50 W made in the wall of a pipe leave with the water, to 5 digits.
 
 ## What it does not do

@@ -4,7 +4,7 @@ case,metric,value,lo,hi,source
 # -10 C with h = 50 W/(m2 K), c_w = 4218 J/(kg K), L_f = 3.344e5 J/kg:
 # n = (h (T_m - T_a) + m c_w (T_m - T_d) - m V^2/2) / (m L_f) = 920.675 / 3344.
 glaze_hand,freezing_fraction,0.275321471,,,"Messinger, B.L. (1953), Equilibrium temperature of an unheated icing surface as a function of air speed, J. Aeronaut. Sci. 20(1), 29-42: the balance, computed by hand for the quick run's set-up"
-# Full case: Myers, T.G. (2001), Extension to the Messinger model for aircraft icing, AIAA
+# Myers's example (fv/tests/film_heat.rs): Myers, T.G. (2001), Extension to the Messinger model for aircraft icing, AIAA
 # Journal 39(2), 211-218, worked example (the paper's Table 1: airspeed 90 m/s, liquid water
 # content 1e-3 kg/m3, collection efficiency 0.55, h = 500 W/(m2 K), pressure 6.3e4 Pa; the
 # wall at the air's temperature): the time t_g and ice thickness B_g at which rime turns to

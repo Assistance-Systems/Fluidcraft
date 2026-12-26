@@ -1,8 +1,8 @@
 case,metric,value,lo,hi,source
 # Exact results of ideal ventilation (theory, no measurement). tau_n = V/Q is the nominal time
 # constant; ages are given over tau_n. The quick tests evaluate the piston-flow values on the
-# run's own cells (fv/tests/ventilation.rs); the full-mixing values are the other limit, for the
-# planned room run (README).
+# run's own cells (fv/tests/ventilation.rs); the full-mixing values are the other limit, which a
+# run cannot make exactly (README).
 piston,exhaust_age_over_tau_n,1.0,,,"Sandberg (1981), What is ventilation efficiency?, Building and Environment 16(2) 123-135: in any steady flow the air leaving is on average tau_n old (exact)"
 piston,room_mean_age_over_tau_n,0.5,,,"Sandberg (1981): piston flow, tau(x) = x/U, room mean tau_n/2 (exact)"
 piston,air_exchange_efficiency,1.0,,,"Sandberg (1981): tau_n/(2 <tau>) is 100 % for piston flow (exact)"

@@ -5,8 +5,8 @@ The classic check of an actuator disk (propeller disk, "virtual disk" in STAR-CC
 actuator disk in Fluent): a uniformly loaded disk in a wide stream accelerates the flow through
 it to the mean of the free stream and the far wake, and its slipstream reaches √(1 + C_T) U far
 behind it. A braking disk (a wind turbine or porous screen) slows its wake to √(1 − |C_T|) U.
-It checks the disk's force, its pressure jump and the slipstream it makes, and the momentum-theory
-advance speed the open-water mode takes off the disk's own average speed.
+It checks the disk's force, its pressure jump and the slipstream it makes, and with them the
+momentum theory that the open-water mode uses to take off the disk's own speed.
 
 ## Reference
 Momentum theory (exact within the theory: inviscid, no swirl, unbounded):
@@ -18,38 +18,73 @@ the turbulent wake state sets in (Glauert 1926). reference.csv holds the theory'
 C_T = 0.5, 1, 2 and the braking −0.5 and −8/9 (Betz optimum, a = 1/3).
 
 ## Set-up
-A disk of diameter D and thickness D/20 at the origin, axis along x, uniform load, no swirl
-(torque 0). The domain runs 10 D upstream, 20 D downstream and 10 D to each side (blockage
-below 1 %), slip sides, inflow U, outlet at 0 Pa, laminar and steady with a small viscosity.
-Mesh: a refinement zone around the disk and its slipstream with at least 10 cells along the
-radius and 5 through the thickness (ITTC 7.5-03-03-01 asks for 10 along the radius). Measured:
-axial velocity on the axis at the disk and 5–10 D behind it, the pressure jump across the disk.
+* The disk is a zone of the case: a cylinder with diameter D = 1 m and thickness D/20, its axis
+  along x, of the type *Propeller disk* with a given thrust, an even load and no torque.
+* The stream has U = 1 m/s, ρ = 1000 kg/m³ and μ = 0.1 Pa·s, a Reynolds number of 10 000 on D.
+  The flow is laminar and steady, second order.
+* The domain reaches 40 D before, behind and beside the disk, which fills 0.01 % of it. A quarter
+  is computed: two symmetry planes go through the axis, and the disk in the case has a quarter of
+  the thrust. Inlet at U, outlet at 0 Pa, symmetry on the outer sides.
+* The cells across the stream are squares of one size out to 0.8 D from the axis and stretch by
+  at most 20 % from one to the next from there on. The size lets the cells with their centres
+  inside the disk cover its area exactly (see *Known limitations*).
+* Measured: the mean axial speed of the disk's cells, the speed on the axis 20 D behind it, and
+  the step in total pressure on the axis from two thicknesses before the disk to two behind.
+  A run ends when none of them has moved by more than 0.00005 in 50 iterations.
 
 ## Results
-Not run yet. The quick tier runs the channel smoke test (`fv-disk-channel`'s flow), which checks
-that the disk's thrust goes into the momentum balance exactly.
+Speeds over the stream's, the step in total pressure over ½ρU². In brackets the distance from
+momentum theory. 200 to 300 iterations each, main of 2026-12-26 (03de8259).
+
+| C_T | Cells along the radius | Cells | Speed through the disk | Speed of the wake | Step in total pressure |
+|---|---|---|---|---|---|
+| 2 | 10 | 185 856 | 1.3716 (+0.41 %) | 1.7320 (0.00 %) | 1.9983 (−0.09 %) |
+| 2 | 20 | 450 560 | 1.3673 (+0.09 %) | 1.7320 (0.00 %) | 1.9997 (−0.01 %) |
+| 1 | 5 | 94 743 | 1.2135 (+0.53 %) | 1.4142 (0.00 %) | 1.0022 (+0.22 %) |
+| 1 | 10 | 185 856 | 1.2099 (+0.23 %) | 1.4142 (0.00 %) | 0.9992 (−0.08 %) |
+| 0.5 | 10 | 185 856 | 1.1139 (+0.14 %) | 1.2247 (0.00 %) | 0.4996 (−0.08 %) |
+| −0.5 | 10 | 185 856 | 0.8530 (−0.07 %) | 0.7073 (+0.02 %) | −0.4996 (−0.07 %) |
+| −8/9 | 10 | 185 856 | 0.6730 (+0.95 %) | 0.3344 (+0.32 %) | −0.8883 (−0.07 %) |
+| −8/9 | 20 | 450 560 | 0.6751 (+1.27 %) | 0.3345 (+0.35 %) | −0.8888 (−0.01 %) |
+
+The wake is within 0.4 % and the step in total pressure within 0.3 % of the theory in every run. The mean
+speed through the disk is within 0.6 % for the propellers and the light turbine, and comes nearer as the
+cells get finer. At Betz' limit it is 1.0 to 1.3 % too high, and finer cells do not help. The theory has no friction. Here the
+edge of the wake takes up speed from the stream from the disk on, and so more of the stream goes through the disk. On
+10 cells along the radius the speed is 0.6 % too high with a tenth of the viscosity, 1.0 % with the case's own and 2.8 %
+with ten times as much. A disk half as thick gives 0.9 %.
 
 ## Tolerances
-Targets in tolerances.toml: 2 % on the far-wake speed and the pressure jump, 3 % on the speed at
-the disk (the smeared disk and the viscous wake take a little off). Not yet asserted.
+Each run asserts the theory itself (tolerances.toml): 1 % on the speed of the wake and on the step in
+total pressure, 2 % on the speed through the disk, and 1 % on that too for the propeller on 5 cells.
 
 ## Known limitations
-The open-flow runs need a 3D mesh refined around the disk (about 10⁵ cells): too large for the
-quick tier and not built yet. A finite domain adds blockage (Glauert's tunnel correction); the
-domain above keeps it below 1 %. Momentum theory has no swirl: run with the torque at zero.
+* **The disk's area on the mesh.** The thrust goes to the cells whose centres lie inside the
+  disk. Square cells do not follow its edge, so these cover a little more or less than its area:
+  up to 10 % off with 4 to 8 cells along the radius, 4 % with 10 to 20 and 1.3 % with 20 to 40.
+  The thrust is right, but it is spread over that area. By momentum theory 1 % too much takes 0.25 %
+  off the speed of a propeller's wake at C_T = 1, and adds 4 % to a turbine's at Betz' limit. This
+  case chooses its cells so that the area is right.
+* **Room.** With 10 D before the disk and 20 D behind and beside it, the wake of the turbine at
+  Betz' limit was 2.2 % too fast 10 D behind the disk. The inlet holds the speed, and the disk's
+  pressure reaches it: the stream comes in with 0.3 % too much total pressure, where the wake has
+  only a ninth of the stream's left.
+* No turbulence. A real wake mixes with the stream round it from a few diameters behind the disk
+  on; `fv-disk-wake-lignarolo` is to check that against measurements.
+* Beyond C_T = −1 momentum theory has no answer, and this case does not go there.
 
 ## How to run
-`cargo xtask validate fv-disk-momentum-theory` (quick tier: the smoke test, seconds).
+`cargo xtask validate fv-disk-momentum-theory` runs a disk that fills a channel, in seconds.
+`--tier standard` adds the propeller with C_T = 1 on 5 cells along the radius (a minute on four cores)
+and the five loads on 10 cells (a quarter of an hour), `--tier full` two of them on 20 cells
+(half an hour). The runs in open flow are in `api/tests/disk_in_open_flow.rs`.
 
 ## Sources (clean-room)
-* Rankine, W. J. M. (1865), On the mechanical principles of the action of propellers,
-  Transactions of the Institution of Naval Architects 6, 13–39.
-* Froude, R. E. (1889), On the part played in propulsion by differences of fluid pressure,
-  Transactions of the Institution of Naval Architects 30, 390–405.
-* Glauert, H. (1926), A general theory of the autogyro, Aeronautical Research Council R&M 1111.
-* Glauert, H. (1947), The Elements of Aerofoil and Airscrew Theory, 2nd ed., Cambridge
-  University Press.
-* Burton, T., Jenkins, N., Sharpe, D. & Bossanyi, E. (2011), Wind Energy Handbook, 2nd ed.,
-  Wiley, ch. 3.
-* ITTC (2024), Practical guidelines for ship self-propulsion CFD, Recommended procedure
-  7.5-03-03-01.
+* W. J. M. Rankine, "On the mechanical principles of the action of propellers", *Transactions of
+  the Institution of Naval Architects* 6, 13–39, 1865.
+* R. E. Froude, "On the part played in propulsion by differences of fluid pressure",
+  *Transactions of the Institution of Naval Architects* 30, 390–405, 1889.
+* H. Glauert, "A general theory of the autogyro", ARC R&M 1111, 1926.
+* H. Glauert, *The Elements of Aerofoil and Airscrew Theory*, 2nd ed., Cambridge University
+  Press, 1947.
+* T. Burton, N. Jenkins, D. Sharpe and E. Bossanyi, *Wind Energy Handbook*, 2nd ed., Wiley, 2011.

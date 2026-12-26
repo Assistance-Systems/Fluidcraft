@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+silsoe,mean_pressure_coefficient_front,0.705,,,"P. J. Richards, R. P. Hoxey, L. J. Short, J. Wind Eng. Ind. Aerodyn. 89 (2001) 1553-1564, in full scale, wind square on; the mean over the taps in reference_taps.csv"
+silsoe,mean_pressure_coefficient_roof,-0.797,,,"The same"
+silsoe,mean_pressure_coefficient_back,-0.374,,,"The same"

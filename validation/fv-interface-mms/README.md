@@ -24,8 +24,8 @@ exact values.
 
 ## Set-up
 * Two blocks, 1 × 1 × 0.5 m each, side by side along x: block A on x ∈ [0, 1] with
-  4r × 3r × 2r hexahedra, block B on x ∈ [1, 2] with 3r × 5r × 3r, for r = 1, 2, 4 (refinement
-  ratio 2). Their faces at x = 1 match nowhere (3r against 5r cells in y, 2r against 3r in z);
+  4r × 3r × 2r hexahedra, block B on x ∈ [1, 2] with 3r × 5r × 3r, for r = 1, 2, 4 (quick tier)
+  and 4, 8, 16 (standard tier; refinement ratio 2). Their faces at x = 1 match nowhere (3r against 5r cells in y, 2r against 3r in z);
   the interface joins them (side A: block A's face, side B: block B's).
 * Linear field (r = 1): Laplace's equation with φ = 1 + 2x − 0.5y + 0.75z fixed on the outside.
 * Manufactured solution: φ = sin(2x + 0.5) cos(1.5y + 0.3) exp(0.7z), fixed on the outside;
@@ -46,6 +46,10 @@ exact values.
 | diffusion | observed order | 2 | 1.70, then 1.83 | above 1.75 |
 | convection–diffusion | L2 error r = 1, 2, 4 | — | 9.70e-3, 2.59e-3, 6.27e-4 | — |
 | convection–diffusion | observed order | 2 | 1.91, then 2.05 | above 1.75 |
+| diffusion, fine | L2 error r = 4, 8, 16 (2026-12-26) | — | 5.10e-4, 1.33e-4, 3.38e-5 | — |
+| diffusion, fine | observed order | 2 | 1.93, then 1.98 | above 1.9 |
+| convection–diffusion, fine | L2 error r = 4, 8, 16 | — | 6.27e-4, 1.53e-4, 4.07e-5 | — |
+| convection–diffusion, fine | observed order | 2 | 2.03, then 1.91 | above 1.9 |
 | case, uniform flow | largest velocity error | 0 | below 1e-12 | below 1e-12 |
 
 The order rises towards 2 as the meshes are refined. The pieces are skewed (their centres lie
@@ -53,12 +57,10 @@ off the line between the two cells' centres), which costs a little on the coarse
 
 ## Tolerances
 Exactness checks use round-off bounds (1e-9 for linear fields solved to 1e-14, 1e-12 for the
-uniform flow). The order bound 1.75 sits below the observed 1.83 on the finest pair, which is
-still rising; tighten it when a finer level (r = 8) is cheap enough for the quick tier.
+uniform flow). The quick tier's order bound, 1.75, sits below the 1.83 observed from r = 2 to 4,
+where the order is still rising; from r = 4 on (standard tier) it has to be above 1.9.
 
 ## Known limitations
-* Status not validated: the case is new; the order is measured on three levels only, and the
-  finest pair has not reached 2 yet for diffusion.
 * The interface demands that the two sides cover each other (no more than 0.1 % of a face's
   area uncovered or covered twice); partly overlapping interfaces are not supported.
 * As at any abrupt change of cell size, accuracy suffers where the cells on the two sides
@@ -66,7 +68,7 @@ still rising; tighten it when a finer level (r = 8) is cheap enough for the quic
 
 ## How to run
 `cargo xtask validate fv-interface-mms` (quick tier, seconds once built), `--tier standard`
-adds the case-level run. Directly: `cargo test -p fluidcraft-fv --test periodic interface --
+adds the fine meshes (about a minute) and the case-level run. Directly: `cargo test -p fluidcraft-fv --test periodic interface --
 --nocapture` prints the errors and orders.
 
 ## Sources (clean-room)

@@ -144,3 +144,51 @@ fn couette_flow_stays_put_while_the_mesh_slides_under_it() {
     // (the mesh's own error: 0.015 for the steady flow on the same mesh at rest)
     assert!(err < 0.02, "largest velocity error {err}");
 }
+
+/// The same flow after the inner half of the gap has turned by 0.3 rad in steps of `dt` (BDF2),
+/// on `k` times 2 + 2 cells across the gap and 48 and 40 round it: the L2 error of the velocity,
+/// m/s.
+fn error_after_sliding(k: usize, dt: f64) -> f64 {
+    let base = rings(2 * k, 48 * k, 2 * k, 40 * k);
+    let zone = region_of(&base, "inner");
+    let spec = InterfaceSpec { name: "gap".into(), side_a: vec!["rotor_out".into()], side_b: vec!["stator_in".into()] };
+    let (mut sliding, glued) = SlidingMesh::new(base, &zone, [0.0; 3], [0.0, 0.0, 1.0], 1.0, vec![spec]).unwrap();
+    let bcs = [("inner", FlowBc::MovingWall), ("outer", FlowBc::Wall([0.0; 3]))];
+    let mut s = Simple::new(FvMesh::new(glued), &bcs, Settings { nu: 0.1, alpha_u: 0.9, ..Default::default() }).unwrap();
+    // u_θ = −r/3 + 4/(3r)
+    let exact = |x: [f64; 3]| {
+        let r = x[0].hypot(x[1]);
+        let ut = -r / 3.0 + 4.0 / (3.0 * r);
+        [-ut * x[1] / r, ut * x[0] / r, 0.0]
+    };
+    s.set_velocity(exact);
+    s.start_transient(dt, TimeScheme::Bdf2);
+    let steps = (0.3 / dt).round() as usize;
+    for step in 0..steps {
+        s.begin_step();
+        sliding.advance(&mut s).unwrap();
+        let settled = (0..80).any(|_| s.iterate().below(s.dims, 1e-9));
+        assert!(settled || s.iterate().below(s.dims, 1e-6), "step {step} did not settle");
+        s.end_step();
+    }
+    assert!((sliding.angle() - 0.3).abs() < 1e-12);
+    let (cc, vol) = (s.m.mesh.cell_centres(), s.m.mesh.cell_volumes());
+    let e2: f64 = (0..s.m.n_cells())
+        .map(|c| {
+            let e = exact(cc[c]);
+            vol[c] * ((s.u[0].cells[c] - e[0]).powi(2) + (s.u[1].cells[c] - e[1]).powi(2))
+        })
+        .sum();
+    (e2 / s.m.mesh.volume()).sqrt()
+}
+
+/// The error under a sliding mesh falls with the square of the cells and of the time step (BDF2),
+/// halved together. The cells that turn carry the velocity's components through directions that
+/// change, so the time step counts although the flow is steady.
+#[test]
+fn the_error_under_a_sliding_mesh_falls_with_the_cells_and_the_time_step() {
+    let e = [(1, 0.1), (2, 0.05), (4, 0.025)].map(|(k, dt)| error_after_sliding(k, dt));
+    let p = [(e[0] / e[1]).log2(), (e[1] / e[2]).log2()];
+    println!("L2 errors {:.3e}, {:.3e}, {:.3e} m/s, orders {p:.2?}", e[0], e[1], e[2]);
+    assert!(p.iter().all(|p| *p > 1.8), "orders {p:.2?} ({e:?})");
+}

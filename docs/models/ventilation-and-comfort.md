@@ -288,11 +288,10 @@ Tests, each a few seconds:
 * the commands, presets and `comfort.evaluate` (`api/src/ventilation.rs`), the advisor rules,
   the Studio panel.
 
-Validation cases (folders under `validation/`, status not-validated until their full runs are
-done):
+Validation cases (folders under `validation/`; the last two wait for their full runs):
 
-* `fv-ventilation-tracer-decay`: the exact results of ideal ventilation (piston flow, full
-  mixing) and the step-down identities (verification);
+* `fv-ventilation-tracer-decay` (verified): the exact results of piston flow, and the step-down
+  identities in a duct and in a room whose air goes round;
 * `fv-ventilation-annex20`: the IEA Annex 20 two-dimensional ventilated room, Nielsen (1990),
   with the measurements of Restivo (1979);
 * `fv-ventilation-displacement-office`: an office with displacement ventilation and heat sources

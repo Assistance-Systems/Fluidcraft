@@ -21,4 +21,3 @@ ra1e6_eps0.2,hot_nu_t,10.736,,,"Wang, Xin & Le Quéré (2006), C. R. Mécanique 
 ra1e6_eps0.8,hot_nu_c,7.815,,,"Wang, Xin & Le Quéré (2006), C. R. Mécanique 334, Table 1 (published table)"
 ra1e6_eps0.8,hot_nu_r,11.265,,,"Wang, Xin & Le Quéré (2006), C. R. Mécanique 334, Table 1 (published table)"
 ra1e6_eps0.8,hot_nu_t,19.080,,,"Wang, Xin & Le Quéré (2006), C. R. Mécanique 334, Table 1 (published table)"
-# The quick run is a smoke test of the coupling and compares with none of these yet.

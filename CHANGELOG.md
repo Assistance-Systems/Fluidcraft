@@ -144,6 +144,18 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Three more examples on the start page.** Water through a pipe bend, with the profile of a long pipe at its
   inlet, a house behind trees in the wind, and a chip with a heat sink on a circuit board. Each has its pictures
   set up and runs on the CPU in a few minutes.
+- **Four validation cases for what most people try first**, set up as the tutorials do it, on the mesh the
+  program picks by itself: a car (the Ahmed body), simple shapes, a building in real wind (the 6 m cube at
+  Silsoe) and a wing section. In 0.13.0 the drag of the car is within 2 % of the wind tunnel, and that of
+  shapes with sharp edges within 7 % when they have room around them. Other numbers miss: the suction on the
+  building's roof is 42 % too weak, and the section stalls five degrees too early.
+  [VALIDATION.md](VALIDATION.md) has them all, and [known limits](docs/known-limits.md) what to look out for.
+- **Twenty-one validation cases that only ran now have an answer**, against an exact solution or published
+  numbers: liquid films (three), ice on a cold wall, radiation through a slab and in a cavity, gases that
+  diffuse into one another, the periodic channel, the sliding mesh, the mesh interface, the mixing plane, a
+  stirred reactor, the temperature of a flame, the properties of air, the age of the air in a room, sand
+  that settles, wind over land, where the sun stands, what a flat roof takes from it, the friction in a pipe, and a
+  propeller disk in open flow.
 
 ### Changed
 - **Draft, Standard and Final have the cells they promise.** The largest cells of an automated mesh fill the domain a whole number of times. Where they came out a little larger than the base size, all finer ones were halved once more: a mesh could have four times the cells asked for, and lose them again when the part became a little larger. A mirror housing had 143 000 cells at Draft and 157 000 at Standard, and its drag at Draft moved by 17 % when it was made 4 % higher. The cells are now as large as asked for or a little smaller, and hardly change from one version of a part to the next: that housing has 79 000 at Draft and 292 000 at Standard, and over five heights from 0.74 to 1.14 of its own the drag at Draft rises without jumps. To make up for the cells that came by accident, the base size at Standard is a fifth of the part's length, where it was a quarter. Answers on automated meshes move, and a mesh with a base size of your own is coarser now if it had more cells than you asked for: make the size smaller to get those back.

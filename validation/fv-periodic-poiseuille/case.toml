@@ -5,7 +5,7 @@ title = "Plane Poiseuille flow through a periodic pair"
 # case data (physical set-up) for the solver or test that reads it.
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-PER-01"
 tests = "Translational periodic pair joined as internal faces; flow drive holding a bulk velocity or a mass flow; the pressure gradient along the period"
 doc = ""
@@ -18,6 +18,14 @@ tier = "quick"
 package = "fluidcraft-fv"
 test = "periodic"
 filter = "periodic_channel_reproduces_the_poiseuille_profile"
+
+# The same channel on 8, 16, 32 and 64 cells across: the observed order.
+[[harness.run]]
+grid = "2x8-to-2x64"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "periodic"
+filter = "the_periodic_channel_converges_at_second_order"
 
 # The same flow set up as a case (periodic.add with a mass-flow drive) and run through FvSolver.
 [[harness.run]]

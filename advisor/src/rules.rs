@@ -17,7 +17,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.unvalidated_models",
         category: Category::Physics,
         title: "Models that are not validated yet",
-        why: "A model counts as validated only when its results have been matched to a published reference within a stated tolerance. Several models run and pass their own tests, but VALIDATION.md still lists them as not validated yet (thermal radiation, porous zones and nets, conjugate heat transfer, Lagrangian particles, far-field noise, propeller disks and fans, cavitation). The case uses at least one: its results are worth comparing with a reference or a measurement before you rely on them.",
+        why: "A model counts as validated only when its results have been matched to a published reference within a stated tolerance. Several models run and pass their own tests, but VALIDATION.md still lists them as not validated yet (porous zones and nets, conjugate heat transfer, Lagrangian particles, far-field noise, propeller disks and fans, cavitation). The case uses at least one: its results are worth comparing with a reference or a measurement before you rely on them.",
         source: "FluidCraft VALIDATION.md, section \"New physics models: cases set up, not run yet\"",
     },
     RuleInfo {

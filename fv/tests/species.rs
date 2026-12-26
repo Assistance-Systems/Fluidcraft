@@ -214,6 +214,48 @@ fn helium_air_interdiffusion_follows_the_erf_solution() {
     assert!(err_v < 0.05 * v_max, "velocity error {err_v} of {v_max}");
 }
 
+/// The same mixing on 50 to 400 cells with the time step halved along with them: the L2 errors of the
+/// mole fraction and of the velocity that the mixing drives fall with the square of both.
+#[test]
+fn helium_air_interdiffusion_converges_at_second_order() {
+    let d = 1e-3;
+    let t0 = 0.5;
+    let (m_he, m_air) = (gas("he").molar_mass, gas("air").molar_mass);
+    let exact = |x: f64, t: f64| 0.5 * erfc((x - 0.5) / (2.0 * (d * t).sqrt()));
+    let slope = |x: f64, t: f64| -(-(x - 0.5).powi(2) / (4.0 * d * t)).exp() / (2.0 * (std::f64::consts::PI * d * t).sqrt());
+    let mut e = [vec![], vec![]];
+    for k in [1, 2, 4, 8] {
+        let (n, steps) = (50 * k, 25 * k);
+        let mut s = tube(n);
+        let he = s.add_scalar(ScalarSpec::passive("He", d, 0.0)).unwrap();
+        s.set_scalar(he, |x| {
+            let xh = exact(x[0], t0);
+            xh * m_he / (xh * m_he + (1.0 - xh) * m_air)
+        });
+        helium_in_air(&mut s, he, None);
+        s.start_transient(2.0 / steps as f64, TimeScheme::Bdf2);
+        for _ in 0..steps {
+            s.step(30, 1e-11);
+        }
+        let mut sum = [0.0f64; 2];
+        for (c, x) in s.m.mesh.cell_centres().iter().enumerate() {
+            let y = s.scalars[he].field.cells[c];
+            let xh = exact(x[0], t0 + 2.0);
+            let m = xh * m_he + (1.0 - xh) * m_air;
+            sum[0] += (mole_fractions(&[y, 1.0 - y], &[m_he, m_air])[0] - xh).powi(2);
+            sum[1] += (s.u[0].cells[c] + d * (m_he - m_air) / m * slope(x[0], t0 + 2.0)).powi(2);
+        }
+        for (e, sum) in e.iter_mut().zip(sum) {
+            e.push((sum / s.m.n_cells() as f64).sqrt());
+        }
+    }
+    for (what, e) in ["mole fraction", "velocity, m/s"].into_iter().zip(&e) {
+        let p: Vec<f64> = e.windows(2).map(|e| (e[0] / e[1]).log2()).collect();
+        println!("{what}: L2 errors {}, orders {p:.2?}", e.iter().map(|e| format!("{e:.3e}")).collect::<Vec<_>>().join(", "));
+        assert!(p[2] > 1.8, "{what}: {e:?}, orders {p:?}");
+    }
+}
+
 /// The same tube with a tracer that does not change the density: the mass fraction itself
 /// follows erfc, with no flow.
 #[test]

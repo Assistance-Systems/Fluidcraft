@@ -9,16 +9,16 @@ use fluidcraft_case::{Issue, NodePath};
 /// A model family and what VALIDATION.md says of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Validation {
-    /// Every reference case of the family is listed "Not validated yet" there, none validated or partial.
+    /// No reference case of the family is validated or partial there: each is "Not validated yet", or verified
+    /// against an exact solution only.
     NotValidatedYet,
 }
 
-/// Model families whose validation status is "not validated yet" in VALIDATION.md (section "New
-/// physics models: cases set up, not run yet": every row of the family says so). A family is
-/// listed only when all its rows say so; a family with a validated or partial row (LES, DES,
-/// DEM, fluid–structure interaction, the Eulerian model) is left out.
+/// Model families without a match to a published reference in VALIDATION.md (section "New
+/// physics models: cases set up, not run yet"). A family is listed only when none of its rows is
+/// validated or partial; radiation, LES, DES, DEM, fluid–structure interaction and the Eulerian
+/// model have such a row and are left out.
 pub const FAMILIES: &[(&str, &str, Validation)] = &[
-    ("radiation", "thermal radiation", Validation::NotValidatedYet),
     ("porous", "porous zones and nets", Validation::NotValidatedYet),
     ("conjugate_heat", "conjugate heat transfer (solids)", Validation::NotValidatedYet),
     ("particles", "Lagrangian particles", Validation::NotValidatedYet),
@@ -30,7 +30,6 @@ pub const FAMILIES: &[(&str, &str, Validation)] = &[
 /// The families the case has turned on, as the labels of [`FAMILIES`].
 fn in_use(f: &Facts) -> Vec<&'static str> {
     let on = |key: &str| match key {
-        "radiation" => f.radiation.as_ref().is_some_and(|r| r.radiation.is_some()),
         "porous" => !f.porous.is_empty(),
         "conjugate_heat" => !f.solids.is_empty(),
         "particles" => f.particles.is_some(),
@@ -62,8 +61,8 @@ mod tests {
     fn families_come_from_validation_md() {
         // every family's label is a model the table of VALIDATION.md names
         let doc = include_str!("../../VALIDATION.md");
-        assert!(doc.contains("| Radiation") && doc.contains("| Porous zone") && doc.contains("| Conjugate heat transfer") && doc.contains("| Lagrangian particles"));
+        assert!(doc.contains("| Porous zone") && doc.contains("| Conjugate heat transfer") && doc.contains("| Lagrangian particles"));
         assert!(doc.contains("| Far-field noise") && doc.contains("| Propeller disk") && doc.contains("| Cavitation"));
-        assert_eq!(FAMILIES.len(), 7);
+        assert_eq!(FAMILIES.len(), 6);
     }
 }

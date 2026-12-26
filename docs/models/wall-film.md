@@ -2,12 +2,12 @@
 
 # Liquid films on walls
 
-Status: **implemented, not validated yet.** On the smoke tests below the film settles at
+Status: **verified against exact solutions, not validated yet.** On the tests below the film settles at
 Nusselt's thickness and surface velocity down an inclined wall and at the Couette film under a
 constant gas shear (both within 10⁻⁵), spreads as Huppert's (1982) gravity current (height
 within 3 %, front within three cells), drains as Jeffreys's (1930) film at first order, and
-conserves its liquid to round-off; sprayed droplets hand the film exactly their mass. The
-validation cases in this page have not been run. Treat results as qualitative until they are.
+conserves its liquid to round-off; sprayed droplets hand the film exactly their mass. The cases
+against measurements in this page have not been run. Treat results as qualitative until they are.
 
 ## What it does
 
@@ -246,8 +246,8 @@ The checks and advice on the film's heat, evaporation and icing (`film.heat_*`,
 
 | Case | Reference | Compares |
 |---|---|---|
-| `film-falling-nusselt` | exact (Nusselt 1916) | film thickness and surface velocity down an inclined plate |
-| `film-shear-driven` | exact (Couette film) | film thickness and velocities under a constant gas shear |
+| `film-falling-nusselt` (verified) | exact (Nusselt 1916) | film thickness and surface velocity down an inclined plate |
+| `film-shear-driven` (verified) | exact (Couette film) | film thickness and velocities under a constant gas shear |
 | `film-spray-impingement-plate` | measurement (values to digitise) | film thickness under a spray on a plate |
 | `film-edge-separation` | Friedrich et al. 2008, J. Fluids Eng. 130 (values to digitise) | film flow at a sharp edge (separation is not modelled yet) |
 
