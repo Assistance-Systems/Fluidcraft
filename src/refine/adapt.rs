@@ -323,6 +323,10 @@ impl Refined {
     fn resized(&mut self, l: usize, g: Grid, on: Sides, finest: bool) -> Result<Level, String> {
         let r = self.levels[l].region.unwrap();
         let old = &mut self.levels[l].solver;
+        // the flow in its cells comes further down, but the law of the wall takes the way that the stream meets sharp edges from
+        // the flow at the start
+        let stream = old.stream.clone();
+        let start = stream.clone();
         let setup = Setup {
             grid: g,
             collision: old.collision,
@@ -330,13 +334,15 @@ impl Refined {
             nu: old.nu,
             smagorinsky: old.relax.les.then(|| old.relax.cs2.sqrt()),
             obstacles: if finest { std::mem::take(&mut old.obstacles) } else { vec![] },
-            velocity: Box::new(|_| [0.0; 3]),
+            velocity: Box::new(move |x| start(x)),
             ramp_steps: old.ramp_steps,
             incompressible: old.relax.inc,
             sponge: None,
             precision: old.precision(),
         };
         let mut s = Solver::with_moving_walls(setup, &old.walls);
+        // (itself, or there would be one function round another for each time that the box has moved)
+        s.stream = stream;
         if !haunt(&mut s, &on) {
             self.levels[l].solver.obstacles = std::mem::take(&mut s.obstacles);
             return Err(format!("the part reaches the edge of refinement level {l}"));

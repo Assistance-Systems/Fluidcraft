@@ -394,6 +394,8 @@ pub struct Solver {
     /// The obstacles the flags were voxelised from, kept so a refinement level can be rebuilt
     /// over a different box.
     pub(crate) obstacles: Vec<Obstacle>,
+    /// The flow at the start, kept for the same: the law of the wall takes the way that the stream goes from it.
+    pub(crate) stream: std::sync::Arc<VelocityFn>,
     /// The wall links of the measured bodies that name their surfaces; empty when none does.
     pub(crate) surf: SurfLinks,
     /// See [`Solver::surface_loads`].
@@ -736,6 +738,7 @@ impl Solver {
             torque: [0.0; 3],
             moment_ref: measured_centre(&setup.obstacles, &g),
             obstacles: setup.obstacles,
+            stream: std::sync::Arc::new(setup.velocity),
             surf,
             surf_loads: vec![],
             gusts: vec![],

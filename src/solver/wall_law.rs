@@ -1610,6 +1610,54 @@ mod tests {
         }
     }
 
+    /// The wall at a sharp edge lies as the face that the stream came by. In a box of finer cells that has moved, once or more, it
+    /// does so too: all its walls are those of a box that was there from the start.
+    #[test]
+    fn walls_at_sharp_edges_lie_as_before_in_a_box_that_has_moved() {
+        use crate::geometry::Cuboid;
+        use crate::refine::{Refined, Region};
+        let (lo, hi) = ([8.1, 5.8, 5.7], [12.6, 10.3, 10.1]);
+        let first = Region { lo: [5, 3, 3], hi: [16, 13, 13] };
+        let second = Region { lo: [6, 4, 3], hi: [22, 13, 14] };
+        let with = |region: Region| {
+            let stream = |_| [0.03, 0.0, 0.0];
+            let base = Setup {
+                grid: Grid::new([28, 16, 16], [0.5; 3], 1.0),
+                collision: Collision::Trt,
+                faces: [[Face::Velocity, Face::Pressure], [Face::Symmetry; 2], [Face::Symmetry; 2]],
+                nu: 1e-6,
+                smagorinsky: Some(0.14),
+                obstacles: vec![Obstacle { shape: Box::new(Cuboid { lo, hi }), measure: true }],
+                velocity: Box::new(stream),
+                ramp_steps: 0,
+                incompressible: false,
+                sponge: None,
+                precision: crate::case::Precision::Double,
+            };
+            Refined::with_moving_walls(base, &[region], || Box::new(stream), &MovingWalls { law: true, ..Default::default() }).unwrap()
+        };
+        let mut moves = with(first);
+        for region in [second, first] {
+            moves.apply_regrid(&[region]).unwrap();
+            let stays = with(region);
+            let [has, had] = [&moves, &stays].map(|r| &r.levels[1].solver.law);
+            let other = has.cells.iter().zip(&had.cells).find(|(a, b)| a != b);
+            assert!(other.is_none() && has.cells.len() == had.cells.len(), "{region:?}: {other:?}");
+            assert!((&has.links, &has.own, &has.near, &has.parts) == (&had.links, &had.own, &had.near, &had.parts), "{region:?}: their links or openings differ");
+            // over the edges of its roof: the front goes on before it, and the roof behind it
+            let over = |x: std::ops::Range<f64>| {
+                let at = |c: &&LawCell| {
+                    let p = middle(&moves.levels[1].solver.grid, c.cell as usize);
+                    x.contains(&p[0]) && p[1] > lo[1] && p[1] < hi[1] && p[2] > hi[2]
+                };
+                has.cells.iter().filter(at).map(|c| c.normal).collect::<Vec<_>>()
+            };
+            let (front, back) = (over(0.0..lo[0]), over(hi[0]..28.0));
+            assert!(front.len() > 6 && front.iter().all(|n| *n == [-1.0, 0.0, 0.0]), "{region:?}: {front:?}");
+            assert!(back.len() > 6 && back.iter().all(|n| *n == [0.0, 0.0, 1.0]), "{region:?}: {back:?}");
+        }
+    }
+
     /// The links to a wall at any slant have its area between them, for the friction in each direction along it.
     #[test]
     fn the_links_have_the_area_of_the_wall_between_them() {
