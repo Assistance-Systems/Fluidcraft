@@ -2,3 +2,5 @@
 # test asserts itself (fv/tests/species.rs): mole fraction error below 3e-3 and velocity error
 # below 5 % of the largest velocity, a few times the discretisation error of 200 cells and
 # dt = 0.02 s (measured: 9.4e-5 and 1.7e-5 of 1.1e-2 m/s).
+# `… helium_air_interdiffusion_converges` asserts that the L2 errors of the mole fraction and of the
+# velocity fall with an order above 1.8 from 200 to 400 cells (measured 2.00 and 2.00).

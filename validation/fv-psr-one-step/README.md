@@ -26,7 +26,7 @@ solves these balances for the cell's volume and the mass flow through it (`psr` 
 fv/tests/combustion.rs). reference.csv holds no tabulated values.
 
 ## Set-up
-* One cell of 20 mm x 20 mm x 100 mm. Stoichiometric methane-air at 300 K enters at 5 m/s
+* Quick run: one cell of 20 mm x 20 mm x 100 mm. Stoichiometric methane-air at 300 K enters at 5 m/s
   through one face. An outlet at 0 Pa is on the opposite face, with walls elsewhere.
 * Steady run. An ignition zone over the whole cell holds 2000 K for the first 20 iterations.
   The run takes 400 iterations.
@@ -34,14 +34,30 @@ fv/tests/combustion.rs). reference.csv holds no tabulated values.
   not the inflow, sets the state.
 * Compared: the cell's temperature (within 0.5 %) and CH4 mass fraction (within 5 %) against
   the exact solution, the elements that leave against those that come in, and the run notes.
+* The burning branch: reactors 2 m, 0.2 m, 50 mm and 20 mm long fed at 5 m/s, and the 20 mm one at
+  10, 12, 13, 14 and 60 m/s, each run until its temperature stands.
 
 ## Results
-The quick run passes: 2233.5 K against the exact 2233.3 K, with the methane within its 5 %. A
-planned extension runs residence times down to blow-out and compares the temperature and fuel
-along both branches.
+The quick run passes: 2233.5 K against the exact 2233.3 K, with the methane within its 5 %.
+
+The burning branch (`a_stirred_reactor_burns_down_to_its_blow_out`), by the time the cold feed takes
+to fill the reactor (its length over the inlet speed; the hot gas stays about a seventh of it):
+
+| Filled in | T, FluidCraft | exact | CH4 left, FluidCraft | exact |
+|---|---|---|---|---|
+| 400 ms | 2323.4 K | 2323.4 K | 0.19 % | 0.19 % |
+| 40 ms | 2310.1 K | 2310.1 K | 0.92 % | 0.92 % |
+| 10 ms | 2281.7 K | 2281.6 K | 2.46 % | 2.46 % |
+| 4 ms | 2233.5 K | 2233.3 K | 5.08 % | 5.08 % |
+| 2 ms | 2136.4 K | 2136.2 K | 10.33 % | 10.34 % |
+| 1.67 ms | 2060.4 K | 2060.1 K | 14.44 % | 14.45 % |
+| 1.54, 1.43 and 0.33 ms | 300.0 K | no burning solution | 100 % | 100 % |
+
+The run goes out where the balance does: between 1.67 and 1.54 ms.
 
 ## Tolerances
-None in tolerances.toml yet (status not-validated); the test asserts its own.
+None in tolerances.toml: the tests assert their own, 0.5 % on the temperature and 5 % on the
+methane left in every burning reactor.
 
 ## Known limitations
 * The inlet face carries some diffusion of the gases, each at its own diffusivity, so the
@@ -51,7 +67,7 @@ None in tolerances.toml yet (status not-validated); the test asserts its own.
 
 ## How to run
 `cargo xtask validate fv-psr-one-step` runs the quick tier in seconds. Or run
-`cargo test -p fluidcraft-fv --profile fast --test combustion one_cell_is_a_perfectly_stirred_reactor -- --nocapture`.
+`cargo test -p fluidcraft-fv --profile fast --test combustion stirred_reactor -- --nocapture`.
 
 ## Sources (clean-room)
 * Turns, S. R. (2012), *An Introduction to Combustion*, 3rd ed., McGraw-Hill, §6.4 (the

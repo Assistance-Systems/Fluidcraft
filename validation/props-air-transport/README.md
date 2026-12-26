@@ -29,10 +29,10 @@ takes it (`fluidcraft_case::properties::air`). Quantities: η in μPa·s, λ in 
 ## Results
 The quick run (`case/tests/property_correlations.rs`, `air_transport_against_lemmon_and_jacobsen`)
 reproduces all five viscosities to the six figures the table gives (within 2·10⁻⁵ relative) and
-the dilute-gas conductivities to the same, and air at 300 K and 1 atm at 18.5 μPa·s. No full
-validation table yet (status not-validated): the 1 atm comparison with an independent table
-(Incropera & DeWitt, Table A.4, within 3 % from 300 to 1000 K in the case crate's unit tests)
-is still to be written up here.
+the dilute-gas conductivities to the same, and air at 300 K and 1 atm at 18.5 μPa·s. The status
+is verified, not validated: the check values are the equations' own. The 1 atm comparison with an
+independent table (Incropera & DeWitt, Table A.4, within 3 % from 300 to 1000 K in the case
+crate's unit tests) is still to be written up here.
 
 ## Tolerances
 The test asserts itself: 2·10⁻⁵ relative, the rounding of the table's six figures.

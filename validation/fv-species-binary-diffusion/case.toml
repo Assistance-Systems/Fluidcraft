@@ -4,8 +4,7 @@ title = "Helium-air interdiffusion in a closed tube (exact solution)"
 
 [harness]
 solver = "fv"
-# verified once a grid and time-step study shows the observed order (README)
-status = "not-validated"
+status = "verified"
 work_package = "VAL-SPECIES-01"
 tests = "Variable-density species transport at low Mach number: helium and air interdiffusing at constant p and T against the exact erf solution, with the mass-average velocity the density change drives"
 doc = ""
@@ -17,6 +16,14 @@ tier = "quick"
 package = "fluidcraft-fv"
 test = "species"
 filter = "helium_air_interdiffusion_follows_the_erf_solution"
+
+# The same run on 50, 100, 200 and 400 cells with the time step halved along: the observed order.
+[[harness.run]]
+grid = "n50-to-n400"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "species"
+filter = "helium_air_interdiffusion_converges_at_second_order"
 
 [setup]
 geometry = "tube 0 <= x <= 1 m, walls at both ends, one cell high with symmetry planes (1D)"

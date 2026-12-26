@@ -86,7 +86,9 @@ the flow still changes between iterations, so 0.01 % is asserted; its mass flow 
 against ρ U A to 2 % (the polygonal rings' area differs from π (r2² − r1²)).
 
 ## Known limitations
-These are verification checks of the exchange and of the case wiring, not of a turbomachine:
+The status is verified: the exact results of the exchange are met to round-off on every mesh, so
+there is no order to observe. These are checks of the exchange and of the case wiring, not of a
+turbomachine:
 see `fv-utrc-turbine-stage` and the mixing-plane variants of `fv-centrifugal-pump` and
 `fv-stirred-tank-rushton` for stages against measurements. A stage of two sectors closed by
 rotational periodic pairs is not yet run end to end (the pitch ratio itself is checked here).

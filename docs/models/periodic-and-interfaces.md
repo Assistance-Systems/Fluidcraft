@@ -175,17 +175,17 @@ walls.
 
 ## Validation
 
-* `fv-periodic-poiseuille`: plane Poiseuille flow through a periodic pair held at a bulk
-  velocity (exact). Tests: `cargo test -p fluidcraft-fv --test periodic`,
+* `fv-periodic-poiseuille` (verified): plane Poiseuille flow through a periodic pair held at a bulk
+  velocity (exact), second order on 8 to 64 cells across. Tests: `cargo test -p fluidcraft-fv --test periodic`,
   `cargo test -p fluidcraft-fv --test periodic_case`.
-* `fv-sliding-couette`: circular Couette flow across a sliding interface, and in a 30° sector
+* `fv-sliding-couette` (verified): circular Couette flow across a sliding interface, and in a 30° sector
   closed by a rotational pair against the full ring (exact); set up from a case: the profile
   and torque, all the flow crossing the sliding interface every step, a restart going on bit
   for bit and a start from a frozen rotor. Tests:
   `cargo test -p fluidcraft-fv --test sliding`,
   `cargo test -p fluidcraft-fv --profile fast --test sliding_case`,
   `cargo test -p fluidcraft-fv --test periodic circular_couette`.
-* `fv-interface-mms`: a linear field (exact), a manufactured solution of diffusion and
+* `fv-interface-mms` (verified): a linear field (exact), a manufactured solution of diffusion and
   convection–diffusion (second order) and uniform flow across a non-conformal interface. Tests:
   `cargo test -p fluidcraft-fv --test periodic interface`,
   `cargo test -p fluidcraft-fv --test periodic_case`.

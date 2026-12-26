@@ -1,8 +1,8 @@
 # Drop at rest: the Young-Laplace pressure jump and spurious currents (`vof-laplace-droplet`)
 
-Status: **not validated** — a skeleton with an exact reference. The smoke test compares a drop
-at rest with the exact jump and asserts it; the grid study has not been run and the owner has
-not reviewed the case yet.
+Status: **partial** — against an exact reference. The pressure jump stays within 3 % of the exact
+one on every grid, with small spurious currents, but it does not converge: on fine cells it
+settles 2.4 % low. The target of 2 % on 20 cells across the radius is missed by a little.
 
 ## Purpose
 The first check of any surface tension model: a round drop at rest, without gravity, must keep
@@ -25,9 +25,10 @@ velocity is zero. No uncertainty; reference.csv lists the jump and the curvature
 * Drop: a circle of radius R = 0.25 m at the centre, at rest; σ = 1 N/m, so Δp = σ/R = 4 Pa.
 * Fluids: (a) equal densities and viscosities, 1 kg/m³ and 0.1 Pa·s (Laplace number
   σρD/μ² = 50); (b) the drop 1000 kg/m³ and 0.1 Pa·s, outside 1 kg/m³ and 10⁻³ Pa·s.
-* Grids: 20, 40 and 80 cells across the box (5, 10 and 20 across the radius).
+* Grids: 40 cells across the box (10 across the radius) in the quick test; 20, 40, 80 and 160
+  (5, 10, 20 and 40 across the radius) in the grid study, with fluids (b).
 * Time step: below the capillary limit √(ρ_avg Δx³/(2πσ)) of the grid (1 ms and 2 ms on 40
-  cells); 100 steps.
+  cells); 100 steps in the quick test, and half the limit for 0.2 s in the grid study.
 * In Studio: a free-surface physics with surface tension on and the coefficient set to 1 N/m,
   gravity off; the drop as the liquid (the smoke test sets it up through the solver
   directly).
@@ -39,25 +40,44 @@ velocity is zero. No uncertainty; reference.csv lists the jump and the curvature
 From the smoke test on 40 × 40 cells (`-- --nocapture` prints them): Δp = 3.94 Pa (equal
 densities) and 3.95 Pa (ratio 1000) against 4 Pa, 1.6 % and 1.4 % low; the mean curvature 0.9 %
 and 1.1 % low; the spurious currents at a capillary number of about 5·10⁻⁴; the drop's volume
-kept to 10⁻⁶. During development the jump came out within 2.5 % of σ/R on 5, 10 and 20 cells
-across the radius. The full grid study is still to run.
+kept to 10⁻⁶.
+
+The grid study, at the density ratio of 1000 after 0.2 s:
+
+| Cells across the radius | Δp, Pa | from σ/R = 4 Pa | spurious currents, μU/σ |
+|---|---|---|---|
+| 5 | 4.061 | +1.5 % | 6.2·10⁻⁴ |
+| 10 | 3.946 | −1.4 % | 1.6·10⁻⁴ |
+| 20 | 3.914 | −2.2 % | 3.5·10⁻⁴ |
+| 40 | 3.903 | −2.4 % | 4.1·10⁻⁴ |
+
+The jump does not converge to σ/R: the steps between the grids get smaller, but towards a value
+about 2.5 % low. The likely reason, not looked into, is the smoothing of the volume fraction
+that the curvature is taken from: a fixed number of passes over the neighbouring cells, so a
+finer grid does not make it smoother. The currents are small on every grid but do not fall with
+the cells either, and 0.2 s is short for this drop, whose own time √(ρR³/σ) is 4 s: they may
+still grow.
 
 ## Tolerances
-The smoke test asserts the jump and the curvature within 3 %, the spurious currents below
-Ca = 2·10⁻³ and the volume to 10⁻⁶ (tolerances.toml says so; the test is the check). Published CSF results with
+The quick test asserts the jump and the curvature within 3 %, the spurious currents below
+Ca = 2·10⁻³ and the volume to 10⁻⁶ (tolerances.toml says so; the test is the check). The grid
+study asserts the same for the jump, the currents and the volume on every grid. Published CSF results with
 kernel-smoothed curvature are within a few per cent at 10 cells across the radius (Williams,
 Kothe & Puckett 1998), and balanced-force CSF keeps spurious currents at this order
 (Francois et al. 2006).
 
 ## Known limitations
-The curvature comes from a smoothed volume fraction, not from reconstructed heights: it does
-not converge to the exact curvature as fast as a height-function method, and the spurious
-currents do not vanish. A 3D sphere (2σ/R) is a planned run.
+The curvature comes from a smoothed volume fraction, not from reconstructed heights: finer cells
+do not bring it to the exact curvature, as they do with a height-function method, and the
+spurious currents do not vanish. Expect the pressure in a small drop or bubble to come out 2 to
+3 % low. A 3D sphere (2σ/R) is a planned run.
 
 ## How to run
 `cargo xtask validate vof-laplace-droplet` runs the quick tier:
 `cargo test -p fluidcraft-fv --test vof_surface_tension a_droplet_at_rest_holds_the_laplace_pressure`
-(about a second with `--profile fast` or `--release`).
+(about a second with `--profile fast` or `--release`). `--tier standard` adds the grid study
+(two minutes):
+`cargo test --release -p fluidcraft-fv --test vof_surface_tension a_droplet_at_rest_on_finer_and_finer_cells -- --ignored --nocapture`.
 
 ## Sources (clean-room)
 * J. U. Brackbill, D. B. Kothe, C. Zemach, *A continuum method for modeling surface tension*,

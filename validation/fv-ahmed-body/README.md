@@ -93,7 +93,10 @@ Standard mesh the drag may be 0.03 off, the lift 0.07 at 25° and 0.05 at 35°. 
 off and the lift 0.04.
 
 ## Known limitations
-* The 35° slant on cells of 6 mm, above. Why the flow stays on the slant there is not known yet.
+* The 35° slant on the finest mesh, above. Why the flow stays on the slant there is not known yet. The wall layers are the first
+  suspect: up to 60 mm from the edge between the roof and the slant they are a sixteenth as thick as planned (the first is
+  0.017 mm, not 0.28 mm), where the two coarser meshes have whole ones. The finest mesh at 25° has the same thin layers, so
+  its good lift may be luck.
 * The ground has no friction, as the template makes it. In the wind tunnel it was a plate that stood still.
 * One wind speed and one turbulence model. No profile of the wake has been compared.
 

@@ -1,9 +1,13 @@
-# Runs as `cargo test --release -p fluidcraft-fv --test radiation gray_slab_against_the_exact_solution`;
-# the test asserts itself (fv/tests/radiation.rs):
+# Runs as `cargo test --release -p fluidcraft-fv --test radiation gray_slab_against_the_exact_solution`
+# and `… a_slab_in_radiative_equilibrium_passes_the_exact_flux`; the tests assert themselves
+# (fv/tests/radiation.rs):
 #   isothermal slab, S8 on 40 cells: |q/q_exact − 1| < 3 % at τ = 0.1, 1 and 2
 #     (measured +1.9 %, −0.95 %, −0.49 %; S4, reported only: +5.0 %, −0.05 %, −1.2 %)
-#   radiative equilibrium, τ = 1: the flux leaving the hot wall equals the flux reaching the
-#     cold one to 0.1 %, and 0.4 < Ψ < 0.7 (measured 0.5585), until Heaslet & Warming's table
-#     is digitised into reference.csv.
+#   radiative equilibrium, S8: the flux leaving the hot wall equals the flux reaching the cold one
+#     to 0.01 %; on 320 cells |Ψ/Ψ_exact − 1| < 1.2 % at τ = 0.1, 0.5, 1, 2 and 5 (measured −0.20,
+#     −0.11, +0.12, +0.31 and +0.94 %); from 80 to 160 cells Ψ moves twice as far as from 160 to
+#     320, within 10 %: the first order of the step scheme.
+#   the exact Ψ of reference.csv solves the equation of transfer, which the test solves again for
+#     each τ, to 0.05 %.
 # The thin slab (τ = 0.1) is where the step scheme's error and S8's few directions near the
 # wall's tangent show most; 3 % keeps S8 honest without failing on the angular error of the set.

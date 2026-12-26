@@ -193,7 +193,7 @@ fn mean_flux(m: &fluidcraft_fv::FvMesh, r: &rad::Radiation, name: &str) -> f64 {
 /// validation/fv-radiation-slab, quick tier: an isothermal gray gas between cold black walls
 /// against the exact wall flux σ T⁴ (1 − 2 E_3(τ)) (Modest, *Radiative Heat Transfer*, the
 /// isothermal gray slab), and the radiative equilibrium of a slab between a hot and a cold
-/// wall (Heaslet & Warming 1965), reported.
+/// wall, the same at both (its size: the test below).
 #[test]
 fn gray_slab_against_the_exact_solution() {
     let n = 40;
@@ -239,6 +239,83 @@ fn gray_slab_against_the_exact_solution() {
     println!("radiative equilibrium at τ = 1: Ψ = q/σ(T₁⁴ − T₂⁴) = {psi:.4} (hot wall), {psi_out:.4} (cold wall)");
     assert!((psi / psi_out - 1.0).abs() < 1e-3, "the flux is the same through the slab: {psi} {psi_out}");
     assert!(psi > 0.4 && psi < 0.7, "{psi}");
+}
+
+/// The exact flux Ψ(τ) = q / σ(T₁⁴ − T₂⁴) through a gray gas in radiative equilibrium between two
+/// black walls, from the equation of transfer: Φ(t) = ½ [E₂(t) + ∫₀^τ Φ(t′) E₁(|t − t′|) dt′] is
+/// solved for a Φ that is constant in each of `n` layers, thinner towards the walls, and
+/// Ψ = 1 − 2 ∫₀^τ Φ E₂ dt. The integrals over the layers are differences of E₃, so nothing else is
+/// approximate, and the error falls with n².
+fn equilibrium_flux(tau: f64, n: usize) -> f64 {
+    let edge: Vec<f64> = (0..=n).map(|i| 0.5 * tau * (1.0 - (std::f64::consts::PI * i as f64 / n as f64).cos())).collect();
+    let far: Vec<Vec<f64>> = edge.iter().map(|a| edge.iter().map(|b| e3((a - b).abs())).collect()).collect();
+    let e2: Vec<f64> = (0..n).map(|i| far[0][i] - far[0][i + 1]).collect();
+    // rows: d Φ − ½ ∬ E₁ Φ = ½ ∫ E₂, with the right side as the last column
+    let mut a: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            let d = edge[i + 1] - edge[i];
+            let seen = |j: usize| if i == j { 2.0 * (d - 0.5 + far[i][i + 1]) } else { (far[i][j] + far[i + 1][j + 1] - far[i][j + 1] - far[i + 1][j]).abs() };
+            (0..n).map(|j| if i == j { d } else { 0.0 } - 0.5 * seen(j)).chain([0.5 * e2[i]]).collect()
+        })
+        .collect();
+    // the matrix is diagonally dominant: Gauss–Jordan without pivoting
+    for k in 0..n {
+        let row: Vec<f64> = a[k].iter().map(|v| v / a[k][k]).collect();
+        for (i, r) in a.iter_mut().enumerate() {
+            let f = r[k];
+            r.iter_mut().zip(&row).for_each(|(v, p)| *v = if i == k { *p } else { *v - f * p });
+        }
+    }
+    1.0 - 2.0 * a.iter().zip(&e2).map(|(r, e)| r[n] * e).sum::<f64>()
+}
+
+/// A gray gas that neither conducts nor flows between two black walls: it takes the temperature at
+/// which it gives off what it takes up, and passes Ψ(τ) on (Heaslet & Warming 1965). The exact
+/// values are those of `validation/fv-radiation-slab/reference.csv`. S8 comes to them as the cells
+/// get finer, at the first order of the step scheme.
+#[test]
+fn a_slab_in_radiative_equilibrium_passes_the_exact_flux() {
+    let (t1, t2) = (1000.0f64, 500.0f64);
+    let e = rad::SIGMA * (t1.powi(4) - t2.powi(4));
+    let flux = |tau: f64, n: usize| {
+        let m = fluidcraft_fv::FvMesh::new(
+            BlockMesh::new_2d(n, 1, [0.0, 0.0], [1.0, 0.1], 0.1)
+                .side(0, "xmin", PatchKind::Wall)
+                .side(1, "xmax", PatchKind::Wall)
+                .side(2, "sides", PatchKind::Symmetry)
+                .side(3, "sides", PatchKind::Symmetry)
+                .build()
+                .unwrap(),
+        );
+        let surf = surfaces(&m, |p| if p == "sides" { rad::Surface::Symmetry } else { rad::Surface::Wall { emissivity: 1.0 } });
+        let (ni, nb) = (m.n_internal(), m.mesh.n_faces() - m.n_internal());
+        let fc = m.mesh.face_centres();
+        let tw: Vec<f64> = (0..nb).map(|b| if fc[b + ni][0] < 0.5 { t1 } else { t2 }).collect();
+        let mut r = rad::Radiation::new(&m, rad::Model::DiscreteOrdinates { order: 8 }, rad::Medium::absorbing(tau), surf, 800.0).unwrap();
+        let mut t = vec![800.0; m.n_cells()];
+        let settled = (0..4000).any(|_| {
+            r.solve(&m, &t, &tw);
+            let new: Vec<f64> = r.g.iter().map(|g| (g / (4.0 * rad::SIGMA)).powf(0.25)).collect();
+            let moved = new.iter().zip(&t).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+            t = new;
+            moved < 1e-7
+        });
+        assert!(settled, "τ = {tau}: the temperature does not settle");
+        let (hot, cold) = (mean_flux(&m, &r, "xmin") / e, -mean_flux(&m, &r, "xmax") / e);
+        assert!((hot / cold - 1.0).abs() < 1e-4, "τ = {tau}: {hot} leaves the hot wall, {cold} reaches the cold one");
+        hot
+    };
+    for (tau, exact) in [(0.1, 0.915703), (0.5, 0.704169), (1.0, 0.553406), (2.0, 0.390060), (5.0, 0.207658)] {
+        let (coarse, fine) = (equilibrium_flux(tau, 20), equilibrium_flux(tau, 40));
+        let solved = fine + (fine - coarse) / 3.0;
+        assert!((solved / exact - 1.0).abs() < 5e-4, "τ = {tau}: Ψ = {solved} from the equation of transfer, {exact} in reference.csv");
+        let off: Vec<f64> = [40, 80, 160, 320].iter().map(|&n| flux(tau, n) / exact - 1.0).collect();
+        println!("equilibrium, τ = {tau}: exact Ψ = {exact:.4}; S8 on 40, 80, 160 and 320 cells is off by {}", off.iter().map(|e| format!("{:+.2} %", 100.0 * e)).collect::<Vec<_>>().join(", "));
+        assert!(off[3].abs() < 0.012, "τ = {tau}: {off:?}");
+        // halving the cells halves what is left of the way to S8's own answer
+        let ratio = (off[1] - off[2]) / (off[2] - off[3]);
+        assert!((ratio - 2.0).abs() < 0.2, "τ = {tau}: {off:?}");
+    }
 }
 
 /// validation/fv-radiation-cube, quick tier: a cube of hot gray gas (κ L = 1) in cold black

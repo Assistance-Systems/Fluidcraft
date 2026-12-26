@@ -30,7 +30,31 @@ the same figure has wind tunnels with −0.22 to −0.36 on the back, and later 
   (0 to 1), over the roof (1 to 2) and down the back (2 to 3).
 
 ## Results
-TABLE
+FluidCraft 0.13.0 with k-ω SST. The coarse run has 31 165 cells (0.38 m on the cube) and comes to rest after 331 iterations, 40
+seconds on four cores. The Standard run has @@CELLS cells (94 mm) and takes @@TIME there.
+
+| Mean pressure coefficient | Measured | Coarse cells | Difference | Standard | Difference |
+|---|---|---|---|---|---|
+| Front | 0.705 | 0.767 | +0.062 | @@F | @@DF |
+| Roof | −0.797 | −0.491 | +0.306 | @@R | @@DR |
+| Back | −0.374 | −0.268 | +0.106 | @@B | @@DB |
+
+![Pressures, computed and measured](../../results/bodies-in-the-wind/silsoe.png)
+
+@@SAY
+
+The turbulence model matters more over the roof than anywhere else on the building. The same coarse mesh with two others:
+
+| Model | Front | Roof | Back |
+|---|---|---|---|
+| k-ω SST | 0.767 | −0.491 | −0.268 |
+| RNG k-ε | 0.749 | −0.648 | −0.240 |
+| Realizable k-ε | 0.768 | −0.682 | −0.225 |
+| Measured | 0.705 | −0.797 | −0.374 |
+
+Both k-ε models bring the roof nearer to the field and the back a little further off. Richards, Quinn and Parker
+([2002](https://koreascience.or.kr/article/JAKO200221349897956.pub)) found with another program that RNG k-ε came nearest on
+this cube.
 
 ## Tolerances
 TOL
