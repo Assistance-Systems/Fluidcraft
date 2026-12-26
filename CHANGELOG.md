@@ -298,7 +298,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A Mac says when a mesh is too large for its memory.** On macOS FluidCraft could not see how much memory is left, so a run that did not fit
   filled the disk with swap files until the system stopped it. It now warns there, or refuses the run, as it does on Windows and Linux.
 - **A lattice run gives the same numbers however busy the computer is.** How often it sampled its forces, and the steps at which it saved fields and
-  pictures, followed the clock, so the mean drag of two identical runs differed a little. Both now follow the steps.
+  pictures, followed the clock, so the mean drag of two identical runs differed a little. Both now follow the steps. A run that is stopped and goes
+  on from its restart file gives them too: the file holds the sample that was under way.
 - **Two runs at once share the computer.** On four cores each took up to 17 times as long as it does alone, since threads that waited kept the
   cores from the other run. Now it is about twice as long.
 - **Air beside very hot corners stays within the temperatures round it.** With second-order convection a few cells at the edge of a hot block came

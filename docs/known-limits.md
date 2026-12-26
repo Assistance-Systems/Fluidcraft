@@ -110,11 +110,13 @@ have to find them by trial. Each one is checked against the code or the docs of 
   jet that draws air in there can spin the room up in a long run: behind the fan FAN-01 that moved
   the fan's pressure rise by 16 Pa after 2700 iterations, with its power as it was. Look at the
   pressure beside such a jet, and end the run when the forces have come to rest.
-* Between rotational periodic sides the stresses of the Reynolds stress model and the directions of
-  radiation are not turned with the velocity yet, and particles, liquid films and the radiation
-  from surface to surface stop at such a side. [Periodic
-  pairs](models/periodic-and-interfaces.md#limitations) has the list. With the other turbulence models
-  one blade's sector gives what the whole rotor gives.
+* A sector between [rotational periodic sides](models/periodic-and-interfaces.md#limitations) gives what
+  the whole machine gives, but for a few models: the six stresses of the Reynolds stress model and the
+  directions of discrete ordinates are not turned from one side to the other, and particles, a liquid
+  film and radiation from surface to surface do not go across. Up to 0.13.0 more was not turned, the
+  force of a rotating zone among it, and one blade's sector of a wind turbine gave 5 % more power than
+  all three blades on the same cells when it had 19 288 of them, and 0.5 % more when it had 69 648
+  ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
 * The answer of a steady run at rest depends a little on the momentum relaxation in 0.13.0. The
   fan FAN-01 takes 350 W on 45 000 cells with the solver's own 0.6 and 339 W with 0.75, and 336
   and 332 W on 120 000. Keep the relaxation as it is when you compare runs.

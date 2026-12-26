@@ -237,8 +237,11 @@ pub(crate) fn close(w: &mut RunWriter, state: &str, reason: String, sink: &dyn F
 impl Rec {
     /// The step up to which the run may go on without looking back here: the one whose flow is saved
     /// or drawn next by the count of the steps or their time. (What goes by the clock takes the flow as
-    /// it is then.)
+    /// it is then.) Before a restart file, what is queued comes in: the file has the sample under way.
     fn hold(&self, case: &TunnelCase) -> usize {
+        if case.in_flight() > 0 && self.autosave.due(case.step as u64) {
+            return case.step;
+        }
         let step = case.collected_steps() as u64;
         let time = step as f64 * case.dt;
         let next = [self.saves.due_in(step, time, case.dt), self.pictures.as_ref().and_then(|p| p.due_in(step, time, case.dt)), self.autosave.due_in(step)];
@@ -275,7 +278,7 @@ impl Rec {
         if let Some(p) = self.pictures.as_mut() {
             p.collect(&mut self.w, sink);
         }
-        if self.autosave.due(case.step as u64) {
+        if case.in_flight() == 0 && self.autosave.due(case.step as u64) {
             self.restart(case, sink);
         }
     }

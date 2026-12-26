@@ -286,7 +286,7 @@ their full runs are done):
 
 * `fv-mixture-batch-settling` (verified): a column of 10 % and of 30 % sand against Kynch's theory with
   Richardson & Zaki's hindered settling velocity, the falling top and the rising bed. On 25 to 400 cells
-  the top comes to it at first order. On 100 cells 5.5 % and 3.6 % of the sand is not where the theory
+  the top comes to it at first order. On 100 cells 3.5 % and 2.9 % of the sand is not where the theory
   puts it, nearly all of it at the top of the bed;
 * `fv-mixture-bubble-plume`: Milgram's (1983) round bubble plumes (plume heights from 3.7 to
   50 m), J. Fluid Mech. 133, 345–376;

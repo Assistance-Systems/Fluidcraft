@@ -404,9 +404,10 @@ for each blade, and gets 1 % more thrust and 5 % more torque than was measured
   for what turns. The measured fan up to its design flow and the stirred tank come nearer to the
   measurement with it, and the disk, the propeller and the wind turbine stay as they are
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)).
-* One blade between rotational periodic sides gives what the whole rotor gives, except with the
-  Reynolds stress model, whose stresses are not turned there yet:
-  [known limits](../known-limits.md#solvers-and-packages).
+* The measured rotors in [VALIDATION.md](../../VALIDATION.md#rotating-parts) are runs with 0.13.0, which did
+  not turn everything that has a direction between rotational periodic sides, the force of a rotating
+  zone among others. That is corrected since. On grids as fine as theirs it moves little, but a coarse
+  sector was 5 % off: [known limits](../known-limits.md#solvers-and-packages).
 * In 2D the axis must point out of the plane.
 * Turning walls must be no-slip walls; a slip wall has no friction to pass motion on.
 

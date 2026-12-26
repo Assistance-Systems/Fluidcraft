@@ -282,6 +282,31 @@ fn circular_couette_flow_across_a_rotational_pair() {
     assert!(err < 0.01, "largest error in u_θ: {err}");
 }
 
+#[test]
+fn circular_couette_flow_converges_across_a_rotational_pair() {
+    // the same sector with the cells halved both ways, again and again
+    let (r1, r2) = (1.0f64, 2.0f64);
+    let (a, b) = (-r1 * r1 / (r2 * r2 - r1 * r1), r1 * r1 * r2 * r2 / (r2 * r2 - r1 * r1));
+    let mut e = vec![];
+    for k in [1, 2, 4] {
+        let spec = pair("theta0", "theta1", PeriodicKind::Rotation { axis: [0.0, 0.0, 1.0], origin: [0.0; 3], angle: None });
+        let s = couette(couple(&sector(6 * k, 2 * k, 30.0), &[spec]).unwrap().mesh);
+        let (cc, vol) = (s.m.mesh.cell_centres(), s.m.mesh.cell_volumes());
+        let e2: f64 = (0..s.m.n_cells())
+            .map(|c| {
+                let (x, y) = (cc[c][0], cc[c][1]);
+                let r = x.hypot(y);
+                let exact = a * r + b / r;
+                vol[c] * ((s.u[0].cells[c] + exact * y / r).powi(2) + (s.u[1].cells[c] - exact * x / r).powi(2))
+            })
+            .sum();
+        e.push((e2 / s.m.mesh.volume()).sqrt());
+    }
+    let p = orders(&e);
+    println!("velocity: L2 errors {}, orders {p:.3?}", sci(&e));
+    assert!(p[1] > 1.8, "{e:?}, orders {p:?}");
+}
+
 /// The Couette flow of [`couette`] with a rotating zone (a frozen rotor) of 1 rad/s over the whole
 /// annulus. The frame's force and flux are another way to write the same equations.
 fn couette_in_a_frame(mesh: PolyMesh) -> Simple {
@@ -310,31 +335,6 @@ fn a_rotating_zone_across_a_rotational_pair() {
         }
     }
     assert!(worst < 1e-7, "sector and ring differ by {worst}");
-}
-
-#[test]
-fn circular_couette_flow_converges_across_a_rotational_pair() {
-    // the same sector with the cells halved both ways, again and again
-    let (r1, r2) = (1.0f64, 2.0f64);
-    let (a, b) = (-r1 * r1 / (r2 * r2 - r1 * r1), r1 * r1 * r2 * r2 / (r2 * r2 - r1 * r1));
-    let mut e = vec![];
-    for k in [1, 2, 4] {
-        let spec = pair("theta0", "theta1", PeriodicKind::Rotation { axis: [0.0, 0.0, 1.0], origin: [0.0; 3], angle: None });
-        let s = couette(couple(&sector(6 * k, 2 * k, 30.0), &[spec]).unwrap().mesh);
-        let (cc, vol) = (s.m.mesh.cell_centres(), s.m.mesh.cell_volumes());
-        let e2: f64 = (0..s.m.n_cells())
-            .map(|c| {
-                let (x, y) = (cc[c][0], cc[c][1]);
-                let r = x.hypot(y);
-                let exact = a * r + b / r;
-                vol[c] * ((s.u[0].cells[c] + exact * y / r).powi(2) + (s.u[1].cells[c] - exact * x / r).powi(2))
-            })
-            .sum();
-        e.push((e2 / s.m.mesh.volume()).sqrt());
-    }
-    let p = orders(&e);
-    println!("velocity: L2 errors {}, orders {p:.3?}", sci(&e));
-    assert!(p[1] > 1.8, "{e:?}, orders {p:?}");
 }
 
 /// Two blocks side by side in x, 1 × 1 × 0.5 each, meshed differently (4r × 3r × 2r and

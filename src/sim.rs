@@ -63,12 +63,23 @@ pub struct Chunk {
 pub const RESIDUAL_EVERY: usize = 32;
 
 /// What the steps of a sample add up to: force, moment, the rows of [`Chunk::surf`] and how many.
-#[derive(Clone, Default)]
-struct Sums {
-    force: [f64; 3],
-    torque: [f64; 3],
-    surf: Vec<[f64; 6]>,
-    steps: usize,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sums {
+    pub force: [f64; 3],
+    pub torque: [f64; 3],
+    pub surf: Vec<[f64; 6]>,
+    pub steps: usize,
+}
+
+#[cfg(feature = "gpu")]
+impl Sums {
+    fn add(&mut self, o: &Sums) {
+        let of = |a: &mut [f64], b: &[f64]| a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+        of(&mut self.force, &o.force);
+        of(&mut self.torque, &o.torque);
+        of(self.surf.as_flattened_mut(), o.surf.as_flattened());
+        self.steps += o.steps;
+    }
 }
 
 pub struct Sim {
@@ -78,8 +89,11 @@ pub struct Sim {
     done: std::collections::VecDeque<Chunk>,
     /// CPU backend: steps since the last residual measurement
     since_res: usize,
-    /// CPU backend: the sums over the steps since the last chunk that ended a sample
+    /// the sums over the steps since the last chunk that ended a sample; GPU backend: as far as collected
     sums: Sums,
+    /// GPU backend: what the sums on the device leave out, the steps of the sample from before a restart
+    #[cfg(feature = "gpu")]
+    before: Sums,
     #[cfg(feature = "gpu")]
     gpu: Option<crate::gpu::GpuSolver>,
     /// several grid levels on the GPU
@@ -121,7 +135,16 @@ impl Sim {
             #[cfg(feature = "gpu")]
             {
                 let g = crate::gpu_refine::GpuRefined::new(&cpu)?;
-                return Ok(Sim { cpu, done: Default::default(), since_res: RESIDUAL_EVERY, sums: Sums::default(), gpu: None, gpu_levels: Some(g), synced: true });
+                return Ok(Sim {
+                    cpu,
+                    done: Default::default(),
+                    since_res: RESIDUAL_EVERY,
+                    sums: Sums::default(),
+                    before: Sums::default(),
+                    gpu: None,
+                    gpu_levels: Some(g),
+                    synced: true,
+                });
             }
             #[cfg(not(feature = "gpu"))]
             return Err("built without the `gpu` feature".into());
@@ -130,7 +153,16 @@ impl Sim {
             #[cfg(feature = "gpu")]
             {
                 let g = crate::gpu::GpuSolver::new(&cpu.levels[0].solver)?;
-                return Ok(Sim { cpu, done: Default::default(), since_res: RESIDUAL_EVERY, sums: Sums::default(), gpu: Some(g), gpu_levels: None, synced: true });
+                return Ok(Sim {
+                    cpu,
+                    done: Default::default(),
+                    since_res: RESIDUAL_EVERY,
+                    sums: Sums::default(),
+                    before: Sums::default(),
+                    gpu: Some(g),
+                    gpu_levels: None,
+                    synced: true,
+                });
             }
             #[cfg(not(feature = "gpu"))]
             return Err("built without the `gpu` feature".into());
@@ -140,6 +172,8 @@ impl Sim {
             done: Default::default(),
             since_res: RESIDUAL_EVERY,
             sums: Sums::default(),
+            #[cfg(feature = "gpu")]
+            before: Sums::default(),
             #[cfg(feature = "gpu")]
             gpu: None,
             #[cfg(feature = "gpu")]
@@ -286,7 +320,14 @@ impl Sim {
             if let Some((cells, pops)) = &c.picked {
                 crate::gpu::scatter(&mut self.cpu.levels[0].solver, cells, pops);
             }
-            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, over: c.over, picked: c.picked, residual: c.residual, zones: c.zones });
+            let mut sums = Sums { force: c.force, torque: c.torque, surf: c.surf, steps: c.over };
+            sums.add(&self.before);
+            if c.whole {
+                self.before = Sums::default();
+            }
+            self.sums = if c.whole { Sums::default() } else { sums.clone() };
+            let Sums { force, torque, surf, steps: over } = sums;
+            return Some(Chunk { force, torque, surf, steps: c.steps, over, picked: c.picked, residual: c.residual, zones: c.zones });
         }
         self.done.pop_front()
     }
@@ -379,7 +420,22 @@ impl Sim {
         Ok(report)
     }
 
-    /// Change the state on the CPU (e.g. restart from a checkpoint) and send it to the GPU.
+    /// The sums of the sample under way ([`Sim::submit_picking`]) once every submitted chunk is collected: what
+    /// [`Sim::go_on_with`] takes after a restart. Not kept for a refined grid on the GPU, which cannot be restarted.
+    pub fn sums(&self) -> &Sums {
+        &self.sums
+    }
+
+    /// The next steps go on with a sample whose steps before a restart add up to `sums`.
+    pub fn go_on_with(&mut self, sums: Sums) {
+        #[cfg(feature = "gpu")]
+        if self.gpu.is_some() {
+            self.before = sums.clone();
+        }
+        self.sums = sums;
+    }
+
+    /// Change the state on the CPU (e.g. restart from a checkpoint) and send it to the GPU. A new sample starts.
     pub fn replace_state(&mut self, f: impl FnOnce(&mut Solver)) -> Result<(), String> {
         if self.cpu.levels.len() > 1 {
             return Err("restarting a refined grid from a checkpoint is not supported yet".into());
@@ -390,6 +446,7 @@ impl Sim {
         if self.gpu.is_some() {
             self.gpu = Some(crate::gpu::GpuSolver::new(&self.cpu.levels[0].solver)?);
         }
+        self.go_on_with(Sums::default());
         self.synced = true;
         Ok(())
     }

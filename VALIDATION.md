@@ -3484,12 +3484,12 @@ with the solver of 0.13.0. Each has a coarse grid among the ordinary tests, and 
 The last column is the difference that is left after grid and model together. The sections below
 take the two apart where runs on several grids allow it.
 
-The five carry a fault of 0.13.0: between rotational periodic sides it does not turn everything that
-has a direction with the velocity, the force of a rotating zone among others, so a small false flow
-goes through those sides (it is corrected since). The numbers here are as 0.13.0 gives
-them. A trial version of the solver that turns all of it lifts the fan's rise at the design flow by
-2 % of the measurement and moves nothing else at the design points by more than 0.5 %, on grids of
-69 648 to 119 884 cells (6784 for the disk). On a coarser grid it can matter more, as for the
+The five carry a fault of 0.13.0 that is corrected since: between rotational periodic sides it did not
+turn everything that has a direction with the velocity, the force of a rotating zone among others, so a
+small false flow went through those sides. The numbers here are as 0.13.0 gives them. The solver as it
+is now lifts the fan's rise at the design flow by 2 % of the measurement and moves nothing else at the
+design points by more than 0.5 %, on grids of 69 648 to 119 884 cells (6784 for the disk). On a coarser
+grid it matters more, as for the
 [wind turbine](#rotating-parts-a-model-wind-turbine-with-its-blades-in-the-grid-ntnu-t1).
 
 ![Rotating parts, measured and computed](results/rotating.png)
@@ -3725,10 +3725,10 @@ The power is the small difference between what lift and drag do to the torque, s
 cells than the thrust. From 155 756 to 304 896 cells it moves by 0.6 % and the thrust not at all, so
 what is left there is not the grid's.
 
-On the coarsest grid 5 % of the power comes from what 0.13.0 does not turn between the periodic sides
-([known limits](docs/known-limits.md)): all three blades on the same cells, without such sides, give
-0.372 and 0.740 there. With 69 648 cells a blade they give 0.428 and 0.759, and the sector 0.5 and
-0.3 % more.
+On the coarsest grid 5 % of the power comes from what 0.13.0 did not turn between the periodic sides:
+all three blades on the same cells, without such sides, give 0.372 and 0.740 there. With 69 648 cells a
+blade they give 0.428 and 0.759, and the sector 0.5 and 0.3 % more. That is corrected since: on the
+coarsest grid the sector now gives 0.372 and 0.734, and the three blades 0.371 and 0.734.
 
 Away from the design point the runs are −5 % in power and −9 % in thrust at the ratio 4.5, where the
 blades begin to stall, −5 % and −4 % at 8, and −26 % and −5 % at 10. There the curve falls so
@@ -3774,10 +3774,10 @@ SST has too low, take 3 % more with it, and are still 13 % under the measurement
 thick ones take 1 % more. The disk, the propeller and the turbine move by 0.9 % of the measurement
 at most, so for them it neither helps nor harms.
 
-In 0.13.0 the correction does not turn the strain rate between rotational periodic sides, so its
-factor is wrong in the cells beside them (corrected since). It matters little
-here: with that and the rotating zone's force turned, the five give the same at their design points
-within 0.5 % of the measurement, and the fan 129 Pa and 325 W.
+In 0.13.0 the correction did not turn the strain rate between rotational periodic sides, so its
+factor was wrong in the cells beside them. It does now. It matters little here: with that and the
+rotating zone's force turned, the five give the same at their design points within 0.5 % of the
+measurement, and the fan 129 Pa and 325 W.
 
 ## New physics models: cases set up, not run yet
 
@@ -3808,7 +3808,7 @@ since.
 | Boundary values as functions of position and time | `fv-boundary-functions` | Exact: Womersley's pulsating flow between plates (1955, J. Physiol. 127); Carslaw & Jaeger (1959), sec. 2.6 and 2.9 | Amplitude and phase of the speed across the channel, and of the temperature under a surface whose temperature or heat flux swings | **Verified** (worst error, amplitude and phase together: 0.69 % of the scale with 40 cells across and 100 time steps to the period, 0.30 % and 0.14 % for the heat; order 1.7 to 1.9) |
 | Periodic pair with a held flow | `fv-periodic-poiseuille` | Exact plane Poiseuille flow, Δp/L = 12 μ U / H² | Bulk velocity and pressure gradient along the period | **Verified** (8 to 64 cells across: order 2.00 for the pressure gradient and the velocity, 0.05 % off on 64) |
 | Mesh interface (non-matching faces) | `fv-interface-mms` | Manufactured solution (Roache 2002, J. Fluids Eng. 124) | Error and its order across the interface | **Verified** (five meshes: order 1.98 for diffusion and 1.91 for convection–diffusion on the finest) |
-| Sliding mesh | `fv-sliding-couette` | Exact circular Couette flow (Landau & Lifshitz 1987, sec. 18; Batchelor 1967) | Velocity profile and torque with the inner cells turning | **Verified** (cells and time step halved together: orders 1.89 and 2.30 for the sliding rings, 2.12 and 2.05 for the sector; torque 0.26 % low) |
+| Sliding mesh | `fv-sliding-couette` | Exact circular Couette flow (Landau & Lifshitz 1987, sec. 18; Batchelor 1967) | Velocity profile and torque with the inner cells turning | **Verified** (cells and time step halved together: orders 1.91 and 2.25 for the sliding rings, 2.12 and 2.05 for the sector; torque 0.26 % low) |
 | Periodic hill, Re_H = 10 595 (LES, RANS) | `fv-periodic-hill` | Breuer, Peller, Rapp & Manhart (2009), Computers & Fluids 38; ERCOFTAC UFR 3-30 | Separation and reattachment, skin friction, velocity and Reynolds-stress profiles | Not validated yet: hill to be meshed, reference to be typed in |
 | Trees and other vegetation | `fv-vegetation-canopy` | Exact: the wind in a deep forest from the k-ε and k-ω equations with the plants' terms, U = U_h exp(b z) as in Inoue (1963), J. Meteorol. Soc. Japan 41; balances over a zone | Wind, k and ω down into the forest; k/u² far inside plants; pressure drop and cooling across a channel | **Verified** (deep forest: U within 0.08 %, k 0.14 %, ω 0.12 % with three models and three sets of constants; far inside within 0.06 % with six models; pressure drop and cooling within 0.2 %) |
 | Porous media and plants on the lattice | `lbm-zones-media` | Exact: a filter's own law; Brinkman's porous channel (1949), Appl. Sci. Res. A 1; the wind that dies out below the treetops as in Inoue (1963), J. Meteorol. Soc. Japan 41 | Pressure drop and force of filters on and off the cells and on two grids, velocity profiles, the graphics card against the processor | **Verified** (filter within 0.01 %, with the slightly compressible cumulant collision within 1 %; the porous channel second order, 0.02 % with 32 cells across; plants within 0.12 %; the card within 0.0001 % of the stream) |
@@ -3875,12 +3875,12 @@ since.
 | Particle erosion | `erosion-elbow-sand` | Mazumder, Shirazi & McLaury (2008), J. Pressure Vessel Technol. 130; Chen, McLaury & Shirazi (2004) | Erosion rate and its location in a 90° elbow with sand | Not validated yet: data to be digitised |
 | Droplet evaporation | `droplet-evaporation-single` | d² law (exact); wet-bulb temperature (Stull 2011, J. Appl. Meteor. Climatol. 50) | Diameter squared against time and the droplet's temperature | Not validated yet (exact test passes: d² slope within 0.8 %) |
 | Droplet breakup | `droplet-breakup-regimes` | Pilch & Erdman (1987), Int. J. Multiphase Flow 13; Hsiang & Faeth (1992) | Breakup regimes and times against the Weber number | Not validated yet: values to be entered |
-| Ventilation (age of air) | `fv-ventilation-tracer-decay` | Exact (piston flow and full mixing; Sandberg 1981, Etheridge & Sandberg 1996) | Age of air and the nominal time constant in a duct, and against the decay of a tracer in a room | **Verified** (duct: τn 3.99990 s against 4 s, orders 1.2 to 1.4 on 20 to 80 cells; room: the areas under the decay curves within 0.7 % of τn of the steady age on 48 × 40 cells) |
+| Ventilation (age of air) | `fv-ventilation-tracer-decay` | Exact (piston flow and full mixing; Sandberg 1981, Etheridge & Sandberg 1996) | Age of air and the nominal time constant in a duct, and against the decay of a tracer in a room | **Verified** (duct: τn 3.99990 s against 4 s, orders 1.2 to 1.4 on 20 to 80 cells; room, 48 × 40 cells: the areas under the decay curves within 0.6 % of τn of the age the same run counts, and within 2.2 % of a steady run's age, 0.2 % on average over the cells) |
 | Ventilation | `fv-ventilation-annex20` | Nielsen (1990), IEA Annex 20; Restivo (1979) | Velocity profiles in a mechanically ventilated room | Not validated yet: data to be digitised |
 | Ventilation and comfort | `fv-ventilation-displacement-office` | Yuan, Chen, Glicksman, Hu & Yang (1999), ASHRAE Transactions 105(1) | Temperature, velocity and contaminant profiles in a displacement-ventilated office | Not validated yet: data to be digitised |
 | Mixing plane | `fv-mixing-plane-annulus` | Exact (Denton 1992, ASME J. Turbomach. 114) | Swirling flow passed unchanged, every band's mass kept, mixing loss | **Verified** (swirling flow unchanged to 1e-12, every band's mass to 1e-13) |
 | Mixing plane | `fv-utrc-turbine-stage` | Dring, Joslyn & Blair (1987), NASA CR-179469 (UTRC rotating rig) | Midspan pressure coefficients of a 1½-stage turbine | Not validated yet: data to be transcribed |
-| Mixture (drift-flux) | `fv-mixture-batch-settling` | Exact: Kynch (1952) with Richardson & Zaki (1954) hindered settling | The falling top of the suspension and the bed that rises to meet it, solids conserved, bed at the packing limit | **Verified** (25 to 400 cells, 10 % and 30 % of sand: the top comes to the theory at first order, the whole column with orders 0.5 to 1; the settled bed to 6 digits) |
+| Mixture (drift-flux) | `fv-mixture-batch-settling` | Exact: Kynch (1952) with Richardson & Zaki (1954) hindered settling | The falling top of the suspension and the bed that rises to meet it, solids conserved, bed at the packing limit | **Verified** (25 to 400 cells, 10 % and 30 % of sand: the top comes to the theory at first order, the whole column with orders 0.6 to 1; the settled bed to 6 digits) |
 | Mixture (drift-flux) | `fv-mixture-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and gas fraction of round bubble plumes | Not validated yet: data to be digitised |
 | Mixture (drift-flux) | `fv-mixture-bubble-column` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | Time-averaged velocity and gas fraction profiles in a square bubble column | Not validated yet: data to be digitised |
 | Mixture (drift-flux) | `fv-mixture-slurry-pipe` | Kaushal et al. (2005), Int. J. Multiphase Flow 31 | Concentration profile and pressure drop of a glass-bead slurry in a horizontal pipe | Not validated yet: data to be digitised |

@@ -2509,6 +2509,63 @@ mod tests {
         however_the_steps_are_cut_up(true);
     }
 
+    /// A run that stops in the middle of a sample and goes on from its saved state gives the samples of the run that
+    /// never stopped, on the whole part and on its surfaces: the steps before the stop count in the first one.
+    fn a_sample_goes_on_after_a_stop(gpu: bool) {
+        let make = |part: TriMesh| {
+            let mut c = TunnelCase::new(part, &TunnelOpts { cells: 8, ..Default::default() }, gpu).unwrap();
+            assert_eq!(c.sim.is_gpu(), gpu);
+            c.sample_every(12);
+            c.set_surface_reports(vec![drag_on(&["Part/Front"]), drag_on(&["Part/Back"])]);
+            c
+        };
+        let run = |c: &mut TunnelCase, end: usize| {
+            let mut samples = vec![];
+            c.total_steps = end;
+            while !c.done() || c.in_flight() > 0 {
+                while c.in_flight() < 2 && c.submit(5, Planes::default()) > 0 {}
+                let (s, ..) = c.collect(1).unwrap();
+                if c.sample_ends(s.step) {
+                    samples.push((s.step, s.force, s.moment, [s.loads[0].1, s.loads[1].1]));
+                }
+            }
+            samples
+        };
+        let unbroken = run(&mut make(named_ball()), 48);
+        assert_eq!(unbroken.iter().map(|s| s.0).collect::<Vec<_>>(), [12, 24, 36, 48]);
+        for stop in [17, 24, 35] {
+            let mut first = make(named_ball());
+            let mut samples = run(&mut first, stop);
+            let state = fluidcraft_case::Reader::new(crate::lbm::state_bytes(&mut first)).unwrap();
+            let mut second = make(named_ball());
+            crate::lbm::read_state(&mut second, &state).unwrap();
+            assert_eq!(second.sim.sums().steps, stop % 12);
+            samples.extend(run(&mut second, 48));
+            assert_eq!(samples.len(), unbroken.len());
+            for (a, b) in samples.iter().zip(&unbroken) {
+                // a graphics card adds the force up in single precision
+                let tol = if gpu { 1e-5 * b.1[0].abs() } else { 0.0 };
+                let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tol);
+                assert!(a.0 == b.0 && same(&a.1, &b.1) && same(&a.2, &b.2) && same(&a.3, &b.3), "stopped after {stop}: {a:?} against {b:?}");
+            }
+            // sums of other surfaces are no use to it: the sample starts where the run goes on
+            let mut other = make(TriMesh::new(stl::icosphere([0.0; 3], 0.5, 2)));
+            crate::lbm::read_state(&mut other, &state).unwrap();
+            assert_eq!((other.step, other.sim.sums().steps), (stop, 0));
+        }
+    }
+
+    #[test]
+    fn a_sample_goes_on_after_a_stop_on_the_processor() {
+        a_sample_goes_on_after_a_stop(false);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_sample_goes_on_after_a_stop_gpu() {
+        a_sample_goes_on_after_a_stop(true);
+    }
+
     #[test]
     fn double_precision_tunnel_matches_single() {
         let tris = stl::icosphere([0.0; 3], 0.5, 2);
