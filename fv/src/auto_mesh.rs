@@ -23,7 +23,7 @@ use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshLevel,
 use fluidcraft_case::zones::PhysicsZone;
 use fluidcraft_case::{Input, Resolved, Source};
 use fluidcraft_mesh::geom::{cross, norm, sub};
-use fluidcraft_mesh::layers::{add_layers_with, LayerReport, LayerSpec};
+use fluidcraft_mesh::layers::{add_layers_within, LayerReport, LayerSpec};
 use fluidcraft_mesh::progress::{Progress, Stage};
 use fluidcraft_mesh::MeshError;
 use fluidcraft_mesh::octree::{OctreeSpec, RefinementBox, RefinementCylinder, RefinementSphere, RefinementTurnedBox, Surface};
@@ -495,6 +495,8 @@ const MAX_RATIO: f64 = 1.5;
 /// The stack fills this share of the wall cell: the layers take the steep part of the profile
 /// and the shrunk cell above keeps the rest, so the last layer hands over at a modest jump.
 const STACK_SHARE: f64 = 0.45;
+/// How often the stacks are grown to find those that fit, over all the layer counts tried. Most meshes take one to ten.
+const LAYER_TRIES: usize = 120;
 
 /// Thickness of `n` layers from `first` at `ratio`.
 fn stack(first: f64, ratio: f64, n: usize) -> f64 {
@@ -1308,19 +1310,20 @@ fn trimmed(
             let mut grown: Result<(PolyMesh, LayerReport), MeshError> = Err(MeshError::Topology("no layer count gave a mesh without bad cells".into()));
             let mut kept = spec.layers;
             let mut worse = 0;
+            let mut tries = LAYER_TRIES;
             for &n in &counts {
                 let try_spec = LayerSpec { layers: n, ..spec.clone() };
-                let mut r = add_layers_with(merged, &try_spec, progress).map(|g| (g, bad_merged));
+                let mut r = add_layers_within(merged, &try_spec, progress, &mut tries).map(|g| (g, bad_merged));
                 let retry = r.is_err();
                 if let Err(e) = &r {
                     if matches!(e, MeshError::Cancelled) {
                         return Err(MeshError::Cancelled.to_string());
                     }
-                    r = add_layers_with(snapped, &try_spec, progress).map(|g| (g, bad_snapped));
+                    r = add_layers_within(snapped, &try_spec, progress, &mut tries).map(|g| (g, bad_snapped));
                 }
                 match r {
                     Ok((g, bad_before)) => {
-                        if summary(&g.0).bad_cells <= bad_before {
+                        if g.1.past_limit.is_some() || summary(&g.0).bad_cells <= bad_before {
                             grown = Ok(g);
                             from_snapped = retry;
                             kept = n;
@@ -1422,10 +1425,7 @@ fn trimmed(
     let quality = summary(&out.mesh);
     progress.at(Stage::Check, 1.0);
     if quality.bad_cells > 0 {
-        warnings.push(format!(
-            "{} cells have a face above 70° non-orthogonality or no volume",
-            quality.bad_cells
-        ));
+        warnings.push(bad_cells_told(quality.bad_cells, layers.past_limit));
     }
     Ok(AutoMesh {
         mesh: out.mesh,
@@ -1435,6 +1435,13 @@ fn trimmed(
         adaptation: None,
         warnings,
     })
+}
+
+/// What a mesh with `n` bad cells says of them. `past` is the worst angle beside the wall layers where no stack stayed within
+/// the limit ([`LayerReport::past_limit`]).
+fn bad_cells_told(n: usize, past: Option<f64>) -> String {
+    let layers = past.map_or(String::new(), |deg| format!(": the prism layers stand at up to {deg:.0}° there, the best of the stacks tried"));
+    format!("{n} cells have a face above 70° non-orthogonality or no volume{layers}")
 }
 
 /// How many cells a mesher makes to a cube of the octree, about, as measured on a sphere and on
@@ -1506,7 +1513,7 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
     progress.at(Stage::Check, 0.5);
     let quality = summary(&mesh);
     if quality.bad_cells > 0 {
-        warnings.push(format!("{} cells have a face above 70° non-orthogonality or no volume", quality.bad_cells));
+        warnings.push(bad_cells_told(quality.bad_cells, layers.past_limit));
     }
     if let Some(q) = quality.detail.as_ref().filter(|q| !q.ok()) {
         warnings.push(format!(
@@ -1774,11 +1781,12 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
     }
     let bad_before = summary(&mesh).bad_cells;
     let (mut grown, mut worse, mut failed) = (None, 0, None);
+    let mut tries = LAYER_TRIES;
     // FC_DBG_LEAN, as in the layers module: say what each stack tried came to
     let dbg = std::env::var("FC_DBG_LEAN").is_ok();
     for &n in &counts {
-        match add_layers_with(&mesh, &LayerSpec { layers: n, ..spec.clone() }, progress) {
-            Ok((g, r)) if summary(&g).bad_cells <= bad_before => {
+        match add_layers_within(&mesh, &LayerSpec { layers: n, ..spec.clone() }, progress, &mut tries) {
+            Ok((g, r)) if r.past_limit.is_some() || summary(&g).bad_cells <= bad_before => {
                 if dbg {
                     eprintln!("layers on the cut mesh: {n} layers fit ({} bad cells against {bad_before} without them); {r:?}", summary(&g).bad_cells);
                 }

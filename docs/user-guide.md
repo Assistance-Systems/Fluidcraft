@@ -2084,10 +2084,12 @@ ridge of the wall and not a chamfer, and slides the other wall points along the 
 wall faces are even. Where a stack would fold, or leave a cell beside it above 70°
 non-orthogonality (a sharp edge, a thin part, a skewed wall cell), the stack is made thinner at
 those wall faces, down to a 128th of its height, so the faces round them keep their layers. A wall
-face that still fails with the thinnest stack goes without layers, and its neighbours' stacks end
-at it. On a part like the Rudolph demo that is about one wall face in a hundred: the knife-sharp
-wedges where two parts meet or overlap, and the faces where the part's surface is dirty. The mesh's
-warnings say how many wall faces have no layers and on how many the stack is under half the planned
+face that still fails with the thinnest stack, or whose stack leans just as much when it is thinner,
+goes without layers, and its neighbours' stacks end at it. On a part like the Rudolph demo that is
+about one wall face in a hundred: the knife-sharp wedges where two parts meet or overlap, and the
+faces where the part's surface is dirty. After a dozen tries or more the mesh keeps the best of them,
+though a few cells beside the layers are above 70° there, 85° at most. The mesh's warnings say so,
+and how many wall faces have no layers and on how many the stack is under half the planned
 thickness. A smaller surface size gives more even wall faces, and a cleaner part (no overlapping or
 intersecting pieces, no slivers or sharp wedges) gives fewer bare ones.
 
