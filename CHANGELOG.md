@@ -142,8 +142,13 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   one see at the door while the gusts throw it about? A fire that you set up as for the finite volumes, in a volume or over a
   surface of the part, now burns on the lattice too, at the rate that its curve has over time. The run follows its heat, its
   soot, its CO and CO₂ and what is left of the oxygen, and shows the temperature and the visibility. The share of the heat
-  that goes away as radiation leaves the run, and the advice says so for a large fire. See
-  [Fires on the lattice](docs/models/lattice-gas.md#fires).
+  that goes away as radiation leaves the run, and the advice says so for a large fire. With an ideal gas what is hot or light is
+  also as quick as it is light, down to a quarter of the density of the air: a plume swings and breaks up, and a jet of light
+  gas leaves its mouth with its real speed. Where a plume rises, the turbulence model counts only what the shear has over its
+  own mean in time (the shear-improved Smagorinsky model), and so does not take the smooth edge of the plume for eddies. A plume
+  in still air draws in too little air yet: over a gas burner of 57.5 kW it is 11 to 41 % too warm and rises between 2 % too
+  slowly and 23 % too fast, 1 to 2.6 m up (`lbm-fire-mccaffrey-plume`). See [Fires on the
+  lattice](docs/models/lattice-gas.md#fires).
 - **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on
   a wall was for the finite volumes only, and a lattice run with it was refused. Now the lattice slides a wall and turns
   one about its own axis, on the processor and on the graphics card, also where finer cells stand on it, and the forces

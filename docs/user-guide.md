@@ -1667,7 +1667,7 @@ force is about twice the measurement), so the panel pressures are for informatio
 | Part | Method |
 |---|---|
 | Lattice | D3Q19 (TRT) or D3Q27 (cumulant), with shifted populations for accuracy; single precision, or double with `--double` or in the solver's settings |
-| Collision | TRT (two-relaxation-time) with magic parameter Λ = 3/16; in LES mode, regularised collision with the Smagorinsky model. Or the cumulant collision (Geier et al. 2015) on D3Q27, built for very low viscosity |
+| Collision | TRT (two-relaxation-time) with magic parameter Λ = 3/16; in LES mode, regularised collision with the Smagorinsky model, the shear-improved one where a plume rises ([Lévêque et al. 2007](models/lattice-gas.md#how-it-works)). Or the cumulant collision (Geier et al. 2015) on D3Q27, built for very low viscosity |
 | Equilibrium | Incompressible model of He & Luo (1997), so density acts only as pressure |
 | Curved walls | Linear interpolated bounce-back (Bouzidi et al. 2001), using exact wall distances from the geometry |
 | Walls with large cells | The friction of the [law of the wall](models/lattice-wall-law.md) (Reichardt 1951), given by walls that slide with the fluid (after Asmuth et al. 2021), where the turbulence model is on and the Reynolds number is 500 000 or more |

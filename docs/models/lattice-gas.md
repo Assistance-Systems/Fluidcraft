@@ -78,7 +78,7 @@ own density gives, g(ρ/ρ₀ − 1).
   share X of the volume. The heat and the gas that are let out are then right, and so is their lift.
 * **An ideal gas is also as quick as it is light.** The difference in pressure that sets cold air in motion gives a gas of half
   its density twice the speed, and the gas hands on no more momentum to the air that mixes into it than it has itself. That is why the
-  smoke over a fire swells and shrinks a few times a second, and draws in air. A jet leaves its mouth with its real speed.
+  smoke over a fire swells and shrinks, and draws in air. A jet leaves its mouth with its real speed.
 * **Gas of less than a quarter of the density of the surroundings** is as quick as one of a quarter: flames of more than 900 °C, and helium
   and hydrogen before air has mixed into them. It has all of its lift, and starts a little too slowly where it comes out
   (`bp.species.lattice_inertia`). A jet of it leaves its mouth with less speed than the real one and more of the gas and the heat, so
@@ -109,8 +109,15 @@ the fire starts, and how the gusts throw it about.
   radiation for that (`bp.fire.radiation`).
 * **Cells.** As for the finite volumes, 4 to 16 of them across D*, the fire's characteristic diameter: 6 to 24 cm for 1 MW. The
   run says how many it has when there are fewer than four.
-* **Fires puff.** Hot gas is as quick as it is light ([above](#light-and-heavy-gases)), so the plume over a fire in still air
-  swells and shrinks by itself, about 1.5/√D times a second over a burner D metres wide, and mixes with the air by that.
+* **Fires puff, but less than real ones.** Hot gas is as quick as it is light ([above](#light-and-heavy-gases)), so the plume
+  over a fire in still air swells and shrinks by itself and draws in air by that. A real one does so from the flames on, about
+  1.5/√D times a second over a burner D metres wide. On the lattice the heat comes evenly out of a box and not from thin flames.
+  The plume leaves the box with a smooth edge and starts to swell higher up: over a burner of 0.3 m about a metre up, one to two
+  times a second, where three times were seen.
+* **The smoke right over a fire in still air is too hot,** since it draws in too little air. Over that burner, with 57.5 kW and
+  eight cells to D*, the middle of the plume is 11 to 41 % too warm and rises between 2 % too slowly and 23 % too fast, 1 to 2.6
+  m up ([`lbm-fire-mccaffrey-plume`](../../validation/lbm-fire-mccaffrey-plume/README.md)). The smoke is thicker there by as
+  much.
 * **Still air is not quite still.** With no wind at all the plume in the middle of a run would stay alike on all sides until the
   rounding of the numbers has grown, which takes seconds. A real one swings and breaks up at once. So the air stirs a little at the
   start, at 0.4 % of the speed of the plume (2 cm/s over a small burner), in the same way in every run.
@@ -163,6 +170,13 @@ carries goes with that: a finite volume whose faces are the links of the lattice
   would tell how far a value may go, and it is held between the least and the most that there is anywhere. So what is let out on the
   ground is not lifted from it faster than the air does.
 * **Eddies** spread it by ν_t/Sc_t, with the eddy viscosity of the flow's own turbulence model (Sc_t = 0.7, Pr_t = 0.85).
+* **The eddies of a plume.** Smagorinsky's model lets the eddies that are smaller than the cells slow the air down wherever it slides
+  past itself. At the edge of hot gas that rises the air does that all the time, and there are no eddies in it at first. The model
+  makes the edge tough all the same, and the plume goes up as a smooth column that draws in too little air. So where a plume rises, over a
+  fire or in still air, the run counts only what the strain has over its own mean in time (the shear-improved model of Lévêque et al.
+  2007). The mean follows all that swings slower than a quarter of U/L, with the speed U of the plume and the size L of the part
+  (Cahuzac et al. 2010). A step takes 8 % longer for it. All other runs have Smagorinsky's model. The report says which under
+  **Turbulence**, and `src/solver/eddies.rs` has the equations.
 * **Walls.** Nothing goes through one without a condition, however it lies among the cells. (Where a wall is not midway between
   two cells, the lattice finds what comes back from it between what went there and what goes past. That makes or takes a little
   fluid. In a run that carries something the cell gives or gets it back in the same step.) A wall held at a value gives what goes
@@ -226,9 +240,10 @@ that in too.
 | The shortest sound in light gas, between walls, mirrors and with no end | less than 1 % of it is left after 100 steps |
 
 On the graphics card the same flow comes out as on the processor, as near as rounding lets them.
-Two cases of the [catalogue](../../validation/README.md) hold it against others: [`lbm-heated-cavity`](../../validation/lbm-heated-cavity/README.md),
-the air between a warm and a cold wall, in a square room and in a cube, and
-[`lbm-prairie-grass`](../../validation/lbm-prairie-grass/README.md), a leak in the wind over flat land with its gusts.
+Three cases of the [catalogue](../../validation/README.md) hold it against others: [`lbm-heated-cavity`](../../validation/lbm-heated-cavity/README.md),
+the air between a warm and a cold wall, in a square room and in a cube,
+[`lbm-prairie-grass`](../../validation/lbm-prairie-grass/README.md), a leak in the wind over flat land with its gusts, and
+[`lbm-fire-mccaffrey-plume`](../../validation/lbm-fire-mccaffrey-plume/README.md), the plume over a gas burner in still air.
 `api/tests/lattice_gas.rs` lets smoke out of a stack through the commands, and follows it in reports.
 
 The tests of a fire (`src/carried/fires.rs`) hold what it gives to a cubic metre of air against the gas law and against the finite
@@ -237,6 +252,8 @@ digits, whatever the course of the fire. `api/tests/lattice_fire.rs` burns a bin
 
 ## References
 
+* Cahuzac, A., Boudet, J., Borgnat, P. & Lévêque, E. (2010), Smoothing algorithms for mean-flow extraction in large-eddy simulation
+  of complex turbulent flows, Physics of Fluids 22, 125104.
 * Chen, C. J. & Rodi, W. (1980), *Vertical Turbulent Buoyant Jets: A Review of Experimental Data*, Pergamon Press.
 * Civil Aviation Authority (2026), *CAP 437: Standards for offshore helicopter landing areas*, edition 9, amendment 01/2026.
 * de Vahl Davis, G. (1983), Natural convection of air in a square cavity: a bench mark numerical solution, International
@@ -247,6 +264,8 @@ digits, whatever the course of the fire. `api/tests/lattice_fire.rs` burns a bin
   Mathematics with Applications 58(5), 965–974.
 * Leonard, B. P. (1991), The ULTIMATE conservative difference scheme applied to unsteady one-dimensional advection, Computer
   Methods in Applied Mechanics and Engineering 88, 17–74.
+* Lévêque, E., Toschi, F., Shao, L. & Bertoglio, J.-P. (2007), Shear-improved Smagorinsky model for large-eddy simulation of
+  wall-bounded turbulent flows, Journal of Fluid Mechanics 570, 491–502.
 * Ricot, D., Marié, S., Sagaut, P. & Bailly, C. (2009), Lattice Boltzmann method with selective viscosity filter, Journal of
   Computational Physics 228(12), 4478–4490, [doi 10.1016/j.jcp.2009.03.030](https://doi.org/10.1016/j.jcp.2009.03.030).
 * Sweby, P. K. (1984), High resolution schemes using flux limiters for hyperbolic conservation laws, SIAM Journal on Numerical

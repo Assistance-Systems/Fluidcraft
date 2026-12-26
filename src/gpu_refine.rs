@@ -158,12 +158,14 @@ impl GpuRefined {
         let mut levels = cpu.levels.iter().enumerate().map(|(l, lv)| GpuSolver::on(&ctx, &lv.solver, soa, &|i| cpu.answers(l, lv.solver.grid.coords3(i)))).collect::<Result<Vec<_>, _>>()?;
         // whether sides of the domain take the friction of the law of the wall
         let law = cpu.levels.iter().any(|l| l.solver.sliding_sides().next().is_some());
+        // whether the strain counts by what it has more than its mean
+        let steady = !cpu.levels[0].solver.steady.strain.is_empty();
         if law {
-            enough_buffers(&ctx.limits, WITH_LAW, "sides of the domain that are walls, on more than one grid level,")?;
+            enough_buffers(&ctx.limits, WITH_LAW + u32::from(steady), "sides of the domain that are walls, on more than one grid level,")?;
         }
         let module = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refine.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(coupling_source(&cpu.levels[0].solver, soa, law).into()),
+            source: wgpu::ShaderSource::Wgsl(coupling_source(&cpu.levels[0].solver, soa, law, steady).into()),
         });
         let mut links = vec![];
         for l in 1..cpu.levels.len() {
@@ -233,7 +235,8 @@ impl GpuRefined {
         let plist_buf = storage(device, "sampled parent cells", bytemuck::cast_slice(&plist), none);
         // (SAID of refine.wgsl)
         let said = if law { 19 } else { 16 };
-        let mac = [0, 1].map(|_| storage(device, "parent macro", &vec![0u8; (plist.len() + 1) * said * w], none));
+        let steady = !cs.steady.strain.is_empty();
+        let mac = [0, 1].map(|_| storage(device, "parent macro", &vec![0u8; ((plist.len() + 1) * said + if steady { plist.len() } else { 0 }) * w], none));
         let ghosts_buf = storage(device, "ghosts", bytemuck::cast_slice(&gdata), none);
         let cmom = storage(device, "child moments", &vec![0u8; cs.grid.n() * 4 * w], none);
         let cover_buf = storage(device, "covered", bytemuck::cast_slice(&cover), none);
@@ -247,6 +250,13 @@ impl GpuRefined {
             of_p.extend([entry(19, &pg.bnd_buf), entry(20, &pg.uv_buf)]);
             of_both.extend([entry(21, &cg.bnd_buf), entry(22, &cg.uv_buf)]);
         }
+        // and the means of the strain
+        let mut of_c = acts_c.clone();
+        if steady {
+            of_p.push(entry(23, &pg.eddies));
+            of_c.push(entry(24, &cg.eddies));
+            of_both.push(entry(24, &cg.eddies));
+        }
         let bg = |label: &str, p: &wgpu::ComputePipeline, e: &[wgpu::BindGroupEntry], acts: &[wgpu::BindGroupEntry]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &p.get_bind_group_layout(0), entries: &[e, acts].concat() })
         };
@@ -254,7 +264,7 @@ impl GpuRefined {
             [0usize, 1].map(|t| bg("sample", &sample, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(5, &plist_buf), entry(6, &mac[t]), entry(16, &motions), entry(17, &pg.clock)], &of_p))
         });
         let bg_ghost = [0usize, 1].map(|cc| {
-            [0usize, 1, 2].map(|t| bg("ghost", &ghost, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(6, &mac[0]), entry(7, &mac[1]), entry(8, &ghosts_buf), entry(11, &t_buf[t]), entry(16, &motions)], &acts_c))
+            [0usize, 1, 2].map(|t| bg("ghost", &ghost, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(6, &mac[0]), entry(7, &mac[1]), entry(8, &ghosts_buf), entry(11, &t_buf[t]), entry(16, &motions)], &of_c))
         });
         let bg_moments = [0usize, 1].map(|cc| bg("moments", &moments, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(4, &cg.flags_buf), entry(9, &cmom)], &acts_c));
         let bg_restrict = [0usize, 1].map(|pc| {

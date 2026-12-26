@@ -279,6 +279,27 @@ pub fn takes_les(tau: f64) -> bool {
     tau < 0.51
 }
 
+/// Whether the turbulence model of such a run counts the strain by what it has over its mean in time, and not all of it
+/// ([`crate::solver::eddies`]). So it does where a plume rises over a fire or in still air. The hot gas slides past the air at its edge,
+/// and there are no eddies in that at first. Smagorinsky's model takes it for eddies all the same and makes the edge tough: over a gas
+/// burner the plume went up as a smooth column, drew in too little air, and was half as warm again as it should be
+/// (`lbm-fire-mccaffrey-plume`).
+pub fn eddies_over_the_mean(o: &TunnelOpts) -> bool {
+    o.carries.plume(o.faces.as_ref())
+}
+
+/// What the turbulence model of such a run is called.
+pub fn les_name(o: &TunnelOpts) -> &'static str {
+    if eddies_over_the_mean(o) {
+        "Smagorinsky LES (shear-improved)"
+    } else {
+        "Smagorinsky LES"
+    }
+}
+
+/// How fast the flow must swing for that to be an eddy, over U/L with the fastest speed in the run and the size of the part.
+const EDDIES_SWING: f64 = 0.25;
+
 /// Whether the walls of such a run at the Reynolds number `re` take the friction of the law of the wall, with the wall
 /// treatment `t` of its physics. (Where its cells are small enough to see the layer beside a wall, that wall holds the fluid
 /// all the same.)
@@ -770,10 +791,12 @@ pub(crate) fn most_across(across: usize, fits: impl Fn(usize) -> bool) -> usize 
 }
 
 /// The memory a run on `cells` cells takes, bytes ([`bytes_per_cell`], and what each cell keeps of
-/// the zones in the flow and of what the fluid carries).
+/// the zones in the flow, of its eddies and of what the fluid carries).
 pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
     let zones = if crate::zones::any(o) { 4 } else { 0 };
-    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + crate::carried::bytes_per_cell(o)) as u64)
+    // (the mean of the strain, six numbers)
+    let eddies = if eddies_over_the_mean(o) { 24 } else { 0 };
+    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + eddies + crate::carried::bytes_per_cell(o)) as u64)
 }
 
 /// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
@@ -916,6 +939,8 @@ pub struct TunnelCase {
     pub dt: f64,
     pub tau: f64,
     pub les: bool,
+    /// What the turbulence model is called ([`les_name`]).
+    pub les_name: &'static str,
     /// The walls take the friction of the law of the wall.
     pub wall_law: bool,
     /// Lattice inlet speed.
@@ -1196,6 +1221,10 @@ impl TunnelCase {
             }
             Refined::with_moving_walls(setup, &regions, || faces.velocity_fn(&grid, to_lattice), &walls)?
         };
+        if eddies_over_the_mean(o) && re_cap.is_none() {
+            let fastest = to_lattice * o.speed.hypot(o.carries.peak);
+            solver.set_shear_improved(EDDIES_SWING * std::f64::consts::TAU / 3f64.sqrt() * fastest / coarse as f64);
+        }
         let mut warnings = thin.map_or(Ok(vec![]), |t| t.lost(solver.finest(), o.cells))?;
         warnings.extend(slow);
         // (the full case says it, not the simplified run before it)
@@ -1267,6 +1296,7 @@ impl TunnelCase {
             dt,
             tau,
             les,
+            les_name: les_name(o),
             wall_law,
             u_lat: u,
             total_steps: (o.flow_throughs * dims[0] as f64 / u) as usize,
@@ -1823,10 +1853,11 @@ impl TunnelCase {
             self.cells() as f64 / 1e6,
             self.dx,
             self.tau,
-            match (self.les, self.wall_law) {
-                (true, true) => "  → under-resolved, Smagorinsky LES with the law of the wall switched on (results are indicative only)",
-                (true, false) => "  → under-resolved, Smagorinsky LES switched on (results are indicative only)",
-                _ => "",
+            if self.les {
+                let law = if self.wall_law { " with the law of the wall" } else { "" };
+                format!("  → under-resolved, {}{law} switched on (results are indicative only)", self.les_name)
+            } else {
+                String::new()
             },
         ) + &self.refinement_note()
     }
@@ -2345,6 +2376,38 @@ mod tests {
         }
         let c = case(0.05, WallFunctions);
         assert!(!c.les && !c.wall_law && !c.summary().contains("law"), "{}", c.summary());
+    }
+
+    /// Where a plume rises in still air, the turbulence model counts the strain by what it has over its mean in time, and the mean
+    /// follows as fast as the plume goes, not as fast as the speed that is there for reference only. In a wind, or where nothing rises,
+    /// the model counts all of the strain.
+    #[test]
+    fn a_plume_has_its_eddies_over_the_mean() {
+        use crate::carried::{Carries, Is, Thing};
+        let is = Is::Heat { reference: 293.15, ideal: true };
+        let heat = Thing { is, diffusivity: 2e-5, schmidt: 0.85, start: 0.0, lift: [0.0, 0.0, 0.03], level: 0.0, lighter: 1.0 / 293.15, range: [0.0, 100.0] };
+        let warm = Carries { things: vec![heat], peak: 5.0, ..Carries::default() };
+        let still = TunnelFaces { kinds: [[Face::Pressure; 2]; 3], free_stream: [0.0; 3], ..TunnelFaces::legacy(1.0) };
+        let case = |carries: &Carries, faces: &TunnelFaces, speed: f64| {
+            let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+            let o = TunnelOpts { cells: 8, speed, nu: 1.5e-5, faces: Some(faces.clone()), carries: carries.clone(), ..TunnelOpts::default() };
+            (TunnelCase::new(ball, &o, false).unwrap(), memory_of(1000, &o))
+        };
+        for speed in [0.1, 1.0] {
+            let (c, memory) = case(&warm, &still, speed);
+            let s = c.sim.levels_cached().finest();
+            assert!(c.les && c.summary().contains("Smagorinsky LES (shear-improved) switched on"), "{}", c.summary());
+            assert_eq!(s.steady_strain().len(), 6 * s.grid.n());
+            // (the plume goes a tenth of a cell in a step, and the ball is eight cells across)
+            let follows = 0.25 * std::f64::consts::TAU / 3f64.sqrt() * WIND_PEAK_LAT / 8.0;
+            assert!((s.steady.follows / follows - 1.0).abs() < 1e-9, "{speed} m/s: {} and not {follows}", s.steady.follows);
+            let cold = Carries { peak: 0.0, ..warm.clone() };
+            for (carries, faces) in [(&cold, &still), (&warm, &TunnelFaces::legacy(speed))] {
+                let (c, less) = case(carries, faces, speed);
+                assert!(c.les && c.summary().contains("Smagorinsky LES switched on"), "{}", c.summary());
+                assert_eq!((c.sim.levels_cached().finest().steady_strain().len(), memory - less), (0, 24_000));
+            }
+        }
     }
 
     /// What `with_cpu_fallback` did with an `attempt` that works on the devices in `works_on` and that fails on the GPU

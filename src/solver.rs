@@ -141,6 +141,7 @@ mod k64 {
 pub(crate) mod carried;
 pub use carried::{everywhere, Amount, Behind, Carried, Course, OfWall, Place, Source};
 use carried::Cargo;
+pub(crate) mod eddies;
 pub(crate) mod gusts;
 mod inlet;
 mod mirrors;
@@ -393,6 +394,8 @@ pub struct Solver {
     pub(crate) law: WallLaw,
     /// extra viscosity per cell (sponge layer); empty when there is no sponge
     pub(crate) nu_extra: Vec<f32>,
+    /// what the strain has that is no eddy's ([`Solver::set_shear_improved`])
+    pub(crate) steady: eddies::Steady,
     mirror: [[u8; QMAX]; 8],
     /// Velocity set (D3Q19 for TRT, D3Q27 for the cumulant collision).
     pub lat: &'static Lat,
@@ -777,6 +780,7 @@ impl Solver {
             gusts: vec![],
             zones: ZoneTable::default(),
             cargo: Cargo::default(),
+            steady: Default::default(),
         }
     }
 
@@ -868,12 +872,14 @@ impl Solver {
             bcs: &self.bcs,
             moment_ref: self.moment_ref_cells(),
             zones: &self.zones,
+            follows: self.steady.follows,
         };
+        let steady = &mut self.steady.strain;
         let (mut force, mut torque) = match (&self.src, &mut self.dst) {
-            (Pops::Single(s), Pops::Single(d)) => k32::step::<L>(&c, s, d),
+            (Pops::Single(s), Pops::Single(d)) => k32::step::<L>(&c, s, d, steady),
             (Pops::Double(s), Pops::Double(d)) => {
-                let c = k64::Ctx { grid: c.grid, faces: c.faces, flags: c.flags, bnd: c.bnd, qs: c.qs, mirror: c.mirror, relax: c.relax, uv: c.uv, moving: c.moving, tight: c.tight, nu_extra: c.nu_extra, ramp, bcs: c.bcs, moment_ref: c.moment_ref, zones: c.zones };
-                k64::step::<L>(&c, s, d)
+                let c = k64::Ctx { grid: c.grid, faces: c.faces, flags: c.flags, bnd: c.bnd, qs: c.qs, mirror: c.mirror, relax: c.relax, uv: c.uv, moving: c.moving, tight: c.tight, nu_extra: c.nu_extra, ramp, bcs: c.bcs, moment_ref: c.moment_ref, zones: c.zones, follows: c.follows };
+                k64::step::<L>(&c, s, d, steady)
             }
             _ => unreachable!("both population buffers share one precision"),
         };

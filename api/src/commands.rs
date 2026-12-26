@@ -2038,7 +2038,7 @@ fn derived(s: &Session) -> Value {
     let re = speed * l / o.nu;
     let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
-    use fluidcraft::tunnel::{takes_law, takes_les};
+    use fluidcraft::tunnel::{les_name, takes_law, takes_les};
     let wall_law = takes_law(o.wall_treatment, tau, re);
     // the lattice Boltzmann solver and the pressure-based solver with a constant density keep the density constant: the Mach
     // number says how far that holds (a case without an inlet, such as a drop, has no speed to
@@ -2087,9 +2087,9 @@ fn derived(s: &Session) -> Value {
         "les": takes_les(tau),
         "wall_law": wall_law,
         "les_note": match (takes_les(tau), wall_law) {
-            (true, true) => "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on, the walls take the friction of the law of the wall, and results are indicative only",
-            (true, false) => "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on and results are indicative only",
-            _ => "laminar and resolved",
+            (true, true) => format!("the grid under-resolves this Reynolds number: {} is switched on, the walls take the friction of the law of the wall, and results are indicative only", les_name(&o)),
+            (true, false) => format!("the grid under-resolves this Reynolds number: {} is switched on and results are indicative only", les_name(&o)),
+            _ => "laminar and resolved".into(),
         },
         "flow_through_time_s": dims[0] as f64 * dx / o.speed,
         "time_step_s": dx * u_lat / o.speed,

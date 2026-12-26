@@ -365,7 +365,7 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
         solver,
         if nb { "Turbulens" } else { "Turbulence" },
         if fluidcraft::tunnel::takes_les(tau) {
-            "Smagorinsky LES"
+            fluidcraft::tunnel::les_name(&o)
         } else if nb {
             "ingen (laminær, oppløst)"
         } else {

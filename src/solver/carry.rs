@@ -2,6 +2,7 @@
 // What a step does to the things the fluid carries (carried.rs), written once for a float type `R`. `solver.rs` includes
 // this file after kernel.rs, once in single and once in double precision.
 
+use super::eddies::Steady;
 use super::PRES;
 use crate::refine::GHOST;
 
@@ -89,8 +90,9 @@ fn left(v: R, trace: R) -> R {
 ///
 /// The turbulence model gives a cell the relaxation time τ from its stress Π before the collision,
 /// (2τ − τ₀)² = τ₀² + K |Π| with K = 18 √2 C_s² / ρ. The collision leaves (1 − 1/τ) Π of that, so what is left has
-/// K |Π'| = 4 (1 − τ)(τ − τ₀), and that gives τ.
-pub(super) fn stirred<L: Lattice>(c: &Ctx, f: &[R], after: &[R], out: &mut [R], states: &mut [R]) {
+/// K |Π'| = 4 (1 − τ)(τ − τ₀), and that gives τ. Where the strain counts by what it has more than its mean, `steady`, that is τ₀ − 3 C_s² |⟨S⟩|
+/// in the place of τ₀ (eddies.rs).
+pub(super) fn stirred<L: Lattice>(c: &Ctx, steady: &Steady, f: &[R], after: &[R], out: &mut [R], states: &mut [R]) {
     let cell = |idx: usize, out: &mut [R], state: &mut [R]| {
         out.fill(0.0);
         state.fill(0.0);
@@ -118,9 +120,10 @@ pub(super) fn stirred<L: Lattice>(c: &Ctx, f: &[R], after: &[R], out: &mut [R], 
         if tau0 < 1.0 {
             let k = (18.0 * std::f64::consts::SQRT_2 * c.relax.cs2) as R / rho;
             // (with 1 − τ₀, since τ₀ is so near a half that τ − τ₀ would lose what it has)
-            let room = 1.0 - tau0;
+            let still = (c.relax.cs2 * steady.size(idx)) as R;
+            let room = 1.0 - tau0 + 3.0 * still;
             let root = (room * room - k * left).max(0.0).sqrt();
-            out[0] = k * left / (6.0 * (room + root));
+            out[0] = (k * left / (6.0 * (room + root)) - still).max(0.0);
         }
     };
     let cells = out.par_chunks_mut(2).with_min_len(4096);
@@ -170,6 +173,7 @@ fn kernel<'a>(c: &'a Ctx, src: &'a [R]) -> Kernel<'a> {
         nu_extra: c.nu_extra,
         ramp: c.ramp as R,
         zones: c.zones,
+        follows: 0.0,
     }
 }
 

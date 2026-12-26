@@ -979,6 +979,16 @@ const WAVES: usize = 16;
 const LONG: [f64; 2] = [4.0, 20.0];
 
 impl Carries {
+    /// Whether anything rises, or sinks, in air that is still but for that.
+    fn rises_in_still_air(&self, faces: &TunnelFaces) -> bool {
+        self.peak > 0.0 && faces.still() && self.things.iter().any(|t| t.lift != [0.0; 3])
+    }
+
+    /// Whether a plume goes up in this run: over a fire, or in still air.
+    pub(crate) fn plume(&self, faces: Option<&TunnelFaces>) -> bool {
+        !self.fires.is_empty() || faces.is_some_and(|f| self.rises_in_still_air(f))
+    }
+
     /// How the air goes at the start of a run where a plume rises in still air: about how fast, m/s, and how fast at a place (m). `None`:
     /// there is a wind, or nothing rises.
     ///
@@ -986,7 +996,7 @@ impl Carries {
     /// rounding of the numbers has grown, which takes seconds and as many as the computer likes. A real plume swings and breaks up
     /// at once. So the air has a few waves in it that draw nowhere together, the same ones in every run.
     pub(crate) fn stirred(&self, faces: &TunnelFaces, cell: f64) -> Option<(f64, impl Fn(V3) -> V3 + Sync)> {
-        if self.peak <= 0.0 || !faces.still() || self.things.iter().all(|t| t.lift == [0.0; 3]) {
+        if !self.rises_in_still_air(faces) {
             return None;
         }
         let speed = STIRS * self.peak;
@@ -1118,6 +1128,8 @@ mod tests {
         assert!(warm.stirred(&TunnelFaces::legacy(SPEED), 0.1).is_none());
         let level = Carries { things: vec![Thing { lift: [0.0; 3], ..warm.things[0].clone() }], ..warm.clone() };
         assert!(level.stirred(&still, 0.1).is_none());
+        let windy = TunnelFaces::legacy(SPEED);
+        assert_eq!([warm.plume(Some(&still)), warm.plume(Some(&windy)), warm.plume(None), level.plume(Some(&still))], [true, false, false, false]);
     }
 
     /// Each way to say how much comes out of a surface, or goes into it.

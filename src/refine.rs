@@ -167,6 +167,8 @@ struct Macro {
     u: [f64; 3],
     /// xx, yy, zz, xy, xz, yz
     s: [f64; 6],
+    /// How much strain is no eddy's there (solver/eddies.rs).
+    steady: f64,
 }
 
 impl Macro {
@@ -179,6 +181,7 @@ impl Macro {
             weights += k.weight;
             // from 1: at rest it is 1 exactly
             m.rho += k.value * (cell.rho - 1.0) + dot(k.slope, cell.drho);
+            m.steady += k.value * cell.steady;
             for a in 0..3 {
                 m.u[a] += k.value * cell.u[a] + dot(k.slope, cell.du[a]);
                 (0..3).for_each(|b| du[a][b] += k.weight * cell.du[a][b]);
@@ -187,7 +190,7 @@ impl Macro {
         if all == 0.0 {
             return Macro { rho: 1.0, ..Default::default() };
         }
-        Macro { rho: 1.0 + m.rho / all, u: m.u.map(|v| v / all), s: strain(&du).map(|v| v / weights) }
+        Macro { rho: 1.0 + m.rho / all, u: m.u.map(|v| v / all), s: strain(&du).map(|v| v / weights), steady: m.steady / all }
     }
 
     fn lerp(a: &Macro, b: &Macro, t: f64) -> Macro {
@@ -196,12 +199,14 @@ impl Macro {
             rho: l(a.rho, b.rho),
             u: std::array::from_fn(|k| l(a.u[k], b.u[k])),
             s: std::array::from_fn(|k| l(a.s[k], b.s[k])),
+            steady: l(a.steady, b.steady),
         }
     }
 
     /// The same in the lattice units of a level whose time step and cells are `scale` times as large.
     fn rescaled(mut self, scale: f64) -> Macro {
         self.s = self.s.map(|v| scale * v);
+        self.steady *= scale;
         self
     }
 }
@@ -296,6 +301,8 @@ struct Local {
     /// Along each direction c of the nine pairs, how uu changes there: 4.5 (cc − I/3):(c·∇)uu − 3 c·(∇·uu). Of the cells
     /// of a collision that holds it ([`Held`]).
     flux: [f64; 9],
+    /// How much strain is no eddy's ([`Macro::steady`]).
+    steady: f64,
 }
 
 impl Local {
@@ -600,6 +607,8 @@ struct Field {
     lo: [usize; 3],
     n: [usize; 3],
     flow: Vec<(f64, [f64; 3])>,
+    /// How much strain is no eddy's in each of them. Empty: none.
+    steady: Vec<f64>,
     flags: Vec<u8>,
     /// The sides of these cells that are a mirror.
     mirror: [[bool; 2]; 3],
@@ -647,7 +656,13 @@ impl Field {
         let mirror = std::array::from_fn(|a| [lo[a] == 0 && faces[a][0] == Face::Symmetry, hi[a] == d[a] && faces[a][1] == Face::Symmetry]);
         let ramp = f64::from(s.ramp());
         let moving = s.walls.sides.map(|a| a.map(|m| m.map(|m| m.scaled(ramp))));
-        let mut f = Field { lo, n, flow, flags, mirror, grid: g, moving, slides: HashMap::new() };
+        let steady = if s.steady.strain.is_empty() {
+            vec![]
+        } else {
+            let cell = |k: usize| g.idx(lo[0] + k % n[0], lo[1] + (k / n[0]) % n[1], lo[2] + k / (n[0] * n[1]));
+            (0..n[0] * n[1] * n[2]).into_par_iter().map(|k| s.steady.size(cell(k))).collect()
+        };
+        let mut f = Field { lo, n, flow, steady, flags, mirror, grid: g, moving, slides: HashMap::new() };
         for (cell, slide) in s.sliding_sides() {
             let c = g.coords3(cell);
             if (0..3).all(|a| (lo[a]..hi[a]).contains(&c[a])) {
@@ -751,7 +766,7 @@ impl Field {
         let k = self.at(c);
         (!is_solid(self.flags[k])).then(|| {
             let ((rho, u), (drho, du)) = (self.flow[k], self.grad_at(c));
-            let l = Local { rho, u, drho, du, flux: [0.0; 9] };
+            let l = Local { rho, u, drho, du, flux: [0.0; 9], steady: self.steady.get(k).copied().unwrap_or(0.0) };
             if holds { l.holding() } else { l }
         })
     }
@@ -788,7 +803,9 @@ impl Field {
             }
         }
         let mid = |k: usize| (11.0 * inner[k] - outer[k]) / 64.0;
-        Macro { rho: mid(0), u: [mid(1), mid(2), mid(3)], s: strain(&du) }
+        // (the mean of the eight)
+        let steady = if self.steady.is_empty() { 0.0 } else { (0..8).map(|k| self.steady[at + (k & 1) * step[0] + ((k >> 1) & 1) * step[1] + (k >> 2) * step[2]]).sum::<f64>() / 8.0 };
+        Macro { rho: mid(0), u: [mid(1), mid(2), mid(3)], s: strain(&du), steady }
     }
 }
 
@@ -810,9 +827,10 @@ fn squared(s: &[f64; 6]) -> f64 {
     s[0] * s[0] + s[1] * s[1] + s[2] * s[2] + 2.0 * (s[3] * s[3] + s[4] * s[4] + s[5] * s[5])
 }
 
-/// The relaxation time τ = 3ν + ½ where the strain rate is `s`, with the eddy viscosity where there is a turbulence model.
-fn relaxation(r: &Relax, s: &[f64; 6]) -> f64 {
-    r.tau0 + if r.les { 3.0 * r.cs2 * (2.0 * squared(s)).sqrt() } else { 0.0 }
+/// The relaxation time τ = 3ν + ½ where the strain rate is `s`, `steady` of which is no eddy's, with the eddy viscosity where there is a
+/// turbulence model.
+fn relaxation(r: &Relax, s: &[f64; 6], steady: f64) -> f64 {
+    r.tau0 + if r.les { 3.0 * r.cs2 * ((2.0 * squared(s)).sqrt() - steady).max(0.0) } else { 0.0 }
 }
 
 /// What the cells of a level hold of the flow beside its density, velocity and strain rate ([`Held`]). With the cumulant
@@ -840,7 +858,7 @@ pub(crate) fn shares(tau: f64, r: &Relax) -> [f64; 2] {
 /// `held` is what the cell holds beside that, for a level that does ([`holding`]). The cumulant collision leaves its own
 /// populations with that stress.
 fn rebuild(lat: &Lat, r: Relax, law: Option<&Law>, m: &Macro, held: Option<&Held>, out: &mut [f64]) {
-    let tau = relaxation(&r, &m.s);
+    let tau = relaxation(&r, &m.s, m.steady);
     let rho_eq = if r.inc { 1.0 } else { m.rho };
     // Π* = (1 − 1/τ)(−2 ρ c_s² τ S) = −(2/3) ρ (τ − 1) S
     let k = -(2.0 / 3.0) * rho_eq * (tau - 1.0);
@@ -1136,7 +1154,7 @@ impl Refined {
                 .filter(|&i| s.flags[i] == FLUID && !covered[i])
                 .map(|i| {
                     let s = strain(&field.grad_at(g.coords3(i)).1);
-                    2.0 / 3.0 * (relaxation(&r, &s) - 0.5) * squared(&s) * unit
+                    2.0 / 3.0 * (relaxation(&r, &s, field.steady.get(i).copied().unwrap_or(0.0)) - 0.5) * squared(&s) * unit
                 })
                 .collect();
             out.dx.extend(std::iter::repeat_n(dx, eps.len()));
@@ -1202,7 +1220,12 @@ impl Refined {
     /// `after` it, where the step puts those of its cells.
     fn write_ghosts(&mut self, l: usize, t: f64, after: bool) {
         let Level { solver: s, ghosts, old, new, held: [held, held_new], .. } = &mut self.levels[l];
-        let Solver { src, dst, lat, relax, zones, .. } = s;
+        let Solver { src, dst, lat, relax, zones, steady, .. } = s;
+        if !steady.strain.is_empty() {
+            for (ghost, (a, b)) in ghosts.iter().zip(old.iter().zip(new.iter())) {
+                steady.strain[ghost.cell] = crate::solver::eddies::sized(a.steady + (b.steady - a.steady) * t);
+            }
+        }
         let to = if after { dst } else { src };
         to.set_cells(lat.q, ghosts.len(), |k| ghosts[k].cell, 256, |_| (), |_, k, out| {
             let held = held.get(k).map(|h| Held::lerp(h, &held_new[k], t));
@@ -1333,7 +1356,8 @@ mod tests {
         let (flow, flags) = (0..g.n()).map(|k| g.coords3(k)).map(|c| if wall(c) { ((1.0, [0.0; 3]), WALL) } else { (flow(c), FLUID) }).unzip();
         let mut mirror = [[false; 2]; 3];
         mirror[b][0] = side == Some(Face::Symmetry);
-        Field { lo: [0; 3], n: g.dims(), flow, flags, mirror, grid: *g, moving: Default::default(), slides: HashMap::new() }
+        let steady = (0..g.n()).map(|k| 1e-3 * (k % 7) as f64).collect();
+        Field { lo: [0; 3], n: g.dims(), flow, steady, flags, mirror, grid: *g, moving: Default::default(), slides: HashMap::new() }
     }
 
     /// A box in a level of 12 cells each way that has the domain's `side` at its start along the axis `b`: the level's grid,
@@ -1536,7 +1560,7 @@ mod tests {
             (1.0 + v[0], [v[1], v[2], v[3]])
         });
         let (long, short) = (field.among([2; 3], [0.5; 3], None).0, field.middle([2; 3]));
-        let flat = |m: &Macro| [m.rho, m.u[0], m.u[1], m.u[2], m.s[0], m.s[1], m.s[2], m.s[3], m.s[4], m.s[5]];
+        let flat = |m: &Macro| [m.rho, m.u[0], m.u[1], m.u[2], m.s[0], m.s[1], m.s[2], m.s[3], m.s[4], m.s[5], m.steady];
         flat(&long).iter().zip(flat(&short)).for_each(|(a, b)| assert!((a - b).abs() < 1e-14, "{long:?} against {short:?}"));
     }
 }

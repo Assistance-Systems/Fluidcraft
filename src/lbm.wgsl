@@ -22,7 +22,8 @@ struct Params {
                     // bit 4: no wall may make or lose fluid
     n_pres: u32, ramp_steps: u32, p1: u32, p2: u32,
     wp: real, wm: real, tau0: real, cs2: real,
-    unused: real,
+    // how much of its way the mean of the strain goes in a step; 0: Smagorinsky's model, which has none
+    follows: real,
     // the point moments are taken about, in cells
     mx: real, my: real, mz: real,
 }
@@ -34,7 +35,10 @@ struct Params {
 @group(0) @binding(4) var<storage, read> bnd: array<u32>;
 @group(0) @binding(5) var<storage, read> qs: array<f32>;
 @group(0) @binding(6) var<storage, read> uv: array<f32>;
-@group(0) @binding(7) var<storage, read> nu_extra: array<f32>;
+// what the eddies of a cell have beside the flow: the extra viscosity of the damping layer, and after that of all cells the six
+// parts of the mean of their strain, one part of all cells after the other. Either is left out where a run has none, but the
+// first not where there is the second
+@group(0) @binding(7) var<storage, read_write> eddies: array<f32>;
 @group(0) @binding(8) var<storage, read_write> facc: array<f32>;
 @group(0) @binding(9) var<storage, read> pres: array<u32>;
 // time step counter, advanced by `tick` during the start-up ramp only
@@ -47,6 +51,33 @@ struct Params {
 
 var<workgroup> rsum: array<vec4<f32>, 256>;
 var<workgroup> rcnt: array<f32, 256>;
+
+// |S| = √(2 S:S) of the mean of the strain in a cell: `Steady::size` in src/solver/eddies.rs
+fn steady_strain(idx: u32) -> real {
+    if (P.follows == 0.0) { return 0.0; }
+    let at = P.n + idx;
+    let d = vec3<real>(real(eddies[at]), real(eddies[at + P.n]), real(eddies[at + 2u * P.n]));
+    let o = vec3<real>(real(eddies[at + 3u * P.n]), real(eddies[at + 4u * P.n]), real(eddies[at + 5u * P.n]));
+    return sqrt(2.0 * dot(d, d) + 4.0 * dot(o, o));
+}
+
+// τ with what the eddies add, in a cell of the density `rho` that a stress of the size `large` comes into, the parts (xx, yy, zz)
+// in `d` and (xy, xz, yz) in `o`, where the fluid itself has `tau0`. The mean of the strain goes on: src/solver/eddies.rs
+fn relaxes(idx: u32, tau0: real, rho: real, large: real, d: vec3<real>, o: vec3<real>) -> real {
+    let more = 18.0 * 1.4142135623730951 * P.cs2 * large / rho;
+    if (P.follows == 0.0) { return 0.5 * (tau0 + sqrt(tau0 * tau0 + more)); }
+    let b = tau0 - 3.0 * P.cs2 * steady_strain(idx);
+    let tau = max(tau0, 0.5 * (b + sqrt(b * b + more)));
+    let strain = 1.5 / (rho * tau);
+    for (var a = 0u; a < 3u; a++) {
+        let at = P.n * (1u + a) + idx;
+        let mean = vec2<real>(real(eddies[at]), real(eddies[at + 3u * P.n]));
+        let on = P.follows * (strain * vec2<real>(d[a], o[a]) - mean);
+        eddies[at] += f32(on.x);
+        eddies[at + 3u * P.n] += f32(on.y);
+    }
+    return tau;
+}
 
 // Change of density and velocity over the last step: binding 1 (src) holds the newest
 // populations, binding 2 (dst) the step before. Collision conserves ρ and j, so the moments of
@@ -209,7 +240,7 @@ fn collide(g: ptr<function, array<real, Q>>, idx: u32) {
     }
     let eq0 = WT[0] * drho - WT[0] * re * 1.5 * usq;
     var tau0 = P.tau0;
-    if ((P.misc & 4u) != 0u) { tau0 = tau0 + 3.0 * real(nu_extra[idx]); }
+    if ((P.misc & 4u) != 0u) { tau0 = tau0 + 3.0 * real(eddies[idx]); }
 
     if ((P.misc & 1u) != 0u) {
         // Smagorinsky LES with regularised collision
@@ -224,10 +255,10 @@ fn collide(g: ptr<function, array<real, Q>>, idx: u32) {
         let pxz = nn[5] - nn[6];
         let pyz = nn[7] - nn[8];
         let pn = sqrt(pxx * pxx + pyy * pyy + pzz * pzz + 2.0 * (pxy * pxy + pxz * pxz + pyz * pyz));
-        let tau = 0.5 * (tau0 + sqrt(tau0 * tau0 + 18.0 * 1.4142135623730951 * P.cs2 * pn / rho));
+        let t3 = (pxx + pyy + pzz) / 3.0;
+        let tau = relaxes(idx, tau0, rho, pn, vec3<real>(pxx - t3, pyy - t3, pzz - t3), vec3<real>(pxy, pxz, pyz));
         // deviatoric stress only: the bulk part relaxes in one step (damps pressure waves)
         let k = 1.0 - 1.0 / tau;
-        let t3 = (pxx + pyy + pzz) / 3.0;
         var qp = array<real, 9>(pxx - t3, pyy - t3, pzz - t3,
                                pxx + pyy + 2.0 * pxy - 2.0 * t3, pxx + pyy - 2.0 * pxy - 2.0 * t3,
                                pxx + pzz + 2.0 * pxz - 2.0 * t3, pxx + pzz - 2.0 * pxz - 2.0 * t3,
@@ -486,14 +517,13 @@ fn collide_cumulant(g: ptr<function, array<real, Q>>, idx: u32) {
     let dtr = k[2] + k[6] + k[18];
 
     var tau0 = P.tau0;
-    if ((P.misc & 4u) != 0u) { tau0 = tau0 + 3.0 * real(nu_extra[idx]); }
+    if ((P.misc & 4u) != 0u) { tau0 = tau0 + 3.0 * real(eddies[idx]); }
     var w1 = 1.0 / tau0;
     if ((P.misc & 1u) != 0u) {
         let t = (dxx + dyy + dzz) / 3.0;
         let pn = sqrt((dxx - t) * (dxx - t) + (dyy - t) * (dyy - t) + (dzz - t) * (dzz - t)
             + 2.0 * (k110 * k110 + k101 * k101 + k011 * k011));
-        let tau = 0.5 * (tau0 + sqrt(tau0 * tau0 + 18.0 * 1.4142135623730951 * P.cs2 * pn / rho));
-        w1 = 1.0 / tau;
+        w1 = 1.0 / relaxes(idx, tau0, rho, pn, vec3<real>(dxx - t, dyy - t, dzz - t), vec3<real>(k110, k101, k011));
     }
     let mxxmyy = (1.0 - w1) * (dxx - dyy);
     let mxxmzz = (1.0 - w1) * (dxx - dzz);

@@ -403,6 +403,7 @@ mod tests {
         let on = |height: Option<f64>| Fire::new("Pool", FireShape::Burner { boundary: TOP.into(), flame_height: height }, HrrCurve::Constant { hrr: 4e6 });
         let o = burning(on(None)).tunnel_opts();
         assert_eq!(o.carries.wrong, None);
+        assert!(crate::tunnel::eddies_over_the_mean(&o), "a plume rises over it, in the wind too");
         let b = &o.carries.fires[0];
         // (the stack's top is round, 2 m across and 5 m over the middle of the part)
         let (area, high) = (std::f64::consts::PI, 0.235 * 4000f64.powf(0.4) - 1.02 * 2.0);

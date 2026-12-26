@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use wgpu::util::DeviceExt;
 
 mod carried;
+mod eddies;
 mod gusts;
 mod wall_law;
 mod zones;
@@ -256,6 +257,8 @@ pub struct GpuSolver {
     gusts: Vec<GustGpu>,
     /// the walls that take the friction of the law of the wall
     law: Option<LawGpu>,
+    /// the damping layer's extra viscosity in each cell and the mean of its strain (`eddies` in `lbm.wgsl`)
+    pub(crate) eddies: wgpu::Buffer,
     /// what the fluid carries; `None` when it carries nothing
     pub(crate) carried: Option<CarriedGpu>,
     /// the mouths in walls that draw fluid in, and what the fluid that comes out of mouths brings of its own; the point moments
@@ -299,9 +302,9 @@ pub(crate) fn shader_source(cpu: &Solver, soa: bool) -> String {
 }
 
 /// The kernels that couple two levels of the same velocity set as `cpu`, `cpu` being one of them; `law`: sides of the domain
-/// take the friction of the law of the wall on a level of the run.
-pub(crate) fn coupling_source(cpu: &Solver, soa: bool, law: bool) -> String {
-    lattice_header(cpu, soa) + zones::refine_source(!cpu.zones.of.is_empty()) + wall_law::refine_source(law) + include_str!("cumulant.wgsl") + include_str!("refine.wgsl")
+/// take the friction of the law of the wall on a level of the run; `steady`: the strain counts by what it has more than its mean.
+pub(crate) fn coupling_source(cpu: &Solver, soa: bool, law: bool, steady: bool) -> String {
+    lattice_header(cpu, soa) + eddies::refine_source(steady) + zones::refine_source(!cpu.zones.of.is_empty()) + wall_law::refine_source(law) + include_str!("cumulant.wgsl") + include_str!("refine.wgsl")
 }
 
 /// The kernel of the forces per named surface (`surface.wgsl`) for a run in single or double precision; `changes`: walls have
@@ -443,7 +446,7 @@ impl GpuSolver {
         };
         // the last three reals: the point moments are taken about, in cells
         let mr = cpu.moment_ref_cells();
-        let params = uniform_bytes(&head, &[r.wp, r.wm, r.tau0, r.cs2, 0.0, mr[0], mr[1], mr[2]], double);
+        let params = uniform_bytes(&head, &[r.wp, r.wm, r.tau0, r.cs2, cpu.steady.follows, mr[0], mr[1], mr[2]], double);
 
         let none = wgpu::BufferUsages::empty();
         let init = uploaded(&cpu.src, n, q, soa);
@@ -464,7 +467,14 @@ impl GpuSolver {
         let bnd_buf = storage(&device, "bnd", bytemuck::cast_slice(&cpu.bnd), none);
         let qs_buf = storage(&device, "qs", bytemuck::cast_slice(&qs), none);
         let uv_buf = storage(&device, "uv", bytemuck::cast_slice(&uv), none);
-        let nu_buf = storage(&device, "nu_extra", bytemuck::cast_slice(&cpu.nu_extra), none);
+        // the damping layer's extra viscosity, and after it the mean of the strain, one part of all cells after the other
+        let mut of_eddies = cpu.nu_extra.clone();
+        if !cpu.steady.strain.is_empty() {
+            of_eddies.resize(n, 0.0);
+            of_eddies.extend((0..6).flat_map(|part| cpu.steady.strain.iter().map(move |mean| mean[part])));
+        }
+        let eddies = storage(&device, "eddies", bytemuck::cast_slice(&of_eddies), none);
+        drop(of_eddies);
         let facc = storage(&device, "facc", &vec![0u8; n_groups as usize * FACC * 4], none);
         let pres_buf = storage(&device, "pres", bytemuck::cast_slice(&pres_list), none);
         let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -483,7 +493,7 @@ impl GpuSolver {
             flags: flags_buf.clone(),
             bnd: bnd_buf.clone(),
             uv: uv_buf.clone(),
-            nu_extra: nu_buf.clone(),
+            eddies: eddies.clone(),
             pres: pres_buf.clone(),
             clock: clock.clone(),
             groups: (gx, gy),
@@ -502,7 +512,7 @@ impl GpuSolver {
                 entry(4, &bnd_buf),
                 entry(5, &qs_buf),
                 entry(6, &uv_buf),
-                entry(7, &nu_buf),
+                entry(7, &eddies),
                 entry(8, &facc),
                 entry(10, &clock),
             ];
@@ -629,6 +639,7 @@ impl GpuSolver {
             zones,
             gusts,
             law,
+            eddies,
             carried,
             drawn,
             own: cpu.mouths.clone(),
@@ -984,6 +995,11 @@ impl GpuSolver {
         if let Some(c) = self.carried.as_ref().filter(|c| c.things() > 0) {
             c.download(cpu, &self.read(&c.amounts[self.cur], (self.n * c.things() * self.width) as u64));
         }
+        if !cpu.steady.strain.is_empty() {
+            let raw = self.read(&self.eddies, self.eddies.size());
+            let means: &[f32] = &bytemuck::cast_slice(&raw)[self.n..];
+            cpu.steady.strain.iter_mut().enumerate().for_each(|(cell, mean)| *mean = std::array::from_fn(|part| means[part * self.n + cell]));
+        }
         if let Some(law) = &self.law {
             LawGpu::bring_back(bytemuck::cast_slice(&self.read(&law.now, law.now.size())), cpu);
         }
@@ -1179,7 +1195,9 @@ mod tests {
                         validates(&step, "zone_sums", &what);
                     }
                     for law in [false, true] {
-                        validates(&coupling_source(&s, true, law), "restrict_down", &format!("{what}, walls with the law {law}"));
+                        for steady in [false, true] {
+                            validates(&coupling_source(&s, true, law, steady), "restrict_down", &format!("{what}, walls with the law {law}, means of the strain {steady}"));
+                        }
                     }
                     if !zones {
                         wall_law::PASSES.iter().chain([&wall_law::GIVE]).for_each(|pass| validates(&wall_law::source(&s, true), pass, &what));

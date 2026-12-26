@@ -660,8 +660,9 @@ impl Solver {
                     bcs: &self.bcs,
                     moment_ref: [0.0; 3],
                     zones: &self.zones,
+                    follows: 0.0,
                 };
-                $k::stirred::<L>(&c, $src, $dst, $stirs, $states);
+                $k::stirred::<L>(&c, &self.steady, $src, $dst, $stirs, $states);
                 let x = $k::Carry { what: &rates, stirs: $stirs, states: $states, nu: self.nu, side_by_side: !cargo.one_by_one };
                 $k::carry::<L>(&c, &x, $src, $dst, $now, $next, $swung);
                 cargo.tolls.iter_mut().filter(|t| !t.links.is_empty()).for_each(|t| $k::collect::<L>(&c, &x, $src, $now, t));

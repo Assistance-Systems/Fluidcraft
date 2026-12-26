@@ -159,16 +159,17 @@ fn stir(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
         }
         fast = dot(u, u);
         var tau0 = P.tau0;
-        if ((P.misc & 4u) != 0u) { tau0 = tau0 + 3.0 * real(nu_extra[idx]); }
+        if ((P.misc & 4u) != 0u) { tau0 = tau0 + 3.0 * real(eddies[idx]); }
         if ((P.misc & 1u) != 0u && tau0 < 1.0) {
             let s = straight - re * u * u;
             let bent = s - vec3<real>((s.x + s.y + s.z) / 3.0);
             let o = askew - re * u.xxy * u.yzz;
             let left = sqrt(dot(bent, bent) + 2.0 * dot(o, o));
             let k = 18.0 * 1.4142135623730951 * P.cs2 / rho;
-            let room = 1.0 - tau0;
+            let still = P.cs2 * steady_strain(idx);
+            let room = 1.0 - tau0 + 3.0 * still;
             let most: real = max(room * room - k * left, 0.0);
-            eddy = k * left / (6.0 * (room + sqrt(most)));
+            eddy = max(k * left / (6.0 * (room + sqrt(most))) - still, 0.0);
         }
     }
     stirs[idx] = vec2<real>(eddy, fast);

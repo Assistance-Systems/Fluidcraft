@@ -96,6 +96,11 @@ fn write_state(case: &TunnelCase, w: &mut Writer) {
     if !case.zones().is_empty() {
         w.f64s("zone_loads", &case.zones().state(case.step));
     }
+    // the mean of the strain, which no eddy has
+    let steady = st.steady_strain();
+    if !steady.is_empty() {
+        w.f64s("steady_strain", &steady);
+    }
     // heat, gases and smoke
     if st.carries() {
         w.f64s("carried", &st.all_amounts());
@@ -130,12 +135,17 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
     let along = if r.has("wall_speeds") { Some(r.f64s("wall_speeds")?) } else { None };
     // (a state from before the fluid carried anything has none of it: it begins now)
     let carried = if r.has("carried") { Some(r.f64s("carried")?) } else { None };
+    let steady = if r.has("steady_strain") { Some(r.f64s("steady_strain")?) } else { None };
     let mut err = None;
     let put = |s: &mut crate::solver::Solver| {
         err = s.set_populations(&f, t).err();
         s.set_wall_speeds(along.as_deref());
         if let Some(v) = carried.filter(|_| s.carries()) {
             err = err.take().or(s.set_amounts(&v).err());
+        }
+        // (nor has it the mean of the strain, which then follows from now on)
+        if let Some(v) = steady.filter(|_| !s.steady.strain.is_empty()) {
+            err = err.take().or(s.set_steady_strain(&v).err());
         }
     };
     case.sim.replace_state(put).map_err(CheckpointError::Mismatch)?;

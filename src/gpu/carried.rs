@@ -19,7 +19,7 @@ pub(super) struct Of {
     pub flags: Buffer,
     pub bnd: Buffer,
     pub uv: Buffer,
-    pub nu_extra: Buffer,
+    pub eddies: Buffer,
     pub pres: Buffer,
     pub clock: Buffer,
     pub groups: (u32, u32),
@@ -196,7 +196,7 @@ impl CarriedGpu {
                 vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(34, &spots), entry(35, &parts), entry(36, &lets), entry(37, &on_for)]
             }));
         }
-        passes.push(Pass::new(device, &module, "stir", of.groups, |c| vec![entry(0, &of.params), entry(1, &of.f[c]), entry(3, &of.flags), entry(7, &of.nu_extra), entry(33, &stirs)]));
+        passes.push(Pass::new(device, &module, "stir", of.groups, |c| vec![entry(0, &of.params), entry(1, &of.f[c]), entry(3, &of.flags), entry(7, &of.eddies), entry(33, &stirs)]));
         if weighed {
             passes.push(Pass::new(device, &module, "weigh", of.groups, |c| vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(3, &of.flags), entry(33, &stirs)]));
         }

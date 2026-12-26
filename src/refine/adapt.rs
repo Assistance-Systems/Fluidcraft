@@ -387,6 +387,7 @@ impl Refined {
         };
         s.go_on_along_walls(old, was, parent, within);
         s.keep_carried(old, parent, was);
+        s.keep_steady(old, parent, was, within);
         s.time = old.time;
         s.force = old.force;
         s.torque = old.torque;
