@@ -4,7 +4,8 @@
 //! * batch settling in a closed column: the top of the suspension falls at the hindered
 //!   settling velocity u_t (1 − α₀)^n (Kynch 1952, *A theory of sedimentation*, Trans. Faraday
 //!   Soc. 48, 166–176; Richardson & Zaki 1954), the sand is conserved to round-off and its
-//!   fraction stays between 0 and the packing limit;
+//!   fraction stays between 0 and the packing limit; on finer cells the whole column, the bed
+//!   that rises from the floor with it, comes to his theory at first order;
 //! * a packed sand bed under clear water, at rest, stays at rest;
 //! * air bubbles from an aerator rise through a tank and leave through its degassing surface:
 //!   what came in is what left plus what the tank holds, step by step, and a checkpoint restarts
@@ -12,6 +13,7 @@
 //! * a steady run with an inlet that brings sand settles without leaving the bounds.
 
 use fluidcraft_case::checkpoint::{Reader, Writer};
+use fluidcraft_case::mixture::Slip;
 use fluidcraft_case::setup::Setup;
 use fluidcraft_case::solver::{step_coupled, Solver};
 use fluidcraft_fv::mixture::FRACTION;
@@ -125,6 +127,125 @@ fn batch_settling_follows_kynch_and_conserves_the_sand() {
     println!("{lines:#?}");
     assert!(lines.iter().any(|l| l.contains("Sand since the start")), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("holdup")));
+}
+
+/// What Kynch's theory says of the column above: the falling clear water, and the waves that rise from
+/// the floor. The sand falls with the volume flux F(α) = u_t α (1 − α) H(α), H the slip's hindrance.
+/// From the floor up each fraction between the suspension's and the bed's travels at −F'(α) of the
+/// lower convex envelope of F between the two: a jump where the envelope is a chord, a fan where it
+/// follows F (Kynch 1952; the entropy solution of a scalar conservation law, LeVeque 2002, ch. 16).
+struct Kynch {
+    /// the suspension's fraction, and how fast its top falls, m/s
+    start: f64,
+    falls: f64,
+    /// the envelope's pieces from the suspension to the bed: how fast each rises, m/s, and the
+    /// fraction under it
+    waves: Vec<[f64; 2]>,
+}
+
+impl Kynch {
+    fn new(slip: &Slip, start: f64) -> Kynch {
+        let ut = slip.terminal(G);
+        let flux = |a: f64| ut * a * (1.0 - a) * slip.hindrance(a);
+        let slope = |p: [f64; 2], q: [f64; 2]| (q[1] - p[1]) / (q[0] - p[0]);
+        let mut hull: Vec<[f64; 2]> = vec![];
+        for i in 0..=20_000 {
+            let a = start + (slip.packing - start) * i as f64 / 20_000.0;
+            let p = [a, flux(a)];
+            while hull.len() > 1 && slope(hull[hull.len() - 1], p) <= slope(hull[hull.len() - 2], hull[hull.len() - 1]) {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        Kynch { start, falls: flux(start) / start, waves: hull.windows(2).map(|w| [-slope(w[0], w[1]), w[1][0]]).collect() }
+    }
+
+    /// The fraction `y` above the floor of a column of height `h` after `t` seconds, until the falling
+    /// top meets the first wave.
+    fn fraction(&self, h: f64, t: f64, y: f64) -> f64 {
+        assert!(t * (self.falls + self.waves[0][0]) < h);
+        if y > h - self.falls * t {
+            return 0.0;
+        }
+        match self.waves.partition_point(|w| w[0] * t > y) {
+            0 => self.start,
+            passed => self.waves[passed - 1][1],
+        }
+    }
+}
+
+/// A column that starts with the fraction `start` of sand, the whole of it against Kynch's theory on
+/// finer and finer meshes, the time step with the cells: the share of the sand that is not where it
+/// should be, over nine moments before the falling top meets the first wave, halves with them. In the
+/// end the sand lies at the packing limit, as high as its volume says.
+fn a_settling_column_against_kynch(start: f64, meshes: &[usize]) {
+    let (h, w) = (0.1, 0.002);
+    let mixture = json!({"dispersed": {"type": "particles", "name": "Sand", "density": 2650.0}, "diameter": 5e-5, "initial": start});
+    let setup = tank("transient", mixture, false);
+    let phys = setup.physics.by_name("Water").unwrap();
+    let mut m = phys.mixture.clone().unwrap();
+    let first = m.slip(&setup, phys).unwrap();
+    m.refresh(Some(&first));
+    let slip = m.slip(&setup, phys).unwrap();
+    let kynch = Kynch::new(&slip, start);
+    let meet = h / (kynch.falls + kynch.waves[0][0]);
+    println!("{start} of sand: the top falls at {:.4} mm/s, {} waves from {:.4} mm/s and {:.3} meet it after {meet:.1} s", 1e3 * kynch.falls, kynch.waves.len(), 1e3 * kynch.waves[0][0], kynch.waves[0][1]);
+    let mut coarser: Option<[f64; 2]> = None;
+    for &ny in meshes {
+        let (dy, dt) = (h / ny as f64, 12.5 / ny as f64);
+        let mut s = FvSolver::new(&setup, "Tank", box_mesh(1, ny, w, h, PatchKind::Wall)).unwrap();
+        // the shares that are elsewhere: in the whole column, and round the falling top
+        let mut off = [0.0; 2];
+        let mut t = 0.0;
+        for moment in 1..=9 {
+            while t < 0.1 * moment as f64 * meet {
+                step_coupled(&mut s, &mut [], dt, 30, 0.0).unwrap();
+                t += dt;
+            }
+            for (a, x) in fraction(&s).iter().zip(s.flow.m.mesh.cell_centres()) {
+                // the theory's mean over the cell
+                let within = (0..20).map(|i| x[1] + dy * ((i as f64 + 0.5) / 20.0 - 0.5));
+                let want = within.map(|y| kynch.fraction(h, t, y)).sum::<f64>() / 20.0;
+                let share = (a - want).abs() * dy / (start * h) / 9.0;
+                off[0] += share;
+                if x[1] > 0.5 * (h - kynch.falls * t + kynch.waves[0][0] * t) {
+                    off[1] += share;
+                }
+            }
+        }
+        println!("{ny} cells: {:.2} % of the sand elsewhere, {:.2} % round the top", 100.0 * off[0], 100.0 * off[1]);
+        if let Some(coarser) = coarser {
+            let order = [(coarser[0] / off[0]).log2(), (coarser[1] / off[1]).log2()];
+            println!("   orders {:.2} and {:.2}", order[0], order[1]);
+            assert!(order[0] > 0.45 && order[1] > 0.8, "{ny} cells: orders {order:?}");
+        }
+        coarser = Some(off);
+        if ny <= 50 {
+            while t < 1000.0 {
+                step_coupled(&mut s, &mut [], dt, 30, 0.0).unwrap();
+                t += dt;
+            }
+            // from the floor up: full cells, one with the rest, clear water
+            let bed = start * h / slip.packing;
+            for (a, x) in fraction(&s).iter().zip(s.flow.m.mesh.cell_centres()) {
+                let full = ((bed - x[1]) / dy + 0.5).clamp(0.0, 1.0);
+                assert!((a - full * slip.packing).abs() < 1e-6, "{ny} cells, {} m up: {a}, not {}", x[1], full * slip.packing);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_settling_column_comes_to_kynchs_theory() {
+    a_settling_column_against_kynch(0.1, &[25, 50, 100]);
+    a_settling_column_against_kynch(0.3, &[25, 50, 100]);
+}
+
+#[test]
+#[ignore = "a minute; the case's standard tier runs it"]
+fn a_settling_column_comes_to_kynchs_theory_on_finer_cells() {
+    a_settling_column_against_kynch(0.1, &[100, 200, 400]);
+    a_settling_column_against_kynch(0.3, &[100, 200, 400]);
 }
 
 /// A packed bed of sand under clear water drifts nowhere (the slip vanishes at the packing

@@ -323,10 +323,10 @@ The advisor adds:
   reactions do not change, bit for bit.
 * `cargo test -p fluidcraft-advisor --lib combustion` covers the advisor's rules, and the API's
   `a_burner_becomes_facts` covers their facts.
-* Validation cases (`validation/`), all not yet validated, each with a quick run that is one of
-  the tests above:
-  * `fv-adiabatic-flame-methane` (NIST-JANAF);
-  * `fv-psr-one-step` (the reactor's exact steady state);
+* Validation cases (`validation/`), each with a quick run that is one of the tests above. The first
+  two are verified, the others not yet validated:
+  * `fv-adiabatic-flame-methane` (NIST-JANAF; gas burnt from 298.15 K ends 0.10 % low);
+  * `fv-psr-one-step` (the reactor's exact steady state, down to where it goes out);
   * `fv-premixed-flame-speed-methane` (Vagelopoulos & Egolfopoulos 1998);
   * `fv-sandia-flame-d` (Barlow & Frank 1998, TNF workshop);
   * `fv-fire-sandia-methane-pool` (Tieszen et al. 2002).

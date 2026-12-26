@@ -3,9 +3,9 @@ title = "Radiation through a gray slab: isothermal emission and radiative equili
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-RAD-01"
-tests = "Gray absorbing medium in 1D: wall flux of an isothermal slab by discrete ordinates (S4, S8) against the exact σT⁴(1 − 2E₃(τ)); radiative equilibrium between a hot and a cold wall"
+tests = "Gray absorbing medium in 1D: wall flux of an isothermal slab by discrete ordinates (S4, S8) against the exact σT⁴(1 − 2E₃(τ)); radiative equilibrium between a hot and a cold wall against the exact flux at τ = 0.1 to 5, on finer and finer cells"
 doc = ""
 runner = "cargo-test"
 
@@ -16,9 +16,16 @@ package = "fluidcraft-fv"
 test = "radiation"
 filter = "gray_slab_against_the_exact_solution"
 
+[[harness.run]]
+grid = "equilibrium-n40-to-n320"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "radiation"
+filter = "a_slab_in_radiative_equilibrium_passes_the_exact_flux"
+
 [setup]
 geometry = "slab 0 < x < L, L = 1 m, between two walls; infinite in y (symmetry planes) and z (2D, one cell)"
 medium = "gray, absorbing and emitting, not scattering, n = 1; κ L = τ = 0.1, 1, 2"
 isothermal = "gas at T = 1000 K, walls black at 0 K: measured q/(σT⁴) at a wall"
-equilibrium = "no conduction or flow: the gas takes 4σT⁴ = G; black walls at 1000 K and 500 K, τ = 1: measured Ψ = q/(σ(T₁⁴ − T₂⁴))"
-mesh = "40 cells across the slab"
+equilibrium = "no conduction or flow: the gas takes 4σT⁴ = G; black walls at 1000 K and 500 K, τ = 0.1, 0.5, 1, 2 and 5: measured Ψ = q/(σ(T₁⁴ − T₂⁴))"
+mesh = "40 cells across the slab; 40, 80, 160 and 320 in radiative equilibrium"

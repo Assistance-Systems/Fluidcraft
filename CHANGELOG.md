@@ -130,6 +130,18 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Three more examples on the start page.** Water through a pipe bend, with the profile of a long pipe at its
   inlet, a house behind trees in the wind, and a chip with a heat sink on a circuit board. Each has its pictures
   set up and runs on the CPU in a few minutes.
+- **Four validation cases for what most people try first**, set up as the tutorials do it, on the mesh the
+  program picks by itself: a car (the Ahmed body), simple shapes, a building in real wind (the 6 m cube at
+  Silsoe) and a wing section. In 0.13.0 the drag of the car is within 2 % of the wind tunnel, and that of
+  shapes with sharp edges within 7 % when they have room around them. Other numbers miss: the suction on the
+  building's roof is 42 % too weak, and the section stalls five degrees too early.
+  [VALIDATION.md](VALIDATION.md) has them all, and [known limits](docs/known-limits.md) what to look out for.
+- **Twenty-one validation cases that only ran now have an answer**, against an exact solution or published
+  numbers: liquid films (three), ice on a cold wall, radiation through a slab and in a cavity, gases that
+  diffuse into one another, the periodic channel, the sliding mesh, the mesh interface, the mixing plane, a
+  stirred reactor, the temperature of a flame, the properties of air, the age of the air in a room, sand
+  that settles, wind over land, where the sun stands, what a flat roof takes from it, the friction in a pipe, and a
+  propeller disk in open flow.
 
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the

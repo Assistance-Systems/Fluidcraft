@@ -11,8 +11,10 @@
 //!   fields are the smooth walls', bit for bit.
 //! * An atmospheric boundary layer over ground of the inlet's roughness length keeps its
 //!   profile along an empty domain (horizontal homogeneity, Richards & Hoxey 1993; Blocken,
-//!   Stathopoulos & Carmeliet 2007); over smooth ground it does not.
+//!   Stathopoulos & Carmeliet 2007); over smooth ground it does not. On finer cells the speed, the
+//!   turbulent energy and the friction that arrive are those that came in.
 
+use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::periodic::{FlowDrive, PeriodicPair};
 use fluidcraft_case::roughness::{colebrook_friction_factor, WallRoughness, KAPPA};
 use fluidcraft_case::setup::{
@@ -334,4 +336,127 @@ fn the_wind_profile_stays_over_ground_of_its_roughness() {
         100.0 * rough,
         100.0 * smooth
     );
+}
+
+/// A kilometre of flat land with a roughness length of 0.1 m, and the wind of such land blown over it:
+/// 10 m/s 10 m up, on 10`n` × 16`n` cells up to 200 m, where the wind is held at its own speed. Returns
+/// what arrives at the far end: how far the speed is from the case's reference.csv at its heights (1 to
+/// 100 m, over the speed 10 m up), how far the turbulent energy is from the wind's in the worst cell up
+/// to 100 m, and the friction on the last of the ground over ρu*².
+fn wind_over_a_kilometre(turbulence: &str, n: usize) -> [f64; 3] {
+    let (z0, u10) = (0.1, 10.0);
+    let wind = |name: &str, surface: &str| {
+        json!({"name": name, "surfaces": [surface], "type": "inlet", "speed": u10, "direction": [1.0, 0.0, 0.0],
+               "wind": {"reference_height": 10.0, "roughness_length": z0}})
+    };
+    let setup: Setup = serde_json::from_value(json!({
+        "materials": [{"name": "Air", "density": 1.2, "viscosity": 1.8e-5}],
+        "physics": [{"name": "Air", "phases": {"type": "single", "material": "Air"}, "time": "steady",
+                     "turbulence": turbulence, "wall_treatment": "all_y_plus", "gravity": null,
+                     "initial": {"type": "uniform", "velocity": [u10, 0.0, 0.0]}}],
+        "regions": [{"name": "Land", "physics": "Air",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 0.0},
+                     "boundaries": [
+                        wind("Wind", "inlet"),
+                        wind("Wind above", "top"),
+                        {"name": "Out", "surfaces": ["outlet"], "type": "outlet", "pressure": 0.0},
+                        {"name": "Sides", "surfaces": ["sides"], "type": "wall", "slip": true},
+                        {"name": "Ground", "surfaces": ["ground"], "type": "wall",
+                         "roughness": {"type": "roughness_length", "length": z0}}]}]
+    }))
+    .unwrap();
+    let mesh = BlockMesh::new([10 * n, 1, 16 * n], [0.0, 0.0, 0.0], [1000.0, 10.0, 200.0])
+        .grading([1.0, 1.0, 20.0])
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "sides", PatchKind::Patch)
+        .side(3, "sides", PatchKind::Patch)
+        .side(4, "ground", PatchKind::Wall)
+        .side(5, "top", PatchKind::Patch)
+        .build()
+        .unwrap();
+    let profile = fluidcraft_case::wind::WindProfile {
+        reference_height: 10.0,
+        roughness_length: z0,
+        ground: Some(0.0),
+        gusts: None,
+    };
+    // `*,u_over_u10_at_5m,0.85194,…`
+    let table: Vec<[f64; 2]> = include_str!("../../validation/fv-abl-homogeneity/reference.csv")
+        .lines()
+        .filter_map(|l| l.strip_prefix("*,u_over_u10_at_")?.split_once("m,"))
+        .map(|(z, rest)| [z.parse().unwrap(), rest.split(',').next().unwrap().parse().unwrap()])
+        .collect();
+    assert_eq!(table.len(), 5);
+    let mut s = FvSolver::new(&setup, "Land", mesh).unwrap();
+    let arrived = |s: &FvSolver| {
+        let x = s.flow.m.mesh.cell_centres();
+        let end = x.iter().map(|c| c[0]).fold(0.0, f64::max);
+        let mut column: Vec<usize> = (0..x.len()).filter(|c| end - x[*c][0] < 1e-6).collect();
+        column.sort_by(|a, b| x[*a][2].total_cmp(&x[*b][2]));
+        // between two cells the speed runs with ln(z + z0), as the wind's does
+        let speed = |z: f64| {
+            let i = column.partition_point(|c| x[*c][2] < z).clamp(1, column.len() - 1);
+            let [a, b] = [column[i - 1], column[i]];
+            let log = |z: f64| (z + z0).ln();
+            let part = (log(z) - log(x[a][2])) / (log(x[b][2]) - log(x[a][2]));
+            s.flow.u[0].cells[a] + part * (s.flow.u[0].cells[b] - s.flow.u[0].cells[a])
+        };
+        let off = table.iter().map(|[z, want]| (speed(*z) / speed(10.0) / want - 1.0).abs());
+        let k = s.cell_values(0, "Turbulent kinetic energy").unwrap();
+        let below = column.iter().filter(|c| x[**c][2] < 100.0);
+        let energy = below.map(|c| (k[*c] / profile.k(u10) - 1.0).abs());
+        let shear = s.cell_values(0, "Wall shear stress").unwrap()[3 * column[0]].abs();
+        [
+            off.fold(0.0, f64::max),
+            energy.fold(0.0, f64::max),
+            shear / (1.2 * profile.friction_velocity(u10).powi(2)),
+        ]
+    };
+    let mut before = [0.0; 3];
+    for i in 1..=100 {
+        for _ in 0..100 {
+            step(&mut s);
+        }
+        let now = arrived(&s);
+        if now.iter().zip(before).all(|(a, b)| (a - b).abs() < 1e-5) {
+            eprintln!(
+                "{turbulence}, {} x {} cells: speed off {:.2} %, turbulent energy off {:.2} %, friction {:.4} of rho u*^2, {} iterations",
+                10 * n,
+                16 * n,
+                100.0 * now[0],
+                100.0 * now[1],
+                now[2],
+                100 * i
+            );
+            return now;
+        }
+        before = now;
+    }
+    panic!("{turbulence}, {n}: the wind does not settle ({before:?})");
+}
+
+/// The wind arrives as it came in, on each of `meshes` in turn: the speed within 2 %, the turbulent
+/// energy within `energy` on the last, and nearer on it than on the coarser ones; the friction within 3 %
+/// of the wind's.
+fn the_wind_arrives_as_it_came_in(turbulence: &str, meshes: &[usize], energy: f64) {
+    let runs: Vec<[f64; 3]> = meshes.iter().map(|n| wind_over_a_kilometre(turbulence, *n)).collect();
+    assert!(runs.windows(2).all(|w| w[1][1] < w[0][1]), "{turbulence}: {runs:?}");
+    let last = runs[runs.len() - 1];
+    assert!(last[0] < 0.02 && last[1] < energy && (last[2] - 1.0).abs() < 0.03, "{turbulence}: {runs:?}");
+}
+
+#[test]
+fn the_wind_arrives_over_a_kilometre_of_land() {
+    for turbulence in ["k_omega_sst", "standard_k_epsilon"] {
+        the_wind_arrives_as_it_came_in(turbulence, &[1, 2], 0.12);
+    }
+}
+
+#[test]
+#[ignore = "a minute; the case's standard tier runs it"]
+fn the_wind_arrives_over_a_kilometre_of_land_on_finer_cells() {
+    for turbulence in ["k_omega_sst", "standard_k_epsilon", "realizable_k_epsilon"] {
+        the_wind_arrives_as_it_came_in(turbulence, &[1, 2, 4], 0.1);
+    }
 }

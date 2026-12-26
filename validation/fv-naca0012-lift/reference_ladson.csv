@@ -1,0 +1,16 @@
+# Section lift and drag of the NACA 0012 at a Mach number of 0.15 and a Reynolds number of 5.95 million, with the transition
+# fixed by No. 80-W grit. C. L. Ladson (1988), NASA TM 4074, Table IX (page 21 of the PDF).
+angle_deg,lift,drag
+-0.05,-0.0126,0.00809
+2.05,0.2125,0.00816
+4.04,0.4316,0.00823
+6.09,0.6546,0.00885
+8.3,0.8872,0.01050
+10.12,1.0707,0.01201
+11.13,1.1685,0.01239
+12.12,1.2605,0.01332
+13.08,1.3455,0.01503
+14.22,1.4365,0.01625
+15.26,1.5129,0.01900
+16.3,1.5739,0.02218
+17.13,1.6116,0.02560

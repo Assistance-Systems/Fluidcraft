@@ -32,14 +32,32 @@ None recorded yet as a validation run. The quick tier's test asserts, for every 
 shear balances the pressure drop (0.1 %); every wall face is fully rough; the wall cells follow
 the solver's rough law exactly and Nikuradse's law from the virtual origin within 2 %; the
 virtual origin lies at 0.03–0.1 k_s; λ within 20 % of Colebrook's. Observed (20 cells): λ =
-0.0391 (SST), 0.0396 (SA), 0.0403 (k-ω), 0.0369 (realizable k-ε) against Colebrook's 0.0382.
+0.0395 (SST), 0.0396 (SA), 0.0403 (k-ω), 0.0369 (realizable k-ε) against Colebrook's 0.0382.
+
+The refinement study, run by hand on 26 December 2026 (not a part of the case yet). λ, and its
+difference from Colebrook's:
+
+| Model | 10 cells | 20 cells | 40 cells | 80 cells |
+|---|---|---|---|---|
+| k-ω SST | 0.0391 (+2.4 %) | 0.0395 (+3.3 %) | 0.0402 (+5.3 %) | 0.0414 (+8.4 %) |
+| Spalart–Allmaras | 0.0400 (+4.8 %) | 0.0396 (+3.7 %) | 0.0395 (+3.5 %) | 0.0395 (+3.3 %) |
+| k-ω | 0.0407 (+6.6 %) | 0.0403 (+5.5 %) | 0.0397 (+3.8 %) | 0.0390 (+2.0 %) |
+| realizable k-ε | 0.0378 (−1.0 %) | 0.0369 (−3.4 %) | 0.0362 (−5.4 %) | 0.0360 (−5.9 %) |
+| standard k-ε | 0.0386 (+0.9 %) | 0.0383 (+0.3 %) | 0.0385 (+0.8 %) | 0.0394 (+3.0 %) |
+
+These do not say yet which model is right, because Colebrook's is a pipe's friction. A plane channel has
+more than a pipe of the same hydraulic diameter: Nikuradse's law taken through the whole channel,
+U_b/u_τ = (ln(H/(2 k_s)) − 1)/κ + 8.5, gives λ = 0.0413 with κ = 0.41, 8 % over Colebrook's. The case
+stays *not validated* until it is compared with a reference for channels, or run in a pipe. Cells
+thinner than the sand grains (40 and 80 across) no longer follow the log law near the wall: the
+speed there is 1 to 3 % off on 40 cells and up to 6 % on 80.
 
 ## Tolerances
 See tolerances.toml (planned, not asserted yet).
 
 ## Known limitations
-A plane channel is not a pipe; Colebrook's formula is for pipes, so a few per cent difference
-in λ is expected at the same hydraulic diameter. The wake region of the profile is the RANS
+A plane channel is not a pipe; Colebrook's formula is for pipes, and a channel of the same hydraulic
+diameter has 5 to 8 % more friction. The wake region of the profile is the RANS
 model's.
 
 ## How to run

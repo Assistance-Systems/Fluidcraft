@@ -6,7 +6,7 @@ title = "Mixing plane in an annular duct: swirling flow passed unchanged, every 
 # case data (physical set-up) for the solver or test that reads it.
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-MRF"
 tests = "Mixing plane between two blade rows (fluidcraft_fv::mixing): an axisymmetric swirling flow crosses unchanged, each band's mass, angular momentum, turbulence and scalar fluxes cross to round-off (also between sectors of different pitch), a non-uniform inflow leaves uniform round the circumference, a stage case runs and reports the plane, a glued interface is unchanged bit for bit"
 doc = ""

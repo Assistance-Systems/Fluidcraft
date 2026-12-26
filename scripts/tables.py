@@ -5,7 +5,8 @@ from pathlib import Path
 rows = [json.loads(l) for l in Path("results/validation.jsonl").read_text().splitlines() if l.strip()]
 latest = {}
 for r in rows:
-    latest[(r["case"], tuple(sorted(r["params"].items())))] = r
+    # τ has come as 0.574999988 and as 0.575
+    latest[(r["case"], tuple(sorted((k, round(v, 6) if isinstance(v, float) else v) for k, v in r["params"].items())))] = r
 rows = sorted(latest.values(), key=lambda r: (r["case"], sorted(r["params"].items())))
 
 
@@ -29,7 +30,7 @@ print("\n### Cylinder 2D-1 (Re = 20)\n")
 print("| cells per D | τ | C_D | error | C_L | error | Δp | error |")
 print("|---|---|---|---|---|---|---|---|")
 for r in rows:
-    if r["case"] != "cylinder_2d1" or r["params"].get("gpu"):
+    if r["case"] != "cylinder_2d1" or r["params"].get("gpu") or r["params"].get("collision"):
         continue
     p, m = r["params"], r["metrics"]
     print(

@@ -4,9 +4,9 @@ title = "Atmospheric boundary layer over rough ground: horizontal homogeneity (R
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-ROUGH"
-tests = "A neutral wind profile through an empty domain over ground of the same roughness length: it should arrive as it came in; over smooth ground it does not"
+tests = "A neutral wind profile through an empty domain over ground of the same roughness length, on four meshes with three turbulence models: the speed, the turbulent energy and the friction arrive as they came in; over smooth ground they do not"
 doc = "docs/models/wall-roughness.md"
 runner = "cargo-test"
 
@@ -21,13 +21,28 @@ package = "fluidcraft-fv"
 test = "roughness"
 filter = "the_wind_profile_stays_over_ground_of_its_roughness"
 
+# The speed at the heights of reference.csv, the turbulent energy and the friction at the far end, with
+# the wind held at its own speed at the top.
+[[harness.run]]
+grid = "abl-held-10x16-20x32"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "roughness"
+filter = "the_wind_arrives_over_a_kilometre_of_land"
+
+[[harness.run]]
+grid = "abl-held-10x16-20x32-40x64"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "roughness"
+filter = "the_wind_arrives_over_a_kilometre_of_land_on_finer_cells"
+ignored = true
+
 [setup]
 geometry = "empty 2D domain, 1000 m long, 200 m high (a 10 m deep slice)"
 inlet = "wind profile: 10 m/s at 10 m, roughness length z₀ = 0.1 m (U, k and ω of Richards & Hoxey)"
 ground = "no-slip wall, Wall roughness: roughness length z₀ = 0.1 m"
-top = "slip wall (Richards & Hoxey use a driving shear stress at the top; a slip top loses a little momentum up there)"
+top = "an inlet with the same wind profile, which holds the wind at its own speed there (Richards & Hoxey use a driving shear stress); a slip wall in the first quick run, which loses a little momentum up there"
 outlet = "pressure outlet"
-mesh = "10 × 16 cells, graded towards the ground (ratio 20); first cell centre about 1 m"
-models = "k-ω SST, all y+; also realizable k-ε and Spalart–Allmaras"
-# Planned checks once the case writes validation.jsonl: U, k and ω or ε at the outlet against
-# the inlet profile up to 100 m (horizontal homogeneity), and the wall shear against ρ u*².
+mesh = "10 × 16, 20 × 32 and 40 × 64 cells, graded towards the ground (ratio 20); first cell centres 0.9, 0.5 and 0.2 m up"
+models = "k-ω SST, standard k-ε and realizable k-ε, all y+"

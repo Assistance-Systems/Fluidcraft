@@ -7,5 +7,11 @@
 # * rime: no water stays, the ice is the water that landed to 1e-12, its surface within 1e-6 K
 #   of Messinger's rime temperature.
 #
-# Planned for the full case (not read by the harness yet): Myers's glaze onset time and
-# thickness within 5 %, and the rime-only air temperature within 0.5 K, once the case is run.
+# Myers's example asserts:
+# * the time and the ice's thickness at which glaze first appears within 1 % of those he quotes,
+#   at 263.15 K and at 270 K (he gives three figures; measured 0.1 % and 0.4 % at most; the
+#   target before the run was 5 %);
+# * glaze in air at 255 K and none in two hours at 254.5 K, on either side of his 254.76 K (the
+#   target before the run was 0.5 K);
+# * with the program's own evaporation, which takes water as well as heat: never earlier or
+#   thinner, at most 7 % later and 5 % thicker (measured 6.2 % and 4.8 % at 263.15 K).
