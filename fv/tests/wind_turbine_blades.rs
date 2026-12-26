@@ -178,7 +178,7 @@ fn a_coarse_turbine_gives_about_the_measured_power_and_thrust() {
 #[ignore = "half an hour: 156 000 cells, four tip speed ratios (standard tier)"]
 fn the_power_curve() {
     for tsr in [4.5, 6.0, 8.0, 10.0] {
-        compared(tsr, 0.8, 900, [0.06, 0.08]);
+        compared(tsr, 0.8, 2000, [0.06, 0.08]);
     }
 }
 
