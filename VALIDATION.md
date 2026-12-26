@@ -3635,11 +3635,11 @@ k-ω SST, 119 884 cells, rise from the total pressure drawn in to the room's sta
 | 1.91 | 35 | 43 | −19 % | 284 | 273 | +4 % | 23 | 30 |
 
 From 1.19 to 1.70 m³/s the rise is 7 to 23 % too high, and at 1.91, near free delivery, 8 Pa (19 %)
-too low. The power is 1 to 8 % too high throughout. At 1.36 and 1.45 m³/s, which the tests leave
-out, the measured numbers are read off between two points. The smallest flow is the slowest to come
-to rest: its numbers are from 2300 iterations, and the test stops after 800, at 160 Pa. At the
-design flow, 1.40 m³/s, the shaft takes 1 % more than measured and the pressure rises 7 % more, so
-the fan comes out 4 points too efficient (57 % for 53 %). In
+too low. The power is 1 to 8 % too high throughout. At 1.36 and 1.45 m³/s the measured numbers are
+read off between two points. The smallest flow is the slowest to come to rest: after 800 iterations
+it stands at 160 Pa, and its numbers here are from 2300. At the design flow, 1.40 m³/s, the shaft
+takes 1 % more than measured and the pressure rises 7 % more, so the fan comes out 4 points too
+efficient (57 % for 53 %). In
 [a study of the same fan](https://acta-acustica.edpsciences.org/10.1051/aacus/2020021) with
 STAR-CCM+ (Schoder, Junger and Kaltenbacher 2020, 6.8 to 41.5 million cells) steady RANS ended 8.3 %
 under the measured efficiency and IDDES 3.4 % over it.
@@ -3664,8 +3664,7 @@ and the benchmark's authors put what the measured fan lacks of it down to losses
 over the tips ([Schoder and Czwielong 2022](https://arxiv.org/abs/2211.12014)). On the finest grid
 the shaft gives 336 W, of which 143 W do not become pressure; measured are 333 and 156 W. So the run
 loses too little. The blades' chord Reynolds number is about 1.3e5, so a good part of their boundary
-layer is laminar, and the transition equation (γ), which the tests leave out, brings rise and power
-nearer to the measurement.
+layer is laminar, and the transition equation (γ) brings rise and power nearer to the measurement.
 
 The room behind the fan sets an end to how long a run can go on. Its open side lets air in with the
 velocity of the cell beside it, so nothing out there stops the air from turning, and its far end is

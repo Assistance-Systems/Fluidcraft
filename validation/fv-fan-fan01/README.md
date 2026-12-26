@@ -38,12 +38,11 @@ static pressure:
 | 1.91 | 35 | 43 | −19 % | 284 | 273 | +4 % | 23 | 30 |
 
 From 1.19 to 1.70 m³/s the rise is 7 to 23 % too high, and at 1.91, near free delivery, 8 Pa (19 %)
-too low. The power is 1 to 8 % too high throughout. At 1.36 and 1.45 m³/s, which the tests leave
-out, the measured numbers are read off between two points. The smallest flow is the slowest to come
-to rest: its numbers are from 2300 iterations, and the test stops after 800, at 160 Pa. At the
-design flow the transition equation (k-ω SST + γ), which the tests leave out, brings the rise to
-131 Pa (+4 %) and the power to 333 W (−0.1 %). On 354 752 cells the rise and the power are the same
-within 1 %. [The write-up](../../VALIDATION.md#rotating-parts-an-axial-fan-in-its-duct-fan-01) has
+too low. The power is 1 to 8 % too high throughout. At 1.36 and 1.45 m³/s the measured numbers are
+read off between two points. The smallest flow is the slowest to come to rest: after 800 iterations
+it stands at 160 Pa, and its numbers here are from 2300. At the design flow the transition equation
+(k-ω SST + γ) brings the rise to 131 Pa (+4 %) and the power to 333 W (−0.1 %). On 354 752 cells the
+rise and the power are the same within 1 %. [The write-up](../../VALIDATION.md#rotating-parts-an-axial-fan-in-its-duct-fan-01) has
 the grids and what other programs give.
 
 With the curvature correction, which the advisor suggests for all that turns, the rise there is
