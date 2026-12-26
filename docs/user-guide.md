@@ -775,6 +775,8 @@ of each, what they compare and how far they have come.
   smaller and smaller cells inside each other, down to the ground the part stands on.
 * [The law of the wall in the lattice Boltzmann solver](models/lattice-wall-law.md): the right friction on a
   car, a building or a ship where the cells are too large to see the layer of slow air on it.
+* [Smoke, gas and heat in the lattice Boltzmann solver](models/lattice-gas.md): exhaust, leaks, stacks and warm
+  walls followed in time through a wind, also with gusts.
 * [Cavitation](models/cavitation.md): a liquid boiling where its pressure falls below the vapour
   pressure (Schnerr–Sauer, Zwart, Kunz, Merkle) on the VOF solver, with the cavitation number.
 * [More fluids](models/multiphase-vof.md): three or more immiscible fluids on a free surface, each
@@ -856,8 +858,8 @@ and turbulence model from the Reynolds number and inlet turbulence, the Mach num
 Boltzmann solver and the pressure-based solver with a constant density are incompressible: a
 warning from Mach 0.3, with the pressure-based solver's ideal gas as the fix, and from Mach 0.7
 that shock waves are missing, also for the pressure-based gas; the density-based solver gets a
-warning below Mach 0.3), heat
-or scalars set up on the lattice Boltzmann method (which ignores them), wall treatment, domain
+warning below Mach 0.3), radiation,
+fires or reactions set up on the lattice Boltzmann method (which ignores them), wall treatment, domain
 size and blockage, far sides that reflect shock waves, inlet turbulence, cells across the body
 (and a Reynolds number the lattice grid cannot resolve, where its forces are indicative only), the
 sea and free-surface mesh of a drop, the time step and run length, convergence criteria, and after
@@ -1675,6 +1677,7 @@ force is about twice the measurement), so the panel pressures are for informatio
 | Other faces | Periodic, symmetry (free-slip mirror), no-slip wall; optional sponge layer that absorbs pressure waves (on by default in `tunnel`) |
 | Local refinement | [Boxes inside each other](models/lattice-refinement.md) with cells of half the size and half the time step, clear of the sides of the tunnel or standing on its ground, a wall or a mirror. Handed over as density, velocity and strain rate (Filippova & Hänel 1998), between the cells with their gradients (Geier, Greiner & Korvink 2009) |
 | Physics zones | [Trees, porous media, fans and propeller disks](models/lattice-zones.md) as forces in the cells they cover (Guo, Zheng & Shi 2002), with resistances solved for in the step (Guo & Zhao 2002) |
+| Smoke, gas and heat | [Carried](models/lattice-gas.md) with the fluid that the lattice's own populations take from cell to cell, so nothing of it is lost: a finite volume whose faces are the links of the lattice, of the third order between limits (Leonard 1991). Its lift is a force in the cells |
 | Geometry | Analytic shapes and STL meshes (binary or ASCII). Voxelised by winding number, so parts, bodies and shells that overlap make their union and a surface with [small faults](known-limits.md#importing-geometry-parts) still holds, with wall distances from exact segment–triangle intersection |
 | Output | Force history (CSV), PNG slices, legacy VTK for ParaView; photo-realistic pictures and videos through Blender (Studio: Tools > Render in Blender) |
 | Parallelism | Multithreaded on the CPU (rayon), or on the GPU with wgpu (`--features gpu`) |

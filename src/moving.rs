@@ -39,7 +39,7 @@ pub struct RoughWall {
 }
 
 /// The sides of the tunnel by their names, as `(axis, side)`.
-fn side(surface: &str) -> Option<(usize, usize)> {
+pub(crate) fn side(surface: &str) -> Option<(usize, usize)> {
     fluidcraft_case::setup::DOMAIN_SURFACES.iter().position(|s| *s == surface).map(|i| (i / 2, i % 2))
 }
 

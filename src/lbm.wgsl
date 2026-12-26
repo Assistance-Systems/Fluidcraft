@@ -18,7 +18,8 @@ struct Params {
     groups_x: u32,
     sym: u32,       // bit 2a+side: symmetry face
     periodic: u32,  // bit a: periodic axis
-    misc: u32,      // bit 0: LES, bit 1: incompressible, bit 2: sponge, bit 3: a wall moves
+    misc: u32,      // bit 0: LES, bit 1: incompressible, bit 2: sponge, bit 3: a wall moves,
+                    // bit 4: no wall may make or lose fluid
     n_pres: u32, ramp_steps: u32, p1: u32, p2: u32,
     wp: real, wm: real, tau0: real, cs2: real,
     unused: real,
@@ -265,6 +266,15 @@ fn push(b: u32, i: u32) -> real {
     return 6.0 * WT[i] * cu;
 }
 
+// take the fluid that the walls have made in a cell out of it (solver/kernel.rs)
+fn seal(g: ptr<function, array<real, Q>>, made: real) {
+    var j = vec3<real>(0.0);
+    for (var i = 1u; i < Q; i++) { j += vec3<real>(real(CX[i]), real(CY[i]), real(CZ[i])) * (*g)[i]; }
+    for (var i = 0u; i < Q; i++) {
+        (*g)[i] -= made * WT[i] * (1.0 + 3.0 * (real(CX[i]) * j.x + real(CY[i]) * j.y + real(CZ[i]) * j.z));
+    }
+}
+
 fn update(idx: u32) -> vec3<real> {
     var g: array<real, Q>;
     g[0] = src[at(idx, 0u)];
@@ -273,6 +283,7 @@ fn update(idx: u32) -> vec3<real> {
     let p = vec3<i32>(i32(x), i32(r % P.ny), i32(r / P.ny));
     let b = bnd[idx];
     var force = vec3<real>(0.0);
+    var made: real = 0.0;
     for (var i = 1u; i < Q; i++) {
         let rr = resolve(p, i, -1);
         let nb = rr.x;
@@ -302,6 +313,7 @@ fn update(idx: u32) -> vec3<real> {
                 let a = 0.5 / q;
                 v = a * gd + (1.0 - a) * src[at(idx, i)];
             }
+            made += v - gd;
             if ((P.misc & 8u) != 0u) {
                 // the wall takes the fluid with it (solver/walls.rs)
                 if (q < 0.5) { v += push(b, i); } else { v += push(b, i) * 0.5 / q; }
@@ -317,6 +329,7 @@ fn update(idx: u32) -> vec3<real> {
             g[i] = src[at(nb, mirror(i, rr.y))];
         }
     }
+    if ((P.misc & 16u) != 0u && made != 0.0) { seal(&g, made); }
     collide(&g, idx);
     if (!CUMULANT) { accelerate(&g, idx); }
     return force;

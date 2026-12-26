@@ -45,6 +45,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 
 mod adapt;
+mod carried;
 pub use adapt::{grid_bounds, Adapt, Bounds, Criterion, RegridReport};
 
 /// Cell flag of a fine level's ghost layer: not updated by the level's own steps, filled from
@@ -498,6 +499,8 @@ pub struct Level {
     new: Vec<Macro>,
     /// What the ghosts hold beside them ([`Held`]) at the same two times; empty where the collision holds nothing.
     held: [Vec<Held>; 2],
+    /// What they have of the things that the fluid carries.
+    rim: carried::Rim,
 }
 
 /// Per fluid cell (finest level that holds it): what grid-resolution reports need.
@@ -917,7 +920,7 @@ impl Refined {
             if l > 0 && !haunt(&mut s, &on[l]) {
                 return Err(format!("the body reaches the edge of refinement level {l}"));
             }
-            levels.push(Level { solver: s, region: if l == 0 { None } else { Some(regions[l - 1]) }, on: on[l], near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default() });
+            levels.push(Level { solver: s, region: if l == 0 { None } else { Some(regions[l - 1]) }, on: on[l], near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default(), rim: Default::default() });
         }
         let mut r = Refined { levels, force: [0.0; 3], torque: [0.0; 3], surf: vec![], surf_acc: vec![], time: 0 };
         for l in 1..nlev {
@@ -987,6 +990,7 @@ impl Refined {
         lv.new = vec![Macro::default(); n];
         let holds = holding(lv.solver.lat, &lv.solver.relax).is_some();
         lv.held = [0, 1].map(|_| vec![Held::default(); if holds { n } else { 0 }]);
+        self.couple_carried(l);
     }
 
     /// Make every level consistent with its neighbours: parent cells under each box from the
@@ -1005,7 +1009,7 @@ impl Refined {
     /// One level only: the uniform grid of `s`.
     pub fn single(s: Solver) -> Refined {
         let on = sides(&s.faces);
-        Refined { levels: vec![Level { solver: s, region: None, on, near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default() }], force: [0.0; 3], torque: [0.0; 3], surf: vec![], surf_acc: vec![], time: 0 }
+        Refined { levels: vec![Level { solver: s, region: None, on, near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default(), rim: Default::default() }], force: [0.0; 3], torque: [0.0; 3], surf: vec![], surf_acc: vec![], time: 0 }
     }
 
     /// Start every level from the equilibrium of the density and velocity `f` gives at each
@@ -1185,6 +1189,7 @@ impl Refined {
         } else {
             out.par_iter_mut().zip(&lv.ghosts).for_each(|(m, gh)| *m = at(gh).0);
         }
+        self.sample_carried(l, into_new);
     }
 
     /// Write level `l`'s ghost layer at fraction `t` of its parent's step.
@@ -1196,6 +1201,7 @@ impl Refined {
             rebuild(lat, *relax, zones.at(ghosts[k].cell), &Macro::lerp(&old[k], &new[k], t), held.as_ref(), out);
             true
         });
+        self.fill_carried(l, t);
     }
 
     /// Overwrite the parent cells under level `l` from their children.
@@ -1225,6 +1231,7 @@ impl Refined {
             rebuild(lat, *relax, zones.at(cv.cell), &m.rescaled(2.0), held.map(|h| h.rescaled(2.0)).as_ref(), out);
             true
         });
+        self.restrict_carried(l);
     }
 
     /// Advance level `l` by one of its own steps, and all finer levels with it.
@@ -1263,6 +1270,7 @@ impl Refined {
             // ghosts at the end of the step, for pictures and the next sample
             self.fill_ghosts(l + 1, 1.0);
             self.restrict(l + 1);
+            self.settle_carried(l + 1);
         }
         (f, t, n)
     }

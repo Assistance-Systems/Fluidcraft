@@ -111,6 +111,8 @@ pub(super) struct Ctx<'a> {
     pub(super) uv: &'a [[[f32; 3]; QMAX]],
     /// Whether a wall moves (walls.rs).
     pub(super) moving: bool,
+    /// Whether no wall may make or lose fluid ([`seal`]): where the fluid carries something.
+    pub(super) tight: bool,
     pub(super) nu_extra: &'a [f32],
     pub(super) ramp: f64,
     pub(super) bcs: &'a [Bc],
@@ -129,6 +131,7 @@ struct Kernel<'a> {
     relax: Rx,
     uv: &'a [[[f32; 3]; QMAX]],
     moving: bool,
+    tight: bool,
     nu_extra: &'a [f32],
     ramp: R,
     zones: &'a ZoneTable,
@@ -154,6 +157,7 @@ pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R]) -> ([f64; 3], 
         relax: Rx::of(&c.relax),
         uv: c.uv,
         moving: c.moving,
+        tight: c.tight,
         nu_extra: c.nu_extra,
         ramp: c.ramp as R,
         zones: c.zones,
@@ -293,6 +297,7 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
         meet::<L>(k, idx, &g, out);
         return;
     }
+    let mut made = 0.0 as R;
     for i in 1..L::Q {
         let (nb, mask) = nbr(i, -1);
         let fl = flags[nb];
@@ -316,6 +321,7 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
                 let a = 0.5 / q;
                 a * gd + (1.0 - a) * src[base + i]
             };
+            made += v - gd;
             if k.moving {
                 // the wall takes the fluid with it (walls.rs)
                 v += push::<L>(k, idx, i) * if q < 0.5 { 1.0 } else { 0.5 / q };
@@ -334,7 +340,30 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
             g[i] = src[nb * L::Q + mirror[mask][i] as usize];
         }
     }
+    if k.tight && made != 0.0 {
+        seal::<L>(&mut g, made);
+    }
     meet::<L>(k, idx, &g, out);
+}
+
+/// Take the fluid that the walls have made in a cell out of it, `made` of it, as fluid that goes along with what comes into the cell, `g`.
+///
+/// What comes back along a link from a wall is found between what went to the wall there and what else goes along that link, so that the
+/// wall is where it lies and not midway between two cells. But then it is not as much as went: where the pressure has a slope towards the
+/// wall, or gas rises from it, a little fluid is made or lost in every step. The stream of plain fluid evens that out. What the fluid
+/// carries would go into the wall with it, or come out of it: a fourth of the fuel of a burner went back into the burner.
+#[inline(always)]
+fn seal<L: Lattice>(g: &mut [R; QMAX], made: R) {
+    let mut j = [0.0 as R; 3];
+    for i in 1..L::Q {
+        for a in 0..3 {
+            j[a] += L::C[i][a] as R * g[i];
+        }
+    }
+    for i in 0..L::Q {
+        let c = L::C[i];
+        g[i] -= made * w::<L>(i) * (1.0 + 3.0 * (c[0] as R * j[0] + c[1] as R * j[1] + c[2] as R * j[2]));
+    }
 }
 
 /// The collision of cell `idx`, and what acts on its fluid.

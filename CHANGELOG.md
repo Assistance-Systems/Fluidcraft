@@ -126,6 +126,18 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   worn surface, hills with the roughness length of their land. In a pipe with sand on its wall the mean speed is 2 to
   4 % below Nikuradse's measurements. Where the walls hold the fluid the run says that they are as smooth, and the advisor
   offers the law. On the processor and the graphics card. See [Wall roughness](docs/models/wall-roughness.md#in-the-lattice-boltzmann-solver).
+- **Smoke, gas and heat in the lattice Boltzmann solver.** The exhaust of a ship over its helideck, a leak between
+  buildings, a stack in a wind with gusts, warm air under a ceiling: the lattice now follows them in time. Passive
+  scalars, heat, gas mixtures and release zones are set up in the same panels and with the same commands as for the
+  finite volumes, which were the only ones to have them. An inlet or an outlet on the part itself works too, so a
+  stack lets out its smoke and a vent draws the air in. What is warm or light rises, what is cold or heavy sinks, and the
+  leaves of trees cool the air. Nothing is lost on the way: in a closed room there is as much at the end as at the
+  start, and in a wind all of what is let out comes out again within 0.04 %. The heat between a warm wall and a cold one is
+  within 1.5 % of the known values, in a square room and in a cube at Rayleigh numbers of 10 000 and 100 000
+  (`lbm-heated-cavity`). In the wind over a field of grass the gas from a leak is 3.8 m up on the mean 100 m away, where
+  3.9 m was measured, with 9 to 39 % more gas than measured in the lower 10 m (`lbm-prairie-grass`). On the processor and the
+  graphics card, and with finer cells round the part. A probe follows any of it while the run goes on. See
+  [Smoke, gas and heat on the lattice](docs/models/lattice-gas.md).
 - **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on
   a wall was for the finite volumes only, and a lattice run with it was refused. Now the lattice slides a wall and turns
   one about its own axis, on the processor and on the graphics card, also where finer cells stand on it, and the forces

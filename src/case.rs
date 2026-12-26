@@ -942,6 +942,20 @@ pub fn probe_specs(reports: &ObjectList<Report>) -> Vec<ProbeSpec> {
     v
 }
 
+/// What the probes of `reports` with a field of their own read, each once. One on a point part reads where that is
+/// ([`Case::reports_with_parameters`] says where).
+pub fn field_probes(reports: &ObjectList<Report>) -> Vec<crate::tunnel::FieldProbe> {
+    let mut v: Vec<crate::tunnel::FieldProbe> = vec![];
+    for r in reports.iter() {
+        if let (ReportKind::Probe { at, field: Some(field), .. }, Some(key)) = (&r.kind, r.solver_key()) {
+            if v.iter().all(|p| p.key != key) {
+                v.push(crate::tunnel::FieldProbe { key, at: *at, field: field.clone() });
+            }
+        }
+    }
+    v
+}
+
 /// The bits of `v` for a key, with −0 as 0: they compare equal, so they must hash alike.
 fn key_bits(v: f64) -> u64 {
     if v == 0.0 {
@@ -1421,10 +1435,11 @@ impl Report {
     }
 
     /// Whether the report needs the finite-volume solver: the lattice gives no values on
-    /// boundary faces and derived parts, no field at a point, no volume statistics, and only the
-    /// total force.
-    pub fn needs_finite_volume(&self) -> bool {
-        self.solver_key().is_some() && !self.of_the_run()
+    /// boundary faces and derived parts, no volume statistics, and only the total force. At a
+    /// point it gives the fields `on_lattice` ([`crate::carried::Carries::at_points`]).
+    pub fn needs_finite_volume(&self, on_lattice: &[String]) -> bool {
+        let at_a_point = matches!(&self.kind, ReportKind::Probe { field: Some(f), .. } if on_lattice.contains(&f.name));
+        self.solver_key().is_some() && !self.of_the_run() && !at_a_point
     }
 
     /// The load of this report from a sample: the recorder's, the sample's on named surfaces, or
@@ -3019,6 +3034,9 @@ impl Case {
             }
             o.fluid = Some(m);
         }
+        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
+            o.carries = crate::carried::of(self, &mut o);
+        }
         o
     }
 
@@ -3685,15 +3703,27 @@ impl Case {
         v
     }
 
+    /// What the fluid of a run of this case on the lattice Boltzmann solver carries: heat, gases and what else its physics has.
+    /// (Without what its boundaries bring, which the run itself works out.)
+    pub fn carried_on_lattice(&self) -> crate::carried::Carries {
+        let physics = self.setup.regions.get(0).filter(|_| self.is_tunnel_region()).and_then(|r| self.setup.physics.by_name(&r.physics));
+        let fluid = physics.and_then(|p| match &p.phases {
+            fluidcraft_case::setup::Phases::Single { material } => self.setup.material(material),
+            fluidcraft_case::setup::Phases::FreeSurface { .. } => None,
+        });
+        physics.map(|p| crate::carried::in_physics(p, fluid.as_ref())).unwrap_or_default()
+    }
+
     /// Surface statistics and pressure drops: they need the finite-volume solver, parts to be
     /// taken on and names of parts the case has.
     fn stat_report_issues(&self) -> Vec<CaseIssue> {
         let mut v = vec![];
         let lbm = matches!(self.solver.method, SolverMethod::Lbm { .. });
+        let on_lattice = if lbm { self.carried_on_lattice().at_points() } else { vec![] };
         let surfaces = self.report_surfaces();
         for r in self.reports.iter().filter(|r| r.solver_key().is_some()) {
             let node = node_path(Kind::Report, &r.name);
-            if lbm {
+            if lbm && r.needs_finite_volume(&on_lattice) {
                 // a force or moment on the parts' surfaces is the lattice solver's too; what it cannot give is the
                 // split of that load (a value for each surface, the pressure's share or the friction's)
                 let load = r.load_of().is_some() || matches!(r.kind, ReportKind::CentreOfPressure { .. });
@@ -3834,9 +3864,17 @@ impl Case {
     }
 
     /// The case's reports as runs, tables and plots evaluate them: each expression report with
-    /// the values of the parameters it uses (a report of the same name wins over a parameter).
+    /// the values of the parameters it uses (a report of the same name wins over a parameter),
+    /// and each probe on a point part with where that is.
     pub fn reports_with_parameters(&self) -> ObjectList<Report> {
         let mut list = self.with_breakdowns(&self.reports);
+        for r in &mut list.0 {
+            if let ReportKind::Probe { at, at_part: Some(part), .. } = &mut r.kind {
+                if let Some(fluidcraft_case::scene::PartShape::Point { at: here }) = self.derived_parts.by_name(part).map(|p| &p.shape) {
+                    *at = *here;
+                }
+            }
+        }
         if list.iter().any(|r| matches!(r.kind, ReportKind::Expression { .. })) {
             let values = self.parameter_values();
             for r in &mut list.0 {

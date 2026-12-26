@@ -96,7 +96,7 @@ fn on_the_lattice(ui: &mut egui::Ui, z: &PhysicsZone) {
         let t = "The lattice Boltzmann solver leaves this zone out: use the finite-volume solver";
         text(ui, "", egui::RichText::new(t).color(crate::preflight::WARN));
     } else if matches!(z.model, ZoneModel::Vegetation(_)) {
-        let t = "On the lattice the leaves only hold the wind back: the eddies behind them are in the flow, and there is no heat";
+        let t = "On the lattice the eddies behind the leaves are in the flow itself: the turbulence constants are not used";
         text(ui, "", egui::RichText::new(t).weak());
     }
 }
@@ -238,7 +238,7 @@ mod tests {
             });
             let said = crate::setupprops::tests::painted_text(&std::mem::take(&mut out.shapes)).join(" ").replace('\n', " ");
             out.drop_without_applying_deltas();
-            (said.contains("solver leaves this zone out"), said.contains("only hold the wind back"))
+            (said.contains("solver leaves this zone out"), said.contains("the turbulence constants are not used"))
         };
         c.solver.method = serde_json::from_value(json!({"method": "lbm", "collision": "cumulant"})).unwrap();
         assert_eq!(["Tree", "Cage", "Fan"].map(|z| panel(&c, z)), [(false, true), (true, false), (false, false)]);

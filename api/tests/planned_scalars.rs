@@ -165,11 +165,17 @@ fn listed(s: &Session) -> Vec<String> {
 }
 
 #[test]
-fn the_lattice_and_density_based_solvers_and_the_eulerian_model_list_none_of_them() {
-    // the lattice solver
+fn the_lattice_solver_lists_the_scalar_and_the_gas_but_no_cavitation() {
     let s = crowded(None);
     assert!(matches!(s.case.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }));
-    assert!(listed(&s).is_empty(), "lattice: {:?}", listed(&s));
+    let mut listed = listed(&s);
+    listed.sort();
+    // (the air has one specific heat there, whatever is mixed into it, and no liquid that boils)
+    assert_eq!(listed, ["Dye", "Flammable cloud", "H2 concentration", "H2 mass fraction"]);
+}
+
+#[test]
+fn the_density_based_solver_and_the_eulerian_model_list_none_of_them() {
     // the density-based solver has no scalars, gases or cavitation: its own fields, with the absolute total pressure
     let s = crowded(Some(json!({"method": "fv_density", "flux": "hlle"})));
     assert!(!s.case.setup.physics.0[0].free_surface());

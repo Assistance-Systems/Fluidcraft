@@ -485,15 +485,20 @@ pub fn record(case: &Case, gpu: bool, threads: usize, cells: usize, steps: usize
 struct Speeds {
     /// As [`measured`] has them.
     finite_volume: Vec<(Kind, f64, usize)>,
-    /// As [`fluidcraft::preflight::record_throughput`] takes them.
+    /// Of runs whose fluid carries nothing: on a card or not, the collision, and the speed as
+    /// [`fluidcraft::preflight::record_throughput`] takes it.
     lattice: Vec<(bool, fluidcraft::solver::Collision, f64)>,
+    /// Of runs that carry heat, gases and smoke, with how many of them.
+    carrying: Vec<(bool, fluidcraft::solver::Collision, usize, f64)>,
 }
 
 /// The speeds that runs on this computer have measured, of both solvers, as text for a later
 /// session's [`use_speeds`].
 pub fn speeds() -> String {
     let finite_volume = measured().lock().map(|m| m.iter().map(|(kind, (rate, threads))| (*kind, *rate, *threads)).collect()).unwrap_or_default();
-    serde_json::to_string(&Speeds { finite_volume, lattice: fluidcraft::preflight::throughputs() }).unwrap_or_default()
+    let (plain, carrying): (Vec<_>, Vec<_>) = fluidcraft::preflight::throughputs().into_iter().partition(|(_, _, things, _)| *things == 0);
+    let lattice = plain.into_iter().map(|(gpu, collision, _, mlups)| (gpu, collision, mlups)).collect();
+    serde_json::to_string(&Speeds { finite_volume, lattice, carrying }).unwrap_or_default()
 }
 
 /// Go by the speeds an earlier session on this computer measured ([`speeds`]), until runs of this
@@ -506,9 +511,10 @@ pub fn use_speeds(text: &str) {
         }
     }
     let known = fluidcraft::preflight::throughputs();
-    for (gpu, collision, mlups) in earlier.lattice {
-        if !known.iter().any(|(g, c, _)| (*g, *c) == (gpu, collision)) {
-            fluidcraft::preflight::record_throughput(gpu, collision, mlups);
+    let plain = earlier.lattice.into_iter().map(|(gpu, collision, mlups)| (gpu, collision, 0, mlups));
+    for (gpu, collision, things, mlups) in plain.chain(earlier.carrying) {
+        if !known.iter().any(|(g, c, t, _)| (*g, *c, *t) == (gpu, collision, things)) {
+            fluidcraft::preflight::record_throughput(gpu, collision, things, mlups);
         }
     }
 }
@@ -683,11 +689,16 @@ mod tests {
         use_speeds(&kept);
         assert_eq!(speed(kind, None, 1), Some((4e6, true)));
         // a run on the lattice, on the graphics card
-        let on_card = || throughput(Some(&card().unwrap()), Collision::Cumulant);
-        assert!(!on_card().1);
+        let on_card = |things: usize| throughput(Some(&card().unwrap()), Collision::Cumulant, things);
+        assert!(!on_card(0).1);
         use_speeds(r#"{"lattice": [[true, "cumulant", 812.0]]}"#);
-        assert_eq!(on_card(), (812.0, true));
+        assert_eq!(on_card(0), (812.0, true));
         assert!(speeds().contains("812"), "{}", speeds());
+        // with smoke in the air, which takes its own time
+        assert!(on_card(1).0 < 812.0);
+        use_speeds(r#"{"carrying": [[true, "cumulant", 1, 391.0]]}"#);
+        assert_eq!((on_card(0).0, on_card(1)), (812.0, (391.0, true)));
+        assert!(speeds().contains("391"), "{}", speeds());
         // a text that is something else, or speeds nothing can run at
         set(None);
         let nothing = kept.replace("2500000.0", "0.0");

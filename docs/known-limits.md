@@ -161,6 +161,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * The [lattice Boltzmann solver](models/lattice-zones.md) takes porous media, plants, fans and propeller disks.
   It leaves out nets, rotating zones, actuator lines and propeller disks on blade elements, and the case
   check says so before a run.
+* [Smoke, gas and heat](models/lattice-gas.md) on the lattice leave out radiation, heat inside solids, reactions,
+  fires and droplets. The lattice's fluid has one density: a light or heavy gas gets its lift, but starts a
+  little too slowly or too fast close to where it comes out.
 * [Finer cells round a part](models/lattice-refinement.md) on the lattice are boxes inside each other, not cells
   that follow its surface, and a run with them saves nothing to go on from. With fewer than eight of the
   largest cells across the part its drag is about half a per cent off. Just inside a box a wind over rough

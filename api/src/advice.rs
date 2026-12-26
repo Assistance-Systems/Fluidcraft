@@ -236,7 +236,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
     let disks = disk_facts(&c, region, phys, speed);
     let cavitation = phys.and_then(|p| cavitation_facts(&c, p, part));
     let multiphase = phys.and_then(|p| multiphase_facts(&c, p, part));
-    let species = phys.filter(|p| p.species.is_some() || !p.density.is_constant()).map(|p| species_facts(p, region, mesh.map(|m| &m.kind)));
+    let species = phys.filter(|p| p.species.is_some() || !p.density.is_constant()).map(|p| species_facts(&c, p, region, mesh.map(|m| &m.kind)));
     let spray = phys.and_then(|p| crate::particles::spray_facts(&c.setup, p, speed, domain.as_ref().map(|d| d.cross_section)));
     let dem = phys.and_then(|p| crate::particles::dem_facts(&c.setup, p));
     let surface_zones = surface_zone_facts(&c, region);
@@ -745,7 +745,12 @@ fn multiphase_facts(c: &Case, p: &fluidcraft_case::setup::Continuum, part: Optio
 
 /// What the advisor needs about the gas mixture and density model of physics `p`, whose
 /// region `region` meshes with `mesh`.
-fn species_facts(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcraft_case::setup::Region>, mesh: Option<&MeshKind>) -> fluidcraft_advisor::SpeciesFacts {
+fn species_facts(
+    case: &Case,
+    p: &fluidcraft_case::setup::Continuum,
+    region: Option<&fluidcraft_case::setup::Region>,
+    mesh: Option<&MeshKind>,
+) -> fluidcraft_advisor::SpeciesFacts {
     let mixture = p.species.clone();
     let mut source_densities = vec![];
     if let Some(s) = &mixture {
@@ -769,9 +774,10 @@ fn species_facts(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcra
             }
         }
     }
-    // the cell size an automated mesh makes at each release: its base size, or its finest
-    // refinement zone there
+    // the cell size at each release: the lattice's there, or an automated mesh's base size or its
+    // finest refinement zone there
     let cell_at = |x: [f64; 3]| match mesh {
+        _ if matches!(case.solver.method, SolverMethod::Lbm { .. }) => porous::cell_at(case, None, x),
         Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, .. } }) if *base_size > 0.0 => {
             Some(zones.iter().filter(|z| z.shape.contains(x)).map(|z| z.cell_size(*base_size)).fold(*base_size, f64::min))
         }

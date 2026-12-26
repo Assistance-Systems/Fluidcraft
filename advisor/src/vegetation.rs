@@ -116,7 +116,7 @@ fn with_model(p: &VegetationFacts, key: &str, value: serde_json::Value) -> serde
 
 /// Every finding on vegetation.
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
-    // the lattice makes the plants' eddies itself, and has no heat
+    // the lattice makes the plants' eddies itself
     let lattice = f.solver == SolverKind::Lbm;
     room(f, v);
     for p in &f.vegetation {
@@ -151,7 +151,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                 .fix("Halve it", "zone.set", with_model(p, "drag", json!(0.5 * p.drag))),
             );
         }
-        if p.cooling > SUN && !lattice {
+        if p.cooling > SUN {
             v.push(
                 Issue::info(
                     node(p),

@@ -72,11 +72,13 @@ pub fn lbm_boundary_problems(r: &Region) -> Vec<(String, String, bool)> {
     let mut v = vec![];
     for b in r.boundaries.iter() {
         let on_part = b.surfaces.iter().any(|s| !s.starts_with("domain/"));
+        let on_side = b.surfaces.iter().any(|s| s.starts_with("domain/"));
         let word = match b.kind {
             BoundaryKind::CalmSea { .. } => Some("a calm sea needs a free surface"),
             BoundaryKind::WaveInlet => Some("a wave inlet needs a free surface"),
             BoundaryKind::FreeStream { .. } => Some("a compressible free stream needs an ideal gas"),
-            BoundaryKind::MassFlowInlet { .. } | BoundaryKind::VolumeFlowInlet { .. } => Some("a flow-rate inlet needs the finite-volume solver (use a velocity inlet)"),
+            // (a part's surface lets out what it is told to: crate::carried)
+            BoundaryKind::MassFlowInlet { .. } | BoundaryKind::VolumeFlowInlet { .. } if on_side => Some("a flow-rate inlet on a side of the domain needs the finite-volume solver (use a velocity inlet)"),
             BoundaryKind::TotalPressureInlet { .. } => Some("a total-pressure inlet needs the finite-volume solver (use a velocity inlet)"),
             BoundaryKind::Outflow { .. } => Some("a flow-split outlet needs the finite-volume solver"),
             _ => None,
@@ -87,20 +89,19 @@ pub fn lbm_boundary_problems(r: &Region) -> Vec<(String, String, bool)> {
         }
         if on_part {
             let what = match b.kind {
-                BoundaryKind::Inlet { .. } => Some("an inlet"),
-                BoundaryKind::Outlet { .. } => Some("an outlet"),
-                BoundaryKind::Wall { slip: true } => Some("a slip wall"),
-                BoundaryKind::Symmetry => Some("a symmetry plane"),
+                BoundaryKind::Outlet { .. } if b.target_mass_flow.is_none() => Some("an outlet; the lattice Boltzmann solver needs to know how much goes out there: give it a target mass flow"),
+                BoundaryKind::Wall { slip: true } => Some("a slip wall; the lattice Boltzmann solver has them only on the sides of the domain"),
+                BoundaryKind::Symmetry => Some("a symmetry plane; the lattice Boltzmann solver has them only on the sides of the domain"),
                 _ => None,
             };
             if let Some(w) = what {
-                v.push((b.name.clone(), format!("Boundary \"{}\" makes a part's surface {w}; the lattice Boltzmann solver makes every part surface a no-slip wall", b.name), true));
+                v.push((b.name.clone(), format!("Boundary \"{}\" makes a part's surface {w}", b.name), true));
             }
         }
         if b.profile.is_some() && matches!(b.kind, BoundaryKind::Inlet { .. }) {
             v.push((b.name.clone(), format!("Inlet \"{}\" takes its velocity from a profile file; the lattice Boltzmann solver lets the flow in at the inlet's one speed", b.name), false));
         }
-        if matches!(b.kind, BoundaryKind::Outlet { .. }) && (!b.backflow.is_default() || b.target_mass_flow.is_some()) {
+        if on_side && matches!(b.kind, BoundaryKind::Outlet { .. }) && (!b.backflow.is_default() || b.target_mass_flow.is_some()) {
             v.push((b.name.clone(), format!("Outlet \"{}\": the lattice Boltzmann solver has no backflow setting or target mass flow; it runs as a plain pressure outlet", b.name), false));
         }
         if let Some(m @ WallMotion::WithZone { .. }) = &b.motion {

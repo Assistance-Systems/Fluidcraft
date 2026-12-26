@@ -72,7 +72,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     }
     let node = NodePath::new(&["physics", &fs.physics, "fires"]);
     if f.solver == SolverKind::Lbm {
-        v.push(Issue::warning(node, "the lattice Boltzmann method ignores the fires: it computes the flow of one fluid alone, without heat").rule("bp.fire.ignored_by_lbm").fix(
+        v.push(Issue::warning(node, "the lattice Boltzmann method ignores the fires: it carries heat and gases, but nothing burns in it").rule("bp.fire.ignored_by_lbm").fix(
             "Use the finite-volume method",
             "solver.set",
             json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}}),

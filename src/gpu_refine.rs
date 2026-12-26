@@ -5,7 +5,7 @@
 //! ghost layer filled before each and the parent restricted after), so a chunk of coarse
 //! steps is one queue submission and the GPU never waits for the CPU.
 
-use crate::gpu::{coupling_source, entry, storage, GpuContext, GpuSolver, PendingPick, RING};
+use crate::gpu::{coupling_source, enough_buffers, entry, storage, GpuContext, GpuSolver, LevelsGpu, PendingPick, RING};
 use crate::refine::{shares, Refined};
 use crate::sim::RESIDUAL_EVERY;
 use crate::solver::{Face, Residuals, Solver, ZoneLoad};
@@ -56,12 +56,16 @@ struct Link {
     n_ghost: u32,
     n_child: u32,
     n_cover: u32,
+    /// the same for what the fluid carries; `None` when it carries nothing
+    carried: Option<LevelsGpu>,
 }
 
 struct Pending {
     index: wgpu::SubmissionIndex,
     slot: usize,
     steps: usize,
+    /// [`GpuSolver::squares`] of the finest level's
+    squares: f64,
     force: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     residual: Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
     picks: Vec<Option<PendingPick>>,
@@ -129,6 +133,11 @@ fn dispatch(enc: &mut wgpu::CommandEncoder, pipe: &wgpu::ComputePipeline, bg: &w
     pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
 }
 
+/// Record what `encode` does as one pass.
+fn together(enc: &mut wgpu::CommandEncoder, encode: impl FnOnce(&mut wgpu::ComputePass)) {
+    encode(&mut enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("carried between levels"), timestamp_writes: None }));
+}
+
 impl GpuRefined {
     /// Upload every level of `cpu` (two or more) to one GPU and set up their coupling.
     pub fn new(cpu: &Refined) -> Result<GpuRefined, String> {
@@ -146,14 +155,11 @@ impl GpuRefined {
         let aos = std::env::var("FLUIDCRAFT_GPU_LAYOUT").is_ok_and(|v| v.eq_ignore_ascii_case("aos"));
         let soa = !aos;
         // a cell under a finer level, or in a finer level's rim, is counted on the other level
-        let levels = cpu.levels.iter().enumerate().map(|(l, lv)| GpuSolver::on(&ctx, &lv.solver, soa, &|i| cpu.answers(l, lv.solver.grid.coords3(i)))).collect::<Result<Vec<_>, _>>()?;
+        let mut levels = cpu.levels.iter().enumerate().map(|(l, lv)| GpuSolver::on(&ctx, &lv.solver, soa, &|i| cpu.answers(l, lv.solver.grid.coords3(i)))).collect::<Result<Vec<_>, _>>()?;
         // whether sides of the domain take the friction of the law of the wall
         let law = cpu.levels.iter().any(|l| l.solver.sliding_sides().next().is_some());
-        if law && ctx.limits.max_storage_buffers_per_shader_stage < WITH_LAW {
-            return Err(format!(
-                "sides of the domain that are walls, on more than one grid level, need {WITH_LAW} storage buffers in a shader, the adapter allows {}: run on the CPU",
-                ctx.limits.max_storage_buffers_per_shader_stage
-            ));
+        if law {
+            enough_buffers(&ctx.limits, WITH_LAW, "sides of the domain that are walls, on more than one grid level,")?;
         }
         let module = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refine.wgsl"),
@@ -161,7 +167,15 @@ impl GpuRefined {
         });
         let mut links = vec![];
         for l in 1..cpu.levels.len() {
-            links.push(Self::link(&ctx.device, &module, &cpu.levels[l - 1].solver, &cpu.levels[l], &levels[l - 1], &levels[l], law));
+            let (parent, level) = (&cpu.levels[l - 1].solver, &cpu.levels[l]);
+            let mut link = Self::link(&ctx.device, &module, parent, level, &levels[l - 1], &levels[l], law);
+            let (head, tail) = levels.split_at_mut(l);
+            let both = head[l - 1].carried.as_mut().zip(tail[0].carried.as_mut()).filter(|(p, _)| p.things() > 0);
+            if both.is_some() {
+                enough_buffers(&ctx.limits, LevelsGpu::BUFFERS, "smoke, gas and heat on more than one grid level")?;
+            }
+            link.carried = both.map(|(p, c)| LevelsGpu::new(&ctx.device, parent, level, p, c));
+            links.push(link);
         }
         Ok(GpuRefined { levels, links, pending: Default::default(), ready: Default::default(), next_slot: 0, since_res: RESIDUAL_EVERY, adapter_name: ctx.adapter_name.clone(), ctx })
     }
@@ -260,6 +274,7 @@ impl GpuRefined {
             n_ghost: child.ghosts.len() as u32,
             n_child: cs.grid.n() as u32,
             n_cover: child.covered.len() as u32,
+            carried: None,
         }
     }
 
@@ -269,22 +284,37 @@ impl GpuRefined {
         if finer {
             let k = &self.links[l];
             dispatch(enc, &k.sample, &k.bg_sample[self.levels[l].cur][0], k.n_list);
+            if let Some(c) = &k.carried {
+                together(enc, |pass| c.look(pass, self.levels[l].cur, false));
+            }
         }
         self.levels[l].encode_steps(enc, 1);
         if finer {
             {
                 let k = &self.links[l];
                 dispatch(enc, &k.sample, &k.bg_sample[self.levels[l].cur][1], k.n_list);
+                if let Some(c) = &k.carried {
+                    together(enc, |pass| c.look(pass, self.levels[l].cur, true));
+                }
             }
             for sub in 0..2 {
                 let k = &self.links[l];
                 dispatch(enc, &k.ghost, &k.bg_ghost[self.levels[l + 1].cur][sub], k.n_ghost);
+                if let Some(c) = &k.carried {
+                    together(enc, |pass| c.fill(pass, self.levels[l + 1].cur, sub));
+                }
                 self.encode_level(enc, l + 1);
             }
             let k = &self.links[l];
             dispatch(enc, &k.ghost, &k.bg_ghost[self.levels[l + 1].cur][2], k.n_ghost);
             dispatch(enc, &k.moments, &k.bg_moments[self.levels[l + 1].cur], k.n_child);
             dispatch(enc, &k.restrict, &k.bg_restrict[self.levels[l].cur], k.n_cover);
+            if let Some(c) = &k.carried {
+                together(enc, |pass| {
+                    c.fill(pass, self.levels[l + 1].cur, 2);
+                    c.end(pass, self.levels[l].cur, self.levels[l + 1].cur);
+                });
+            }
         }
     }
 
@@ -299,7 +329,7 @@ impl GpuRefined {
             self.ready.push_back(r);
         }
         let nl = self.levels.len();
-        let ramps = self.levels[nl - 1].ramps(k << (nl - 1));
+        let (ramps, squares) = (self.levels[nl - 1].ramps(k << (nl - 1)), self.levels[nl - 1].squares(k << (nl - 1)));
         // about 200 finest steps per command buffer
         let per = (200usize >> (nl - 1)).max(1);
         let device = self.levels[0].device.clone();
@@ -366,7 +396,7 @@ impl GpuRefined {
                     })
                 })
                 .collect();
-            self.pending.push_back(Pending { index, slot, steps: k, force, residual: res, picks });
+            self.pending.push_back(Pending { index, slot, steps: k, squares, force, residual: res, picks });
         }
     }
 
@@ -384,6 +414,7 @@ impl GpuRefined {
         }
         fin.staging[p.slot].unmap();
         let mut surf = self.levels[nl - 1].read_surface(p.slot, &mut f, &mut t);
+        self.levels[nl - 1].less_own(p.squares, &mut f, &mut t, &mut surf);
         // each coarse step's force is the mean over its finest-level steps
         let sub = (1u64 << (nl - 1)) as f64;
         let (f, t) = (f.map(|v| v / sub), t.map(|v| v / sub));

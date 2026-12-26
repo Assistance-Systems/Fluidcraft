@@ -2017,12 +2017,12 @@ impl Panel<'_> {
         let users: Vec<(String, SetupNode)> = s.regions.iter().filter(|r| r.physics == name).map(|r| (r.name.clone(), SetupNode::Region(r.name.clone()))).collect();
         // the lattice Boltzmann solver takes this physics' fluid and its own models
         let lattice = self.c.lattice_runs(name);
-        if lattice && only.is_none_or(|m| matches!(m, Model::Time | Model::Turbulence | Model::Gravity | Model::Heat)) {
+        if lattice && only.is_none_or(|m| matches!(m, Model::Time | Model::Turbulence)) {
             ui.weak(
-                "The lattice Boltzmann solver runs this physics with its material and the inlet's velocity: always in time, with its own \
-                 Smagorinsky LES where the grid is too coarse for the flow. There its walls take the friction of the law of the wall from a \
-                 Reynolds number of 500 000, or as the wall treatment says: at any one with wall functions, at none with low y+. The time \
-                 model, turbulence, gravity and heat are the finite-volume solver's.",
+                "The lattice Boltzmann solver runs this physics with its material, its gravity, its heat and gases and the inlet's velocity: \
+                 always in time, with its own Smagorinsky LES where the grid is too coarse for the flow. There its walls take the friction of \
+                 the law of the wall from a Reynolds number of 500 000, or as the wall treatment says: at any one with wall functions, at none \
+                 with low y+. The time model and the turbulence model are the finite-volume solver's.",
             );
             ui.add_space(4.0);
         }
@@ -2489,6 +2489,8 @@ impl Panel<'_> {
         } else {
             None
         };
+        // (the lattice's eddies are those of its own turbulence model)
+        let eddies = c.turbulence.is_rans() || self.c.lattice_runs(&c.name);
         self.check(ui, "energy", "Heat (energy equation)", c.energy.is_some(), if c.energy.is_some() { None } else { vof });
         if let Some(e) = &c.energy {
             self.num(ui, "energy.initial_temperature", "Starting temperature", e.initial_temperature, "°C", Dim::TEMPERATURE);
@@ -2497,7 +2499,7 @@ impl Panel<'_> {
             if e.buoyancy {
                 self.num(ui, "energy.reference_temperature", "Reference temperature", e.reference(), "°C", Dim::TEMPERATURE);
             }
-            if c.turbulence.is_rans() {
+            if eddies {
                 self.num(ui, "energy.turbulent_prandtl", "Turbulent Prandtl number", e.turbulent_prandtl, "", Dim::NONE);
             }
             // radiation is not available with a free surface (the case check says so)
@@ -2519,7 +2521,7 @@ impl Panel<'_> {
             self.num(ui, &k("diffusivity"), "   Diffusivity", sc.diffusivity, "m²/s", Dim::KINEMATIC_VISCOSITY);
             self.num(ui, &k("initial"), "   Starting value", sc.initial, &sc.unit, Dim::NONE);
             self.check(ui, &k("fraction"), "   A fraction (0 to 1)", sc.fraction, None);
-            if c.turbulence.is_rans() {
+            if eddies {
                 self.num(ui, &k("turbulent_schmidt"), "   Turbulent Schmidt number", sc.turbulent_schmidt, "", Dim::NONE);
             }
             self.num(ui, &k("expansion"), "   Buoyancy: −Δρ/ρ per unit (0 = none)", sc.expansion.unwrap_or(0.0), "", Dim::NONE);
