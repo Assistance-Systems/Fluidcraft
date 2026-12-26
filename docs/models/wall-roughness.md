@@ -234,12 +234,17 @@ roughness = { type = "roughness_length", length = 0.1 }
   follows Nikuradse's law for k-ω SST, Spalart–Allmaras, k-ω and realizable k-ε, with friction
   within 20 % of Colebrook's at the hydraulic diameter; hydraulically smooth sand changes
   nothing, bit for bit; a wind over ground of its own roughness length keeps its profile within
-  5 %, over smooth ground it does not); `cargo test -p fluidcraft-case roughness`;
+  5 % under a slip wall 200 m up, over smooth ground it does not); `cargo test -p fluidcraft-case roughness`;
   `cargo test -p fluidcraft-advisor roughness`; `cargo test -p fluidcraft-api --test
   roughness` (the command, the advisor's fixes and a run).
+* Verified: `fv-abl-homogeneity` (Richards & Hoxey 1993; Blocken et al. 2007). The wind of land with a
+  roughness length of 0.1 m arrives after a kilometre of such land with its speed within 0.8 %, its
+  turbulent energy within 8.4 % (a peak in the first cells at the ground, lower on finer cells) and its
+  friction within 2.3 %, with k-ω SST and standard k-ε on 40 × 64 cells. The top of the domain must hold
+  the wind at its own speed (an inlet with the same profile) or stand 500 m up.
 * Not validated yet (set-ups and references recorded): `fv-rough-channel` (Nikuradse 1933;
-  Colebrook 1939), `fv-rough-flat-plate` (Mills & Hang 1983), `fv-abl-homogeneity` (Richards &
-  Hoxey 1993; Blocken et al. 2007), `kcs-hull-roughness` (ITTC 1978 allowance; Schultz 2007).
+  Colebrook 1939), `fv-rough-flat-plate` (Mills & Hang 1983), `kcs-hull-roughness` (ITTC 1978 allowance;
+  Schultz 2007).
 
 ## Sources
 

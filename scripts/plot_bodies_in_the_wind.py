@@ -130,9 +130,10 @@ def silsoe():
     taps = read(val / "fv-silsoe-cube" / "reference_taps.csv")
     line = read(out / "silsoe.csv")
     fig, ax = plt.subplots(figsize=(8, 3.8), dpi=150)
-    for k in range(3):
-        part = [(float(r["along"]), float(r["pressure_coefficient"])) for r in line if k <= float(r["along"]) < k + 1]
-        ax.plot(*zip(*sorted(part)), color=BLUE, lw=2, label="FluidCraft" if k == 0 else None)
+    for model, name, color in (("rng_k_epsilon", "FluidCraft, RNG k-ε", LIGHT), ("k_omega_sst", "FluidCraft, k-ω SST", BLUE)):
+        for k in range(3):
+            part = [(float(r["along"]), float(r["pressure_coefficient"])) for r in line if r["model"] == model and k <= float(r["along"]) < k + 1]
+            ax.plot(*zip(*sorted(part)), color=color, lw=2, label=name if k == 0 else None)
     ax.scatter([float(r["along"]) for r in taps], [float(r["pressure_coefficient"]) for r in taps], s=30, color=TEXT, zorder=5, label="Measured in the wind (Richards et al. 2001)")
     for x in (1, 2):
         ax.axvline(x, color="#bbbbbb", lw=1)

@@ -17,6 +17,15 @@ package = "fluidcraft-api"
 test = "internal_flow"
 filter = "a_laminar_pipe_has_the_friction_of_hagen_and_poiseuille"
 
+# the same on cells 2, 1.4 and 0.7 times as large as the mesh picks itself
+[[harness.run]]
+grid = "laminar-cells"
+tier = "standard"
+package = "fluidcraft-api"
+test = "internal_flow"
+filter = "a_laminar_pipe_on_coarser_and_finer_cells"
+ignored = true
+
 [[harness.run]]
 grid = "turbulent-askew"
 tier = "standard"
@@ -31,6 +40,14 @@ tier = "full"
 package = "fluidcraft-api"
 test = "internal_flow"
 filter = "a_turbulent_pipe_along_the_mesh_has_the_friction_of_a_smooth_pipe"
+ignored = true
+
+[[harness.run]]
+grid = "turbulent-askew-finer"
+tier = "full"
+package = "fluidcraft-api"
+test = "internal_flow"
+filter = "a_turbulent_pipe_askew_on_finer_cells"
 ignored = true
 
 [setup]

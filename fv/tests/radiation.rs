@@ -5,7 +5,8 @@
 //! leaves through the cold wall, the insulated walls settle where they radiate what they
 //! conduct, the fields reach the scenes, and a checkpoint restart is exact. Small meshes: these
 //! are smoke tests; the validation cases (validation/fv-radiation-*) hold the references, and
-//! their quick tier runs the slab, cube and cavity tests here.
+//! run the slab, cube and cavity tests here. With gravity on, the cavity is the benchmark of Wang,
+//! Xin & Le Quéré (2006).
 
 use fluidcraft_case::checkpoint::{Reader, Writer};
 use fluidcraft_case::radiation::{Radiation, RadiationModel, SurfaceRadiation};
@@ -110,6 +111,108 @@ fn radiation_adds_to_the_heat_a_wall_gives() {
     println!("hot wall with radiation {a:.4} W, without {b:.4} W");
     assert!(a > 1.5 * b, "{a} {b}");
     assert!(without.fields().boundary_values(0, "Radiative heat flux").is_none());
+}
+
+/// Air that rises along a hot wall and sinks along a cold one while the walls also radiate to one
+/// another, the insulated top and bottom with them: the benchmark of Wang, Xin & Le Quéré (2006),
+/// C. R. Mécanique 334, 48–57, at Rayleigh number `ra` with walls of `emissivity`, on `n` × `n` cells
+/// clustered towards the walls. Returns the hot wall's mean Nusselt numbers: what the air carries off,
+/// what the wall radiates, and both.
+fn air_between_radiating_walls(ra: f64, emissivity: f64, n: usize) -> [f64; 3] {
+    // their cavities: 10 K about 293.5 K, 0.025 W/(m K), Pr = 0.71
+    let side = [(1e4, 0.021), (1e5, 0.045), (1e6, 0.097)].into_iter().find(|s| s.0 == ra).unwrap().1;
+    let (t0, dt, lambda, density, cp) = (293.5, 10.0, 0.025, 1.2, 1005.0);
+    let diffusivity = lambda / (density * cp);
+    let nu = 0.71 * diffusivity;
+    let gravity = ra * nu * diffusivity / (dt / t0 * f64::powi(side, 3));
+    let mut s: Setup = serde_json::from_value(json!({
+        "materials": [{"name": "Air of the benchmark", "density": density, "viscosity": density * nu,
+                       "thermal": {"specific_heat": cp, "conductivity": lambda, "expansion": 1.0 / t0}}],
+        "physics": [{"name": "Gas", "phases": {"type": "single", "material": "Air of the benchmark"}, "time": "steady",
+                     "turbulence": "laminar", "gravity": [0.0, -gravity, 0.0], "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]},
+                     "energy": {"initial_temperature": t0, "buoyancy": true}}],
+        "regions": [{"name": "Cavity", "physics": "Gas",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [
+                        {"name": "Hot wall", "surfaces": ["hot"], "type": "wall"},
+                        {"name": "Cold wall", "surfaces": ["cold"], "type": "wall"},
+                        {"name": "Insulated walls", "surfaces": ["bottom", "top"], "type": "wall"}]}]
+    }))
+    .unwrap();
+    for (name, t) in [("Hot wall", t0 + 0.5 * dt), ("Cold wall", t0 - 0.5 * dt)] {
+        s.apply(SetupEdit::SetBoundaryThermal { region: "Cavity".into(), name: name.into(), thermal: Some(ThermalBc::Temperature { value: t }) }).unwrap();
+    }
+    if emissivity > 0.0 {
+        for name in ["Hot wall", "Cold wall", "Insulated walls"] {
+            s.apply(SetupEdit::SetBoundaryRadiation { region: "Cavity".into(), name: name.into(), radiation: Some(SurfaceRadiation::wall(emissivity)) }).unwrap();
+        }
+        s.apply(SetupEdit::SetRadiation { physics: "Gas".into(), radiation: Some(Radiation::new(RadiationModel::SurfaceToSurface)) }).unwrap();
+    }
+    let mut mesh = BlockMesh::new_2d(n, n, [0.0, 0.0], [1.0, 1.0], 0.1)
+        .side(0, "hot", PatchKind::Wall)
+        .side(1, "cold", PatchKind::Wall)
+        .side(2, "bottom", PatchKind::Wall)
+        .side(3, "top", PatchKind::Wall)
+        .build()
+        .unwrap();
+    let towards_the_walls = |x: f64| 0.5 * side * (1.0 + (1.2 * (2.0 * x - 1.0)).tanh() / f64::tanh(1.2));
+    let points = mesh.points().iter().map(|p| [towards_the_walls(p[0]), towards_the_walls(p[1]), side * p[2]]).collect();
+    mesh.set_points(points);
+    let mut s = FvSolver::new(&s, "Cavity", mesh).unwrap();
+    // over the hot wall's area: a tenth of its height deep
+    let nusselt = |s: &FvSolver, field: &str, patch: &str| wall_power(s, field, patch) * side / (lambda * dt * side * 0.1 * side);
+    let mut before = 0.0;
+    for iteration in 1..=8000 {
+        step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+        if iteration % 100 == 0 {
+            let now = nusselt(&s, "Wall heat flux", "hot");
+            if (now / before - 1.0).abs() < 1e-5 {
+                let radiated = if emissivity > 0.0 { nusselt(&s, "Radiative heat flux", "hot") } else { 0.0 };
+                let cold = nusselt(&s, "Wall heat flux", "cold");
+                assert!((cold / now + 1.0).abs() < 1e-3, "Ra {ra:e}: {now} in, {cold} out");
+                return [now - radiated, radiated, now];
+            }
+            before = now;
+        }
+    }
+    panic!("Ra {ra:e}, emissivity {emissivity}, {n} cells: the heat does not settle ({before})");
+}
+
+/// The hot wall's mean Nusselt numbers at Rayleigh number `ra` on `n` × `n` cells lie within `share` of
+/// those of the benchmark's Table 1 (the case's reference.csv), at each of its three emissivities.
+fn meets_the_benchmark(ra: &str, n: usize, share: f64) {
+    let table = include_str!("../../validation/fv-radiation-cavity/reference.csv");
+    for emissivity in ["0", "0.2", "0.8"] {
+        let got = air_between_radiating_walls(ra.parse().unwrap(), emissivity.parse().unwrap(), n);
+        let mut line = format!("Ra {ra}, emissivity {emissivity}, {n} x {n} cells:");
+        for (metric, got) in ["hot_nu_c", "hot_nu_r", "hot_nu_t"].into_iter().zip(got) {
+            // (without radiation the table has the one number)
+            let row = format!("ra{ra}_eps{emissivity},{metric},");
+            let Some(rest) = table.lines().find_map(|l| l.strip_prefix(&row)) else { continue };
+            let want: f64 = rest.split(',').next().unwrap().parse().unwrap();
+            let off = got / want - 1.0;
+            line += &format!(" {metric} {got:.3} ({:+.2} %)", 100.0 * off);
+            assert!(off.abs() < share, "{line} is more than {} % from the benchmark's {want}", 100.0 * share);
+        }
+        eprintln!("{line}");
+    }
+}
+
+#[test]
+fn air_between_radiating_walls_carries_the_heat_of_the_benchmark() {
+    meets_the_benchmark("1e4", 32, 0.005);
+    meets_the_benchmark("1e5", 32, 0.005);
+}
+
+/// The whole table, and at Ra = 10⁶ a third mesh.
+#[test]
+#[ignore = "several minutes; the case's standard tier runs it"]
+fn air_between_radiating_walls_carries_the_heat_of_the_benchmark_on_finer_cells() {
+    meets_the_benchmark("1e4", 64, 0.005);
+    meets_the_benchmark("1e5", 64, 0.005);
+    meets_the_benchmark("1e6", 32, 0.02);
+    meets_the_benchmark("1e6", 64, 0.005);
+    meets_the_benchmark("1e6", 96, 0.005);
 }
 
 #[test]

@@ -23,16 +23,55 @@ The benchmark:
   insulated: conduction balances net radiation there (FluidCraft's adiabatic wall in a radiating
   physics does exactly this). All walls gray and diffuse, the same emissivity ε.
 * Nusselt numbers on H, λ and ΔT; Nu_r = q_r H/(λ ΔT).
-* In FluidCraft: heat with buoyancy, radiation surface-to-surface (or discrete ordinates with
-  κ = 0), the wall emissivity on every wall boundary.
+* In FluidCraft: laminar flow, heat with buoyancy, surface-to-surface radiation, the emissivity on
+  every wall, steady. Meshes of 32 × 32, 64 × 64 and (at Ra = 10⁶) 96 × 96 cells, clustered towards
+  the walls, where the cells are 0.45 to 0.47 times as wide as even ones. A run ends when the hot
+  wall's heat changes by less than 10⁻⁵ of itself in 100 iterations.
+* The tests are `air_between_radiating_walls_carries_the_heat_of_the_benchmark` and the same with
+  `_on_finer_cells` in `fv/tests/radiation.rs`.
 
-The quick run (`the_hot_walls_heat_leaves_through_the_cold_wall` in `fv/tests/radiation.rs`) is
-a smoke test of the same coupling without gravity: a 0.1 m cavity of still gas on 12 × 12 cells,
-hot wall 600 K, cold wall 300 K, insulated walls of emissivity 0.6, with P-1 (κ = 5 1/m), S4
-(κ = 2 1/m) and surface-to-surface.
+A second quick run (`the_hot_walls_heat_leaves_through_the_cold_wall`) is a smoke test of all three
+radiation models with a still gas, without gravity: a 0.1 m cavity on 12 × 12 cells, hot wall 600 K,
+cold wall 300 K, insulated walls of emissivity 0.6, with P-1 (κ = 5 1/m), S4 (κ = 2 1/m) and
+surface-to-surface.
 
 ## Results
-Quick run (heat through the 0.01 m deep slice, after 400 steady iterations):
+The hot wall's mean Nusselt numbers, by the air, by radiation and in all, and how far each lies
+from the benchmark's (26 December 2026, 64-bit numbers on the processor):
+
+| Ra | ε | Cells | Convective | Radiative | Total |
+|---|---|---|---|---|---|
+| 10⁴ | 0 | 32 × 32 | 2.248 | | 2.248 (+0.07 %) |
+| | | 64 × 64 | 2.246 | | 2.246 (−0.02 %) |
+| | 0.2 | 32 × 32 | 2.261 (+0.05 %) | 0.506 (−0.13 %) | 2.768 (+0.02 %) |
+| | | 64 × 64 | 2.260 (0.00 %) | 0.506 (−0.13 %) | 2.766 (−0.03 %) |
+| | 0.8 | 32 × 32 | 2.249 (0.00 %) | 2.400 (−0.05 %) | 4.649 (−0.03 %) |
+| | | 64 × 64 | 2.249 (+0.02 %) | 2.399 (−0.07 %) | 4.649 (−0.03 %) |
+| 10⁵ | 0 | 32 × 32 | 4.544 | | 4.544 (+0.08 %) |
+| | | 64 × 64 | 4.527 | | 4.527 (−0.28 %) |
+| | 0.2 | 32 × 32 | 4.403 (+0.20 %) | 1.090 (−0.04 %) | 5.493 (+0.16 %) |
+| | | 64 × 64 | 4.390 (−0.08 %) | 1.089 (−0.06 %) | 5.480 (−0.08 %) |
+| | 0.8 | 32 × 32 | 4.191 (+0.05 %) | 5.195 (−0.03 %) | 9.386 (+0.01 %) |
+| | | 64 × 64 | 4.186 (−0.07 %) | 5.193 (−0.06 %) | 9.379 (−0.07 %) |
+| 10⁶ | 0 | 32 × 32 | 8.990 | | 8.990 (+1.56 %) |
+| | | 64 × 64 | 8.863 | | 8.863 (+0.13 %) |
+| | | 96 × 96 | 8.842 | | 8.842 (−0.11 %) |
+| | 0.2 | 32 × 32 | 8.441 (+0.71 %) | 2.355 (−0.01 %) | 10.796 (+0.56 %) |
+| | | 64 × 64 | 8.366 (−0.18 %) | 2.354 (−0.02 %) | 10.721 (−0.14 %) |
+| | | 96 × 96 | 8.350 (−0.37 %) | 2.354 (−0.03 %) | 10.704 (−0.30 %) |
+| | 0.8 | 32 × 32 | 7.882 (+0.86 %) | 11.263 (−0.02 %) | 19.146 (+0.34 %) |
+| | | 64 × 64 | 7.826 (+0.14 %) | 11.260 (−0.04 %) | 19.086 (+0.03 %) |
+| | | 96 × 96 | 7.816 (+0.01 %) | 11.260 (−0.05 %) | 19.075 (−0.03 %) |
+
+From 64 × 64 cells on, all 21 numbers of the table are met within 0.4 %. At an emissivity of 0.8 the
+walls radiate more heat than the air carries, and at Ra = 10⁶ the air itself carries a tenth less than
+without radiation (7.82 for 8.85): the insulated top radiates its heat away and cools the air under it,
+and the bottom, warmed by the other walls, warms the air over it. The case shows that FluidCraft gets
+this coupling right, not only the sum. The benchmark's own numbers without radiation lie a little above
+the solution of de Vahl Davis (1983) that [`fv-heated-cavity`](../fv-heated-cavity/README.md) uses, 4.540
+against 4.519 at Ra = 10⁵ and 8.852 against 8.800 at 10⁶; FluidCraft's finest meshes lie between the two.
+
+Smoke test of the three models (heat through the 0.01 m deep slice, after 400 steady iterations):
 
 | Model | Hot wall | of which radiated | Cold wall | Insulated walls |
 |---|---|---|---|---|
@@ -45,18 +84,23 @@ textbook exchange through a clear gas is σ(T₁⁴ − T₂⁴) A (F₁₂ + F�
 (F₁₂ = √2 − 1); surface-to-surface radiates 4.77 W, a little less because the side walls also
 pass heat to the gas.
 
-The benchmark's Nusselt numbers are not computed yet.
-
 ## Tolerances
-See tolerances.toml: heat balance to 1 %, insulated walls tight, temperatures in range.
+See tolerances.toml. Every number of the table within 0.5 %, but for the coarsest mesh at Ra = 10⁶
+(2 %); the cold wall takes the hot wall's heat within 0.1 %. In the smoke test: heat balance to 1 %,
+insulated walls tight, temperatures in range.
 
 ## Known limitations
-* The benchmark run itself (natural convection at Ra = 10⁶, ε = 0.2 and 0.8, a grid family) is
-  still to be added as a standard-tier run.
+* The benchmark is run with surface-to-surface radiation only. Discrete ordinates in a clear gas
+  (κ = 0) should give the same but are not run here.
+* The flow is laminar and steady at these Rayleigh numbers; the turbulent cavity is not part of the
+  case.
 * Surface-to-surface view factors come from ray casting; on a 2D mesh the walls are segments.
 
 ## How to run
-`cargo xtask validate fv-radiation-cavity` (quick tier, about a second).
+`cargo xtask validate fv-radiation-cavity` (quick tier, about 15 s); `--tier standard` adds the finer
+meshes (5 to 17 minutes on two threads). Directly:
+`cargo test --release -p fluidcraft-fv --test radiation air_between -- --nocapture`, with
+`--include-ignored` for the finer meshes. Each prints its Nusselt numbers.
 
 ## Sources (clean-room)
 Wang, Xin & Le Quéré (2006), above; Modest (2013), *Radiative Heat Transfer*, 3rd ed. (view

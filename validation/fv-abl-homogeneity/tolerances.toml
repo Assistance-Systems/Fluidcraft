@@ -1,5 +1,14 @@
-# Acceptance criteria. Not asserted yet: the quick tier runs the test, which asserts itself
-# (outlet speed within 5 % of the inlet profile up to 100 m). Planned once the case writes
-# validation.jsonl: U(z)/U(10 m) at the outlet within 2 % of reference.csv on the finest grid,
-# k within 10 % (Blocken et al. 2007 report k decaying near the ground with standard wall
-# functions; FluidCraft's roughness-length law should not).
+# Runs as `cargo test --release -p fluidcraft-fv --test roughness -- NAME`; the tests assert themselves.
+#
+# the_wind_profile_stays_over_ground_of_its_roughness (quick, slip top): the speed at the far end within
+# 5 % of the inlet's up to 100 m over ground of its roughness length, and at least twice as far off over
+# smooth ground.
+#
+# the_wind_arrives_over_a_kilometre_of_land (quick, 10 × 16 and 20 × 32 cells, k-ω SST and standard k-ε)
+# and ..._on_finer_cells (standard, 40 × 64 cells as well, realizable k-ε too), at the far end on the
+# finest of the meshes:
+#   U(z)/U(10 m) within 2 % of reference.csv at 1, 5, 20, 50 and 100 m;
+#   the turbulent energy within 10 % of the wind's in every cell up to 100 m (12 % in the quick run),
+#     and nearer on each mesh than on the coarser one (Blocken et al. 2007 report k going astray near the
+#     ground with wall functions made for sand);
+#   the friction on the ground within 3 % of ρ u*².

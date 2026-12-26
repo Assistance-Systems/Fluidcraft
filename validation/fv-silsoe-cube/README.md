@@ -31,36 +31,49 @@ the same figure has wind tunnels with −0.22 to −0.36 on the back, and later 
 
 ## Results
 FluidCraft 0.13.0 with k-ω SST. The coarse run has 31 165 cells (0.38 m on the cube) and comes to rest after 331 iterations, 40
-seconds on four cores. The Standard run has @@CELLS cells (94 mm) and takes @@TIME there.
+seconds on four cores. The Standard run has 424 436 cells (94 mm), comes to rest after 625 and takes half an hour on eight.
 
 | Mean pressure coefficient | Measured | Coarse cells | Difference | Standard | Difference |
 |---|---|---|---|---|---|
-| Front | 0.705 | 0.767 | +0.062 | @@F | @@DF |
-| Roof | −0.797 | −0.491 | +0.306 | @@R | @@DR |
-| Back | −0.374 | −0.268 | +0.106 | @@B | @@DB |
+| Front | 0.705 | 0.767 | +0.062 | 0.758 | +0.053 |
+| Roof | −0.797 | −0.491 | +0.306 | −0.465 | +0.332 |
+| Back | −0.374 | −0.268 | +0.106 | −0.248 | +0.126 |
 
 ![Pressures, computed and measured](../../results/bodies-in-the-wind/silsoe.png)
 
-@@SAY
+The front comes out 7 % too high. The suction is too weak over the roof (by 42 %) and behind the building (by 34 %), and
+finer cells do not mend it. In the wind the suction is strongest just behind the front edge of the roof, −1.2, and falls to
+−0.36 at the back edge. Here it is about −0.5 over most of the roof, probably because the flow that lets go of the front edge
+comes back to the roof too late; the case does not check that.
 
-The turbulence model matters more over the roof than anywhere else on the building. The same coarse mesh with two others:
+The turbulence model matters more over the roof than anywhere else on the building:
 
-| Model | Front | Roof | Back |
-|---|---|---|---|
-| k-ω SST | 0.767 | −0.491 | −0.268 |
-| RNG k-ε | 0.749 | −0.648 | −0.240 |
-| Realizable k-ε | 0.768 | −0.682 | −0.225 |
-| Measured | 0.705 | −0.797 | −0.374 |
+| Model | Cells | Front | Roof | Back |
+|---|---|---|---|---|
+| k-ω SST | coarse | 0.767 | −0.491 | −0.268 |
+| | Standard | 0.758 | −0.465 | −0.248 |
+| RNG k-ε | coarse | 0.749 | −0.648 | −0.240 |
+| | Standard | 0.750 | −0.508 | −0.215 |
+| Realizable k-ε | coarse | 0.768 | −0.682 | −0.225 |
+| Measured | | 0.705 | −0.797 | −0.374 |
 
-Both k-ε models bring the roof nearer to the field and the back a little further off. Richards, Quinn and Parker
+Both k-ε models bring the roof nearer to the field and the back a little further off. A part of that comes from the coarse
+cells: on the Standard mesh RNG k-ε keeps only a quarter of its lead over the roof. Richards, Quinn and Parker
 ([2002](https://koreascience.or.kr/article/JAKO200221349897956.pub)) found with another program that RNG k-ε came nearest on
 this cube.
 
 ## Tolerances
-TOL
+±0.1 on the front, ±0.4 over the roof and ±0.2 on the back, on both meshes. That is what the model gives, with room for a
+small change, and not what a designer needs. The case is *partial* because the roof misses by 42 %. On the back the computed
+−0.25 is off the field's −0.374 but inside the wind tunnels' range, −0.22 to −0.36.
 
 ## Known limitations
-LIMITS
+* Do not take the suction on a roof from this set-up for a design load: it is 42 % too weak with k-ω SST and 36 % with
+  RNG k-ε.
+* The means only. The peaks of the pressure in gusts, which size the cladding, need a run in time.
+* One direction of the wind, square on to a side.
+* The wind's turbulence at the inlet is the profile's own. The field had longer and slower gusts, which a steady run does not
+  have.
 
 ## How to run
 `cargo xtask validate fv-silsoe-cube` checks the shape, `--tier standard` runs the coarse mesh and `--tier full` the
