@@ -75,6 +75,8 @@ struct Local<'a> {
     fa: Vec<V3>,
     cc: Vec<V3>,
     cv: Vec<f64>,
+    /// The least volume each cell may be left with.
+    least: Vec<f64>,
     tets: TetCentre,
     /// point -> faces, point -> cells (CSR)
     pf: (Vec<usize>, Vec<usize>),
@@ -127,6 +129,7 @@ impl<'a> Local<'a> {
             fa: m.face_areas().to_vec(),
             cc: m.cell_centres().to_vec(),
             cv: m.cell_volumes().to_vec(),
+            least: vec![0.0; m.n_cells()],
             tets,
             pf,
             pc,
@@ -207,13 +210,18 @@ impl<'a> Local<'a> {
     /// boundary face against the line from its cell's centre to the face centre (a prism over a
     /// snapped wall face can lean far off it, and the wall's own gradients then lean with it).
     fn angle(&self, f: usize) -> f64 {
+        self.quality(f).0
+    }
+
+    /// Non-orthogonality and skewness of face `f`.
+    fn quality(&self, f: usize) -> (f64, f64) {
         let o = self.m.owner()[f];
         let other = if f < self.m.n_internal_faces() {
             self.cc[self.m.neighbour()[f]]
         } else {
             self.fc[f]
         };
-        Self::metrics(self.fc[f], self.fa[f], self.cc[o], other).0
+        Self::metrics(self.fc[f], self.fa[f], self.cc[o], other)
     }
 
     /// The faces whose metrics depend on point `p`: all faces of the cells around it.
@@ -255,7 +263,7 @@ impl<'a> Local<'a> {
         let mut cgeo: Vec<(usize, V3, f64)> = Vec::with_capacity(cells.len());
         for &c in cells {
             let (cc, cv) = self.cell_geo(c, &geo_of, pt_of);
-            if cv <= 0.0 {
+            if cv <= self.least[c] {
                 return None;
             }
             cgeo.push((c, cc, cv));
@@ -340,6 +348,16 @@ impl CellSource for Trial<'_> {
     }
 }
 
+/// The most a face may come off orthogonal for another one to be less skewed, degrees.
+const SLANTED: f64 = 69.0;
+
+/// How poor a face is, as an angle in degrees: its own, or what its skewness counts as. A skewness of 0.4
+/// counts as 60 degrees and one of 0.5, the most the mesh check lets pass, as 70, and none as much as 80.
+fn poorness((angle, skew): (f64, f64)) -> f64 {
+    let over = skew.min(1e6) - 0.4;
+    if over > 0.0 { angle.max(60.0 + 20.0 * over / (over + 0.1)) } else { angle }
+}
+
 fn freedoms(m: &PolyMesh) -> Vec<Freedom> {
     let mut fr = vec![Freedom::Free; m.n_points()];
     let fa = m.face_areas();
@@ -371,9 +389,9 @@ pub fn improve(mesh: &PolyMesh, limit: f64, sweeps: usize) -> (PolyMesh, Optimis
 /// besides those on walls, and lets none out of the box: a cell with a corner pushed out through its
 /// flat face on a side of the domain can have better angles, and its volume does not tell. Only
 /// faces more than `from` degrees off have the points round them moved; what those moves lower is all
-/// that the faces have over `limit`.
-pub fn improve_in_box(mesh: &PolyMesh, limit: f64, from: f64, sweeps: usize, held: &[usize], (lo, hi): (V3, V3)) -> (PolyMesh, OptimiseReport) {
-    improve_all(mesh, (limit, from), sweeps, TetCentre::Mesh, held, Some((lo, hi)))
+/// that the faces have over `limit`. With `skewed` a skewed face counts as one that far off, see [`poorness`].
+pub fn improve_in_box(mesh: &PolyMesh, limit: f64, from: f64, skewed: bool, sweeps: usize, held: &[usize], (lo, hi): (V3, V3)) -> (PolyMesh, OptimiseReport) {
+    improve_all(mesh, (limit, from, skewed), sweeps, TetCentre::Mesh, held, Some((lo, hi)))
 }
 
 /// Move the cells beside faces more than `from` degrees off orthogonal as wholes, to lower what the
@@ -463,16 +481,21 @@ pub fn shift_in_box(mesh: &PolyMesh, limit: f64, from: f64, rounds: usize, held:
 
 /// [`improve`] with the centre of a tetrahedron taken as `tets` says.
 pub fn improve_with(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre) -> (PolyMesh, OptimiseReport) {
-    improve_all(mesh, (limit, limit), sweeps, tets, &[], None)
+    improve_all(mesh, (limit, limit, false), sweeps, tets, &[], None)
 }
 
-fn improve_all(mesh: &PolyMesh, (limit, from): (f64, f64), sweeps: usize, tets: TetCentre, held: &[usize], domain: Option<(V3, V3)>) -> (PolyMesh, OptimiseReport) {
+fn improve_all(mesh: &PolyMesh, (limit, from, skewed): (f64, f64, bool), sweeps: usize, tets: TetCentre, held: &[usize], domain: Option<(V3, V3)>) -> (PolyMesh, OptimiseReport) {
     let mut l = Local::with(mesh, tets);
+    if skewed {
+        // a face is not mended by pressing the cells beside it flat, nor by slanting others
+        l.least = l.cv.iter().map(|v| 0.5 * v).collect();
+    }
     let mut fr = freedoms(mesh);
     held.iter().for_each(|&p| fr[p] = Freedom::Fixed);
     let ni = mesh.n_internal_faces();
     let nf = mesh.n_faces();
-    let bad = |l: &Local| -> Vec<usize> { (0..nf).filter(|&f| l.angle(f) > from).collect() };
+    let poor = |q: (f64, f64)| if skewed { poorness(q) } else { q.0 };
+    let bad = |l: &Local| -> Vec<usize> { (0..nf).filter(|&f| poor(l.quality(f)) > from).collect() };
     let worst = |l: &Local| (0..nf).map(|f| l.angle(f)).fold(0.0f64, f64::max);
     let first = bad(&l);
     let mut report = OptimiseReport {
@@ -527,14 +550,14 @@ fn improve_all(mesh: &PolyMesh, (limit, from): (f64, f64), sweeps: usize, tets: 
             settled[p] = clock;
             let faces = l.faces_around(p);
             let Some(now) = l.evaluate(p, l.pts[p], &faces, domain.is_some()) else { continue };
-            let now_worst = now.iter().map(|x| x.0).fold(0.0f64, f64::max);
+            let now_worst = now.iter().map(|&x| poor(x)).fold(0.0f64, f64::max);
             if now_worst <= from {
                 continue;
             }
             // What a move has to lower: the worst angle, or in a box what all of them have over the
             // limit. Round faces whose own points are held no move helps, and with the worst alone
             // to go by their neighbours are bent a little each time without end.
-            let total = |a: &[(f64, f64)]| a.iter().map(|x| (x.0 - limit).max(0.0).powi(2)).sum::<f64>();
+            let total = |a: &[(f64, f64)]| a.iter().map(|&x| (poor(x) - limit).max(0.0).powi(2)).sum::<f64>();
             let measure = |a: &[(f64, f64)]| if domain.is_some() { total(a) } else { a.iter().map(|x| x.0).fold(0.0f64, f64::max) };
             let start = measure(&now);
             let less = if domain.is_some() { 1e-3 * start } else { 0.01 };
@@ -564,7 +587,7 @@ fn improve_all(mesh: &PolyMesh, (limit, from): (f64, f64), sweeps: usize, tets: 
                 }
                 let next = l.evaluate(p, x, &faces, domain.is_some())?;
                 let skew_ok = next.iter().zip(&now).all(|(a, b)| a.1 <= b.1.max(MAX_SKEW));
-                let worse = domain.is_some() && next.iter().zip(&now).any(|(a, b)| a.0 > now_worst.min(b.0.max(80.0)));
+                let worse = domain.is_some() && next.iter().zip(&now).any(|(&a, &b)| poor(a) > now_worst.min(poor(b).max(80.0)) || skewed && a.0 > b.0.max(SLANTED));
                 (skew_ok && !worse).then(|| measure(&next))
             };
             let mut best: Option<(V3, f64)> = None;
@@ -661,6 +684,25 @@ mod tests {
             }
         }
         assert!(fixed.cell_volumes().iter().all(|&v| v > 0.0));
+    }
+
+    #[test]
+    fn a_skewed_face_is_mended_though_its_angle_is_fine() {
+        let mut b = BlockMesh::new([4, 4, 4], [0.0; 3], [1.0, 1.0, 0.2]);
+        for side in 0..6 {
+            b = b.side(side, &format!("s{side}"), PatchKind::Patch);
+        }
+        let m = b.build().unwrap();
+        // the points of the plane in the middle slide along it, some one way and some the other
+        let mut bent = m.clone();
+        bent.set_points(m.points().iter().map(|&p| if (p[2] - 0.1).abs() < 1e-9 && (p[0] - 0.5).abs() < 0.3 && (p[1] - 0.5).abs() < 0.3 { add(p, [0.07 * if p[1] > 0.4 { 1.0 } else { -1.0 }, 0.0, 0.0]) } else { p }).collect());
+        let skew = |m: &PolyMesh| crate::quality::check(m).max_skewness;
+        assert!(skew(&bent) > 0.5);
+        assert_eq!(improve_in_box(&bent, 60.0, 60.0, false, 20, &[], ([0.0; 3], [1.0, 1.0, 0.2])).1.moves, 0);
+        let (fixed, r) = improve_in_box(&bent, 60.0, 60.0, true, 20, &[], ([0.0; 3], [1.0, 1.0, 0.2]));
+        assert!(skew(&fixed) < 0.42 && r.worst_after < 60.0, "{} {r:?}", skew(&fixed));
+        assert_eq!((poorness((30.0, 0.4)), poorness((65.0, 0.0))), (30.0, 65.0));
+        assert!((poorness((30.0, 0.5)) - 70.0).abs() < 1e-9 && poorness((30.0, f64::INFINITY)) < 80.0);
     }
 
     /// Three layers of thin cells over a flat wall (zmin), twice as thick at x = 1 as at x = 0:

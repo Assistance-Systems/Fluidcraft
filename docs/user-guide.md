@@ -1875,9 +1875,10 @@ triangles on the part, with every sharp edge and corner as an edge and a corner 
 prism layers grow out from there. Round every edge that turns outwards by more than 50° they go like a
 fan, round a corner like a cap, and they fill inward edges and corners too, so the first layer has the
 thickness you asked for all the way round. Where a fan starts, its innermost cells would be needles, so
-they are joined into one cell along the edge and one at the corner. Polyhedra take the room that is left, as fine as the other
-sizes ask for. It has about 1.2 to 2 times as many cells as a trimmed mesh with the same sizes, and a
-run costs more per cell. Good to know:
+they are joined into one cell along the edge and one at the corner. Polyhedra take the room that is
+left, as fine as the other sizes ask for. Those on the last layer are two to three times as high as it,
+so the layers pass gently into the cells outside. It has about 1.2 to 2 times as many cells as a trimmed
+mesh with the same sizes, and a run costs more per cell. Good to know:
 
 * Parts that run into each other or stand on each other, such as a cabin on a body or a roof on a
   house, are joined into one surface first. Each keeps its own name and forces.

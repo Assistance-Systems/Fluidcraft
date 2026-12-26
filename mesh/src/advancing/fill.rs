@@ -38,11 +38,11 @@ pub struct Core {
 const CLEAR: f64 = 0.62;
 
 /// How far off the front the first row of points is, at most and at least.
-const FIRST_ROW: [f64; 2] = [0.85, 0.45];
+const FIRST_ROW: [f64; 2] = [0.85, 0.4];
 
 /// Between the two it is so many times as far as the last layer is high. The cell above that layer goes
-/// half the way, so it is three times as high.
-const LAST_LAYERS: f64 = 6.0;
+/// half the way, so it is a little over twice as high.
+const LAST_LAYERS: f64 = 4.5;
 
 fn sorted(mut f: [u32; 3]) -> [u32; 3] {
     f.sort_unstable();

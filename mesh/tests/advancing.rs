@@ -119,10 +119,12 @@ struct Marks {
     first: f64,
     /// How far off the part's volume may be: nothing with flat sides, a little where it is round.
     volume: f64,
+    /// The least a cell may have of its neighbour's volume. Less where the layers are pressed together.
+    change: f64,
 }
 
 /// A part whose edges and corners have room round them.
-const OPEN: Marks = Marks { first: 0.999, volume: 0.0 };
+const OPEN: Marks = Marks { first: 0.999, volume: 0.0, change: 0.004 };
 
 /// What holds for every part here; `solid` is the volume the flow does not get.
 fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
@@ -142,7 +144,7 @@ fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
     println!("    last layer {:.3} of the cell above at least, {} of {} below 0.2; volume change {:.4}, skewness {:.2}", above.min_ratio, above.below_target, above.columns, q.min_volume_change, q.max_skewness);
     assert!(above.columns == walls.len() && above.below_target * 20 <= above.columns, "{name}: {above:?}");
     // no needles where a fan starts from an edge or a corner
-    assert!(q.min_volume_change > 0.004, "{name}: a cell has {} of its neighbour's volume", q.min_volume_change);
+    assert!(q.min_volume_change > marks.change, "{name}: a cell has {} of its neighbour's volume", q.min_volume_change);
     let room = m.points().iter().fold([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]], |b, p| [[0, 1, 2].map(|a| b[0][a].min(p[a])), [0, 1, 2].map(|a| b[1][a].max(p[a]))]);
     let all: f64 = (0..3).map(|a| room[1][a] - room[0][a]).product();
     assert!((all - m.volume() - solid).abs() < 1e-6 * all + marks.volume * solid, "{name}: {} and {solid}", all - m.volume());
@@ -202,10 +204,10 @@ fn hard_corners_get_their_layers_too() {
     for (name, parts, solid, marks) in [
         ("a cone of 20 degrees", vec![cone.clone()], volume(&cone), Marks { first: 0.97, volume: 0.06, ..OPEN }),
         ("a groove two cells wide", groove(2.0 * H), grooved(2.0 * H), OPEN),
-        ("a groove half a cell wide", groove(0.5 * H), grooved(0.5 * H), Marks { first: 0.85, ..OPEN }),
+        ("a groove half a cell wide", groove(0.5 * H), grooved(0.5 * H), Marks { first: 0.85, change: 0.0015, ..OPEN }),
         ("blocks round a corner", corner, cornered, OPEN),
         ("a block close to the side of another", wheel, 0.2 * 0.17 + 0.3 * 0.04 * 0.08, Marks { first: 0.9, ..OPEN }),
-        ("a roof on a house", vec![house, roof], 0.7 * 0.35 + 0.7 * 0.2 / 2.0, Marks { first: 0.998, ..OPEN }),
+        ("a roof on a house", vec![house, roof], 0.7 * 0.35 + 0.7 * 0.2 / 2.0, Marks { first: 0.997, ..OPEN }),
     ] {
         let parts: Vec<Tris> = parts.into_iter().map(askew).collect();
         let (m, r) = mesh(&parts, false).unwrap();

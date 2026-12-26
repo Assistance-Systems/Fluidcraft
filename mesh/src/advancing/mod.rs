@@ -141,7 +141,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         progress.at(Stage::Layers, 0.0);
         let mut made = cells::cells(&m, &fronts, &core, if n > 0 { Some(stack) } else { None }, &names, &reference, lo, hi)?;
         for (from, held) in [(LIMIT, &made.held), (POOR, &made.base)] {
-            let (smooth, _) = crate::optimise::improve_in_box(&made.mesh, LIMIT, from, SWEEPS, held, (lo, hi));
+            let (smooth, _) = crate::optimise::improve_in_box(&made.mesh, LIMIT, from, false, SWEEPS, held, (lo, hi));
             progress.check()?;
             made.mesh = smooth;
         }
@@ -151,7 +151,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
             if moves == 0 {
                 break;
             }
-            let (smooth, _) = crate::optimise::improve_in_box(&moved, LIMIT, POOR, SWEEPS, &made.base, (lo, hi));
+            let (smooth, _) = crate::optimise::improve_in_box(&moved, LIMIT, POOR, false, SWEEPS, &made.base, (lo, hi));
             progress.check()?;
             made.mesh = smooth;
         }
@@ -178,6 +178,11 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
             (m, fronts, made) = other;
             poor = left;
         }
+    }
+    // skewed faces last: the core gives way first, then all layers but the one on the wall
+    for held in [&made.held, &made.low] {
+        made.mesh = crate::optimise::improve_in_box(&made.mesh, LIMIT, POOR, true, SWEEPS, held, (lo, hi)).0;
+        progress.check()?;
     }
     // on a surface with layers
     let layered = |t: u32| skins[patch(m.region[t as usize]) as usize].layers;

@@ -66,6 +66,8 @@ pub struct Made {
     pub stacks: Vec<[usize; 3]>,
     /// The points of whole layers but those on their outside.
     pub held: Vec<usize>,
+    /// The points of the layer on the part, where that is as thick as asked for.
+    pub low: Vec<usize>,
     /// The points of the layers that lie on the part.
     pub base: Vec<usize>,
 }
@@ -518,8 +520,9 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
     };
     held.extend(lower.iter().flat_map(|(k, &i)| if share(k) >= WHOLE { i..i + n } else if share(k) >= kept { i..i + n.min(2) } else { i..i + 1 }));
     let still = |p: Vec<usize>| p.into_iter().map(|p| new[p]).filter(|&p| p != usize::MAX).collect::<Vec<usize>>();
+    let low = still(lower.iter().flat_map(|(k, &i)| if share(k) >= kept { i..i + n.min(2) } else { i..i + 1 }).collect());
     let (held, base) = (still(held), still(lower.into_values().collect()));
-    Ok(Made { mesh, walls, prisms: standing.len() * n, stacks: standing, held, base })
+    Ok(Made { mesh, walls, prisms: standing.len() * n, stacks: standing, held, low, base })
 }
 
 /// The corners that come before and after corner `i` of the wall face `f`.
