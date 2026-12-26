@@ -120,77 +120,6 @@ fn classify(label: &str, m: &PolyMesh, layer: &[usize], a: &Audit) {
     }
 }
 
-// The old wall point IDs become the cap of each stack. Match by that
-// polygon, since the core's cell and face IDs have been renumbered.
-fn trace_pairs(
-    stages: &[(TrimmedStage, PolyMesh)],
-    out: &PolyMesh,
-    layer: &[usize],
-    before: &Audit,
-) {
-    let (tree, snap, merge, m) = (&stages[0].1, &stages[1].1, &stages[2].1, &stages[3].1);
-    let key = |mesh: &PolyMesh, f: usize| {
-        let mut pts = mesh.face(f).to_vec();
-        pts.sort_unstable();
-        pts
-    };
-    let caps: BTreeMap<_, _> = merge
-        .patch("Part/surface")
-        .unwrap()
-        .faces()
-        .map(|f| (key(merge, f), f))
-        .collect();
-    let mut file = std::env::var_os("FC_MESH_REPORT").map(|path| {
-        let file = std::fs::File::create(std::path::Path::new(&path).join("pairs.csv")).unwrap();
-        let mut csv = std::io::BufWriter::new(file);
-        let header = concat!(
-            "face,small,large,original_core,octree_m3,snap_m3,merge_m3,cap_m2,",
-            "prism_m3,core_m3,new_core_m3,before_ratio,after_ratio"
-        );
-        writeln!(csv, "{header}").unwrap();
-        csv
-    });
-    let mut sizes = BTreeMap::new();
-    let mut upstream = 0;
-    assert_eq!(before.jumps.len(), 72);
-    for j in &before.jumps {
-        let (f, s, b) = (j.face, j.small, j.large);
-        assert_eq!((layer[s], layer[b]), (9, 0));
-        upstream += usize::from(m.cell_centres()[s][0] < 0.0);
-        let wall = caps[&key(m, f)];
-        let c = merge.owner()[wall];
-        assert_eq!(snap.cell_faces(c).len(), merge.cell_faces(c).len());
-        assert_eq!(m.face(f).len(), 4);
-        let original = tree.cell_volumes()[c];
-        *sizes.entry(original.to_bits()).or_insert(0usize) += 1;
-        let v = m.cell_volumes()[s];
-        let next = out.cell_volumes()[b];
-        if let Some(csv) = &mut file {
-            writeln!(
-                csv,
-                "{f},{s},{b},{c},{original},{},{},{},{v},{},{next},{},{}",
-                snap.cell_volumes()[c],
-                merge.cell_volumes()[c],
-                norm(m.face_areas()[f]),
-                m.cell_volumes()[b],
-                j.ratio,
-                v / next
-            )
-            .unwrap();
-        }
-    }
-    assert_eq!(upstream, 36);
-    if let Some(csv) = &mut file {
-        csv.flush().unwrap();
-    }
-    for (v, count) in sizes {
-        println!(
-            "affected octree cell volume={} count={count}",
-            f64::from_bits(v)
-        );
-    }
-}
-
 #[test]
 #[ignore = "two independent generations, see scripts/test-mesh-transition.sh"]
 fn sphere_transition() {
@@ -249,7 +178,7 @@ fn sphere_transition() {
         let m = &out.mesh;
         assert_eq!(
             (m.n_cells(), m.n_faces(), m.n_internal_faces(), m.n_points()),
-            (59476, 199188, 194120, 82592)
+            (61612, 205020, 199808, 84008)
         );
         assert_eq!(
             (
@@ -257,14 +186,16 @@ fn sphere_transition() {
                 out.layers.prism_cells,
                 out.layers.unlayered_faces
             ),
-            (9, 23832, 0)
+            (9, 25128, 0)
         );
         let layer = columns(m, out.layers.layers, out.layers.prism_cells);
         let before = inspect(m);
         classify("before", m, &layer, &before);
         assert!(before.valid());
-        assert_eq!(before.worst_jumps().count(), 72);
-        assert!((quality::check(m).min_volume_change - 0.007826714061749958).abs() < 1e-10);
+        // the ordinary mesh has its coarse wall cells halved as well now, so the 72 jumps of volume over their
+        // stacks are gone, and there is nothing left for the smoothing to mend
+        assert_eq!(before.worst_jumps().count(), 0);
+        assert!((quality::check(m).min_volume_change - 0.023984963035).abs() < 1e-10);
         let frozen: Vec<_> = layer.iter().map(|&k| k != 0).collect();
         let t = Instant::now();
         let (out, stats) = fluidcraft_mesh::optimise::transition::smooth(m, &frozen, 8).unwrap();
@@ -318,7 +249,6 @@ fn sphere_transition() {
         assert!(q.max_non_orthogonality < 60.0 && q.max_skewness < 0.5);
         assert!(q.max_non_orthogonality <= quality::check(m).max_non_orthogonality + 1e-9);
         assert!(after.jumps.is_empty() && q.min_volume_change > quality::MIN_VOLUME_CHANGE);
-        trace_pairs(&snapshots, &out, &layer, &before);
     }
     assert_eq!(
         snapshots[3].0,
@@ -445,7 +375,7 @@ fn sphere_adaptive() {
         assert!(a.max_boundary_angle < 10.0);
         assert_eq!((m.n_cells(), out.layers.prism_cells), (61612, 25128));
         assert_eq!((out.layers.layers, out.layers.unlayered_faces), (9, 0));
-        // Bound by the measured CAD gap of the 59,476-cell reference.
+        // Bound by the CAD gap measured on the first 59,476-cell reference.
         assert!(out.snap.max_gap_ratio <= 0.008143937657402527 + 1e-12);
         let q = quality::check(&m);
         assert!(q.max_non_orthogonality < 60.0 && q.max_skewness < 0.5);
@@ -553,26 +483,21 @@ fn sphere_advice() {
         row["value"].as_f64().unwrap()
     };
     execute(&mut s, "mesh.make", json!({})).unwrap();
-    assert_eq!(check(&mut s, "volume_jump_cells"), 72.0);
+    // the ordinary mesh had 72 cells at a jump of volume, over its coarse wall cells, and the advice to try this
+    // setting. It has those cells halved too now, so there is nothing to advise (what it says is tested in
+    // advisor/src/mesh_quality.rs)
+    assert_eq!(check(&mut s, "volume_jump_cells"), 0.0);
     let reference_ratio = check(&mut s, "last_layer");
-    assert!((reference_ratio - 0.03821816).abs() < 1e-6);
-    let recommendation = advice(&mut s).expect("recommendation on measured mesh");
-    println!("baseline recommendation {recommendation}");
-    assert!(recommendation["message"]
-        .as_str()
-        .unwrap()
-        .contains("72 smaller cells"));
-    assert!(recommendation.to_string().contains("Adaptive mesh quality"));
-    let fix = &recommendation["fix"];
-    assert_eq!(fix["command"], "value.set");
-    execute(&mut s, "value.set", fix["params"].clone()).unwrap();
-    assert!(advice(&mut s).is_none(), "stale advice");
+    assert!((reference_ratio - 0.08322557).abs() < 1e-6);
+    assert!(advice(&mut s).is_none());
+    let mesh = format!("meshes/{}", s.case.solver.mesh);
+    execute(&mut s, "value.set", json!({"node": mesh, "field": "adaptive_quality", "value": true})).unwrap();
     execute(&mut s, "mesh.make", json!({})).unwrap();
     assert_eq!(check(&mut s, "split_wall_cells"), 120.0);
     assert_eq!(check(&mut s, "volume_jump_cells"), 0.0);
     assert!(check(&mut s, "min_volume_change") > 0.02);
     let adaptive_ratio = check(&mut s, "last_layer");
-    assert!((adaptive_ratio - 0.08334269).abs() < 1e-6);
+    assert!((adaptive_ratio - 0.08334714).abs() < 1e-6);
     let items = execute(&mut s, "advice.list", json!({})).unwrap().json;
     assert!(items["advice"].as_array().unwrap().iter().any(|v| v["rule"]
         == "bp.mesh.layer_transition"
@@ -618,7 +543,7 @@ fn sphere_handoff() {
         let a = inspect(m);
         println!("adaptive={adaptive} after={after:?} {stats:?} elapsed={elapsed:.4} angle={} skew={} min_volume_ratio={} aspect={}",q.max_non_orthogonality,q.max_skewness,q.min_volume_change,q.max_aspect_ratio);
         assert!(stats.moves > 0 && after.min_ratio > 0.115 && after.below_target < 750);
-        assert_eq!((before.columns, before.below_target), (2792, 1296));
+        assert_eq!((before.columns, before.below_target), (2792, 1272));
         assert!(q.min_volume_change >= quality::check(&original).min_volume_change);
         assert!(
             // (what grading may bring any face up to)

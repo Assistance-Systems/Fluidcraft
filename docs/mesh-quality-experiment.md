@@ -77,8 +77,9 @@ radius 0.5 m icosphere at subdivision 4, air at 17.1 m/s, steady k-ω SST and
 
 These are the numbers of the time of the experiment. The layers have
 been made in another way since, and thin cells have their centre and
-volume by another rule. The [present ones](adaptive-mesh-quality.md) are
-a little better, and the 72 small cells are still there.
+volume by another rule. The ordinary mesh halves its coarse wall cells as
+well now, so the 72 small cells are gone and it has
+[the adaptive one's cells](adaptive-mesh-quality.md).
 
 | Checkpoint | Cells | Faces | Minimum volume ratio | Smaller cells ≤ 0.01 | Max internal angle | Max boundary angle | Max skew | Median seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

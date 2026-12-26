@@ -9,6 +9,15 @@ all touched a coarse core cell across the ninth prism cap. Removing the
 coarse wall owners costs 2,136 extra cells in the finished mesh. The thinnest
 first layer is within 0.16% of the requested height on this geometry.
 
+**The ordinary trimmed mesh has the first of these steps too now.** It halves
+its coarse wall owners, so this sphere has the same 61,612 cells and no volume
+jump with the setting off. What the setting still adds is the choice between
+several smoothing limits, the protected first layer, and the checks a finished
+mesh has to pass. A mesh that fails them is refused, with the reason. That
+depends on how the part lies in the grid: with a base size of 0.5, 0.45, 0.36
+or 0.3 m this sphere passes. With 0.4 and 0.375 m it is refused, since the best
+of the tries leaves faces with a skewness of 0.52, just over the limit of 0.5.
+
 ## Try it
 
 1. Generate a trimmed automated mesh. In Studio, choose **Colour by → Volume
@@ -106,7 +115,8 @@ Each run uses a 1 m sphere, 0.5 m base size, 31.25 mm surface request and nine
 layers. The original and accelerated standard paths reproduce the reference
 counts and measured extrema. Each two-run test compares topology and point
 coordinate bits. The adaptive run split 120 coarse wall owners and accepted
-the first candidate with a smoothing limit of 45.
+the first candidate with a smoothing limit of 45. *Standard* is the ordinary
+mesh as it was before it had that step.
 
 | Measurement | Standard | Adaptive |
 | --- | ---: | ---: |

@@ -19,7 +19,7 @@ fn size_sphere() {
     let before = out.layers.handoff.unwrap();
     assert_eq!(
         (baseline.n_cells(), before.columns, before.below_target),
-        (61612, 2792, 1296)
+        (61612, 2792, 1272)
     );
     let quality = quality::check(baseline);
     let run = || {
@@ -76,8 +76,7 @@ fn size_sphere() {
     sized.layers = layers;
     sized.quality = summary(&sized.mesh);
     assert!(sized.layers.handoff.unwrap().below_target > 0);
-    // (two columns of the split mesh stay within 1 % of the target of 0.2, however many sweeps it gets)
-    check_balance(&sized, &walls, 2, 0.198);
+    check_balance(&sized, &walls, 0, 0.2);
     let first = check_balance(&out, &walls, 0, 0.2);
     let mut second = check_balance(&out, &walls, 0, 0.2);
     assert_eq!(first.mesh.points(), second.mesh.points());

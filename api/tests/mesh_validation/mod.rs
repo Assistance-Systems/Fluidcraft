@@ -22,6 +22,15 @@ pub fn case(speed: f64, model: &str) -> (Session, std::path::PathBuf) {
         json!({"speed": speed, "out": dir.join("out")}),
     )
     .unwrap();
+    // the room these meshes were measured in, nine by five by five of the largest cells: in the one a
+    // blunt part gets by itself they are a little smaller, and the ball lies otherwise in the grid
+    execute(
+        &mut s,
+        "region.set",
+        json!({"name": "Tunnel", "domain": {"automatic": false, "unit": "part_lengths", "x_min": 2.0, "x_max": 6.0,
+            "y_min": 2.0, "y_max": 2.0, "z_min": 2.0, "z_max": 2.0}}),
+    )
+    .unwrap();
     execute(
         &mut s,
         "solver.set",
