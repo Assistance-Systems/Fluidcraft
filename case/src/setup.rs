@@ -1571,6 +1571,18 @@ impl BoundaryKind {
         }
     }
 
+    /// Whether the flow comes in through it: an inlet of any type, or the free stream.
+    pub fn lets_flow_in(&self) -> bool {
+        matches!(
+            self,
+            BoundaryKind::Inlet { .. }
+                | BoundaryKind::MassFlowInlet { .. }
+                | BoundaryKind::VolumeFlowInlet { .. }
+                | BoundaryKind::TotalPressureInlet { .. }
+                | BoundaryKind::FreeStream { .. }
+        )
+    }
+
     /// Whether it has values of its own (a speed, a pressure, a level), which a boundary keeps
     /// when it changes type ([`Boundary::earlier`]).
     fn has_values(&self) -> bool {
@@ -2656,6 +2668,11 @@ impl Mesher {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AutoMeshControls {
+    /// The fidelity the mesh is sized for (`case.level`): at Draft the automatic base size, and
+    /// with it every size made from it, is twice the Standard one, at Final half of it. A base
+    /// size you set is used as it is.
+    #[serde(default, skip_serializing_if = "MeshLevel::is_standard")]
+    pub level: MeshLevel,
     /// The kind of cells (automatic: trimmed hexahedra).
     #[serde(default, skip_serializing_if = "Mesher::is_default")]
     pub mesher: Mesher,
@@ -2966,6 +2983,11 @@ pub enum MeshLevel {
 }
 
 impl MeshLevel {
+    /// Standard: what a mesh is sized for unless its case says otherwise.
+    pub fn is_standard(&self) -> bool {
+        *self == MeshLevel::Standard
+    }
+
     /// Factor on cell sizes.
     pub fn cell_factor(self) -> f64 {
         match self {
@@ -3765,6 +3787,15 @@ pub struct Setup {
     /// an imported mesh's surface needs a boundary.
     #[serde(skip)]
     pub mesh_surfaces: Vec<String>,
+    /// Whether the solver runs on one of those meshes now, so that the region's boundaries are
+    /// those of its surfaces and not the domain's sides. Not saved: filled in as they are.
+    #[serde(skip)]
+    pub file_mesh: bool,
+    /// Inlets of a mesh the solver does not run on now, kept with their settings: the wind
+    /// tunnel's while an imported mesh with an inlet of its own is used, and that one while a mesh
+    /// made here is. They come back with their mesh (`Case::inlets_follow_the_mesh`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_inlets: Vec<Boundary>,
 }
 
 fn no_solids(l: &ObjectList<Solid>) -> bool {
@@ -3794,6 +3825,19 @@ impl FreeStream {
 }
 
 impl Setup {
+    /// Every boundary the setup keeps, for a change of what they refer to (a surface or a table
+    /// with a new name): the regions', and the inlets put aside ([`Setup::other_inlets`]).
+    pub fn every_boundary_mut(&mut self) -> impl Iterator<Item = &mut Boundary> {
+        self.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).chain(self.other_inlets.iter_mut())
+    }
+
+    /// Know the case's imported meshes as the setup `was` does. For a setup read back from JSON,
+    /// which does not have them ([`Setup::mesh_surfaces`], [`Setup::file_mesh`]).
+    pub fn meshes_as_in(&mut self, was: &Setup) {
+        self.mesh_surfaces.clone_from(&was.mesh_surfaces);
+        self.file_mesh = was.file_mesh;
+    }
+
     /// A material by name: the case's own first, then the library.
     pub fn material(&self, name: &str) -> Option<Material> {
         self.materials.by_name(name).cloned().or_else(|| material(name))
@@ -4021,9 +4065,10 @@ impl Setup {
             BoundaryKind::Inlet { speed, .. } => Some(speed),
             _ => None,
         };
-        // an imported mesh's own inlet comes before the tunnel's that the new case starts with
-        let on_mesh = |b: &Boundary| self.mesh_surfaces.iter().any(|m| *m == b.name || b.surfaces.contains(m));
-        self.free_stream(region).map(|f| f.speed()).or_else(|| region.boundaries.iter().filter(|b| on_mesh(b)).find_map(speed)).or_else(|| region.boundaries.iter().find_map(speed))
+        // an inlet of the mesh the solver uses comes first: an imported mesh's own, or the tunnel's
+        let of_file = |b: &Boundary| self.mesh_surfaces.iter().any(|m| *m == b.name || b.surfaces.contains(m));
+        let on_mesh = |b: &&Boundary| of_file(b) == self.file_mesh;
+        self.free_stream(region).map(|f| f.speed()).or_else(|| region.boundaries.iter().filter(on_mesh).find_map(speed)).or_else(|| region.boundaries.iter().find_map(speed))
     }
 
     /// The boundary a surface has when no boundary of its region takes it: a no-slip wall named
@@ -4491,9 +4536,17 @@ impl Setup {
                             .fix("Add regular waves (1 m, 8 s)", "waves.set", json!({"physics": r.physics, "waves": Waves::regular(1.0, 8.0)})),
                     );
                 }
+                let gone = |s: &String| !surfaces.contains(s) && !self.mesh_surfaces.contains(s);
                 for s in &b.surfaces {
-                    if !surfaces.contains(s) && !self.mesh_surfaces.contains(s) {
-                        v.push(Issue::error(bn.clone(), format!("boundary \"{}\" names surface \"{s}\", which no part has", b.name)).rule("boundary.surface_missing"));
+                    if gone(s) {
+                        let i =
+                            Issue::error(bn.clone(), format!("boundary \"{}\" names surface \"{s}\", which no part or imported mesh has", b.name)).rule("boundary.surface_missing");
+                        let left: Vec<&String> = b.surfaces.iter().filter(|s| !gone(s)).collect();
+                        v.push(if left.is_empty() {
+                            i.fix("Delete the boundary", "setup.delete", json!({"kind": SetupKind::Boundary, "region": r.name, "name": b.name}))
+                        } else {
+                            i.fix(format!("Take \"{s}\" off it"), "boundary.set", json!({"region": r.name, "name": b.name, "surfaces": left}))
+                        });
                     }
                     if !used.insert(s.clone()) {
                         v.push(Issue::error(bn.clone(), format!("surface \"{s}\" belongs to two boundaries; each surface can have only one")).rule("boundary.surface_twice"));
@@ -4624,7 +4677,8 @@ impl Setup {
             // (and one no region takes is a wall in the first, which the solvers run)
             let elsewhere = |x: &str| self.regions.iter().any(|o| o.name != r.name && o.boundaries.iter().any(|b| b.surfaces.iter().any(|y| y == x)));
             let first = self.regions.get(0).is_some_and(|f| f.name == r.name);
-            let parts_unassigned: Vec<String> = surfaces.iter().filter(|s| first && !s.starts_with("domain/") && !used.contains(*s) && !elsewhere(s)).cloned().collect();
+            let parts_unassigned: Vec<String> =
+                surfaces.iter().filter(|s| first && !self.file_mesh && !s.starts_with("domain/") && !used.contains(*s) && !elsewhere(s)).cloned().collect();
             if !parts_unassigned.is_empty() {
                 v.push(Issue::info(node.clone(), format!("{} is not in any boundary and is treated as a wall", parts_unassigned.join(", "))).rule("boundary.default_wall"));
             }
@@ -4632,7 +4686,7 @@ impl Setup {
             // taken off one) is a no-slip wall, as a part's surface no boundary takes is: both
             // solvers run it so ([`Setup::default_boundary`])
             // (a mesh read from a file has its own patches and no tunnel sides: nothing is open)
-            let open: Vec<&str> = if self.mesh_surfaces.is_empty() { DOMAIN_SURFACES.iter().copied().filter(|s| !used.contains(*s)).collect() } else { vec![] };
+            let open: Vec<&str> = if self.file_mesh { vec![] } else { DOMAIN_SURFACES.iter().copied().filter(|s| !used.contains(*s)).collect() };
             if !open.is_empty() {
                 let sides: Vec<String> = open.iter().map(|s| surface_label(s)).collect();
                 let (sides, one) = match sides.split_last() {
@@ -4645,7 +4699,30 @@ impl Setup {
                 // they become slip walls, as a wind tunnel's sides are
                 let side_of = |b: &&Boundary| b.surfaces.iter().filter(|x| x.starts_with("domain/")).count();
                 let like = r.boundaries.iter().filter(|b| matches!(b.kind, BoundaryKind::Wall { .. } | BoundaryKind::Symmetry) && side_of(b) > 0).max_by_key(side_of);
+                // the way in of a wind tunnel, with an outlet and no other way in, is an inlet
+                let start = match crate::initial::start_of(self, r) {
+                    Some(Initial::Uniform { velocity: [x, y, z] }) => (x * x + y * y + z * z).sqrt(),
+                    _ => 0.0,
+                };
+                let speed = self.inflow_speed(r).unwrap_or(start);
+                let on_side = |f: &dyn Fn(&BoundaryKind) -> bool| r.boundaries.iter().any(|b| side_of(&b) > 0 && f(&b.kind));
+                let sea = |k: &BoundaryKind| matches!(k, BoundaryKind::CalmSea { .. } | BoundaryKind::WaveInlet);
+                let blows = open == ["domain/x-"] && speed > 0.0 && on_side(&|k| matches!(k, BoundaryKind::Outlet { .. })) && !on_side(&|k| k.lets_flow_in() || sea(k));
                 let issue = match like {
+                    _ if blows => {
+                        let boundary = Boundary {
+                            name: r.boundaries.unique_name("Inlet"),
+                            surfaces: vec!["domain/x-".into()],
+                            kind: BoundaryKind::inlet(speed, [1.0, 0.0, 0.0]),
+                            provenance: Provenance::User,
+                            ..Boundary::default_wall("")
+                        };
+                        issue.fix(
+                            format!("Make it an inlet ({})", crate::units::Quantity::format(speed, "m/s").unwrap_or_default()),
+                            "boundary.add",
+                            json!({"region": r.name, "boundary": boundary}),
+                        )
+                    }
                     Some(b) => {
                         let mut surfaces = b.surfaces.clone();
                         surfaces.extend(open.iter().map(|s| s.to_string()));
@@ -7363,6 +7440,8 @@ pub mod templates {
             injectors: ObjectList::default(),
             acoustics: None,
             mesh_surfaces: vec![],
+            file_mesh: false,
+            other_inlets: vec![],
         }
     }
 
@@ -7533,6 +7612,8 @@ pub mod templates {
             injectors: ObjectList::default(),
             acoustics: None,
             mesh_surfaces: vec![],
+            file_mesh: false,
+            other_inlets: vec![],
         }
     }
 }
@@ -7573,6 +7654,16 @@ mod tests {
         for mesher in [Mesher::Tet, Mesher::Polyhedral] {
             assert!(AutoMeshControls { mesher, ..on.clone() }.problem().unwrap().contains("trimmed"));
         }
+    }
+
+    #[test]
+    fn a_mesh_is_standard_until_its_fidelity_is_set() {
+        let old: AutoMeshControls = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.level, MeshLevel::Standard);
+        assert!(old.is_auto() && serde_json::to_value(&old).unwrap().get("level").is_none(), "a case that never set it keeps its file as it was");
+        let draft = AutoMeshControls { level: MeshLevel::Draft, ..old };
+        assert_eq!(serde_json::to_value(&draft).unwrap()["level"], "draft");
+        assert_eq!(serde_json::from_str::<AutoMeshControls>(&serde_json::to_string(&draft).unwrap()).unwrap(), draft);
     }
 
     #[test]
@@ -7673,6 +7764,23 @@ mod tests {
         s.apply(SetupEdit::AddBoundary { region: "Tunnel".into(), boundary: b }).unwrap();
         let missing = |s: &Setup| s.issues().iter().any(|i| i.rule == "boundary.surface_missing");
         assert!(missing(&s), "no part has it, and no mesh");
+        // the fix deletes a boundary with no surface left, and takes the name off another
+        let mend = |s: &Setup| {
+            let f = s.issues().into_iter().find(|i| i.rule == "boundary.surface_missing").and_then(|i| i.fix).unwrap();
+            let mut p = f.params;
+            p["command"] = json!(f.command);
+            let mut s = s.clone();
+            s.apply(serde_json::from_value(p).unwrap()).unwrap();
+            assert!(!missing(&s), "{}", f.label);
+            (f.label, s.regions.0[0].boundaries.by_name("Far outlet").map(|b| b.surfaces.clone()))
+        };
+        assert_eq!(mend(&s), ("Delete the boundary".into(), None));
+        let mut both = s.clone();
+        let sides = both.regions.0[0].boundaries.0.iter_mut().find(|b| b.name == "Outlet").unwrap();
+        sides.surfaces.clear();
+        let far = both.regions.0[0].boundaries.0.iter_mut().find(|b| b.name == "Far outlet").unwrap();
+        far.surfaces.push("domain/x+".into());
+        assert_eq!(mend(&both), ("Take \"outlet\" off it".into(), Some(vec!["domain/x+".into()])));
         s.mesh_surfaces = vec!["outlet".into()];
         assert!(!missing(&s), "an imported mesh has it");
         let r = s.regions.get(0).unwrap();
@@ -7834,9 +7942,35 @@ mod tests {
         let fix = i.fix.unwrap();
         assert_eq!((fix.label.as_str(), fix.command.as_str()), ("Add them to Floor", "boundary.set"));
         assert_eq!(fix.params["surfaces"], json!(["domain/z-", "domain/y-", "domain/y+", "domain/z+"]));
-        // a mesh from a file has its own patches: the tunnel's sides are not open there
+        // a mesh from a file has its own patches: the tunnel's sides are not open there, but they
+        // are while the solver runs on a mesh made here
         s.mesh_surfaces = vec!["inlet".into(), "walls".into()];
+        assert!(open(&s).is_some());
+        s.file_mesh = true;
         assert!(open(&s).is_none(), "{:?}", s.issues());
+    }
+
+    /// The side the flow of a wind tunnel comes in at becomes an inlet again, not a slip wall.
+    #[test]
+    fn a_tunnel_without_its_inlet_gets_one_back_with_the_fix() {
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 12.5, material("Air").unwrap());
+        let open = |s: &Setup| s.issues().into_iter().find(|i| i.rule == "boundary.side_open");
+        s.regions.0[0].boundaries.0.remove(0);
+        let i = open(&s).expect("nothing lets the flow in");
+        assert!(i.message.contains("\u{2212}X side is in no boundary"), "{i:?}");
+        let fix = i.fix.unwrap();
+        assert_eq!((fix.label.as_str(), fix.command.as_str()), ("Make it an inlet (12.5 m/s)", "boundary.add"));
+        let mut fixed = s.clone();
+        let mut p = fix.params.clone();
+        p["command"] = json!(fix.command);
+        fixed.apply(serde_json::from_value(p).unwrap()).unwrap();
+        assert!(open(&fixed).is_none(), "{:?}", fixed.issues());
+        let inlet = fixed.regions.0[0].boundaries.by_name("Inlet").unwrap();
+        assert_eq!((inlet.surfaces.as_slice(), &inlet.kind), (["domain/x-".to_string()].as_slice(), &BoundaryKind::inlet(12.5, [1.0, 0.0, 0.0])));
+        // with another way in it is a side as the others
+        let sides = s.regions.0[0].boundaries.0.iter_mut().find(|b| b.name == "Outlet").unwrap();
+        sides.kind = BoundaryKind::free_stream(0.3, [1.0, 0.0, 0.0]);
+        assert_eq!(open(&s).unwrap().fix.unwrap().label, "Add it to Tunnel sides");
     }
 
     /// SET-17: a new region, and parts assigned to it with a boundary for each surface or one

@@ -68,7 +68,7 @@ pub fn plot_with(case: &Case, m: &Monitor, sets: &[Arc<FieldSet>], meshes: &[Geo
                     name = format!("{name} on {part}");
                 }
                 if many_steps {
-                    name = format!("{name}, step {}", set.step);
+                    name = format!("{name}, {} {}", if set.steady { "iteration" } else { "step" }, set.step);
                 }
                 match points(case, set, &ev, &defs, meshes, geometry, part, field, xy.x) {
                     Ok((x, y, note)) => {

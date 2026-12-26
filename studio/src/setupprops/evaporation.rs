@@ -142,6 +142,7 @@ mod tests {
         // the gas constant is a row of Clausius–Clapeyron only
         assert!(edit_for(&session.case.setup, &heat, "evaporation.saturation_law", json!("table")).is_none());
         // the panel draws the rows without asking for anything
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
         let mut text = vec![];

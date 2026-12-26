@@ -1,7 +1,7 @@
 //! The control channel: a host (as Studio) owns the session and runs jobs between frames; a
 //! client drives it with the token from the token file.
 
-use fluidcraft_api::control::{port_file, Client, Control};
+use fluidcraft_api::control::{port_file, token_file, Client, Control};
 use fluidcraft_api::Session;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
@@ -30,7 +30,6 @@ fn client_drives_a_host_session() {
     assert_eq!(std::fs::read_to_string(port_file()).unwrap(), port.to_string());
     #[cfg(unix)]
     {
-        use fluidcraft_api::control::token_file;
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(token_file(port)).unwrap().permissions().mode() & 0o777, 0o600);
     }
@@ -71,5 +70,22 @@ fn client_drives_a_host_session() {
     assert_eq!(made["json"]["up_to_date"], true, "{made}");
     let st = c2.call("engine.execute", json!({"command": "mesh.status", "params": {"mesh": "Auto"}})).unwrap();
     assert_eq!((&st["json"]["generated"], st["json"].get("meshing")), (&json!(true), None), "{st}");
+
+    // a second window is the one a client finds, until it is closed: then the first again, also
+    // when the second ended without taking its files away
+    let second = Control::start(Some(0), Arc::new(|| {})).unwrap();
+    assert_ne!(second.port, port);
+    assert_eq!(Client::connect(None).unwrap().port, second.port);
+    drop(second);
+    assert!(!port_file().exists());
+    assert_eq!(Client::connect(None).unwrap().port, port);
+    let gone = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    std::fs::write(port_file(), gone.to_string()).unwrap();
+    std::fs::write(token_file(gone), "of a window that crashed").unwrap();
+    assert_eq!(Client::connect(None).unwrap().port, port);
+    // and with none open, the message is about the one that was
+    std::fs::remove_file(token_file(port)).unwrap();
+    let why = Client::connect(None).err().unwrap();
+    assert!(why.contains(&format!("port {gone}")), "{why}");
     std::fs::remove_dir_all(&dir).ok();
 }

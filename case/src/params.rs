@@ -918,19 +918,22 @@ pub fn closest<'a>(name: &str, names: impl Iterator<Item = &'a str>) -> Option<&
     best.map(|(_, n)| n)
 }
 
+/// How many letters to change, add, leave out or swap with the one beside it to make `b` of `a`.
 fn distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut row: Vec<usize> = (0..=b.len()).collect();
+    let mut before = vec![];
+    let mut last: Vec<usize> = (0..=b.len()).collect();
     for i in 1..=a.len() {
-        let mut prev = row[0];
-        row[0] = i;
+        let mut row = vec![i; b.len() + 1];
         for j in 1..=b.len() {
-            let cur = row[j];
-            row[j] = (row[j] + 1).min(row[j - 1] + 1).min(prev + usize::from(a[i - 1] != b[j - 1]));
-            prev = cur;
+            row[j] = (last[j] + 1).min(row[j - 1] + 1).min(last[j - 1] + usize::from(a[i - 1] != b[j - 1]));
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                row[j] = row[j].min(before[j - 2] + 1);
+            }
         }
+        before = std::mem::replace(&mut last, row);
     }
-    row[b.len()]
+    last[b.len()]
 }
 
 // ---------------------------------------------------------------- all parameters
@@ -1419,6 +1422,17 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-9 * b.abs().max(1.0)
+    }
+
+    #[test]
+    fn a_name_is_close_when_a_typo_or_two_away() {
+        let near = |name: &str| closest(name, ["time", "speed", "direction", "Wind speed"].into_iter());
+        // a letter left out, another case, and two letters that changed places
+        assert_eq!(
+            [near("directon"), near("wind speed"), near("tiem"), near("sepeed"), near("spede")],
+            [Some("direction"), Some("Wind speed"), Some("time"), Some("speed"), Some("speed")]
+        );
+        assert_eq!([near("pressure"), near("mite"), near("")], [None; 3]);
     }
 
     #[test]

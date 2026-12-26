@@ -357,3 +357,41 @@ fn several_files_are_imported_with_a_unit_each() {
     assert_eq!(s.case.tunnel.scale, 0.3048);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A new wind tunnel takes a part that carries its own unit (3MF, and STEP through SolidCraft) as
+/// well as an STL file, on the ground too; so does geometry.import's one `path`. A part that
+/// cannot be read leaves an empty tunnel and says why.
+#[test]
+fn a_new_tunnel_takes_a_part_that_carries_its_unit() {
+    let dir = tmp("template-3mf");
+    let ball = dir.join("ball.3mf");
+    let tris = fluidcraft::stl::icosphere([0.0, 0.0, 0.3], 0.05, 2);
+    fluidcraft::threemf::write(&ball, &[fluidcraft::threemf::Body { name: "Ball".into(), tris, ..Default::default() }]).unwrap();
+    let mut s = Session::default();
+    // (a unit picked for an STL file does not scale it)
+    let r = execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": ball, "scale": 0.001, "speed": 5.0, "ground": true}})).unwrap().json;
+    assert!(r["part_not_read"].is_null() && r["notes"].is_null(), "{r}");
+    assert_eq!((s.case.tunnel.parts.len(), s.case.tunnel.scale, s.case.tunnel.speed), (1, 1.0, 5.0));
+    let size = s.part.as_ref().expect("the part is made").size;
+    assert!((size[0] - 0.1).abs() < 1e-3, "ten centimetres across: {size:?}");
+    let floor = s.case.setup.regions.get(0).unwrap().domain.z_min;
+    assert!(floor.abs() < 1e-9, "the tunnel's floor touches it: {floor}");
+    // one step back
+    execute(&mut s, "case.undo", json!({})).unwrap();
+    assert!(s.case.tunnel.parts.is_empty());
+
+    let mut s = Session::default();
+    let r = execute(&mut s, "geometry.import", json!({"path": ball})).unwrap().json;
+    assert_eq!((&r["added"], s.case.tunnel.parts.len()), (&json!(["ball"]), 1), "{r}");
+
+    for (name, text) in [("broken.3mf", "not a package"), ("empty.stl", "solid nothing\nendsolid nothing\n")] {
+        let file = dir.join(name);
+        std::fs::write(&file, text).unwrap();
+        let mut s = Session::default();
+        let r = execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": file, "ground": true}})).unwrap().json;
+        assert!(r["part_not_read"].as_str().is_some_and(|e| e.contains(name)), "{r}");
+        assert_eq!(r["notes"].as_array().map(Vec::len), Some(1), "what follows from it is not told: {r}");
+        assert!(s.part.is_none() && s.case.tunnel.parts.is_empty());
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

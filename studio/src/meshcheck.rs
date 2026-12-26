@@ -78,7 +78,7 @@ impl MeshChecks {
         let r = &c.result;
         let mut again = false;
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             ui.label(egui::RichText::new("Quality").strong());
             if self.running() == Some(name) {
                 ui.spinner();
@@ -94,7 +94,7 @@ impl MeshChecks {
             ui.colored_label(WARN, "The mesh's settings changed since this check: Check again to see the mesh a run would use now.");
         }
         if let Some(t) = r["extents"]["text"].as_str() {
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 crate::app::field(ui, "Domain extents");
                 ui.label(t).on_hover_text(extents_tip(&r["extents"]));
             });
@@ -104,7 +104,8 @@ impl MeshChecks {
         let patches = r["patches"].as_array().cloned().unwrap_or_default();
         if !patches.is_empty() {
             egui::CollapsingHeader::new(format!("Surfaces ({})", patches.len())).id_salt(("mesh_check_surfaces", name)).show(ui, |ui| {
-                egui::Grid::new(("mesh_check_patches", name)).num_columns(3).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
+                let widest = 0.4 * ui.clip_rect().width();
+                egui::Grid::new(("mesh_check_patches", name)).num_columns(3).max_col_width(widest).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
                     ui.weak("Surface");
                     ui.weak("Type in the file");
                     ui.weak("Faces");
@@ -135,11 +136,8 @@ fn worst_cells(ui: &mut egui::Ui, name: &str, worst: &[Value]) {
     let failing = worst.iter().any(|w| w["failing"].as_u64().unwrap_or(0) > 0);
     egui::CollapsingHeader::new("Worst cells").id_salt(("mesh_check_worst", name)).default_open(failing).show(ui, |ui| {
         ui.weak("Colour a mesh scene by a quality measure to see its histogram. Choose Volume change to inspect the worst pair in 3D. Show bad cells highlights cells that fail the selected limit.");
-        egui::Grid::new(("mesh_check_worst_cells", name)).num_columns(5).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
-            for h in ["Quality", "Value", "X", "Y", "Z"] {
-                ui.weak(h);
-            }
-            ui.end_row();
+        let wide = ui.clip_rect().width();
+        egui::Grid::new(("mesh_check_worst_cells", name)).num_columns(2).max_col_width(wide).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
             for w in worst {
                 let quality = w["quality"].as_str().unwrap_or("");
                 let n = w["failing"].as_u64().unwrap_or(0);
@@ -150,15 +148,17 @@ fn worst_cells(ui: &mut egui::Ui, name: &str, worst: &[Value]) {
                     } else {
                         ui.label("");
                     }
-                    let text = c["text"].as_str().unwrap_or("");
-                    if c["fails"] == true {
-                        ui.colored_label(WARN, text);
-                    } else {
-                        ui.label(text);
-                    }
-                    for k in ["x", "y", "z"] {
-                        ui.label(c[k].as_f64().map_or(String::new(), |v| format!("{v:.4} m")));
-                    }
+                    crate::app::in_row(ui, |ui| {
+                        let text = c["text"].as_str().unwrap_or("");
+                        if c["fails"] == true {
+                            ui.colored_label(WARN, text);
+                        } else {
+                            ui.label(text);
+                        }
+                        if let [Some(x), Some(y), Some(z)] = ["x", "y", "z"].map(|k| c[k].as_f64()) {
+                            ui.weak(format!("at X {x:.4}, Y {y:.4}, Z {z:.4} m"));
+                        }
+                    });
                     ui.end_row();
                 }
             }
@@ -176,26 +176,53 @@ fn extents_tip(e: &Value) -> String {
     format!("From X {:.4} m, Y {:.4} m, Z {:.4} m\nto X {:.4} m, Y {:.4} m, Z {:.4} m", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
 }
 
-/// Quality checks as a table: what is checked, its value, the limit it is judged by and the
-/// verdict, with what each means on hover.
+/// Quality checks as a table: what is checked, then its value, the verdict and the limit it is
+/// judged by, which go on below in a narrow panel; what each means on hover.
 pub fn grid(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, checks: &[MeshCheck]) {
-    egui::Grid::new(id).num_columns(4).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+    let wide = ui.clip_rect().width();
+    egui::Grid::new(id).num_columns(2).max_col_width(wide).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
         for c in checks {
             let hint = fluidcraft_api::mesh::check_hint(&c.field);
             let limit = if c.limit.is_empty() { fluidcraft_api::mesh::check_limit(&c.field) } else { c.limit.as_str() };
             crate::app::field(ui, &c.label);
-            ui.label(&c.text).on_hover_text(hint);
-            if limit.is_empty() {
-                ui.label("");
-            } else {
-                ui.weak(format!("good: {limit}"));
-            }
-            if c.ok {
-                ui.colored_label(OK, "ok");
-            } else {
-                ui.colored_label(WARN, "check").on_hover_text(hint);
-            }
+            crate::app::in_row(ui, |ui| {
+                ui.label(&c.text).on_hover_text(hint);
+                if c.ok {
+                    ui.colored_label(OK, "ok");
+                } else {
+                    ui.colored_label(WARN, "check").on_hover_text(hint);
+                }
+                if !limit.is_empty() {
+                    ui.weak(format!("good: {limit}"));
+                }
+            });
             ui.end_row();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The section under a mesh's settings, with a check of a real mesh in it.
+    #[test]
+    fn a_narrow_panel_shows_the_whole_of_a_check() {
+        let mut s = fluidcraft_api::Session::default();
+        let dir = std::env::temp_dir().join(format!("fluidcraft-studio-meshcheck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stl = dir.join("ball.stl");
+        fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+        let mut run = |id: &str, p: Value| fluidcraft_api::execute(&mut s, id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {}", e.message));
+        run("geometry.import", serde_json::json!({"path": stl, "unit": "m"}));
+        run("case.set", serde_json::json!({"speed": 10.0, "out": dir.join("out")}));
+        run("solver.set", serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}));
+        run("case.level", serde_json::json!({"level": "draft"}));
+        let result = fluidcraft_api::meshcheck::check(&s.case, None, "Automated mesh", None, 5).unwrap();
+        let mut checks = MeshChecks::default();
+        checks.by_name.insert("Automated mesh".into(), Checked { key: "then".into(), result });
+        let past = crate::app::past_the_edge(|ui| assert!(!checks.section(ui, "Automated mesh", "now", true)));
+        assert!(past.is_empty(), "{past:#?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

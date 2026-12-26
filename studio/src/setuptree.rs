@@ -764,6 +764,13 @@ pub fn is_setup_case(case: &Case) -> bool {
     fluidcraft_api::setupedit::is_setup_case(&case.setup)
 }
 
+/// The mesh made elsewhere that the case runs on: its walls are the body, so it needs no part.
+pub fn mesh_without_a_part(case: &Case) -> Option<&str> {
+    use fluidcraft::case::{MeshKind, PolySource};
+    let m = case.active_mesh().filter(|_| case.solver.method.is_fv())?;
+    matches!(m.kind, MeshKind::Polyhedral { source: PolySource::File { .. } }).then_some(m.name.as_str())
+}
+
 /// Every node of the setup tree in tree order, with the folder it is in.
 pub fn outline(s: &Setup) -> Vec<(SetupNode, &'static str)> {
     let mut v = vec![];
@@ -1057,7 +1064,7 @@ fn branch<'a, 'b>(
     ui: &mut egui::Ui,
     cx: &mut Cx<'a, 'b>,
     node: SetupNode,
-    text: String,
+    text: impl Into<RichText>,
     word: &str,
     children: impl FnOnce(&mut egui::Ui, &mut Cx<'a, 'b>),
     mut menu: impl FnMut(&mut egui::Ui, Slot, &mut Vec<Command>),
@@ -1072,7 +1079,7 @@ fn branch<'a, 'b>(
     let mut resp = None;
     let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
     let open = state.is_open();
-    state.show_header(ui, |ui| resp = leaf_with(ui, n.clone(), RichText::new(text), Some(word), cx.st, cx.out)).body(|ui| children(ui, cx));
+    state.show_header(ui, |ui| resp = leaf_with(ui, n.clone(), text.into(), Some(word), cx.st, cx.out)).body(|ui| children(ui, cx));
     cx.st.header_drawn(&path, id);
     cx.st.folds(&n, &path, open);
     if let Some(r) = resp {
@@ -1082,7 +1089,7 @@ fn branch<'a, 'b>(
 }
 
 /// A node without children.
-fn node(ui: &mut egui::Ui, cx: &mut Cx, node: SetupNode, text: String, word: &str, mut menu: impl FnMut(&mut egui::Ui, Slot, &mut Vec<Command>)) {
+fn node(ui: &mut egui::Ui, cx: &mut Cx, node: SetupNode, text: impl Into<RichText>, word: &str, mut menu: impl FnMut(&mut egui::Ui, Slot, &mut Vec<Command>)) {
     let n = NodeId::Setup(node);
     if !cx.st.shows(&n) {
         return;
@@ -1090,7 +1097,7 @@ fn node(ui: &mut egui::Ui, cx: &mut Cx, node: SetupNode, text: String, word: &st
     // indent like a branch's header, so leaves line up with nodes that have children
     ui.horizontal(|ui| {
         ui.add_space(ui.spacing().indent);
-        if let Some(r) = leaf_with(ui, n.clone(), RichText::new(text), Some(word), cx.st, cx.out) {
+        if let Some(r) = leaf_with(ui, n.clone(), text.into(), Some(word), cx.st, cx.out) {
             let (case, st) = (cx.case, crate::tree::state(cx.st));
             r.context_menu(|ui| crate::nodeactions::menu(ui, case, &n, st, cx.out, &mut menu));
         }
@@ -1160,10 +1167,13 @@ fn boundary_folder<'a, 'b>(ui: &mut egui::Ui, cx: &mut Cx<'a, 'b>, s: &Setup, r:
                 let cx = &mut cx;
                 let bn = SetupNode::Boundary(rn.clone(), b.name.clone());
                 let t = boundary_type(b);
-                let text = format!("{}  ({})", b.name, t.word.to_lowercase());
+                // one the mesh in use does not have, such as a side of the wind tunnel on an
+                // imported mesh, does nothing now
+                let text =
+                    if case.on_mesh(b) { RichText::new(format!("{}  ({})", b.name, t.word.to_lowercase())) } else { RichText::new(format!("{}  (not used)", b.name)).weak() };
                 if b.damping.is_some() {
                     let damping = SetupNode::Damping(rn.clone(), b.name.clone());
-                    branch(ui, cx, bn, text, t.word, |ui, cx| node(ui, cx, damping, "Wave damping".into(), "Wave damping", none), new_menu(new));
+                    branch(ui, cx, bn, text, t.word, |ui, cx| node(ui, cx, damping, "Wave damping", "Wave damping", none), new_menu(new));
                 } else {
                     node(ui, cx, bn, text, t.word, new_menu(new));
                 }
@@ -1480,7 +1490,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                         }
                         if r.sea_mesh.is_some() {
                             let about = "How big the sea is and where its cells are fine; every size is automatic and can be set.";
-                            node(ui, cx, SetupNode::SeaMesh(rn.clone()), "Sea mesh plan".into(), "Sea mesh plan", note(about));
+                            node(ui, cx, SetupNode::SeaMesh(rn.clone()), "Sea mesh plan", "Sea mesh plan", note(about));
                         }
                     },
                     new_menu(new_boundary),
@@ -1537,7 +1547,7 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
                         );
                     }
                     if s.parts.is_empty() {
-                        ui.weak("  (none: right-click Parts, then Import STL)");
+                        ui.weak("  (none: right-click Parts, then Import part…)");
                     }
                 },
                 |ui, slot, out| crate::tree::geometry_menu(ui, case, busy, slot, out),
@@ -1598,7 +1608,7 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
                         "Body",
                         |ui, cx| {
                             if has_launch {
-                                node(ui, cx, launch, "Launch".into(), "Launch", note(about));
+                                node(ui, cx, launch, "Launch", "Launch", note(about));
                             }
                             if lines > 0 {
                                 node(ui, cx, mooring, format!("Mooring lines  ({lines})"), "Mooring line", none);

@@ -382,6 +382,11 @@ impl Solid {
         }
     }
 
+    /// Whether heat is made (or taken out) inside it.
+    pub fn makes_heat(&self) -> bool {
+        self.heat_source.is_some_and(|q| q.value() != 0.0)
+    }
+
     /// Take the library's values again when the material is built in and the values are not
     /// locked.
     pub fn refresh(&mut self) {

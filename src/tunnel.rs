@@ -704,13 +704,15 @@ pub struct Sample {
     /// Values of the reports computed on boundary faces and derived parts (surface statistics,
     /// pressure drops): ([`crate::case::Report::solver_key`], value), as many as the case has.
     /// The finite-volume solvers give them at the sample's last step; empty for the lattice.
+    /// In a stored run also the probes and the loads its slots have no room for, by their keys:
+    /// the slots are those of the reports it started with.
     pub surface_stats: Vec<(u64, f64)>,
 }
 
 impl Sample {
     /// The value of the probe with key `key`, NaN when this sample has none.
     pub fn probe(&self, key: u64) -> f64 {
-        self.probes.iter().find(|(k, _)| *k == key).map_or(f64::NAN, |(_, v)| *v)
+        self.probes.iter().chain(&self.surface_stats).find(|(k, _)| *k == key).map_or(f64::NAN, |(_, v)| *v)
     }
 
     /// Probe values of `specs` (in order) as a sample's slots.
@@ -724,7 +726,7 @@ impl Sample {
 
     /// The value of the report on named surfaces with key `key`, NaN when this sample has none.
     pub fn load(&self, key: u64) -> f64 {
-        self.loads.iter().find(|(k, _)| *k == key).map_or(f64::NAN, |(_, v)| *v)
+        self.loads.iter().chain(&self.surface_stats).find(|(k, _)| *k == key).map_or(f64::NAN, |(_, v)| *v)
     }
 
     /// The value of the surface statistic with [`crate::case::Report::solver_key`] `key`, NaN

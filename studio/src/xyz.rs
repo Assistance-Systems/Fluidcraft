@@ -75,7 +75,7 @@ fn three(ui: &mut egui::Ui, v: &mut [f64; 3], unit: &str, dim: Dim, step: f64, b
     if fx.is_some_and(|f| fields.iter().any(|x| f.active(ui, x))) {
         ui.vertical(|ui| {
             for k in 0..3 {
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let mut none = vec![];
                     let sink = out.as_deref_mut().unwrap_or(&mut none);
                     let o = with_fx(ui, fx, &fields[k], unit, sink, |values| Num::new(base.with(k), Some(v[k]), unit, dim).prefix(AXES[k]).drag(step).follows(values).width(56.0).fit());
@@ -88,7 +88,7 @@ fn three(ui: &mut egui::Ui, v: &mut [f64; 3], unit: &str, dim: Dim, step: f64, b
         });
         return changed;
     }
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         for k in 0..3 {
             let values = fx.filter(|_| can(k)).map(Fx::values);
             let o = Num::new(base.with(k), Some(v[k]), unit, dim).prefix(AXES[k]).no_unit().drag(step).follows(values).width(48.0).fit().show(ui);
@@ -105,9 +105,7 @@ fn three(ui: &mut egui::Ui, v: &mut [f64; 3], unit: &str, dim: Dim, step: f64, b
                 _ => {}
             }
         }
-        if !unit.is_empty() {
-            ui.weak(unit);
-        }
+        crate::app::unit_after(ui, unit);
         // its X first; then each number has its own
         if let Some(f) = fx.filter(|_| (0..3).all(can)) {
             f.button(ui, &fields[0]);
@@ -194,7 +192,7 @@ pub fn unit(k: usize) -> [f64; 3] {
 pub fn direction(ui: &mut egui::Ui, n: &mut [f64; 3]) -> bool {
     let mut changed = false;
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             for (k, a) in AXES.iter().enumerate() {
                 for (sign, s) in [(1.0, "+"), (-1.0, "−")] {
                     let mut u = [0.0; 3];
@@ -223,7 +221,7 @@ pub fn plane_bound(ui: &mut egui::Ui, origin: &mut [f64; 3], normal: &mut [f64; 
     let axis = axis_of(normal);
     field(ui, "Normal");
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             for (k, a) in AXES.iter().enumerate() {
                 if ui.selectable_label(axis == Some(k), format!("{a} axis")).on_hover_text(format!("a plane across the {a} axis (normal along {a})")).clicked() {
                     *normal = unit(k);
@@ -241,7 +239,7 @@ pub fn plane_bound(ui: &mut egui::Ui, origin: &mut [f64; 3], normal: &mut [f64; 
     match axis {
         Some(k) => {
             field(ui, &format!("At {}", AXES[k]));
-            ui.horizontal(|ui| number(ui, &mut origin[k], "m", Dim::LENGTH, step, Range::ANY, Some(&format!("{} =", AXES[k])), bind, &format!("{at}.{k}")));
+            crate::app::in_row(ui, |ui| number(ui, &mut origin[k], "m", Dim::LENGTH, step, Range::ANY, Some(&format!("{} =", AXES[k])), bind, &format!("{at}.{k}")));
         }
         None => {
             field(ui, "Through");
@@ -325,7 +323,7 @@ fn repeat_rows(ui: &mut egui::Ui, r: &mut Repeat, step: f64, unit: &str, w: &Wor
             count(ui, n, 1, max, None);
             ui.end_row();
             field(ui, w.offsets);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 number_in_unit(ui, first, unit, step, Some("from"));
                 number_in_unit(ui, last, unit, step, Some("to"));
             });
@@ -336,10 +334,10 @@ fn repeat_rows(ui: &mut egui::Ui, r: &mut Repeat, step: f64, unit: &str, w: &Wor
             count(ui, n, 1, max, None);
             ui.end_row();
             field(ui, "First");
-            ui.horizontal(|ui| number_in_unit(ui, start, unit, step, None));
+            crate::app::in_row(ui, |ui| number_in_unit(ui, start, unit, step, None));
             ui.end_row();
             field(ui, "Step");
-            ui.horizontal(|ui| number_in_unit(ui, d, unit, step, None));
+            crate::app::in_row(ui, |ui| number_in_unit(ui, d, unit, step, None));
             ui.end_row();
         }
         Repeat::List { offsets } => {

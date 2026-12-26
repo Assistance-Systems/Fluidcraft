@@ -154,7 +154,7 @@ impl Panel<'_> {
         let Some(pc) = m.phase_change else { return };
         let (ts, tl) = pc.melting_range();
         crate::app::field(ui, "Phase change");
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             ui.label(format!(
                 "{} melts and solidifies, {} to {} °C",
                 m.name,

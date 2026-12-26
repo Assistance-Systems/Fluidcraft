@@ -819,7 +819,8 @@ pub enum ReportKind {
 #[serde(untagged)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RefArea {
-    /// The part's frontal area along X, the same rule for every solver (null or left out).
+    /// The part's frontal area along X, the same rule for every solver, or a 2D section's chord ×
+    /// the mesh's thickness (null or left out).
     #[default]
     Auto,
     /// This area, m².
@@ -1083,12 +1084,18 @@ pub struct ReportContext {
     pub rho: f64,
     /// Reference speed, m/s: the inlet's.
     pub speed: f64,
-    /// Reference area, m²: the part's frontal area along X ([`crate::reference`]).
+    /// Reference area, m²: the part's frontal area along X ([`crate::reference`]); a 2D section's
+    /// chord × the mesh's thickness.
     pub frontal_area: f64,
-    /// The part's reference length (its larger extent along Y or Z), m.
+    /// The part's reference length (its larger extent along Y or Z), m; a 2D section's chord.
     pub length: f64,
+    /// Whether the body is the section of a 2D case ([`Case::section`]), whose area and length
+    /// follow a rule of their own.
+    pub section: bool,
     /// Values of reports that need no run (Frontal area), by report name.
     pub statics: Statics,
+    /// The temperature the flow starts at, K; None without heat ([`Case::start_temperature`]).
+    pub start: Option<f64>,
 }
 
 /// Reports with a value from the geometry one context carries.
@@ -1143,7 +1150,30 @@ impl Statics {
 impl ReportContext {
     /// A context without values of reports that need no run.
     pub fn new(rho: f64, speed: f64, frontal_area: f64, length: f64) -> ReportContext {
-        ReportContext { rho, speed, frontal_area, length, statics: Statics::default() }
+        ReportContext { rho, speed, frontal_area, length, section: false, statics: Statics::default(), start: None }
+    }
+
+    /// This context with its area and length said to be those of a 2D section, when `section`.
+    pub fn of_section(self, section: bool) -> ReportContext {
+        ReportContext { section, ..self }
+    }
+
+    /// What the automatic reference area is, in words.
+    pub fn area_rule(&self) -> &'static str {
+        if self.section {
+            "chord × thickness"
+        } else {
+            "frontal area along X"
+        }
+    }
+
+    /// What the automatic reference length is, in words.
+    pub fn length_rule(&self) -> &'static str {
+        if self.section {
+            "chord"
+        } else {
+            "reference length (larger extent along Y or Z)"
+        }
     }
 
     /// This context with the values of the reports that need no run, by name (see
@@ -1152,6 +1182,11 @@ impl ReportContext {
         self.statics = Statics::of(values);
         self
     }
+
+    /// This context for a flow that starts at `temperature` (K; None without heat).
+    pub fn starting_at(self, temperature: Option<f64>) -> ReportContext {
+        ReportContext { start: temperature, ..self }
+    }
 }
 
 /// The reference values a coefficient report divides by, with where each came from.
@@ -1159,12 +1194,12 @@ impl ReportContext {
 pub struct ReferenceValues {
     /// m²
     pub area: f64,
-    /// "frontal area along X", "set" or "from report "…"".
+    /// "frontal area along X" ("chord × thickness" for a 2D section), "set" or "from report "…"".
     pub area_from: String,
     /// m; moment coefficients only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
-    /// "reference length (larger extent along Y or Z)" or "set".
+    /// "reference length (larger extent along Y or Z)" ("chord" for a 2D section) or "set".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub length_from: Option<String>,
     /// m/s
@@ -1274,6 +1309,15 @@ impl Report {
         Report::new(name, ReportKind::Moment { axis, about })
     }
 
+    /// How hot the solid `solid` gets: the highest temperature of its cells.
+    pub fn highest_temperature(solid: &str) -> Report {
+        let field = fluidcraft_case::scene::FieldRef::new("Temperature");
+        Report::new(
+            &format!("Highest temperature of {solid}"),
+            ReportKind::Volume { statistic: crate::reports::VolumeStat::Maximum, field, parts: vec![solid.into()], field_unit: "K".into() },
+        )
+    }
+
     /// What the solver computes for this report when it is on named surfaces; None on the
     /// whole part, and for point probes.
     pub fn surface_load(&self) -> Option<SurfaceLoadSpec> {
@@ -1369,11 +1413,17 @@ impl Report {
         Some(h.finish().max(1))
     }
 
+    /// What the run tells of itself (its time, its memory, its cells): no result of the flow, so
+    /// there is nothing in it to settle.
+    pub fn of_the_run(&self) -> bool {
+        matches!(self.kind, ReportKind::System { .. })
+    }
+
     /// Whether the report needs the finite-volume solver: the lattice gives no values on
     /// boundary faces and derived parts, no field at a point, no volume statistics, and only the
     /// total force.
     pub fn needs_finite_volume(&self) -> bool {
-        self.solver_key().is_some() && !matches!(self.kind, ReportKind::System { .. })
+        self.solver_key().is_some() && !self.of_the_run()
     }
 
     /// The load of this report from a sample: the recorder's, the sample's on named surfaces, or
@@ -1455,12 +1505,13 @@ impl Report {
         let (density, density_from) = set(density, c.rho, "fluid");
         let (length, length_from) = match length {
             Some(l) => {
-                let (v, w) = set(l, c.length, "reference length (larger extent along Y or Z)");
+                let (v, w) = set(l, c.length, c.length_rule());
                 (Some(v), Some(w))
             }
             None => (None, None),
         };
-        Some(ReferenceValues { area: a, area_from: area.describe(), length, length_from, speed, speed_from, density, density_from })
+        let area_from = if area.is_auto() { c.area_rule().into() } else { area.describe() };
+        Some(ReferenceValues { area: a, area_from, length, length_from, speed, speed_from, density, density_from })
     }
 
     /// The report whose value this coefficient takes its reference area from, if it does.
@@ -1874,6 +1925,14 @@ impl StopKind {
             }
             StopKind::MaxInnerIterations { iterations } => format!("at most {iterations} inner iterations a time step"),
             StopKind::InnerResiduals { below } => format!("a time step's inner iterations end when its residuals are below {below:e}"),
+        }
+    }
+
+    /// [`StopKind::describe`] for a run of `kind`: the steps of a steady run are iterations.
+    pub fn describe_for(&self, kind: RunKind) -> String {
+        match self {
+            StopKind::Steps { steps } if kind == RunKind::Steady => format!("{steps} iterations"),
+            _ => self.describe(),
         }
     }
 
@@ -2756,8 +2815,6 @@ impl Case {
             return None;
         }
         let thickness = thickness_2d.unwrap_or(THICKNESS_2D);
-        let region = self.setup.regions.get(0);
-        let walls = |s: &MeshSurface| region.and_then(|r| r.boundary_for(&s.name)).map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }));
         let reach = |l: &mut f64, h: &mut f64, e: [f64; 2]| {
             *l = l.min(e[0]);
             *h = h.max(e[1]);
@@ -2769,13 +2826,49 @@ impl Case {
             }
         }
         let (mut bl, mut bh) = (f64::INFINITY, f64::NEG_INFINITY);
-        for s in surfaces.iter().filter(|s| s.kind != "empty" && walls(s)) {
+        for s in surfaces.iter().filter(|s| s.kind != "empty" && self.is_wall(s)) {
             if let Some(e) = s.x_extent.filter(|e| e[1] - e[0] < 0.5 * (dh - dl)) {
                 reach(&mut bl, &mut bh, e);
             }
         }
         let chord = (bh > bl).then(|| (bh - bl) * unit.metres());
         Some(TwoD { thickness, chord })
+    }
+
+    /// Whether surface `s` of an imported mesh is a wall: its boundary is, or without one its name.
+    fn is_wall(&self, s: &MeshSurface) -> bool {
+        let taken = self.setup.regions.get(0).and_then(|r| r.boundary_for(&s.name));
+        taken.map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }))
+    }
+
+    /// The chord and the thickness of a 2D case's body, m, whose product its coefficients divide by:
+    /// they are then those of the section for any thickness. None in 3D, and where the chord is not
+    /// known.
+    pub fn section(&self) -> Option<(f64, f64)> {
+        let t = self.two_d()?;
+        Some((t.chord?, t.thickness))
+    }
+
+    /// The report a run of the case is mostly made for, as far as its reports tell: the drag
+    /// coefficient (a force coefficient along +X), else the first force coefficient. The run
+    /// stops when it settles ([`crate::preflight::set_level`]), and what a run found leads with it.
+    pub fn headline_report(&self) -> Option<&Report> {
+        let along = |r: &&Report| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9);
+        self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
+    }
+
+    /// The reports of how warm the solids are, each with whether one of its solids makes heat: for a
+    /// chip in the wind that is what the run is made for, and what it found leads with it.
+    pub fn solid_temperatures(&self) -> Vec<(&Report, bool)> {
+        let solids = |r: &Report| r.parts().iter().map(|n| self.setup.solids.by_name(n)).collect::<Option<Vec<_>>>().filter(|v| !v.is_empty());
+        let of = self.reports.iter().filter(|r| matches!(r.kind, ReportKind::Volume { .. }) && r.unit() == "K");
+        of.filter_map(|r| Some((r, solids(r)?.iter().any(|s| s.makes_heat())))).collect()
+    }
+
+    /// The temperature the flow of the case's first region starts at, K; None without heat.
+    pub fn start_temperature(&self) -> Option<f64> {
+        let region = self.setup.regions.get(0)?;
+        Some(self.setup.physics.by_name(&region.physics)?.energy.as_ref()?.initial_temperature)
     }
 
     /// Cells across the part of the active lattice mesh.
@@ -3405,8 +3498,9 @@ impl Case {
     }
 
     /// Reports on named surfaces: a pattern should match a surface the solver gives loads on
-    /// (the parts' surfaces; with the finite-volume solver also the domain's), and a sample
-    /// carries only so many of them. `synced` is this case with its setup brought up to date.
+    /// (the parts' surfaces; with the finite-volume solver also the domain's, and on an imported
+    /// mesh that mesh's), and a sample carries only so many of them. `synced` is this case with
+    /// its setup brought up to date.
     fn surface_report_issues(&self, synced: &Case) -> Vec<CaseIssue> {
         let mut v = vec![];
         // frontal areas are taken on the part's own surfaces
@@ -3414,22 +3508,30 @@ impl Case {
         if on_surfaces.is_empty() {
             return v;
         }
-        let parts: Vec<String> = synced.setup.parts.iter().flat_map(|p| p.surfaces.iter().map(move |s| format!("{}/{s}", p.name))).collect();
+        let (parts, loads) = (synced.part_surfaces(), synced.load_surfaces());
         // the lattice solver gives loads on the parts' walls only; the domain's patches are the finite-volume mesh's
         let known = if matches!(self.solver.method, SolverMethod::Lbm { .. }) { parts.clone() } else { synced.report_surfaces() };
         for r in &on_surfaces {
-            let known = if r.needs_run() { &known } else { &parts };
+            let (known, own) = if r.needs_run() { (&known, &loads) } else { (&parts, &parts) };
+            let (whose, hint) = if r.needs_run() && synced.known_mesh_file_surfaces().is_some() {
+                (
+                    "the mesh's walls",
+                    "On an imported mesh a surface has the name it has in the file; * stands for any run of characters, so wing* is every surface whose name starts with \"wing\".",
+                )
+            } else {
+                ("the part's surfaces", "Name surfaces as <part>/<surface>; * stands for any run of characters, so Part/* is every surface of the part \"Part\".")
+            };
             for p in r.surfaces.iter().filter(|p| !known.iter().any(|k| surface_matches(p, k))) {
-                let some = if parts.is_empty() {
+                let some = if own.is_empty() {
                     String::new()
                 } else {
-                    let shown: Vec<&str> = parts.iter().take(6).map(String::as_str).collect();
-                    format!(" (the part's surfaces are {}{})", shown.join(", "), if parts.len() > 6 { ", …" } else { "" })
+                    let shown: Vec<&str> = own.iter().take(6).map(String::as_str).collect();
+                    format!(" ({whose} are {}{})", shown.join(", "), if own.len() > 6 { ", …" } else { "" })
                 };
                 v.push(
                     CaseIssue::warning(node_path(Kind::Report, &r.name), format!("report \"{}\": no surface of the case is called \"{p}\"{some}", r.name))
                         .rule("report.surface_unknown")
-                        .hint("Name surfaces as <part>/<surface>; * stands for any run of characters, so Part/* is every surface of the part \"Part\"."),
+                        .hint(hint),
                 );
             }
         }
@@ -3479,6 +3581,23 @@ impl Case {
                 ReportKind::Surface { parts, .. } if parts.is_empty() => {
                     v.push(CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on no part: pick boundaries or derived parts", r.name)).rule("report.no_parts"));
                 }
+                ReportKind::Volume { parts, .. } => {
+                    let known = self.volume_part_choices();
+                    if parts.is_empty() {
+                        v.push(CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on no part: pick one of {}", r.name, known.join(", "))).rule("report.no_parts"));
+                    }
+                    // (the free-surface solver calls its one region "Fluid")
+                    let two_phase = self.setup.regions.get(0).and_then(|r| self.setup.physics.by_name(&r.physics)).is_some_and(|p| p.free_surface());
+                    let is = |p: &str| known.iter().any(|k| k == p) || (two_phase && p == "Fluid");
+                    for p in parts.iter().filter(|p| !is(p)) {
+                        v.push(
+                            CaseIssue::warning(node.clone(), format!("report \"{}\": the case has no region, solid or derived part with a volume called \"{p}\"", r.name))
+                                .rule("report.part_unknown")
+                                .hint(format!("It can be taken on {}, or on a derived part that holds cells: a box, a sphere, a cylinder or a threshold.", known.join(", "))),
+                        );
+                    }
+                    continue;
+                }
                 ReportKind::PressureDrop { from, to, .. } => {
                     let (a, b) = self.pressure_drop_sides(from, to);
                     for (side, list, what) in [("from", a, "inlets"), ("to", b, "outlets")] {
@@ -3497,6 +3616,15 @@ impl Case {
                     CaseIssue::warning(node.clone(), format!("report \"{}\": the case has no boundary, derived part or mesh surface called \"{p}\"", r.name))
                         .rule("report.part_unknown")
                         .hint("Name a boundary (Inlet, or <region>/<boundary>), a derived part, or a mesh surface (domain/x-; * stands for any run of characters)."),
+                );
+            }
+            // a boundary of a mesh that is not in use, such as the wind tunnel's outlet on an imported one
+            let elsewhere = |p: &str| self.setup.regions.iter().any(|g| g.boundaries.iter().any(|b| (b.name == p || format!("{}/{}", g.name, b.name) == p) && !self.on_mesh(b)));
+            for p in r.parts().into_iter().filter(|p| !lbm && elsewhere(p)) {
+                v.push(
+                    CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on \"{p}\", which the mesh in use does not have: it has no value on this mesh", r.name))
+                        .rule("report.part_not_on_mesh")
+                        .hint(format!("On this mesh it can be taken on {}.", self.report_part_choices().join(", "))),
                 );
             }
         }
@@ -3600,11 +3728,12 @@ impl Case {
     }
 
     /// The boundaries a pressure drop takes the pressure from and to: `from` and `to`, or
-    /// where they are empty the inlets and the outlets of the case ([`Case::boundary_ref`]).
+    /// where they are empty the inlets and the outlets of the mesh the solver runs on
+    /// ([`Case::boundary_ref`]).
     pub fn pressure_drop_sides(&self, from: &[String], to: &[String]) -> (Vec<String>, Vec<String>) {
         use fluidcraft_case::setup::BoundaryKind as B;
         let of = |pick: &dyn Fn(&B) -> bool| -> Vec<String> {
-            self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| pick(&b.kind)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect()
+            self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| pick(&b.kind) && self.on_mesh(b)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect()
         };
         let from = if from.is_empty() { of(&|k| matches!(k, B::Inlet { .. } | B::WaveInlet)) } else { from.to_vec() };
         let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::CalmSea { .. })) } else { to.to_vec() };
@@ -3625,15 +3754,18 @@ impl Case {
     /// What a Surface statistic or Pressure drop report can be taken on, as pickers list it:
     /// every boundary ([`Case::boundary_ref`]) and every derived part that is a surface.
     pub fn report_part_choices(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| self.boundary_ref(&r.name, &b.name))).collect();
+        let mut v: Vec<String> =
+            self.setup.regions.iter().flat_map(|r| r.boundaries.iter().filter(|b| self.on_mesh(b)).map(move |b| self.boundary_ref(&r.name, &b.name))).collect();
         v.extend(self.derived_parts.iter().filter(|p| p.shape.is_surface()).map(|p| p.name.clone()));
         v
     }
 
-    /// What a Volume report can be taken on, as pickers list it: every region, and every derived
-    /// part that selects cells (a box, a sphere, a cylinder or a threshold).
+    /// What a Volume report can be taken on, as pickers list it: every region, every solid that
+    /// conducts heat in a mesh of its own (a thin wall has none), and every derived part that selects
+    /// cells (a box, a sphere, a cylinder or a threshold).
     pub fn volume_part_choices(&self) -> Vec<String> {
         let mut v: Vec<String> = self.setup.regions.iter().map(|r| r.name.clone()).collect();
+        v.extend(self.setup.solids.iter().filter(|s| s.part_name().is_some()).map(|s| s.name.clone()));
         v.extend(self.derived_parts.iter().filter(|p| matches!(p.shape, fluidcraft_case::scene::PartShape::Cuboid { .. } | fluidcraft_case::scene::PartShape::Sphere { .. } | fluidcraft_case::scene::PartShape::Cylinder { .. } | fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
         v
     }
@@ -3661,13 +3793,40 @@ impl Case {
         }
     }
 
+    /// Point the Volume reports and histograms on the region or solid `old` at its new name.
+    fn rename_volume(&mut self, old: &str, new: &str) {
+        let reports = self.reports.0.iter_mut().filter_map(|r| if let ReportKind::Volume { parts, .. } = &mut r.kind { Some(parts) } else { None });
+        let plots = self.monitors.0.iter_mut().filter_map(|m| m.histogram.as_mut().map(|h| &mut h.parts));
+        for p in reports.chain(plots).flatten().filter(|p| *p == old) {
+            *p = new.to_string();
+        }
+    }
+
+    /// The parts' named surfaces, "Part/surface".
+    pub fn part_surfaces(&self) -> Vec<String> {
+        self.setup.parts.iter().flat_map(|p| p.surfaces.iter().map(move |s| format!("{}/{s}", p.name))).collect()
+    }
+
+    /// The surfaces a force or a moment can be taken on, as lists offer them: the parts' named
+    /// surfaces, or the walls of the imported mesh the solver runs on.
+    pub fn load_surfaces(&self) -> Vec<String> {
+        match self.known_mesh_file_surfaces() {
+            Some(f) => f.iter().filter(|s| self.is_wall(s)).map(|s| s.name.clone()).collect(),
+            None => self.part_surfaces(),
+        }
+    }
+
     /// The names a report on named surfaces can match, as the finite-volume mesh names its
-    /// patches: the parts' surfaces and the domain's, the surfaces the boundaries list and,
-    /// with an imported mesh, the boundaries' own names.
+    /// patches: the parts' surfaces and the domain's, or those of an imported mesh's file, then the
+    /// surfaces the boundaries on that mesh list and, with an imported one, the boundaries' own names.
     pub fn report_surfaces(&self) -> Vec<String> {
-        let imported = matches!(self.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::File { .. } }));
-        let mut known = self.setup.surfaces();
-        for b in self.setup.regions.iter().flat_map(|r| r.boundaries.iter()) {
+        let imported = self.mesh_file_surfaces().is_some();
+        let mut known = match self.known_mesh_file_surfaces() {
+            // (the front and back of a 2D mesh hold no flow)
+            Some(f) => f.iter().filter(|s| s.kind != "empty").map(|s| s.name.clone()).collect(),
+            None => self.setup.surfaces(),
+        };
+        for b in self.setup.regions.iter().flat_map(|r| r.boundaries.iter()).filter(|b| self.on_mesh(b)) {
             if imported {
                 known.push(b.name.clone());
             }
@@ -3699,6 +3858,8 @@ impl Case {
         };
         match &r.kind {
             ReportKind::Force { .. } | ReportKind::ForceCoefficient { .. } | ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. } | ReportKind::CentreOfPressure { .. } => {
+                // an imported mesh has its loads on its walls
+                let known = if self.known_mesh_file_surfaces().is_some() { self.load_surfaces() } else { known };
                 // naming none is the whole part: its own surfaces, not the tunnel's sides (the
                 // solver's total leaves them out), unless the case has no others
                 let sides_count = !known.iter().any(|k| !k.starts_with("domain/"));
@@ -3749,7 +3910,7 @@ impl Case {
     /// name: `old/…` becomes `new/…`. For a part that was renamed.
     pub fn rename_part_surfaces(&mut self, old: &str, new: &str) {
         let (old, new) = (format!("{old}/"), format!("{new}/"));
-        let boundaries = self.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).map(|b| &mut b.surfaces);
+        let boundaries = self.setup.every_boundary_mut().map(|b| &mut b.surfaces);
         for list in self.reports.0.iter_mut().map(|r| &mut r.surfaces).chain(boundaries) {
             for p in list.iter_mut().filter(|p| p.starts_with(&old)) {
                 *p = format!("{new}{}", &p[old.len()..]);
@@ -3762,7 +3923,7 @@ impl Case {
         }
     }
 
-    /// Follow a part, boundary or region of the setup renamed from `old` to `new` everywhere
+    /// Follow a part, boundary, region or solid of the setup renamed from `old` to `new` everywhere
     /// outside the setup that names it (the setup's own references follow its rename,
     /// `fluidcraft_api::setupedit::rename`): reports, scenes and tables on its surfaces (a part's
     /// `old/…`, and on a lattice the part itself; a boundary by its name, as an imported mesh
@@ -3770,8 +3931,9 @@ impl Case {
     /// surface controls, and the numbers bound to parameters and the accepted deviations at its
     /// tree node and below. `region` is a boundary's. Surface statistics, pressure drops and XY
     /// plots on a part's surfaces, on a boundary (by its name or as `<region>/<boundary>`) or on
-    /// a region's boundaries follow too. Derived parts name no part, boundary or region; plots
-    /// of reports follow reports, which keep their names.
+    /// a region's boundaries follow too, and so do volume reports and histograms on a region or a
+    /// solid. Derived parts name no part, boundary or region; plots of reports follow reports, which
+    /// keep their names.
     pub fn follow_setup_rename(&mut self, kind: fluidcraft_case::setup::SetupKind, region: Option<&str>, old: &str, new: &str) {
         use fluidcraft_case::setup::SetupKind;
         if old == new {
@@ -3817,7 +3979,11 @@ impl Case {
                 }
             }
             SetupKind::Boundary => self.rename_report_parts(region.unwrap_or_default(), Some(old), new),
-            SetupKind::Region => self.rename_report_parts(old, None, new),
+            SetupKind::Region => {
+                self.rename_report_parts(old, None, new);
+                self.rename_volume(old, new);
+            }
+            SetupKind::Solid => self.rename_volume(old, new),
             _ => {}
         }
         if kind == SetupKind::Part {
@@ -3872,7 +4038,7 @@ impl Case {
     /// Point the reports, the setup's boundaries and the tables on surface `old` (`Part/surface`)
     /// at `new`.
     pub fn rename_surface(&mut self, old: &str, new: &str) {
-        let boundaries = self.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).map(|b| &mut b.surfaces);
+        let boundaries = self.setup.every_boundary_mut().map(|b| &mut b.surfaces);
         let tables = self.tables.0.iter_mut().filter_map(|t| t.extraction_mut()).map(|x| &mut x.parts);
         for list in self.reports.0.iter_mut().map(|r| &mut r.surfaces).chain(boundaries).chain(tables) {
             for p in list.iter_mut().filter(|p| p.as_str() == old) {
@@ -4012,7 +4178,7 @@ impl Case {
                     }
                 }
                 // boundaries that follow the table or read a profile from it
-                for b in self.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()) {
+                for b in self.setup.every_boundary_mut() {
                     b.rename_table(&old, &n);
                 }
             }
@@ -4246,7 +4412,7 @@ impl Case {
                 for p in &mut c.setup.parts.0 {
                     from_folder(base, &mut p.file);
                 }
-                for b in c.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()) {
+                for b in c.setup.every_boundary_mut() {
                     if let Some(p) = &mut b.profile {
                         p.resolve(base);
                     }
@@ -4702,10 +4868,15 @@ impl Case {
                         return Err(format!("parameter \"{name}\" is used by {}: unbind {them} (value.unbind) or change {them} first", users.join(", ")));
                     }
                 }
+                let was = self.before_the_mesh_changes();
+                if kind == Kind::Mesh {
+                    self.boundaries_leave_with(i);
+                }
                 self.remove(kind, i);
                 if kind == Kind::Mesh && self.solver.mesh == name {
                     let m = self.meshes.iter().find(|m| m.kind.fits(&self.solver.method)).or(self.meshes.get(0)).map(|m| m.name.clone());
                     self.solver.mesh = m.unwrap_or_default();
+                    self.follow_the_mesh(was);
                 }
                 Touched { kind: Some(kind), index: i, name }
             }
@@ -4717,7 +4888,9 @@ impl Case {
             Edit::SetSolver { method } => {
                 let was_fv = matches!(self.solver.method, SolverMethod::FvRans { .. });
                 let kind_before = self.solver.method.run_kind();
+                let (family, level, steady) = (self.solver.method.is_fv(), crate::preflight::level_of(self), crate::preflight::steady_level(self));
                 let fits = self.active_mesh().is_some_and(|m| m.kind.fits(&method));
+                let was = self.before_the_mesh_changes();
                 if !fits {
                     let i = match self.meshes.iter().position(|m| m.kind.fits(&method)) {
                         Some(i) => i,
@@ -4731,9 +4904,21 @@ impl Case {
                             self.meshes.add(MeshSpec::new(kind.default_name(), kind))
                         }
                     };
-                    self.solver.mesh = self.meshes.get(i).unwrap().name.clone();
+                    let now = self.meshes.get(i).unwrap().name.clone();
+                    let before = std::mem::replace(&mut self.solver.mesh, now.clone());
+                    // a scene of the mesh the runs used shows the one they use from now on
+                    for s in self.scenes.0.iter_mut() {
+                        if let SceneKind::Mesh { mesh, also } = &mut s.kind {
+                            if *mesh == before && also.is_empty() {
+                                *mesh = now.clone();
+                            }
+                        }
+                    }
                 }
                 self.solver.method = method;
+                if !fits {
+                    self.follow_the_mesh(was);
+                }
                 // the physics is what the run uses: give it the solver's model and time scheme.
                 // Coming over from the lattice Boltzmann solver with the default model (what the
                 // solver menu sends) keeps a model you picked earlier, or leaves the choice to
@@ -4795,14 +4980,20 @@ impl Case {
                     self.setup.resolve();
                     self.setup.refresh_auto();
                 }
+                // the fidelity you picked comes along to the other solver's mesh
+                if let Some(l) = level.filter(|_| self.solver.method.is_fv() != family) {
+                    crate::preflight::carry_level(self, l);
+                }
                 self.sync_solver_from_physics();
                 // a steady run stops at its residuals and maximum steps, a transient one in time
-                self.adapt_criteria(kind_before);
+                self.adapt_criteria(kind_before, steady);
                 Touched { kind: None, index: 0, name: self.solver.method.describe() }
             }
             Edit::UseMesh { mesh } => {
                 let i = self.index_of(Kind::Mesh, &mesh)?;
+                let was = self.before_the_mesh_changes();
                 self.solver.mesh = mesh;
+                self.follow_the_mesh(was);
                 self.touched(Kind::Mesh, i)
             }
             Edit::EnableStop { name, enabled } => {
@@ -4946,7 +5137,7 @@ impl CaseFile {
             for p in &mut setup.parts.0 {
                 into_folder(folders, &mut p.file);
             }
-            for p in setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).filter_map(|b| b.profile.as_mut()) {
+            for p in setup.every_boundary_mut().filter_map(|b| b.profile.as_mut()) {
                 into_folder(folders, &mut p.file);
             }
             for f in &mut setup.fsi.0 {
@@ -5327,6 +5518,23 @@ mod tests {
         assert!(limits_run(&list, RunKind::Steady));
         assert_eq!(StopKind::Steps { steps: 1 }.not_applicable(RunKind::Steady), None);
         assert!(time.not_applicable(RunKind::Steady).unwrap().contains("iterations"));
+    }
+
+    /// The Mesh scene shows the mesh the runs use, also when another solver brings another one. A
+    /// scene of a mesh they did not use, and one that shows several, stay as they are.
+    #[test]
+    fn the_mesh_scene_follows_the_solvers_mesh() {
+        let shown = |c: &Case, scene: &str| match &c.scenes.by_name(scene).unwrap().kind {
+            SceneKind::Mesh { mesh, .. } => mesh.clone(),
+            k => panic!("{k:?}"),
+        };
+        let mut c = Case::starting(TunnelOpts::default());
+        assert_eq!((c.solver.mesh.as_str(), shown(&c, "Mesh").as_str()), ("Automated mesh", "Automated mesh"));
+        c.scenes.add(Scene::new("The lattice", SceneKind::Mesh { mesh: "Lattice".into(), also: vec![] }));
+        c.scenes.add(Scene::new("Both", SceneKind::Mesh { mesh: "Automated mesh".into(), also: vec!["Lattice".into()] }));
+        c.apply(Edit::SetSolver { method: SolverMethod::Lbm { collision: Collision::Trt, gpu: true } }).unwrap();
+        assert_eq!((c.solver.mesh.as_str(), shown(&c, "Mesh").as_str()), ("Lattice", "Lattice"));
+        assert_eq!((shown(&c, "The lattice").as_str(), shown(&c, "Both").as_str()), ("Lattice", "Automated mesh"));
     }
 
     /// Switching to a steady finite-volume solver brings its residual limit and maximum steps,
