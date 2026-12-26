@@ -12,6 +12,17 @@
 
 mod common;
 
+#[path = "common/crushed.rs"]
+mod crushed;
+#[path = "common/folded.rs"]
+mod folded;
+#[path = "common/slanted.rs"]
+mod slanted;
+#[path = "common/thick.rs"]
+mod thick;
+#[path = "common/thin_layers.rs"]
+mod thin_layers;
+
 use fluidcraft_fv::amg::AmgSettings;
 use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuTwoPhase, GpuTwoPhaseOptions, Kernels, Precision};
 use fluidcraft_fv::solve::Controls;
@@ -264,9 +275,11 @@ fn report_diff(name: &str, step: usize, c: &StepReport, g: &StepReport, t: f64) 
     if c.max_speed > 1e-2 {
         assert!((g.continuity - c.continuity).abs() < t, "{name} step {step}: continuity {} against the CPU's {}", g.continuity, c.continuity);
         // the residual of the first solve is a diagnostic of the state the step started from: in 32-bit numbers it is only
-        // asked to be the same number to a quarter (a wrong matrix or right-hand side gives another order of magnitude)
-        let tr = if t > 1e-6 { 0.25 } else { t };
-        let d = (g.pressure_residual - c.pressure_residual).abs() / c.pressure_residual.abs().max(1e-12);
+        // asked to be the same number to a quarter (a wrong matrix or right-hand side gives another order of magnitude). It is
+        // what is left of terms of order one that nearly balance, and the predictor's solves stop at 1e-10: 64-bit numbers
+        // differ by 3e-10 in a residual of 9e-4, so a small one is held to its place among those terms
+        let (tr, least) = if t > 1e-6 { (0.25, 1e-12) } else { (t, 0.1) };
+        let d = (g.pressure_residual - c.pressure_residual).abs() / c.pressure_residual.abs().max(least);
         assert!(d < tr, "{name} step {step}: pressure residual {} against the CPU's {} ({d:.2e})", g.pressure_residual, c.pressure_residual);
     }
     assert!(!g.pressure_hit_max_iter, "{name} step {step}: the pressure solve ran out of iterations");
@@ -494,6 +507,141 @@ fn channel_with_an_inlet_level_and_a_hydrostatic_outlet() {
         }
         println!("channel at dt 0.05: {cycles} α sub-cycles on the CPU");
         compare_scaled("channel at a large step (α sub-cycles)", &ctx, &make, p, &[0.05; 8], 50.0, |_, _| {});
+    }
+}
+
+/// Water over a ridge with thin wall layers, whose cells beside the bends take a limited gradient.
+#[test]
+fn water_over_a_ridge_with_thin_layers() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let make = |p: Precision| thin_layers::stream(tight(Settings::default(), p));
+        // the round-off of the water's pressure in 32-bit numbers moves the air beside the layers by more the longer the
+        // step: α was 0.2 off after steps of 5 ms, 2e-3 after steps of 2 ms
+        let dt = if p == Precision::F64 { 5e-3 } else { 2e-3 };
+        compare_scaled("water over a ridge with thin layers", &ctx, &make, p, &[dt; 8], 5.0, |_, _| {});
+    }
+}
+
+/// Water where the cells slant, with the net force of the cells in the pressure's flux and in the predictor's.
+#[test]
+fn slanted_cells_step_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (what, st) in [
+            ("3 correctors", Settings::default()),
+            ("backward Euler, 2 correctors with a second solve", Settings { time_scheme: TimeScheme::Euler, correctors: 2, non_orth_correctors: 1, ..Settings::default() }),
+            ("predictor, 2 outer iterations", Settings { momentum_predictor: true, outer_iterations: 2, correctors: 2, relax_u: 0.8, ..Settings::default() }),
+        ] {
+            let make = |p: Precision| slanted::vortex(16, slanted::WAVY, tight(st, p));
+            compare_scaled(&format!("vortex, {what}"), &ctx, &make, p, &[0.01; 6], 5.0, |_, _| {});
+            let make = |p: Precision| slanted::basin(16, slanted::WAVY, 0.05, tight(st, p));
+            compare_scaled(&format!("standing wave on slanted cells, {what}"), &ctx, &make, p, &[2e-3; 6], 50.0, |_, _| {});
+        }
+    }
+}
+
+/// Water over steep ridges with thin layers: a poor mesh, whose rough cells lean on the net force along the lines between the
+/// centres, with faces between a crushed cell and a much larger one.
+#[test]
+fn water_over_a_steep_ridge_steps_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        // (32-bit numbers hold the pressure under 0.7 m of water too coarsely for the thinner layers)
+        let shapes = [(0.5, 5e-3, 0.0), (0.5, 1e-3, -0.5), (0.4, 1e-4, 0.5)];
+        for &(height, layer, lean) in if p == Precision::F64 { &shapes[..] } else { &shapes[..1] } {
+            for (what, st) in [
+                ("3 correctors", Settings::default()),
+                ("predictor, 2 correctors with a second solve", Settings { momentum_predictor: true, correctors: 2, non_orth_correctors: 1, ..Settings::default() }),
+            ] {
+                let make = |p: Precision| slanted::ridge(height, layer, lean, tight(st, p));
+                let s = make(p);
+                assert!(s.m.poor == (lean != 0.0) && !s.m.lopsided.is_empty());
+                // the predictor's solves stop at 1e-10, which the thinnest layers make 3e-8 of
+                if st.momentum_predictor && layer < 1e-3 {
+                    continue;
+                }
+                compare_scaled(
+                    &format!("ridge {height} m high, layers {layer} m, lean {lean}, {what}"),
+                    &ctx,
+                    &make,
+                    p,
+                    &[2e-4, 2.4e-4, 2.8e-4, 3.2e-4, 3.2e-4, 2e-4],
+                    10.0,
+                    |_, _| {},
+                );
+            }
+        }
+    }
+}
+
+/// Blocks of honey and of liquids up to a hundred times as thick that slump: with the steps a run takes most of their friction is
+/// left to the end of the step. On a slippery floor and between two planes without friction each component of the velocity
+/// has a diagonal of its own.
+#[test]
+fn thick_liquids_step_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let honey = thick::Block { cells: 24, ..thick::Block::of(10.0) };
+    for p in precisions(&ctx) {
+        for (what, block, st) in [
+            ("honey", honey, Settings::default()),
+            ("a hundred times as thick, on a slippery floor", thick::Block { mu: 1000.0, slippery: true, ..honey }, Settings::default()),
+            (
+                "in thin cells, between two planes, backward Euler",
+                thick::Block { mu: 100.0, grade: 30.0, deep: 0.02, ..honey },
+                Settings { time_scheme: TimeScheme::Euler, ..Settings::default() },
+            ),
+            ("two outer iterations, a second solve", honey, Settings { outer_iterations: 2, correctors: 2, non_orth_correctors: 1, ..Settings::default() }),
+        ] {
+            let make = |p: Precision| {
+                let mut s = block.start();
+                s.settings = tight(Settings { phases: s.settings.phases, gravity: s.settings.gravity, ..st }, p);
+                s
+            };
+            // weight, pressure and friction nearly balance in liquids that move this slowly, which costs 32-bit numbers a digit
+            compare_scaled(&format!("thick liquid, {what}"), &ctx, &make, p, &[2e-3, 2.4e-3, 4e-3, 6e-3, 8e-3, 1e-2, 1e-2], 10.0, |_, _| {});
+        }
+    }
+}
+
+/// Water and a thick liquid over thin layers: over a steep ridge, where the mesh is poor, and as a dam that breaks on a slippery
+/// floor, where the components of the velocity have diagonals of their own also between a crushed cell and a much larger one.
+#[test]
+fn thick_liquids_over_thin_layers_step_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    if !precisions(&ctx).contains(&p) {
+        return;
+    }
+    let dam = |settings: Settings| {
+        let mesh = crushed::Stack { layer: Some(1e-3), lean: 0.0, bump: 0.0, pushed: 0.0 }.mesh();
+        let bcs = [("inlet", FreeSurfaceBc::Slip), ("outlet", FreeSurfaceBc::Slip), ("floor", FreeSurfaceBc::Slip), ("roof", FreeSurfaceBc::Atmosphere(0.0))];
+        let mut s = TwoPhase::new(mesh, &bcs, Settings { gravity: [0.0, -9.81, 0.0], ..settings }).unwrap();
+        s.set_water(|x| x[0] < 1.0 && x[1] < 0.6);
+        s
+    };
+    for (mu_water, dt) in [(1e-3, 1e-3), (100.0, 5e-3)] {
+        let settings = tight(Settings { phases: Phases { mu_water, ..Phases::water_air() }, ..Settings::default() }, p);
+        let ridge = |_: Precision| slanted::ridge(0.5, 1e-3, -0.5, settings);
+        assert!(ridge(p).m.poor);
+        compare(&format!("ridge, {mu_water} Pa·s"), &ctx, &ridge, p, &[0.4, 0.5, 0.6, 0.7, 0.7, 0.4].map(|x| x * dt));
+        let dam = |_: Precision| dam(settings);
+        assert!(!dam(p).m.lopsided.is_empty());
+        compare(&format!("dam on a slippery floor, {mu_water} Pa·s"), &ctx, &dam, p, &[1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.0, 1.0].map(|x| x * dt));
+    }
+}
+
+/// A block of water that falls over a folded cell.
+#[test]
+fn water_falls_over_a_folded_cell() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let make = |p: Precision| {
+            let mut s = folded::open_box(folded::FOLDS[1], tight(Settings::default(), p));
+            s.set_water(|x| x[0] < 0.05 && x[1] < 0.12);
+            s
+        };
+        compare("water over a folded cell", &ctx, &make, p, &[1e-3; 8]);
     }
 }
 
@@ -768,9 +916,9 @@ fn host_cost_of_a_step() {
 fn the_step_assembles_what_does_not_change_once() {
     let Some(ctx) = device() else { return };
     let p = Precision::F64;
-    let counts = |correctors: usize, kept: bool| -> (HashMap<&'static str, u64>, Vec<f64>) {
+    let counts = |correctors: usize, kept: bool, slanted: bool| -> (HashMap<&'static str, u64>, Vec<f64>) {
         let settings = Settings { correctors, non_orth_correctors: 1, level_gravity: false, ..Settings::default() };
-        let s = dam_break(p, settings);
+        let s = if slanted { slanted::basin(12, slanted::WAVY, 0.05, tight(settings, p)) } else { dam_break(p, settings) };
         let mut dev = dev_for(&ctx, &s.m, p);
         dev.lsq_kept = kept;
         let mut g = GpuTwoPhase::from_device(dev, &s, GpuTwoPhaseOptions { pressure: DeviceMethod::PcgAmg(amg()), ..GpuTwoPhaseOptions::default() }).unwrap();
@@ -785,16 +933,22 @@ fn the_step_assembles_what_does_not_change_once() {
         (stats, g.velocity().unwrap().concat())
     };
     let n = |c: &HashMap<&'static str, u64>, k: &str| c.get(k).copied().unwrap_or(0);
-    let (c1, v1) = counts(1, true);
-    let (c3, v3) = counts(3, true);
-    let (c3_made, v3_made) = counts(3, false);
+    let (c1, v1) = counts(1, true, false);
+    let (c3, v3) = counts(3, true, false);
+    let (c3_made, v3_made) = counts(3, false, false);
     println!("1 corrector: {c1:?}\n3 correctors: {c3:?}");
     // the coefficients of the Laplacian of the pressure: once for the step's outer iteration, whatever the correctors
     assert_eq!(n(&c1, "k_lap_int"), n(&c3, "k_lap_int"), "the pressure matrix's coefficients are assembled once");
     assert!(n(&c3, "k_lap_int") >= 1);
-    // what the correctors repeat: the gradients of the pressure's matrix and the correction
-    assert!(n(&c3, "k_grad_lsi") > n(&c1, "k_grad_lsi"));
+    // what the correctors repeat: the correction, and not the gradients of the momentum matrices
+    assert_eq!(n(&c3, "k_grad_lsi"), n(&c1, "k_grad_lsi"));
     assert!(n(&c3, "k_tp_recon_i") > n(&c1, "k_tp_recon_i"));
+    // the net force only where cells slant: at the start and before every solve but the first, two solves a corrector
+    for k in ["k_tp_alike", "k_tp_straight", "k_tp_net", "k_tp_askew"] {
+        assert_eq!(n(&c3, k), 0, "{k} has nothing to do on straight cells");
+    }
+    let (slanted, _) = counts(3, true, true);
+    assert_eq!(["k_tp_alike", "k_tp_straight", "k_tp_net", "k_tp_askew"].map(|k| n(&slanted, k)), [1, 6, 6, 6]);
     // the kept matrices and areas are used, and the old kernels are not
     for k in ["k_grad_ls", "k_tp_recon"] {
         assert_eq!(n(&c3, k), 0, "{k} makes in every call what the mesh keeps");
@@ -814,22 +968,30 @@ fn a_profiled_step_gives_the_answer_of_a_merged_one() {
     let Some(ctx) = device() else { return };
     let p = Precision::F64;
     // `profile` splits the step into waited phases (for the timings of the bench); the numbers must not change
-    let s = dam_break(p, Settings { time_scheme: TimeScheme::Bdf2, correctors: 2, momentum_predictor: true, ..Settings::default() });
-    let mut merged = gpu_for(&ctx, &s, p);
-    let mut split = gpu_for(&ctx, &s, p);
-    split.profile = true;
-    for _ in 0..4 {
-        let a = merged.step(1e-3);
-        let b = split.step(1e-3);
-        assert_eq!(a.pressure_iterations, b.pressure_iterations);
+    let water = dam_break(p, Settings { time_scheme: TimeScheme::Bdf2, correctors: 2, momentum_predictor: true, ..Settings::default() });
+    let honey = thick::Block { cells: 24, ..thick::Block::of(10.0) }.start();
+    for (what, s, dt, thick) in [("water", water, 1e-3, false), ("honey", honey, 5e-3, true)] {
+        let mut merged = gpu_for(&ctx, &s, p);
+        let mut split = gpu_for(&ctx, &s, p);
+        split.profile = true;
+        for _ in 0..4 {
+            let a = merged.step(dt);
+            let b = split.step(dt);
+            assert_eq!(a.pressure_iterations, b.pressure_iterations);
+            assert_eq!((a.max_speed, a.continuity), (b.max_speed, b.continuity));
+        }
+        let (a, b) = (merged.velocity().unwrap(), split.velocity().unwrap());
+        let mut off = vec![maxdiff(&a[0], &b[0], 0.1), maxdiff(&a[1], &b[1], 0.1)];
+        off.push(maxdiff(&merged.alpha_cells().unwrap(), &split.alpha_cells().unwrap(), 1.0));
+        off.push(maxdiff(&merged.pressure().unwrap(), &split.pressure().unwrap(), 1.0));
+        let worst = off.into_iter().fold(0.0, f64::max);
+        println!("{what}, profiled against merged steps: {worst:.1e}");
+        assert!(worst < 1e-10, "{worst}");
+        let t = split.phase_times();
+        assert!(t.alpha > 0.0 && t.alpha.is_finite());
+        assert_eq!(t.friction > 0.0, thick);
+        assert_eq!(merged.phase_times().alpha, 0.0);
     }
-    let (a, b) = (merged.velocity().unwrap(), split.velocity().unwrap());
-    let worst = (0..2).map(|i| maxdiff(&a[i], &b[i], 0.1)).fold(0.0, f64::max).max(maxdiff(&merged.alpha_cells().unwrap(), &split.alpha_cells().unwrap(), 1.0)).max(maxdiff(&merged.pressure().unwrap(), &split.pressure().unwrap(), 1.0));
-    println!("profiled against merged steps: {worst:.1e}");
-    assert!(worst < 1e-10, "{worst}");
-    let t = split.phase_times();
-    assert!(t.alpha > 0.0 && t.alpha.is_finite());
-    assert_eq!(merged.phase_times().alpha, 0.0);
 }
 
 // ---- the k-ω SST model ---------------------------------------------------------------------------------------------

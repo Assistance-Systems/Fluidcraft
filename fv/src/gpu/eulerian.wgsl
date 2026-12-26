@@ -14,9 +14,13 @@
 //            and the unit vector away from the wall, from the CPU solver's set-up (`TwoFluid::wall_y`, `wall_n`), uploaded once
 //    e2      the diagonal of each phase's momentum operator without the coupling (2 planes of nc)
 //    h6      H of each phase and component (6 planes of nc)
-//    hbya6   H/A of the two phases after the partial elimination of drag (6 planes), d4 its D_c, D_d, R_c, R_d (4 planes of nc)
-//    ik      (the open boundaries, work package E2) per boundary face, three planes of nb: the kind of its patch as a whole number (0 wall, slip or
-//            empty: nothing crosses it, 1 inlet, 2 pressure outlet, 3 degassing), then the dispersed fraction the patch carries (an inlet's, an
+//    hbya6   the velocities of the two phases after the partial elimination of drag where the pressure carries the mixture (6 planes): H/A and the
+//            slip the weight gives them there
+//    d4      how the net force on the mixture, grad p - alpha (rho_d - rho_c) g, changes them, D_c and D_d, then (1 - alpha) D_c + alpha D_d, and the
+//            weight of the mixture beyond the continuous phase's, alpha (rho_d - rho_c), kg/m^3 (4 planes of nc)
+//    carried the pressure difference across each face, from its owner to the other side, that carries that weight between the two sides, Pa (nf)
+//    ik      (the open boundaries, work package E2) per boundary face, three planes of nb: the kind of its patch as a whole number (0 wall or slip:
+//            nothing crosses it, 1 inlet, 2 pressure outlet, 3 degassing, 4 empty), then the dispersed fraction the patch carries (an inlet's, an
 //            outlet's for what flows back in), then (turbulence, work package E4) 1 on the faces of no-slip walls
 //    nub     (turbulence) the continuous phase's viscosity of the momentum flux through each boundary face: the wall treatment's on a no-slip wall's,
 //            the owner cell's elsewhere (`TwoFluid::viscous`), nb
@@ -29,7 +33,7 @@
 //    bacc    the ledger's per-face accumulators of a step (dispersed in, dispersed out, continuous in, continuous out, level in, level out), 6 planes of nb
 //    dia     (work packages E6 and E9) six planes of nc; see `frac` below for the first four; plane 4 the gas density of the cell (the pair's constant until the gas
 //            is started) and plane 5 the two flags of the expanding gas (work package E9): number 0 says the gas is started, number 1 that the compressibility's pressure
-//            `p_used` is valid.  Every kernel that takes the gas's density from the cell (the pair, the forces, the elimination, the buoyancy of the pressure equation,
+//            `p_used` is valid.  Every kernel that takes the gas's density from the cell (the pair, the forces, the elimination,
 //            the heat's heat capacity, the diameters and the volume scale) reads these two planes when its gas flag is on.
 //    gst     (work package E9) the gas state of the cells, five planes of nc: 0 the gas mass per volume of mixture alpha rho, 1 the dilatation, 2 the compressibility,
 //            3 the pressure the density was taken at, 4 the offset rho_c |g| (top - x.up) that makes the static pressure of the pressure p (a geometry: the host writes it)
@@ -63,6 +67,7 @@ const EU_ALPHA_MIN: real = 1e-6;
 const BK_INLET: u32 = 1u;
 const BK_OUTLET: u32 = 2u;
 const BK_DEGAS: u32 = 3u;
+const BK_EMPTY: u32 = 4u;
 
 // the kind and the fraction of the patch of boundary face i (the i-th after the inner faces)
 fn bk_kind(i: u32) -> u32 { return u32(ik[i]); }
@@ -105,7 +110,7 @@ fn k_eu_coef(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     if (f >= p.n) { return; }
     let s = sf_at(f);
     let d = dl_at(f);
-    oa[f] = dotv(s, s) / dotv(d, s);
+    oa[f] = dotv(s, s) / diffusion_ds(d, s);
 }
 
 // ---- the phase pair: drag laws, virtual mass (case/src/eulerian.rs `Pair`) ----------------------------------------------------
@@ -214,8 +219,11 @@ fn k_eu_pair(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     if (p.i3 == 1u) { nu_d = nu_d + nut; }
     oa[c] = kd / rd;
     oa[n + c] = kd * a / ac / rc;
-    oa[2u * n + c] = sc[8] * rc / rd;
-    oa[3u * n + c] = sc[8] * a / ac;
+    // the added mass is liquid that goes with the bubbles or particles: no more than there is
+    var vm = sc[8];
+    if (vm * a > ac) { vm = ac / a; }
+    oa[2u * n + c] = vm * rc / rd;
+    oa[3u * n + c] = vm * a / ac;
     oa[4u * n + c] = (sc[1] / rc + nut) + nu_bit;
     oa[5u * n + c] = nu_d;
     oa[6u * n + c] = nu_bit;
@@ -545,9 +553,11 @@ fn k_eu_opcell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 
 // ---- the partial elimination of drag ---------------------------------------------------------------------------------------------
 //
-// Each cell's 2 x 2 system of the two phases' velocities with drag and the virtual-mass acceleration is solved in terms of the pressure
-// gradient: u_k = HbyA_k - D_k grad p + R_k f_b.  vol; ia h6, ib e2, ic pair8, id old6, ie f6, ig ctl (dt), ih dia (read when p.i0 is 1, expanding gas: the
-// dispersed phase's density is the cell's own, plane 4, once the flag in plane 5 says the gas is started); sc [rho_c, rho_d]; oa hbya6, ob d4 (D_c, D_d, R_c, R_d).
+// Each cell's 2 x 2 system of the two phases' velocities with drag and the virtual-mass acceleration is solved in terms of the net force on the
+// mixture, N = grad p - alpha (rho_d - rho_c) g: u_k = h_k - D_k N, with h_k the velocity where the pressure carries the mixture (H/A and the slip the
+// weight gives the phases there).  vol; ia h6, ib e2, ic pair8, id old6, ie f6, ig ctl (dt), ih dia (read when p.i0 is 1, expanding gas: the
+// dispersed phase's density is the cell's own, plane 4, once the flag in plane 5 says the gas is started), ii alpha; sc [rho_c, rho_d, gravity (3)];
+// oa hbya6 (h_k), ob d4 (D_c, D_d, (1 - alpha) D_c + alpha D_d, alpha (rho_d - rho_c)).
 @compute @workgroup_size(256)
 fn k_eu_elim(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -569,27 +579,51 @@ fn k_eu_elim(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let a_c = e_c + b_c;
     let a_d = e_d + b_d;
     let det = b_c * e_d + e_c * b_d + e_c * e_d;
+    // the slip: what the buoyancy (1 - rho_c / rho_d) g gives the phases, less D_k times the weight that is part of N (written out, so that nothing
+    // cancels)
+    let a = ii[c];
+    let spare = max(real(1) - a, EU_ALPHA_MIN) - (real(1) - a);
+    let kb = v * (real(1) - rc / rd) / det;
+    let s_c = -kb * (a * rd / rc * e_d + spare * b_c);
+    let s_d = kb * ((real(1) - a) * e_c - spare * b_c);
     for (var i = 0u; i < 3u; i = i + 1u) {
         let oc_ = id[i * n + c];
         let od_ = id[(3u + i) * n + c];
         let h_c = ia[i * n + c] + v * ((real(1) + cvc) * oc_ / dt - cvc * od_ / dt + ie[i * n + c]);
         let h_d = ia[(3u + i) * n + c] + v * ((real(1) + cvd) * od_ / dt - cvd * oc_ / dt + ie[(3u + i) * n + c]);
-        oa[i * n + c] = (a_d * h_c + b_c * h_d) / det;
-        oa[(3u + i) * n + c] = (a_c * h_d + b_d * h_c) / det;
+        oa[i * n + c] = (a_d * h_c + b_c * h_d) / det + s_c * sc[2u + i];
+        oa[(3u + i) * n + c] = (a_c * h_d + b_d * h_c) / det + s_d * sc[2u + i];
     }
-    ob[c] = v * (a_d / rc + b_c / rd) / det;
-    ob[n + c] = v * (a_c / rd + b_d / rc) / det;
-    ob[2u * n + c] = v * b_c / det;
-    ob[3u * n + c] = v * a_c / det;
+    let d_c = v * (a_d / rc + b_c / rd) / det;
+    let d_d = v * (a_c / rd + b_d / rc) / det;
+    ob[c] = d_c;
+    ob[n + c] = d_d;
+    ob[2u * n + c] = (real(1) - a) * d_c + a * d_d;
+    ob[3u * n + c] = a * (rd - rc);
 }
 
 // ---- the pressure equation -------------------------------------------------------------------------------------------------------
 //
-// The predicted face fluxes of the phases, the coefficient of the pressure equation's face (the fraction-weighted sum of the phases'
-// D, without |S|^2/(d.S), which the Laplacian operator multiplies in) and the mixture's predicted flux.  Thread f, p.n = ni.
-// own, nbr, wt, sf; ia hbya6, ib d4, ic alpha; sc the buoyancy per unit mass f_b (3), gravity (3) and rho_c; with expanding gas (p.i0 = 1, work package E9) and
-// the gas started (the flag in plane 5 of id, `dia`) the face's buoyancy is the cells' 1 - rho_c / rho_d weighted to the face, times g.S (the host's `fbs`); oa
-// star_c, ob star_d, oc gamma, od phi.
+// The pressure difference across every face that carries the weight the mixture has beyond the continuous phase's between its two sides (`carried` in
+// `TwoFluid::correct`): what the pressure's own difference has beside it is the net force on the mixture, on the faces and, made of them, in the cells.
+// Thread f, p.n = nf.  own, nbr, wt, dlt; ia d4 (the weight, plane 3); sc gravity (3); oa carried.
+@compute @workgroup_size(256)
+fn k_eu_carry(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let n = p.nc;
+    var heavier = ia[3u * n + own[f]];
+    if (f < p.ni) {
+        let w = wt[f];
+        heavier = w * heavier + (real(1) - w) * ia[3u * n + nbr[f]];
+    }
+    oa[f] = heavier * dotv(V(sc[0], sc[1], sc[2]), dl_at(f));
+}
+
+// The predicted face fluxes of the phases, the coefficient of the pressure equation's face (the mixture's D, without |S|^2/(d.S), which the Laplacian
+// operator multiplies in) and the mixture's predicted flux.  The volume that goes through and the slip are interpolated between what the two cells have of
+// each, not the phases' velocities with the face's fraction (a phase that is absent has a velocity too, and it would count as volume).  Thread f, p.n = ni.
+// own, nbr, wt, sf; ia hbya6, ib d4, ic alpha, id carried, ie coef; oa star_c, ob star_d, oc gamma, od phi.
 @compute @workgroup_size(256)
 fn k_eu_pface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -600,24 +634,23 @@ fn k_eu_pface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let w = wt[f];
     let v = real(1) - w;
     let s = sf_at(f);
-    let hc = V(w * ia[po] + v * ia[q], w * ia[n + po] + v * ia[n + q], w * ia[2u * n + po] + v * ia[2u * n + q]);
-    let hd = V(w * ia[3u * n + po] + v * ia[3u * n + q], w * ia[4u * n + po] + v * ia[4u * n + q], w * ia[5u * n + po] + v * ia[5u * n + q]);
-    var sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
-    if (p.i0 == 1u && id[5u * n] > real(0.5)) {
-        let fq = w * (real(1) - sc[6] / id[4u * n + po]) + v * (real(1) - sc[6] / id[4u * n + q]);
-        sb = fq * (sc[3] * s.x + sc[4] * s.y + sc[5] * s.z);
-    }
-    let rcf = w * ib[2u * n + po] + v * ib[2u * n + q];
-    let rdf = w * ib[3u * n + po] + v * ib[3u * n + q];
-    let star_c = dotv(hc, s) + rcf * sb;
-    let star_d = dotv(hd, s) + rdf * sb;
-    let dfc = w * ib[po] + v * ib[q];
-    let dfd = w * ib[n + po] + v * ib[n + q];
-    let af = w * ic[po] + v * ic[q];
-    oa[f] = star_c;
-    ob[f] = star_d;
-    oc[f] = (real(1) - af) * dfc + af * dfd;
-    od[f] = (real(1) - af) * star_c + af * star_d;
+    // the two cells' phases through the face
+    let pc = dotv(V(ia[po], ia[n + po], ia[2u * n + po]), s);
+    let pd = dotv(V(ia[3u * n + po], ia[4u * n + po], ia[5u * n + po]), s);
+    let qc = dotv(V(ia[q], ia[n + q], ia[2u * n + q]), s);
+    let qd = dotv(V(ia[3u * n + q], ia[4u * n + q], ia[5u * n + q]), s);
+    let ap = ic[po];
+    let aq = ic[q];
+    let volume = w * ((real(1) - ap) * pc + ap * pd) + v * ((real(1) - aq) * qc + aq * qd);
+    let slip = w * (pd - pc) + v * (qd - qc);
+    let d = w * ib[2u * n + po] + v * ib[2u * n + q];
+    let d_slip = w * (ib[n + po] - ib[po]) + v * (ib[n + q] - ib[q]);
+    let af = w * ap + v * aq;
+    let load = ie[f] * id[f];
+    oa[f] = volume - af * slip + (d - af * d_slip) * load;
+    ob[f] = volume + (real(1) - af) * slip + (d + (real(1) - af) * d_slip) * load;
+    oc[f] = d;
+    od[f] = volume + d * load;
 }
 
 // ---- the open boundaries in the pressure equation (work package E2) -----------------------------------------------------------------
@@ -749,10 +782,9 @@ fn k_eu_bfix(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     oe[f] = fixed;
 }
 
-// The pressure outlets (thread i is face ni + i, p.n = nb; the other faces do nothing): the face's predicted fluxes from its cell's HbyA, the
+// The pressure outlets (thread i is face ni + i, p.n = nb; the other faces do nothing): the face's predicted fluxes from its cell's velocities, the
 // coefficient of the pressure equation there (the pressure on the face is the patch's, a fixed value of the Laplacian) and the predicted
-// mixture flux, which the source takes off.  own, sf; ia hbya6, ib d4, ic afb, id dia (the density and the flag of the gas), ik kinds; sc the buoyancy per unit
-// mass f_b (3), gravity (3) and rho_c, p.i0 1 with expanding gas (as in k_eu_pface; an outlet's buoyancy is its cell's); oa star_c, ob star_d, oc gamma, od ffix.
+// mixture flux, which the source takes off.  own, sf; ia hbya6, ib d4, ic afb, id carried, ie coef, ik kinds; oa star_c, ob star_d, oc gamma, od ffix.
 @compute @workgroup_size(256)
 fn k_eu_obnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
@@ -762,14 +794,11 @@ fn k_eu_obnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let n = p.nc;
     let po = own[f];
     let s = sf_at(f);
-    var sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
-    if (p.i0 == 1u && id[5u * n] > real(0.5)) {
-        sb = (real(1) - sc[6] / id[4u * n + po]) * (sc[3] * s.x + sc[4] * s.y + sc[5] * s.z);
-    }
     let hc = V(ia[po], ia[n + po], ia[2u * n + po]);
     let hd = V(ia[3u * n + po], ia[4u * n + po], ia[5u * n + po]);
-    let star_c = dotv(hc, s) + ib[2u * n + po] * sb;
-    let star_d = dotv(hd, s) + ib[3u * n + po] * sb;
+    let load = ie[f] * id[f];
+    let star_c = dotv(hc, s) + ib[po] * load;
+    let star_d = dotv(hd, s) + ib[n + po] * load;
     let af = ic[i];
     oa[f] = star_c;
     ob[f] = star_d;
@@ -828,51 +857,89 @@ fn k_eu_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let w = wt[f];
     let v = real(1) - w;
     let dp = (ia[q] - ia[po]) * ig[f];
-    let dfc = w * id[po] + v * id[q];
-    let dfd = w * id[n + po] + v * id[n + q];
-    let pc = ib[f] - dfc * dp;
-    let pd = ic[f] - dfd * dp;
+    // the phases' own D, as `k_eu_pface` has them
+    let d = w * id[2u * n + po] + v * id[2u * n + q];
+    let d_slip = w * (id[n + po] - id[po]) + v * (id[n + q] - id[q]);
     let af = w * ie[po] + v * ie[q];
+    let pc = ib[f] - (d - af * d_slip) * dp;
+    let pd = ic[f] - (d + (real(1) - af) * d_slip) * dp;
     oa[f] = pc;
     ob[f] = pd;
     oc[f] = (real(1) - af) * pc + af * pd;
 }
 
-// The pressure on the boundary faces, for the cell gradient: what makes the face's flux the fixed one (the cell's value plus
-// (ext - fixed flux) / (D_f |S|^2/(d.S))), the cell's on empty faces, the patch's own on the faces of a pressure outlet (a fixed value of
-// the pressure's field, left as it is).  Thread i is face ni + i, p.n = nb.  own, fpat, sf; ia p, ib hbya6, ic the pressure's conditions,
-// id d4, ie afb, ig coef, ih the fixed fluxes, ii dia (as in k_eu_obnd); sc f_b (3), gravity (3) and rho_c, p.i0 1 with expanding gas; oa the boundary values.
+// The pressure on the boundary faces, for the net force on the mixture in the cells beside them (`TwoFluid::correct`): at an inlet the one that gives the
+// cell's phases together the volume that comes in there; at a wall, a slip plane and a degassing surface the one that leaves their volume's velocity towards
+// the face as it was before the step; the cell's on empty faces; a pressure outlet has its patch's own (a fixed value of the pressure's field, left as it is).
+// Thread i is face ni + i, p.n = nb.  own, sf; ia p, ib the fixed fluxes, ic d4, id hbya6, ie old6, ig alpha, ih carried, ii coef, ik kinds; oa the
+// boundary values.
 @compute @workgroup_size(256)
 fn k_eu_pbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= p.n) { return; }
+    let kind = bk_kind(i);
+    if (kind == BK_OUTLET) { return; }
     let f = p.ni + i;
     let n = p.nc;
-    let po = own[f];
-    let kind = bc_kind(f);
-    if (kind == K_FIXED) { return; }
-    if (kind == K_EMPTY) {
-        oa[i] = ia[po];
+    let c = own[f];
+    if (kind == BK_EMPTY) {
+        oa[i] = ia[c];
         return;
     }
     let s = sf_at(f);
-    let af = ie[i];
-    var sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
-    if (p.i0 == 1u && ii[5u * n] > real(0.5)) {
-        sb = (real(1) - sc[6] / ii[4u * n + po]) * (sc[3] * s.x + sc[4] * s.y + sc[5] * s.z);
+    let a = ig[c];
+    let volume = (real(1) - a) * dotv(V(id[c], id[n + c], id[2u * n + c]), s) + a * dotv(V(id[3u * n + c], id[4u * n + c], id[5u * n + c]), s);
+    var kept = ib[i];
+    if (kind != BK_INLET) {
+        kept = (real(1) - a) * dotv(V(ie[c], ie[n + c], ie[2u * n + c]), s) + a * dotv(V(ie[3u * n + c], ie[4u * n + c], ie[5u * n + c]), s);
     }
-    let hc = V(ib[po], ib[n + po], ib[2u * n + po]);
-    let hd = V(ib[3u * n + po], ib[4u * n + po], ib[5u * n + po]);
-    let ext = (real(1) - af) * (dotv(hc, s) + id[2u * n + po] * sb) + af * (dotv(hd, s) + id[3u * n + po] * sb);
-    let gamma = ((real(1) - af) * id[po] + af * id[n + po]) * ig[f];
-    var corr = real(0);
-    if (gamma > real(0)) { corr = (ext - ih[i]) / gamma; }
-    oa[i] = ia[po] + corr;
+    oa[i] = ia[c] + ih[f] + (volume - kept) / (ic[2u * n + c] * ii[f]);
 }
 
-// The velocities from HbyA and the pressure gradient: u_k = HbyA_k - D_k grad p + R_k f_b, into the six component arrays of the cells,
-// and the flag of a cell with a number that is not finite.  ia hbya6, ib d4, ic gp, id p, ie dia (the gas's density and flag); sc f_b (3), gravity (3) and
-// rho_c, p.i0 1 with expanding gas (the cell's own buoyancy 1 - rho_c / rho_d times g once the gas is started); oa .. og the components (uc x y z, ud x y z), oh the flag.
+// The net force on the mixture in the cells, Pa/m: the least-squares gradient of the pressure (`k_grad_ls`) with the difference across every face less what
+// the face carries, so that it is zero in a cell whose faces are all in balance.  The two sides of a face see its difference and its vector turned round, and
+// the products the same.  own, nbr, cst, cfc, fpat, sf, dlt; ia p, ib the pressure on the boundary faces, ic its conditions, id carried; oa the net force.
+@compute @workgroup_size(256)
+fn k_eu_net(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var a: array<real, 9>;
+    var b: array<real, 3>;
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        var d = dl_at(f);
+        var w: real;
+        if (f >= p.ni && bc_kind(f) == K_EMPTY) {
+            // no variation across the thickness of a 2D mesh
+            d = sf_at(f);
+            w = real(1) / dotv(d, d);
+        } else {
+            w = real(1) / dotv(d, d);
+            var other: real;
+            if (f < p.ni) { other = ia[nbr[f]]; } else { other = ib[f - p.ni]; }
+            let dp = w * (other - ia[own[f]] - id[f]);
+            b[0] = b[0] + d.x * dp;
+            b[1] = b[1] + d.y * dp;
+            b[2] = b[2] + d.z * dp;
+        }
+        a[0] = a[0] + w * d.x * d.x;
+        a[1] = a[1] + w * d.x * d.y;
+        a[2] = a[2] + w * d.x * d.z;
+        a[4] = a[4] + w * d.y * d.y;
+        a[5] = a[5] + w * d.y * d.z;
+        a[8] = a[8] + w * d.z * d.z;
+    }
+    a[3] = a[1];
+    a[6] = a[2];
+    a[7] = a[5];
+    let r = solve3(a, b);
+    oa[c] = r.x;
+    oa[p.nc + c] = r.y;
+    oa[2u * p.nc + c] = r.z;
+}
+
+// The velocities u_k = h_k - D_k N from the net force on the mixture, into the six component arrays of the cells, and the flag of a cell with a number that
+// is not finite.  ia hbya6, ib d4, ic the net force, id p; oa .. og the components (uc x y z, ud x y z), oh the flag.
 @compute @workgroup_size(256)
 fn k_eu_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -880,23 +947,12 @@ fn k_eu_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let n = p.nc;
     let dc = ib[c];
     let dd = ib[n + c];
-    let rcf = ib[2u * n + c];
-    let rdf = ib[3u * n + c];
-    var fx = sc[0];
-    var fy = sc[1];
-    var fz = sc[2];
-    if (p.i0 == 1u && ie[5u * n] > real(0.5)) {
-        let k = real(1) - sc[6] / ie[4u * n + c];
-        fx = sc[3] * k;
-        fy = sc[4] * k;
-        fz = sc[5] * k;
-    }
-    let ux = ia[c] - dc * ic[c] + rcf * fx;
-    let uy = ia[n + c] - dc * ic[n + c] + rcf * fy;
-    let uz = ia[2u * n + c] - dc * ic[2u * n + c] + rcf * fz;
-    let vx = ia[3u * n + c] - dd * ic[c] + rdf * fx;
-    let vy = ia[4u * n + c] - dd * ic[n + c] + rdf * fy;
-    let vz = ia[5u * n + c] - dd * ic[2u * n + c] + rdf * fz;
+    let ux = ia[c] - dc * ic[c];
+    let uy = ia[n + c] - dc * ic[n + c];
+    let uz = ia[2u * n + c] - dc * ic[2u * n + c];
+    let vx = ia[3u * n + c] - dd * ic[c];
+    let vy = ia[4u * n + c] - dd * ic[n + c];
+    let vz = ia[5u * n + c] - dd * ic[2u * n + c];
     oa[c] = ux;
     ob[c] = uy;
     oc[c] = uz;

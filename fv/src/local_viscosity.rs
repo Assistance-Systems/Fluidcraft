@@ -80,7 +80,7 @@ pub fn inlet_viscosity(
     if let Some(nn) = &reference.non_newtonian {
         return nn.metzner_reed_viscosity(speed.abs(), diameter).map_or_else(|| reference.nu(), |mu| mu / reference.density);
     }
-    if let Some(fluidcraft_case::thermal::ThermalBc::Temperature { value }) = b.thermal {
+    if let Some(value) = b.inflow_temperature() {
         if let Some(mu) = crate::properties::viscosity_at(phys, original, value) {
             return mu / reference.density;
         }

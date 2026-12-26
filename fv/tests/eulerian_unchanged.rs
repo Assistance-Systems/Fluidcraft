@@ -133,7 +133,16 @@ fn fingerprints() -> [u64; 3] {
 
 /// Taken with the code before the Eulerian model went in (e2959fb), on the reference machine's
 /// floating point (see `golden/mod.rs`).
-const BEFORE: [u64; 3] = [0xe06600b1faf404c9, 0x3605bde3f555c383, 0xf9f7db5bcb1e54e8];
+/// All three were taken again on 2026-12-25 (they were 0xe06600b1faf404c9, 0x3605bde3f555c383 and
+/// 0xf9f7db5bcb1e54e8). The first two, in time, when the face fluxes took in what the iterations of
+/// a step hold back, and kept what they have over the interpolated velocity for a time that goes by
+/// the flow and not by the step: the speed across the channel moved by up to 1.7 %, and the slow
+/// stir of the tank, 2 mm/s, by up to 3.5 %. In the free-surface run every field is the same within
+/// 3·10⁻¹⁴ of itself.
+/// The second was taken again on 2026-12-26 (it was 0xe03a6ef51e2444de), when the mixture model took
+/// its bubbles along with the flow of the volume, and the water that they push aside left the tank
+/// through its surface and not through one cell in a corner.
+const BEFORE: [u64; 3] = [0x277b7e301810a78f, 0x220073d8e04a343e, 0xf6fb1e0e88ae9a4a];
 
 #[test]
 fn runs_without_the_eulerian_model_are_unchanged_bit_for_bit() {

@@ -9,11 +9,10 @@
 //! image M T M (M = I − 2 e_a e_aᵀ): the components with exactly one index a (the shear
 //! stresses across the plane) vanish, the others have zero normal gradient. A cell tensor's
 //! value on such a plane is the mean ½ (T + M T M), and its traction on the plane is normal to
-//! it. The pressure-based solver closes a symmetry plane normal to x, y or z; a patch of kind
-//! symmetry gets zero-gradient velocity and no flux through its faces, any other patch with
-//! the symmetry (or slip) condition a fixed normal velocity of zero and zero-gradient
-//! tangential components. [`symmetry_axes`] finds the planes from the mesh and those
-//! conditions.
+//! it. The pressure-based solver closes a symmetry plane normal to x, y or z with a fixed normal
+//! velocity of zero, zero-gradient tangential components and no flux through its faces, on a
+//! patch of kind symmetry and on any other with the symmetry (or slip) condition.
+//! [`symmetry_axes`] finds the planes from the mesh and those conditions.
 //!
 //! # The wall-normal normal stress goes into the pressure
 //!

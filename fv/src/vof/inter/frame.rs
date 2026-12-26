@@ -6,6 +6,7 @@
 use super::{height_axis, TwoPhase};
 use crate::field::Bc;
 use crate::grad;
+use crate::ops::diffusion_ds;
 use crate::vof::rotation::VofRotorLoad;
 use crate::{par, V3};
 use fluidcraft_mesh::geom::{cross, dot, norm};
@@ -33,23 +34,22 @@ impl TwoPhase {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let (sf, cc, fc) = (m.mesh.face_areas(), m.mesh.cell_centres(), m.mesh.face_centres());
         let (n, ni) = (m.n_cells(), m.n_internal());
-        let ph = self.settings.phases;
         let gm = norm(self.settings.gravity);
         let up = height_axis(self.settings.gravity);
         let level_form = self.level_gravity();
         let a = &self.alpha.cells;
         let cut = |c: usize| a[c] > 1e-10 && a[c] < 1.0 - 1e-10;
         let phi: Vec<f64> = par::map(n, |c| rot.frame_of(c).map_or(0.0, |k| rot.potential(k, cc[c])));
-        // the effective level η of the surface through each cut cell of a frame (each cell on its
-        // own, all in parallel)
-        let level: Vec<f64> = par::map(n, |c| match rot.frame_of(c) {
+        // the effective level η of the surface through each cut cell of a frame and how much it counts
+        // (each cell on its own, all in parallel)
+        let level: Vec<(f64, f64)> = par::map(n, |c| match rot.frame_of(c) {
             Some(k) if level_form && cut(c) => {
-                let lh = self.cut_level(c);
+                let (lh, clear) = self.cut_level(c);
                 let hc = dot(cc[c], up);
                 let at = [0, 1, 2].map(|i| cc[c][i] + (lh - hc) * up[i]);
-                lh - rot.potential(k, at) / gm
+                (lh - rot.potential(k, at) / gm, clear)
             }
-            _ => f64::NAN,
+            _ => (0.0, 0.0),
         });
         // every face sets only its own flux, so the faces go in parallel
         par::update(phig, |f, x| {
@@ -62,7 +62,7 @@ impl TwoPhase {
                     return x;
                 }
                 let s = sf[f];
-                let coef = dot(s, s) / dot(m.delta[f], s) * r_auf[f];
+                let coef = dot(s, s) / diffusion_ds(m.delta[f], s) * r_auf[f];
                 return x + self.rho[c] * (rot.potential(k, fc[f]) - phi[c]) * coef;
             }
             let (o, nn) = (own[f], nb[f]);
@@ -71,7 +71,7 @@ impl TwoPhase {
                 return x;
             }
             let s = sf[f];
-            let coef = dot(s, s) / dot(m.delta[f], s) * r_auf[f];
+            let coef = dot(s, s) / diffusion_ds(m.delta[f], s) * r_auf[f];
             if zo != zn {
                 // the frame's surface: each cell's half in its own frame (none outside)
                 let mut force = 0.0;
@@ -85,32 +85,14 @@ impl TwoPhase {
             }
             let k = zo.expect("both cells are in the same frame");
             if level_form && (self.rho[o] != self.rho[nn] || cut(o) || cut(nn)) {
-                let (ho, hn) = (dot(cc[o], up), dot(cc[nn], up));
-                let (eo, en) = (ho - phi[o] / gm, hn - phi[nn] / gm);
-                let (mut sum, mut count) = (0.0, 0.0);
-                for c in [o, nn] {
-                    if cut(c) {
-                        sum += level[c];
-                        count += 1.0;
-                    }
-                }
-                let l = if count > 0.0 {
-                    Some(sum / count)
-                } else if (a[o] - 0.5) * (a[nn] - 0.5) < 0.0 {
-                    let t = (0.5 - a[o]) / (a[nn] - a[o]);
-                    Some(eo + t * (en - eo))
-                } else {
-                    None
-                };
-                if let Some(l) = l {
-                    // p_rgh of cell c at rest under a surface at effective level l, above the gas
-                    // value there: the pressure on the cell's side, p_l + ρ_side g (l − η_c), plus
-                    // ρ_c g h_c
-                    let potential = |c: usize, h: f64, e: f64| {
-                        let side = if e < l { ph.rho_water } else { ph.rho_air };
-                        (side - ph.rho_air) * gm * l + (self.rho[c] - side) * gm * h + side * phi[c]
-                    };
-                    return (potential(nn, hn, en) - potential(o, ho, eo)) * coef;
+                // p_rgh of cell c at rest under a surface at effective level l, above the gas value
+                // there: the pressure on the cell's side, p_l + ρ_side g (l − η_c), plus ρ_c g h_c
+                let cells = [o, nn];
+                let h = cells.map(|c| dot(cc[c], up));
+                let eta = [h[0] - phi[o] / gm, h[1] - phi[nn] / gm];
+                let within = |k: usize, side: f64| (self.rho[cells[k]] - side) * gm * h[k] + side * phi[cells[k]];
+                if let Some(step) = self.level_step(cells, &level, eta, within) {
+                    return step * coef;
                 }
             }
             let phif = rot.potential(k, fc[f]);
@@ -166,7 +148,7 @@ impl TwoPhase {
                     _ => return 0.0,
                 }
             };
-            force * dot(s, s) / dot(m.delta[f], s) * r_auf[f]
+            force * dot(s, s) / diffusion_ds(m.delta[f], s) * r_auf[f]
         }))
     }
 

@@ -30,7 +30,9 @@ and what to change.
 
 Across a rotational pair the velocity turns with the period: the flow leaving through side A
 at one angle comes in through side B turned by the period's angle. The solver handles this
-exactly at convergence, so a converged sector gives the same flow as the full ring.
+exactly at convergence, so a converged sector gives the same flow as the full ring. What you
+set has to repeat round the axis too: gravity along it, an inlet that blows along it or square
+to its own surface, walls that turn about it.
 
 ### Driving the flow
 
@@ -157,17 +159,17 @@ walls.
   Boltzmann method keeps its tunnel's sides; the density-based and free-surface solvers stop
   with a message.
 * The two sides of a periodic pair must match face by face (no non-conformal periodic pairs).
-* Across a rotational pair, the Barth–Jespersen gradient limiter (poor meshes, the first steady
-  iterations) bounds a velocity component by the plain components of the cell across, and wall
-  shear and forces in the cells next to the pair use plain gradients.
+* Across a rotational pair, the six stresses of the Reynolds stress model
+  (`physics.rsm_rotational_periodic` warns of it) and the directions of radiation by discrete
+  ordinates are not turned.
+* Not carried across a pair of either kind: a particle that reaches a side leaves the flow there,
+  a liquid film stops at it as at a closed edge, and of the radiation from surface to surface only
+  what meets a surface inside the slice counts.
 * In fully developed parallel flow the normalised residuals of the cross-stream velocity and
   pressure compare round-off with round-off and stop falling: stop such runs on a report (the
   bulk velocity, a wall force) rather than on residuals.
 * Scenes draw the mesh as it was read, with the joined sides still as boundaries; they show no
   boundary values (wall shear stress, y+) there.
-* Across a rotational pair, a DES's hybrid convection turns only its bounded-central part (all
-  of it where the eddies are resolved); the blend towards linear upwind in the RANS region is
-  left as on an ordinary face.
 * Sliding meshes glue the whole interface again every step, and a laminar run keeps the wall
   distance of its start (turbulence models take it where the walls are, every step). Planar
   (disc) sliding interfaces need sides whose polygonal rims match closely: each face must be
@@ -185,6 +187,11 @@ walls.
   `cargo test -p fluidcraft-fv --test sliding`,
   `cargo test -p fluidcraft-fv --profile fast --test sliding_case`,
   `cargo test -p fluidcraft-fv --test periodic circular_couette`.
+* A quarter of a ring with a turning hub and a wavy shroud, closed by a rotational pair, against
+  the whole ring, cell by cell: 33 kinds of physics (the turbulence models, LES and DES, heat,
+  densities and properties that follow it, a mixture, a non-Newtonian liquid, a porous block, a
+  frozen rotor) agree to 1e-6 of each field's largest value. Test:
+  `cargo test --release -p fluidcraft-fv --test sector_of_a_ring`.
 * `fv-interface-mms` (verified): a linear field (exact), a manufactured solution of diffusion and
   convection–diffusion (second order) and uniform flow across a non-conformal interface. Tests:
   `cargo test -p fluidcraft-fv --test periodic interface`,

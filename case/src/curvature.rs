@@ -171,8 +171,10 @@ pub fn issues(c: &Continuum, node: &NodePath) -> Vec<Issue> {
     }
     let unused = if c.free_surface() {
         Some("the free-surface (VOF) solver does not apply it yet".to_string())
+    } else if c.eulerian.is_some() {
+        Some("the two-fluid (Eulerian) solver does not apply it".to_string())
     } else if !c.equation_of_state.is_constant_density() {
-        Some("the density-based solver runs without a turbulence model".to_string())
+        Some("a run of a compressible gas does not apply it yet".to_string())
     } else if !applies(c.turbulence) {
         Some(format!(
             "it is made for k-ω SST and Spalart–Allmaras (also under a DES), and {} does not take it",

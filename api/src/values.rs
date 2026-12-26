@@ -481,17 +481,12 @@ fn precision_json(case: &fluidcraft::case::Case, r: &fluidcraft_case::Resolved<f
     json!({"node": SOLVER_NODE, "field": "precision", "value": r.value, "label": r.value.label(&case.solver.method), "auto": r.is_auto(), "locked": r.locked, "source": r.source, "explain": explain})
 }
 
-/// Why the pressure solver is not the case's to set, if so: the lattice Boltzmann solver has none.
-fn linear_solver_refused(case: &fluidcraft::case::Case) -> Option<&'static str> {
-    matches!(case.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }).then_some("the pressure solver belongs to the finite-volume solvers; the lattice Boltzmann solver has no pressure equation to solve")
-}
-
-/// One of the pressure solver's values as a `value.list` row (`None` for the lattice Boltzmann
-/// solver's `value.list`, an error for `value.explain`). `linear_solver` is a choice among
+/// One of the pressure solver's values as a `value.list` row (an error, which `value.list` leaves
+/// out and `value.explain` gives, for a solver without a pressure equation). `linear_solver` is a choice among
 /// "auto", "dic" and "amg" with the solver the case resolves to in `resolved`.
 fn linear_solver_json(case: &fluidcraft::case::Case, field: &str) -> Option<Result<Value, String>> {
     use fluidcraft::linear_solver as ls;
-    if let Some(why) = linear_solver_refused(case) {
+    if let Some(why) = case.linear_solver_refused() {
         return Some(Err(why.into()));
     }
     let o = &case.solver.amg;
@@ -526,7 +521,7 @@ fn linear_solver_json(case: &fluidcraft::case::Case, field: &str) -> Option<Resu
 /// Set (`Some`) or reset (`None`) one of the pressure solver's values.
 fn change_linear_solver(case: &mut fluidcraft::case::Case, field: &str, new: Option<&Value>) -> Result<(), String> {
     use fluidcraft::linear_solver as ls;
-    if let Some(why) = linear_solver_refused(case) {
+    if let Some(why) = case.linear_solver_refused() {
         return Err(why.into());
     }
     let d = ls::AmgOptions::default();

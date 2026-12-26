@@ -107,6 +107,43 @@ fn agent_runs_a_case_over_mcp() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A server whose client goes away while a run is under way ends when the run has: it stops after the step it is in, gives its
+/// memory back and says in its folder how it ended. Up to 0.13.0 the program ended at once with the run still at work, and where
+/// the run was on a graphics card whose driver had just been taken away it crashed.
+#[test]
+fn a_server_whose_client_leaves_ends_after_its_run() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-mcp-leaves-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft_api_stl(&stl);
+    let (mut c, _) = headless_client();
+    for (tool, args) in [
+        ("geometry_import", json!({"path": stl, "unit": "m"})),
+        ("case_set", json!({"cells": 8, "flow_throughs": 1000, "device": "cpu", "out": dir.join("out")})),
+        ("run_start", json!({})),
+    ] {
+        let (err, r, _) = c.tool(tool, args);
+        assert!(!err, "{tool}: {r}");
+    }
+    let state = |c: &mut Client| c.tool("run_status", json!({"wait_s": 5})).1;
+    let mut st = state(&mut c);
+    for _ in 0..60 {
+        if st["step"].as_u64().is_some_and(|n| n > 0) {
+            break;
+        }
+        st = state(&mut c);
+    }
+    assert_eq!(st["state"], "running", "{st}");
+    // the client leaves
+    drop(c.child.stdin.take());
+    let ended = c.child.wait().unwrap();
+    assert!(ended.success(), "{ended}");
+    let run: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("out/runs/001/run.json")).unwrap()).unwrap();
+    assert_eq!(run["state"], "stopped", "{run}");
+    assert!(run["finished_ms"].is_u64(), "{run}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// A client that has said hello to a server started with `args` (with its control files in
 /// `control_dir`, when given); the first value is what the server said back.
 fn client_in(args: &[&str], control_dir: Option<&std::path::Path>) -> (Client, Value) {

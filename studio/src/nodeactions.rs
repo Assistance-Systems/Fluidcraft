@@ -302,8 +302,9 @@ mod tests {
         let at = |x: &str| t.iter().position(|s| s == x).unwrap_or_else(|| panic!("{x} not in {t:?}"));
         assert!(at("Edit") < at("New material") && at("New material") < at("Rename") && at("Rename") < at("Duplicate"), "{t:?}");
         assert!(at("Duplicate") < at("Copy") && at("Copy") < at("Paste") && at("Paste") < at("Delete") && at("Delete") < at("What is this?"), "{t:?}");
+        let ctrl = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
         for k in ["F2", "Ctrl+D", "Ctrl+C", "Ctrl+V", "Del", "F1"] {
-            at(k);
+            at(&k.replace("Ctrl", ctrl));
         }
         // a built-in material cannot be renamed: the entry is there, greyed, saying why
         let rename = find(&water, Role::Rename).unwrap();

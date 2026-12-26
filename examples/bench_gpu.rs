@@ -60,7 +60,7 @@ fn run_loop(cpu: &mut Solver, seconds: f64, new: bool) -> (f64, f64) {
             while g.in_flight() < 2 {
                 // the pictures ride along with a chunk and come back with its forces
                 let due = last_pic.elapsed() > Duration::from_secs(1);
-                g.submit_picking(chunk, due.then_some(&plane[..]));
+                g.submit_picking(chunk, due.then_some(&plane[..]), true);
                 if due {
                     last_pic = Instant::now();
                 }

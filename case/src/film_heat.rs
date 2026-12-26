@@ -656,7 +656,7 @@ fn temperatures(setup: &Setup, c: &Continuum) -> Vec<f64> {
     }
     for r in setup.regions.iter().filter(|r| r.physics == c.name) {
         for b in r.boundaries.iter() {
-            if let Some(ThermalBc::Temperature { value }) = b.thermal {
+            if let Some(ThermalBc::Temperature { value }) = b.heat_condition() {
                 v.push(value);
             }
             if let BoundaryKind::FreeStream { temperature, .. } = b.kind {

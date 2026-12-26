@@ -6,7 +6,7 @@
 //! `cargo test -p fluidcraft-fv --release --test vof_float -- --nocapture`
 
 use fluidcraft_case::motion::{MotionModel, RigidBodyState};
-use fluidcraft_case::solver::step_coupled;
+use fluidcraft_case::solver::{step_coupled, Solver};
 use fluidcraft_fv::vof::inter::Settings;
 use fluidcraft_fv::vof::{FreeSurfaceBc, FreeSurfaceRun, TimeStepControl, TwoPhase};
 use fluidcraft_fv::FvMesh;
@@ -171,33 +171,66 @@ fn floating_wedge_stays_at_rest() {
 }
 
 #[test]
-fn heavier_wedge_settles_deeper_on_a_morphing_mesh() {
+fn heavier_wedge_settles_deeper() {
     // 10 % heavier than the water it displaces at the start: it sinks until the wetted
-    // triangle (∝ depth²) carries it, by 0.1 (√1.1 − 1) = 4.9 mm. On a morphing mesh the tank
-    // bottom stays and the water it holds pushes back; moving the whole tank with the body
-    // takes the water along, and the wedge keeps sinking.
+    // triangle (∝ depth²) carries it, by 0.1 (√1.1 − 1) = 4.9 mm, and swings about that place. The tank
+    // stays where it is, whether the mesh is squeezed between the wedge and the tank or goes with the wedge
+    // as a whole. (The tank's bottom went along once, took the water with it, and the wedge kept sinking.)
     let expect = -0.1 * (1.1f64.sqrt() - 1.0);
-    let (worst, _, _, end, mass) = float(40, true, 0.6, 10, 1.1, true);
-    println!(
-        "morphing: heave at the end {:.2} mm (static {:.2} mm), largest {:.2} mm, water volume error {mass:.1e}",
-        1e3 * end,
-        1e3 * expect,
-        1e3 * worst
-    );
-    // The deforming cells change volume; α V is carried, so no water is made or lost.
-    assert!(mass.abs() < 1e-9, "water volume error {mass:.2e}");
-    assert!(worst < 3.0 * expect.abs(), "sank {:.1} mm", 1e3 * worst);
-    assert!(
-        (end - expect).abs() < 0.5 * expect.abs(),
-        "ended at {:.2} mm",
-        1e3 * end
-    );
-    let (worst_rigid, _, _, end_rigid, _) = float(40, true, 0.6, 10, 1.1, false);
-    println!(
-        "whole domain moving: heave at the end {:.2} mm, largest {:.2} mm",
-        1e3 * end_rigid,
-        1e3 * worst_rigid
-    );
+    let [squeezed, whole] = [true, false].map(|morph| {
+        let (worst, _, _, end, mass) = float(40, true, 0.6, 10, 1.1, morph);
+        println!(
+            "{}: heave at the end {:.2} mm (static {:.2} mm), largest {:.2} mm, water volume error {mass:.1e}",
+            if morph { "morphing" } else { "whole domain" },
+            1e3 * end,
+            1e3 * expect,
+            1e3 * worst
+        );
+        // The deforming cells change volume; α V is carried, so no water is made or lost.
+        assert!(mass.abs() < 1e-9, "water volume error {mass:.2e}");
+        assert!(worst < 3.0 * expect.abs(), "sank {:.1} mm", 1e3 * worst);
+        assert!((end - expect).abs() < 0.5 * expect.abs(), "ended at {:.2} mm", 1e3 * end);
+        (worst, end)
+    });
+    assert!((squeezed.0 - whole.0).abs() < 0.05 * expect.abs(), "largest {:.2} and {:.2} mm", 1e3 * squeezed.0, 1e3 * whole.0);
+    assert!((squeezed.1 - whole.1).abs() < 0.05 * expect.abs(), "ended at {:.2} and {:.2} mm", 1e3 * squeezed.1, 1e3 * whole.1);
+}
+
+/// Still water stays still while the mesh goes with a body that comes down towards it and turns: the tank's floor
+/// and sides do not go along. A floor that does draws all the water down after it.
+#[test]
+fn a_tank_stays_where_it_is_when_the_mesh_goes_with_a_body() {
+    let bcs = [
+        ("symmetry", FreeSurfaceBc::Slip),
+        ("side", FreeSurfaceBc::Slip),
+        ("top", FreeSurfaceBc::Atmosphere(0.0)),
+        ("bottom", FreeSurfaceBc::Slip),
+        ("wedge", FreeSurfaceBc::Wall([0.0; 3])),
+    ];
+    let settings = Settings { gravity: [0.0, -9.80665, 0.0], ..Default::default() };
+    let mut s = TwoPhase::new(wedge_mesh(24, 30.0, 0.6, 0.6, 0.25, [1.0, 1.0]), &bcs, settings).unwrap();
+    s.set_calm_water(-0.25);
+    let mut run = FreeSurfaceRun::new(s, TimeStepControl::default()).with_whole_domain_motion(RigidBodyState::default(), vec!["wedge".into()]);
+    let (dt, speed, turn) = (2e-3, 0.5, 0.5);
+    let mut fastest: f64 = 0.0;
+    for k in 1..=50 {
+        let t = k as f64 * dt;
+        let half = 0.5 * turn * t;
+        let state =
+            RigidBodyState { pos: [0.0, -speed * t, 0.0], quat: [half.cos(), 0.0, 0.0, half.sin()], vel: [0.0, -speed, 0.0], omega: [0.0, 0.0, turn], ..Default::default() };
+        run.begin_step(dt).unwrap();
+        for _ in 0..2 {
+            run.outer_iter(&[state]).unwrap();
+        }
+        run.end_step().unwrap();
+        let s = &run.solver;
+        let of = |c: usize| (s.u[0].cells[c].powi(2) + s.u[1].cells[c].powi(2)).sqrt();
+        // 0.1 m under the surface, away from the air that the wedge pushes along it
+        fastest = (0..s.m.n_cells()).filter(|&c| s.m.mesh.cell_centres()[c][1] < -0.35).map(of).fold(fastest, f64::max);
+    }
+    println!("the wedge comes down at {speed} m/s and turns: the water moves at {fastest:.1e} m/s at the most, water volume error {:.1e}", run.solver.mass_error());
+    assert!(fastest < 5e-3, "the water moves at {fastest} m/s");
+    assert!(run.solver.mass_error().abs() < 1e-9, "water volume error {:.1e}", run.solver.mass_error());
 }
 
 #[test]

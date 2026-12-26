@@ -100,8 +100,8 @@ fn a_lattice_run_saves_pictures_as_well() {
     let (folder, m) = run_to_end(&mut s);
     let steps: Vec<u64> = pictures(&folder, &m, (200, 150)).into_iter().map(|p| p.1).collect();
     let last = m["steps"].as_u64().unwrap();
-    // at the end of the first chunk of steps that reaches each 25 steps more
-    assert!(!steps.is_empty() && steps[0] >= 25 && *steps.last().unwrap() <= last, "{steps:?} of {last} steps: {m}");
-    assert!(steps.windows(2).all(|w| w[1] >= w[0] + 25), "{steps:?}");
+    // of those very steps, however far the computer gets at a time: evenly apart in a film
+    assert!(last >= 50, "{m}");
+    assert_eq!(steps, (1..=last / 25).map(|k| 25 * k).collect::<Vec<_>>(), "of {last} steps: {m}");
     std::fs::remove_dir_all(&dir).ok();
 }

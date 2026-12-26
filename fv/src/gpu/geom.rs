@@ -111,6 +111,9 @@ pub struct GpuGeom {
     pub poor: bool,
     /// Whether the mesh has faces between a crushed cell and a much larger one ([`FvMesh::lopsided`]).
     pub lopsided: bool,
+    /// 1 in the cells that overreach, else 0 (`n_cells`; [`FvMesh::overreaching`]); `None` on a mesh without
+    /// any, and on a poor one, where the gradient of the convection is limited in all cells.
+    pub overreaching: Option<wgpu::Buffer>,
     /// Name and kind of every patch (the order of the boundary-condition tables).
     pub patches: Vec<(String, PatchKind)>,
     /// Cell volumes (`n_cells`).
@@ -182,6 +185,8 @@ impl GpuGeom {
         } else {
             None
         };
+        let marks = |over: &[bool]| over.iter().map(|&o| f64::from(u8::from(o))).collect::<Vec<f64>>();
+        let overreaching = m.overreaching().filter(|_| !m.poor).map(|over| up("overreaching-cells", &marks(over)));
         let patches = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect::<Vec<_>>();
         Ok(GpuGeom {
             ctx: ctx.clone(),
@@ -193,6 +198,7 @@ impl GpuGeom {
             n_patches: patches.len(),
             poor: m.poor,
             lopsided: !m.lopsided.is_empty(),
+            overreaching,
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),
             cc: up("cell-centres", &planes(m.mesh.cell_centres())),
@@ -215,7 +221,8 @@ impl GpuGeom {
     /// Bytes of device memory the geometry takes.
     pub fn bytes(&self) -> usize {
         let rs = self.prec.bytes();
-        rs * (self.n_cells * 4 + self.n_faces * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal) + 4 * (self.n_faces - self.n_internal)
+        rs * (self.n_cells * (4 + self.overreaching.is_some() as usize) + self.n_faces * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal)
+            + 4 * (self.n_faces - self.n_internal)
     }
 }
 

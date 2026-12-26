@@ -76,6 +76,7 @@
 use super::{Model, BETA_STAR};
 use crate::ops::TimeScheme;
 use crate::{FvMesh, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use rayon::prelude::*;
 
 /// The largest factor (Smirnov & Menter 2009).
@@ -285,6 +286,28 @@ impl Curvature {
         self.old = None;
     }
 
+    /// Write the strain rates and the factor for a restart file: a step takes the rate of change of the strain from
+    /// the step before.
+    pub fn save(&self, w: &mut Writer) {
+        w.f64s("curvature.factor", &self.factor);
+        for (name, v) in [("strain", Some(&self.strain)), ("old", self.old.as_ref())] {
+            if let Some(v) = v {
+                w.f64s(&format!("curvature.{name}"), v.as_flattened());
+            }
+        }
+    }
+
+    /// Read what [`Curvature::save`] wrote (a file without it: the next step takes no rate of change).
+    pub fn load(&mut self, r: &Reader) -> Result<(), CheckpointError> {
+        if !r.has("curvature.strain") {
+            return Ok(());
+        }
+        r.f64s_into("curvature.factor", &mut self.factor)?;
+        self.strain = r.f64s("curvature.strain")?.as_chunks::<6>().0.to_vec();
+        self.old = if r.has("curvature.old") { Some(r.f64s("curvature.old")?.as_chunks::<6>().0.to_vec()) } else { None };
+        Ok(())
+    }
+
     /// Bring the factor up to date with the flow: `flux` the face fluxes that carry the
     /// turbulence (relative to frames and to the moving mesh), `grad_u[i][c]` = ∇u_i of the
     /// absolute velocity, `time` the step of a transient run, `omega` SST's ω in the cells
@@ -318,10 +341,14 @@ impl Curvature {
         let mut rate = vec![[0.0; 6]; n];
         for f in 0..m.n_internal() {
             let (p, q, w, fl) = (own[f], nb[f], m.weight[f], flux[f]);
+            // each cell takes the other's tensor in its own frame, which is another one across a rotational period
+            let (sp, sq) = match m.rotation(f) {
+                None => (strain[p], strain[q]),
+                Some(_) => (sym(&m.tensor_from_owner(f, full(&strain[p]))), sym(&m.tensor_from_neighbour(f, full(&strain[q])))),
+            };
             for k in 0..6 {
-                let face = w * strain[p][k] + (1.0 - w) * strain[q][k];
-                rate[p][k] += fl * (face - strain[p][k]);
-                rate[q][k] -= fl * (face - strain[q][k]);
+                rate[p][k] += fl * (w * strain[p][k] + (1.0 - w) * sq[k] - strain[p][k]);
+                rate[q][k] -= fl * (w * sp[k] + (1.0 - w) * strain[q][k] - strain[q][k]);
             }
         }
         let vol = m.mesh.cell_volumes();

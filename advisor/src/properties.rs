@@ -29,8 +29,9 @@ pub struct PropertyFacts {
     /// The physics' material (None with two phases: the free surface takes constant
     /// properties, which the case checks say).
     pub material: Option<Material>,
-    /// One fluid of constant density without a gas mixture: the pressure-based solver takes
-    /// the material's own laws of the temperature, and keeps the others constant.
+    /// One fluid of constant density without a gas mixture or a second fluid mixed into it: the
+    /// pressure-based solver takes the material's own laws of the temperature, and keeps the
+    /// others constant.
     pub single_fluid: bool,
     /// Heat is on.
     pub energy: bool,
@@ -55,7 +56,7 @@ impl PropertyFacts {
                 Phases::Single { material } => s.material(material),
                 Phases::FreeSurface { .. } => None,
             },
-            single_fluid: p.equation_of_state.is_constant_density() && !p.free_surface() && sp.is_none(),
+            single_fluid: p.equation_of_state.is_constant_density() && !p.free_surface() && p.eulerian.is_none() && sp.is_none(),
             energy: p.energy.is_some(),
             transport: sp.and_then(|s| s.transport),
             gases: sp.map(|s| s.components.iter().map(|g| g.gas.clone()).chain(std::iter::once(s.carrier.clone())).collect()).unwrap_or_default(),

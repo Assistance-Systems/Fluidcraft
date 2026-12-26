@@ -1401,7 +1401,7 @@ fn no_studio_message(port: u16) -> String {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("fluidcraft-mcp {}", env!("CARGO_PKG_VERSION"));
@@ -1513,6 +1513,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     service.waiting().await?;
     Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let served = serve();
+    // the session is gone with the server, and a run it had stops after the step it is in
+    fluidcraft_api::run::wait_for_runs(fluidcraft_api::run::LAST_STEP);
+    served
 }
 
 #[cfg(test)]

@@ -389,7 +389,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.roughness_solver",
         category: Category::Physics,
         title: "Rough walls on a solver that has none",
-        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
+        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver, the free-surface solver and the two-fluid (Eulerian) solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
@@ -556,9 +556,9 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.mesh.block_for_body",
         category: Category::Mesh,
-        title: "Mesh without refinement at the body",
-        why: "A uniform block mesh has neither refinement nor prism layers at the body, so the boundary layer is not resolved and wall y+ is in the hundreds. In inviscid flow it smears the shock waves and the flow close to the body over its coarse cells.",
-        source: ERCOFTAC,
+        title: "Mesh without the part",
+        why: "A block mesh is the box round the part, cut into blocks. The part itself is not cut out of it: the flow goes straight through where it stands, and its drag, its lift and the pressure on it are zero. Such a mesh is for a duct, a tank or an empty tunnel, and to try a setup in seconds.",
+        source: "How FluidCraft makes its block mesh (fluidcraft::model::poly_mesh)",
     },
     RuleInfo {
         id: "bp.mesh.invalid_geometry",
@@ -1992,7 +1992,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.vof_viscous_damping.wave",
         category: Category::Physics,
         title: "Waves with a low wave Reynolds number, without the full viscous stress at the interface",
-        why: "A small gravity wave on a viscous liquid loses its amplitude at the rate 2νk² (k the wavenumber, ν the liquid's kinematic viscosity), and almost all of it is work of the viscous stress at the interface: the wave Reynolds number ω/(νk²) is the ratio of the wave's frequency to that rate (over 4π, so 1000 is a loss of 1.3 % of the amplitude in each period). The momentum equation of a free-surface run takes the viscous force as the Laplacian ∇·(μ∇u), which is the whole force inside each fluid but at the interface, where μ jumps, leaves out the transposed part ∇·(μ(∇u)ᵀ): half of the normal viscous stress and the rest of the tangential stress. Without it a wave on a viscous liquid decays at about half its rate (the standing wave of validation case vof-standing-wave-viscous-decay: 37 % too slowly at 32 cells per wavelength; 2 % with it). Water waves at the scale of ships and sea have wave Reynolds numbers of 10⁵ and more and need none of this; oils, glycerol, melts and ripples of a few centimetres do. The full viscous stress is explicit, costs three velocity gradients per iteration, and runs on the CPU only.",
+        why: "A small gravity wave on a viscous liquid loses its amplitude at the rate 2νk² (k the wavenumber, ν the liquid's kinematic viscosity), and almost all of it is work of the viscous stress at the interface: the wave Reynolds number ω/(νk²) is the ratio of the wave's frequency to that rate (over 4π, so 1000 is a loss of 1.3 % of the amplitude in each period). The momentum equation of a free-surface run takes the viscous force as the Laplacian ∇·(μ∇u), which is the whole force inside each fluid but at the interface, where μ jumps, leaves out the transposed part ∇·(μ(∇u)ᵀ): half of the normal viscous stress and the rest of the tangential stress. Without it a wave on a viscous liquid decays at about half its rate (the standing wave of validation case vof-standing-wave-viscous-decay: 36 % too slowly at 32 cells per wavelength; 2 % with it). Water waves at the scale of ships and sea have wave Reynolds numbers of 10⁵ and more and need none of this; oils, glycerol, melts and ripples of a few centimetres do. The full viscous stress is explicit, costs three velocity gradients per iteration, and runs on the CPU only.",
         source: "Lamb (1932), Hydrodynamics, 6th ed., Cambridge University Press, arts. 348–349 (damping of waves by viscosity, the rate 2νk², the normal stress at the free surface); Landau & Lifshitz (1987), Fluid Mechanics, 2nd ed., Pergamon, §15 (the stress tensor) and §25 (damping of gravity waves, γ = 2νk²); Batchelor (1967), An Introduction to Fluid Dynamics, Cambridge University Press, §3.3 (the stress in a Newtonian fluid); Prosperetti (1976), Phys. Fluids 19, 195 and (1981) 24, 1217 (the viscous wave as an initial-value problem); FluidCraft fv/tests/vof_standing_wave_decay.rs",
     },
 ];
@@ -3498,12 +3498,7 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     }
     if let Some(m) = &f.fv_mesh {
         if m.source == FvSource::Block && f.flow.is_some() {
-            // inviscid flow has no boundary layer, but its shocks need fine cells all the same
-            let text = if f.physics.as_ref().is_some_and(|p| p.turbulence == Turbulence::Inviscid) {
-                "a block mesh has no refinement at the body: the shock waves and the flow close to it are smeared over its coarse cells"
-            } else {
-                "a block mesh has no refinement or prism layers at the body: the boundary layer is not resolved"
-            };
+            let text = "a block mesh is the empty box round the part, which is not in it: the flow goes straight through where the part stands, and the forces on it are zero";
             let i = Issue::warning(NodePath::new(&["meshes", &m.mesh]), text).rule("bp.mesh.block_for_body");
             v.push(match &m.automated_alternative {
                 Some(a) => i.fix(format!("Use mesh \"{a}\""), "solver.use_mesh", json!({"mesh": a})),

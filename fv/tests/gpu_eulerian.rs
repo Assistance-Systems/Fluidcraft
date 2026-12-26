@@ -37,6 +37,9 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+#[path = "common/folded.rs"]
+mod folded;
+
 // ---- the cases (the CPU tests' own) --------------------------------------------------------------------------------------------------
 
 /// A 2-D column `w` x `h` m of `nx` x `ny` cells: sides "left", "right", "bottom", "top".
@@ -368,8 +371,6 @@ fn reference_assembly(s: &TwoFluid, dt: f64) -> HashMap<&'static str, Vec<f64>> 
     let pr = s.settings.pair;
     let (rc, rd) = (pr.rho_c, pr.rho_d);
     let g = s.settings.gravity;
-    let kb = 1.0 - rc / rd;
-    let fb = [g[0] * kb, g[1] * kb, g[2] * kb];
     let ac: Vec<f64> = s.alpha.iter().map(|a| (1.0 - a).max(1e-6)).collect();
     let ad: Vec<f64> = s.alpha.iter().map(|a| a.max(1e-6)).collect();
     let guc: Vec<Vec<V3>> = (0..3).map(|i| grad::least_squares(m, &s.uc[i])).collect();
@@ -388,8 +389,10 @@ fn reference_assembly(s: &TwoFluid, dt: f64) -> HashMap<&'static str, Vec<f64>> 
         kdv[c] = kd;
         bd[c] = kd / rd;
         bc[c] = kd * a / ac[c] / rc;
-        cvd[c] = pr.virtual_mass * rc / rd;
-        cvc[c] = pr.virtual_mass * a / ac[c];
+        // the added mass, no more than the liquid there is
+        let vm = pr.virtual_mass.min(ac[c] / a.max(1e-300));
+        cvd[c] = vm * rc / rd;
+        cvc[c] = vm * a / ac[c];
         nu_bit[c] = s.settings.bit * a * pr.diameter * urm;
         nu_c[c] = pr.mu_c / rc + nu_bit[c];
         nu_d[c] = pr.mu_d / rd;
@@ -440,7 +443,8 @@ fn reference_assembly(s: &TwoFluid, dt: f64) -> HashMap<&'static str, Vec<f64>> 
                 continue;
             }
             let inflow = (-gflux[f]).max(0.0) * (1.0 + cv[p]);
-            let d = if u[0].bcs[m.face_patch[b]] == Bc::Fixed { gamma[f] * coef[f] } else { 0.0 };
+            // (on a slip plane the velocity along the normal has a value)
+            let d = if u.iter().any(|c| c.bcs[m.face_patch[b]] == Bc::Fixed) { gamma[f] * coef[f] } else { 0.0 };
             let t = (inflow + d) / a[p];
             e[p] += t;
             for (i, sc) in src.iter_mut().enumerate() {
@@ -461,7 +465,7 @@ fn reference_assembly(s: &TwoFluid, dt: f64) -> HashMap<&'static str, Vec<f64>> 
     };
     let (e_c, up_c, lo_c, h_c) = operator(&s.gc, &gam_c, &cvc, &ac, &s.uc);
     let (e_d, up_d, lo_d, h_d) = operator(&s.gd, &gam_d, &cvd, &ad, &s.ud);
-    // the partial elimination of drag
+    // the partial elimination of drag: the velocities where the pressure carries the mixture, and what the net force on it does to them
     let mut hbya = vec![0.0; 6 * n];
     let mut d4 = vec![0.0; 4 * n];
     for c in 0..n {
@@ -470,17 +474,24 @@ fn reference_assembly(s: &TwoFluid, dt: f64) -> HashMap<&'static str, Vec<f64>> 
         let b_d = v * (bd[c] + cvd[c] / dt);
         let (a_c, a_d) = (e_c[c] + b_c, e_d[c] + b_d);
         let det = b_c * e_d[c] + e_c[c] * b_d + e_c[c] * e_d[c];
+        let (d_c, d_d) = (v * (a_d / rc + b_c / rd) / det, v * (a_c / rd + b_d / rc) / det);
+        // the buoyancy (1 - rho_c / rho_d) g of the dispersed phase through the elimination, less what the pressure gradient that carries the
+        // weight of the mixture beyond the continuous phase's does
+        let a = s.alpha[c];
+        let weight = a * (rd - rc);
+        let s_c = v * b_c / det * (1.0 - rc / rd) - d_c * weight;
+        let s_d = v * a_c / det * (1.0 - rc / rd) - d_d * weight;
         for i in 0..3 {
             let (oc, od) = (s.uc[i].cells[c], s.ud[i].cells[c]);
             let hc = h_c[i][c] + v * ((1.0 + cvc[c]) * oc / dt - cvc[c] * od / dt + fc[c][i]);
             let hd = h_d[i][c] + v * ((1.0 + cvd[c]) * od / dt - cvd[c] * oc / dt + fdx[c][i]);
-            hbya[i * n + c] = (a_d * hc + b_c * hd) / det;
-            hbya[(3 + i) * n + c] = (a_c * hd + b_d * hc) / det;
+            hbya[i * n + c] = (a_d * hc + b_c * hd) / det + s_c * g[i];
+            hbya[(3 + i) * n + c] = (a_c * hd + b_d * hc) / det + s_d * g[i];
         }
-        d4[c] = v * (a_d / rc + b_c / rd) / det;
-        d4[n + c] = v * (a_c / rd + b_d / rc) / det;
-        d4[2 * n + c] = v * b_c / det;
-        d4[3 * n + c] = v * a_c / det;
+        d4[c] = d_c;
+        d4[n + c] = d_d;
+        d4[2 * n + c] = (1.0 - a) * d_c + a * d_d;
+        d4[3 * n + c] = weight;
     }
     // the predicted fluxes and the pressure equation
     let lerp = |w: f64, a: f64, b: f64| w * a + (1.0 - w) * b;
@@ -488,15 +499,19 @@ fn reference_assembly(s: &TwoFluid, dt: f64) -> HashMap<&'static str, Vec<f64>> 
     let (mut diag, mut upper, mut lower, mut source) = (vec![0.0; n], vec![0.0; ni], vec![0.0; ni], vec![0.0; n]);
     for f in 0..ni {
         let (p, q, w) = (own[f], nb[f], m.weight[f]);
-        let sb = dot(fb, sf[f]);
-        let hc_f = [0, 1, 2].map(|i| lerp(w, hbya[i * n + p], hbya[i * n + q]));
-        let hd_f = [0, 1, 2].map(|i| lerp(w, hbya[(3 + i) * n + p], hbya[(3 + i) * n + q]));
-        star_c[f] = dot(hc_f, sf[f]) + lerp(w, d4[2 * n + p], d4[2 * n + q]) * sb;
-        star_d[f] = dot(hd_f, sf[f]) + lerp(w, d4[3 * n + p], d4[3 * n + q]) * sb;
-        let (df_c, df_d) = (lerp(w, d4[p], d4[q]), lerp(w, d4[n + p], d4[n + q]));
+        // the volume and the slip through the face, each between what the two cells have of it
+        let through = |k: usize| {
+            let (c, d) = (dot([0, 1, 2].map(|i| hbya[i * n + k]), sf[f]), dot([0, 1, 2].map(|i| hbya[(3 + i) * n + k]), sf[f]));
+            [(1.0 - s.alpha[k]) * c + s.alpha[k] * d, d - c]
+        };
+        let [volume, slip] = [0, 1].map(|i| lerp(w, through(p)[i], through(q)[i]));
+        let (d, d_slip) = (lerp(w, d4[2 * n + p], d4[2 * n + q]), lerp(w, d4[n + p] - d4[p], d4[n + q] - d4[q]));
+        let carried = lerp(w, d4[3 * n + p], d4[3 * n + q]) * dot(g, m.delta[f]);
         let af = face_alpha(f);
-        let gamma = ((1.0 - af) * df_c + af * df_d) * coef[f];
-        let phi = (1.0 - af) * star_c[f] + af * star_d[f];
+        star_c[f] = volume - af * slip + (d - af * d_slip) * coef[f] * carried;
+        star_d[f] = volume + (1.0 - af) * slip + (d + (1.0 - af) * d_slip) * coef[f] * carried;
+        let gamma = d * coef[f];
+        let phi = volume + gamma * carried;
         phat[f] = phi;
         diag[p] += gamma;
         diag[q] += gamma;
@@ -696,6 +711,46 @@ fn a_uniform_swarm_on_the_device_rises_at_the_slip_of_its_drag_law() {
     assert!((slip - cpu_slip).abs() < 1e-9 * slip.abs().max(1e-300), "{slip} against the host's {cpu_slip}");
 }
 
+/// Bubbles of 4 mm on the floor of a box of glycerol, 0.1 m wide and 0.2 m high.
+fn bubbles_in_glycerol() -> Setup {
+    let mut s = setup(
+        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
+                           "start": [{"region": {"type": "box", "min": [0.03, -1.0, -1.0], "max": [0.07, 0.06, 1.0]}, "fraction": 0.2}]}]}),
+        json!([{"name": "Walls", "surfaces": ["left", "right", "bottom", "top"], "type": "wall"}]),
+    );
+    let glycerol: Setup = serde_json::from_value(json!({"materials": [{"name": "Water", "density": 1260.0, "viscosity": 1.4}]})).unwrap();
+    s.materials = glycerol.materials;
+    s
+}
+
+/// The device does not bring the friction in a thick liquid to its end after a long step, as the CPU does: it takes shorter ones by itself and
+/// refuses a longer one, and with those it gives what the CPU gives.
+#[test]
+fn a_thick_liquid_takes_short_steps_on_the_device() {
+    let Some(ctx) = device() else { return };
+    let _g = serial();
+    let mesh = || column(20, 40, 0.1, 0.2);
+    let (mut cpu, _) = eulerian_run(&bubbles_in_glycerol(), "Column", mesh()).unwrap();
+    let (mut host, _) = eulerian_run(&bubbles_in_glycerol(), "Column", mesh()).unwrap();
+    let mut gpu = gpu_for(&ctx, &host.solver);
+    let refused = gpu.step(0.05).unwrap_err();
+    assert!(refused.contains("so thick") && refused.contains("at most") && refused.contains("on the CPU"), "{refused}");
+    let mut longest = 0.0f64;
+    for k in 1..=40 {
+        let dt = gpu.max_dt().unwrap();
+        assert!(dt < 1.001 * cpu.solver.max_dt(), "step {k}: {dt} s where the CPU takes {}", cpu.solver.max_dt());
+        longest = longest.max(dt);
+        gpu.step(dt).unwrap();
+        cpu.solver.step(dt).unwrap();
+    }
+    gpu.to_host(&mut host.solver).unwrap();
+    let e = state_errors(&host.solver, &cpu.solver);
+    show(&format!("bubbles in glycerol after 40 steps of up to {longest:.2e} s where the CPU would take {:.2e} s", cpu.solver.max_dt()), &e);
+    assert!(worst(&e) < 1e-8, "{e:?}");
+    // the friction sets the step, not the flow
+    assert!(longest < 0.5 * cpu.solver.max_dt(), "{longest} s");
+}
+
 /// The mirror of `settling_sand_keeps_each_phase_to_round_off` (6 x 20 cells, 100 steps of at most 20 ms): each phase's volume stays what it
 /// was to 1e-12, nothing is clipped, the volume fraction stays between 0 and the packing limit at every step, and the device's state agrees
 /// with the CPU's to 1e-9 at steps 1, 5 and 100.
@@ -774,6 +829,18 @@ fn bubbles_between_no_slip_walls_agree_with_the_cpu() {
     }
     for (k, (g, c)) in d.stats.iter().enumerate() {
         assert_eq!(g.substeps, c.substeps, "sub-steps of step {}", k + 1);
+    }
+}
+
+/// Bubbles in a box with one folded cell, as a mesh from another program can hold one.
+#[test]
+fn bubbles_round_a_folded_cell_agree_with_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let _g = serial();
+    let mesh = || folded::mesh([PatchKind::Wall; 4], folded::FOLDS[1]);
+    let d = drive(&ctx, &swarm_between_walls(), mesh, 30, 0.01, &[1, 5], |_, _, _| {});
+    for (k, e) in &d.checks {
+        assert!(worst(e) < 1e-9, "step {k}: {e:?}");
     }
 }
 

@@ -723,7 +723,7 @@ pub struct Lattice {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FvSource {
-    /// A structured block of hexahedra with no refinement or prism layers at the body.
+    /// A structured block of hexahedra: the box round the body, without the body.
     Block,
     /// A mesh file made elsewhere.
     File,

@@ -203,16 +203,29 @@ Transient only, on the pressure-based finite-volume solver. Each time step:
    the fractions, implicit in time, divided by α_k no lower than 10⁻⁶ (an absent phase still
    has the velocity drag gives it).
 3. **Partial elimination** of drag and virtual mass (Spalding 1980; Vasquez & Ivanov 2000): in
-   each cell the 2×2 system of the two velocities is solved for each in terms of the pressure
-   gradient, so drag as stiff as that of fine sand stays stable at any time step.
+   each cell the 2×2 system of the two velocities is solved for each in terms of the net force
+   on the mixture, which is the pressure gradient less the mixture's weight. So drag as stiff as
+   that of fine sand stays stable at any time step.
 4. **Pressure**: the sum of the phases' continuity equations with those velocities gives a
    volume-fraction-weighted pressure equation, solved three times a step (PISO-like) with
-   Rhie–Chow face fluxes; buoyancy enters as a face force, so a still column stays still.
+   Rhie–Chow face fluxes. The net force is found on the faces of the cells, from the pressure
+   difference across each and the weight between its two sides, and the cells take theirs from
+   their faces. So where the pressure carries the weight nothing moves, also where the volume
+   fraction jumps: sand that has settled, oil on water, gas under a ceiling.
+5. **Friction in a thick phase** (glycerol, oil, tar): each pressure solve brings friction only one
+   cell further, which leaves much of it out of the long steps that a thick liquid takes. Where
+   more than 1 % would be left out, the step ends with a solve of the whole friction of that
+   phase, with the other phase following as far as the drag takes it, and one more solve for the
+   pressure that keeps the volume. Such a step takes longer. Water, air and other thin fluids are
+   solved without it.
 
 The pressure solved for has the continuous phase's hydrostatic part from the top taken out;
-the reported *Pressure* has it back. The time step follows a Courant number of 0.5 of the
-faster phase every step (and from the terminal velocity or the inlets at the start) unless you
-set one. A run starts from a pressure that balances the starting fractions and inflows.
+the reported *Pressure* has it back. Unless you set a time step, it follows a Courant number of 0.5
+of the faster phase every step (and of the terminal velocity or the inlets while nothing moves yet).
+The first step is no longer than it takes the heavier fluid to fall a fiftieth of a cell, and no step
+is longer than all the time before it, since nothing tells beforehand how fast a cloud of bubbles or
+sand will make the liquid move. A run starts from a pressure that balances the starting fractions
+and inflows.
 
 ## On the GPU
 
@@ -248,6 +261,10 @@ run the case on the CPU"); `TwoFluid::gpu_blockers()` gives the same list withou
   whose face vectors do not fit in one buffer the driver binds (128 MiB through Direct3D 12: about 1.8 million hexahedra in 64-bit numbers,
   3.6 million in 32-bit ones, by the size of the face vectors; the refusal says "use 32-bit numbers or a smaller mesh").
 - **By measurement**: heat between the phases in 32-bit numbers (see the table below).
+
+One thing is refused by the step, not by the case: the device does not have the solve of the whole friction in a thick phase (number 5 under
+"How it is solved"). It takes shorter steps in place of it: `max_dt` gives steps that leave out no more than 1 % of the friction (1.6 ms for
+bubbles in glycerol on cells of 5 mm, where the CPU goes up to 40 ms), and `step` returns an error that says so when it is given a longer one.
 
 ### Which precision
 
@@ -376,6 +393,7 @@ Set-up checks (with fixes where one is clear): `eulerian.settings`, `eulerian.mi
 mixture model is on too), `eulerian.free_surface`, `eulerian.steady`, `eulerian.compressible`,
 `eulerian.density_model`, `eulerian.energy`, `eulerian.species`, `eulerian.particles`,
 `eulerian.unsupported`, `eulerian.turbulence`, `eulerian.gravity_off`,
+`eulerian.not_run` (on the lattice Boltzmann solver; offers the finite-volume solver),
 `eulerian.material_unknown`, `eulerian.gas_in_gas`, `eulerian.no_slip`,
 `eulerian.no_degassing` (offers degassing on the top), `eulerian.no_way_out`,
 `eulerian.energy_buoyancy`, `eulerian.energy_radiation`, `eulerian.energy_properties`,
@@ -411,16 +429,25 @@ Tests (`cargo test -p fluidcraft-fv --profile fast --test eulerian`, seconds):
   α = j_g / (j_g + u_slip) (0.0196 against 0.0201 at j_g = 5 mm/s), and each phase's mass
   balance closes to round-off;
 * a turbulent column (k-ω SST, Burns and Sato automatic) with an outlet holds up its gas
-  (0.0193 against 0.0201);
+  (0.0194 against 0.0201);
 * a checkpoint continues the run exactly;
 * second round (`--test eulerian_second`): runs without the new options are unchanged bit for bit
   (fingerprint of a one-diameter bubble column); coalescence alone in a closed box keeps the gas
-  volume to round-off (relative change below 10⁻¹²) and grows d₃₂ from 3.07 mm to 5.43 mm; break-up
+  volume to round-off (relative change below 10⁻¹²) and grows d₃₂ from 3.07 mm to 6.08 mm; break-up
   alone keeps the volume, multiplies the number of bubbles by 8 (2.83 to 23.5) and takes d₃₂ from
   6.14 mm to 3.42 mm; uniform sand at 300 K in water at 350 K relaxes with the Ranz–Marshall time
   constant (0.2796 s) to a relative difference of 10⁻¹³ with the weighted mean unchanged; in a 20 m
-  column fed at the bottom the gas volume flux grows with height as p(bottom)/p(height) (2.18
-  against 2.25 at 18 m, 1.38 against 1.39 at 10 m) and the gas mass balance closes to 10⁻¹⁷ kg;
+  column fed at the bottom the gas volume flux grows with height as p(bottom)/p(height) (2.265
+  against 2.247 at 18 m, 1.389 against 1.387 at 10 m), the water beside it does not swing from
+  cell to cell, and the gas mass balance closes to 10⁻¹⁷ kg;
+* what lies still stays still (`--test eulerian_balance`): a bed of sand that has settled moves at
+  2.7 mm/s, oil on water at 1.5·10⁻⁷ m/s after 2 s, gas gathers under a ceiling until it is all gas
+  there, and the pressure above an inlet of bubbles is the same whatever the time step;
+* thick liquids at the steps a run chooses (`--test eulerian_thick`): a cloud of 4 mm bubbles let go
+  in glycerol (1.4 Pa·s) has its middle at 40.4, 54.4 and 77.8 mm after 0.25, 0.5 and 1 s, where
+  very short steps give 41.2, 55.1 and 78.6 mm; bubbles in a liquid of 100 Pa·s, on cells graded up
+  to 200 to 1 and between slippery walls, oil that rises and sand that sinks in glycerol follow
+  theirs as closely;
 * runs without the model are unchanged bit for bit (fingerprints of single-phase, mixture and
   free-surface runs taken before the model went in).
 
@@ -435,7 +462,7 @@ full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 * `eulerian-pb-breakage-constant` (verified): break-up at a constant frequency into uniform daughters against the exact
   solution of McCoy & Madras (number −1.55 %, second moment +1.9 %, Sauter diameter +0.43 % at γt = 2);
 * `eulerian-drift-flux-ishii` (partial): the gas hold-up of a 2-D bubble column against Zuber & Findlay's relation with
-  Ishii's (1977) constants, −7.0 % and −8.5 % at j_g = 0.01 and 0.02 m/s (+1.0 % with the lift and wall-lubrication forces off);
+  Ishii's (1977) constants, −7.4 % and −9.4 % at j_g = 0.01 and 0.02 m/s (+1.1 % with the lift and wall-lubrication forces off);
 
 * `eulerian-terminal-slip` (verified): a uniform swarm in a closed column against the exact slip of its
   drag law (the reference values are exact);
@@ -474,7 +501,7 @@ full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 * **On the graphics card** the solver runs laminar flow and the k-ω SST model with walls, inlets, pressure outlets and degassing surfaces, the lift force, the
   wall lubrication, the bubble-induced viscosity and the turbulent dispersion, the size classes with their break-up and coalescence, the heat between the phases
   and gas that expands (see "On the GPU" for which precision suits which case); everything else (the other turbulence models, periodic faces and interfaces) runs
-  on the CPU, with the reason named. How fast it is on a real card has not been measured yet.
+  on the CPU, with the reason named. How fast it is stands in "Speed on a card".
 
 ## Sources
 

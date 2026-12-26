@@ -482,6 +482,51 @@ fn a_prediction_that_is_too_short_costs_a_wait_not_a_different_answer() {
     assert!(used.submits >= 2 && used.submits == used.readbacks, "{used}");
 }
 
+/// A long solve leaves in many short packets, so that the desktop and other programs get to the device in between, and with a prediction
+/// it is still one wait. The numbers are those of the solve in one packet, to the last bit.
+#[test]
+fn a_long_solve_leaves_in_short_packets_with_the_same_numbers() {
+    if device().is_none() {
+        return;
+    }
+    // a device of its own, whose limit no other test sees
+    let ctx = Arc::new(GpuContext::new().unwrap());
+    assert_eq!(ctx.longest_packet(), gpu::LONGEST_PACKET);
+    let m = mesh([12, 11, 10], [1.0; 3], CellShape::Hex, 0.2);
+    let (symmetric, any) = (poisson(&m), convection_diffusion(&m));
+    for p in precisions(&ctx) {
+        let c = controls(p);
+        for what in ["CG", "BiCGStab", "AMG"] {
+            let solve = |longest: f64| {
+                ctx.set_longest_packet(longest);
+                let mut w = work_for(&ctx, &m, p, Fuse::default());
+                let mut last = None;
+                // the first solve knows nothing, the second how many iterations it takes and how long each
+                for _ in 0..2 {
+                    let mut x = vec![0.0; m.n_cells()];
+                    let before = gpu::stats();
+                    let info = match what {
+                        "CG" => w.pcg(&symmetric, &mut x, &c),
+                        "BiCGStab" => w.bicgstab(&any, &mut x, &c),
+                        _ => w.pcg_amg(&symmetric, &m, &mut x, &c, &AmgSettings::gpu()),
+                    }
+                    .unwrap();
+                    w.expect = info.iterations;
+                    last = Some((x, info.iterations, gpu::stats().since(before)));
+                }
+                last.unwrap()
+            };
+            let (whole, short) = (solve(f64::INFINITY), solve(1e-9));
+            println!("{p:?} {what}, {} iterations: {} and {}", whole.1, whole.2, short.2);
+            assert_eq!(whole.1, short.1, "{p:?} {what}");
+            assert!(whole.0.iter().zip(&short.0).all(|(a, b)| a.to_bits() == b.to_bits()), "{p:?} {what}: other numbers");
+            assert_eq!(whole.2.packets, whole.2.submits, "{p:?} {what}: {}", whole.2);
+            assert_eq!((short.2.submits, short.2.readbacks), (whole.2.submits, whole.2.readbacks), "{p:?} {what}: {}", short.2);
+            assert!(short.1 > 3 && short.2.packets > short.1 as u64, "{p:?} {what}: {} iterations in {}", short.1, short.2);
+        }
+    }
+}
+
 // ---- the default cycle -------------------------------------------------------------------------
 
 /// The GPU path starts from the V cycle and a coarsest level of 128 unknowns, the CPU's default is

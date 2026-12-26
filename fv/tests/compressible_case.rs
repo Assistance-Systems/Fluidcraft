@@ -182,7 +182,13 @@ fn a_converging_nozzle_from_the_case_follows_the_area_mach_relation() {
     // (the solver's own nozzle test: first-order momentum convection on this stretched mesh)
     s.flow.settings.convection = Convection::Upwind;
     let (it, res) = s.flow.solve(1e-9, 2500, |_, _| {});
-    assert!(res.u[0] < 1e-5 && res.u[1] < 2e-4 && res.p < 1e-5, "the nozzle does not settle: {res:?}");
+    assert!(res.u[0] < 1e-5 && res.u[1] < 6e-5 && res.p < 1e-5, "the nozzle does not settle: {res:?}");
+    // the air in the row at the wall speeds up evenly. (Two rules for the centres of thin cells, one of
+    // them here and the other next door, made it go from 130 to 147 m/s from one cell to the next.)
+    let u = |i: usize| s.flow.u[0].cells[i];
+    for i in 1..nx - 3 {
+        assert!((u(i + 1) - 2.0 * u(i) + u(i - 1)).abs() < 0.01 * u(i), "the speed along the wall has a step at column {i}: {:.1}, {:.1} and {:.1} m/s", u(i - 1), u(i), u(i + 1));
+    }
     s.sync_fields();
     let mach = field(&s, "Mach number");
     let temp = field(&s, "Temperature");
@@ -287,4 +293,33 @@ fn a_gas_restarts_from_its_checkpoint_with_its_density() {
     // (the iteration's own memory, the limiter's start and the linear solvers' guesses, is not in the file)
     assert!(worst < 1e-7, "the density differs by {worst} ten iterations after the restart");
     println!("restart: worst relative difference {after_reading:.1e} right after reading, density {worst:.1e} ten iterations later");
+}
+
+/// A gas in time goes on from its restart file as if it had not stopped, to the last bit: the file has the density's
+/// two levels before, which the next step's rate of change needs. (Without them that step took the change of mass by
+/// Euler's formula and that of the momentum by the second-order one: a knock of pressure at every resume.)
+#[test]
+fn a_gas_in_time_goes_on_from_its_restart_file_as_if_it_had_not_stopped() {
+    let gas = gas_of(&setup(0.0, duct_boundaries(0.0, 0.0), json!({})));
+    let speed = 0.4 * gas.sound_speed(T_IN);
+    // the outlet's pressure sends a wave up the duct
+    let st = setup(speed, duct_boundaries(speed, 3_000.0), json!({"time": "transient"}));
+    let make = || FvSolver::new(&st, "Duct", duct_mesh(32, 2)).unwrap();
+    let go = |s: &mut FvSolver, steps: usize| (0..steps).for_each(|_| drop(fluidcraft_case::solver::step_coupled(s, &mut [], 1e-4, 6, 0.0).unwrap()));
+    let mut a = make();
+    go(&mut a, 6);
+    let mut w = fluidcraft_case::Writer::new();
+    a.save(&mut w);
+    let mut b = make();
+    b.load(&mut fluidcraft_case::Reader::new(w.finish()).unwrap()).unwrap();
+    go(&mut a, 3);
+    go(&mut b, 3);
+    let worst = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(p, q)| (p - q).abs()).fold(0.0, f64::max);
+    let (p, q) = (field(&a, "Absolute pressure"), field(&b, "Absolute pressure"));
+    println!("the pressures differ by {:.2e} Pa, in a wave of {:.0} Pa", worst(&p, &q), p.iter().fold(0.0_f64, |m, v| m.max(*v)) - p.iter().fold(f64::MAX, |m, v| m.min(*v)));
+    let (da, db) = (a.flow.density.as_ref().unwrap(), b.flow.density.as_ref().unwrap());
+    assert_eq!(p, q);
+    assert_eq!(da.cells, db.cells);
+    assert_eq!(da.mass_flux, db.mass_flux);
+    assert_eq!(field(&a, "Temperature"), field(&b, "Temperature"));
 }

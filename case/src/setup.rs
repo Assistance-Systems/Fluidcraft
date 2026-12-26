@@ -550,7 +550,8 @@ pub enum TimeStepping {
     /// The time step follows the flow: after every step it is scaled so that the largest and
     /// the mean Courant number come to their targets, growing at most `max_change_factor`
     /// times a step (it shrinks at once), within `min_dt` and `max_dt` (s; 0: no limit). It
-    /// starts from [`Continuum::time_step`]. A free-surface run takes the largest Courant
+    /// starts from [`Continuum::time_step`]. The thin cells along walls do not count, since the
+    /// flow goes along them. A free-surface run counts every cell; it takes the largest Courant
     /// number, the largest time step (keeping its own 0.01 s without one) and the change
     /// factor; its free-surface Courant limit stays 0.25 (with `max_alpha_substeps` above 1 it applies to each α sub-step).
     Adaptive {
@@ -575,7 +576,7 @@ pub enum TimeStepping {
 
 impl TimeStepping {
     /// The Courant number of the automatic fixed time step, on the cell smallest along the
-    /// flow at the inflow speed.
+    /// flow at the inflow speed (the thin cells along walls aside).
     pub const COURANT: f64 = 1.0;
 
     fn default_mean_courant() -> f64 {
@@ -1148,7 +1149,7 @@ impl Continuum {
         Resolved::auto(
             0.0,
             "dt.auto",
-            "chosen by the run from its mesh: Courant number 1 on the cell smallest along the flow at the inflow speed (a free surface: its Courant limits, 0.5 in the flow and 0.25 at the surface), and with far-field noise 20 time steps a period of its highest frequency or shorter",
+            "chosen by the run from its mesh: Courant number 1 on the cell smallest along the flow at the inflow speed, the thin cells along walls aside (a free surface: its Courant limits, 0.5 in the flow and 0.25 at the surface), and with far-field noise 20 time steps a period of its highest frequency or shorter",
             vec![],
         )
     }
@@ -1476,7 +1477,8 @@ pub enum BoundaryKind {
         #[serde(default, skip_serializing_if = "InletGiven::is_default")]
         given: InletGiven,
     },
-    /// Flow leaves at a given pressure ("Pressure outlet"); hydrostatic with a free surface.
+    /// Flow leaves at a given pressure ("Pressure outlet"), the same from top to bottom: with a free
+    /// surface water that stands against it runs out (a calm sea holds it).
     Outlet { pressure: f64 },
     /// A solid surface. `slip` walls have no friction (far tunnel sides, sea bottom).
     Wall {
@@ -2054,6 +2056,11 @@ pub struct Boundary {
     /// See [`crate::surface_tension`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_angle: Option<f64>,
+    /// How high the liquid stands that comes in through a velocity inlet of a free-surface run, m
+    /// against gravity: liquid below, gas above, both at the inlet's speed, as at the inflow end of a
+    /// towing tank (None: liquid over the whole inlet). See [`crate::water_level`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_level: Option<f64>,
     /// What the boundary does with the phases of the Eulerian model: what comes in of each
     /// dispersed phase, or degassing (None: inlets bring the starting fractions, walls let none
     /// through). See [`crate::eulerian::PhaseBc`].
@@ -2088,6 +2095,23 @@ impl Boundary {
         wind.or_else(|| self.turbulence.as_ref().map(|t| t.intensity.value))
     }
 
+    /// What it does with heat: the condition you gave it, and on a total-pressure inlet the total temperature given with
+    /// its pressure, which is how warm the fluid is where it stands still before it comes in.
+    pub fn heat_condition(&self) -> Option<ThermalBc> {
+        match self.kind {
+            BoundaryKind::TotalPressureInlet { temperature: Some(value), .. } => Some(ThermalBc::Temperature { value }),
+            _ => self.thermal,
+        }
+    }
+
+    /// How warm what comes in through it is, K, where the case says so ([`Boundary::heat_condition`]).
+    pub fn inflow_temperature(&self) -> Option<f64> {
+        match self.heat_condition() {
+            Some(ThermalBc::Temperature { value }) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Make it `kind`. Changed to another type, it keeps the values of the old one in
     /// [`Boundary::earlier`]; a wind profile, an inlet's, goes when it is no longer an inlet.
     pub fn set_kind(&mut self, kind: BoundaryKind) {
@@ -2106,6 +2130,7 @@ impl Boundary {
         if !matches!(self.kind, BoundaryKind::Inlet { .. }) {
             self.wind = None;
             self.profile = None;
+            self.water_level = None;
         }
         // a speed that follows a table stays with an inlet whose speed is not given as another
         // number; a number of your own replaces the table
@@ -2203,6 +2228,7 @@ impl Boundary {
             earlier: vec![],
             dispersed: None,
             contact_angle: None,
+            water_level: None,
             eulerian: None,
             backflow: crate::outlet::Backflow::Normal,
             target_mass_flow: None,
@@ -3325,7 +3351,8 @@ pub enum SeaPose {
     /// start, the first mesh update is the identity, and the mesh turns with the boat from there.
     #[default]
     HandOff,
-    /// As the hull geometry is drawn (`StartPose::reference`).
+    /// As the hull geometry is drawn (`StartPose::reference`): the cells lie along the level boat, and
+    /// are turned with it to where the launch leaves it before the run starts.
     Drawn,
 }
 
@@ -4089,6 +4116,22 @@ impl Setup {
         self.materials.by_name(name).cloned().or_else(|| material(name))
     }
 
+    /// The model of physics `c` that does not run with an ideal gas, whose density follows its pressure, in words. With
+    /// one of these the way out of a check is a change that leaves the density constant.
+    pub fn needs_constant_density(&self, c: &Continuum) -> Option<&'static str> {
+        let non_newtonian = matches!(&c.phases, Phases::Single { material } if self.material(material).is_some_and(|m| m.non_newtonian.is_some()));
+        [
+            (c.free_surface(), "a free surface"),
+            (c.eulerian.is_some(), "the Eulerian multiphase model"),
+            (c.mixture.is_some(), "the mixture model"),
+            (c.species.as_ref().is_some_and(|s| s.reactions.is_some()), "reactions"),
+            (!c.fires.is_empty(), "a fire"),
+            (non_newtonian, "a non-Newtonian fluid"),
+        ]
+        .into_iter()
+        .find_map(|(on, what)| on.then_some(what))
+    }
+
     /// The ideal gas of a physics with that equation of state: `None` with constant density or
     /// two phases; an error says what is missing.
     pub fn gas(&self, physics: &Continuum) -> Option<Result<crate::gas::IdealGas, String>> {
@@ -4134,8 +4177,9 @@ impl Setup {
     }
 
     /// The undisturbed flow of a compressible region: the state of its first free-stream
-    /// boundary, or else of its first inlet at the reference pressure and the initial
-    /// temperature. `None` when the region's physics is not an ideal gas or it has neither.
+    /// boundary, or else of its first inlet at the reference pressure and the inlet's own
+    /// temperature (the initial one, where the inlet has none). `None` when the region's physics
+    /// is not an ideal gas or it has neither.
     pub fn free_stream(&self, region: &Region) -> Option<FreeStream> {
         let phys = self.physics.by_name(&region.physics)?;
         let gas = self.gas(phys)?.ok()?;
@@ -4156,14 +4200,14 @@ impl Setup {
         first_free
             .or_else(|| {
                 region.boundaries.iter().find_map(|b| match b.kind {
-                    BoundaryKind::Inlet { speed, .. } => b.inflow_direction().map(|e| state(speed, e, 0.0, t_init)),
+                    BoundaryKind::Inlet { speed, .. } => b.inflow_direction().map(|e| state(speed, e, 0.0, b.inflow_temperature().unwrap_or(t_init))),
                     _ => None,
                 })
             })
             // a total-pressure inlet: the gas at rest at the first outlet's pressure, at the total temperature
             .or_else(|| {
                 let t = region.boundaries.iter().find_map(|b| match b.kind {
-                    BoundaryKind::TotalPressureInlet { temperature, .. } => Some(temperature.unwrap_or(t_init)),
+                    BoundaryKind::TotalPressureInlet { .. } => Some(b.inflow_temperature().unwrap_or(t_init)),
                     _ => None,
                 })?;
                 let p = region.boundaries.iter().find_map(|b| match b.kind {
@@ -4361,6 +4405,15 @@ impl Setup {
         if self.regions.is_empty() || self.regions.iter().any(|r| !r.domain.is_inside()) {
             v.extend(DOMAIN_SURFACES.iter().map(|s| s.to_string()));
         }
+        v
+    }
+
+    /// Every surface that something of the setup may name: [`Setup::surfaces`] and those of the imported meshes, where
+    /// the walls of a part, the two ends of a duct and the like have the names the mesh gives them.
+    pub fn named_surfaces(&self) -> Vec<String> {
+        let mut v = self.surfaces();
+        let of_a_mesh: Vec<String> = self.mesh_surfaces.iter().filter(|s| !v.contains(s)).cloned().collect();
+        v.extend(of_a_mesh);
         v
     }
 
@@ -4657,6 +4710,7 @@ impl Setup {
                     json!({"name": c.name, "gravity": STANDARD_GRAVITY}),
                 ));
             }
+            v.extend(crate::water_level::order_issue(self, c, &node));
             if c.time == Time::Steady && (c.free_surface() || moving || c.turbulence.is_scale_resolving()) {
                 v.push(Issue::error(node.clone(), "this physics needs a transient run (free surface, moving body, LES, DES or SAS)").rule("physics.needs_transient").fix(
                     "Make the run transient",
@@ -4721,9 +4775,6 @@ impl Setup {
             v.extend(crate::fire::issues(self, c));
             v.extend(crate::combustion::issues(self, c));
             v.extend(crate::properties::checks::issues(self, c));
-            if matches!(c.initial, Initial::CalmWater { .. }) && !c.free_surface() {
-                v.push(Issue::warning(node.clone(), "the start is \"calm water\", but this physics has no free surface; the level is ignored").rule("physics.calm_water_single"));
-            }
             v.extend(crate::initial::physics_issues(c, &node));
             if let Some(w) = &c.waves {
                 let wn = node.child("waves");
@@ -4763,7 +4814,8 @@ impl Setup {
             let has_waves = self.physics.by_name(&r.physics).is_some_and(|c| c.waves.is_some());
             let gas = self.physics.by_name(&r.physics).and_then(|c| self.gas(c));
             if let Some(Err(e)) = &gas {
-                v.push(Issue::error(NodePath::new(&["physics", &r.physics]), e.clone()).rule("physics.ideal_gas"));
+                let constant = json!({"name": r.physics, "equation_of_state": EquationOfState::ConstantDensity});
+                v.push(Issue::error(NodePath::new(&["physics", &r.physics]), e.clone()).rule("physics.ideal_gas").fix("Set the density constant", "physics.set", constant));
             }
             for z in r.zones.iter() {
                 if let Some(p) = z.problem() {
@@ -4777,6 +4829,7 @@ impl Setup {
             v.extend(crate::mixing::issues(self, r, &node));
             v.extend(crate::initial::issues(self, r, &node));
             v.extend(crate::surface_tension::region_issues(self, r, &node));
+            v.extend(crate::water_level::region_issues(self, r, &node));
             v.extend(crate::outlet::region_issues(r, &node));
             v.extend(crate::zones::free_surface_issues(r, self.physics.by_name(&r.physics).is_some_and(|c| c.free_surface()), &node));
             v.extend(crate::vegetation::issues(r, self.physics.by_name(&r.physics), &node));
@@ -4785,11 +4838,23 @@ impl Setup {
                 let bn = node.child(&b.name);
                 if let BoundaryKind::FreeStream { mach, direction, temperature, pressure } = b.kind {
                     if gas.is_none() {
-                        v.push(
-                            Issue::error(bn.clone(), format!("boundary \"{}\" is a free stream, which needs an ideal gas, but physics \"{}\" has constant density", b.name, r.physics))
-                                .rule("boundary.free_stream_needs_gas")
-                                .fix("Make the gas ideal (compressible)", "physics.set", json!({"name": r.physics, "equation_of_state": EquationOfState::air()})),
-                        );
+                        let issue = |more: String| {
+                            let text = format!("boundary \"{}\" is a free stream, which needs an ideal gas, but physics \"{}\" has constant density{more}", b.name, r.physics);
+                            Issue::error(bn.clone(), text).rule("boundary.free_stream_needs_gas")
+                        };
+                        // (the flow goes out where it does not come in)
+                        let comes_in = b.surfaces.iter().filter_map(|s| inward_normal(s)).all(|n| dot(n, direction) > 0.0);
+                        let (to, what) = if comes_in { (BoundaryType::Inlet, "an inlet") } else { (BoundaryType::Outlet, "an outlet") };
+                        v.push(match self.physics.by_name(&r.physics).and_then(|c| self.needs_constant_density(c)) {
+                            Some(model) => {
+                                issue(format!(", as {model} needs")).fix(format!("Make it {what}"), "boundary.type", json!({"region": r.name, "name": b.name, "type": to.id()}))
+                            }
+                            None => issue(String::new()).fix(
+                                "Make the gas ideal (compressible)",
+                                "physics.set",
+                                json!({"name": r.physics, "equation_of_state": EquationOfState::air()}),
+                            ),
+                        });
                     }
                     let bad = if !(mach > 0.0 && mach.is_finite()) {
                         Some("the Mach number must be above zero")
@@ -4809,11 +4874,17 @@ impl Setup {
                     }
                 }
                 if matches!(b.kind, BoundaryKind::WaveInlet) && !has_waves {
-                    v.push(
-                        Issue::error(bn.clone(), format!("boundary \"{}\" is a wave inlet, but physics \"{}\" has no waves", b.name, r.physics))
+                    let issue = |more: &str| {
+                        Issue::error(bn.clone(), format!("boundary \"{}\" is a wave inlet, but physics \"{}\" has no {more}waves", b.name, r.physics))
                             .rule("waves.inlet_without_waves")
-                            .fix("Add regular waves (1 m, 8 s)", "waves.set", json!({"physics": r.physics, "waves": Waves::regular(1.0, 8.0)})),
-                    );
+                    };
+                    // waves stand on a free surface: one fluid comes in through an inlet
+                    v.push(match self.physics.by_name(&r.physics).is_some_and(|c| c.free_surface()) {
+                        true => issue("").fix("Add regular waves (1 m, 8 s)", "waves.set", json!({"physics": r.physics, "waves": Waves::regular(1.0, 8.0)})),
+                        false => {
+                            issue("free surface and no ").fix("Make it an inlet", "boundary.type", json!({"region": r.name, "name": b.name, "type": BoundaryType::Inlet.id()}))
+                        }
+                    });
                 }
                 let gone = |s: &String| !surfaces.contains(s) && !self.mesh_surfaces.contains(s);
                 for s in &b.surfaces {
@@ -4832,7 +4903,7 @@ impl Setup {
                     }
                 }
                 let phys = self.physics.by_name(&r.physics);
-                if let Some(t) = b.thermal {
+                if let Some(t) = b.heat_condition() {
                     let heat = phys.is_some_and(|c| c.energy.is_some());
                     if !heat {
                         v.push(
@@ -4938,9 +5009,16 @@ impl Setup {
                         );
                     }
                 }
-                if b.damping.is_some() && !matches!(b.kind, BoundaryKind::CalmSea { .. } | BoundaryKind::Outlet { .. } | BoundaryKind::WaveInlet) {
+                let open = matches!(b.kind, BoundaryKind::CalmSea { .. } | BoundaryKind::Outlet { .. } | BoundaryKind::WaveInlet);
+                let surface = phys.is_none_or(Continuum::free_surface);
+                if b.damping.is_some() && !(open && surface) {
+                    let why = if surface {
+                        "which only acts next to calm-sea, outlet and wave inlet boundaries".to_string()
+                    } else {
+                        format!("and physics \"{}\" has no free surface for waves to run on", r.physics)
+                    };
                     v.push(
-                        Issue::warning(bn.clone(), format!("boundary \"{}\" has wave damping, which only acts next to calm-sea, outlet and wave inlet boundaries", b.name))
+                        Issue::warning(bn.clone(), format!("boundary \"{}\" has wave damping, {why}", b.name))
                             .rule("boundary.damping_unused")
                             .fix("Remove the damping", "boundary.set", serde_json::json!({"region": r.name, "name": b.name, "damping": false})),
                     );
@@ -4954,7 +5032,7 @@ impl Setup {
             if r.domain.is_inside() {
                 self.inside_issues(r, &node, &mut v);
             }
-            crate::periodic::issues(r, &node, &surfaces, &mut used, &mut v);
+            crate::periodic::issues(r, &node, &self.named_surfaces(), &mut used, &mut v);
             // a part's surface that a boundary of another region takes is that region's
             // (and one no region takes is a wall in the first, which the solvers run)
             let elsewhere = |x: &str| self.regions.iter().any(|o| o.name != r.name && o.boundaries.iter().any(|b| b.surfaces.iter().any(|y| y == x)));
@@ -5051,7 +5129,7 @@ impl Setup {
             if b.surfaces.is_empty() {
                 v.push(Issue::error(node.clone(), "the body has no surfaces; pick the part surfaces that move with it").rule("body.no_surfaces"));
             }
-            for s in b.surfaces.iter().filter(|s| !surfaces.contains(s)) {
+            for s in b.surfaces.iter().filter(|s| !surfaces.contains(s) && !self.mesh_surfaces.contains(s)) {
                 v.push(Issue::error(node.clone(), format!("the body names surface \"{s}\", which no part has")).rule("body.surface_missing"));
             }
             if b.free() && !self.physics.iter().any(|c| c.gravity.is_some()) {
@@ -5535,6 +5613,12 @@ pub enum SetupEdit {
     /// surface tension on the region's physics.
     #[serde(rename = "boundary.contact_angle")]
     SetContactAngle { region: String, name: String, angle: Option<f64> },
+    /// Set how high the water stands that comes in through a velocity inlet of a free-surface run, m
+    /// against gravity: water below the level, air above, both at the inlet's speed, as at the inflow
+    /// end of a towing tank; None: water over the whole inlet. The far end is then a calm sea at the
+    /// same level (boundary.type calm_sea), which holds the water back.
+    #[serde(rename = "boundary.water_level")]
+    SetWaterLevel { region: String, name: String, level: Option<f64> },
     /// Write an inlet's direction in a frame (`frame` names one of the case's frames: a cylindrical
     /// frame reads the direction as radial, tangential and axial components; None: the lab, the
     /// global axes). The direction keeps its three numbers; they now mean the frame's axes.
@@ -6138,6 +6222,7 @@ impl SetupEdit {
             SetupEdit::SetSurfaceTension { .. } => "surface_tension.set",
             SetupEdit::SetEvaporation { .. } => "evaporation.set",
             SetupEdit::SetContactAngle { .. } => "boundary.contact_angle",
+            SetupEdit::SetWaterLevel { .. } => "boundary.water_level",
             SetupEdit::SetDirectionFrame { .. } => "boundary.direction_frame",
             SetupEdit::SetQcr { .. } => "qcr.set",
             SetupEdit::SetKatoLaunder { .. } => "kato_launder.set",
@@ -6537,6 +6622,19 @@ impl Setup {
                     return Err(format!("boundary \"{name}\" is not a wall: only walls take a contact angle"));
                 }
                 b.contact_angle = angle;
+                b.provenance.touch();
+                NodePath::new(&["regions", &region, &name])
+            }
+            SetupEdit::SetWaterLevel { region, name, level } => {
+                if level.is_some_and(|l| !l.is_finite()) {
+                    return Err("the water level is a height in metres, against gravity".into());
+                }
+                let r = find(&mut self.regions, &region, "region")?;
+                let b = find(&mut r.boundaries, &name, "boundary")?;
+                if level.is_some() && !matches!(b.kind, BoundaryKind::Inlet { .. }) {
+                    return Err(format!("boundary \"{name}\" is not a velocity inlet: only those let water in up to a level (a calm sea has a level of its own)"));
+                }
+                b.water_level = level;
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
             }
@@ -7252,6 +7350,7 @@ impl Setup {
                     // the mixture model's dispersed phase, and a wall's contact angle with the free surface
                     b.dispersed = src.dispersed;
                     b.contact_angle = src.contact_angle;
+                    b.water_level = src.water_level;
                     b.backflow = src.backflow;
                     b.target_mass_flow = src.target_mass_flow;
                     b.direction_frame = src.direction_frame.clone();
@@ -7725,6 +7824,7 @@ pub mod templates {
             earlier: vec![],
             dispersed: None,
             contact_angle: None,
+            water_level: None,
             eulerian: None,
             backflow: crate::outlet::Backflow::Normal,
             target_mass_flow: None,
@@ -7875,6 +7975,7 @@ pub mod templates {
             earlier: vec![],
             dispersed: None,
             contact_angle: None,
+            water_level: None,
             eulerian: None,
             backflow: crate::outlet::Backflow::Normal,
             target_mass_flow: None,
@@ -7992,6 +8093,42 @@ pub mod templates {
 mod tests {
     use super::templates::*;
     use super::*;
+
+    /// What comes in is as warm as its inlet says: by its heat condition, or by the temperature given with a total pressure.
+    /// Where the inlet says nothing it is as warm as the start, and a wall lets nothing in.
+    #[test]
+    fn what_comes_in_is_as_warm_as_its_inlet_says() {
+        let edit = |s: &mut Setup, v: serde_json::Value| s.apply(serde_json::from_value(v).unwrap());
+        let mut s = templates::wind_tunnel("p.stl".into(), 1.0, 200.0, material("Air").unwrap());
+        let inlet = |s: &Setup| s.regions.0[0].boundaries.by_name("Inlet").unwrap().clone();
+        let mach = |s: &Setup| s.free_stream(s.regions.get(0).unwrap()).map(|f| (f.temperature, f.mach));
+        edit(&mut s, json!({"command": "physics.set", "name": "Fluid", "equation_of_state": {"type": "ideal_gas"}})).unwrap();
+        edit(&mut s, json!({"command": "energy.set", "physics": "Fluid", "energy": {"initial_temperature": 300.0}})).unwrap();
+        assert_eq!((inlet(&s).heat_condition(), inlet(&s).inflow_temperature()), (None, None));
+        let (t, cold) = mach(&s).unwrap();
+        assert_eq!(t, 300.0);
+        // sound goes faster in warmer air, by the square root of the temperature
+        edit(&mut s, json!({"command": "boundary.thermal", "region": "Tunnel", "name": "Inlet", "thermal": {"type": "temperature", "value": 1200.0}})).unwrap();
+        assert_eq!(inlet(&s).inflow_temperature(), Some(1200.0));
+        let (t, warm) = mach(&s).unwrap();
+        assert!(t == 1200.0 && (warm / cold - 0.5).abs() < 1e-12, "Mach {warm} at {t} K, {cold} at 300 K");
+        // the temperature given with a total pressure comes before a heat condition left from another type
+        edit(
+            &mut s,
+            json!({"command": "boundary.set", "region": "Tunnel", "name": "Inlet", "kind": {"type": "total_pressure_inlet", "total_pressure": 500.0, "temperature": 350.0}}),
+        )
+        .unwrap();
+        assert_eq!(inlet(&s).inflow_temperature(), Some(350.0));
+        // one that no heat carries on is said, whichever way it was given
+        edit(&mut s, json!({"command": "boundary.thermal", "region": "Tunnel", "name": "Inlet", "thermal": null})).unwrap();
+        edit(&mut s, json!({"command": "physics.set", "name": "Fluid", "equation_of_state": {"type": "constant_density"}})).unwrap();
+        s.physics.get_mut(0).unwrap().energy = None;
+        assert!(s.issues().iter().any(|i| i.rule == "boundary.thermal_unused" && i.node.0.ends_with("/Inlet")), "{:?}", s.issues());
+        let mut wall = inlet(&s);
+        wall.set_kind(BoundaryKind::Wall { slip: false });
+        wall.thermal = Some(ThermalBc::HeatFlux { value: 100.0 });
+        assert_eq!((wall.heat_condition(), wall.inflow_temperature()), (Some(ThermalBc::HeatFlux { value: 100.0 }), None));
+    }
 
     /// An automatic domain keeps nothing of its lengths but its floor: at the parts' lowest point
     /// or not, in a case file and through the other solver.

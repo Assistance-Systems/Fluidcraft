@@ -4,9 +4,9 @@
 
 Status: **implemented, partly validated.** An option of the free-surface (VOF) solver, off by default: with it
 off every run is bit for bit what it was. With it on, the decay of a small standing wave on a viscous liquid
-(`vof-standing-wave-viscous-decay`, exact answer of Lamb, Chandrasekhar and Prosperetti) comes out within 2.2 % in
-the decay rate and 0.2 % in the frequency at 32 cells per wavelength, where it was 36.6 % too slow; at 64 cells the
-decay rate is 9 to 14 % low and at 16 cells 31 % high (the numbers and why are below). The case is *partial*, not
+(`vof-standing-wave-viscous-decay`, exact answer of Lamb, Chandrasekhar and Prosperetti) comes out within 2.1 % in
+the decay rate and 0.4 % in the frequency at 32 cells per wavelength, where it was 36.4 % too slow; at 64 and 128 cells
+the decay rate is 10 % low and at 16 cells 30 % high (the numbers and why are below). The case is *partial*, not
 validated.
 
 ## What it does
@@ -83,39 +83,38 @@ at 64). What was measured (each change on its own, 32 cells):
 
 Error of the decay rate and of the angular frequency against the exact values 0.66037 1/s and 7.7195 rad/s (a small
 standing wave of one tank width, a k = 0.1, ν = 0.01 m²/s, under air, free-slip tank, time step 5 ms, BDF2, PISO with
-3 correctors; `fv/tests/vof_standing_wave_decay.rs`, release build):
+3 correctors; `fv/tests/vof_standing_wave_decay.rs`, release build, measured on 2026-12-25):
 
-| Cells per wavelength | 16 | 32 | 64 |
-|---|---|---|---|
-| option off (the default) | −2.2 % / +5.2 % | −36.6 % / +1.0 % | −47.1 % / −2.5 % |
-| **option on** | +31.0 % / +4.7 % | **−2.2 % / +0.17 %** | −14.3 % / −3.2 % |
-| option on, coupling converged inside each step (momentum predictor, 3 outer iterations) | +30.7 % / +4.6 % | −2.3 % / +0.21 % | −9.2 % / −0.10 % |
-| option off, coupling converged | −2.2 % / +5.2 % | −36.3 % / +1.1 % | −43.9 % / +0.83 % |
-| option on, time step 2.5 ms | | | −11.1 % / −0.64 % |
-| option on, coupling converged and time step 2.5 ms | | | −9.9 % / +0.05 % |
+| Cells per wavelength | 16 | 32 | 64 | 128 |
+|---|---|---|---|---|
+| option off (the default) | −2.5 % / +5.5 % | −36.4 % / +1.2 % | −44.6 % / +1.4 % | −44.8 % / +1.2 % |
+| **option on** | +30.5 % / +5.1 % | **−2.1 % / +0.38 %** | −10.4 % / +0.56 % | −10.0 % / +0.43 % |
+| option on, coupling converged inside each step (momentum predictor, 3 outer iterations) | +30.2 % / +5.0 % | −2.2 % / +0.43 % | −9.6 % / +0.17 % | −9.5 % / +0.13 % |
+| option off, coupling converged | −2.5 % / +5.5 % | −36.2 % / +1.3 % | −44.2 % / +1.1 % | |
+| option on, time step 2.5 ms | | | −11.0 % / +0.56 % | |
+| option on, coupling converged and time step 2.5 ms | | | −10.1 % / +0.22 % | |
 
-The option takes the error at 32 cells from 37 % to 2 % and at 64 cells from 47 % to 9 to 14 %; at 16 cells the
-off-run's −2.2 % is luck (the interface's numerical damping fills in for the missing stress) and the on-run's +31 % is the
-unresolved boundary layer. **The errors do not converge monotonically from 16 to 64, so the case
-stays *partial*.** What is left, as far as it was measured:
+The option takes the error at 32 cells from 36 % to 2 % and on finer meshes from 45 % to 10 %; at 16 cells the
+off-run's −2.5 % is luck (the interface's numerical damping fills in for the missing stress) and the on-run's +30 % is the
+unresolved boundary layer. From 64 to 128 cells the answers hardly move any more: **the decay rate settles 10 % too
+low with the option on, so the case stays *partial*.** What is left, as far as it was measured:
 
-* **The splitting of velocity and pressure is not converged at the fine meshes**, and that is about a third of the miss at
-  64 cells. The default PISO (no momentum predictor, one outer iteration) has ν Δt/h² = 0.0125, 0.05, 0.2 and 0.8 at 16,
-  32, 64 and 128 cells; at 64 the converged coupling gives −9.2 % against −14.3 % (and the frequency −0.10 % against
-  −3.2 %), and at 128 cells every run, with and without the option, loses its frequency (−23 %). The case contract has no
-  setting for it yet. With the coupling converged **and** the time step halved the decay rate is still −9.9 % (frequency
-  +0.05 %), so the remaining 9 to 10 % is not the time stepping.
+* **It is not the splitting of velocity and pressure.** ν Δt/h² is 0.0125, 0.05, 0.2 and 0.8 at 16, 32, 64 and 128 cells,
+  and until 2026-12-25 the friction of so thick a liquid came late in a step on the fine meshes: at 64 cells the option
+  gave −14.3 % and −3.2 %, and at 128 cells every run, with and without the option, lost 23 % of its frequency. The
+  solver now finishes the friction within the step (`fv/src/vof/inter/friction.rs`), and the default coupling is within
+  1 % of the converged one in the decay rate and 0.4 % in the frequency. Half the time step gives the same.
 * **The interface-capturing scheme damps a wave of this steepness on its own.** In a liquid of ν = 10⁻⁶ m²/s (exact decay
-  about 10⁻⁴ 1/s) the same wave decays at 0.117, 0.0915 and 0.0876 1/s at 16, 32, 64 cells (and its frequency is
+  about 10⁻⁴ 1/s) the same wave decays at 0.117, 0.0914 and 0.0875 1/s at 16, 32, 64 cells (and its frequency is
   +7.4 %, +2.8 %, +1.2 % high); the loss does not depend on the time step, the convection scheme, the correctors or the
   time scheme, and is proportional to the steepness (0.026, 0.053, 0.091, 0.168 1/s for a k = 0.02, 0.05, 0.1, 0.2 at
   32 cells). It is 14 % of the exact viscous rate at a k = 0.1 and does not converge away with the mesh.
 * **If that loss adds to the viscous one, the stress term alone falls short, and the agreement at 32 cells is helped
   by a cancellation.** Taking the measured error and subtracting the 14 % gives a stress that is about 16 % short at 32 cells
-  and about 23 % short at 64 (converged coupling), and +13 % over at 16. So −2.2 % at 32 cells is the term's shortfall
+  and about 24 % short at 64, and +13 % over at 16. So −2.1 % at 32 cells is the term's shortfall
   and the interface's own damping nearly cancelling, not a term that is exact there. Why the term falls short, and by more
   on the finer mesh, was **not found**; what was ruled out is above (the lag in time, the face viscosity of the Laplacian,
-  the mixing rule, the tangential part; the splitting and the time step explain 5 of the 14 points at 64 cells and no more). The arithmetic mean of the face viscosity inside the
+  the mixing rule, the tangential part, the splitting and the time step). The arithmetic mean of the face viscosity inside the
   interface layer (a face between a liquid cell and a gas cell carries half of the liquid's viscosity, whatever the
   position of the surface in the cell) is the candidate that was not examined further.
 

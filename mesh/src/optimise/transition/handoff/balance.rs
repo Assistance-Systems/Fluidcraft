@@ -46,21 +46,12 @@ struct Limits {
     angle: f64,
     skew: f64,
     volume: f64,
-    protect_height: bool,
 }
 
-const ROWS: usize = 5;
+const ROWS: usize = 4;
 
 fn residuals(l: &Local<'_>, f: usize, cap: Option<&Cap>, limits: &Limits) -> [f64; ROWS] {
     let spacing = cap.map_or(0., |c| c.height(&l.cc) - c.last / 0.205);
-    // A second search can limit compression of the good neighbours.
-    let squeeze = if limits.protect_height {
-        cap.map_or(0., |c| {
-            c.height(l.m.cell_centres()).min(c.last / (2. * TARGET)) - c.height(&l.cc)
-        })
-    } else {
-        0.
-    };
     let a = face(l, f);
     let volume = l.m.neighbour().get(f).map_or(0., |&n| {
         let (u, v) = (l.cv[l.m.owner()[f]], l.cv[n]);
@@ -68,7 +59,6 @@ fn residuals(l: &Local<'_>, f: usize, cap: Option<&Cap>, limits: &Limits) -> [f6
     });
     [
         spacing,
-        squeeze,
         a.angle - limits.angle,
         a.skew - limits.skew,
         volume,
@@ -212,8 +202,7 @@ pub fn balance(
         r.handoff = Some(before);
         return Ok(report);
     }
-    let mut limits = Limits {
-        protect_height: false,
+    let limits = Limits {
         angle: 49f64.min(0.98 * q.max_non_orthogonality),
         skew: 0.48f64.min(0.98 * q.max_skewness),
         volume: (1.05 * q.min_volume_change).min(1.),
@@ -288,18 +277,12 @@ pub fn balance(
         if !stencil.cells.iter().all(|&c| safe_cell(&l, c)) {
             break;
         }
-        // Near the thin-cell threshold the FV geometry can switch its
-        // treatment of warped faces. Retry from the input with less
-        // compression, within the same budget and volume tolerance.
-        if (l.cv.iter().sum::<f64>() - q.volume).abs() > 1e-10 * q.volume {
-            if !limits.protect_height {
-                limits.protect_height = true;
-                for &p in &stencil.points {
-                    l.apply(p, m.points()[p]);
-                }
-            }
-            continue;
-        }
+        // The sum of the volumes is no test here. A cell whose faces are warped
+        // gets the volume between the triangles of its faces when it becomes
+        // thin, and that of the pyramids on them when it is thick. So the sum
+        // moves with each cell that this step makes thin enough, while the space
+        // the cells fill stays the same: only free points move, and all the
+        // cells round such a point are in the stencil.
         let after = cols.summary(&l.cc);
         if !rejected.is_empty() || after.below_target >= best.below_target {
             continue;

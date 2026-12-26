@@ -2252,6 +2252,9 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
     assert_eq!(fix.command, "value.set");
     assert_eq!(fix.params["value"]["max_dt"], 0.005);
     assert_eq!(fix.params["value"]["target_max_courant"], 0.5);
+    // the cells it was read in are named: a report over all cells has the thin ones along walls too, with far more
+    let i = mine(&run(None, CourantRunFacts { away_from_walls: true, ..co(3.2, 2.0) })).unwrap();
+    assert!(i.message.contains("the Courant number away from walls reached 3.2 near"), "{}", i.message);
     // the free surface: 0.5 is the limit there, sub-steps divide it
     let mut c = co(0.4, 0.4);
     c.max_interface = Some(0.9);

@@ -80,6 +80,78 @@ fn a_finite_volume_run_continues_from_its_restart_file_as_if_it_had_not_stopped(
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// A run in time whose time step follows the flow goes on with the step it had come to, and gives the times and forces
+/// of the run that never stopped. (It used to begin again with the first step of all: far too long a one where the
+/// flow had made it shorter.)
+#[test]
+fn a_run_whose_time_step_follows_the_flow_goes_on_with_the_step_it_had_come_to() {
+    let base = std::env::temp_dir().join(format!("fluidcraft-api-restart-dt-{}", std::process::id()));
+    let make = |name: &str, steps: u64| {
+        let mut s = ball(&base.join(name), steps);
+        execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}})).unwrap();
+        execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "transient", "turbulence": "k_omega_sst"})).unwrap();
+        // the first step is ten times what the Courant number allows
+        execute(&mut s, "value.set", json!({"node": "physics/Fluid", "field": "time_step", "value": 1.0})).unwrap();
+        execute(&mut s, "value.set", json!({"node": "physics/Fluid", "field": "time_stepping", "value": {"type": "adaptive", "target_max_courant": 0.5}})).unwrap();
+        execute(&mut s, "run.autosave", json!({"every_steps": 4, "every_minutes": 0, "keep": 2})).unwrap();
+        s
+    };
+    let ga = run(&mut make("a", 8), "run.start", json!({}));
+    let mut b = make("b", 4);
+    run(&mut b, "run.start", json!({}));
+    execute(&mut b, "stopping.enable", json!({"name": "Limit", "enabled": false})).unwrap();
+    execute(&mut b, "stopping.add", json!({"criterion": {"name": "Longer", "type": "steps", "steps": 8}})).unwrap();
+    let gb = run(&mut b, "run.resume", json!({}));
+    let rows = |g: &Value| g["rows"].as_array().unwrap().clone();
+    let (ra, rb) = (rows(&ga), rows(&gb));
+    let first = ra[0][1].as_f64().unwrap();
+    assert!((first - 1.0).abs() < 1e-12 && ra[7][1].as_f64().unwrap() < 4.0, "the time step follows the flow: {ga}");
+    assert_eq!(rb, ra[4..], "steps 5 to 8, as in the run that never stopped");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+/// A run that goes on has the particles that were in the flow, their paths so far and the force they put on the
+/// flow, and gives what the run that never stopped gives. (They used to be gone, without a word.)
+#[test]
+fn a_run_goes_on_with_its_particles() {
+    let base = std::env::temp_dir().join(format!("fluidcraft-api-restart-particles-{}", std::process::id()));
+    for time in ["transient", "steady"] {
+        let make = |name: &str, steps: u64| {
+            let mut s = ball(&base.join(format!("{time}-{name}")), steps);
+            execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": time, "turbulence": "k_omega_sst"}})).unwrap();
+            execute(&mut s, "physics.set", json!({"name": "Fluid", "time": time, "turbulence": "k_omega_sst"})).unwrap();
+            if time == "transient" {
+                execute(&mut s, "value.set", json!({"node": "physics/Fluid", "field": "time_step", "value": 0.05})).unwrap();
+            }
+            // a steady run tracks them every third iteration: the last time before the stop is two back
+            execute(&mut s, "particles.set", json!({"physics": "Fluid", "particles": {"coupling": "two_way", "coupling_every": 3}})).unwrap();
+            let nozzle = json!({"type": "cone", "position": [-1.0, 0.0, 0.0], "direction": [1.0, 0.2, 0.0], "half_angle": 0.5, "speed": 2.0});
+            let size = json!({"type": "rosin_rammler", "size": 3e-4, "spread": 3.0});
+            execute(&mut s, "injector.add", json!({"injector": {"name": "Grit", "shape": nozzle, "density": 2650.0, "diameter": size, "mass_flow": 5.0, "parcels": 20}})).unwrap();
+            execute(&mut s, "run.autosave", json!({"every_steps": 5, "every_minutes": 0, "keep": 2})).unwrap();
+            s
+        };
+        let ga = run(&mut make("a", 10), "run.start", json!({}));
+        let mut b = make("b", 5);
+        let before = run(&mut b, "run.start", json!({}));
+        execute(&mut b, "stopping.enable", json!({"name": "Limit", "enabled": false})).unwrap();
+        execute(&mut b, "stopping.add", json!({"criterion": {"name": "Longer", "type": "steps", "steps": 10}})).unwrap();
+        let gb = run(&mut b, "run.resume", json!({}));
+        let particles =
+            |g: &Value| -> Value { serde_json::from_slice(&std::fs::read(std::path::Path::new(g["folder"].as_str().unwrap()).join("particles.json")).unwrap()).unwrap() };
+        let released = |g: &Value| particles(g)["fates"]["injected"]["parcels"].as_u64().unwrap();
+        assert_eq!((released(&before), released(&ga)), if time == "transient" { (100, 200) } else { (20, 20) });
+        assert!(particles(&ga) == particles(&gb), "{time}: the particles are not those of the run that never stopped");
+        let (fa, fb) = (fields(&ga, 10), fields(&gb, 10));
+        assert!(fa == fb, "{time}: the flow is not that of the run that never stopped");
+        // the flow has felt them
+        let mut without = make("c", 10);
+        execute(&mut without, "particles.set", json!({"physics": "Fluid", "particles": null})).unwrap();
+        assert!(fields(&run(&mut without, "run.start", json!({})), 10) != fa, "{time}: nothing to see here");
+    }
+    std::fs::remove_dir_all(&base).ok();
+}
+
 /// A damaged newest file (a bad disk, a power cut) costs the steps after the one before it, and the
 /// answer says so: the run starts from an earlier step than the last one saved.
 #[test]
@@ -128,6 +200,42 @@ fn a_lattice_run_continues_from_its_restart_file() {
     assert!(g2["manifest"]["steps"].as_u64().unwrap() > saved, "{g2}");
     let st = execute(&mut s, "run.status", json!({})).unwrap().json;
     assert!(st.to_string().contains("continued from"), "{st}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Restart files are saved in the middle of a sample too, by the count of steps and by the clock: the run that goes on
+/// from one gives the samples that the run that never stopped gives. (The first one used to leave out the steps before
+/// the file.)
+#[test]
+fn a_lattice_run_goes_on_in_the_middle_of_a_sample() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-api-restart-sample-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"cells": 8, "flow_throughs": 0.5, "device": "cpu", "out": dir.join("out")})).unwrap();
+    execute(&mut s, "run.autosave", json!({"every_steps": 250, "every_minutes": 0, "keep": 2})).unwrap();
+    let rows = |g: &Value| g["rows"].as_array().unwrap().clone();
+    let step = |r: &Value| r[0].as_f64().unwrap() as u64;
+    let unbroken = run(&mut s, "run.start", json!({}));
+    let all = rows(&unbroken);
+    let sampling = step(&all[0]);
+    assert!(sampling > 1 && step(&all[1]) == 2 * sampling, "samples of more than one step: {unbroken}");
+    // from the file before the last one of each run; the second saves by the clock, as often as it can
+    execute(&mut s, "run.autosave", json!({"every_steps": 0, "every_minutes": 1e-6, "keep": 2})).unwrap();
+    let mut before = unbroken;
+    for how in ["by the count of steps", "by the clock"] {
+        let file = &before["manifest"]["restarts"][0];
+        let at = file["step"].as_u64().unwrap();
+        let folder = std::path::PathBuf::from(before["folder"].as_str().unwrap());
+        before = run(&mut s, "run.resume", json!({"file": folder.join(file["file"].as_str().unwrap())}));
+        println!("{how}: after {at} steps, {} of a sample of {sampling}", at % sampling);
+        assert!(!at.is_multiple_of(sampling) || how == "by the clock", "the file of step {at} is of the end of a sample");
+        let after: Vec<Value> = all.iter().filter(|r| step(r) > at).cloned().collect();
+        assert!(!after.is_empty() && rows(&before) == after, "{how}, after {at} steps: {before} against {after:?}");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -56,9 +56,9 @@ fn the_automated_mesh_is_planned_and_checked() {
     let g = execute(&mut s, "mesh.generate", json!({"mesh": "Auto", "path": vtu})).unwrap().json;
     assert!(g["cells"].as_u64().unwrap() > 1_000, "{g}");
     let quality = g["quality"].as_array().unwrap();
-    // the mesh's checks (counts, extents, volumes, non-orthogonality, skewness, volume change,
-    // aspect ratio), then the wall's and the prism layers'
-    assert_eq!(quality.len(), 16 + 5 + 2 + 3, "{g}");
+    // the mesh's checks (counts, extents, volumes, the smallest cell away from walls, non-orthogonality,
+    // skewness, volume change, aspect ratio), then the wall's and the prism layers'
+    assert_eq!(quality.len(), 17 + 5 + 2 + 3, "{g}");
     let row = |f: &str| quality.iter().find(|r| r["field"] == f).unwrap_or_else(|| panic!("no {f} in {g}"));
     assert_eq!(row("min_volume")["ok"], true, "{g}");
     for field in ["invalid_cells", "invalid_internal_faces", "invalid_boundary_faces", "severe_boundary_faces", "volume_jump_cells"] {

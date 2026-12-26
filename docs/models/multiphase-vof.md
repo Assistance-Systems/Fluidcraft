@@ -66,9 +66,10 @@ What the start does, step by step:
 3. The pressure starts hydrostatic for the layered density.
 
 Two rules keep the boundaries meaningful, and the case check enforces them: **the liquid of
-the phases is the heaviest fluid and the gas the lightest.** Inlets bring the liquid, pressure
-outlets and openings let the gas in, and a calm sea outside an opening is the liquid below its
-level and the gas above. A fluid heavier than the liquid is an error whose fix swaps the two.
+the phases is the heaviest fluid and the gas the lightest.** Inlets bring the liquid (one with a
+water level the liquid below it and the gas above), pressure outlets and openings let the gas in,
+and a calm sea outside an opening is the liquid below its level and the gas above. A fluid heavier
+than the liquid is an error whose fix swaps the two.
 
 ### Densities that are close
 
@@ -146,9 +147,10 @@ spurious currents, mostly in the gas: of order 1 m/s for still water under air i
 two-fluid solver with its level-surface term off. Align the mesh with gravity where layers
 rest.
 
-Boundaries: inlets bring the liquid; pressure outlets and openings let the gas back in; a calm
-sea outside an opening is the liquid below its level and the gas above; walls and symmetry
-planes let nothing through. A fluid in between enters only through its start.
+Boundaries: inlets bring the liquid, or with a water level the liquid below it and the gas above;
+pressure outlets and openings let the gas back in; a calm sea outside an opening is the liquid
+below its level and the gas above; walls and symmetry planes let nothing through. A fluid in
+between enters only through its start.
 
 ## Checks
 
