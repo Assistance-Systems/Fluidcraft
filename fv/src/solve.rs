@@ -46,7 +46,7 @@
 
 use crate::amg;
 pub use crate::amg::{AmgSettings, Cycle, Smoother};
-use crate::matrix::LduMatrix;
+use crate::matrix::{LduMatrix, NOTHING};
 use crate::FvMesh;
 use std::cell::{Cell, RefCell};
 
@@ -416,7 +416,12 @@ fn pcg_core(
             each(&mut p, |i, v| *v = z[i] + beta * *v);
         }
         a.mul(m, &p, &mut q);
-        let alpha = rho / dotv(&p, &q);
+        let pq = dotv(&p, &q);
+        // what is left is too small to square, as in BiCGStab
+        if rho.abs() < 1e-300 || pq.abs() < 1e-300 {
+            break;
+        }
+        let alpha = rho / pq;
         each(x, |i, v| *v += alpha * p[i]);
         each(r, |i, v| *v -= alpha * q[i]);
         rho_old = rho;
@@ -505,7 +510,7 @@ pub fn bicgstab_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, ext
         sys.mul(x, &mut ax);
         let mut axbar = vec![0.0; n];
         sys.mul(&vec![mean; n], &mut axbar);
-        ax.iter().zip(&axbar).zip(&a.source).map(|((p, q), b)| (p - q).abs() + (b - q).abs()).sum::<f64>() + 1e-300
+        ax.iter().zip(&axbar).zip(&a.source).map(|((p, q), b)| (p - q).abs() + (b - q).abs()).sum::<f64>() + NOTHING
     };
     let mut r = {
         let mut ax = vec![0.0; n];
@@ -637,7 +642,11 @@ fn bicgstab_core(x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &m
             each(&mut p, |i, pi| *pi = r[i] + beta * (*pi - omega * v[i]));
         }
         apply(&p, &mut y, &mut v);
-        alpha = rho / dotv(&rhat, &v);
+        let rv = dotv(&rhat, &v);
+        if rv.abs() < 1e-300 {
+            break;
+        }
+        alpha = rho / rv;
         {
             let (r, v) = (&*r, &v);
             each(&mut s, |i, si| *si = r[i] - alpha * v[i]);
@@ -651,7 +660,10 @@ fn bicgstab_core(x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &m
             break;
         }
         apply(&s, &mut zz, &mut t);
-        omega = dotv(&t, &s) / dotv(&t, &t);
+        // what is left in `s` may be too small to square: the step is its first half only then, and the last one
+        let tt = dotv(&t, &t);
+        let last = tt < 1e-300;
+        omega = if last { 0.0 } else { dotv(&t, &s) / tt };
         each(x, |i, xi| *xi += alpha * y[i] + omega * zz[i]);
         each(r, |i, ri| *ri = s[i] - omega * t[i]);
         info.final_residual = l1(r) / norm;
@@ -659,7 +671,7 @@ fn bicgstab_core(x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &m
             info.converged = true;
             break;
         }
-        if hopeless(info.final_residual) {
+        if last || hopeless(info.final_residual) {
             break;
         }
     }
@@ -1354,6 +1366,52 @@ fn refine_in(
         Krylov::BiCgStab => {
             let mut op = Op { mat, extra: sys.extra, x64, y64 };
             bicgstab_mixed(&mut op, &mut out, [r32, d, w0, w1, w2, w3, w4, w5, w6], info, stats)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft_mesh::block::BlockMesh;
+
+    /// Square cells that each hang on to nought a little and on to their neighbours, with no source: the answer is nought.
+    fn squares(n: [usize; 2]) -> (FvMesh, LduMatrix, Vec<f64>) {
+        let m = FvMesh::new(BlockMesh::new_2d(n[0], n[1], [0.0, 0.0], [1.0, 1.0], 0.1).build().unwrap());
+        let mut a = LduMatrix::zeros(&m);
+        a.diag.fill(4.1);
+        a.upper.iter_mut().chain(a.lower.iter_mut()).for_each(|v| *v = -1.0);
+        let x = (0..m.n_cells()).map(|i| 1.0 + (i as f64).sin()).collect();
+        (m, a, x)
+    }
+
+    /// What is left of a system may be so small that its square is nought. It is solved then, whichever way it goes.
+    #[test]
+    fn a_system_too_small_to_square_is_solved() {
+        let (m, a, start) = squares([8, 8]);
+        for size in [1e-120, 1e-150, 1e-160, 1e-200, 1e-300] {
+            for tolerance in [1e-12, 0.0] {
+                let c = Controls { tolerance, rel_tol: 0.0, max_iter: 100 };
+                for solver in [pcg, bicgstab] {
+                    let mut x: Vec<f64> = start.iter().map(|v| size * v).collect();
+                    let info = solver(&a, &m, &mut x, &c);
+                    assert!(x.iter().all(|v| v.abs() <= 2.0 * size) && info.final_residual.is_finite(), "{size:e}, {tolerance:e}: {x:?}, {info:?}");
+                    assert!(info.converged || tolerance == 0.0, "{size:e}: {info:?}");
+                }
+            }
+        }
+    }
+
+    /// The pressure of an even flow is what rounding made of it, and every solve goes on from what the one before it left.
+    #[test]
+    fn what_a_solve_leaves_is_solved_again_and_again() {
+        let (m, a, start) = squares([8, 8]);
+        for solver in [pcg, bicgstab] {
+            let mut x: Vec<f64> = start.iter().map(|v| 1e-16 * v).collect();
+            for solve in 1..=60 {
+                solver(&a, &m, &mut x, &Controls { tolerance: 1e-8, rel_tol: 0.0, max_iter: 100 });
+                assert!(x.iter().all(|v| v.abs() < 1e-15), "solve {solve}: {x:?}");
+            }
         }
     }
 }
