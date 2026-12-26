@@ -145,7 +145,7 @@ const WAKE_SHAPE: [&str; 4] = ["wake_direction", "wake_length", "wake_spread", "
 /// Settings with dedicated controls that cannot be bound to a numeric expression.
 const WORDS: [&str; 4] = ["mesher", "adaptive_quality", "wake", "wake_direction"];
 
-/// A row's own widget instead of a number box: the three meshers, On and Off for the wake
+/// A row's own widget instead of a number box: the four meshers, On and Off for the wake
 /// refinement, the six axis directions for its direction, with "Auto" or "set by you" after
 /// them. True when it drew one.
 fn word_row(ui: &mut egui::Ui, r: &PlanRow, explain: &str, out: &mut Vec<Change>) -> bool {

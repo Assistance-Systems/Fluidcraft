@@ -52,7 +52,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
   wire) is not in the mesh. The mesh and the lattice say so: a part that is gone altogether is
   refused, and a piece that is gone is a warning with the place, its thickness and the cell size that
   puts it in. A plate or a blade as thin is in the automated mesh of trimmed hexahedra, with both its
-  sides. The lattice and the other meshers leave it out as well, and say so.
+  sides. The lattice and the polyhedral and tetrahedral meshers leave it out as well, and say so. The
+  advancing layer mesher keeps both.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default. On a
   wing with square tips that is up to four faces, where its tail meets the tips.

@@ -2020,7 +2020,8 @@ so before you run and offers the size it needs.
 A plate or a blade that is thinner than a cell is still whole in the mesh. A layer of cells goes out for it, and the walls
 on either side of that layer are drawn onto its two sides. What is thin both ways, as a mast or a wire is, is left out
 where the cells are about twice as large as it is thick. The mesh says where that is and which cell size puts it in, and
-refuses a part that would be gone altogether. The other meshers and the lattice leave thin plates out too, and say so.
+refuses a part that would be gone altogether. The polyhedral and tetrahedral meshers and the lattice leave thin plates
+out too, and say so. The advancing layer mesher keeps them.
 
 ### The room around a part
 

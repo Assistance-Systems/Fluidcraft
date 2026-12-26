@@ -4,11 +4,11 @@
 //! The octree and the lattice make a cell solid when its centre is inside the part. What is
 //! thinner than a cell is then lost, or left with holes that the flow goes through: a plate, a
 //! mast, a cooling fin. The trimmed mesher takes a layer of cells out for a plate or a blade
-//! ([`crate::octree`]), but a mast can still pass between their centres, and the lattice and the
-//! other meshers lose both. Nothing in the mesh shows it, and the run goes on with the force of a
-//! smaller body. So [`Coverage`] spreads points over the surface, each with a point in the solid
-//! behind it. The mesher tells which of those are in the flow, and [`Coverage::lost`] adds up the
-//! surface whose solid is gone.
+//! ([`crate::octree`]), but a mast can still pass between their centres, and the lattice, the
+//! polyhedra and the tetrahedra lose both. Nothing in the mesh shows it, and the run goes on with
+//! the force of a smaller body. So [`Coverage`] spreads points over the surface, each with a point
+//! in the solid behind it. The mesher tells which of those are in the flow, and
+//! [`Coverage::lost`] adds up the surface whose solid is gone.
 
 use crate::geom::{add, cross, dot, norm, scale, sub, V3};
 use crate::search::{Aabb, Bvh, SurfaceIndex};
