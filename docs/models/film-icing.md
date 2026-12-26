@@ -2,13 +2,13 @@
 
 # Heat, evaporation and icing of liquid films
 
-Status: **implemented, not validated yet.** On the smoke tests below the film conducts the
-exact steady heat of a heated wall through itself and into the gas, evaporates at the
+Status: **verified against exact solutions, not validated yet.** On the tests below the film
+conducts the exact steady heat of a heated wall through itself and into the gas, evaporates at the
 Chilton–Colburn rate, freezes the share of its water that Messinger's balance gives (glaze, by
-hand to 10⁻⁹; with Myers's conduction through the ice, to the settling tolerance), turns all the
-water that lands into rime where it is cold enough, and keeps its heat, water and salt budgets
-to round-off. The validation cases in this page have not been run. Treat results as qualitative
-until they are.
+hand to 10⁻⁹), turns all the water that lands into rime where it is cold enough, and keeps its
+heat, water and salt budgets to round-off. In the aircraft example that Myers (2001) works
+through, rime turns to glaze within 1 % of the time and thickness he gives. The cases against
+measurements in this page have not been run. Treat results as qualitative until they are.
 
 This page adds to [Liquid films on walls](wall-film.md): the film itself (its thickness, its
 flow, its feeds and droplets) is described there.
@@ -281,9 +281,9 @@ CFD or icing programs was read or used.
 
 | Case | Reference | Compares |
 |---|---|---|
-| `film-heated-wall` | exact (conduction in series) | film and surface temperature and heat flux of a film on a heated wall under a cool gas |
+| `film-heated-wall` (verified) | exact (conduction in series) | film and surface temperature and heat flux of a film on a heated wall under a cool gas |
 | `film-evaporation-plate` | Chilton–Colburn analogy (Incropera et al. 2007) | the evaporation rate of a film on a plate into dry air |
-| `film-icing-messinger` | Messinger 1953, Myers 2001 (exact balances; Myers's examples) | freezing fraction, surface temperature, rime/glaze change-over |
+| `film-icing-messinger` (verified) | Messinger 1953, Myers 2001 (exact balances; Myers's examples) | freezing fraction, surface temperature, rime/glaze change-over |
 | `film-icing-cylinder` | Makkonen 1984; ISO 12494:2017 (values to digitise) | ice mass on a cylinder in an icing wind |
 | `film-sea-spray-icing-vessel` | Kulyakhtin & Tsarau 2014; Zakrzewski 1987 (values to digitise) | sea spray ice on a vessel's deck and superstructure |
 
@@ -296,7 +296,8 @@ CFD or icing programs was read or used.
   checkpoints.
 * `cargo test -p fluidcraft-fv --test film_heat`: the quick runs of the validation cases on a
   plate (exact series conduction, the Chilton–Colburn rate, the Messinger fraction and rime
-  temperature by hand, sea spray below fresh water's freezing point keeping its salt).
+  temperature by hand, Myers's example of rime that turns to glaze, sea spray below fresh water's
+  freezing point keeping its salt).
 * `cargo test -p fluidcraft-fv --test film_icing`: through the case contract, a heated floor's
   film warming the air (two-way), the film's vapour reaching the gas's H2O (water conserved),
   steady icing in a cold channel, and film runs without heat, evaporation or icing unchanged bit

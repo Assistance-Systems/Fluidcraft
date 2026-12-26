@@ -54,6 +54,9 @@ leaves one side and enters the other in full (M. M. Rai, *Journal of Computation
 * Sector run (`sector-12x4`): a 30° sector, 12 cells across the gap and 4 round, closed by a
   rotational periodic pair about z (angle found from the mesh), steady SIMPLEC to 1e-9; the
   same flow on the full ring of the same cells (12 × 48) for comparison.
+* Studies of the order: the sliding rings with 2 + 2 cells across the gap and 48 and 40 round, all
+  doubled and doubled again, turned by 0.3 rad in steps of 0.1, 0.05 and 0.025 s with BDF2; the
+  sector with 2, 4 and 8 cells across and 6, 12 and 24 round.
 * Case runs (`case-*`, `fv/tests/sliding_case.rs`): the same rings (r 1–1.5 m in 4 × 96 cells,
   r 1.5–2 m in 4 × 80) as a case: ρ = 1000 kg/m³, μ = 100 Pa·s (ν = 0.1 m²/s), laminar,
   transient; zone *Rotor zone* (a cylinder of radius 1.5 m about z) with rotor motion *Sliding
@@ -97,27 +100,39 @@ leaves one side and enters the other in full (M. M. Rai, *Journal of Computation
 
 The velocity errors are the meshes' own discretisation errors: on the sliding mesh the error
 stays below 0.02 m/s, against 0.015 m/s for the steady flow on the same mesh at rest; the
-sector's error is that of 12 cells across the gap and 7.5° per cell. No grid study is recorded
-yet.
+sector's error is that of 12 cells across the gap and 7.5° per cell.
+
+Cells and time step halved together, L2 error of the velocity:
+
+| Run | Coarse | Middle | Fine | Orders |
+|---|---|---|---|---|
+| sliding rings, 0.3 rad (BDF2) | 1.85e-2 m/s | 4.91e-3 | 1.03e-3 | 1.91, 2.25 |
+| sector closed by the rotational pair | 2.31e-2 m/s | 5.32e-3 | 1.28e-3 | 2.12, 2.05 |
+
+Both fall at the second order. Under a sliding mesh the time step counts although the flow is
+steady, because the cells that turn carry the velocity's components through directions that change:
+with implicit Euler the error on the middle rings goes from 7.4e-3 to 4.2e-3 m/s as the step goes
+from 0.1 to 0.0125 s.
 
 ## Tolerances
 Conservation checks use round-off bounds. The velocity bounds are the discretisation error of
 the steady flow on the same mesh at rest with margin; they show the sliding and the turning
-add no error of their own.
+add no error of their own. The observed order of the L2 error has to be above 1.8 (on both pairs of
+meshes under the sliding interface, on the finest pair in the sector).
 
 ## Known limitations
-* Status not validated: the case is new; no grid study and no time-step study yet.
 * Sliding meshes glue the whole interface again every step and slide along surfaces of
   revolution about the axis only; a laminar run keeps the wall distance of its start. One
   sliding zone per region, not beside frozen rotors or periodic pairs.
 * The case runs start from the exact solution and run 12 steps: they check that the sliding
-  mesh keeps the flow, not how fast it gets there; no time-step study yet.
+  mesh keeps the flow, not how fast it gets there.
 * Across a rotational pair the Barth–Jespersen limiter and the wall shear in the cells next to
   the pair use plain (unturned) gradients.
 
 ## How to run
 `cargo xtask validate fv-sliding-couette` (quick tier). Directly: `cargo test -p fluidcraft-fv
---test sliding`, `cargo test -p fluidcraft-fv --test periodic circular_couette` and
+--test sliding`, `cargo test -p fluidcraft-fv --test periodic circular_couette` (both studies are
+among them) and
 `cargo test -p fluidcraft-fv --profile fast --test sliding_case` (all five case tests, a few
 seconds).
 

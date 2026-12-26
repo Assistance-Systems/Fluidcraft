@@ -1,6 +1,8 @@
-# Measured 2026-11-28: n20 St −1.25 %, C_D_max +4.29 %, C_L_max +2.36 %;
-# n20 at u = 0.0375: St −0.82 %, C_D_max +3.72 %, C_L_max +0.46 %;
-# n40 St −0.66 %, C_D_max +1.51 %, C_L_max +2.22 %.
+# Measured 2026-12-26: n20 St −1.67 %, C_D_max +2.91 %, C_L_max +0.54 %;
+# n20 at u = 0.0375: St −1.24 %, C_D_max +2.27 %, C_L_max −1.78 %;
+# n40 St −0.76 %, C_D_max +1.10 %, C_L_max +1.79 %.
+# Until 0.13.0 the inlet let in an uneven flow by its speed alone, not by its shear, and these were
+# (2026-11-28) −1.25, +4.29, +2.36; −0.82, +3.72, +0.46; −0.66, +1.51, +2.22 %.
 
 [[check]]
 grid = "n20"
@@ -9,11 +11,11 @@ max_abs_error_pct = 2.0
 [[check]]
 grid = "n20"
 metric = "C_D_max"
-max_abs_error_pct = 5.5
+max_abs_error_pct = 4.0
 [[check]]
 grid = "n20"
 metric = "C_L_max"
-max_abs_error_pct = 3.5
+max_abs_error_pct = 1.0
 
 [[check]]
 grid = "n20-u0375"
@@ -22,11 +24,11 @@ max_abs_error_pct = 1.5
 [[check]]
 grid = "n20-u0375"
 metric = "C_D_max"
-max_abs_error_pct = 5.0
+max_abs_error_pct = 3.0
 [[check]]
 grid = "n20-u0375"
 metric = "C_L_max"
-max_abs_error_pct = 1.5
+max_abs_error_pct = 2.5
 
 [[check]]
 grid = "n40"
@@ -35,11 +37,11 @@ max_abs_error_pct = 1.0
 [[check]]
 grid = "n40"
 metric = "C_D_max"
-max_abs_error_pct = 2.0
+max_abs_error_pct = 1.5
 [[check]]
 grid = "n40"
 metric = "C_L_max"
-max_abs_error_pct = 3.0
+max_abs_error_pct = 2.5
 
 # The recorded window must hold enough periods and the shedding must be periodic.
 [[check]]

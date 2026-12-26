@@ -130,6 +130,19 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Three more examples on the start page.** Water through a pipe bend, with the profile of a long pipe at its
   inlet, a house behind trees in the wind, and a chip with a heat sink on a circuit board. Each has its pictures
   set up and runs on the CPU in a few minutes.
+- **Four validation cases for what most people try first**, set up as the tutorials do it, on the mesh the
+  program picks by itself: a car (the Ahmed body), simple shapes, a building in real wind (the 6 m cube at
+  Silsoe) and a wing section. In 0.13.0 the drag of the car is within 2 % of the wind tunnel, and that of
+  shapes with sharp edges within 7 % when they have room around them. Other numbers miss: the suction on the
+  building's roof is 42 % too weak, and the section stalls five degrees too early.
+  [VALIDATION.md](VALIDATION.md) has them all, and [known limits](docs/known-limits.md) what to look out for.
+- **Twenty-one validation cases that only ran now have an answer**, against an exact solution or published
+  numbers: liquid films (three), ice on a cold wall, radiation through a slab and in a cavity, gases that
+  diffuse into one another, the periodic channel, the sliding mesh, the mesh interface, the mixing plane, a
+  stirred reactor, the temperature of a flame, the properties of air, the age of the air in a room, sand
+  that settles, wind over land, where the sun stands, what a flat roof takes from it, the friction in a pipe, and a
+  propeller disk in open flow.
+- **Parts that turn, against measurements.** Five validation cases with grids and tests of their own: a disk in a closed casing (Daily and Nece), a stirred tank with a Rushton turbine, the ship propeller DTMB P4119, the axial fan FAN-01 and NTNU's model wind turbine T1, all with a rotating zone (frozen rotor) or turning walls and k-ω SST. At the design points the propeller's thrust is 3 % under the measurement and its torque 0.4 % over, the wind turbine's power is on it and its thrust 3 % under, and the fan's pressure rise is −19 to +23 % and its power +1 to +8 % off over its curve (+7 % and +1 % at the design flow, and +9 % and +1 % on a grid three times as fine). The disk's torque is −1.3 to +7.2 % off at Re 1e6 to 1e7, and the stirred tank's power number +3 % to −15 % as its blades get thinner. The curvature correction, which the advisor suggests for what turns, is tried on all five as well: with it the fan's pressure rise at the design flow is 2 instead of 7 % over the measurement on 120 000 cells, and 1 instead of 9 % on 355 000, and the thin blades of the tank 13 instead of 15 % under, and the disk, the propeller and the turbine stay as they are. See [VALIDATION.md](VALIDATION.md#rotating-parts) and, for how many cells such a grid takes, [rotating frames](docs/models/rotating-frames.md#how-fine-a-rotors-grid-must-be).
 
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the

@@ -281,11 +281,13 @@ Tests (`fv/tests/mixture.rs`, `fv/tests/mixture_unchanged.rs` and the unit tests
 * runs without the model are unchanged bit for bit (fingerprints of the constant-density and
   the variable-density paths, the latter taken with the code before the model went in).
 
-Validation cases (folders under `validation/`, status not-validated until their full runs are
-done):
+Validation cases (folders under `validation/`; those without a word on it are not validated until
+their full runs are done):
 
-* `fv-mixture-batch-settling`: Kynch's batch settling with Richardson & Zaki's hindered settling
-  velocity (exact for the constant-concentration zone);
+* `fv-mixture-batch-settling` (verified): a column of 10 % and of 30 % sand against Kynch's theory with
+  Richardson & Zaki's hindered settling velocity, the falling top and the rising bed. On 25 to 400 cells
+  the top comes to it at first order. On 100 cells 3.5 % and 2.9 % of the sand is not where the theory
+  puts it, nearly all of it at the top of the bed;
 * `fv-mixture-bubble-plume`: Milgram's (1983) round bubble plumes (plume heights from 3.7 to
   50 m), J. Fluid Mech. 133, 345–376;
 * `fv-mixture-bubble-column`: Deen, Solberg & Hjertager's (2001) square bubble column, Chem. Eng.

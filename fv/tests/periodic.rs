@@ -109,6 +109,35 @@ fn periodic_channel_reproduces_the_poiseuille_profile() {
     assert!(hi - lo < 1e-9, "pressure varies by {}", hi - lo);
 }
 
+/// The numbers as 1.23e-4, 5.67e-5.
+fn sci(v: &[f64]) -> String {
+    v.iter().map(|x| format!("{x:.2e}")).collect::<Vec<_>>().join(", ")
+}
+
+/// The observed orders of convergence between meshes, each twice as fine as the one before.
+fn orders(errors: &[f64]) -> Vec<f64> {
+    errors.windows(2).map(|e| (e[0] / e[1]).log2()).collect()
+}
+
+#[test]
+fn the_periodic_channel_converges_at_second_order() {
+    // the pressure gradient that drives bulk velocity 1, and the profile, on 8 to 64 cells across
+    let mut gradient = vec![];
+    let mut profile = vec![];
+    for ny in [8, 16, 32, 64] {
+        let (s, beta) = poiseuille(channel(2, ny, 0.0, 1));
+        let cc = s.m.mesh.cell_centres();
+        let e2: f64 = (0..s.m.n_cells()).map(|c| (s.u[0].cells[c] - 6.0 * cc[c][1] * (1.0 - cc[c][1])).powi(2)).sum();
+        gradient.push((beta / 0.12 - 1.0).abs());
+        profile.push((e2 / s.m.n_cells() as f64).sqrt());
+    }
+    for (what, e) in [("pressure gradient", gradient), ("profile", profile)] {
+        let p = orders(&e);
+        println!("{what}: errors {}, orders {p:.3?}", sci(&e));
+        assert!(p.iter().all(|p| (p - 2.0).abs() < 0.1), "{what}: {e:?}, orders {p:?}");
+    }
+}
+
 #[test]
 fn a_periodic_pair_is_an_ordinary_face_in_disguise() {
     // a skewed channel: one length closed by a pair, and two lengths closed by a pair with an
@@ -253,6 +282,31 @@ fn circular_couette_flow_across_a_rotational_pair() {
     assert!(err < 0.01, "largest error in u_θ: {err}");
 }
 
+#[test]
+fn circular_couette_flow_converges_across_a_rotational_pair() {
+    // the same sector with the cells halved both ways, again and again
+    let (r1, r2) = (1.0f64, 2.0f64);
+    let (a, b) = (-r1 * r1 / (r2 * r2 - r1 * r1), r1 * r1 * r2 * r2 / (r2 * r2 - r1 * r1));
+    let mut e = vec![];
+    for k in [1, 2, 4] {
+        let spec = pair("theta0", "theta1", PeriodicKind::Rotation { axis: [0.0, 0.0, 1.0], origin: [0.0; 3], angle: None });
+        let s = couette(couple(&sector(6 * k, 2 * k, 30.0), &[spec]).unwrap().mesh);
+        let (cc, vol) = (s.m.mesh.cell_centres(), s.m.mesh.cell_volumes());
+        let e2: f64 = (0..s.m.n_cells())
+            .map(|c| {
+                let (x, y) = (cc[c][0], cc[c][1]);
+                let r = x.hypot(y);
+                let exact = a * r + b / r;
+                vol[c] * ((s.u[0].cells[c] + exact * y / r).powi(2) + (s.u[1].cells[c] - exact * x / r).powi(2))
+            })
+            .sum();
+        e.push((e2 / s.m.mesh.volume()).sqrt());
+    }
+    let p = orders(&e);
+    println!("velocity: L2 errors {}, orders {p:.3?}", sci(&e));
+    assert!(p[1] > 1.8, "{e:?}, orders {p:?}");
+}
+
 /// The Couette flow of [`couette`] with a rotating zone (a frozen rotor) of 1 rad/s over the whole
 /// annulus. The frame's force and flux are another way to write the same equations.
 fn couette_in_a_frame(mesh: PolyMesh) -> Simple {
@@ -357,54 +411,67 @@ fn a_linear_field_crosses_a_non_conformal_interface_exactly() {
     assert!(div.iter().all(|d| d.abs() < 1e-9), "{:?}", div.iter().fold(0.0f64, |a, b| a.max(b.abs())));
 }
 
-#[test]
-fn a_manufactured_solution_converges_at_second_order_across_an_interface() {
-    // −∇·(Γ ∇φ) + ∇·(u φ) = S with φ = sin(2x + 0.5) cos(1.5y + 0.3) exp(0.7z) and S made to fit,
-    // φ fixed on the outside: diffusion alone, and convection-diffusion with linear upwind
+/// The L2 error, on level `r` of the glued blocks, of −∇·(Γ ∇φ) + ∇·(u φ) = S with
+/// φ = sin(2x + 0.5) cos(1.5y + 0.3) exp(0.7z), S made to fit and φ fixed on the outside.
+fn error_across_the_interface(gamma: f64, u: Option<[f64; 3]>, r: usize) -> f64 {
     use fluidcraft_fv::ops::Convection;
     let exact = |x: [f64; 3]| (2.0 * x[0] + 0.5).sin() * (1.5 * x[1] + 0.3).cos() * (0.7 * x[2]).exp();
-    let slope = |x: [f64; 3]| {
+    let source = |x: [f64; 3]| {
         let (a, b, c) = (2.0 * x[0] + 0.5, 1.5 * x[1] + 0.3, (0.7 * x[2]).exp());
-        [2.0 * a.cos() * b.cos() * c, -1.5 * a.sin() * b.sin() * c, 0.7 * a.sin() * b.cos() * c]
+        let g = [2.0 * a.cos() * b.cos() * c, -1.5 * a.sin() * b.sin() * c, 0.7 * a.sin() * b.cos() * c];
+        gamma * (4.0 + 2.25 - 0.49) * exact(x) + u.map_or(0.0, |u: [f64; 3]| u[0] * g[0] + u[1] * g[1] + u[2] * g[2])
     };
-    for (gamma, u) in [(1.0, None), (0.05, Some([1.0, 0.6, 0.3]))] {
-        let source = move |x: [f64; 3]| {
-            let g = slope(x);
-            gamma * (4.0 + 2.25 - 0.49) * exact(x) + u.map_or(0.0, |u: [f64; 3]| u[0] * g[0] + u[1] * g[1] + u[2] * g[2])
-        };
-        let error = |r: usize| {
-            let g = glue(&glued_blocks(r), &[glue_spec()]).unwrap();
-            assert!(g.interfaces[0].min_cover > 1.0 - 1e-9);
-            let m = FvMesh::new(g.mesh);
-            let mut phi = ScalarField::uniform(&m, "phi", 0.0, Bc::Fixed);
-            phi.fix_all(&m, exact);
-            let gam = ops::uniform_gamma(&m, gamma);
-            let flux = u.map(|u| ops::flux_of(&m, |_| u));
-            let ctl = solve::Controls { tolerance: 1e-13, rel_tol: 0.0, max_iter: 5000 };
-            // outer iterations bring the explicit corrections (non-orthogonality, upwinding) up to date
-            for _ in 0..60 {
-                let gphi = grad::least_squares(&m, &phi);
-                let mut a = ops::laplacian(&m, &gam, &phi, Some(&gphi));
-                if let Some(flux) = &flux {
-                    a.add(&ops::convection(&m, flux, &phi, Convection::LinearUpwind, Some(&gphi)));
-                }
-                ops::add_source(&m, &mut a, source);
-                let old = phi.cells.clone();
-                assert!(solve::solve(&a, &m, &mut phi.cells, &ctl).converged);
-                if old.iter().zip(&phi.cells).all(|(a, b)| (a - b).abs() < 1e-11) {
-                    break;
-                }
-            }
-            let (cc, vol) = (m.mesh.cell_centres(), m.mesh.cell_volumes());
-            let e2: f64 = (0..m.n_cells()).map(|c| vol[c] * (phi.cells[c] - exact(cc[c])).powi(2)).sum();
-            (e2 / m.mesh.volume()).sqrt()
-        };
-        let e = [error(1), error(2), error(4)];
-        let order = (e[1] / e[2]).log2();
-        println!("Γ = {gamma}, u = {u:?}: L2 errors {:.3e}, {:.3e}, {:.3e}: order {:.2} then {order:.2}", e[0], e[1], e[2], (e[0] / e[1]).log2());
+    let g = glue(&glued_blocks(r), &[glue_spec()]).unwrap();
+    assert!(g.interfaces[0].min_cover > 1.0 - 1e-9);
+    let m = FvMesh::new(g.mesh);
+    let mut phi = ScalarField::uniform(&m, "phi", 0.0, Bc::Fixed);
+    phi.fix_all(&m, exact);
+    let gam = ops::uniform_gamma(&m, gamma);
+    let flux = u.map(|u| ops::flux_of(&m, |_| u));
+    let ctl = solve::Controls { tolerance: 1e-13, rel_tol: 0.0, max_iter: 5000 };
+    // outer iterations bring the explicit corrections (non-orthogonality, upwinding) up to date
+    for _ in 0..60 {
+        let gphi = grad::least_squares(&m, &phi);
+        let mut a = ops::laplacian(&m, &gam, &phi, Some(&gphi));
+        if let Some(flux) = &flux {
+            a.add(&ops::convection(&m, flux, &phi, Convection::LinearUpwind, Some(&gphi)));
+        }
+        ops::add_source(&m, &mut a, source);
+        let old = phi.cells.clone();
+        assert!(solve::solve(&a, &m, &mut phi.cells, &ctl).converged);
+        if old.iter().zip(&phi.cells).all(|(a, b)| (a - b).abs() < 1e-11) {
+            break;
+        }
+    }
+    let (cc, vol) = (m.mesh.cell_centres(), m.mesh.cell_volumes());
+    let e2: f64 = (0..m.n_cells()).map(|c| vol[c] * (phi.cells[c] - exact(cc[c])).powi(2)).sum();
+    (e2 / m.mesh.volume()).sqrt()
+}
+
+/// Diffusion alone, and convection-diffusion with linear upwind.
+const ACROSS: [(f64, Option<[f64; 3]>); 2] = [(1.0, None), (0.05, Some([1.0, 0.6, 0.3]))];
+
+#[test]
+fn a_manufactured_solution_converges_at_second_order_across_an_interface() {
+    for (gamma, u) in ACROSS {
+        let e = [1, 2, 4].map(|r| error_across_the_interface(gamma, u, r));
+        let p = orders(&e);
+        println!("Γ = {gamma}, u = {u:?}: L2 errors {}, orders {p:.2?}", sci(&e));
         // (the pieces are skewed, their centres off the line between the cells' centres, which
         // costs a little on coarse meshes: 1.70 then 1.83 for diffusion, 1.91 then 2.05 with
         // convection, on the way to 2)
-        assert!(order > 1.75, "order {order:.2} ({e:?})");
+        assert!(p[1] > 1.75, "orders {p:.2?} ({e:?})");
+    }
+}
+
+#[test]
+#[ignore = "about a minute with --release: run with --release -- --ignored"]
+fn a_manufactured_solution_reaches_second_order_across_a_fine_interface() {
+    // two levels more than the quick run: 35 000 and 280 000 cells
+    for (gamma, u) in ACROSS {
+        let e = [4, 8, 16].map(|r| error_across_the_interface(gamma, u, r));
+        let p = orders(&e);
+        println!("Γ = {gamma}, u = {u:?}: L2 errors {}, orders {p:.2?}", sci(&e));
+        assert!(p[1] > 1.9, "orders {p:.2?} ({e:?})");
     }
 }

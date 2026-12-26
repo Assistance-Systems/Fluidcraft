@@ -7,5 +7,8 @@
 #     L2 error between r = 2 and r = 4 above 1.75, for diffusion (Gamma = 1) and for
 #     convection-diffusion (Gamma = 0.05, u = (1, 0.6, 0.3), linear upwind). Observed on
 #     2026-12-04: diffusion 1.70 then 1.83, convection-diffusion 1.91 then 2.05;
+#   a_manufactured_solution_reaches_second_order_across_a_fine_interface (standard): the same on
+#     r = 4, 8 and 16, observed order above 1.9 on both pairs. Observed on 2026-12-26: diffusion
+#     1.93 then 1.98, convection-diffusion 2.03 then 1.91;
 #   uniform_flow_crosses_a_case_interface_unchanged: the velocity within 1e-12 of uniform in every
 #     cell, 0.5 m^3/s in and out to 1e-12.

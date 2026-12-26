@@ -34,23 +34,37 @@ No data file: the reference is the formula, evaluated in the test.
 * Started from the exact solution at t₀ = 0.5 s (in mass fractions), run to t = 2.5 s with
   BDF2, Δt = 0.02 s, 20 outer iterations per step.
 * Measured: the largest error in mole fraction and in velocity over the cells at t = 2.5 s.
+* The study of the order: 50, 100, 200 and 400 cells with 25, 50, 100 and 200 steps to the same
+  time, the L2 errors over the cells.
 
 ## Results
 The quick run (the test `helium_air_interdiffusion_follows_the_erf_solution`) asserts a mole
 fraction error below 3e-3 and a velocity error below 5 % of the largest velocity
-(about 1e-2 m/s). A grid and time-step refinement study with observed orders is still to do,
-which is why the status is not-validated rather than verified.
+(about 1e-2 m/s). It gives 9.4e-5 and 1.7e-5 m/s.
+
+Cells and time step halved together (`helium_air_interdiffusion_converges_at_second_order`):
+
+| Cells | Δt | L2 error, mole fraction | order | L2 error, velocity | order |
+|---|---|---|---|---|---|
+| 50 | 0.08 s | 5.10e-4 | | 5.72e-5 m/s | |
+| 100 | 0.04 s | 1.33e-4 | 1.94 | 1.51e-5 m/s | 1.92 |
+| 200 | 0.02 s | 3.31e-5 | 2.00 | 3.82e-6 m/s | 1.98 |
+| 400 | 0.01 s | 8.28e-6 | 2.00 | 9.57e-7 m/s | 2.00 |
+
+Both go to the exact solution at the second order of the scheme, also the velocity, which only the
+change of density drives.
 
 ## Tolerances
 None in tolerances.toml: the test asserts its own bounds (above). They are set from the
-discretisation error of 200 cells and Δt = 0.02 s, a few times what the run gives.
+discretisation error of 200 cells and Δt = 0.02 s, a few times what the run gives. The observed
+order of both errors has to be above 1.8 on the finest pair.
 
 ## Known limitations
 One gas against one carrier: the test does not check multicomponent diffusion (FluidCraft uses
 Fick's law of each gas against the carrier, exact for two gases only).
 
 ## How to run
-`cargo xtask validate fv-species-binary-diffusion` (quick tier: the test above, a few seconds),
+`cargo xtask validate fv-species-binary-diffusion` (quick tier: the tests above, some ten seconds),
 or `cargo test -p fluidcraft-fv --test species helium_air_interdiffusion`.
 
 ## Sources (clean-room)

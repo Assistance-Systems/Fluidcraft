@@ -7,7 +7,12 @@
 #     velocity error below 0.02 m/s (the mesh's own error is 0.015 m/s for the steady flow on the
 #     same mesh at rest);
 #   sector: the 30 degree sector and the full ring agree to 1e-7, the angle found from the mesh
-#     is 30 degrees to 1e-9, u_theta within 0.01 m/s of A r + B / r, u_r below 0.01 m/s.
+#     is 30 degrees to 1e-9, u_theta within 0.01 m/s of A r + B / r, u_r below 0.01 m/s;
+#   sliding, finer and finer (`… the_error_under_a_sliding_mesh_falls`): 2 + 2, 4 + 4 and 8 + 8 cells
+#     across the gap in steps of 0.1, 0.05 and 0.025 s (BDF2), the order of the L2 error of the
+#     velocity above 1.8 on both pairs (measured 1.91 and 2.25);
+#   sector, finer and finer (`… circular_couette_flow_converges`): 2, 4 and 8 cells across the gap,
+#     the order above 1.8 on the finest pair (measured 2.12 and 2.05).
 # and `cargo test -p fluidcraft-fv --test sliding_case` (the sliding mesh set up from a case,
 # quick); its tests assert:
 #   case-4x96-4x80, every one of 12 steps (dt = 0.05 s): every cell's net flux below 1e-7 of its

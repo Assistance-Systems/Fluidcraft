@@ -110,9 +110,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 232 cases. Of these, 56 are
-verified against exact or manufactured solutions, 19 are validated against published data,
-26 are partial matches and 131 await validation or miss their targets.
+**What has been checked.** The [catalogue](validation/README.md) lists 242 cases. Of these, 77 are
+verified against exact or manufactured solutions, 22 are validated against published data,
+36 are partial matches and 107 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -165,8 +165,8 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 
 | Case | Solver | Result | Status |
 |---|---|---|---|
-| Cylinder, Re = 20 (DFG 2D-1) | LBM | C_D +0.02 %, C_L −0.41 % at 40 cells per diameter (Δp −1.5 %) | Validated |
-| Cylinder, Re = 100 (DFG 2D-2) | LBM | Strouhal number inside the benchmark band; peak C_D +1.5 %, peak C_L +2.2 % | Validated |
+| Cylinder, Re = 20 (DFG 2D-1) | LBM | C_D −0.01 %, C_L +0.33 % at 40 cells per diameter (Δp −1.5 %) | Validated |
+| Cylinder, Re = 100 (DFG 2D-2) | LBM | Strouhal number inside the benchmark band; peak C_D +1.1 %, peak C_L +1.8 % | Validated |
 | Sphere, Re = 100 | LBM | C_D +2.9 % at 20 cells per diameter, against a correlation good to a few percent | Validated |
 | Cylinder, Re = 20 (DFG 2D-1) | FV | C_D −0.01 % and Δp +0.14 % on the coarse mesh the suite reruns; C_L within 3 % on the finer meshes of the example | Validated |
 | Cylinder, Re = 100 (DFG 2D-2) | FV | Peak C_D +0.03 %, Strouhal number −2.3 %, peak C_L −3.5 % on the coarse mesh the suite reruns; on the example's finer mesh peak C_D and Strouhal inside the band, peak C_L 1.2 % below it | Validated |
@@ -174,9 +174,16 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Turbulent flat plate (NASA TMR), four turbulence models | FV RANS | C_f within 3.4 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer (k-ω SST within 1.5 %); up to 8 % off in the buffer layer (y⁺ 3–10) | k-ω SST validated, three models partial |
 | Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 1.6–2.2 % past the experiment (NASA's CFL3D with the same model: 4.5 %), 0.15–0.18 H short of CFL3D's; C_f within 4 % of CFL3D | Partial |
 | Transition, ERCOFTAC T3A | FV RANS, γ model | Transition ends at Re_x 2.6e5 (measured 2.7e5) but starts 13 % late; the low-turbulence T3A− misses | Partial |
+| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | In 0.13.0: drag −1.4 % and +1.9 % on the mesh the program picks by itself. Lift 15 % low at 25°, 3 % with half the base size, and right at 35°; on the finest mesh the flow stays on the 35° slant, which it should not | Partial |
+| Simple shapes in the wind (Hoerner): disc, half balls, cubes | FV RANS, SST, automated mesh | Drag +2 to +7 % with 5 lengths of room; −23 % for a half ball with its round side first | Partial |
+| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | Front +7 %; the suction on the roof 42 % too weak and on the back 34 % | Partial |
+| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | Lift within 4.3 % up to 10°, drag −9 to +25 %; the section stalls at 12°, five degrees too early | Partial |
 | Natural convection, Ra 10³–10⁶ (de Vahl Davis) | FV, energy | Mean Nusselt number within 0.4 % on the finest grids (the suite reruns Ra 10³–10⁵) | Validated |
 | Turbulent heat transfer: heated plate (Kays & Crawford), heated channel (Gnielinski, Dean) | FV RANS, energy | Stanton number +3 to +7 % (resolved) and +1 to +3 % (wall function) up to the correlation's range, Nusselt number within 6 % of Gnielinski, friction factor −1 to +8.5 % of Dean; the references are textbook correlations, good to about 5–10 % | Validated |
 | Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
+| Ship propeller P4119; model wind turbine NTNU T1 (blades in the grid) | FV RANS, SST, rotating zone, a grid of its own | At the design points: propeller thrust −3 %, torque +0.4 %; turbine power 0 %, thrust −3 %. Weaker away from them: the propeller's thrust −10 % at J = 0.89, the turbine's power −5 % on both sides and −26 % at its fast end | Partial |
+| Axial fan FAN-01; stirred tank with a Rushton turbine | FV RANS, SST, rotating zone, a grid of its own | Fan: shaft power +1 to +8 %, pressure rise 7 % too high at the design flow and up to 23 % off away from it. Tank: power number +3, −5 and −15 % for thick, middle and thin blades, and +3, −5 and −7 % on a finer grid | Partial |
+| Disk turning in a closed casing (Daily & Nece) | FV RANS, SST | Torque −1 to +7 % at Re 10⁶–10⁷, four gaps | Validated |
 | Supersonic flow: shock tube (Sod), oblique shock at Mach 2, bow shock on a cylinder at Mach 3 (Billig) | FV, density-based | Exact shock relations within 0.02 %; stagnation pressure within 0.6 % and temperature within 0.2 %; stand-off of the bow shock 7.5 % beyond Billig's correlation | Partial |
 | Dam break (Martin & Moyce) | FV, VOF | Water front within 4–5 % (time origin fitted, as in the paper) | Validated |
 | Wedge water entry, 30° (Zhao & Faltinsen) | FV, VOF | Peak pressure within 10 % on three grids | Validated |

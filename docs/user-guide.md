@@ -732,8 +732,8 @@ conditions always, the others (heat, particles, gases, films and the rest) once 
 in its properties. With the tree filter on, every model shows.
 
 Besides laminar flow, RANS turbulence, heat and free surfaces, the finite-volume solver has the
-models below. Each has its own page. None is validated yet: VALIDATION.md lists the reference
-cases set up for each and what they will compare.
+models below. Each has its own page. Few are validated yet: VALIDATION.md lists the reference cases
+of each, what they compare and how far they have come.
 
 * [Internal flow](models/internal-flow.md): the flow inside a pipe, a duct, a valve or a tank, from the
   part as it is drawn: lids on its openings, a mesh of its hollow, and the pressure drop.

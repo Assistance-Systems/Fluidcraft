@@ -3,9 +3,10 @@
 # Surface tension and contact angle
 
 Status: **implemented, not validated yet.** The model holds the Laplace pressure of a drop at
-rest within a few per cent, lets a drop on a wall spread or bead up towards its contact angle,
-and raises a meniscus in a slot on the smoke tests below; the validation cases in this page have
-not been run. Treat results as qualitative until they are.
+rest within 3 %, but finer cells do not bring it closer: it settles 2.4 % low. On the smoke tests
+below it lets a drop on a wall spread or bead up towards its contact angle, and raises a meniscus
+in a slot; the other validation cases in this page have not been run. Treat results as
+qualitative until they are.
 
 ## What it does
 
@@ -207,11 +208,12 @@ feels it.
 
 ## Validation
 
-Cases (all `not-validated`; the quick tier runs the smoke tests below):
+Cases (`not-validated` but the first; the quick tier runs the smoke tests below):
 
-* [`vof-laplace-droplet`](../../validation/vof-laplace-droplet/README.md) — a drop at rest,
-  Δp = σ/R in 2D (2σ/R in 3D), and the spurious currents (Brackbill et al. 1992; Francois et
-  al. 2006).
+* [`vof-laplace-droplet`](../../validation/vof-laplace-droplet/README.md) (`partial`) — a drop at
+  rest, Δp = σ/R in 2D (2σ/R in 3D), and the spurious currents (Brackbill et al. 1992; Francois
+  et al. 2006). On 5, 10, 20 and 40 cells across the radius the jump is 1.5 % high, then 1.4, 2.2
+  and 2.4 % low.
 * [`vof-rising-bubble-hysing`](../../validation/vof-rising-bubble-hysing/README.md) — the
   rising bubble benchmark of Hysing et al. (2009), test cases 1 and 2: centre of mass, rise
   velocity, circularity.

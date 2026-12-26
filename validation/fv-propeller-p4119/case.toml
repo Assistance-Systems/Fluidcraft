@@ -1,0 +1,50 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-propeller-p4119"
+title = "Ship propeller DTMB P4119 in open water: thrust and torque"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-MRF"
+tests = "Rotating zone (frozen rotor) with a rotational periodic pair round one blade of a ship propeller: thrust and torque coefficients against the advance ratio, k-ω SST"
+doc = "VALIDATION.md#rotating-parts-a-ship-propeller-in-open-water-dtmb-p4119"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "blade-15608"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "propeller_open_water"
+filter = "a_coarse_propeller_gives_about_the_measured_thrust_and_torque"
+
+[[harness.run]]
+grid = "blade-74324"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "propeller_open_water"
+filter = "the_open_water_curve_on_74_000_cells"
+ignored = true
+
+[[harness.run]]
+grid = "blade-74324-curvature-correction"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "propeller_open_water"
+filter = "the_curvature_correction_leaves_the_propeller_as_it_is"
+ignored = true
+
+[[harness.run]]
+grid = "blade-217152"
+tier = "full"
+package = "fluidcraft-fv"
+test = "propeller_open_water"
+filter = "the_open_water_curve_on_217_000_cells"
+ignored = true
+
+[setup]
+geometry = "three blades without skew or rake, D = 0.3048 m, hub 0.2 D: NACA 66 (DTMB modified) thickness on an a = 0.8 mean line; chord, pitch, thickness and camber at ten radii; the blade ends at 99 % of the radius, where its chord closes"
+flow = "water at 10 revolutions a second; advance ratio J = V / (n D) = 0.5, 0.833 (design), 0.889 and 1.1; 0.5 % turbulence"
+domain = "one blade's sector of 120° between a hub that runs through and a cylinder of 4 R; 4 R in front of the propeller, 7 R behind it"
+zone = "a rotating zone that holds the whole sector (frozen rotor); blade and hub turn with it"
+turbulence = "k-ω SST, first cells at y+ about 1"
+reports = "thrust and torque of the blades: K_T = T / (ρ n² D⁴), K_Q = Q / (ρ n² D⁵)"

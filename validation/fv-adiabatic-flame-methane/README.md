@@ -35,30 +35,39 @@ stoichiometric.
 * **The table value.** The unit test `adiabatic_flame_temperature_of_methane_air`
   (case/src/combustion/kinetics.rs) burns the mixture from 298.15 K with the stored NASA
   polynomials (the GRI-Mech 3.0 thermodynamic data). It checks 2327 K within 5 K.
+* **From the cold** (`a_slow_reactor_reaches_the_flame_temperature_of_the_tables`,
+  fv/tests/combustion.rs). The mixture at 298.15 K and 1 atm flows at 2 m/s through one adiabatic
+  cell 8 m long, lit by a zone at 2000 K for the first 20 iterations, until the temperature stands.
+  What leaves has burned out and is compared with reference.csv.
 * **Planned run.** A short tube of the mixture at 298.15 K and 1 atm, open at one end, lit by a
   small ignition zone at the other. The burnt gas away from the zone, once the flame has passed,
   is compared with reference.csv.
 
 ## Results
-None yet as a validation run. The unit test gives 2327 K, the table's value within its 5 K; the
-quick run reaches its own target within 0.3 %.
+| Run | FluidCraft | Reference | Difference |
+|---|---|---|---|
+| gas from 298.15 K through the reactor | 2324.8 K, 0.04 % of the methane left | 2327.2 K (the tables) | −0.10 % |
+| hot cell from 1500 K | within 0.3 % | its own thermodynamics | – |
+
+The methane left unburned makes up about a third of the 2.4 K; the rest is the difference between
+the stored polynomials and the tables. The unit test, without any flow, gives 2327 K, the table's
+value within its 5 K.
 
 ## Tolerances
-None yet (status not-validated). The planned tolerance is 0.5 %, about 10 K: the spread of the
-thermodynamic data sets and of the burnt gas behind a flame that first-order splitting gives.
+0.5 %, about 10 K, on the gas from 298.15 K: the spread of the thermodynamic data sets. The tests
+assert it, and the 0.3 % of the hot cell.
 
 ## Known limitations
 * One-step chemistry has no dissociation, so the run is compared with complete burning, not with
   equilibrium.
-* The quick run starts at 1500 K and is compared with the stored thermodynamics, not with the
-  table.
+* The reactor is one cell: it tests the energy balance of a flow that burns, not a flame that
+  moves through the gas. The planned tube does.
 * The ignition zone of the planned run holds its temperature without conserving enthalpy. The
   burnt gas must be judged away from it.
 
 ## How to run
-* `cargo xtask validate fv-adiabatic-flame-methane` runs the quick tier, the smoke test, in
-  seconds.
-* Or run `cargo test -p fluidcraft-fv --profile fast --test combustion hot_premixed_cell_burns_to_its_adiabatic_flame_temperature`
+* `cargo xtask validate fv-adiabatic-flame-methane` runs the quick tier in seconds.
+* Or run `cargo test -p fluidcraft-fv --profile fast --test combustion flame_temperature`
   and `cargo test -p fluidcraft-case --lib adiabatic_flame_temperature_of_methane_air`.
 
 ## Sources (clean-room)

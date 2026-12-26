@@ -28,7 +28,8 @@ validation suite so anyone can check that the results are right.
    plot, save and open cases, export VTK and CSV. Release packages for all three OSes.
 2. **Turbulence (in progress).** Done: cumulant collision on D3Q27, and static and dynamic local
    grid refinement. Open: a wall model, and turbulent validation on the square cylinder at
-   Re = 22 000, the Ahmed body and the NACA 0012 lift curve. Turbulent LBM is not validated yet.
+   Re = 22 000, the Ahmed body and the NACA 0012 lift curve (the finite-volume solver runs both).
+   Turbulent LBM is not validated yet.
 3. **Validation suite (done, growing).** Every benchmark as a documented, runnable case with
    reference data, set-up, grid study and tolerances (`validation/`, `cargo xtask validate`),
    reported in VALIDATION.md together with the cases that do not match yet. It runs locally,

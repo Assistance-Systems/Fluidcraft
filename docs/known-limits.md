@@ -35,6 +35,13 @@ have to find them by trial. Each one is checked against the code or the docs of 
   [inside of the part](models/internal-flow.md): a pipe, a duct, a valve or a tank. The inside is meshed
   with trimmed hexahedra only, without adaptive quality. An opening needs a flat face around it, or a
   flat free edge in a sheet, to get its lid.
+* The automatic mesh does not follow a thin blade. Where a blade is thinner than about one and a
+  half surface cells it gets holes that the flow goes through, and nothing says so: of the ship
+  propeller P4119, from one STL at *Standard* in 0.13.0, 40 % of the blades outside 80 % of the
+  radius is open, and the run ran away after 21 iterations. On grids that follow the blades the
+  same propeller is within 3 % of the measurement, so import such a mesh for a propeller, a fan or
+  a turbine, or let an actuator disk or line stand in for the blades. [How fine it must
+  be](models/rotating-frames.md#how-fine-a-rotors-grid-must-be) has numbers.
 * The automatic mesher stops above 20 million cells. The mesh's cell estimate says when the plan
   comes near the limit; a larger base size keeps it under.
 * The cells and the time shown before a finite-volume run are estimates until the mesh is made. The
@@ -44,6 +51,18 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * A part, or a piece of one, that is thinner than the cells around it is not in the mesh. The mesh
   and the lattice say so: a part that is gone altogether is refused, and a piece that is (a mast, an
   aerial, a sheet) is a warning with the place, its thickness and the cell size that puts it in.
+* A flat side of a part can get cells twice as large as the size you asked for. The mesher splits
+  the cells that the surface goes through, and then takes away the cells whose centre is inside the
+  part. Where a flat side runs along the grid, the cells taken away can be just the small ones, and
+  their larger neighbour is left at the wall. In the [validation cases](../VALIDATION.md) it hit the
+  back of a cone, the flat side of a half ball and the roof of a cube on edge, and the sides and the
+  floor of a car on a finer mesh. Look at the faces on the part before you compare two meshes. If
+  one side has larger faces than the rest, change the *Base size* a little.
+* A part with a sharp edge that points into the wind at a slant, such as a cone or the corner of a roof, can
+  lose its flow within some tens of iterations ("the flow diverged"). The wall layers have no room
+  round the edge and are squeezed to a small part of their height, and the solver cannot carry the
+  steep change across them. A lower *Momentum under-relaxation* does not help. Taking the *Prism layers*
+  away does: a cone that was lost after 39 iterations then ran for 900, with 22 % too much drag.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
@@ -94,6 +113,23 @@ have to find them by trial. Each one is checked against the code or the docs of 
   meshes, waves and surface tension still require the CPU. Compressible GPU cases have
   separate restrictions. The pressure-based ideal gas solver has no shock capturing.
   Use the density-based solver for shocks and check validation for your flow regime.
+* What turns runs on the processor: the graphics card's solver has no rotating zones, no turning walls
+  and no rotational periodic sides, so *Auto* takes the CPU for such a case and says so.
+* Air that comes back in through a pressure outlet has the velocity of the cell beside it, swirl
+  included. So nothing at the open side of a room stops the air in it from turning, and a swirling
+  jet that draws air in there can spin the room up in a long run: behind the fan FAN-01 that moved
+  the fan's pressure rise by 16 Pa after 2700 iterations, with its power as it was. Look at the
+  pressure beside such a jet, and end the run when the forces have come to rest.
+* A sector between [rotational periodic sides](models/periodic-and-interfaces.md#limitations) gives what
+  the whole machine gives, but for a few models: the six stresses of the Reynolds stress model and the
+  directions of discrete ordinates are not turned from one side to the other, and particles, a liquid
+  film and radiation from surface to surface do not go across. Up to 0.13.0 more was not turned, the
+  force of a rotating zone among it, and one blade's sector of a wind turbine gave 5 % more power than
+  all three blades on the same cells when it had 19 288 of them, and 0.5 % more when it had 69 648
+  ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
+* The answer of a steady run at rest depends a little on the momentum relaxation in 0.13.0. The
+  fan FAN-01 takes 350 W on 45 000 cells with the solver's own 0.6 and 339 W with 0.75, and 336
+  and 332 W on 120 000. Keep the relaxation as it is when you compare runs.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to
@@ -128,3 +164,18 @@ have to find them by trial. Each one is checked against the code or the docs of 
 
 * Not every model is validated. [VALIDATION.md](../VALIDATION.md) lists the status of each case.
   Do not base safety or design-approval decisions on FluidCraft results.
+* Blunt bodies need more room than the wind tunnel template gives. It puts the sides of the tunnel 2 lengths
+  of the body away: the drag of a cube on the ground comes out 37 % high there and that of a disc 15 %. With
+  5 lengths they are 7 % and 2 % high. A car fills about 1 % of the tunnel, so this hardly touches it.
+  [The case](../validation/fv-simple-bodies/README.md) has the numbers.
+* On a car with a slanted tail of about 25° to 35°, small things decide whether the flow stays on the slant,
+  and the lift follows from that. Look at the lift and at the flow over the slant, not only at the drag, and
+  compare two meshes. [The Ahmed body](../validation/fv-ahmed-body/README.md) shows both slants.
+* A wing with a long span (6 chords was tried) can diverge on the sizes the automated mesh picks by itself.
+* The mesh the program makes for a wing section is a quick one. Up to an angle of 10° the lift of a NACA 0012 is
+  within 4.3 % of the measured one, but the drag is up to 25 % off, and the section stalls at 12° where it
+  should at 17°. With *Points around* set to 480 it does not stall at 12°, and each iteration takes about three times as long.
+  [The case](../validation/fv-naca0012-lift/README.md) has the curve.
+* The suction on a flat roof comes out far too weak in a steady run: by 42 % on the
+  [6 m cube at Silsoe](../validation/fv-silsoe-cube/README.md) with k-ω SST, and finer cells do not help. Do not
+  size a roof by it.

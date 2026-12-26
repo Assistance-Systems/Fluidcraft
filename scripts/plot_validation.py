@@ -20,10 +20,10 @@ BAND = "#ececec"
 res = Path("results")
 rows = [json.loads(l) for l in (res / "validation.jsonl").read_text().splitlines() if l.strip()]
 
-# keep the last run of each configuration
+# keep the last run of each configuration (τ has come as 0.574999988 and as 0.575)
 latest = {}
 for r in rows:
-    key = (r["case"], tuple(sorted(r["params"].items())))
+    key = (r["case"], tuple(sorted((k, round(v, 6) if isinstance(v, float) else v) for k, v in r["params"].items())))
     latest[key] = r
 rows = list(latest.values())
 
@@ -31,7 +31,7 @@ rows = list(latest.values())
 def series(case, metric, extra=None):
     pts = []
     for r in rows:
-        if r["case"] != case or metric not in r["metrics"] or r["params"].get("gpu"):
+        if r["case"] != case or metric not in r["metrics"] or r["params"].get("gpu") or r["params"].get("collision"):
             continue
         if extra and any(r["params"].get(k) != v for k, v in extra.items()):
             continue
@@ -70,8 +70,9 @@ def panel(ax, pts, title, ylabel, ref_label):
         ax.spines[s].set_visible(False)
     for s in ("left", "bottom"):
         ax.spines[s].set_color("#bbbbbb")
-    ymin, ymax = min(ys + [ref]), max(ys + [ref])
-    pad = (ymax - ymin) * 0.35 or abs(ref) * 0.01
+    ends = ys + [ref] + (band or [])
+    ymin, ymax = min(ends), max(ends)
+    pad = (ymax - ymin) * 0.2 or abs(ref) * 0.01
     ax.set_ylim(ymin - pad, ymax + pad)
 
 
