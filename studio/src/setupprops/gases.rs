@@ -197,7 +197,7 @@ impl Panel<'_> {
             carriers.push((sp.carrier.clone(), sp.carrier.clone(), None));
         }
         self.pick(ui, "species.carrier", "Carrier gas", carrier, &carriers);
-        if c.turbulence.is_rans() {
+        if c.turbulence.is_rans() || self.c.lattice_runs(&c.name) {
             self.num(ui, "species.turbulent_schmidt", "Turbulent Schmidt number", sp.turbulent_schmidt, "", Dim::NONE);
         }
         self.transport(ui, sp.transport);

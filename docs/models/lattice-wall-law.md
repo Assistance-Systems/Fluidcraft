@@ -127,7 +127,6 @@ These hold without friction, and are tested in that file:
   law: between walls that face each other a cell apart, in the wedge where a wheel stands on the road, in a corner of three
   walls, and in the cells at the foot of a wall that leans over the ground. The gap under a car or between two buildings needs
   four cells or more for the law to count on both sides of it.
-* **Heat.** The lattice solver has none.
 
 ## Sources
 

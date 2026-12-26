@@ -190,6 +190,7 @@ fn run_case(c: &Case, tier: Tier, gpu: bool, root: &Path, scratch: &Path, record
                 log.extend_from_slice(&out.stderr);
                 let _ = fs::write(dir.join("log.txt"), &log);
                 let text = String::from_utf8_lossy(&out.stdout);
+                numbers(&c.id, &text).iter().for_each(|l| println!("       {l}"));
                 // a filter that matches nothing passes vacuously: refuse that
                 let ran = text.lines().any(|l| l.starts_with("test result: ok. ") && !l.starts_with("test result: ok. 0 passed"));
                 let v = if out.status.success() && ran {
@@ -351,6 +352,17 @@ fn run_case(c: &Case, tier: Tier, gpu: bool, root: &Path, scratch: &Path, record
     Ok(CaseOutcome { id: c.id.clone(), verdict, seconds: t0.elapsed().as_secs_f64(), lines })
 }
 
+/// The numbers that the tests of the case `id` found, out of all that they print: the lines that a test names its case in front of,
+/// and the lines farther in that go on from such a line.
+fn numbers<'a>(id: &str, printed: &'a str) -> Vec<&'a str> {
+    let mut goes_on = false;
+    let mut its = |l: &&str| {
+        goes_on = l.starts_with(id) || (goes_on && l.starts_with("    "));
+        goes_on
+    };
+    printed.lines().filter(|l| its(l)).collect()
+}
+
 fn applies(chk: &Check, grid: &str, v: &Value) -> bool {
     if let Some(g) = &chk.grid {
         if g != grid {
@@ -450,4 +462,16 @@ fn outcome_json(o: &CaseOutcome) -> Value {
         "seconds": (o.seconds * 10.0).round() / 10.0,
         "checks": o.lines.iter().map(|l| json!({"verdict": l.verdict.label(), "detail": l.text})).collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_case_shows_the_numbers_that_its_tests_print() {
+        let printed = "running 1 test\n    Finished in no time\nlbm-car 25 degrees: C_D 0.27\n    of it the nose 0.08\n    of it the base 0.06\ntest a_car ... ok\n    more\nlbm-car 35 degrees: C_D 0.30\n";
+        let shown = numbers("lbm-car", printed);
+        assert_eq!(shown, ["lbm-car 25 degrees: C_D 0.27", "    of it the nose 0.08", "    of it the base 0.06", "lbm-car 35 degrees: C_D 0.30"]);
+    }
 }

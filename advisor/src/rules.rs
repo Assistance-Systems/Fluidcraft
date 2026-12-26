@@ -918,18 +918,18 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
-        id: "bp.heat.ignored_by_lbm",
-        category: Category::Physics,
-        title: "Heat and scalars on the lattice Boltzmann method",
-        why: "FluidCraft's lattice Boltzmann method computes the flow alone. It has no temperature, no buoyancy and no passive scalars, so a run gives the same flow as without them, and no temperature or scalar field. The finite-volume method carries them.",
-        source: "FluidCraft (set-up check)",
-    },
-    RuleInfo {
         id: "bp.radiation.needed",
         category: Category::Physics,
         title: "Radiation left out where it carries much of the heat",
         why: "Radiation between surfaces grows with the fourth power of the absolute temperature: its heat transfer coefficient ε σ (T₁ + T₂)(T₁² + T₂²) is about 6 W/(m²·K) between black surfaces at room temperature, as large as natural convection in air, and over 100 W/(m²·K) at 1000 K. In a gas with hot or cold walls, a run without it under-predicts the heat they give or take and puts the temperatures in the wrong place. The rule compares it with a convection coefficient from textbook correlations (natural convection by Churchill and Chu, forced flow over a flat plate).",
         source: "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer (the radiation heat transfer coefficient; free convection on a vertical plate, Churchill & Chu 1975; the flat plate in parallel flow); Modest (2013), Radiative Heat Transfer, 3rd ed., ch. 1 (the importance of thermal radiation)",
+    },
+    RuleInfo {
+        id: "bp.radiation.ignored_by_lbm",
+        category: Category::Physics,
+        title: "Radiation on the lattice Boltzmann method",
+        why: "The lattice carries heat with the air and through it, and takes what walls give or hold. It has no radiation between surfaces, or in a gas, so a hot surface warms the air beside it but not the walls across the room. The finite-volume method has it.",
+        source: "FluidCraft (set-up check)",
     },
     RuleInfo {
         id: "bp.radiation.negligible",
@@ -1485,11 +1485,11 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Britter & McQuaid (1988), Workbook on the dispersion of dense gases, HSE Contract Research Report 17/1988; McQuaid & Roebuck (1985), Large scale field trials on dense vapour dispersion, CEC Report EUR 10029",
     },
     RuleInfo {
-        id: "bp.species.ignored_by_lbm",
+        id: "bp.species.lattice_inertia",
         category: Category::Physics,
-        title: "Gases on the lattice Boltzmann method",
-        why: "FluidCraft's lattice Boltzmann method computes the flow of one fluid alone: no gases, no density model, no release zones. The finite-volume method carries them.",
-        source: "FluidCraft (set-up check)",
+        title: "A gas far lighter than the air, on the lattice Boltzmann method",
+        why: "The lattice's own fluid has one density. A gas in it gets the whole lift or weight that its own density gives, and with the density of an ideal gas it is as quick as it is light, too: the same push gives gas of half the density twice the speed. That goes down to a quarter of the surroundings' density, because the step in time cannot follow a lighter gas. Pure helium (0.14 of the density of air) and hydrogen (0.07) are lighter, and start a little too slowly close to where they come out. After a few openings' lengths they have so much air in them that this no longer counts. The finite-volume method with the density of an ideal gas has all of it.",
+        source: "Thring & Newby (1953), Symp. (Int.) Combust. 4 (a jet of another density as one of the surroundings')",
     },
     RuleInfo {
         id: "bp.fire.resolution",
@@ -1516,7 +1516,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.fire.radiation",
         category: Category::Physics,
         title: "Radiation of a large fire",
-        why: "Flames give off 20 to 40 % of their heat as thermal radiation, and hot smoke radiates with T⁴. From a few hundred kilowatts on that is a large heat flow: it heats walls, floor and objects far from the flames and takes heat out of the smoke layer. Without a radiation model that carries it through the gas (P-1 or discrete ordinates), the fire's radiant part leaves the run, and the hot layer keeps heat it would radiate away.",
+        why: "Flames give off 20 to 40 % of their heat as thermal radiation, and hot smoke radiates with T⁴. From a few hundred kilowatts on that is a large heat flow: it heats walls, floor and objects far from the flames and takes heat out of the smoke layer. Without a radiation model that carries it through the gas (P-1 or discrete ordinates), the fire's radiant part leaves the run, and the hot layer keeps heat it would radiate away. So it is on the lattice Boltzmann method, which has no radiation: the finite-volume method has it.",
         source: "Drysdale, An Introduction to Fire Dynamics (3rd ed., Wiley, 2011), ch. 2 (radiation) and ch. 9 (the hot layer's radiation leading to flashover); Tewarson, Generation of heat and chemical compounds in fires, SFPE Handbook of Fire Protection Engineering (radiative fractions of flames)",
     },
     RuleInfo {
@@ -1532,13 +1532,6 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "An opening held off the surroundings' pressure",
         why: "The flow through a door or window of a fire room is driven by the hot gas's own buoyancy: smoke leaves at the top, air comes in at the bottom, with the neutral plane between. An opening to still air outside is at the surroundings' (hydrostatic) pressure; held at another pressure, it blows or sucks through the opening and moves the neutral plane and the smoke layer. Openings belong far enough outside the room that their fixed pressure does not pull on the flow at the door.",
         source: "Steckler, Quintiere & Rinkinen (1982), Flow induced by fire in a compartment, NBSIR 82-2520 (doorway flows and the neutral plane); McGrattan et al., Fire Dynamics Simulator User's Guide, NIST SP 1019 (open boundaries at ambient pressure, the domain extended beyond doors and windows)",
-    },
-    RuleInfo {
-        id: "bp.fire.ignored_by_lbm",
-        category: Category::Physics,
-        title: "Fires on the lattice Boltzmann method",
-        why: "FluidCraft's lattice Boltzmann method computes the flow of one fluid alone, without heat: it ignores fires. The finite-volume method carries their heat, smoke and buoyancy.",
-        source: "FluidCraft (set-up check)",
     },
     RuleInfo {
         id: "bp.reactions.edm_needs_turbulence",
@@ -1579,7 +1572,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.reactions.ignored_by_lbm",
         category: Category::Physics,
         title: "Reactions on the lattice Boltzmann method",
-        why: "FluidCraft's lattice Boltzmann method computes the flow of one fluid alone, without heat or gases: it ignores reactions. The finite-volume method carries the gases, their reactions and the heat they release.",
+        why: "FluidCraft's lattice Boltzmann method carries gases and heat, but nothing reacts in it: it ignores reactions. The finite-volume method has them, and the heat they release.",
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
@@ -2955,29 +2948,6 @@ fn particles(f: &Facts, v: &mut Vec<Issue>) {
 fn heat(f: &Facts, v: &mut Vec<Issue>) {
     let Some(h) = &f.heat else { return };
     let enode = NodePath::new(&["physics", &h.physics, "energy"]);
-    if f.solver == SolverKind::Lbm {
-        // nothing below applies: the lattice Boltzmann method carries no temperature or scalar
-        let mut what = vec![];
-        match &h.energy {
-            Some(e) if e.buoyancy => what.push("heat with buoyancy".to_string()),
-            Some(_) => what.push("heat".to_string()),
-            None => {}
-        }
-        match h.scalars.as_slice() {
-            [] => {}
-            [one] => what.push(format!("the scalar \"{one}\"")),
-            many => what.push(format!("the scalars {}", many.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", "))),
-        }
-        if !what.is_empty() {
-            let them = if h.energy.is_some() as usize + h.scalars.len() > 1 { "them" } else { "it" };
-            v.push(
-                Issue::warning(enode, format!("the lattice Boltzmann method ignores {}: it computes the flow alone, so the run leaves {them} out", what.join(" and ")))
-                    .rule("bp.heat.ignored_by_lbm")
-                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
-            );
-        }
-        return;
-    }
     for s in &h.scalars_without_source {
         v.push(
             Issue::info(enode.clone(), format!("scalar \"{s}\" starts at zero and no boundary brings it in, so it stays zero: give the inlet or wall where it enters a value"))
@@ -3010,9 +2980,10 @@ fn heat(f: &Facts, v: &mut Vec<Issue>) {
                 v.push(i.rule("bp.heat.buoyancy_off").fix("Switch buoyancy on", "energy.set", json!({"physics": h.physics, "energy": on})));
             }
         }
-        // natural convection (no forced flow, or buoyancy dominates): laminar or turbulent?
+        // natural convection (no forced flow, or buoyancy dominates): laminar or turbulent? (the lattice has its own model of
+        // the eddies it cannot see, by itself)
         let ri = if h.speed > 0.0 { fluidcraft_case::thermal::richardson(g, beta, dt, h.length, h.speed) } else { f64::INFINITY };
-        if e.buoyancy && ri > 10.0 {
+        if e.buoyancy && ri > 10.0 && f.solver != SolverKind::Lbm {
             let ra = fluidcraft_case::thermal::rayleigh(g, beta, dt, h.length, h.nu, alpha);
             let turb = f.physics.as_ref().map(|p| p.turbulence);
             let pnode = NodePath::new(&["physics", &h.physics]);
@@ -3032,7 +3003,7 @@ fn heat(f: &Facts, v: &mut Vec<Issue>) {
         }
     }
     let wall_functions = f.physics.as_ref().is_some_and(|p| p.turbulence.is_rans() && p.wall_treatment == WallTreatment::WallFunctions);
-    if wall_functions {
+    if wall_functions && f.solver != SolverKind::Lbm {
         if let Some((r, b)) = h.heated_walls.first() {
             v.push(
                 Issue::info(
@@ -3052,10 +3023,20 @@ fn heat(f: &Facts, v: &mut Vec<Issue>) {
 fn radiation(f: &Facts, v: &mut Vec<Issue>) {
     use fluidcraft_case::radiation::{h_forced, h_natural, h_radiation, Radiation, RadiationModel, SurfaceRadiation};
     let (Some(r), Some(h)) = (&f.radiation, &f.heat) else { return };
-    if f.solver == SolverKind::Lbm || !r.available || !r.gas {
+    let enode = NodePath::new(&["physics", &r.physics, "energy"]);
+    if f.solver == SolverKind::Lbm {
+        if r.radiation.is_some() {
+            v.push(
+                Issue::warning(enode, "the lattice Boltzmann method ignores the radiation: it carries heat with the air and through it only")
+                    .rule("bp.radiation.ignored_by_lbm")
+                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+            );
+        }
         return;
     }
-    let enode = NodePath::new(&["physics", &r.physics, "energy"]);
+    if !r.available || !r.gas {
+        return;
+    }
     let set = |rad: Option<&Radiation>| json!({"physics": r.physics, "radiation": rad});
     // radiation against convection between the hottest and the coldest temperature
     let share = h.t_range.filter(|(lo, hi)| hi - lo > 1.0 && *lo > 0.0).and_then(|(lo, hi)| {
@@ -3356,16 +3337,7 @@ fn species(f: &Facts, v: &mut Vec<Issue>) {
     let Some(s) = &f.species else { return };
     let node = NodePath::new(&["physics", &s.physics, "species"]);
     let dnode = NodePath::new(&["physics", &s.physics, "density"]);
-    if f.solver == SolverKind::Lbm {
-        if s.mixture.is_some() || !s.density.is_constant() {
-            v.push(
-                Issue::warning(node, "the lattice Boltzmann method ignores the gases and the density model: it computes the flow of one fluid alone")
-                    .rule("bp.species.ignored_by_lbm")
-                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
-            );
-        }
-        return;
-    }
+    let lattice = f.solver == SolverKind::Lbm;
     let variable = json!({"physics": s.physics, "density": DensityModel::ideal_gas()});
     // the source that differs most from the surroundings
     let most = s.source_densities.iter().max_by(|a, b| (a.1 - 1.0).abs().total_cmp(&(b.1 - 1.0).abs()));
@@ -3399,8 +3371,15 @@ fn species(f: &Facts, v: &mut Vec<Issue>) {
             }
             _ => {}
         }
+        // (the lattice lets an ideal gas be as quick as it is light, down to a quarter of the surroundings' density)
+        if lattice && s.g.is_some() && matches!(s.density, DensityModel::IdealGas { .. }) && *r < 0.25 {
+            v.push(
+                Issue::info(dnode, format!("{what}. The lattice gives it all of its lift, but it is as slow to set in motion there as a gas of a quarter of that density: close to where it comes out it starts a little too slowly"))
+                    .rule("bp.species.lattice_inertia"),
+            );
+        }
     }
-    if let Some(m) = s.mixture.as_ref().filter(|m| s.turbulent && !m.components.is_empty() && !(0.2..=1.3).contains(&m.turbulent_schmidt)) {
+    if let Some(m) = s.mixture.as_ref().filter(|m| (s.turbulent || lattice) && !m.components.is_empty() && !(0.2..=1.3).contains(&m.turbulent_schmidt)) {
         let fixed = fluidcraft_case::species::Species { turbulent_schmidt: fluidcraft_case::species::SCHMIDT_T, ..m.clone() };
         v.push(
             Issue::warning(node.clone(), format!("the turbulent Schmidt number is {}, outside the 0.2 to 1.3 that dispersion studies use", short(m.turbulent_schmidt)))
@@ -3427,7 +3406,7 @@ fn species(f: &Facts, v: &mut Vec<Issue>) {
                 );
             }
         }
-        if r.duration.is_some() && !s.transient {
+        if r.duration.is_some() && !s.transient && !lattice {
             v.push(
                 Issue::warning(
                     node.child("releases").child(&r.name),

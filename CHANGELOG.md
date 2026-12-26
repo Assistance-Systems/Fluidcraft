@@ -126,6 +126,29 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   worn surface, hills with the roughness length of their land. In a pipe with sand on its wall the mean speed is 2 to
   4 % below Nikuradse's measurements. Where the walls hold the fluid the run says that they are as smooth, and the advisor
   offers the law. On the processor and the graphics card. See [Wall roughness](docs/models/wall-roughness.md#in-the-lattice-boltzmann-solver).
+- **Smoke, gas and heat in the lattice Boltzmann solver.** The exhaust of a ship over its helideck, a leak between
+  buildings, a stack in a wind with gusts, warm air under a ceiling: the lattice now follows them in time. Passive
+  scalars, heat, gas mixtures and release zones are set up in the same panels and with the same commands as for the
+  finite volumes, which were the only ones to have them. An inlet or an outlet on the part itself works too, so a
+  stack lets out its smoke and a vent draws the air in. What is warm or light rises, what is cold or heavy sinks, and the
+  leaves of trees cool the air. Nothing is lost on the way: in a closed room there is as much at the end as at the
+  start, and in a wind all of what is let out comes out again within 0.04 %. The heat between a warm wall and a cold one is
+  within 1.5 % of the known values, in a square room and in a cube at Rayleigh numbers of 10 000 and 100 000
+  (`lbm-heated-cavity`). In the wind over a field of grass the gas from a leak is 3.8 m up on the mean 100 m away, where
+  3.9 m was measured, with 9 to 39 % more gas than measured in the lower 10 m (`lbm-prairie-grass`). On the processor and the
+  graphics card, and with finer cells round the part. A probe follows any of it while the run goes on. See
+  [Smoke, gas and heat on the lattice](docs/models/lattice-gas.md).
+- **Fires in the lattice Boltzmann solver.** Where does the smoke go when a container burns behind the house, and how far can
+  one see at the door while the gusts throw it about? A fire that you set up as for the finite volumes, in a volume or over a
+  surface of the part, now burns on the lattice too, at the rate that its curve has over time. The run follows its heat, its
+  soot, its CO and CO₂ and what is left of the oxygen, and shows the temperature and the visibility. The share of the heat
+  that goes away as radiation leaves the run, and the advice says so for a large fire. With an ideal gas what is hot or light is
+  also as quick as it is light, down to a quarter of the density of the air: a plume swings and breaks up, and a jet of light
+  gas leaves its mouth with its real speed. Where a plume rises, the turbulence model counts only what the shear has over its
+  own mean in time (the shear-improved Smagorinsky model), and so does not take the smooth edge of the plume for eddies. A plume
+  in still air draws in too little air yet: over a gas burner of 57.5 kW it is 11 to 41 % too warm and rises between 2 % too
+  slowly and 23 % too fast, 1 to 2.6 m up (`lbm-fire-mccaffrey-plume`). See [Fires on the
+  lattice](docs/models/lattice-gas.md#fires).
 - **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on
   a wall was for the finite volumes only, and a lattice run with it was refused. Now the lattice slides a wall and turns
   one about its own axis, on the processor and on the graphics card, also where finer cells stand on it, and the forces
@@ -213,6 +236,12 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A part that stands on a mirror of a lattice tunnel**, such as a house on a ground without friction or half a car, has
   round it the flow that the whole of it would have. At the foot some of its wall was taken to be half a cell off, wherever it
   was. For half a cube, nine cells wide, the drag was 0.1 to 0.2 % off for that and the lift coefficient up to 0.04.
+- **A report shows its values in the unit it says.** A field that is kept in another unit than the SI one was shown as many times
+  too high as the SI unit is larger: a draught rate of 12 % as 1200 %, smoke of 2 g/m³ as 2000 g/m³, a gas in ppm a million times
+  too high. Reports from the finite volumes had it too.
+- **A box in the middle of a lattice tunnel is alike on both sides in the cells too.** With the sides of the tunnel at some
+  distances from it, its own sides lay right on a row of cells: the row was in the box on one side and not on the other, and
+  the flow round it leaned to one. A part in the middle has whole cells on each side now.
 - **A part placed in a frame is shown, measured and meshed where the frame puts it.** The 3D view, the scenes, the part's
   size, the cells, the memory and the time before **Run**, and a mesh generated before the run left the frame out: with the
   part 5 m away in its frame, all of these had it at the middle of the case. The run itself had it in its place, but for a

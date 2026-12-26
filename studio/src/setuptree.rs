@@ -224,7 +224,6 @@ impl Model {
                 "energy.free_surface",
                 "energy.temperature",
                 "scalar.buoyancy_gravity",
-                "bp.heat.ignored_by_lbm",
                 "bp.heat.boussinesq",
                 "bp.heat.buoyancy_off",
                 "bp.heat.scalar_source",
@@ -232,6 +231,7 @@ impl Model {
                 "radiation.s2s_participating",
                 "radiation.density_based",
                 "bp.radiation.needed",
+                "bp.radiation.ignored_by_lbm",
                 "bp.radiation.negligible",
                 "bp.radiation.p1_optically_thin",
                 "bp.radiation.ray_effect",
@@ -335,7 +335,7 @@ impl Model {
                 "bp.species.release_resolution",
                 "bp.species.puff_steady",
                 "bp.species.heavy_gas_ground",
-                "bp.species.ignored_by_lbm",
+                "bp.species.lattice_inertia",
             ],
             Model::Reactions => &[
                 "reactions.settings",
@@ -373,7 +373,6 @@ impl Model {
                 "bp.fire.radiation",
                 "bp.fire.transient",
                 "bp.fire.opening_pressure",
-                "bp.fire.ignored_by_lbm",
             ],
             Model::Ventilation => &[
                 "ventilation.settings",

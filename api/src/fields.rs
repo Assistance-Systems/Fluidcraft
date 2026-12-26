@@ -82,16 +82,20 @@ pub fn lbm_reference(case: &TunnelCase, nu: f64) -> Reference {
 /// submitted (downloads the field from the GPU). `nu`: see [`lbm_reference`].
 pub fn lbm_snapshot(case: &mut TunnelCase, nu: f64) -> FieldSet {
     let reference = lbm_reference(case, nu);
-    let zones = fluidcraft::lbm::tunnel_fields(case)
-        .into_iter()
-        .map(|l| Zone {
+    let carries = case.carries().clone();
+    let shown = carries.shown();
+    let zone = |l: fluidcraft::lbm::LevelFields| {
+        let flow = [Field::new("Velocity", "m/s", FieldKind::Vector, l.velocity), Field::new("Pressure", "Pa", FieldKind::Scalar, l.pressure)];
+        let carried = shown.iter().zip(l.carried).map(|((_, name, unit), v)| Field::new(name, *unit, FieldKind::Scalar, v));
+        Zone {
             name: l.name,
             mesh: ZoneMesh::Lattice { dims: l.dims, origin: l.origin, spacing: l.spacing },
             transform: Transform::default(),
             mask: Arc::new(l.mask),
-            fields: vec![Field::new("Velocity", "m/s", FieldKind::Vector, l.velocity), Field::new("Pressure", "Pa", FieldKind::Scalar, l.pressure)],
-        })
-        .collect();
+            fields: flow.into_iter().chain(carried).collect(),
+        }
+    };
+    let zones = fluidcraft::lbm::tunnel_fields(case).into_iter().map(zone).collect();
     FieldSet { zones, time: case.step as f64 * case.dt, steady: false, step: case.step as u64, reference, revision: next_revision(), particles: None }
 }
 

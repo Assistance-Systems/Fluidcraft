@@ -125,6 +125,9 @@ redraws the charts.
 | Square cylinder, Re = 22 000 (turbulent) | LES, vortex shedding | **Not validated yet.** The cumulant collision removes the grid-scale noise of TRT; on 10 cells per side C_D is −11 % and Strouhal +20 %, so the next step is a finer grid (see section 6) |
 | Law of the wall, lattice Boltzmann solver | Friction on cells far larger than the layer beside the wall: turbulent channel, slanted walls and pipe at a friction Reynolds number of 2000 | Mean speed within 4 % with flat walls and 1 % with slanted ones (Lee & Moser), and within 3 % in the pipe (McKeon et al.). Walls that hold the fluid are 21 to 28 % off |
 | Ahmed body, 25° slant, Re = 2.78·10⁶, lattice Boltzmann solver | A car-like body on 32 cells with the law of the wall | **Partial.** C_D 0.268 (measured 0.299), C_L 0.198 (measured 0.345) |
+| Heated room, lattice Boltzmann solver | Heat along with the lattice's stream, and the lift it gives: air between a warm and a cold wall | Within **0.8 %** in a square room (de Vahl Davis) and 1.5 % in a cube (Tric et al.), at the Rayleigh numbers 10⁴ and 10⁵ |
+| Gas in the wind over flat land, lattice Boltzmann solver | A leak near the ground 100 m up the wind of the masts, in gusts (Project Prairie Grass, run 57) | **Partial.** Mean height of the gas 3.8 m (measured 3.9). 10 to 39 % more than measured up to 10.5 m, and 34 to 40 % less at the plume's thin top. The grass took up some of the gas, and the run does not |
+| Plume over a gas burner in still air, lattice Boltzmann solver | A fire of 57.5 kW on a burner of 0.30 m: the middle of the plume, 1.0 to 2.6 m up (McCaffrey 1979) | **Partial.** The plume is 11 to 41 % too warm and rises between 2 % too slowly and 23 % too fast: it draws in too little air |
 | Cumulant collision (D3Q27) | Same solver, collision for low viscosity | Cylinder Re = 20: C_D +2.1 % (10 cells), +0.36 % (20 cells). GPU and CPU agree to 3e-7 |
 | Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D +0.02 %, Δp −0.09 %, C_L −2.7 % (248 cylinder faces) |
 | Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
@@ -394,6 +397,53 @@ too low: the vortices that pull at the slant are only a few cells wide.
 
 With a slant of 35° the run is wrong: C_D 0.300 where 0.279 is measured, and C_L 0.327 where 0.004 is. The air leaves the real
 body at the edge before the slant, and in the run it stays on it. On 32 cells the lattice does not tell which of the two happens.
+
+### 6d. Smoke, gas and heat
+
+The lattice's stream takes [smoke, gas and heat](docs/models/lattice-gas.md) along. In a closed room with a lid that stirs it, a
+cloud has lost less than 10⁻¹³ of itself after 1 500 steps, and heat goes through a layer of still air as it should to eight
+digits (`tests/carried.rs`). Three cases hold the solver against others and against measurements:
+[`lbm-heated-cavity`](validation/lbm-heated-cavity/README.md), [`lbm-prairie-grass`](validation/lbm-prairie-grass/README.md) and
+[`lbm-fire-mccaffrey-plume`](validation/lbm-fire-mccaffrey-plume/README.md).
+
+**Air between a warm wall and a cold one.** The warm air rises along the one wall and sinks along the other, and takes heat
+across. The Nusselt number is how many times more that is than still air would let through:
+
+| room | Rayleigh number | cells between the walls | collision | Nusselt number | right | error |
+|---|---|---|---|---|---|---|
+| square | 10⁴ | 32 | TRT | 2.241 | 2.243 (de Vahl Davis 1983) | −0.1 % |
+| | 10⁴ | 32 | cumulant | 2.226 | 2.243 | −0.8 % |
+| | 10⁵ | 48 | TRT | 4.528 | 4.519 | +0.2 % |
+| cube | 10⁴ | 32 | TRT | 2.046 | 2.054 (Tric et al. 2000) | −0.4 % |
+| | 10⁴ | 32 | cumulant | 2.030 | 2.054 | −1.2 % |
+| | 10⁵ | 48 | TRT | 4.351 | 4.337 | +0.3 % |
+| | 10⁵ | 48 | cumulant | 4.272 | 4.337 | −1.5 % |
+
+**Gas in the wind over flat land.** Sulphur dioxide was let out half a metre over mown grass, and measured on masts 100 m down the
+wind (Project Prairie Grass, run 57; Barad 1958). The lattice has the wind with its gusts on cells of 1 m:
+
+| height | 0.5 m | 1.0 m | 1.5 m | 2.5 m | 4.5 m | 7.5 m | 10.5 m | 13.5 m | 17.5 m |
+|---|---|---|---|---|---|---|---|---|---|
+| gas on the lattice, over the measured | 1.10 | 1.11 | 1.13 | 1.23 | 1.30 | 1.39 | 1.09 | 0.66 | 0.60 |
+
+The gas is 3.8 m over the ground on the mean, and 3.9 m was measured. The grass had taken up a tenth or so of the gas in the field, and
+takes up nothing in the run, so 1.1 is right near the ground. There is too much gas in the middle of the plume and too little at
+its thin top. Cells of 2 m are too large for this: a quarter too little gas at the ground, and up to twice too much 5 to 11 m up.
+
+**The plume over a gas burner.** Natural gas burned on a square burner of 0.30 m in still air, with 57.5 kW (McCaffrey 1979). On
+the lattice the fire gives its heat evenly up to the height of the flames, 0.84 m, on cells of 3.75 cm: an eighth of the length
+D* that a plume is measured by. The middle of the plume over the flames, as a mean over five seconds:
+
+| height over the burner | 1.0 m | 1.4 m | 1.8 m | 2.2 m | 2.6 m |
+|---|---|---|---|---|---|
+| warmer than the air, measured | 337 K | 190 K | 125 K | 89 K | 68 K |
+| on the lattice | 414 K | 268 K | 162 K | 106 K | 75 K |
+| rises at, measured | 4.27 m/s | 3.80 m/s | 3.49 m/s | 3.26 m/s | 3.09 m/s |
+| on the lattice | 4.77 m/s | 4.68 m/s | 3.95 m/s | 3.40 m/s | 3.01 m/s |
+
+The heat that goes up is right, but the plume is 11 to 41 % too warm and rises between 2 % too slowly and 23 % too fast: it
+draws in too little air on its way up. It leaves the flames with a smooth edge and starts to swell and to mix about a metre up,
+one to two times a second, where a real one does so from the flames on, three times a second.
 
 ## 7. Initial conditions: start-up transient
 
@@ -3524,6 +3574,9 @@ since.
 | Propeller disks and fans on the lattice | `lbm-zones-disks` | Momentum theory (Rankine 1865, Froude 1889; Glauert 1947), the disks' own curves, and the finite volumes with the same zones | Thrust, torque, speed at the disk, the point on open-water and fan curves; the same crown and fan in both solvers | **Verified** (thrust and torque as told, speed at the disk 2.4 % under momentum theory with 4 cells along the radius, fans within 0.5 % of their curves; both solvers' fan 2.6 % apart on coarse cells and 0.2 % on cells half as large) |
 | Wind comfort round buildings | `fv-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: a tower among low blocks in a wind tunnel | The mean wind at 105 places a tenth of a block's height above the ground | **Partial** (10 and 15 cells along a block: mean over the places −0.1 % and +7.9 %, in front of the tower +2 % and +7 %, beside it −11 % and −4 %, behind it +7 % and +21 %; 99 % of the places within a factor of two with both, 56 % and 55 % within 25 % where VDI 3783 part 9 asks for 66 %) |
 | Wind comfort round buildings on the lattice, with gusts | `lbm-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: the same tower | The mean of the speed and its standard deviation at the 105 places, as an anemometer has them | **Partial** (8 cells along a block, with the law of the wall: mean over the places −19 %, in front of the tower −5 %, beside it −25 %, behind it −33 %; 95 % of the places within a factor of two and 47 % within 25 %, where VDI 3783 part 9 asks for 66 %; standard deviation −22 %. With walls that hold the air and the same gusts −27 % over the places, 79 % of them within a factor of two, and the standard deviation −41 %) |
+| Heat in the lattice's stream | `lbm-heated-cavity` | de Vahl Davis (1983), Int. J. Numer. Methods Fluids 3: a square room; Tric, Labrosse & Betrouni (2000), Int. J. Heat Mass Transf. 43: a cube | The heat across the middle of the room | **Verified** (the Nusselt number within 0.8 % in the square room and 1.5 % in the cube, at the Rayleigh numbers 10⁴ and 10⁵) |
+| Gas in the wind on the lattice, with gusts | `lbm-prairie-grass` | Project Prairie Grass, run 57 (Barad 1958, Geophysical Research Papers 59) | What the gas adds up to across the wind, at nine heights 100 m down the wind | **Partial** (cells of 1 m: 1.10 to 1.39 times the measured up to 10.5 m, 0.60 to 0.66 times above; mean height 3.8 m, measured 3.9) |
+| A fire on the lattice, in still air | `lbm-fire-mccaffrey-plume` | McCaffrey (1979), NBSIR 79-1910, with the lines through it of Drysdale (2011) | How warm the middle of the plume is and how fast it rises, at five heights over the flames | **Partial** (cells of 3.75 cm: 1.11 to 1.41 times as much warmer than the air as measured, and 0.98 to 1.23 times as fast) |
 | Porous zone (Darcy–Forchheimer) | `fv-porous-channel` | Exact plug flow, Δp = (μ/K u + ½ ρ C2 u²) L | Pressure drop and velocity through the zone | **Verified** (pressure drop and force on the zone within 0.03 %) |
 | Porous zone from Ergun | `fv-packed-bed-ergun` | Ergun (1952), Chem. Eng. Prog. 48 | Pressure drop through a packed bed against speed | Not validated yet |
 | Net panel (screen model) | `fv-net-panel-angle` | Patursson et al. (2010), Ocean Eng. 37; Patursson (2008), PhD thesis, UNH | Drag and lift against the angle of attack | Not validated yet: reference to be digitised |

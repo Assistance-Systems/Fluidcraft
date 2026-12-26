@@ -396,6 +396,10 @@ pub(crate) struct WallLaw {
     pub parts: Vec<Part>,
     /// The momentum along the wall that the fluid of each gets at the end of the step under way.
     gets: Vec<V3>,
+    /// What goes through each of `near` in the step under way, and the friction velocity beside each cell with how much the law
+    /// counts there. Both only where the fluid carries something (carried.rs).
+    flows: Vec<f64>,
+    felt: Vec<[f64; 2]>,
 }
 
 /// How much of the speed `over` that the fluid has over a wall is that of a wall that slides with `slides` besides its own
@@ -973,6 +977,24 @@ impl WallLaw {
         self.near[c.first_near as usize..(c.first_near + c.nears) as usize].iter().map(|o| (o.to as usize, o.a.map(f64::from)))
     }
 
+    /// What comes into the cells through the openings in the step under way: the cell, the one it comes from, and how much.
+    /// Nothing where the fluid does not carry anything.
+    pub(super) fn brought(&self) -> impl Iterator<Item = (usize, usize, f64)> + '_ {
+        let cells = if self.flows.is_empty() { &[] } else { &self.cells[..] };
+        cells.iter().flat_map(|c| {
+            let at = c.first_near as usize..(c.first_near + c.nears) as usize;
+            let comes = |(o, flow): (&Opening, &f64)| (*flow < 0.0).then(|| (c.cell as usize, self.cells[o.to as usize].cell as usize, -flow));
+            self.near[at.clone()].iter().zip(&self.flows[at]).filter_map(comes)
+        })
+    }
+
+    /// What the law found for the cell with the place `k` in the step under way: the cell whose speed it took and how far from the
+    /// wall that is, the friction velocity, and how much the law counts there.
+    pub(super) fn felt(&self, k: u32) -> Option<(usize, f64, f64, f64)> {
+        let (c, [friction, share]) = (self.cells.get(k as usize)?, self.felt.get(k as usize)?);
+        Some((c.from as usize, f64::from(c.y), *friction, *share))
+    }
+
     /// What goes from cell `k` to `j` through the opening `a` with the speeds `s` along the wall.
     fn goes(&self, k: usize, j: usize, a: V3, s: &[V3]) -> f64 {
         let (mine, other) = (&self.cells[k], &self.cells[j]);
@@ -1034,8 +1056,9 @@ struct Beside {
     /// What goes out along its links but for what the stream presses on them: the momentum of that along the wall, and its pressure.
     out: V3,
     press: f64,
-    /// The friction that the wall takes there, and how much of all this counts.
+    /// The friction that the wall takes there, its friction velocity, and how much of all this counts.
     drag: V3,
+    friction: f64,
     share: f64,
 }
 
@@ -1078,10 +1101,11 @@ impl Solver {
                 let own = law.own[links(c)].iter().fold([0.0; 3], |s, v| add(s, v.map(|v| f64::from(v) * ramp / f64::from(c.links))));
                 let (rho, u) = self.moments_held(&self.src, c.cell as usize);
                 let rho = if self.relax.inc { 1.0 } else { rho };
-                let mut b = Beside { rho, own, into: sub(own, c.along(own)), along: c.along(u), out: [0.0; 3], press: 0.0, drag: [0.0; 3], share: 0.0 };
+                let mut b = Beside { rho, own, into: sub(own, c.along(own)), along: c.along(u), out: [0.0; 3], press: 0.0, drag: [0.0; 3], friction: 0.0, share: 0.0 };
                 let far = c.along(sub(if c.from == c.cell { b.along } else { self.moments_held(&self.src, c.from as usize).1 }, own));
                 let speed = dot(far, far).sqrt();
                 let friction = if speed > 0.0 { friction_velocity(speed, f64::from(c.y), self.nu, c.rough) } else { 0.0 };
+                b.friction = friction;
                 b.drag = times(&c.area, far.map(|v| v / speed.max(1e-30) * rho * friction * friction));
                 b.share = smooth(friction / self.nu, COARSE);
                 let steps = c.steps.map(f64::from);
@@ -1130,6 +1154,15 @@ impl Solver {
             })
             .collect();
         let goes = law.through(&new);
+        let flows: Vec<f64> = if self.carries() {
+            let out = |k: usize| {
+                let (c, new, now, push) = (&law.cells[k], &new, &now, &push);
+                law.around(k).map(move |(j, a)| now[k].share * (law.goes(k, j, a, new) + 6.0 * levels * c.levels(&law.cells[j]) * (push[k] - push[j])))
+            };
+            (0..now.len()).into_par_iter().flat_map_iter(out).collect()
+        } else {
+            vec![]
+        };
         // what comes back along each link, and so what the wall must do there in the step
         let slides: Vec<(V3, [f64; QMAX])> = (0..now.len())
             .into_par_iter()
@@ -1159,6 +1192,7 @@ impl Solver {
                 (sub(new[k], c.along(b.own)).map(|v| share * v), brings)
             })
             .collect();
+        let felt = if self.carries() { now.iter().map(|b| [b.friction, b.share]).collect() } else { vec![] };
         let up = if ramp > 1e-6 { 1.0 / ramp } else { 0.0 };
         for (c, (u, brings)) in self.law.cells.iter().zip(slides) {
             // (no link goes with the population that stays: its place holds what the wall slides with now)
@@ -1171,6 +1205,7 @@ impl Solver {
         }
         self.law.speeds = new.iter().map(|s| s.map(|v| v as f32)).collect();
         self.law.gets = over.into_iter().map(|o| o.1).collect();
+        (self.law.flows, self.law.felt) = (flows, felt);
     }
 
     /// Give the fluid beside the walls what the law found for it before the step that has just been taken, and the walls what

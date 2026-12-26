@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the advisor needs about the fires of a physics: each fire's peak, whether it grows,
 //! its characteristic diameter D* in the physics' surroundings and the cell size the mesh plan
-//! gives at it; heat, density, gravity, radiation and the time of the physics; the region's
-//! openings.
+//! or the lattice gives at it; heat, density, gravity, radiation and the time of the physics; the
+//! region's openings.
 
 use fluidcraft::case::{Case, MeshKind, PolySource};
+use fluidcraft::preflight::Estimate;
 use fluidcraft_advisor::{FireFacts, OneFire};
 use fluidcraft_case::fire::{characteristic_diameter, FireShape, ROOM_TEMPERATURE};
 use fluidcraft_case::setup::{BoundaryKind, Continuum, Phases, Region, Time};
 
 /// The fires of physics `p` (None without fires), in region `region` of `case`; `part` is the
-/// part's size (m), for the automated mesh's automatic base size.
-pub(super) fn fire_facts(case: &Case, p: Option<&Continuum>, region: Option<&Region>, part: Option<[f64; 3]>) -> Option<FireFacts> {
+/// part's size (m), for the automated mesh's automatic base size, and `lattice` what a lattice run
+/// of it will have.
+pub(super) fn fire_facts(case: &Case, p: Option<&Continuum>, region: Option<&Region>, part: Option<[f64; 3]>, lattice: Option<&Estimate>) -> Option<FireFacts> {
     let p = p.filter(|p| !p.fires.is_empty())?;
     let mat = match &p.phases {
         Phases::Single { material } => case.setup.material(material),
@@ -33,6 +35,9 @@ pub(super) fn fire_facts(case: &Case, p: Option<&Continuum>, region: Option<&Reg
                 None => zones.is_empty().then_some(base),
             }
         }
+        // the lattice's cells: the same everywhere, or the finest ones for a burner, which is on the
+        // part. Of another fire among boxes of finer cells the run itself says which ones it has.
+        Some(MeshKind::Lattice { .. }) => lattice.filter(|e| e.levels == 1 || x.is_none()).map(|e| e.cell / f64::from(1u32 << (e.levels - 1))),
         _ => None,
     };
     let fires = p
@@ -74,7 +79,8 @@ pub(super) fn fire_facts(case: &Case, p: Option<&Continuum>, region: Option<&Reg
         density: p.density.clone(),
         g,
         radiation: p.energy.as_ref().and_then(|e| e.radiation.as_ref()).map(|r| r.model.id().to_string()),
-        transient: p.time == Time::Transient,
+        // (the lattice Boltzmann method always runs in time)
+        transient: lattice.is_some() || p.time == Time::Transient,
         openings,
     })
 }

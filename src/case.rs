@@ -942,6 +942,20 @@ pub fn probe_specs(reports: &ObjectList<Report>) -> Vec<ProbeSpec> {
     v
 }
 
+/// What the probes of `reports` with a field of their own read, each once. One on a point part reads where that is
+/// ([`Case::reports_with_parameters`] says where).
+pub fn field_probes(reports: &ObjectList<Report>) -> Vec<crate::tunnel::FieldProbe> {
+    let mut v: Vec<crate::tunnel::FieldProbe> = vec![];
+    for r in reports.iter() {
+        if let (ReportKind::Probe { at, field: Some(field), .. }, Some(key)) = (&r.kind, r.solver_key()) {
+            if v.iter().all(|p| p.key != key) {
+                v.push(crate::tunnel::FieldProbe { key, at: *at, field: field.clone() });
+            }
+        }
+    }
+    v
+}
+
 /// The bits of `v` for a key, with −0 as 0: they compare equal, so they must hash alike.
 fn key_bits(v: f64) -> u64 {
     if v == 0.0 {
@@ -1421,10 +1435,11 @@ impl Report {
     }
 
     /// Whether the report needs the finite-volume solver: the lattice gives no values on
-    /// boundary faces and derived parts, no field at a point, no volume statistics, and only the
-    /// total force.
-    pub fn needs_finite_volume(&self) -> bool {
-        self.solver_key().is_some() && !self.of_the_run()
+    /// boundary faces and derived parts, no volume statistics, and only the total force. At a
+    /// point it gives the fields `on_lattice` ([`crate::carried::Carries::at_points`]).
+    pub fn needs_finite_volume(&self, on_lattice: &[String]) -> bool {
+        let at_a_point = matches!(&self.kind, ReportKind::Probe { field: Some(f), .. } if on_lattice.contains(&f.name));
+        self.solver_key().is_some() && !self.of_the_run() && !at_a_point
     }
 
     /// The load of this report from a sample: the recorder's, the sample's on named surfaces, or
@@ -1605,7 +1620,7 @@ impl Report {
         match self.display_factor() {
             Some(Ok(f)) => f,
             Some(Err(_)) => 1.0,
-            None => fluidcraft_case::units::parse_unit(self.shown_unit().as_str()).map(|u| u.0).unwrap_or(1.0),
+            None => display_factor(&self.unit(), &self.shown_unit()).unwrap_or(1.0),
         }
     }
 
@@ -1616,21 +1631,21 @@ impl Report {
     }
 }
 
-/// The size in SI units of `unit` ("kN": 1000) for values whose SI unit is `si_unit` ("N"),
+/// The size of `unit` in the unit that the values are kept in, `own` (1000 for "kN" and "N"; 1 for "%" and "%"),
 /// or why it does not fit: a unit [`fluidcraft_case::units`] does not know, or one of another
 /// kind ("m/s" for a force).
-pub fn display_factor(si_unit: &str, unit: &str) -> Result<f64, String> {
+pub fn display_factor(own: &str, unit: &str) -> Result<f64, String> {
     use fluidcraft_case::units::parse_unit;
-    let (_, want) = parse_unit(si_unit)?;
+    let (kept, want) = parse_unit(own)?;
     let (f, dim) = parse_unit(unit)?;
     if dim != want {
-        let si = if si_unit.is_empty() { String::new() } else { format!(", in {si_unit}") };
+        let si = if own.is_empty() { String::new() } else { format!(", in {own}") };
         return Err(format!("\"{unit}\" is {}, but its values are {}{si}", dim.describe(), want.describe()));
     }
     if !(f.is_finite() && f > 0.0) {
         return Err(format!("\"{unit}\" cannot show values"));
     }
-    Ok(f)
+    Ok(f / kept)
 }
 
 /// Units to show values whose SI unit is `si_unit` in, for a picker; the SI unit first.
@@ -3019,6 +3034,9 @@ impl Case {
             }
             o.fluid = Some(m);
         }
+        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
+            o.carries = crate::carried::of(self, &mut o);
+        }
         o
     }
 
@@ -3685,15 +3703,27 @@ impl Case {
         v
     }
 
+    /// What the fluid of a run of this case on the lattice Boltzmann solver carries: heat, gases and what else its physics has.
+    /// (Without what its boundaries bring, which the run itself works out.)
+    pub fn carried_on_lattice(&self) -> crate::carried::Carries {
+        let physics = self.setup.regions.get(0).filter(|_| self.is_tunnel_region()).and_then(|r| self.setup.physics.by_name(&r.physics));
+        let fluid = physics.and_then(|p| match &p.phases {
+            fluidcraft_case::setup::Phases::Single { material } => self.setup.material(material),
+            fluidcraft_case::setup::Phases::FreeSurface { .. } => None,
+        });
+        physics.map(|p| crate::carried::in_physics(p, fluid.as_ref())).unwrap_or_default()
+    }
+
     /// Surface statistics and pressure drops: they need the finite-volume solver, parts to be
     /// taken on and names of parts the case has.
     fn stat_report_issues(&self) -> Vec<CaseIssue> {
         let mut v = vec![];
         let lbm = matches!(self.solver.method, SolverMethod::Lbm { .. });
+        let on_lattice = if lbm { self.carried_on_lattice().at_points() } else { vec![] };
         let surfaces = self.report_surfaces();
         for r in self.reports.iter().filter(|r| r.solver_key().is_some()) {
             let node = node_path(Kind::Report, &r.name);
-            if lbm {
+            if lbm && r.needs_finite_volume(&on_lattice) {
                 // a force or moment on the parts' surfaces is the lattice solver's too; what it cannot give is the
                 // split of that load (a value for each surface, the pressure's share or the friction's)
                 let load = r.load_of().is_some() || matches!(r.kind, ReportKind::CentreOfPressure { .. });
@@ -3834,9 +3864,17 @@ impl Case {
     }
 
     /// The case's reports as runs, tables and plots evaluate them: each expression report with
-    /// the values of the parameters it uses (a report of the same name wins over a parameter).
+    /// the values of the parameters it uses (a report of the same name wins over a parameter),
+    /// and each probe on a point part with where that is.
     pub fn reports_with_parameters(&self) -> ObjectList<Report> {
         let mut list = self.with_breakdowns(&self.reports);
+        for r in &mut list.0 {
+            if let ReportKind::Probe { at, at_part: Some(part), .. } = &mut r.kind {
+                if let Some(fluidcraft_case::scene::PartShape::Point { at: here }) = self.derived_parts.by_name(part).map(|p| &p.shape) {
+                    *at = *here;
+                }
+            }
+        }
         if list.iter().any(|r| matches!(r.kind, ReportKind::Expression { .. })) {
             let values = self.parameter_values();
             for r in &mut list.0 {
@@ -5411,6 +5449,13 @@ mod tests {
         ] {
             let r = Report { display_unit: Some(unit.into()), ..r };
             assert!((r.shown(si) - shown).abs() < 1e-9 * shown, "{unit}: {}", r.shown(si));
+        }
+        // a field that is not kept in an SI unit: people that a room is too cold for in percent, smoke in the unit it was given in
+        let of = |unit: &str| Report::new("f", ReportKind::Probe { at: [0.0; 3], quantity: ProbeQuantity::Speed, field: Some(fluidcraft_case::scene::FieldRef::new("Smoke")), at_part: None, field_unit: unit.into() });
+        for (kept, unit, value, shown) in [("%", None, 12.0, 12.0), ("g/m3", None, 2.0, 2.0), ("g/m3", Some("kg/m3"), 2.0, 0.002), ("ppm", None, 3.0, 3.0), ("", Some("%"), 0.05, 5.0)] {
+            let r = Report { display_unit: unit.map(String::from), ..of(kept) };
+            assert_eq!(r.shown_unit(), unit.unwrap_or(kept));
+            assert!((r.shown(value) - shown).abs() < 1e-12 * shown, "{kept} in {unit:?}: {}", r.shown(value));
         }
         assert_eq!(display_units("N"), ["N", "kN", "MN"]);
         assert_eq!(display_units("m/s"), ["m/s", "km/h", "kn", "mph"]);

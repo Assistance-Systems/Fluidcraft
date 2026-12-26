@@ -256,7 +256,7 @@ impl Waiting<'_> {
         match &self.spec.fv {
             // the lattice gives no values on boundary faces (the report's panel says so), and finds
             // the part's named surfaces as a run starts that has reports on them
-            None if r.needs_finite_volume() => return None,
+            None if r.needs_finite_volume(&self.spec.opts.carries.at_points()) => return None,
             None if r.surface_load().is_some() && fluidcraft::case::surface_load_specs(&self.spec.reports).is_empty() => return Some(NEXT_RUN),
             _ => {}
         }

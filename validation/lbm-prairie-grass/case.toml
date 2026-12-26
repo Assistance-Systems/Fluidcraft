@@ -1,0 +1,34 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-prairie-grass"
+title = "Gas in the wind over flat land, on a lattice (Project Prairie Grass, run 57)"
+
+[harness]
+solver = "lbm"
+status = "partial"
+work_package = "PHYS-LATTICE-GAS"
+tests = "Gas that the gusts of the wind lift off the ground and spread, in the lattice Boltzmann solver: how much there is at nine heights 100 m down the wind of a leak near the ground, against the field trial of 1956"
+doc = "docs/models/lattice-gas.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "reference"
+tier = "quick"
+package = "fluidcraft"
+test = "gas_in_wind"
+filter = "what_was_measured_adds_up"
+
+[[harness.run]]
+grid = "1-m-cells"
+tier = "full"
+package = "fluidcraft"
+test = "gas_in_wind"
+filter = "gas_is_at_the_masts_as_it_was_measured"
+ignored = true
+
+[setup]
+geometry = "flat land, 142 m long and 36 m wide, with 36 m of air over it; the gas comes out 0.46 m above the ground, 20 m from the inlet"
+inlet = "the wind over land with a roughness length of 5.8 mm and a friction velocity of 0.5 m/s (9.1 m/s at 10 m), with the gusts of such land"
+ground = "a wall with that roughness length, which takes from the wind what the land does"
+models = "large-eddy simulation (Smagorinsky) with the cumulant collision; the gas weighs what the air does, with a turbulent Schmidt number of 0.7"
+mesh = "cells of 1 m: 0.18 million"
+measured = "what the gas adds up to across the wind at nine heights from 0.5 to 17.5 m, 100 m down the wind, by the friction velocity and over what is let out"

@@ -241,7 +241,7 @@ The advisor:
 * The overset, free-surface, lattice Boltzmann and density-based solvers take what is said
   above: overset meshes take constant density, the free surface the viscosity, conductivity and
   specific heat methods of its two fluids with heat (constant densities), the lattice
-  Boltzmann method no heat, the density-based solver the viscosity's method.
+  Boltzmann method the constant values, the density-based solver the viscosity's method.
 
 ## Tests and validation
 

@@ -2,6 +2,7 @@
 //! Walls that take the friction of the law of the wall (`solver/wall_law.rs`) on the GPU: before each step a few passes write
 //! the velocities of the links to them, and one after it gives the fluid what it gets along them (`wall_law.wgsl`).
 
+use super::carried::Pass;
 use super::{entry, lattice_header, storage, RING};
 use crate::geometry::{Grid, V3};
 use crate::solver::surface::{SurfLink, NO_SECOND};
@@ -17,11 +18,13 @@ const CELLS: u32 = 64;
 pub(super) const PASSES: [&str; 5] = ["look", "push", "level", "follow", "slide"];
 /// The one after it.
 pub(super) const GIVE: &str = "give";
-/// Numbers per cell of what they work on (`Now` in `wall_law.wgsl`), and where the speed along the wall and what the wall slides
-/// with are in them.
-const NOW: usize = 20;
+/// Numbers per cell of what they work on (`Now` in `wall_law.wgsl`), and where in them the speed along the wall is, how much the
+/// law counts, the friction velocity, and what the wall slides with.
+pub(super) const NOW: usize = 21;
 const SPEED: usize = 13;
-const SLIDES: usize = 17;
+pub(super) const SHARE: usize = 16;
+pub(super) const FRICTION: usize = 17;
+const SLIDES: usize = 18;
 /// Numbers per cell of the momentum its fluid got: three sums over the steps of a chunk, and their Kahan compensations.
 const GIVEN: usize = 6;
 
@@ -34,6 +37,8 @@ pub(crate) struct LawGpu {
     give: wgpu::ComputePipeline,
     bg_give: [wgpu::BindGroup; 2],
     groups: (u32, u32),
+    /// Their uniform block, the cells and the openings between those.
+    tables: [wgpu::Buffer; 3],
     /// What they work on. The speeds along the walls stay there from step to step.
     pub now: wgpu::Buffer,
     /// What the fluid got in the chunk under way, and what the walls take of that on the measured bodies.
@@ -59,6 +64,11 @@ fn ramp(steps: usize) -> String {
 /// The kernels of those passes for the walls of `cpu`.
 pub(super) fn source(cpu: &Solver, soa: bool) -> String {
     lattice_header(cpu, soa) + &ramp(cpu.ramp_steps) + include_str!("../wall_law.wgsl")
+}
+
+/// The same with the one that takes along what the fluid carries.
+pub(super) fn carrying(cpu: &Solver, soa: bool) -> String {
+    source(cpu, soa) + &format!("\nconst THINGS: u32 = {}u;\n\n", cpu.cargo.what.len().max(1)) + include_str!("../carried_walls.wgsl")
 }
 
 /// What the motion of a wall adds to a link in the kernel of the forces per surface (`surface.wgsl`), of a run whose walls
@@ -171,7 +181,7 @@ impl LawGpu {
         let slots = if parts.is_empty() { 0 } else { RING };
         let staging = (0..slots).map(|_| buffer("read-back of what the fluid beside walls got", wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST)).collect();
         let mapped = (0..slots).map(|_| None).collect();
-        Some(LawGpu { pipes, bg, give, bg_give, groups, now, given, staging, mapped, parts, rows: cpu.surf.groups(), grid: cpu.grid, mr: cpu.moment_ref_cells() })
+        Some(LawGpu { pipes, bg, give, bg_give, groups, tables: [head, cells, near], now, given, staging, mapped, parts, rows: cpu.surf.groups(), grid: cpu.grid, mr: cpu.moment_ref_cells() })
     }
 
     /// Let the walls slide as they must in the step that `pass` takes after this from the populations in the buffer `cur`.
@@ -188,6 +198,16 @@ impl LawGpu {
         pass.set_pipeline(&self.give);
         pass.set_bind_group(0, &self.bg_give[cur], &[]);
         pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+    }
+
+    /// After the step: take along what the fluid carries through the openings between the cells beside the walls. `f` are the
+    /// population buffers of `cpu`, and `amounts` have how much there is of each thing.
+    pub fn brings(&self, device: &wgpu::Device, cpu: &Solver, soa: bool, f: &[wgpu::Buffer; 2], amounts: &[wgpu::Buffer; 2]) -> Pass {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("carried_walls.wgsl"), source: wgpu::ShaderSource::Wgsl(carrying(cpu, soa).into()) });
+        let [head, cells, near] = &self.tables;
+        Pass::new(device, &module, "bring", self.groups, |c| {
+            vec![entry(0, head), entry(2, cells), entry(6, near), entry(7, &self.now), entry(8, &f[1 - c]), entry(10, &amounts[c]), entry(11, &amounts[1 - c])]
+        })
     }
 
     /// At the end of a chunk: copy what the fluid got in it to the read-back buffer of its `slot`, and start again.

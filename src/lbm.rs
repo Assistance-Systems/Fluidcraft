@@ -20,6 +20,8 @@ use std::borrow::Cow;
 struct Snapshot {
     velocity: Vec<f64>,
     pressure: Vec<f64>,
+    /// What the fluid carries: the fields of [`crate::carried::Carries::shown`].
+    carried: Vec<Vec<f64>>,
     mask: Vec<CellType>,
 }
 
@@ -51,6 +53,8 @@ impl LbmSolver {
         // p − p∞ = c_s² (ρ_lat − 1) ρ (dx/dt)², c_s² = 1/3
         self.snap.pressure = dens.iter().map(|&d| (d as f64 - 1.0) / 3.0 * rho * uscale * uscale).collect();
         self.snap.mask = s.flags.iter().map(|&f| if crate::solver::is_solid(f) { CellType::Solid } else { CellType::Active }).collect();
+        let (s, cells) = (c.sim.setup(), c.cells());
+        self.snap.carried = c.carries().fields(cells, |k, cell| s.amount(k, cell));
     }
 }
 
@@ -92,6 +96,15 @@ fn write_state(case: &TunnelCase, w: &mut Writer) {
     if !case.zones().is_empty() {
         w.f64s("zone_loads", &case.zones().state(case.step));
     }
+    // the mean of the strain, which no eddy has
+    let steady = st.steady_strain();
+    if !steady.is_empty() {
+        w.f64s("steady_strain", &steady);
+    }
+    // heat, gases and smoke
+    if st.carries() {
+        w.f64s("carried", &st.all_amounts());
+    }
 }
 
 /// A tunnel's state in the checkpoint format, as [`LbmSolver`] saves it (for the solution
@@ -120,10 +133,20 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
     let n = case.sim.setup().populations().len();
     let f = Pops::from_le_bytes(&b, n).ok_or_else(|| CheckpointError::Mismatch("the saved state does not fit this lattice".into()))?;
     let along = if r.has("wall_speeds") { Some(r.f64s("wall_speeds")?) } else { None };
+    // (a state from before the fluid carried anything has none of it: it begins now)
+    let carried = if r.has("carried") { Some(r.f64s("carried")?) } else { None };
+    let steady = if r.has("steady_strain") { Some(r.f64s("steady_strain")?) } else { None };
     let mut err = None;
     let put = |s: &mut crate::solver::Solver| {
         err = s.set_populations(&f, t).err();
         s.set_wall_speeds(along.as_deref());
+        if let Some(v) = carried.filter(|_| s.carries()) {
+            err = err.take().or(s.set_amounts(&v).err());
+        }
+        // (nor has it the mean of the strain, which then follows from now on)
+        if let Some(v) = steady.filter(|_| !s.steady.strain.is_empty()) {
+            err = err.take().or(s.set_steady_strain(&v).err());
+        }
     };
     case.sim.replace_state(put).map_err(CheckpointError::Mismatch)?;
     if let Some(e) = err {
@@ -161,6 +184,8 @@ pub struct LevelFields {
     pub velocity: Vec<f64>,
     /// Pa, relative to the free stream.
     pub pressure: Vec<f64>,
+    /// What the fluid carries: the fields of [`crate::carried::Carries::shown`] of the tunnel ([`TunnelCase::carries`]).
+    pub carried: Vec<Vec<f64>>,
     /// Solid cells, and [`CellType::Hole`] where another level holds the flow: coarse cells under
     /// a finer box and the fine cells along a box's edge (they overlap coarse cells that are
     /// solved), so every point of the tunnel is drawn from exactly one level.
@@ -173,6 +198,7 @@ pub fn tunnel_fields(case: &mut TunnelCase) -> Vec<LevelFields> {
     // lattice → m/s; the same on every level, as each halves both the spacing and the time step
     let uscale = case.dx / case.dt;
     let rho = case.report_context().rho;
+    let carries = case.carries().clone();
     let r = case.sim.levels();
     let covered: Vec<Vec<bool>> = (0..r.levels.len())
         .map(|l| {
@@ -214,6 +240,7 @@ pub fn tunnel_fields(case: &mut TunnelCase) -> Vec<LevelFields> {
                 velocity: vel.iter().flat_map(|v| v.map(|x| x as f64 * uscale)).collect(),
                 // p − p∞ = c_s² (ρ_lat − 1) ρ (dx/dt)², c_s² = 1/3
                 pressure: dens.iter().map(|&d| (d as f64 - 1.0) / 3.0 * rho * uscale * uscale).collect(),
+                carried: carries.fields(g.n(), |k, cell| s.amount(k, cell)),
                 mask,
             }
         })
@@ -237,13 +264,15 @@ impl FieldSource for LbmSolver {
         vec![ZoneInfo { name: "Tunnel".into(), cells: self.case.cells() }]
     }
     fn names(&self, _: usize) -> Vec<FieldInfo> {
-        vec![FieldInfo { name: "Velocity".into(), unit: "m/s".into(), components: 3 }, FieldInfo { name: "Pressure".into(), unit: "Pa".into(), components: 1 }]
+        let flow = [FieldInfo { name: "Velocity".into(), unit: "m/s".into(), components: 3 }, FieldInfo { name: "Pressure".into(), unit: "Pa".into(), components: 1 }];
+        let carried = self.case.carries().shown().into_iter().map(|(_, name, unit)| FieldInfo { name, unit: unit.into(), components: 1 });
+        flow.into_iter().chain(carried).collect()
     }
     fn cell_values(&self, _: usize, name: &str) -> Option<Cow<'_, [f64]>> {
         let v = match name {
             "Velocity" => &self.snap.velocity,
             "Pressure" => &self.snap.pressure,
-            _ => return None,
+            _ => self.snap.carried.get(self.case.carries().shown().iter().position(|s| s.1 == name)?)?,
         };
         (!v.is_empty()).then(|| Cow::Borrowed(&v[..]))
     }

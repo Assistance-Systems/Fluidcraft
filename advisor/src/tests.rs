@@ -619,39 +619,25 @@ fn far_sides_that_reflect_shocks_are_flagged_from_mach_0_7() {
 }
 
 #[test]
-fn heat_and_scalars_on_the_lattice_boltzmann_method_are_flagged() {
-    let id = "bp.heat.ignored_by_lbm";
-    // heat on finite volume: the heat rules speak, this one does not
-    assert!(!rules(&heated(true, 298.0, 5.0)).contains(&id.to_string()));
-    // the same case on the lattice: one warning, with the switch as its fix, and no other heat advice
-    let mut lbm = heated(true, 588.0, 5.0);
-    lbm.solver = SolverKind::Lbm;
-    lbm.heat.as_mut().unwrap().scalars = vec!["CO2".into()];
-    let all = advise(&lbm);
-    let heat: Vec<&Issue> = all.iter().filter(|i| i.rule.starts_with("bp.heat")).collect();
-    assert_eq!(heat.len(), 1, "{heat:?}");
-    let i = heat[0];
-    assert_eq!((i.rule.as_str(), i.severity), (id, Severity::Warning));
-    assert_eq!(i.node.0, "physics/Fluid/energy");
-    assert!(i.message.contains("ignores heat with buoyancy and the scalar \"CO2\"") && i.message.ends_with("leaves them out"), "{}", i.message);
-    let fix = i.fix.as_ref().unwrap();
-    assert_eq!((fix.command.as_str(), &fix.params["method"]["method"]), ("solver.set", &serde_json::json!("fv_rans")));
-    assert!(rule(id).is_some());
-    // scalars alone
-    let h = lbm.heat.as_mut().unwrap();
-    h.energy = None;
-    h.scalars = vec!["CO2".into(), "Smoke".into()];
-    let i = advise(&lbm).into_iter().find(|i| i.rule == id).unwrap();
-    assert!(i.message.contains("ignores the scalars \"CO2\", \"Smoke\""), "{}", i.message);
-    // heat alone
-    let h = lbm.heat.as_mut().unwrap();
-    h.energy = Some(fluidcraft_case::setup::Energy::at(300.0));
-    h.scalars = vec![];
-    let i = advise(&lbm).into_iter().find(|i| i.rule == id).unwrap();
-    assert!(i.message.contains("ignores heat:") && i.message.ends_with("leaves it out"), "{}", i.message);
-    // no heat and no scalars: nothing
-    lbm.heat = None;
-    assert!(!rules(&lbm).contains(&id.to_string()));
+fn heat_on_the_lattice_boltzmann_method_has_the_rules_that_hold_there() {
+    let on_lattice = |f: Facts| Facts { solver: SolverKind::Lbm, ..f };
+    let heat = |f: &Facts| rules(f).into_iter().filter(|r| r.starts_with("bp.heat") || r.starts_with("bp.radiation")).collect::<Vec<_>>();
+    // the lattice carries heat and what follows the stream: what holds for them holds there too
+    let mut f = on_lattice(heated(true, 588.0, 5.0));
+    f.heat.as_mut().unwrap().scalars_without_source = vec!["Smoke".into()];
+    assert_eq!(heat(&f), ["bp.heat.scalar_source", "bp.heat.boussinesq"]);
+    assert_eq!(heat(&on_lattice(heated(false, 308.15, 0.5))), ["bp.heat.buoyancy_off"]);
+    // the turbulence model and the wall functions are the finite volumes'
+    let mut f = on_lattice(heated(true, 298.0, 0.0));
+    f.physics.as_mut().unwrap().wall_treatment = WallTreatment::WallFunctions;
+    assert!(heat(&f).is_empty(), "{:?}", heat(&f));
+    // it has no radiation; without any switched on there is nothing to leave out
+    let on = fluidcraft_case::radiation::Radiation::new(fluidcraft_case::radiation::RadiationModel::DiscreteOrdinates);
+    let i = advise(&on_lattice(radiating(Some(on), 298.0, 5.0, None))).into_iter().find(|i| i.rule == "bp.radiation.ignored_by_lbm").unwrap();
+    assert_eq!((i.severity, i.node.0.as_str()), (Severity::Warning, "physics/Fluid/energy"));
+    assert_eq!(i.fix.as_ref().unwrap().params["method"]["method"], "fv_rans");
+    assert!(rule(&i.rule).is_some());
+    assert!(heat(&on_lattice(radiating(None, 298.0, 5.0, None))).is_empty());
 }
 
 #[test]
@@ -1647,11 +1633,16 @@ fn species_rules_speak_where_the_gases_need_them() {
     assert_eq!(i.fix.as_ref().unwrap().params["time"], "transient");
     f.species.as_mut().unwrap().releases[0].cell = Some(0.04);
     assert_eq!(species_rules(&f), ["bp.species.puff_steady"]);
-    // the lattice Boltzmann method carries no gases
+    // the lattice Boltzmann method always runs in time, and lets a gas be as quick as it is light down to a quarter of the density
+    let mut f = gases(DensityModel::ideal_gas(), Some(9.81), 0.6);
+    f.solver = SolverKind::Lbm;
+    assert_eq!(species_rules(&f), Vec::<String>::new());
     let mut f = gases(DensityModel::ideal_gas(), Some(9.81), 0.14);
     f.solver = SolverKind::Lbm;
-    assert_eq!(species_rules(&f), ["bp.species.ignored_by_lbm"]);
-    for f in [gases(DensityModel::Boussinesq, Some(9.81), 0.14), gases(DensityModel::Constant, None, 3.0)] {
+    f.species.as_mut().unwrap().transient = false;
+    f.species.as_mut().unwrap().releases = vec![ReleaseFacts { name: "Leak".into(), size: 0.2, duration: Some(5.0), cell: Some(0.1) }];
+    assert_eq!(species_rules(&f), ["bp.species.lattice_inertia", "bp.species.release_resolution"]);
+    for f in [f, gases(DensityModel::Boussinesq, Some(9.81), 0.14), gases(DensityModel::Constant, None, 3.0)] {
         for i in advise(&f) {
             assert!(rule(&i.rule).is_some(), "{} is not in the catalog", i.rule);
         }
@@ -1889,13 +1880,14 @@ fn vegetation_rules_speak_where_they_should() {
     // a solver that leaves them out: that alone is said
     let i = one(VegetationFacts { ignored_by: Some("the density-based solver".into()), cooling: 2500.0, drag: 0.5, ..trees() }, "bp.vegetation.solver");
     assert!(i.severity == Severity::Warning && i.fix.unwrap().params["method"]["method"] == "fv_rans");
-    // the lattice Boltzmann solver makes the plants' eddies itself and has no heat; its cells follow from the parts
+    // the lattice Boltzmann solver makes the plants' eddies itself; its cells follow from the parts
     let lattice = |p: VegetationFacts| {
         let mut f = fv(p.turbulence, 5.0);
         (f.solver, f.vegetation) = (SolverKind::Lbm, vec![p]);
         advise(&f).into_iter().filter(|i| i.rule.starts_with("bp.vegetation.")).collect::<Vec<_>>()
     };
-    assert!(lattice(VegetationFacts { turbulence: Turbulence::Laminar, cooling: 2500.0, ..trees() }).is_empty());
+    assert!(lattice(VegetationFacts { turbulence: Turbulence::Laminar, ..trees() }).is_empty());
+    assert_eq!(lattice(VegetationFacts { cooling: 2500.0, ..trees() })[0].rule, "bp.vegetation.cooling");
     let v = lattice(VegetationFacts { cell: Some(2.0), drag: 0.5, ..trees() });
     assert_eq!(v.iter().map(|i| i.rule.as_str()).collect::<Vec<_>>(), ["bp.vegetation.cells_across", "bp.vegetation.drag"]);
     assert!(v[0].fix.is_none() && v[0].hint.as_deref().unwrap().contains("cells across the part"), "{v:?}");
