@@ -36,7 +36,8 @@ grid = "fine"
 tier = "full"
 args = ["validate", "TODO", "--n", "40"]
 
-# For runner = "cargo-test" a run looks like this instead:
+# For runner = "cargo-test" a run looks like this instead. A line that the test prints with the case's id in front is shown
+# in the terminal, so let it say the numbers it found that way:
 # [[harness.run]]
 # grid = "coarse"
 # tier = "quick"

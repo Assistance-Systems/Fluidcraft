@@ -1,0 +1,9 @@
+# Runs as `cargo test --release -p fluidcraft --test gas_in_wind`, the wind itself with `-- --ignored`; the test asserts its own
+# tolerances (tests/gas_in_wind.rs). No [[check]] tables: the harness reads the test's exit status.
+[let_out_that_goes_by]
+full = 0.1             # of what is let out
+[of_the_measured]
+full = [0.8, 1.7]      # at the seven heights up to 10.5 m
+top = [0.33, 3.0]      # at 13.5 and 17.5 m
+[reference_adds_up]
+quick = 0.005          # to 0.884 of what was let out in the field

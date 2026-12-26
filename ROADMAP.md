@@ -104,11 +104,11 @@ validation suite so anyone can check that the results are right.
 * The lattice Boltzmann solver has [porous media, plants, fans and propeller disks](docs/models/lattice-zones.md).
   It leaves out nets, rotating zones, actuator lines and propeller disks on blade elements, and the
   case check says so before a run.
-* The lattice Boltzmann solver refuses boundaries it does not have: moving walls, flow-rate
-  (mass or volume) and total-pressure inlets, flow-split outlets, free streams of a
-  compressible gas, and the sea boundaries (calm sea and wave inlet). It also refuses an inlet,
-  outlet, slip wall or symmetry plane on a part's surface, because every part surface is a
-  no-slip wall there. Use the finite-volume solver for these
+* The lattice Boltzmann solver refuses boundaries it does not have: total-pressure inlets and, on
+  the sides of the tunnel, flow-rate (mass or volume) inlets, flow-split outlets, free streams of
+  a compressible gas, and the sea boundaries (calm sea and wave inlet). A part's surface can be a
+  no-slip wall, an [inlet or an outlet with a mass flow](docs/models/lattice-gas.md), but not an
+  outlet at a pressure, a slip wall or a symmetry plane. Use the finite-volume solver for these
   ([simulation tree](docs/user-guide.md#the-simulation-tree)).
 * The free-surface solver runs laminar flow, k-ω SST, Spalart–Allmaras, the k-ε and k-ω models,
   LES, DES and SST-SAS (the case check refuses the rest). k-ω SST there is switched on from the case since this version, with
