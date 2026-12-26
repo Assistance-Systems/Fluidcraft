@@ -70,8 +70,9 @@ struct Moments {
     casing: f64,
     cells: usize,
     iterations: usize,
-    /// How far the torque on the disk swings to each side of its mean in a run that does not come to rest, as a share of it.
-    swing: Option<f64>,
+    /// How far the torque on the disk swings to each side of the mean that is given for a run that does not come to rest, as a share
+    /// of it.
+    swing: f64,
 }
 
 fn run(case: &Case) -> Moments {
@@ -147,24 +148,25 @@ fn run(case: &Case) -> Moments {
     let scale = 2.0 * (360.0 / angle) / (0.5 * RHO * OMEGA * OMEGA * A.powi(5));
     let every = 200;
     let mut past: Vec<[f64; 4]> = vec![];
+    // the disk's torque stands still from one sample to the next
+    let still = |past: &[[f64; 4]]| matches!(past, [_, .., before, now] if (now[0] / before[0] - 1.0).abs() < 3e-4);
     for it in 1..=case.iterations {
         step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap_or_else(|e| panic!("iteration {it}: {}", e.message));
-        if it % every == 0 || it == case.iterations {
+        if it % every == 0 {
             let v = solver.sample(&reports);
-            past.push([0, 1, 2, 3].map(|i| scale * v[i].value));
-            // at rest: the disk's torque stands still and the casing takes it up
-            let [.., before, now] = past[..] else { continue };
-            let left = now.iter().sum::<f64>() / now[0];
-            if past.len() > 2 && (now[0] / before[0] - 1.0).abs() < 3e-4 && left.abs() < 0.03 {
-                return Moments { faces: -now[0], rim: -now[1], casing: now[3], cells, iterations: it, swing: None };
+            let now = [0, 1, 2, 3].map(|i| scale * v[i].value);
+            past.push(now);
+            // at rest: the casing takes the torque up as well
+            if still(&past) && (now.iter().sum::<f64>() / now[0]).abs() < 0.03 {
+                break;
             }
         }
     }
-    // it swings: the means over the second half
-    let last = &past[past.len() / 2..];
+    // the last values, or the means over the second half of a run that swings to its end
+    let last = if still(&past) { &past[past.len() - 1..] } else { &past[past.len() / 2..] };
     let [faces, rim, _, casing] = [0, 1, 2, 3].map(|i| last.iter().map(|m| m[i]).sum::<f64>() / last.len() as f64);
     let swing = last.iter().map(|m| (m[0] / faces - 1.0).abs()).fold(0.0, f64::max);
-    Moments { faces: -faces, rim: -rim, casing, cells, iterations: case.iterations, swing: Some(swing) }
+    Moments { faces: -faces, rim: -rim, casing, cells, iterations: every * past.len(), swing }
 }
 
 /// Runs the case, prints its line of the table and returns how far the torque lies from the measured one, in per cent.
@@ -182,7 +184,11 @@ fn compared(case: &Case) -> (Moments, f64) {
         m.faces,
         m.casing / (m.faces + m.rim),
         if case.corrected { " (with the curvature correction)" } else { "" },
-        m.swing.map_or(String::new(), |s| format!("; never at rest: means over the second half of the run, in which the disk's torque swings by ±{:.1} %", 100.0 * s))
+        if m.swing > 0.0 {
+            format!("; never at rest: means over the second half of the run, in which the disk's torque swings by ±{:.1} %", 100.0 * m.swing)
+        } else {
+            String::new()
+        }
     );
     (m, off)
 }
