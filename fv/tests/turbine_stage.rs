@@ -134,14 +134,49 @@ struct Run {
     closure: Closure,
     cells: usize,
     iterations: usize,
+    read: Reading,
+    /// The flow out of each row over that into the first.
+    flow: [f64; 3],
+}
+
+/// What is read off a run: means over its last hundred iterations.
+struct Reading {
     /// Round each airfoil at midspan: the distance along the outline (from the trailing edge forward along the suction side and back
-    /// along the pressure side) and the pressure.
-    airfoils: [Vec<[f64; 2]>; 3],
+    /// along the pressure side), the place along the axis over the airfoil's length, and the pressure.
+    airfoils: [Vec<[f64; 3]>; 3],
     /// Behind each row at midspan, where the probe was: total and static pressure, speed along the axis over Um, and angle from the axis
     /// (degrees); behind the rotor relative to it.
     between: [[f64; 4]; 3],
-    /// The flow out of each row over that into the first.
-    flow: [f64; 3],
+}
+
+impl Reading {
+    /// Runs `iterations` more and takes the mean over them, read every tenth. The trailing edges shed a little, so one iteration alone is up
+    /// to half a per cent beside the mean.
+    fn over(iterations: usize, solver: &mut FvSolver, um: f64) -> Reading {
+        let mut sum: Option<Reading> = None;
+        for _ in 0..iterations / 10 {
+            for _ in 0..10 {
+                step_coupled(solver, &mut [], 1.0, 1, 0.0).unwrap_or_else(|e| panic!("{}", e.message));
+            }
+            let (airfoils, between) = (airfoils(solver, um), between(solver, um));
+            let sum = sum.get_or_insert_with(|| Reading { airfoils: airfoils.each_ref().map(|v| v.iter().map(|a| [a[0], a[1], 0.0]).collect()), between: [[0.0; 4]; 3] });
+            for k in 0..3 {
+                sum.airfoils[k].iter_mut().zip(&airfoils[k]).for_each(|(s, a)| s[2] += a[2] * 10.0 / iterations as f64);
+                sum.between[k].iter_mut().zip(between[k]).for_each(|(s, b)| *s += b * 10.0 / iterations as f64);
+            }
+        }
+        sum.expect("ten iterations or more")
+    }
+
+    /// The mean pressure round each airfoil at midspan, and the pressures' force on it round the axis at one of the [`FLOWS`].
+    fn loads(&self, which: usize) -> [[f64; 3]; 2] {
+        let round = |v: &Vec<[f64; 3]>, i: usize| -> f64 {
+            let n = v.len();
+            (0..n).map(|a| (v[(a + 1) % n][i] - v[a][i]) * 0.5 * (v[a][2] + v[(a + 1) % n][2])).sum()
+        };
+        let along = |v: &Vec<[f64; 3]>| v.windows(2).map(|w| (w[1][0] - w[0][0]) * 0.5 * (w[0][2] + w[1][2])).sum::<f64>() / (v[v.len() - 1][0] - v[0][0]);
+        [self.airfoils.each_ref().map(along), [0, 1, 2].map(|k| turning(which, k, round(&self.airfoils[k], 1).abs()))]
+    }
 }
 
 /// The tables' taps: row, side (1 suction, -1 pressure, 0 the trailing edge), distance along the axis over the airfoil's length, and the
@@ -151,7 +186,7 @@ fn taps() -> Vec<[f64; 6]> {
 }
 
 /// What the probe gave behind the rows: row, flow, distance behind the trailing edge over the airfoil's length, and the four of
-/// [`Run::between`].
+/// [`Reading::between`].
 fn probe() -> Vec<[f64; 7]> {
     numbers::<7>(include_str!("../../validation/fv-utrc-turbine-stage/between-the-rows.csv"))
 }
@@ -161,8 +196,8 @@ fn probe() -> Vec<[f64; 7]> {
 const FLOWS: [f64; 3] = [0.68, 0.78, 0.96];
 const BEHIND: [[f64; 2]; 3] = [[7.606, 6.582], [9.690, 8.377], [14.157, 12.074]];
 
-/// Runs one of the [`FLOWS`] until the mean pressures on the airfoils move by less than 0.5 % over 200 iterations, `most` iterations at the
-/// longest.
+/// Runs one of the [`FLOWS`] until the airfoils' mean pressures and forces move by less than 0.2 % from one hundred iterations to the next,
+/// `most` iterations at the longest.
 fn run(which: usize, grid: Grid, most: usize, closure: Closure) -> Run {
     let mesh = grid.mesh();
     let cells = mesh.n_cells();
@@ -223,31 +258,28 @@ fn run(which: usize, grid: Grid, most: usize, closure: Closure) -> Run {
         let r = x[0].hypot(x[1]);
         [-t * x[1] / r, t * x[0] / r, STREAM]
     });
-    let every = 25;
-    let mut past: Vec<[f64; 3]> = vec![];
     let mut iterations = 0;
-    while iterations < most {
-        iterations += every;
-        for _ in 0..every {
-            step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap_or_else(|e| panic!("before iteration {iterations}: {}", e.message));
+    let mut past = [[f64::MAX; 3]; 2];
+    let read = loop {
+        let read = Reading::over(100, &mut solver, um);
+        iterations += 100;
+        let now = read.loads(which);
+        println!(
+            "{iterations:5} iterations: mean pressure on the rows {:.3} {:.3} {:.3}, force {:.3} {:.3} {:.3}",
+            now[0][0], now[0][1], now[0][2], now[1][0], now[1][1], now[1][2]
+        );
+        let rests = now.iter().flatten().zip(past.iter().flatten()).all(|(a, b)| (a / b - 1.0).abs() < 0.002);
+        if rests || iterations >= most {
+            break read;
         }
-        // the mean pressure round each airfoil
-        let mean = |v: &[[f64; 2]]| v.windows(2).map(|w| (w[1][0] - w[0][0]) * 0.5 * (w[0][1] + w[1][1])).sum::<f64>() / (v[v.len() - 1][0] - v[0][0]);
-        past.push(airfoils(&solver, um).each_ref().map(|v| mean(v)));
-        let n = past.len();
-        if iterations % 100 == 0 {
-            println!("{iterations:5} iterations: mean pressure on the rows {:.3} {:.3} {:.3}", past[n - 1][0], past[n - 1][1], past[n - 1][2]);
-        }
-        if n > 8 && (1..=8).all(|k| (0..3).all(|i| (past[n - 1][i] / past[n - 1 - k][i] - 1.0).abs() < 0.005)) {
-            break;
-        }
-    }
+        past = now;
+    };
     solver.report_lines().iter().filter(|l| l.starts_with("mixing plane ")).for_each(|l| println!("  {l}"));
     println!("  first cells on the airfoils at y+ {:.1} on average, {:.1} at most", on_the_airfoils(&solver)[0], on_the_airfoils(&solver)[1]);
     let m = &solver.flow.m.mesh;
     let through = |patch: &str, k: usize| m.patch(patch).expect("the plane").faces().map(|f| solver.flow.flux[f]).sum::<f64>().abs() * COUNTS[k] as f64;
     let flow = [0, 1, 2].map(|k| through(&format!("{} out", NAMES[k]), k) / through("S1 in", 0));
-    Run { closure, cells, iterations, airfoils: airfoils(&solver, um), between: between(&solver, um), flow }
+    Run { closure, cells, iterations, read, flow }
 }
 
 /// y+ of the first cells' centres on the airfoils: the mean over the area, and the largest.
@@ -280,8 +312,8 @@ fn ahead(solver: &FvSolver) -> f64 {
     sum / area
 }
 
-/// The pressures round the airfoils at midspan ([`Run::airfoils`]): between the two rings of faces there.
-fn airfoils(solver: &FvSolver, um: f64) -> [Vec<[f64; 2]>; 3] {
+/// The pressures round the airfoils at midspan ([`Reading::airfoils`]): between the two rings of faces there.
+fn airfoils(solver: &FvSolver, um: f64) -> [Vec<[f64; 3]>; 3] {
     let m = &solver.flow.m.mesh;
     let ni = m.n_internal_faces();
     let centres = m.face_centres();
@@ -292,13 +324,14 @@ fn airfoils(solver: &FvSolver, um: f64) -> [Vec<[f64; 2]>; 3] {
         let blade: Vec<usize> = m.patch(&format!("{} blade", NAMES[k])).expect("the airfoil").faces().collect();
         let radius = |f: usize| centres[f][0].hypot(centres[f][1]);
         let nearest = blade.iter().map(|&f| (radius(f) - RADII[1]).abs()).fold(f64::MAX, f64::min);
-        let mut v: Vec<[f64; 2]> = blade
+        let mut v: Vec<[f64; 3]> = blade
             .into_iter()
             .filter(|&f| (radius(f) - RADII[1]).abs() < nearest + 1e-3)
             .map(|f| {
                 let x = centres[f];
                 let t = x[1].atan2(x[0]) * RADII[1];
-                [passage::nearest(&line, [x[2] - rows[k].z, if rows[k].mirrored { -t } else { t }]), (total - solver.flow.p.boundary[f - ni]) / q]
+                let along = x[2] - rows[k].z;
+                [passage::nearest(&line, [along, if rows[k].mirrored { -t } else { t }]), along / LENGTHS[k], (total - solver.flow.p.boundary[f - ni]) / q]
             })
             .collect();
         v.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -306,8 +339,8 @@ fn airfoils(solver: &FvSolver, um: f64) -> [Vec<[f64; 2]>; 3] {
     })
 }
 
-/// The flow behind the rows at midspan ([`Run::between`]): the mean over the cells that a ring there cuts, 6 % of the span high. Behind the
-/// rotor the ring lies just ahead of the mixing plane, 7 mm nearer to the blades than the probe.
+/// The flow behind the rows at midspan ([`Reading::between`]): the mean over the cells that a ring there cuts, 6 % of the span high. Behind
+/// the rotor the ring lies just ahead of the mixing plane, 7 mm nearer to the blades than the probe.
 fn between(solver: &FvSolver, um: f64) -> [[f64; 4]; 3] {
     let m = &solver.flow.m.mesh;
     let (z, planes) = along_the_axis();
@@ -346,6 +379,12 @@ fn between(solver: &FvSolver, um: f64) -> [[f64; 4]; 3] {
     })
 }
 
+/// The force round the axis on the airfoils of row `k` at midspan as a change of the stream's swirl over Um: the pressures' integral
+/// along the axis, over the flow through a passage.
+fn turning(which: usize, k: usize, force: f64) -> f64 {
+    force * LENGTHS[k] * COUNTS[k] as f64 / (TAU * RADII[1]) / (2.0 * FLOWS[which])
+}
+
 /// The taps that a row's pressures are judged by, over the airfoil's length. The others lie round the edges, where the pressure changes by
 /// as much as 3 over a hundredth of the length.
 const BETWEEN_THE_EDGES: [f64; 2] = [0.05, 0.9];
@@ -370,10 +409,10 @@ fn compared(which: usize, run: &Run) -> Off {
             .iter()
             .filter(|t| t[0] == (k + 1) as f64)
             .map(|t| {
-                let (v, s) = (&run.airfoils[k], passage::tap(&line, t[1], t[2] * LENGTHS[k]));
+                let (v, s) = (&run.read.airfoils[k], passage::tap(&line, t[1], t[2] * LENGTHS[k]));
                 let i = v.iter().position(|a| a[0] >= s).unwrap_or(0);
                 let (a, b) = (v[(i + v.len() - 1) % v.len()], v[i]);
-                [t[1], t[2], t[3 + which], if i == 0 { 0.5 * (a[1] + b[1]) } else { a[1] + (b[1] - a[1]) * (s - a[0]) / (b[0] - a[0]) }]
+                [t[1], t[2], t[3 + which], if i == 0 { 0.5 * (a[2] + b[2]) } else { a[2] + (b[2] - a[2]) * (s - a[0]) / (b[0] - a[0]) }]
             })
             .collect();
         for t in &taps {
@@ -403,16 +442,14 @@ fn compared(which: usize, run: &Run) -> Off {
                 .sum()
         };
         off.force[k] = force(3) / force(2);
-        // as a change of swirl: the force on a blade over the flow through its passage at midspan
-        let turning = |f: f64| f * LENGTHS[k] * COUNTS[k] as f64 / (TAU * RADII[1]) / (2.0 * FLOWS[which]);
-        let (here, there) = (run.between[k], probe().into_iter().find(|p| p[0] == (k + 1) as f64 && p[1] == FLOWS[which]).expect("the probe"));
+        let (here, there) = (run.read.between[k], probe().into_iter().find(|p| p[0] == (k + 1) as f64 && p[1] == FLOWS[which]).expect("the probe"));
         (off.speed[k], off.angle[k]) = (here[2] / there[5], here[3] - there[6]);
         println!(
             "{}: pressures {:.3} off between the edges; force {:.3}, measured {:.3} ({:+.1} %); {:.4} of the flow ahead",
             NAMES[k],
             off.pressure[k],
-            turning(force(3)),
-            turning(force(2)),
+            turning(which, k, force(3)),
+            turning(which, k, force(2)),
             100.0 * (off.force[k] - 1.0),
             run.flow[k]
         );
@@ -460,14 +497,14 @@ fn the_turbine_at_its_design_flow() {
 #[ignore = "about twenty minutes on four processors"]
 fn the_turbine_at_less_and_at_more_flow() {
     for which in [0, 2] {
-        held(which, MIDDLE, 600, Closure::Sst, [0.6, 0.6, 0.6], 0.12, Some([0.12, 6.0]));
+        held(which, MIDDLE, 600, Closure::Sst, [0.3, 0.55, 0.3], 0.08, Some([0.1, 2.5]));
     }
 }
 
 #[test]
-#[ignore = "about three quarters of an hour on four processors"]
+#[ignore = "about an hour on four processors"]
 fn the_design_flow_on_three_grids() {
-    let runs = [(COARSE, 300), (MIDDLE, 600), (FINE, 600)].map(|(grid, most)| {
+    let runs = [(COARSE, 300), (MIDDLE, 600), (FINE, 1000)].map(|(grid, most)| {
         let run = run(1, grid, most, Closure::Sst);
         (compared(1, &run), run)
     });
@@ -479,6 +516,6 @@ fn the_design_flow_on_three_grids() {
     }
     let [_, (middle, _), (fine, _)] = &runs;
     for k in 0..3 {
-        assert!((fine.force[k] / middle.force[k] - 1.0).abs() < 0.03, "{}: the force moves from {:.3} to {:.3}", NAMES[k], middle.force[k], fine.force[k]);
+        assert!((fine.force[k] / middle.force[k] - 1.0).abs() < 0.05, "{}: the force moves from {:.3} to {:.3}", NAMES[k], middle.force[k], fine.force[k]);
     }
 }

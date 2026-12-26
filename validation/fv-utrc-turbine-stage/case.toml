@@ -13,14 +13,14 @@ doc = "VALIDATION.md#rotating-parts-a-turbine-of-three-blade-rows-utrc"
 runner = "cargo-test"
 
 [[harness.run]]
-grid = "passages-33446"
+grid = "passages-34406"
 tier = "quick"
 package = "fluidcraft-fv"
 test = "turbine_stage"
 filter = "a_coarse_turbine_loads_its_rows_about_as_measured"
 
 [[harness.run]]
-grid = "passages-230436"
+grid = "passages-237636"
 tier = "standard"
 package = "fluidcraft-fv"
 test = "turbine_stage"
@@ -28,7 +28,7 @@ filter = "the_turbine_at_its_design_flow"
 ignored = true
 
 [[harness.run]]
-grid = "passages-230436-two-more-flows"
+grid = "passages-237636-two-more-flows"
 tier = "full"
 package = "fluidcraft-fv"
 test = "turbine_stage"
