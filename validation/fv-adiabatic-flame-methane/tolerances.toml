@@ -2,4 +2,6 @@
 # the test asserts itself: a cell of stoichiometric methane-air at 1500 K burns to the adiabatic flame temperature from 1500 K
 # that the stored thermodynamics give, within 0.3 %, with its elements kept to 1e-9. The table value of reference.csv is checked
 # by the unit test `adiabatic_flame_temperature_of_methane_air` in case/src/combustion/kinetics.rs (2327 K within 5 K).
-# No [[check]] yet: the run from 298.15 K does not exist (README).
+# `… a_slow_reactor_reaches_the_flame_temperature_of_the_tables`: gas from 298.15 K that stays in a reactor of one cell until less
+# than 0.2 % of its methane is left ends within 0.5 % of the table's 2327.2 K (measured 2324.8 K, 0.04 % left).
+# No [[check]]: the tests are the check (README).

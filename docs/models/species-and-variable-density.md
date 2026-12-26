@@ -182,10 +182,11 @@ Tests (`fv/tests/species.rs`, each a few seconds on a tiny mesh):
   fields and volume report), steady and transient, and a release zone that puts in its mass and
   restarts exactly.
 
-Validation cases (folders under `validation/`, status not-validated until their full runs are
-done):
+Validation cases (folders under `validation/`; the first is verified, the others not validated
+until their full runs are done):
 
-* `fv-species-binary-diffusion`: the exact interdiffusion solution above (verification);
+* `fv-species-binary-diffusion`: the exact interdiffusion solution above, second order on 50 to 400
+  cells;
 * `fv-species-stefan-tube`: evaporation through a stagnant gas, exact solution
   N_A = (c D/L) ln[(1 − x_A,L)/(1 − x_A,0)] (Bird, Stewart & Lightfoot §18.2);
 * `fv-species-helium-plume`: the Sandia 1 m helium plume, O'Hern, Weckman, Gerhart, Tieszen &

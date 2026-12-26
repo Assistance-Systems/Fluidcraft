@@ -110,6 +110,71 @@ fn one_cell_is_a_perfectly_stirred_reactor() {
     assert!(notes.contains("Reactions (methane_1step") && notes.contains("CH4 burned"), "{notes}");
 }
 
+/// The same reactor `l` m long with the gas coming in at `u` m/s and `t_in` K: the temperature
+/// and the composition it settles at, and those of the exact balance (none where nothing burns).
+#[allow(clippy::type_complexity)]
+fn reactor(l: f64, u: f64, t_in: f64) -> (f64, Vec<f64>, Option<(f64, Vec<f64>)>) {
+    let (yf, yo) = stoichiometric();
+    let boundaries = json!([
+        {"name": "In", "surfaces": ["xmin"], "type": "inlet", "speed": u, "direction": [1.0, 0.0, 0.0],
+         "thermal": {"type": "temperature", "value": t_in}, "species": [{"gas": "ch4", "mass_fraction": yf}, {"gas": "o2", "mass_fraction": yo}]},
+        {"name": "Out", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+        {"name": "Walls", "surfaces": ["bottom", "top"], "type": "wall"}]);
+    let zone = json!({"name": "Spark", "shape": {"type": "box", "min": [-1.0, -1.0, -1.0], "max": [9.0, 1.0, 1.0]}, "temperature": 2000.0, "iterations": 20});
+    let s = setup(json!({"energy": {"initial_temperature": t_in}}), boundaries, Some(zone));
+    let mut solver = FvSolver::new(&s, "Box", mesh(1, 1, [l, 0.02], [PatchKind::Patch, PatchKind::Patch, PatchKind::Wall, PatchKind::Wall])).unwrap();
+    let mut before = 0.0;
+    for step in 0..20_000 {
+        step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap();
+        let t = cell(&solver, "T", 0);
+        if step > 400 && (t - before).abs() < 1e-7 {
+            break;
+        }
+        before = t;
+    }
+    let d = solver.flow.density.as_ref().unwrap();
+    let mdot: f64 = -solver.flow.m.mesh.patch("xmin").unwrap().faces().map(|f| d.mass_flux[f]).sum::<f64>() * d.rho_ref;
+    let v = solver.flow.m.mesh.cell_volumes()[0];
+    let exact = psr(&kinetics(&s), P, &[yf, yo, 0.0, 0.0, 1.0 - yf - yo], t_in, v, mdot).map(|(_, t, y)| (t, y));
+    (cell(&solver, "T", 0), composition(&solver, 0), exact)
+}
+
+/// The reactor on its burning branch, from one that takes 0.4 s to fill with the cold feed and burns
+/// it out to one that takes 1.7 ms and has hardly the time to: the temperature within 0.5 % and the
+/// unburned methane within 5 % of the exact balance. A little faster still and nothing burns, in the
+/// balance as in the run.
+#[test]
+fn a_stirred_reactor_burns_down_to_its_blow_out() {
+    let (yf, _) = stoichiometric();
+    let mut left = 0.0;
+    for (l, u) in [(2.0, 5.0), (0.2, 5.0), (0.05, 5.0), (0.02, 5.0), (0.02, 10.0), (0.02, 12.0)] {
+        let (t, y, exact) = reactor(l, u, 300.0);
+        let (te, ye) = exact.expect("the balance burns");
+        println!("filled in {:.2} ms: T {t:.1} against {te:.1} K; CH4 left {:.4} against {:.4}", 1e3 * l / u, y[0] / yf, ye[0] / yf);
+        assert!((t / te - 1.0).abs() < 0.005, "{u} m/s: T {t} against {te}");
+        assert!((y[0] / ye[0] - 1.0).abs() < 0.05, "{u} m/s: CH4 {} against {}", y[0], ye[0]);
+        assert!(ye[0] > left, "a shorter stay leaves more");
+        left = ye[0];
+    }
+    for u in [13.0, 14.0, 60.0] {
+        let (t, y, exact) = reactor(0.02, u, 300.0);
+        println!("filled in {:.2} ms: T {t:.1} K, CH4 left {:.4}; the balance burns: {}", 20.0 / u, y[0] / yf, exact.is_some());
+        assert!(exact.is_none() && (t - 300.0).abs() < 1.0 && (y[0] / yf - 1.0).abs() < 1e-3, "{u} m/s: {t} K, {exact:?}");
+    }
+}
+
+/// validation/fv-adiabatic-flame-methane: gas from 298.15 K that stays in the reactor until its
+/// methane has burned leaves it at the temperature the NIST-JANAF tables give for complete
+/// burning, 2327.2 K (`reference.csv`).
+#[test]
+fn a_slow_reactor_reaches_the_flame_temperature_of_the_tables() {
+    let (yf, _) = stoichiometric();
+    let (t, y, _) = reactor(8.0, 2.0, 298.15);
+    println!("T {t:.1} K against 2327.2 K, CH4 left {:.1e} of what came in", y[0] / yf);
+    assert!(y[0] < 2e-3 * yf, "CH4 left {}", y[0] / yf);
+    assert!((t / 2327.2 - 1.0).abs() < 0.005, "{t}");
+}
+
 /// A cell of stoichiometric methane–air at 1500 K, with an outlet for the expansion, burns
 /// through time to the temperature at which the burnt gas has the unburnt gas's enthalpy: the
 /// adiabatic flame temperature from 1500 K, with the mixture's own specific heat (the solver's

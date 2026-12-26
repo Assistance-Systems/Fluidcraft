@@ -268,8 +268,8 @@ The advisor:
 * `case/tests/property_correlations.rs` (`cargo test -p fluidcraft-case --profile fast --test
   property_correlations`, under a second): the check values the validation cases below compare
   with, air's viscosity to 2·10⁻⁵ of Table V and water's to 10⁻⁶ μPa·s of Table 4.
-* Validation cases (skeletons; their quick runs are the tests above): `props-air-transport`
-  (Lemmon & Jacobsen 2004, Table V), `props-water-viscosity` (IAPWS R12-08, Table 4) and
+* Validation cases (their quick runs are the tests above): `props-air-transport` (Lemmon &
+  Jacobsen 2004, Table V; verified), and two skeletons, `props-water-viscosity` (IAPWS R12-08, Table 4) and
   `fv-heated-pipe-variable-properties` (Sieder & Tate 1936; the pipe is still to be set up,
   its quick run is the channel test of `fv/tests/properties.rs`).
 

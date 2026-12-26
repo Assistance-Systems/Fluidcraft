@@ -104,6 +104,30 @@ fn a_droplet_at_rest_holds_the_laplace_pressure() {
     }
 }
 
+/// The drop at rest at the density ratio of 1000 on 5, 10, 20 and 40 cells across its radius, for the
+/// same 0.2 s: the pressure jump stays within 3 % of σ/R at every size of the cells and the
+/// spurious currents stay small. The jump does not converge: it settles about 2.4 % low.
+#[test]
+#[ignore = "about two minutes with --release: run with --release -- --ignored"]
+fn a_droplet_at_rest_on_finer_and_finer_cells() {
+    let phases = Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 0.1, mu_air: 1e-3 };
+    let (c, r) = ([0.5, 0.5], 0.25);
+    for n in [20, 40, 80, 160] {
+        let mut s = box2d([n, n], [0.0, 0.0], [1.0, 1.0], phases, 0.0, FreeSurfaceBc::Wall([0.0; 3]), 1.0);
+        s.set_water(|x| (x[0] - c[0]).powi(2) + (x[1] - c[1]).powi(2) < r * r);
+        let v0 = s.water_volume();
+        // half the capillary limit, which falls with the cells to the power of 1.5
+        let steps = (0.2 / (0.5 * s.capillary_time_step().unwrap())).ceil() as usize;
+        let umax = run(&mut s, steps, 0.2 / steps as f64);
+        let p = s.pressure();
+        let dp = mean_where(&s, &p, c, |d| d < 0.6 * r) - mean_where(&s, &p, c, |d| d > 1.4 * r);
+        println!("{} cells across the radius, {steps} steps: Δp = {dp:.4} Pa ({:+.2} %), Ca = {:.1e}, volume {:+.1e}", n / 4, 25.0 * dp - 100.0, umax * 0.1, (s.water_volume() - v0) / v0);
+        assert!((dp / 4.0 - 1.0).abs() < 0.03, "{n} cells: Δp = {dp} Pa");
+        assert!(umax * 0.1 < 2e-3, "{n} cells: {umax} m/s");
+        assert!(((s.water_volume() - v0) / v0).abs() < 1e-6);
+    }
+}
+
 /// The height of the liquid on the floor's centre line and the half width of its base, from
 /// the volume fractions of the column and the row next to the floor.
 fn drop_shape(s: &TwoPhase) -> (f64, f64) {

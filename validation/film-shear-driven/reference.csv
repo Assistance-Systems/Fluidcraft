@@ -2,10 +2,10 @@ case,metric,value,lo,hi,source
 # Exact Couette film (lubrication theory with a shear tau on the surface and no driving force
 # along the wall; e.g. Oron, Davis & Bankoff 1997, Rev. Mod. Phys. 69, 931-980, Sec. II):
 # q = tau h^2 / (2 mu), so h = (2 mu q / tau)^(1/2), mean velocity tau h / (2 mu), surface
-# velocity tau h / mu. Values for tau = 0.5 Pa, q = 2e-6 m2/s, mu = 1.0e-3 Pa s (the planned
-# full case; the film solver's own unit test uses them too).
-# The quick run checks U = tau h / (2 mu) face by face with the flow's own wall shear and asserts
-# its own checks (fv/tests/film.rs); the harness reads no [[check]].
+# velocity tau h / mu. Values for tau = 0.5 Pa, q = 2e-6 m2/s, mu = 1.0e-3 Pa s (the run with
+# a given shear; the film solver's own unit test uses them too).
+# The run in the channel checks U = tau h / (2 mu) face by face with the flow's own wall shear.
+# Both assert their own checks (fv/tests/film.rs); the harness reads no [[check]].
 couette_tau0.5,film_thickness_m,8.94427e-5,,,"exact: (2 mu q / tau)^(1/2)"
 couette_tau0.5,mean_velocity_m_s,2.23607e-2,,,"exact: tau h / (2 mu)"
 couette_tau0.5,surface_velocity_m_s,4.47214e-2,,,"exact: tau h / mu"

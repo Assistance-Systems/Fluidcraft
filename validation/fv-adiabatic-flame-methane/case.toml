@@ -4,9 +4,9 @@ title = "Adiabatic flame temperature of stoichiometric methane-air (NIST-JANAF t
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-COMB-01"
-tests = "Thermodynamics of reacting flow: the mixture's enthalpy with c_p(T, Y) and the heat of reaction from heats of formation, through the adiabatic flame temperature of complete burning against the NIST-JANAF tables"
+tests = "Thermodynamics of reacting flow: the mixture's enthalpy with c_p(T, Y) and the heat of reaction from heats of formation, through the adiabatic flame temperature of complete burning, reached by gas that flows through a reactor from 298.15 K, against the NIST-JANAF tables"
 doc = ""
 runner = "cargo-test"
 
@@ -18,8 +18,16 @@ package = "fluidcraft-fv"
 test = "combustion"
 filter = "hot_premixed_cell_burns_to_its_adiabatic_flame_temperature"
 
+# Gas from 298.15 K that stays in a one-cell reactor until its methane has burned, against the table's 2327.2 K.
+[[harness.run]]
+grid = "slow-reactor"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "combustion"
+filter = "a_slow_reactor_reaches_the_flame_temperature_of_the_tables"
+
 [setup]
 mixture = "stoichiometric methane-air, CH4 + 2 (O2 + 3.76 N2), reactants at 298.15 K and 1 atm"
 products = "complete burning, no dissociation: CO2 + 2 H2O + 7.52 N2"
-model = "methane_1step, finite rate; a closed adiabatic volume at constant pressure (a short tube with an outlet for the expansion), transient, lit by a small ignition zone"
-measured = "the burnt gas temperature away from the ignition zone against the temperature at which the products have the reactants' enthalpy"
+model = "methane_1step, finite rate; one adiabatic cell 8 m long fed at 2 m/s, with an outlet at constant pressure, steady, lit by a zone at 2000 K for the first 20 iterations"
+measured = "the temperature of the gas that leaves against the temperature at which the products have the reactants' enthalpy"

@@ -4,9 +4,9 @@ title = "Solar loads: a flat roof open to the sky takes the direct sun and the s
 
 [harness]
 solver = "fv"
-# the quick runs check the exact flux and the ASHRAE table; the planned measured comparison
-# (README) is not done yet
-status = "not-validated"
+# against the exact flux and the ASHRAE table; the planned measured comparison (README) is not
+# done yet
+status = "verified"
 work_package = "PHYS solar loads"
 tests = "The solar heat flux of a flat roof open to the whole sky: alpha (E_bn sin(beta) + E_dh) on every face, against the irradiance given (exact), the ASHRAE clear sky of Atlanta in July at solar noon (the Handbook's table, within its rounding), and Oslo's moving midsummer sun in a transient run (exact)"
 doc = ""

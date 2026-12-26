@@ -417,7 +417,7 @@ blade is thinner than about one and a half of its surface cells
 * `fv-couette-rotating`: circular Couette flow with the inner cylinder turning on its own, with a
   rotating zone around it, and with a zone holding the casing too (exact velocity and torque).
   Test: `cargo test -p fluidcraft-fv --test rotating`.
-* `fv-sliding-couette`: circular Couette flow with the inner cells sliding (exact velocity and
+* `fv-sliding-couette` (verified): circular Couette flow with the inner cells sliding (exact velocity and
   torque), all the flow crossing the sliding interface every step, a restart going on bit for
   bit, and a sliding run started from a frozen rotor agreeing with it. Tests:
   `cargo test -p fluidcraft-fv --profile fast --test sliding_case`,

@@ -1,0 +1,42 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-silsoe-cube"
+title = "Wind pressures on the 6 m cube at Silsoe (Richards, Hoxey & Short 2001)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-04"
+tests = "Wind on a building: the wind profile over rough ground, the automated mesh with its wall layers, k-omega SST, steady; the mean pressures up the front, over the roof and down the back of a real building in real wind"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "geometry"
+tier = "quick"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_bodies_are_those_that_were_measured"
+
+[[harness.run]]
+grid = "coarse"
+tier = "standard"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_cube_at_silsoe_on_coarse_cells"
+ignored = true
+
+[[harness.run]]
+grid = "standard"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_cube_at_silsoe_in_the_wind"
+ignored = true
+
+[setup]
+geometry = "a cube of 6 m on flat ground, a side square to the wind"
+wind = "10 m/s 10 m over the ground, a roughness length of 10 mm (the wind of open country with short grass)"
+domain = "5 heights before, beside and over the cube and 15 behind"
+models = "k-omega SST, steady (SIMPLEC, second order); the ground's roughness by its length"
+mesh = "the automated mesh at its own sizes: base 1.5 m, 94 mm on the cube, 0.38 m in the wake"
+measured = "mean pressure coefficients at 16 taps along the line up the middle of the front, over the roof and down the back"

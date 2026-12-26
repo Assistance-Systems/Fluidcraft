@@ -185,7 +185,7 @@ mesh, a zone without an axis, or thermal radiation.
 
 ## Validation
 
-* `fv-mixing-plane-annulus` (exact): an axisymmetric swirling flow crosses the plane unchanged,
+* `fv-mixing-plane-annulus` (exact, verified): an axisymmetric swirling flow crosses the plane unchanged,
   every band keeps its mass to round-off (also between rows of different pitch), a non-uniform
   inflow leaves the plane uniform round the circumference with the same band fluxes of mass,
   angular momentum, turbulence and scalar, a stage runs end to end and reports the plane, and a

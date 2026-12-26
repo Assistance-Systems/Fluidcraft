@@ -1,10 +1,18 @@
-# Runs as `cargo test --release -p fluidcraft-fv --test radiation the_hot_walls_heat_leaves_through_the_cold_wall`;
-# the test asserts itself (fv/tests/radiation.rs), for P-1, S4 and surface-to-surface after 400
-# steady iterations on 12 × 12 cells:
+# Runs as `cargo test --release -p fluidcraft-fv --test radiation -- NAME`; the tests assert themselves
+# (fv/tests/radiation.rs).
+#
+# air_between_radiating_walls_carries_the_heat_of_the_benchmark (quick) and
+# ..._on_finer_cells (standard), against reference.csv: every Nusselt number of the table
+# (convective, radiative and total at each emissivity)
+#   within 0.5 % on 32 × 32 cells at Ra = 1e4 and 1e5, on 64 × 64 at 1e4, 1e5 and 1e6, on
+#     96 × 96 at 1e6; within 2 % on 32 × 32 at 1e6 (measured: 0.20 %, 0.28 %, 0.37 % and 1.56 %);
+#   the cold wall takes the hot wall's heat to 0.1 %;
+#   settled: the total changes by less than 1e-5 of itself in 100 iterations.
+#
+# the_hot_walls_heat_leaves_through_the_cold_wall (quick), for P-1, S4 and surface-to-surface after
+# 400 steady iterations on 12 × 12 cells:
 #   the cold wall takes the heat the hot wall gives (conducted and radiated) to 1 %;
 #   the insulated walls pass less than 1e-6 of it; their temperatures lie between 300 and 600 K;
 #   the radiated part of the hot wall's heat is positive and below the total.
 # (measured: the balance closes to round-off; P-1 5.4841 W, S4 4.6400 W, surface-to-surface
 # 4.9335 W through the 0.01 m deep slice, against 0.15 W by conduction alone)
-# No tolerance on the benchmark's Nusselt numbers yet: its run (natural convection at Ra up to
-# 1e6) is still to be added as a standard-tier run.

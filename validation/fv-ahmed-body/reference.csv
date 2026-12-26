@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+ahmed-25,drag_coefficient_without_legs,0.299,,,"W. Meile, G. Brenn, A. Reppenhagen, B. Lechner, A. Fuchs, CFD Letters 3 (1) (2011) 32-39, Figure 4 (printed in the figure): Ahmed body, 25 degree slant, 40 m/s, Reynolds number 2.78 million; the load of the legs measured by itself and taken off"
+ahmed-25,lift_coefficient,0.345,,,"The same figure"
+ahmed-35,drag_coefficient_without_legs,0.279,,,"The same figure, 35 degree slant"
+ahmed-35,lift_coefficient,0.004,,,"The same figure, 35 degree slant"
