@@ -23,6 +23,9 @@ pub struct WindFacts {
     /// The case's study of the wind comfort round its buildings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub study: Option<WindStudyFacts>,
+    /// The mesh has the cells of such a study: the case may be that of one of its directions, which has no study.
+    #[serde(default)]
+    pub for_people: bool,
 }
 
 /// A study of the wind comfort round buildings (`[wind_comfort]` of a case).
@@ -48,10 +51,11 @@ pub struct WindStudyFacts {
 pub const ROOM: [f64; 4] = [5.0, 10.0, 5.0, 5.0];
 
 impl Facts {
-    /// The case is a study of the wind people on foot meet round buildings: the forces on these are not what it asks, and
-    /// the wind leaves their sharp corners at the same places whatever the first cell at the walls is.
+    /// The case is a study of the wind people on foot meet round buildings, or one of its directions: the forces on these
+    /// are not what it asks, and the wind leaves their sharp corners at the same places whatever the first cell at the
+    /// walls is.
     pub(crate) fn wind_study(&self) -> bool {
-        self.wind.as_ref().is_some_and(|w| w.study.is_some())
+        self.wind.as_ref().is_some_and(|w| w.study.is_some() || w.for_people)
     }
 }
 

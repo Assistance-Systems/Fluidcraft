@@ -579,6 +579,15 @@ fn a_mesh_without_prism_layers_is_told_once() {
     assert!(y.message.contains("(median 911.00)") && y.message.ends_with("beyond the log layer; the mesh has no prism layers, so these are its surface cells"), "{}", y.message);
     let reason = Accepted { rule: "bp.mesh.prism_layers".into(), node: "meshes/Automated mesh".into(), reason: "rough ground and sharp edges".into() };
     assert!(apply_accepted(bare, &[reason]).iter().all(|i| i.severity == Severity::Info));
+
+    // a study of the wind round it has none on purpose, and neither has the case of one of its directions
+    f.run = None;
+    let mut told = |study: bool, for_people: bool| {
+        let study = buildings().wind.unwrap().study.filter(|_| study);
+        f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study, for_people });
+        wall(&f).len()
+    };
+    assert_eq!([told(false, false), told(true, true), told(false, true)], [1, 0, 0]);
 }
 
 /// "Make them thinner or thicker" leaves the reader to find out which.
@@ -2804,7 +2813,7 @@ fn a_temperature_is_judged_by_how_far_it_has_gone() {
 fn buildings() -> Facts {
     let study = WindStudyFacts { tall: 20.0, room: [100.0, 300.0, 100.0, 100.0], blockage: 0.02, height: 1.75, cell: Some(0.6), draft: false };
     let mut f = fv(Turbulence::KOmegaSst, 5.0);
-    f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study: Some(study) });
+    f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study: Some(study), for_people: true });
     // a town 300 m long, with less than two of its lengths in front
     f.domain = Some(DomainFacts { region: "Town".into(), x_min: 0.33, x_max: 1.0, y_min: 0.33, y_max: 0.33, z_min: 0.0, z_max: 0.33, body: 300.0, cross_section: 50.0, size: [300.0, 200.0, 20.0] });
     f
@@ -2849,7 +2858,7 @@ fn the_wind_round_buildings_gets_room_and_cells_by_their_height() {
     let even = |f: &mut Facts| f.wind.as_mut().unwrap().starts_from_it = false;
     assert_eq!(one(&even, "bp.convergence.wind_start").fix.unwrap().params["initial"]["type"], "from_inlets");
     let mut f = fv(Turbulence::KOmegaSst, 5.0);
-    f.wind = Some(WindFacts { region: "Tunnel".into(), starts_from_it: false, gusts: false, study: None });
+    f.wind = Some(WindFacts { region: "Tunnel".into(), starts_from_it: false, gusts: false, study: None, for_people: false });
     assert_eq!(found(&f).len(), 1);
     f.physics.as_mut().unwrap().time = Time::Transient;
     assert!(found(&f).is_empty());

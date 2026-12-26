@@ -411,6 +411,12 @@ fn a_tunnel_made_ready_needs_no_advice() {
             let said: Vec<[&str; 2]> = r["advice"].as_array().or(r["issues"].as_array()).unwrap_or_else(|| panic!("{r}")).iter().map(|i| ["severity", "rule"].map(|k| i[k].as_str().unwrap())).collect();
             // at Draft the wind is taken from the second cell above the ground, and it says so
             assert_eq!(said, if level == "draft" { vec![["info", "bp.wind_comfort.cells"]] } else { vec![] }, "{name} {level}: {r}");
+            // nor does the case of one of its directions, which is no study itself
+            let one = dir.join(format!("{name}-{level}.fluidcraft.toml"));
+            fluidcraft_api::wind_comfort::Known::of(&s.case, &s.output_dir()).unwrap().plan.case(90.0).save(&one).unwrap();
+            run(&mut s, "case.open", json!({"path": one}));
+            let r = run(&mut s, "advice.list", json!({}));
+            assert_eq!(r["advice"].as_array().or(r["issues"].as_array()).map(Vec::len), Some(0), "{name} {level}: {r}");
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();

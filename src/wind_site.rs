@@ -12,7 +12,7 @@
 //! * The height people are at in the third cell above the ground or higher, and about 10 cells along a building.
 //! * The ground has the roughness of the wind that comes in, so that the wind over open land stays as it is.
 
-use crate::case::{Case, Edit, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
+use crate::case::{Case, Edit, MeshKind, MeshSpec, PolySource, RansModel, SolverMethod, TimeScheme};
 use crate::geometry::V3;
 use crate::preflight::Level;
 use crate::solver::{Collision, Face};
@@ -279,6 +279,13 @@ pub(crate) fn sized(case: &Case) -> bool {
             }
             _ => false,
         }
+}
+
+/// Whether the finite volumes of `case` are those [`prepare`] makes, with fine cells where people walk and no layers on
+/// the walls: the case of a study has them, and that of each of its directions, which has no study of its own.
+pub fn for_people(case: &Case) -> bool {
+    let automated = |m: &MeshSpec| matches!(&m.kind, MeshKind::Polyhedral { source: PolySource::Automated { zones, .. } } if zones.iter().any(|z| z.name == ZONES[0]));
+    case.active_mesh().is_some_and(automated)
 }
 
 /// Give a mesh with the cells of [`prepare`] those of another fidelity, and say how fine they are. None when the
