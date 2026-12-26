@@ -1953,10 +1953,10 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 |---|---|---|
 | Mesher | Trimmed (hexahedra) | **Polyhedra** or **Tetrahedra** |
 | Base size | a fifth of the part's length | in metres; every other size follows it. The largest cells come out that large or a little smaller, to fill the domain a whole number of times |
-| Surface cell size | the base size halved four times (6.25 %) | in mm, or **% of base**, which follows the base size |
-| Curvature refinement | off | points per circle, 4 to 200 (36 is common) |
-| Gap refinement | off | cells across a narrow gap, 1 to 50 (2 or more is usual) |
-| Minimum surface size | an eighth of the surface cell size | in mm or % of base: the finest cell the two refinements make |
+| Surface cell size | the base size halved four times (6.25 %), and more on a [thin part](#parts-that-are-thin-for-their-length) | in mm, or **% of base**, which follows the base size |
+| Curvature refinement | off; 12 on a thin part | points per circle, 4 to 200 (36 is common), or 0 for off |
+| Gap refinement | off; 8 inside the parts | cells across a narrow gap, 1 to 50 (2 or more is usual), or 0 for off |
+| Minimum surface size | an eighth of the surface cell size; a quarter where a thin part gets finer cells by itself | in mm or % of base: the finest cell the two refinements make |
 | Wake refinement | on: finer cells behind the parts | **Off** for none |
 | Wake direction | the flow direction, along the axis nearest to it (+X in a wind tunnel) | +X, −X, +Y, −Y, +Z or −Z |
 | Wake length | 2 part lengths past the parts | in part lengths, up to 100 |
@@ -1968,6 +1968,24 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 | First layer thickness | from the y+ and a flat plate's skin friction | in mm; the y+ follows |
 | Prism layer ratio (stretching) | what fills the total thickness (1.05 to 1.5) | 1 to 2; the layer count follows |
 | Prism layer total thickness | up to 0.45 of the surface cell | in mm or % of base; the ratio, else the first layer, follows |
+
+### Parts that are thin for their length
+
+The sizes follow the part's length, so few cells would lie across a part that is thin for it: one through a wing 6 m
+long and 1 m wide, where a car has ten. The mesh then hardly has the nose the air turns round, and the lift and the drag
+are wrong, however well the run settles. FluidCraft looks at the parts' mean thickness, twice their volume over their
+surface, and where it is little for their length
+
+* halves the surface cells more than four times, until two or three lie across the mean thickness at Standard. It stops
+  where the parts would get more cells than a cube as long as they are;
+* gives them finer cells where they curve, as at the nose of a wing (12 points per circle).
+
+That wing at 8.2° in a wind of 47 m/s got 2130 N of lift and 1470 N of drag at Standard without it, where a wind tunnel
+gave 5010 and 250 N. With it, it gets 4810 and 420 N, on 436 000 cells instead of 91 000. The drag of a wing asks for more
+cells still: run it at Final too, and the numbers under the run say [how far the mesh decides it](#a-run-from-start-to-answer).
+
+Where too few cells lie across all the same, at Draft, with a size of your own or on a large thin plate, the advice says
+so before you run and offers the size it needs.
 
 **Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral and Tetrahedral meshers).
 All three start from the same octree of cubes, refined by the same sizes. **Trimmed** (the

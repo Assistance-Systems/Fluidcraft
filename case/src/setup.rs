@@ -2941,7 +2941,8 @@ pub struct AutoMeshControls {
     /// Experimental local wall refinement and quality checks for the trimmed mesher.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adaptive_quality: bool,
-    /// Cell size on the parts' surfaces (automatic: the base size halved four times).
+    /// Cell size on the parts' surfaces (automatic: the base size halved four times, and more on parts that are thin for
+    /// their length, such as a long wing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_size: Option<MeshLength>,
     /// Cell size in the wake refinement behind the parts (automatic: the base size halved twice).
@@ -2975,14 +2976,16 @@ pub struct AutoMeshControls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_thickness: Option<MeshLength>,
     /// Curvature refinement: points per circle, so that a small radius gets surface cells of a
-    /// circle's circumference over this many (automatic: off). 4 to 200.
+    /// circle's circumference over this many (automatic: 12 on parts that are thin for their length, off on others).
+    /// 4 to 200, or 0 for off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curvature: Option<f64>,
-    /// Gap refinement: cells across a narrow gap between two surfaces (automatic: off). 1 to 50.
+    /// Gap refinement: cells across a narrow gap between two surfaces (automatic: off, but 8 for the fluid inside the
+    /// parts). 1 to 50, or 0 for off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proximity: Option<f64>,
     /// The finest surface cell curvature and gap refinement make (automatic: an eighth of the
-    /// surface cell size).
+    /// surface cell size, or a quarter of it where they are on by themselves for thin parts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_surface_size: Option<MeshLength>,
     /// Surfaces of the parts with settings of their own.
@@ -3183,6 +3186,12 @@ impl SurfaceControl {
 }
 
 impl AutoMeshControls {
+    /// The cell size of its own that surface `surface` ("Part/Surface") has: that of the last surface control that covers
+    /// it and sets one.
+    pub fn size_on(&self, surface: &str) -> Option<MeshLength> {
+        self.surfaces.iter().rev().filter(|c| c.covers(surface)).find_map(|c| c.size)
+    }
+
     /// Everything automatic: what a case written before these settings has.
     pub fn is_auto(&self) -> bool {
         *self == AutoMeshControls::default()
@@ -3207,11 +3216,11 @@ impl AutoMeshControls {
         if out(self.prism_ratio, 1.0, 2.0) {
             return Some("prism layer stretching: it must be from 1 (layers of one thickness) to 2".into());
         }
-        if out(self.curvature, 4.0, 200.0) {
-            return Some("curvature refinement: points per circle must be from 4 to 200".into());
+        if self.curvature != Some(0.0) && out(self.curvature, 4.0, 200.0) {
+            return Some("curvature refinement: points per circle must be from 4 to 200, or 0 for off".into());
         }
-        if out(self.proximity, 1.0, 50.0) {
-            return Some("gap refinement: cells per gap must be from 1 to 50".into());
+        if self.proximity != Some(0.0) && out(self.proximity, 1.0, 50.0) {
+            return Some("gap refinement: cells per gap must be from 1 to 50, or 0 for off".into());
         }
         if self.y_plus.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
             return Some("target y⁺: it must be above 0".into());

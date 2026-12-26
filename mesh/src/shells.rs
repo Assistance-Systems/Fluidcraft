@@ -106,6 +106,59 @@ pub fn pieces(tris: &[[V3; 3]]) -> Vec<u32> {
     shells_of(tris.len(), &sides).0
 }
 
+/// The solids a surface closes: how thick they are on average and how much surface they have ([`Closed::of`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Closed {
+    /// Twice their volume over their surface: the thickness of a thin plate, two thirds of the greatest thickness
+    /// of a wing section, half the diameter of a long rod, a third of that of a ball.
+    pub thickness: f64,
+    /// Their surface.
+    pub area: f64,
+}
+
+impl Closed {
+    /// [`Closed::of`] what `groups` of triangles make up together, where that is thinner than `limit` on average, and
+    /// None where it is not.
+    pub fn thinner_than(groups: &[&[[V3; 3]]], limit: f64) -> Option<Closed> {
+        // most parts are thick, and wound one way all over: then a look at each triangle by itself tells
+        let c = Aabb::of_points(groups.iter().flat_map(|g| g.iter()).flatten()).centre();
+        let (mut volume, mut area, mut all) = (0.0, 0.0, [0.0; 3]);
+        for t in groups.iter().flat_map(|g| g.iter()) {
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0])).map(|x| 0.5 * x);
+            volume += dot(sub(t[0], c), n) / 3.0;
+            area += norm(n);
+            (0..3).for_each(|a| all[a] += n[a]);
+        }
+        // the faces of a closed surface wound one way add up to nothing. A piece of it wound the other way or a cavity
+        // takes from the volume, so what is thick by it is
+        if norm(all) < 1e-6 * area && 2.0 * f64::abs(volume) >= limit * area {
+            return None;
+        }
+        Closed::of(&groups.concat()).filter(|c| c.thickness < limit)
+    }
+
+    /// Those that `tris` closes, several of them together. A cavity counts as a solid of its own, so that the wall of a
+    /// housing is not taken for a thin one: the flow round it knows nothing of how hollow it is. None for a surface of
+    /// which more than a tenth closes nothing.
+    pub fn of(tris: &[[V3; 3]]) -> Option<Closed> {
+        let shells = Shells::of(tris);
+        let c = Aabb::of_points(tris.iter().flatten()).centre();
+        let piece = pieces(tris);
+        let mut volume = vec![0.0f64; piece.iter().max().map_or(0, |&p| p as usize + 1)];
+        let (mut closed, mut all) = (0.0, 0.0);
+        for (i, t) in tris.iter().enumerate() {
+            let area = 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+            all += area;
+            if !shells.open[i] && shells.side[i] != 0 {
+                closed += area;
+                volume[piece[i] as usize] += f64::from(shells.side[i]) * dot(sub(t[0], c), cross(sub(t[1], c), sub(t[2], c))) / 6.0;
+            }
+        }
+        let thickness = 2.0 * volume.iter().map(|v| v.abs()).sum::<f64>() / closed;
+        (closed > 0.9 * all && thickness > 0.0).then_some(Closed { thickness, area: closed })
+    }
+}
+
 /// The sides of the triangles that `counts` takes.
 fn sides(corners: &[[u32; 3]], counts: impl Fn(usize) -> bool + Sync) -> Vec<Side> {
     corners
@@ -286,6 +339,44 @@ mod tests {
         let p = |i: usize| [0, 1, 2].map(|a| if i >> a & 1 == 1 { hi[a] } else { lo[a] });
         let quads = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
         quads.iter().flat_map(|q| [[p(q[0]), p(q[1]), p(q[2])], [p(q[0]), p(q[2]), p(q[3])]]).collect()
+    }
+
+    /// The thickness of plates, rods and bodies with a cavity, however they are wound; a surface with a large hole has none.
+    #[test]
+    fn solids_have_a_mean_thickness() {
+        let of = |t: &Tris| Closed::of(t).map(|c| (c.thickness, c.area));
+        let near = |got: Option<(f64, f64)>, thickness: f64, area: f64| got.is_some_and(|g| (g.0 / thickness - 1.0).abs() < 1e-9 && (g.1 / area - 1.0).abs() < 1e-9);
+        let plate = cube([5.0; 3], [6.0, 7.0, 5.01]);
+        let (volume, area) = (0.02, 4.0 + 0.06);
+        assert!(near(of(&plate), 2.0 * volume / area, area), "{:?}", of(&plate));
+        assert!(near(of(&turned(plate.clone())), 2.0 * volume / area, area));
+        // two of them, one apart from the other, are as thick as one
+        let other: Tris = plate.iter().map(|t| t.map(|v| [v[0], v[1], v[2] + 3.0])).collect();
+        assert!(near(of(&joined(&[plate.clone(), turned(other)])), 2.0 * volume / area, 2.0 * area));
+        // a housing of 1 m with walls of 0.1 mm is no thin part
+        let cavity = turned(cube([1e-4; 3], [1.0 - 1e-4; 3]));
+        let hollow = of(&joined(&[cube([0.0; 3], [1.0; 3]), cavity])).unwrap();
+        assert!((hollow.0 - 1.0 / 3.0).abs() < 1e-3, "{hollow:?}");
+        // a box without its lid closes nothing, and with a small part of its own it is still open
+        let mut open = cube([0.0; 3], [1.0; 3]);
+        open.truncate(10);
+        assert_eq!(of(&open), None);
+        assert_eq!(of(&joined(&[open, cube([3.0; 3], [3.1; 3])])), None);
+        assert_eq!(of(&vec![]), None);
+        // asked for what is thinner than a limit, in one group of triangles or several, it says the same
+        let (one, two) = plate.split_at(5);
+        let thin = |groups: &[&[[V3; 3]]], limit: f64| Closed::thinner_than(groups, limit).map(|c| (c.thickness, c.area));
+        for wound in [plate.clone(), turned(plate.clone())] {
+            assert!(near(thin(&[&wound], 0.01), 2.0 * volume / area, area) && thin(&[&wound], 0.0098).is_none());
+        }
+        assert!(near(thin(&[one, two], 0.01), 2.0 * volume / area, area) && thin(&[one], 1.0).is_none());
+        // a plate with a face wound the wrong way is as thin as it was
+        let mut odd = plate.clone();
+        odd[0].swap(0, 1);
+        assert!(near(thin(&[&odd], 0.01), 2.0 * volume / area, area) && thin(&[&odd], 0.0098).is_none());
+        // the walls of the housing are thick through by themselves too
+        assert!(thin(&[&joined(&[cube([0.0; 3], [1.0; 3]), turned(cube([1e-4; 3], [1.0 - 1e-4; 3]))])], 0.1).is_none());
+        assert_eq!(thin(&[], 1.0), None);
     }
 
     fn turned(t: Tris) -> Tris {

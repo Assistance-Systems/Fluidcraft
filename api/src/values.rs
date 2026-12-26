@@ -870,6 +870,15 @@ fn mesh_number(v: &Value) -> Result<f64, String> {
     }
 }
 
+/// A number, or "off" for 0.
+fn number_or_off(v: &Value) -> Result<f64, String> {
+    match v {
+        Value::Bool(false) => Ok(0.0),
+        Value::String(t) if ["off", "no", "false", "none"].contains(&t.trim().to_lowercase().as_str()) => Ok(0.0),
+        v => mesh_number(v),
+    }
+}
+
 /// Set (`Some`) or hand back (`None`) one value of an automated mesh. `None` when `node` is not
 /// a mesh; otherwise what else changed with it, as notes.
 pub fn mesh_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new: Option<&Value>) -> Option<Result<Vec<String>, String>> {
@@ -930,8 +939,8 @@ pub fn mesh_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, n
             }
             ("surface_size", v) => next.surface_size = v.map(|v| mesh_length(v, true)).transpose()?,
             ("min_surface_size", v) => next.min_surface_size = v.map(|v| mesh_length(v, true)).transpose()?,
-            ("curvature", v) => next.curvature = v.map(mesh_number).transpose()?,
-            ("proximity", v) => next.proximity = v.map(mesh_number).transpose()?,
+            ("curvature", v) => next.curvature = v.map(number_or_off).transpose()?,
+            ("proximity", v) => next.proximity = v.map(number_or_off).transpose()?,
             ("wake_size", v) => next.wake_size = v.map(|v| mesh_length(v, true)).transpose()?,
             ("wake", v) => {
                 next.wake.off = match v.map(|v| v.as_str().map(|t| t.trim().to_lowercase()).or_else(|| v.as_bool().map(|b| if b { "on".into() } else { "off".into() }))) {

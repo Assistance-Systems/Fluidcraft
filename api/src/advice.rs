@@ -25,6 +25,7 @@ mod mixture;
 mod porous;
 mod reactions;
 mod roughness;
+mod thin;
 pub(crate) mod settling;
 mod vegetation;
 mod wind_site;
@@ -134,6 +135,10 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             automated_alternative: automated,
             layers: match source {
                 PolySource::Automated { controls, .. } => Some(planned_layers(controls, flow.as_ref(), passage.as_ref())),
+                _ => None,
+            },
+            thin: match source {
+                PolySource::Automated { base_size, controls, .. } => thin::parts(&c, *base_size, controls),
                 _ => None,
             },
         }),
@@ -332,8 +337,9 @@ fn courant_plan(c: &Case, p: &fluidcraft_case::setup::Continuum, region: Option<
     let planned = match c.active_mesh().map(|m| &m.kind) {
         Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, controls, .. } }) if *base_size > 0.0 => {
             // inside the parts the cells are of one size from wall to wall, and there is no wake
-            let (surface, wake) = if c.fluid_inside() { (1.0, 1.0) } else { (1.0 / 16.0, 0.25) };
-            let surface = controls.surface_size.map_or(base_size * surface, |l| l.metres(*base_size));
+            let wake = if c.fluid_inside() { 1.0 } else { 0.25 };
+            let surface = controls.surface_size.map(|l| l.metres(*base_size));
+            let surface = surface.unwrap_or_else(|| if c.fluid_inside() { *base_size } else { thin::surface_size(c, *base_size) });
             let wake = controls.wake_size.filter(|_| !c.fluid_inside()).map_or(base_size * wake, |l| l.metres(*base_size));
             Some(zones.iter().map(|z| z.size).fold(surface.min(wake), f64::min))
         }

@@ -163,6 +163,7 @@ mod tests {
                 source: FvSource::Automated,
                 automated_alternative: None,
                 layers: Some(layers),
+                thin: None,
             }),
             ..Default::default()
         }

@@ -891,7 +891,7 @@ mod tests {
     fn a_sliding_mesh_needs_a_mesh_with_a_seam_and_is_best_started_from_a_frozen_rotor() {
         // the automated mesh is made in one piece: use the frozen rotor, or import a mesh
         let (_, mut f) = sliding(None);
-        f.fv_mesh = Some(crate::FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None });
+        f.fv_mesh = Some(crate::FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None, thin: None });
         let v = mine(&f);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!((v[0].rule.as_str(), v[0].severity), ("bp.mesh.sliding_interface", Severity::Warning));

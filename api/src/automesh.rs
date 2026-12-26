@@ -461,6 +461,7 @@ pub fn plan_json(name: &str, p: &MeshPlan) -> Value {
         "mesh": name,
         "sizes": plan_rows(p),
         "body_length": p.body_length,
+        "thin_for_its_length": p.thin.map(|t| json!({"mean_thickness": t.thickness, "surface_cells_across": t.thickness / p.size_on_the_parts(), "surface_size_it_needs": t.needs})),
         "domain": {"min": p.min, "max": p.max},
         "wake_box": p.wake_box().map(|(lo, hi)| json!({"min": lo, "max": hi})),
         "wake": {"on": p.wake.on.value, "direction": p.wake.direction.value, "length": p.wake.length.value, "spread_angle": p.wake.spread_angle.value, "boxes": p.wake_boxes().into_iter().map(|(lo, hi)| json!({"min": lo, "max": hi})).collect::<Vec<_>>()},

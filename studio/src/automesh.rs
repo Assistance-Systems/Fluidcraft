@@ -184,8 +184,9 @@ fn word_row(ui: &mut egui::Ui, r: &PlanRow, explain: &str, out: &mut Vec<Change>
 fn range_of(field: &str) -> Range {
     match field {
         "growth" => Range::between(1.05, 2.0),
-        "curvature" => Range::between(4.0, 200.0),
-        "proximity" => Range::between(1.0, 50.0),
+        // (off at 0)
+        "curvature" => Range::between(0.0, 200.0),
+        "proximity" => Range::between(0.0, 50.0),
         "prism_ratio" => Range::between(1.0, 2.0),
         "prism_layers" => Range::between(0.0, 50.0),
         "wake_length" => Range::above_to(0.0, 100.0),

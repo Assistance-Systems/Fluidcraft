@@ -744,6 +744,23 @@ pub struct FvMesh {
     /// The prism layers an automated mesh will put on the walls (None for other meshes).
     #[serde(default)]
     pub layers: Option<PlannedLayers>,
+    /// Set where the cells of an automated mesh are too large for parts that are thin for their length.
+    #[serde(default)]
+    pub thin: Option<ThinParts>,
+}
+
+/// Parts that are thin for their length, with too few surface cells across.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ThinParts {
+    /// Their mean thickness, m: twice their volume over their surface.
+    pub thickness: f64,
+    /// How many surface cells lie across it.
+    pub across: f64,
+    /// The surface cell size that gives two or three, m.
+    pub needs: f64,
+    /// The mesh is a Draft's, whose next step has cells half as large.
+    pub draft: bool,
 }
 
 /// The prism layers an automated mesh plans at the walls, as its controls ask.

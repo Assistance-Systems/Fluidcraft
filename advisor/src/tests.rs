@@ -530,7 +530,7 @@ fn a_sea_mesh_run_is_not_told_to_make_a_first_prism_layer_thinner() {
 fn a_mesh_without_prism_layers_is_told_once() {
     let mut f = fv(Turbulence::KOmegaSst, 10.0);
     let mesh =
-        |none: bool| FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: Some(PlannedLayers { none, ..Default::default() }) };
+        |none: bool| FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: Some(PlannedLayers { none, ..Default::default() }), thin: None };
     f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&[32.0, 900.0, 911.0, 7700.0], WallTreatment::AllYPlus.y_plus_range()), ..Default::default() });
     f.fv_mesh = Some(mesh(false));
     let wall = |f: &Facts| advise(f).into_iter().filter(|i| i.rule == "bp.mesh.wall_y_plus" || i.rule == "bp.mesh.prism_layers").collect::<Vec<_>>();
@@ -1039,7 +1039,7 @@ fn cavitation_rules_follow_the_cavitation_number_the_depth_and_the_model() {
     assert_eq!(fix.params["cavitation"]["reference_pressure"], 2e5);
     // an automated mesh without refinement zones
     let mut meshed = cavitating(CavitationModel::default(), 2e5, 10.0);
-    meshed.fv_mesh = Some(FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None });
+    meshed.fv_mesh = Some(FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None, thin: None });
     meshed.cavitation.as_mut().unwrap().mesh_zones = Some(0);
     let i = advise(&meshed).into_iter().find(|i| i.rule == "bp.cavitation.mesh").unwrap();
     assert_eq!(i.node.to_string(), "meshes/Automated mesh");

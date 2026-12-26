@@ -342,7 +342,8 @@ impl Recipe {
                         i.add(what, format!("{v} {of}"));
                     }
                 }
-                if p.curvature.value.or(p.proximity.value).is_some() && !p.min_surface_size.is_auto() {
+                let usual = p.min_surface_size.is_auto() && p.min_surface_size.value == p.surface_size.value / 8.0;
+                if p.curvature.value.or(p.proximity.value).is_some() && !usual {
                     i.length("minimum surface size", p.min_surface_size.value);
                 }
                 i.length("wake cell size", p.wake_size.value);

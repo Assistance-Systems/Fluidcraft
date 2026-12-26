@@ -561,6 +561,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: ERCOFTAC,
     },
     RuleInfo {
+        id: "bp.mesh.thin_part",
+        category: Category::Mesh,
+        title: "Few cells across a thin part",
+        why: "The automatic cell sizes follow the parts' length. On a part that is thin for it, such as a long wing, few cells then lie across, and the mesh hardly has the nose the flow turns round: the lift comes out too small and the drag too large, however well the run settles. FluidCraft halves the surface cells on such parts until two or three lie across their mean thickness, but not past the number a cube as long as the parts would get, and a size you set stays yours.",
+        source: "FluidCraft: a NACA 0012 wing 6 m long and 1 m wide at 8.2° against NACA Report 460 (Jacobs, Ward & Pinkerton, 1933). With one cell across it had 43 % of the measured lift and six times the drag; with two, and finer ones at its nose, 96 % and 1.7 times",
+    },
+    RuleInfo {
         id: "bp.mesh.invalid_geometry",
         category: Category::Mesh,
         title: "Invalid cell or face geometry",
@@ -3510,6 +3517,20 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
                 Some(a) => i.fix(format!("Use mesh \"{a}\""), "solver.use_mesh", json!({"mesh": a})),
                 None => i.hint("add an automated mesh (Meshes > New > Automated mesh) and let the solver use it"),
             });
+        }
+        if let Some(t) = &m.thin {
+            let node = NodePath::new(&["meshes", &m.mesh]);
+            let what = format!("the parts are thin for their length, {} on average, and only {:.1} surface cells lie across", metres(t.thickness), t.across);
+            v.push(match t.draft {
+                true => Issue::info(node, format!("{what} at Draft: the lift comes out too small and the drag far too large"))
+                    .fix("Use the Standard level, with cells half as large", "case.level", json!({"level": "standard"})),
+                false => {
+                    let set = json!({"node": node.0, "field": "surface_size", "value": t.needs});
+                    let text = format!("{what}: the lift comes out too small and the drag too large, however well the run settles. Two or three across take more cells and time");
+                    Issue::warning(node, text).fix(format!("Make the surface cells {}", metres(t.needs)), "value.set", set)
+                }
+            }
+            .rule("bp.mesh.thin_part"));
         }
     }
     let (Some(r), Some(p)) = (&f.run, &f.physics) else { return };
