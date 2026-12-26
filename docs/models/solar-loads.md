@@ -218,8 +218,8 @@ Tests, each well under a second:
 * the commands (`api/src/solar.rs`), the glossary words, the advisor rules and the Studio panel's
   settings through the commands.
 
-Validation cases (folders under `validation/`, status not-validated until their full runs are
-done):
+Validation cases (folders under `validation/`; the first two are verified, the third is not validated
+until its full run is done):
 
 * `solar-position-noaa`: the sun's position against the published worked examples (exact);
 * `solar-flat-roof-flux`: a flat roof open to the sky, against the exact flux and the ASHRAE

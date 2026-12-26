@@ -1,0 +1,66 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-simple-bodies"
+title = "Drag of a disc, half balls and cubes (Hoerner)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-04"
+tests = "Simple shapes in the wind tunnel template as a user gets it: the automated mesh with its wall layers, k-omega SST, steady; the drag against the measured coefficients every handbook has, and what the walls of the tunnel add to it"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "geometry"
+tier = "quick"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_bodies_are_those_that_were_measured"
+
+[[harness.run]]
+grid = "disc"
+tier = "standard"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "a_disc_square_to_the_wind"
+ignored = true
+
+[[harness.run]]
+grid = "half-ball-round"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "half_a_ball_with_its_round_side_to_the_wind"
+ignored = true
+
+[[harness.run]]
+grid = "half-ball-flat"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "half_a_ball_with_its_flat_side_to_the_wind"
+ignored = true
+
+[[harness.run]]
+grid = "cube"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "a_cube_on_the_floor"
+ignored = true
+
+[[harness.run]]
+grid = "cube-on-edge"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "a_cube_on_edge_on_the_floor"
+ignored = true
+
+[setup]
+geometry = "1 m across: a disc 50 mm thick, half a ball with its round and with its flat side to the wind, a cube square on and on edge on the tunnel's floor"
+wind = "30 m/s, Reynolds number 2.1 million on 1 m, 1 % turbulence"
+domain = "5 lengths of the body before, beside and over it and 6 behind (the template gives it 2 before, beside and over)"
+models = "k-omega SST, steady (SIMPLEC, second order)"
+mesh = "the automated mesh at its own sizes: base 0.25 m, 16 mm on the body, 62 mm in the wake"
+measured = "the drag coefficient on the frontal area"

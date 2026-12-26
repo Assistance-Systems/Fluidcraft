@@ -4,7 +4,7 @@ title = "Viscosity and thermal conductivity of air (Lemmon & Jacobsen 2004)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-PROP-01"
 tests = "Air's reference correlation of the material properties (viscosity and thermal conductivity of Lemmon & Jacobsen 2004) against the paper's check values"
 doc = ""

@@ -38,6 +38,9 @@ Through the case contract, `heated_floor_film_warms_the_air` (fv/tests/film_icin
 heated floor's film under air in time with the gas coupled both ways (the film's surface
 temperature is the gas's wall temperature) and checks its budget.
 
+The status is verified on the quick run: the model's exact solution, met to round-off with the
+gas's h_g given. The full run, which solves the gas as well, is still to do.
+
 ## Tolerances
 See tolerances.toml: round-off for the exact solution of the model.
 

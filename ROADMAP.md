@@ -29,7 +29,7 @@ validation suite so anyone can check that the results are right.
 2. **Turbulence (in progress).** Done: cumulant collision on D3Q27, static and dynamic local grid
    refinement, and the law of the wall, validated on turbulent flow between walls and in a pipe.
    Open: turbulent validation on bodies, the square cylinder at Re = 22 000, the Ahmed body and
-   the NACA 0012 lift curve.
+   the NACA 0012 lift curve (the finite-volume solver runs the last two).
 3. **Validation suite (done, growing).** Every benchmark as a documented, runnable case with
    reference data, set-up, grid study and tolerances (`validation/`, `cargo xtask validate`),
    reported in VALIDATION.md together with the cases that do not match yet. It runs locally,

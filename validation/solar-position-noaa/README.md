@@ -1,7 +1,7 @@
 # Solar loads: the sun's position against the published worked examples (exact) (`solar-position-noaa`)
 
-**Status: not validated** (the quick run checks the published worked examples; the planned
-comparison over a year of hours is not done yet).
+**Status: verified** against two published worked examples, every angle within 0.006°. The planned
+comparison over a year of hours is not done yet.
 
 ## Purpose
 

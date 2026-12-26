@@ -5,7 +5,7 @@ title = "Circular Couette flow across a sliding interface and a rotational pair"
 # case data (physical set-up) for the solver or test that reads it.
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-PER-03"
 tests = "Sliding mesh (a zone turning about an axis, its interface glued again every step, space conservation law) and rotational periodic pair (velocity turned across it), on circular Couette flow"
 doc = ""
@@ -20,12 +20,28 @@ package = "fluidcraft-fv"
 test = "sliding"
 filter = "couette_flow_stays_put_while_the_mesh_slides_under_it"
 
+# The same rings on 2 + 2, 4 + 4 and 8 + 8 cells across the gap, the time step halved along (BDF2).
+[[harness.run]]
+grid = "sliding-family"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "sliding"
+filter = "the_error_under_a_sliding_mesh_falls_with_the_cells_and_the_time_step"
+
 [[harness.run]]
 grid = "sector-12x4"
 tier = "quick"
 package = "fluidcraft-fv"
 test = "periodic"
 filter = "circular_couette_flow_across_a_rotational_pair"
+
+# The sector on 2, 4 and 8 cells across the gap and 6, 12 and 24 round.
+[[harness.run]]
+grid = "sector-family"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "periodic"
+filter = "circular_couette_flow_converges_across_a_rotational_pair"
 
 # The sliding mesh set up from a case (fv/tests/sliding_case.rs): Couette flow with the inner
 # half of the gap a sliding zone, the flow across a sliding interface, a restart, a start from

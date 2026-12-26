@@ -115,12 +115,16 @@ latest temperatures. Restart files keep the radiation's state, so a restart cont
 
 ## Validation
 
-* `fv-radiation-slab`: an isothermal gray slab against its exact wall flux, σT⁴ (1 − 2E₃(τ));
-  S8 within 2 % on 40 cells. Radiative equilibrium (Heaslet & Warming 1965) to be compared.
+* `fv-radiation-slab` (verified): an isothermal gray slab against its exact wall flux, σT⁴
+  (1 − 2E₃(τ)), S8 within 2 % on 40 cells; and radiative equilibrium between two plates (Heaslet &
+  Warming 1965), where the error halves with the cells and S8 ends within 1 % on 320. Give a cell
+  an optical thickness well under 0.1: on 40 cells the flux at τ = 5 is 7 % high.
 * `fv-radiation-cube`: a cube of hot gas in cold black walls (Fiveland 1984; Kim & Huh 2000);
   symmetry and energy balance now, the published centreline flux to be compared.
-* `fv-radiation-cavity`: natural convection with surface radiation in an air-filled square
-  cavity (Wang, Xin & Le Quéré 2006); the coupled smoke test now, the Nusselt numbers to come.
+* `fv-radiation-cavity` (validated): natural convection with surface radiation in an air-filled
+  square cavity (Wang, Xin & Le Quéré 2006) at Ra = 10⁴ to 10⁶ and emissivities of 0, 0.2 and 0.8.
+  The hot wall's convective and radiative Nusselt numbers are within 0.4 % of the benchmark from
+  64 × 64 cells on, clustered towards the walls.
 
 ## Words in other codes
 

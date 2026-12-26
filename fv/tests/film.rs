@@ -137,6 +137,16 @@ fn falling_film_through_the_case_contract() {
     let link = s.film().expect("a film").clone();
     assert!(link.lock().settle());
     let h_n = (3.0 * 1e-3 * q / (rho * 9.81 * theta.sin())).cbrt();
+    // Nusselt's velocities: q / h on average over the film, half as much again at its surface
+    let film = link.lock();
+    let (mean, surface) = (film.velocity(), film.surface_velocity());
+    drop(film);
+    assert_eq!((mean.len(), surface.len()), (12, 12));
+    for (m, s) in mean.iter().zip(&surface) {
+        assert!((m[0] / (q / h_n) - 1.0).abs() < 1e-5, "mean velocity {m:?} against {}", q / h_n);
+        assert!((s[0] / (1.5 * q / h_n) - 1.0).abs() < 1e-5, "surface velocity {s:?} against {}", 1.5 * q / h_n);
+        assert!(m[1].abs() < 1e-12 && s[1].abs() < 1e-12);
+    }
     let f = s.fields();
     let names: Vec<String> = f.boundary_names(0).into_iter().map(|i| i.name).collect();
     for n in ["Film thickness", "Film velocity", "Film mass per area", "Film deposition rate"] {
@@ -225,6 +235,37 @@ fn gas_shear_drives_the_film() {
     assert!(r.left.iter().any(|(b, m)| b == "Outlet" && *m > 0.0), "{r:?}");
     let _ = s.report_lines();
     step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+}
+
+/// A film fed at one edge of a level floor and driven by a shear that is given (0.5 Pa) settles at
+/// the Couette film: h = (2 μ q / τ)^½, mean velocity τ h / (2 μ), surface velocity τ h / μ, on
+/// every face, on 5 faces as on 80. The values are those of
+/// `validation/film-shear-driven/reference.csv`.
+#[test]
+fn a_given_shear_settles_the_couette_film() {
+    use fluidcraft_fv::film::{Beyond, FilmLiquid, FilmMesh, FilmRun};
+    let (tau, q, width) = (0.5, 2e-6, 0.01);
+    for n in [5, 20, 80] {
+        let mesh = BlockMesh::new([n, 1, 1], [0.0; 3], [0.05, width, 0.01]).side(4, "floor", PatchKind::Wall).build().unwrap();
+        let floor: Vec<Option<u16>> = mesh.patches().iter().map(|p| (p.name == "floor").then_some(0)).collect();
+        let beyond: Vec<Beyond> = mesh.patches().iter().map(|p| if p.name == "xmin" { Beyond::Open(0) } else if p.name == "xmax" { Beyond::Open(1) } else { Beyond::Closed }).collect();
+        let film = FilmMesh::new(&mesh, &floor, vec!["floor".into()], &beyond, vec!["feeder".into(), "end".into()]);
+        let liquid = FilmLiquid::water();
+        let rho = liquid.density;
+        assert_eq!(liquid.viscosity, 1e-3);
+        let mut run = FilmRun::new(film, liquid, [0.0; 3]);
+        run.set_gas(&vec![[tau, 0.0, 0.0]; run.n_cells()], &vec![1e5; run.n_cells()]);
+        assert!(run.add_feed(0, rho * q * width));
+        assert!(run.settle(), "{:?}", run.notes);
+        assert_eq!(run.n_cells(), n);
+        for ((h, u), top) in run.thickness().iter().zip(run.velocity()).zip(run.surface_velocity()) {
+            for (what, value, exact) in [("thickness", *h, 8.944272e-5), ("mean velocity", u[0], 2.236068e-2), ("surface velocity", top[0], 4.472136e-2)] {
+                assert!((value / exact - 1.0).abs() < 1e-5, "{n} faces: {what} {value} against {exact}");
+            }
+        }
+        let r = run.results(0.0);
+        assert!((r.left_total() / r.fed - 1.0).abs() < 1e-5, "{:?}", r.left);
+    }
 }
 
 /// A 2D channel over a backward-facing step, one cell (1 cm) thick, on cells of 1 cm: the plate

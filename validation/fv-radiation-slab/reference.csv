@@ -3,4 +3,9 @@ case,metric,value,lo,hi,source
 isothermal,wall_flux_tau_0.1,0.16742,,,"exact, 1 − 2 E3(0.1), computed"
 isothermal,wall_flux_tau_1,0.78062,,,"exact, 1 − 2 E3(1), computed"
 isothermal,wall_flux_tau_2,0.93973,,,"exact, 1 − 2 E3(2), computed"
-# Radiative equilibrium Ψ(τ) = q/(σ(T₁⁴ − T₂⁴)) between black walls: Heaslet & Warming (1965), Int. J. Heat Mass Transfer 8(7), 979–994, doi:10.1016/0017-9310(65)90083-9 (tabulated there and in Modest, 2013). Still to be digitised: the quick run reports Ψ(1) without comparing it.
+# Radiative equilibrium Ψ(τ) = q/(σ(T₁⁴ − T₂⁴)) between black walls: Heaslet & Warming (1965), Int. J. Heat Mass Transfer 8(7), 979–994, doi:10.1016/0017-9310(65)90083-9 (tabulated there and in Modest, 2013). The values here were not read off a table but computed from the equation of transfer, Φ(t) = ½ [E₂(t) + ∫₀^τ Φ(t′) E₁(|t − t′|) dt′] and Ψ = 1 − 2 ∫₀^τ Φ E₂ dt, on 50, 100 and 200 layers and carried on to infinitely many; the test solves it again (fv/tests/radiation.rs, equilibrium_flux).
+equilibrium,psi_tau_0.1,0.915703,,,"exact, solved from the equation of transfer"
+equilibrium,psi_tau_0.5,0.704169,,,"exact, solved from the equation of transfer"
+equilibrium,psi_tau_1,0.553406,,,"exact, solved from the equation of transfer"
+equilibrium,psi_tau_2,0.390060,,,"exact, solved from the equation of transfer"
+equilibrium,psi_tau_5,0.207658,,,"exact, solved from the equation of transfer"

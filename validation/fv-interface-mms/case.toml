@@ -5,7 +5,7 @@ title = "Manufactured solutions across a non-conformal interface"
 # case data (physical set-up) for the solver or test that reads it.
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-PER-02"
 tests = "Non-conformal mesh interface (overlaps clipped into internal faces): exactness for linear fields, conservation, second-order diffusion and convection-diffusion across it"
 doc = ""
@@ -19,6 +19,15 @@ tier = "quick"
 package = "fluidcraft-fv"
 test = "periodic"
 filter = "interface"
+
+# The manufactured solution on r = 4, 8 and 16.
+[[harness.run]]
+grid = "family-fine"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "periodic"
+filter = "a_manufactured_solution_reaches_second_order_across_a_fine_interface"
+ignored = true
 
 # Uniform flow across an interface set up in a case (interface.add) and run through FvSolver.
 [[harness.run]]

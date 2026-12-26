@@ -201,7 +201,8 @@ pub fn record(root: &Path, summary: &[Value], tier: Tier, gpu: bool, note: Optio
         if let Some(n) = note {
             r["note"] = json!(n);
         }
-        writeln!(w, "{r}").map_err(|e| e.to_string())?;
+        // in one write, so that two runs that end at once do not mix their rows
+        w.write_all(format!("{r}\n").as_bytes()).map_err(|e| e.to_string())?;
         n += 1;
     }
     Ok(n)

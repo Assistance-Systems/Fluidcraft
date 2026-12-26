@@ -4,9 +4,7 @@ title = "Tracer gas decay and the age of air in ideal ventilation (exact solutio
 
 [harness]
 solver = "fv"
-# verified once the planned room run (README) checks the step-down identities on a recirculating
-# flow with a grid and time-step study
-status = "not-validated"
+status = "verified"
 work_package = "VAL-VENT-01"
 tests = "Local mean age of air as a transported scalar against the exact results of ideal ventilation: piston flow (age x/U, air leaving tau_n old, air exchange efficiency 100 %) and the step-down tracer decay, whose areas are the age; full mixing (exponential decay) as the other limit"
 doc = ""
@@ -29,9 +27,33 @@ package = "fluidcraft-fv"
 test = "ventilation"
 filter = "plug_flow_ages_as_it_goes"
 
+# Piston flow, step-down, cells and time steps halved together: the order of the age and the areas.
+[[harness.run]]
+grid = "duct-20-40-80-step-down"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ventilation"
+filter = "the_age_of_the_air_converges_with_the_cells_and_the_time_steps"
+
+# A room whose air goes round: the areas under the decay curves against the steady age.
+[[harness.run]]
+grid = "room-12x10-and-24x20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ventilation"
+filter = "the_decay_of_a_tracer_in_a_room_gives_the_age_everywhere"
+
+[[harness.run]]
+grid = "room-48x40"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "ventilation"
+filter = "the_decay_of_a_tracer_in_a_room_on_fine_cells"
+ignored = true
+
 [setup]
-geometry = "duct 2 m long with slip (symmetry) sides, 40 cells along it (one and four cells across)"
-flow = "laminar piston flow at U = 0.5 m/s: nominal time constant tau_n = V/Q = L/U = 4 s"
+geometry = "duct 2 m long with slip (symmetry) sides, 20 to 80 cells along it (one and four cells across); 2D room of 3 m x 2.5 m with a supply slot of 0.25 m under the ceiling and an exhaust of 0.25 m low on the opposite wall, 12 x 10 to 48 x 40 cells"
+flow = "laminar piston flow at U = 0.5 m/s: nominal time constant tau_n = V/Q = L/U = 4 s; the room laminar and settled, with 2 mm/s from the slot: tau_n = 15 000 s"
 tracer = "step-down: a passive scalar at 1 everywhere at the start and 0 in the supply, diffusivity 2e-5 m2/s like the age's"
 numerics = "transient: BDF2 (Euler on the first step), dt = 0.05 s (Courant number 0.5), 120 steps of 5 outer iterations; steady: 120 SIMPLEC iterations"
 measured = "age against min(x/U, t) at t = 2 s and x/U at t = 6 s; age against the time integral of each cell's decay curve; area under the exhaust's curve against tau_n; mean area against tau_n/2; tracer in the duct plus tracer gone out against the tracer at the start, every step"

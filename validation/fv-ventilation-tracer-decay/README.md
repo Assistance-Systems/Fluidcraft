@@ -8,6 +8,10 @@ gas. An age that is right in these limits is solved with the right source, inlet
 conditions and time term; what is left for a real room is the flow itself, which the
 `fv-ventilation-annex20` and `fv-ventilation-displacement-office` cases check.
 
+**Status: verified** (December 2026): the duct converges on its exact values with cells and time
+steps halved together, and in a room whose air goes round the areas under the decay curves come
+to within 0.7 % of the time constant of the steady age.
+
 ## Reference
 Exact results (verification), from Sandberg (1981), *What is ventilation efficiency?*, Building
 and Environment 16(2), 123–135; Sandberg & Sjöberg (1983), *The use of moments for assessing air
@@ -42,6 +46,15 @@ values on their own cells.
   integrated in time the way the solver steps (x¹ = Δt c¹, then 3xⁿ⁺¹ − 4xⁿ + xⁿ⁻¹ = 2Δt cⁿ⁺¹),
   for which the step-down identities hold step by step for a linear convection scheme.
 * Steady run (`plug_flow_ages_as_it_goes`, four cells across): 120 SIMPLEC iterations.
+* Study in the duct (`the_age_of_the_air_converges_with_the_cells_and_the_time_steps`): the
+  step-down on 20, 40 and 80 cells with Δt = 0.1, 0.05 and 0.025 s, next to no diffusion.
+* Room (`the_decay_of_a_tracer_in_a_room_gives_the_age_everywhere` on 12 × 10 and 24 × 20 cells,
+  `the_decay_of_a_tracer_in_a_room_on_fine_cells` on 48 × 40): 3 m × 2.5 m in 2D, supply slot of
+  0.25 m under the ceiling at 2 mm/s, exhaust of 0.25 m low on the opposite wall, laminar and so
+  slow that the flow settles; τn = 15 000 s. A steady run first, until the age moves by less than
+  10⁻⁴ τn in 50 iterations. A transient one goes on from its flow with the room full of tracer
+  and the age counted from nought, for 8 τn in steps of 60, 30 and 15 s; what is left of the areas
+  after that is the last steps' exponential.
 
 ## Results
 Step-down run (measured on the reference machine; the test prints them):
@@ -59,6 +72,30 @@ Step-down run (measured on the reference machine; the test prints them):
 Steady run: the age is x/U within half a cell's transit time, the age at the faces between
 neighbouring cells within 0.005 s, and the air leaving is τn old (the notes say they agree).
 
+Cells and time steps halved together, mean error over the duct:
+
+| | 20 cells | 40 cells | 80 cells | Orders |
+|---|---|---|---|---|
+| age against min(x/U, t) at t = 2 s | 0.0214 s | 0.0097 s | 0.0041 s | 1.14, 1.23 |
+| age against x/U at t = 6 s | 0.0203 s | 0.0089 s | 0.0039 s | 1.18, 1.21 |
+| mean area against τn/2 | 0.0198 s | 0.0074 s | 0.0028 s | 1.43, 1.42 |
+
+First order is what a step carried by a limited scheme and a corner in the age allow.
+
+The room, in shares of τn:
+
+| | 12 × 10 | 24 × 20 | 48 × 40 |
+|---|---|---|---|
+| area under the exhaust's decay curve (exact: 1, less what spreads out through the supply) | 0.9976 | 0.9960 | 0.9953 |
+| area under a cell's decay curve against its steady age, worst cell | 0.044 | 0.026 | 0.0072 |
+| the same against the age the transient run counted | 0.014 | 0.015 | 0.0054 |
+| mean age (no reference: it is the flow's) | 1.24 | 1.38 | 1.44 |
+
+A mean age above 1 is a room that air crosses without stirring it well, with an air exchange
+efficiency of 35 % on the finest cells (100 % is piston flow, 50 % full mixing). It still grows with
+the cells: the step-down identities hold for the flow a mesh gives, whichever it is, and do not
+say how well that flow is resolved.
+
 ## Tolerances
 None in tolerances.toml: the tests assert their own bounds (listed there and above), set from
 the cell size. The corner of min(x/U, t) at x = Ut is rounded over about a cell, hence a cell's
@@ -69,20 +106,23 @@ scheme's limiter treats the tracer's step and the age's corner a little differen
 a cell's transit. What the tracer loses is what diffuses out through the supply against the
 clean air in the first steps.
 
+The study in the duct asks for an order above 0.9 from the last halving. In the room the exhaust's
+area must be within 1 % of τn on every mesh, as the supply is slow enough for half a per cent of
+the tracer to spread out against it; the worst cell's area must be within 5 % of τn of its steady
+age on the coarsest cells, at most 0.7 times as far on the next, and within 1 % on the finest.
+
 ## Known limitations
-* Piston flow only so far. The planned standard run takes the 2D room of the solver tests
-  (3 m × 2.5 m, a supply slot under the ceiling, the exhaust low on the opposite wall), which
-  recirculates: the area under the exhaust's curve must still be τn (by conservation), the area
-  under each point's curve its steady age (to the scheme's limiter), and the decay lies between
-  piston flow and the exponential of full mixing, or below it where air short-circuits.
+* The room is laminar and in 2D. The age in a turbulent room also depends on the turbulent
+  Schmidt number (0.7 without a mixture), which these exact results do not test.
 * Full mixing is a limit, not a flow a CFD run can make exactly: a supply held at zero
   concentration also takes tracer out by diffusion, so a very large diffusivity does not mix
   the room the way the model of a stirred tank does. The full-mixing values serve to compare.
-* No grid or time-step refinement study yet, hence not-validated rather than verified.
+* The age is the mean over all the air at a point. Nothing here checks a flow that never settles.
 
 ## How to run
-`cargo xtask validate fv-ventilation-tracer-decay` (quick tier: the two tests, a few seconds),
-or `cargo test -p fluidcraft-fv --test ventilation plug_flow` and `... a_tracer`.
+`cargo xtask validate fv-ventilation-tracer-decay` (quick tier: the duct and the room on its two
+coarser meshes, half a minute; `--tier standard` adds the finest, some minutes), or
+`cargo test --release -p fluidcraft-fv --test ventilation` with a test's name.
 
 ## Sources (clean-room)
 * Sandberg (1981), Building and Environment 16(2), 123–135.

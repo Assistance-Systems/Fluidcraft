@@ -49,13 +49,18 @@ not legal advice.
 | TalTech wedge slamming dataset, doi:10.48726/j0mys-2dr75, described in Data in Brief 56 (2024) 110818 | vof-taltech-wedge | experiment | W | CC BY 4.0, attributed in README.md | in use |
 | Tokyo 2015 Workshop on CFD in Ship Hydrodynamics, Case 2.1: KCS calm-water resistance, KRISO towing tank | kcs-resistance | experiment | T | values cited; the hull geometry is not committed (no stated terms) | in use (not validated yet) |
 | Tokyo 2015 Workshop, Case 2.10: KCS in regular head waves, FORCE Technology measurements from the case workbook | kcs-waves | experiment | W | the workbook states no terms: no extract committed; three values cited (heave, pitch and C_T at λ/Lpp = 1.15) | in use (not validated yet) |
+| Ahmed, Ramm & Faltin (1984), SAE 840300, the shape of the Ahmed body and its drag at 60 m/s | fv-ahmed-body | geometry, experiment | T | dimensions published; values cited | in use |
+| Meile, Brenn, Reppenhagen, Lechner & Fuchs (2011), CFD Letters 3 (1), 32–39: drag and lift of the Ahmed body at 25° and 35°, 40 m/s | fv-ahmed-body | experiment | T (printed in Figure 4) | open paper; values cited | in use |
+| ERCOFTAC Knowledge Base Wiki, Best Practice Advice AC1-05 (Manceau & Bonnet; updated by Menter, 2024): what turbulence models do on the slant of the Ahmed body | fv-ahmed-body | advice, no data taken | – | public page, cited | in use |
+| Hoerner (1965), *Fluid-Dynamic Drag*, chapter 3: drag of simple shapes, as reprinted in the notes of MIT course 16.01, Fluids, lecture 10 | fv-simple-bodies | collection of experiments | T | values cited; notes public | in use |
+| Richards, Hoxey & Short (2001), J. Wind Eng. Ind. Aerodyn. 89, 1553–1564: mean pressures on the 6 m cube at Silsoe in the wind, as drawn in Figure 7 of Gough et al. (2019) | fv-silsoe-cube | experiment, full scale | D (read by eye off the figure, about 0.02) | open paper; 16 values cited | in use |
+| Ladson (1988), NASA TM 4074, Table IX: lift and drag of the section NACA 0012, transition fixed | fv-naca0012-lift | experiment | T | NASA report public | in use |
 
 ## To collect
 
 | Dataset | For | Kind | Prov. (planned) | Terms | Status |
 |---|---|---|---|---|---|
 | NASA Turbulence Modeling Resource: 2D bump-in-channel (turbmodels.larc.nasa.gov) | VAL-03 | code-to-code (CFL3D/FUN3D) + theory | W | US government site; verify terms of the grid/data files | to collect |
-| Ahmed, Ramm & Faltin (1984), SAE 840300, geometry | VAL-04 | geometry | T | geometry dimensions published | to collect |
 | Lienhart & Becker (2003), SAE 2003-01-0656, Ahmed body 25°/35° LDA profiles | VAL-04 | experiment | W (ERCOFTAC database) | ERCOFTAC terms: verify (may require registration) | to collect |
 | Koshizuka & Oka (1996), Nucl. Sci. Eng. 123, 421–434, dam break | VAL-05 (L0) | experiment | D | verify | optional |
 | Wagner (1932), ZAMM 12, 193–215 | VAL-06 (L1) | theory | A | none | to implement |

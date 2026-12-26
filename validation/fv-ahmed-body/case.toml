@@ -1,0 +1,58 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-ahmed-body"
+title = "Drag and lift of the Ahmed body, 25 and 35 degree slants (Meile et al. 2011)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-04"
+tests = "A car in the wind tunnel template as a user gets it: the automated mesh with its wall layers, k-omega SST, steady; the drag, the lift and what each surface has of the drag, with the flow that stays on the slant at 25 degrees and leaves it at 35"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "geometry"
+tier = "quick"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_bodies_are_those_that_were_measured"
+
+[[harness.run]]
+grid = "standard-25"
+tier = "standard"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_ahmed_body_with_a_slant_of_25_degrees"
+ignored = true
+
+[[harness.run]]
+grid = "standard-35"
+tier = "standard"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_ahmed_body_with_a_slant_of_35_degrees"
+ignored = true
+
+[[harness.run]]
+grid = "half-size-cells-25"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_ahmed_body_with_half_the_base_size_and_a_slant_of_25_degrees"
+ignored = true
+
+[[harness.run]]
+grid = "half-size-cells-35"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_ahmed_body_with_half_the_base_size_and_a_slant_of_35_degrees"
+ignored = true
+
+[setup]
+geometry = "the body of Ahmed, Ramm and Faltin: 1.044 m long, 0.389 m wide, 0.288 m high, front edges rounded with 0.1 m, a slant 0.222 m long, on four legs 30 mm thick, 50 mm over the ground"
+wind = "40 m/s, Reynolds number 2.8 million on the length, 1 % turbulence"
+domain = "as the wind tunnel template makes it: 2 lengths before the body, 6 behind, 2 beside and over it; the ground without friction"
+models = "k-omega SST, steady (SIMPLEC, second order)"
+mesh = "the automated mesh at its own sizes: base 0.26 m, 16 mm on the body, 65 mm in the wake, 10 wall layers"
+measured = "the drag without the load of the legs, and the lift, at 40 m/s"
