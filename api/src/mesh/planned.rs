@@ -15,10 +15,10 @@ use fluidcraft_fv::auto_mesh::inside::Within;
 use fluidcraft_fv::auto_mesh::{cells_per_cube, MeshPlan};
 use fluidcraft_mesh::V3;
 
-/// Wall faces of the finished mesh to a surface cell's face, about: a small cut cell joins its
-/// neighbour, and a flat side on a plane of the grid can have cells of twice the size. Measured
-/// 0.54 to 1.03 on a ball, a rod, a car, a house, a bracket and a turned box.
-const WALL_FACES: f64 = 0.8;
+/// Wall faces of the finished mesh for each surface cell's face that the parts' surface has room
+/// for, about. Measured 0.81 on a car, whose wheels stand partly in its body, 0.92 on a ball and a
+/// mirror housing, and 1.07 and 1.09 on a wing and a cube.
+const WALL_FACES: f64 = 0.95;
 
 /// The most times the base size is halved.
 const HALVINGS: i32 = 20;

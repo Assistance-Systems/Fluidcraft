@@ -56,6 +56,8 @@ ratio and a small neighbour volume ratio have separate rules.
    balance, respect the cube limit and reclassify before polygon assembly.
    The first balance scan after this correction visits the new children.
    Neither the external domain nor a refinement-only zone is a body wall.
+   The other trimmed meshes around parts have this step too, except those of a
+   sea: without it about one flat wall in four had cells of twice its size.
    This replaces the prototype's per-cell zones. The detector has no
    sphere coordinates or recorded cell IDs.
 2. For snapping, collect sorted incident faces and affected cells. Refresh

@@ -156,7 +156,9 @@ fn adaptive_quality_row(c: &AutoMeshControls) -> PlanRow {
     };
     let mut r = row("adaptive_quality", "Adaptive mesh quality", &setting, if on { 1.0 } else { 0.0 }, if on { "On" } else { "Off" }.into());
     r.word = Some(if on { "on" } else { "off" }.into());
-    r.explain.push_str(" Experimental option for trimmed hexahedra. Refines large cells at walls and checks surface snapping and prism layers. It can add cells and take longer to generate.");
+    r.explain.push_str(
+        " Experimental option for trimmed hexahedra. Checks surface snapping and prism layers and tries again where they fail. It can add cells and take longer to generate.",
+    );
     r
 }
 

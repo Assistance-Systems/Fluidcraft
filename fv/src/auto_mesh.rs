@@ -1138,7 +1138,9 @@ pub fn generate_observed(
     } else if plan.controls.adaptive_quality {
         adaptive::generate(plan, &spec, progress, &mut observe)?
     } else {
-        let out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
+        // a flat wall just past the side of a cell takes the fine cells that hold it into the part with it: the coarse
+        // ones beside them, its wall then, are halved too
+        let (out, _) = fluidcraft_mesh::octree::generate_wall_resolved(&spec, progress).map_err(mesh_error)?;
         let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
         trimmed(plan, out, relax, &mut adaptive::Trial::default(), progress, &mut observe)?
     };
