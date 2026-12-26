@@ -105,6 +105,13 @@ impl OutletControls {
         (self.outside, p.shut) = (outside, shut);
     }
 
+    /// Give the closed face `f` the pressure `given` outside. Returns whether it is closed: an open one has the
+    /// outlet's pressure itself.
+    pub(super) fn set_outside(&mut self, f: usize, given: f64) -> bool {
+        let closed = self.outside.iter_mut().find(|o| o.0 == f);
+        closed.map(|o| o.1 = given).is_some()
+    }
+
     /// The pressure `p` with the outlets' own on their closed faces too, as if all were open.
     fn all_open(&self, m: &FvMesh, p: &ScalarField) -> ScalarField {
         let mut p = p.clone();

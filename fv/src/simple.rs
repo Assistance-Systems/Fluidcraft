@@ -1629,7 +1629,7 @@ impl Simple {
                 // the static pressure at the face is what the speed there leaves of it
                 self.total_pressure_at[fi - ni] = v;
                 self.p.boundary[fi - ni] = v - self.dynamic_inflow(fi);
-            } else {
+            } else if !self.outlets.set_outside(fi, v) {
                 self.p.boundary[fi - ni] = v;
             }
         }

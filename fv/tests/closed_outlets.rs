@@ -184,3 +184,48 @@ fn a_closed_outlet_opens_as_soon_as_the_draught_is_stronger_than_the_pressure_ou
     let (open, flows) = run(4.8);
     assert!(open.closed_faces == 0 && open.volume_flow > 0.0 && flows > 0.05, "{open:?}, {flows} m/s");
 }
+
+/// The pressure outside a closed outlet can follow time. While it is high the outlet is the same wall as with an even
+/// pressure, and when it falls below the one inside, the outlet opens and gives what one with the low pressure
+/// all the time gives. (The new pressure was written on the closed faces, where it pushed the fluid away from the wall,
+/// and the outlet itself was left with the first one: it never opened.)
+#[test]
+fn a_closed_outlet_opens_when_the_pressure_outside_falls() {
+    let (high, low, falls) = (2.0, -1.0, 0.3);
+    let run = |outside: f64, follows: bool, end: f64, seen: &mut dyn FnMut(f64, &Simple)| {
+        let mut s = channel(FlowBc::Outlet(outside));
+        s.prevent_backflow("opening").unwrap();
+        if follows {
+            s.follow_time_pressure("opening", move |t, _| if t < falls { high } else { low }).unwrap();
+        }
+        let dt = 0.02;
+        s.start_transient(dt, TimeScheme::Euler);
+        for k in 1..=(end / dt).round() as usize {
+            s.step(20, 1e-7);
+            seen(k as f64 * dt, &s);
+        }
+        s
+    };
+    let out = |s: &Simple| s.outlet_reports().into_iter().find(|r| r.patch == "opening").unwrap();
+    let far = |a: &Simple, b: &Simple| (0..a.m.n_cells()).map(|c| (0..2).map(|i| (a.u[i].cells[c] - b.u[i].cells[c]).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
+    let mut closed = None;
+    let mut keep = |t: f64, s: &Simple| {
+        if (t - 0.28).abs() < 1e-9 {
+            assert_eq!((out(s).closed_faces, out(s).volume_flow), (20, 0.0));
+            closed = Some(s.u.clone());
+        }
+    };
+    let s = run(high, true, 4.0, &mut keep);
+    let (even, open) = (run(high, false, 0.28, &mut |_, _| {}), run(low, false, 4.0, &mut |_, _| {}));
+    let u = closed.unwrap();
+    let off = (0..even.m.n_cells()).map(|c| (0..2).map(|i| (u[i].cells[c] - even.u[i].cells[c]).abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
+    println!(
+        "closed: {off:.2e} m/s from the run with an even pressure; open: {:.4e} m³/s against {:.4e}, {:.2e} m/s apart",
+        out(&s).volume_flow,
+        out(&open).volume_flow,
+        far(&s, &open)
+    );
+    assert!(off < 1e-9, "the wall changes with the pressure outside it: {off} m/s");
+    assert!(out(&open).volume_flow > 0.01 && (out(&s).volume_flow / out(&open).volume_flow - 1.0).abs() < 1e-3, "{:?} against {:?}", out(&s), out(&open));
+    assert!(far(&s, &open) < 1e-3, "{} m/s", far(&s, &open));
+}
