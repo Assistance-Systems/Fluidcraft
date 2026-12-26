@@ -112,7 +112,7 @@ cells it was given, so it has none, and a steady run on it goes on as long as at
 base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
 
 **What it costs** stands beside the fidelity: the cells, the time and the device, such as "about
-54 k cells, 2 to 16 min on the CPU". The span is for a steady run that stops when its answer has
+221 k cells, 2 to 23 min on the CPU". The span is for a steady run that stops when its answer has
 settled: from the first iteration at which that can be told to the most it may take. The mouse on
 it shows the memory, the time of an iteration and what ends the run. The speed is a rough figure
 until a run on this computer has measured it, and Studio remembers what the runs measured. When a
