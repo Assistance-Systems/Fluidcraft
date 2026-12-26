@@ -13,6 +13,9 @@
 //! lines follow the flat sides of blades and baffles. The turbine stands in a rotating zone (frozen rotor), every baffle 15° from
 //! the nearest blade. Water, k-ω SST, the free surface as a symmetry plane.
 //!
+//! In two long tests the turbine really turns past the baffles (sliding mesh): the whole tank, in two parts that meet halfway between blades
+//! and baffles. They also hold the stream that leaves the blades to laser measurements (see `STREAM`).
+//!
 //! Tests that take minutes are `#[ignore]`d: `cargo test --release -p fluidcraft-fv --test stirred_tank -- --ignored --nocapture`.
 
 #[path = "common/turned.rs"]
@@ -275,6 +278,19 @@ fn finish(points: Vec<[f64; 3]>, cells: &[Vec<Vec<usize>>], first_outside: usize
     .expect("the tank's grid is a valid mesh")
 }
 
+/// How the turbine turns, and in how much of the tank.
+#[derive(Clone, Copy, PartialEq)]
+enum Rotor {
+    /// Frozen beside the baffles, a steady run of half the tank between periodic sides.
+    Half,
+    /// Frozen, a steady run of the whole tank with the turbine's part joined to the rest at a seam.
+    Frozen,
+    /// Frozen in the whole tank, but stepped in time.
+    Stepped,
+    /// Turning past the baffles, step by step (sliding mesh).
+    Sliding,
+}
+
 /// A tank with its turbine in a rotating zone.
 struct Tank {
     solver: FvSolver,
@@ -285,9 +301,7 @@ struct Tank {
 }
 
 impl Tank {
-    /// The case on a mesh: half the tank between periodic sides, or the whole one with the turbine's part joined to the rest at the `seam` and
-    /// turning in that mode.
-    fn new(mesh: PolyMesh, seam: Option<&str>, corrected: bool) -> Tank {
+    fn new(mesh: PolyMesh, rotor: Rotor, corrected: bool) -> Tank {
         assert!(mesh.cell_volumes().iter().all(|v| *v > 0.0), "folded cells");
         let rps = REYNOLDS * VISCOSITY / DENSITY / (D * 1e-3).powi(2);
         let axis = [0.0, 0.0, 1.0];
@@ -300,10 +314,12 @@ impl Tank {
         };
         let with_zone = json!({"type": "with_zone", "zone": "Turbine"});
         // half the tank has the zone round the blades only, and the shaft turns on its own above it
-        let (shaft, middle, length) = match seam {
-            None => (json!({"type": "rotating", "rpm": 60.0 * rps, "origin": [0.0, 0.0, 0.0], "axis": axis}), CLEARANCE, 2.0 * ZONE_HALF),
-            Some(_) => (with_zone.clone(), 0.5 * TANK, 2.0 * TANK),
+        let (shaft, middle, length) = match rotor {
+            Rotor::Half => (json!({"type": "rotating", "rpm": 60.0 * rps, "origin": [0.0, 0.0, 0.0], "axis": axis}), CLEARANCE, 2.0 * ZONE_HALF),
+            _ => (with_zone.clone(), 0.5 * TANK, 2.0 * TANK),
         };
+        let mode = if rotor == Rotor::Sliding { "sliding_mesh" } else { "frozen_rotor" };
+        let time = if matches!(rotor, Rotor::Stepped | Rotor::Sliding) { "transient" } else { "steady" };
         let mut region = json!({"name": "Tank", "physics": "Flow",
             "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
             "boundaries": [
@@ -312,22 +328,25 @@ impl Tank {
                 wall("tank", None),
                 wall("baffles", None),
                 {"name": "surface", "surfaces": ["surface"], "type": "symmetry"}],
-            "zones": [{"name": "Turbine", "model": {"type": "rotating", "rpm": 60.0 * rps, "mode": seam.unwrap_or("frozen_rotor")},
+            "zones": [{"name": "Turbine", "model": {"type": "rotating", "rpm": 60.0 * rps, "mode": mode},
                 "shape": {"type": "cylinder", "centre": [0.0, 0.0, middle * 1e-3], "axis": axis, "radius": ZONE * 1e-3, "length": length * 1e-3}}]});
-        match seam {
-            None => region["periodic"] = json!([{"name": "Half", "side_a": ["side_a"], "side_b": ["side_b"], "transform": {"type": "rotation", "axis": axis, "angle": 180.0}}]),
-            Some(_) => region["interfaces"] = json!([{"name": "Seam", "side_a": ["side_a"], "side_b": ["side_b"]}]),
+        let sides = |name: &str| json!({"name": name, "side_a": ["side_a"], "side_b": ["side_b"]});
+        if rotor == Rotor::Half {
+            region["periodic"] = json!([sides("Half")]);
+            region["periodic"][0]["transform"] = json!({"type": "rotation", "axis": axis, "angle": 180.0});
+        } else {
+            region["interfaces"] = json!([sides("Seam")]);
         }
         let setup: Setup = serde_json::from_value(json!({
             "materials": [{"name": "Water", "density": DENSITY, "viscosity": VISCOSITY}],
-            "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Water"}, "time": if seam == Some("sliding_mesh") { "transient" } else { "steady" },
+            "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Water"}, "time": time,
                 "gravity": null, "turbulence": "k_omega_sst", "curvature_correction": corrected.then(|| json!({})),
                 "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]}, "initial_turbulence": {"intensity": 0.05, "viscosity_ratio": 20.0}}],
             "regions": [region]
         }))
         .expect("the case");
         let solver = FvSolver::new(&setup, "Tank", mesh).unwrap_or_else(|e| panic!("{}", e.message));
-        Tank { solver, parts: if seam.is_some() { 1.0 } else { 2.0 }, rps }
+        Tank { solver, parts: if rotor == Rotor::Half { 2.0 } else { 1.0 }, rps }
     }
 
     /// The power number `2π N T / (ρ N³ D⁵)` now, from the torque on the turbine and from the torque on tank and baffles.
@@ -358,7 +377,7 @@ struct Frozen {
 /// Runs half the tank until the power number has stood still within half a per cent for 200 iterations, `most` at the longest, with the
 /// curvature correction on if `corrected`.
 fn run(t_over_d: f64, fine: f64, most: usize, corrected: bool) -> Frozen {
-    let mut tank = Tank::new(half_a_tank(t_over_d * D, fine), None, corrected);
+    let mut tank = Tank::new(half_a_tank(t_over_d * D, fine), Rotor::Half, corrected);
     let every = 50;
     let mut means: Vec<[f64; 2]> = vec![];
     let mut sum = [0.0; 2];
@@ -468,67 +487,63 @@ impl Stream {
 
 /// What the whole tank gave with the turbine turning past the baffles.
 struct Sliding {
-    /// The power number with the rotor frozen on the same mesh.
+    /// The power number with the rotor frozen on the same mesh, from a steady run and stepped in time.
     frozen: f64,
+    stepped: f64,
     /// Of every turn, the mean power number from the torque on the turbine, and from the torque on tank and baffles.
     turns: Vec<[f64; 2]>,
     /// The stream in the last turn.
     stream: Stream,
 }
 
-/// Runs the whole tank with a frozen rotor for a number of iterations, and from there lets the turbine turn (sliding mesh) at the solver's own step,
-/// 1° each time, with `inner` iterations a step.
+/// Runs the whole tank with a frozen rotor: `frozen` iterations of a steady run, then a quarter of a turn's steps in time. (A steady run smooths the
+/// pressure more, which a coarse grid shows, so only the second is to be compared with what follows.) From there the turbine turns (sliding mesh).
+/// The steps are the solver's own, 1° each, of `inner` iterations.
 fn slide(t_over_d: f64, fine: f64, frozen: usize, turns: usize, inner: usize) -> Sliding {
-    let mesh = || a_tank_in_two_parts(t_over_d * D, fine);
     let want = measured(t_over_d);
-    let mut start = Tank::new(mesh(), Some("frozen_rotor"), false);
-    println!("t/D {t_over_d}, the whole tank, {} cells", start.solver.flow.m.n_cells());
-    let mut at_rest = [0.0; 2];
-    for it in 1..=frozen {
-        step_coupled(&mut start.solver, &mut [], 1.0, 1, 0.0).unwrap_or_else(|e| panic!("iteration {it}: {}", e.message));
-        if it + 200 > frozen {
-            let v = start.power();
-            (0..2).for_each(|i| at_rest[i] += v[i] / 200.0);
+    let z = heights(t_over_d * D, fine);
+    let start = |rotor: Rotor, from: Option<Tank>| {
+        let mut tank = Tank::new(a_tank_in_two_parts(t_over_d * D, fine), rotor, false);
+        if let Some(from) = from {
+            let mut state = Writer::new();
+            from.solver.save(&mut state);
+            tank.solver.load(&mut Reader::new(state.finish()).expect("the state of the run before")).expect("a start from the run before");
         }
-    }
-    let mut stream = Stream::new(&start.solver.flow.m.mesh, heights(t_over_d * D, fine));
-    stream.add(&start);
-    println!(
-        "frozen rotor, {frozen} iterations: N_P {:.3}, measured {want:.3}, {:+.1} %; tank and baffles take up {:.3}; fastest {:.2} of the tip speed",
-        at_rest[0],
-        100.0 * (at_rest[0] / want - 1.0),
-        at_rest[1],
-        start.fastest()
-    );
-    stream.print();
-    let mut state = Writer::new();
-    start.solver.save(&mut state);
-    drop(start);
-    let mut tank = Tank::new(mesh(), Some("sliding_mesh"), false);
-    tank.solver.load(&mut Reader::new(state.finish()).expect("the frozen rotor's state")).expect("a start from the frozen rotor");
-    let dt = tank.solver.max_dt().expect("the solver's own time step");
-    let steps = (1.0 / (tank.rps * dt)).round() as usize;
-    let mut means = vec![];
-    for turn in 1..=turns {
-        let mut sum = [0.0; 2];
-        stream = Stream::new(&tank.solver.flow.m.mesh, heights(t_over_d * D, fine));
+        tank
+    };
+    // makes a number of steps, and gives the means and the stream of the last ones
+    let make = |tank: &mut Tank, what: &str, dt: f64, steps: usize, inner: usize, last: usize| {
+        let (mut mean, mut stream) = ([0.0; 2], Stream::new(&tank.solver.flow.m.mesh, z.clone()));
         for step in 1..=steps {
-            step_coupled(&mut tank.solver, &mut [], dt, inner, 0.0).unwrap_or_else(|e| panic!("turn {turn}, step {step}: {}", e.message));
-            let v = tank.power();
-            (0..2).for_each(|i| sum[i] += v[i] / steps as f64);
-            stream.add(&tank);
+            step_coupled(&mut tank.solver, &mut [], dt, inner, 0.0).unwrap_or_else(|e| panic!("{what}, step {step}: {}", e.message));
+            if step + last > steps {
+                let v = tank.power();
+                (0..2).for_each(|i| mean[i] += v[i] / last as f64);
+                stream.add(tank);
+            }
         }
         println!(
-            "turn {turn}, {steps} steps of {inner} iterations: N_P {:.3}, measured {want:.3}, {:+.1} %; tank and baffles take up {:.3}; fastest {:.2} of the tip speed",
-            sum[0],
-            100.0 * (sum[0] / want - 1.0),
-            sum[1],
+            "{what}, {steps} steps of {inner} iterations: N_P {:.3}, measured {want:.3}, {:+.1} %; tank and baffles take up {:.3}; fastest {:.2} of the tip speed",
+            mean[0],
+            100.0 * (mean[0] / want - 1.0),
+            mean[1],
             tank.fastest()
         );
         stream.print();
-        means.push(sum);
-    }
-    Sliding { frozen: at_rest[0], turns: means, stream }
+        (mean, stream)
+    };
+    let mut tank = start(Rotor::Frozen, None);
+    println!("t/D {t_over_d}, the whole tank, {} cells", tank.solver.flow.m.n_cells());
+    let (steady, _) = make(&mut tank, "frozen rotor, a steady run", 1.0, frozen, 1, 200);
+    // the time of 1°, as the sliding mesh takes it
+    let dt = 1.0 / (360.0 * tank.rps);
+    let mut tank = start(Rotor::Stepped, Some(tank));
+    let (stepped, _) = make(&mut tank, "frozen rotor, in time", dt, 90, inner, 30);
+    let mut tank = start(Rotor::Sliding, Some(tank));
+    let own = tank.solver.max_dt().expect("the solver's own time step");
+    assert!((own / dt - 1.0).abs() < 1e-9, "the solver's own step is {own} s, 1° takes {dt} s");
+    let (means, mut streams): (Vec<_>, Vec<_>) = (1..=turns).map(|turn| make(&mut tank, &format!("turn {turn}"), dt, 360, inner, 360)).unzip();
+    Sliding { frozen: steady[0], stepped: stepped[0], turns: means, stream: streams.pop().expect("a turn") }
 }
 
 #[test]
@@ -605,6 +620,7 @@ fn slides(t_over_d: f64, fine: f64, frozen: usize, turns: usize) {
     let [power, taken_up] = tank.turns[turns - 1];
     assert!((tank.frozen / want - 1.0).abs() < 0.2, "a frozen rotor's power number {:.2} is far from the measured {want:.2}", tank.frozen);
     assert!((power / want - 1.0).abs() < 0.2, "the power number {power:.2} is far from the measured {want:.2}");
+    assert!((power / tank.stepped - 1.0).abs() < 0.05, "the power number is {power:.2} with the turbine turning and {:.2} with it frozen", tank.stepped);
     assert!((taken_up / power - 1.0).abs() < 0.1, "tank and baffles take up {taken_up:.2} of a power number of {power:.2}");
     let before = tank.turns[turns - 2][0];
     assert!((power / before - 1.0).abs() < 0.02, "the power number still moves from turn to turn, {before:.3} and {power:.3}");
