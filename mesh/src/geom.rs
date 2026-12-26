@@ -363,7 +363,8 @@ fn lid<S: CellSource>(src: &S, c: usize, faces: &[usize], wide: usize) -> f64 {
             norm(cross(sub(b, a), sub(c, b))) > 1e-6 * norm(sub(b, a)) * norm(sub(c, b))
         };
         let corners = || (0..p.len()).filter(|&i| turns(i));
-        p.len() > 4 && corners().count() > 4 && corners().filter(|&i| !src.face_points(wide).contains(&p[i])).count() > 2
+        let seen = src.own_points(f, c) && src.own_points(wide, c);
+        seen && p.len() > 4 && corners().count() > 4 && corners().filter(|&i| !src.face_points(wide).contains(&p[i])).count() > 2
     };
     let area = src.seen(wide, c).1;
     let over = |f: usize| -dot(src.seen(f, c).1, area);
