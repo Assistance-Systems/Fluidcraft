@@ -112,7 +112,7 @@ and changes to the case file format. Bug reports are very welcome.
 
 **What has been checked.** The [catalogue](validation/README.md) lists 242 cases. Of these, 77 are
 verified against exact or manufactured solutions, 22 are validated against published data,
-36 are partial matches and 107 await validation or miss their targets.
+37 are partial matches and 106 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -183,6 +183,7 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
 | Ship propeller P4119; model wind turbine NTNU T1 (blades in the grid) | FV RANS, SST, rotating zone, a grid of its own | At the design points: propeller thrust −3 %, torque +0.4 %; turbine power 0 %, thrust −3 %. Weaker away from them: the propeller's thrust −10 % at J = 0.89, the turbine's power −5 % on both sides and −26 % at its fast end | Partial |
 | Axial fan FAN-01; stirred tank with a Rushton turbine | FV RANS, SST, rotating zone, a grid of its own | Fan: shaft power +1 to +8 %, pressure rise 7 % too high at the design flow and up to 23 % off away from it. Tank: power number +3, −5 and −15 % for thick, middle and thin blades, and +3, −5 and −7 % on a finer grid | Partial |
+| Turbine of three blade rows (UTRC, measured for NASA) | FV RANS, SST, rotating zone and two mixing planes, a grid of its own | Force round the axis on the three rows −4, +4 and +2 % at the design flow; the pressures round their airfoils 0.25 or less off on average, of a range of 5 to 7 | Partial |
 | Disk turning in a closed casing (Daily & Nece) | FV RANS, SST | Torque −1 to +7 % at Re 10⁶–10⁷, four gaps | Validated |
 | Supersonic flow: shock tube (Sod), oblique shock at Mach 2, bow shock on a cylinder at Mach 3 (Billig) | FV, density-based | Exact shock relations within 0.02 %; stagnation pressure within 0.6 % and temperature within 0.2 %; stand-off of the bow shock 7.5 % beyond Billig's correlation | Partial |
 | Dam break (Martin & Moyce) | FV, VOF | Water front within 4–5 % (time origin fitted, as in the paper) | Validated |

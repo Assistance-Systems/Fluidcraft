@@ -434,8 +434,8 @@ blade is thinner than about one and a half of its surface cells
 * Not validated yet (set-ups and references recorded): the velocities, the sliding mesh and the
   mixing plane in the stirred tank (Wu and Patterson 1989), and `fv-centrifugal-pump` (ERCOFTAC;
   Ubaldi et al. 1996; frozen rotor and sliding mesh).
-* Mixing planes: `fv-mixing-plane-annulus` (exact) and `fv-utrc-turbine-stage` (Dring et al.
-  1982, not validated yet); see [Mixing planes between blade rows](mixing-plane.md#validation).
+* Mixing planes: `fv-mixing-plane-annulus` (exact) and `fv-utrc-turbine-stage` (a turbine of three blade
+  rows against measurements); see [Mixing planes between blade rows](mixing-plane.md#validation).
 
 ## Sources
 
