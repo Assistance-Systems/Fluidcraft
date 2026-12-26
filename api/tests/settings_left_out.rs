@@ -121,6 +121,11 @@ fn kind_of(name: &str, kind: Value) -> Edit {
     on("boundary.set", name, json!({"kind": kind}))
 }
 
+/// The number `field` of boundary `name` follows `expression`.
+fn follows(name: &str, field: &str, expression: &str) -> Edit {
+    on("boundary.function", name, json!({"field": field, "expression": expression}))
+}
+
 /// `physics.set` on the physics.
 fn physics(more: Value) -> Edit {
     ("physics.set", with(json!({"name": "Fluid"}), more))
@@ -191,10 +196,14 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     // what comes in
     let wind = on("boundary.wind", "Inlet", json!({"wind": {"reference_height": 1.0, "roughness_length": 0.01}}));
     set("inlet wind", none(), vec![wind.clone()]);
+    let gusty = on("boundary.wind", "Inlet", json!({"wind": {"reference_height": 1.0, "roughness_length": 0.01, "gusts": {}}}));
+    set("gusts in the wind", vec![wind.clone()], vec![gusty]);
     let profile = file("profile.csv", "x,y,z,u,v,w\n-2,-2,-2,1,0,0\n-2,2,-2,1,0,0\n-2,-2,2,3,0,0\n-2,2,2,3,0,0\n");
     set("inlet profile file", none(), vec![on("boundary.profile", "Inlet", json!({"profile": {"file": profile, "method": "nearest"}}))]);
     let speeds = table("speeds", "t,v\n0,3\n1,5\n");
     set("inlet speed in time", none(), vec![speeds, on("boundary.table", "Inlet", json!({"quantity": "speed", "table": {"name": "speeds", "time": "t", "value": "v"}}))]);
+    set("inlet speed by a function", none(), vec![follows("Inlet", "speed", "value * (1 + 0.1 * z / 1 m)")]);
+    set("inlet speed by a function of the time", none(), vec![follows("Inlet", "speed", "value * (1 + t / 1 s)")]);
     set("inlet mass flow", none(), vec![on("boundary.mass_flow", "Inlet", json!({"mass_flow": 5.0}))]);
     let turned = ("frame.add", json!({"frame": {"name": "turned", "origin": [0.0, 0.0, 0.0], "x": [0.8, 0.6, 0.0], "z": [0.0, 0.0, 1.0]}}));
     set("inlet direction in a frame", none(), vec![turned, on("boundary.direction_frame", "Inlet", json!({"frame": "turned"}))]);
@@ -211,6 +220,7 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("inlet by volume flow", none(), vec![kind_of("Inlet", json!({"type": "volume_flow_inlet", "volume_flow_rate": 60.0}))]);
     set("inlet by total pressure", none(), vec![total_pressure(json!({}))]);
     set("total temperature", vec![heat.clone(), total_pressure(json!({"temperature": 293.15}))], vec![total_pressure(json!({"temperature": 330.0}))]);
+    set("total pressure by a function", vec![total_pressure(json!({}))], vec![follows("Inlet", "total_pressure", "value + 10 Pa * z / 1 m")]);
     set("total pressure at an angle", vec![total_pressure(json!({}))], vec![total_pressure(json!({"direction": [1.0, 1.0, 0.0]}))]);
     set("inlet with waves", none(), vec![kind_of("Inlet", json!({"type": "wave_inlet"}))]);
     set("inlet as a free stream", none(), vec![kind_of("Inlet", json!({"type": "free_stream", "mach": 0.4, "direction": [1.0, 0.0, 0.0], "temperature": 288.0}))]);
@@ -220,6 +230,7 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("outlet target flow", none(), vec![on("boundary.target_mass_flow", "Outlet", json!({"target_mass_flow": 20.0}))]);
     set("target flow of one of two outlets", vec![kind_of("Left", json!({"type": "outlet", "pressure": 0.0}))], vec![on("boundary.target_mass_flow", "Outlet", json!({"target_mass_flow": 20.0}))]);
     set("outlet pressure", none(), vec![kind_of("Outlet", json!({"type": "outlet", "pressure": 40.0}))]);
+    set("outlet pressure by a function", none(), vec![follows("Outlet", "pressure", "value + 10 Pa * z / 1 m")]);
     set("outlet damping", none(), vec![on("boundary.set", "Outlet", json!({"damping": true}))]);
     set("outlet temperature", [vec![heat.clone()], back.clone()].concat(), vec![on("boundary.thermal", "Outlet", json!({"thermal": {"type": "temperature", "value": 330.0}}))]);
     set("outlet scalar", [vec![dye(json!({}))], back].concat(), vec![on("boundary.scalar", "Outlet", json!({"scalar": "dye", "value": 0.7}))]);
@@ -236,6 +247,7 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("wall roughness length", none(), vec![on("boundary.roughness", "Ground", json!({"roughness": {"type": "roughness_length", "length": 0.01}}))]);
     set("wall roughness of a pipe", none(), vec![on("boundary.roughness", "Ground", json!({"roughness": {"type": "colebrook", "height": 0.02}}))]);
     set("wall temperature", vec![heat.clone()], vec![hot.clone()]);
+    set("wall temperature by a function", vec![heat.clone(), hot.clone()], vec![follows("Ground", "thermal.value", "value + 5 K * x / 1 m")]);
     set("wall heat flux", vec![heat.clone()], vec![on("boundary.thermal", "Ground", json!({"thermal": {"type": "heat_flux", "value": 500.0}}))]);
     set("wall convection", vec![heat.clone()], vec![on("boundary.thermal", "Ground", json!({"thermal": {"type": "convection", "htc": 20.0, "ambient": 350.0}}))]);
     set("wall with a layer", vec![heat.clone(), hot.clone()], vec![on("boundary.thin_wall", "Ground", json!({"thin_wall": {"thickness": 0.05, "conductivity": 0.04}}))]);
@@ -326,8 +338,16 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("particles that do not push back", vec![particles(json!({"coupling": "two_way"})), injector], vec![particles(json!({"coupling": "one_way"}))]);
     set("viscosity", none(), vec![the_fluid(&|m| m["viscosity"] = json!(0.05))]);
     set("density", none(), vec![the_fluid(&|m| m["density"] = json!(1.5 * m["density"].as_f64().unwrap()))]);
-    set("viscosity that follows the temperature", vec![heat.clone(), hot.clone()], vec![the_fluid(&|m| m["laws"] = json!({"viscosity": {"type": "power_law", "temperature": 293.15, "exponent": 3.0}}))]);
-    set("conductivity that follows the temperature", vec![heat.clone(), hot.clone()], vec![the_fluid(&|m| m["laws"] = json!({"conductivity": {"type": "power_law", "temperature": 293.15, "exponent": 3.0}}))]);
+    let laws = [
+        ("density that follows the temperature", "density"),
+        ("viscosity that follows the temperature", "viscosity"),
+        ("conductivity that follows the temperature", "conductivity"),
+        ("specific heat that follows the temperature", "specific_heat"),
+    ];
+    for (name, property) in laws {
+        let law = the_fluid(&|m| m["laws"] = json!({property: {"method": "power_law", "temperature": 280.0, "exponent": 3.0}}));
+        set(name, vec![heat.clone(), hot.clone()], vec![law]);
+    }
     set("non-Newtonian fluid", none(), vec![("material.non_newtonian", json!({"material": fluid, "non_newtonian": {"law": "power_law", "consistency": 0.5, "index": 0.6}}))]);
     set("melting", vec![heat.clone(), hot.clone()], vec![("material.phase_change", json!({"material": fluid, "phase_change": {"latent_heat": 3e5, "solidus": 290.0, "liquidus": 300.0}}))]);
     let body = ("body.add", json!({"body": ball}));
@@ -357,6 +377,10 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
 
     // zones and joins
     set("porous zone", none(), vec![zone(block.clone(), json!({"type": "porous", "viscous": [1e6, 1e6, 1e6], "inertial": [50.0, 50.0, 50.0]}))]);
+    let bed = |shape: Value| json!({"region": "Tunnel", "zone": {"name": "Zone", "shape": shape, "model": {"type": "porous", "viscous": [1e6, 1e6, 1e6], "inertial": [50.0, 50.0, 50.0]}}});
+    let straight = ("zone.add", bed(json!({"type": "box", "min": [-1.5, -0.8, -1.5], "max": [1.5, 0.8, 1.5]})));
+    set("porous zone that is turned", vec![straight], vec![("zone.set", bed(json!({"type": "turned_box", "centre": [0.0, 0.0, 0.0], "size": [3.0, 1.6, 3.0], "turn": 40.0})))]);
+    set("trees", none(), vec![zone(block.clone(), json!({"type": "vegetation", "leaf_area_density": 2.0}))]);
     set("net", none(), vec![zone(block, json!({"type": "net", "bar_length": 0.02, "twine_diameter": 0.003}))]);
     set("propeller disk", none(), vec![zone(disc.clone(), json!({"type": "actuator_disk", "thrust": 50.0}))]);
     set("propeller blades", none(), vec![zone(disc.clone(), json!({"type": "actuator_line", "rpm": 100.0, "hub_radius": 0.1, "blades": blades}))]);
@@ -478,20 +502,26 @@ const ELSEWHERE: &[(&str, &str)] = &[
 
 /// Rules of the check that say that a run leaves something out, besides those whose name does ([`leaves_out`]).
 const ALSO_LEAVE_OUT: &[&str] = &[
+    "boundary.function_steady",
     "boundary.mass_flow_free_surface",
     "boundary.target_mass_flow_only_outlet",
     "broadband.density_based",
     "bp.film.solver",
     "bp.mixture.solver",
+    "bp.physics.gusts_solver",
     "bp.physics.rotation_solver",
     "bp.physics.roughness_solver",
     "bp.porous.solver",
+    "bp.vegetation.solver",
     "lbm.boundary_unsupported",
     "phase_change.free_surface",
     "physics.calm_water_single",
+    "properties.compressible",
+    "properties.free_surface_density",
     "radiation.density_based",
     "solar.density_based",
     "solar.free_surface",
+    "solver.zone_lattice",
     "ventilation.density_based",
 ];
 
@@ -750,6 +780,9 @@ fn every_setting(kind: Kind) {
             Ok(c) => c,
             Err(e) => {
                 println!("{kind:?} | {name} | refused: {e}");
+                if e.contains("unknown field") {
+                    wrong.push(format!("{name}: this test does not write it right: {e}"));
+                }
                 continue;
             }
         };

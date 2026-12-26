@@ -318,7 +318,10 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **What a run leaves out is said before it starts.** About 50 settings did nothing in one solver or another, and nothing said so: a wind profile,
   the heat of a wall or the drag of a zone in a solver that has none of them, the turbulence of an inlet in a large eddy simulation, a free body
   where the solver holds it still. Others stopped the run after the check had said "ready to run". The check names each now, with a change that
-  takes it away or moves the case to a solver that has it. A test tries 150 settings in 15 kinds of runs: each has to change the answer or be named.
+  takes it away or moves the case to a solver that has it. A test tries 160 settings in 15 kinds of runs: each has to change the answer or be named.
+- **The check says which of a material's laws of the temperature a run uses.** Bubbles in water kept a viscosity that follows the temperature
+  constant without a word, and the advice on properties kept constant offered just that law. For an ideal gas, which takes only the law of the
+  viscosity, the check pointed to a solver that leaves the others out as well.
 - **Suggested changes no longer undo each other.** Seven pairs of them went in circles: for an ideal gas with cavitation one took the heat away and
   the next put it back, since such a gas needs it. And for a dye or a fire beside bubbles the change on offer took the bubbles away.
 - **A block mesh says that the part is not in it.** It is an empty box, so a car in it had a drag of zero, and the advice only said that the mesh is
