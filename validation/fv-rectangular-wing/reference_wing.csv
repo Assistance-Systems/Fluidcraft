@@ -1,0 +1,14 @@
+# The rectangular wing with the section NACA 0012 and a span of 6 chords: E. N. Jacobs, Tests of Six Symmetrical Airfoils in the
+# Variable Density Wind Tunnel, NACA TN 385 (1931), Table IV: Reynolds number 3.23 million, a model of 5 by 30 inches. The table
+# has the section's angle and drag without the downwash of the tips; its text gives those of the wing it measured: 3.58 degrees times
+# the lift coefficient on top of the angle, and 0.0559 times its square on top of the drag. angle_deg and drag have that added.
+angle_deg,lift,drag,table_angle_deg,table_drag
+2.05,0.155,0.0103,1.5,0.0090
+4.11,0.310,0.0150,3.0,0.0096
+8.28,0.610,0.0319,6.1,0.0111
+12.36,0.912,0.0606,9.1,0.0141
+16.48,1.195,0.1005,12.2,0.0207
+18.54,1.325,0.1233,13.8,0.0252
+20.26,1.413,0.1453,15.2,0.0337
+21.05,1.160,0.2314,16.9,0.1562
+24.44,0.990,0.3359,20.9,0.2811

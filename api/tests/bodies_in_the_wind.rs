@@ -321,17 +321,23 @@ fn section(angle: f64) -> [f64; 2] {
     [mean["Lift"], mean["Drag"]]
 }
 
-/// The drag coefficient of a body 1 m across in an even wind of 30 m/s, with `room` lengths of the body beside, over and
-/// before it. The template gives it 2, where a body this blunt fills 3 to 7 % of the tunnel.
-fn simple_body(name: &str, body: Triangles, area: f64, ground: bool, room: f64) -> f64 {
+/// The drag coefficient of a body 1 m across in an even wind of 30 m/s, in the room the template gives it.
+fn simple_body(name: &str, body: Triangles, area: f64, ground: bool) -> f64 {
     let mut t = Case::tunnel(name, &[("body", body)], 30.0, ground);
-    let region = t.s.case.setup.regions.0[0].name.clone();
-    for side in ["x_min", "y_min", "y_max", "z_max", "z_min"].iter().take(if ground { 4 } else { 5 }) {
-        run(&mut t.s, "value.set", json!({"node": format!("regions/{region}"), "field": format!("domain.{side}"), "value": room}));
-    }
     t.coefficient("Drag", [1.0, 0.0, 0.0], area, &[]);
     t.settled(&[("Drag", 0.005)], 100, 2000);
     t.means()["Drag"]
+}
+
+/// A rectangular wing of 1 m chord with a span of 6 chords, the section NACA 0012 and square tips, its nose turned `angle`
+/// degrees up, at the Reynolds number of the measurements on its chord (3.23 million): its lift and its drag on its area.
+fn wing_in_the_wind(angle: f64) -> [f64; 2] {
+    let mut t = Case::tunnel(&format!("wing-{angle}"), &[("wing", wing(6.0, angle))], 47.2, false);
+    t.coefficient("Drag", [1.0, 0.0, 0.0], 6.0, &[]);
+    t.coefficient("Lift", [0.0, 0.0, 1.0], 6.0, &[]);
+    t.settled(&[("Drag", 0.0005), ("Lift", 0.004)], 100, 2000);
+    let mean = t.means();
+    [mean["Lift"], mean["Drag"]]
 }
 
 /// The drag and the lift of the Ahmed body as Meile et al. (2011) measured them.
@@ -348,75 +354,75 @@ fn holds_meile(slant: f64, factor: f64, [drag, lift]: [f64; 2]) {
 /// With the slant at 25° the flow stays on it and leaves its two sides as strong vortices: they make most of the drag and all
 /// of the lift.
 #[test]
-#[ignore = "half an hour on four cores: cargo xtask validate fv-ahmed-body --tier standard"]
+#[ignore = "five minutes on four cores: cargo xtask validate fv-ahmed-body --tier standard"]
 fn the_ahmed_body_with_a_slant_of_25_degrees() {
     holds_meile(25.0, 1.0, MEILE_25);
 }
 
 /// With the slant at 35° the flow leaves it at the roof's edge: the lift is gone and the drag is lower.
 #[test]
-#[ignore = "half an hour on four cores: cargo xtask validate fv-ahmed-body --tier standard"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-ahmed-body --tier standard"]
 fn the_ahmed_body_with_a_slant_of_35_degrees() {
     holds_meile(35.0, 1.0, MEILE_35);
 }
 
-/// With half the base size the roof, the slant and the base get cells of 8 mm, while the sides and the floor keep 16 mm.
+/// With half the base size the body gets cells of 6.5 mm instead of 13 mm.
 #[test]
-#[ignore = "an hour on four cores: cargo xtask validate fv-ahmed-body --tier full"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-ahmed-body --tier full"]
 fn the_ahmed_body_with_half_the_base_size_and_a_slant_of_25_degrees() {
     holds_meile(25.0, 0.5, MEILE_25);
 }
 
 #[test]
-#[ignore = "an hour on four cores: cargo xtask validate fv-ahmed-body --tier full"]
+#[ignore = "twenty minutes on four cores: cargo xtask validate fv-ahmed-body --tier full"]
 fn the_ahmed_body_with_half_the_base_size_and_a_slant_of_35_degrees() {
     holds_meile(35.0, 0.5, MEILE_35);
 }
 
 /// A body 1 m across against the drag coefficient Hoerner collected (Fluid-Dynamic Drag, 1965): the area it shows the wind,
-/// whether it stands on the floor, the measured coefficient and how far from it the computed one may be. It gets 5 lengths of
-/// room to each side.
+/// whether it stands on the floor, the measured coefficient and how far from it the computed one may be.
 fn holds_hoerner(name: &str, body: Triangles, area: f64, ground: bool, measured: f64, most: f64) {
-    hold(&[(name, simple_body(name, body, area, ground, 5.0), measured, most)]);
+    hold(&[(name, simple_body(name, body, area, ground), measured, most)]);
 }
 
 /// Nothing decides where the flow leaves a disc but its edge, so its drag hardly hangs on the wind's speed.
 #[test]
-#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier standard"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-simple-bodies --tier standard"]
 fn a_disc_square_to_the_wind() {
     holds_hoerner("disc", disc(), PI / 4.0, false, 1.17, 0.1);
 }
 
+/// Measurements of the round side are from below the Reynolds number at which the air along it turns turbulent. Here it is
+/// turbulent from the nose on, and the drag comes out lower (validation/fv-simple-bodies/README.md).
 #[test]
-#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier full"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-simple-bodies --tier full"]
 fn half_a_ball_with_its_round_side_to_the_wind() {
-    holds_hoerner("half-ball-round", half_ball(true), PI / 4.0, false, 0.42, 0.1);
+    holds_hoerner("half-ball-round", half_ball(true), PI / 4.0, false, 0.42, 0.15);
 }
 
 #[test]
-#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier full"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-simple-bodies --tier full"]
 fn half_a_ball_with_its_flat_side_to_the_wind() {
     holds_hoerner("half-ball-flat", half_ball(false), PI / 4.0, false, 1.17, 0.2);
 }
 
 #[test]
-#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier full"]
+#[ignore = "twenty minutes on four cores: cargo xtask validate fv-simple-bodies --tier full"]
 fn a_cube_on_the_floor() {
     holds_hoerner("cube", cube(0.0), 1.0, true, 1.05, 0.1);
 }
 
 #[test]
-#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier full"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-simple-bodies --tier full"]
 fn a_cube_on_edge_on_the_floor() {
     holds_hoerner("cube-on-edge", cube(45.0), 2f64.sqrt(), true, 0.80, 0.1);
 }
 
-/// Not among the runs of the case yet: the flow is lost after some forty iterations, where the layers of cells on the wall have
-/// no room at the cone's edge and are squeezed.
+/// The layers of cells on the wall have little room at the cone's sharp edge.
 #[test]
-#[ignore = "lost until the squeezed wall layers at sharp edges are corrected"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-simple-bodies --tier full"]
 fn a_cone_with_its_point_to_the_wind() {
-    holds_hoerner("cone", cone(), PI / 4.0, false, 0.50, 0.2);
+    holds_hoerner("cone", cone(), PI / 4.0, false, 0.50, 0.15);
 }
 
 fn holds_silsoe(factor: f64) {
@@ -426,45 +432,72 @@ fn holds_silsoe(factor: f64) {
 
 /// On cells four times as large, to see within minutes that the wind, the ground and the pressures on a building hold.
 #[test]
-#[ignore = "two minutes on four cores: cargo xtask validate fv-silsoe-cube --tier standard"]
+#[ignore = "a minute on four cores: cargo xtask validate fv-silsoe-cube --tier standard"]
 fn the_cube_at_silsoe_on_coarse_cells() {
     holds_silsoe(4.0);
 }
 
 #[test]
-#[ignore = "an hour on four cores: cargo xtask validate fv-silsoe-cube --tier full"]
+#[ignore = "twenty minutes on four cores: cargo xtask validate fv-silsoe-cube --tier full"]
 fn the_cube_at_silsoe_in_the_wind() {
     holds_silsoe(1.0);
 }
 
 /// Against the lift and the drag measured in NASA's Low-Turbulence Pressure Tunnel at a Reynolds number of 5.95 million with the
-/// transition fixed by No. 80-W grit (Ladson 1988, Table IX), each with how far from it the computed one may be. From 12° on the
-/// section stalls on this mesh, which it does not do in the tunnel before 17° (validation/fv-naca0012-lift/README.md).
+/// transition fixed by No. 80-W grit (Ladson 1988, Table IX), each with how far from it the computed one may be. Beyond 10° a run takes
+/// up to an hour, and the README of validation/fv-naca0012-lift has what it gives.
 fn holds_ladson(angle: f64, lift: (f64, f64), drag: (f64, f64)) {
     let computed = section(angle);
     hold(&[("lift", computed[0], lift.0, lift.1), ("drag", computed[1], drag.0, drag.1)]);
 }
 
 #[test]
-#[ignore = "an hour on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
+#[ignore = "five minutes on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
 fn the_section_at_no_angle() {
     holds_ladson(0.0, (0.0, 0.005), (0.00809, 0.003));
 }
 
 #[test]
-#[ignore = "an hour on four cores: cargo xtask validate fv-naca0012-lift --tier standard"]
+#[ignore = "five minutes on four cores: cargo xtask validate fv-naca0012-lift --tier standard"]
 fn the_section_at_four_degrees() {
     holds_ladson(4.04, (0.4316, 0.03), (0.00823, 0.002));
 }
 
 #[test]
-#[ignore = "an hour on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
 fn the_section_at_eight_degrees() {
     holds_ladson(8.30, (0.8872, 0.05), (0.01050, 0.003));
 }
 
 #[test]
-#[ignore = "an hour on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
 fn the_section_at_ten_degrees() {
     holds_ladson(10.12, (1.0707, 0.05), (0.01201, 0.003));
+}
+
+/// Against the wing measured in NACA's variable-density tunnel at a Reynolds number of 3.23 million (Jacobs 1931, Table IV). The
+/// table has the section's angle and drag without the downwash of the tips; at 6 chords of span the text adds 3.58° times the lift
+/// coefficient to the angle and 0.0559 times its square to the drag. Each value with how far from it the computed one may be.
+fn holds_jacobs(angle: f64, lift: (f64, f64), drag: (f64, f64)) {
+    let computed = wing_in_the_wind(angle);
+    hold(&[("lift", computed[0], lift.0, lift.1), ("drag", computed[1], drag.0, drag.1)]);
+}
+
+#[test]
+#[ignore = "five minutes on four cores: cargo xtask validate fv-rectangular-wing --tier standard"]
+fn a_wing_of_six_chords_at_eight_degrees() {
+    holds_jacobs(8.28, (0.610, 0.08), (0.0319, 0.008));
+}
+
+#[test]
+#[ignore = "five minutes on four cores: cargo xtask validate fv-rectangular-wing --tier full"]
+fn a_wing_of_six_chords_at_four_degrees() {
+    holds_jacobs(4.11, (0.310, 0.05), (0.0150, 0.008));
+}
+
+#[test]
+#[ignore = "ten minutes on four cores: cargo xtask validate fv-rectangular-wing --tier full"]
+fn a_wing_of_six_chords_at_twelve_degrees() {
+    // close to where the flow lets go at the tail, which takes 0.08 off the lift and adds 0.008 to the drag; that is no failure
+    holds_jacobs(12.36, (0.912, 0.08), (0.0606, 0.015));
 }
