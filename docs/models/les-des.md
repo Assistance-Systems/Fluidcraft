@@ -148,7 +148,8 @@ correction Ψ of Spalart et al. (2006). The shielding constants are C_d1 = 20, C
   where a fast stream carries them (see `fv/tests/les_translating_vortex.rs`).
 * **Inflow.** Inlets carry a steady velocity (and RANS turbulence for DES), so an LES's
   boundary layers and wakes make their own eddies, unless synthetic inflow turbulence is on
-  (below).
+  (below). Without it an LES makes nothing of an inlet's turbulence intensity and length scale, and
+  the check before a run says so when you have set them.
 
 **Why LES takes plain central differencing.** Until this was changed LES used the bounded
 central scheme (a Gamma-type limiter that turns to upwind at every local extremum of the
@@ -246,7 +247,7 @@ Set the inlet's turbulence intensity and length scale to what the experiment had
 on the inlet, or `value.set` with node `regions/<region>/<inlet>/turbulence` and field
 `intensity` or `length_scale`); the automatic 1 % and ν_t/ν = 10 give weak, small eddies. A
 wind inlet (an atmospheric boundary layer) keeps its steady profile, also in the lattice
-Boltzmann solver.
+Boltzmann solver; the check before a run says that it gets no eddies.
 
 ## Fields
 

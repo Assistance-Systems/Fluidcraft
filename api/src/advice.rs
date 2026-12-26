@@ -1462,10 +1462,14 @@ fn two_d_facts(c: &Case) -> Option<fluidcraft_advisor::TwoDFacts> {
     Some(fluidcraft_advisor::TwoDFacts { thickness: t.thickness, chord: t.chord, reynolds })
 }
 
-/// The pressure solver the user forced, with the cells of the mesh (none while it is automatic).
+/// The pressure solver the user forced, with the cells of the mesh (none while it is automatic, and none for a
+/// solver without a pressure equation).
 fn pressure_solver_facts(c: &Case) -> Option<fluidcraft_advisor::PressureSolverFacts> {
     use fluidcraft::linear_solver::LinearSolver;
     use fluidcraft_advisor::ForcedSolver;
+    if c.linear_solver_refused().is_some() {
+        return None;
+    }
     let forced = match c.solver.linear_solver {
         LinearSolver::Auto => return None,
         LinearSolver::Dic => ForcedSolver::Dic,

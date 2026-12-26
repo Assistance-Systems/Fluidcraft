@@ -12,6 +12,7 @@
 use crate::solver::Collision;
 use crate::tunnel::{Sample, TunnelOpts};
 pub use fluidcraft_case::issue::{Fix, Issue as CaseIssue, NodePath, Severity};
+use fluidcraft_case::left_out::Runner;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -322,16 +323,87 @@ pub fn auto_step_size() -> fluidcraft_case::Resolved<usize> {
 
 impl Case {
     /// Why the run does not take the finite-volume numerics (Solver > Numerics), if it does
-    /// not: they belong to the pressure-based solver of single-phase flow; the density-based
-    /// and the free-surface solvers keep their own.
+    /// not: they belong to the pressure-based solver of single-phase flow; the density-based,
+    /// the free-surface and the two-fluid solvers keep their own.
     pub fn numerics_refused(&self) -> Option<&'static str> {
         if !matches!(self.solver.method, SolverMethod::FvRans { .. }) {
             return Some("the numerics belong to the pressure-based finite-volume solver; this case uses another solver");
         }
         let s = &self.setup;
-        let phys = s.regions.get(0).and_then(|r| s.physics.by_name(&r.physics));
-        phys.is_some_and(|p| p.free_surface())
-            .then_some("the free-surface solver keeps its own numerics; these belong to runs of one fluid phase on the pressure-based finite-volume solver")
+        let phys = s.regions.get(0).and_then(|r| s.physics.by_name(&r.physics))?;
+        if phys.free_surface() {
+            return Some("the free-surface solver keeps its own numerics; these belong to runs of one fluid phase on the pressure-based finite-volume solver");
+        }
+        phys.eulerian
+            .is_some()
+            .then_some("the solver of the Eulerian multiphase model keeps its own numerics; these belong to runs of one fluid phase on the pressure-based finite-volume solver")
+    }
+
+    /// Why the pressure solver is not the case's to set, if it is not: the lattice Boltzmann and the density-based
+    /// solvers have no pressure equation.
+    pub fn linear_solver_refused(&self) -> Option<&'static str> {
+        match self.solver.method {
+            SolverMethod::Lbm { .. } => Some("the pressure solver belongs to the finite-volume solvers; the lattice Boltzmann solver has no pressure equation to solve"),
+            SolverMethod::FvDensity { .. } if !self.setup.regions.get(0).and_then(|r| self.setup.physics.by_name(&r.physics)).is_some_and(|p| p.free_surface()) => {
+                Some("the pressure solver belongs to the pressure-based finite-volume solver; the density-based solver has no pressure equation to solve")
+            }
+            _ => None,
+        }
+    }
+
+    /// The solver a run of the case goes to, which its physics decides as well as its solver (`api/src/fv.rs` picks it the
+    /// same way). None where the two do not go together, which has an error of its own.
+    pub fn runner(&self) -> Option<Runner> {
+        let r = self.setup.regions.get(0)?;
+        let c = self.setup.physics.by_name(&r.physics)?;
+        let density_based = matches!(self.solver.method, SolverMethod::FvDensity { .. });
+        Some(match self.solver.method {
+            SolverMethod::Lbm { .. } => return self.is_tunnel_region().then_some(Runner::Lattice),
+            _ if c.eulerian.is_some() && density_based => return None,
+            _ if c.eulerian.is_some() => Runner::TwoFluid,
+            _ if c.free_surface() => Runner::FreeSurface,
+            _ if density_based => Runner::DensityBased,
+            _ if self.setup.gas(c).is_some() => Runner::Gas,
+            _ => Runner::OneFluid,
+        })
+    }
+
+    /// Settings of the solver that the run leaves out: numerics and a pressure solver you set before the case went to
+    /// another solver, and the limits of the inner iterations where the solver takes a number of its own.
+    fn solver_settings_left_out(&self) -> Vec<CaseIssue> {
+        let mut v = vec![];
+        let solver = NodePath::from("solvers/solver");
+        let kept = "They are kept for when the case goes back to a solver that takes them.";
+        if let (Some(why), Some(set)) = (self.numerics_refused(), self.solver.numerics.describe(self.numerics_shape())) {
+            v.push(CaseIssue::info(solver.clone(), format!("numerics you set are left out of the run ({set}): {why}")).rule("solver.numerics_left_out").hint(kept));
+        }
+        if let Some(why) = self.linear_solver_refused().filter(|_| !is_auto_solver(&self.solver.linear_solver)) {
+            v.push(
+                CaseIssue::info(solver, format!("the pressure solver you chose ({}) is left out of the run: {why}", self.solver.linear_solver.label()))
+                    .rule("solver.pressure_solver_left_out")
+                    .hint(kept),
+            );
+        }
+        if let Some(runner @ (Runner::FreeSurface | Runner::TwoFluid | Runner::DensityBased)) = self.runner().filter(|_| self.solver.method.run_kind() == RunKind::Transient) {
+            for c in self.stopping.iter().filter(|c| c.enabled) {
+                // (every run in time is given the two with these limits)
+                let yours = match c.kind {
+                    StopKind::MaxInnerIterations { iterations } => iterations != MAX_INNER_ITERATIONS,
+                    StopKind::InnerResiduals { below } => below != INNER_RESIDUAL_LIMIT,
+                    _ => false,
+                };
+                if yours {
+                    let text =
+                        format!("\"{}\" ({}) is left out of the run: {} takes a number of iterations of its own in each time step", c.name, c.kind.describe(), runner.name());
+                    v.push(CaseIssue::info(node_path(Kind::Stop, &c.name), text).rule("stopping.inner_iterations_left_out").fix(
+                        "Disable it",
+                        "stopping.enable",
+                        json!({ "name": c.name, "enabled": false }),
+                    ));
+                }
+            }
+        }
+        v
     }
 
     /// The children of the solver node in the tree: the parts of the run that have numerics
@@ -2671,6 +2743,18 @@ pub struct Issue {
     pub message: String,
 }
 
+/// Something of the setup that names surfaces of the mesh ([`Case::surface_users`]).
+struct SurfaceUser {
+    node: NodePath,
+    rule: &'static str,
+    surfaces: Vec<String>,
+    /// A run ends in an error at one that the mesh has not.
+    stops: bool,
+    /// What follows "mesh M has no surface S" when the mesh has some of them (None: it does with those), and when it has none.
+    some_gone: Option<String>,
+    all_gone: String,
+}
+
 impl Case {
     /// The standard set of objects for a wind-tunnel run with these settings.
     pub fn from_tunnel(o: TunnelOpts) -> Case {
@@ -3099,6 +3183,7 @@ impl Case {
                 }
             }
         }
+        v.extend(self.surfaces_not_in_the_mesh());
         // the generated mesh a run would use fails a quality check (they were checked when it was made)
         if let Some(m) = self.active_mesh().filter(|m| m.kind.fits(&self.solver.method)) {
             let bad: Vec<String> = m.generated.iter().flat_map(|g| g.quality.iter()).filter(|c| !c.ok).map(MeshCheck::to_look_at).collect();
@@ -3281,7 +3366,24 @@ impl Case {
         // the lattice solver does act on the roughness of the ground under a wind
         let lattice = matches!(synced.solver.method, SolverMethod::Lbm { .. }) && synced.is_tunnel_region();
         let wind_ground = synced.setup.regions.get(0).filter(|_| lattice).and_then(|r| crate::model::frictionless_ground(r).map(|b| NodePath::new(&["regions", &r.name, &b.name])));
-        v.extend(synced.setup.issues().into_iter().filter(|i| i.rule != "geometry.none" && !(i.rule == "boundary.roughness_unused" && Some(&i.node) == wind_ground.as_ref())));
+        // with an ideal gas the pressure-based solver stops at what these say of the density-based one, which leaves it out
+        let runner = synced.runner();
+        let of_the_other = |i: &CaseIssue| runner == Some(Runner::Gas) && i.rule.ends_with(".density_based");
+        v.extend(
+            synced
+                .setup
+                .issues()
+                .into_iter()
+                .filter(|i| i.rule != "geometry.none" && !of_the_other(i) && !(i.rule == "boundary.roughness_unused" && Some(&i.node) == wind_ground.as_ref())),
+        );
+        // settings the solver of the run refuses or leaves out
+        if let (Some(runner), Some(r)) = (runner, synced.setup.regions.get(0)) {
+            // the start a wind tunnel has from its speed is not one you chose
+            let tunnel_start = fluidcraft_case::setup::Initial::Uniform { velocity: [self.tunnel.speed, 0.0, 0.0] };
+            let own_start = !synced.is_tunnel_region() || fluidcraft_case::initial::start_of(&synced.setup, r) != Some(&tunnel_start);
+            v.extend(fluidcraft_case::left_out::issues(&synced.setup, r, runner).into_iter().filter(|i| own_start || i.rule != "physics.start_velocity_left_out"));
+        }
+        v.extend(synced.solver_settings_left_out());
         for p in self.tunnel.parts.iter().filter(|p| p.placement.frame.is_some()) {
             if let Err(e) = self.setup.frame_named(p.placement.frame.as_deref()) {
                 v.push(CaseIssue::error(NodePath::new(&["geometry", &p.name]), format!("part \"{}\" is placed in a frame: {e}", p.name)).rule("part.frame_missing"));
@@ -3509,6 +3611,110 @@ impl Case {
             for p in r.parts().into_iter().filter(|p| !known(p)) {
                 v.push(CaseIssue::warning(node.clone(), format!("report \"{}\": the case has no {what} called \"{p}\"", r.name)).rule("report.part_unknown").hint(hint));
             }
+        }
+        v
+    }
+
+    /// What in the setup names surfaces that the mesh in use has not. The run stops at a structure, a periodic pair, an
+    /// interface, a thin wall and an injector; it goes on without a word with a body that no water touches, a solid that
+    /// no heat reaches and a noise source of which nothing is recorded. A mesh of blocks is the box round the parts, with
+    /// none of them in it, and a mesh from a file has the surfaces the file has.
+    fn surfaces_not_in_the_mesh(&self) -> Vec<CaseIssue> {
+        let Some(m) = self.active_mesh().filter(|m| m.kind.fits(&self.solver.method)) else { return vec![] };
+        let has: Vec<&str> = match &m.kind {
+            MeshKind::Polyhedral { source: PolySource::Block { .. } } => fluidcraft_case::setup::DOMAIN_SURFACES.to_vec(),
+            MeshKind::Polyhedral { source: PolySource::File { surfaces, .. } } if !surfaces.is_empty() => surfaces.iter().map(|s| s.name.as_str()).collect(),
+            _ => return vec![],
+        };
+        // (a noise source may name all of a part, "<part>/*")
+        let among = |list: &[&str], name: &str| list.iter().any(|x| fluidcraft_case::acoustics::names_surface(&[name.to_string()], x));
+        // the automated mesh has the surfaces of the parts and of the domain
+        let automated = self.meshes.iter().find(|m| matches!(m.kind, MeshKind::Polyhedral { source: PolySource::Automated { .. } }));
+        let of_the_setup = self.setup.surfaces();
+        let of_the_setup: Vec<&str> = of_the_setup.iter().map(String::as_str).collect();
+        let mut v = vec![];
+        for n in self.surface_users() {
+            let gone: Vec<String> = n.surfaces.iter().filter(|s| !among(&has, s)).map(|s| format!("\"{s}\"")).collect();
+            let then = match gone.len() {
+                0 => continue,
+                k if k == n.surfaces.len() => &n.all_gone,
+                _ => match &n.some_gone {
+                    Some(then) => then,
+                    None => continue,
+                },
+            };
+            let text = format!("mesh \"{}\" has no surface {}{then}", m.name, gone.join(", "));
+            let i = if n.stops { CaseIssue::error(n.node, text) } else { CaseIssue::warning(n.node, text) }.rule(n.rule);
+            v.push(match automated.filter(|_| n.surfaces.iter().all(|s| among(&of_the_setup, s))) {
+                Some(a) => i.fix(format!("Use mesh \"{}\"", a.name), "solver.use_mesh", json!({ "mesh": a.name })),
+                None => i.hint("Pick surfaces the mesh has: its panel lists them."),
+            });
+        }
+        v
+    }
+
+    /// Everything of the setup that a run binds to surfaces of its mesh by their names, but for the boundaries
+    /// (`mesh.surface_unmapped` is about those).
+    fn surface_users(&self) -> Vec<SurfaceUser> {
+        let s = &self.setup;
+        let Some(r) = s.regions.get(0) else { return vec![] };
+        let physics = s.physics.by_name(&r.physics);
+        let stops = |node: NodePath, rule: &'static str, surfaces: Vec<String>, what: String| {
+            let then = format!(", which {what}: the run would stop at it");
+            SurfaceUser { node, rule, surfaces, stops: true, some_gone: Some(then.clone()), all_gone: then }
+        };
+        let mut v = vec![];
+        for f in s.fsi.iter() {
+            v.push(stops(NodePath::new(&["fsi", &f.name]), "fsi.surface_not_in_mesh", f.surfaces.clone(), format!("FSI \"{}\" moves", f.name)));
+        }
+        let pairs = r.periodic.iter().map(|p| ("periodic", "periodic pair", &p.name, &p.side_a, &p.side_b));
+        let interfaces = r.interfaces.iter().map(|i| ("interfaces", "interface", &i.name, &i.side_a, &i.side_b));
+        for (folder, what, name, a, b) in pairs.chain(interfaces) {
+            let node = NodePath::new(&["regions", &r.name, folder, name]);
+            v.push(stops(node, "periodic.surface_not_in_mesh", a.iter().chain(b).cloned().collect(), format!("{what} \"{name}\" joins")));
+        }
+        for i in s.injectors.iter().filter(|_| physics.is_some_and(|c| c.particles.is_some())) {
+            let fluidcraft_case::particles::InjectorShape::Surface { boundary, .. } = &i.shape else { continue };
+            let surfaces = r.boundaries.by_name(boundary).map_or_else(|| vec![boundary.clone()], |b| if b.surfaces.is_empty() { vec![b.name.clone()] } else { b.surfaces.clone() });
+            let what = format!("injector \"{}\" releases from", i.name);
+            v.push(SurfaceUser { some_gone: None, ..stops(NodePath::new(&["injectors", &i.name]), "injector.surface_not_in_mesh", surfaces, what) });
+        }
+        let goes_on = |node: NodePath, rule: &'static str, surfaces: Vec<String>, some_gone: Option<String>, all_gone: String| SurfaceUser {
+            node,
+            rule,
+            surfaces,
+            stops: false,
+            some_gone,
+            all_gone,
+        };
+        for b in s.solids.iter() {
+            let node = NodePath::new(&["solids", &b.name]);
+            let surfaces = b.interface_surfaces(s);
+            v.push(match b.shape {
+                fluidcraft_case::solid::SolidShape::ThinWall { .. } => stops(node, "solid.surface_not_in_mesh", surfaces, format!("thin wall \"{}\" covers", b.name)),
+                fluidcraft_case::solid::SolidShape::Part { .. } => {
+                    let there = format!(" of solid \"{}\": no heat goes between the solid and the flow there", b.name);
+                    goes_on(
+                        node,
+                        "solid.surface_not_in_mesh",
+                        surfaces,
+                        Some(there),
+                        format!(", which is all solid \"{}\" shares with the flow: no heat goes between the two", b.name),
+                    )
+                }
+            });
+        }
+        // (a body moves in a free surface only: `body.motion_left_out` says so of the others)
+        for b in s.bodies.iter().filter(|b| b.free() && physics.is_some_and(|c| c.free_surface())) {
+            let there = format!(" of body \"{}\": the water does not touch the body there", b.name);
+            let falls = format!(", which is all body \"{}\" has: the water does not touch the body, which falls as if there were none", b.name);
+            v.push(goes_on(NodePath::new(&["bodies", &b.name]), "body.surface_not_in_mesh", b.surfaces.clone(), Some(there), falls));
+        }
+        for n in s.acoustics.iter().flat_map(|a| &a.sources) {
+            let fluidcraft_case::acoustics::SourceShape::Walls { surfaces } = &n.shape else { continue };
+            let there = format!(" of noise source \"{}\": the noise is that of the others", n.name);
+            let none = format!(", which is all noise source \"{}\" has: nothing of it is recorded, and there is no noise to work out", n.name);
+            v.push(goes_on(NodePath::new(&["acoustics", "sources", &n.name]), "acoustics.surface_not_in_mesh", surfaces.clone(), Some(there), none));
         }
         v
     }
@@ -4329,7 +4535,7 @@ impl Case {
         for r in self.setup.regions.iter() {
             let phys = self.setup.physics.by_name(&r.physics);
             let in_time = phys.is_some_and(|p| p.time == fluidcraft_case::setup::Time::Transient);
-            let single_phase_fv = matches!(self.solver.method, SolverMethod::FvRans { .. }) && phys.is_some_and(|p| !p.free_surface());
+            let single_phase_fv = matches!(self.solver.method, SolverMethod::FvRans { .. }) && phys.is_some_and(|p| !p.free_surface() && p.eulerian.is_none());
             for b in r.boundaries.iter().filter(|b| !b.table_names().is_empty()) {
                 let node = NodePath::new(&["regions", &r.name, &b.name]);
                 let mut baked = b.clone();
@@ -4349,6 +4555,14 @@ impl Case {
                     } else if !in_time {
                         v.push(CaseIssue::warning(node.clone(), format!("boundary \"{}\": the {what} follows table \"{}\" but the run is steady: it uses the value at time 0, {first} {}", b.name, t.name, if what == "speed" { "m/s" } else { "K" })).rule("boundary.table_steady").hint("Switch the physics to transient for the value to follow the table."));
                     }
+                }
+                let over_the_surface = [
+                    ("temperature", baked.tables.temperature_profile.as_ref().map(|t| &t.table.name)),
+                    ("turbulence", baked.tables.turbulence_profile.as_ref().map(|t| &t.table.name)),
+                ];
+                for (what, table) in over_the_surface {
+                    let Some(table) = table.filter(|_| !single_phase_fv) else { continue };
+                    v.push(CaseIssue::warning(node.clone(), format!("boundary \"{}\": the {what} over its surface follows table \"{table}\", which this solver does not read: the run takes the one {what} the boundary has", b.name)).rule("boundary.table_ignored"));
                 }
             }
         }
@@ -5645,6 +5859,100 @@ mod tests {
         assert_eq!(i[0].node.0, "plots/Force monitor");
         assert_eq!(i[0].fix.as_ref().unwrap().params["reports"], json!(["Drag force", "Lift force"]));
         assert_eq!(CaseIssue::status(&i, &"plots".into()), Some(Severity::Warning));
+    }
+
+    /// A mesh of blocks is the box round the parts, and a mesh from a file has the surfaces of the file: what the setup binds
+    /// to other surfaces is an error where the run would stop, and a warning where it would go on without it.
+    #[test]
+    fn what_names_a_surface_that_the_mesh_has_not_is_said_before_the_run() {
+        use fluidcraft_case::setup::SetupEdit;
+        let mut c = Case::default();
+        let part = c.setup.surfaces().into_iter().find(|s| !s.starts_with("domain/")).expect("the default case has a part");
+        let on = |c: &mut Case, edit: serde_json::Value| {
+            let e: SetupEdit = serde_json::from_value(edit.clone()).unwrap_or_else(|e| panic!("{edit}: {e}"));
+            c.setup.apply(e).unwrap_or_else(|e| panic!("{edit}: {e}"));
+        };
+        let region = c.setup.regions.get(0).unwrap().name.clone();
+        let physics = c.setup.regions.get(0).unwrap().physics.clone();
+        // (the solver brings its automated mesh)
+        c.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: TimeScheme::Transient, turbulence: RansModel::Laminar } }).unwrap();
+        on(&mut c, json!({"command": "physics.set", "name": physics, "time": "transient", "turbulence": "laminar"}));
+        c.meshes.add(MeshSpec::new("Block", MeshKind::Polyhedral { source: PolySource::Block { cells: [8, 4, 4] } }));
+        let surface = |name: &str| MeshSurface { name: name.into(), kind: "wall".into(), faces: 10, x_extent: None };
+        let mut file = PolySource::file("/m/channel.msh");
+        if let PolySource::File { surfaces, .. } = &mut file {
+            *surfaces = vec![surface("cylinder"), surface("domain/z-")];
+        }
+        c.meshes.add(MeshSpec::new("Channel", MeshKind::Polyhedral { source: file }));
+        c.setup.mesh_surfaces = c.imported_surfaces();
+
+        // everything that names surfaces, each on `s`, with its rule and whether the run stops
+        type User = (&'static str, bool, fn(&str, &str, &str) -> Vec<serde_json::Value>);
+        let users: [User; 7] = [
+            ("fsi.surface_not_in_mesh", true, |s, _, _| {
+                let structure = json!({"model": "spring_mount", "mass": 1.0, "free": [false, true, false], "stiffness": [0.0, 100.0, 0.0], "damping": [0.0, 0.0, 0.0]});
+                vec![json!({"command": "fsi.add", "fsi": {"name": "Springs", "surfaces": [s], "structure": structure}})]
+            }),
+            ("periodic.surface_not_in_mesh", true, |s, r, _| {
+                vec![json!({"command": "periodic.add", "region": r, "pair": {"name": "Pair", "side_a": [s], "side_b": [s], "transform": {"type": "translation"}}})]
+            }),
+            ("solid.surface_not_in_mesh", true, |s, _, _| {
+                let shape = json!({"type": "thin_wall", "surfaces": [s], "thickness": 0.01, "outside": {"type": "adiabatic"}});
+                vec![json!({"command": "solid.add", "solid": {"name": "Shell", "material": "Steel", "shape": shape}})]
+            }),
+            ("injector.surface_not_in_mesh", true, |s, _, c| {
+                vec![
+                    json!({"command": "particles.set", "physics": c, "particles": {}}),
+                    json!({"command": "injector.add", "injector": {"name": "Dust", "shape": {"type": "surface", "boundary": s}, "density": 2000.0, "diameter": {"type": "fixed", "diameter": 1e-4}}}),
+                ]
+            }),
+            ("acoustics.surface_not_in_mesh", false, |s, _, _| vec![json!({"command": "acoustics.source", "name": "Walls", "source": {"type": "walls", "surfaces": [s]}})]),
+            ("acoustics.surface_not_in_mesh", false, |s, _, _| {
+                let all = s.split_once('/').map_or(s.to_string(), |(part, _)| format!("{part}/*"));
+                vec![json!({"command": "acoustics.source", "name": "Walls", "source": {"type": "walls", "surfaces": [all]}})]
+            }),
+            ("body.surface_not_in_mesh", false, |s, _, c| {
+                let motion = json!({"type": "free", "dofs": [true, true, true, true, true, true]});
+                vec![
+                    json!({"command": "physics.set", "name": c, "phases": {"type": "free_surface", "liquid": "Water", "gas": "Air", "compressible_gas": false}}),
+                    json!({"command": "body.add", "body": {"name": "Boat", "surfaces": [s], "mass": 10.0, "cg": [0.0, 0.0, 0.0], "inertia": [1.0, 1.0, 1.0], "motion": motion}}),
+                ]
+            }),
+        ];
+        for (rule, stops, edits) in users {
+            let said = |mesh: &str, surface: &str| {
+                let mut c = c.clone();
+                c.apply(Edit::UseMesh { mesh: mesh.into() }).unwrap();
+                for e in edits(surface, &region, &physics) {
+                    on(&mut c, e);
+                }
+                let all = c.issues();
+                let unknown: Vec<&CaseIssue> = all.iter().filter(|i| ["_unknown", "_missing"].iter().any(|end| i.rule.ends_with(end)) && i.message.contains(surface)).collect();
+                assert!(unknown.is_empty(), "{surface} is a surface of the case: {unknown:?}");
+                all.into_iter().find(|i| i.rule == rule)
+            };
+            // the block and the file have not the part, which the automated mesh has
+            for mesh in ["Block", "Channel"] {
+                let i = said(mesh, &part).unwrap_or_else(|| panic!("{rule} on {mesh}"));
+                assert_eq!(i.is_error(), stops, "{i:?}");
+                assert!(i.message.starts_with(&format!("mesh \"{mesh}\" has no surface \"")), "{i:?}");
+                assert_eq!(i.fix.as_ref().map(|f| (f.command.as_str(), f.params.clone())), Some(("solver.use_mesh", json!({"mesh": "Automated mesh"}))), "{i:?}");
+            }
+            assert!(said("Automated mesh", &part).is_none(), "{rule}");
+            // the file has its own, which no other mesh has: no mesh to change to
+            assert!(said("Channel", "cylinder").is_none(), "{rule}");
+            let i = said("Block", "cylinder").unwrap_or_else(|| panic!("{rule} on the block"));
+            assert!(i.fix.is_none() && i.hint.is_some(), "{i:?}");
+            // and a side of the domain is a surface of the block
+            assert!(said("Block", "domain/z-").is_none(), "{rule}");
+        }
+        // a part that conducts heat meets no flow on the block, which the run would only note
+        let mut heat = c.clone();
+        heat.apply(Edit::UseMesh { mesh: "Block".into() }).unwrap();
+        let name = part.split_once('/').unwrap().0;
+        on(&mut heat, json!({"command": "solid.add", "solid": {"name": "Core", "material": "Steel", "shape": {"type": "part", "part": name}}}));
+        let i = heat.issues().into_iter().find(|i| i.rule == "solid.surface_not_in_mesh").expect("the solid's surface is not in the block");
+        assert!(!i.is_error() && i.message.contains("no heat goes between the two"), "{i:?}");
     }
 
     #[test]

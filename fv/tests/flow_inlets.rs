@@ -226,3 +226,70 @@ fn the_density_based_solver_takes_a_total_pressure_inlet() {
     let mid = mach[mach.len() / 2];
     assert!(mid > 0.3 && mid < 0.7, "Mach {mid} in the middle of the duct");
 }
+
+/// What comes in is as warm as its inlet says. The density-based solver took it as warm as the gas the run starts from, and the pressure-based one
+/// did the same at a total-pressure inlet.
+#[test]
+fn what_comes_in_is_as_warm_as_the_inlet_says() {
+    use fluidcraft_case::setup::templates::wind_tunnel;
+    use fluidcraft_case::setup::{material, BoundaryKind, EquationOfState, SetupEdit};
+    use fluidcraft_case::solver::Solver;
+    use fluidcraft_case::thermal::{Energy, ThermalBc};
+    use fluidcraft_fv::compressible::solver::GasSolver;
+    use fluidcraft_fv::compressible::FluxScheme;
+    // air of 400 K into air of 300 K, at 700 m/s: Mach 1.75 where sound goes at 401 m/s, and 2.02 where it goes at 347
+    let mut setup = wind_tunnel("part.stl".into(), 1.0, 700.0, material("Air").unwrap());
+    let gas = json!({"command": "physics.set", "name": "Fluid", "time": "steady", "turbulence": "inviscid",
+                     "equation_of_state": {"type": "ideal_gas", "molar_mass": EquationOfState::AIR_MOLAR_MASS, "reference_pressure": 1e5}});
+    setup.apply(serde_json::from_value::<SetupEdit>(gas).unwrap()).unwrap();
+    setup.apply(SetupEdit::SetEnergy { physics: "Fluid".into(), energy: Some(Energy::at(300.0)) }).unwrap();
+    let inlet = setup.regions.0[0].boundaries.0.iter_mut().find(|b| matches!(b.kind, BoundaryKind::Inlet { .. })).unwrap();
+    inlet.thermal = Some(ThermalBc::Temperature { value: 400.0 });
+    let mesh = BlockMesh::new_2d(30, 4, [0.0, 0.0], [3.0, 0.4], 0.1)
+        .side(0, "domain/x-", PatchKind::Patch)
+        .side(1, "domain/x+", PatchKind::Patch)
+        .side(2, "domain/y-", PatchKind::Symmetry)
+        .side(3, "domain/y+", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let mut s = GasSolver::from_setup(&setup, "Tunnel", mesh, FluxScheme::Hllc).unwrap();
+    for _ in 0..200 {
+        s.begin_step(1.0).unwrap();
+        s.outer_iter(&[]).unwrap();
+        s.end_step().unwrap();
+    }
+    let middle = |name: &str| s.fields().cell_values(0, name).map(|v| v[v.len() / 2]).unwrap_or_else(|| panic!("no {name}"));
+    let (t, mach) = (middle("Temperature"), middle("Mach number"));
+    assert!((t - 400.0).abs() < 0.5 && (mach - 1.746).abs() < 0.005, "{t} K at Mach {mach}");
+    // and the case's own free stream, which the coefficients are taken with, is that of the inlet
+    let free = setup.free_stream(setup.regions.get(0).unwrap()).unwrap();
+    assert!((free.temperature - 400.0).abs() < 1e-9 && (free.mach - 1.746).abs() < 0.001, "{} K at Mach {}", free.temperature, free.mach);
+
+    // water of 330 K pushed by a total pressure into water of 300 K
+    let mut setup = setup_with_heat(json!({"type": "total_pressure_inlet", "total_pressure": 50.0, "temperature": 330.0}));
+    let inlet_of = |setup: &Setup| {
+        let mut s = FvSolver::new(setup, "Channel", dfg()).unwrap();
+        for _ in 0..20 {
+            s.flow.iterate();
+        }
+        let ni = s.flow.m.n_internal();
+        let t = s.flow.scalar("T").unwrap();
+        let faces = s.flow.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces();
+        faces.map(|f| t.boundary[f - ni]).fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], x| [a.min(x), b.max(x)])
+    };
+    assert_eq!(inlet_of(&setup), [330.0; 2]);
+    // without a temperature of its own it brings what the run starts from
+    if let BoundaryKind::TotalPressureInlet { temperature, .. } = &mut setup.regions.0[0].boundaries.0[0].kind {
+        *temperature = None;
+    }
+    assert_eq!(inlet_of(&setup), [300.0; 2]);
+}
+
+/// [`setup`] with a fluid that carries heat, 300 K at the start.
+fn setup_with_heat(inflow: Value) -> Setup {
+    let mut s = setup(inflow);
+    let m = s.materials.get_mut(0).unwrap();
+    m.thermal = Some(fluidcraft_case::thermal::ThermalProperties { specific_heat: 4000.0, conductivity: 0.6, expansion: 2e-4 });
+    s.physics.get_mut(0).unwrap().energy = Some(fluidcraft_case::thermal::Energy::at(300.0));
+    s
+}

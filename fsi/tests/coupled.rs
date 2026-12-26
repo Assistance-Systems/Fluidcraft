@@ -215,6 +215,20 @@ fn steady_panel_settles_under_the_static_load() {
     assert!(last < 0.1, "the coupling settles: {last}");
 }
 
+/// The physics may name a material of the library that the case has no copy of, as `physics.set` leaves it.
+#[test]
+fn a_fluid_from_the_library_has_its_density() {
+    let mut s = setup("transient", json!({}));
+    let mut water = s.physics.get(0).unwrap().clone();
+    water.phases = fluidcraft_case::setup::Phases::Single { material: "Water".into() };
+    *s.physics.get_mut(0).unwrap() = water;
+    s.materials = Default::default();
+    assert!(s.material("Water").is_some() && s.materials.is_empty());
+    let mut run = fluidcraft_fsi::setup::build(&s, "Channel", mesh(), Path::new(".")).unwrap();
+    let info = step(&mut run, 0.001);
+    assert!(info.residuals.iter().all(|r| r.value.is_finite()), "{info:?}");
+}
+
 #[test]
 fn a_bad_surface_is_refused_with_the_case_check() {
     let mut st = setup("transient", json!({}));

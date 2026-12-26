@@ -320,27 +320,32 @@ impl GasSolver {
                     GasBc::FreeStream(Prim::free_stream(&gas, mach, direction(d)?, p_ref + pressure, temperature))
                 }
                 BoundaryKind::Inlet { speed, direction: d, given } => {
+                    // as warm as the inlet says, else as the start
+                    let t_in = b.inflow_temperature().unwrap_or(t_init);
+                    if !(t_in.is_finite() && t_in > 0.0) {
+                        return Err(at(format!("the temperature of inlet {} must be above 0 K, and it is {t_in} K", b.name), &bnode, "give the inlet a temperature in kelvin"));
+                    }
                     if sst {
-                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(speed, nu_of(p_ref, t_init)));
-                        let (k, omega) = t.k_omega(speed.abs().max(1e-6), nu_of(p_ref, t_init));
+                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(speed, nu_of(p_ref, t_in)));
+                        let (k, omega) = t.k_omega(speed.abs().max(1e-6), nu_of(p_ref, t_in));
                         inflows.push((patch.name.clone(), Inflow { k, omega }));
                     }
                     GasBc::FreeStream(Prim::free_stream(
                         &gas,
-                        speed / gas.sound_speed(t_init),
+                        speed / gas.sound_speed(t_in),
                         // given normal to the boundary: along the faces' mean normal into the domain
                         match given {
                             fluidcraft_case::setup::InletGiven::Normal => direction(crate::solver::inward_normals(&mesh, patch).1.unwrap_or([0.0; 3]))?,
                             _ => direction(d)?,
                         },
                         p_ref,
-                        t_init,
+                        t_in,
                     ))
                 }
                 BoundaryKind::Outlet { pressure } => GasBc::PressureOutlet { p: p_ref + pressure },
                 // flows in normal to the face at the Mach number the total pressure drives
-                BoundaryKind::TotalPressureInlet { total_pressure, temperature, .. } => {
-                    let t0 = temperature.unwrap_or(t_init);
+                BoundaryKind::TotalPressureInlet { total_pressure, .. } => {
+                    let t0 = b.inflow_temperature().unwrap_or(t_init);
                     if !(total_pressure.is_finite() && t0.is_finite() && t0 > 0.0 && p_ref + total_pressure > 0.0) {
                         return Err(at(
                             format!("the total pressure and temperature of boundary {} must give a positive absolute pressure and temperature", b.name),

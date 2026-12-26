@@ -7348,10 +7348,10 @@ fn precision_row(ui: &mut egui::Ui, solver: &fluidcraft::case::SolverSpec, pick:
 }
 
 /// The pressure solver as a row of choices: Automatic (with what it picks for this mesh), DIC and
-/// AMG. Only the finite-volume solvers have one.
+/// AMG. Only the solvers with a pressure equation have one.
 fn pressure_solver_row(ui: &mut egui::Ui, case: &fluidcraft::case::Case, pick: &mut Option<Option<fluidcraft::linear_solver::LinearSolver>>) {
     use fluidcraft::linear_solver::{self as ls, LinearSolver};
-    if matches!(case.solver.method, SolverMethod::Lbm { .. }) {
+    if case.linear_solver_refused().is_some() {
         return;
     }
     let now = case.solver.linear_solver;
@@ -7387,7 +7387,7 @@ fn pressure_solver_row(ui: &mut egui::Ui, case: &fluidcraft::case::Case, pick: &
 /// to hand it back.
 fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) -> Option<(&'static str, Option<serde_json::Value>)> {
     use fluidcraft::linear_solver::{AmgCycle, AmgOptions};
-    if matches!(case.solver.method, SolverMethod::Lbm { .. }) {
+    if case.linear_solver_refused().is_some() {
         return None;
     }
     let o = case.solver.amg;

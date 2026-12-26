@@ -278,7 +278,7 @@ fn add_heat_and_scalars(
                 continue;
             }
             // a convection, or a temperature behind a thin wall: the resistances in series
-            let bc = match b.thermal {
+            let bc = match b.heat_condition() {
                 // a wall's temperature from a table of points over its surface, or in time
                 Some(ThermalBc::Temperature { .. }) if b.thin_wall.is_none() && b.tables.temperature_profile.is_some() => {
                     let p = b.tables.temperature_profile.as_ref().expect("checked");
@@ -1105,13 +1105,8 @@ impl FvSolver {
                 let f = fluidcraft_case::initial::StartField::new(velocity).map_err(|e| err(e, &start_node, fluidcraft_case::initial::HINT))?;
                 Box::new(move |x| f.at(x))
             }
-            Initial::CalmWater { .. } => {
-                return Err(err(
-                    "calm water needs a free surface",
-                    &start_node,
-                    "start from a uniform velocity",
-                ));
-            }
+            // one fluid has no level: it starts at rest, as the case check says (`physics.calm_water_single`)
+            Initial::CalmWater { .. } => Box::new(|_| [0.0; 3]),
         };
         let start_speed = flow
             .m

@@ -813,7 +813,7 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     let nu = match case.setup.free_stream(region).filter(|_| density_based) {
         // compressible: the free stream's own density, and the viscosity at its temperature
         Some(f) => material.as_ref().and_then(|n| case.setup.material(n)).map(|m| m.viscosity_law().at(f.temperature) / f.density),
-        None => material.and_then(|n| case.setup.materials.by_name(&n).map(|m| m.nu())),
+        None => material.and_then(|n| case.setup.material(&n)).map(|m| m.nu()),
     }
     .unwrap_or(1.5e-5);
     // the first cell aims for the y+ the wall treatment wants (about 1; 50 for wall functions),

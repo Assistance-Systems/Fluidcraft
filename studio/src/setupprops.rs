@@ -1731,10 +1731,7 @@ impl Panel<'_> {
     /// Tick boxes for the surfaces an object covers. Surfaces it names that no part has are
     /// listed too, in red; `taken` names the other object that has a surface.
     fn surfaces(&mut self, ui: &mut egui::Ui, chosen: &[String], taken: &[(String, String)]) {
-        let mut known = self.s.surfaces();
-        // and the surfaces of the imported meshes
-        let mesh: Vec<String> = self.s.mesh_surfaces.iter().filter(|m| !known.contains(m)).cloned().collect();
-        known.extend(mesh);
+        let known = self.s.named_surfaces();
         let mut all = known.clone();
         all.extend(chosen.iter().filter(|c| !known.contains(c)).cloned());
         ui.add_space(4.0);

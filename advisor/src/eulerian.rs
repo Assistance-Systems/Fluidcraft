@@ -84,8 +84,11 @@ fn short(x: f64) -> String {
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let Some(e) = &f.eulerian else { return };
     let node = NodePath::new(&["physics", &e.physics, "eulerian"]);
-    if let Some(solver) = e.ignored_by.as_ref().or((f.solver == SolverKind::Lbm).then_some(&String::new())) {
-        let who = if solver.is_empty() { "the lattice Boltzmann solver" } else { solver.as_str() };
+    // the check of the case stops a lattice Boltzmann run of two fluids (`eulerian.not_run`)
+    if f.solver == SolverKind::Lbm {
+        return;
+    }
+    if let Some(who) = &e.ignored_by {
         v.push(
             Issue::warning(node, format!("{who} does not carry the Eulerian multiphase model: it runs on the pressure-based finite-volume solver, in time"))
                 .rule("bp.eulerian.solver")
@@ -339,10 +342,12 @@ mod tests {
     }
 
     #[test]
-    fn the_lattice_boltzmann_solver_is_told_first() {
-        let v = found(column(), SolverKind::Lbm);
+    fn a_solver_without_the_model_is_told_first() {
+        let v = found(EulerianFacts { ignored_by: Some("the density-based solver".into()), ..column() }, SolverKind::Fv);
         assert_eq!(ids(&v), ["bp.eulerian.solver"]);
         assert_eq!(v[0].fix.as_ref().unwrap().command, "solver.set");
+        // the lattice Boltzmann solver does not start at all, which the check of the case says
+        assert!(found(column(), SolverKind::Lbm).is_empty());
     }
 
     #[test]

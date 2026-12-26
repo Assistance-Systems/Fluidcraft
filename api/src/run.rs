@@ -1218,6 +1218,14 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
                 }
             }
             if case.done() && case.in_flight() == 0 {
+                // the last sample as far as it has come, so the criterion that set the limit is seen to be met
+                if let Some(s) = pump.sample(&case, sink) {
+                    let got = Got { step: s.step, time: s.time, sample: Some(s) };
+                    if !keep(got, &mut pump, &mut case, &mut samples, &mut rec, &reports, sink) {
+                        return;
+                    }
+                    continue;
+                }
                 let own = budget.end(from, None).is_some_and(|e| case.step >= e);
                 break (false, ending.unwrap_or_else(|| if own { budget.reason("step") } else { "step limit".into() }));
             }

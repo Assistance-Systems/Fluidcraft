@@ -939,7 +939,8 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
                 json!({"physics": c.name, "species": null}),
             ));
         }
-        if c.energy.is_some() {
+        // (an ideal gas needs its heat: `mixture.compressible` comes first)
+        if c.energy.is_some() && c.equation_of_state.is_constant_density() {
             v.push(Issue::error(node.clone(), "heat is not carried with the mixture model yet").rule("mixture.energy").fix(
                 "Switch heat off",
                 "energy.set",

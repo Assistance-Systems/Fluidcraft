@@ -393,6 +393,7 @@ Set-up checks (with fixes where one is clear): `eulerian.settings`, `eulerian.mi
 mixture model is on too), `eulerian.free_surface`, `eulerian.steady`, `eulerian.compressible`,
 `eulerian.density_model`, `eulerian.energy`, `eulerian.species`, `eulerian.particles`,
 `eulerian.unsupported`, `eulerian.turbulence`, `eulerian.gravity_off`,
+`eulerian.not_run` (on the lattice Boltzmann solver; offers the finite-volume solver),
 `eulerian.material_unknown`, `eulerian.gas_in_gas`, `eulerian.no_slip`,
 `eulerian.no_degassing` (offers degassing on the top), `eulerian.no_way_out`,
 `eulerian.energy_buoyancy`, `eulerian.energy_radiation`, `eulerian.energy_properties`,

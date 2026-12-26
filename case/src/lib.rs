@@ -5,6 +5,7 @@
 //! |---|---|
 //! | [`resolved`] | `Resolved<T>`: every automatic value says it is automatic, which rule made it and from which inputs, and can be overridden and locked |
 //! | [`issue`] | `Issue{severity, node, message, fix}`: what `case.check` and every preflight rule return, with a one-click fix as a command |
+//! | [`left_out`] | what the solver of a run does not do with its case: settings that stop the run at its start, and settings it leaves out |
 //! | [`objects`] | `ObjectList<T>` of [`Named`] objects with unique names |
 //! | [`acoustics`] | far-field noise: source surfaces (walls or permeable), receivers, the far field's medium, recording and spectrum settings |
 //! | [`cavitation`] | cavitation of a physics: mass-transfer model, vapour pressure, reference pressure and speed, cavitation number |
@@ -86,6 +87,7 @@ pub mod fsi_solid;
 pub mod gas;
 pub mod initial;
 pub mod issue;
+pub mod left_out;
 pub mod mixing;
 pub mod mixture;
 pub mod mooring;
