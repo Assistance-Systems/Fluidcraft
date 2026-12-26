@@ -731,7 +731,8 @@ fn node_table() -> String {
 #[test]
 fn the_guides_table_of_what_each_node_can_do_is_what_the_menus_offer() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/user-guide.md");
-    let guide = std::fs::read_to_string(&path).unwrap();
+    // on Windows git ends the guide's lines with two characters
+    let guide = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
     let (a, b) = (guide.find(TABLE_START).expect("the guide has no node table: add the start marker"), guide.find(TABLE_END).expect("the guide's node table has no end marker"));
     let table = node_table();
     let want = format!("{TABLE_START}\n\n{table}\n{TABLE_END}");

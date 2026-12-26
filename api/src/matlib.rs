@@ -130,10 +130,11 @@ fn change_user(change: impl FnOnce(&mut Vec<Stored>) -> bool) -> Result<bool, St
 /// The library is this change's alone until the file returned is dropped: a lock on a file beside
 /// it (every save puts a new file in the library's place, so a lock on the library itself would hold
 /// nobody back), which the system lets go when a program ends in the middle. None where the folder
-/// takes no new files or its disk has no locks: the change is made without one there.
+/// takes no new files or its disk has no locks: the change is made without one there. Opened to be read
+/// too, since Windows locks no file that is opened for appending only.
 fn hold(path: &std::path::Path) -> Result<Option<std::fs::File>, String> {
     use std::fs::TryLockError;
-    let Ok(f) = std::fs::File::options().create(true).append(true).open(path.with_extension("lock")) else { return Ok(None) };
+    let Ok(f) = std::fs::File::options().create(true).read(true).append(true).open(path.with_extension("lock")) else { return Ok(None) };
     for _ in 0..200 {
         match f.try_lock() {
             Ok(()) => return Ok(Some(f)),
@@ -248,6 +249,19 @@ mod tests {
         for n in ["Glycerol", "Engine oil", "Ethanol", "Carbon dioxide", "Helium", "Hydrogen", "Nitrogen", "R134a", "Sea water"] {
             assert!(v.iter().any(|e| e.material.name.starts_with(n)), "{n}");
         }
+    }
+
+    /// The library is one change's alone until it is done, on every system.
+    #[test]
+    fn a_change_holds_the_library() {
+        let path = std::env::temp_dir().join(format!("fluidcraft-matlib-held-{}.json", std::process::id()));
+        let first = hold(&path).unwrap().expect("a lock");
+        let other = std::fs::File::options().read(true).append(true).open(path.with_extension("lock")).unwrap();
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(first);
+        other.try_lock().unwrap();
+        drop(other);
+        let _ = std::fs::remove_file(path.with_extension("lock"));
     }
 
     /// The temperature-dependent entries: their laws are good ones, and their constant values

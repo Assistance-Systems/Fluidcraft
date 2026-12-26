@@ -372,7 +372,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Two programs that save the same file at the same moment no longer get in each other's way.** That can be two windows, or an agent beside
   Studio. A file is written beside its place and then moved there, and both wrote into the same one: the second got "No such file or directory",
   and for a moment half a file could stand there. It went for cases, tables, restart files, jobs and your own material library. And of two
-  materials saved to the library at once, one could be lost. The second program waits for the first one there now.
+  materials saved to the library at once, one could be lost. The second program waits for the first one there now. Windows moves no file to a
+  place that another program has open: a save goes on trying for about two seconds there, not half a second.
 
 ## [0.13.0] – 2026-12-25
 
