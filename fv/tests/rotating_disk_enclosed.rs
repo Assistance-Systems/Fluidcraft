@@ -53,8 +53,9 @@ fn daily_nece(re: f64, g: f64) -> (f64, &'static str) {
 struct Case {
     re: f64,
     g: f64,
-    /// k-ω SST with the first cells at y+ 1, or laminar.
+    /// k-ω SST with the first cells at y+ 1, or laminar; and with the curvature correction (SST-CC).
     turbulent: bool,
+    corrected: bool,
     /// Cells along the radius, across the gap, across the gap at the rim, and along half the rim.
     cells: [usize; 4],
     /// The disk turns with a rotating zone (frozen rotor) that holds all of the liquid, and not as a turning wall.
@@ -122,6 +123,7 @@ fn run(case: &Case) -> Moments {
         "materials": [{"name": "Oil", "density": RHO, "viscosity": RHO * nu}],
         "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Oil"}, "time": "steady", "gravity": null,
             "turbulence": if turbulent { "k_omega_sst" } else { "laminar" },
+            "curvature_correction": case.corrected.then(|| json!({})),
             "initial": {"type": "field", "velocity": [format!("{} * y / 1 s", -start), format!("{start} * x / 1 s"), "0".to_string()]},
             "initial_turbulence": {"intensity": 0.05, "viscosity_ratio": 20.0}}],
         "regions": [{"name": "Casing", "physics": "Flow",
@@ -167,14 +169,15 @@ fn compared(case: &Case) -> (Moments, f64) {
     let (measured, regime) = daily_nece(case.re, case.g);
     let off = 100.0 * (m.faces / measured - 1.0);
     println!(
-        "Re {:.0e} G {:<6} {:7} {:5} cells {:5} iterations: C_M {:.6}, Daily and Nece {measured:.6} ({regime}), {off:+.1} %; on the casing {:.3} of the disk's",
+        "Re {:.0e} G {:<6} {:7} {:5} cells {:5} iterations: C_M {:.6}, Daily and Nece {measured:.6} ({regime}), {off:+.1} %; on the casing {:.3} of the disk's{}",
         case.re,
         case.g,
         if case.turbulent { "SST" } else { "laminar" },
         m.cells,
         m.iterations,
         m.faces,
-        m.casing / (m.faces + m.rim)
+        m.casing / (m.faces + m.rim),
+        if case.corrected { " (with the curvature correction)" } else { "" }
     );
     (m, off)
 }
@@ -185,7 +188,7 @@ const TURBULENT: [usize; 4] = [48, 50, 16, 12];
 
 #[test]
 fn a_laminar_disk_takes_the_measured_torque() {
-    let (m, off) = compared(&Case { re: 1e4, g: 0.115, turbulent: false, cells: COARSE, zone: false, iterations: 1000 });
+    let (m, off) = compared(&Case { re: 1e4, g: 0.115, turbulent: false, corrected: false, cells: COARSE, zone: false, iterations: 1000 });
     assert!(off.abs() < 3.0, "the torque is {off:+.1} % off");
     assert!((m.casing / (m.faces + m.rim) - 1.0).abs() < 0.02, "the casing does not take up the disk's torque");
 }
@@ -193,7 +196,7 @@ fn a_laminar_disk_takes_the_measured_torque() {
 /// The two descriptions differ by 0.02 % on this grid.
 #[test]
 fn a_disk_in_a_rotating_zone_takes_the_torque_of_a_turning_wall() {
-    let case = |zone| Case { re: 1e3, g: 0.115, turbulent: false, cells: COARSE, zone, iterations: 600 };
+    let case = |zone| Case { re: 1e3, g: 0.115, turbulent: false, corrected: false, cells: COARSE, zone, iterations: 600 };
     let (wall, zone) = (run(&case(false)), run(&case(true)));
     println!("C_M {:.6} with a turning wall, {:.6} in a rotating zone", wall.faces, zone.faces);
     assert!((zone.faces / wall.faces - 1.0).abs() < 1e-3);
@@ -205,7 +208,7 @@ const GAPS: [f64; 4] = [0.0255, 0.0637, 0.115, 0.217];
 fn turbulent(re: f64, g: f64) -> Case {
     let [nr, nz, nc, nh] = TURBULENT;
     let nz = if re > 2e6 { 64 } else { nz };
-    Case { re, g, turbulent: true, cells: [nr, nz, nc, nh], zone: false, iterations: 8000 }
+    Case { re, g, turbulent: true, corrected: false, cells: [nr, nz, nc, nh], zone: false, iterations: 8000 }
 }
 
 #[test]
@@ -216,6 +219,16 @@ fn a_turbulent_disk_takes_the_measured_torque() {
             let (_, off) = compared(&turbulent(re, g));
             assert!(off.abs() < limit, "Re {re:.0e} G {g}: the torque is {off:+.1} % off");
         }
+    }
+}
+
+/// The curvature correction that the advisor suggests for all that turns.
+#[test]
+#[ignore = "minutes: four turbulent disks, the curvature correction on (full tier)"]
+fn the_curvature_correction_keeps_the_disks_torque() {
+    for g in GAPS {
+        let (_, off) = compared(&Case { corrected: true, ..turbulent(1e6, g) });
+        assert!(off.abs() < 4.0, "G {g}: the torque is {off:+.1} % off");
     }
 }
 
@@ -237,7 +250,7 @@ fn the_torque_of_a_turbulent_disk_does_not_hang_on_the_grid() {
 #[test]
 #[ignore = "an hour: the whole chart (full tier)"]
 fn the_chart_of_daily_and_nece() {
-    let laminar = |re, g| Case { re, g, turbulent: false, cells: LAMINAR, zone: false, iterations: 4000 };
+    let laminar = |re, g| Case { re, g, turbulent: false, corrected: false, cells: LAMINAR, zone: false, iterations: 4000 };
     let cases = GAPS.into_iter().flat_map(|g| [1e3, 1e4, 1e5].map(|re| laminar(re, g)).into_iter().chain([1e5, 3e5, 1e6, 3e6, 1e7].map(|re| turbulent(re, g))));
     let far: Vec<String> = cases
         .filter_map(|case| {

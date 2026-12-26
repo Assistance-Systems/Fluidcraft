@@ -300,8 +300,9 @@ fn run(t_over_d: f64, fine: f64, most: usize, corrected: bool) -> Tank {
     let fastest = (0..cells).map(|c| u.iter().map(|v| v.cells[c].powi(2)).sum::<f64>()).fold(0.0, f64::max).sqrt() / (PI * rps * d);
     let want = measured(t_over_d);
     println!(
-        "t/D {t_over_d:<7} {cells:7} cells {done:5} iterations: N_P {power:.3}, measured {want:.3}, {:+.1} %; tank and baffles take up {taken_up:.3}; fastest {fastest:.2} of the tip speed",
-        100.0 * (power / want - 1.0)
+        "t/D {t_over_d:<7} {cells:7} cells {done:5} iterations: N_P {power:.3}, measured {want:.3}, {:+.1} %; tank and baffles take up {taken_up:.3}; fastest {fastest:.2} of the tip speed{}",
+        100.0 * (power / want - 1.0),
+        if corrected { " (with the curvature correction)" } else { "" }
     );
     Tank { power, taken_up, fastest }
 }
@@ -336,6 +337,16 @@ fn thin_blades_take_more_power_with_the_curvature_correction() {
     let want = measured(t_over_d);
     assert!((tank.power / want - 1.0).abs() < 0.16, "the power number {:.2} is far from the measured {want:.2}", tank.power);
     assert!((tank.taken_up / tank.power - 1.0).abs() < 0.1, "tank and baffles take up {:.2} of a power number of {:.2}", tank.taken_up, tank.power);
+}
+
+#[test]
+#[ignore = "minutes: 92 000 cells, two thicknesses, the curvature correction on (full tier)"]
+fn thicker_blades_with_the_curvature_correction() {
+    for t_over_d in [0.0204, 0.0337] {
+        let tank = run(t_over_d, 0.6, 1500, true);
+        let want = measured(t_over_d);
+        assert!((tank.power / want - 1.0).abs() < 0.1, "t/D {t_over_d}: the power number {:.2} is far from the measured {want:.2}", tank.power);
+    }
 }
 
 /// The thinner the blades, the more power they take, at the same Reynolds number.

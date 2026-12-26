@@ -34,11 +34,43 @@ filter = "the_curvature_correction_brings_the_rise_nearer"
 ignored = true
 
 [[harness.run]]
-grid = "sector-119884-five-flows"
+grid = "sector-119884-eight-flows"
 tier = "full"
 package = "fluidcraft-fv"
 test = "ducted_fan"
 filter = "the_fans_characteristic"
+ignored = true
+
+[[harness.run]]
+grid = "sector-119884-eight-flows-curvature-correction"
+tier = "full"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "the_curvature_correction_along_the_characteristic"
+ignored = true
+
+[[harness.run]]
+grid = "sector-119884-transition"
+tier = "full"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "the_transition_equation_brings_the_fan_nearer"
+ignored = true
+
+[[harness.run]]
+grid = "sector-four-grids"
+tier = "full"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "the_design_flow_does_not_hang_on_the_grid"
+ignored = true
+
+[[harness.run]]
+grid = "sector-354752-curvature-correction"
+tier = "full"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "the_finest_grid_with_the_curvature_correction"
 ignored = true
 
 [setup]
