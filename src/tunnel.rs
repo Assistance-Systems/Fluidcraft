@@ -1865,6 +1865,16 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
     Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), ..Default::default() })
 }
 
+/// The part of the run `o`: by its surfaces ([`read_surface`]) where reports give forces on them (`loads`), or some of them move
+/// or are rough, and else as one piece ([`read_part_whole`]).
+pub fn read_for_run(o: &TunnelOpts, loads: bool, plain: Option<(&str, &[String])>) -> Result<crate::parts::Surface, String> {
+    if loads || !o.moving.is_empty() || !o.rough.is_empty() {
+        read_surface(o, plain)
+    } else {
+        read_part_whole(o)
+    }
+}
+
 pub fn collision_name(c: Collision) -> &'static str {
     match c {
         Collision::Trt => "TRT (D3Q19)",
@@ -1971,10 +1981,9 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     // it when this build has one, and goes on on the CPU, with a warning, when it cannot be used
     let forced = crate::sim::USE_GPU.load(std::sync::atomic::Ordering::Relaxed);
     let want_gpu = forced || (c.gpu() && cfg!(feature = "gpu"));
-    // reports on named surfaces need the part's triangles in groups; without them the part is read as always
     let specs = crate::case::surface_load_specs(&c.reports);
     let plain = c.plain_part();
-    let part = if specs.is_empty() { read_part_whole(o) } else { read_surface(o, plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))) }.map_err(io::Error::other)?;
+    let part = read_for_run(o, !specs.is_empty(), plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))).map_err(io::Error::other)?;
     let restarts = RestartDir::new(o.out.join("restart"), c.solver.autosave().keep);
     let resumed = match resume {
         Some(asked) => Some(restart::resolve(asked, &restarts.dir).map_err(io::Error::other)?),

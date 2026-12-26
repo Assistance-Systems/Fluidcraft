@@ -11,7 +11,7 @@ use fluidcraft::case::{applicable, reports_for_run, should_stop, step_limit, Nor
 pub use fluidcraft_case::Residual;
 use fluidcraft::mean_wind::WindMean;
 use fluidcraft::output::{write_vtk, Image};
-use fluidcraft::tunnel::{read_part_whole, read_surface, Planes, Sample, TunnelCase, TunnelOpts};
+use fluidcraft::tunnel::{read_for_run, Planes, Sample, TunnelCase, TunnelOpts};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use fluidcraft_case::restart::{Autosave, AutosaveSettings};
@@ -1127,10 +1127,9 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         Err(e) => return fail(&mut rec, sink, e),
     };
     let live_nu = live_fields.then_some(opts.nu);
-    // reports on named surfaces need the part's triangles in groups; without them the part is read as always (once:
-    // a parametric part is rebuilt by SolidCraft each time)
+    // (read once: a parametric part is rebuilt by SolidCraft each time)
     let specs = fluidcraft::case::surface_load_specs(&reports);
-    let made = if specs.is_empty() { read_part_whole(&opts) } else { read_surface(&opts, surface_part.as_ref().map(|(n, s)| (n.as_str(), &s[..]))) };
+    let made = read_for_run(&opts, !specs.is_empty(), surface_part.as_ref().map(|(n, s)| (n.as_str(), &s[..])));
     let part = match made {
         Ok(p) => p,
         Err(e) => return fail(&mut rec, sink, e),
