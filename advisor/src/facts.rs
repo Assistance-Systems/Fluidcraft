@@ -711,6 +711,12 @@ pub struct Lattice {
     pub upstream: f64,
     pub downstream: f64,
     pub sides: f64,
+    /// That tunnel's cross-section across the flow, m² (0 when it is not known).
+    #[serde(default)]
+    pub cross_section: f64,
+    /// The body stands on its floor.
+    #[serde(default)]
+    pub on_ground: bool,
     /// The Reynolds number, when the grid cannot resolve it: the lattice then switches
     /// Smagorinsky LES on to stay stable and the forces are indicative only (the condition that
     /// `case.get` shows as `derived.les`, from `fluidcraft::preflight::Estimate`).

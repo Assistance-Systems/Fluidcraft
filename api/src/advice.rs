@@ -112,6 +112,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         (SolverKind::Lbm, Some(size)) => Some(fluidcraft::preflight::estimate(&c.tunnel_opts(), &c.stopping, size, c.gpu())),
         _ => None,
     };
+    // the lattice's own tunnel round the part
+    let own = part.map(|s| (fluidcraft::tunnel::extents(s, c.tunnel_opts().domain.as_ref().filter(|d| d.automatic)), s));
     let lattice = match mesh.map(|m| (&m.name, &m.kind)) {
         Some((name, MeshKind::Lattice { cells })) if solver == SolverKind::Lbm => Some(Lattice {
             mesh: name.clone(),
@@ -119,6 +121,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             upstream: LBM_TUNNEL.0,
             downstream: LBM_TUNNEL.1,
             sides: LBM_TUNNEL.2,
+            cross_section: own.map_or(0.0, |(e, s)| (s[1] + e[1][0] + e[1][1]) * (s[2] + e[2][0] + e[2][1])),
+            on_ground: own.is_some_and(|(e, _)| e[2][0] == 0.0),
             les_at_reynolds: estimate.as_ref().filter(|e| e.under_resolved).map(|e| e.reynolds),
         }),
         _ => None,

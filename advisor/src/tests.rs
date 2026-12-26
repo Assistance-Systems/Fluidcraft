@@ -412,7 +412,16 @@ fn lattice_resolution_and_short_runs() {
     let f = Facts {
         solver: SolverKind::Lbm,
         flow: Some(Flow { speed: 10.0, nu: 1.5e-5, length: 1.0, frontal: 1.0, frontal_area: 1.0 }),
-        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: 12, upstream: 2.0, downstream: 5.0, sides: 1.5, les_at_reynolds: None }),
+        lattice: Some(Lattice {
+            mesh: "Lattice".into(),
+            cells_across: 12,
+            upstream: 2.0,
+            downstream: 5.0,
+            sides: 1.5,
+            cross_section: 16.0,
+            on_ground: false,
+            les_at_reynolds: None,
+        }),
         time: TimeFacts { user_dt: None, flow_throughs: Some(1.0), ..Default::default() },
         ..Default::default()
     };
@@ -421,9 +430,19 @@ fn lattice_resolution_and_short_runs() {
     assert_eq!(res.severity, Severity::Warning);
     assert_eq!(res.fix.as_ref().unwrap().command, "case.level");
     assert!(all.iter().any(|i| i.rule == "bp.time.run_length"));
-    // a cube in the tunnel: 1/16 of the cross-section, a tip only
+    // a cube in the lattice's own tunnel: 1/16 of the flow's way and an inlet 2 of its sizes before it, a tip only
     let b = all.iter().find(|i| i.rule == "bp.domain.blockage").unwrap();
     assert_eq!(b.severity, Severity::Info);
+    assert!(b.message.contains("2.0 frontal sizes before it") && b.message.contains("6.2 %") && b.message.contains("about 24 % too high"), "{}", b.message);
+    // on the ground the air sees its mirror image too, and a slender body is not worth a word
+    let mut g = f.clone();
+    let l = g.lattice.as_mut().unwrap();
+    (l.cross_section, l.on_ground) = (10.0, true);
+    let b = advise(&g).into_iter().find(|i| i.rule == "bp.domain.blockage").unwrap();
+    assert!(b.message.contains("about 43 % too high"), "{}", b.message);
+    let mut slender = f;
+    slender.flow.as_mut().unwrap().frontal_area = 0.2;
+    assert!(!rules(&slender).contains(&"bp.domain.blockage".to_string()));
 }
 
 #[test]
@@ -2424,7 +2443,7 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
 fn lattice(cells: usize, les_at_reynolds: Option<f64>) -> Facts {
     Facts {
         solver: SolverKind::Lbm,
-        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: cells, upstream: 2.0, downstream: 5.0, sides: 1.5, les_at_reynolds }),
+        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: cells, upstream: 2.0, downstream: 5.0, sides: 1.5, cross_section: 16.0, on_ground: false, les_at_reynolds }),
         time: TimeFacts { flow_throughs: Some(3.0), ..Default::default() },
         ..Default::default()
     }

@@ -2584,15 +2584,16 @@ fn domain(f: &Facts, v: &mut Vec<Issue>) {
             }
         }
     }
-    // the lattice's own tunnel; a domain you set is checked above
+    // the lattice's own tunnel; a domain you set is checked above. It is narrow because its cells are all of
+    // one size unless you ask for finer ones round the body, so this is a tip and no warning
     if let (Some(l), Some(flow), None) = (&f.lattice, &f.flow, &f.domain) {
-        let w = flow.frontal * (1.0 + 2.0 * l.sides);
-        if w > 0.0 {
-            let b = flow.frontal_area / (w * w);
-            if b > 0.03 {
+        if l.cross_section > 0.0 {
+            let share = room::too_high(flow.frontal_area, l.on_ground, l.upstream * flow.frontal + 0.5 * flow.length, l.cross_section);
+            if share > ROOM_NOTED {
                 v.push(
-                    Issue::info(NodePath::new(&["meshes", &l.mesh]), format!("{}; expect drag a few per cent high", blockage_text(b)))
-                        .rule("bp.domain.blockage"),
+                    Issue::info(NodePath::new(&["meshes", &l.mesh]), room_text(share, format!("{:.1} frontal sizes", l.upstream), flow.frontal_area / l.cross_section))
+                        .rule("bp.domain.blockage")
+                        .hint("a larger domain in the region's panel brings it down; with finer cells round the body only (local refinement) that costs few cells"),
                 );
             }
         }

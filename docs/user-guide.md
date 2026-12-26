@@ -2007,6 +2007,10 @@ ground needs more room than one in the air, since the air goes round it on three
 domain yourself, the advice says how much too high the drag of a blunt part comes out in it, and offers the room it
 needs. A streamlined part, as a wing or a sports car, is held up much less.
 
+The lattice Boltzmann solver's own tunnel is narrower, because its cells are all of one size at first: 2 frontal sizes to
+the inlet and 1.5 to the sides. A cube in the air had 28 % more drag in it than in the room of the table, and the advice
+says so there too. A larger domain costs few cells when only those round the part are fine (**Local refinement**).
+
 **Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral and Tetrahedral meshers).
 All three start from the same octree of cubes, refined by the same sizes. **Trimmed** (the
 default) makes hexahedra: the fastest per cell.
