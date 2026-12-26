@@ -258,13 +258,15 @@ impl Reference {
         Ok(r)
     }
 
-    /// How far it is from `c` on triangle `i` to where the surface faces another way, if less than `h`.
-    fn turn(&self, edges: &HashMap<(u32, u32), Vec<(u32, bool)>>, i: usize, c: V3, h: f64) -> Option<f64> {
+    /// How far it is from `c` on triangle `i` to where the surface has turned by `TURN`, if less than `h`.
+    /// With `about` only a turn about that direction counts.
+    fn turn(&self, edges: &HashMap<(u32, u32), Vec<(u32, bool)>>, i: usize, c: V3, h: f64, about: Option<V3>) -> Option<f64> {
         // outwards from the triangle, the nearest first
         let mut next = BinaryHeap::from([(std::cmp::Reverse(0u64), i as u32)]);
         let mut seen = HashSet::from([i as u32]);
         while let Some((std::cmp::Reverse(d), t)) = next.pop() {
-            if dot(self.normal[t as usize], self.normal[i]) < TURN.to_radians().cos() && norm(self.normal[t as usize]) > 0.0 {
+            let n = self.normal[t as usize];
+            if dot(n, self.normal[i]) < TURN.to_radians().cos() && norm(n) > 0.0 && about.is_none_or(|e| dot(n, e).abs() < 0.5) {
                 return Some(d as f64 * 1e-6 * h);
             }
             let v = self.tris[t as usize];
@@ -304,41 +306,45 @@ impl Reference {
             .map(|group| {
                 let i = group[0] as usize;
                 let h = self.size[i];
-                let s = self.turn(edges, i, centre(i), h).map_or(h, |d| least(d, h));
+                let s = self.turn(edges, i, centre(i), h, None).map_or(h, |d| least(d, h));
                 (group, s)
             })
             .collect();
-        for (group, h) in sizes {
-            group.into_iter().for_each(|i| self.size[i as usize] = self.size[i as usize].min(h));
-        }
-        // the long triangles of a cone run from where it is wide to where it is narrower than a cell. From
-        // the ends of their sides, as far as it is
+        // the long triangles of a cone run from where it is wide to where it is narrower than a cell: from the
+        // narrow ends of their sides, as far as it is
         let mut near: Vec<(V3, f64)> = vec![];
         let mut seen = HashSet::new();
         for i in 0..self.tris.len() {
             let (v, h) = (self.tris[i], self.size[i]);
             let step = BENT * h;
             for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
-                let l = norm(sub(self.x[b as usize], self.x[a as usize]));
+                let [p, q] = [a, b].map(|p| self.x[p as usize]);
+                let l = norm(sub(q, p));
                 let round = |&(u, _): &(u32, bool)| u as usize != i && self.region[u as usize] == self.region[i] && dot(self.normal[u as usize], self.normal[i]) < 1.0 - 1e-6;
                 if l < h || !edges[&key(a, b)].iter().any(round) {
                     continue;
                 }
-                for (a, b) in [(a, b), (b, a)] {
-                    let (a, b) = (self.x[a as usize], self.x[b as usize]);
-                    for k in 0..=(l / step) as usize {
-                        let c = add(a, scale(sub(b, a), k as f64 * step / l));
-                        // of those that lie together and face alike, one speaks for all
-                        if !seen.insert((self.region[i], c.map(|v| (v / step).floor() as i64), self.normal[i].map(|v| (4.0 * v).round() as i64))) {
-                            continue;
-                        }
-                        let Some(d) = self.turn(edges, i, c, h) else { break };
-                        near.push((c, d.max(Finer::LEAST * h)));
+                let turn = |c: V3| self.turn(edges, i, c, h, Some(scale(sub(q, p), 1.0 / l)));
+                let (from, to) = match (turn(p), turn(q)) {
+                    (Some(_), None) => (p, q),
+                    (None, Some(_)) => (q, p),
+                    _ => continue,
+                };
+                for k in 0..=(l / step) as usize {
+                    let c = add(from, scale(sub(to, from), k as f64 * step / l));
+                    // of those that lie together and face alike, one speaks for all
+                    if !seen.insert((self.region[i], c.map(|v| (v / step).floor() as i64), self.normal[i].map(|v| (4.0 * v).round() as i64))) {
+                        continue;
                     }
+                    let Some(d) = turn(c) else { break };
+                    near.push((c, d.max(Finer::LEAST * h)));
                 }
             }
         }
         self.finer = Finer::new(near);
+        for (group, h) in sizes {
+            group.into_iter().for_each(|i| self.size[i as usize] = self.size[i as usize].min(h));
+        }
         let mut at: HashMap<u32, Vec<u32>> = HashMap::new();
         for (i, s) in self.segs.iter().enumerate() {
             s.0.iter().for_each(|&p| at.entry(p).or_default().push(i as u32));
@@ -1229,6 +1235,8 @@ pub(crate) mod tests {
         // and the nose is still round: no point of it is a tenth of the radius off
         let furthest = m.live().flat_map(|t| m.tri(t)).fold(0.0, |s: f64, p| s.min(p[0]));
         assert!(furthest < -0.018, "{furthest}");
+        // the triangles along it are long, but it is as round at one end as at the other
+        assert!(r.finer.is_none());
     }
 
     /// A cone goes from many cells round to less than one. Whether an edge that lies across it near its
