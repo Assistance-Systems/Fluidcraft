@@ -30,6 +30,7 @@ pub enum Act {
     Level(Level),
     Report,
     Study,
+    WindComfort,
     Blender,
     DarkTheme,
     GenerateMesh,
@@ -122,6 +123,12 @@ fn actions() -> Vec<Entry> {
             Act::ReportValues,
         ),
         e("Parameter study…", "vary inputs from a table", "design manager sweep doe table", Act::Study),
+        e(
+            "Wind comfort…",
+            "how often it blows too hard for people on foot round the buildings",
+            "pedestrian wind comfort nen 8100 lawson city buildings wind rose climate weather directions safety gust street",
+            Act::WindComfort,
+        ),
         e(
             "New parameter",
             "Tools > Parameters: a named value with a unit that numbers follow (ƒx)",

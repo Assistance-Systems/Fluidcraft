@@ -143,8 +143,9 @@ fn the_tunnels_size_is_its_regions_domain() {
     assert_eq!(s.case.tunnel_opts().domain.as_ref(), Some(&d));
     assert_eq!(lattice(&s), [[12.0, 32.0], [8.0, 4.0], [0.0, 8.0]]);
     assert_eq!(fv(&s), ([-14.0, -8.5, -1.0], [34.0, 4.5, 9.0]));
-    // the lattice spans it: 16 cells of 0.125 m across the 2 m front
-    assert_eq!(fluidcraft::tunnel::layout(size, 16, s.case.tunnel_opts().domain.as_ref()), ([385, 105, 81], 0.125));
+    // the lattice spans it: 16 cells of 0.125 m across the 2 m front, and a layer outside the inlet and the outlet
+    let o = s.case.tunnel_opts();
+    assert_eq!(fluidcraft::tunnel::layout(size, 16, o.domain.as_ref(), o.faces.as_ref()), ([48 * 8 + 2, 13 * 8, 10 * 8], 0.125));
 
     // in metres
     ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"x_min": 5.0, "x_max": 20.0, "y_min": 3.0, "y_max": 3.0, "z_min": 0.0, "z_max": 4.0, "unit": "metres"}}));

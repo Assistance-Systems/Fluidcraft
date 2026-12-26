@@ -1,0 +1,42 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-wind-tower"
+title = "Wind at pedestrian height round a tower among low blocks (Tominaga and Shirzadi 2021)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "PHYS-WIND-COMFORT"
+tests = "The steady finite-volume solver for the wind people on foot meet round buildings: nine cubes in a wind over rough ground, the middle one three times as tall, and the mean wind at 105 places a tenth of a cube above the ground"
+doc = "docs/models/wind-comfort.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "points"
+tier = "quick"
+package = "fluidcraft-api"
+test = "wind_tower"
+filter = "the_points_are_those_of_the_wind_tunnel"
+
+[[harness.run]]
+grid = "10-cells-along-a-cube"
+tier = "standard"
+package = "fluidcraft-api"
+test = "wind_tower"
+filter = "the_wind_round_a_tower_among_low_blocks"
+ignored = true
+
+[[harness.run]]
+grid = "15-cells-along-a-cube"
+tier = "full"
+package = "fluidcraft-api"
+test = "wind_tower"
+filter = "the_same_on_finer_cells"
+ignored = true
+
+[setup]
+geometry = "nine cubes with sides H = 0.1 m, H apart, the middle one 3 H tall, in a wind tunnel 1.8 m wide and high"
+inlet = "the mean wind and the turbulence energy measured in front of the cubes, as a table (validation/fv-wind-tower/approach.csv): 3.1 m/s at the height H"
+ground = "no-slip wall with a roughness length of 0.0002 m"
+models = "k-omega SST, steady; the wind is the mean over the last half of the iterations"
+mesh = "192 000 cells with 10 along a cube, 553 000 with 15; twice as large on the ground round the cubes, eight times far away"
+measured = "the mean velocity at 105 points at z = 0.1 H, in validation/fv-wind-tower/points.csv"

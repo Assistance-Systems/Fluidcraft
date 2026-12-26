@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Means of the measured speed over that of the wind at the height H, over the points of points.csv in each place.
+wind-tower,mean_speed_ratio_all,0.453,,,"Y. Tominaga and M. Shirzadi, Data in Brief 39 (2021) 107504, doi 10.1016/j.dib.2021.107504 (CC BY 4.0), file mmc5: the mean velocity at 105 points in the plane z = 0.1 H, block with a high-rise building"
+wind-tower,mean_speed_ratio_in_front_of_the_tower,0.568,,,"The same, the 40 points between the tower and the row of cubes in front of it (x/H < -0.5)"
+wind-tower,mean_speed_ratio_beside_the_tower,0.482,,,"The same, the 25 points beside the tower (x/H from -0.5 to 0.5)"
+wind-tower,mean_speed_ratio_behind_the_tower,0.320,,,"The same, the 40 points between the tower and the row of cubes behind it (x/H > 0.5)"
+wind-tower,hit_rate_25_percent,,0.66,,"VDI 3783 part 9 for flow round buildings: two thirds of the values within 25 % of the measured (not met, so the case is partial)"

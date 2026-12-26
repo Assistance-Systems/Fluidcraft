@@ -146,7 +146,7 @@ pub fn groups(tab: Tab, plots: &[String]) -> Vec<Group> {
                 vec![
                     p("Section", Icon::Section, "A section coloured by velocity", Pal::NewFieldScene(Starter::Scalar)),
                     p("Pressure", Icon::Surface, "The part coloured by pressure", Pal::NewFieldScene(Starter::Pressure)),
-                    p("Streamlines", Icon::Streamlines, "Streamlines from a seed line", Pal::NewFieldScene(Starter::Streamlines)),
+                    p("Streamlines", Icon::Streamlines, "Streamlines from a seed line or the inlets", Pal::NewFieldScene(Starter::Streamlines)),
                     p("Vectors", Icon::Vectors, "Velocity arrows on a section", Pal::NewFieldScene(Starter::Vector)),
                     p("Vortices", Icon::Vortex, "The vortex cores as a surface", Pal::NewFieldScene(Starter::Vortices)),
                 ],
@@ -175,6 +175,7 @@ pub fn groups(tab: Tab, plots: &[String]) -> Vec<Group> {
                 "Study",
                 vec![
                     p("Parameter study", Icon::Sliders, "Vary inputs from a table", Pal::Study),
+                    p("Wind comfort", Icon::Streamlines, "How often it blows too hard for people on foot round the buildings", Pal::WindComfort),
                     p("New parameter", Icon::Function, "A named value that numbers follow", Pal::NewParameter),
                 ],
             ),

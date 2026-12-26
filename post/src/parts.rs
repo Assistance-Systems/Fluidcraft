@@ -46,6 +46,11 @@ pub fn signed_distance(shape: &PartShape) -> Option<Box<dyn Fn(V3) -> f64 + Sync
                 outside + q[0].max(q[1]).max(q[2]).min(0.0)
             }))
         }
+        PartShape::TurnedBox { centre, size, turn } => {
+            let half = size.map(|s| 0.5 * s);
+            let level = signed_distance(&PartShape::Cuboid { min: half.map(|h| -h), max: half })?;
+            Some(Box::new(move |p| level(turned_back(sub(p, centre), turn))))
+        }
         PartShape::Cylinder { from, to, radius } => {
             let axis = sub(to, from);
             let len = norm(axis);
@@ -64,6 +69,11 @@ pub fn signed_distance(shape: &PartShape) -> Option<Box<dyn Fn(V3) -> f64 + Sync
         }
         _ => None,
     }
+}
+
+/// The direction `v` along the sides of a box turned `turn` degrees about the vertical.
+pub(crate) fn turned_back(v: V3, turn: f64) -> V3 {
+    fluidcraft_case::setup::turned_by(v, -turn)
 }
 
 /// The points of a line probe, both ends included (`points` 0: [`LINE_POINTS`]).
@@ -274,6 +284,12 @@ mod tests {
         assert!((b([1.0, 0.5, 0.5]) + 0.5).abs() < 1e-12, "{}", b([1.0, 0.5, 0.5]));
         assert!((b([3.0, 0.5, 0.5]) - 1.0).abs() < 1e-12);
         assert!((b([3.0, 2.0, 0.5]) - 2f64.sqrt()).abs() < 1e-12, "corner distance");
+        // the same box turned a third of a right angle about its middle: as far from a point turned with it
+        let t = signed_distance(&PartShape::TurnedBox { centre: [4.0, 1.0, 0.5], size: [2.0, 1.0, 1.0], turn: 30.0 }).unwrap();
+        for p in [[1.0, 0.5, 0.5], [3.0, 0.5, 0.5], [3.0, 2.0, 0.5], [0.4, -0.3, 1.2]] {
+            let d = fluidcraft_case::setup::turned_by(sub(p, [1.0, 0.5, 0.5]), 30.0);
+            assert!((t([4.0 + d[0], 1.0 + d[1], 0.5 + d[2]]) - b(p)).abs() < 1e-12, "{p:?}");
+        }
         let c = signed_distance(&PartShape::Cylinder { from: [0.0; 3], to: [0.0, 0.0, 2.0], radius: 0.5 }).unwrap();
         assert!((c([0.0, 0.0, 1.0]) + 0.5).abs() < 1e-12);
         assert!((c([1.0, 0.0, 1.0]) - 0.5).abs() < 1e-12);

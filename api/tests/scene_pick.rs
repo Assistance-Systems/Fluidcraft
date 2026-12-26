@@ -138,6 +138,57 @@ fn scene_render_highlights_what_it_names_in_the_pick_colour() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A physics zone shows in a field scene by its name, in its own shape: a bush beside the ball,
+/// added by the zone's own menu. The scene follows the zone when it gets another name.
+#[test]
+fn a_physics_zone_shows_in_a_scene_as_its_shape() {
+    let (mut s, dir) = ball("zone", true);
+    let exec = |s: &mut Session, id: &str, p: Value| execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")).json;
+    let bush = json!({"name": "Bush", "shape": {"type": "sphere", "centre": [1.2, 0.8, 0.0], "radius": 0.3}, "model": {"type": "vegetation", "plant": "hedge"}});
+    exec(&mut s, "zone.add", json!({"region": "Tunnel", "zone": bush}));
+    // looking at it along −Z
+    let view = json!({"type": "custom", "eye": [1.2, 0.8, 5.0], "target": [1.2, 0.8, 0.0], "up": [0.0, 1.0, 0.0]});
+    let green = json!({"name": "Ball", "shape": {"type": "surfaces", "names": []}, "color": {"type": "solid", "rgb": [0.2, 0.5, 0.2]}});
+    exec(&mut s, "scene.add", json!({"scene": {"name": "Garden", "type": "field", "view": view, "outline": false, "displayers": [green]}}));
+
+    let show = |s: &mut Session, name: &str| -> Value {
+        let list = exec(s, "node.actions", json!({"path": format!("regions/Tunnel/zones/{name}")}))["actions"].clone();
+        list.as_array().unwrap().iter().find(|a| a["label"] == "Show in scene").cloned().unwrap_or_else(|| panic!("{list}"))
+    };
+    let menu = show(&mut s, "Bush");
+    let add = menu["items"].as_array().unwrap().iter().find(|i| i["label"] == "Garden").unwrap();
+    let r = exec(&mut s, add["command"].as_str().unwrap(), add["params"].clone());
+    assert_eq!((r["displayer"].as_str(), &r["surfaces"], r["color_by"]["type"].as_str()), (Some("Bush"), &json!(["Bush"]), Some("solid")), "{r}");
+    // see-through, as it closes a volume
+    let shown = |s: &Session| {
+        let fluidcraft::case::SceneKind::Field(f) = &s.case.scenes.by_name("Garden").unwrap().kind else { panic!() };
+        (f.displayers[1].opacity, f.displayers[1].surface_names().join(", "))
+    };
+    assert_eq!(shown(&s), (0.6, "Bush".into()));
+
+    // the middle of the picture is the ball's nearest point to the eye, 0.3 m over its centre
+    let middle = |s: &mut Session| {
+        let at = |s: &mut Session, x: u32, y: u32| exec(s, "scene.pick", json!({"scene": "Garden", "x_px": x, "y_px": y, "width": 480, "height": 360}));
+        let a: Vec<u32> = at(s, 0, 0)["scene_area_px"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+        at(s, (a[0] + a[2]) / 2, (a[1] + a[3]) / 2)
+    };
+    let r = middle(&mut s);
+    assert_eq!((r["displayer"].as_str(), r["part"].as_str()), (Some("Bush"), Some("Bush")), "{r}");
+    let p: Vec<f64> = r["point"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!((p[0] - 1.2).abs() < 0.05 && (p[1] - 0.8).abs() < 0.05 && (p[2] - 0.3).abs() < 0.02, "{r}");
+    // and it can be highlighted there
+    let r = exec(&mut s, "scene.render", json!({"scene": "Garden", "highlight": ["Bush"], "width": 480, "height": 360}));
+    assert!(r["highlight"].as_str().unwrap().starts_with("drawn") && r["notes"].as_array().unwrap().is_empty(), "{r}");
+
+    exec(&mut s, "setup.rename", json!({"kind": "zone", "region": "Tunnel", "name": "Bush", "new_name": "Yew"}));
+    assert_eq!(shown(&s).1, "Yew");
+    assert_eq!(middle(&mut s)["part"], "Yew");
+    // the part's name stands for the part, so a zone called that cannot be shown
+    exec(&mut s, "setup.rename", json!({"kind": "zone", "region": "Tunnel", "name": "Yew", "new_name": "Part"}));
+    assert!(show(&mut s, "Part")["why_not"].as_str().unwrap().contains("rename the zone"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Show in scene: `scene.add_displayer`, and the tree's menus through node.actions, add a
 /// boundary, part or derived part to a field scene as a surfaces displayer coloured like the
 /// scene's first displayer.

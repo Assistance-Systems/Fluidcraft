@@ -4,6 +4,7 @@ use crate::journal::{History, Snapshot};
 use crate::run::{Budget, EventTap, RunEvent, RunHandle, RunRequest, RunSpec};
 use fluidcraft::case::{Case, Edit, Touched};
 use fluidcraft::geometry::TriMesh;
+use fluidcraft_case::regime::Passage;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -32,6 +33,8 @@ pub struct Session {
     pub run: Option<RunHandle>,
     /// A parameter study running in the background on copies of the case.
     pub study: Option<crate::study::StudyHandle>,
+    /// A wind comfort study that runs in the background on turned copies of the case, or has run.
+    pub wind_comfort: Option<crate::wind_comfort::StudyHandle>,
     notify: Arc<dyn Fn() + Send + Sync>,
     /// Gets every event of the runs this session starts, with the run's number (Studio's
     /// live view); runs then also send a velocity picture about once a second.
@@ -80,7 +83,7 @@ impl Session {
     /// `notify` is called from the solver thread whenever the run has news (Studio passes a
     /// repaint request).
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Session {
-        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default() };
+        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, wind_comfort: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default() };
         // start with the automatic values filled in, so undoing every command returns to this
         // state and a fresh session has no unsaved changes
         s.refresh_auto();
@@ -300,12 +303,22 @@ impl Session {
     }
 
     /// Bring automatic values in step with the case: the collision model (from the part's
-    /// Reynolds number), the finite-volume turbulence model (from the flow regime) and the
-    /// precision (from the solver). Commands call it before and after they run.
+    /// Reynolds number), the finite-volume turbulence model (from the flow regime around the parts,
+    /// or in the passages inside them) and the precision (from the solver). Commands call it before
+    /// and after they run.
     pub fn refresh_auto(&mut self) {
         let size = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         fluidcraft::preflight::refresh_collision(&mut self.case, size);
-        fluidcraft::preflight::refresh_turbulence(&mut self.case, size);
+        match self.case.inside() {
+            None => fluidcraft::preflight::refresh_turbulence(&mut self.case, size),
+            Some(Ok(_)) => {
+                let nu = self.case.tunnel.nu;
+                let passage = crate::inside::passages_of(&self.case).and_then(|p| p.fastest).map(|(speed, diameter)| Passage { speed, nu, diameter });
+                fluidcraft::preflight::refresh_passage_turbulence(&mut self.case, passage);
+            }
+            // the parts say nothing now: the model stays
+            Some(Err(_)) => {}
+        }
         fluidcraft::preflight::refresh_precision(&mut self.case);
         // potential flow or uniform: the automatic start follows steady or transient
         self.case.setup.refresh_starts();
@@ -455,6 +468,9 @@ impl Session {
         self.opened = None;
         if self.study.as_ref().is_some_and(|s| s.running()) {
             return Err("a parameter study is running; wait for it or stop it (study.stop)".into());
+        }
+        if self.wind_comfort.as_ref().is_some_and(|s| s.running()) {
+            return Err("a wind comfort study is running; wait for it or stop it (wind_comfort.stop)".into());
         }
         let fv = self.case.solver.method.is_fv();
         let from_file = mesh_from_file(&self.case);
@@ -628,6 +644,11 @@ impl Session {
             },
             _ => out.clone(),
         }
+    }
+
+    /// What to call when something that goes on in the background has news.
+    pub(crate) fn notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.notify.clone()
     }
 
     /// Whether the case's plots, Report values and exports read its newest stored run: the case

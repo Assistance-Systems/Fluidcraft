@@ -81,28 +81,44 @@ and lists what was left out and why. Read the height counts: where many building
 height, the model is a guess there.
 
 The buildings are a part like any other (surfaces `Buildings/Walls`, `/Roofs`, `/Bottoms`; the
-case keeps the map file and the settings). They may overlap and share walls, so **the lattice
-Boltzmann solver** takes their union; the finite-volume mesher does not take them.
+case keeps the map file and the settings). They may overlap and share walls: both solvers take their
+union. In a finite-volume mesh of your own, leave the prism layers off them: layers do not fit
+between walls that nearly meet.
 
 ### A wind study
 
+**From every direction**, to see where it blows too hard for people on foot: **File > New case > Wind
+comfort round buildings**, or `template_apply` with the template `wind_comfort`. See [Wind comfort for
+people on foot round buildings](models/wind-comfort.md).
+
+**From one direction:**
+
 1. `geometry_import_buildings` with `wind_from`.
-2. Ground and open sky: `boundary.split` the boundary *Tunnel sides*, then `boundary.type` its −Z
+2. `wind_comfort_prepare` with the `land` round the buildings (`sea`, `open`, `farmland`, `suburb`,
+   `city`). It makes the bottom of the tunnel a rough wall at the buildings' feet, gives the inlet the
+   wind over that land, makes room (5 building heights in front, to the sides and above, 15 behind) and
+   puts fine cells where people walk.
+3. `case.set` `speed` to the wind speed at 10 m, and `run_start`.
+
+**By hand**, each of them:
+
+1. Ground and open sky: `boundary.split` the boundary *Tunnel sides*, then `boundary.type` its −Z
    piece to `wall`.
-3. `region.set` the domain in metres with `z_min` 0, so the ground is at the buildings' feet:
-   several building heights upstream, above and to the sides, more downstream. The outlet has a
-   damping layer half of `cells` (step 5) wide (so has an inlet without a wind profile): keep the
-   buildings outside it.
-   Then `boundary.roughness` on that −Z piece, with the wind's roughness length (step 4), so the
+2. `region.set` the domain in metres with `z_min` 0, so the ground is at the buildings' feet:
+   several building heights upstream, above and to the sides, more downstream. In the lattice
+   Boltzmann solver the outlet has a damping layer half of `cells` (step 4) wide (so has an inlet
+   without a wind profile): keep the buildings outside it.
+   Then `boundary.roughness` on that −Z piece, with the wind's roughness length (step 3), so the
    wind keeps its profile on the way to the buildings ([the ground under a
    wind](models/wall-roughness.md#the-ground-under-a-wind)); left as the slip wall it was, it
    keeps it too.
-4. `boundary.wind` on *Inlet* (`reference_height` 10 m and the terrain's `roughness_length`), and
+3. `boundary.wind` on *Inlet* (`reference_height` 10 m and the terrain's `roughness_length`), and
    `case.set` `speed` to the wind speed at that height. The wind follows the log law up from the
-   ground; where it gets more than twice as fast as at 10 m near the top of a tall domain, the
-   lattice speed is lowered to keep the run stable, and the time step is shorter with it.
-5. `case.set` `cells`: the cells across the model's larger size in y or z, so the cell size is that
-   size divided by `cells`. 2 to 3 m resolves the larger buildings; `collision: "cumulant"`.
+   ground. On a lattice, where it gets more than twice as fast as at 10 m near the top of a tall
+   domain, the lattice speed is lowered to keep the run stable, and the time step is shorter with it.
+4. The cells. On a lattice `case.set` `cells`: the cells across the model's larger size in y or z, so
+   the cell size is that size divided by `cells`; 2 to 3 m resolves the larger buildings, with
+   `collision: "cumulant"`. In a finite-volume mesh, zones of finer cells.
 
 What such a study leaves out: the terrain is flat, roofs are flat, there are no trees or cars, the
 inlet's wind is smooth (no gusts come in with it), and a height that the map does not give is a

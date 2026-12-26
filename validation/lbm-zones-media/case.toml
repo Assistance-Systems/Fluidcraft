@@ -1,0 +1,39 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-zones-media"
+title = "Porous media and plants in the lattice Boltzmann solver (exact)"
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "PHYS-LATTICE-ZONES"
+tests = "Porous media and the leaves of plants as resistances solved for in the lattice Boltzmann step: a filter's pressure drop on and off the cells, Brinkman's porous channel, the wind that dies out below the treetops, a filter on two grids, and the graphics card against the processor"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "exact"
+tier = "quick"
+package = "fluidcraft"
+test = "lattice_zones"
+
+[[harness.run]]
+grid = "tunnel-filter"
+tier = "quick"
+package = "fluidcraft"
+test = "tunnel_zones"
+filter = "a_filter_reports_its_pressure_drop"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "lattice_zones"
+filter = "the_graphics_card_gives_the_processor_s_flow"
+
+[setup]
+geometry = "filters 0.5 to 6 cells thick across a channel 48 cells long; a channel 8, 16 and 32 cells wide filled with a porous medium; plants 60 cells deep; a tree, a slanted filter and a propeller disk through one another on 1 to 3 grids; a filter 0.113 m thick across a duct 0.2 m wide"
+fluid = "lattice units; in the duct 1.2 kg/m3 and 1e-3 m2/s"
+conditions = "filters at 0.05 cells per step; Brinkman's channel at H2/K = 25; the duct at 2 m/s"
+mesh = "in cells, as above; the duct with cells of 0.01 m"
+measured = "pressure before and after the filter, its force, flow and power; the velocity in every cell of the channel and among the plants; the velocity in every cell on both devices"

@@ -174,7 +174,7 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
 
                 if !examples.is_empty() {
                     section(ui, "Try an example");
-                    ui.weak("Ready to run at Draft quality (a few minutes), with the pictures already set up. Press Run, then open the scenes.");
+                    ui.weak("Ready to run in a few minutes, with the pictures already set up. Press Run, then open the scenes.");
                     ui.add_space(6.0);
                     crate::app::cards(ui, |ui| {
                         for (k, e) in examples.iter().enumerate() {

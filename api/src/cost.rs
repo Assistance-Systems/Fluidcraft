@@ -356,7 +356,9 @@ pub fn cpu_only(case: &Case) -> Option<String> {
     let turned = |q: &PeriodicPair| matches!(q.transform, PeriodicTransform::Rotation { .. });
     let eddies = p.time == Time::Transient && p.turbulence.is_scale_resolving() && p.scale_resolving.as_ref().is_some_and(|s| s.synthetic_inflow);
     let damped = damping_applies(p) && p.free_surface_turbulence.as_ref().is_some_and(|f| f.interface_damping.is_some());
-    let found: [(bool, &str); 29] = [
+    // (a function that does not hold stops the run before it starts)
+    let changes = |b: &fluidcraft_case::setup::Boundary| b.functions.iter().any(|f| b.check_function(&f.field, &f.expression, &case.parameter_values()).is_ok_and(|f| f.in_time()));
+    let found: [(bool, &str); 30] = [
         (!case.setup.fsi.is_empty(), "structures that bend with the flow"),
         (!case.setup.solids.is_empty(), "solids that conduct heat"),
         (bodies, "bodies that move"),
@@ -374,13 +376,14 @@ pub fn cpu_only(case: &Case) -> Option<String> {
         (p.energy.is_some() && !gas, "heat in a flow of constant density"),
         (gas && p.gravity.is_some(), "gravity in a compressible gas"),
         (!p.density.is_constant() && !gas, "a density that varies"),
-        (!region.zones.is_empty(), "physics zones (porous media, propeller disks, fans, rotating zones)"),
+        (!region.zones.is_empty(), "physics zones (porous media, trees, propeller disks, fans, rotating zones)"),
         (!region.interfaces.is_empty(), "mesh interfaces"),
         (region.periodic.iter().any(turned), "periodic pairs that are turned"),
         (surface && !region.periodic.is_empty(), "periodic pairs with a free surface"),
         (bc(&|b| matches!(b.kind, BoundaryKind::TotalPressureInlet { .. } | BoundaryKind::Outflow { .. })), "total-pressure inlets and flow-split outlets"),
         (!surface && bc(&|b| b.target_mass_flow.is_some() || b.backflow == Backflow::Prevent), "outlets that hold a mass flow or let nothing back in"),
         (!surface && bc(&|b| b.tables.speed.is_some() || b.tables.temperature.is_some()), "boundary values that follow a table in time"),
+        (!surface && p.time == Time::Transient && bc(&changes), "boundary values that change with time"),
         (eddies, "eddies made at the inlet"),
         (bc(&|b| b.motion.as_ref().is_some_and(|m| !matches!(m, WallMotion::Slides { .. }))), "walls that turn"),
         (bc(&|b| b.roughness.is_some()), "rough walls"),

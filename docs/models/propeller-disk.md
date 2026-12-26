@@ -16,8 +16,10 @@ study a slipstream, or to drive the flow through a duct.
 | Propeller disk on its blade elements | Virtual disk, Blade Element Method | Virtual Blade Model (VBM) |
 
 Both run in the pressure-based finite-volume solver, in single-phase and in free-surface (VOF)
-runs (see [In a free-surface run](#in-a-free-surface-run)); the lattice Boltzmann solver and the
-density-based solver do not model them yet.
+runs (see [In a free-surface run](#in-a-free-surface-run)). The lattice Boltzmann solver has them too,
+on the processor and the graphics card, except a disk on its blade elements: see
+[zones in the lattice Boltzmann solver](lattice-zones.md). The density-based solver does not model them
+yet.
 
 ## Setting one up
 
@@ -207,7 +209,7 @@ A fan is its own model rather than a mode of the propeller disk because it has o
 
 | Rule | Checks | Source |
 |---|---|---|
-| `bp.disk.cells` | The cells an automated mesh gives the disk: at least 10 along its radius and 3 through its thickness; hint: a refinement zone around it | ITTC 7.5-03-03-01 (2024) |
+| `bp.disk.cells` | The cells an automated mesh gives the disk: at least 10 along its radius and 3 through its thickness; hint: a refinement zone around it. On a lattice, the cells along the radius | ITTC 7.5-03-03-01 (2024) |
 | `bp.disk.advance_ratio` | J at the free-stream speed below the open-water curve (warning) or above it (behind a hull the wake lowers it: a note) | ITTC 7.5-03-03-01 (2024); Carlton (2019) |
 | `bp.disk.momentum_theory` | A braking disk loaded beyond C_T = 1, where momentum theory ends (turbulent wake state) | Glauert (1926); Burton et al. (2011) |
 | `bp.blade.cells` | A blade-element disk with fewer than 20 cells along its radius (the tip loss's fall over the outer fifth would sit in three or four) | Glauert (1935); Mikkelsen (2003) |

@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Exact: plane walls in series with a contact resistance, q = (T_hot - T_inf) / (L_f/k_f + L_1/k_1 + R'' + L_2/k_2 + 1/h) (Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, 6th ed., §3.1.3-3.1.4).
+flat,heat_flow,1.77777778,,,"exact: 110 K / 0.1485 m²·K/W x 0.0024 m², W"
+flat,chip_side_temperature,321.481481,,,"exact: 400 K - q (L_f/k_f + L_1/k_1)"
+flat,step_across_the_joint,14.8148148,,,"exact: q R'' with R'' = 2e-4 m / 0.01 W/(m·K)"
+# Exact: radial conduction in series, Q = 2 pi L (T_in - T_inf) / (ln(r2/r1)/k_1 + R''/r2 + ln(r3/r2)/k_2 + 1/(h r3)) (Incropera & DeWitt, §3.3.1).
+round,heat_flow_with_resistance,250.091066,,,"exact: R'' = 3e-4 m²·K/W, W"
+round,heat_flow_one_piece,332.908866,,,"exact: R'' = 0, W"

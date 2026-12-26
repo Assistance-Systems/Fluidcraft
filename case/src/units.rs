@@ -53,6 +53,8 @@ impl Dim {
     pub const CONDUCTIVITY: Dim = Dim([1, 1, -3, -1, 0, 0]);
     /// W/(m²·K)
     pub const HEAT_TRANSFER_COEFFICIENT: Dim = Dim([0, 1, -3, -1, 0, 0]);
+    /// m²·K/W (a contact resistance)
+    pub const THERMAL_RESISTANCE: Dim = Dim([0, -1, 3, 1, 0, 0]);
     /// 1/K
     pub const EXPANSION: Dim = Dim([0, 0, 0, -1, 0, 0]);
     /// kg/mol

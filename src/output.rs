@@ -105,7 +105,7 @@ pub fn speed_picked(s: &Solver, w: usize, h: usize, cells: &[u32], pops: &[f32],
             let k = x + w * y;
             let c = cells[k] as usize;
             (!is_solid(s.flags[c])).then(|| {
-                let u = s.moments_of(&pops[k * q..(k + 1) * q]).1;
+                let u = s.moments_of(c, &pops[k * q..(k + 1) * q]).1;
                 (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() / (1.6 * uref)
             })
         },

@@ -33,7 +33,8 @@ pub struct Planned {
     /// control's.
     pub base: f64,
     pub surface: f64,
-    /// The parts' largest extent, m: the drag step of a zone's numbers comes from it.
+    /// The parts' largest extent, or the width of the passages when the fluid is inside them, m: the
+    /// drag step of a zone's numbers comes from it.
     pub body_length: f64,
     /// The parts' surfaces, by the names surface controls cover them by ("Ball/Surface").
     pub surfaces: Vec<String>,
@@ -65,7 +66,7 @@ impl Planned {
             base: p.base_size.value,
             surface: p.surface_size.value,
             body_length: p.body_length,
-            surfaces: p.parts.iter().map(|(n, _)| n.clone()).collect(),
+            surfaces: p.named().into_iter().map(|(_, n)| n.to_string()).collect(),
             prism_layers: p.prism_layers.value,
             wake: p.wake_boxes(),
             wake_axis: p.wake.direction.value.axis(),
@@ -404,8 +405,20 @@ fn length_row(ui: &mut egui::Ui, label: &str, v: &mut f64, step: f64) -> bool {
     changed
 }
 
+/// How far a box is turned, in degrees, as a row of the properties grid; true when it changed.
+fn turn_row(ui: &mut egui::Ui, turn: &mut f64) -> bool {
+    crate::app::field(ui, "Turned from X towards Y");
+    let changed = crate::app::in_row(ui, |ui| {
+        let changed = crate::xyz::number(ui, turn, "", Dim::NONE, 1.0, Range::ANY, None, None, "");
+        crate::app::unit_after(ui, "°");
+        changed
+    });
+    ui.end_row();
+    changed.inner
+}
+
 /// The settings of refinement zone `z` as rows of the properties grid, each change handed back
-/// as the fields of a `mesh.zone.set`: its name; its shape (a sphere, a box or a cylinder,
+/// as the fields of a `mesh.zone.set`: its name; its shape (a sphere, a box, a turned box or a cylinder,
 /// switched in the same place) with its centre or corners along X, Y and Z and its sizes, in
 /// metres; and the cell size inside, with the size its cells come out at.
 pub fn zone_rows(ui: &mut egui::Ui, mesh: &str, z: &MeshZone, plan: &Plan, out: &mut Vec<serde_json::Value>) {
@@ -422,10 +435,15 @@ pub fn zone_rows(ui: &mut egui::Ui, mesh: &str, z: &MeshZone, plan: &Plan, out: 
             ZoneShape::Sphere { .. } => "sphere",
             ZoneShape::Box { .. } => "box",
             ZoneShape::Cylinder { .. } => "cylinder",
+            ZoneShape::TurnedBox { .. } => "turned_box",
         };
-        for (kind, label) in [("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")] {
+        for (kind, label) in [("sphere", "Sphere"), ("box", "Box"), ("turned_box", "Turned box"), ("cylinder", "Cylinder")] {
             let r = ui.selectable_label(now == kind, label);
-            let r = if kind == "cylinder" { r.on_hover_text("a disk or a tube around an axis: a propeller, a rotor, a jet") } else { r };
+            let r = match kind {
+                "cylinder" => r.on_hover_text("a disk or a tube around an axis: a propeller, a rotor, a jet"),
+                "turned_box" => r.on_hover_text("a box turned about the vertical: along a street that runs at a slant"),
+                _ => r,
+            };
             if r.clicked() && now != kind {
                 out.push(serde_json::json!({"shape": kind}));
             }
@@ -438,6 +456,9 @@ pub fn zone_rows(ui: &mut egui::Ui, mesh: &str, z: &MeshZone, plan: &Plan, out: 
     let changed = match &mut shape {
         ZoneShape::Sphere { centre, radius } => xyz_row(ui, "Centre", centre, step, false) | length_row(ui, "Radius", radius, step),
         ZoneShape::Box { min, max } => xyz_row(ui, "From corner", min, step, false) | xyz_row(ui, "To corner", max, step, false),
+        ZoneShape::TurnedBox { centre, size, turn } => {
+            xyz_row(ui, "Centre", centre, step, false) | xyz_row(ui, "Length, width, height", size, step, false) | turn_row(ui, turn)
+        }
         ZoneShape::Cylinder { centre, axis, radius, length } => {
             xyz_row(ui, "Centre", centre, step, false)
                 | xyz_row(ui, "Axis direction", axis, step, true)
@@ -713,6 +734,7 @@ mod tests {
             ZoneShape::Sphere { centre: [-12.345, 6.789, 0.0], radius: 0.5 },
             ZoneShape::Box { min: [-12.345, 6.789, 0.0], max: [12.345, 9.0, 1.0] },
             ZoneShape::Cylinder { centre: [0.0; 3], axis: [1.0, 0.0, 0.0], radius: 0.5, length: 12.345 },
+            ZoneShape::TurnedBox { centre: [-12.345, 6.789, 0.0], size: [12.345, 0.5, 1.25], turn: 337.5 },
         ]
         .into_iter()
         .enumerate()

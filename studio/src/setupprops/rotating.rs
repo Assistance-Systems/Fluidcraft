@@ -232,7 +232,12 @@ impl Panel<'_> {
             return;
         }
         let zones = rotating_zones(reg);
-        let no_zone = zones.is_empty().then(|| "the region has no rotating zone: add a rotating frame around the rotor first".to_string());
+        let no_zone = match (super::lattice_region(self.c, region), zones.is_empty()) {
+            (true, _) => Some("the lattice Boltzmann solver has no rotating zones: choose the finite-volume solver for a rotor with blades"),
+            (false, true) => Some("the region has no rotating zone: add a rotating frame around the rotor first"),
+            _ => None,
+        }
+        .map(String::from);
         let options = [
             ("none", "Fixed", None),
             ("slides", "Slides (belt, lid, moving ground)", None),

@@ -116,14 +116,20 @@ Stathopoulos & Carmeliet 2007 call the empty domain that keeps it *horizontally 
 Give the ground the wind's own **roughness length**: Studio's *Roughness length* choice starts
 from it, and the advisor offers it as a fix.
 
-The **lattice Boltzmann solver** has no rough walls. Under a wind it takes no friction off a
-ground with a roughness (the −Z face of the tunnel), nor off a slip or symmetry ground: the
-friction of the terrain and the turbulence that feeds it cancel over the wind's own ground, and
-the solver computes neither, as no turbulence comes in with the wind. The wind then reaches the
-buildings as it came in, within some 15 % near the ground on cells of a few metres; the value of
-the ground's z₀ plays no part there. The mirror plane is the domain's z_min, and parts stand on
-it. A **smooth no-slip** ground does slow the wind near the ground on the way (by about a quarter
-at 10 m after 500 m on 4 m cells), so give it a roughness or make it a slip wall.
+In the **lattice Boltzmann solver** the ground under a wind (the −Z face of the tunnel) is a
+mirror plane at the domain's z_min, and parts stand on it. The friction of the terrain and the
+turbulence that feeds it cancel over the wind's own ground, so the solver has both of them or
+neither:
+
+* With [gusts](gusts.md) in the wind of the inlet, a ground with a roughness length holds the
+  wind back as that land does, and the gusts bring the speed down again.
+* Without gusts the ground takes no friction, whatever its z₀. The wind reaches the buildings as
+  it came in: within some 3 % from the second cell up, and up to 15 % too strong in the lowest
+  cell after 200 m on 5 m cells.
+
+A **smooth no-slip** ground does slow the wind near the ground on the way (by about a quarter
+at 10 m after 500 m on 4 m cells), so give it a roughness or make it a slip wall. Other rough
+walls are smooth to this solver.
 
 z₀ and k_s describe the same fully rough ground: with FluidCraft's law ln(y/z₀)/κ =
 ln(y/k_s)/κ + 8.5, so **k_s = e^{8.5κ} z₀ ≈ 32.6 z₀** (≈ 30 z₀ with κ = 0.40, the textbook
@@ -200,7 +206,8 @@ roughness = { type = "roughness_length", length = 0.1 }
 | `boundary.roughness` | error | a sand-grain height, constant or roughness length that is not above zero |
 | `boundary.roughness_kind` | warning | roughness on a slip wall or on a boundary that is not a wall (fix: remove it) |
 | `boundary.roughness_unused` | warning | rough walls in a laminar physics or an LES, which ignore the roughness (fix on laminar: k-ω SST) |
-| `bp.physics.roughness_solver` | advice | rough walls on the lattice Boltzmann method, the density-based or the free-surface solver, which take them as smooth (fix on lattice Boltzmann: the finite-volume method); on lattice Boltzmann, [the ground under a wind](#the-ground-under-a-wind) is said to take no friction |
+| `bp.physics.roughness_solver` | advice | rough walls on the lattice Boltzmann method, the density-based or the free-surface solver, which take them as smooth (fix on lattice Boltzmann: the finite-volume method); on lattice Boltzmann, [the ground under a wind](#the-ground-under-a-wind) without gusts is said to take no friction (fix: let [gusts](gusts.md) come in with the wind) |
+| `bp.physics.gusts_solver` | advice | gusts in the wind of an inlet on the finite volumes, which have the swings of the wind in their turbulence model (fix: take the gusts off) |
 | `bp.physics.roughness_low_y_plus` | advice | rough walls with the low-y+ treatment: a tip that it works and that cells at y+ ≈ 1 are finer than needed there; with the transition model a warning, as it has no roughness-induced transition (fix: k-ω SST). Sources: Knopp et al. (2009); Aupoix & Spalart (2003); Wilcox (2006) |
 | `bp.mesh.roughness_first_cell` | advice (tip) | after a run, more than 10 % of the cells next to a sand-grain wall have their centre below k_s (fix on the ground under a wind: its roughness length). Sources: Blocken et al. (2007); Knopp et al. (2009) |
 | `bp.boundary.ground_roughness` | advice | the ground under a wind is smooth, slip, or of another roughness than the profile's z₀ (fixes, one at a time: split the ground off the other sides, make it a no-slip wall, give it the wind's z₀; on lattice Boltzmann only a smooth no-slip ground). Sources: Richards & Hoxey (1993); Blocken et al. (2007); COST 732 |
@@ -210,8 +217,8 @@ roughness = { type = "roughness_length", length = 0.1 }
 
 * Only the pressure-based finite-volume solver with a RANS model or DES takes roughness. The
   lattice Boltzmann method, the density-based solver and the free-surface (VOF) solver take
-  rough walls as smooth (the lattice solver takes no friction off [the ground under a
-  wind](#the-ground-under-a-wind)), and so do laminar runs and LES (their checks say so). Free-surface
+  rough walls as smooth (but for [the ground under a wind](#the-ground-under-a-wind) with gusts on
+  the lattice), and so do laminar runs and LES (their checks say so). Free-surface
   ship runs therefore need the ITTC allowance added afterwards.
 * The transition model has no roughness-induced transition: rough walls get the turbulent
   rough law.

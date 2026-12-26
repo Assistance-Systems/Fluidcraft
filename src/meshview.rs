@@ -12,6 +12,7 @@
 
 use crate::geometry::{Grid, V3};
 use crate::lattice::{Lat, C, C27};
+use crate::refine::{self, Region};
 use crate::solver::{self, Face, Obstacle, BODY, FLUID, PRES, VEL, WALL};
 use fluidcraft_mesh::quality::{self, Metric};
 use fluidcraft_mesh::{PatchKind, PolyMesh};
@@ -162,7 +163,7 @@ impl LatticeMesh {
     pub(crate) fn sponge_only(&mut self, damped: [[Face; 2]; 3]) {
         let (g, dims, w) = (self.grid, self.grid.dims(), self.sponge_width);
         for (i, k) in self.kind.iter_mut().enumerate() {
-            if u16::from(*k) == lbm_kind::SPONGE && solver::sponge_at(dims, &damped, g.coords3(i), w, 1.0) == 0.0 {
+            if u16::from(*k) == lbm_kind::SPONGE && solver::sponge_at(dims, &damped, g.coords3(i), w, 1.0, 1) == 0.0 {
                 *k = lbm_kind::FLUID as u8;
             }
         }
@@ -203,7 +204,7 @@ impl LatticeMesh {
                         });
                         if near {
                             lbm_kind::NEAR_WALL
-                        } else if sponge_width > 0 && solver::sponge_at(dims, &faces, p, sponge_width, 1.0) > 0.0 {
+                        } else if sponge_width > 0 && solver::sponge_at(dims, &faces, p, sponge_width, 1.0, 1) > 0.0 {
                             lbm_kind::SPONGE
                         } else {
                             lbm_kind::FLUID
@@ -217,19 +218,20 @@ impl LatticeMesh {
         LatticeMesh { grid, faces, kind, sponge_width, q: lat.q, finer: vec![] }
     }
 
-    /// A lattice with nested refinement levels: `grids[0]` is the whole domain, `grids[l]` a
-    /// box inside `grids[l − 1]` with half its spacing (as the solver builds them). The
+    /// A lattice with nested refinement levels: `base` is the whole domain, `regions[l]` the box of
+    /// level l + 1 in level l's cells, with half its spacing (as the solver builds them). The
     /// obstacles are voxelised on the finest level only, like the solver does.
-    pub fn build_refined(grids: &[Grid], faces: [[Face; 2]; 3], obstacles: &[Obstacle], sponge_width: usize, lat: &Lat) -> LatticeMesh {
+    pub fn build_refined(base: Grid, regions: &[Region], faces: [[Face; 2]; 3], obstacles: &[Obstacle], sponge_width: usize, lat: &Lat) -> Result<LatticeMesh, String> {
+        let (grids, on) = refine::nest(base, &faces, regions)?;
         let n = grids.len();
         if n < 2 {
-            return Self::build(grids[0], faces, obstacles, sponge_width, lat);
+            return Ok(Self::build(base, faces, obstacles, sponge_width, lat));
         }
-        let mut m = Self::build(grids[0], faces, &[], sponge_width, lat);
+        let mut m = Self::build(base, faces, &[], sponge_width, lat);
         for l in 1..n {
-            let (p, g) = (grids[l - 1], grids[l]);
+            let (g, on) = (grids[l], on[l]);
             let finest = l + 1 == n;
-            let inner = Self::build(g, [[Face::Periodic; 2]; 3], if finest { obstacles } else { &[] }, 0, lat);
+            let inner = Self::build(g, refine::box_faces(&on), if finest { obstacles } else { &[] }, 0, lat);
             let d = g.dims();
             let fine = (lbm_kind::FINE + (l - 1).min(lbm_kind::MAX_FINE - 1) as u16) as u8;
             let kind: Vec<u8> = inner
@@ -238,7 +240,7 @@ impl LatticeMesh {
                 .enumerate()
                 .map(|(idx, &k)| {
                     let c = g.coords3(idx);
-                    if (0..3).any(|a| c[a] == 0 || c[a] + 1 == d[a]) {
+                    if refine::haunted(c, d, &on) {
                         lbm_kind::INTERFACE as u8
                     } else if k as u16 == lbm_kind::FLUID {
                         fine
@@ -247,11 +249,10 @@ impl LatticeMesh {
                     }
                 })
                 .collect();
-            let lo: [usize; 3] = std::array::from_fn(|a| ((g.origin[a] - 0.5 * g.dx - (p.origin[a] - 0.5 * p.dx)) / p.dx).round() as usize);
-            let hi = std::array::from_fn(|a| lo[a] + d[a] / 2);
+            let Region { lo, hi } = regions[l - 1];
             m.finer.push(FineLevel { grid: g, kind, lo, hi });
         }
-        m
+        Ok(m)
     }
 
     /// Grid and kinds of level `l` (0 = the whole domain).

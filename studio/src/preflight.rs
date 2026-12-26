@@ -99,8 +99,9 @@ impl Cost {
     pub fn tip(&self) -> String {
         match self {
             Cost::Lattice(e) => format!(
-                "{} cells ({} × {} × {}), {:.1} GB, {} steps.\nSpeed {:.0} million cell updates per second{}.",
+                "{} cells ({}{} × {} × {}), {:.1} GB, {} steps.\nSpeed {:.0} million cell updates per second{}.",
                 group(e.cells),
+                if e.levels > 1 { format!("of {} sizes, the coarsest ones ", e.levels) } else { String::new() },
                 e.dims[0],
                 e.dims[1],
                 e.dims[2],

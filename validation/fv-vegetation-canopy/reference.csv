@@ -1,0 +1,22 @@
+case,metric,value,lo,hi,source
+# Exact solution of the momentum, k and epsilon (or omega) equations in a uniform forest much deeper than its drag length: U = U_h exp(b z), k = K U^2, epsilon = E C_d a U^3; derived in fv/tests/vegetation.rs. The exponential wind is Inoue's (1963), J. Meteorol. Soc. Japan 41, 317-326.
+deep_forest,decay_rate_standard_k_epsilon_katul2004,6.9888,,,"exact: b / (C_d a), constants of Katul et al. (2004), Boundary-Layer Meteorol. 113, 81-109"
+deep_forest,k_standard_k_epsilon_katul2004,0.31054,,,"exact: k / U^2, as above"
+deep_forest,decay_rate_standard_k_epsilon_liu1996,17.098,,,"exact: b / (C_d a), constants of Liu et al. (1996), Boundary-Layer Meteorol. 77, 21-44"
+deep_forest,k_standard_k_epsilon_liu1996,0.15960,,,"exact: k / U^2, as above"
+deep_forest,decay_rate_standard_k_epsilon_green1992,0.98841,,,"exact: b / (C_d a), constants of Green (1992), PHOENICS J. Comput. Fluid Dyn. Appl. 5, 294-312"
+deep_forest,k_standard_k_epsilon_green1992,1.2328,,,"exact: k / U^2, as above"
+deep_forest,decay_rate_k_omega_sst_katul2004,9.2391,,,"exact: b / (C_d a), the outer constants of Menter's model"
+deep_forest,k_k_omega_sst_katul2004,0.25150,,,"exact: k / U^2, as above"
+deep_forest,decay_rate_k_omega_2006_katul2004,6.6662,,,"exact: b / (C_d a), Wilcox (2006)"
+deep_forest,k_k_omega_2006_katul2004,0.27339,,,"exact: k / U^2, as above"
+# Exact: without shear and gradients what the plants make and break up balances the dissipation, k/u^2 = (beta_p/beta_d) (C2 - C_e4) / (C2 - C_e5), with 1 + beta/beta* for C2 in the k-omega models; constants of Liu et al. (1996).
+far_inside,k_standard_k_epsilon,0.079545,,,"exact: C2 = 1.92"
+far_inside,k_rng_k_epsilon,0.041667,,,"exact: C2 = 1.68"
+far_inside,k_realizable_k_epsilon,0.076923,,,"exact: C2 = 1.9"
+far_inside,k_k_omega_2006,0.060393,,,"exact: beta/beta* = 0.0708/0.09"
+far_inside,k_k_omega_sst,0.079545,,,"exact: beta/beta* = 0.0828/0.09; the same for EARSM"
+# Exact: balances of momentum and heat over the zone.
+across_a_channel,pressure_drop,14.4,,,"exact: rho C_d a u^2 L, Pa"
+across_a_channel,force,5.76,,,"exact: the pressure drop times 0.4 m2, N"
+across_a_channel,temperature_drop,1.25,,,"exact: q L / (rho c_p u), K"

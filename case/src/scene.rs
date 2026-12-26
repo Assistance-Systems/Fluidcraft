@@ -1279,6 +1279,9 @@ pub enum PartShape {
     /// The surface of a box with sides along x, y and z, from corner `min` to corner `max`.
     #[serde(rename = "box")]
     Cuboid { min: [f64; 3], max: [f64; 3] },
+    /// The surface of a box turned about the vertical: `size` long, wide and high about `centre`, its length
+    /// `turn` degrees from x towards y.
+    TurnedBox { centre: [f64; 3], size: [f64; 3], turn: f64 },
     /// The surface of a round cylinder (with its ends) from the centre of one end to the other.
     Cylinder { from: [f64; 3], to: [f64; 3], radius: f64 },
     /// A straight line from `from` to `to` ("Line probe"): values along it can be plotted.
@@ -1309,6 +1312,7 @@ impl PartShape {
             PartShape::Grid { .. } => "Sample grid",
             PartShape::Sphere { .. } => "Sphere",
             PartShape::Cuboid { .. } => "Box",
+            PartShape::TurnedBox { .. } => "Turned box",
             PartShape::Cylinder { .. } => "Cylinder",
             PartShape::Line { .. } => "Line probe",
             PartShape::Point { .. } => "Point probe",
@@ -1319,6 +1323,34 @@ impl PartShape {
     /// Whether the part is a surface (scalars and arrows can be drawn on it, seeds spread on it).
     pub fn is_surface(&self) -> bool {
         !matches!(self, PartShape::Line { .. } | PartShape::Point { .. })
+    }
+
+    /// The part with the case on a turntable: turned `degrees` about the vertical through the origin, x towards y.
+    /// What follows the solution, and a surface from a file, stay as they are.
+    pub fn turned(&self, degrees: f64) -> PartShape {
+        let by = |v: [f64; 3]| crate::setup::turned_by(v, degrees);
+        match self.clone() {
+            PartShape::Plane { origin, normal, repeat } => PartShape::Plane { origin: by(origin), normal: by(normal), repeat },
+            PartShape::Grid { origin, u, v, resolution } => PartShape::Grid { origin: by(origin), u: by(u), v: by(v), resolution },
+            PartShape::Sphere { centre, radius } => PartShape::Sphere { centre: by(centre), radius },
+            PartShape::Cuboid { min, max } => match (crate::setup::ZoneShape::Box { min, max }).turned(degrees) {
+                crate::setup::ZoneShape::TurnedBox { centre, size, turn } => PartShape::TurnedBox { centre, size, turn },
+                b => {
+                    let (min, max) = b.bounds();
+                    PartShape::Cuboid { min, max }
+                }
+            },
+            PartShape::TurnedBox { centre, size, turn } => PartShape::TurnedBox { centre: by(centre), size, turn: (turn + degrees).rem_euclid(360.0) },
+            PartShape::Cylinder { from, to, radius } => PartShape::Cylinder { from: by(from), to: by(to), radius },
+            PartShape::Line { from, to, points } => PartShape::Line { from: by(from), to: by(to), points },
+            PartShape::Point { at } => PartShape::Point { at: by(at) },
+            p @ (PartShape::Isosurface { .. } | PartShape::Threshold { .. } | PartShape::Stl { .. }) => p,
+        }
+    }
+
+    /// Whether the part is a solid shape, whose surface closes round a volume: a box, a sphere, a cylinder.
+    pub fn is_solid(&self) -> bool {
+        matches!(self, PartShape::Cuboid { .. } | PartShape::TurnedBox { .. } | PartShape::Sphere { .. } | PartShape::Cylinder { .. })
     }
 }
 
@@ -1537,6 +1569,28 @@ impl Named for Displayer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_derived_part_turns_with_the_case() {
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-12);
+        let half = 0.5f64;
+        let long = 0.75f64.sqrt();
+        let PartShape::Plane { origin, normal, repeat } = (PartShape::Plane { origin: [2.0, 0.0, 1.0], normal: [0.0, 1.0, 0.0], repeat: Repeat::Single }).turned(30.0) else { panic!() };
+        assert!(near(origin, [2.0 * long, 1.0, 1.0]) && near(normal, [-half, long, 0.0]) && repeat == Repeat::Single);
+        let PartShape::Line { from, to, points: 5 } = (PartShape::Line { from: [0.0; 3], to: [0.0, 2.0, 3.0], points: 5 }).turned(30.0) else { panic!() };
+        assert!(near(from, [0.0; 3]) && near(to, [-1.0, 2.0 * long, 3.0]));
+        // a box is a box at a right angle, and a turned one at a slant
+        let b = PartShape::Cuboid { min: [1.0, 2.0, 0.0], max: [3.0, 3.0, 1.0] };
+        assert_eq!(b.turned(90.0), PartShape::Cuboid { min: [-3.0, 1.0, 0.0], max: [-2.0, 3.0, 1.0] });
+        let t = b.turned(30.0);
+        assert!(matches!(t, PartShape::TurnedBox { size: [2.0, 1.0, 1.0], turn: 30.0, .. }), "{t:?}");
+        let PartShape::TurnedBox { centre, turn, .. } = t.turned(-30.0) else { panic!() };
+        assert!(near(centre, [2.0, 2.5, 0.5]) && turn == 0.0);
+        // what follows the solution has no place of its own
+        let q = PartShape::Isosurface { field: FieldRef::new("Q"), value: 1.0, repeat: Repeat::Single, smooth_geometry: 0 };
+        assert_eq!(q.turned(30.0), q);
+        assert!(b.is_solid() && t.is_solid() && !q.is_solid());
+    }
 
     #[test]
     fn renamed_fields_are_followed() {

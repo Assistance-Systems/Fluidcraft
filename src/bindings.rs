@@ -315,11 +315,24 @@ impl Case {
             .collect()
     }
 
+    /// The boundary values whose function uses parameter `name`: the boundary's tree node and the field.
+    pub fn functions_using(&self, name: &str) -> Vec<(NodePath, &str)> {
+        let mut v = vec![];
+        for r in self.setup.regions.iter() {
+            for b in r.boundaries.iter() {
+                let used = b.functions.iter().filter(|f| f.references().iter().any(|x| x == name));
+                v.extend(used.map(|f| (NodePath::new(&["regions", &r.name, &b.name]), f.field.as_str())));
+            }
+        }
+        v
+    }
+
     /// What uses parameter `name`, in words: `parameter "Re"`, `regions/Tunnel/Inlet speed`,
     /// `report "Drag per speed"`.
     pub fn parameter_users(&self, name: &str) -> Vec<String> {
         let mut v: Vec<String> = self.parameters_using(name).into_iter().map(|p| format!("parameter \"{p}\"")).collect();
         v.extend(self.bindings_using(name).into_iter().map(|b| format!("{} {}", b.node, b.field)));
+        v.extend(self.functions_using(name).into_iter().map(|(node, field)| format!("{} {field} (function)", node.0)));
         v.extend(self.reports_using(name).into_iter().map(|r| format!("report \"{r}\"")));
         v
     }
