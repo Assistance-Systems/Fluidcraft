@@ -3181,7 +3181,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, "water_level", "Inlet water level", b.water_level, "m", Dim::LENGTH, 90.0, "whole inlet") {
                 self.change("water_level", json!(v));
             }
-            ui.weak("m");
             if b.water_level.is_some() && ui.small_button("Whole inlet").on_hover_text("Water comes in over the whole height of the inlet").clicked() {
                 self.change("water_level", Value::Null);
             }
