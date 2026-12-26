@@ -327,10 +327,11 @@ fn the_ahmed_body_with_a_slant_of_35_degrees() {
     holds("lift", lift, 0.004, 0.05);
 }
 
-/// On cells half as large, 8 mm on the body each way, both come nearer: the lift at 25° hangs on two vortices.
+/// With half the base size both come nearer: the lift at 25° hangs on two vortices. The roof, the slant and the base get cells of
+/// 8 mm, while the sides and the floor keep 16 mm.
 #[test]
 #[ignore = "an hour on four cores: cargo xtask validate fv-ahmed-body --tier full"]
-fn the_ahmed_body_on_cells_half_as_large() {
+fn the_ahmed_body_with_half_the_base_size() {
     for (slant, measured) in [(25.0, [0.299, 0.345]), (35.0, [0.279, 0.004])] {
         let [drag, lift] = ahmed_in_the_wind(slant, 0.5);
         holds(&format!("drag at {slant}°"), drag, measured[0], 0.02);

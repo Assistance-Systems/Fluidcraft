@@ -58,7 +58,7 @@ def ahmed():
     if not (out / "ahmed.csv").exists():
         return
     ref = measured("fv-ahmed-body")
-    runs = [r for r in read(out / "ahmed.csv") if not r["variant"]]
+    runs = [r for r in read(out / "ahmed.csv") if not r["variant"] and r["mesh"] in MESHES]
     fig, axes = plt.subplots(2, 2, figsize=(10, 4.8), dpi=150, sharex="col")
     for row, slant in zip(axes, ("25", "35")):
         mine = sorted((r for r in runs if r["slant_deg"] == slant), key=lambda r: -MESHES.index(r["mesh"]))

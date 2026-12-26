@@ -38,7 +38,7 @@ grid = "half-size-cells"
 tier = "full"
 package = "fluidcraft-api"
 test = "bodies_in_the_wind"
-filter = "the_ahmed_body_on_cells_half_as_large"
+filter = "the_ahmed_body_with_half_the_base_size"
 ignored = true
 
 [setup]

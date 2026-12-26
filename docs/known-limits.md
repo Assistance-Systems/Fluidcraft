@@ -39,6 +39,13 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * A part, or a piece of one, that is thinner than the cells around it is not in the mesh. The mesh
   and the lattice say so: a part that is gone altogether is refused, and a piece that is (a mast, an
   aerial, a sheet) is a warning with the place, its thickness and the cell size that puts it in.
+* A flat side of a part can get cells twice as large as the size you asked for. The mesher splits
+  the cells that the surface goes through, and then takes away the cells whose centre is inside the
+  part. Where a flat side runs along the grid, the cells taken away can be just the small ones, and
+  their larger neighbour is left at the wall. In the [validation cases](../VALIDATION.md) it hit the
+  back of a cone, the flat side of a half ball and the roof of a cube on edge, and the sides and the
+  floor of a car on a finer mesh. Look at the faces on the part before you compare two meshes. If
+  one side has larger faces than the rest, change the *Base size* a little.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.

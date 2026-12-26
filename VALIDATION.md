@@ -80,7 +80,7 @@ lift: a coefficient of 0.004, against 0.345 at 25°.
 
 We put both in the wind tunnel template and left the mesh as the program made it. The drag
 coefficients were 0.295 and 0.284, 1.4% below and 1.9% above the measured ones. The lift
-coefficients were 0.292 and 0.025. With cells half as large they were 0.334 and 0.002.
+coefficients were 0.292 and 0.025. With half the base size they were 0.334 and 0.002.
 
 Then we made the cells smaller still. At 25° the lift came within 0.4%. At 35° the air stayed
 on the slant and gave a lift of 0.324, while the drag was only 2.9% high. The drag alone would

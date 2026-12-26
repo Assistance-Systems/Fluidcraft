@@ -37,10 +37,13 @@ TABLE
 @@SUMMARY
 
 With the room the template gives by itself, the body stops up 3 to 7 % of the tunnel. The air has to go faster past it, and the
-drag is @@ to @@ % higher than with 5 lengths of room. A wind tunnel has the same trouble, and Maskell's correction for blunt
+drag is @@LOW to @@HIGH % higher than with 5 lengths of room. A wind tunnel has the same trouble, and Maskell's correction for blunt
 bodies, C_D / (1 + 2.5 C_D S/A) with the area S of the body and A of the tunnel
 ([AGARD-AG-336, chapter 6](https://www.sto.nato.int/publications/AGARD/AGARD-AG-336/08chap06.pdf)), takes most of it away: the disc
 goes from 1.341 to 1.213 with 2 lengths and from 1.198 to 1.176 with 5, the cube from 1.443 to 1.163 and from 1.126 to 1.080.
+
+The program says so when a body fills more than 3 % of the tunnel. For blunt bodies that is late: the disc fills 3.1 % of it with 2
+lengths of room, and has 15 % too much drag. Aim for 1 % or less.
 
 ## Tolerances
 TOL
