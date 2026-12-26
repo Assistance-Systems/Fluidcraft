@@ -213,6 +213,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A part that stands on a mirror of a lattice tunnel**, such as a house on a ground without friction or half a car, has
   round it the flow that the whole of it would have. At the foot some of its wall was taken to be half a cell off, wherever it
   was. For half a cube, nine cells wide, the drag was 0.1 to 0.2 % off for that and the lift coefficient up to 0.04.
+- **A report shows its values in the unit it says.** A field that is kept in another unit than the SI one was shown as many times
+  too high as the SI unit is larger: a draught rate of 12 % as 1200 %, smoke of 2 g/m³ as 2000 g/m³, a gas in ppm a million times
+  too high. Reports from the finite volumes had it too.
 - **A part placed in a frame is shown, measured and meshed where the frame puts it.** The 3D view, the scenes, the part's
   size, the cells, the memory and the time before **Run**, and a mesh generated before the run left the frame out: with the
   part 5 m away in its frame, all of these had it at the middle of the case. The run itself had it in its place, but for a

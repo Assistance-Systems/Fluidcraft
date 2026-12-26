@@ -1605,7 +1605,7 @@ impl Report {
         match self.display_factor() {
             Some(Ok(f)) => f,
             Some(Err(_)) => 1.0,
-            None => fluidcraft_case::units::parse_unit(self.shown_unit().as_str()).map(|u| u.0).unwrap_or(1.0),
+            None => display_factor(&self.unit(), &self.shown_unit()).unwrap_or(1.0),
         }
     }
 
@@ -1616,21 +1616,21 @@ impl Report {
     }
 }
 
-/// The size in SI units of `unit` ("kN": 1000) for values whose SI unit is `si_unit` ("N"),
+/// The size of `unit` in the unit that the values are kept in, `own` (1000 for "kN" and "N"; 1 for "%" and "%"),
 /// or why it does not fit: a unit [`fluidcraft_case::units`] does not know, or one of another
 /// kind ("m/s" for a force).
-pub fn display_factor(si_unit: &str, unit: &str) -> Result<f64, String> {
+pub fn display_factor(own: &str, unit: &str) -> Result<f64, String> {
     use fluidcraft_case::units::parse_unit;
-    let (_, want) = parse_unit(si_unit)?;
+    let (kept, want) = parse_unit(own)?;
     let (f, dim) = parse_unit(unit)?;
     if dim != want {
-        let si = if si_unit.is_empty() { String::new() } else { format!(", in {si_unit}") };
+        let si = if own.is_empty() { String::new() } else { format!(", in {own}") };
         return Err(format!("\"{unit}\" is {}, but its values are {}{si}", dim.describe(), want.describe()));
     }
     if !(f.is_finite() && f > 0.0) {
         return Err(format!("\"{unit}\" cannot show values"));
     }
-    Ok(f)
+    Ok(f / kept)
 }
 
 /// Units to show values whose SI unit is `si_unit` in, for a picker; the SI unit first.
@@ -5411,6 +5411,13 @@ mod tests {
         ] {
             let r = Report { display_unit: Some(unit.into()), ..r };
             assert!((r.shown(si) - shown).abs() < 1e-9 * shown, "{unit}: {}", r.shown(si));
+        }
+        // a field that is not kept in an SI unit: people that a room is too cold for in percent, smoke in the unit it was given in
+        let of = |unit: &str| Report::new("f", ReportKind::Probe { at: [0.0; 3], quantity: ProbeQuantity::Speed, field: Some(fluidcraft_case::scene::FieldRef::new("Smoke")), at_part: None, field_unit: unit.into() });
+        for (kept, unit, value, shown) in [("%", None, 12.0, 12.0), ("g/m3", None, 2.0, 2.0), ("g/m3", Some("kg/m3"), 2.0, 0.002), ("ppm", None, 3.0, 3.0), ("", Some("%"), 0.05, 5.0)] {
+            let r = Report { display_unit: unit.map(String::from), ..of(kept) };
+            assert_eq!(r.shown_unit(), unit.unwrap_or(kept));
+            assert!((r.shown(value) - shown).abs() < 1e-12 * shown, "{kept} in {unit:?}: {}", r.shown(value));
         }
         assert_eq!(display_units("N"), ["N", "kN", "MN"]);
         assert_eq!(display_units("m/s"), ["m/s", "km/h", "kn", "mph"]);
