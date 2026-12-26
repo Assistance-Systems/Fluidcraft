@@ -3052,6 +3052,13 @@ with the solver of 0.13.0. Each has a coarse grid among the ordinary tests, and 
 The last column is the difference that is left after grid and model together. The sections below
 take the two apart where runs on several grids allow it.
 
+All but the disk carry a fault of 0.13.0: between rotational periodic sides it does not turn the
+force of a rotating zone with the velocity, so a small false flow goes through those sides
+([known limits](docs/known-limits.md)). The numbers here are as 0.13.0 gives them. With the force
+turned, at the design points on grids of 69 648 to 119 884 cells, the fan's rise goes up by 1 % and
+nothing else moves by more than 0.2 % of the measurement; on the coarse grids of the quick tests
+nothing moves by more than 1.3 %.
+
 ![Rotating parts, measured and computed](results/rotating.png)
 
 (`python3 scripts/plot_rotating.py` draws it from `results/rotating.csv`.)
@@ -3328,6 +3335,11 @@ rise at the design flow comes from 137 to 128 Pa. The stirred tank's thin blades
 SST has too low, take 3 % more with it, and are still 13 % under the measurement; the middle and the
 thick ones take 1 % more. The disk, the propeller and the turbine move by 0.9 % of the measurement
 at most, so for them it neither helps nor harms.
+
+In 0.13.0 the correction does not turn the strain rate between rotational periodic sides, so its
+factor is wrong in the cells beside them ([known limits](docs/known-limits.md)). It matters little
+here: with that and the rotating zone's force turned, the five give the same at their design points
+within 0.5 % of the measurement, and the fan 129 Pa and 325 W.
 
 ## New physics models: cases set up, not run yet
 

@@ -133,6 +133,10 @@ curvature_correction = {}                # on, automatic strength 1
   correction outweighs it.
 * A restarted transient run has no strain rate of the previous step: its first step after the
   restart takes the convective part of DS/Dt alone.
+* Across a rotational periodic pair 0.13.0 takes the strain rate of the other cell as it stands,
+  not turned by the pair's angle, so DS/Dt and the factor are wrong in the row of cells beside
+  each side. On the measured rotors that are run as sectors it moved nothing by more than 0.5 %
+  ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)).
 * Free-surface and multiphase rotating machinery (pumps with cavitation, stirred tanks with a
   free surface) are not covered.
 
