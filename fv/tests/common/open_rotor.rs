@@ -34,6 +34,8 @@ pub struct Rotor<'a> {
     pub speed: f64,
     pub intensity: f64,
     pub viscosity_ratio: f64,
+    /// The turbulence model feels that the flow turns: the curvature correction (SST-CC) is on.
+    pub corrected: bool,
 }
 
 pub struct Loads {
@@ -102,6 +104,7 @@ impl Rotor<'_> {
         let setup: Setup = serde_json::from_value(json!({
             "materials": [{"name": "Fluid", "density": self.density, "viscosity": self.density * self.viscosity}],
             "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Fluid"}, "time": "steady", "gravity": null, "turbulence": "k_omega_sst",
+                "curvature_correction": self.corrected.then(|| json!({})),
                 "initial": {"type": "uniform", "velocity": down}}],
             "regions": [{"name": "Stream", "physics": "Flow",
                 "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},

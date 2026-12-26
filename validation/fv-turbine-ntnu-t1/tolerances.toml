@@ -1,0 +1,8 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test wind_turbine_blades`; the tests assert themselves
+# (fv/tests/wind_turbine_blades.rs). Power and thrust coefficients against the measurements in NTNU's wind tunnel, as distances:
+#   quick:     tip speed ratio 6, 19 288 cells:           C_P < 0.08, C_T < 0.10 off  (gives −0.068 and −0.048)
+#   standard:  ratios 4.5, 6, 8 and 10, 155 756 cells:    C_P < 0.06, C_T < 0.08 off  (gives 0.051 and 0.064 at most)
+#              ratio 6, 69 648 cells, curvature
+#              correction on:                             C_P and C_T within 1 % of the run without  (gives +0.2 and −0.1 %)
+#   full:      ratio 6, 304 896 cells:                    C_P < 0.03, C_T < 0.05 off  (gives +0.004 and −0.028)
+# The measurement's own uncertainty at the design point is 3 % for the power and 2 % for the thrust (0.014 and 0.016).

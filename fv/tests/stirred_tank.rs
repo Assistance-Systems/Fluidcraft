@@ -235,8 +235,9 @@ struct Tank {
     fastest: f64,
 }
 
-/// Runs the tank until the power number has stood still within half a per cent for 200 iterations, `most` at the longest.
-fn run(t_over_d: f64, fine: f64, most: usize) -> Tank {
+/// Runs the tank until the power number has stood still within half a per cent for 200 iterations, `most` at the longest, with the
+/// curvature correction on if `corrected`.
+fn run(t_over_d: f64, fine: f64, most: usize, corrected: bool) -> Tank {
     let mesh = half_a_tank(t_over_d * D, fine);
     let cells = mesh.n_cells();
     assert!(mesh.cell_volumes().iter().all(|v| *v > 0.0), "folded cells");
@@ -253,6 +254,7 @@ fn run(t_over_d: f64, fine: f64, most: usize) -> Tank {
     let setup: Setup = serde_json::from_value(json!({
         "materials": [{"name": "Water", "density": DENSITY, "viscosity": VISCOSITY}],
         "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Water"}, "time": "steady", "gravity": null, "turbulence": "k_omega_sst",
+            "curvature_correction": corrected.then(|| json!({})),
             "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]}, "initial_turbulence": {"intensity": 0.05, "viscosity_ratio": 20.0}}],
         "regions": [{"name": "Tank", "physics": "Flow",
             "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
@@ -307,7 +309,7 @@ fn run(t_over_d: f64, fine: f64, most: usize) -> Tank {
 #[test]
 fn a_coarse_stirred_tank_takes_about_the_measured_power() {
     let t_over_d = 0.0337;
-    let tank = run(t_over_d, 0.4, 200);
+    let tank = run(t_over_d, 0.4, 200, false);
     let want = measured(t_over_d);
     assert!((tank.power / want - 1.0).abs() < 0.12, "the power number {:.2} is far from the measured {want:.2}", tank.power);
     assert!((tank.taken_up / tank.power - 1.0).abs() < 0.12, "tank and baffles take up {:.2} of a power number of {:.2}", tank.taken_up, tank.power);
@@ -318,11 +320,22 @@ fn a_coarse_stirred_tank_takes_about_the_measured_power() {
 #[ignore = "half an hour: 92 000 cells, three thicknesses (standard tier)"]
 fn a_stirred_tank_takes_the_measured_power() {
     for (t_over_d, limit) in [(0.0337, 0.2), (0.0204, 0.2), (0.0082, 0.2)] {
-        let tank = run(t_over_d, 0.6, 1500);
+        let tank = run(t_over_d, 0.6, 1500, false);
         let want = measured(t_over_d);
         assert!((tank.power / want - 1.0).abs() < limit, "t/D {t_over_d}: the power number {:.2} is far from the measured {want:.2}", tank.power);
         assert!((tank.taken_up / tank.power - 1.0).abs() < 0.1, "tank and baffles take up {:.2} of a power number of {:.2}", tank.taken_up, tank.power);
     }
+}
+
+/// The curvature correction that the advisor suggests for all that turns: thin blades take 13 % less than measured (15 % without).
+#[test]
+#[ignore = "minutes: 92 000 cells, the curvature correction on (standard tier)"]
+fn thin_blades_take_more_power_with_the_curvature_correction() {
+    let t_over_d = 0.0082;
+    let tank = run(t_over_d, 0.6, 1500, true);
+    let want = measured(t_over_d);
+    assert!((tank.power / want - 1.0).abs() < 0.16, "the power number {:.2} is far from the measured {want:.2}", tank.power);
+    assert!((tank.taken_up / tank.power - 1.0).abs() < 0.1, "tank and baffles take up {:.2} of a power number of {:.2}", tank.taken_up, tank.power);
 }
 
 /// The thinner the blades, the more power they take, at the same Reynolds number.
@@ -330,7 +343,7 @@ fn a_stirred_tank_takes_the_measured_power() {
 #[ignore = "an hour: 390 000 cells, three thicknesses (full tier)"]
 fn the_power_falls_with_the_blades_thickness() {
     let thickness = [0.0082, 0.0204, 0.0337];
-    let power = thickness.map(|t_over_d| run(t_over_d, 1.0, 2000).power);
+    let power = thickness.map(|t_over_d| run(t_over_d, 1.0, 2000, false).power);
     for (t_over_d, p) in thickness.into_iter().zip(power) {
         let want = measured(t_over_d);
         assert!((p / want - 1.0).abs() < 0.2, "t/D {t_over_d}: the power number {p:.2} is far from the measured {want:.2}");

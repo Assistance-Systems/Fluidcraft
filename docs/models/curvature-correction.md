@@ -149,6 +149,12 @@ curvature_correction = {}                # on, automatic strength 1
   `cargo test -p fluidcraft-advisor curvature`; `cargo test --profile fast -p fluidcraft-api
   --test curvature` (the advisor's suggestion and its fix, the commands, a run with the factor
   field, the case check's fix, the glossary).
+* Measured rotors, k-ω SST without and with it on the same grids
+  ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)): an axial
+  fan's pressure rise (`fv-fan-fan01`) comes from 7 to 2 % over the measurement and the power
+  number of a stirred tank's thin blades (`fv-stirred-tank-rushton`) from 15 to 13 % under it. The
+  torque of a disk in a casing, the thrust and torque of a ship propeller and the power and thrust
+  of a wind turbine move by 1 % of the measurement or less.
 * Not validated yet (set-ups and references recorded): `fv-rotating-channel` (Kristoffersen &
   Andersson 1993; Johnston, Halleen & Lezius 1972), `fv-u-bend` (Monson, Seegmiller &
   McConnaughey 1990).

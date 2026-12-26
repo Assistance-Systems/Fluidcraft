@@ -26,6 +26,14 @@ filter = "the_fan_at_its_design_flow"
 ignored = true
 
 [[harness.run]]
+grid = "sector-119884-curvature-correction"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "the_curvature_correction_brings_the_rise_nearer"
+ignored = true
+
+[[harness.run]]
 grid = "sector-119884-five-flows"
 tier = "full"
 package = "fluidcraft-fv"

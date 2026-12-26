@@ -77,8 +77,9 @@ const SECTION: [[f64; 3]; 26] = [
 /// J, K_T and 10 K_Q measured in open water.
 const MEASURED: [[f64; 3]; 4] = [[0.5, 0.285, 0.479], [0.833, 0.146, 0.280], [0.889, 0.130, 0.266], [1.1, 0.0314, 0.105]];
 
-/// Runs the propeller at the advance ratio `j` on a grid with `fine` times the base grid's cells each way; gives K_T and 10 K_Q.
-pub fn run(j: f64, fine: f64, most: usize) -> [f64; 2] {
+/// Runs the propeller at the advance ratio `j` on a grid with `fine` times the base grid's cells each way, with the curvature
+/// correction on if `corrected`; gives K_T and 10 K_Q.
+pub fn run(j: f64, fine: f64, most: usize, corrected: bool) -> [f64; 2] {
     let n = |x: f64| (x * fine).round().max(2.0) as usize;
     let half = Curve::new(&SECTION.map(|[x, t, _]| [x, t]), true);
     let mean = Curve::new(&SECTION.map(|[x, _, c]| [x, c]), false);
@@ -112,6 +113,7 @@ pub fn run(j: f64, fine: f64, most: usize) -> [f64; 2] {
         speed: j * RPS * D,
         intensity: 0.005,
         viscosity_ratio: 2.0,
+        corrected,
     };
     let loads = rotor.run(most, 5e-4);
     let scale = DENSITY * RPS * RPS * D.powi(4);
@@ -124,7 +126,7 @@ pub fn run(j: f64, fine: f64, most: usize) -> [f64; 2] {
 /// A grid small enough to run with the other tests: the thrust is 4 % low, the torque 5 % high.
 #[test]
 fn a_coarse_propeller_gives_about_the_measured_thrust_and_torque() {
-    let [thrust, torque] = run(0.833, 0.4, 200);
+    let [thrust, torque] = run(0.833, 0.4, 200, false);
     assert!((thrust / 0.146 - 1.0).abs() < 0.08, "K_T is {thrust:.3}, measured 0.146");
     assert!((torque / 0.280 - 1.0).abs() < 0.15, "10 K_Q is {torque:.3}, measured 0.280");
 }
@@ -132,7 +134,7 @@ fn a_coarse_propeller_gives_about_the_measured_thrust_and_torque() {
 /// Runs every advance ratio measured; no coefficient may be further off than `limit`.
 fn curve(fine: f64, limit: f64) {
     for [j, thrust, torque] in MEASURED {
-        let k = run(j, fine, 600);
+        let k = run(j, fine, 600, false);
         assert!((k[0] - thrust).abs() < limit && (k[1] - torque).abs() < limit, "J {j}: K_T {:.3} and 10 K_Q {:.3}, measured {thrust} and {torque}", k[0], k[1]);
     }
 }
@@ -147,4 +149,12 @@ fn the_open_water_curve_on_74_000_cells() {
 #[ignore = "an hour: 217 000 cells, four advance ratios (full tier)"]
 fn the_open_water_curve_on_217_000_cells() {
     curve(1.0, 0.03);
+}
+
+/// The curvature correction that the advisor suggests for all that turns leaves this propeller as it is.
+#[test]
+#[ignore = "minutes: 74 000 cells, without and with the curvature correction (standard tier)"]
+fn the_curvature_correction_leaves_the_propeller_as_it_is() {
+    let [plain, corrected] = [false, true].map(|on| run(0.833, 0.7, 600, on));
+    assert!((0..2).all(|i| (corrected[i] / plain[i] - 1.0).abs() < 0.01), "K_T and 10 K_Q are {plain:.4?} without the correction and {corrected:.4?} with it");
 }

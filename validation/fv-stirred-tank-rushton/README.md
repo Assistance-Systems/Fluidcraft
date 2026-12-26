@@ -1,34 +1,36 @@
 # Baffled stirred tank with a Rushton turbine (`fv-stirred-tank-rushton`)
 
+Full write-up: [VALIDATION.md, a stirred tank](../../VALIDATION.md#rotating-parts-a-stirred-tank-rushton-turbine).
+
 ## Purpose
 The standard test of rotor models in mixing: a Rushton turbine (six flat blades on a disk)
 turning in a baffled cylindrical tank throws a radial jet towards the wall, where the baffles
 turn it into two ring vortices. Users of a stirred vessel want the power draw (the torque on
-the turbine) and the flow pattern. This case checks the rotating zone (frozen rotor) around the
-turbine, walls turning with it, the torque report, and the zone's placement between blade tips
-and baffles in a flow where rotor and stator interact; and, in its sliding-mesh variant, the
-sliding mesh, whose turbine turns past the baffles every time step, so the trailing vortices
-behind the blades and the periodic part of the impeller stream are resolved.
+the turbine) and the flow pattern. This case checks the rotating zone (frozen rotor) round the
+turbine, walls turning with it, the torque report, and the zone's surface between blade tips
+and baffles in a flow where rotor and stator interact. Its sliding-mesh and mixing-plane
+variants, not run yet, are described under *Set-up*.
 
 ## Reference
-H. Wu and G. K. Patterson (1989): laser-Doppler measurements of mean velocities and turbulence
-quantities in the impeller stream of a baffled tank stirred by a Rushton turbine (experiment).
-The comparison of steady multiple-frame, impeller-boundary-condition and sliding-grid models in
-baffled stirred vessels by Brucato et al. (1998) used comparable data and shows what a frozen
-rotor can be expected to give. The power number of a standard Rushton turbine in turbulent
-flow is about 5 (e.g. Rushton, Costich and Everett 1950). reference.csv has no values yet: they
-are to be transcribed from the paper (with table or figure numbers) before the case is run.
+**Power number.** K. Rutherford and others (1996) measured the torque in a tank of 294 mm with a
+turbine a third of it across, for blades and disks of several thicknesses t. In turbulent flow
+they found N_P = P / (ρ N³ D⁵) = 6.405 − 55.673 t/D between t/D = 0.0082 and 0.034, which explains
+why published power numbers of "the" Rushton turbine lie anywhere from 4.5 to 6. The fit is quoted
+in an open paper by Gimbun and others (2012), with 4.99 at Re = 29 000 for t/D = 0.0204,
+interpolated between the measurements, where the fit gives 5.27.
+
+**Velocities** (not compared yet). H. Wu and G. K. Patterson (1989): laser-Doppler measurements of
+mean velocities and turbulence in the impeller stream. The comparison of steady multiple-frame,
+impeller-boundary-condition and sliding-grid models by Brucato and others (1998) shows what a
+frozen rotor can be expected to give.
 
 ## Set-up
-To be set up from the paper: tank, turbine, baffles, clearance, liquid height and speed as in
-Wu & Patterson (1989). A rotating zone (frozen rotor) about the shaft holds the turbine; its
-surface is a cylinder whose radius lies between the blade tips and the baffles and whose ends
-lie above and below the blades, so it cuts no blade. Blades, disk and the shaft inside the zone
-turn with it; the shaft outside turns on its own at the same rate; tank, bottom and baffles are
-at rest; the free surface is a slip wall. k-ω SST with wall functions; a steady run with a
-torque report on the turbine, stopped when the torque has settled. Then repeat with the
-turbine turned by 30° (half the blade pitch) to see how much the answer depends on where the
-blades stand relative to the baffles.
+`fv/tests/stirred_tank.rs`: Rutherford's tank, water at Re = N D²/ν = 29 000. Half of it is run,
+three blades and two of the four baffles between rotational periodic sides, on hexahedra about
+the axis whose lines follow the flat sides of blades and baffles, so that the blades' thickness
+is in the grid. A rotating zone (frozen rotor) with its surface halfway between blade tips and
+baffles holds the turbine; every baffle stands 15° from the nearest blade. The free surface is a
+symmetry plane. k-ω SST.
 
 **Sliding-mesh variant.** The same tank on an imported mesh with the turbine's surroundings
 meshed apart: the zone's cylinder (between blade tips and baffles, its ends above and below the
@@ -57,29 +59,54 @@ ways, so bands near the ends may turn back (the run warns; area averaging is ste
 and the trailing vortices are averaged away at the plane.
 
 ## Results
-None yet. The quick tier runs the rotating-frame check on circular Couette flow
-(`fv-couette-rotating`) and the sliding mesh set up from a case on the same flow
-(`fv-sliding-couette`, `fv/tests/sliding_case.rs`); the exchange of the mixing-plane variant is
-checked by `fv-mixing-plane-annulus` (`fv/tests/mixing_plane.rs`).
+FluidCraft 0.13.0, k-ω SST:
+
+| t/D | N_P, measured (the fit) | 84 000 to 92 000 cells | | 390 000 cells | |
+|---|---|---|---|---|---|
+| 0.0082 | 5.95 | 5.08 | −15 % | 5.55 | −7 % |
+| 0.0204 | 5.27 | 5.00 | −5 % | not yet | |
+| 0.0337 | 4.53 | 4.67 | +3 % | not yet | |
+
+The thinner the blades, the more power the turbine takes in the runs too, but by 9 % from the
+thickest to the thinnest where the fit has 31 %. The middle blades come out at 5.00, next to the
+4.99 that Gimbun and others interpolate between the measurements themselves. On the coarser grid a
+blade is two cells thick, and four on the finer one. The runs on 390 000 cells are still to come.
+The flow does not come quite to rest: tank and baffles take up the turbine's torque within 3 to 6 %,
+and in runs of 900 iterations the power number swings by up to 2 % about its mean. The velocities in
+the turbine's stream, the sliding mesh and the mixing plane are not compared yet.
+
+With the curvature correction, which the advisor suggests for all that turns, the thin blades' power
+number is 5.18 (−13 %) for 5.03 without it, both as means from iteration 450 to 900.
+[More on it](../../VALIDATION.md#rotating-parts-with-the-curvature-correction).
 
 ## Tolerances
-See tolerances.toml (targets, not yet asserted).
+See tolerances.toml (the tests assert them).
 
 ## Known limitations
-A frozen rotor gives the flow for one position of the blades relative to the baffles; the
-trailing vortices and the periodic part of the impeller stream need the sliding-mesh variant.
-That needs a mesh made elsewhere with the turbine's surroundings meshed apart (FluidCraft's
-automated mesh is made in one piece), and costs at least 5 × 360 time steps. The free surface
-is a slip wall, so the vortex at the shaft is not resolved. RANS models are known to
-underpredict the turbulent kinetic energy in the impeller stream; part of what a measurement
-counts as turbulence near the blades is the periodic passing of the trailing vortices, which a
-sliding mesh resolves and a frozen rotor does not.
+* A frozen rotor gives the flow for one position of the blades against the baffles; the
+  trailing vortices and the periodic part of the impeller stream need the sliding-mesh variant.
+  That needs a mesh made elsewhere with the turbine's surroundings meshed apart (FluidCraft's
+  automated mesh is made in one piece), and costs at least 5 × 360 time steps.
+* The free surface is flat, so the vortex at the shaft is not resolved.
+* The measured power is quoted as a fit; the points it was fitted to are not tabled in an open
+  source.
+* RANS models are known to underpredict the turbulent kinetic energy in the impeller stream; part
+  of what a measurement counts as turbulence near the blades is the periodic passing of the
+  trailing vortices, which a sliding mesh resolves and a frozen rotor does not.
 
 ## How to run
-`cargo xtask validate fv-stirred-tank-rushton` (quick tier: the rotating-frame check and the
-sliding-mesh check on circular Couette flow).
+`cargo xtask validate fv-stirred-tank-rushton` (the tank on a coarse grid, about 40 seconds of
+processor time, and the checks of the rotating frame and the sliding mesh on circular Couette
+flow), `--tier standard` (three thicknesses on 84 000 to 92 000 cells, about 25 minutes of
+processor time), `--tier full` (the same three on 390 000 cells, hours).
 
 ## Sources (clean-room)
+* K. Rutherford, S. M. S. Mahmoudi, K. C. Lee and M. Yianneskis, "The influence of Rushton impeller
+  blade and disk thickness on the mixing characteristics of stirred vessels", *Transactions of the
+  Institution of Chemical Engineers* 74(A), 369–378, 1996.
+* J. Gimbun, C. D. Rielly, Z. K. Nagy and J. J. Derksen, "Detached eddy simulation on the turbulent
+  flow in a stirred tank", *AIChE Journal* 58, 3224–3241, 2012,
+  <https://sites.ualberta.ca/~jos/pbl/jolius_cproof.pdf>.
 * H. Wu and G. K. Patterson, "Laser-Doppler measurements of turbulent-flow parameters in a
   stirred mixer", *Chemical Engineering Science* 44(10), 2207–2221, 1989,
   doi:10.1016/0009-2509(89)85155-3.

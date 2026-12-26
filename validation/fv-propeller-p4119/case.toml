@@ -26,6 +26,14 @@ filter = "the_open_water_curve_on_74_000_cells"
 ignored = true
 
 [[harness.run]]
+grid = "blade-74324-curvature-correction"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "propeller_open_water"
+filter = "the_curvature_correction_leaves_the_propeller_as_it_is"
+ignored = true
+
+[[harness.run]]
 grid = "blade-217152"
 tier = "full"
 package = "fluidcraft-fv"

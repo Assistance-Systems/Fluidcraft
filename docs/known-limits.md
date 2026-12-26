@@ -35,6 +35,13 @@ have to find them by trial. Each one is checked against the code or the docs of 
   [inside of the part](models/internal-flow.md): a pipe, a duct, a valve or a tank. The inside is meshed
   with trimmed hexahedra only, without adaptive quality. An opening needs a flat face around it, or a
   flat free edge in a sheet, to get its lid.
+* The automatic mesh does not follow a thin blade. Where a blade is thinner than about one and a
+  half surface cells it gets holes that the flow goes through, and nothing says so: of the ship
+  propeller P4119, from one STL at *Standard* in 0.13.0, 40 % of the blades outside 80 % of the
+  radius is open, and the run ran away after 21 iterations. On grids that follow the blades the
+  same propeller is within 3 % of the measurement, so import such a mesh for a propeller, a fan or
+  a turbine, or let an actuator disk or line stand in for the blades. [How fine it must
+  be](models/rotating-frames.md#how-fine-a-rotors-grid-must-be) has numbers.
 * The automatic mesher stops above 20 million cells. The mesh's cell estimate says when the plan
   comes near the limit; a larger base size keeps it under.
 * The cells and the time shown before a finite-volume run are estimates until the mesh is made. The
@@ -94,6 +101,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
   meshes, waves and surface tension still require the CPU. Compressible GPU cases have
   separate restrictions. The pressure-based ideal gas solver has no shock capturing.
   Use the density-based solver for shocks and check validation for your flow regime.
+* What turns runs on the processor: the graphics card's solver has no rotating zones, no turning walls
+  and no rotational periodic sides, so *Auto* takes the CPU for such a case and says so.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to

@@ -41,6 +41,14 @@ filter = "a_stirred_tank_takes_the_measured_power"
 ignored = true
 
 [[harness.run]]
+grid = "half-tank-92000-curvature-correction"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "stirred_tank"
+filter = "thin_blades_take_more_power_with_the_curvature_correction"
+ignored = true
+
+[[harness.run]]
 grid = "half-tank-390000"
 tier = "full"
 package = "fluidcraft-fv"

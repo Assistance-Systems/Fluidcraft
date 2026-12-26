@@ -1,7 +1,11 @@
-# The quick tier runs `cargo test -p fluidcraft-fv --test rotating a_rotating_frame_around_the_cylinder_gives_the_same_flow`,
-# which asserts the rotating frame's velocity (3 % of the wall speed) and torque (2 %) against
-# exact circular Couette flow.
-# Targets for the tank once it is set up (not yet asserted): the power number within 10 % of the
-# measured one; the peak mean radial velocity of the impeller stream within 10 % of the
-# tip speed; k in the stream within a factor of 1.5 (frozen-rotor RANS is known to underpredict
-# it near the impeller, Brucato et al. 1998).
+# Runs as `cargo test --release -p fluidcraft-fv --test stirred_tank`; the tests assert themselves (fv/tests/stirred_tank.rs).
+# Power number of the turbine against Rutherford and others' fit N_P = 6.405 − 55.673 t/D (t the blades' thickness):
+#   quick:     t/D 0.0337, 32 236 cells, 200 iterations:     < 12 %                 (gives −7.5 %);
+#              tank and baffles take up the turbine's torque within 12 %; no cell faster than twice the blades' tips
+#   standard:  t/D 0.0337, 0.0204 and 0.0082, 92 000 cells:  < 20 %                (gives +3 %, −5 %, −15 %);
+#              tank and baffles take up the turbine's torque within 10 %
+#              t/D 0.0082, the curvature correction on:  < 16 %                 (gives −13 %)
+#   full:      the same on 390 000 cells:                    < 20 %                (gives −7 % at t/D 0.0082)
+# The quick tier also runs `--test rotating a_rotating_frame_around_the_cylinder_gives_the_same_flow`, which holds the rotating
+# frame's velocity to 3 % of the wall's speed and its torque to 2 % of exact circular Couette flow, and `--test sliding_case
+# couette_flow_stays_exact_while_the_rotor_zone_slides_and_its_torque_is_reported`.

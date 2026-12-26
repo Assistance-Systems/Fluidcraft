@@ -112,8 +112,9 @@ const HUB: f64 = 0.07;
 const SPEED: f64 = 11.5;
 const DENSITY: f64 = 1.2;
 
-/// Runs the turbine at the tip speed ratio `tsr` on a grid with `fine` times the base grid's cells each way; gives C_P and C_T.
-pub fn run(tsr: f64, fine: f64, most: usize) -> [f64; 2] {
+/// Runs the turbine at the tip speed ratio `tsr` on a grid with `fine` times the base grid's cells each way, with the curvature
+/// correction on if `corrected`; gives C_P and C_T.
+pub fn run(tsr: f64, fine: f64, most: usize, corrected: bool) -> [f64; 2] {
     let n = |x: f64| (x * fine).round().max(2.0) as usize;
     let (upper, lower) = (Curve::new(&UPPER, true), Curve::new(&LOWER, true));
     // a turbine's suction side faces away from the stream; the trailing edge is made 0.3 % of the chord thick
@@ -146,6 +147,7 @@ pub fn run(tsr: f64, fine: f64, most: usize) -> [f64; 2] {
         speed: SPEED,
         intensity: 0.0023,
         viscosity_ratio: 2.0,
+        corrected,
     };
     let loads = rotor.run(most, 5e-4);
     let push = 0.5 * DENSITY * SPEED * SPEED * PI * R * R;
@@ -160,7 +162,7 @@ pub fn run(tsr: f64, fine: f64, most: usize) -> [f64; 2] {
 
 /// No coefficient may be further off than its limit.
 fn compared(tsr: f64, fine: f64, most: usize, limits: [f64; 2]) {
-    let c = run(tsr, fine, most);
+    let c = run(tsr, fine, most, false);
     for (i, name) in ["C_P", "C_T"].into_iter().enumerate() {
         let want = measured(tsr)[i];
         assert!((c[i] - want).abs() < limits[i], "tip speed ratio {tsr}: {name} is {:.3}, measured {want:.3}", c[i]);
@@ -186,4 +188,12 @@ fn the_power_curve() {
 #[ignore = "half an hour: 305 000 cells at the design point (full tier)"]
 fn the_design_point_on_a_finer_grid() {
     compared(6.0, 1.0, 900, [0.03, 0.05]);
+}
+
+/// The curvature correction that the advisor suggests for all that turns leaves the design point as it is.
+#[test]
+#[ignore = "minutes: 70 000 cells, without and with the curvature correction (standard tier)"]
+fn the_curvature_correction_leaves_the_design_point_as_it_is() {
+    let [plain, corrected] = [false, true].map(|on| run(6.0, 0.6, 700, on));
+    assert!((0..2).all(|i| (corrected[i] / plain[i] - 1.0).abs() < 0.01), "C_P and C_T are {plain:.3?} without the correction and {corrected:.3?} with it");
 }

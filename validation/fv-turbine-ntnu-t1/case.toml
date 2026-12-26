@@ -4,7 +4,7 @@ title = "Model wind turbine with its blades in the grid (NTNU T1, Bartl and Sæt
 
 [harness]
 solver = "fv"
-status = "validated"
+status = "partial"
 work_package = "VAL-MRF"
 tests = "Rotating zone (frozen rotor) with a rotational periodic pair round one blade of a wind turbine in a wind tunnel: power and thrust coefficients against the tip speed ratio, k-ω SST"
 doc = "VALIDATION.md#rotating-parts-a-model-wind-turbine-with-its-blades-in-the-grid-ntnu-t1"
@@ -26,7 +26,15 @@ filter = "the_power_curve"
 ignored = true
 
 [[harness.run]]
-grid = "blade-320000"
+grid = "blade-69648-curvature-correction"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "wind_turbine_blades"
+filter = "the_curvature_correction_leaves_the_design_point_as_it_is"
+ignored = true
+
+[[harness.run]]
+grid = "blade-304896"
 tier = "full"
 package = "fluidcraft-fv"
 test = "wind_turbine_blades"

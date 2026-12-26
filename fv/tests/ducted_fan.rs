@@ -167,8 +167,9 @@ pub struct Point {
     pub velocities: [Vec<[f64; 3]>; 2],
 }
 
-/// Runs the fan at the volume flow `flow` (m³/s) until rise and power stand still within `rest` for 200 iterations, `most` at the longest.
-pub fn run(flow: f64, fine: f64, most: usize, rest: f64) -> Point {
+/// Runs the fan at the volume flow `flow` (m³/s) until rise and power stand still within `rest` for 200 iterations, `most` at the
+/// longest, with the curvature correction on if `corrected`.
+pub fn run(flow: f64, fine: f64, most: usize, rest: f64, corrected: bool) -> Point {
     let mesh = mesh(fine);
     let cells = mesh.n_cells();
     assert!(mesh.cell_volumes().iter().all(|v| *v > 0.0), "folded cells");
@@ -183,6 +184,7 @@ pub fn run(flow: f64, fine: f64, most: usize, rest: f64) -> Point {
     let setup: Setup = serde_json::from_value(json!({
         "materials": [{"name": "Air", "density": DENSITY, "viscosity": VISCOSITY}],
         "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Air"}, "time": "steady", "gravity": null, "turbulence": "k_omega_sst",
+            "curvature_correction": corrected.then(|| json!({})),
             "initial": {"type": "uniform", "velocity": [0.0, 0.0, -speed]}}],
         "regions": [{"name": "Fan", "physics": "Flow",
             "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
@@ -285,8 +287,8 @@ fn measured(flow: f64) -> [f64; 2] {
 }
 
 /// Runs a flow at which velocities were measured and prints them beside the run's, band by band.
-pub fn compared(fine: f64, most: usize, rest: f64) -> Point {
-    let p = run(1.4032, fine, most, rest);
+pub fn compared(fine: f64, most: usize, rest: f64, corrected: bool) -> Point {
+    let p = run(1.4032, fine, most, rest, corrected);
     for (plane, name) in ["in front of the blades", "behind them"].into_iter().enumerate() {
         println!("{name}: r/R, along the duct (measured), with the rotation (measured), m/s");
         for (a, b) in p.velocities[plane].iter().zip(measured_velocities(plane)) {
@@ -306,7 +308,7 @@ fn within(flow: f64, p: &Point, rise: f64, power: f64) {
 /// A grid small enough to run with the other tests, ended before the room behind the fan is at rest.
 #[test]
 fn a_coarse_fan_takes_about_the_measured_power() {
-    let p = run(1.4032, 0.4, 150, 0.01);
+    let p = run(1.4032, 0.4, 150, 0.01, false);
     within(1.4032, &p, 0.3, 0.15);
 }
 
@@ -314,11 +316,19 @@ fn a_coarse_fan_takes_about_the_measured_power() {
 #[test]
 #[ignore = "minutes: 120 000 cells (standard tier)"]
 fn the_fan_at_its_design_flow() {
-    let p = compared(0.7, 800, 0.01);
+    let p = compared(0.7, 800, 0.01, false);
     within(1.4032, &p, 0.12, 0.05);
     for (run, measured) in p.velocities[1].iter().zip(measured_velocities(1)).filter(|(a, _)| (0.6..0.84).contains(&a[0])) {
         assert!((run[1] / measured[1] - 1.0).abs() < 0.12 && (run[2] - measured[2]).abs() < 1.0, "behind the blades at r/R {:.2}: {run:?}, measured {measured:?}", run[0]);
     }
+}
+
+/// The curvature correction that the advisor suggests for all that turns: the rise comes within 5 % (it is 7 % high without).
+#[test]
+#[ignore = "minutes: 120 000 cells, the curvature correction on (standard tier)"]
+fn the_curvature_correction_brings_the_rise_nearer() {
+    let p = compared(0.7, 1200, 0.005, true);
+    within(1.4032, &p, 0.05, 0.05);
 }
 
 /// The characteristic from where the blades stall to nearly free delivery.
@@ -326,7 +336,7 @@ fn the_fan_at_its_design_flow() {
 #[ignore = "an hour and a half: 120 000 cells, five flows (full tier)"]
 fn the_fans_characteristic() {
     for flow in [1.1861, 1.3056, 1.4941, 1.6998, 1.9072] {
-        let p = run(flow, 0.7, 800, 0.01);
+        let p = run(flow, 0.7, 800, 0.01, false);
         within(flow, &p, 0.25, 0.10);
     }
 }
