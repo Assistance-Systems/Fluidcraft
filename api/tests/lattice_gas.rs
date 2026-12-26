@@ -63,3 +63,27 @@ fn a_stack_lets_smoke_out_into_the_wind() {
     assert!(worst >= mean && (0.02..1.5).contains(&worst) && reports["Worst half second"]["unit"] == "g/m3", "{mean}, {worst}: {}", reports["Worst half second"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A report on the smoke that comes when the run has ended has its values as soon as the run goes on, and one that has moved is
+/// read where it is now.
+#[test]
+fn a_run_that_goes_on_reads_the_smoke_where_the_reports_are_now() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-lattice-gas-more-{}", std::process::id()));
+    let mut s = stack(&dir);
+    ok(&mut s, "case.set", json!({"cells": 8}));
+    let probe = |name: &str, at: [f64; 3]| json!({"report": {"name": name, "type": "probe", "at": at, "field": "Smoke"}});
+    ok(&mut s, "report.add", probe("Moves", [-2.0, 0.0, 1.75]));
+    ok(&mut s, "run.step", json!({"n": 300}));
+    let latest = |s: &mut Session, name: &str| ok(s, "report.get", json!({}))["reports"][name]["latest"].as_f64();
+    ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    let first = latest(&mut s, "Moves");
+    assert!(first.is_some_and(|v| v.abs() < 1e-3), "before the stack in the wind: {first:?}");
+    // over the mouth, from now on
+    ok(&mut s, "object.patch", json!({"kind": "report", "name": "Moves", "path": "/at", "value": [0.0, 0.0, 1.75]}));
+    ok(&mut s, "report.add", probe("Late", [0.0, 0.0, 1.75]));
+    ok(&mut s, "run.step", json!({"n": 40}));
+    ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    let (moves, late) = (latest(&mut s, "Moves"), latest(&mut s, "Late"));
+    assert!(late.is_some_and(|v| (0.5..2.02).contains(&v)) && moves == late, "{moves:?} and {late:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

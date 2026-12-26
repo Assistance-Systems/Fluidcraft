@@ -1098,6 +1098,12 @@ pub(crate) fn surface_notes(reports: &ObjectList<fluidcraft::case::Report>, surf
     fluidcraft::case::surface_load_notes(reports, surfaces)
 }
 
+/// Let a run read what `reports` ask for at points: the flow there, and what the fluid carries.
+fn read_at_points(case: &mut TunnelCase, reports: &ObjectList<Report>) {
+    case.set_probes(fluidcraft::case::probe_specs(reports));
+    case.set_field_probes(fluidcraft::case::field_probes(&crate::surface_reports::normalised(reports)));
+}
+
 fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     let RunSpec { opts, gpu, mut stopping, mut reports, live_slices, mut scenes, live_fields, record, fv, resume, surface_part, budget, normalisation } = spec;
     if let Some(job) = fv {
@@ -1194,8 +1200,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     if !on_faces.is_empty() {
         sink(RunEvent::Note(format!("{} need the finite-volume solver: the lattice Boltzmann solver gives no values on boundary faces and derived parts, no volume statistics, no probes of other fields than the velocity, the pressure and what the fluid carries, and only the total force (not its pressure and shear shares or one per surface), so they have none in this run", on_faces.join(", "))));
     }
-    case.set_probes(fluidcraft::case::probe_specs(&reports));
-    case.set_field_probes(fluidcraft::case::field_probes(&crate::surface_reports::normalised(&reports)));
+    read_at_points(&mut case, &reports);
     case.set_surface_reports(specs);
     for w in &case.warnings {
         sink(RunEvent::Note(w.clone()));
@@ -1256,8 +1261,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                                 crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples, sink);
                             }
                             pump.set_reports(&reports);
-                            case.set_probes(fluidcraft::case::probe_specs(&reports));
-                            case.set_field_probes(fluidcraft::case::field_probes(&crate::surface_reports::normalised(&reports)));
+                            read_at_points(&mut case, &reports);
                             let specs = fluidcraft::case::surface_load_specs(&reports);
                             if !specs.is_empty() && case.surface_names().is_empty() && !told {
                                 told = true;
@@ -1372,7 +1376,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                 crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples, sink);
             }
             pump.set_reports(&reports);
-            case.set_probes(fluidcraft::case::probe_specs(&reports));
+            read_at_points(&mut case, &reports);
             case.set_surface_reports(fluidcraft::case::surface_load_specs(&reports));
             pump.set_scenes(&scenes, live_slices, case.step);
             if let Some(p) = rec.as_mut().and_then(|r| r.pictures.as_mut()) {

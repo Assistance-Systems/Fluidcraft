@@ -450,8 +450,14 @@ impl Solver {
                 };
             }
         });
+        // (each wall once, however many things go through it: a source on it takes its area from the links)
+        let mut walls: Vec<OfWall> = vec![];
         let of_sources = sources.iter().filter_map(|s| if let Place::Wall(of) = &s.at { Some(*of) } else { None });
-        let walls: Vec<OfWall> = what.iter().flat_map(|w| w.walls.iter().map(|h| h.0)).chain(of_sources).collect();
+        for of in what.iter().flat_map(|w| w.walls.iter().map(|h| h.0)).chain(of_sources) {
+            if !walls.contains(&of) {
+                walls.push(of);
+            }
+        }
         let links = if walls.is_empty() { vec![] } else { self.links_to(&walls) };
         let weighed = if what.iter().any(|w| w.lighter != 0.0) { g.n() } else { 0 };
         self.cargo = Cargo {

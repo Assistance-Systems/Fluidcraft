@@ -340,6 +340,25 @@ fn a_source_lets_out_what_it_says() {
     }
 }
 
+/// A wall that gives two things and holds a third gives as much of each as if it gave that alone.
+#[test]
+fn a_wall_gives_as_much_of_each_thing_as_of_one() {
+    let floor = OfWall::Side(2, 0);
+    let mut s = Solver::new(setup([14, 12, 10], [[Face::Wall; 2]; 3], 0.02, Collision::Trt, [0.0; 3], vec![]));
+    let thing = |walls: Vec<(OfWall, Behind)>| Carried { still: 0.02, walls, ..Default::default() };
+    let gives = |k: usize, much: f64| Source { gives: (0..3).map(|i| if i == k { much } else { 0.0 }).collect(), ..giving(Place::Wall(floor), 0.0) };
+    s.set_carried(vec![thing(vec![]), thing(vec![]), thing(vec![(floor, at(1.0))])], vec![gives(0, 1e-3), gives(1, -4e-4)], vec![]);
+    (0..100).for_each(|_| s.step());
+    let area = 12.0 * 10.0;
+    for (k, much) in [(0, 1e-3), (1, -4e-4)] {
+        let want = much * area * 100.0;
+        assert!((s.whole_amount(k) / want - 1.0).abs() < 1e-9, "thing {k}: {} for {want}", s.whole_amount(k));
+    }
+    // (what the floor holds goes from it into the fluid, and none of it is over 1)
+    let held = s.whole_amount(2);
+    assert!(held > 0.5 * area && held < area * 8.0, "{held}");
+}
+
 /// A block across the whole of a tunnel that draws the fluid in on one side and lets it out on the other: the same even stream before
 /// it and behind, with what each side of it has, and no force on the block.
 #[test]
