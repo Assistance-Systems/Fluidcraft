@@ -1,7 +1,9 @@
 //! The GPU device: an environment-driven wgpu instance, one adapter, one device and queue.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 /// Arithmetic of the kernels: all vectors, matrix values and scalars on the device are 32- or
 /// 64-bit floats. (Indices are always 32-bit.)
@@ -36,8 +38,11 @@ impl Precision {
 /// [`GpuStats::since`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuStats {
-    /// Calls of `Queue::submit`.
+    /// Times that work was sent to the device. A long block of iterations leaves in several packets, one after the
+    /// other without a wait, and counts as one ([`GpuStats::packets`]).
     pub submits: u64,
+    /// Calls of `Queue::submit`.
+    pub packets: u64,
     /// Blocking waits of the host for the device (a map and a poll: one per read-back, however many
     /// buffers it reads).
     pub readbacks: u64,
@@ -54,6 +59,7 @@ impl GpuStats {
     pub fn since(self, earlier: GpuStats) -> GpuStats {
         GpuStats {
             submits: self.submits - earlier.submits,
+            packets: self.packets - earlier.packets,
             readbacks: self.readbacks - earlier.readbacks,
             passes: self.passes - earlier.passes,
             dispatches: self.dispatches - earlier.dispatches,
@@ -64,12 +70,16 @@ impl GpuStats {
 
 impl std::fmt::Display for GpuStats {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} submits, {} read-backs, {} passes, {} dispatches, {} writes", self.submits, self.readbacks, self.passes, self.dispatches, self.writes)
+        write!(
+            f,
+            "{} submits in {} packets, {} read-backs, {} passes, {} dispatches, {} writes",
+            self.submits, self.packets, self.readbacks, self.passes, self.dispatches, self.writes
+        )
     }
 }
 
 thread_local! {
-    static STATS: Cell<GpuStats> = const { Cell::new(GpuStats { submits: 0, readbacks: 0, passes: 0, dispatches: 0, writes: 0 }) };
+    static STATS: Cell<GpuStats> = const { Cell::new(GpuStats { submits: 0, packets: 0, readbacks: 0, passes: 0, dispatches: 0, writes: 0 }) };
 }
 
 fn note(f: impl FnOnce(&mut GpuStats)) {
@@ -94,6 +104,14 @@ pub(crate) fn note_dispatches(n: usize) {
     note(|s| s.dispatches += n as u64);
 }
 
+/// How long one submission should keep the device busy at the most, in seconds ([`GpuContext::longest_packet`]).
+///
+/// The desktop and the other programs on the machine use the same device, and get to it for certain only between two
+/// submissions. Windows takes a device that has been at one of them for two seconds to be stuck, and starts it
+/// anew: the screen goes black and the run is lost. This much still leaves the desktop some forty looks at the
+/// device a second. A submission costs the host some 50 microseconds, which is nothing beside it.
+pub const LONGEST_PACKET: f64 = 0.025;
+
 /// One instance for the life of the process: an instance dropped while another thread opens an
 /// adapter has crashed some drivers, and a `static` is never dropped. The instance is made from the
 /// environment (`WGPU_BACKEND`, `WGPU_ADAPTER_NAME`, `WGPU_POWER_PREF`, ...), so a software Vulkan
@@ -116,6 +134,8 @@ pub struct GpuContext {
     /// The device was opened with `TIMESTAMP_QUERY` (only by [`GpuContext::new_profiling`]): a compute pass can
     /// be timed on the GPU's own clock (see the `prof` module).
     pub timestamps: bool,
+    /// The bits of [`GpuContext::longest_packet`].
+    longest_packet: AtomicU64,
 }
 
 impl GpuContext {
@@ -162,7 +182,27 @@ impl GpuContext {
                 (d, q, false)
             }
         };
-        Ok(GpuContext { device, queue, limits, adapter_name: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type), backend: info.backend, f64, timestamps })
+        Ok(GpuContext {
+            device,
+            queue,
+            limits,
+            adapter_name: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
+            backend: info.backend,
+            f64,
+            timestamps,
+            longest_packet: AtomicU64::new(LONGEST_PACKET.to_bits()),
+        })
+    }
+
+    /// How long a submission should take at the most, s: [`LONGEST_PACKET`] unless it was set. Long lists of commands go to
+    /// the device in several submissions by it ([`Packets`]).
+    pub fn longest_packet(&self) -> f64 {
+        f64::from_bits(self.longest_packet.load(Ordering::Relaxed))
+    }
+
+    /// Set [`GpuContext::longest_packet`]: infinite for no limit. The answers do not depend on it.
+    pub fn set_longest_packet(&self, seconds: f64) {
+        self.longest_packet.store(seconds.to_bits(), Ordering::Relaxed);
     }
 
     /// The process-wide context, opened on first use. Failure is remembered too, so a machine
@@ -239,13 +279,17 @@ impl GpuContext {
 
     /// `Queue::submit` of one command buffer, counted.
     pub fn submit(&self, enc: wgpu::CommandEncoder) {
-        note(|s| s.submits += 1);
-        self.queue.submit(Some(enc.finish()));
+        self.submit_many(vec![enc]);
     }
 
     /// `Queue::submit` of several command buffers in one call, counted as one submission.
     pub fn submit_many(&self, encs: Vec<wgpu::CommandEncoder>) {
         note(|s| s.submits += 1);
+        self.packet(encs);
+    }
+
+    fn packet(&self, encs: Vec<wgpu::CommandEncoder>) {
+        note(|s| s.packets += 1);
         self.queue.submit(encs.into_iter().map(|e| e.finish()));
     }
 
@@ -273,6 +317,46 @@ impl GpuContext {
         enc.copy_buffer_to_buffer(buf, offset, &stage, 0, round4(bytes));
         self.submit(enc);
         read_staging(self, &stage, bytes as usize)
+    }
+}
+
+/// Lists of commands on their way to the device, in their order: as many in one submission as the device gets through in
+/// [`GpuContext::longest_packet`]. A submission leaves as soon as it is full, so the device is at work on
+/// the first while the host writes the next.
+pub(crate) struct Packets<'a> {
+    ctx: &'a GpuContext,
+    /// The lists that have not left, and the seconds they should take.
+    waiting: Vec<wgpu::CommandEncoder>,
+    seconds: f64,
+    /// When the first one left.
+    left: Option<Instant>,
+}
+
+impl<'a> Packets<'a> {
+    pub fn new(ctx: &'a GpuContext) -> Self {
+        Packets { ctx, waiting: Vec::new(), seconds: 0.0, left: None }
+    }
+
+    /// Add a list that should take the device `seconds`.
+    pub fn add(&mut self, enc: wgpu::CommandEncoder, seconds: f64) {
+        if self.seconds + seconds > self.ctx.longest_packet() {
+            self.send();
+        }
+        self.waiting.push(enc);
+        self.seconds += seconds;
+    }
+
+    /// Send what is left. Returns when the first of all the lists left, `None` when there were none.
+    pub fn send(&mut self) -> Option<Instant> {
+        self.seconds = 0.0;
+        if !self.waiting.is_empty() {
+            if self.left.is_none() {
+                note(|s| s.submits += 1);
+                self.left = Some(Instant::now());
+            }
+            self.ctx.packet(std::mem::take(&mut self.waiting));
+        }
+        self.left
     }
 }
 

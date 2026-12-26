@@ -31,19 +31,29 @@
 //! * **Solves side by side.** Independent solves (the three momentum equations) run on workspaces
 //!   of their own ([`run_jobs`]): one submission with all of them, one read-back of all the scalars.
 //!
+//! # Other programs on the device
+//!
+//! A pressure equation on a mesh with thin layers can take hundreds of iterations, seconds of work on
+//! a large mesh, and the desktop is drawn by the same device. So a block of iterations leaves in several
+//! submissions when it is long, each of no more iterations than the device makes in
+//! [`GpuContext::longest_packet`](super::GpuContext::longest_packet) by the time the solve before took
+//! ([`Prog::pace`]). They are queued one after the other without a wait between them and the host
+//! reads once after the last, so the numbers are the same and the solve takes as long.
+//!
 //! The rule and the normalisation are those of [`crate::solve`]: the residual is
 //! `Σ|b − A x| / Σ(|A x − A x̄| + |b − A x̄|)` with `x̄` the mean of `x` on entry, a solve stops when
 //! it is below [`Controls::tolerance`] or [`Controls::rel_tol`] times the initial residual, or after
 //! [`Controls::max_iter`] iterations. The preconditioner is Jacobi (the inverse diagonal), which
 //! runs in parallel; the iteration counts are those of that preconditioner, not of the CPU's DIC.
 
-use super::context::Precision;
+use super::context::{Packets, Precision};
 use super::field::{DeviceMatrix, GpuArray};
 use super::kernels::{slot, N_SCALARS};
 use super::work::{Op, Params, Work};
 use crate::amg::AmgSettings;
 use crate::matrix::LduMatrix;
 use crate::solve::{Controls, SolveInfo};
+use std::cell::Cell;
 
 /// The scalar steps of the Krylov methods that [`k_final`](Work::fin) can run right after the
 /// reduction it finishes (one dispatch less each; the numbers are the ones the stand-alone scalar
@@ -96,16 +106,29 @@ pub struct Prog {
     /// number. The answer does not change (the stop is exact on the device), only how many
     /// guarded, do-nothing iterations are queued behind the last real one.
     adaptive: bool,
+    /// The seconds an iteration took in the last block, with its share of all that ran beside it; 0 before the first.
+    pace: Cell<f64>,
 }
 
 impl Prog {
+    /// How many iterations go to the device in one submission that may take `longest` seconds, and how many seconds to count
+    /// for each: a few that fill it, as long as the program has not been timed.
+    fn packet(&self, longest: f64) -> (usize, f64) {
+        match self.pace.get() {
+            _ if longest.is_infinite() => (usize::MAX, 0.0),
+            0.0 => (FIRST_BLOCK, longest / FIRST_BLOCK as f64),
+            pace => (((longest / pace) as usize).max(1), pace),
+        }
+    }
+
     /// Dispatches of one iteration.
     pub(super) fn dispatches_per_iteration(&self) -> usize {
         self.iter.len()
     }
 }
 
-/// Iterations in the first block of an adaptive program that has no prediction.
+/// Iterations in the first block of an adaptive program that has no prediction, and in one submission of any
+/// program that has not been timed.
 const FIRST_BLOCK: usize = 5;
 
 /// The iterations to queue after a read-back that found `res` after `it` iterations from `r0`:
@@ -288,7 +311,7 @@ impl Work {
         iter.extend(self.residual_update(&q, r));
         let init = vec![self.vec_op("k_fill", None, None, Some(&p), slot::ZERO, 0, 1, false)];
         let mean = self.mean_ops();
-        Prog { _vectors: vec![z, p, q], mean, setup, init, iter, rho_old: 0.0, adaptive: false }
+        Prog { _vectors: vec![z, p, q], mean, setup, init, iter, rho_old: 0.0, adaptive: false, pace: Cell::new(0.0) }
     }
 
     /// `r -= alpha q` and its norm into `sc[RAW]`, then the stopping rule of CG.
@@ -377,7 +400,7 @@ impl Work {
         vectors.extend(zo);
         let init = vec![self.vec_op("k_fill", None, None, Some(&p), slot::ZERO, 0, 1, false)];
         let mean = self.mean_ops();
-        Prog { _vectors: vectors, mean, setup, init, iter, rho_old: 0.0, adaptive: true }
+        Prog { _vectors: vectors, mean, setup, init, iter, rho_old: 0.0, adaptive: true, pace: Cell::new(0.0) }
     }
 
     fn build_bicgstab(&self) -> Prog {
@@ -430,7 +453,7 @@ impl Work {
             iter.extend(self.reduce_step("k_l1", Some(r), None, None, slot::RAW, true, BI_CHECK));
         }
         let mean = self.mean_ops();
-        Prog { _vectors: vec![rhat, p, v, y, s, zz, t], mean, setup, init, iter, rho_old: 1.0, adaptive: false }
+        Prog { _vectors: vec![rhat, p, v, y, s, zz, t], mean, setup, init, iter, rho_old: 1.0, adaptive: false, pace: Cell::new(0.0) }
     }
 
     /// Jacobi sweeps, `x += D⁻¹ (b − A x)`, for any matrix: the stationary iteration of the same rule as the Krylov
@@ -455,7 +478,7 @@ impl Work {
         iter.extend(self.spmv_ops(x, r, Some(b), true));
         iter.extend(self.reduce_step("k_l1", Some(r), None, None, slot::RAW, true, PCG_CHECK));
         let mean = self.mean_ops();
-        Prog { _vectors: vec![y, zz, t], mean, setup, init: Vec::new(), iter, rho_old: 0.0, adaptive: true }
+        Prog { _vectors: vec![y, zz, t], mean, setup, init: Vec::new(), iter, rho_old: 0.0, adaptive: true, pace: Cell::new(0.0) }
     }
 
     /// The dispatches of one iteration of the program of `method` as it was last built (0 before the
@@ -592,56 +615,59 @@ impl Work {
         self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
     }
 
-    /// The first submission of a solve: the scalars of the controls, the matrix if it is on the
+    /// The start of a solve: the scalars of the controls, the matrix if it is on the
     /// device, the initial residual and the first block of iterations, the answer and the scalars
     /// out. Writes the controls' scalars.
-    pub(super) fn encode_first(&self, j: &Job) -> wgpu::CommandEncoder {
+    fn encode_first(&self, j: &Job, to: &mut Packets) {
         self.write_template(j.prog, &j.c, j.mean);
         let mut enc = self.encoder("solve");
         enc.copy_buffer_to_buffer(&self.sc_init, 0, &self.sc, 0, (N_SCALARS * self.prec.bytes()) as u64);
         if let Some((a, x)) = j.load {
             self.encode_load(&mut enc, a, x);
         }
-        {
-            let mut pass = self.ctx.begin_pass(&mut enc);
-            if j.mean.is_none() {
-                self.encode(&mut pass, &j.prog.mean);
-            }
-            self.encode(&mut pass, &j.prog.setup);
-            self.encode(&mut pass, &j.prog.init);
-            for _ in 0..self.first_block(j.prog, &j.c) {
-                self.encode(&mut pass, &j.prog.iter);
-            }
-        }
-        if let Some(x) = j.store {
-            self.encode_store(&mut enc, x);
-        }
-        self.copy_scalars(&mut enc);
-        enc
+        let mean: &[Op] = if j.mean.is_none() { &j.prog.mean } else { &[] };
+        self.encode_block(j, enc, &[mean, &j.prog.setup, &j.prog.init], self.first_block(j.prog, &j.c), to);
     }
 
-    /// A later submission: another block of iterations, sized from the scalars `last` of the one
+    /// Another block of iterations, sized from the scalars `last` of the one
     /// before, or (`start`) the first block after a set-up that was run in a submission of its own
     /// (the AMG's): the start of the iterations (the cleared vectors) and the predicted block.
-    fn encode_more(&self, j: &Job, last: &[f64], start: bool) -> wgpu::CommandEncoder {
-        let mut enc = self.encoder("iterations");
-        {
-            let mut pass = self.ctx.begin_pass(&mut enc);
-            let block = if start {
-                self.encode(&mut pass, &j.prog.init);
-                self.first_block(j.prog, &j.c)
-            } else {
-                self.next_block_after(j.prog, &j.c, last)
-            };
-            for _ in 0..block {
-                self.encode(&mut pass, &j.prog.iter);
+    fn encode_more(&self, j: &Job, last: &[f64], start: bool, to: &mut Packets) {
+        if start {
+            self.encode_block(j, self.encoder("iterations"), &[&j.prog.init], self.first_block(j.prog, &j.c), to);
+        } else {
+            self.encode_block(j, self.encoder("iterations"), &[], self.next_block_after(j.prog, &j.c, last), to);
+        }
+    }
+
+    /// Behind what `enc` holds already the dispatches of `head`, `block` iterations, and the answer and the scalars out: in as
+    /// many lists of commands as they take submissions.
+    fn encode_block(&self, j: &Job, mut enc: wgpu::CommandEncoder, mut head: &[&[Op]], block: usize, to: &mut Packets) {
+        let longest = self.ctx.longest_packet();
+        let (packet, seconds) = j.prog.packet(longest);
+        let mut left = block;
+        loop {
+            let now = left.min(packet);
+            {
+                let mut pass = self.ctx.begin_pass(&mut enc);
+                for ops in std::mem::take(&mut head) {
+                    self.encode(&mut pass, ops);
+                }
+                for _ in 0..now {
+                    self.encode(&mut pass, &j.prog.iter);
+                }
             }
+            left -= now;
+            if left == 0 {
+                if let Some(x) = j.store {
+                    self.encode_store(&mut enc, x);
+                }
+                self.copy_scalars(&mut enc);
+                to.add(enc, now as f64 * seconds);
+                return;
+            }
+            to.add(std::mem::replace(&mut enc, self.encoder("iterations")), now as f64 * seconds);
         }
-        if let Some(x) = j.store {
-            self.encode_store(&mut enc, x);
-        }
-        self.copy_scalars(&mut enc);
-        enc
     }
 
     /// The part of a solve after the set-up: blocks of iterations (the first one after the
@@ -737,7 +763,7 @@ pub(super) fn run_jobs_from(lanes: &mut [&mut Work], jobs: &[Job], around: &Arou
     let mut extras: Vec<Vec<u8>> = Vec::new();
     let max_iter = jobs.iter().map(|j| j.c.max_iter).max().unwrap_or(0);
     for round in 0..max_iter + 4 {
-        let mut encs: Vec<wgpu::CommandEncoder> = Vec::new();
+        let mut packets = Packets::new(&ctx);
         for &k in &pending {
             if round == 0 && fresh {
                 if k == 0 {
@@ -745,32 +771,37 @@ pub(super) fn run_jobs_from(lanes: &mut [&mut Work], jobs: &[Job], around: &Arou
                         // before the solve's own commands: the matrix may be made by the caller's plan
                         let mut pre = lanes[0].encoder("before");
                         before(&mut pre);
-                        encs.push(pre);
+                        packets.add(pre, 0.0);
                     }
                 }
-                encs.push(lanes[k].encode_first(&jobs[k]));
+                lanes[k].encode_first(&jobs[k], &mut packets);
             } else {
-                encs.push(lanes[k].encode_more(&jobs[k], &last[k], round == 0));
+                lanes[k].encode_more(&jobs[k], &last[k], round == 0, &mut packets);
             }
         }
         if let Some(after) = around.after {
             let mut enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("after") });
             after(&mut enc);
-            encs.push(enc);
+            packets.add(enc, 0.0);
         }
-        if encs.is_empty() {
-            break;
-        }
-        ctx.submit_many(encs);
+        let Some(sent) = packets.send() else { break };
         let mut stages: Vec<(&wgpu::Buffer, usize)> = pending.iter().map(|&k| (lanes[k].stage_sc_buffer(), bytes)).collect();
         stages.extend(around.extras.iter().copied());
         if stages.is_empty() {
             break;
         }
         let mut raw = super::context::read_staging_many(&ctx, &stages)?;
+        let seconds = sent.elapsed().as_secs_f64();
         extras = raw.split_off(pending.len());
+        let mut made = 0.0;
         for (i, &k) in pending.iter().enumerate() {
+            let before = if round == 0 && fresh { 0.0 } else { last[k][slot::ITER as usize] };
             last[k] = lanes[k].decode_scalars(&raw[i]);
+            made += last[k][slot::ITER as usize] - before;
+        }
+        if made > 0.0 {
+            // (all of them share the time: an iteration of one lane beside those of the others)
+            pending.iter().for_each(|&k| jobs[k].prog.pace.set(seconds / made));
         }
         pending.retain(|&k| last[k][slot::ACTIVE as usize] != 0.0);
         if pending.is_empty() {

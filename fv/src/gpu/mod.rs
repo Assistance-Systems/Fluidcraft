@@ -1641,7 +1641,7 @@ mod work;
 pub use alpha::{GpuAlpha, GpuMixture};
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
-pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
+pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision, LONGEST_PACKET};
 pub use eulerian::{kernel_bindings, widest_kernel, EulerianTimes, GpuTwoFluid, GpuTwoFluidOptions, PressureReport, MAX_BOUND_ARRAYS, NC_MAX, POP_SRC_MAX};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};

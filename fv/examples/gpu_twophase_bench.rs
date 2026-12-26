@@ -418,7 +418,14 @@ fn main() {
                 iters = r.pressure_iterations;
                 if k > 0 {
                     let d = gpu::stats().since(before);
-                    host = gpu::GpuStats { submits: host.submits + d.submits, readbacks: host.readbacks + d.readbacks, passes: host.passes + d.passes, dispatches: host.dispatches + d.dispatches, writes: host.writes + d.writes };
+                    host = gpu::GpuStats {
+                        submits: host.submits + d.submits,
+                        packets: host.packets + d.packets,
+                        readbacks: host.readbacks + d.readbacks,
+                        passes: host.passes + d.passes,
+                        dispatches: host.dispatches + d.dispatches,
+                        writes: host.writes + d.writes,
+                    };
                 }
             }
             let mean = times[1..].iter().sum::<f64>() / o.steps.max(1) as f64;

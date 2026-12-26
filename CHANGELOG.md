@@ -336,6 +336,10 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A lattice run that ends at a limit of yours names it.** Where the limit was met between two samples it said "step limit" instead.
 - **An even flow through an empty channel no longer stops with "the flow diverged".** Where there is nothing left to correct, the pressure solver
   divided nought by nought. It took an even flow on even cells to get there: 2 of 102 channels, one in its fourth time step.
+- **A long run on the graphics card lets the desktop through.** What the card is to do went there in pieces that grew with the mesh: a whole solve
+  for the pressure, and 200 steps of the lattice solver, which is seconds of work on a grid of 50 million cells. The same card draws the desktop,
+  and Windows starts its driver anew after two seconds without an answer. A piece is about 25 ms of work on a fast card now, and the answers are
+  the same to the last digit.
 - **`fluidcraft-mcp` ends without a crash while a run is on the graphics card.** Under WSL it went down as its client left, since the graphics driver
   was gone before the run had given the card its memory back. It waits for the run's last step now, and so does Studio when its window is closed.
   The answers were right, but the run's folder did not say how the run had ended.
