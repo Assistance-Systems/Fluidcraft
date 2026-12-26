@@ -323,10 +323,10 @@ fn the_fan_at_its_design_flow() {
 
 /// The characteristic from where the blades stall to nearly free delivery.
 #[test]
-#[ignore = "an hour: 45 000 cells, five flows (full tier)"]
+#[ignore = "an hour and a half: 120 000 cells, five flows (full tier)"]
 fn the_fans_characteristic() {
     for flow in [1.1861, 1.3056, 1.4941, 1.6998, 1.9072] {
-        let p = run(flow, 0.5, 700, 0.01);
+        let p = run(flow, 0.7, 800, 0.01);
         within(flow, &p, 0.25, 0.10);
     }
 }

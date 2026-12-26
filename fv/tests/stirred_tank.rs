@@ -5,9 +5,9 @@
 //!
 //! Their tank is 294 mm across and as deep, with four baffles of a tenth of that; the turbine a third of it across, a third of
 //! it above the floor, with six flat blades (D/4 long, D/5 high) on a disk of 3D/4. They varied the thickness t of blades and
-//! disk from 0.008 to 0.034 D and found `N_P = P / (ρ N³ D⁵) = 6.405 − 55.673 t/D` in turbulent flow. (The fit, and 4.99 measured at
-//! Re = 29 000 for t/D = 0.0204, are quoted by J. Gimbun, C. D. Rielly, Z. K. Nagy and J. J. Derksen (2012), AIChE J. 58, 3224-3241,
-//! https://sites.ualberta.ca/~jos/pbl/jolius_cproof.pdf.)
+//! disk from 0.008 to 0.034 D and found `N_P = P / (ρ N³ D⁵) = 6.405 − 55.673 t/D` in turbulent flow. (The fit is quoted by J.
+//! Gimbun, C. D. Rielly, Z. K. Nagy and J. J. Derksen (2012), AIChE J. 58, 3224-3241,
+//! https://sites.ualberta.ca/~jos/pbl/jolius_cproof.pdf, with 4.99 at Re = 29 000 for t/D = 0.0204, between the measurements.)
 //!
 //! Half the tank is run, three blades and two baffles between a rotational periodic pair, on a grid of hexahedra about the axis whose
 //! lines follow the flat sides of blades and baffles. The turbine stands in a rotating zone (frozen rotor), every baffle 15° from
@@ -315,9 +315,9 @@ fn a_coarse_stirred_tank_takes_about_the_measured_power() {
 }
 
 #[test]
-#[ignore = "minutes: 92 000 cells, two thicknesses (standard tier)"]
+#[ignore = "half an hour: 92 000 cells, three thicknesses (standard tier)"]
 fn a_stirred_tank_takes_the_measured_power() {
-    for (t_over_d, limit) in [(0.0337, 0.2), (0.0204, 0.2)] {
+    for (t_over_d, limit) in [(0.0337, 0.2), (0.0204, 0.2), (0.0082, 0.2)] {
         let tank = run(t_over_d, 0.6, 1500);
         let want = measured(t_over_d);
         assert!((tank.power / want - 1.0).abs() < limit, "t/D {t_over_d}: the power number {:.2} is far from the measured {want:.2}", tank.power);

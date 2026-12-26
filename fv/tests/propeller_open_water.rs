@@ -121,7 +121,7 @@ pub fn run(j: f64, fine: f64, most: usize) -> [f64; 2] {
     k
 }
 
-/// A grid small enough to run with the other tests: the thrust is right, the torque 8 % too high.
+/// A grid small enough to run with the other tests: the thrust is 4 % low, the torque 5 % high.
 #[test]
 fn a_coarse_propeller_gives_about_the_measured_thrust_and_torque() {
     let [thrust, torque] = run(0.833, 0.4, 200);

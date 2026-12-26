@@ -26,7 +26,7 @@ filter = "the_fan_at_its_design_flow"
 ignored = true
 
 [[harness.run]]
-grid = "sector-45264-five-flows"
+grid = "sector-119884-five-flows"
 tier = "full"
 package = "fluidcraft-fv"
 test = "ducted_fan"
