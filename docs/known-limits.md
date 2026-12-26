@@ -57,7 +57,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
   narrow groove, two boxes and a truck) had 1 to 12 faces more than 90° off orthogonal, and the others
   none. The mesh's warnings count such cells. In a gap of a cell or less the first layer is thinner
   than asked for on up to 13 % of the wall, and where walls stand close or meet inward the cells above
-  the last layer can be more than five times as high as it. It does not mesh the inside of parts, and
+  the last layer can be more than five times as high as it. The tip of a cone is cut off where it is
+  about half a surface cell wide, and a needle with a tip of less than about 12° often goes to the
+  polyhedral mesher. It does not mesh the inside of parts, and
   like the polyhedral mesher it stops near 3.5 million cells.
 * The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
   default) make their prism layers the way STAR-CCM+ does: the part's surface is inflated by the

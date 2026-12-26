@@ -200,7 +200,7 @@ fn parts_that_stand_on_and_run_into_each_other_are_meshed_as_one() {
 #[test]
 fn hard_corners_get_their_layers_too() {
     let ring = |n: usize, at: &dyn Fn(usize) -> f64| (0..n).map(|i| { let a = std::f64::consts::TAU * i as f64 / n as f64; [at(i) * a.cos(), at(i) * a.sin()] }).collect::<Vec<_>>();
-    // a point on a round foot 4.3 cells in radius: the volume between so few straight sides is some per cent less
+    // a point on a round foot 4.3 cells in radius: the volume between so few straight sides is a little less
     let cone: Tris = { let c = ring(48, &|_| 0.18); (0..48).flat_map(|i| { let (a, b) = (c[i], c[(i + 1) % 48]); [[[a[0], a[1], 0.0], [b[0], b[1], 0.0], [0.0, 0.0, 1.0]], [[b[0], b[1], 0.0], [a[0], a[1], 0.0], [0.0; 3]]] }).collect() };
     // a block with a groove along it, of three blocks that run into each other
     let groove = |w: f64| [block([0.0; 3], [1.0, 0.4, 0.2]), block([0.0, 0.0, 0.1], [0.5 - 0.5 * w, 0.4, 0.5]), block([0.5 + 0.5 * w, 0.0, 0.1], [1.0, 0.4, 0.5])].to_vec();
@@ -217,7 +217,7 @@ fn hard_corners_get_their_layers_too() {
     let house = block([0.0; 3], [0.7, 1.0, 0.35]);
     let roof = moved(prism(&[[0.0, 0.0], [0.7, 0.0], [0.35, 0.2]], 1.0), |p| [p[0], p[1], p[2] + 0.35]);
     for (name, parts, solid, marks) in [
-        ("a cone of 20 degrees", vec![cone.clone()], volume(&cone), Marks { first: 0.97, volume: 0.06, ..OPEN }),
+        ("a cone of 20 degrees", vec![cone.clone()], volume(&cone), Marks { first: 0.96, volume: 0.02, ..OPEN }),
         ("a groove two cells wide", groove(2.0 * H), grooved(2.0 * H), OPEN),
         ("a groove half a cell wide", groove(0.5 * H), grooved(0.5 * H), Marks { first: 0.85, change: 0.0015, ..OPEN }),
         ("a groove of 23 degrees", vec![sharp_groove], 0.5 * (0.6 - 0.05), Marks { first: 0.95, change: 0.0002, slanted: 40, ..OPEN }),

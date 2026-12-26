@@ -1891,7 +1891,8 @@ mesh with the same sizes, and a run costs more per cell. Good to know:
 * At the bottom of a groove of less than about 40° there is no room for layers. They come down to nothing
   there, as evenly as the walls close in.
 * A nose or an edge line that turns by more than 60° within one cell gets smaller cells too, down to a
-  quarter.
+  quarter. Those round the tip of a cone come down to an eighth, and the cone ends where it is about half
+  a cell wide.
 * A face narrower than an eighth of a cell between two sharp edges, such as a small chamfer or the blunt
   trailing edge of a wing, becomes one edge, and two corners closer than 3 % of a cell become one corner.
   To keep them, ask for smaller cells there.

@@ -73,6 +73,8 @@ pub struct Reference {
     pub curve_side: Vec<u8>,
     tri_bvh: Bvh,
     seg_bvh: Bvh,
+    /// Where long triangles run together, the size that goes round the part there.
+    finer: Option<Finer>,
 }
 
 fn unsupported(why: impl Into<String>) -> MeshError {
@@ -248,12 +250,36 @@ impl Reference {
             .collect();
         let tri_bvh = Bvh::new(tris.iter().map(|t: &[u32; 3]| Aabb::of_points(t.map(|p| x[p as usize]).iter())).collect());
         let seg_bvh = Bvh::new(segs.iter().map(|s| Aabb::of_points(s.0.map(|p| x[p as usize]).iter())).collect());
-        let mut r = Reference { x, tris, normal: normals, patch, size, region, segs, corner, curve_side, tri_bvh, seg_bvh };
+        let mut r = Reference { x, tris, normal: normals, patch, size, region, segs, corner, curve_side, tri_bvh, seg_bvh, finer: None };
         if r.crosses_itself() {
             return Err(unsupported("parts of the surface run through each other"));
         }
         r.bends(&edges);
         Ok(r)
+    }
+
+    /// How far it is from `c` on triangle `i` to where the surface faces another way, if less than `h`.
+    fn turn(&self, edges: &HashMap<(u32, u32), Vec<(u32, bool)>>, i: usize, c: V3, h: f64) -> Option<f64> {
+        // outwards from the triangle, the nearest first
+        let mut next = BinaryHeap::from([(std::cmp::Reverse(0u64), i as u32)]);
+        let mut seen = HashSet::from([i as u32]);
+        while let Some((std::cmp::Reverse(d), t)) = next.pop() {
+            if dot(self.normal[t as usize], self.normal[i]) < TURN.to_radians().cos() && norm(self.normal[t as usize]) > 0.0 {
+                return Some(d as f64 * 1e-6 * h);
+            }
+            let v = self.tris[t as usize];
+            for e in [key(v[0], v[1]), key(v[1], v[2]), key(v[2], v[0])] {
+                for &(u, _) in &edges[&e] {
+                    if self.region[u as usize] == self.region[i] && seen.insert(u) {
+                        let d = norm(sub(closest_on_triangle(c, &self.tri(u as usize)), c));
+                        if d < h {
+                            next.push((std::cmp::Reverse((d / h * 1e6) as u64), u));
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Smaller cells where the surface or a line turns within less than one: a triangle across the
@@ -277,33 +303,42 @@ impl Reference {
             .into_par_iter()
             .map(|group| {
                 let i = group[0] as usize;
-                let (c, h) = (centre(i), self.size[i]);
-                // outwards from the triangle, the nearest first
-                let mut next = BinaryHeap::from([(std::cmp::Reverse(0u64), i as u32)]);
-                let mut seen = HashSet::from([i as u32]);
-                while let Some((std::cmp::Reverse(d), t)) = next.pop() {
-                    let d = d as f64 * 1e-6 * h;
-                    if dot(self.normal[t as usize], self.normal[i]) < cos && norm(self.normal[t as usize]) > 0.0 {
-                        return (group, least(d, h));
-                    }
-                    let v = self.tris[t as usize];
-                    for e in [key(v[0], v[1]), key(v[1], v[2]), key(v[2], v[0])] {
-                        for &(u, _) in &edges[&e] {
-                            if self.region[u as usize] == self.region[i] && seen.insert(u) {
-                                let d = norm(sub(closest_on_triangle(c, &self.tri(u as usize)), c));
-                                if d < h {
-                                    next.push((std::cmp::Reverse((d / h * 1e6) as u64), u));
-                                }
-                            }
-                        }
-                    }
-                }
-                (group, h)
+                let h = self.size[i];
+                let s = self.turn(edges, i, centre(i), h).map_or(h, |d| least(d, h));
+                (group, s)
             })
             .collect();
         for (group, h) in sizes {
             group.into_iter().for_each(|i| self.size[i as usize] = self.size[i as usize].min(h));
         }
+        // the long triangles of a cone run from where it is wide to where it is narrower than a cell. From
+        // the ends of their sides, as far as it is
+        let mut near: Vec<(V3, f64)> = vec![];
+        let mut seen = HashSet::new();
+        for i in 0..self.tris.len() {
+            let (v, h) = (self.tris[i], self.size[i]);
+            let step = BENT * h;
+            for (a, b) in [(v[0], v[1]), (v[1], v[2]), (v[2], v[0])] {
+                let l = norm(sub(self.x[b as usize], self.x[a as usize]));
+                let round = |&(u, _): &(u32, bool)| u as usize != i && self.region[u as usize] == self.region[i] && dot(self.normal[u as usize], self.normal[i]) < 1.0 - 1e-6;
+                if l < h || !edges[&key(a, b)].iter().any(round) {
+                    continue;
+                }
+                for (a, b) in [(a, b), (b, a)] {
+                    let (a, b) = (self.x[a as usize], self.x[b as usize]);
+                    for k in 0..=(l / step) as usize {
+                        let c = add(a, scale(sub(b, a), k as f64 * step / l));
+                        // of those that lie together and face alike, one speaks for all
+                        if !seen.insert((self.region[i], c.map(|v| (v / step).floor() as i64), self.normal[i].map(|v| (4.0 * v).round() as i64))) {
+                            continue;
+                        }
+                        let Some(d) = self.turn(edges, i, c, h) else { break };
+                        near.push((c, d.max(Finer::LEAST * h)));
+                    }
+                }
+            }
+        }
+        self.finer = Finer::new(near);
         let mut at: HashMap<u32, Vec<u32>> = HashMap::new();
         for (i, s) in self.segs.iter().enumerate() {
             s.0.iter().for_each(|&p| at.entry(p).or_default().push(i as u32));
@@ -799,26 +834,31 @@ const GRADING: f64 = 0.2;
 /// Rounds of splitting, collapsing, flipping and sliding.
 const ROUNDS: usize = 12;
 
-/// Where two walls face each other nearer than their cells are wide, the size that fits.
-///
-/// The layers of both walls and a row of cells between them share that room. With wall cells wider
-/// than it, those of one wall would reach through the layers of the other.
-struct Narrow {
+/// Places with smaller cells than those asked for.
+struct Finer {
     at: Vec<(V3, f64)>,
     bvh: Bvh,
 }
 
-impl Narrow {
+impl Finer {
     /// The size of the cells for the room between two walls.
     const SHARE: f64 = 0.7;
-    /// The smallest size, for that asked for.
+    /// The smallest size there, for that asked for.
     const LEAST: f64 = 0.125;
 
-    fn new(m: &SurfaceMesh) -> Option<Narrow> {
+    fn new(at: Vec<(V3, f64)>) -> Option<Finer> {
+        (!at.is_empty()).then(|| Finer { bvh: Bvh::new(at.iter().map(|a| Aabb { lo: a.0, hi: a.0 }).collect()), at })
+    }
+
+    /// Where two walls face each other nearer than their cells are wide, the size that fits.
+    ///
+    /// The layers of both walls and a row of cells between them share that room. With wall cells wider
+    /// than it, those of one wall would reach through the layers of the other.
+    fn narrow(m: &SurfaceMesh) -> Option<Finer> {
         use rayon::prelude::*;
         let live: Vec<u32> = m.live().collect();
         let bvh = Bvh::new(live.iter().map(|&t| Aabb::of_points(m.tri(t).iter())).collect());
-        let at: Vec<(V3, f64)> = (0..m.x.len() as u32)
+        let at = (0..m.x.len() as u32)
             .into_par_iter()
             .filter(|&p| matches!(m.hold[p as usize], Hold::Region(_)) && !m.of[p as usize].is_empty())
             .filter_map(|p| {
@@ -835,10 +875,10 @@ impl Narrow {
                 (room * Self::SHARE < h).then(|| (x, (Self::SHARE * room).max(Self::LEAST * h)))
             })
             .collect();
-        (!at.is_empty()).then(|| Narrow { bvh: Bvh::new(at.iter().map(|a| Aabb { lo: a.0, hi: a.0 }).collect()), at })
+        Finer::new(at)
     }
 
-    /// `h`, or less near a narrow place.
+    /// `h`, or less near one of them.
     fn limit(&self, p: V3, h: f64) -> f64 {
         let r = h / GRADING;
         let mut out = h;
@@ -880,17 +920,19 @@ pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<Surface
             }
         }
     }
-    // where there is none that faces the same way, as at the very tip of a cone, the point stays
-    let place = |narrow: &Option<Narrow>, hold: Hold, p: V3, way: V3, h: f64| {
+    if let Some(f) = &r.finer {
+        (0..n).for_each(|p| m.h[p] = f.limit(m.x[p], m.h[p]));
+    }
+    // the place on the part for a point at `p`; there is none across the tip of a cone, say
+    let place = |narrow: &Option<Finer>, hold: Hold, p: V3, way: V3, h: f64| {
         let (p, h) = match hold {
             Hold::Region(g) => r.on_region(g, p, way, 0.2 * h),
             Hold::Curve(c) => r.on_curve(c, p, 0.2 * h),
             Hold::Corner => None,
-        }
-        .unwrap_or((p, h));
-        (p, narrow.as_ref().map_or(h, |n| n.limit(p, h)))
+        }?;
+        Some((p, [&r.finer, narrow].into_iter().flatten().fold(h, |h, n| n.limit(p, h))))
     };
-    let mut narrow: Option<Narrow> = None;
+    let mut narrow: Option<Finer> = None;
     loop {
         for round in 0..ROUNDS {
             progress.check()?;
@@ -914,8 +956,19 @@ pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<Surface
             // split what is too long, the longest first
             let rank = |v: f64| (v * 1e6) as u64;
             let mut long: BinaryHeap<(u64, u32, u32)> = edges.iter().filter(|e| m.ratio(e.0, e.1) > 4.0 / 3.0).map(|&(a, b)| (rank(m.ratio(a, b)), a, b)).collect();
+            // those that stay whole, for want of a place at their middle
+            let mut whole: HashSet<(u32, u32)> = HashSet::new();
             while let Some((_, a, b)) = long.pop() {
-                if m.on_edge(a, b).is_empty() || m.ratio(a, b) <= 4.0 / 3.0 {
+                let on = m.on_edge(a, b);
+                if on.is_empty() || m.ratio(a, b) <= 4.0 / 3.0 {
+                    continue;
+                }
+                let l = norm(sub(m.x[a as usize], m.x[b as usize]));
+                // the other two sides of a triangle whose longest stays whole would be split in turn without
+                // end: from the middle of one to the far end of the other is as far as before
+                let beside = |t: u32| { let c = m.third(t, a, b); [key(a, c), key(b, c)] };
+                if on.iter().flat_map(|&t| beside(t)).any(|e| whole.contains(&e) && norm(sub(m.x[e.0 as usize], m.x[e.1 as usize])) >= l) {
+                    whole.insert((a, b));
                     continue;
                 }
                 if m.x.len() > most {
@@ -924,14 +977,14 @@ pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<Surface
                 let mid = scale(add(m.x[a as usize], m.x[b as usize]), 0.5);
                 let hold = match m.lines.get(&(a, b)) {
                     Some(&c) => Hold::Curve(c),
-                    None => Hold::Region(m.region[m.on_edge(a, b)[0] as usize]),
+                    None => Hold::Region(m.region[on[0] as usize]),
                 };
-                let (at, h) = place(&narrow, hold, mid, m.facing(&m.on_edge(a, b)), m.h[a as usize].min(m.h[b as usize]));
-                let l = norm(sub(m.x[a as usize], m.x[b as usize]));
+                let to = place(&narrow, hold, mid, m.facing(&on), m.h[a as usize].min(m.h[b as usize]));
                 // an edge across the tip of a cone: the place next to its middle can be one of its ends
-                if norm(sub(at, mid)) > 0.45 * l {
+                let Some((at, h)) = to.filter(|to| norm(sub(to.0, mid)) <= 0.45 * l) else {
+                    whole.insert((a, b));
                     continue;
-                }
+                };
                 let h = h.min(m.h[a as usize].min(m.h[b as usize]) + GRADING * 0.5 * l);
                 // the points round it follow at once: with smaller triangles only on one side, a point on
                 // a flat triangle's long side would be split from its ends without end
@@ -994,9 +1047,10 @@ pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<Surface
                     }
                     let mid = scale(s, 1.0 / w);
                     let way = m.facing(&m.of[p as usize]);
-                    let (to, h) = place(&narrow, m.hold[p as usize], mid, way, m.h[p as usize]);
+                    let Some((to, h)) = place(&narrow, m.hold[p as usize], mid, way, m.h[p as usize]) else { continue };
                     for part in [1.0, 0.5, 0.2] {
-                        let to = if part == 1.0 { to } else { place(&narrow, m.hold[p as usize], add(here, scale(sub(to, here), part)), way, h).0 };
+                        let to = if part == 1.0 { Some(to) } else { place(&narrow, m.hold[p as usize], add(here, scale(sub(to, here), part)), way, h).map(|q| q.0) };
+                        let Some(to) = to else { continue };
                         if m.may_move(p, to, None) {
                             m.x[p as usize] = to;
                             for t in m.of[p as usize].clone() {
@@ -1035,7 +1089,7 @@ pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<Surface
         if narrow.is_some() {
             break;
         }
-        match Narrow::new(&m) {
+        match Finer::narrow(&m) {
             Some(n) => narrow = Some(n),
             None => break,
         }
@@ -1175,5 +1229,31 @@ pub(crate) mod tests {
         // and the nose is still round: no point of it is a tenth of the radius off
         let furthest = m.live().flat_map(|t| m.tri(t)).fold(0.0, |s: f64, p| s.min(p[0]));
         assert!(furthest < -0.018, "{furthest}");
+    }
+
+    /// A cone goes from many cells round to less than one. Whether an edge that lies across it near its
+    /// tip could be split was a matter of the last digit, and where it could not, the triangles beside it
+    /// were split without end (found on macOS, whose sines differ there).
+    #[test]
+    fn a_cone_keeps_its_tip_whatever_the_rounding() {
+        for (sides, radius, height, h) in [(48, 0.18, 1.0, 1.0 / 24.0), (24, 0.3, 0.5, 0.05), (12, 0.2, 0.8, 0.0625)] {
+            let rim: Vec<[f64; 2]> = (0..sides).map(|i| { let (s, c) = (std::f64::consts::TAU * f64::from(i) / f64::from(sides)).sin_cos(); [radius * c, radius * s] }).collect();
+            let cone: Vec<[V3; 3]> = (0..rim.len()).flat_map(|i| { let (a, b) = (rim[i], rim[(i + 1) % rim.len()]); [[[a[0], a[1], 0.0], [b[0], b[1], 0.0], [0.0, 0.0, height]], [[b[0], b[1], 0.0], [a[0], a[1], 0.0], [0.0; 3]]] }).collect();
+            let volume = |t: &mut dyn Iterator<Item = [V3; 3]>| t.map(|t| dot(t[0], cross(t[1], t[2])) / 6.0).sum::<f64>();
+            for k in 0..40 {
+                let (s, c) = (0.35 + f64::from(k) * 1e-15).sin_cos();
+                let t: Vec<[V3; 3]> = cone.iter().map(|t| t.map(|p| [c * p[0] + s * p[2], p[1], c * p[2] - s * p[0]])).collect();
+                let whole = volume(&mut t.iter().copied());
+                let r = Reference::new(&soup(t, h), [-3.0; 3], [3.0; 3]).unwrap();
+                let m = remesh(&r, 20_000, &Progress::NONE).unwrap();
+                check(&m, &r).unwrap();
+                let share = volume(&mut m.live().map(|t| m.tri(t))) / whole;
+                let tip = [s * height, 0.0, c * height];
+                let off = m.live().flat_map(|t| m.tri(t)).map(|p| norm(sub(p, tip))).fold(f64::INFINITY, f64::min);
+                // how wide the cone is where the mesh of it ends
+                let width = 2.0 * off * radius / height;
+                assert!(share > 0.96 && width < 0.7 * h, "{sides} sides, turn {k}: {share} of the volume, {width} m wide at the tip");
+            }
+        }
     }
 }
