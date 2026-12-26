@@ -2897,11 +2897,14 @@ impl Case {
 
     /// The report that tells most of the flow itself: the drag coefficient (a force coefficient along
     /// +X), else the first force coefficient; with the fluid inside the parts the first pressure
-    /// drop.
+    /// drop, or the first moment in a tank that nothing flows through.
     pub fn flow_report(&self) -> Option<&Report> {
-        let drop = |r: &&Report| matches!(r.kind, ReportKind::PressureDrop { .. });
-        if let Some(r) = self.reports.iter().find(drop).filter(|_| self.fluid_inside()) {
-            return Some(r);
+        if self.fluid_inside() {
+            let drop = self.reports.iter().find(|r| matches!(r.kind, ReportKind::PressureDrop { .. }) && self.has_its_sides(r));
+            let moment = |r: &&Report| matches!(r.kind, ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. });
+            if let Some(r) = drop.or_else(|| self.reports.iter().find(moment)) {
+                return Some(r);
+            }
         }
         let along = |r: &&Report| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9);
         self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
@@ -3915,6 +3918,18 @@ impl Case {
         let from = if from.is_empty() { of(&|k| matches!(k, B::Inlet { .. } | B::WaveInlet)) } else { from.to_vec() };
         let to = if to.is_empty() { of(&|k| matches!(k, B::Outlet { .. } | B::CalmSea { .. })) } else { to.to_vec() };
         (from, to)
+    }
+
+    /// Whether report `r` can have a value as far as its boundaries go: a pressure drop needs some on
+    /// both sides, which a closed tank has not.
+    pub fn has_its_sides(&self, r: &Report) -> bool {
+        match &r.kind {
+            ReportKind::PressureDrop { from, to, .. } => {
+                let (from, to) = self.pressure_drop_sides(from, to);
+                !from.is_empty() && !to.is_empty()
+            }
+            _ => true,
+        }
     }
 
     /// How a report names boundary `boundary` of region `region`: by its name, or as

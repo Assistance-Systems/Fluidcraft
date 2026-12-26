@@ -184,7 +184,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         .filter_map(|s| s.kind.report().map(str::to_string))
         .collect();
     // the drag coefficient (or the first coefficient, else the first force) to watch
-    let pick = c.headline_report().or_else(|| c.reports.get(0));
+    let pick = c.headline_report().or_else(|| c.reports.iter().find(|r| c.has_its_sides(r)));
     let suggest = pick.map(|r| {
         // the advice is for steady runs, which count iterations: the shared default
         let kind = converged_default(&r.name, RunKind::Steady, None);

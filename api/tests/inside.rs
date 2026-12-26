@@ -233,6 +233,12 @@ fn a_part_that_is_the_fluid_opens_where_a_boundary_says_so() {
     let out = run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "inside"}}));
     // its six sides are walls until you say otherwise
     assert_eq!(out["inside"]["openings"], json!([]));
+    // nothing flows through it so far, so no run is made for its pressure drop: a torque leads once there is one
+    let advice = |s: &mut Session| run(s, "advice.list", json!({}))["advice"].to_string();
+    assert_eq!(s.case.headline_report(), None);
+    assert!(!advice(&mut s).contains("\"report\":\"Pressure drop\""));
+    run(&mut s, "report.add", json!({"report": {"name": "Torque", "type": "moment", "axis": [0, 0, 1], "about": [0, 0, 0]}}));
+    assert_eq!(s.case.headline_report().map(|r| r.name.as_str()), Some("Torque"));
     let sides = s.case.tunnel.parts[0].surface_names(Path::new(".")).unwrap();
     assert_eq!(sides.len(), 6);
     let end = |x: f64| {
