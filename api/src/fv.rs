@@ -347,17 +347,10 @@ pub fn run_live(
     if !case.setup.fsi.is_empty() && (free_surface || eulerian || matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. })) {
         return fail(&mut rec, "FSI runs with the pressure-based single-phase solver for now: remove the FSI coupling, or switch to it".into());
     }
-    // a run in time without a free surface picks its time step from the cell smallest along
-    // the flow (the initial flow's direction, else X)
+    // a run in time without a free surface picks its time step from the cell smallest along the flow
     let transient = phys.is_some_and(|p| p.time == Time::Transient);
-    let along = (transient && !free_surface && !matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. })).then(|| {
-        let v = match phys.map(|p| &p.initial) {
-            Some(Initial::Uniform { velocity }) => *velocity,
-            _ => [1.0, 0.0, 0.0],
-        };
-        let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-        smallest_cell_along(&mesh, if n > 0.0 { v.map(|c| c / n) } else { [1.0, 0.0, 0.0] })
-    });
+    let along = (transient && !free_surface && !matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }))
+        .then(|| smallest_cell_along(&mesh, &wall_faces(&mesh, case.setup.regions.get(0)), flow_direction(&case.setup, phys)));
     // Lagrangian particles ride on the pressure-based solver's flow (crate::particles)
     let density_based = matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. });
     let mut particles = if free_surface || density_based {
@@ -498,10 +491,35 @@ pub fn run_live(
     run_solver(solver, cells, notes, body, &case, job.part_box, along, stopping, reports, live, rec, sink, rx, restart, particles, film, sea_reference.is_some())
 }
 
+/// The way the flow goes, which the time step of a run in time looks along: the start velocity's, else the main inlet's, else X.
+fn flow_direction(setup: &Setup, phys: Option<&Continuum>) -> [f64; 3] {
+    let start = phys.and_then(|p| match p.initial {
+        Initial::Uniform { velocity } => fluidcraft_case::setup::unit(velocity),
+        _ => None,
+    });
+    let inlet = || setup.regions.get(0).and_then(fluidcraft::model::main_inlet).and_then(|b| b.inflow_direction());
+    start.or_else(inlet).unwrap_or([1.0, 0.0, 0.0])
+}
+
+/// The faces of `mesh` on no-slip walls, as the region's boundaries have them (a mesh from a file only guesses from a surface's name).
+fn wall_faces(mesh: &fluidcraft_mesh::PolyMesh, region: Option<&Region>) -> Vec<usize> {
+    use fluidcraft_mesh::{Patch, PatchKind};
+    let wall = |p: &&Patch| match region.and_then(|r| r.boundary_for(&p.name)) {
+        _ if p.kind == PatchKind::Empty => false,
+        Some(b) => matches!(b.kind, BoundaryKind::Wall { slip: false }),
+        None => p.kind == PatchKind::Wall,
+    };
+    mesh.patches().iter().filter(wall).flat_map(|p| p.faces()).collect()
+}
+
 /// The cell of `mesh` smallest along the unit direction `d`, m: the one a flow along `d`
 /// crosses fastest, twice its volume over the area it shows that flow (a box's length along
-/// `d`). A flow of speed U along `d` has the Courant number U Δt / h in it.
-pub fn smallest_cell_along(mesh: &fluidcraft_mesh::PolyMesh, d: [f64; 3]) -> f64 {
+/// `d`). A flow of speed U along `d` has the Courant number U Δt / h in it. The thin cells along
+/// the wall faces `walls` do not count ([`fluidcraft_fv::scale_resolving::away_from_walls`]): the
+/// flow goes along them. A wing's leading edge has cells of 3.5 µm across it, where the air stands
+/// still; they asked for steps of 0.35 µs in a wind of 10 m/s. Nor do single slivers
+/// ([`fluidcraft_fv::scale_resolving::as_the_cells_around`]).
+pub fn smallest_cell_along(mesh: &fluidcraft_mesh::PolyMesh, walls: &[usize], d: [f64; 3]) -> f64 {
     let (own, nb, sf, vol) = (mesh.owner(), mesh.neighbour(), mesh.face_areas(), mesh.cell_volumes());
     let mut shown = vec![0.0; mesh.n_cells()];
     for f in 0..mesh.n_faces() {
@@ -511,7 +529,9 @@ pub fn smallest_cell_along(mesh: &fluidcraft_mesh::PolyMesh, d: [f64; 3]) -> f64
             shown[nb[f]] += a;
         }
     }
-    vol.iter().zip(&shown).filter(|(_, a)| **a > 0.0).map(|(v, a)| 2.0 * v / a).fold(f64::INFINITY, f64::min)
+    let along: Vec<f64> = vol.iter().zip(&shown).map(|(v, a)| if *a > 0.0 { 2.0 * v / a } else { f64::INFINITY }).collect();
+    let (along, away) = (fluidcraft_fv::scale_resolving::as_the_cells_around(mesh, &along, f64::min), fluidcraft_fv::scale_resolving::away_from_walls(mesh, walls));
+    along.iter().zip(&away).filter(|(_, away)| **away).map(|(h, _)| *h).fold(f64::INFINITY, f64::min)
 }
 
 /// The speed a run in time picks its time step for, m/s: the fastest inflow or the starting
@@ -531,7 +551,7 @@ pub fn reference_speed(setup: &Setup, phys: &Continuum) -> f64 {
 /// The time step a finite-volume run in time without a free surface takes when you set none,
 /// with its rule and inputs: an LES or DES the one the solver picked by its own rule
 /// (`scale_resolving`, s: Courant number ½ or 1 on its smallest resolved cell), any other run
-/// Courant number 1 on its cell smallest along the flow (`along`, m), both at the
+/// Courant number 1 on its cell smallest along the flow away from walls (`along`, m), both at the
 /// [`reference_speed`]; with a sliding mesh the one that turns its fastest rotor 1° (an LES or
 /// DES the smaller of that and its own, which the solver gives as `scale_resolving` then); with
 /// far-field noise no longer than resolves the noise's highest frequency. `None` when nothing
@@ -602,7 +622,7 @@ fn flow_time_step(setup: &Setup, phys: &Continuum, scale_resolving: Option<f64>,
     Some(Resolved::auto(
         co * h / u,
         "dt.courant",
-        "Courant number 1 on the cell smallest along the flow at the reference speed: Δt = Co · h / U",
+        "Courant number 1 on the cell smallest along the flow at the reference speed: Δt = Co · h / U. The thin cells along walls do not count, since the flow goes along them",
         vec![Input::new("Courant number", co), Input::new("smallest cell along the flow", length(h)), speed],
     ))
 }
@@ -1253,9 +1273,10 @@ fn run_solver(
                 sink(RunEvent::Note(n));
             }
             // the Courant numbers of the step (the largest from the solver's step when it gives no
-            // mean); adaptive time steps follow them
+            // mean); adaptive time steps follow those of the cells that limit a step
             let courant = if transient { solver.courant(step_dt).or(info.cfl_flow.map(|m| (m, f64::NAN))) } else { None };
-            if let (true, Some((max, mean))) = (adaptive, courant) {
+            let limiting = if transient { solver.limiting_courant(step_dt) } else { None };
+            if let (true, Some((max, mean))) = (adaptive, limiting.map(|l| (l.largest, l.mean)).or(courant)) {
                 dt = stepping.next(step_dt, max, if mean.is_nan() { 0.0 } else { mean });
             }
             // the particles move with the flow (transient) or are tracked again (two-way coupling)
@@ -1297,6 +1318,7 @@ fn run_solver(
                 time_step: transient.then_some(step_dt),
                 courant_max: courant.map(|c| c.0),
                 courant_mean: courant.map(|c| c.1).filter(|m| !m.is_nan()),
+                courant_away_from_walls: limiting.map(|l| l.largest),
                 interface_courant: info.cfl_iface.filter(|c| transient && c.is_finite()),
                 inner_iterations: transient.then_some(info.outer_iters),
                 max_inner_iterations: transient.then_some(max_inner),
@@ -1883,6 +1905,67 @@ mod tests {
         assert!(n.starts_with("Temperature falls to -12.3 K at (2.5000, 0.5000, 0.5000) m, in 2 of 4 cells"), "{n}");
         let n = temperature_note(&Temperatures::new(&[293.15, f64::NAN, -5.0])).unwrap();
         assert!(n.starts_with("Temperature is no number at (1.5000, 0.5000, 0.5000) m, in 2 of 3 cells"), "{n}");
+    }
+
+    /// The flow goes along the thin cells at a wall, so they do not set the time step of a run in time, however thin they are. A jet that
+    /// meets the floor head-on has them across its way.
+    #[test]
+    fn the_thin_cells_along_a_wall_do_not_set_the_time_step() {
+        use fluidcraft_mesh::{block::BlockMesh, PatchKind};
+        // 1 m by 1 m, 0.1 m along X, and the finer the nearer the floor
+        let mesh = |finer: f64| BlockMesh::new_2d(10, 40, [0.0; 2], [1.0; 2], 0.1).grading([1.0, finer, 1.0]).side(2, "floor", PatchKind::Wall).build().unwrap();
+        let down = [0.0, -1.0, 0.0];
+        for (finer, times) in [(10.0, 1.5), (1e4, 100.0)] {
+            let m = mesh(finer);
+            let floor: Vec<usize> = m.patch("floor").unwrap().faces().collect();
+            let height = |c: usize| m.cell_volumes()[c] / (0.1 * 0.1);
+            let above = (0..m.n_cells()).filter(|&c| m.cell_centres()[c][1] > height(c).max(0.1)).map(height).fold(f64::INFINITY, f64::min);
+            let (all, free) = (smallest_cell_along(&m, &[], down), smallest_cell_along(&m, &floor, down));
+            assert!((all / height(0) - 1.0).abs() < 1e-9 && (free / above - 1.0).abs() < 1e-9, "{finer}: {all} {free}, {} {above}", height(0));
+            assert!(free > times * all, "{finer}: {free} against {all}");
+            // along the floor every cell is 0.1 m long
+            assert!((smallest_cell_along(&m, &floor, [1.0, 0.0, 0.0]) - 0.1).abs() < 1e-12);
+        }
+        // where all cells are along walls, they count
+        let gap = BlockMesh::new_2d(4, 3, [0.0; 2], [4.0, 0.3], 1.0).side(2, "floor", PatchKind::Wall).side(3, "roof", PatchKind::Wall).build().unwrap();
+        let walls: Vec<usize> = gap.patches().iter().filter(|p| p.kind == PatchKind::Wall).flat_map(|p| p.faces()).collect();
+        assert!((smallest_cell_along(&gap, &walls, down) - 0.1).abs() < 1e-12);
+    }
+
+    /// The time step looks along the flow: the way it starts, or at rest the way it blows in.
+    #[test]
+    fn the_time_step_looks_along_the_flow() {
+        let mut case = Case::default();
+        let mut look = |start: [f64; 3], inlet: [f64; 3]| {
+            case.setup.physics.0[0].initial = Initial::Uniform { velocity: start };
+            case.setup.regions.0[0].boundaries.0.iter_mut().find(|b| b.name == "Inlet").unwrap().kind = BoundaryKind::inlet(10.0, inlet);
+            flow_direction(&case.setup, Some(&case.setup.physics.0[0]))
+        };
+        assert_eq!(look([0.0, 0.0, -3.0], [0.0, 2.0, 0.0]), [0.0, 0.0, -1.0]);
+        assert_eq!(look([0.0; 3], [0.0, 2.0, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(look([0.0; 3], [0.0; 3]), [1.0, 0.0, 0.0]);
+    }
+
+    /// A surface is a wall when its boundary is one that holds the fluid, whatever the mesh file calls it.
+    #[test]
+    fn the_walls_are_those_of_the_boundaries() {
+        use fluidcraft_mesh::{block::BlockMesh, PatchKind};
+        let m = BlockMesh::new([2, 2, 2], [0.0; 3], [1.0; 3])
+            .side(0, "domain/x-", PatchKind::Wall)
+            .side(4, "domain/z-", PatchKind::Patch)
+            .side(5, "loose", PatchKind::Wall)
+            .build()
+            .unwrap();
+        let mut case = Case::default();
+        let region = &mut case.setup.regions.0[0];
+        region.boundaries.0.iter_mut().find(|b| b.surfaces.iter().any(|s| s == "domain/z-")).unwrap().kind = BoundaryKind::Wall { slip: false };
+        let on = |region: Option<&Region>| {
+            let walls = wall_faces(&m, region);
+            m.patches().iter().filter(|p| p.faces().all(|f| walls.contains(&f))).map(|p| p.name.clone()).collect::<Vec<_>>()
+        };
+        let named = on(Some(&*region));
+        assert!(named.iter().any(|n| n == "domain/z-") && named.iter().any(|n| n == "loose") && !named.iter().any(|n| n == "domain/x-"), "{named:?}");
+        assert_eq!(on(None), ["domain/x-", "loose"]);
     }
 
     /// A case whose physics runs k-ω SST with wall treatment `w`.

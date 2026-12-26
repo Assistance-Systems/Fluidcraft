@@ -550,7 +550,8 @@ pub enum TimeStepping {
     /// The time step follows the flow: after every step it is scaled so that the largest and
     /// the mean Courant number come to their targets, growing at most `max_change_factor`
     /// times a step (it shrinks at once), within `min_dt` and `max_dt` (s; 0: no limit). It
-    /// starts from [`Continuum::time_step`]. A free-surface run takes the largest Courant
+    /// starts from [`Continuum::time_step`]. The thin cells along walls do not count, since the
+    /// flow goes along them. A free-surface run counts every cell; it takes the largest Courant
     /// number, the largest time step (keeping its own 0.01 s without one) and the change
     /// factor; its free-surface Courant limit stays 0.25 (with `max_alpha_substeps` above 1 it applies to each α sub-step).
     Adaptive {
@@ -575,7 +576,7 @@ pub enum TimeStepping {
 
 impl TimeStepping {
     /// The Courant number of the automatic fixed time step, on the cell smallest along the
-    /// flow at the inflow speed.
+    /// flow at the inflow speed (the thin cells along walls aside).
     pub const COURANT: f64 = 1.0;
 
     fn default_mean_courant() -> f64 {
@@ -1148,7 +1149,7 @@ impl Continuum {
         Resolved::auto(
             0.0,
             "dt.auto",
-            "chosen by the run from its mesh: Courant number 1 on the cell smallest along the flow at the inflow speed (a free surface: its Courant limits, 0.5 in the flow and 0.25 at the surface), and with far-field noise 20 time steps a period of its highest frequency or shorter",
+            "chosen by the run from its mesh: Courant number 1 on the cell smallest along the flow at the inflow speed, the thin cells along walls aside (a free surface: its Courant limits, 0.5 in the flow and 0.25 at the surface), and with far-field noise 20 time steps a period of its highest frequency or shorter",
             vec![],
         )
     }

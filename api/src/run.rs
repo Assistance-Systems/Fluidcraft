@@ -423,6 +423,10 @@ pub struct StepStatus {
     pub courant_max: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub courant_mean: Option<f64>,
+    /// The largest among the cells that limit a time step, where the solver tells them from the thin cells
+    /// along walls, which the flow goes along.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub courant_away_from_walls: Option<f64>,
     /// The largest Courant number among the cells at the free surface (VOF runs in time).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface_courant: Option<f64>,
@@ -442,6 +446,11 @@ impl StepStatus {
     /// A steady run's status: its steps are iterations, with no time step.
     pub fn steady(&self) -> bool {
         self.time_step.is_none()
+    }
+
+    /// The largest Courant number of the cells that limit a time step: all of them where the solver does not tell them apart.
+    pub fn limiting_courant(&self) -> Option<f64> {
+        self.courant_away_from_walls.or(self.courant_max)
     }
 }
 
@@ -1571,7 +1580,10 @@ impl RunHandle {
                         p.status = *status;
                         if p.state == RunState::Running {
                             if let Some(st) = status {
-                                p.courant_peak = (p.courant_peak.0.max(st.courant_max.filter(|c| c.is_finite()).unwrap_or(0.0)), p.courant_peak.1.max(st.interface_courant.unwrap_or(0.0)));
+                                p.courant_peak = (
+                                    p.courant_peak.0.max(st.limiting_courant().filter(|c| c.is_finite()).unwrap_or(0.0)),
+                                    p.courant_peak.1.max(st.interface_courant.unwrap_or(0.0)),
+                                );
                             }
                             p.samples.push((**sample).clone());
                             if let Some((n, max)) = status.and_then(|s| s.inner_iterations.zip(s.max_inner_iterations)) {

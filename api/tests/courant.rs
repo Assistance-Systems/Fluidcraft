@@ -94,6 +94,26 @@ fn advice_warns_of_a_fixed_time_step_above_the_courant_limit_before_the_run() {
     assert!(rule_issue(&mut s, "bp.time.courant_limit").is_none());
 }
 
+/// The time step FluidCraft chooses goes by the cells away from walls, and so do the Courant number a run shows, its advice afterwards and
+/// adaptive time steps. The thin cells on the ball have a far higher one, which is no fault of the run.
+#[test]
+fn the_thin_cells_on_a_part_neither_set_the_time_step_nor_raise_a_warning() {
+    let (mut s, dir) = transient_ball("thin");
+    execute(&mut s, "mesh.add", json!({"mesh": {"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 0.8}})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": "Auto"})).unwrap();
+    let st = finish(&mut s);
+    let number = |st: &Value, name: &str| st[name].as_f64().unwrap_or(f64::NAN);
+    let (all, away, dt) = (number(&st, "courant_max"), number(&st, "courant_away_from_walls"), number(&st, "time_step_s"));
+    assert!(away > 0.3 && away < 5.0 && all > 5.0 * away, "{st}");
+    assert!(rule_issue(&mut s, "bp.run.courant").is_none(), "{all} {away}");
+    // adaptive time steps come to the same cells' targets, not to a small fraction of the step
+    execute(&mut s, "value.set", json!({"node": "physics/Fluid", "field": "time_stepping", "value": {"type": "adaptive", "target_max_courant": 1.0, "target_mean_courant": 1.0}}))
+        .unwrap();
+    let st = finish(&mut s);
+    assert!(number(&st, "time_step_s") > 0.2 * dt, "{dt} {st}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// After the run: a time step far above the Courant limit makes the run report the Courant
 /// number, where it was largest, and the advisor names it with a fix that halves the time step.
 #[test]

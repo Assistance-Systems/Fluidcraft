@@ -1203,8 +1203,10 @@ fn moment_about(f: [f64; 3], m: [f64; 3], axis: [f64; 3], p: [f64; 3]) -> f64 {
 impl Case {
     /// The Courant number a fixed time step gives on the smallest cells of the generated mesh the
     /// solver uses, at the speed of the inflow, when it is high enough to look at (rule
-    /// `dt.courant_high`: above 5, above 1 for an LES or a DES, which resolve the eddies). The cell
-    /// size is that of the smallest cell volume the mesh was checked with (its cube root).
+    /// `dt.courant_high`: above 5, above 1 for an LES or a DES, which resolve the eddies). The thin
+    /// cells along walls do not count, as they do not for the automatic time step, but in an LES,
+    /// which resolves the eddies there too. A mesh kept by an older version only has its smallest
+    /// volume, whose cube root then stands for the cell.
     pub fn courant_issue(&self) -> Option<CaseIssue> {
         if !matches!(self.solver.method, SolverMethod::FvRans { .. }) {
             return None;
@@ -1216,11 +1218,10 @@ impl Case {
             return None;
         }
         let m = self.active_mesh().filter(|m| m.kind.fits(&self.solver.method))?;
-        let volume = m.generated.as_ref()?.quality.iter().find(|c| c.field == "min_volume")?.value;
-        if volume <= 0.0 || !volume.is_finite() {
-            return None;
-        }
-        let h = volume.cbrt();
+        let kept = |field: &str| m.generated.as_ref().and_then(|g| g.quality.iter().find(|c| c.field == field)).map(|c| c.value);
+        let all_count = p.turbulence == fluidcraft_case::setup::Turbulence::Les;
+        let free = kept("free_cell_size").filter(|_| !all_count);
+        let h = free.or_else(|| kept("min_volume").map(f64::cbrt)).filter(|h| *h > 0.0 && h.is_finite())?;
         let speed = self.setup.inflow_speed(region).unwrap_or(self.tunnel.speed);
         let co = speed * dt / h;
         let limit = if p.turbulence.is_scale_resolving() { 1.0 } else { 5.0 };
@@ -1230,9 +1231,10 @@ impl Case {
         let node = NodePath::new(&["physics", &p.name]);
         let (smallest, for_one) = (if dt < 1.0 { format!("{} ms", two_digits(dt * 1e3)) } else { format!("{} s", two_digits(dt)) }, two_digits(h / speed));
         let message = format!(
-            "a time step of {smallest} gives a Courant number of about {} on the smallest cells of mesh \"{}\" ({} m across, flow of {} m/s): the solution may be inaccurate or diverge",
+            "a time step of {smallest} gives a Courant number of about {} on the smallest cells of mesh \"{}\"{} ({} m across, flow of {} m/s): the solution may be inaccurate or diverge",
             two_digits(co),
             m.name,
+            if free.is_some() { " away from walls" } else { "" },
             two_digits(h),
             two_digits(speed)
         );
@@ -1240,7 +1242,7 @@ impl Case {
             CaseIssue::warning(node.clone(), message)
                 .rule("dt.courant_high")
                 .fix("Use adaptive time steps", "value.set", json!({ "node": node, "field": "time_stepping", "value": "Adaptive (Courant)" }))
-                .hint(format!("Or set the time step to {} s or less (Courant number 1 on the smallest cells): value.set time_step.", for_one)),
+                .hint(format!("Or set the time step to {} s or less (Courant number 1 on those cells): value.set time_step.", for_one)),
         )
     }
 }

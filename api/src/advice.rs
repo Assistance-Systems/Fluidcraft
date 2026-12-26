@@ -1150,17 +1150,19 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         };
         let inner_at_max = (inner_limit && p.inner_at_max.1 > 0).then_some(p.inner_at_max);
         // the Courant number of a run in time: the largest any step had, the last step's and where
-        // it was largest at the end
+        // it was largest at the end, of the cells that limit a time step
         let courant = p.status.filter(|s| !steady && s.courant_max.is_some()).map(|s| {
             let spot = p.courant_spot.as_ref();
+            let limiting = spot.and_then(|x| x.limiting);
             fluidcraft_advisor::CourantRunFacts {
                 max_flow: p.courant_peak.0,
-                last_flow: s.courant_max.unwrap_or(0.0),
+                last_flow: s.limiting_courant().unwrap_or(0.0),
                 max_interface: (p.courant_peak.1 > 0.0).then_some(p.courant_peak.1),
                 last_interface: s.interface_courant,
-                flow_at: spot.and_then(|x| x.flow_at),
+                flow_at: limiting.map_or(spot.and_then(|x| x.flow_at), |l| l.at),
+                away_from_walls: s.courant_away_from_walls.is_some(),
                 interface_at: spot.and_then(|x| x.interface_at),
-                above_one: spot.map(|x| x.above_one),
+                above_one: limiting.map(|l| l.above_one).or(spot.map(|x| x.above_one)),
                 last_dt: s.time_step,
                 alpha_substeps: free_surface_substeps,
             }

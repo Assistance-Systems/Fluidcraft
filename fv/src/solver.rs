@@ -134,6 +134,8 @@ pub struct FvSolver {
     time_scheme: crate::ops::TimeScheme,
     /// The solver's own numerics, as built: what a value you hand back returns to.
     own_numerics: Option<OwnNumerics>,
+    /// The cells that limit a time step ([`crate::scale_resolving::away_from_walls`]), once asked for.
+    limiting: std::sync::OnceLock<Vec<bool>>,
     /// The physics' fires, if it has any ([`crate::fire`]).
     fire: Option<crate::fire::FireRun>,
     /// The reactions of the gas mixture, if it has any ([`crate::combustion`]).
@@ -1387,6 +1389,7 @@ impl FvSolver {
             tetrahedral,
             time_scheme: crate::ops::TimeScheme::Bdf2,
             own_numerics: None,
+            limiting: Default::default(),
             fire,
             reactions,
             ventilation,
@@ -2442,9 +2445,14 @@ impl Solver for FvSolver {
     fn courant(&self, dt: f64) -> Option<(f64, f64)> {
         self.transient.then(|| self.flow.courant_stats(dt))
     }
+    fn limiting_courant(&self, dt: f64) -> Option<fluidcraft_case::solver::LimitingCourant> {
+        let away = || self.limiting.get_or_init(|| crate::scale_resolving::away_from_walls(&self.flow.m.mesh, &self.flow.wall_faces()));
+        self.transient.then(|| crate::scale_resolving::limiting_courant(&self.flow.m, &self.flow.flux, dt, away())).flatten()
+    }
     fn courant_spot(&self, dt: f64) -> Option<fluidcraft_case::solver::CourantSpot> {
         let co = crate::scale_resolving::cell_courant(&self.flow.m, &self.flow.flux, dt);
-        self.transient.then(|| fluidcraft_case::solver::CourantSpot::of(&co, self.flow.m.mesh.cell_centres(), None)).flatten()
+        let spot = self.transient.then(|| fluidcraft_case::solver::CourantSpot::of(&co, self.flow.m.mesh.cell_centres(), None)).flatten()?;
+        Some(fluidcraft_case::solver::CourantSpot { limiting: self.limiting_courant(dt), ..spot })
     }
     fn set_numerics(&mut self, n: &fluidcraft_case::numerics::FvNumerics) {
         // the device's solver has the relaxation, the schemes and the linear controls as they were made

@@ -228,7 +228,8 @@ safer choice for turbulent flow.
 
 A transient finite-volume run picks its time step from its mesh unless you set one (physics >
 **Time step**): Courant number 1 on the cell smallest along the flow at the fastest inflow, so
-that the flow crosses at most about one cell per step; an LES or DES uses its own rule (Courant
+that the flow crosses at most about one cell per step (the thin cells along walls do not count,
+since the flow goes along them); an LES or DES uses its own rule (Courant
 number ½ or 1 on its smallest resolved cell), a sliding mesh turns its fastest rotor 1° a time
 step (an LES or DES takes the shorter of that and its own); with far-field noise it is no longer
 than 20 time steps a period of the noise's highest frequency of interest. The value the run used shows in the
@@ -236,10 +237,13 @@ physics panel, marked *Auto*, and hovering it (or `value.explain`) gives the cel
 and the Courant number (or the frequency) it came from. **Time stepping** is *Fixed* (the same step all through) or *Adaptive
 (Courant)*: after each step the time step is scaled so that the largest Courant number comes to
 its target (2) and the mean one to its own (0.5), growing at most 1.2 times a step, within a
-smallest and largest time step you may set. A free surface steps adaptively by itself. While a
+smallest and largest time step you may set (the thin cells along walls do not count here either).
+A free surface steps adaptively by itself. While a
 run goes, `run.status` gives the time step, the largest and mean Courant number (a free surface also the one at the surface, `interface_courant`) and the inner
-iterations of the latest step. The Courant number is also a saved field of a run in time and
-two reports, *Maximum Courant number* and *Mean Courant number*, which a stopping criterion may
+iterations of the latest step. `courant_away_from_walls`, which the status bar shows, is the largest
+of the cells that limit the time step; in the thin cells along walls it is often in the hundreds, and
+does no harm there. The Courant number is also a saved field of a run in time and
+two reports, *Maximum Courant number* and *Mean Courant number* of all cells, which a stopping criterion may
 watch. Before a run starts, the pre-run check warns when a fixed time step gives a Courant number
 above 5 (1 for LES and DES) and offers *Adaptive (Courant)*, and says when the mesh is out of date
 and will be made first. When every time step runs out of inner iterations with its

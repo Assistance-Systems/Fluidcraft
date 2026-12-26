@@ -6287,7 +6287,13 @@ impl Studio {
                 if let Some(s) = r.status {
                     if let Some(max) = s.courant_max {
                         let mean = s.courant_mean.map_or(String::new(), |m| format!("; the mean {m:.2}"));
-                        status_label(ui, format!("Courant {max:.2}"), "Courant number").on_hover_text(format!("the largest of the cells in the latest time step{mean}"));
+                        let largest = match s.courant_away_from_walls {
+                            Some(_) => {
+                                format!("the largest of the cells away from walls in the latest time step; {max:.3} with the thin cells along walls, which the flow goes along")
+                            }
+                            None => "the largest of the cells in the latest time step".into(),
+                        };
+                        status_label(ui, format!("Courant {:.2}", s.limiting_courant().unwrap_or(max)), "Courant number").on_hover_text(format!("{largest}{mean}"));
                     }
                     if let Some(ico) = s.interface_courant {
                         status_label(ui, format!("Surface Courant {ico:.2}"), "Free-surface Courant number").on_hover_text("the largest of the cells at the free surface in the latest time step; best at 0.5 or less");

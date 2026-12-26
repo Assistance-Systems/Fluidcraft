@@ -24,7 +24,7 @@ use fluidcraft_mesh::layers::LayerReport;
 use fluidcraft_mesh::octree::OctreeSpec;
 use fluidcraft_mesh::progress::{Progress, Stage};
 use fluidcraft_mesh::snap::SnapReport;
-use fluidcraft_mesh::{PolyMesh, V3};
+use fluidcraft_mesh::{PatchKind, PolyMesh, V3};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -478,6 +478,8 @@ impl Recipe {
             }
         };
         let mut rows = crate::automesh::quality_rows(&quality);
+        let walls: Vec<usize> = mesh.patches().iter().filter(|p| p.kind == PatchKind::Wall).flat_map(|p| p.faces()).collect();
+        rows.push(crate::automesh::free_cell_row(fluidcraft_fv::scale_resolving::smallest_free_cell(&mesh, &walls)));
         rows.extend(audit_rows(&fluidcraft_mesh::quality::audit::inspect(&mesh)));
         rows.extend(snap.as_ref().map(crate::automesh::snap_rows).unwrap_or_default());
         rows.extend(layers.as_ref().map(crate::automesh::layer_rows).unwrap_or_default());
@@ -613,6 +615,7 @@ fn audit_rows(a: &fluidcraft_mesh::quality::audit::Audit) -> [QualityRow; 5] {
 /// Every kind of check row, for what a field means.
 fn all_rows() -> Vec<QualityRow> {
     let mut rows = crate::automesh::check_rows(&Default::default());
+    rows.push(crate::automesh::free_cell_row(0.0));
     rows.extend(audit_rows(&Default::default()));
     rows.extend(adaptation_rows(fluidcraft_fv::auto_mesh::Adaptation { split_wall_cells: 0, relaxation_passes: 0, attempts: 0 }));
     rows.extend(crate::automesh::snap_rows(&SnapReport::default()));

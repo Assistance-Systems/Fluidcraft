@@ -2018,6 +2018,11 @@ impl Simple {
         out
     }
 
+    /// The faces of the no-slip walls.
+    pub fn wall_faces(&self) -> Vec<usize> {
+        self.m.mesh.patches().iter().zip(&self.kinds).filter(|(_, k)| **k == TurbBc::Wall).flat_map(|(p, _)| p.faces()).collect()
+    }
+
     /// The viscosity of the momentum flux through wall face `f`, over ρ_ref as the momentum equation has it: the wall
     /// treatment's, with the wall's own viscosity where that varies and with the gas's density there
     /// ([`crate::density::VariableDensity::momentum_gamma`]), so that the force a report has is the one the flow feels.
