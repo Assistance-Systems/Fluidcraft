@@ -155,7 +155,7 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * The [law of the wall](models/lattice-wall-law.md) on the lattice has the friction between walls and in pipes
   right, and brings the drag of a car-like body from more than twice the measured one to 10 % below it. The parts
   of that drag are not right, and its lift is 43 % too low on 32 cells. With a slant of 35° at its back the air
-  should leave it and take the lift away; on 32 cells it does not, and the lift coefficient is 0.36 where 0.004
+  should leave it and take the lift away; on 32 cells it does not, and the lift coefficient is 0.33 where 0.004
   is measured. On fewer than 32 cells the air stays on a round body too long: a sphere at a Reynolds number of
   1 million has a third of its drag on 16.
 * In the streets round a tower, on cells of an eighth of the low houses' height, the lattice's mean wind at the

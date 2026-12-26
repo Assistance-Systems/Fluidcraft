@@ -53,8 +53,8 @@ run gave 0.285 before a change to the solver that touches a few cells only, so a
 
 | | Measured | Law of the wall, 32 cells |
 |---|---|---|
-| C_D | 0.279 (Meile), 0.260 (Ahmed) | 0.323 (+16 %) |
-| C_L | 0.004 (Meile) | 0.356 |
+| C_D | 0.279 (Meile), 0.260 (Ahmed) | 0.300 (+7 %) |
+| C_L | 0.004 (Meile) | 0.327 |
 
 This one is wrong. At 35° the air leaves the body at the edge between the roof and the slant, and the lift is gone. In the run it
 stays on the slant and pulls at it, as at 25°. On 32 cells the lattice does not tell which of the two happens.

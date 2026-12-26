@@ -120,7 +120,7 @@ These hold without friction, and are tested in that file:
   does not matter, since the flow leaves the body at the edge.
 * **Whether the air comes back to a slope behind an edge.** The slant at the back of the car-like body decides it: at 25° the
   air comes back to it, and at 35° it does not and the lift is gone. On 32 cells the air is on the slant in both, so at 35° the
-  lift coefficient is 0.36 where 0.004 is measured, and the drag 16 % too high.
+  lift coefficient is 0.33 where 0.004 is measured, and the drag 7 % too high.
 * **A layer thinner than two cells.** The law takes the speed 2 to 3 cells out. Where the layer of slow air ends before that,
   as on the front of a body, the friction is that of a thicker layer: too low, by 40 % on the car-like body on 32 cells.
 * **Narrow gaps and corners.** Where the fluid is shut in from more sides than two, the walls hold it as they do without the

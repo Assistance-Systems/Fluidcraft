@@ -392,7 +392,7 @@ The drag is near in part because errors cancel. The nose feels too much, since t
 turbulence model on its way round the edges, and the slant, the base and the friction on the long sides are too weak. The lift is 43 %
 too low: the vortices that pull at the slant are only a few cells wide.
 
-With a slant of 35° the run is wrong: C_D 0.323 where 0.279 is measured, and C_L 0.356 where 0.004 is. The air leaves the real
+With a slant of 35° the run is wrong: C_D 0.300 where 0.279 is measured, and C_L 0.327 where 0.004 is. The air leaves the real
 body at the edge before the slant, and in the run it stays on it. On 32 cells the lattice does not tell which of the two happens.
 
 ## 7. Initial conditions: start-up transient
