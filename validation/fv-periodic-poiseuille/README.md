@@ -32,6 +32,7 @@ values in reference.csv follow from the formulas above.
   joined by a translational periodic pair (shift found from the mesh: 1 m along x).
 * Solver-level run (`4x16`): ν = 0.01 m²/s, ρ = 1, drive: bulk velocity 1 m/s (Re_H = 100);
   4 × 16 quadrilaterals; SIMPLEC, steady, velocity under-relaxation 0.7, at rest at the start.
+  The study of the order takes 2 cells along and 8, 16, 32 and 64 across.
 * Case-level run (`case-3x16`): the wind tunnel template made laminar and steady, its inlet and
   outlet deleted, the side walls on `domain/y-` and `domain/y+`, and
   `periodic.add {"name": "Channel", "side_a": ["domain/x-"], "side_b": ["domain/x+"],
@@ -53,17 +54,24 @@ values in reference.csv follow from the formulas above.
 The error of the pressure gradient is the second-order error of 16 cells across the channel;
 on a skewed mesh one period gives the same discrete solution as two periods (test
 `a_periodic_pair_is_an_ordinary_face_in_disguise`, to 1e-8), so the pair adds no error of its
-own. No grid study is recorded yet.
+own.
+
+Finer and finer cells across the channel (`the_periodic_channel_converges_at_second_order`):
+
+| Cells across | Error of −dp/dx | order | L2 error of u | order |
+|---|---|---|---|---|
+| 8 | 3.03e-2 | | 1.52e-2 m/s | |
+| 16 | 7.75e-3 | 1.97 | 3.95e-3 m/s | 1.94 |
+| 32 | 1.95e-3 | 1.99 | 9.97e-4 m/s | 1.99 |
+| 64 | 4.88e-4 | 2.00 | 2.50e-4 m/s | 2.00 |
 
 ## Tolerances
 The tests carry their tolerances (see tolerances.toml): 1 % on the pressure gradient is the
 discretisation error on 16 cells across the channel with margin; 5 % on the wall shear stress
 covers the one-sided gradient at the wall; 1e-9 on the bulk velocity is the drive's own
-convergence.
+convergence. The observed order has to be within 0.1 of 2 on every pair of meshes.
 
 ## Known limitations
-* Status not validated: the case is new and has no recorded grid study yet; the tests assert
-  the exact solution on one mesh each.
 * In fully developed parallel flow the normalised residuals of the cross-stream velocity and of
   pressure compare round-off with round-off and stop falling; the tests stop on the bulk
   velocity and the streamwise residual instead.

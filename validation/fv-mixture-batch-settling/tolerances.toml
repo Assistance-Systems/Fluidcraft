@@ -1,5 +1,14 @@
-# Runs as `cargo test --release -p fluidcraft-fv --test mixture batch_settling_follows_kynch_and_conserves_the_sand`;
-# the test asserts itself (README, Tolerances): the top of the suspension within 1.5 cells of
+# Runs as `cargo test --release -p fluidcraft-fv --test mixture -- NAME`; the tests assert themselves
+# (README, Tolerances).
+#
+# batch_settling_follows_kynch_and_conserves_the_sand (quick): the top of the suspension within 1.5 cells of
 # Kynch's exact height, the solids conserved to 1e-12 at every step, 0 <= fraction <= packing
 # limit + 1e-3, the slip inside the suspension within 2 % of u_t (1 - alpha_0)^(n - 1).
+#
+# a_settling_column_comes_to_kynchs_theory (quick, 25, 50 and 100 cells) and ..._on_finer_cells
+# (standard, 100, 200 and 400), with 10 % and 30 % of sand: the share of the sand that is not where
+# Kynch's theory puts it falls from mesh to mesh with an order above 0.45 in the whole column and 0.8
+# round the falling top (measured: 0.65 to 0.97 and 0.87 to 0.98 with 10 %, 0.53 to 0.61 and 0.89 to 1.35 with 30 %); after 1000 s
+# every cell of the bed is at the packing limit to 1e-6 and the bed as high as the sand's volume says.
+#
 # No [[check]]: the harness has no metrics to read from a cargo-test run.

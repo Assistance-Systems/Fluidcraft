@@ -1,7 +1,7 @@
 # Solar loads: a flat roof open to the sky takes the direct sun and the sky's light (exact) (`solar-flat-roof-flux`)
 
-**Status: not validated** (the quick runs check the exact flux and the ASHRAE table; the planned
-measured comparison is not done yet).
+**Status: verified.** The flux is the exact one to round-off, and within the rounding of the ASHRAE
+table. The planned comparison with measured sunshine is not done yet.
 
 ## Purpose
 

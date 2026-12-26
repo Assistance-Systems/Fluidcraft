@@ -4,6 +4,9 @@
 #   bulk velocity held to 1e-9 of the target;
 #   pressure gradient within 1 % (second-order error of 16 cells across the channel);
 #   largest error of u below 0.01 U_b, v below 1e-9, the periodic part of p uniform to 1e-9;
+#   on 8, 16, 32 and 64 cells across (`… the_periodic_channel_converges_at_second_order`): the order
+#     of the error of the pressure gradient and of the L2 error of u within 0.1 of 2 on every pair
+#     (measured 1.97, 1.99, 2.00 and 1.94, 1.99, 2.00);
 #   from the case: the pressure drop within 1 %, the mean wall shear stress within 5 % of H/2 dp/dx
 #   (wall shear from one-sided gradients at the wall), scenes drawing the mesh as it was read.
 # Related, same test file: a_periodic_pair_is_an_ordinary_face_in_disguise (a skewed channel of

@@ -22,7 +22,7 @@ measure = "the film's surface temperature and the wall heat flux against the ser
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS-FILM-ICE Heat, evaporation and icing of liquid films"
 tests = "Film heat: the film's temperature solved on its surface mesh, conduction to a wall held at a temperature and convection to the gas in series (implicit, budget to round-off); quick run: the exact steady solution"
 doc = ""

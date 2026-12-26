@@ -194,6 +194,56 @@ fn messinger_freezing_fraction_and_rime_surface_temperature() {
     }
 }
 
+/// Myers's (2001) example of ice on an aircraft, the numbers of his Table 1, in air at `ta` K:
+/// 90 m/s, 1 g/m³ of water of which 0.55 lands, h = 500 W/(m² K), the wall held at the air's
+/// temperature. The film runs in steps of `dt` s until water first stays on the ice, or for
+/// `end` s: the time (s) and the ice's thickness (m) then.
+///
+/// He lets evaporation take heat but no water, and draws the vapour pressure as a straight line:
+/// 11 m/s · 27.03 Pa/K · (T − T_a) W/m², which is heat the air takes. `takes_water`: the
+/// program's own evaporation instead, with the transfer coefficient that takes as much heat at
+/// the freezing point; the water that evaporates is then not there to freeze.
+fn glaze_in_myers_example(ta: f64, dt: f64, end: f64, takes_water: bool) -> Option<(f64, f64)> {
+    let (speed, htc, evaporation) = (90.0, 500.0, 11.0 * 27.03);
+    let p = IcingPoint { water: 0.55 * 1e-3 * speed, water_temperature: ta, water_speed: speed, ..icing_point(0.0) };
+    let water = Liquid::water();
+    let vapour = |t: f64| fh::vapour_density(fh::liquid_vapour_pressure(&water, t, 0.0), t, water.molar_mass);
+    let hm = evaporation * (273.15 - ta) / (fh::latent_heat(&water, 273.15) * (vapour(273.15) - vapour(ta)));
+    let gas = if takes_water { Gas { t: ta, h: htc, hm, vapour: vapour(ta) } } else { Gas { t: ta, h: htc + evaporation, hm: 0.0, vapour: 0.0 } };
+    let mut run = film(plate(2, true), [0.0, 0.0, -9.81], ta, WallHeat::Temperature(ta), gas, takes_water, Some(icing(0.0)));
+    // what the air heats itself where it is stopped, c_a = 1014 J/(kg K); he gives no recovery
+    // factor, so a turbulent boundary layer's
+    let kinetic = htc * fh::kinetic_heating(speed, 1014.0, fh::recovery_factor(0.71, true));
+    run.thermal.as_mut().unwrap().recovery = kinetic / gas.h;
+    rain(&mut run, &p);
+    for i in 1..=(end / dt).round() as usize {
+        run.advance(dt);
+        let th = run.thermal.as_ref().unwrap();
+        if !th.rime[0] {
+            return Some((i as f64 * dt, th.thickness[0]));
+        }
+    }
+    None
+}
+
+#[test]
+fn rime_turns_to_glaze_when_myers_says() {
+    // Myers's text: 45.86 s and 2.58 mm in air at 263.15 K, 7.95 s and 0.45 mm at 270 K
+    for (ta, dt, time, thickness) in [(263.15, 0.1, 45.86, 2.58e-3), (270.0, 0.02, 7.95, 0.45e-3)] {
+        let (t, b) = glaze_in_myers_example(ta, dt, 100.0, false).unwrap();
+        println!("air at {ta} K: glaze after {t:.2} s on {:.3} mm of ice (Myers: {time} s, {:.2} mm)", 1e3 * b, 1e3 * thickness);
+        assert!((t / time - 1.0).abs() < 0.01 && (b / thickness - 1.0).abs() < 0.01, "{t} s, {b} m");
+        // the water that evaporates cannot freeze: with less of it the ice can be thicker
+        let (tw, bw) = glaze_in_myers_example(ta, dt, 100.0, true).unwrap();
+        println!("  and with the water that evaporates gone: {tw:.2} s, {:.3} mm", 1e3 * bw);
+        assert!(tw >= t && tw < 1.07 * time && bw >= b && bw < 1.05 * thickness, "{tw} s, {bw} m");
+    }
+    // and none at all in air colder than 254.76 K, however thick the ice
+    let warm = glaze_in_myers_example(255.0, 1.0, 7200.0, false).unwrap();
+    println!("air at 255 K: glaze after {:.0} s on {:.0} mm of ice", warm.0, 1e3 * warm.1);
+    assert!(glaze_in_myers_example(254.5, 1.0, 7200.0, false).is_none());
+}
+
 #[test]
 fn sea_spray_freezes_below_fresh_water_and_keeps_its_salt() {
     // sea water of 35 g/kg on a closed plate: the brine stays and grows saltier as ice forms

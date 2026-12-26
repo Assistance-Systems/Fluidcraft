@@ -5,7 +5,7 @@
 //! * plug flow along a duct: the age of the air is x/U, and the air leaving is τn = V/Q old;
 //! * a tracer flushed out of the duct (the step-down method): the area under each point's decay
 //!   curve is the age there, the area under the exhaust's is τn, and the transient age is
-//!   min(x/U, t);
+//!   min(x/U, t); the same on finer and finer cells, and in a room whose air goes round;
 //! * a room: once the flow has settled the air leaving is τn old (every second the room's air
 //!   grows V seconds older, and all of that leaves with Q), and a gas released in it leaves at
 //!   the supply's concentration plus ṁ/(ρQ);
@@ -18,6 +18,7 @@
 
 mod golden;
 
+use fluidcraft_case::checkpoint::{Checkpointable, Reader, Writer};
 use fluidcraft_case::comfort;
 use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::{Energy, Setup, SetupEdit, ThermalBc};
@@ -38,9 +39,9 @@ fn room_mesh(nx: usize, ny: usize) -> fluidcraft_mesh::PolyMesh {
         .side(3, "ceiling", PatchKind::Wall)
         .build()
         .unwrap()
-        .split_patch("left", "supply", |x| x[1] > 2.2)
+        .split_patch("left", "supply", |x| x[1] > 2.25)
         .unwrap()
-        .split_patch("right", "exhaust", |x| x[1] < 0.3)
+        .split_patch("right", "exhaust", |x| x[1] < 0.25)
         .unwrap()
         .split_patch("right", "window", |x| x[1] > 1.0)
         .unwrap()
@@ -103,6 +104,11 @@ fn run(s: &mut FvSolver, n: usize, dt: f64) {
     for _ in 0..n {
         step_coupled(s, &mut [], dt, if dt < 1.0 { 5 } else { 1 }, 0.0).unwrap();
     }
+}
+
+/// One transient step of `dt` with `outer` outer iterations.
+fn run_outer(s: &mut FvSolver, dt: f64, outer: usize) {
+    step_coupled(s, &mut [], dt, outer, 0.0).unwrap();
 }
 
 fn cells(s: &FvSolver, name: &str) -> Vec<f64> {
@@ -383,6 +389,147 @@ fn a_tracer_flushed_out_of_a_duct_takes_the_age_with_it() {
         (mean - 0.5 * tau_n).abs() < 0.01 * tau_n,
         "mean area {mean} s"
     );
+}
+
+/// The step-down in the duct on `n` cells with time steps of half a cell's transit time: how far the
+/// age of the air is from its exact value on average over the duct, s, halfway through (min(x/U, t)
+/// at t = 2 s, with its corner) and once all the air is new (x/U), and how far the mean area under
+/// the decay curves is from τn/2, s.
+fn errors_of_the_age(n: usize) -> [f64; 3] {
+    let mesh = BlockMesh::new_2d(n, 1, [0.0, 0.0], [2.0, 0.05], 0.1)
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "bottom", PatchKind::Symmetry)
+        .side(3, "top", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let setup: Setup = serde_json::from_value(json!({
+        "physics": [{"name": "Air", "phases": {"type": "single", "material": "Air"}, "time": "transient", "turbulence": "laminar",
+                     "initial": {"type": "uniform", "velocity": [0.5, 0.0, 0.0]},
+                     "scalars": [{"name": "Tracer", "diffusivity": 1e-9, "initial": 1.0}]}],
+        "regions": [{"name": "Duct", "physics": "Air", "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [
+                        {"name": "Inlet", "surfaces": ["inlet"], "type": "inlet", "speed": 0.5, "direction": [1.0, 0.0, 0.0],
+                         "scalars": [{"scalar": "Tracer", "value": 0.0}]},
+                        {"name": "Outlet", "surfaces": ["outlet"], "type": "outlet", "pressure": 0.0},
+                        {"name": "Sides", "surfaces": ["bottom", "top"], "type": "symmetry"}]}]
+    }))
+    .unwrap();
+    let mut s = FvSolver::new(&ventilated(setup, Ventilation::default()), "Duct", mesh).unwrap();
+    let x: Vec<f64> = s.flow.m.mesh.cell_centres().iter().map(|c| c[0]).collect();
+    let dt = 2.0 / n as f64;
+    let off = |age: &[f64], exact: &dyn Fn(f64) -> f64| age.iter().zip(&x).map(|(a, x)| (a - exact(*x)).abs()).sum::<f64>() / n as f64;
+    let (mut area, mut before, mut halfway) = (vec![0.0; n], vec![0.0; n], 0.0);
+    for step in 1..=3 * n {
+        run(&mut s, 1, dt);
+        // the areas in time as the solver steps: Euler first, then BDF2
+        let c = cells(&s, "Tracer");
+        let next = (0..n).map(|i| if step == 1 { area[i] + dt * c[i] } else { (4.0 * area[i] - before[i] + 2.0 * dt * c[i]) / 3.0 }).collect();
+        before = std::mem::replace(&mut area, next);
+        if step == n {
+            halfway = off(&cells(&s, "Age of air"), &|x| (x / 0.5).min(2.0));
+        }
+    }
+    [halfway, off(&cells(&s, "Age of air"), &|x| x / 0.5), (area.iter().sum::<f64>() / n as f64 - 2.0).abs()]
+}
+
+#[test]
+fn the_age_of_the_air_converges_with_the_cells_and_the_time_steps() {
+    let e = [20, 40, 80].map(errors_of_the_age);
+    for (k, what) in ["the age halfway", "the age at the end", "the mean area"].into_iter().enumerate() {
+        let e = e.map(|e| e[k]);
+        let p: Vec<f64> = e.windows(2).map(|e| (e[0] / e[1]).log2()).collect();
+        println!("{what}: errors {} s, orders {p:.2?}", e.map(|e| format!("{e:.2e}")).join(", "));
+        assert!(p[1] > 0.9, "{what}: {e:?}, orders {p:?}");
+    }
+}
+
+/// The step-down in a room, whose air goes round as well as through, on 12`k` × 10`k` cells in steps of
+/// 60/`k` s: 2 mm/s through a slot of 0.25 m, so slow that the flow settles, which makes τn 15 000 s.
+/// The flow and the age of the air settle in a steady run; a transient one goes on from it, full of
+/// tracer and with the age counted from nought, for eight nominal time constants. What is left of the
+/// areas under the decay curves after that is the last steps' exponential. Returns, in shares of τn:
+/// the area under the exhaust's curve off τn, the largest difference of a cell's area from the age
+/// that the transient run counted, and from the steady age, and the steady age averaged over the
+/// room.
+fn step_down_in_a_room(k: usize) -> [f64; 4] {
+    let (speed, tau_n, dt) = (0.002, 15_000.0, 60.0 / k as f64);
+    let solver = |time: &str| {
+        let mut setup = serde_json::to_value(room(time, "laminar", speed)).unwrap();
+        setup["physics"][0]["scalars"] = json!([{"name": "Tracer", "diffusivity": 2e-5, "initial": 1.0}]);
+        setup["regions"][0]["boundaries"][0]["scalars"] = json!([{"scalar": "Tracer", "value": 0.0}]);
+        FvSolver::new(&ventilated(serde_json::from_value(setup).unwrap(), Ventilation::default()), "Room", room_mesh(12 * k, 10 * k)).unwrap()
+    };
+    let mut steady = solver("steady");
+    let mut age = vec![0.0; steady.flow.m.n_cells()];
+    let settled = (0..100).any(|_| {
+        run(&mut steady, 50, 1.0);
+        let now = cells(&steady, "Age of air");
+        let moved = now.iter().zip(&age).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        age = now;
+        moved < 1e-4 * tau_n
+    });
+    assert!(settled, "the steady run does not settle");
+    let mut kept = Writer::new();
+    steady.save(&mut kept);
+    let mut s = solver("transient");
+    s.load(&mut Reader::new(kept.finish()).unwrap()).unwrap();
+    for (name, value) in [("Tracer", 1.0), ("Age of air", 0.0)] {
+        let i = s.flow.scalar_index(name).unwrap();
+        s.flow.set_scalar(i, |_| value);
+    }
+    let (n, ni) = (s.flow.m.n_cells(), s.flow.m.n_internal());
+    let tracer = s.flow.scalar_index("Tracer").unwrap();
+    let out: Vec<usize> = s.flow.m.mesh.patch("exhaust").unwrap().faces().collect();
+    let exhaust = |s: &FvSolver| out.iter().map(|&f| s.flow.flux[f] * s.flow.scalars[tracer].field.boundary[f - ni]).sum::<f64>() / out.iter().map(|&f| s.flow.flux[f]).sum::<f64>();
+    // the cells' curves with the exhaust's as the last, their areas in time as the solver steps
+    let curves = |s: &FvSolver| cells(s, "Tracer").into_iter().chain([exhaust(s)]).collect::<Vec<f64>>();
+    let steps = (8.0 * tau_n / dt).round() as usize;
+    let (mut area, mut before, mut last) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; n + 1]);
+    let mut left = vec![0.0; n + 1];
+    for step in 1..=steps {
+        run_outer(&mut s, dt, 2);
+        let c = curves(&s);
+        let next = (0..=n).map(|i| if step == 1 { dt * c[i] } else { (4.0 * area[i] - before[i] + 2.0 * dt * c[i]) / 3.0 }).collect();
+        before = std::mem::replace(&mut area, next);
+        if step == steps - 50 {
+            last = c;
+        } else if step == steps {
+            left = (0..=n).map(|i| c[i] * 50.0 * dt / (last[i] / c[i]).ln()).collect();
+        }
+    }
+    let counted = cells(&s, "Age of air");
+    let worst = |f: &dyn Fn(usize) -> f64| (0..n).map(|i| f(i).abs()).fold(0.0, f64::max) / tau_n;
+    [
+        (area[n] + left[n]) / tau_n - 1.0,
+        worst(&|i| area[i] - counted[i]),
+        worst(&|i| area[i] + left[i] - age[i]),
+        age.iter().sum::<f64>() / n as f64 / tau_n,
+    ]
+}
+
+/// The step-down on 12`k` × 10`k` cells, and how far the worst cell's area is from its steady age, in
+/// shares of τn. On all cells the air leaving is τn old, but for the half per cent of the tracer that
+/// spreads out through the supply against the clean air.
+fn areas_off_the_steady_age(k: usize) -> f64 {
+    let [exhaust, counted, steady, mean] = step_down_in_a_room(k);
+    println!("{} x {} cells, in shares of the time constant: area under the exhaust's curve {:.4}, the worst cell's area off the age counted {counted:.1e} and off the steady age {steady:.1e}, mean age {mean:.3}", 12 * k, 10 * k, 1.0 + exhaust);
+    assert!(exhaust.abs() < 0.01, "the exhaust's area is {exhaust} off");
+    assert!(counted < 0.02, "the areas are {counted} off the age counted");
+    steady
+}
+
+#[test]
+fn the_decay_of_a_tracer_in_a_room_gives_the_age_everywhere() {
+    let (coarse, fine) = (areas_off_the_steady_age(1), areas_off_the_steady_age(2));
+    assert!(coarse < 0.05 && fine < 0.7 * coarse, "{coarse} and {fine}");
+}
+
+#[test]
+#[ignore = "8 minutes on 4 busy cores"]
+fn the_decay_of_a_tracer_in_a_room_on_fine_cells() {
+    let e = areas_off_the_steady_age(4);
+    assert!(e < 0.01, "{e}");
 }
 
 #[test]

@@ -29,5 +29,5 @@ mesh = "20 cells across (y+ of the wall cells about 160, k_s+ about 130: fully r
 models = "k-ω SST, Spalart–Allmaras, k-ω (Wilcox 2006), realizable k-ε; wall functions and all y+"
 # Targets once the case runs on its own (not yet asserted):
 #   the velocity profile in the log layer against Nikuradse's fully rough law (reference.csv)
-#   the friction factor λ = 8 τ_w/(ρ U_b²) against Colebrook's (a pipe formula; a plane
-#   channel at the same hydraulic diameter has a few per cent less friction)
+#   the friction factor λ = 8 τ_w/(ρ U_b²) against a reference for plane channels (Colebrook's is
+#   for pipes; a channel of the same hydraulic diameter has 5 to 8 % more friction)

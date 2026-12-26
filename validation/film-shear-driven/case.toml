@@ -12,13 +12,13 @@ gas = "air at 1 m/s, steady laminar, no gravity (20 iterations)"
 compare = "the film's mean velocity on every floor face against tau h / (2 mu) with the wall shear stress the flow gives there; the film pushed off the floor at the outlet"
 
 [planned]
-full = "a film with a prescribed shear and feed against h = (2 mu q / tau)^(1/2), U = tau h / (2 mu), u_s = tau h / mu (reference.csv: tau = 0.5 Pa, q = 2e-6 m2/s), and a gas flow over a long plate whose wall shear is known (Blasius)"
+full = "a film under a gas flow over a long plate whose wall shear is known (Blasius)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS-FILM Liquid films on walls"
-tests = "Liquid film driven by the gas: the flow's wall shear stress handed to the film after every iteration, the Couette film face by face, the film leaving at the outlet"
+tests = "Liquid film driven by the gas: the flow's wall shear stress handed to the film after every iteration, the Couette film face by face, the film leaving at the outlet; a film under a given shear and feed against the exact thickness and velocities"
 doc = ""
 runner = "cargo-test"
 
@@ -32,3 +32,12 @@ tier = "quick"
 package = "fluidcraft-fv"
 test = "film"
 filter = "gas_shear_drives_the_film"
+
+# The film alone, under the shear and the feed of reference.csv (0.5 Pa, 2e-6 m2/s): its thickness,
+# mean velocity and surface velocity settle within 1e-5 of the exact ones on 5, 20 and 80 faces.
+[[harness.run]]
+grid = "given-shear-5-20-80-faces"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film"
+filter = "a_given_shear_settles_the_couette_film"

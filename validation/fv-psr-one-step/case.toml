@@ -4,9 +4,9 @@ title = "Perfectly stirred reactor with one-step methane chemistry (exact steady
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-COMB-02"
-tests = "Finite-rate sources coupled with transport: one cell with an inlet and an outlet at steady state against the exact solution of the perfectly stirred reactor's mass and energy balances"
+tests = "Finite-rate sources coupled with transport: one cell with an inlet and an outlet at steady state against the exact solution of the perfectly stirred reactor's mass and energy balances, from a reactor that burns the methane out down to the shortest that burns, and blown out beyond"
 doc = ""
 runner = "cargo-test"
 
@@ -17,6 +17,14 @@ tier = "quick"
 package = "fluidcraft-fv"
 test = "combustion"
 filter = "one_cell_is_a_perfectly_stirred_reactor"
+
+# The burning branch down to where nothing burns: the reactor made shorter, then fed faster.
+[[harness.run]]
+grid = "burning-branch"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "combustion"
+filter = "a_stirred_reactor_burns_down_to_its_blow_out"
 
 [setup]
 mixture = "stoichiometric methane-air (O2 : N2 = 1 : 3.76) entering at 300 K and 1 atm"

@@ -15,16 +15,17 @@ compare = "film thickness and mean and surface velocity on every floor face agai
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS-FILM Liquid films on walls"
 tests = "Liquid film on walls under gravity (lubrication film, finite-area mesh, steady settling, feeds at an edge, open edge at an outlet) through the case contract: Nusselt's falling film"
 doc = ""
 runner = "cargo-test"
 
 # The quick run is the smoke test of this very arrangement (fv/tests/film.rs): it asserts the
-# thickness on all 12 floor faces within 1e-5 of Nusselt's (also in the cells next to the floor,
-# which scenes draw), the film fields on the walls, and the run notes' budget (what left at the
-# drain within 1e-5 of what was fed).
+# thickness, the mean velocity and the surface velocity on all 12 floor faces within 1e-5 of
+# Nusselt's (the thickness also in the cells next to the floor, which scenes draw), the film
+# fields on the walls, and the run notes' budget (what left at the drain within 1e-5 of what was
+# fed).
 [[harness.run]]
 grid = "12-faces"
 tier = "quick"

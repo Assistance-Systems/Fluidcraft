@@ -1,27 +1,50 @@
 id = "fv-disk-momentum-theory"
 title = "Actuator disk in open flow: Rankine-Froude momentum theory"
 
-# Physical set-up (to be built for the standard and full tiers; see README.md):
+# Physical set-up, as api/tests/disk_in_open_flow.rs builds it (README.md):
 [setup]
-geometry = "uniformly loaded disk of diameter D, thickness D/20, in a box 10 D upstream, 20 D downstream and 10 D to the sides (blockage below 1 %), slip sides"
-flow = "uniform inflow U, outlet at 0 Pa, laminar (inviscid limit: ν small) and steady"
-loading = "C_T = T / (½ ρ U² A) = 0.5, 1 and 2 (propeller); −0.5 and −0.89 (braking disk, a = 0.15 and 1/3)"
-measured = "axial velocity on the axis far downstream (≥ 5 D) and at the disk, pressure jump across the disk"
-mesh = "at least 10 cells along the radius and 5 through the thickness (ITTC 7.5-03-03-01), refined around the disk and its slipstream"
+geometry = "uniformly loaded disk of diameter D = 1 m, thickness D/20, in a domain that reaches 40 D upstream, downstream and to the sides (blockage 0.01 %); a quarter of it between two symmetry planes through the axis"
+flow = "uniform inflow at 1 m/s, outlet at 0 Pa, symmetry on the sides, laminar and steady, Re = 10 000 on D"
+loading = "C_T = T / (½ ρ U² A) = 0.5, 1 and 2 (propeller); -0.5 and -8/9 (braking disk, a = 0.15 and 1/3)"
+measured = "mean axial speed of the disk's cells, axial speed on the axis 20 D downstream, step in total pressure on the axis across the disk"
+mesh = "squares across the stream whose size lets the cells inside the disk cover its area exactly: 5, 10 and 20 along the radius, with 4, 6 and 10 through the thickness; stretched by at most 20 % outside 0.8 D"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-DISK"
-tests = "Propeller disk in open flow against momentum theory: slipstream speed, speed at the disk, pressure jump; the quick tier is the channel smoke test"
+tests = "Propeller disk in open flow against momentum theory, from a propeller with a thrust coefficient of 2 to a turbine at Betz' limit: speed through the disk, speed of the wake, step in total pressure"
 doc = ""
 runner = "cargo-test"
 
-# The open-flow runs are not built yet (README.md, Known limitations): the quick tier runs
-# the fast smoke test of the disk through the case contract.
+# The disk through the case contract in a channel, in seconds.
 [[harness.run]]
 grid = "channel-smoke"
 tier = "quick"
 package = "fluidcraft-fv"
 test = "actuator_disk"
 filter = "a_propeller_disk_in_the_case_pushes_shows_and_reports"
+
+# The runs in open flow assert the theory themselves (tolerances.toml).
+[[harness.run]]
+grid = "5-along-the-radius"
+tier = "standard"
+package = "fluidcraft-api"
+test = "disk_in_open_flow"
+filter = "a_propeller_speeds_the_stream_up_as_momentum_theory_says"
+
+[[harness.run]]
+grid = "10-along-the-radius"
+tier = "standard"
+package = "fluidcraft-api"
+test = "disk_in_open_flow"
+filter = "propellers_and_turbines_on_the_middle_grid"
+ignored = true
+
+[[harness.run]]
+grid = "20-along-the-radius"
+tier = "full"
+package = "fluidcraft-api"
+test = "disk_in_open_flow"
+filter = "the_heaviest_loads_on_the_fine_grid"
+ignored = true

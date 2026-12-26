@@ -1,0 +1,20 @@
+# Mean pressure coefficients along the line up the middle of the front (0 to 1, from the ground), over the roof (1 to 2) and
+# down the back (2 to 3), in sides of the cube, over the dynamic pressure of the wind at its height. P. J. Richards,
+# R. P. Hoxey, L. J. Short (2001), read off Figure 7 of H. Gough et al., J. Wind Eng. Ind. Aerodyn. 189 (2019) 22-33, good to 0.02.
+along,pressure_coefficient
+0.105,0.704
+0.246,0.62
+0.435,0.691
+0.574,0.805
+0.716,0.851
+0.92,0.561
+1.243,-1.193
+1.414,-1.063
+1.585,-0.811
+1.752,-0.56
+1.917,-0.358
+2.091,-0.35
+2.25,-0.379
+2.418,-0.417
+2.589,-0.375
+2.757,-0.35

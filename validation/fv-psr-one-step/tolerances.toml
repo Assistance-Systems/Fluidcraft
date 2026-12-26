@@ -1,4 +1,6 @@
 # Runs as `cargo test -p fluidcraft-fv --test combustion one_cell_is_a_perfectly_stirred_reactor`; the test asserts itself:
 # the cell's temperature within 0.5 % and its CH4 mass fraction within 5 % of the exact reactor solution, the elements that leave
 # within 1e-3 of those that come in (the gases' diffusion at the inlet face moves some 1e-4), and run notes with the heat release
-# and the fuel burned. No [[check]] yet (README).
+# and the fuel burned. `… a_stirred_reactor_burns_down_to_its_blow_out` asserts the same 0.5 % and 5 % for six reactors that take
+# 400 to 1.67 ms to fill with the cold feed, and that three faster ones (1.54, 1.43 and 0.33 ms), for which the balance has no
+# burning solution, end at the inlet's 300 K with their methane unburned. No [[check]]: the tests are the check (README).
