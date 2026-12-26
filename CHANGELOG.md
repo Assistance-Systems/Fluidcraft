@@ -136,11 +136,12 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   shapes with sharp edges within 7 % when they have room around them. Other numbers miss: the suction on the
   building's roof is 42 % too weak, and the section stalls five degrees too early.
   [VALIDATION.md](VALIDATION.md) has them all, and [known limits](docs/known-limits.md) what to look out for.
-- **Twenty validation cases that only ran now have an answer**, against an exact solution or published
+- **Twenty-one validation cases that only ran now have an answer**, against an exact solution or published
   numbers: liquid films (three), ice on a cold wall, radiation through a slab and in a cavity, gases that
   diffuse into one another, the periodic channel, the sliding mesh, the mesh interface, the mixing plane, a
   stirred reactor, the temperature of a flame, the properties of air, the age of the air in a room, sand
-  that settles, wind over land, where the sun stands, what a flat roof takes from it, and the friction in a pipe.
+  that settles, wind over land, where the sun stands, what a flat roof takes from it, the friction in a pipe, and a
+  propeller disk in open water.
 
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the

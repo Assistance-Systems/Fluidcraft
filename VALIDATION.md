@@ -118,12 +118,12 @@ redraws the charts.
 | Case | What it tests | Result on the finest grid |
 |---|---|---|
 | Plane Poiseuille flow | Wall placement, viscosity, pressure gradient | Exact to round-off with half-way walls. Arbitrary wall positions converge at second order |
-| Cylinder, Re = 20 (DFG 2D-1) | Steady drag and lift on a curved body | C_D **+0.02 %**, C_L −0.41 % (40 cells per diameter) |
-| Cylinder, Re = 100 (DFG 2D-2) | Unsteady vortex shedding | Strouhal number within **0.7 %**, peak C_D within 1.5 % |
+| Cylinder, Re = 20 (DFG 2D-1) | Steady drag and lift on a curved body | C_D **−0.01 %**, C_L +0.33 % (40 cells per diameter) |
+| Cylinder, Re = 100 (DFG 2D-2) | Unsteady vortex shedding | Strouhal number within **0.8 %**, peak C_D within 1.1 % |
 | Sphere, Re = 100 | 3D drag, symmetry planes, STL import | C_D +2.9 % at 20 cells per diameter, converging toward the reference. STL mesh matches the analytic sphere within 0.1 % |
 | GPU backend | Same results as the CPU | CPU and GPU agree to single-precision round-off (about 1e-7) |
 | Square cylinder, Re = 22 000 (turbulent) | LES, vortex shedding | **Not validated yet.** The cumulant collision removes the grid-scale noise of TRT; on 10 cells per side C_D is −11 % and Strouhal +20 %, so the next step is a finer grid (see section 6) |
-| Cumulant collision (D3Q27) | Same solver, collision for low viscosity | Cylinder Re = 20: C_D +2.1 % (10 cells), +0.37 % (20 cells). GPU and CPU agree to 3e-7 |
+| Cumulant collision (D3Q27) | Same solver, collision for low viscosity | Cylinder Re = 20: C_D +2.1 % (10 cells), +0.36 % (20 cells). GPU and CPU agree to 3e-7 |
 | Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D +0.02 %, Δp −0.09 %, C_L −2.7 % (248 cylinder faces) |
 | Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
 | Lid-driven cavity, Re = 100, finite-volume solver | SIMPLEC against Ghia et al. | Centreline velocity within 0.005 of the reference on quads and polygons |
@@ -180,14 +180,17 @@ the high-accuracy results published with the FEATFLOW benchmark pages.
 
 | cells per D | τ | C_D | error | C_L | error | Δp | error |
 |---|---|---|---|---|---|---|---|
-| 10 | 0.575 | 5.6150 | +0.63 % | 0.01029 | -3.05 % | 0.1106 | -5.91 % |
-| 20 | 0.650 | 5.5909 | +0.20 % | 0.01031 | -2.88 % | 0.1142 | -2.83 % |
-| 40 | 0.800 | 5.5809 | +0.02 % | 0.01058 | -0.41 % | 0.1158 | -1.47 % |
+| 10 | 0.575 | 5.5823 | +0.05 % | 0.01142 | +7.53 % | 0.1096 | −6.78 % |
+| 20 | 0.650 | 5.5826 | +0.06 % | 0.01061 | −0.09 % | 0.1139 | −3.07 % |
+| 40 | 0.800 | 5.5788 | −0.01 % | 0.01065 | +0.33 % | 0.1157 | −1.53 % |
 | reference | | 5.5795 | | 0.010619 | | 0.11752 | |
 
-* **Drag converges to the reference.** The error is +0.63 % → +0.20 % → +0.02 % as the grid is
-  refined.
-* **Lift is very small** (0.0106) and sensitive. It lands 0.41 % low at 40 cells per diameter.
+* **Drag is right on every grid**, within 0.06 %. Until 0.13.0 it converged from +0.63 % by +0.20 %
+  to +0.02 %. Since then the inlet lets in the shear of an uneven flow and not only its speed, and
+  the flow no longer adjusts on its first cells.
+* **Lift is very small** (0.0106, a five-hundredth of the drag) and sensitive. It is within 0.4 % from 20
+  cells per diameter on. On 10 cells it is 7.5 % high (0.0008, 0.01 % of the drag). With the inlet of
+  0.13.0 it was 3 % low there.
 * **Δp is sampled at the fluid nodes next to the surface**, not exactly on it, so it reads
   slightly low. The error halves with each refinement.
 
@@ -201,19 +204,21 @@ are the finest-level FEATFLOW results.
 
 | cells per D | lattice u_max | τ | max C_D | error | max C_L | error | St | error |
 |---|---|---|---|---|---|---|---|---|
-| 20 | 0.075 | 0.530 | 3.3582 | +4.29 % | 1.0092 | +2.36 % | 0.2981 | -1.25 % |
-| 40 | 0.075 | 0.560 | 3.2685 | +1.51 % | 1.0078 | +2.22 % | 0.2999 | -0.66 % |
-| 20 | 0.0375 | 0.515 | 3.3396 | +3.72 % | 0.9904 | +0.46 % | 0.2994 | -0.82 % |
+| 20 | 0.075 | 0.530 | 3.3137 | +2.91 % | 0.9912 | +0.54 % | 0.2968 | −1.67 % |
+| 40 | 0.075 | 0.560 | 3.2556 | +1.10 % | 1.0036 | +1.79 % | 0.2996 | −0.76 % |
+| 20 | 0.0375 | 0.515 | 3.2932 | +2.27 % | 0.9683 | −1.78 % | 0.2981 | −1.24 % |
 | reference | | | 3.2200 | | 0.9859 | | 0.3019 | |
 
 * **The shedding frequency is right.** The Strouhal number is inside the benchmark band on
   every grid.
-* **Peak drag converges** (+4.3 % → +1.5 %), but more slowly than in the steady case. At
+* **Peak drag converges** (+2.9 % → +1.1 %), but more slowly than in the steady case. At
   20 cells per diameter the result also depends on where the cylinder sits relative to the
   grid nodes: shifting the grid by half a cell changed peak C_D by about 2 %. Unsteady Re = 100 flow
   needs 40+ cells per diameter for 1–2 % accuracy.
-* **Halving the lattice velocity (Mach number) changes little**, so compressibility is not
-  the limiting error.
+* **Halving the lattice velocity (Mach number)** moves the drag and the Strouhal number by 0.6 % or
+  less, so compressibility is not the limiting error. The lift moves by 2 %.
+* Until 0.13.0 the drag was +4.3, +1.5 and +3.7 % on these three, the lift +2.4, +2.2 and +0.5 % and the
+  Strouhal number −1.3, −0.7 and −0.8 %. The inlet has changed since (section 2).
 
 ![Vortex street, Re = 100](results/cylinder_2d2_n40_vorticity.png)
 ![Forces, Re = 100](results/cylinder_2d2_forces.png)
@@ -265,9 +270,9 @@ were run on a software Vulkan driver (llvmpipe), since the build machine has no 
 
 | case | CPU | GPU |
 |---|---|---|
-| cylinder_2d1 (10 cells) C_D | 5.61496 | 5.61494 |
-| cylinder_2d1 (10 cells) C_L | 0.0102949 | 0.0102955 |
-| cylinder_2d1 (10 cells) delta_p | 0.110574 | 0.110574 |
+| cylinder_2d1 (10 cells) C_D | 5.58226 | 5.58225 |
+| cylinder_2d1 (10 cells) C_L | 0.011419 | 0.011420 |
+| cylinder_2d1 (10 cells) delta_p | 0.109555 | 0.109555 |
 | sphere_analytic (12 cells) C_D | 1.15516 | 1.15516 |
 
 On the GPU, forces are summed per workgroup and accumulated over time steps with Kahan
@@ -341,8 +346,8 @@ resolution problem, not a stability one. Next:
 2. **A wall model**, so the boundary layer need not be resolved.
 3. **Local grid refinement** around the body, which these runs do not use.
 
-Laminar cases with the cumulant collision: the cylinder at Re = 20 gives C_D +2.06 % on 10 cells
-and +0.37 % on 20 cells per diameter (TRT: +0.63 % and +0.20 %), and the sphere at Re = 100 on
+Laminar cases with the cumulant collision: the cylinder at Re = 20 gives C_D +2.08 % on 10 cells
+and +0.36 % on 20 cells per diameter (TRT: +0.05 % and +0.06 %), and the sphere at Re = 100 on
 12 cells gives +7.6 % (TRT: +5.8 %). TRT with its "magic" parameter places walls more exactly on
 coarse grids, so it stays the default for laminar flow.
 
@@ -2549,7 +2554,7 @@ transition. All runs are steady, and the numbers are means over the last quarter
 | | | Lift | 0.292 | 0.345 | −15 % |
 | Ahmed body, slant 35° | Standard, 228 000 cells | Drag without the legs | 0.284 | 0.279 | +1.9 % |
 | | | Lift | 0.025 | 0.004 | +0.021 |
-| Disc, 5 lengths of room | Standard, 250 000 cells | Drag | 1.199 | 1.17 | +2.4 % |
+| Disc, 5 lengths of room | Standard, 250 000 cells | Drag | 1.198 | 1.17 | +2.4 % |
 | Cube on the floor, 5 lengths of room | Standard, 325 000 cells | Drag | 1.126 | 1.05 | +7.3 % |
 | Cube on edge on the floor, 5 lengths of room | Standard, 175 000 cells | Drag | 0.839 | 0.80 | +4.9 % |
 | Half ball, flat side first, 5 lengths of room | Standard, 207 000 cells | Drag | 1.204 | 1.17 | +2.9 % |
@@ -2592,8 +2597,8 @@ is 1.26. The drag is 12 to 25 % too high at 0°, 4° and 10°: 240 points are to
 What this says to someone who sets up a case:
 
 * **Give the body room.** The template puts the sides of the tunnel 2 lengths of the body away. That is right for a car, which
-  fills little of the tunnel, and too close for a blunt body: it adds 37 % to the drag of the cube and 15 % to the disc.
-  With 5 lengths they are 7 % and 2 %.
+  fills little of the tunnel, and too close for a blunt body: the drag of the cube comes out 37 % too high there, and that of the
+  disc 15 %. With 5 lengths they are 7 % and 2 % too high.
 * **Wait for the lift as well as the drag.** At 35° the lift of the Ahmed body falls from 0.5 to 0 between iterations 200 and
   430. A run that ends before that has the wrong flow.
 * **A finer mesh is not always nearer.** It is for the lift at 25° and not for the flow at 35°.
@@ -3184,7 +3189,7 @@ since.
 | Far-field noise | `acoustics-cylinder-revell` | Revell, Prydz & Hays (1977), Lockheed Report 28074 (NASA NAS1-14403) | Far-field spectrum and level of a cylinder at Re 89 000, M 0.2 | Not validated yet: data to be digitised |
 | Far-field noise | `acoustics-tandem-cylinders` | Lockard et al. (2007), AIAA 2007-3450 (NASA BART/QFF, BANC-I) | Far-field spectra of tandem cylinders | Not validated yet: data to be digitised |
 | Propeller disk | `fv-disk-channel` | Exact momentum balance (Rankine 1865, Froude 1889; Glauert 1947) | Pressure jump T/A and thrust of a disk filling a slip channel | **Verified** (pressure ahead of the disk within 1 %, the force on the fluid equal to the thrust to round-off) |
-| Propeller disk | `fv-disk-momentum-theory` | Momentum theory (Rankine 1865, Froude 1889, Glauert 1926; Burton et al. 2011) | Slipstream speed, pressure jump and induced speed of accelerating and braking disks | Not validated yet |
+| Propeller disk | `fv-disk-momentum-theory` | Momentum theory (Rankine 1865, Froude 1889, Glauert 1926; Burton et al. 2011) | Speed of the slipstream, speed through the disk and step in total pressure, for propellers up to C_T = 2 and turbines up to Betz' limit | **Verified** (10 cells along the radius: slipstream within 0.4 %, step in total pressure within 0.1 %, speed through the disk within 0.5 %, at Betz' limit 1.0 %) |
 | Propeller disk | `fv-disk-wake-lignarolo` | Lignarolo et al. (2016), stereo-PIV of a porous actuator disc | Wake deficit and spreading over the first 2.2 diameters | Not validated yet: data to be digitised |
 | Propeller disk | `kcs-self-propulsion-body-force` | Tokyo 2015 Workshop case 2.5 (Hino et al. 2021), KP505 curve (Çınar et al. 2025) | Self-propulsion rotation rate, KT, KQ, sinkage and trim of KCS | Not validated yet (free-surface runs now take the propeller disk) |
 | Cavitation | `vof-cavitation-head-form` | Rouse & McNown (1948), Iowa Studies in Engineering Bulletin 32 | Surface pressure coefficient and cavity length on a hemispherical head form at several σ | Not validated yet: data to be digitised |

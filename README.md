@@ -110,9 +110,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 239 cases. Of these, 76 are
+**What has been checked.** The [catalogue](validation/README.md) lists 239 cases. Of these, 77 are
 verified against exact or manufactured solutions, 21 are validated against published data,
-32 are partial matches and 110 await validation or miss their targets.
+32 are partial matches and 109 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -165,8 +165,8 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 
 | Case | Solver | Result | Status |
 |---|---|---|---|
-| Cylinder, Re = 20 (DFG 2D-1) | LBM | C_D +0.02 %, C_L −0.41 % at 40 cells per diameter (Δp −1.5 %) | Validated |
-| Cylinder, Re = 100 (DFG 2D-2) | LBM | Strouhal number inside the benchmark band; peak C_D +1.5 %, peak C_L +2.2 % | Validated |
+| Cylinder, Re = 20 (DFG 2D-1) | LBM | C_D −0.01 %, C_L +0.33 % at 40 cells per diameter (Δp −1.5 %) | Validated |
+| Cylinder, Re = 100 (DFG 2D-2) | LBM | Strouhal number inside the benchmark band; peak C_D +1.1 %, peak C_L +1.8 % | Validated |
 | Sphere, Re = 100 | LBM | C_D +2.9 % at 20 cells per diameter, against a correlation good to a few percent | Validated |
 | Cylinder, Re = 20 (DFG 2D-1) | FV | C_D −0.01 % and Δp +0.14 % on the coarse mesh the suite reruns; C_L within 3 % on the finer meshes of the example | Validated |
 | Cylinder, Re = 100 (DFG 2D-2) | FV | Peak C_D +0.03 %, Strouhal number −2.3 %, peak C_L −3.5 % on the coarse mesh the suite reruns; on the example's finer mesh peak C_D and Strouhal inside the band, peak C_L 1.2 % below it | Validated |

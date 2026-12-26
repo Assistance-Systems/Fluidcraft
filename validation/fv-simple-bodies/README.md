@@ -33,9 +33,9 @@ stood still (the others, 400 to 600 iterations).
 
 | Body | Cells | Drag, 5 lengths of room | Measured | Difference | Drag, 2 lengths of room |
 |---|---|---|---|---|---|
-| Disc | 249 748 | 1.199 | 1.17 | +2.4 % | 1.341 |
-| Half a ball, flat side to the wind | 207 410 | 1.204 | 1.17 | +2.9 % | |
-| Half a ball, round side to the wind | 207 158 | 0.324 | 0.42 | −23 % | |
+| Disc | 249 748 | 1.198 | 1.17 | +2.4 % | 1.341 |
+| Half a ball, flat side to the wind | 207 410 | 1.204 | 1.17 | +2.9 % | 1.347 |
+| Half a ball, round side to the wind | 207 158 | 0.324 | 0.42 | −23 % | 0.338 |
 | Cube on the floor | 324 980 | 1.126 | 1.05 | +7.3 % | 1.443 |
 | Cube on edge on the floor | 174 804 | 0.839 | 0.80 | +4.9 % | 0.939 |
 
@@ -46,10 +46,13 @@ Where a sharp edge decides where the flow leaves the body, the drag is 2 to 7 % 
 air along the wall is turbulent from the nose on, at a Reynolds number above those of the measurements.
 
 With the room the template gives by itself, the body stops up 3 to 7 % of the tunnel. The air has to go faster past it, and the
-drag is 12 to 28 % higher than with 5 lengths of room. A wind tunnel has the same trouble, and Maskell's correction for blunt
+drag of the bodies with sharp edges is 12 to 28 % higher than with 5 lengths of room (half a ball with its round side first: 4 %). A wind tunnel has the same trouble, and Maskell's correction for blunt
 bodies, C_D / (1 + 2.5 C_D S/A) with the area S of the body and A of the tunnel
 ([AGARD-AG-336, chapter 6](https://www.sto.nato.int/publications/AGARD/AGARD-AG-336/08chap06.pdf)), takes most of it away: the disc
 goes from 1.341 to 1.213 with 2 lengths and from 1.198 to 1.176 with 5, the cube from 1.443 to 1.163 and from 1.126 to 1.080.
+
+The code this case went in with gives the same within 0.6 % (26 December 2026, 5 lengths of room): 1.130 for the cube, 0.835 for the
+cube on edge, 1.202 and 0.326 for half a ball with its flat and its round side to the wind.
 
 The program says so when a body fills more than 3 % of the tunnel. For blunt bodies that is late: the disc fills 3.1 % of it with 2
 lengths of room, and has 15 % too much drag. Aim for 1 % or less.

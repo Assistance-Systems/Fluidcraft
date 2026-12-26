@@ -224,6 +224,11 @@ A fan is its own model rather than a mode of the propeller disk because it has o
   propeller's axial extent.
 * Keep inlets and outlets at least two diameters away (the disk draws the flow ahead of it and
   its slipstream needs about two diameters to settle).
+* Square cells do not follow the disk's edge, so the cells with their centres inside cover a little
+  more or less than its area: up to 10 % off with 4 to 8 cells along the radius, 4 % with 10 to 20
+  and 1.3 % with 20 to 40. The thrust is right, but it is spread over that area. A propeller hardly
+  minds. Behind a turbine near Betz' limit it counts: 1 % too much area makes the wake about 4 % too
+  fast. Use 20 cells or more along the radius there.
 * The force steps at the disk's faces, so the cell velocities next to them wiggle by a few per
   cent at C_T ≈ 1 (a step in a body force on a collocated grid); the face fluxes and the pressure
   jump are right. More cells through the disk reduce it.
@@ -272,7 +277,9 @@ free surface as a propeller disk. Porous zones and nets act in free-surface runs
 ## Validation
 
 * `fv-disk-channel`: a disk filling a slip channel, exact pressure jump T/A (quick tier).
-* `fv-disk-momentum-theory`: open flow against Rankine–Froude momentum theory (planned runs).
+* `fv-disk-momentum-theory`: open flow against Rankine–Froude momentum theory, from a propeller with
+  C_T = 2 to a turbine at Betz' limit. With 10 cells along the radius the slipstream's speed is within
+  0.4 %, the step in total pressure within 0.1 % and the speed through the disk within 1 %.
 * `fv-disk-wake-lignarolo`: porous disc wake against stereo-PIV (Lignarolo et al. 2016, to be
   digitised).
 * `kcs-self-propulsion-body-force`: KCS self-propulsion with the KP505 as a body-force

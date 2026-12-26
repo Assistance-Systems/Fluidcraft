@@ -61,7 +61,7 @@ not: the profile is an exact solution for a k-ε model whose constants fit κ = 
 constants give κ = 0.43 (standard k-ε, from κ² = σ_ε (C_ε2 − C_ε1) √C_μ). Standard k-ε therefore draws the
 friction slowly up, to 3.7 % over the wind's own on the finest cells.
 
-Over the same land with a slip wall at the top the speed stays within 3.0 % on 10 × 16 cells; over smooth
+Over the same land with a slip wall at the top the speed stays within 3.6 % on 10 × 16 cells; over smooth
 ground it departs by over 100 % near the ground.
 
 ## Tolerances
