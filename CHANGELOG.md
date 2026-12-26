@@ -279,6 +279,10 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   large, so the rotor of a turbine that NASA has published measurements of got 7 % more air than the row ahead of it, and the run said that
   nothing was lost. Now the part is the angle between the two sides on circles about the axis, however they lean, and every row gets the same
   flow. Passages with straight sides are as before.
+- **Flow that comes back through a mixing plane no longer runs away.** Behind the tips of a rotor some of the flow may come back through the
+  plane to the next row. It met the pressure behind the plane there whatever its speed, so nothing held it back: in the same turbine, at its
+  largest flow, it grew from 2 % of the flow to 39 % in 35 iterations, and the run was lost. Now it has taken its speed from that pressure, and
+  comes in only as fast as a lower pressure inside draws it. Rows that nothing comes back into are as before.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more

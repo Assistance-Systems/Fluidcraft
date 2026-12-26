@@ -64,9 +64,14 @@ on the coarser side, at least 10 (so the profile from hub to tip crosses the pla
 400; Fluent asks for as many as the surface mesh resolves (its *Interpolation Points*). A band
 without faces on both sides is merged with its neighbour.
 
-**Flow that turns back.** A band whose net flow goes from the downstream side to the upstream
-one has nothing to pass on: its downstream faces keep their own values (those of the cells next
-to them) until the flow goes the right way again, and the run's warnings say how many bands did.
+**Flow that turns back.** Where a part of a band's flow comes back through the upstream side, as it
+may behind the tips of a rotor, it has taken its speed from the band's pressure: its faces have
+p − ½ ρ u_n², with the speed u_n through the face (the directional do-nothing condition, Bruneau
+and Fabrie 1994). So it only comes in as fast as a lower pressure inside draws it. Up to 0.13.0 it
+met the band's whole pressure and brought its speed along for nothing, and it could grow until the
+run ran away. A band whose net flow goes from the downstream side to the upstream one has nothing
+to pass on: its downstream faces keep their own values (those of the cells next to them) until the
+flow goes the right way again, and the run's warnings say how many bands did.
 
 **Which side is upstream.** Unless you set it, the side the region's inlets reach first (through
 the mesh and the other mixing planes); without inlets, the side away from the outlets; with
@@ -209,6 +214,9 @@ mesh, a zone without an axis, or thermal radiation.
   blade rows).
 * J. D. Denton, "Loss mechanisms in turbomachines", *ASME Journal of Turbomachinery* 115(4),
   621–656, 1993 (mixing loss; the mixed-out state).
+* C.-H. Bruneau and P. Fabrie, "Effective downstream boundary conditions for incompressible
+  Navier–Stokes equations", *International Journal for Numerical Methods in Fluids* 19(8), 693–705,
+  1994.
 * N. A. Cumpsty and J. H. Horlock, "Averaging nonuniform flow for a purpose", *ASME Journal of
   Turbomachinery* 128(1), 120–129, 2006 (area, mass and mixed-out averages).
 * ANSYS Fluent 12.0 Theory Guide, section 2.3.2, "The Mixing Plane Model", ANSYS Inc., 2009 (the
