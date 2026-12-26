@@ -159,7 +159,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
-    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // Only a link is looked up. Another save can put a new file in this one's place while its full path is asked for, and
+    // Windows then names the folder where it keeps the old one until everybody has closed it. Nobody may write there.
+    let real = if path.is_symlink() { std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()) } else { path.to_path_buf() };
     let path = real.as_path();
     let old = std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.permissions());
     if old.as_ref().is_some_and(|p| p.readonly()) {
