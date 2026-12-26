@@ -487,6 +487,7 @@ impl DriftFlux {
 
     /// What crosses the faces at the fractions `a` with the flow of the mixture's volume `phi`, the slips `s` and the
     /// turbulence's spreading, by the face coefficients `k` (Γ |S|/d_n).
+    #[allow(clippy::too_many_arguments)]
     fn face_fluxes(&self, m: &FvMesh, field: &Transported, a: &[f64], phi: &[f64], s: &[f64], k: &[f64], out: &mut Crossing) {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let ni = m.n_internal();

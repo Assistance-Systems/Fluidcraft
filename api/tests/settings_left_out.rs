@@ -46,8 +46,23 @@ enum Kind {
 }
 use Kind::*;
 
-const KINDS: [Kind; 15] =
-    [Laminar, Turbulent, Transient, Eddies, Gas, GasTransient, FreeSurface, FreeSurfaceSst, TwoFluid, TwoFluidSst, DensityBased, DensityBasedSst, DensityBasedInviscid, DensityBasedTransient, Lattice];
+const KINDS: [Kind; 15] = [
+    Laminar,
+    Turbulent,
+    Transient,
+    Eddies,
+    Gas,
+    GasTransient,
+    FreeSurface,
+    FreeSurfaceSst,
+    TwoFluid,
+    TwoFluidSst,
+    DensityBased,
+    DensityBasedSst,
+    DensityBasedInviscid,
+    DensityBasedTransient,
+    Lattice,
+];
 
 impl Kind {
     fn free_surface(self) -> bool {
@@ -159,7 +174,10 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     let dye = |more: Value| of("scalar.add", json!({"scalar": with(json!({"name": "dye", "diffusivity": 1e-5, "initial": 0.1}), more)}));
     let dye_in = on("boundary.scalar", "Inlet", json!({"scalar": "dye", "value": 0.7}));
     let radiation = of("radiation.set", json!({"radiation": {"model": "p1", "absorption": 0.5}}));
-    let sun = of("solar.set", json!({"solar": {"irradiance": {"type": "fixed", "direct_normal": 800.0, "diffuse_horizontal": 100.0}, "sun": {"type": "direction", "towards_sun": [0.0, 0.0, 1.0]}, "up": [0.0, 0.0, 1.0]}}));
+    let sun = of(
+        "solar.set",
+        json!({"solar": {"irradiance": {"type": "fixed", "direct_normal": 800.0, "diffuse_horizontal": 100.0}, "sun": {"type": "direction", "towards_sun": [0.0, 0.0, 1.0]}, "up": [0.0, 0.0, 1.0]}}),
+    );
     let total_pressure = |more: Value| kind_of("Inlet", with(json!({"type": "total_pressure_inlet", "total_pressure": 50.0}), more));
     let block = json!({"type": "box", "min": [-1.5, -1.5, -1.5], "max": [1.5, 1.5, 1.5]});
     let disc = json!({"type": "cylinder", "centre": [1.0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0], "radius": 1.6, "length": 1.6});
@@ -168,7 +186,10 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     let methane = of("species.set", json!({"species": {"components": [{"gas": "Methane", "initial": 0.1}]}}));
     let tension = of("surface_tension.set", json!({"surface_tension": {}}));
     let particles = |more: Value| of("particles.set", json!({"particles": more}));
-    let injector = ("injector.add", json!({"injector": {"name": "Jet", "density": 2000.0, "diameter": {"type": "fixed", "diameter": 1e-4}, "mass_flow": 5.0, "shape": {"type": "point", "position": [0.0, 0.0, 0.0], "velocity": [0.0, 0.0, 5.0]}}}));
+    let injector = (
+        "injector.add",
+        json!({"injector": {"name": "Jet", "density": 2000.0, "diameter": {"type": "fixed", "diameter": 1e-4}, "mass_flow": 5.0, "shape": {"type": "point", "position": [0.0, 0.0, 0.0], "velocity": [0.0, 0.0, 5.0]}}}),
+    );
     let burning = of("reactions.preset", json!({"mechanism": "methane_1step"}));
     let film = [of("film.set", json!({"film": {}})), on("boundary.film", "Ground", json!({"film": {"initial_thickness": 0.001}}))];
     let sand = of("mixture.set", json!({"mixture": {"diameter": 1e-4, "dispersed": {"type": "particles", "name": "sand", "density": 2650.0}, "initial": 0.05}}));
@@ -212,7 +233,14 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("inlet scalar", vec![dye(json!({}))], vec![dye_in.clone()]);
     set("inlet turbulence", none(), vec![value("regions/Tunnel/Inlet/turbulence", "intensity", json!(0.2))]);
     let gusts = table("gusts", "x,y,z,I\n-2,0,-2,0.01\n-2,0,2,0.2\n");
-    set("inlet turbulence table", none(), vec![gusts, on("boundary.turbulence_profile", "Inlet", json!({"profile": {"method": "nearest", "table": {"name": "gusts", "x": "x", "y": "y", "z": "z", "value": ["I"]}}}))]);
+    set(
+        "inlet turbulence table",
+        none(),
+        vec![
+            gusts,
+            on("boundary.turbulence_profile", "Inlet", json!({"profile": {"method": "nearest", "table": {"name": "gusts", "x": "x", "y": "y", "z": "z", "value": ["I"]}}})),
+        ],
+    );
     set("inlet radiation", vec![heat.clone(), radiation.clone()], vec![on("boundary.radiation", "Inlet", json!({"radiation": {"temperature": 600.0}}))]);
     set("inlet particles", none(), vec![on("boundary.particles", "Inlet", json!({"particles": {"type": "stick"}}))]);
     set("inlet water level", none(), vec![on("boundary.water_level", "Inlet", json!({"level": 0.4}))]);
@@ -228,7 +256,11 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     // where it goes out
     set("no backflow", back.clone(), vec![on("boundary.backflow", "Outlet", json!({"backflow": "prevent"}))]);
     set("outlet target flow", none(), vec![on("boundary.target_mass_flow", "Outlet", json!({"target_mass_flow": 20.0}))]);
-    set("target flow of one of two outlets", vec![kind_of("Left", json!({"type": "outlet", "pressure": 0.0}))], vec![on("boundary.target_mass_flow", "Outlet", json!({"target_mass_flow": 20.0}))]);
+    set(
+        "target flow of one of two outlets",
+        vec![kind_of("Left", json!({"type": "outlet", "pressure": 0.0}))],
+        vec![on("boundary.target_mass_flow", "Outlet", json!({"target_mass_flow": 20.0}))],
+    );
     set("outlet pressure", none(), vec![kind_of("Outlet", json!({"type": "outlet", "pressure": 40.0}))]);
     set("outlet pressure by a function", none(), vec![follows("Outlet", "pressure", "value + 10 Pa * z / 1 m")]);
     set("outlet damping", none(), vec![on("boundary.set", "Outlet", json!({"damping": true}))]);
@@ -242,7 +274,11 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
 
     // walls
     set("wall that slides", none(), vec![on("boundary.motion", "Ground", json!({"motion": {"type": "slides", "velocity": [5.0, 0.0, 0.0]}}))]);
-    set("wall that turns", none(), vec![on("boundary.motion", "Ground", json!({"motion": {"type": "rotating", "rpm": 100.0, "axis": [0.0, 0.0, 1.0], "origin": [0.0, 0.0, 0.0]}}))]);
+    set(
+        "wall that turns",
+        none(),
+        vec![on("boundary.motion", "Ground", json!({"motion": {"type": "rotating", "rpm": 100.0, "axis": [0.0, 0.0, 1.0], "origin": [0.0, 0.0, 0.0]}}))],
+    );
     set("wall with grains", none(), vec![on("boundary.roughness", "Ground", json!({"roughness": {"type": "sand_grain", "height": 0.02}}))]);
     set("wall roughness length", none(), vec![on("boundary.roughness", "Ground", json!({"roughness": {"type": "roughness_length", "length": 0.01}}))]);
     set("wall roughness of a pipe", none(), vec![on("boundary.roughness", "Ground", json!({"roughness": {"type": "colebrook", "height": 0.02}}))]);
@@ -252,9 +288,20 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("wall convection", vec![heat.clone()], vec![on("boundary.thermal", "Ground", json!({"thermal": {"type": "convection", "htc": 20.0, "ambient": 350.0}}))]);
     set("wall with a layer", vec![heat.clone(), hot.clone()], vec![on("boundary.thin_wall", "Ground", json!({"thin_wall": {"thickness": 0.05, "conductivity": 0.04}}))]);
     let warmth = table("warmth", "x,y,z,T\n-2,0,-2,300\n6,0,-2,400\n");
-    set("wall temperature table", vec![heat.clone(), hot.clone()], vec![warmth, on("boundary.temperature_profile", "Ground", json!({"profile": {"method": "nearest", "table": {"name": "warmth", "x": "x", "y": "y", "z": "z", "value": ["T"]}}}))]);
+    set(
+        "wall temperature table",
+        vec![heat.clone(), hot.clone()],
+        vec![
+            warmth,
+            on("boundary.temperature_profile", "Ground", json!({"profile": {"method": "nearest", "table": {"name": "warmth", "x": "x", "y": "y", "z": "z", "value": ["T"]}}})),
+        ],
+    );
     let warming = table("warming", "t,v\n0,380\n1,400\n");
-    set("wall temperature in time", vec![heat.clone(), hot.clone()], vec![warming, on("boundary.table", "Ground", json!({"quantity": "temperature", "table": {"name": "warming", "time": "t", "value": "v"}}))]);
+    set(
+        "wall temperature in time",
+        vec![heat.clone(), hot.clone()],
+        vec![warming, on("boundary.table", "Ground", json!({"quantity": "temperature", "table": {"name": "warming", "time": "t", "value": "v"}}))],
+    );
     set("wall emissivity", vec![heat.clone(), hot.clone(), radiation.clone()], vec![on("boundary.radiation", "Ground", json!({"radiation": {"emissivity": 0.2}}))]);
     set("wall in the sun", vec![heat.clone(), sun.clone()], vec![on("boundary.solar", "Ground", json!({"solar": {"absorptivity": 0.3}}))]);
     set("wall scalar", vec![dye(json!({}))], vec![on("boundary.scalar", "Ground", json!({"scalar": "dye", "value": 0.7}))]);
@@ -284,7 +331,11 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("heat", none(), vec![heat.clone(), hot.clone()]);
     set("buoyancy", vec![heat.clone(), hot.clone(), weight.clone()], vec![of("energy.set", json!({"energy": {"initial_temperature": 293.15, "buoyancy": true}}))]);
     set("Boussinesq density", vec![heat.clone(), hot.clone(), weight.clone()], vec![of("density.set", json!({"density": {"type": "boussinesq"}}))]);
-    set("density of a gas at low speed", vec![heat.clone(), hot.clone(), weight.clone()], vec![of("density.set", json!({"density": {"type": "ideal_gas", "reference_pressure": 101325.0}}))]);
+    set(
+        "density of a gas at low speed",
+        vec![heat.clone(), hot.clone(), weight.clone()],
+        vec![of("density.set", json!({"density": {"type": "ideal_gas", "reference_pressure": 101325.0}}))],
+    );
     set("constant density", none(), vec![physics(json!({"equation_of_state": {"type": "constant_density"}}))]);
     set("ideal gas", none(), vec![physics(json!({"equation_of_state": {"type": "ideal_gas"}}))]);
     set("turbulent Prandtl number", vec![heat.clone(), hot.clone()], vec![of("energy.set", json!({"energy": {"initial_temperature": 293.15, "turbulent_prandtl": 0.3}}))]);
@@ -293,11 +344,19 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("gases", none(), vec![methane.clone()]);
     set("gas at the inlet", vec![methane.clone()], vec![on("boundary.species", "Inlet", json!({"gas": "Methane", "mass_fraction": 0.3}))]);
     set("gas that leaks", vec![methane.clone()], vec![of("release.set", json!({"release": {"name": "Leak", "gas": "Methane", "mass_flow": 2.0, "shape": block}}))]);
-    set("how gases mix", vec![methane.clone(), on("boundary.species", "Inlet", json!({"gas": "Methane", "mass_fraction": 0.3}))], vec![of("species.transport", json!({"transport": {"diffusion": {"model": "schmidt", "schmidt": 0.05}}}))]);
+    set(
+        "how gases mix",
+        vec![methane.clone(), on("boundary.species", "Inlet", json!({"gas": "Methane", "mass_fraction": 0.3}))],
+        vec![of("species.transport", json!({"transport": {"diffusion": {"model": "schmidt", "schmidt": 0.05}}}))],
+    );
     set("reactions", vec![heat.clone()], vec![burning.clone()]);
     // (fuel in the air, and some of what it burns to: eddies that mix them burn them, cold as they are)
     let gas = |name: &str| of("species.add", json!({"component": {"gas": name, "initial": 0.04}}));
-    set("rate of the reactions", vec![heat.clone(), burning.clone(), gas("Methane"), gas("Carbon dioxide"), gas("Water vapour")], vec![of("reactions.rate", json!({"rate": "eddy_dissipation"}))]);
+    set(
+        "rate of the reactions",
+        vec![heat.clone(), burning.clone(), gas("Methane"), gas("Carbon dioxide"), gas("Water vapour")],
+        vec![of("reactions.rate", json!({"rate": "eddy_dissipation"}))],
+    );
     set("ignition", vec![heat.clone(), burning], vec![of("reactions.ignition", json!({"ignition": {"name": "Spark", "shape": block}}))]);
     set("radiation", vec![heat.clone(), hot.clone()], vec![radiation]);
     set("sun", vec![heat.clone()], vec![sun]);
@@ -318,21 +377,44 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     set("surface tension", none(), vec![tension]);
     set("full viscous stress", none(), vec![of("full_viscous_stress.set", json!({"on": true}))]);
     set("damping at the surface", none(), vec![of("free_surface_turbulence.set", json!({"interface_damping": true}))]);
-    set("free surface", none(), vec![physics(json!({"phases": {"type": "free_surface", "liquid": "Water", "gas": "Air"}, "gravity": [0.0, 0.0, -9.81], "initial": {"type": "calm_water", "level": 0.0}}))]);
-    set("two fluids in each other", none(), vec![of("eulerian.set", json!({"eulerian": {"phases": [{"name": "grains", "material": {"type": "particles", "name": "sand", "density": 2650.0}, "diameter": 1e-3, "initial": 0.05}]}}))]);
+    set(
+        "free surface",
+        none(),
+        vec![physics(json!({"phases": {"type": "free_surface", "liquid": "Water", "gas": "Air"}, "gravity": [0.0, 0.0, -9.81], "initial": {"type": "calm_water", "level": 0.0}}))],
+    );
+    set(
+        "two fluids in each other",
+        none(),
+        vec![of(
+            "eulerian.set",
+            json!({"eulerian": {"phases": [{"name": "grains", "material": {"type": "particles", "name": "sand", "density": 2650.0}, "diameter": 1e-3, "initial": 0.05}]}}),
+        )],
+    );
     set("cavitation", none(), vec![of("cavitation.set", json!({"cavitation": {}}))]);
     set("evaporation", vec![heat.clone()], vec![of("evaporation.set", json!({"evaporation": {}}))]);
     let oil = ("material.add", json!({"material": {"name": "Oil", "density": 900.0, "viscosity": 0.05}}));
-    set("more fluids", none(), vec![oil, of("multiphase.set", json!({"multiphase": {"fluids": ["Oil"], "start": [{"material": "Oil", "region": {"type": "layer", "from": 0.0, "to": 0.6}}]}}))]);
+    set(
+        "more fluids",
+        none(),
+        vec![oil, of("multiphase.set", json!({"multiphase": {"fluids": ["Oil"], "start": [{"material": "Oil", "region": {"type": "layer", "from": 0.0, "to": 0.6}}]}}))],
+    );
     set("mixture", none(), vec![sand.clone()]);
     set("mixture at the inlet", vec![sand.clone()], vec![on("boundary.dispersed", "Inlet", json!({"dispersed": {"type": "fraction", "value": 0.2}}))]);
-    set("mixture let in", vec![sand.clone()], vec![of("injection.set", json!({"injection": {"name": "Jet", "place": {"type": "zone", "shape": block}, "rate": {"mass_flow": 500.0}}}))]);
+    set(
+        "mixture let in",
+        vec![sand.clone()],
+        vec![of("injection.set", json!({"injection": {"name": "Jet", "place": {"type": "zone", "shape": block}, "rate": {"mass_flow": 500.0}}}))],
+    );
     set("waves", none(), wave.to_vec());
     set("wave theory", wave.to_vec(), vec![of("waves.theory", json!({"theory": "stokes5"}))]);
     set("film", none(), film.to_vec());
     let warm_film = [film.to_vec(), vec![heat.clone(), hot.clone(), of("film.heat", json!({"heat": {}}))]].concat();
     set("heat of a film", [film.to_vec(), vec![heat.clone(), hot.clone()]].concat(), vec![of("film.heat", json!({"heat": {}}))]);
-    set("film that dries", [warm_film.clone(), vec![of("species.add", json!({"component": {"gas": "Water vapour", "initial": 0.001}}))]].concat(), vec![of("film.evaporation", json!({"evaporation": {}}))]);
+    set(
+        "film that dries",
+        [warm_film.clone(), vec![of("species.add", json!({"component": {"gas": "Water vapour", "initial": 0.001}}))]].concat(),
+        vec![of("film.evaporation", json!({"evaporation": {}}))],
+    );
     set("film that freezes", warm_film, vec![of("film.icing", json!({"icing": {}}))]);
     set("particles", none(), vec![particles(json!({"coupling": "two_way"})), injector.clone()]);
     set("particles that do not push back", vec![particles(json!({"coupling": "two_way"})), injector], vec![particles(json!({"coupling": "one_way"}))]);
@@ -349,12 +431,23 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
         set(name, vec![heat.clone(), hot.clone()], vec![law]);
     }
     set("non-Newtonian fluid", none(), vec![("material.non_newtonian", json!({"material": fluid, "non_newtonian": {"law": "power_law", "consistency": 0.5, "index": 0.6}}))]);
-    set("melting", vec![heat.clone(), hot.clone()], vec![("material.phase_change", json!({"material": fluid, "phase_change": {"latent_heat": 3e5, "solidus": 290.0, "liquidus": 300.0}}))]);
+    set(
+        "melting",
+        vec![heat.clone(), hot.clone()],
+        vec![("material.phase_change", json!({"material": fluid, "phase_change": {"latent_heat": 3e5, "solidus": 290.0, "liquidus": 300.0}}))],
+    );
     let body = ("body.add", json!({"body": ball}));
     set("body that is free to move", none(), vec![body.clone()]);
     let line = json!({"name": "Line", "type": "spring", "anchor": [-1.0, 0.0, -1.0], "fairlead": [0.0, 0.0, 0.0], "length": 0.5, "stiffness": 1e4});
     set("body on a mooring", vec![body], vec![("body.mooring_add", json!({"body": "Ball", "line": line}))]);
-    set("wall on springs", none(), vec![("fsi.add", json!({"fsi": {"name": "Springs", "surfaces": ["domain/z-"], "structure": {"model": "spring_mount", "mass": 1.0, "free": [false, true, false], "stiffness": [0.0, 100.0, 0.0], "damping": [0.0, 0.0, 0.0]}}}))]);
+    set(
+        "wall on springs",
+        none(),
+        vec![(
+            "fsi.add",
+            json!({"fsi": {"name": "Springs", "surfaces": ["domain/z-"], "structure": {"model": "spring_mount", "mass": 1.0, "free": [false, true, false], "stiffness": [0.0, 100.0, 0.0], "damping": [0.0, 0.0, 0.0]}}}),
+        )],
+    );
 
     // two fluids in each other
     let phase = |more: Value| with(json!({"name": "bubbles", "material": {"type": "bubbles", "gas": "Air"}, "diameter": 0.004, "initial": 0.05}), more);
@@ -372,7 +465,12 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     }
 
     // solids that conduct heat
-    let shell = |more: Value| ("solid.add", json!({"solid": with(json!({"name": "Shell", "material": "Steel", "shape": {"type": "thin_wall", "surfaces": ["domain/z-"], "thickness": 0.05, "outside": {"type": "temperature", "value": 400.0}}}), more)}));
+    let shell = |more: Value| {
+        (
+            "solid.add",
+            json!({"solid": with(json!({"name": "Shell", "material": "Steel", "shape": {"type": "thin_wall", "surfaces": ["domain/z-"], "thickness": 0.05, "outside": {"type": "temperature", "value": 400.0}}}), more)}),
+        )
+    };
     set("solid wall that conducts", vec![heat.clone(), hot.clone()], vec![on("boundary.thermal", "Ground", json!({"thermal": null})), shell(json!({}))]);
 
     // zones and joins
@@ -418,8 +516,11 @@ fn settings(kind: Kind, dir: &Path) -> Vec<Setting> {
     v
 }
 
+/// A setting, the runs it is meant for, and a reason.
+type Reason = (&'static str, fn(Kind) -> bool, &'static str);
+
 /// Settings that change nothing and need no word, with the runs this holds for and the reason.
-const HARMLESS: &[(&str, fn(Kind) -> bool, &str)] = &[
+const HARMLESS: &[Reason] = &[
     ("steps per command", |_| true, "it is for run.step"),
     ("inlet particles", |_| true, "there are no particles"),
     ("wall particles", |_| true, "there are no particles"),
@@ -709,11 +810,17 @@ fn base(kind: Kind, dir: &Path) -> Made {
     if kind == Lattice {
         run(vec![("case.set", json!({"cells": 8}))]);
     } else {
-        run(vec![("mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [12, 6, 6]}})), ("solver.use_mesh", json!({"mesh": "Block"})), physics(json!({"time": time, "turbulence": turbulence}))]);
+        run(vec![
+            ("mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [12, 6, 6]}})),
+            ("solver.use_mesh", json!({"mesh": "Block"})),
+            physics(json!({"time": time, "turbulence": turbulence})),
+        ]);
     }
     let weight = json!([0.0, 0.0, -9.81]);
     match kind {
-        k if k.free_surface() => run(vec![physics(json!({"phases": {"type": "free_surface", "liquid": "Water", "gas": "Air"}, "gravity": weight, "initial": {"type": "calm_water", "level": 0.0}}))]),
+        k if k.free_surface() => {
+            run(vec![physics(json!({"phases": {"type": "free_surface", "liquid": "Water", "gas": "Air"}, "gravity": weight, "initial": {"type": "calm_water", "level": 0.0}}))])
+        }
         k if k.two_fluid() => run(vec![
             physics(json!({"phases": {"type": "single", "material": "Water"}, "gravity": weight})),
             of("eulerian.set", json!({"eulerian": {"phases": [{"name": "bubbles", "material": {"type": "bubbles", "gas": "Air"}, "diameter": 0.004, "initial": 0.05}]}})),
@@ -722,7 +829,8 @@ fn base(kind: Kind, dir: &Path) -> Made {
         _ => {}
     }
     run(vec![on("boundary.split", "Tunnel sides", json!({}))]);
-    let sides: Vec<(String, String)> = s.case.setup.regions.get(0).unwrap().boundaries.iter().filter(|b| b.surfaces.len() == 1).map(|b| (b.name.clone(), b.surfaces[0].clone())).collect();
+    let sides: Vec<(String, String)> =
+        s.case.setup.regions.get(0).unwrap().boundaries.iter().filter(|b| b.surfaces.len() == 1).map(|b| (b.name.clone(), b.surfaces[0].clone())).collect();
     for (name, surface) in sides {
         let new = match surface.as_str() {
             "domain/z-" => "Ground",
@@ -842,7 +950,8 @@ fn every_command_of_the_setup_is_tried() {
     std::fs::create_dir_all(&dir).unwrap();
     let tried: BTreeSet<&str> = KINDS.iter().flat_map(|k| settings(*k, &dir)).flat_map(|s| s.needs.into_iter().chain(s.edits)).map(|e| e.0).collect();
     std::fs::remove_dir_all(&dir).ok();
-    let elsewhere = |id: &str| ELSEWHERE.iter().any(|(name, _)| id == *name || id.starts_with(name) && name.ends_with(['.', '_']) || id.ends_with(name) && name.starts_with(['.', '_']));
+    let elsewhere =
+        |id: &str| ELSEWHERE.iter().any(|(name, _)| id == *name || id.starts_with(name) && name.ends_with(['.', '_']) || id.ends_with(name) && name.starts_with(['.', '_']));
     let of_the_setup = fluidcraft_api::registry().iter().filter(|c| c.summary.contains("Changes the setup (what is simulated)")).map(|c| c.id);
     let missing: Vec<&str> = of_the_setup.filter(|id| !tried.contains(id) && !elsewhere(id)).collect();
     assert!(missing.is_empty(), "add these to `settings`, or to `ELSEWHERE` with the reason: {missing:?}");

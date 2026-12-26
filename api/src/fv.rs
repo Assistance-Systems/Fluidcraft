@@ -2190,8 +2190,7 @@ mod tests {
             ];
             sides.iter().enumerate().fold(BlockMesh::new([8, 2, 10], [0.0; 3], [4.0, 0.5, 1.0]), |b, (k, (name, kind))| b.side(k, name, *kind)).build().unwrap()
         };
-        let mut case = Case::default();
-        case.setup = serde_json::from_value(serde_json::json!({
+        let mut setup: Setup = serde_json::from_value(serde_json::json!({
             "physics": [{"name": "Sea", "phases": {"type": "free_surface", "liquid": "Water", "gas": "Air", "compressible_gas": false}, "time": "transient", "turbulence": "laminar",
                          "gravity": [0.0, 0.0, -9.80665], "initial": {"type": "calm_water", "level": 0.4}}],
             "regions": [{"name": "Tank", "physics": "Sea", "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0}, "boundaries": [
@@ -2201,7 +2200,8 @@ mod tests {
                 {"name": "Sky", "surfaces": ["sky"], "type": "outlet", "pressure": 0.0}]}],
         }))
         .unwrap();
-        case.setup.mesh_surfaces = ["upstream", "downstream", "walls", "bottom", "sky"].map(String::from).to_vec();
+        setup.mesh_surfaces = ["upstream", "downstream", "walls", "bottom", "sky"].map(String::from).to_vec();
+        let mut case = Case { setup, ..Case::default() };
         let notes = |case: &Case| {
             let (run, names) = fluidcraft_fv::vof::case::free_surface_run(&case.setup, "Tank", mesh()).unwrap_or_else(|e| panic!("{}", explain(e)));
             free_surface_notes(case, &run, &names)

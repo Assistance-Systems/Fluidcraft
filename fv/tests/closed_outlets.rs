@@ -83,7 +83,7 @@ fn tube(speed: f64, outside: f64) -> Simple {
     let bcs = [("inlet", FlowBc::inlet(move |_| [speed, 0.0, 0.0])), ("outlet", FlowBc::Outlet(outside / rho)), ("bottom", FlowBc::Symmetry), ("top", FlowBc::Symmetry)];
     let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: 1.8e-5 / rho, alpha_u: 0.8, alpha_p: 1.0, ..Default::default() }).unwrap();
     let t = s.add_scalar(ScalarSpec::temperature(1.8e-5 / rho, 0.71, T0).bc("inlet", ScalarBc::Value(T0))).unwrap();
-    let law = Law::IdealGas { pressure: P0, temperature: Temperature::Scalar(t), gases: vec![Gas { scalar: None, props: air.clone() }] };
+    let law = Law::IdealGas { pressure: P0, temperature: Temperature::Scalar(t), gases: vec![Gas { scalar: None, props: air }] };
     s.enable_variable_density(VariableDensity::new(&s.m, law, ViscosityLaw::Constant(1.8e-5), rho, None)).unwrap();
     s.enable_compressible(Compressible::new(air.specific_heat, 0.71)).unwrap();
     s.prevent_backflow("outlet").unwrap();
