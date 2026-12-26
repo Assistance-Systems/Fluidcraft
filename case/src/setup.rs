@@ -2857,21 +2857,27 @@ pub enum Mesher {
     /// Polyhedral cells of mostly 14 faces (the dual of the tetrahedra): two to every cube of the
     /// octree, each with 14 neighbours instead of 6.
     Polyhedral,
+    /// Prism layers that grow out from an even mesh of the parts' surface, with polyhedral cells in
+    /// the room they leave (the "advancing layer mesher" of STAR-CCM+). Sharp edges are edges of the
+    /// mesh, and the layers go round them whole.
+    AdvancingLayers,
 }
 
 impl Mesher {
-    pub const ALL: [Mesher; 3] = [Mesher::Trimmed, Mesher::Tet, Mesher::Polyhedral];
+    pub const ALL: [Mesher; 4] = [Mesher::Trimmed, Mesher::Tet, Mesher::Polyhedral, Mesher::AdvancingLayers];
 
     pub fn is_default(&self) -> bool {
         *self == Mesher::Trimmed
     }
 
-    /// The word of the case file and of `value.set`: "trimmed", "tet" or "polyhedral".
+    /// The word of the case file and of `value.set`: "trimmed", "tet", "polyhedral" or
+    /// "advancing_layers".
     pub fn word(self) -> &'static str {
         match self {
             Mesher::Trimmed => "trimmed",
             Mesher::Tet => "tet",
             Mesher::Polyhedral => "polyhedral",
+            Mesher::AdvancingLayers => "advancing_layers",
         }
     }
 
@@ -2881,6 +2887,7 @@ impl Mesher {
             Mesher::Trimmed => "Trimmed (hexahedra)",
             Mesher::Tet => "Tetrahedra",
             Mesher::Polyhedral => "Polyhedra",
+            Mesher::AdvancingLayers => "Advancing layers (sharp edges)",
         }
     }
 
@@ -2891,6 +2898,7 @@ impl Mesher {
             "trimmed" | "trim" | "hex" | "hexa" | "hexahedra" | "hexahedral" | "hexdominant" | "cartesian" | "auto" => Mesher::Trimmed,
             "tet" | "tets" | "tetra" | "tetrahedra" | "tetrahedral" | "tetrahedron" => Mesher::Tet,
             "polyhedral" | "polyhedra" | "polyhedron" | "poly" | "polyhedralmesh" => Mesher::Polyhedral,
+            "advancinglayers" | "advancinglayer" | "advancing" | "advancinglayermesher" | "alm" => Mesher::AdvancingLayers,
             _ => return None,
         })
     }
@@ -8051,7 +8059,7 @@ mod tests {
         let on = AutoMeshControls { adaptive_quality: true, ..old };
         assert!(!on.is_auto() && on.problem().is_none());
         assert_eq!(serde_json::from_str::<AutoMeshControls>(&serde_json::to_string(&on).unwrap()).unwrap(), on);
-        for mesher in [Mesher::Tet, Mesher::Polyhedral] {
+        for mesher in [Mesher::Tet, Mesher::Polyhedral, Mesher::AdvancingLayers] {
             assert!(AutoMeshControls { mesher, ..on.clone() }.problem().unwrap().contains("trimmed"));
         }
     }

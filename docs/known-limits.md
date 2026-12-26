@@ -66,6 +66,20 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
+* The advancing layer mesher (the Mesher row of an automated mesh) keeps sharp edges and its layers whole
+  round them, but it needs a closed surface: a part with holes, or parts that touch only along a
+  line or at a point, go to the polyhedral mesher with a warning. It takes the ground under a wheel
+  as part of the wheel where the gap is under half a surface cell. Where two walls meet in a groove
+  of less than about 40°, the layers come down to nothing at its bottom, and a few cells are slanted
+  where it ends at another sharp edge, as when blocks run askew through each other: of 73 test shapes
+  of about 100 000 cells, 9 (six of them blocks askew through each other, the others a block with a
+  narrow groove, two boxes and a truck) had 1 to 12 faces more than 90° off orthogonal, and the others
+  none. The mesh's warnings count such cells. In a gap of a cell or less the first layer is thinner
+  than asked for on up to 13 % of the wall, and where walls stand close or meet inward the cells above
+  the last layer can be more than five times as high as it. The tip of a cone is cut off where it is
+  about half a surface cell wide, and a needle with a tip of less than about 12° often goes to the
+  polyhedral mesher. It does not mesh the inside of parts, and
+  like the polyhedral mesher it stops near 3.5 million cells.
 * The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
   default) make their prism layers the way STAR-CCM+ does: the part's surface is inflated by the
   thickness of the stack, the mesh is cut against the inflated surface, and the stack is
