@@ -333,6 +333,12 @@ fn widest<S: CellSource>(src: &S, c: usize, faces: &[usize]) -> usize {
 
 /// How much of a layer the cell `c` is, from 0 to 1. A layer has a lid: a face over its widest one, `wide`, that meets it nowhere,
 /// or several. A quarter of the widest face under a lid is enough, for the sides of a cell that leans lie over it too.
+///
+/// At the bottom of a groove a layer comes down to nothing, and its lid meets the widest face in the corners there. It is a lid all
+/// the same when it has five corners or more, three of them its own. The centroid of such a cell lies to the side where the cell is
+/// high, and how far goes by how high it is at each corner, which is not the same in two layers. Layers a thousandth as thick as
+/// they are wide had the lines between those centres nearly along the faces between them, and a block with a groove of 23 degrees
+/// lost its flow in iteration 11. A face of three or four corners may as well be that of a flat triangle or tetrahedron.
 fn lid<S: CellSource>(src: &S, c: usize, faces: &[usize], wide: usize) -> f64 {
     // the points of a coupled face are those of its other side. It meets the faces that have an edge which no other face
     // of the cell with its own points has
@@ -349,9 +355,20 @@ fn lid<S: CellSource>(src: &S, c: usize, faces: &[usize], wide: usize) -> f64 {
         (false, true) => open(wide),
         (false, false) => false,
     };
+    let ends = |f: usize| {
+        let p = src.face_points(f);
+        // the corners: not the points in the middle of a straight side, where smaller cells lie beside it
+        let turns = |i: usize| {
+            let [a, b, c] = [i + p.len() - 1, i, i + 1].map(|k| src.point(p[k % p.len()]));
+            norm(cross(sub(b, a), sub(c, b))) > 1e-6 * norm(sub(b, a)) * norm(sub(c, b))
+        };
+        let corners = || (0..p.len()).filter(|&i| turns(i));
+        let seen = src.own_points(f, c) && src.own_points(wide, c);
+        seen && p.len() > 4 && corners().count() > 4 && corners().filter(|&i| !src.face_points(wide).contains(&p[i])).count() > 2
+    };
     let area = src.seen(wide, c).1;
     let over = |f: usize| -dot(src.seen(f, c).1, area);
-    let lid: f64 = faces.iter().filter(|&&f| over(f) > 0.0 && !meets(f)).map(|&f| over(f)).sum();
+    let lid: f64 = faces.iter().filter(|&&f| over(f) > 0.0 && (!meets(f) || ends(f))).map(|&f| over(f)).sum();
     (4.0 * lid / dot(area, area)).min(1.0)
 }
 
@@ -650,6 +667,40 @@ mod tests {
             let lean = d[0].abs() / d[2].abs();
             assert!(lean < 3.0, "layers {f} and {}: their centres are {:.1} µm apart along the blade and {:.1} µm across the layers", f + 1, 1e6 * d[0].abs(), 1e6 * d[2].abs());
         }
+    }
+
+    /// Five layers at the bottom of a groove, on a wall face of six corners. Two corners are in the line where the layers come down to
+    /// nothing, and the layers grow faster far from it than close to it. The centres lie over each other and over the middle of the
+    /// wall face. As centroids the first two were 22 times as far apart along the wall as across the layers.
+    #[test]
+    fn layers_that_end_in_a_line_have_their_centres_over_each_other() {
+        let corners = [[0.0, 0.0], [1.0, 0.0], [1.2, 0.5], [1.0, 1.0], [0.0, 1.0], [-0.2, 0.5]];
+        let layers = 5;
+        // the thickness of the lowest layer and how much thicker each is than the one below, half-way out and at the far side
+        let height = |k: usize, (first, grows): (f64, f64)| first * (0..k).map(|i| f64::powi(grows, i as i32)).sum::<f64>();
+        let mut pts: Vec<V3> = corners[..2].iter().map(|c| [c[0], c[1], 0.0]).collect();
+        for k in 0..=layers {
+            pts.extend((2..6).map(|i| [corners[i][0], corners[i][1], height(k, if i == 3 || i == 4 { (4e-4, 1.4) } else { (2e-4, 1.2) })]));
+        }
+        let cells: Vec<Vec<Vec<usize>>> = (0..layers)
+            .map(|k| {
+                let ring = |k: usize| [0, 1, 4 * k + 2, 4 * k + 3, 4 * k + 4, 4 * k + 5];
+                let (a, b) = (ring(k), ring(k + 1));
+                let mut cell = vec![a.iter().rev().copied().collect(), b.to_vec(), vec![a[1], a[2], b[2]], vec![a[5], a[0], b[5]]];
+                cell.extend((2..5).map(|i| vec![a[i], a[i + 1], b[i + 1], b[i]]));
+                cell
+            })
+            .collect();
+        let m = build(pts, &cells, &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap();
+        assert!(m.n_internal_faces() == layers - 1 && m.cell_volumes().iter().all(|v| *v > 0.0));
+        let lean = |d: V3| d[0].hypot(d[1]) / d[2].abs();
+        for f in 0..m.n_internal_faces() {
+            let far = lean(sub(m.neighbour_centre(f), m.cell_centres()[m.owner()[f]]));
+            assert!(far < 1.0, "layers {f} and {}: their centres are {far:.1} times as far apart along the wall as across the layers", f + 1);
+        }
+        let wall = (0..m.n_faces()).find(|&f| m.face(f).iter().all(|&q| m.points()[q][2] == 0.0)).unwrap();
+        let off = lean(sub(m.cell_centres()[m.owner()[wall]], m.face_centres()[wall]));
+        assert!(off < 1.0, "the lowest centre is {off:.1} times as far along the wall from the middle of its wall face as over it");
     }
 
     /// The three directions of a turned box and its lengths, whichever way it lies.
