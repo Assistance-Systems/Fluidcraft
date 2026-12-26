@@ -261,6 +261,26 @@ fn unpinch(mesh: &PolyMesh, walls: &[String]) -> Result<Option<PolyMesh>, MeshEr
     let mut candidates: Vec<usize> = count.iter().filter(|(_, &n)| n > 2).flat_map(|(&(a, b), _)| [a, b]).collect();
     candidates.sort_unstable();
     candidates.dedup();
+    split_points(mesh, candidates)
+}
+
+/// Give the two sides of a wall points of their own wherever they touch, along an edge or at a point, for a wall
+/// that is still to be snapped. Round a part thinner than the cells the steps of its two sides do, and a point
+/// that both have can go to one side of the part only. `None` when they touch nowhere.
+pub fn part_sides(mesh: &PolyMesh, walls: &[String]) -> Result<Option<PolyMesh>, MeshError> {
+    let mut faces: HashMap<usize, usize> = HashMap::new();
+    for &p in mesh.patches().iter().filter(|p| walls.contains(&p.name)).flat_map(|p| p.faces()).flat_map(|f| mesh.face(f)) {
+        *faces.entry(p).or_default() += 1;
+    }
+    // each side has two faces or more there
+    let mut candidates: Vec<usize> = faces.into_iter().filter(|(_, n)| *n > 3).map(|(p, _)| p).collect();
+    candidates.sort_unstable();
+    split_points(mesh, candidates)
+}
+
+/// Give each group of cells round one of the points `candidates` that share faces there a copy of it (see
+/// [`unpinch`]). `None` when none of them has more than one group.
+fn split_points(mesh: &PolyMesh, candidates: Vec<usize>) -> Result<Option<PolyMesh>, MeshError> {
     if candidates.is_empty() {
         return Ok(None);
     }

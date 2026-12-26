@@ -41,9 +41,11 @@ have to find them by trial. Each one is checked against the code or the docs of 
   cells were within 30 % on the six parts they were measured on (Draft and Standard); refinement by
   curvature or narrow gaps is not counted. The time follows the speed of the last such run on this
   computer, and a rough figure before the first of them.
-* A part, or a piece of one, that is thinner than the cells around it is not in the mesh. The mesh
-  and the lattice say so: a part that is gone altogether is refused, and a piece that is (a mast, an
-  aerial, a sheet) is a warning with the place, its thickness and the cell size that puts it in.
+* A part, or a piece of one, that is thinner than the cells around it both ways (a mast, an aerial, a
+  wire) is not in the mesh. The mesh and the lattice say so: a part that is gone altogether is
+  refused, and a piece that is gone is a warning with the place, its thickness and the cell size that
+  puts it in. A plate or a blade as thin is in the automated mesh of trimmed hexahedra, with both its
+  sides. The lattice and the other meshers leave it out as well, and say so.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.

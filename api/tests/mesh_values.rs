@@ -47,6 +47,8 @@ fn num(v: &Value) -> f64 {
 fn the_wall_layers_are_those_of_a_fluid_from_the_library() {
     let dir = temp("mesh-library-fluid");
     let mut s = ball(&dir);
+    // a y⁺ of your own: the automatic one goes from 1 to wall functions in water, which twelve layers cannot resolve
+    set(&mut s, "y_plus", json!(1.0));
     let air = num(&value(&mut s, "first_layer"));
     execute(&mut s, "physics.set", json!({"name": "Fluid", "phases": {"type": "single", "material": "Water"}})).unwrap();
     assert!(s.case.setup.materials.by_name("Water").is_none(), "the case has no copy of its own");

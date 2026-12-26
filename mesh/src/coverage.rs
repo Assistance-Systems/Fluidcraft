@@ -3,7 +3,9 @@
 //!
 //! The octree and the lattice make a cell solid when its centre is inside the part. What is
 //! thinner than a cell is then lost, or left with holes that the flow goes through: a plate, a
-//! mast, a cooling fin. Nothing in the mesh shows it, and the run goes on with the force of a
+//! mast, a cooling fin. The trimmed mesher takes a layer of cells out for a plate or a blade
+//! ([`crate::octree`]), but a mast can still pass between their centres, and the lattice and the
+//! other meshers lose both. Nothing in the mesh shows it, and the run goes on with the force of a
 //! smaller body. So [`Coverage`] spreads points over the surface, each with a point in the solid
 //! behind it. The mesher tells which of those are in the flow, and [`Coverage::lost`] adds up the
 //! surface whose solid is gone.
@@ -77,14 +79,8 @@ impl Coverage {
             })
             .collect();
         let n = if cells > 0.0 && cells.is_finite() { (4.0 * cells).clamp(PROBES[0], PROBES[1]).ceil() } else { 0.0 };
-        let probe = |k: usize| {
-            let upto = (k as f64 + 0.5) * cells / n;
-            let triangle = covered.partition_point(|&c| c <= upto).min(tris.len() - 1);
+        let on = |triangle: usize, u: f64, v: f64, area: f64| {
             let (t, h) = (&tris[triangle], size[triangle]);
-            // the points of an additive recurrence fill a triangle evenly
-            let part = |step: f64| (0.5 + (k + 1) as f64 * step).fract();
-            let (u, v) = (part(0.754_877_666_246_692_7), part(0.569_840_290_998_053_2));
-            let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
             let at = add(t[0], add(scale(sub(t[1], t[0]), u), scale(sub(t[2], t[0]), v)));
             let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
             let way = f64::from(shells.side[triangle]) * if round_the_fluid { 1.0 } else { -1.0 };
@@ -93,12 +89,34 @@ impl Coverage {
                 inwards = scale(inwards, -1.0);
             }
             let thickness = index.first_hit(add(at, scale(inwards, STEP * h)), inwards, 2.0 * h).map_or(f64::INFINITY, |d| d + STEP * h);
-            Probe { at, inwards, thickness, area: cells / n * h * h, triangle }
+            Probe { at, inwards, thickness, area, triangle }
         };
-        let probes = (0..n as usize).into_par_iter().map(probe);
+        let probe = |k: usize| {
+            let upto = (k as f64 + 0.5) * cells / n;
+            let triangle = covered.partition_point(|&c| c <= upto).min(tris.len() - 1);
+            // the points of an additive recurrence fill a triangle evenly
+            let part = |step: f64| (0.5 + (k + 1) as f64 * step).fract();
+            let (u, v) = (part(0.754_877_666_246_692_7), part(0.569_840_290_998_053_2));
+            let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
+            on(triangle, u, v, cells / n * size[triangle].powi(2))
+        };
+        let mut probes: Vec<Probe> = (0..n as usize).into_par_iter().map(probe).collect();
+        // a piece so small that none of them is on it, as a bolt on a ship is, gets one of its own
+        let piece = shells::pieces(tris);
+        let seen: HashSet<u32> = probes.iter().map(|p| piece[p.triangle]).collect();
+        let mut small: BTreeMap<u32, (f64, f64, usize)> = BTreeMap::new();
+        for (i, t) in tris.iter().enumerate().filter(|(i, _)| shells.side[*i] != 0 && size[*i] > 0.0 && !seen.contains(&piece[*i])) {
+            let area = 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])));
+            let of = small.entry(piece[i]).or_insert((0.0, 0.0, i));
+            of.0 += area;
+            if area > of.1 {
+                (of.1, of.2) = (area, i);
+            }
+        }
+        probes.extend(small.into_values().filter(|s| s.1 > 0.0).map(|(area, _, i)| on(i, 1.0 / 3.0, 1.0 / 3.0, area)));
         // two volumes of fluid that overlap have no solid between them
-        let probes = probes.filter(|p| !round_the_fluid || !index.inside(add(p.at, scale(p.inwards, STEP * size[p.triangle])))).collect();
-        Coverage { index, piece: shells::pieces(tris), faces: Faces::new(tris, TURN), size, probes, round_the_fluid }
+        let probes = probes.into_par_iter().filter(|p| !round_the_fluid || !index.inside(add(p.at, scale(p.inwards, STEP * size[p.triangle])))).collect();
+        Coverage { index, piece, faces: Faces::new(tris, TURN), size, probes, round_the_fluid }
     }
 
     /// The points that the solid has to hold: half-way through it from each point of the surface,
@@ -162,7 +180,7 @@ impl Coverage {
 
     fn sum_up(&self, group: usize, all: f64, gone: Vec<&Probe>) -> Option<Lost> {
         let area: f64 = gone.iter().map(|p| p.area).sum();
-        if gone.iter().map(|p| p.area / self.size[p.triangle].powi(2)).sum::<f64>() < FACES {
+        if gone.is_empty() || area < WHOLE * all && gone.iter().map(|p| p.area / self.size[p.triangle].powi(2)).sum::<f64>() < FACES {
             return None;
         }
         let middle = gone.iter().fold([0.0; 3], |m, p| add(m, scale(p.at, p.area / area)));
@@ -179,6 +197,9 @@ impl Coverage {
 
 /// How far from a surface a point is on one side of it for sure, in cells.
 const STEP: f64 = 1e-3;
+
+/// With more than this share of its surface gone the mesh has nothing of a group.
+const WHOLE: f64 = 0.995;
 
 /// Which of `points` are in a cell of `mesh`.
 pub fn in_cells(mesh: &PolyMesh, points: &[V3]) -> Vec<bool> {
@@ -222,7 +243,7 @@ pub struct Lost {
 impl Lost {
     /// Whether the mesh has nothing of the group.
     pub fn whole(&self) -> bool {
-        self.share > 0.995
+        self.share > WHOLE
     }
 
     /// In words, for a group called `name`. `fix` says what gives a solid of a thickness (m) cells.
@@ -263,7 +284,7 @@ const SIDE: f64 = 0.5;
 const WIDE: f64 = 2.0;
 /// Where a surface turns by more than this, degrees, one smooth face ends and the next begins.
 const TURN: f64 = 40.0;
-/// Less than this many cells' faces of a group is no loss worth a word.
+/// Less than this many cells' faces of a group is no loss worth a word, where the mesh has the rest of it.
 const FACES: f64 = 4.0;
 
 #[cfg(test)]
@@ -317,6 +338,13 @@ mod tests {
         // in one group with the body it is lost all the same
         let l = lost_by_cells(&both, 0.05, |_| 0);
         assert!(l.len() == 1 && (l[0].share - 0.013).abs() < 0.002, "{l:?}");
+        // a bolt on it is told too, however small it is, but not as a piece of what the mesh has
+        for size in [0.02, 0.002] {
+            let both = [body.clone(), cube([0.501, 0.501, 1.01], [0.501 + size, 0.501 + size, 1.01 + size])].concat();
+            let l = lost_by_cells(&both, 0.05, |t| usize::from(t >= 12));
+            assert!(l.len() == 1 && l[0].group == 1 && l[0].whole(), "{size}: {l:?}");
+            assert!(lost_by_cells(&both, 0.05, |_| 0).is_empty(), "{size}");
+        }
         // a mast that is wider than the cells is in the mesh
         let mast = cube([0.501, 0.501, 0.99], [0.561, 0.561, 2.0]);
         let l = lost_by_cells(&[body, mast].concat(), 0.05, |_| 0);

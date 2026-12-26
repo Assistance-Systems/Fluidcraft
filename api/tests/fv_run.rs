@@ -168,10 +168,6 @@ fn lifeboat_over_blocks(dir: &std::path::Path) -> Session {
     execute(&mut s, "case.set", json!({"out": dir.join("out")})).unwrap();
     execute(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [6, 6, 6]}})).unwrap();
     execute(&mut s, "solver.use_mesh", json!({"mesh": "Block"})).unwrap();
-    // the water moves along the floor in waves: the floor stands still, whatever the hull does
-    let water = s.case.setup.physics.get(0).unwrap().name.clone();
-    execute(&mut s, "waves.set", json!({"physics": water, "waves": {"wave": {"kind": "regular", "height": 1.0, "period": 8.0}}})).unwrap();
-    // the model needs a no-slip wall to measure the wall distance from: the hull is not in this mesh
     execute(&mut s, "boundary.set", json!({"region": "Sea", "name": "Sea floor", "kind": {"type": "wall", "slip": false}})).unwrap();
     execute(&mut s, "stopping.add", json!({"criterion": {"name": "Three", "type": "steps", "steps": 3}})).unwrap();
     s

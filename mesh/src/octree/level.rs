@@ -188,14 +188,16 @@ impl<F: Fn(V3, V3) -> Option<Crossing> + Sync> Steps<'_, F> {
 }
 
 /// Drop and fill cells of `kept` until the stepped wall has no studs, holes or corners inside out,
-/// or only drop its studs where the fluid lies `around` bodies. `cut` gives the first surface on
-/// the line between two points. Returns the cells changed.
+/// or only drop its studs where the fluid lies `around` bodies. The cells of `closed` stay out: a thin
+/// part would have a hole without them ([`super::thin`]). `cut` gives the first surface on the line
+/// between two points. Returns the cells changed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level(
     lat: &Lattice,
     tree: &Tree,
     leaves: &[Leaf],
     kept: &mut [bool],
+    closed: &HashSet<Leaf>,
     two_d: bool,
     around: bool,
     cut: impl Fn(V3, V3) -> Option<Crossing> + Sync,
@@ -204,7 +206,7 @@ pub(super) fn level(
     use rayon::prelude::*;
     let index = leaves.iter().enumerate().map(|(i, &c)| (c, i)).collect();
     let steps = Steps { lat, tree, leaves, index, axes: if two_d { 2 } else { 3 }, around, cut };
-    let mut changed = vec![false; leaves.len()];
+    let mut changed: Vec<bool> = leaves.iter().map(|c| closed.contains(c)).collect();
     for _ in 0..ROUNDS {
         progress.check()?;
         let mut asks: Vec<(f64, usize)> = {
@@ -228,7 +230,7 @@ pub(super) fn level(
             }
         }
     }
-    Ok(leaves.iter().zip(&changed).filter(|(_, &c)| c).map(|(&c, _)| c).collect())
+    Ok(leaves.iter().zip(&changed).filter(|(c, &changed)| changed && !closed.contains(c)).map(|(&c, _)| c).collect())
 }
 
 /// Faces with this share of their outline or less along other faces of their own surface are a
@@ -399,7 +401,7 @@ mod tests {
         let before: Vec<bool> = leaves.iter().map(|c| fluid(c.i)).collect();
         let mut kept = before.clone();
         let cut = |from: V3, to: V3| Some(Crossing { surface: 0, at: scale(add(from, to), 0.5), normal: normal.unwrap_or(sub(to, from)) });
-        let changed = level(&lat, &tree, &leaves, &mut kept, false, around, cut, &Progress::NONE).unwrap();
+        let changed = level(&lat, &tree, &leaves, &mut kept, &HashSet::new(), false, around, cut, &Progress::NONE).unwrap();
         let which = |to: bool| leaves.iter().zip(before.iter().zip(&kept)).filter(|(_, (a, b))| a != b && **b == to).map(|(c, _)| c.i).collect::<Vec<_>>();
         assert_eq!(changed.len(), which(false).len() + which(true).len());
         (which(false), which(true))

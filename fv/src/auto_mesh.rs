@@ -1209,19 +1209,22 @@ fn trimmed(
         w.slide(&plan.parts, &mut out.mesh);
     }
     let surfaces: Vec<(&str, &[[V3; 3]])> = patches.iter().zip(&plan.parts).map(|(n, (_, t))| (n.as_str(), t.as_slice())).collect();
+    // where a part is thinner than the cells the steps of its two sides can touch: each gets points of its own, which
+    // go to its own side
+    if !trial.exact_diagonal {
+        if let Some(m) = fluidcraft_mesh::layers::part_sides(&out.mesh, &patches).map_err(mesh_error)? {
+            out.mesh = m;
+        }
+    }
     // the snapped wall's points then slide along the surface until its faces are even (no
     // slivers where a step of the staircase met a shallow surface)
-    let snapper = if plan.inside.is_some() {
-        fluidcraft_mesh::snap::snap_inside
-    } else if adaptive {
-        fluidcraft_mesh::snap::snap_guarded
-    } else {
-        fluidcraft_mesh::snap::snap_relaxed
-    };
     let snap = if trial.exact_diagonal {
         // The cut surface was verified against the CAD before this step.
         SnapReport::default()
+    } else if let Some(w) = &plan.inside {
+        fluidcraft_mesh::snap::snap_inside(&mut out.mesh, &surfaces, &w.standing(), 3, relax, progress).map_err(mesh_error)?
     } else {
+        let snapper = if adaptive { fluidcraft_mesh::snap::snap_guarded } else { fluidcraft_mesh::snap::snap_relaxed };
         snapper(&mut out.mesh, &surfaces, 3, relax, progress).map_err(mesh_error)?
     };
     observe(TrimmedStage::Snap, &out.mesh);
@@ -2228,21 +2231,29 @@ mod tests {
         assert!((a.mesh.volume() - fluid).abs() < 0.05, "{} vs {fluid}", a.mesh.volume());
     }
 
-    /// What is thinner than the cells is not in the mesh, and the flow goes through it: an error
-    /// when that is all there is, else a warning that names it and the size that has it in.
+    /// What is thinner than the cells both ways, as a mast is, is not in the mesh, and the flow goes
+    /// through it: an error when that is all there is, else a warning that names it and the size that
+    /// has it in. A plate as thin is in the mesh.
     #[test]
     fn a_part_thinner_than_the_cells_is_told() {
         let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 30.0, resolve_wall: false, inviscid: true };
-        let made = |parts: &[(String, Vec<[V3; 3]>)]| generate(&plan(parts, &domain(), 0.5, 0, flow).unwrap());
-        let plate = ("Plate/front".to_string(), cube([0.1; 3], [0.103, 1.1, 1.1]));
-        let e = made(std::slice::from_ref(&plate)).err().unwrap_or_default();
-        assert!(e.contains("Plate is not in the mesh") && e.contains("3.00 mm thick") && e.contains("size of 1.50 mm or less"), "{e}");
+        // (the cells are given: by themselves they are smaller on a mast that stands alone)
+        let controls = AutoMeshControls { surface_size: Some(fluidcraft_case::setup::MeshLength::Metres(0.0625)), curvature: Some(0.0), ..Default::default() };
+        let made = |parts: &[(String, Vec<[V3; 3]>)]| generate(&plan_with(parts, &domain(), 0.5, 0, &controls, flow).unwrap());
+        let told = |m: &AutoMesh| m.warnings.iter().any(|w| w.contains("the mesh ("));
+        let mast = |half: f64| ("Mast".to_string(), cube([0.5 - half, 0.5 - half, 1.0], [0.5 + half, 0.5 + half, 2.0]));
+        let e = made(&[mast(0.0015)]).err().unwrap_or_default();
+        assert!(e.contains("Mast is not in the mesh") && e.contains("3.00 mm thick") && e.contains("size of 1.50 mm or less"), "{e}");
+
+        // 3 mm in cells of 62 mm: both its sides and its edges are there, and nothing else is taken out
+        let plate = made(&[("Plate/front".to_string(), cube([0.1; 3], [0.103, 1.1, 1.1]))]).unwrap();
+        assert!(!told(&plate), "{:?}", plate.warnings);
+        let area: f64 = plate.mesh.patch("Plate/front").unwrap().faces().map(|f| norm(plate.mesh.face_areas()[f])).sum();
+        assert!((area - 2.0).abs() < 0.05, "{area} m² for the two sides of a square metre");
 
         let body = ("Box".to_string(), cube([0.0; 3], [1.0; 3]));
-        let mast = |half: f64| ("Mast".to_string(), cube([0.5 - half, 0.5 - half, 1.0], [0.5 + half, 0.5 + half, 2.0]));
         let thin = made(&[body.clone(), mast(0.005)]).unwrap();
         assert!(thin.warnings[0].contains("Mast is not in the mesh"), "{:?}", thin.warnings);
-        let told = |m: &AutoMesh| m.warnings.iter().any(|w| w.contains("the mesh ("));
         assert!(told(&thin), "{:?}", thin.warnings);
         // four cells across it: nothing to say, nor for a box alone
         for parts in [vec![body.clone(), mast(0.0625)], vec![body]] {
@@ -2359,8 +2370,10 @@ mod tests {
         let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
         let off = SurfaceControl { name: "B".into(), surfaces: vec!["B/*".into()], size: None, prism_layers: SurfaceLayers::Off };
         let controls = AutoMeshControls { mesher: Mesher::Tet, surfaces: vec![off], ..Default::default() };
+        // (the box is given: whether the gap, narrower than a cell, has cells of its own hangs on where the lattice lies)
+        let room = Domain::part_lengths([2.0, 6.0, 2.0, 2.0, 2.0, 2.0]);
         let made = |parts: &[(String, Vec<[V3; 3]>)]| {
-            let p = plan_with(parts, &domain(), 2.0, 0, &controls, flow).unwrap();
+            let p = plan_with(parts, &room, 2.0, 0, &controls, flow).unwrap();
             let a = generate(&p).unwrap();
             (p, a)
         };

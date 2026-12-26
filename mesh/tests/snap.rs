@@ -1,10 +1,11 @@
 //! Snapping an octree mesh's stepped wall onto the true surface.
 
-use fluidcraft_mesh::geom::{norm, sub};
+use fluidcraft_mesh::geom::{cross, dot, norm, sub};
+use fluidcraft_mesh::layers::part_sides;
 use fluidcraft_mesh::merge::merge_wall_faces;
-use fluidcraft_mesh::octree::{generate, OctreeSpec, RefinementBox, Surface};
+use fluidcraft_mesh::octree::{generate, generate_wall_resolved, OctreeSpec, RefinementBox, Surface};
 use fluidcraft_mesh::progress::Progress;
-use fluidcraft_mesh::snap::{closest_on_triangle, snap, snap_relaxed};
+use fluidcraft_mesh::snap::{closest_on_triangle, snap, snap_inside, snap_relaxed};
 use fluidcraft_mesh::V3;
 
 /// A UV sphere of radius `r`, outward-facing.
@@ -442,5 +443,78 @@ fn a_cell_in_a_notch_of_the_steps_is_not_squashed_onto_the_wall() {
         let height = |f: usize| m.cell_volumes()[m.owner()[f]] / norm(m.face_areas()[f]) / h;
         let least = m.patch("plate").unwrap().faces().filter(round).map(height).fold(f64::INFINITY, f64::min);
         assert!(least > 0.3, "the hollow at z = {z} cells: a wall cell {least:.3} of its size high");
+    }
+}
+
+/// How many times the closed wall made of `faces` winds round `p`: 1 inside it, 0 outside.
+fn winding(p: V3, faces: &[[V3; 3]]) -> f64 {
+    let solid = |t: &[V3; 3]| {
+        let [a, b, c] = t.map(|q| sub(q, p));
+        let (la, lb, lc) = (norm(a), norm(b), norm(c));
+        let volume = dot(a, cross(b, c));
+        2.0 * volume.atan2(la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb)
+    };
+    (faces.iter().map(solid).sum::<f64>() / (4.0 * std::f64::consts::PI)).abs()
+}
+
+/// A plate thinner than its cells is a plate in the mesh too: each of its sides has a wall of its own, on that side.
+/// The steps of one side can lie nearer to the other side, and points that went there took their faces with them:
+/// the two walls fell on one another, and the flow passed through where they did. That goes for a plate of one surface
+/// and for one whose sides have names, in the wind and inside a tank.
+#[test]
+fn a_plate_thinner_than_its_cells_keeps_both_its_sides() {
+    let half = [0.6, 0.45, 0.02];
+    let sides = ["ZMin", "ZMax", "YMin", "YMax", "XMin", "XMax"];
+    for (lean, turn) in [(0.0f64, 0.0f64), (20.0, 0.0), (45.0, 0.0), (30.0, 25.0), (55.0, 40.0)] {
+        let ((s, c), (t, u)) = (lean.to_radians().sin_cos(), turn.to_radians().sin_cos());
+        let at = |p: V3| -> V3 {
+            let q = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
+            [u * q[0] - t * q[1], t * q[0] + u * q[1], q[2]]
+        };
+        // whether its triangles face outwards, whether its sides have names, and whether it stands in a tank
+        let ways = [("one surface", true, false, false), ("inside out", false, false, false), ("named sides", true, true, false), ("in a tank", true, true, true)];
+        for (what, outwards, named, tank) in ways {
+            let plate: Vec<[V3; 3]> = cuboid(half.map(|h| -h), half).iter().map(|t| if outwards { t.map(at) } else { [t[0], t[2], t[1]].map(at) }).collect();
+            let mut parts: Vec<(&str, &[[V3; 3]])> = if named { sides.into_iter().zip(plate.chunks(2)).collect() } else { vec![("plate", &plate)] };
+            let of_plate = parts.len();
+            let walls = cuboid([-0.83; 3], [0.77; 3]);
+            if tank {
+                parts.push(("tank", &walls));
+            }
+            let mut spec = OctreeSpec::new([-1.03; 3], [0.97; 3], 0.4);
+            for (k, (name, tris)) in parts.iter().enumerate() {
+                spec.surfaces.push(Surface { name: name.to_string(), triangles: tris.to_vec(), size: Some(0.1), remove_inside: k < of_plate });
+            }
+            spec.joined.push((0..of_plate).collect());
+            if tank {
+                spec.volumes.push(vec![of_plate]);
+            }
+            let m = generate_wall_resolved(&spec, &Progress::NONE).unwrap().0.mesh;
+            let names: Vec<String> = parts.iter().map(|(name, _)| name.to_string()).collect();
+            let mut m = part_sides(&m, &names).unwrap().unwrap_or(m);
+            if tank {
+                snap_inside(&mut m, &parts, &spec.joined, 3, 60, &Progress::NONE).unwrap();
+            } else {
+                snap_relaxed(&mut m, &parts, 3, 60, &Progress::NONE).unwrap();
+            }
+            let wall: Vec<[V3; 3]> = parts[..of_plate]
+                .iter()
+                .filter_map(|(name, _)| m.patch(name))
+                .flat_map(|patch| patch.faces())
+                .flat_map(|f| {
+                    let pts: Vec<V3> = m.face(f).iter().map(|&p| m.points()[p]).collect();
+                    let middle = m.face_centres()[f];
+                    (0..pts.len()).map(|i| [middle, pts[i], pts[(i + 1) % pts.len()]]).collect::<Vec<_>>()
+                })
+                .collect();
+            // points half-way through it, out to its rim
+            let grid = |n: usize, h: f64| (0..n).map(move |i| h * (2.0 * (i as f64 + 0.5) / n as f64 - 1.0));
+            let holes: Vec<V3> = grid(24, half[0]).flat_map(|x| grid(18, half[1]).map(move |y| [x, y, 0.0])).filter(|&p| winding(at(p), &wall) < 0.5).collect();
+            let deep = holes.iter().filter(|p| (0..2).all(|k| p[k].abs() < 0.8 * half[k])).count();
+            println!("leaning {lean}, turned {turn}, {what}: {} of 432 places open, {deep} of them away from the rim", holes.len());
+            assert!(deep <= 1, "leaning {lean}, turned {turn}, {what}: {deep} holes");
+            assert!(holes.len() < 54, "leaning {lean}, turned {turn}, {what}: {} of 432 places open", holes.len());
+            assert!(fluidcraft_mesh::quality::check(&m).ok());
+        }
     }
 }

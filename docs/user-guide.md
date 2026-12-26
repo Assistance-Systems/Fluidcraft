@@ -2013,6 +2013,11 @@ cells still: run it at Final too, and the numbers under the run say [how far the
 Where too few cells lie across all the same, at Draft, with a size of your own or on a large thin plate, the advice says
 so before you run and offers the size it needs.
 
+A plate or a blade that is thinner than a cell is still whole in the mesh. A layer of cells goes out for it, and the walls
+on either side of that layer are drawn onto its two sides. What is thin both ways, as a mast or a wire is, is left out
+where the cells are about twice as large as it is thick. The mesh says where that is and which cell size puts it in, and
+refuses a part that would be gone altogether. The other meshers and the lattice leave thin plates out too, and say so.
+
 ### The room around a part
 
 An inlet lets the air in at the same speed all over, also right before a part, where the air would have slowed down. The
@@ -2034,7 +2039,7 @@ domain yourself, the advice says how much too high the drag of a blunt part come
 needs. A streamlined part, as a wing or a sports car, is held up much less.
 
 The lattice Boltzmann solver's own tunnel is narrower, because its cells are all of one size at first: 2 frontal sizes to
-the inlet and 1.5 to the sides. A cube in the air had 28 % more drag in it than in the room of the table, and the advice
+the inlet and 1.5 to the sides. A cube in the air had 30 % more drag in it than in the room of the table, and the advice
 says so there too. A larger domain costs few cells when only those round the part are fine (**Local refinement**).
 
 **Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral and Tetrahedral meshers).

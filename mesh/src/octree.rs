@@ -33,6 +33,7 @@
 
 mod diagonal;
 mod level;
+mod thin;
 pub use diagonal::generate_diagonal;
 
 use crate::build::PatchSpec;
@@ -916,10 +917,44 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         if best.0.is_finite() { (best.1, false) } else { (closest(c, r0), true) }
     };
     let centre = |c: &Leaf| -> V3 { [0, 1, 2].map(|a| lat.coord(a, c.lo(a) + c.span(a) / 2)) };
+    // the middle of a thin solid on the line between two points of the fluid (what is thin: `thin.rs`)
+    let between = |from: V3, to: V3| -> Option<f64> {
+        let d = sub(to, from);
+        let shallow = |at: f64, into: V3| {
+            let mut hit = false;
+            let into = scale(into, norm(d));
+            let from = add(from, scale(d, at));
+            body_bvh.query_ray(from, into, 1.0, |t| hit |= segment_triangle(from, into, &all_tris[t].0).is_some_and(|at| at > 1e-6));
+            hit
+        };
+        let (mut first, mut last) = ((f64::INFINITY, [0.0; 3]), (f64::NEG_INFINITY, [0.0; 3]));
+        body_bvh.query_ray(from, d, 1.0, |t| {
+            let t = &all_tris[t].0;
+            if let Some(at) = segment_triangle(from, d, t) {
+                if at < first.0 || at > last.0 {
+                    let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                    let n = scale(n, dot(n, d).signum() / norm(n).max(1e-300));
+                    if at < first.0 {
+                        first = (at, n);
+                    }
+                    if at > last.0 {
+                        last = (at, n);
+                    }
+                }
+            }
+        });
+        let thin = || dot(first.1, last.1) >= thin::ALIKE || shallow(first.0, first.1) || shallow(last.0, scale(last.1, -1.0));
+        (last.0 - first.0 > 1e-6 && thin()).then_some(0.5 * (first.0 + last.0))
+    };
+    let near = |b: &Aabb| {
+        let mut any = false;
+        body_bvh.query_box(b, |_| any = true);
+        any
+    };
     let classify = |tree: &Tree| {
         let mut leaves: Vec<Leaf> = tree.leaves.iter().copied().collect();
         leaves.sort_by_key(|c| (c.lo(2), c.lo(1), c.lo(0)));
-        let kept: Vec<bool> = {
+        let mut kept: Vec<bool> = {
             use rayon::prelude::*;
             leaves
                 .par_iter()
@@ -929,9 +964,10 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
                 })
                 .collect()
         };
-        (leaves, kept)
+        let closed = if resolve && !diagonal { thin::close(&lat, tree, &leaves, &mut kept, if spec.two_d { 2 } else { 3 }, near, between) } else { HashSet::new() };
+        (leaves, kept, closed)
     };
-    let (mut leaves, mut kept) = classify(&tree);
+    let (mut leaves, mut kept, mut closed) = classify(&tree);
     let mut refined = 0;
     if resolve && bodies.iter().any(|b| b.size.is_some()) {
         // Centre removal exposes some coarse fluid cells that do not
@@ -984,7 +1020,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
                 }
             }
             balance(&lat, &mut tree, spec, progress, changed)?;
-            (leaves, kept) = classify(&tree);
+            (leaves, kept, closed) = classify(&tree);
         }
     }
     let cuts = if diagonal {
@@ -1037,7 +1073,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
             Some(level::Crossing { surface: *surface, at: add(from, scale(d, at)), normal: scale(n, 1.0 / norm(n).max(1e-300)) })
         };
-        level::level(&lat, &tree, &leaves, &mut kept, spec.two_d, volumes.is_empty(), cut, progress)?
+        level::level(&lat, &tree, &leaves, &mut kept, &closed, spec.two_d, volumes.is_empty(), cut, progress)?
     };
     let mut id: HashMap<Leaf, usize> = {
         let mut k = 0;
@@ -1384,7 +1420,7 @@ fn reached_by_the_flow(size: &[f64], links: impl Iterator<Item = (usize, usize)>
 
 /// Where the segment from `o` to `o + d` crosses triangle `t` (0 at `o`, 1 at its end), its edges
 /// included (Möller and Trumbore).
-fn segment_triangle(o: V3, d: V3, t: &[V3; 3]) -> Option<f64> {
+pub(crate) fn segment_triangle(o: V3, d: V3, t: &[V3; 3]) -> Option<f64> {
     let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
     let p = cross(d, e2);
     let det = dot(e1, p);
