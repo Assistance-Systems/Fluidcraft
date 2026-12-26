@@ -51,16 +51,49 @@ pub fn main(args: &[String]) -> Result<bool, String> {
         return Ok(true);
     }
     let tier = Tier::parse(crate::opt(args, "--tier").unwrap_or("quick"))?;
-    let ids = crate::positional(args, &["--tier"]);
-    for id in &ids {
-        if !cases.iter().any(|c| &c.id == id) {
+    let names = crate::positional(args, &["--tier"]);
+    let selected = named(cases, &names)?;
+    let selected: Vec<&Case> = selected.iter().collect();
+    // the ledger says of a case that it passed at a tier, which a few of its runs cannot tell
+    let in_part = names.iter().any(|n| n.contains(':'));
+    let record = crate::flag(args, "--record");
+    if record && in_part {
+        println!("single runs of a case are not recorded: name whole cases for that");
+    }
+    // naming a case runs it even if all its runs are above the tier: use its cheapest runs
+    let outcomes = run_cases(&selected, tier, !names.is_empty(), crate::flag(args, "--gpu"), record && !in_part)?;
+    Ok(outcomes.iter().all(|o| o.verdict != Verdict::Fail))
+}
+
+/// The cases that `names` ask for: all of them without any, a case by its id, and one run of a case by `id:run`, which
+/// is then run at every tier.
+fn named(cases: Vec<Case>, names: &[String]) -> Result<Vec<Case>, String> {
+    if names.is_empty() {
+        return Ok(cases);
+    }
+    for name in names {
+        let (id, run) = name.split_once(':').unwrap_or((name, ""));
+        let Some(c) = cases.iter().find(|c| c.id == id) else {
             return Err(format!("no case '{id}' in validation/ (see `cargo xtask validate --list`)"));
+        };
+        if name.contains(':') && !c.runs.iter().any(|r| r.grid == run) {
+            let runs: Vec<&str> = c.runs.iter().map(|r| r.grid.as_str()).collect();
+            return Err(format!("the case '{id}' has no run '{run}', only {}", runs.join(", ")));
         }
     }
-    let selected: Vec<&Case> = cases.iter().filter(|c| ids.is_empty() || ids.contains(&c.id)).collect();
-    // naming a case runs it even if all its runs are above the tier: use its cheapest runs
-    let outcomes = run_cases(&selected, tier, !ids.is_empty(), crate::flag(args, "--gpu"), crate::flag(args, "--record"))?;
-    Ok(outcomes.iter().all(|o| o.verdict != Verdict::Fail))
+    let asked = |name: &str| names.iter().any(|n| n == name);
+    let of_case = |mut c: Case| {
+        let whole = asked(&c.id);
+        c.runs.retain_mut(|r| {
+            let alone = asked(&format!("{}:{}", c.id, r.grid));
+            if alone {
+                r.tier = Tier::Quick;
+            }
+            whole || alone
+        });
+        (whole || !c.runs.is_empty()).then_some(c)
+    };
+    Ok(cases.into_iter().filter_map(of_case).collect())
 }
 
 pub fn run_cases(cases: &[&Case], tier: Tier, named: bool, gpu: bool, record: bool) -> Result<Vec<CaseOutcome>, String> {
@@ -450,4 +483,27 @@ fn outcome_json(o: &CaseOutcome) -> Value {
         "seconds": (o.seconds * 10.0).round() / 10.0,
         "checks": o.lines.iter().map(|l| json!({"verdict": l.verdict.label(), "detail": l.text})).collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A case is asked for by its id, one of its runs by `id:run` whatever its tier, and a name that is not there says what is.
+    #[test]
+    fn a_single_run_of_a_case_can_be_asked_for() {
+        let ask = |names: &[&str]| named(case::load_all().unwrap(), &names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        let grids = |c: &Case, tier: Tier| c.runs.iter().filter(|r| r.tier <= tier).map(|r| r.grid.clone()).collect::<Vec<_>>();
+
+        let one = ask(&["fv-propeller-p4119:blade-217152"]).unwrap();
+        assert!(one.len() == 1 && grids(&one[0], Tier::Quick) == ["blade-217152"]);
+        // beside the whole case it is run with what the tier asks for
+        let both = ask(&["fv-propeller-p4119:blade-217152", "fv-propeller-p4119"]).unwrap();
+        assert!(both.len() == 1 && grids(&both[0], Tier::Quick) == ["blade-15608", "blade-217152"]);
+
+        assert_eq!(ask(&[]).unwrap().len(), case::load_all().unwrap().len());
+        let wrong = ask(&["fv-propeller-p4119:blade-1"]).err().unwrap();
+        assert!(wrong.contains("no run 'blade-1'") && wrong.contains("blade-15608, blade-74324"), "{wrong}");
+        assert!(ask(&["fv-no-such-case:blade-1"]).err().unwrap().contains("no case 'fv-no-such-case'"));
+    }
 }

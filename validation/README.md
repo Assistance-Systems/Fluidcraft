@@ -26,6 +26,7 @@ the openable projects use `case.fluidcraft.toml` and have their own file-driven 
 cargo xtask validate --list                 # all cases with status and runs
 cargo xtask validate                        # every case, quick tier (a few minutes)
 cargo xtask validate lbm-cylinder-2d1       # one case, its cheapest runs
+cargo xtask validate fv-fan-fan01:sector-four-grids   # one run of a case, whatever its tier
 cargo xtask validate --tier full            # the published numbers (hours)
 cargo xtask validate lbm-gpu-parity --gpu   # include GPU runs
 cargo xtask validate --tier full --record   # append results to results/validation*.jsonl
@@ -34,7 +35,9 @@ cargo xtask validate --tier full --record   # append results to results/validati
 Each run happens in `target/validation/<id>/<grid>/` with its log. The verdicts go to
 `target/validation/summary.json`; `--record` also appends the raw solver lines to
 `results/validation.jsonl` and the verdicts (with the commit) to `results/validation_runs.jsonl`.
-Nothing runs on GitHub by itself: the CI workflow calls the same command, started by hand.
+Nothing runs on GitHub by itself: the CI workflow calls the same command, started by hand. The
+**Validation** workflow takes the same names, so a case that takes too long for one machine can go run
+by run on several, and its log ends with what every run printed.
 
 **Tiers.** `quick`: the whole suite in a few minutes on a laptop, part of `cargo xtask check`.
 `standard`: up to about 30 minutes per case. `full`: the finest grids behind the published
