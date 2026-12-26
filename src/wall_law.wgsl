@@ -21,11 +21,12 @@ struct Opening { to: u32, x: f32, y: f32, z: f32 }
 struct Link { d: u32, other: u32, second: u32, q: f32, ux: f32, uy: f32, uz: f32 }
 // `Beside`: the density, the velocity along the wall, and what goes out along the links. Then what pushes into the wall's
 // side, what of that goes over to the others, and the momentum along the wall that the fluid gets after the step; the speed
-// along the wall where the links meet it, which stays from step to step; and how much of all this counts
+// along the wall where the links meet it, which stays from step to step; how much of all this counts; and what the wall slides
+// with besides its own, which is read back from here
 struct Now {
     rho: f32, ux: f32, uy: f32, uz: f32, ox: f32, oy: f32, oz: f32, press: f32,
     push: f32, over: f32, gx: f32, gy: f32, gz: f32,
-    vx: f32, vy: f32, vz: f32, share: f32,
+    vx: f32, vy: f32, vz: f32, share: f32, sx: f32, sy: f32, sz: f32,
 }
 
 @group(0) @binding(0) var<uniform> H: Head;
@@ -370,6 +371,9 @@ fn slide(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
     uv[at] = slides.x;
     uv[at + 1u] = slides.y;
     uv[at + 2u] = slides.z;
+    now[k].sx = slides.x;
+    now[k].sy = slides.y;
+    now[k].sz = slides.z;
     // (the step takes `ramp` of it, and only what goes along the link counts)
     var up = 0.0;
     if (ramp > 1e-6) { up = 1.0 / ramp; }

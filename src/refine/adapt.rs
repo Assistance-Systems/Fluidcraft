@@ -373,11 +373,18 @@ impl Refined {
             }
         });
         s.sync_buffers();
-        s.law.keep(&old.law, |i| {
+        let was = |i: usize| {
             let c = g.coords3(i);
             let oc: [i64; 3] = std::array::from_fn(|k| c[k] as i64 + off[k]);
             (0..3).all(|k| oc[k] >= 0 && (oc[k] as usize) < od[k]).then(|| og.idx(oc[0] as usize, oc[1] as usize, oc[2] as usize))
-        });
+        };
+        let within = |i: usize| {
+            let [x, y, z] = g.coords3(i);
+            let p = g.center(x, y, z);
+            let [x, y, z] = std::array::from_fn(|k| ((p[k] - pg.origin[k]) / pg.dx).round() as usize);
+            pg.idx(x, y, z)
+        };
+        s.go_on_along_walls(old, was, parent, within);
         s.time = old.time;
         s.force = old.force;
         s.torque = old.torque;

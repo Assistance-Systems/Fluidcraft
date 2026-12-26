@@ -962,14 +962,9 @@ impl WallLaw {
         self.levels = (SMOOTH / (1.02 * most).max(1e-30)) as f32;
     }
 
-    /// Go on with the speeds that the fluid has along the walls of `old`, of which `at` tells the cell where one of these is.
-    pub(crate) fn keep(&mut self, old: &WallLaw, at: impl Fn(usize) -> Option<usize>) {
-        for (c, v) in self.cells.iter().zip(&mut self.speeds) {
-            let there = at(c.cell as usize).and_then(|i| old.cells.binary_search_by_key(&(i as u32), |o| o.cell).ok());
-            if let Some(k) = there {
-                *v = old.speeds[k];
-            }
-        }
+    /// Which of these cells the cell `i` of the grid is.
+    fn number(&self, i: usize) -> Option<usize> {
+        self.cells.binary_search_by_key(&(i as u32), |c| c.cell).ok()
     }
 
     /// The cells that cell `k` opens to, with the openings.
@@ -1215,6 +1210,26 @@ impl Solver {
     pub(crate) fn sliding_sides(&self) -> impl Iterator<Item = (usize, V3)> + '_ {
         let cells = self.law.sides.iter().map(|&k| &self.law.cells[k as usize]);
         cells.map(|c| (c.cell as usize, self.uv[c.row as usize][0].map(f64::from)))
+    }
+
+    /// Go on along the walls as `old` did, the same flow in a box that has moved: with the speeds of the fluid along them, and
+    /// with what they slide with. `was` tells its cell where one of this is. Where it had none the walls slide as they do in the
+    /// level around the box, `parent`, of which `within` tells the cell that one of this lies in.
+    pub(crate) fn go_on_along_walls(&mut self, old: &Solver, was: impl Fn(usize) -> Option<usize>, parent: &Solver, within: impl Fn(usize) -> usize) {
+        let slides = |s: &Solver, k: usize| s.uv[s.law.cells[k].row as usize][0];
+        for (c, speed) in self.law.cells.iter().zip(&mut self.law.speeds) {
+            let i = c.cell as usize;
+            let slide = match was(i).and_then(|i| old.law.number(i)) {
+                Some(k) => {
+                    *speed = old.law.speeds[k];
+                    Some(slides(old, k))
+                }
+                None => parent.law.number(within(i)).map(|k| slides(parent, k)),
+            };
+            if let Some(slide) = slide {
+                self.uv[c.row as usize][0] = slide;
+            }
+        }
     }
 }
 
@@ -1655,6 +1670,54 @@ mod tests {
             let (front, back) = (over(0.0..lo[0]), over(hi[0]..28.0));
             assert!(front.len() > 6 && front.iter().all(|n| *n == [-1.0, 0.0, 0.0]), "{region:?}: {front:?}");
             assert!(back.len() > 6 && back.iter().all(|n| *n == [0.0, 0.0, 1.0]), "{region:?}: {back:?}");
+        }
+    }
+
+    /// Boxes of finer cells that move over a floor go on with what that slides with beside them. Beside their new cells it slides
+    /// as beside the ones around, or the shear there would be that over a floor that holds the fluid.
+    #[test]
+    fn a_floor_slides_on_under_boxes_that_move() {
+        use crate::refine::{Refined, Region};
+        let stream = |_| [0.04, 0.0, 0.0];
+        let base = Setup {
+            grid: Grid::new([24, 14, 12], [0.5; 3], 1.0),
+            collision: Collision::Trt,
+            faces: [[Face::Velocity, Face::Pressure], [Face::Symmetry; 2], [Face::Wall, Face::Symmetry]],
+            nu: 1e-6,
+            smagorinsky: Some(0.14),
+            obstacles: vec![],
+            velocity: Box::new(stream),
+            ramp_steps: 0,
+            incompressible: false,
+            sponge: None,
+            precision: crate::case::Precision::Double,
+        };
+        let boxes = [Region { lo: [4, 3, 1], hi: [14, 11, 8] }, Region { lo: [4, 4, 1], hi: [14, 12, 8] }];
+        let mut r = Refined::with_moving_walls(base, &boxes, || Box::new(stream), &MovingWalls { law: true, ..Default::default() }).unwrap();
+        for _ in 0..6 {
+            r.step();
+        }
+        // what the floor slides with beside each cell of a level, by where that is in eighths of the coarsest cells
+        let slides = |r: &Refined, l: usize| -> std::collections::HashMap<[i64; 3], V3> {
+            let s = &r.levels[l].solver;
+            s.sliding_sides().map(|(i, slide)| (middle(&s.grid, i).map(|x| (8.0 * x).round() as i64), slide)).collect()
+        };
+        let before = [0, 1, 2].map(|l| slides(&r, l));
+        r.apply_regrid(&[Region { lo: [6, 3, 1], hi: [18, 11, 8] }, Region { lo: [8, 4, 1], hi: [20, 12, 8] }]).unwrap();
+        let after = [0, 1, 2].map(|l| slides(&r, l));
+        assert_eq!(before[0], after[0]);
+        for l in 1..3 {
+            let (size, mut kept, mut new) = (8 >> l, 0, 0);
+            for (x, slide) in &after[l] {
+                // the middle of the cell around it, which is twice its size
+                let around = x.map(|x| x.div_euclid(2 * size) * 2 * size + size);
+                let (seen, count) = if before[l].contains_key(x) { (&before[l][x], &mut kept) } else { (&after[l - 1][&around], &mut new) };
+                assert_eq!(slide, seen, "level {l}, beside the cell at {x:?}");
+                // the floor goes along with most of the stream
+                assert!((0.02..0.05).contains(&slide[0]), "level {l}, beside the cell at {x:?}: {slide:?}");
+                *count += 1;
+            }
+            assert!(kept > 50 && new > 50, "level {l}: {kept} kept, {new} new");
         }
     }
 

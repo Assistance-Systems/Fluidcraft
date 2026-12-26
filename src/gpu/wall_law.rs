@@ -17,9 +17,11 @@ const CELLS: u32 = 64;
 pub(super) const PASSES: [&str; 5] = ["look", "push", "level", "follow", "slide"];
 /// The one after it.
 pub(super) const GIVE: &str = "give";
-/// Numbers per cell of what they work on (`Now` in `wall_law.wgsl`), and where the speed along the wall is in them.
-const NOW: usize = 17;
+/// Numbers per cell of what they work on (`Now` in `wall_law.wgsl`), and where the speed along the wall and what the wall slides
+/// with are in them.
+const NOW: usize = 20;
 const SPEED: usize = 13;
+const SLIDES: usize = 17;
 /// Numbers per cell of the momentum its fluid got: three sums over the steps of a chunk, and their Kahan compensations.
 const GIVEN: usize = 6;
 
@@ -142,7 +144,10 @@ impl LawGpu {
         let links = storage(device, "links to walls", bytemuck::cast_slice(&links), none);
         let near = storage(device, "openings between cells beside walls", bytemuck::cast_slice(&law.near), none);
         let mut start = vec![0f32; NOW * law.cells.len()];
-        start.chunks_exact_mut(NOW).zip(&law.speeds).for_each(|(at, v)| at[SPEED..SPEED + 3].copy_from_slice(v));
+        for ((at, c), speed) in start.chunks_exact_mut(NOW).zip(&law.cells).zip(&law.speeds) {
+            at[SPEED..SPEED + 3].copy_from_slice(speed);
+            at[SLIDES..SLIDES + 3].copy_from_slice(&cpu.uv[c.row as usize][0]);
+        }
         let now = storage(device, "flow beside walls", bytemuck::cast_slice(&start), none);
         let bg = [0usize, 1].map(|c| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -219,8 +224,13 @@ impl LawGpu {
         Some(rows)
     }
 
-    /// The speeds along the walls ([`crate::solver::wall_law::WallLaw::speeds`]) in what was read back of `now`.
-    pub fn speeds(now: &[f32]) -> Vec<[f32; 3]> {
-        now.chunks_exact(NOW).map(|at| [at[SPEED], at[SPEED + 1], at[SPEED + 2]]).collect()
+    /// Bring what the walls go on with from step to step into `cpu`, from what was read back of `now`: the speeds along them
+    /// ([`crate::solver::wall_law::WallLaw::speeds`]), and what they slide with, which counts for the shear beside them.
+    pub fn bring_back(now: &[f32], cpu: &mut Solver) {
+        let three = |at: &[f32], k: usize| [at[k], at[k + 1], at[k + 2]];
+        for ((at, c), speed) in now.chunks_exact(NOW).zip(&cpu.law.cells).zip(&mut cpu.law.speeds) {
+            *speed = three(at, SPEED);
+            cpu.uv[c.row as usize][0] = three(at, SLIDES);
+        }
     }
 }

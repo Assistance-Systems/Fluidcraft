@@ -935,7 +935,7 @@ impl GpuSolver {
             }
         }
         if let Some(law) = &self.law {
-            cpu.law.speeds = LawGpu::speeds(bytemuck::cast_slice(&self.read(&law.now, law.now.size())));
+            LawGpu::bring_back(bytemuck::cast_slice(&self.read(&law.now, law.now.size())), cpu);
         }
         cpu.time = self.time;
     }

@@ -4,7 +4,7 @@
 use fluidcraft::case::Precision;
 use fluidcraft::geometry::{Grid, Shape, Sphere, TriMesh, V3};
 use fluidcraft::refine::{Refined, Region};
-use fluidcraft::solver::{Act, Action, Collision, Face, ForceZone, Motion, MovingSurface, MovingWalls, Obstacle, RoughSurface, Setup, Solver, FLUID};
+use fluidcraft::solver::{Act, Action, Collision, Face, ForceZone, MovingWalls, Obstacle, RoughSurface, Setup, Solver, FLUID};
 use fluidcraft_case::roughness::WallRoughness;
 use fluidcraft_case::setup::ZoneShape;
 
@@ -268,6 +268,7 @@ fn a_stream_goes_on_evenly_through_finer_boxes_on_a_wall() {
 #[cfg(feature = "gpu")]
 fn a_ball_over_a_floor(collision: Collision, precision: Precision, regions: &[Region], rough: Option<[WallRoughness; 2]>) -> Refined {
     use fluidcraft::geometry::Cuboid;
+    use fluidcraft::solver::{Motion, MovingSurface};
     let u = 0.02;
     let middle = [10.3, 8.1, 5.2];
     let mut walls = MovingWalls { law: true, ..Default::default() };
@@ -649,6 +650,7 @@ fn a_pipe_with_sand_on_its_wall_takes_what_was_measured() {
 #[cfg(feature = "gpu")]
 mod gpu {
     use super::*;
+    use fluidcraft::refine::{Adapt, Bounds, Criterion};
     use fluidcraft::sim::Sim;
 
     /// How far apart the velocities of two runs are on their level `l` at the most, as a share of the stream, and where.
@@ -661,13 +663,19 @@ mod gpu {
 
     /// Run the ball over the floor, with two boxes behind it, on both. Rounding alone moves the slow fluid between the boxes and
     /// behind them more and more from step to step: that much apart are the processor's single and double precision, and so may the
-    /// card and the processor be. (The card works out the law in single precision in both.)
-    fn compare(collision: Collision, regions: &[Region], rough: Option<[WallRoughness; 2]>) {
+    /// card and the processor be. (The card works out the law in single precision in both.) The boxes move before the last steps
+    /// where `moves` says what each has to hold from then on.
+    fn compare(collision: Collision, regions: &[Region], rough: Option<[WallRoughness; 2]>, moves: Option<&[Bounds]>) {
         let both = [Precision::Single, Precision::Double];
         let run = |precision, gpu| {
             let mut sim = Sim::with_levels(a_ball_over_a_floor(collision, precision, regions, rough), gpu).expect("a graphics card");
             assert_eq!(sim.is_gpu(), gpu);
-            let forces = [15, 40, 65].map(|steps| sim.advance(steps));
+            let early = [15, 40].map(|steps| sim.advance(steps));
+            if let Some(keep) = moves {
+                let to = Adapt { criterion: Criterion::Vorticity, threshold: 1e9, u_ref: 0.02, max_cells: 0, keep: keep.to_vec(), clear: 2 };
+                assert!(sim.regrid(&to).unwrap().changed.iter().all(|&c| c), "the boxes have not moved");
+            }
+            let forces = [early[0], early[1], sim.advance(65)];
             (sim, forces)
         };
         let mut cpu = both.map(|precision| run(precision, false));
@@ -676,7 +684,7 @@ mod gpu {
         // (with rough walls the single precision that most runs have)
         let asked = |p: Precision| p == Precision::Single || rough.is_none() && fluidcraft::preflight::gpu_has_f64();
         for (precision, (cpu, forces)) in both.into_iter().zip(&mut cpu).filter(|(p, _)| asked(*p)) {
-            let what = format!("{collision:?}, {precision:?}, {} levels, rough {rough:?}", 1 + regions.len());
+            let what = format!("{collision:?}, {precision:?}, {} levels, rough {rough:?}, moves {}", 1 + regions.len(), moves.is_some());
             let (mut gpu, theirs) = run(precision, true);
             for (a, b) in forces.iter().zip(&theirs) {
                 let (size, off) = (0..3).fold((0.0f64, 0.0f64), |(s, d), k| (s.max(a[k].abs()), d.max((a[k] - b[k]).abs())));
@@ -687,6 +695,10 @@ mod gpu {
                 let (most, at) = apart(cpu, &mut gpu, l);
                 println!("{what}: on level {l} the velocities are {most:.1e} of the stream apart, at {at:?} ({own:.1e} from rounding)");
                 assert!(most < 5e-5 + 4.0 * own, "{what}, level {l}: {most:e} of the stream apart at {at:?}");
+                // so is the shear, which says where the boxes go: beside a floor that slides it is not that of one that holds the fluid
+                let [here, there] = [&mut *cpu, &mut gpu].map(|s| s.levels().indicator(l, Criterion::VelocityGradient, 0.02));
+                let most = here.iter().zip(&there).map(|(a, b)| f64::from((a - b).abs())).fold(0.0, f64::max);
+                assert!(most < 5e-4 + 40.0 * own, "{what}, level {l}: the shear is {most:e} apart");
             }
         }
     }
@@ -696,12 +708,14 @@ mod gpu {
         let boxes = [Region { lo: [4, 2, 1], hi: [18, 14, 11] }, Region { lo: [6, 6, 1], hi: [24, 20, 18] }];
         for collision in COLLISIONS {
             for regions in [&boxes[..0], &boxes[..1], &boxes] {
-                compare(collision, regions, None);
+                compare(collision, regions, None, None);
             }
+            // the finest box goes further behind the ball, and the one round it with it
+            compare(collision, &boxes, None, Some(&[([4.0, 2.0, 1.0], [20.0, 14.0, 11.0]), ([6.5, 4.5, 1.0], [17.5, 12.5, 9.5])]));
             // sand that is low and high over ν/u_τ, pipes as they are sold, and land
             let commercial = WallRoughness::Colebrook { height: 0.2, constant: None };
             for rough in [[WallRoughness::roughness_length(0.05), WallRoughness::sand_grain(0.2)], [WallRoughness::sand_grain(2.0), commercial]] {
-                compare(collision, &boxes, Some(rough));
+                compare(collision, &boxes, Some(rough), None);
             }
         }
     }
