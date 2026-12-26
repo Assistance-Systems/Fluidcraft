@@ -41,7 +41,7 @@ impl Panel<'_> {
                 if l.kind == LineType::Dynamic {
                     self.clumps(ui, i, l);
                 }
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if l.kind == LineType::Catenary && ui.small_button("Make it a dynamic line").on_hover_text("Cut it into segments with masses: it then has its own motion, drag and inertia (a lumped-mass line)").clicked() {
                         self.change(&format!("{i}.make_dynamic"), Value::Null);
                     }
@@ -51,7 +51,7 @@ impl Panel<'_> {
                 });
             });
         }
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             for (kind, label) in [(LineType::Catenary, "Add a catenary line"), (LineType::Spring, "Add a spring"), (LineType::Taut, "Add a taut line"), (LineType::Dynamic, "Add a dynamic line (lumped mass)")] {
                 if ui.small_button(label).clicked() {
                     self.change(&format!("add.{}", kind.key()), Value::Null);
@@ -164,11 +164,11 @@ impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn line_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, si: Option<f64>, unit: &str, dim: Dim, hint: &str) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.num_box(ui, key, label, si, unit, dim, 90.0, hint) {
                 self.change(key, json!(v));
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
             let optional = ["weight", "diameter", "density", "mbl", "segments", "mass_per_length", "drag_normal", "drag_tangential", "added_mass_normal", "added_mass_tangential", "damping_ratio", "seabed_stiffness", "seabed_damping", "slip_speed"]
                 .iter()
                 .any(|f| key.ends_with(&format!(".{f}")));
@@ -209,7 +209,7 @@ impl Panel<'_> {
             });
             let id = self.id("direction");
             let mut dir: usize = ui.data(|d| d.get_temp(id)).unwrap_or(0);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 crate::app::field(ui, "Offset curve");
                 for (k, l) in ["surge (x)", "sway (y)", "heave (z)"].into_iter().enumerate() {
                     if ui.selectable_label(dir == k, l).clicked() {
@@ -226,7 +226,7 @@ impl Panel<'_> {
                 let pts: Vec<[f64; 2]> = curve.iter().map(|c| [c.offset, along(&c.force) / 1e3]).collect();
                 Plot::new(self.id("curve plot"))
                     .height(140.0)
-                    .width(260.0)
+                    .width(250.0)
                     .allow_scroll(false)
                     .allow_zoom(false)
                     .allow_drag(false)
@@ -234,29 +234,32 @@ impl Panel<'_> {
                     .y_axis_label("force [kN]")
                     .show(ui, |p| p.line(Line::new("restoring force", PlotPoints::from(pts))));
             }
-            egui::Grid::new(self.id("curve table")).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
-                ui.strong("offset [m]");
-                ui.strong("force [kN]");
-                for l in &sum.lines {
-                    ui.strong(format!("{} [kN]", l.name));
-                }
-                ui.end_row();
-                for c in curve.iter() {
-                    ui.label(format!("{:.2}", c.offset));
-                    ui.label(format!("{:.1}", along(&c.force) / 1e3));
-                    for (k, t) in c.tensions.iter().enumerate() {
-                        let mut s = format!("{:.1}", t / 1e3);
-                        if c.slack[k] {
-                            s.push_str(" slack");
-                        } else if c.taut[k] {
-                            s.push_str(" taut");
-                        }
-                        ui.label(s);
+            // a column for each line: it scrolls sideways by itself, not the panel with it
+            egui::ScrollArea::horizontal().id_salt(self.id("curve scroll")).show(ui, |ui| {
+                egui::Grid::new(self.id("curve table")).striped(true).spacing([10.0, 2.0]).show(ui, |ui| {
+                    ui.strong("offset [m]");
+                    ui.strong("force [kN]");
+                    for l in &sum.lines {
+                        ui.strong(format!("{} [kN]", l.name));
                     }
                     ui.end_row();
-                }
+                    for c in curve.iter() {
+                        ui.label(format!("{:.2}", c.offset));
+                        ui.label(format!("{:.1}", along(&c.force) / 1e3));
+                        for (k, t) in c.tensions.iter().enumerate() {
+                            let mut s = format!("{:.1}", t / 1e3);
+                            if c.slack[k] {
+                                s.push_str(" slack");
+                            } else if c.taut[k] {
+                                s.push_str(" taut");
+                            }
+                            ui.label(s);
+                        }
+                        ui.end_row();
+                    }
+                });
             });
-            ui.weak(format!("Largest offset {:.2} m: {}. body.mooring_curve gives other ranges.", sum.max_offset, sum.max_offset_source));
+            crate::app::note(ui, RichText::new(format!("Largest offset {:.2} m: {}. body.mooring_curve gives other ranges.", sum.max_offset, sum.max_offset_source)).weak());
             {
                 // the lines' shapes at the start, side on (a dynamic line's nodes lie on this curve at the start)
                 use egui_plot::{Line, Plot, PlotPoints};
@@ -264,7 +267,7 @@ impl Panel<'_> {
                 crate::app::field(ui, "Line shapes at the start");
                 Plot::new(self.id("shape plot"))
                     .height(140.0)
-                    .width(260.0)
+                    .width(250.0)
                     .allow_scroll(false)
                     .allow_zoom(false)
                     .allow_drag(false)
@@ -445,6 +448,7 @@ mod tests {
     fn mooring_panel_draws_and_every_setting_is_a_command_the_api_takes() {
         let mut session = moored();
         let n = SetupNode::Mooring("Lifeboat".into());
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 3000.0))), ..Default::default() };
         for pass in 0..2 {
@@ -519,5 +523,11 @@ mod tests {
         let at = crate::tree::NodeId::Setup(n.clone());
         assert_eq!(crate::setuptree::node_of(&session.case, &i.node.0), Some(at.clone()));
         assert!(crate::tree::issues_at(&issues, &at).iter().any(|x| x.message == i.message));
+        // a dynamic line with a number of its own where there is no unit: "Clear" stands after it
+        for (key, v) in [("0.make_dynamic", Value::Null), ("0.dynamic.segments", json!(20))] {
+            let (id, p) = edit_for(&session.case.setup, &n, key, v).unwrap();
+            fluidcraft_api::execute(&mut session, id, p).unwrap_or_else(|e| panic!("{key}: {}", e.message));
+        }
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
     }
 }

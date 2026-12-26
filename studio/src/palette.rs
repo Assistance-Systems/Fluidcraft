@@ -102,7 +102,7 @@ fn actions() -> Vec<Entry> {
         e("Stop", "stop the run; results stay", "abort halt", Act::Stop),
         e("Start over", "clear the solution and run from the initial conditions", "from scratch again reinitialise", Act::StartOver),
         e("Clear solution…", "forget the solution of the latest run; its folder stays", "clear reset discard fields history", Act::ClearSolution),
-        e("Import part…", "read an STL file", "stl geometry load open cad", Act::ImportPart),
+        e("Import part…", "read STL, 3MF or STEP files", "stl 3mf step stp geometry load open cad", Act::ImportPart),
         e("Save case", &format!("write the case file ({})", key(Do::Save)), "save write", Act::Save),
         e("Save case as…", &format!("write the case to another file and go on with that one ({})", key(Do::SaveAs)), "save as rename move file", Act::SaveAs),
         e("Save a copy…", "write a copy to another file and go on with this one", "save copy duplicate snapshot backup export case", Act::SaveCopy),

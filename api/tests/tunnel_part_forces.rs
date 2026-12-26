@@ -147,26 +147,32 @@ fn the_whole_part_leaves_out_the_tunnels_own_no_slip_floor() {
     // those of a surface: the history, the file of forces, what a study compares and the page
     let (lift, front) = (v("Lift"), v("Drag by surface: Front/Surface"));
     assert!((lift - front).abs() > 1e-3 * front.abs(), "the two can be told apart: {lift} and {front}");
-    let last = |columns: Vec<String>, row: Vec<f64>, what: &str| {
-        assert_eq!(columns.len(), row.len(), "{what}: {columns:?}");
-        let x = row[columns.iter().position(|c| c == "Lift [N]").unwrap_or_else(|| panic!("{what}: {columns:?}"))];
-        assert!((x - lift).abs() <= 1e-6 * lift.abs(), "{what}: {x} against {lift}");
+    let last = |columns: Vec<String>, row: Vec<f64>| {
+        let at = |n: &str| row[columns.iter().position(|c| c == n).unwrap_or_else(|| panic!("no column {n}: {columns:?}"))];
+        [at("Lift [N]"), at("Drag by surface: Front/Surface [N]")]
     };
+    let close =
+        |a: [f64; 2], what: &str| assert!((a[0] - lift).abs() <= 1e-6 * lift.abs() && (a[1] - front).abs() <= 1e-6 * front.abs(), "{what}: {a:?} against {lift} and {front}");
     let h = execute(&mut s, "report.history", json!({})).unwrap().json;
     let row = h["rows"].as_array().unwrap().last().unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    last(h["columns"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect(), row, "report.history");
+    close(last(h["columns"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect(), row), "report.history");
     execute(&mut s, "export.forces", json!({"path": dir.join("forces.csv")})).unwrap();
     let csv = std::fs::read_to_string(dir.join("forces.csv")).unwrap();
     let row = csv.lines().last().unwrap().split(',').map(|v| v.parse().unwrap()).collect();
-    last(csv.lines().next().unwrap().split(',').map(String::from).collect(), row, "export.forces");
+    close(last(csv.lines().next().unwrap().split(',').map(String::from).collect(), row), "export.forces");
     let folder = execute(&mut s, "results.get", json!({})).unwrap().json["folder"].as_str().unwrap().to_string();
-    let means = fluidcraft_api::report::StoredRun::load(std::path::Path::new(&folder)).unwrap().goal_means();
-    let mean = table.iter().find(|r| r["name"] == "Lift").unwrap()["mean"].as_f64().unwrap();
-    assert!((means["Lift"] - mean).abs() <= 1e-6 * mean.abs(), "a study: {means:?} against {mean}");
+    let stored = fluidcraft_api::report::StoredRun::load(std::path::Path::new(&folder)).unwrap();
+    let means = stored.goal_means();
+    let row = |n: &str| table.iter().find(|r| r["name"] == n).unwrap()["mean"].as_f64().unwrap();
+    assert!((means["Lift"] - row("Lift")).abs() <= 1e-6 * row("Lift").abs(), "a study: {means:?} against {}", row("Lift"));
     execute(&mut s, "report.html", json!({"path": dir.join("report.html"), "scenes": false})).unwrap();
     let html = std::fs::read_to_string(dir.join("report.html")).unwrap();
     let cell = html.split("<tr><td>Lift<").nth(1).expect("a row for the lift").split("</tr>").next().unwrap();
-    assert!(cell.contains(&format!("<td class=\"n\">{} N</td>", fluidcraft_report::html::num(mean))), "{mean}: {cell}");
+    assert!(cell.contains(&format!("<b>{} N</b>", fluidcraft_api::report_table::number(lift))), "{cell}");
+    assert!(html.contains("<td class=\"under\">Drag by surface: Front/Surface"), "{html}");
+    // the page knows how many cells the run had, and that it counted iterations
+    let cells = stored.manifest.summary.split("; ").find_map(|x| x.strip_suffix(" cells")).expect("the run says its cells").to_string();
+    assert!(html.contains(&format!("<th>Cells</th><td>{cells}</td>")) && html.contains("<th>Iterations</th><td>20</td>"), "{html}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

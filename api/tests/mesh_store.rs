@@ -132,18 +132,20 @@ fn run_notes(s: &mut Session) -> Vec<String> {
 fn a_run_uses_an_up_to_date_mesh_and_says_why_it_meshes_otherwise() {
     let dir = temp("mesh-reuse");
     let mut s = ball(&dir);
+    // cells of its own: the mesh of the other tests of this process would be taken from memory
+    execute(&mut s, "object.set", json!({"kind": "mesh", "name": "Block", "object": block([8, 4, 5])})).unwrap();
     let notes = run_notes(&mut s);
     assert!(notes.iter().any(|n| n.starts_with("meshing first: \"Block\" has no generated mesh")), "{notes:?}");
 
     execute(&mut s, "mesh.make", json!({})).unwrap();
     let notes = run_notes(&mut s);
-    assert!(notes.iter().any(|n| n == "uses the generated mesh \"Block\" (128 cells) without meshing again"), "{notes:?}");
+    assert!(notes.iter().any(|n| n == "uses the generated mesh \"Block\" (160 cells) without meshing again"), "{notes:?}");
 
     execute(&mut s, "object.set", json!({"kind": "mesh", "name": "Block", "object": block([8, 4, 6])})).unwrap();
     let notes = run_notes(&mut s);
-    assert!(notes.iter().any(|n| n == "meshing first: the generated mesh \"Block\" is out of date (cells changed: 8 × 4 × 4 → 8 × 4 × 6)"), "{notes:?}");
+    assert!(notes.iter().any(|n| n == "meshing first: the generated mesh \"Block\" is out of date (cells changed: 8 × 4 × 5 → 8 × 4 × 6)"), "{notes:?}");
     // a run does not keep what it made: the generated mesh is still the old one
-    assert_eq!(status(&mut s)["cells"], 128);
+    assert_eq!(status(&mut s)["cells"], 160);
     std::fs::remove_dir_all(&dir).ok();
 }
 

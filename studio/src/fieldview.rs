@@ -508,7 +508,7 @@ fn options(scene: &FieldScene, p: &Picture) -> RenderOptions {
 
 /// The camera of the CPU picture `p` of `d`: the scene's view, turned, zoomed and panned.
 fn camera(d: &Drawing, scene: &FieldScene, p: &Picture, opts: &RenderOptions) -> Camera {
-    let mut cam = Camera::fit(&scene.view, bounds(d), opts.scene_aspect(d));
+    let mut cam = Camera::fit(&scene.view, d.focus.unwrap_or_else(|| bounds(d)), opts.scene_aspect(d));
     cam.orbit(p.turn.yaw, -p.turn.pitch);
     cam.zoom(p.turn.zoom);
     let h = p.size[1].max(1) as f32 / p.pixels_per_point;
@@ -736,6 +736,7 @@ impl FieldViews {
         let Some(set) = self.fields.clone().or(before_run.clone()) else {
             let text = match (&self.mesh, &self.before_run_hint) {
                 _ if running => "The scene appears with the first fields from the run.".to_string(),
+                _ if self.loading.is_some() => "Reading the fields the run saved…".to_string(),
                 _ if self.mesh_loading.is_some() => "Reading the mesh…".to_string(),
                 (Some((_, Err(e))), _) => format!("Run the case to see this scene: it is drawn from the solution's fields. Before a run it shows the mesh, which cannot be read now: {e}."),
                 (_, Some(hint)) => format!("Run the case to see this scene: it is drawn from the solution's fields. {hint}"),

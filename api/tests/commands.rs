@@ -53,6 +53,37 @@ fn bad_input_is_refused() {
 }
 
 #[test]
+fn every_command_refuses_a_name_it_does_not_have() {
+    let mut s = Session::default();
+    for c in registry() {
+        assert_eq!(c.input_schema()["additionalProperties"], false, "{}: its schema takes other names", c.id);
+        let e = execute(&mut s, c.id, json!({"no_such_name": 1})).unwrap_err();
+        assert!(e.code == "bad_params" && e.message.starts_with(&format!("{}: unknown field `no_such_name`", c.id)), "{}: {e}", c.id);
+    }
+    assert_eq!(s.case, Session::default().case);
+    // a setting of another command, a misspelled one of an object, and one in a step of a batch:
+    // nothing is changed, and the error says what is meant or what there is
+    let before = s.case.clone();
+    let e = execute(&mut s, "physics.set", json!({"name": "Fluid", "initial_turbulence": 0.1})).unwrap_err().message;
+    assert!(e.starts_with("physics.set: unknown field `initial_turbulence`, expected one of ") && e.contains("`turbulence`"), "{e}");
+    let mesh = json!({"name": "M", "type": "polyhedral", "source": "automated", "base_size": 0.1, "controls": {"no_prism_layer": true}});
+    let e = execute(&mut s, "mesh.add", json!({"mesh": mesh})).unwrap_err().message;
+    assert!(e.starts_with("mesh.add: unknown field `no_prism_layer` in `mesh.controls` (did you mean `no_prism_layers`?)"), "{e}");
+    let steps = json!([{"command": "case.set", "params": {"speed": 7.0}}, {"command": "mesh.add", "params": {"mesh": {"name": "M", "type": "lattice", "cels": 20}}}]);
+    let e = execute(&mut s, "case.batch", json!({"commands": steps})).unwrap_err().message;
+    assert!(e.starts_with("step 2 of 2 (mesh.add) failed, so nothing changed: mesh.add: unknown field `cels` in `mesh` (did you mean `cells`?)"), "{e}");
+    assert_eq!(s.case, before);
+    // an edit sent whole, as Studio sends it, has its command's name in it
+    let edit = fluidcraft::case::Edit::AddReport { report: serde_json::from_value(json!({"name": "Lift", "type": "force", "direction": [0.0, 0.0, 1.0]})).unwrap() };
+    let whole = serde_json::to_value(&edit).unwrap();
+    assert_eq!(whole["command"], "report.add");
+    execute(&mut s, edit.id(), whole).unwrap();
+    assert!(s.case.reports.by_name("Lift").is_some());
+    let e = execute(&mut s, "report.add", json!({"command": "mesh.add", "report": {"name": "Drag", "type": "force"}})).unwrap_err().message;
+    assert!(e.starts_with("report.add: unknown field `command`"), "{e}");
+}
+
+#[test]
 fn tree_edits_match_the_case() {
     let mut s = Session::default();
     let r = execute(&mut s, "report.add", json!({"report": {"name": "Lift coefficient", "type": "force_coefficient", "direction": [0, 0, 1]}})).unwrap().json;

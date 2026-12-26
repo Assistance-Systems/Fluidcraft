@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Reports added while a run goes, or while it waits with its solution: a finite-volume run
-//! samples point probes, surface statistics and statistics of them from its next sample on, so
-//! their values and curves start there; until then, and where the running solver cannot take a
-//! report as it goes, report.get says when it gets values.
+//! Reports added while a run goes, or after it has ended: a finite-volume run samples point
+//! probes, surface statistics and statistics of them from its next sample on, so their values and
+//! curves start there, and one that has ended gives them their values at once, from the solution
+//! it keeps. A report follows the derived part and the field function it is taken on. Until it has
+//! values, and where the running solver cannot take a report as it goes, report.get says when it
+//! gets them.
 
 use fluidcraft_api::{execute, Session};
 use serde_json::{json, Value};
@@ -49,58 +51,220 @@ fn pending(s: &mut Session, name: &str) -> Value {
     execute(s, "report.get", json!({})).unwrap().json["reports"][name]["pending"].clone()
 }
 
-#[test]
-fn reports_added_while_the_run_waits_start_when_it_goes_on() {
-    let (mut s, dir) = ball("waits", 10);
-    let inlet = s.case.setup.regions.0[0].boundaries.iter().find(|b| format!("{:?}", b.kind).starts_with("Inlet")).map(|b| b.name.clone()).expect("an inlet");
-    execute(&mut s, "run.start", json!({})).unwrap();
-    let st = execute(&mut s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
+/// The latest value of report `name`, which waits for nothing.
+fn value(s: &mut Session, name: &str) -> f64 {
+    let r = execute(s, "report.get", json!({})).unwrap().json["reports"][name].clone();
+    assert!(r["pending"].is_null(), "{name}: {r}");
+    r["latest"].as_f64().unwrap_or_else(|| panic!("{name} has no value: {r}"))
+}
+
+/// Start or go on with the run, and wait until it has ended.
+fn run(s: &mut Session, command: &str, params: Value) {
+    execute(s, command, params).unwrap();
+    let st = execute(s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
     assert!(st["state"] == "finished" && st["can_go_on"] == true, "{st}");
+}
 
-    // added while the run waits with its solution
-    add(&mut s, json!({"name": "Wake speed", "type": "probe", "at": [1.0, 0.0, 0.0], "quantity": "speed"}));
-    add(&mut s, json!({"name": "Inlet mass flow", "type": "surface", "statistic": "mass_flow", "parts": [inlet]}));
-    add(&mut s, json!({"name": "Mean wake speed", "type": "statistic", "of": "Wake speed", "statistic": "mean"}));
-    // on a derived part made since the run started: the run has the parts it started with
-    execute(&mut s, "derived_part.add", json!({"part": {"name": "Wake plane", "shape": {"type": "plane", "origin": [1.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}}})).unwrap();
-    add(&mut s, json!({"name": "Wake flow", "type": "surface", "statistic": "mass_flow", "parts": ["Wake plane"]}));
-    for n in ["Wake speed", "Inlet mass flow", "Mean wake speed"] {
-        assert_eq!(pending(&mut s, n), "starts at the next sample", "{n}");
+/// A plane across the wake at `x`.
+fn plane(s: &mut Session, name: &str, x: f64) {
+    execute(s, "derived_part.add", json!({"part": {"name": name, "shape": {"type": "plane", "origin": [x, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}}})).unwrap();
+}
+
+/// The mean speed over the derived part `on`.
+fn mean_speed(name: &str, on: &str) -> Value {
+    json!({"name": name, "type": "surface", "statistic": "area_average", "field": "Velocity", "parts": [on]})
+}
+
+/// The case of `s` saved in `dir` and opened in a new session, which reads the run from its folder.
+fn opened_again(mut s: Session, dir: &std::path::Path) -> Session {
+    let path = dir.join("case.fluidcraft.toml");
+    execute(&mut s, "case.save", json!({ "path": path })).unwrap();
+    drop(s);
+    let mut t = Session::default();
+    execute(&mut t, "case.open", json!({ "path": path })).unwrap();
+    assert!(t.run.is_none());
+    t
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+}
+
+#[test]
+fn a_report_added_after_the_run_has_its_value_at_once() {
+    let reports = |s: &mut Session| {
+        let inlet = s.case.setup.regions.0[0].boundaries.iter().find(|b| format!("{:?}", b.kind).starts_with("Inlet")).map(|b| b.name.clone()).expect("an inlet");
+        plane(s, "Wake plane", 1.0);
+        for r in [
+            json!({"name": "Wake speed", "type": "probe", "at": [1.0, 0.0, 0.0], "quantity": "speed"}),
+            json!({"name": "Wake pressure", "type": "probe", "at": [1.0, 0.2, 0.0], "field": "Pressure"}),
+            json!({"name": "Inlet mass flow", "type": "surface", "statistic": "mass_flow", "parts": [inlet]}),
+            json!({"name": "Wake flow", "type": "surface", "statistic": "mass_flow", "parts": ["Wake plane"]}),
+            json!({"name": "Force on the walls", "type": "force", "direction": [1.0, 0.0, 0.0], "surfaces": ["*"]}),
+            json!({"name": "Pressure force", "type": "force", "direction": [1.0, 0.0, 0.0], "part": "pressure"}),
+            json!({"name": "Mean wake speed", "type": "statistic", "of": "Wake speed", "statistic": "mean"}),
+            json!({"name": "Cells", "type": "system", "quantity": "cell_count"}),
+        ] {
+            add(s, r);
+        }
+    };
+    let new = ["Wake speed", "Wake pressure", "Inlet mass flow", "Wake flow", "Force on the walls", "Pressure force", "Mean wake speed", "Cells"];
+
+    let (mut s, dir) = ball("after", 10);
+    run(&mut s, "run.start", json!({}));
+    let drag = history(&mut s)("Drag force [N]");
+    reports(&mut s);
+    let values = new.map(|n| value(&mut s, n));
+    // what the run says of one of them
+    let got = execute(&mut s, "report.get", json!({})).unwrap().json;
+    let row = got["table"].as_array().unwrap().iter().find(|r| r["name"] == "Wake speed").unwrap().clone();
+    assert!(row["step"] == 10 && row["samples"] == 1 && row["made_after"] == true, "{row}");
+    // those the run had keep theirs
+    assert_eq!(history(&mut s)("Drag force [N]"), drag);
+
+    // the same values as in a run that had the reports from its start
+    let (mut t, dir_t) = ball("before", 10);
+    reports(&mut t);
+    run(&mut t, "run.start", json!({}));
+    for (n, v) in new.iter().zip(values).filter(|(n, _)| **n != "Mean wake speed") {
+        let w = value(&mut t, n);
+        assert!(close(v, w), "{n}: {v} after the run, {w} in it");
     }
-    assert_eq!(pending(&mut s, "Wake flow"), "takes effect when the run restarts or resumes");
-    // the force on the whole part has values at every sample
-    assert!(pending(&mut s, "Drag force").is_null());
+    assert!(value(&mut t, "Inlet mass flow") < 0.0, "what comes in through the inlet is negative");
 
-    // Run goes on: from its next sample on they have values, and their curves start there
-    let r = execute(&mut s, "run.step", json!({"n": 5})).unwrap().json;
-    assert_eq!(r["initialized"], false, "{r}");
-    let st = execute(&mut s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
-    assert_eq!(st["state"], "finished", "{st}");
+    // the run goes on from there: their curves start at the step it had ended at
+    run(&mut s, "run.step", json!({"n": 5}));
     let col = history(&mut s);
-    let (speed, flow, mean) = (col("Wake speed [m/s]"), col("Inlet mass flow [kg/s]"), col("Mean wake speed [m/s]"));
-    assert_eq!(speed.len(), 15, "{speed:?}");
-    for (name, v) in [("speed", &speed), ("flow", &flow), ("mean", &mean)] {
-        assert!(v[..10].iter().all(|x| x.is_nan()) && v[10..].iter().all(|x| x.is_finite()), "{name}: {v:?}");
+    for n in ["Wake speed [m/s]", "Wake pressure [Pa]", "Inlet mass flow [kg/s]", "Wake flow [kg/s]", "Force on the walls [N]", "Mean wake speed [m/s]"] {
+        let v = col(n);
+        assert!(v.len() == 15 && v[..9].iter().all(|x| x.is_nan()) && v[9..].iter().all(|x| x.is_finite()), "{n}: {v:?}");
     }
-    assert!(flow[14] < 0.0, "what comes in through the inlet is negative: {flow:?}");
     // the mean over all samples is over those that have values
-    let m = speed[10..].iter().sum::<f64>() / 5.0;
-    assert!((mean[14] - m).abs() <= 1e-9 * m.abs(), "{} vs {m}", mean[14]);
-    for n in ["Wake speed", "Inlet mass flow", "Mean wake speed"] {
-        assert!(pending(&mut s, n).is_null(), "{n}");
-    }
-    assert_eq!(pending(&mut s, "Wake flow"), "takes effect when the run restarts or resumes");
-    // a plot of the probe starts at its first value
+    let speed = col("Wake speed [m/s]");
+    assert!(close(speed[9], values[0]), "{} was {}", speed[9], values[0]);
+    assert!(close(col("Mean wake speed [m/s]")[14], speed[9..].iter().sum::<f64>() / 6.0), "{speed:?}");
     execute(&mut s, "monitor.add", json!({"monitor": {"name": "Wake", "reports": ["Wake speed"], "x_axis": "step"}})).unwrap();
     let p = execute(&mut s, "plot.render", json!({"name": "Wake", "width": 400, "height": 300})).unwrap().json;
-    let first = execute(&mut s, "report.history", json!({"max_points": 1_000_000})).unwrap().json["rows"][10][0].clone();
-    assert_eq!(p["series"][0]["starts_at"], first, "{p}");
+    assert_eq!(p["series"][0]["starts_at"], 10.0, "{p}");
+    for d in [dir, dir_t] {
+        std::fs::remove_dir_all(&d).ok();
+    }
+}
+
+#[test]
+fn a_report_follows_what_it_is_taken_on() {
+    let (mut s, dir) = ball("follows", 10);
+    plane(&mut s, "Wake plane", 1.0);
+    execute(&mut s, "field_function.add", json!({"function": {"name": "Twice the speed", "expression": "2 * mag($Velocity)", "unit": "m/s"}})).unwrap();
+    add(&mut s, mean_speed("Plane speed", "Wake plane"));
+    add(&mut s, json!({"name": "Twice", "type": "probe", "at": [1.0, 0.0, 0.0], "field": "Twice the speed"}));
+    run(&mut s, "run.start", json!({}));
+    let columns = ["Plane speed [m/s]", "Twice [m/s]"];
+    let whole = columns.map(|c| history(&mut s)(c));
+    assert!(whole.iter().all(|v| v.len() == 10 && v.iter().all(|x| x.is_finite())), "{whole:?}");
+    let last_only = |v: &[f64]| v[..9].iter().all(|x| x.is_nan()) && v[9].is_finite();
+
+    // other changes leave their values alone, and so does a new name of what they are taken on
+    execute(&mut s, "parameter.add", json!({"name": "far", "value": "2 m"})).unwrap();
+    plane(&mut s, "Another plane", 2.0);
+    execute(&mut s, "object.rename", json!({"kind": "derived_part", "name": "Wake plane", "new_name": "Behind the ball"})).unwrap();
+    assert_eq!(columns.map(|c| history(&mut s)(c)), whole);
+
+    // moved: the value there, and none of its values from where it was
+    execute(&mut s, "value.bind", json!({"node": "derived_parts/Behind the ball", "field": "shape.origin.0", "expression": "far"})).unwrap();
+    add(&mut s, mean_speed("Speed there", "Another plane"));
+    let there = value(&mut s, "Speed there");
+    assert!(close(value(&mut s, "Plane speed"), there) && !close(there, whole[0][9]), "{there} against {}", whole[0][9]);
+    execute(&mut s, "parameter.set", json!({"name": "far", "value": "3 m"})).unwrap();
+    let further = history(&mut s)(columns[0]);
+    assert!(last_only(&further) && !close(further[9], there), "{further:?}");
+    assert_eq!(history(&mut s)(columns[1]), whole[1], "the other report is on nothing that moved");
+    // back again, with all its values
+    execute(&mut s, "case.undo", json!({"steps": 3})).unwrap();
+    assert_eq!(columns.map(|c| history(&mut s)(c)), whole);
+
+    // a function that gives something else, and back
+    let set = |s: &mut Session, times: u32| {
+        execute(
+            s,
+            "object.set",
+            json!({"kind": "field_function", "name": "Twice the speed", "object": {"name": "Twice the speed", "expression": format!("{times} * mag($Velocity)"), "unit": "m/s"}}),
+        )
+        .unwrap();
+    };
+    set(&mut s, 6);
+    let v = history(&mut s)(columns[1]);
+    assert!(last_only(&v) && close(v[9], 3.0 * whole[1][9]), "{v:?} against {:?}", whole[1]);
+    set(&mut s, 2);
+    assert_eq!(columns.map(|c| history(&mut s)(c)), whole);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn values_from_after_the_run_are_kept_with_it() {
+    let (mut s, dir) = ball("kept", 10);
+    add(&mut s, json!({"name": "First", "type": "probe", "at": [1.0, 0.0, 0.0], "quantity": "speed"}));
+    run(&mut s, "run.start", json!({}));
+    let untouched = execute(&mut s, "report.html", json!({"path": dir.join("a.html"), "scenes": false})).unwrap().json;
+    plane(&mut s, "Wake plane", 1.0);
+    add(&mut s, mean_speed("Plane speed", "Wake plane"));
+    add(&mut s, json!({"name": "Second", "type": "probe", "at": [2.0, 0.0, 0.0], "quantity": "pressure"}));
+    add(&mut s, json!({"name": "Force on the walls", "type": "force", "direction": [1.0, 0.0, 0.0], "surfaces": ["*"]}));
+    execute(&mut s, "monitor.add", json!({"monitor": {"name": "Behind the ball", "reports": ["First", "Second"]}})).unwrap();
+    let names = ["First", "Plane speed", "Second", "Force on the walls", "Drag force"];
+    let values = names.map(|n| value(&mut s, n));
+
+    // the page has them, and the plot, and trusts the run no less for them
+    let page = execute(&mut s, "report.html", json!({"path": dir.join("b.html"), "scenes": false})).unwrap().json;
+    let html = std::fs::read_to_string(dir.join("b.html")).unwrap();
+    for x in ["Plane speed", "Force on the walls", "Behind the ball", "made after the run"] {
+        assert!(html.contains(x), "{x} is not on the page");
+    }
+    assert_eq!(page["notices"], untouched["notices"]);
+
+    let mut t = opened_again(s, &dir);
+    for (n, v) in names.iter().zip(values) {
+        assert!(close(value(&mut t, n), v), "{n}: {} was {v}", value(&mut t, n));
+    }
+    let col = history(&mut t);
+    assert!(col("First [m/s]").iter().all(|v| v.is_finite()));
+    for n in ["Plane speed [m/s]", "Second [Pa]", "Force on the walls [N]"] {
+        let v = col(n);
+        assert!(v.len() == 10 && v[..9].iter().all(|x| x.is_nan()) && v[9].is_finite(), "{n}: {v:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Eight probes and eight forces on named surfaces take every slot a sample has for them. One of each
+/// that is changed after the run keeps its new value too when the run is opened again.
+#[test]
+fn a_probe_and_a_force_changed_in_a_run_full_of_them_are_kept_with_it() {
+    let (mut s, dir) = ball("full", 10);
+    for i in 0..8 {
+        let x = 0.1 * i as f64;
+        add(&mut s, json!({"name": format!("Probe {i}"), "type": "probe", "at": [1.0 + x, 0.0, 0.0], "quantity": "speed"}));
+        add(&mut s, json!({"name": format!("Force {i}"), "type": "force", "direction": [1.0, x, 0.0], "surfaces": ["*"]}));
+    }
+    run(&mut s, "run.start", json!({}));
+    let before = ["Probe 7", "Force 7"].map(|n| value(&mut s, n));
+    for (name, path, new) in [("Probe 7", "/at", [1.0, 0.7, 0.0]), ("Force 7", "/direction", [1.0, 0.0, 0.7])] {
+        execute(&mut s, "object.patch", json!({"kind": "report", "name": name, "path": path, "value": new})).unwrap();
+    }
+    let names = ["Probe 0", "Probe 7", "Force 0", "Force 7"];
+    let values = names.map(|n| value(&mut s, n));
+    assert!(values[1] != before[0] && values[3] != before[1], "{before:?} {values:?}");
+    let mut t = opened_again(s, &dir);
+    for (n, v) in names.iter().zip(values) {
+        assert!(close(value(&mut t, n), v), "{n}: {} was {v}", value(&mut t, n));
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn reports_added_while_the_run_goes_are_sampled_from_the_next_step() {
     let (mut s, dir) = ball("goes", 400);
+    plane(&mut s, "Wake plane", 1.0);
+    add(&mut s, mean_speed("Plane speed", "Wake plane"));
     execute(&mut s, "run.start", json!({})).unwrap();
     let step = |s: &mut Session| execute(s, "run.status", json!({"wait_s": 30})).unwrap().json["step"].as_u64().unwrap_or(0);
     let t0 = std::time::Instant::now();
@@ -123,6 +287,12 @@ fn reports_added_while_the_run_goes_are_sampled_from_the_next_step() {
     let from = speed.iter().position(|v| v.is_finite()).expect("values");
     assert!(speed[from..].iter().all(|v| v.is_finite()) && n - from >= 4, "{speed:?}");
     assert!(pending(&mut s, "Wake speed").is_null());
+    // the run's folder has every value of both, though it was written again as the report came
+    let live = ["Plane speed [m/s]", "Wake speed [m/s]"].map(&col);
+    let mut t = opened_again(s, &dir);
+    let kept = ["Plane speed [m/s]", "Wake speed [m/s]"].map(history(&mut t));
+    let same = |a: &Vec<f64>, b: &Vec<f64>| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b || a.is_nan() && b.is_nan());
+    assert!(live[0].iter().all(|v| v.is_finite()) && live.iter().zip(&kept).all(|(a, b)| same(a, b)), "{live:?}\n{kept:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

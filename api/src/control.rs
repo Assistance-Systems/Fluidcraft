@@ -4,7 +4,8 @@
 //! Studio listens on `127.0.0.1` only. Each launch makes a random 256-bit token and writes it
 //! to a file only the user can read; the first request on a connection must carry it, so
 //! nothing else on the machine can send commands. Beside the token, `current.port` names the
-//! port of the most recently started Studio, so clients find it without configuration.
+//! port of the most recently started Studio, so clients find it without configuration. When that
+//! one is closed, [`Client::connect`] finds another that is open by its token.
 //!
 //! Protocol: JSON lines. A request is `{"id": …, "method": "…", "params": {…}, "token": "…"}`
 //! (`token` on the first request only); the reply is `{"id": …, "ok": true, "result": …}` or
@@ -34,6 +35,11 @@ use std::time::Duration;
 /// Default port; the next free one up to `DEFAULT_PORT + 15` is used when it is taken.
 pub const DEFAULT_PORT: u16 = 27979;
 pub const PROTOCOL: u32 = 1;
+/// How long a client waits for a Studio to take its connection, and to answer the first request.
+/// An open one does both at once, however busy its window is; the port of a closed one may belong
+/// to a program now that does not.
+const OPENS_WITHIN: Duration = Duration::from_secs(1);
+const HELLO_WITHIN: Duration = Duration::from_secs(5);
 
 /// Folder of the token and port files: `$XDG_DATA_HOME/fluidcraft/control` on Linux,
 /// `~/Library/Application Support/FluidCraft/control` on macOS,
@@ -58,6 +64,16 @@ pub fn token_file(port: u16) -> PathBuf {
 
 pub fn port_file() -> PathBuf {
     control_dir().join("current.port")
+}
+
+/// The ports with a token file, the newest first: those of the Studios that are open, and of any
+/// that ended without taking theirs away.
+fn ports_with_a_token() -> Vec<u16> {
+    let port = |p: &std::path::Path| p.file_name()?.to_str()?.strip_suffix(".token")?.parse::<u16>().ok();
+    let mut found: Vec<(std::time::SystemTime, u16)> =
+        std::fs::read_dir(control_dir()).into_iter().flatten().flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, port(&f.path())?))).collect();
+    found.sort_by(|a, b| b.cmp(a));
+    found.into_iter().map(|(_, p)| p).collect()
 }
 
 fn new_token() -> String {
@@ -296,21 +312,37 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connect to `port`, or with `None` to the port in [`port_file`]. The token is read from
-    /// the port's token file unless `FLUIDCRAFT_CONTROL_TOKEN` gives it.
+    /// Connect to `port`, or with `None` to the Studio started last that is still open: the one
+    /// [`port_file`] names, or when that one is closed the newest of the others.
     pub fn connect(port: Option<u16>) -> Result<Client, String> {
-        let port = match port {
-            Some(p) => p,
-            None => std::fs::read_to_string(port_file()).map_err(|_| format!("no running FluidCraft Studio found ({} is missing)", port_file().display()))?.trim().parse().map_err(|_| "bad port file".to_string())?,
-        };
+        if let Some(p) = port {
+            return Client::on(p);
+        }
+        let last: Option<u16> = std::fs::read_to_string(port_file()).ok().and_then(|p| p.trim().parse().ok());
+        let mut why = format!("no running FluidCraft Studio found ({} is missing)", port_file().display());
+        for p in last.into_iter().chain(ports_with_a_token().into_iter().filter(|p| Some(*p) != last)) {
+            match Client::on(p) {
+                Ok(c) => return Ok(c),
+                Err(e) if Some(p) == last => why = e,
+                Err(_) => {}
+            }
+        }
+        Err(why)
+    }
+
+    /// Connect to `port`. The token is read from the port's token file unless
+    /// `FLUIDCRAFT_CONTROL_TOKEN` gives it.
+    fn on(port: u16) -> Result<Client, String> {
         let token = match std::env::var("FLUIDCRAFT_CONTROL_TOKEN") {
             Ok(t) => t,
             Err(_) => std::fs::read_to_string(token_file(port)).map_err(|e| format!("{}: {e}", token_file(port).display()))?.trim().to_string(),
         };
-        let s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(|e| format!("FluidCraft Studio on port {port}: {e}"))?;
+        let s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), OPENS_WITHIN).map_err(|e| format!("FluidCraft Studio on port {port}: {e}"))?;
+        s.set_read_timeout(Some(HELLO_WITHIN)).map_err(|e| e.to_string())?;
         let lines = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
         let mut c = Client { out: s, lines, token: Some(token), id: 0, port };
         c.call("control.hello", json!({})).map_err(|e| format!("FluidCraft Studio on port {port}: {}", e["message"].as_str().unwrap_or("refused")))?;
+        c.out.set_read_timeout(None).map_err(|e| e.to_string())?;
         Ok(c)
     }
 

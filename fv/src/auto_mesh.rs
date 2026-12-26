@@ -19,7 +19,7 @@
 //! "Generate mesh" and the run engine both mesh through these two functions.
 
 use crate::sea_mesh::buffer_layers;
-use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshZone, Mesher, SurfaceLayers, ZoneRefine, ZoneShape};
+use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshLevel, MeshZone, Mesher, SurfaceLayers, ZoneRefine, ZoneShape};
 use fluidcraft_case::zones::PhysicsZone;
 use fluidcraft_case::{Input, Resolved, Source};
 use fluidcraft_mesh::layers::{add_layers_with, LayerReport, LayerSpec};
@@ -240,13 +240,23 @@ pub fn plan_with(
     let e = domain.metres(ext);
     let min = [lo[0] - e[0][0], lo[1] - e[1][0], lo[2] - e[2][0]];
     let max = [hi[0] + e[0][1], hi[1] + e[1][1], hi[2] + e[2][1]];
+    Ok(plan_in(parts.to_vec(), (min, max), l, base_size, prism_layers, controls, flow))
+}
+
+/// [`plan_with`] in the fluid box given, around `parts` of the largest extent `l`.
+fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, (min, max): (V3, V3), l: f64, base_size: f64, prism_layers: usize, controls: &AutoMeshControls, flow: Flow) -> MeshPlan {
     let base = if base_size > 0.0 {
         Resolved::user(base_size)
     } else {
+        // the fidelity makes every automatic size larger or smaller, through the base size
         Resolved::auto(
-            l / 4.0,
+            l / 4.0 * controls.level.cell_factor(),
             "automesh.base",
-            "a quarter of the body length",
+            match controls.level {
+                MeshLevel::Draft => "half the body length, for the Draft fidelity (twice the Standard size)",
+                MeshLevel::Standard => "a quarter of the body length",
+                MeshLevel::Final => "an eighth of the body length, for the Final fidelity (half the Standard size)",
+            },
             vec![Input::new("body length", m(l))],
         )
     };
@@ -339,8 +349,8 @@ pub fn plan_with(
             }
         })
         .collect();
-    Ok(MeshPlan {
-        parts: parts.to_vec(),
+    MeshPlan {
+        parts,
         min,
         max,
         body_length: l,
@@ -362,7 +372,7 @@ pub fn plan_with(
         physics_zones: vec![],
         controls: controls.clone(),
         surfaces,
-    })
+    }
 }
 
 /// Most prism layers there can be: far more than a boundary layer takes.
@@ -617,6 +627,27 @@ impl MeshPlan {
     /// The box around the parts, m.
     pub fn part_bounds(&self) -> (V3, V3) {
         bounds(&self.parts).unwrap_or((self.min, self.max))
+    }
+
+    /// This plan at the fidelity `level`, as picking it sizes the mesh: the base size is automatic
+    /// again, and every size that is not yours follows from it. The parts are handed over, not
+    /// copied, so one plan can be asked for one level after another.
+    pub fn at(self, level: MeshLevel) -> MeshPlan {
+        let controls = AutoMeshControls { level, ..self.controls };
+        let layers = if self.prism_layers.is_auto() { 0 } else { self.prism_layers.value };
+        let mut p = plan_in(self.parts, (self.min, self.max), self.body_length, 0.0, layers, &controls, self.flow);
+        p.wake = self.wake;
+        p.zones = self.zones;
+        // an automatic size of a physics zone is a share of the base size
+        let (b, was) = (p.base_size.value, self.base_size.value);
+        p.physics_zones = self.physics_zones;
+        for z in &mut p.physics_zones {
+            if let Source::Auto { formula, .. } = &z.size.source {
+                z.size = Resolved::auto(z.size.value * b / was, "automesh.physics_zone", formula.clone(), vec![Input::new("base size", m(b)), Input::new("model", z.model)]);
+                z.zone.size = z.size.value;
+            }
+        }
+        p
     }
 
     /// The flow comes along `direction`: a wake refinement whose direction is automatic goes
@@ -2130,6 +2161,30 @@ mod tests {
         // layers you ask for are made all the same
         let asked = plan(&parts, &domain(), 0.0, 3, flow).unwrap();
         assert!(!asked.prism_layers.is_auto() && asked.prism_layers.value == 3, "{:?}", asked.prism_layers);
+    }
+
+    #[test]
+    fn the_fidelity_scales_every_automatic_size_and_leaves_yours() {
+        let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [4.0, 1.8, 1.4]))];
+        let flow = Flow { speed: 30.0, nu: 1.46e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
+        let at = |level: MeshLevel, base: f64| plan_with(&parts, &domain(), base, 0, &AutoMeshControls { level, ..Default::default() }, flow).unwrap();
+        let (draft, standard, fine) = (at(MeshLevel::Draft, 0.0), at(MeshLevel::Standard, 0.0), at(MeshLevel::Final, 0.0));
+        assert_eq!((draft.base_size.value, standard.base_size.value, fine.base_size.value), (2.0, 1.0, 0.5));
+        assert_eq!((draft.surface_size.value, standard.surface_size.value, fine.surface_size.value), (0.125, 0.0625, 0.03125));
+        assert_eq!((draft.wake_size.value, fine.wake_size.value), (0.5, 0.125));
+        // the first layer is the wall treatment's, whatever the fidelity; the plan says why the base size is what it is
+        assert_eq!((draft.y_plus.value, draft.first_layer.value), (fine.y_plus.value, fine.first_layer.value));
+        assert!(draft.base_size.is_auto() && draft.base_size.explain("base size").contains("Draft"), "{}", draft.base_size.explain("base size"));
+        // a base size you set is yours at any fidelity
+        assert_eq!(at(MeshLevel::Final, 0.7).base_size, at(MeshLevel::Standard, 0.7).base_size);
+        // the same plan asked for at another fidelity is the plan of that fidelity, from a base size you set too
+        for from in [at(MeshLevel::Draft, 0.0), at(MeshLevel::Standard, 0.7)] {
+            let p = from.at(MeshLevel::Final);
+            assert_eq!(
+                (&p.base_size, &p.surface_size, &p.wake_size, &p.first_layer, &p.prism_layers),
+                (&fine.base_size, &fine.surface_size, &fine.wake_size, &fine.first_layer, &fine.prism_layers)
+            );
+        }
     }
 
     #[test]

@@ -178,14 +178,9 @@ impl Studio {
                 if let Some(n) = crate::solution::step_count(ui, st) {
                     self.exec_command("value.set", serde_json::json!({"node": "solvers/solver", "field": "step_size", "value": n}), false);
                 }
-                let est = self.session.estimate();
-                // Fidelity sets the lattice grid and run length; a finite-volume run is sized on its
-                // mesh node (base size) and its stopping criteria, so it has no picker
-                if !self.session.case.solver.method.is_fv() {
-                    ui.separator();
-                    if let Some(a) = crate::preflight::level_picker(ui, &self.session, est.as_ref(), !busy) {
-                        self.action(ui.ctx(), a);
-                    }
+                ui.separator();
+                if let Some(a) = crate::preflight::level_and_cost(ui, &self.session, self.solver_mesh(), !busy) {
+                    self.action(ui.ctx(), a);
                 }
             });
             ui.horizontal(|ui| {
@@ -219,8 +214,7 @@ impl Studio {
                 }
                 // the device of a run that is going (or that fell back to the CPU last time)
                 let running_on = self.run.as_ref().filter(|r| !r.device.is_empty() && (r.finished.is_none() || r.device.contains("GPU not used"))).map(|r| (r.device.clone(), r.finished.is_none()));
-                let est = self.session.estimate();
-                crate::preflight::device_chip(ui, est.as_ref(), running_on.as_ref().map(|(d, a)| (d.as_str(), *a)));
+                crate::preflight::device_chip(ui, self.run_cost().as_ref(), running_on.as_ref().map(|(d, a)| (d.as_str(), *a)));
             });
         });
     }
@@ -229,7 +223,7 @@ impl Studio {
     fn saved_state_note(&mut self, ui: &mut egui::Ui) {
         if let Some(o) = &self.session.opened {
             ui.separator();
-            let text = format!("Showing saved state: t = {:.4} s", o.state.time);
+            let text = format!("Showing saved state: {}", o.state.moment());
             let tip = format!("{} (read-only), from {}. Click to close it and show the run's own fields.", o.state.describe(), o.state.file.display());
             if ui.button(RichText::new(text).color(crate::preflight::warning_text(ui))).on_hover_text(tip).clicked() {
                 self.session.opened = None;
@@ -539,6 +533,58 @@ mod tests {
         assert!(studio.log.last().unwrap().1.contains("before clearing"));
         studio.command(&ctx, Command::NewAirfoil);
         assert!(studio.airfoil.is_none());
+    }
+
+    /// A case that has been run shows the fields its run saved, whoever opens it, and a state of a
+    /// steady run is told by its iteration: it has no time.
+    #[test]
+    fn a_case_an_agent_opens_shows_what_its_run_saved() {
+        use serde_json::json;
+        let dir = std::env::temp_dir().join(format!("fluidcraft-agent-opens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ok = |s: &mut fluidcraft_api::Session, c: &str, p: serde_json::Value| fluidcraft_api::execute(s, c, p).unwrap_or_else(|e| panic!("{c}: {e}")).json;
+        let case = dir.join("ball.fluidcraft.toml");
+        let mut s = fluidcraft_api::Session::default();
+        ok(&mut s, "parts.add", json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}}));
+        ok(&mut s, "case.set", json!({"speed": 1.0, "out": dir.join("out")}));
+        ok(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}}));
+        ok(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
+        ok(&mut s, "solver.use_mesh", json!({"mesh": "Block"}));
+        ok(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"}));
+        ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 5}}));
+        ok(&mut s, "case.save", json!({ "path": case }));
+        ok(&mut s, "run.start", json!({}));
+        ok(&mut s, "run.status", json!({"wait_s": 120, "until_end": true}));
+
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut studio = Studio::new(&cc, None);
+        let mut frame = eframe::Frame::_new_kittest();
+        ok(&mut studio.session, "case.open", json!({ "path": case }));
+        studio.agent_did(vec![fluidcraft_api::control::Done { command: "case.open".into(), error: None, touched: None, node: None }]);
+        let mut window = |studio: &mut Studio| {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+            let out = ctx.run_ui(raw, |ui| eframe::App::ui(studio, ui, &mut frame));
+            let mut drawn = std::collections::HashMap::new();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));
+            out.drop_without_applying_deltas();
+            drawn
+        };
+        // they are read on a thread of their own
+        let started = std::time::Instant::now();
+        while studio.field_views.fields.is_none() && started.elapsed().as_secs() < 30 {
+            window(&mut studio);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(studio.field_views.fields.as_ref().map(|f| f.step), Some(5), "the scenes have the run's saved fields to show");
+
+        ok(&mut studio.session, "results.open", json!({}));
+        studio.ribbon_tab = Some(Tab::Solve);
+        window(&mut studio);
+        let drawn = window(&mut studio);
+        assert!(drawn.contains_key("Showing saved state: iteration 5"), "{:?}", drawn.keys());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Draw the whole window, without one, in every tab, on a small and on a wide screen.

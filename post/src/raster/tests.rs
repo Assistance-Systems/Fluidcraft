@@ -127,6 +127,35 @@ fn annotations_fit_across_the_view_and_read_over_dark_fields() {
 }
 
 #[test]
+fn a_line_of_text_goes_below_the_title() {
+    let opts = RenderOptions { title: Some("Speed: iteration 200".into()), ..plain(400, 200) };
+    let text = |words: &str, y: f32| fluidcraft_case::scene::Annotation { y, ..fluidcraft_case::scene::Annotation::new(words) };
+    let picture = |texts: &[fluidcraft_case::scene::Annotation], opts: &RenderOptions| {
+        let mut d = drawing(vec![]);
+        d.annotations = texts.to_vec();
+        render(&d, &ortho(), opts)
+    };
+    let ink = |img: &Image| -> Vec<(u32, u32)> { (0..200).flat_map(|y| (0..400).map(move |x| (x, y))).filter(|&(x, y)| img.pixel(x, y)[..3] == [25, 25, 25]).collect() };
+    let rows = |ink: &[(u32, u32)]| (ink.iter().map(|p| p.1).min().unwrap(), ink.iter().map(|p| p.1).max().unwrap());
+    let title = ink(&picture(&[], &opts));
+    // a line in its usual place, at the top, lay over the title
+    let one = ink(&picture(&[text("The wake", 0.05)], &opts));
+    assert!(title.iter().all(|p| one.contains(p)), "the whole title still shows");
+    let below: Vec<(u32, u32)> = one.iter().filter(|p| !title.contains(p)).copied().collect();
+    assert!(rows(&below).0 > rows(&title).1 + 1, "{:?} under {:?}", rows(&below), rows(&title));
+    // the next line goes below the one that moved, in the order they had
+    let two = ink(&picture(&[text("Time 2 s", 0.12), text("The wake", 0.05)], &opts));
+    assert!(one.iter().all(|p| two.contains(p)), "the title and the first line still show");
+    let last: Vec<(u32, u32)> = two.iter().filter(|p| !one.contains(p)).copied().collect();
+    assert!(rows(&last).0 > rows(&below).1 + 1, "{:?} under {:?}", rows(&last), rows(&below));
+    // text that is clear of the title, or in a picture without one, stays where it says
+    let clear =
+        |opts: &RenderOptions, y: f32| rows(&ink(&picture(&[text("The wake", y)], opts)).into_iter().filter(|p| !title.contains(p) || opts.title.is_none()).collect::<Vec<_>>());
+    assert_eq!(clear(&opts, 0.6), clear(&plain(400, 200), 0.6));
+    assert!(clear(&plain(400, 200), 0.05).0 < rows(&title).1);
+}
+
+#[test]
 fn a_nearer_triangle_hides_a_farther_one_in_either_order() {
     let near = square(-0.6, -0.6, 0.2, 0.2, 1.0, BLUE);
     let far = square(-0.2, -0.2, 0.6, 0.6, 0.0, RED);

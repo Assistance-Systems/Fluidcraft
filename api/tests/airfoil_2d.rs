@@ -2,10 +2,20 @@
 //! `mesh.airfoil`: a NACA section as a 2D region. The mesh is made and imported, the inlet gets
 //! the angle of attack and the speed of the Reynolds number, and the coefficients of the case
 //! divide by chord × thickness (and the chord as the reference length) without being set by hand.
+//! Its drag is along the flow and its lift square to it, in the plane of the mesh.
 
+use fluidcraft::case::ReportKind;
 use fluidcraft_api::{execute, Session};
 use fluidcraft_case::setup::BoundaryKind;
 use serde_json::json;
+
+/// The direction of force report `name`; None when the case has no such report.
+fn direction(s: &Session, name: &str) -> Option<[f64; 3]> {
+    match s.case.reports.by_name(name)?.kind {
+        ReportKind::Force { direction } | ReportKind::ForceCoefficient { direction, .. } => Some(direction),
+        _ => None,
+    }
+}
 
 #[test]
 fn an_airfoil_comes_in_as_a_2d_case_with_chord_times_thickness_as_its_area() {
@@ -40,6 +50,65 @@ fn an_airfoil_comes_in_as_a_2d_case_with_chord_times_thickness_as_its_area() {
     assert!(s.case.two_d().is_none());
 }
 
+/// The frontal area of a section is another number (0.12 of it here), so the area its coefficients
+/// divide by is called what it is, and so is the length.
+#[test]
+fn a_section_says_that_its_coefficients_divide_by_the_chord() {
+    let mut s = Session::default();
+    execute(&mut s, "report.add", json!({"report": {"name": "Pitch", "type": "moment_coefficient", "axis": [0.0, 0.0, 1.0], "about": [0.25, 0.0, 0.0]}})).unwrap();
+    execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 120, "radius_chords": 50})).unwrap();
+    let ctx = s.report_context().unwrap();
+    let used = s.case.reports.by_name("Pitch").unwrap().reference(&ctx).unwrap();
+    assert_eq!((used.area_from.as_str(), used.length_from.as_deref()), ("chord × thickness", Some("chord")), "{used:?}");
+    let explain =
+        |s: &mut Session, field: &str| execute(s, "value.explain", json!({"node": "reports/Pitch", "field": field})).unwrap().json["explain"].as_str().unwrap().to_string();
+    assert!(explain(&mut s, "reference_area").contains("0.01 m², is automatic: the section's chord × the mesh's thickness,"));
+    assert!(explain(&mut s, "reference_length").contains("1 m, is automatic: the section's chord."));
+    // one that is set says what Reset goes back to
+    execute(&mut s, "value.set", json!({"node": "reports/Pitch", "field": "reference_area", "value": 0.02})).unwrap();
+    assert!(explain(&mut s, "reference_area").ends_with("reset it to take the section's chord × the mesh's thickness again."));
+}
+
+/// A new case has its lift along Z, which a 2D mesh solves no flow along: the lift of a wing
+/// section came out as 0 there. The case's own reports turn with the mesh and with the angle of
+/// attack, and back on a mesh in space; those with a direction of their own stay.
+#[test]
+fn the_drag_and_the_lift_of_a_section_are_in_its_plane() {
+    let mut s = Session::default();
+    execute(&mut s, "report.add", json!({"report": {"name": "Mine", "type": "force", "direction": [0.0, 0.0, 1.0]}})).unwrap();
+    let start = s.case.clone();
+    let quick = |alpha: f64, name: &str| json!({"naca": "0012", "alpha_deg": alpha, "points_around": 120, "radius_chords": 50, "name": name});
+    let r = execute(&mut s, "mesh.airfoil", quick(0.0, "Level")).unwrap().json;
+    let (x, y, z) = (Some([1.0, 0.0, 0.0]), Some([0.0, 1.0, 0.0]), Some([0.0, 0.0, 1.0]));
+    assert_eq!(["Drag force", "Drag coefficient", "Lift force", "Lift coefficient", "Side force", "Mine"].map(|n| direction(&s, n)), [x, x, y, y, z, z]);
+    assert!(s.case.monitors.iter().any(|m| m.reports == ["Lift coefficient"]), "the lift has a plot");
+    let notes = r["notes"].as_array().unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(&notes[notes.len() - 2..], [json!("\"Lift force\" is along Y now"), json!("\"Side force\" is along Z now, which a 2D flow has none of")], "{r}");
+    // no part is needed, and none is asked for
+    let p = execute(&mut s, "run.preflight", json!({})).unwrap().json;
+    assert!(p.get("next_step").is_none(), "{p}");
+
+    // the flow at an angle: the drag along it and the lift square to it, as at the inlet
+    execute(&mut s, "mesh.airfoil", quick(10.0, "Climbing")).unwrap();
+    let (sin, cos) = 10f64.to_radians().sin_cos();
+    for (name, d) in [("Drag force", [cos, sin, 0.0]), ("Drag coefficient", [cos, sin, 0.0]), ("Lift force", [-sin, cos, 0.0]), ("Lift coefficient", [-sin, cos, 0.0])] {
+        let is = direction(&s, name).unwrap();
+        assert!((0..3).all(|k| (is[k] - d[k]).abs() < 1e-12), "{name}: {is:?}");
+    }
+    assert_eq!([direction(&s, "Side force"), direction(&s, "Mine")], [z, z]);
+    assert_eq!(s.case.monitors.iter().filter(|m| m.reports == ["Lift coefficient"]).count(), 1, "one plot of the lift");
+
+    // a mesh in space again (the lattice's): the lift is along Z, as in a new case
+    execute(&mut s, "object.patch", json!({"kind": "report", "name": "Drag force", "path": "/direction", "value": [0.0, 1.0, 0.0]})).unwrap();
+    let r = execute(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant", "gpu": false}})).unwrap().json;
+    assert_eq!(["Drag force", "Drag coefficient", "Lift force", "Lift coefficient", "Side force", "Mine"].map(|n| direction(&s, n)), [y, x, z, z, y, z], "{r}");
+    assert!(r["notes"].to_string().contains("\\\"Lift force\\\" and \\\"Lift coefficient\\\" are along Z now"), "{r}");
+    for _ in 0..4 {
+        execute(&mut s, "case.undo", json!({})).unwrap();
+    }
+    assert!(s.case == start, "undone step by step, the case is as it was");
+}
+
 #[test]
 fn a_3d_case_and_a_wrong_section_are_left_alone() {
     let mut s = Session::default();
@@ -56,6 +125,22 @@ fn the_2d_case_needs_no_part_to_be_ready() {
     assert!(!c.to_string().contains("two_d"), "{c}");
     let errors: Vec<_> = s.issues().into_iter().filter(|i| i.is_error()).collect();
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// Cases that are not saved yet share the file of a section. One that makes it again leaves it as
+/// it is, and the other still knows the cells of its mesh, and so what its run costs.
+#[test]
+fn a_section_made_again_leaves_the_file_as_it_is() {
+    let section = json!({"naca": "0012", "points_around": 48, "radius_chords": 12});
+    let mut first = Session::default();
+    let made = execute(&mut first, "mesh.airfoil", section.clone()).unwrap().json;
+    let cells = |s: &mut Session| execute(s, "run.preflight", json!({})).unwrap().json["estimate"]["cells"].clone();
+    assert_eq!((&cells(&mut first), made["airfoil"]["cells"].is_u64()), (&made["airfoil"]["cells"], true));
+    // (a file written now has a time of its own)
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let again = execute(&mut Session::default(), "mesh.airfoil", section).unwrap().json;
+    assert_eq!(again["airfoil"]["file"], made["airfoil"]["file"]);
+    assert_eq!(cells(&mut first), made["airfoil"]["cells"]);
 }
 
 #[test]
