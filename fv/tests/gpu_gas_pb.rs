@@ -184,24 +184,23 @@ fn verbose() -> bool {
     std::env::var("GPU_PB_VERBOSE").is_ok()
 }
 
-/// How closely a case compares the residuals of (u, v, p, continuity, temperature): times the tolerance, or 0 for one that it
-/// does not compare. A flow with no cross flow has round-off for the residual of v (and so a residual that is a ratio of
-/// round-off, with no meaning to compare).
-type Which = [f64; 5];
-const ALL: Which = [1.0; 5];
-const NO_CROSS_FLOW: Which = [1.0, 0.0, 1.0, 1.0, 1.0];
+/// Which residuals of (u, v, p, continuity, temperature) a case compares: a flow with no cross flow has round-off for the
+/// residual of v (and so a residual that is a ratio of round-off, with no meaning to compare).
+type Which = [bool; 5];
+const ALL: Which = [true; 5];
+const NO_CROSS_FLOW: Which = [true, false, true, true, true];
 /// (a flow from a uniform state: the first residuals of u and p are round-off, and v is none either)
-const FROM_UNIFORM: Which = [0.0, 0.0, 0.0, 1.0, 1.0];
-const NONE: Which = [0.0; 5];
+const FROM_UNIFORM: Which = [false, false, false, true, true];
+const NONE: Which = [false; 5];
 
 /// The residuals of the two solvers agree (u, v, p, continuity and the temperature's).
 fn same_residuals(name: &str, when: &str, p: Precision, which: Which, rc: &Residuals, rg: &Residuals) -> f64 {
     let t = tol(p);
     let pairs = |r: &Residuals| [r.u[0], r.u[1], r.p, r.continuity, r.scalars];
     let mut worst = 0.0f64;
-    for (k, (c, d)) in pairs(rc).into_iter().zip(pairs(rg)).enumerate().filter(|(k, _)| which[*k] > 0.0) {
+    for (k, (c, d)) in pairs(rc).into_iter().zip(pairs(rg)).enumerate().filter(|(k, _)| which[*k]) {
         worst = worst.max((c - d).abs() / (c.abs() + t.floor / t.res));
-        let ok = (c - d).abs() <= which[k] * t.res * c.abs() + t.floor;
+        let ok = (c - d).abs() <= t.res * c.abs() + t.floor;
         if std::env::var("GPU_PB_NOASSERT").is_ok() {
             if !ok {
                 println!("  MISMATCH {name} {p:?} {when}: residual {k} (u, v, p, continuity, temperature): CPU {c:e}, device {d:e}");
@@ -576,7 +575,7 @@ fn crushed_channel() -> Simple {
 fn the_heated_duct_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };
     for p in precisions(&ctx) {
-        compare_iterations("heated duct (Mach 0.29, Rayleigh) from the start", &ctx, &|| duct(20, 1.0, 100.0, 7_400.0), p, [0.0, 0.0, 1.0, 1.0, 1.0], 0, 12);
+        compare_iterations("heated duct (Mach 0.29, Rayleigh) from the start", &ctx, &|| duct(20, 1.0, 100.0, 7_400.0), p, [false, false, true, true, true], 0, 12);
         // (the start is a uniform flow, whose first residuals are round-off: the same duct from the CPU's state after three iterations)
         compare_iterations("heated duct (Mach 0.29, Rayleigh) warm", &ctx, &|| duct(20, 1.0, 100.0, 7_400.0), p, NO_CROSS_FLOW, 3, 12);
     }
