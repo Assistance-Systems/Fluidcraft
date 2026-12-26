@@ -5106,10 +5106,12 @@ impl Case {
     }
 }
 
-/// Take the path `p` from the folder `base` when it is relative.
-fn from_folder(base: &Path, p: &mut PathBuf) {
+/// Take the path `p` from the folder `base` when it is relative. A case file has `/` between the names of a path;
+/// here they get what this system has, so that the path reads as the one a run was made with: two cases are
+/// compared by their text, and on Windows `meshes/a.msh` would look like another file than `meshes\a.msh`.
+pub(crate) fn from_folder(base: &Path, p: &mut PathBuf) {
     if p.is_relative() && !p.as_os_str().is_empty() {
-        *p = base.join(&*p);
+        *p = base.join(p.components().collect::<PathBuf>());
     }
 }
 

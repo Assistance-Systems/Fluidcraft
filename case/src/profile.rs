@@ -140,10 +140,11 @@ impl ProfileTable {
 }
 
 impl InletProfile {
-    /// The profile's file made absolute from `base`, the case file's folder, when it is relative.
+    /// The profile's file made absolute from `base`, the case file's folder, when it is relative, with this
+    /// system's separators (a case file has `/`).
     pub fn resolve(&mut self, base: &Path) {
         if self.file.is_relative() && !self.file.as_os_str().is_empty() {
-            self.file = base.join(&self.file);
+            self.file = base.join(self.file.components().collect::<std::path::PathBuf>());
         }
     }
 
@@ -210,5 +211,9 @@ mod tests {
         p.relativize(Path::new("/case"));
         assert_eq!(p.file, Path::new("in.csv"));
         assert!(p.problem().is_some());
+        // in a folder of its own: it reads as this system writes a path
+        p.file = "profiles/in.csv".into();
+        p.resolve(Path::new("/case"));
+        assert_eq!(p.file.as_os_str(), Path::new("/case").join("profiles").join("in.csv").as_os_str());
     }
 }

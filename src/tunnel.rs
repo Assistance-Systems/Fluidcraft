@@ -307,9 +307,7 @@ impl TunnelOpts {
         let mut o = TunnelOpts::from_toml(&text)?;
         let base = path.parent().unwrap_or(Path::new("."));
         for p in [&mut o.stl, &mut o.out] {
-            if p.is_relative() && !p.as_os_str().is_empty() {
-                *p = base.join(&*p);
-            }
+            crate::case::from_folder(base, p);
         }
         crate::parts::resolve_paths(&mut o.parts, base);
         Ok(o)

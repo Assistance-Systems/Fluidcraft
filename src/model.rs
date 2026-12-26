@@ -2529,7 +2529,7 @@ source = { type = "sphere", radius = 0.05 }
         assert_eq!(read.tunnel.out, copy.join("results"));
         assert_eq!(read.tunnel.stl, elsewhere.join("part.stl"));
         let MeshKind::Polyhedral { source: PolySource::File { path, .. } } = &read.meshes.by_name("Channel").unwrap().kind else { panic!("a mesh file") };
-        assert_eq!(*path, copy.join("meshes").join("channel.msh"));
+        assert_eq!(path.as_os_str(), copy.join("meshes").join("channel.msh").as_os_str(), "with this system's separators, not the case file's");
         let profile = read.setup.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().profile.clone().unwrap();
         assert_eq!(profile.file, copy.join("inlet.csv"));
         assert!(profile.problem().is_none(), "the profile is read from the copy: {:?}", profile.problem());

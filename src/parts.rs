@@ -1112,9 +1112,7 @@ pub fn resolve_paths(parts: &mut [Part], base: &Path) {
             PartSource::Discrete { file, .. } | PartSource::Buildings { file, .. } => file,
             _ => continue,
         };
-        if path.is_relative() && !path.as_os_str().is_empty() {
-            *path = base.join(&*path);
-        }
+        crate::case::from_folder(base, path);
     }
 }
 
