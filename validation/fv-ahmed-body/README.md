@@ -81,6 +81,7 @@ an edge lean too far. The same runs with the code this case went in with:
 | 25° | 16 × 8 × 8 mm (Standard) | 228 814 | 0.309 (+3.3 %) | 0.168 (−51 %) |
 | 25° | 8 mm, sides and floor 16 mm | 223 575 | 0.311 (+3.9 %) | 0.362 (+4.8 %) |
 | 35° | 16 × 8 × 8 mm (Standard) | 227 992 | 0.319 (+14 %) | 0.034 (+0.030) |
+| 35° | 8 mm, sides and floor 16 mm | 221 783 | 0.303 (+8.5 %) | 0.025 (+0.021) |
 
 Another turbulence model tips it as well. Realizable k-ε on the Standard mesh of 0.13.0 has the lift at 25° right (0.354, +2.7 %) with
 a drag of 0.307 (+2.5 %). At 35° it lets a part of the flow stay on the slant: a lift of 0.16 and a drag of 0.305 (+9.5 %).
