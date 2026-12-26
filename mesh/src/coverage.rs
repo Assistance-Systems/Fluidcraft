@@ -10,7 +10,7 @@
 
 use crate::geom::{add, cross, dot, norm, scale, sub, V3};
 use crate::search::{Aabb, Bvh, SurfaceIndex};
-use crate::shells::{self, Shells};
+use crate::shells::{self, Faces, Shells};
 use crate::PolyMesh;
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -38,15 +38,29 @@ pub struct Coverage {
     index: SurfaceIndex,
     /// The piece of the surface that each triangle is in.
     piece: Vec<u32>,
+    /// Its smooth faces.
+    faces: Faces,
     /// How large the mesh's cells are at each triangle, m.
     size: Vec<f64>,
     probes: Vec<Probe>,
+    /// Whether the surface goes round the fluid, so that the solid is outside it.
+    round_the_fluid: bool,
 }
 
 impl Coverage {
     /// Points spread evenly over `tris`, about four to a cell; `size` gives the cells' size at a
     /// triangle, m.
     pub fn new(tris: &[[V3; 3]], size: impl Fn(usize) -> f64) -> Coverage {
+        Coverage::on(tris, size, false)
+    }
+
+    /// The same for `tris` that go round the fluid, with the solid on their other side: a baffle is then a slit in the
+    /// fluid. A triangle with the size 0, such as those of an opening, has no solid behind it.
+    pub fn round_the_fluid(tris: &[[V3; 3]], size: impl Fn(usize) -> f64) -> Coverage {
+        Coverage::on(tris, size, true)
+    }
+
+    fn on(tris: &[[V3; 3]], size: impl Fn(usize) -> f64, round_the_fluid: bool) -> Coverage {
         let shells = Shells::of(tris);
         let index = SurfaceIndex::from_shells(tris.to_vec(), &shells);
         let size: Vec<f64> = (0..tris.len()).map(size).collect();
@@ -73,15 +87,18 @@ impl Coverage {
             let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
             let at = add(t[0], add(scale(sub(t[1], t[0]), u), scale(sub(t[2], t[0]), v)));
             let normal = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-            let mut inwards = scale(normal, -f64::from(shells.side[triangle]) / norm(normal));
-            if shells.open[triangle] && !shells.outwards && !index.inside(add(at, scale(inwards, STEP * h))) {
+            let way = f64::from(shells.side[triangle]) * if round_the_fluid { 1.0 } else { -1.0 };
+            let mut inwards = scale(normal, way / norm(normal));
+            if shells.open[triangle] && !shells.outwards && index.inside(add(at, scale(inwards, STEP * h))) == round_the_fluid {
                 inwards = scale(inwards, -1.0);
             }
             let thickness = index.first_hit(add(at, scale(inwards, STEP * h)), inwards, 2.0 * h).map_or(f64::INFINITY, |d| d + STEP * h);
             Probe { at, inwards, thickness, area: cells / n * h * h, triangle }
         };
-        let probes = (0..n as usize).into_par_iter().map(probe).collect();
-        Coverage { index, piece: shells::pieces(tris), size, probes }
+        let probes = (0..n as usize).into_par_iter().map(probe);
+        // two volumes of fluid that overlap have no solid between them
+        let probes = probes.filter(|p| !round_the_fluid || !index.inside(add(p.at, scale(p.inwards, STEP * size[p.triangle])))).collect();
+        Coverage { index, piece: shells::pieces(tris), faces: Faces::new(tris, TURN), size, probes, round_the_fluid }
     }
 
     /// The points that the solid has to hold: half-way through it from each point of the surface,
@@ -98,13 +115,22 @@ impl Coverage {
             return vec![];
         }
         let all = || self.probes.iter().zip(in_flow.iter().copied());
-        let mut areas: HashMap<u32, [f64; 2]> = HashMap::new();
-        for (p, gone) in all() {
-            let of = areas.entry(self.piece[p.triangle]).or_default();
-            of[0] += p.area;
-            of[1] += if gone { p.area } else { 0.0 };
-        }
+        let shares = |of: &[u32]| {
+            let mut areas: HashMap<u32, [f64; 2]> = HashMap::new();
+            for (p, gone) in all() {
+                let of = areas.entry(of[p.triangle]).or_default();
+                of[0] += p.area;
+                of[1] += if gone { p.area } else { 0.0 };
+            }
+            areas
+        };
+        let (areas, sides) = (shares(&self.piece), shares(&self.faces.of));
         let much = |piece: u32| areas[&piece][1] > SHARE * areas[&piece][0];
+        // a side of something in one piece with the rest, as a blade on its shaft
+        let side = |p: &Probe| {
+            let f = self.faces.of[p.triangle];
+            sides[&f][1] > SIDE * sides[&f][0] && self.faces.width[f as usize] > WIDE * self.size[p.triangle]
+        };
         // the pieces of which little is gone, but some of that far from all that the mesh has
         let reach = REACH * self.probes.iter().map(|p| self.size[p.triangle]).fold(0.0, f64::max);
         let cell = |p: &Probe| p.at.map(|x| (x / reach).floor() as i64);
@@ -127,7 +153,7 @@ impl Coverage {
             let of = groups.entry(group(p.triangle)).or_default();
             of.0 += p.area;
             let piece = self.piece[p.triangle];
-            if gone && (much(piece) || far.contains(&piece)) {
+            if gone && (much(piece) || far.contains(&piece) || side(p)) {
                 of.1.push(p);
             }
         }
@@ -142,7 +168,8 @@ impl Coverage {
         let middle = gone.iter().fold([0.0; 3], |m, p| add(m, scale(p.at, p.area / area)));
         let at = gone.iter().min_by(|a, b| norm(sub(a.at, middle)).total_cmp(&norm(sub(b.at, middle))))?.at;
         // a surface with nothing behind it is a sheet
-        let thickness = |p: &&Probe| if self.index.inside(add(p.at, scale(p.inwards, STEP * self.size[p.triangle]))) { p.thickness } else { 0.0 };
+        let solid = |p: &Probe| self.round_the_fluid || self.index.inside(add(p.at, scale(p.inwards, STEP * self.size[p.triangle])));
+        let thickness = |p: &&Probe| if solid(p) { p.thickness } else { 0.0 };
         let mut thick: Vec<(f64, f64)> = gone.par_iter().map(|p| (thickness(p), self.size[p.triangle])).collect();
         thick.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (thickness, size) = thick[thick.len() / 2];
@@ -230,6 +257,12 @@ impl Lost {
 const SHARE: f64 = 0.25;
 /// Or where it reaches this many cells away from what the mesh has: a mast on a building.
 const REACH: f64 = 5.0;
+/// Or where more than this share of a smooth face of it is, which is at least [`WIDE`] cells wide: a blade on its shaft,
+/// a baffle on the wall of a tank. The end of a blunt trailing edge is narrower.
+const SIDE: f64 = 0.5;
+const WIDE: f64 = 2.0;
+/// Where a surface turns by more than this, degrees, one smooth face ends and the next begins.
+const TURN: f64 = 40.0;
 /// Less than this many cells' faces of a group is no loss worth a word.
 const FACES: f64 = 4.0;
 
@@ -298,6 +331,59 @@ mod tests {
         // one solid inside another is no loss, and no surface of a part that runs into another
         let inner = [cube([0.0; 3], [1.0; 3]), cube([0.4; 3], [0.41, 0.6, 0.6])].concat();
         assert!(lost_by_cells(&inner, 0.05, |_| 0).is_empty());
+    }
+
+    /// What has the outline `p` in x and z, whose first points up to `body` make a convex shape and the others, with
+    /// the two before them, another: `w` long in y, as one piece.
+    fn bar(p: &[[f64; 2]], body: usize, w: f64) -> Vec<[V3; 3]> {
+        let at = |i: usize, y: f64| [p[i][0], y, p[i][1]];
+        let fan = |c: &[usize]| (1..c.len() - 1).map(|k| [c[0], c[k], c[k + 1]]).collect::<Vec<_>>();
+        let first: Vec<usize> = (0..body).collect();
+        let second: Vec<usize> = if p.len() > body { [body - 2].into_iter().chain(body..p.len()).chain([body - 1]).collect() } else { vec![] };
+        let ends = [fan(&first), if second.is_empty() { vec![] } else { fan(&second) }].concat();
+        // round the outline: the first shape's points, by way of the second's between its last two
+        let round: Vec<usize> = (0..body - 1).chain(body..p.len()).chain([body - 1]).collect();
+        let mut t: Vec<[V3; 3]> = ends.iter().flat_map(|c| [c.map(|i| at(i, 0.0)), [at(c[0], w), at(c[2], w), at(c[1], w)]]).collect();
+        for (k, &i) in round.iter().enumerate() {
+            let j = round[(k + 1) % round.len()];
+            t.extend([[at(i, 0.0), at(i, w), at(j, w)], [at(i, 0.0), at(j, w), at(j, 0.0)]]);
+        }
+        t
+    }
+
+    #[test]
+    fn a_fin_in_one_piece_with_its_body_is_lost_all_the_same() {
+        // four cells high, so it is near what the mesh has, and an eighth of the surface
+        let fin = |thick: f64| {
+            let (a, b) = (0.5 - 0.5 * thick, 0.5 + 0.5 * thick);
+            bar(&[[0.0, 0.3], [0.0, 0.0], [1.0, 0.0], [1.0, 0.3], [b, 0.3], [a, 0.3], [b, 0.5], [a, 0.5]], 6, 1.0)
+        };
+        assert_eq!(shells::pieces(&fin(0.02)).iter().max(), Some(&0));
+        let l = lost_by_cells(&fin(0.02), 0.05, |_| 0);
+        assert!(l.len() == 1 && (l[0].area - 0.4).abs() < 0.05 && (l[0].thickness - 0.02).abs() < 1e-6, "{l:?}");
+        assert!(l[0].at[2] > 0.3 && (0.09..0.17).contains(&l[0].share), "{l:?}");
+        assert!(lost_by_cells(&fin(0.12), 0.05, |_| 0).is_empty());
+        // the end of a blunt trailing edge is a face of its own, and no loss
+        let wedge = bar(&[[0.0, 0.45], [0.0, -0.45], [3.2, -0.003], [3.2, 0.003]], 4, 1.0);
+        assert!(lost_by_cells(&wedge, 0.05, |_| 0).is_empty());
+    }
+
+    #[test]
+    fn a_baffle_is_a_slit_in_the_fluid_round_it() {
+        // a tank of fluid with a baffle down from its lid, by three volumes that overlap
+        let tank = |thick: f64| {
+            let (a, b) = (0.5 - 0.5 * thick, 0.5 + 0.5 * thick);
+            [cube([0.0; 3], [1.0, 1.0, 0.8]), cube([0.0; 3], [a, 1.0, 1.0]), cube([b, 0.0, 0.0], [1.0; 3])].concat()
+        };
+        let lost = |tris: &[[V3; 3]], h: f64| {
+            let c = Coverage::round_the_fluid(tris, |_| h);
+            // a cell is fluid when its centre is, and so is what is left of a baffle that no centre is in
+            let in_flow: Vec<bool> = c.within().iter().map(|p| c.index.inside(p.map(|x| ((x / h).floor() + 0.5) * h))).collect();
+            c.lost(&in_flow, |_| 0)
+        };
+        let l = lost(&tank(0.02), 0.05);
+        assert!(l.len() == 1 && (l[0].area - 0.4).abs() < 0.03 && (l[0].thickness - 0.02).abs() < 1e-6 && l[0].at[2] > 0.8, "{l:?}");
+        assert!(lost(&tank(0.12), 0.05).is_empty());
     }
 
     #[test]

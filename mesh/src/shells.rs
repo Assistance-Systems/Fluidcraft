@@ -106,6 +106,50 @@ pub fn pieces(tris: &[[V3; 3]]) -> Vec<u32> {
     shells_of(tris.len(), &sides).0
 }
 
+/// The smooth faces of a surface, such as the six of a box or the two of a disc and its rim.
+pub struct Faces {
+    /// The face each triangle is on.
+    pub of: Vec<u32>,
+    /// How wide each of them is on average: twice its area over the length of its edge.
+    pub width: Vec<f64>,
+}
+
+impl Faces {
+    /// Those of `tris`, whose triangles are on one face where the surface turns by no more than `most` degrees over the
+    /// edge they share.
+    pub fn new(tris: &[[V3; 3]], most: f64) -> Faces {
+        let corners = weld(tris);
+        let mut sides = sides(&corners, |_| true);
+        sides.par_sort_unstable();
+        let normals: Vec<V3> = tris.par_iter().map(|t| cross(sub(t[1], t[0]), sub(t[2], t[0]))).collect();
+        let least = most.to_radians().cos();
+        let smooth = |s: &[Side]| {
+            let [a, b] = s else { return false };
+            let (n, m) = (normals[a.triangle as usize], normals[b.triangle as usize]);
+            // two that are wound the same way run along their edge in opposite directions
+            let turn = -f64::from(a.way) * f64::from(b.way) * dot(n, m);
+            let size = norm(n) * norm(m);
+            size > 0.0 && turn >= least * size
+        };
+        let (mut within, mut around) = (vec![], vec![]);
+        for s in sides.chunk_by(|a, b| a.edge == b.edge) {
+            if smooth(s) { &mut within } else { &mut around }.extend_from_slice(s);
+        }
+        let (of, n) = shells_of(tris.len(), &within);
+        let (mut area, mut edge) = (vec![0.0; n], vec![0.0; n]);
+        for (f, n) in of.iter().zip(&normals) {
+            area[*f as usize] += 0.5 * norm(*n);
+        }
+        for s in &around {
+            let (t, c) = (tris[s.triangle as usize], corners[s.triangle as usize]);
+            let at = |id: u32| t[c.iter().position(|&x| x == id).unwrap_or(0)];
+            edge[of[s.triangle as usize] as usize] += norm(sub(at(s.edge.0), at(s.edge.1)));
+        }
+        let width = area.iter().zip(&edge).map(|(a, e)| if *e > 0.0 { 2.0 * a / e } else { f64::INFINITY }).collect();
+        Faces { of, width }
+    }
+}
+
 /// The solids a surface closes: how thick they are on average and how much surface they have ([`Closed::of`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Closed {

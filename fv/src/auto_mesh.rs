@@ -1168,7 +1168,18 @@ fn thin_parts(plan: &MeshPlan, mesh: &PolyMesh) -> Result<Vec<String>, String> {
     let lost = cover.lost(&in_cells(mesh, &cover.within()), |t| surface[t].1);
     // cells as large as it is thick leave holes in a plate that is not along the grid: two across
     let fix = |thickness: f64| format!("A surface size of {} or less on it (a surface control) puts it in the mesh", m(0.5 * thickness));
-    let words: Vec<String> = lost.iter().map(|l| l.say(part(l.group), fix)).collect();
+    let mut words: Vec<String> = lost.iter().map(|l| l.say(part(l.group), fix)).collect();
+    // where a surface is the outline of the fluid alone, the solid is on its other side
+    if let Some(w) = &plan.inside {
+        let outline = |i: usize| solid[i].is_none() && w.bounds.get(i) == Some(&inside::Bound::Wall);
+        for v in w.volumes.iter().filter(|v| v.iter().any(|&i| outline(i))) {
+            let tris: Vec<[V3; 3]> = v.iter().flat_map(|&i| plan.parts[i].1.iter().copied()).collect();
+            let of: Vec<usize> = v.iter().flat_map(|&i| std::iter::repeat_n(i, plan.parts[i].1.len())).collect();
+            let size = |t: usize| plan.surfaces.get(of[t]).map_or(plan.surface_size.value, |s| s.size);
+            let cover = Coverage::round_the_fluid(&tris, |t| if outline(of[t]) { size(t) } else { 0.0 });
+            words.extend(cover.lost(&in_cells(mesh, &cover.within()), |t| of[t]).iter().map(|l| l.say(&plan.parts[l.group].0, fix)));
+        }
+    }
     if !lost.is_empty() && lost.iter().all(|l| l.whole()) && closing().all(|(_, s)| lost.iter().any(|l| l.group == s)) {
         return Err(format!("automated mesh: {}", words.join("; ")));
     }
