@@ -71,9 +71,11 @@ See tolerances.toml (the tests assert them).
   only near the blades.
 
 ## How to run
-`cargo xtask validate fv-turbine-ntnu-t1` (about half a minute of processor time), `--tier standard`
-(four tip speed ratios on 155 756 cells, about an hour and a half of processor time), `--tier full`
-(the design point on a finer grid, the same).
+`cargo xtask validate fv-turbine-ntnu-t1` (about a minute of processor time), `--tier standard` (four
+tip speed ratios on 155 756 cells, and the design point with the curvature correction on 69 648, about
+three quarters of an hour on four processors), `--tier full` (the design point on four grids, and two
+ratios with the correction on 155 756 cells, about an hour and a half on four processors). A single run:
+`cargo xtask validate fv-turbine-ntnu-t1:blade-four-grids`; `case.toml` has the names.
 
 ## Sources (clean-room)
 * J. Bartl and L. Sætran, "Blind test comparison of the performance and wake flow between two

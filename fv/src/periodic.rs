@@ -52,9 +52,10 @@ use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::periodic::{FlowDrive, PeriodicTransform};
 use fluidcraft_case::setup::Region;
 use fluidcraft_case::solver::SolverError;
+use fluidcraft_case::zones::ZoneModel;
 use fluidcraft_case::NodePath;
 use fluidcraft_mesh::geom::{dot, sub};
-use fluidcraft_mesh::interface::{glue, InterfaceReport, InterfaceSpec};
+use fluidcraft_mesh::interface::{glue_about, InterfaceReport, InterfaceSpec};
 use fluidcraft_mesh::periodic::{couple, PairReport, PeriodicKind, PeriodicSpec};
 use fluidcraft_mesh::{MeshError, PolyMesh};
 
@@ -731,27 +732,35 @@ pub fn join_region(reg: &Region, node: &str, mesh: PolyMesh) -> Result<RegionJoi
         })?),
     };
     let ispecs: Vec<InterfaceSpec> = glued.iter().map(|i| InterfaceSpec { name: i.name.clone(), side_a: i.side_a.clone(), side_b: i.side_b.clone() }).collect();
-    let glued = match ispecs.is_empty() {
-        true => None,
-        false => Some(glue(joined.as_ref().map_or(&mesh, |j| &j.mesh), &ispecs).map_err(|e| {
+    let pairs = joined.as_ref().map(|j| j.pairs.clone()).unwrap_or_default();
+    // where each face as it came went
+    let mut faces: Vec<Option<usize>> = (0..mesh.n_faces()).map(|f| Some(joined.as_ref().map_or(f, |j| j.old_face[f]))).collect();
+    let mut solved = joined.map(|j| j.mesh);
+    // An interface round a rotor follows a surface of revolution about the rotor's axis. Its two sides are cut along that surface's normal, as a
+    // sliding mesh cuts them: coarse facets of a cylinder cover each other that way, whatever way they are divided.
+    let spins: Vec<_> = reg.zones.iter().filter_map(|z| if let ZoneModel::Rotating(r) = &z.model { r.spin(&z.shape) } else { None }).collect();
+    let round = |s: &InterfaceSpec| spins.iter().position(|spin| crate::interface::case::goes_round(solved.as_ref().unwrap_or(&mesh), s, spin));
+    let round: Vec<Option<usize>> = ispecs.iter().map(round).collect();
+    let mut interfaces: Vec<InterfaceReport> = vec![];
+    for k in std::iter::once(None).chain((0..spins.len()).map(Some)) {
+        let these: Vec<InterfaceSpec> = ispecs.iter().zip(&round).filter(|(_, r)| **r == k).map(|(s, _)| s.clone()).collect();
+        if these.is_empty() {
+            continue;
+        }
+        let g = glue_about(solved.as_ref().unwrap_or(&mesh), &these, k.map(|k| (spins[k].origin, spins[k].axis))).map_err(|e| {
             let (msg, name) = blame(e, "interface", glued.iter().map(|i| i.name.as_str()));
             let hint = "the two sides must touch and cover each other: check that they lie on the same surface, and that each side names all of its surfaces";
             fail("interfaces", name, msg, hint)
-        })?),
-    };
-    // where each face as it came went
-    let faces: Vec<Option<usize>> = (0..mesh.n_faces())
-        .map(|f| {
-            let f = joined.as_ref().map_or(f, |j| j.old_face[f]);
-            glued.as_ref().map_or(Some(f), |g| g.old_face[f])
-        })
-        .collect();
-    let pairs = joined.as_ref().map(|j| j.pairs.clone()).unwrap_or_default();
-    let (solved, interfaces) = match (glued, joined) {
-        (Some(g), _) => (g.mesh, g.interfaces),
-        (None, Some(j)) => (j.mesh, vec![]),
-        (None, None) => unreachable!("the region joins something"),
-    };
+        })?;
+        faces.iter_mut().for_each(|f| *f = f.and_then(|f| g.old_face[f]));
+        for (f, _) in interfaces.iter_mut().flat_map(|r| r.new_faces.iter_mut()) {
+            *f = g.old_face[*f].expect("the pieces of an interface stay");
+        }
+        interfaces.extend(g.interfaces);
+        solved = Some(g.mesh);
+    }
+    interfaces.sort_by_key(|r| ispecs.iter().position(|s| s.name == r.name));
+    let solved = solved.expect("the region joins something");
     let display = DisplayMesh::new(mesh, &faces, &solved);
     Ok(RegionJoin { mesh: solved, pairs, interfaces, display: Some(display) })
 }

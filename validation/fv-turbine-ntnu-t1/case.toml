@@ -34,11 +34,19 @@ filter = "the_curvature_correction_leaves_the_design_point_as_it_is"
 ignored = true
 
 [[harness.run]]
-grid = "blade-304896"
+grid = "blade-four-grids"
 tier = "full"
 package = "fluidcraft-fv"
 test = "wind_turbine_blades"
-filter = "the_design_point_on_a_finer_grid"
+filter = "the_design_point_does_not_hang_on_the_grid"
+ignored = true
+
+[[harness.run]]
+grid = "blade-155756-curvature-correction"
+tier = "full"
+package = "fluidcraft-fv"
+test = "wind_turbine_blades"
+filter = "the_finer_grid_with_the_curvature_correction"
 ignored = true
 
 [setup]

@@ -16,11 +16,14 @@
 #[path = "common/blade.rs"]
 #[allow(dead_code)]
 mod blade;
+#[path = "common/closure.rs"]
+mod closure;
 #[path = "common/turned.rs"]
 #[allow(dead_code)]
 mod turned;
 
 use blade::{laid_off, numbers, sector, table, Blade, Face, Fineness, Ring, P2};
+use closure::Closure;
 use fluidcraft_case::setup::{InletTurbulence, Setup};
 use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver};
 use fluidcraft_fv::solver::FvSolver;
@@ -31,6 +34,10 @@ use turned::pieces;
 
 const BLADES: usize = 9;
 const RPM: f64 = 1486.0;
+/// The volume flow the fan was designed for (m³/s), and those of its characteristic: two of them, 1.36 and 1.45, stand between points of
+/// the measured one.
+const DESIGN: f64 = 1.4032;
+const FLOWS: [f64; 8] = [1.1861, 1.3056, 1.36, DESIGN, 1.45, 1.4941, 1.6998, 1.9072];
 /// Standard air of ISO 5801.
 const DENSITY: f64 = 1.2;
 const VISCOSITY: f64 = 1.81e-5;
@@ -168,8 +175,8 @@ pub struct Point {
 }
 
 /// Runs the fan at the volume flow `flow` (m³/s) until rise and power stand still within `rest` for 200 iterations, `most` at the
-/// longest, with the curvature correction on if `corrected`.
-pub fn run(flow: f64, fine: f64, most: usize, rest: f64, corrected: bool) -> Point {
+/// longest.
+pub fn run(flow: f64, fine: f64, most: usize, rest: f64, closure: Closure) -> Point {
     let mesh = mesh(fine);
     let cells = mesh.n_cells();
     assert!(mesh.cell_volumes().iter().all(|v| *v > 0.0), "folded cells");
@@ -183,8 +190,8 @@ pub fn run(flow: f64, fine: f64, most: usize, rest: f64, corrected: bool) -> Poi
     let with_zone = json!({"type": "with_zone", "zone": "Rotor"});
     let setup: Setup = serde_json::from_value(json!({
         "materials": [{"name": "Air", "density": DENSITY, "viscosity": VISCOSITY}],
-        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Air"}, "time": "steady", "gravity": null, "turbulence": "k_omega_sst",
-            "curvature_correction": corrected.then(|| json!({})),
+        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Air"}, "time": "steady", "gravity": null, "turbulence": closure.model(),
+            "curvature_correction": closure.correction(),
             "initial": {"type": "uniform", "velocity": [0.0, 0.0, -speed]}}],
         "regions": [{"name": "Fan", "physics": "Flow",
             "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
@@ -237,12 +244,45 @@ pub fn run(flow: f64, fine: f64, most: usize, rest: f64, corrected: bool) -> Poi
     let [rise, power] = [0, 1].map(|i| last.iter().map(|m| m[i]).sum::<f64>() / last.len() as f64);
     let [want, watts] = measured(flow);
     println!(
-        "{flow:.3} m3/s {cells:7} cells {done:5} iterations: rise {rise:.1} Pa, measured {want:.1}; power {power:.1} W, measured {watts:.1} ({:+.1} %); efficiency {:.1} %, measured {:.1}",
+        "{flow:.3} m3/s {cells:7} cells {done:5} iterations: rise {rise:.1} Pa, measured {want:.1}; power {power:.1} W, measured {watts:.1} ({:+.1} %); efficiency {:.1} %, measured {:.1}{}",
         100.0 * (power / watts - 1.0),
         100.0 * flow * rise / power,
-        100.0 * flow * want / watts
+        100.0 * flow * want / watts,
+        closure.told()
     );
+    println!("  {:.1} % of the flow runs back in front of the blades' tips; {:+.2} Pa on the room's wall beside the jet", 100.0 * back_in_front(&solver), beside_the_jet(&solver));
     Point { cells, iterations: done, rise, power, velocities: PLANES.map(|z| velocities(&solver, z)) }
+}
+
+/// The share of the flow that runs back just in front of the blades' tips, which end at 9.4 mm: air that leaks over the tips.
+fn back_in_front(solver: &FvSolver) -> f64 {
+    let (mesh, along) = (&solver.flow.m.mesh, &solver.flow.u[2].cells);
+    let (mut back, mut net) = (0.0, 0.0);
+    for (c, x) in mesh.cell_centres().iter().enumerate() {
+        if x[0].hypot(x[1]) < 1e-3 * DUCT && (9.6e-3..12e-3).contains(&x[2]) {
+            let flow = mesh.cell_volumes()[c] * along[c];
+            back += flow.max(0.0);
+            net -= flow;
+        }
+    }
+    back / net
+}
+
+/// The mean pressure (Pa) on the room's wall round the fan's exit, out to 1.1 times its radius. When the air in the room has begun to
+/// turn it is under nought, and the fan has that much less to blow against.
+fn beside_the_jet(solver: &FvSolver) -> f64 {
+    let (mesh, ni) = (&solver.flow.m.mesh, solver.flow.m.n_internal());
+    let wall = mesh.patches().iter().find(|p| p.name == "front").expect("the room's wall");
+    let (mut push, mut area) = (0.0, 0.0);
+    for f in wall.faces() {
+        let [x, y, _] = mesh.face_centres()[f];
+        if x.hypot(y) < 1.1e-3 * EXIT_RADIUS {
+            let a = mesh.face_areas()[f][2].abs();
+            push += a * DENSITY * solver.flow.p.boundary[f - ni];
+            area += a;
+        }
+    }
+    push / area
 }
 
 /// The middles of the bands of 4 % of the duct's radius that velocities are compared in.
@@ -253,19 +293,30 @@ fn bands() -> impl Iterator<Item = f64> {
 /// The run's mean velocities over the circumference in the plane at the height `at` (mm), band by band.
 fn velocities(solver: &FvSolver, at: f64) -> Vec<[f64; 3]> {
     let (mesh, u) = (&solver.flow.m.mesh, &solver.flow.u);
-    let near: Vec<(usize, f64)> = mesh.cell_centres().iter().enumerate().filter(|(_, x)| (1e3 * x[2] - at).abs() < 4.0).map(|(c, x)| (c, x[0].hypot(x[1]))).collect();
+    // the cells that the plane cuts: the area of the cut, and where it begins and ends as shares of the duct's radius
+    let cuts: Vec<(usize, f64, [f64; 2])> = (0..mesh.n_cells())
+        .filter_map(|c| {
+            let corners = || mesh.cell_faces(c).iter().flat_map(|&f| mesh.face(f)).map(|&p| mesh.points()[p].map(|v| 1e3 * v));
+            let [low, high] = reach(corners().map(|p| p[2]));
+            (low <= at && at < high).then(|| (c, mesh.cell_volumes()[c] / (high - low), reach(corners().map(|p| p[0].hypot(p[1]) / DUCT))))
+        })
+        .collect();
     bands()
         .map(|band| {
-            let (mut volume, mut down, mut round) = (0.0, 0.0, 0.0);
-            for &(c, r) in near.iter().filter(|(_, r)| (1e3 * r / DUCT - band).abs() < 0.02) {
-                let (v, x) = (mesh.cell_volumes()[c], mesh.cell_centres()[c]);
-                volume += v;
-                down -= v * u[2].cells[c];
-                round += v * (x[0] * u[1].cells[c] - x[1] * u[0].cells[c]) / r;
+            let (mut area, mut down, mut round) = (0.0, 0.0, 0.0);
+            for &(c, whole, [inner, outer]) in &cuts {
+                let (a, x) = (whole * ((outer.min(band + 0.02) - inner.max(band - 0.02)) / (outer - inner)).max(0.0), mesh.cell_centres()[c]);
+                area += a;
+                down -= a * u[2].cells[c];
+                round += a * (x[0] * u[1].cells[c] - x[1] * u[0].cells[c]) / x[0].hypot(x[1]);
             }
-            [band, down / volume, round / volume]
+            [band, down / area, round / area]
         })
         .collect()
+}
+
+fn reach(values: impl Iterator<Item = f64>) -> [f64; 2] {
+    values.fold([f64::MAX, f64::MIN], |[low, high], v| [low.min(v), high.max(v)])
 }
 
 /// The velocities measured by laser Doppler at 1.4 m³/s in one of the two [`PLANES`], in the same bands.
@@ -286,9 +337,9 @@ fn measured(flow: f64) -> [f64; 2] {
     [1, 2].map(|c| table(&curve, flow, c))
 }
 
-/// Runs a flow at which velocities were measured and prints them beside the run's, band by band.
-pub fn compared(fine: f64, most: usize, rest: f64, corrected: bool) -> Point {
-    let p = run(1.4032, fine, most, rest, corrected);
+/// Runs the design flow, at which velocities were measured too, and prints them beside the run's, band by band.
+pub fn compared(fine: f64, most: usize, rest: f64, closure: Closure) -> Point {
+    let p = run(DESIGN, fine, most, rest, closure);
     for (plane, name) in ["in front of the blades", "behind them"].into_iter().enumerate() {
         println!("{name}: r/R, along the duct (measured), with the rotation (measured), m/s");
         for (a, b) in p.velocities[plane].iter().zip(measured_velocities(plane)) {
@@ -308,16 +359,16 @@ fn within(flow: f64, p: &Point, rise: f64, power: f64) {
 /// A grid small enough to run with the other tests, ended before the room behind the fan is at rest.
 #[test]
 fn a_coarse_fan_takes_about_the_measured_power() {
-    let p = run(1.4032, 0.4, 150, 0.01, false);
-    within(1.4032, &p, 0.3, 0.15);
+    let p = run(DESIGN, 0.4, 150, 0.01, Closure::Sst);
+    within(DESIGN, &p, 0.3, 0.15);
 }
 
 /// At the flow the velocities were measured at: rise, power, and the velocities away from hub and tip.
 #[test]
 #[ignore = "minutes: 120 000 cells (standard tier)"]
 fn the_fan_at_its_design_flow() {
-    let p = compared(0.7, 800, 0.01, false);
-    within(1.4032, &p, 0.12, 0.05);
+    let p = compared(0.7, 800, 0.01, Closure::Sst);
+    within(DESIGN, &p, 0.12, 0.05);
     for (run, measured) in p.velocities[1].iter().zip(measured_velocities(1)).filter(|(a, _)| (0.6..0.84).contains(&a[0])) {
         assert!((run[1] / measured[1] - 1.0).abs() < 0.12 && (run[2] - measured[2]).abs() < 1.0, "behind the blades at r/R {:.2}: {run:?}, measured {measured:?}", run[0]);
     }
@@ -327,16 +378,52 @@ fn the_fan_at_its_design_flow() {
 #[test]
 #[ignore = "minutes: 120 000 cells, the curvature correction on (standard tier)"]
 fn the_curvature_correction_brings_the_rise_nearer() {
-    let p = compared(0.7, 1200, 0.005, true);
-    within(1.4032, &p, 0.05, 0.05);
+    let p = compared(0.7, 1200, 0.005, Closure::Corrected);
+    within(DESIGN, &p, 0.05, 0.05);
 }
 
-/// The characteristic from where the blades stall to nearly free delivery.
-#[test]
-#[ignore = "an hour and a half: 120 000 cells, five flows (full tier)"]
-fn the_fans_characteristic() {
-    for flow in [1.1861, 1.3056, 1.4941, 1.6998, 1.9072] {
-        let p = run(flow, 0.7, 800, 0.01, false);
+/// The characteristic from where the blades stall to nearly free delivery, every flow until it rests.
+fn characteristic(closure: Closure) {
+    for flow in FLOWS {
+        let p = run(flow, 0.7, 2400, 0.005, closure);
         within(flow, &p, 0.25, 0.10);
     }
+}
+
+#[test]
+#[ignore = "an hour and a half: 120 000 cells, eight flows (full tier)"]
+fn the_fans_characteristic() {
+    characteristic(Closure::Sst);
+}
+
+#[test]
+#[ignore = "an hour and a half: 120 000 cells, eight flows, the curvature correction on (full tier)"]
+fn the_curvature_correction_along_the_characteristic() {
+    characteristic(Closure::Corrected);
+}
+
+/// The blades' boundary layers start laminar at this Reynolds number, and the model that knows it comes nearer.
+#[test]
+#[ignore = "a quarter of an hour: 120 000 cells, the transition equation on (full tier)"]
+fn the_transition_equation_brings_the_fan_nearer() {
+    let p = run(DESIGN, 0.7, 1200, 0.005, Closure::Transition);
+    within(DESIGN, &p, 0.07, 0.04);
+}
+
+/// The design flow on four grids, each until it rests: what the two finest have in common is not the grid's. In a run that goes on
+/// for long, the air in the room behind the fan begins to turn and lifts the rise, the sooner the coarser the grid, while the power
+/// stays as it is (docs/known-limits.md). The limits on the iterations end each run before that.
+#[test]
+#[ignore = "an hour and a half: 25 000 to 355 000 cells (full tier)"]
+fn the_design_flow_does_not_hang_on_the_grid() {
+    let [.., medium, fine] = [(0.4, 1100), (0.5, 900), (0.7, 1400), (1.0, 3600)].map(|(fine, most)| run(DESIGN, fine, most, 0.005, Closure::Sst));
+    assert!((fine.rise / medium.rise - 1.0).abs() < 0.04 && (fine.power / medium.power - 1.0).abs() < 0.02, "{:.1} Pa and {:.1} W on {} cells", fine.rise, fine.power, fine.cells);
+    within(DESIGN, &fine, 0.12, 0.05);
+}
+
+#[test]
+#[ignore = "an hour: 355 000 cells, the curvature correction on (full tier)"]
+fn the_finest_grid_with_the_curvature_correction() {
+    let p = run(DESIGN, 1.0, 3600, 0.005, Closure::Corrected);
+    within(DESIGN, &p, 0.05, 0.05);
 }

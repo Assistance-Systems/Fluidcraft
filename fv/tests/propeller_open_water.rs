@@ -16,6 +16,8 @@
 #[path = "common/blade.rs"]
 #[allow(dead_code)]
 mod blade;
+#[path = "common/closure.rs"]
+mod closure;
 #[path = "common/open_rotor.rs"]
 mod open_rotor;
 #[path = "common/turned.rs"]
@@ -23,6 +25,7 @@ mod open_rotor;
 mod turned;
 
 use blade::{laid_off, Blade, Curve, Fineness, P2};
+use closure::Closure;
 use open_rotor::Rotor;
 use std::f64::consts::PI;
 
@@ -74,12 +77,12 @@ const SECTION: [[f64; 3]; 26] = [
     [1.0000, 0.0333, 0.0000],
 ];
 
-/// J, K_T and 10 K_Q measured in open water.
-const MEASURED: [[f64; 3]; 4] = [[0.5, 0.285, 0.479], [0.833, 0.146, 0.280], [0.889, 0.130, 0.266], [1.1, 0.0314, 0.105]];
+/// The advance ratio the propeller was designed for, and J, K_T and 10 K_Q measured in open water.
+const DESIGN: f64 = 0.833;
+const MEASURED: [[f64; 3]; 4] = [[0.5, 0.285, 0.479], [DESIGN, 0.146, 0.280], [0.889, 0.130, 0.266], [1.1, 0.0314, 0.105]];
 
-/// Runs the propeller at the advance ratio `j` on a grid with `fine` times the base grid's cells each way, with the curvature
-/// correction on if `corrected`; gives K_T and 10 K_Q.
-pub fn run(j: f64, fine: f64, most: usize, corrected: bool) -> [f64; 2] {
+/// Runs the propeller at the advance ratio `j` on a grid with `fine` times the base grid's cells each way; gives K_T and 10 K_Q.
+pub fn run(j: f64, fine: f64, most: usize, closure: Closure) -> [f64; 2] {
     let n = |x: f64| (x * fine).round().max(2.0) as usize;
     let half = Curve::new(&SECTION.map(|[x, t, _]| [x, t]), true);
     let mean = Curve::new(&SECTION.map(|[x, _, c]| [x, c]), false);
@@ -113,28 +116,37 @@ pub fn run(j: f64, fine: f64, most: usize, corrected: bool) -> [f64; 2] {
         speed: j * RPS * D,
         intensity: 0.005,
         viscosity_ratio: 2.0,
-        corrected,
+        closure,
     };
     let loads = rotor.run(most, 5e-4);
     let scale = DENSITY * RPS * RPS * D.powi(4);
     let k = [loads.thrust / scale, -10.0 * loads.torque / (scale * D)];
     let want = MEASURED.iter().find(|m| m[0] == j).expect("a measured point");
-    println!("J {j:<5} {:7} cells {:4} iterations: K_T {:.4}, measured {:.4}; 10 K_Q {:.4}, measured {:.4}", loads.cells, loads.iterations, k[0], want[1], k[1], want[2]);
+    println!(
+        "J {j:<5} {:7} cells {:4} iterations: K_T {:.4}, measured {:.4}; 10 K_Q {:.4}, measured {:.4}{}",
+        loads.cells,
+        loads.iterations,
+        k[0],
+        want[1],
+        k[1],
+        want[2],
+        closure.told()
+    );
     k
 }
 
 /// A grid small enough to run with the other tests: the thrust is 4 % low, the torque 5 % high.
 #[test]
 fn a_coarse_propeller_gives_about_the_measured_thrust_and_torque() {
-    let [thrust, torque] = run(0.833, 0.4, 200, false);
+    let [thrust, torque] = run(DESIGN, 0.4, 200, Closure::Sst);
     assert!((thrust / 0.146 - 1.0).abs() < 0.08, "K_T is {thrust:.3}, measured 0.146");
     assert!((torque / 0.280 - 1.0).abs() < 0.15, "10 K_Q is {torque:.3}, measured 0.280");
 }
 
 /// Runs every advance ratio measured; no coefficient may be further off than `limit`.
-fn curve(fine: f64, limit: f64) {
+fn curve(fine: f64, closure: Closure, limit: f64) {
     for [j, thrust, torque] in MEASURED {
-        let k = run(j, fine, 600, false);
+        let k = run(j, fine, 600, closure);
         assert!((k[0] - thrust).abs() < limit && (k[1] - torque).abs() < limit, "J {j}: K_T {:.3} and 10 K_Q {:.3}, measured {thrust} and {torque}", k[0], k[1]);
     }
 }
@@ -142,19 +154,41 @@ fn curve(fine: f64, limit: f64) {
 #[test]
 #[ignore = "minutes: 74 000 cells, four advance ratios (standard tier)"]
 fn the_open_water_curve_on_74_000_cells() {
-    curve(0.7, 0.03);
+    curve(0.7, Closure::Sst, 0.03);
 }
 
 #[test]
 #[ignore = "an hour: 217 000 cells, four advance ratios (full tier)"]
 fn the_open_water_curve_on_217_000_cells() {
-    curve(1.0, 0.03);
+    curve(1.0, Closure::Sst, 0.03);
 }
 
 /// The curvature correction that the advisor suggests for all that turns leaves this propeller as it is.
 #[test]
 #[ignore = "minutes: 74 000 cells, without and with the curvature correction (standard tier)"]
 fn the_curvature_correction_leaves_the_propeller_as_it_is() {
-    let [plain, corrected] = [false, true].map(|on| run(0.833, 0.7, 600, on));
+    let [plain, corrected] = [Closure::Sst, Closure::Corrected].map(|closure| run(DESIGN, 0.7, 600, closure));
     assert!((0..2).all(|i| (corrected[i] / plain[i] - 1.0).abs() < 0.01), "K_T and 10 K_Q are {plain:.4?} without the correction and {corrected:.4?} with it");
+}
+
+#[test]
+#[ignore = "half an hour: 74 000 cells, four advance ratios, the curvature correction on (full tier)"]
+fn the_open_water_curve_with_the_curvature_correction() {
+    curve(0.7, Closure::Corrected, 0.03);
+}
+
+/// The laminar start of the blades' boundary layers lifts the thrust and lowers the torque.
+#[test]
+#[ignore = "minutes: 74 000 cells, without and with the transition equation (full tier)"]
+fn the_transition_equation_lifts_the_thrust_and_lowers_the_torque() {
+    let [plain, laminar] = [Closure::Sst, Closure::Transition].map(|closure| run(DESIGN, 0.7, 800, closure));
+    assert!(laminar[0] > 1.02 * plain[0] && laminar[1] < 0.98 * plain[1], "K_T and 10 K_Q are {plain:.4?} without the equation and {laminar:.4?} with it");
+}
+
+/// The design point on three grids: what the two finest have in common is not the grid's.
+#[test]
+#[ignore = "half an hour: 16 000 to 217 000 cells (full tier)"]
+fn the_design_point_does_not_hang_on_the_grid() {
+    let [_, medium, fine] = [0.4, 0.7, 1.0].map(|fine| run(DESIGN, fine, 800, Closure::Sst));
+    assert!((0..2).all(|i| (fine[i] / medium[i] - 1.0).abs() < 0.025), "K_T and 10 K_Q are {medium:.4?} on 74 000 cells and {fine:.4?} on 217 000");
 }

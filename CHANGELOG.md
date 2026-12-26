@@ -144,6 +144,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   that settles, wind over land, where the sun stands, what a flat roof takes from it, the friction in a pipe, and a
   propeller disk in open flow.
 - **Parts that turn, against measurements.** Five validation cases with grids and tests of their own: a disk in a closed casing (Daily and Nece), a stirred tank with a Rushton turbine, the ship propeller DTMB P4119, the axial fan FAN-01 and NTNU's model wind turbine T1, all with a rotating zone (frozen rotor) or turning walls and k-ω SST. At the design points the propeller's thrust is 3 % under the measurement and its torque 0.4 % over, the wind turbine's power is on it and its thrust 3 % under, and the fan's pressure rise is −19 to +23 % and its power +1 to +8 % off over its curve (+7 % and +1 % at the design flow, and +9 % and +1 % on a grid three times as fine). The disk's torque is −1.3 to +7.2 % off at Re 1e6 to 1e7, and the stirred tank's power number +3 % to −15 % as its blades get thinner. The curvature correction, which the advisor suggests for what turns, is tried on all five as well: with it the fan's pressure rise at the design flow is 2 instead of 7 % over the measurement on 120 000 cells, and 1 instead of 9 % on 355 000, and the thin blades of the tank 13 instead of 15 % under, and the disk, the propeller and the turbine stay as they are. See [VALIDATION.md](VALIDATION.md#rotating-parts) and, for how many cells such a grid takes, [rotating frames](docs/models/rotating-frames.md#how-fine-a-rotors-grid-must-be).
+- **One run of a validation case at a time.** `cargo xtask validate fv-fan-fan01:sector-four-grids` runs that run and no other, whatever its tier. GitHub's **Validation** workflow takes the same names, and its log now ends with what every run printed, so the numbers of a case that is a cargo test can be read there.
 
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
@@ -269,6 +270,19 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   Spalart–Allmaras 49 %, and the coefficient of the dynamic subgrid model four times its largest value. Slice and ring agree to seven digits now,
   with every turbulence model but the Reynolds stress model, which the check warns of. Radiation between surfaces and along directions, films and
   particles do not follow such a pair rightly yet.
+- **A frozen rotor takes the mesh that a sliding one takes.** When the rotor is meshed apart and joined to the rest with a mesh interface, a
+  steady run stopped at a seam of coarse facets ("side A covers it 1.002 times; the two sides of an interface must cover the same surface"),
+  while a sliding run took the same mesh. So the frozen rotor that a sliding run should start from could not be run. Both now cut the
+  two sides against each other along the seam's own round surface.
+- **Two blade rows that meet at a mixing plane get the same flow when their blades are twisted.** A mixing plane divides the flow of a passage by
+  the part of the circle that the passage covers. Where the sides between the passages lean or bend with the blades, that part came out too
+  large, so the rotor of a turbine that NASA has published measurements of got 7 % more air than the row ahead of it, and the run said that
+  nothing was lost. Now the part is the angle between the two sides on circles about the axis, however they lean, and every row gets the same
+  flow. Passages with straight sides are as before.
+- **Flow that comes back through a mixing plane no longer runs away.** Behind the tips of a rotor some of the flow may come back through the
+  plane to the next row. It met the pressure behind the plane there whatever its speed, so nothing held it back: in the same turbine, at its
+  largest flow, it grew from 2 % of the flow to 39 % in 35 iterations, and the run was lost. Now it has taken its speed from that pressure, and
+  comes in only as fast as a lower pressure inside draws it. Rows that nothing comes back into are as before.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more

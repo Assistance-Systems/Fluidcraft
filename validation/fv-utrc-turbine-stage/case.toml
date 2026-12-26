@@ -1,33 +1,53 @@
 # Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
 id = "fv-utrc-turbine-stage"
-title = "UTRC large-scale rotating rig turbine: stator, rotor and stator joined by mixing planes (Dring et al. 1982; NASA CR-4079)"
+title = "Turbine of three blade rows joined by mixing planes (UTRC large-scale rotating rig, NASA CR-179469)"
 
 # How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
 # case data (physical set-up) for the solver or test that reads it.
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "partial"
 work_package = "VAL-MRF"
-tests = "Steady 1.5-stage axial turbine with mixing planes between the rows (22 first-stator, 28 rotor and 28 second-stator airfoils, one passage each): time-averaged midspan pressure coefficients on the three rows; the quick tier runs a stage with a mixing plane on an annular duct"
-doc = ""
+tests = "Guide vanes, a rotor (frozen rotor) and second vanes joined by two mixing planes, one passage of each between rotational periodic sides: midspan pressures on the three rows' airfoils and the flow between the rows, k-ω SST"
+doc = "VALIDATION.md#rotating-parts-a-turbine-of-three-blade-rows-utrc"
 runner = "cargo-test"
 
-# Not set up yet: the turbine runs. Meanwhile the quick tier runs the stage with a mixing plane
-# that the turbine builds on (a frozen rotor and a stator in an annular duct, run end to end).
 [[harness.run]]
-grid = "annulus-stage-24x4-20x4"
+grid = "passages-34406"
 tier = "quick"
 package = "fluidcraft-fv"
-test = "mixing_plane"
-filter = "a_stage_with_a_mixing_plane_runs_and_reports_the_plane"
+test = "turbine_stage"
+filter = "a_coarse_turbine_loads_its_rows_about_as_measured"
+
+[[harness.run]]
+grid = "passages-237636"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbine_stage"
+filter = "the_turbine_at_its_design_flow"
+ignored = true
+
+[[harness.run]]
+grid = "passages-237636-two-more-flows"
+tier = "full"
+package = "fluidcraft-fv"
+test = "turbine_stage"
+filter = "the_turbine_at_less_and_at_more_flow"
+ignored = true
+
+[[harness.run]]
+grid = "passages-three-grids"
+tier = "full"
+package = "fluidcraft-fv"
+test = "turbine_stage"
+filter = "the_design_flow_on_three_grids"
+ignored = true
 
 [setup]
-geometry = "UTRC Large Scale Rotating Rig turbine model: annulus of 1.524 m (5 ft) tip diameter, hub/tip radius ratio 0.8, midspan radius 0.686 m (27 in.); first stator 22 airfoils, rotor 28, second stator 28, aspect ratio about 1; airfoil coordinates in NASA CR-179469 (Dring, Joslyn & Blair 1987), Tables 1a-3c"
-gaps = "first stator to rotor 15 % or 65 % of axial chord; rotor to second stator 63 % of axial chord (NASA CR-4079)"
-mesh = "one passage per row (sectors of 360/22, 360/28 and 360/28 degrees) closed by rotational periodic pairs, the rows meshed apart"
-interfaces = "two mesh interfaces of kind mixing_plane, about midway in each axial gap (discs across the axis: radial bands), bands automatic (at least 10 across the span), mass averaging"
-zones = "rotating zone (frozen rotor) about the axis holding the rotor row; rotor blades and the hub under them turn with it, the casing over the rotor at rest"
-operating_point = "inlet axial velocity about 22.9 m/s (75 ft/s); design flow coefficient Cx/Um = 0.78 (also 0.68 and 0.96); rotor speed from Cx/Um at midspan, about 410 rpm; air, constant density (exit Mach about 0.2)"
-boundaries = "inlet: uniform axial velocity, turbulence intensity 0.5 % (grid out) or 9.8 % (grid in); outlet: pressure"
-turbulence = "k-omega SST, low-y+ meshes on the airfoils and end walls"
-reports = "midspan static pressure on the three rows' airfoils as Cp = (PT0 - P) / (rho Um^2 / 2); mass flow, mixing loss and position of each mixing plane from the run's notes"
+geometry = "22 guide vanes, 28 rotor blades and 28 vanes between a hub of 1.219 m and a casing of 1.524 m; airfoils at the hub, midspan and the tip from NASA CR-179469, tables 1a to 3c (airfoils.csv), a parabola between the three; half the mean length of the two rows between the first vanes and the rotor, 63 % of it between the rotor and the second vanes; a gap of 2.3 mm over the rotor's tips"
+flow = "air of constant density at a mean speed along the axis of 22.9 m/s, 0.5 % turbulence, boundary layers of a tenth of the span on hub and casing; rotor speed from Cx/Um = 0.68, 0.78 (design) and 0.96 at midspan"
+domain = "one passage of each row, sectors of 360/22, 360/28 and 360/28 degrees between rotational periodic pairs, from a vane's length ahead of the first row to one and a half behind the last"
+zone = "a rotating zone (frozen rotor) between the two planes; blades and hub turn with it, the casing over the tips is at rest"
+interfaces = "two mesh interfaces of kind mixing_plane midway in the gaps between the rows, bands from the mesh, averaged by mass flow"
+turbulence = "k-ω SST, first cells at y+ of a few on the airfoils"
+reports = "midspan pressures on the three rows' airfoils as (PT0 - P) / (rho Um^2 / 2) at the measurement's taps, the blades' force round the axis from them, and speed along the axis, angle and pressures behind each row at midspan"
