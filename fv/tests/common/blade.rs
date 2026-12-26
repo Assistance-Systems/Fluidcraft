@@ -179,9 +179,9 @@ fn unit(v: P2) -> P2 {
 }
 
 /// The O-block between the outline `p` and the rectangle `q`, `levels` cells from one to the other and the first of them `first`
-/// high. Lines leave the blade along its normals; further out they are those of a smooth map (the inverse Laplace equations of
-/// A. M. Winslow, J. Comput. Phys. 1, 1966), which do not cross.
-fn wrap(p: &[P2], q: &[P2], levels: usize, first: f64) -> Vec<Vec<P2>> {
+/// high. Lines leave the blade along its normals, for `skin` chords; further out they are those of a smooth map (the inverse
+/// Laplace equations of A. M. Winslow, J. Comput. Phys. 1, 1966), which do not cross.
+pub fn wrap(p: &[P2], q: &[P2], levels: usize, first: f64, skin: f64) -> Vec<Vec<P2>> {
     let n = p.len();
     let mean = |a: P2, b: P2, w: f64| [0, 1].map(|c| a[c] + (b[c] - a[c]) * w);
     // the outline runs anticlockwise, the blade to its left
@@ -202,7 +202,7 @@ fn wrap(p: &[P2], q: &[P2], levels: usize, first: f64) -> Vec<Vec<P2>> {
         }
     }
     let chord = p.iter().flat_map(|a| p.iter().map(move |b| (a[0] - b[0]).hypot(a[1] - b[1]))).fold(0.0, f64::max);
-    let skin = 0.05 * chord;
+    let skin = skin * chord;
     let foot: Vec<P2> = (0..n)
         .map(|i| {
             let d = unit([normal[i][0] + soft[i][0], normal[i][1] + soft[i][1]]);
@@ -310,7 +310,7 @@ pub fn sector(
                     })
                     .collect();
                 let q = rectangle(f, half * r, at.below[0], at.above[0]);
-                flat_points.extend(wrap(&p, &q, f.out, f.first * (1.0 + 60.0 * beyond).min(60.0)).concat());
+                flat_points.extend(wrap(&p, &q, f.out, f.first * (1.0 + 60.0 * beyond).min(60.0), 0.05).concat());
                 for j in 1..n {
                     // from the pressure side to the suction side
                     let (lo, hi) = (p[m + j], p[(2 * m + 2 * n - j) % around]);
