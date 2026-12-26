@@ -70,11 +70,14 @@ It is **not**:
   μ* = (μ_d + 0.4 μ_c)/(μ_d + μ_c), which is *Krieger–Dougherty* (1959) for solid particles
   (μ* = 1) and weaker for bubbles (μ* = 0.4); Krieger–Dougherty itself; or the continuous
   fluid's viscosity (dilute flow). Held below 1000 times the fluid's.
-* **Turbulent dispersion**: the fraction diffuses with ν_t/Sc_t, Sc_t = 1 by default (a common
-  choice for bubbly flows and sediment; the turbulent Schmidt number of the panel).
+* **Turbulent dispersion**: the fraction diffuses with ν_t/Sc_t through the mixture's volume, as
+  much of the continuous fluid going the other way, Sc_t = 1 by default (a common choice for
+  bubbly flows and sediment; the turbulent Schmidt number of the panel). Where it holds the
+  particles up against their weight the profile is the balance of the two (Rouse 1937).
 * **Slip from the mixture's acceleration** (on by default): the slip feels a = g − Du_m/Dt
   (Manninen et al. 1996), so swirl throws heavy particles out and draws bubbles to its centre
-  (hydrocyclones, vortices). Off: gravity alone.
+  (hydrocyclones, vortices). A particle takes its relaxation time to follow (0.08 s for 0.1 mm
+  sand in air, 0.01 s for bubbles in water). Off: gravity alone, and the slip is there at once.
 * **Where it starts**: a starting volume fraction everywhere, and layers (between two heights
   against gravity) or boxes at other fractions (a suspension in a settling column, a sediment
   bed).
@@ -90,8 +93,9 @@ It is **not**:
     where the flow turns inwards (the starting fraction by default);
   * a wall or symmetry plane lets nothing through, unless it is a **degassing boundary**: the
     water surface of a tank or a basin, modelled as a slip wall. The bubbles leave through it
-    with their own rise velocity, α (1 − α)^(n−1) u_t, and the liquid does not cross it; the mass
-    that leaves is taken from the cell next to it.
+    with their own rise velocity, α (1 − α)^(n−1) u_t, and the liquid flows in where they were.
+    In a tank without an outlet the water that the bubbles push away leaves there too, as the
+    level of a real tank rises.
 * **Fields** (scenes, probes, reports): `Dispersed volume fraction` (α), `Slip velocity` (m/s,
   the slip of the dispersed phase through the fluid, hindered by the crowd), `Dispersed phase
   velocity` (m/s, u_m plus the drift), `Mixture density` (kg/m³) and `Mixture viscosity` (Pa·s).
@@ -110,13 +114,16 @@ With the mixture density ρ_m = α ρ_d + (1 − α) ρ_c and the mass-averaged 
 
     ∂ρ_m/∂t + ∇·(ρ_m u_m) = S_m
     ∂(ρ_m u_m)/∂t + ∇·(ρ_m u_m u_m) = −∇p + ∇·[(μ_m + μ_t)(∇u_m + ∇u_mᵀ)] + ρ_m g − ∇·D
-    ∂α/∂t + ∇·(α u_m) + ∇·(α u_Md) = ∇·(ν_t/Sc_t ∇α) + S_α
+    ∂α/∂t + ∇·(α j) + ∇·(α (1 − α) u_dc) = ∇·(ν_t/Sc_t ∇α) + S_α
 
-with the drift velocity of the dispersed phase relative to the mixture's centre of mass
+with j the flow of the mixture's volume, which the centre of mass goes ahead of (or behind, for
+bubbles) where one phase drifts through the other,
 
-    u_Md = u_d − u_m = (1 − α) (ρ_c/ρ_m) u_dc
+    j = α u_d + (1 − α) u_c = u_m − α (1 − α) ((ρ_d − ρ_c)/ρ_m) u_dc
 
-and the drift stress D = α (1 − α) (ρ_d ρ_c/ρ_m) u_dc u_dc. The slip u_dc = u_d − u_c is the
+Neither phase is compressed, so ∇·j = S_V, the volume that is put in: with the fraction's
+equation that is the first one above. The drift stress is
+D = α (1 − α) (ρ_d ρ_c/ρ_m) u_dc u_dc. The slip u_dc = u_d − u_c is the
 terminal velocity of one particle or bubble of the drag law under the acceleration
 a = g − Du_m/Dt (along a for heavy particles, against it for bubbles), hindered by the crowd:
 
@@ -135,17 +142,25 @@ u_t (1 − α)^n (Richardson & Zaki 1954) and its flux is Kynch's (1952) batch f
   (r − 1) g sits on the faces next to the pressure gradient (Mencinger & Žun 2007), and the
   pressure starts hydrostatic, so a settled bed under clear water, or bubbles at rest, stay at
   rest. The drift stress enters momentum as a source.
-* The volume fraction is advanced **explicitly and conservatively**, face by face: the
-  mixture's volume flux carries the upwind fraction, and the drift flux f(α) (u_t·S),
-  f(α) = α (1 − α) (ρ_c/ρ_m) (1 − α)^(n−1), is Godunov's flux of that non-convex function (its
+* The pressure equation is that of the **volume**, ∇·j = S_V, not that of the mass: the speed of
+  a stream then does not depend on the cloud it carries, at any ratio of the densities. The mass
+  that crosses a face follows from the fraction that the flow carries and the drift, so mass is
+  kept too.
+* The volume fraction is advanced **explicitly and conservatively**, face by face: the flow of the
+  mixture's volume carries the upwind fraction, and the drift flux f(α) (u_t·S),
+  f(α) = α (1 − α) (1 − α)^(n−1), is Godunov's flux of that non-convex function (its
   least value between the two cells' fractions where the fraction rises along the slip, its
   largest where it falls: Osher 1984; LeVeque 2002, §16.1). What leaves one cell enters its
   neighbour, so the dispersed phase is conserved to round-off; the update is sub-cycled so
   that each sub-step stays monotone (α never falls below 0).
 * A transient step recomputes the fraction at the new time from the old one in each outer
-  iteration with the latest fluxes, and the continuity equation takes ∂ρ_m/∂t by the same
-  Euler formula, so the mass the dispersed phase moves is the mass the density gains. Use
-  Euler or BDF2 for the flow as usual; the fraction itself is first order in time.
+  iteration with the latest fluxes, and the mass that momentum is carried by changes by the same
+  Euler formula. Use Euler or BDF2 for the flow as usual; the fraction itself is first order in
+  time.
+* Over a time step the slip goes the way (τ u_old + Δt u_t)/(τ + Δt) towards the terminal velocity
+  u_t under the latest acceleration, with τ the particle's relaxation time (the one the advisor's
+  Stokes number is made of), in parts that the flow has time to answer. Bubbles and heavy clouds
+  then give the same answer with long and with short steps.
 * A steady run advances the fraction in pseudo-time (four sweeps of local steps per outer
   iteration) and relaxes the density.
 * Restarts write the density with its old levels, the mass fluxes, the slip and the balance, so
@@ -255,6 +270,14 @@ Tests (`fv/tests/mixture.rs`, `fv/tests/mixture_unchanged.rs` and the unit tests
 * a bubble plume from an aerator: the bubbles rise and leave through the degassing surface, the
   balance closes, and a restart continues exactly;
 * a steady channel carrying sand stays between 0 and the packing limit;
+* a stream keeps its speed of 1 m/s where a cloud begins, in water and in air, with 0.1 to 20 % of
+  sand, in time and steady (to 1e-6 without turbulence);
+* a round cloud of dust 1.6 to 430 times as heavy as the air starts to fall as potential flow says
+  (within 5 % for the cloud's own speed);
+* bubbles and sand in a closed box move alike with time steps of 20, 10, 2 and 1 ms;
+* dust and sand that turbulence holds up have the profile of the exact balance between weight and
+  turbulence;
+* a closed tank gives way to its bubbles at the surface, not in a corner;
 * runs without the model are unchanged bit for bit (fingerprints of the constant-density and
   the variable-density paths, the latter taken with the code before the model went in).
 
@@ -276,7 +299,8 @@ done):
 * **One momentum equation**: no lift, wall-lubrication or turbulent-dispersion forces besides
   the ν_t/Sc_t diffusion of the fraction; bubble columns' radial holdup profiles are only as good
   as that diffusion makes them.
-* **Local equilibrium**: the slip settles at once (small Stokes numbers only).
+* **Local equilibrium**: the slip is the one in balance with the forces, but for the particle's
+  relaxation time (small Stokes numbers only).
 * **One diameter, one dispersed phase**: no size distribution, no break-up or coalescence, no
   mass transfer (gas dissolving, oxygen transfer), no expansion of bubbles as they rise (the gas
   keeps its density at 1 atm).
@@ -302,6 +326,8 @@ done):
 * Richardson & Zaki (1954), Sedimentation and fluidisation: Part I, Trans. Inst. Chem. Eng. 32,
   35–53.
 * Kynch (1952), A theory of sedimentation, Trans. Faraday Soc. 48, 166–176.
+* Rouse (1937), Modern conceptions of the mechanics of fluid turbulence, Trans. ASCE 102 (sediment
+  held up by turbulence).
 * Krieger & Dougherty (1959), A mechanism for non-Newtonian flow in suspensions of rigid spheres,
   Trans. Soc. Rheol. 3, 137–152.
 * Clift, Grace & Weber (1978), *Bubbles, Drops, and Particles*, Academic Press.

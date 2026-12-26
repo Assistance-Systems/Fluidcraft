@@ -1094,7 +1094,7 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
         v.push(
             Issue::error(node.clone(), "fires run at low Mach number with the density model of the gas mixture; this physics is an ideal gas, whose density follows pressure and temperature, and the two do not combine yet")
                 .rule("fire.compressible")
-                .fix("Use the pressure-based solver", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
+                .fix("Set the density constant", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
         );
     }
     if matches!(c.density, DensityModel::Polynomial { .. }) {
@@ -1109,7 +1109,7 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
             v.push(
                 Issue::error(node.clone(), format!("fires burn in air, and the fluid of physics \"{}\" is {material}", c.name))
                     .rule("fire.gas")
-                    .hint("Set the physics' material to air."),
+                    .fix("Use air", "physics.set", json!({"name": c.name, "phases": crate::setup::Phases::Single { material: "Air".into() }})),
             );
         }
     }

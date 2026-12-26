@@ -7,7 +7,7 @@
 //! The rules:
 //!
 //! * `bp.physics.roughness_solver`: rough walls on a solver without rough walls (the lattice
-//!   Boltzmann method, the density-based and the free-surface solvers).
+//!   Boltzmann method, the density-based, the free-surface and the two-fluid solvers).
 //! * `bp.physics.roughness_low_y_plus`: rough walls where the physics resolves the viscous
 //!   sublayer: what works (the rough law of the wall at any y+) and what does not (a transition
 //!   model, which has no roughness-induced transition).
@@ -307,14 +307,14 @@ fn set_roughness(region: &str, boundary: &str, r: WallRoughness) -> serde_json::
 }
 
 /// Rough walls on a solver that has none: the lattice Boltzmann method (fix: the finite-volume
-/// method), the density-based and the free-surface solvers. False there (the roughness is not
-/// applied), true where it is. The lattice solver takes no friction off a rough ground under a
-/// wind, which is said as it is instead.
+/// method), the density-based, the free-surface and the two-fluid solvers. False there (the
+/// roughness is not applied), true where it is. The lattice solver takes no friction off a rough
+/// ground under a wind, which is said as it is instead.
 fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
     let density_based = f.stream.as_ref().is_some_and(|s| s.mach.is_some());
     let free_surface = f.physics.as_ref().is_some_and(|p| p.free_surface);
     let lbm = f.solver == SolverKind::Lbm;
-    if !(lbm || density_based || free_surface) {
+    if !(lbm || density_based || free_surface || f.eulerian.is_some()) {
         return true;
     }
     let wind_over = |w: &RoughWall| {
@@ -341,8 +341,10 @@ fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
         "the lattice Boltzmann method"
     } else if density_based {
         "the density-based solver"
-    } else {
+    } else if free_surface {
         "the free-surface solver"
+    } else {
+        "the two-fluid (Eulerian) solver"
     };
     let walls = names(smooth.iter().map(|w| w.boundary.as_str()));
     let i = Issue::warning(
@@ -700,6 +702,18 @@ mod tests {
         let v = mine(&f);
         assert_eq!(v.len(), 1);
         assert!(v[0].fix.is_none() && v[0].message.contains("density-based"));
+        // two fluids in each other
+        let mut f = facts(&s, WallTreatment::AllYPlus, Turbulence::KOmegaSst);
+        f.eulerian = Some(
+            serde_json::from_value(json!({
+                "physics": "Fluid", "model": fluidcraft_case::eulerian::Eulerian::air_bubbles(), "what": "bubbles", "bubbles": true, "in_gas": false,
+                "turbulent": true, "fractions": [], "no_slip_walls": true
+            }))
+            .unwrap(),
+        );
+        let v = mine(&f);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!(v[0].fix.is_none() && v[0].message.contains("two-fluid"), "{v:?}");
     }
 
     #[test]

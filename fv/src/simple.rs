@@ -1269,22 +1269,23 @@ impl Simple {
         // flow-split outlets take their share of what comes in; outlets that prevent backflow
         // close the faces the flow would come in through
         self.split_outflows(&mut flux_hbya);
-        let closed_faces = self.close_backflow(&mut flux_hbya, &r_at_f);
-        let div_hbya = ops::divergence(m, &flux_hbya);
+        let mut closed_faces = self.close_backflow(&mut flux_hbya, &r_at_f);
         // variable density: continuity of mass, ∇·(r_f HbyA) + ∂r/∂t − S_m
-        let div_hbya = match &self.density {
-            Some(d) => d.pressure_source(m, &flux_hbya, time),
-            None => div_hbya,
+        let source = |flux: &[f64]| match &self.density {
+            Some(d) => d.pressure_source(m, flux, time),
+            None => ops::divergence(m, flux),
         };
+        let mut div_hbya = source(&flux_hbya);
+        if self.leave_a_way_out(&mut closed_faces, &mut flux_hbya, &div_hbya) {
+            div_hbya = source(&flux_hbya);
+        }
+        self.outlets.close(m, &mut self.p, &closed_faces);
 
         // 3. Pressure equation.
-        let mut r_at_f = match &self.density {
-            Some(d) => d.on_faces(&r_at_f),
+        let r_at_f = match &self.density {
+            Some(d) => d.pressure_coefficient(&r_at_f),
             None => r_at_f,
         };
-        for &f in &closed_faces {
-            r_at_f[f] = 0.0;
-        }
         let p_old = self.p.cells.clone();
         let mut res_p = 0.0;
         let mut corr_flux = vec![0.0; m.mesh.n_faces()];
@@ -1495,10 +1496,7 @@ impl Simple {
         let total: f64 = self.flux.iter().map(|f| f.abs()).sum::<f64>() * 0.5 + 1e-300;
         // variable density: the imbalance of mass, against the mass flux
         let (div, total) = match &self.density {
-            Some(d) => (
-                d.continuity_error(m, &d.mass_flux, self.transient.as_ref().map(|t| (t.dt, t.scheme)), true),
-                d.mass_flux.iter().map(|f| f.abs()).sum::<f64>() * 0.5 + 1e-300,
-            ),
+            Some(d) => d.imbalance(m, &self.flux, self.transient.as_ref().map(|t| (t.dt, t.scheme))),
             None => (div, total),
         };
         let imbalance: f64 = div
@@ -1607,7 +1605,7 @@ impl Simple {
                 // the static pressure at the face is what the speed there leaves of it
                 self.total_pressure_at[fi - ni] = v;
                 self.p.boundary[fi - ni] = v - self.dynamic_inflow(fi);
-            } else {
+            } else if !self.outlets.set_outside(fi, v) {
                 self.p.boundary[fi - ni] = v;
             }
         }
@@ -1986,13 +1984,12 @@ impl Simple {
         let Some(t) = &self.transient else { return vec![] };
         let vol = self.m.mesh.cell_volumes();
         let alpha = self.settings.alpha_u;
-        let (c0, ..) = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
-        let density = self.density.as_ref().map(|d| &d.cells);
+        let coefficients = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
         surplus_life(&self.m)
             .iter()
             .enumerate()
             .map(|(c, life)| {
-                let inertia = c0 * density.map_or(1.0, |r| r[c]) * vol[c] / t.dt;
+                let inertia = coefficients.0 * self.density.as_ref().map_or(1.0, |d| d.time_densities(c, coefficients)[0]) * vol[c] / t.dt;
                 let through = (alpha * diag[c] - inertia).max(0.0);
                 alpha * vol[c] / (inertia + through / life)
             })
@@ -2009,16 +2006,17 @@ impl Simple {
         d.add_buoyancy_flux(&self.m, r_at_f, &self.p, flux_hbya);
         let Some(t) = &self.transient else { return };
         let m = &self.m;
-        let (_, c1, c2) = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
+        let coefficients = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
+        let (_, c1, c2) = coefficients;
         let levels = [(c1, &t.flux_old, d.old.as_ref(), 0), (-c2, &t.flux_old_old, d.old_old.as_ref(), 1)];
         for (c, flux_level, r_level, l) in levels {
-            let (Some(fl), Some(rl)) = (flux_level, r_level) else { continue };
+            let (Some(fl), Some(_)) = (flux_level, r_level) else { continue };
             if c == 0.0 {
                 continue;
             }
             let v: Option<Vec<Vec<f64>>> = (0..3).map(|i| if l == 0 { self.u[i].old.clone() } else { self.u[i].old_old.clone() }).collect();
             let Some(v) = v else { continue };
-            let coef = ops::interpolate(m, &r_old.iter().zip(rl).map(|(r, q)| r * (q - 1.0) / t.dt).collect::<Vec<f64>>());
+            let coef = ops::interpolate(m, &r_old.iter().enumerate().map(|(k, r)| r * (d.time_densities(k, coefficients)[l + 1] - 1.0) / t.dt).collect::<Vec<f64>>());
             let fu = self.face_flux(&v);
             for f in 0..m.n_internal() {
                 flux_hbya[f] += c * coef[f] * (fl[f] - fu[f]);
@@ -2074,6 +2072,11 @@ impl Simple {
             }
         }
         out
+    }
+
+    /// The faces of the no-slip walls.
+    pub fn wall_faces(&self) -> Vec<usize> {
+        self.m.mesh.patches().iter().zip(&self.kinds).filter(|(_, k)| **k == TurbBc::Wall).flat_map(|(p, _)| p.faces()).collect()
     }
 
     /// The viscosity of the momentum flux through wall face `f`, over ρ_ref as the momentum equation has it: the wall

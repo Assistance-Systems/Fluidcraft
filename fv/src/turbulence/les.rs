@@ -50,6 +50,7 @@ use super::{FlowState, Model, RansModel, ScaleResolvingSettings, WallState};
 use crate::field::ScalarField;
 use crate::{FvMesh, PatchKind, V3};
 use fluidcraft_mesh::geom::{dot, norm, sub};
+use fluidcraft_mesh::PolyMesh;
 use rayon::prelude::*;
 use std::borrow::Cow;
 
@@ -107,8 +108,15 @@ pub struct CellSizes {
 
 /// [`CellSizes`] of every cell of `m`.
 pub fn cell_sizes(m: &FvMesh) -> CellSizes {
-    let mesh = &m.mesh;
-    let ni = m.n_internal();
+    cell_sizes_of(&m.mesh)
+}
+
+/// [`cell_sizes`] of a mesh that no solver has taken yet.
+pub fn cell_sizes_of(mesh: &PolyMesh) -> CellSizes {
+    let mut front = vec![false; mesh.n_faces()];
+    for p in mesh.patches().iter().filter(|p| p.kind == PatchKind::Empty) {
+        front[p.faces()].fill(true);
+    }
     let (pts, fc, sf, cc, vol) = (
         mesh.points(),
         mesh.face_centres(),
@@ -116,8 +124,8 @@ pub fn cell_sizes(m: &FvMesh) -> CellSizes {
         mesh.cell_centres(),
         mesh.cell_volumes(),
     );
-    let empty = |f: usize| f >= ni && m.boundary_kind(f) == PatchKind::Empty;
-    let (cube_root, h_max): (Vec<f64>, Vec<f64>) = (0..m.n_cells())
+    let empty = |f: usize| front[f];
+    let (cube_root, h_max): (Vec<f64>, Vec<f64>) = (0..mesh.n_cells())
         .into_par_iter()
         .map(|c| {
             // the thickness and its direction, on a 2D mesh
@@ -158,11 +166,18 @@ pub fn cell_sizes(m: &FvMesh) -> CellSizes {
 }
 
 /// For every cell the wall face nearest to its centre (an index into `wall.faces`), or
-/// `usize::MAX` without walls. Grown outward from the wall cells through the face neighbours
-/// (Dijkstra's order, by the distance from each cell centre to the candidate face centre), so
-/// it is exact wherever the nearest face of a cell is also the nearest of the neighbour it was
-/// reached from, which holds away from concave corners.
+/// `usize::MAX` without walls; see [`nearest_faces`].
 pub fn nearest_wall_faces(m: &FvMesh, wall: &WallState) -> Vec<usize> {
+    nearest_faces(&m.mesh, &wall.faces.iter().map(|w| w.face).collect::<Vec<_>>()).0
+}
+
+/// For every cell the one of the boundary faces `faces` nearest to its centre (its place in the
+/// list) and how far off that face's centre is, or `usize::MAX` and infinity without faces. Grown
+/// outward from the cells of the faces through the face neighbours (Dijkstra's order, by the
+/// distance from each cell centre to the candidate face centre), so it is exact wherever the
+/// nearest face of a cell is also the nearest of the neighbour it was reached from, which holds
+/// away from concave corners.
+pub fn nearest_faces(mesh: &PolyMesh, faces: &[usize]) -> (Vec<usize>, Vec<f64>) {
     use std::cmp::Ordering;
     use std::collections::BinaryHeap;
     #[derive(PartialEq)]
@@ -179,27 +194,28 @@ pub fn nearest_wall_faces(m: &FvMesh, wall: &WallState) -> Vec<usize> {
             o.0.total_cmp(&self.0)
         }
     }
-    let n = m.n_cells();
+    let n = mesh.n_cells();
     let mut best = vec![usize::MAX; n];
     let mut dist = vec![f64::INFINITY; n];
-    let (cc, fc) = (m.mesh.cell_centres(), m.mesh.face_centres());
-    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    let ni = m.n_internal();
+    let (cc, fc) = (mesh.cell_centres(), mesh.face_centres());
+    let (own, nb) = (mesh.owner(), mesh.neighbour());
+    let ni = mesh.n_internal_faces();
     let mut heap = BinaryHeap::new();
-    for (i, w) in wall.faces.iter().enumerate() {
-        let d = norm(sub(cc[w.cell], fc[w.face]));
-        if d < dist[w.cell] {
-            dist[w.cell] = d;
-            best[w.cell] = i;
-            heap.push(Item(d, w.cell, i));
+    for (i, &f) in faces.iter().enumerate() {
+        let c = own[f];
+        let d = norm(sub(cc[c], fc[f]));
+        if d < dist[c] {
+            dist[c] = d;
+            best[c] = i;
+            heap.push(Item(d, c, i));
         }
     }
     while let Some(Item(d, c, i)) = heap.pop() {
         if d > dist[c] || best[c] != i {
             continue;
         }
-        let x = fc[wall.faces[i].face];
-        for &f in m.mesh.cell_faces(c) {
+        let x = fc[faces[i]];
+        for &f in mesh.cell_faces(c) {
             if f >= ni {
                 continue;
             }
@@ -212,7 +228,7 @@ pub fn nearest_wall_faces(m: &FvMesh, wall: &WallState) -> Vec<usize> {
             }
         }
     }
-    best
+    (best, dist)
 }
 
 /// The velocity gradient of one cell, g[i][j] = ∂u_i/∂x_j.

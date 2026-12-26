@@ -1485,7 +1485,8 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
                     .fix("Set the density constant", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
             );
         }
-        if !c.density.is_constant() {
+        // (gases, reactions and fires bring a density model with them, and are said themselves)
+        if !c.density.is_constant() && c.species.is_none() && c.fires.is_empty() {
             v.push(Issue::error(node.clone(), "each phase of the Eulerian model has a constant density: the density model must be constant").rule("eulerian.density_model").fix(
                 "Use constant density",
                 "density.set",
@@ -1572,14 +1573,31 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
                 json!({"physics": c.name, "particles": null}),
             ));
         }
-        if !c.fires.is_empty() || c.film.is_some() || c.solar.is_some() || c.cavitation.is_some() || c.multiphase.is_some() || !c.scalars.is_empty() {
+        let null = |field: &str| {
+            let mut p = json!({"physics": c.name});
+            p[field] = serde_json::Value::Null;
+            p
+        };
+        let named = |name: &str| json!({"physics": c.name, "name": name});
+        let mut unsupported: Vec<(String, String, &str, serde_json::Value)> = vec![];
+        unsupported.extend(c.fires.iter().map(|f| (format!("fire \"{}\"", f.name), format!("Remove {}", f.name), "fire.remove", named(&f.name))));
+        unsupported.extend(c.scalars.iter().map(|s| (format!("scalar \"{}\"", s.name), format!("Remove {}", s.name), "scalar.remove", named(&s.name))));
+        for (on, what, command, field) in [
+            (c.film.is_some(), "a liquid film", "film.set", "film"),
+            (c.solar.is_some(), "a solar load", "solar.set", "solar"),
+            (c.cavitation.is_some(), "cavitation", "cavitation.set", "cavitation"),
+            (c.multiphase.is_some(), "more free-surface fluids", "multiphase.set", "multiphase"),
+        ] {
+            if on {
+                unsupported.push((what.into(), format!("Take {what} away"), command, null(field)));
+            }
+        }
+        for (what, label, command, params) in unsupported {
             v.push(
-                Issue::error(
-                    node.clone(),
-                    "fires, liquid films, solar loads, cavitation, more free-surface fluids and passive scalars are not available with the Eulerian model yet",
-                )
-                .rule("eulerian.unsupported")
-                .fix("Switch the Eulerian model off", "eulerian.set", off.clone()),
+                Issue::error(node.clone(), format!("{what} does not run with the Eulerian model yet"))
+                    .rule("eulerian.unsupported")
+                    .fix(label, command, params)
+                    .hint("Or switch the Eulerian model off (eulerian.set with eulerian null)."),
             );
         }
         if !turbulence_supported(c.turbulence) {

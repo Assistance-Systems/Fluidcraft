@@ -57,6 +57,18 @@ pub(crate) fn entry(b: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry { binding: b, resource: buf.as_entire_binding() }
 }
 
+/// The cells that go through a step in one submission, over all its steps. A step reads and writes some 150 bytes of a
+/// cell (19 numbers of four bytes, each way), so a card that moves 500 GB a second is done in about 15 ms, and one built
+/// into the processor, at 50 GB a second, in about 150 ms. The desktop and the other programs on the machine get to the
+/// device between two submissions, and Windows starts a device anew that has been at one of them for two seconds.
+const CELLS_AT_A_TIME: usize = 50_000_000;
+
+/// The steps that go to the device in one submission, when each takes `cells` cells through a step: a
+/// submission costs the host some 50 microseconds, and 200 steps are enough for that not to be seen.
+pub(crate) fn steps_at_a_time(cells: usize) -> usize {
+    (CELLS_AT_A_TIME / cells.max(1)).clamp(1, 200)
+}
+
 /// How many chunks of steps may be queued on the GPU before the oldest one is read back.
 pub(crate) const RING: usize = 3;
 
@@ -649,8 +661,8 @@ impl GpuSolver {
         let ramps = self.ramps(k);
         let mut left = k;
         while left > 0 {
-            // one command buffer per 200 steps keeps each submission short
-            let batch = left.min(200);
+            // short submissions, so that others get to the device in between
+            let batch = left.min(steps_at_a_time(self.n));
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("steps") });
             self.encode_steps(&mut encoder, batch);
             left -= batch;
@@ -1022,6 +1034,14 @@ mod tests {
         assert!(module.entry_points.iter().any(|e| e.name == entry), "{what} has no {entry}");
         if let Err(e) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
             panic!("{what}: {e:?}");
+        }
+    }
+
+    /// A small grid goes to the device 200 steps at a time, a large one step by step.
+    #[test]
+    fn a_submission_is_as_short_as_the_grid_is_large() {
+        for (cells, steps) in [(0, 200), (10_000, 200), (250_000, 200), (1_000_000, 50), (20_000_000, 2), (50_000_000, 1), (400_000_000, 1)] {
+            assert_eq!(steps_at_a_time(cells), steps, "{cells} cells");
         }
     }
 

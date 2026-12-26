@@ -12,16 +12,23 @@
 //! ```text
 //! ∂r/∂t + ∇·Φ = S_m                                   continuity, r = ρ_m/ρ_c, Φ = r u_m·S
 //! ∂(r u_m)/∂t + ∇·(Φ u_m) = −∇p + ∇·(μ_eff/ρ_c ∇u_m) + (r − 1) g − ∇·D/ρ_c
-//! ∂α/∂t + ∇·(α u_m) + ∇·(α u_Md) = ∇·(ν_t/Sc_t ∇α) + S_α  the dispersed volume fraction
+//! ∂α/∂t + ∇·(α j) + ∇·(α (1 − α) u_dc) = ∇·(ν_t/Sc_t ∇α) + S_α  the dispersed volume fraction
 //! ```
 //!
-//! with the mixture density ρ_m = α ρ_d + (1 − α) ρ_c, the mass-averaged velocity u_m, the
-//! drift velocity of the dispersed phase u_Md = u_d − u_m = (1 − α) (ρ_c/ρ_m) u_dc and the drift
-//! stress D = α (1 − α) (ρ_d ρ_c/ρ_m) u_dc u_dc (Manninen et al. 1996, for two phases). The
-//! continuity equation and momentum run on the variable-density SIMPLEC of
-//! [`crate::density`], with the density law [`crate::density::Law::Mixture`] and the mixture
-//! viscosity ([`crate::density::ViscosityLaw::Mixture`]); buoyancy is balanced with the
-//! pressure on the faces there, so a settled bed under clear water stays at rest.
+//! with the mixture density ρ_m = α ρ_d + (1 − α) ρ_c, the mass-averaged velocity u_m, the slip
+//! u_dc = u_d − u_c between the two, the flow of the mixture's volume j = α u_d + (1 − α) u_c =
+//! u_m − α (1 − α) ((ρ_d − ρ_c)/ρ_m) u_dc and the drift stress D = α (1 − α) (ρ_d ρ_c/ρ_m) u_dc u_dc
+//! (Manninen et al. 1996, for two phases). The continuity equation and momentum run on the
+//! variable-density SIMPLEC of [`crate::density`], with the density law
+//! [`crate::density::Law::Mixture`] and the mixture viscosity
+//! ([`crate::density::ViscosityLaw::Mixture`]); buoyancy is balanced with the pressure on the
+//! faces there, so a settled bed under clear water stays at rest.
+//!
+//! **Both fluids keep their volume**, so the flow is solved for the volume that passes the faces,
+//! ∇·j = S, and the mass follows from the fractions ([`crate::density::VolumeBalance`]). The
+//! velocity stays that of the centre of mass, which goes ahead of the volume where one fluid
+//! drifts through the other. Solved for the mass, the speed was off by some per cent where a
+//! cloud of sand in water begins and by a factor of ten where a thousandth of dust in air does.
 //!
 //! **The slip** u_dc = u_d − u_c follows from the local equilibrium of drag, buoyancy and the
 //! mixture's acceleration (Manninen et al. 1996, the algebraic slip): one particle or bubble
@@ -31,12 +38,13 @@
 //! 1954): in a closed vessel, where the volume flux of the mixture is zero, the dispersed phase
 //! then settles at u_t (1 − α)^n, Richardson & Zaki's correlation, and its flux is the batch
 //! flux of Kynch's (1952) theory of sedimentation, α (1 − α)^n u_t. The slip is zero at the
-//! packing limit: a packed bed takes no more particles.
+//! packing limit: a packed bed takes no more particles. With the mixture's acceleration a
+//! particle takes its relaxation time to get there ([`DriftFlux::update_slip`]).
 //!
 //! **The volume fraction** is advanced explicitly and conservatively, face flux by face flux,
 //! so that what leaves one cell enters its neighbour and the dispersed phase is conserved to
-//! round-off: the mixture's volume flux carries the upwind fraction, and the drift flux
-//! f(α) (u_t·S), f(α) = α (1 − α) (ρ_c/ρ_m) (1 − α)^(n−1), is Godunov's flux of that
+//! round-off: the flow of the mixture's volume carries the upwind fraction, and the drift flux
+//! f(α) (u_t·S), f(α) = α (1 − α) (1 − α)^(n−1) (Kynch's batch flux), is Godunov's flux of that
 //! non-convex scalar flux function: its least value between the two cells' fractions when the
 //! fraction rises in the direction of the slip, its largest when it falls (Osher 1984, *Riemann
 //! solvers, the entropy condition, and difference approximations*, SIAM J. Numer. Anal. 21,
@@ -46,22 +54,24 @@
 //! of a cell, times the sub-step, below half its volume): the fraction stays at or above zero,
 //! and a sub-step can push a cell over the packing limit only by the tiny flux that still
 //! reaches it just below. A transient step recomputes the fraction at the new time from the
-//! old one in every outer iteration, with the latest fluxes, and the continuity equation takes
-//! ∂r/∂t by Euler's formula as well ([`crate::density::VariableDensity::euler`]), so the mass
-//! the dispersed phase moves is the mass the density gains. A steady run advances the fraction
-//! in pseudo-time, a few sweeps of local steps per outer iteration.
+//! old one in every outer iteration, with the latest fluxes, and the mass that goes with it is
+//! what the density gains by Euler's formula ([`crate::density::VariableDensity::euler`]). A
+//! steady run advances the fraction in pseudo-time, a few sweeps of local steps per outer
+//! iteration.
 //!
 //! **Boundaries**: an inlet brings its fraction; an outlet lets the cell's fraction out and its
 //! backflow fraction in; walls and symmetry planes let none through; a degassing boundary (a
 //! slip wall: the liquid's free surface) lets the dispersed phase out with its own velocity,
-//! α (1 − α)^(n−1) u_t·n, while the liquid does not cross it, and the mass that leaves is taken
-//! from the cell next to it. Injections (aerators, spargers, feeds) put their volume flow into
-//! their cells, as a source of the fraction and of mass.
+//! α (1 − α)^(n−1) u_t·n, and the mixture under it flows in where it was. Injections (aerators,
+//! spargers, feeds) put their volume flow into their cells, as a source of the fraction, of
+//! volume and of mass. In a tank without an opening as much of the continuous fluid gives way as
+//! comes in, at the degassing surface where there is one (the water's level rises there).
 //!
 //! Written from the papers and books cited, not from any CFD code.
 
 pub mod case;
 
+use crate::density::VolumeBalance;
 use crate::field::Bc;
 use crate::ops;
 use crate::scalar::Transported;
@@ -69,7 +79,7 @@ use crate::simple::Simple;
 use crate::{FvMesh, V3};
 use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::field::FieldInfo;
-use fluidcraft_case::mixture::{Injection, Slip};
+use fluidcraft_case::mixture::{Injection, Slip, ADDED_MASS};
 use fluidcraft_mesh::geom::{dot, norm};
 
 /// Name of the dispersed volume fraction among the flow's scalars and fields.
@@ -202,6 +212,35 @@ impl Terminal {
     }
 }
 
+/// What crosses every face of the mesh.
+#[derive(Clone, Debug, Default)]
+struct Crossing {
+    /// The dispersed fraction that the flow of the mixture's volume brings along.
+    carried: Vec<f64>,
+    /// The dispersed volume that crosses the face besides, by its slip and by turbulence, m³/s out of the owner. As
+    /// much of the continuous fluid goes the other way.
+    drift: Vec<f64>,
+    /// How far that puts the flow of the mixture's centre of mass ahead of the flow of its volume, m³/s:
+    /// (ρ_d − ρ_c)/ρ_m of the drift, with the density ρ_m of the side the drift comes from. The centre of mass is
+    /// never ahead by more than the slip then: with the density of the other side sand that fell out of a cloud
+    /// into clear air crossed the face at 12 m/s, though it settles with 0.6 m/s.
+    ahead: Vec<f64>,
+}
+
+impl Crossing {
+    fn new(faces: usize) -> Crossing {
+        Crossing { carried: vec![0.0; faces], drift: vec![0.0; faces], ahead: vec![0.0; faces] }
+    }
+
+    /// Add `share` of `other`.
+    fn add(&mut self, other: &Crossing, share: f64) {
+        let add = |to: &mut [f64], from: &[f64]| to.iter_mut().zip(from).for_each(|(t, x)| *t += share * x);
+        add(&mut self.carried, &other.carried);
+        add(&mut self.drift, &other.drift);
+        add(&mut self.ahead, &other.ahead);
+    }
+}
+
 /// The dispersed phase of a run: the slip law, the fraction's scalar, its boundaries and
 /// injections, and the book-keeping of what comes in and goes out.
 #[derive(Clone, Debug)]
@@ -230,6 +269,13 @@ pub struct DriftFlux {
     slope: f64,
     /// The single particle's slip in every cell (not hindered), m/s.
     pub slip_cells: Vec<V3>,
+    /// The slip at the start of the time step under way, and when that step began.
+    slip_old: Option<(f64, Vec<V3>)>,
+    /// The largest share of a change of the slip that the mixture's velocity answers with ([`DriftFlux::ahead`] per
+    /// unit slip).
+    answer: f64,
+    /// [`Crossing::ahead`] in the balance that the flow was last given: its flux less this is the volume's.
+    ahead: Vec<f64>,
     /// Sub-steps of the last update.
     pub substeps: usize,
     /// Whether an update needed more than [`MAX_SUBSTEPS`] sub-steps.
@@ -253,11 +299,12 @@ impl DriftFlux {
         let k = 4000;
         let mut slope: f64 = 1.0;
         let top = slip.packing.min(1.0);
-        let mut last = 0.0;
+        let (mut last, mut answer) = (0.0, 0.0f64);
         for i in 1..k {
             let a = top * i as f64 / k as f64;
             let f = slip.flux_shape(a);
             slope = slope.max(((f - last) * k as f64 / top).abs());
+            answer = answer.max(f * (slip.rho_d - slip.rho_c).abs() / slip.mixture_density(a));
             last = f;
         }
         DriftFlux {
@@ -274,6 +321,9 @@ impl DriftFlux {
             peak: slip.flux_peak(),
             slope,
             slip_cells: vec![[0.0; 3]; m.n_cells()],
+            slip_old: None,
+            answer,
+            ahead: vec![0.0; m.mesh.n_faces()],
             substeps: 0,
             cut: false,
             rates: Budget::default(),
@@ -306,22 +356,29 @@ impl DriftFlux {
         }
     }
 
-    /// The slip of one particle in every cell from the latest flow: its terminal velocity
-    /// under g − Du_m/Dt (or g alone), towards that acceleration for heavy particles and against
+    /// The slip of one particle in every cell from the latest flow: towards its terminal velocity
+    /// under g − Du_m/Dt (or g alone), in the direction of that acceleration for heavy particles and against
     /// it for light ones.
+    ///
+    /// With the mixture's acceleration a particle takes its relaxation time τ to get there (0.08 s for 0.1 mm sand in
+    /// air, 0.01 s for bubbles in water): over a time step the slip goes the way (τ u_old + Δt u_t)/(τ + Δt). It goes
+    /// there by parts, one for every outer iteration, since the flow answers it. A slip that changes by δu moves the
+    /// mixture's centre of mass by up to `answer` of δu, which is an acceleration again: with the whole slip at once a
+    /// change of the speed came back larger, τ/Δt times in a cloud of sand in air, and the run was lost. The steps
+    /// are 1/(1 + G) with G that gain, over a time step and over the time the flow takes through the cell.
     pub fn update_slip(&mut self, flow: &Simple) {
         let m = &flow.m;
         let n = m.n_cells();
+        let step = flow.transient.as_ref().map(|t| (t.time, t.dt));
         let acc: Option<Vec<V3>> = self.acceleration.then(|| {
             let grads: Vec<Vec<V3>> = (0..3).map(|i| crate::grad::least_squares(m, &flow.u[i])).collect();
-            let dt = flow.transient.as_ref().map(|t| t.dt);
             (0..n)
                 .map(|c| {
                     let u = [flow.u[0].cells[c], flow.u[1].cells[c], flow.u[2].cells[c]];
                     [0, 1, 2].map(|i| {
                         let conv = dot(u, grads[i][c]);
-                        let ddt = match (dt, flow.u[i].old.as_ref()) {
-                            (Some(dt), Some(old)) => (u[i] - old[c]) / dt,
+                        let ddt = match (step, flow.u[i].old.as_ref()) {
+                            (Some((_, dt)), Some(old)) => (u[i] - old[c]) / dt,
                             _ => 0.0,
                         };
                         conv + ddt
@@ -329,22 +386,61 @@ impl DriftFlux {
                 })
                 .collect()
         });
+        // the slip the step began with
+        if let Some((t0, _)) = step {
+            if self.slip_old.as_ref().is_none_or(|(t, _)| *t != t0) {
+                self.slip_old = Some((t0, self.slip_cells.clone()));
+            }
+        }
+        // how often the flow passes through each cell, 1/s
+        let passing = acc.as_ref().map(|_| {
+            let (own, nb, vol) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.cell_volumes());
+            let mut q = vec![0.0; n];
+            for (f, phi) in flow.flux.iter().enumerate() {
+                q[own[f]] += 0.5 * phi.abs() / vol[own[f]];
+                if f < m.n_internal() {
+                    q[nb[f]] += 0.5 * phi.abs() / vol[nb[f]];
+                }
+            }
+            q
+        });
         let g_ref = if norm(self.gravity) > 0.0 { norm(self.gravity) } else { G0 };
         let cap = MAX_ACCELERATION * g_ref;
-        let sign = if self.slip.rho_d >= self.slip.rho_c { 1.0 } else { -1.0 };
-        for c in 0..n {
+        let s = &self.slip;
+        let sign = if s.rho_d >= s.rho_c { 1.0 } else { -1.0 };
+        let mut slip = std::mem::take(&mut self.slip_cells);
+        for (c, now) in slip.iter_mut().enumerate() {
             let a = match &acc {
                 Some(acc) => [0, 1, 2].map(|i| self.gravity[i] - acc[c][i]),
                 None => self.gravity,
             };
-            let mag = norm(a);
-            self.slip_cells[c] = if mag > 1e-12 && self.slip.rho_d != self.slip.rho_c {
-                let u = self.terminal(mag.min(cap));
-                a.map(|x| sign * u * x / mag)
+            let mag = norm(a).min(cap);
+            let settled = if mag > 1e-12 && s.rho_d != s.rho_c {
+                let u = self.terminal(mag);
+                a.map(|x| sign * u * x / norm(a))
             } else {
                 [0.0; 3]
             };
+            let Some(q) = passing.as_ref().map(|q| q[c]) else {
+                *now = settled;
+                continue;
+            };
+            // the relaxation time under this acceleration ([`Slip::relaxation_time`])
+            let push = mag.max(1e-4 * g_ref);
+            let tau = (s.rho_d + ADDED_MASS * s.rho_c) * self.terminal(push) / ((s.rho_d - s.rho_c).abs().max(1e-300) * push);
+            let (goal, gain) = match (step, &self.slip_old) {
+                (Some((_, dt)), Some((_, old))) => {
+                    let new = dt / (tau + dt);
+                    ([0, 1, 2].map(|i| old[c][i] + new * (settled[i] - old[c][i])), (1.0 - new) * (1.0 + dt * q))
+                }
+                _ => (settled, tau * q),
+            };
+            let part = 1.0 / (1.0 + self.answer * gain);
+            for i in 0..3 {
+                now[i] += part * (goal[i] - now[i]);
+            }
         }
+        self.slip_cells = slip;
     }
 
     /// The drift stress's force on every cell over ρ_ref (m⁴/s², per cell): −Σ_f D_f·S_f / ρ_c
@@ -389,32 +485,29 @@ impl DriftFlux {
         out
     }
 
-    /// The face fluxes of the dispersed volume (m³/s, out of the owner) for fractions `a`:
-    /// convection with the mixture's volume flux `phi`, the drift through the slips `s`, and the
-    /// turbulent diffusion with face coefficients `k` (Γ |S|/d_n).
+    /// What crosses the faces at the fractions `a` with the flow of the mixture's volume `phi`, the slips `s` and the
+    /// turbulence's spreading, by the face coefficients `k` (Γ |S|/d_n).
     #[allow(clippy::too_many_arguments)]
-    fn face_fluxes(&self, m: &FvMesh, field: &Transported, a: &[f64], phi: &[f64], s: &[f64], k: &[f64], out: &mut [f64]) {
+    fn face_fluxes(&self, m: &FvMesh, field: &Transported, a: &[f64], phi: &[f64], s: &[f64], k: &[f64], out: &mut Crossing) {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let ni = m.n_internal();
+        // how far the centre of mass is ahead of the volume where `drift` comes from the fraction `from`
+        let ahead = |drift: f64, from: f64| (self.slip.rho_d - self.slip.rho_c) * drift / self.slip.mixture_density(from);
         for f in 0..ni {
             let (p, q) = (own[f], nb[f]);
-            let up = if phi[f] >= 0.0 { a[p] } else { a[q] };
-            out[f] = up * phi[f] + self.godunov(s[f], a[p], a[q]) + k[f] * (a[p] - a[q]);
+            let drift = self.godunov(s[f], a[p], a[q]) + k[f] * (a[p] - a[q]);
+            out.carried[f] = if phi[f] >= 0.0 { a[p] } else { a[q] };
+            out.drift[f] = drift;
+            out.ahead[f] = ahead(drift, if drift >= 0.0 { a[p] } else { a[q] });
         }
         for f in ni..m.mesh.n_faces() {
             let b = f - ni;
             let patch = m.face_patch[b];
             let p = own[f];
-            out[f] = match self.roles[patch] {
-                PatchRole::Closed | PatchRole::Empty => 0.0,
+            (out.carried[f], out.drift[f], out.ahead[f]) = match self.roles[patch] {
+                PatchRole::Closed | PatchRole::Empty => (a[p], 0.0, 0.0),
                 // out with the dispersed phase's own velocity, α (1 − α)^(n−1) u_t·n
-                PatchRole::Degassing => {
-                    if s[f] > 0.0 {
-                        a[p] * self.slip.hindrance(a[p]) * s[f]
-                    } else {
-                        0.0
-                    }
-                }
+                PatchRole::Degassing => (a[p], a[p] * self.slip.hindrance(a[p]) * s[f].max(0.0), 0.0),
                 PatchRole::Open => {
                     let ghost = if field.field.bcs[patch] == Bc::Fixed {
                         field.field.boundary[b]
@@ -423,27 +516,19 @@ impl DriftFlux {
                     } else {
                         a[p]
                     };
-                    let conv = if phi[f] >= 0.0 { a[p] * phi[f] } else { ghost * phi[f] };
-                    conv + self.godunov(s[f], a[p], ghost)
+                    let drift = self.godunov(s[f], a[p], ghost);
+                    (if phi[f] >= 0.0 { a[p] } else { ghost }, drift, ahead(drift, if drift >= 0.0 { a[p] } else { ghost }))
                 }
             };
         }
     }
 
-    /// Advance the volume fraction with the flow's latest fluxes (`conv`: the mixture's volume
-    /// flux relative to a rotating frame, as momentum is carried), set the mass the injections
-    /// and the degassing boundaries add and take, and return the residual: the change of the
-    /// fraction since the last outer iteration, relative to the dispersed volume.
-    pub fn advance(&mut self, flow: &mut Simple, conv: &[f64]) -> f64 {
-        self.update_slip(flow);
-        let m = &flow.m;
-        let (n, ni, nf) = (m.n_cells(), m.n_internal(), m.mesh.n_faces());
-        let vol = m.mesh.cell_volumes();
+    /// The single particle's slip through every face, u_t·S.
+    fn slip_flux(&self, m: &FvMesh) -> Vec<f64> {
         let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
-        // the single particle's slip through every face
-        let s: Vec<f64> = (0..nf)
+        (0..m.mesh.n_faces())
             .map(|f| {
-                let u = if f < ni {
+                let u = if f < m.n_internal() {
                     let w = m.weight[f];
                     let (p, q) = (self.slip_cells[own[f]], self.slip_cells[nb[f]]);
                     [0, 1, 2].map(|i| w * p[i] + (1.0 - w) * q[i])
@@ -452,24 +537,158 @@ impl DriftFlux {
                 };
                 dot(u, sf[f])
             })
-            .collect();
-        // turbulent diffusion between the cells, Γ |S| / d_n
-        let k: Vec<f64> = match &flow.turbulence {
-            Some(t) => {
-                let gamma = ops::interpolate(m, &t.nut().iter().map(|v| v / self.schmidt).collect::<Vec<f64>>());
-                (0..nf)
-                    .map(|f| {
-                        if f >= ni {
-                            return 0.0;
-                        }
-                        let a = norm(sf[f]);
-                        let dn = (dot(m.delta[f], sf[f]) / a).abs().max(1e-300);
-                        gamma[f].max(0.0) * a / dn
-                    })
-                    .collect()
+            .collect()
+    }
+
+    /// The turbulent diffusion between the cells, Γ |S| / d_n on every face.
+    fn spreading(&self, flow: &Simple) -> Vec<f64> {
+        let m = &flow.m;
+        let (nf, ni, sf) = (m.mesh.n_faces(), m.n_internal(), m.mesh.face_areas());
+        let Some(t) = &flow.turbulence else { return vec![0.0; nf] };
+        let gamma = ops::interpolate(m, &t.nut().iter().map(|v| v / self.schmidt).collect::<Vec<f64>>());
+        (0..nf)
+            .map(|f| {
+                if f >= ni {
+                    return 0.0;
+                }
+                let a = norm(sf[f]);
+                let dn = (dot(m.delta[f], sf[f]) / a).abs().max(1e-300);
+                gamma[f].max(0.0) * a / dn
+            })
+            .collect()
+    }
+
+    /// The injections' volume per unit time in every cell over the step `dt` from `t0`, and in all, m³/s.
+    fn feed(&self, n: usize, t0: f64, dt: f64, steady: bool) -> (Vec<f64>, f64) {
+        let (mut feed, mut injected) = (vec![0.0; n], 0.0);
+        for fd in &self.feeds {
+            let q = fd.volume_flow * fd.injection.share(t0, t0 + dt, steady);
+            if q <= 0.0 {
+                continue;
             }
-            None => vec![0.0; nf],
-        };
+            injected += q;
+            for &(c, w) in &fd.cells {
+                feed[c] += q * w;
+            }
+        }
+        (feed, injected)
+    }
+
+    /// Tell the flow what volume and what mass the dispersed phase moves: what crosses the faces, `x`, and what is
+    /// injected in every cell, `feed` (m³/s).
+    ///
+    /// Both fluids keep their volume: ∇·j = S for the flow j of both together. The mass that crosses a face is
+    /// ρ_c (r j + (ρ_d/ρ_c − 1) drift), r = ρ/ρ_c of what j carries. The flow solver's velocity is that of the
+    /// mass, u_m: its flux is [`Crossing::ahead`] of j and has the divergence S + ∇·ahead. With the fraction's
+    /// equation this is the mass balance ∂r/∂t + ∇·(r u_m) = S_m, whatever the densities.
+    ///
+    /// In a tank without an opening the fluid gives way to what comes in ([`DriftFlux::give_way`]).
+    fn set_balance(&mut self, flow: &mut Simple, x: Crossing, feed: &[f64]) {
+        let m = &flow.m;
+        let (n, ni) = (m.n_cells(), m.n_internal());
+        let (own, nb, vol) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.cell_volumes());
+        let mut source = feed.to_vec();
+        let mut sink = vec![0.0; n];
+        for f in 0..m.mesh.n_faces() {
+            if f >= ni && self.roles[m.face_patch[f - ni]] == PatchRole::Degassing {
+                sink[own[f]] += x.drift[f];
+                source[own[f]] -= x.drift[f];
+                continue;
+            }
+            source[own[f]] += x.ahead[f];
+            if f < ni {
+                source[nb[f]] -= x.ahead[f];
+            }
+        }
+        let out = self.give_way(flow, &source);
+        for (s, o) in source.iter_mut().zip(&out) {
+            *s -= o;
+        }
+        let Some(d) = flow.density.as_mut() else { return };
+        let (r_c, r_d) = (self.slip.rho_c / d.rho_ref, self.slip.rho_d / d.rho_ref);
+        for c in 0..n {
+            d.mass_source[c] = (r_d * (feed[c] - sink[c]) - r_c * out.get(c).unwrap_or(&0.0)) / vol[c];
+        }
+        let carried: Vec<f64> = x.carried.iter().map(|a| self.slip.mixture_density(*a) / d.rho_ref).collect();
+        let degassing = |f: usize| f >= ni && self.roles[m.face_patch[f - ni]] == PatchRole::Degassing;
+        let besides = (0..carried.len()).map(|f| if degassing(f) { 0.0 } else { (r_d - r_c) * x.drift[f] - carried[f] * x.ahead[f] }).collect();
+        d.volume = Some(VolumeBalance { carried, besides, source });
+        d.reset_mass_flux(&flow.flux);
+        self.ahead = x.ahead;
+    }
+
+    /// The volume of the continuous fluid that leaves every cell of a tank without an opening, m³/s, so that as much
+    /// goes out as comes in (`source`, and the inlets): from the cells under the degassing surface, by its area, since
+    /// it is the water's surface that rises there; from all cells alike in a tank without such a surface. Empty where
+    /// an outlet lets it out.
+    ///
+    /// The pressure equation of such a tank has no solution otherwise. Its level is held in the first cell, and up to
+    /// 0.13.0 everything that was too much went out through that one, in a corner of the tank.
+    fn give_way(&self, flow: &Simple, source: &[f64]) -> Vec<f64> {
+        if flow.pressure_is_fixed() || !flow.outlets.outflows.is_empty() {
+            return Vec::new();
+        }
+        let m = &flow.m;
+        let (ni, own, sf) = (m.n_internal(), m.mesh.owner(), m.mesh.face_areas());
+        let surplus = source.iter().sum::<f64>() - flow.flux[ni..].iter().sum::<f64>();
+        let mut share = vec![0.0; source.len()];
+        for f in ni..m.mesh.n_faces() {
+            if self.roles[m.face_patch[f - ni]] == PatchRole::Degassing {
+                share[own[f]] += norm(sf[f]);
+            }
+        }
+        if share.iter().all(|s| *s == 0.0) {
+            share.copy_from_slice(m.mesh.cell_volumes());
+        }
+        let all: f64 = share.iter().sum();
+        share.iter_mut().for_each(|s| *s *= surplus / all);
+        share
+    }
+
+    /// Start with every particle settled under gravity.
+    pub fn settle(&mut self) {
+        let g = norm(self.gravity);
+        let u = if g > 0.0 && self.slip.rho_d != self.slip.rho_c { self.terminal(g) } else { 0.0 };
+        let sign = if self.slip.rho_d >= self.slip.rho_c { 1.0 } else { -1.0 };
+        self.slip_cells.fill(self.gravity.map(|x| sign * u * x / g.max(1e-300)));
+        self.slip_old = None;
+    }
+
+    /// The balance ([`DriftFlux::set_balance`]) at the flow's fractions, fluxes and slip as they are, before the first
+    /// [`DriftFlux::advance`].
+    pub fn start_balance(&mut self, flow: &mut Simple) {
+        let m = &flow.m;
+        let (n, nf) = (m.n_cells(), m.mesh.n_faces());
+        let (s, k) = (self.slip_flux(m), self.spreading(flow));
+        let mut x = Crossing::new(nf);
+        let field = &flow.scalars[self.scalar];
+        // (which way the volume goes is known once the drift is)
+        for _ in 0..2 {
+            let volume: Vec<f64> = flow.convective_flux().iter().zip(&x.ahead).map(|(f, a)| f - a).collect();
+            self.face_fluxes(m, field, &field.field.cells, &volume, &s, &k, &mut x);
+        }
+        let (t0, dt) = flow.transient.as_ref().map_or((0.0, 1.0), |t| (t.time, t.dt));
+        let (feed, _) = self.feed(n, t0, dt, flow.transient.is_none());
+        self.set_balance(flow, x, &feed);
+    }
+
+    /// Advance the volume fraction with the flow's latest fluxes (`conv`: that of its centre of
+    /// mass relative to a rotating frame, as momentum is carried), tell the flow the volume and
+    /// the mass that moves with it, and return the residual: the change of the
+    /// fraction since the last outer iteration, relative to the dispersed volume.
+    ///
+    /// The fraction goes with the flow of the mixture's *volume*, which stays as it is while the
+    /// drift changes within the step. Carried by the centre of mass it waited an iteration for
+    /// the flow to answer its own drift, and came back changed by (ρ_d/ρ_c − 1) α of it: dust of
+    /// a thousandth in air that turbulence held up was lost in steps of 2 s.
+    pub fn advance(&mut self, flow: &mut Simple, conv: &[f64]) -> f64 {
+        self.update_slip(flow);
+        let m = &flow.m;
+        let (n, ni, nf) = (m.n_cells(), m.n_internal(), m.mesh.n_faces());
+        let vol = m.mesh.cell_volumes();
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let (s, k) = (self.slip_flux(m), self.spreading(flow));
+        let conv: Vec<f64> = conv.iter().zip(&self.ahead).map(|(f, a)| f - a).collect();
         // how fast each cell's content can change: Σ (|φ| + slope |s| + k) over its faces
         let mut rate = vec![0.0; n];
         for f in 0..nf {
@@ -483,30 +702,16 @@ impl DriftFlux {
                 rate[nb[f]] += r;
             }
         }
-        // the injections' volume per unit time in every cell, m³/s
         let steady = flow.transient.is_none();
         let (t0, dt) = flow.transient.as_ref().map_or((0.0, 1.0), |t| (t.time, t.dt));
-        let mut feed = vec![0.0; n];
-        let mut injected = 0.0;
-        for fd in &self.feeds {
-            let q = fd.volume_flow * fd.injection.share(t0, t0 + dt, steady);
-            if q <= 0.0 {
-                continue;
-            }
-            injected += q;
-            for &(c, w) in &fd.cells {
-                feed[c] += q * w;
-            }
-        }
+        let (feed, injected) = self.feed(n, t0, dt, steady);
         let field = &flow.scalars[self.scalar];
         let before = field.field.cells.clone();
         let mut a = match (&flow.transient, &field.field.old) {
             (Some(_), Some(old)) => old.clone(),
             _ => before.clone(),
         };
-        let mut fx = vec![0.0; nf];
         let mut budget = Budget::default();
-        let mut sink = vec![0.0; n];
         let (steps, h): (usize, Vec<f64>) = if steady {
             // local pseudo-time steps
             (self.sweeps.max(1), (0..n).map(|c| if rate[c] > 0.0 { COURANT * vol[c] / rate[c] } else { 0.0 }).collect())
@@ -518,14 +723,18 @@ impl DriftFlux {
             (steps, vec![dt / steps as f64; n])
         };
         self.substeps = steps;
+        // what crosses the faces, now and as a mean over the time step
+        let (mut x, mut mean) = (Crossing::new(nf), Crossing::new(nf));
         for step in 0..steps {
-            self.face_fluxes(m, field, &a, conv, &s, &k, &mut fx);
+            self.face_fluxes(m, field, &a, &conv, &s, &k, &mut x);
+            mean.add(&x, 1.0 / steps as f64);
             let last = step + 1 == steps;
             let mut change = vec![0.0; n];
             for f in 0..nf {
-                change[own[f]] -= fx[f];
+                let fx = x.carried[f] * conv[f] + x.drift[f];
+                change[own[f]] -= fx;
                 if f < ni {
-                    change[nb[f]] += fx[f];
+                    change[nb[f]] += fx;
                     continue;
                 }
                 // what crosses the boundaries, as a volume over the step (transient) or the last
@@ -538,12 +747,9 @@ impl DriftFlux {
                 } else {
                     h[own[f]]
                 };
-                let v = fx[f] * w;
+                let v = fx * w;
                 match self.roles[m.face_patch[f - ni]] {
-                    PatchRole::Degassing => {
-                        budget.degassing += v;
-                        sink[own[f]] += v;
-                    }
+                    PatchRole::Degassing => budget.degassing += v,
                     PatchRole::Open if v >= 0.0 => budget.outlets += v,
                     PatchRole::Open => budget.inlets -= v,
                     _ => {}
@@ -553,11 +759,14 @@ impl DriftFlux {
                 a[c] += h[c] * (change[c] + feed[c]) / vol[c];
             }
         }
+        if steady {
+            // (the sweeps are no time that passes: the balance is that of the fractions they end with)
+            self.face_fluxes(m, field, &a, &conv, &s, &k, &mut mean);
+        }
         budget.injected = if steady { injected } else { injected * dt };
         // flows per unit time
         let per_time = if steady { 1.0 } else { 1.0 / dt };
         self.rates = budget.times(per_time);
-        let sink_rate: Vec<f64> = sink.iter().map(|v| v * per_time).collect();
         if !steady {
             match self.pending {
                 Some((t, done)) if t != t0 => self.totals = self.totals.plus(done),
@@ -571,27 +780,19 @@ impl DriftFlux {
         let moved: f64 = a.iter().zip(&before).zip(vol).map(|((x, y), v)| (x - y).abs() * v).sum();
         let residual = moved / (held + 1e-6 * total);
         // the new fraction and its boundary values (outlets: backflow where the flow turns in)
-        let flux = flow.flux.clone();
         let t = &mut flow.scalars[self.scalar];
         t.field.cells = a;
         t.field.update_boundary(&flow.m, None);
         for (k, patch) in flow.m.mesh.patches().iter().enumerate() {
             let Some(v) = t.backflow[k] else { continue };
             for f in patch.faces() {
-                if flux[f] < 0.0 {
+                if flow.flux[f] < 0.0 {
                     t.field.boundary[f - ni] = v;
                 }
             }
         }
         t.residual = residual;
-        // mass in by the injections and out through the degassing boundaries, over ρ_ref
-        if let Some(d) = flow.density.as_mut() {
-            let r_d = self.slip.rho_d / d.rho_ref;
-            let vol = flow.m.mesh.cell_volumes();
-            for c in 0..n {
-                d.mass_source[c] = r_d * (feed[c] - sink_rate[c]) / vol[c];
-            }
-        }
+        self.set_balance(flow, mean, &feed);
         residual
     }
 
@@ -643,6 +844,12 @@ impl DriftFlux {
         if let Some(d) = &flow.density {
             d.save(w, "mixture.density");
             w.f64s("mixture.density.mass_source", &d.mass_source);
+            if let Some(v) = &d.volume {
+                w.f64s("mixture.volume.carried", &v.carried);
+                w.f64s("mixture.volume.besides", &v.besides);
+                w.f64s("mixture.volume.source", &v.source);
+                w.f64s("mixture.volume.ahead", &self.ahead);
+            }
         }
         w.f64s("mixture.slip", &self.slip_cells.iter().flatten().copied().collect::<Vec<f64>>());
         // the step under way is finished when a checkpoint is written
@@ -653,14 +860,10 @@ impl DriftFlux {
     /// Read what [`DriftFlux::save`] wrote, after the scalars and fluxes are back (a checkpoint
     /// without it starts the density from the fraction).
     pub fn load(&mut self, flow: &mut Simple, r: &mut Reader) -> Result<(), CheckpointError> {
-        let (m, scalars, flux) = (&flow.m, &flow.scalars, &flow.flux);
+        let (m, scalars) = (&flow.m, &flow.scalars);
         let Some(d) = flow.density.as_mut() else { return Ok(()) };
         d.update(m, scalars, 1.0);
-        if d.load(m, r, "mixture.density")? {
-            r.f64s_into("mixture.density.mass_source", &mut d.mass_source)?;
-        } else {
-            d.reset_mass_flux(flux);
-        }
+        d.load(m, r, "mixture.density")?;
         if r.has("mixture.slip") {
             let v = r.f64s("mixture.slip")?;
             if v.len() == 3 * self.slip_cells.len() {
@@ -668,6 +871,19 @@ impl DriftFlux {
                     *u = [v[3 * c], v[3 * c + 1], v[3 * c + 2]];
                 }
             }
+            self.slip_old = None;
+        }
+        // (a file of 0.13.0 or before has no volume balance: it is made from the state the file has)
+        self.start_balance(flow);
+        if r.has("mixture.volume.carried") {
+            let Some(d) = flow.density.as_mut() else { return Ok(()) };
+            let v = VolumeBalance { carried: r.f64s("mixture.volume.carried")?, besides: r.f64s("mixture.volume.besides")?, source: r.f64s("mixture.volume.source")? };
+            if [&v.carried, &v.besides].iter().all(|x| x.len() == d.mass_flux.len()) && v.source.len() == d.cells.len() {
+                d.volume = Some(v);
+                d.reset_mass_flux(&flow.flux);
+            }
+            r.f64s_into("mixture.density.mass_source", &mut d.mass_source)?;
+            r.f64s_into("mixture.volume.ahead", &mut self.ahead)?;
         }
         if r.has("mixture.totals") {
             self.totals = Budget::from_slice(&r.f64s("mixture.totals")?);

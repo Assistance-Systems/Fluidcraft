@@ -5,7 +5,7 @@
 //! ghost layer filled before each and the parent restricted after), so a chunk of coarse
 //! steps is one queue submission and the GPU never waits for the CPU.
 
-use crate::gpu::{coupling_source, entry, storage, GpuContext, GpuSolver, PendingPick, RING};
+use crate::gpu::{coupling_source, entry, steps_at_a_time, storage, GpuContext, GpuSolver, PendingPick, RING};
 use crate::refine::{shares, Refined};
 use crate::sim::RESIDUAL_EVERY;
 use crate::solver::{Face, Residuals, Solver, ZoneLoad};
@@ -297,8 +297,8 @@ impl GpuRefined {
         }
         let nl = self.levels.len();
         let ramps = self.levels[nl - 1].ramps(k << (nl - 1));
-        // about 200 finest steps per command buffer
-        let per = (200usize >> (nl - 1)).max(1);
+        // short submissions, so that others get to the device in between: 200 of the finest steps at the most
+        let per = steps_at_a_time(self.levels.iter().enumerate().map(|(l, g)| g.n << l).sum()).min(200 >> (nl - 1)).max(1);
         let device = self.levels[0].device.clone();
         let queue = self.levels[0].queue.clone();
         let mut left = k;

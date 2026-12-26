@@ -13,7 +13,7 @@ use super::run::{FreeSurfaceRun, TimeStepControl};
 use super::waves::{ForcingTarget, ForcingZone};
 use crate::turbulence::Inflow;
 use crate::{FvMesh, V3};
-use fluidcraft_case::motion::RigidBodyState;
+use fluidcraft_case::motion::{RigidBodyState, Transform};
 use fluidcraft_case::setup::WaveStart;
 use fluidcraft_case::setup::{
     BodyMotion, Boundary, BoundaryKind, InletTurbulence, Initial, Phases as CasePhases, Setup,
@@ -22,7 +22,7 @@ use fluidcraft_case::setup::{Continuum, Multiphase as CaseMultiphase, StartRegio
 use fluidcraft_case::solver::SolverError;
 use fluidcraft_case::turbulence_options::free_surface_turbulence_supported;
 use fluidcraft_case::{Issue, NodePath};
-use fluidcraft_mesh::geom::{add, norm, scale};
+use fluidcraft_mesh::geom::{add, cross, dot, norm, scale};
 use fluidcraft_mesh::{PatchKind, PolyMesh};
 use fluidcraft_waves::{Ramp, WaveField};
 use serde_json::json;
@@ -101,7 +101,19 @@ pub fn free_surface_run(
     region: &str,
     mesh: PolyMesh,
 ) -> Result<(FreeSurfaceRun, CaseNames), SolverError> {
-    build(setup, region, mesh, None)
+    build(setup, region, mesh, None, None)
+}
+
+/// As [`free_surface_run`], on a mesh made with the first body in pose `drawn`, for a run that starts with
+/// the body, and the mesh round it, in pose `start` ([`TwoPhase::place`]). A launch leaves a boat in the air
+/// with its bow down; left where it was drawn, the whole mesh would go there within the first time step,
+/// through water that stands still. The boundaries are set on the mesh as drawn (a slip wall has to be normal
+/// to x, y or z), the start values, the damping zones and the waves where the mesh starts.
+pub fn free_surface_run_started(setup: &Setup, region: &str, mesh: PolyMesh, drawn: &RigidBodyState, start: &RigidBodyState) -> Result<(FreeSurfaceRun, CaseNames), SolverError> {
+    let place = ((drawn.pos, drawn.quat) != (start.pos, start.quat)).then(|| Transform::between(drawn, start));
+    let (mut run, names) = build(setup, region, mesh, None, place)?;
+    run.set_motion_reference(*start);
+    Ok((run, names))
 }
 
 /// As [`free_surface_run`], on an overset composite mesh whose body mesh follows the first body
@@ -113,15 +125,10 @@ pub fn free_surface_run_overset(
     mesh: PolyMesh,
     overset: OversetParts,
 ) -> Result<(FreeSurfaceRun, CaseNames), SolverError> {
-    build(setup, region, mesh, Some(overset))
+    build(setup, region, mesh, Some(overset), None)
 }
 
-fn build(
-    setup: &Setup,
-    region: &str,
-    mesh: PolyMesh,
-    overset: Option<OversetParts>,
-) -> Result<(FreeSurfaceRun, CaseNames), SolverError> {
+fn build(setup: &Setup, region: &str, mesh: PolyMesh, overset: Option<OversetParts>, place: Option<Transform>) -> Result<(FreeSurfaceRun, CaseNames), SolverError> {
     let reg = setup
         .regions
         .by_name(region)
@@ -234,6 +241,9 @@ fn build(
     // each velocity inlet's turbulence (k-ω SST) and the fastest inlet's speed, for the model
     let mut inlet_turbulence: Vec<(String, Inflow)> = Vec::new();
     let mut inlet_speed: f64 = 0.0;
+    // each velocity inlet with its velocity, and the first of them that lets the liquid in up to a level
+    let mut inflows: Vec<(String, V3)> = Vec::new();
+    let mut levelled: Option<String> = None;
     // a part's surface or a side of the domain that no boundary takes is a no-slip wall, as the
     // case check says
     let part_surfaces: Vec<String> = setup.surfaces();
@@ -282,10 +292,16 @@ fn build(
                 let (k, omega) = t.k_omega(speed.abs().max(1e-6), nu);
                 inlet_turbulence.push((patch.name.clone(), Inflow { k, omega }));
                 inlet_speed = inlet_speed.max(speed.abs());
-                // Water flows in (the usual free-surface inlet: a current or a channel inflow).
-                FreeSurfaceBc::Inlet {
-                    velocity: e.map(|d| d * speed),
-                    alpha: 1.0,
+                let velocity = e.map(|d| d * speed);
+                inflows.push((patch.name.clone(), velocity));
+                match b.water_level.filter(|_| cavitation.is_none()) {
+                    // liquid up to the level and gas above: a stream of both, as in a towing tank
+                    Some(level) => {
+                        levelled = levelled.or_else(|| Some(patch.name.clone()));
+                        FreeSurfaceBc::InletLevel { velocity, level }
+                    }
+                    // Water flows in (the usual free-surface inlet: a pipe or a channel inflow).
+                    None => FreeSurfaceBc::Inlet { velocity, alpha: 1.0 },
                 }
             }
             // An open top that goes with a body: the air stands still in the room, not on the mesh (else it
@@ -371,6 +387,9 @@ fn build(
     let refs: Vec<(&str, FreeSurfaceBc)> = bcs.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
     let mut s =
         TwoPhase::new(FvMesh::new(mesh), &refs, settings).map_err(|e| err(e, &node, "check the mesh patches"))?;
+    if let Some(place) = &place {
+        s.place(place);
+    }
     for (patch, boundary, length, strength) in damped {
         let (c, n) = patch_plane(&s.m, &patch).ok_or_else(|| {
             err(
@@ -413,6 +432,16 @@ fn build(
                 names.damping_boundary.push(boundary);
             }
         }
+    }
+    // The stream the run is in passes the damping zones as it is: pulled to rest there, the water would pile up
+    // in front of them.
+    let still = match reg.initial.as_ref().unwrap_or(&phys.initial) {
+        Initial::CalmWater { level } => Some(*level),
+        _ => None,
+    };
+    let stream = stream(&s, &inflows, still);
+    if let Some((_, velocity)) = &stream {
+        s.set_damping_target(*velocity);
     }
     if let Some(o) = &overset {
         s.set_constraint(o.constraint.clone());
@@ -477,6 +506,11 @@ fn build(
                 // placed with the other fluids
                 _ if s.multiphase.is_some() => {}
                 _ => s.set_calm_water(*level),
+            }
+            // Water and air that come in at a level start as the stream they are part of. Started at rest, the
+            // inlet raises a long wave that runs to and fro through the region for minutes.
+            if let Some((_, velocity)) = stream.filter(|(inlet, _)| names.waves.is_none() && levelled.as_ref() == Some(inlet)) {
+                s.set_velocity(move |_| velocity);
             }
             names.calm_level = Some(*level);
         }
@@ -571,6 +605,91 @@ fn build(
         }
     }
     Ok((run, names))
+}
+
+/// Water that covers the whole mesh, and inlets and outlets that do not go with the water the run starts from, on the mesh as it is.
+/// The check before a run knows the sides of a box only (`boundary.inlet_water_everywhere` and `boundary.outlet_drains` there), not the surfaces of a mesh from a file.
+fn levels(s: &TwoPhase, names: &CaseNames) -> Vec<Issue> {
+    let patch = |k: usize| s.m.mesh.patches()[k].name.as_str();
+    let issue = |k: usize, rule: &str, text: String, hint: &str| {
+        let b = names.boundary(patch(k)).unwrap_or(patch(k));
+        Issue::warning(NodePath::new(&["regions", &names.region, b]), text).rule(rule).hint(hint)
+    };
+    let mut out = vec![];
+    for &(k, level) in s.inlet_levels() {
+        let (lo, hi) = help::heights(s, k);
+        if level <= lo || level >= hi {
+            let (side, what) = if level <= lo { ("below", "air") } else { ("above", "water") };
+            let text = format!("The water level at inlet '{}' ({level} m) is {side} the whole inlet ({lo:.3} to {hi:.3} m), so only {what} comes in.", patch(k));
+            out.push(issue(k, "vof.inlet.level_outside", text, "Give the height of the water surface where the stream comes in."));
+        }
+    }
+    let Some(level) = names.calm_level.filter(|_| names.waves.is_none()) else { return out };
+    // water up to the top of the mesh: a level of the wrong sign, or in the wrong place
+    let top = s.m.mesh.points().iter().map(|&x| s.height(x)).fold(f64::NEG_INFINITY, f64::max);
+    if level >= top && s.cavitation.is_none() && s.multiphase.is_none() {
+        let text = format!("The calm water at {level} m covers the whole mesh, whose top is at {top:.3} m: there is no air in it, and no free surface.");
+        out.push(Issue::warning(NodePath::new(&["regions", &names.region]), text).rule("vof.water.no_surface").hint("Give the level where the surface of the water is."));
+    }
+    // the surface crosses this side: 1 % of its height is under water, and 1 % is not
+    let crossed = |k: usize| {
+        let (lo, hi) = help::heights(s, k);
+        level > lo + 0.01 * (hi - lo) && level < hi - 0.01 * (hi - lo)
+    };
+    for k in s.whole_inlets().filter(|&k| crossed(k)) {
+        let text = format!("Water comes in over the whole height of inlet '{}', also above the calm water at {level} m, and fills the air there.", patch(k));
+        let hint = "Give the inlet a water level for a stream of water with air above it. Leave it if the water is meant to pour in.";
+        out.push(issue(k, "boundary.inlet_water_everywhere", text, hint).fix(
+            format!("Let water in up to {level} m and air above"),
+            "boundary.water_level",
+            json!({"region": names.region, "name": names.boundary(patch(k)).unwrap_or(patch(k)), "level": level}),
+        ));
+    }
+    for &(k, pressure, _) in s.atmosphere.iter().filter(|(k, _, sea)| sea.is_none() && crossed(*k)) {
+        let text = format!("The calm water at {level} m runs out through '{}': the pressure there is the same from top to bottom, so nothing holds the water back.", patch(k));
+        let hint = "Make it a calm sea, which has the pressure of still water outside; a stream passes through it. Leave it if the water is meant to run out.";
+        out.push(issue(k, "boundary.outlet_drains", text, hint).fix(
+            format!("Make it a calm sea at {level} m"),
+            "boundary.set",
+            json!({"region": names.region, "name": names.boundary(patch(k)).unwrap_or(patch(k)), "kind": {"type": "calm_sea", "level": level, "pressure": pressure}}),
+        ));
+    }
+    out
+}
+
+/// The stream that runs through the whole region: the first inlet of `inlets` (patch, velocity) that fills at
+/// least half of the cross-section it looks into, such as the inflow end of a towing tank. A nozzle in the wall
+/// of a basin is none, and neither is an inlet that pours down or wells up. The cross-section is that of the box
+/// round the mesh, from its bottom up to the water level `still` where the run starts from calm water.
+fn stream(s: &TwoPhase, inlets: &[(String, V3)], still: Option<f64>) -> Option<(String, V3)> {
+    let mesh = &s.m.mesh;
+    let g = norm(s.settings.gravity);
+    let up = if g > 0.0 { scale(s.settings.gravity, -1.0 / g) } else { [0.0, 0.0, 1.0] };
+    let extent = |d: V3| mesh.points().iter().map(|&x| dot(x, d)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    let (bottom, top) = extent(up);
+    let top = still.map_or(top, |level| level.min(top));
+    let covers = |(patch, velocity): &&(String, V3)| {
+        let speed = norm(*velocity);
+        let Some(p) = mesh.patches().iter().find(|p| p.name == *patch).filter(|_| speed > 0.0 && top > bottom) else { return false };
+        let e = scale(*velocity, 1.0 / speed);
+        if dot(e, up).abs() > 0.5 {
+            return false;
+        }
+        let across = cross(up, e);
+        let (left, right) = extent(scale(across, 1.0 / norm(across)));
+        // the inlet's area across the flow, as far as it lies below the water level
+        let below = |f: usize| {
+            let (lo, hi) = mesh.face(f).iter().map(|&i| dot(mesh.points()[i], up)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| (lo.min(h), hi.max(h)));
+            if hi - lo > 1e-12 {
+                ((top - lo) / (hi - lo)).clamp(0.0, 1.0)
+            } else {
+                f64::from(lo < top)
+            }
+        };
+        let area: f64 = p.faces().map(|f| (-dot(mesh.face_areas()[f], e)).max(0.0) * below(f)).sum();
+        area >= 0.5 * (right - left) * (top - bottom)
+    };
+    inlets.iter().find(covers).cloned()
 }
 
 /// The height of the lowest point of `patch`, against gravity.
@@ -909,7 +1028,7 @@ fn start_multiphase(
     for (patch, bc) in bcs {
         match bc {
             FreeSurfaceBc::Inlet { .. } => m.set_inflow(&s.m, patch, 0),
-            FreeSurfaceBc::HydrostaticOutlet { level, .. } => {
+            FreeSurfaceBc::HydrostaticOutlet { level, .. } | FreeSurfaceBc::InletLevel { level, .. } => {
                 m.set_inflow_below(&s.m, patch, 0, up, *level)
             }
             _ => {}
@@ -946,6 +1065,7 @@ pub fn check(run: &FreeSurfaceRun, names: &CaseNames) -> Vec<Issue> {
     let mut out = help::check(s, Some(run.dt.value), &names.physics);
     // An open top meets the water only where the mesh tilts: no wave comes or goes there, and its level is right.
     out.retain(|i| !i.node.0.strip_prefix("boundaries/").is_some_and(|p| names.carried_tops.iter().any(|t| t == p)));
+    out.extend(levels(s, names));
     let r = &names.region;
     for issue in out.iter_mut() {
         let patch = issue.node.0.strip_prefix("boundaries/").map(str::to_string);

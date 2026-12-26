@@ -129,7 +129,7 @@ impl Panel<'_> {
     /// Tick boxes for the surfaces of one side (`key`: "side_a" or "side_b"), as for a
     /// boundary's surfaces; `taken` names what else has a surface.
     fn side(&mut self, ui: &mut egui::Ui, key: &str, title: &str, chosen: &[String], taken: &[(String, String)]) {
-        let known = self.s.surfaces();
+        let known = self.s.named_surfaces();
         let mut all = known.clone();
         all.extend(chosen.iter().filter(|c| !known.contains(c)).cloned());
         ui.add_space(4.0);

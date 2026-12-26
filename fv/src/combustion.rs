@@ -395,7 +395,7 @@ impl ReactionRun {
                     .collect(),
             )
         };
-        let field = ScalarField { name: "enthalpy correction".into(), cells, boundary, bcs: tf.bcs.clone(), old: old(), old_old: None };
+        let field = ScalarField { name: "enthalpy correction".into(), cells, boundary, bcs: tf.bcs.clone(), old: old(), old_old: None, shut: Vec::new() };
         let g = crate::grad::least_squares(m, &field);
         let gl = crate::grad::cell_limited(m, &field, &g);
         // turbulent diffusion only (conduction acts on the temperature itself)

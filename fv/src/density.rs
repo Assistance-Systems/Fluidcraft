@@ -65,6 +65,13 @@
 //! the cell over [`Compressible::pseudo_cfl`]; it vanishes at convergence (p = p*), so it changes
 //! the way to the solution and not the solution.
 //!
+//! # Two fluids that keep their volume
+//!
+//! The density of the mixture model ([`crate::mixture`]) follows a fraction of volume, and neither
+//! fluid is compressed. The pressure equation is then that of a constant density, for the volume
+//! that passes the faces: ∇·(rAt_f ∇p) = ∇·HbyA − S, with S the volume that comes in
+//! ([`VolumeBalance`]); the mass fluxes that momentum is carried by follow from the fractions.
+//!
 //! With `None` for the density (the default) none of this runs and the solver is the
 //! constant-density one, bit for bit.
 
@@ -220,6 +227,25 @@ impl Law {
     }
 }
 
+/// What the mixture model ([`crate::mixture`]) tells the flow of its two fluids, which both keep their volume. The
+/// flow is then solved for the volume that passes the faces, as one of constant density is, and the mass follows.
+///
+/// Solved for the mass instead, the volume came out as the difference of two masses, and their densities at a face
+/// were not the same: the flow's was interpolated and the dispersed phase's came with the flow. The speed was off
+/// by the factor 1/(1 + (ρ_d/ρ_c − 1)(α_f − α_upwind)) where the fraction changes from cell to cell: a few per cent
+/// for sand in water, and ten times too fast or too slow for a thousandth of sand in air (0.13.0).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VolumeBalance {
+    /// The density over ρ_ref that the flow carried through every face: that of the fraction it brought along.
+    pub carried: Vec<f64>,
+    /// The mass over ρ_ref that crosses every face besides, m³/s: the mass flux is `carried` times the flow's volume
+    /// flux and this, where one fluid drifts through the other.
+    pub besides: Vec<f64>,
+    /// The volume that every cell gives to the flow, m³/s: of what is injected and what leaves with a velocity of its
+    /// own, and of the volume the continuous fluid gives way with where the dispersed phase drifts through it.
+    pub source: Vec<f64>,
+}
+
 /// The density state of a variable-density run.
 #[derive(Clone, Debug)]
 pub struct VariableDensity {
@@ -250,8 +276,11 @@ pub struct VariableDensity {
     pub mu_boundary: Vec<f64>,
     /// Take ∂r/∂t of the continuity equation by Euler's formula, (r − r_old)/Δt, whatever the
     /// time scheme: the mixture model updates its volume fraction explicitly by Euler's formula
-    /// and the mass it adds or takes must be what the density gains or loses.
+    /// and the mass it adds or takes must be what the density gains or loses. (What it does to the
+    /// time term of a carried quantity: [`VariableDensity::time_densities`].)
     pub euler: bool,
+    /// Set for a flow whose fluids keep their volume ([`crate::mixture`]).
+    pub volume: Option<VolumeBalance>,
     /// End a time step with the density the last scalar solve conserved mass with (the one
     /// before the last update from the temperature and composition), so that the gases' and
     /// the enthalpy's masses carry over to the next step exactly; the next step's continuity
@@ -295,6 +324,7 @@ impl VariableDensity {
             mu: vec![0.0; n],
             mu_boundary: vec![0.0; nb],
             euler: false,
+            volume: None,
             conserve_steps: false,
             before: None,
             compressible: None,
@@ -461,7 +491,12 @@ impl VariableDensity {
     /// the volume flux `flux` that the convective volume flux `conv` leaves out (a moving
     /// mesh's or a rotating frame's flux).
     pub fn convective(&self, flux: &[f64], conv: &[f64]) -> Vec<f64> {
-        self.mass_flux.iter().zip(flux.iter().zip(conv)).zip(&self.faces).map(|((phi, (f, c)), r)| phi - r * (f - c)).collect()
+        self.mass_flux.iter().zip(flux.iter().zip(conv)).zip(self.carried()).map(|((phi, (f, c)), r)| phi - r * (f - c)).collect()
+    }
+
+    /// The density over ρ_ref that the flow carries through every face.
+    fn carried(&self) -> &[f64] {
+        self.volume.as_ref().map_or(&self.faces, |v| &v.carried)
     }
 
     /// The face diffusivity of momentum: (μ + ρ ν_t)/ρ_ref from the constant-density one,
@@ -474,14 +509,41 @@ impl VariableDensity {
     }
 
     /// `v` on every face times the face density.
-    pub fn on_faces(&self, v: &[f64]) -> Vec<f64> {
+    fn on_faces(&self, v: &[f64]) -> Vec<f64> {
         v.iter().zip(&self.faces).map(|(a, r)| a * r).collect()
     }
 
+    /// The coefficient of the pressure equation on the faces, from that of the velocity, `r_at_f`: with the density for
+    /// the mass that the pressure moves, without it where the flow is solved for its volume.
+    pub fn pressure_coefficient(&self, r_at_f: &[f64]) -> Vec<f64> {
+        match &self.volume {
+            Some(_) => r_at_f.to_vec(),
+            None => self.on_faces(r_at_f),
+        }
+    }
+
     /// Right-hand side of the pressure equation: ∇·(r_f HbyA) + (∂r/∂t − S_m) V in every cell,
-    /// from the volume fluxes of HbyA.
+    /// from the volume fluxes of HbyA; ∇·HbyA minus the volume that comes in where both fluids keep theirs.
     pub fn pressure_source(&self, m: &FvMesh, flux_hbya: &[f64], time: Option<(f64, TimeScheme)>) -> Vec<f64> {
-        self.continuity_error(m, &self.on_faces(flux_hbya), time, true)
+        match &self.volume {
+            Some(v) => volume_error(m, flux_hbya, &v.source),
+            None => self.continuity_error(m, &self.on_faces(flux_hbya), time, true),
+        }
+    }
+
+    /// How far the fluxes are from continuity in every cell, and what passes the faces in all (to measure it by): of
+    /// the volume `flux` where both fluids keep theirs, else of the mass.
+    pub fn imbalance(&self, m: &FvMesh, flux: &[f64], time: Option<(f64, TimeScheme)>) -> (Vec<f64>, f64) {
+        let through = |v: &[f64]| v.iter().map(|f| f.abs()).sum::<f64>() * 0.5 + 1e-300;
+        match &self.volume {
+            Some(v) => (volume_error(m, flux, &v.source), through(flux)),
+            None => (self.continuity_error(m, &self.mass_flux, time, true), through(&self.mass_flux)),
+        }
+    }
+
+    /// What the mixture's volume grows by in all cells together, m³/s, for the outlets that take what comes in.
+    pub fn added_volume(&self) -> f64 {
+        self.volume.as_ref().map_or(0.0, |v| v.source.iter().sum())
     }
 
     /// The corrected fluxes after the pressure solve: mass flux r_f HbyA_f − `corr` (the
@@ -494,8 +556,16 @@ impl VariableDensity {
     /// [`VariableDensity::set_fluxes`] with the compressible gas's density correction `extra`
     /// ([`VariableDensity::compressibility_correction`]) added to the mass flux.
     pub fn set_fluxes_with(&mut self, flux_hbya: &[f64], corr: &[f64], extra: Option<&[f64]>, closed: &[bool], ni: usize, flux: &mut [f64]) {
+        let shut = |f: usize| f >= ni && closed[f - ni];
+        if let Some(v) = &self.volume {
+            for f in 0..flux.len() {
+                flux[f] = if shut(f) { 0.0 } else { flux_hbya[f] - corr[f] };
+                self.mass_flux[f] = v.carried[f] * flux[f] + v.besides[f];
+            }
+            return;
+        }
         for f in 0..flux.len() {
-            let shut = f >= ni && closed[f - ni];
+            let shut = shut(f);
             let phi = if shut { 0.0 } else { self.faces[f] * flux_hbya[f] - corr[f] + extra.map_or(0.0, |e| e[f]) };
             self.mass_flux[f] = phi;
             flux[f] = phi / self.faces[f];
@@ -592,7 +662,10 @@ impl VariableDensity {
 
     /// Mass flux from the volume flux `flux` (a new start, or after a flux was set from outside).
     pub fn reset_mass_flux(&mut self, flux: &[f64]) {
-        self.mass_flux = self.on_faces(flux);
+        self.mass_flux = flux.iter().zip(self.carried()).map(|(f, r)| f * r).collect();
+        if let Some(v) = &self.volume {
+            self.mass_flux.iter_mut().zip(&v.besides).for_each(|(m, b)| *m += b);
+        }
     }
 
     /// The body force (r − 1) g in every cell and on every boundary face.
@@ -632,15 +705,37 @@ impl VariableDensity {
     }
 
     /// The buoyancy's share of the face fluxes, rAt_f (r_f − 1) g·S_f, added to `flux` (volume
-    /// fluxes of HbyA) on the inner faces and where the pressure is given; `r_at_f` is the
+    /// fluxes of HbyA) on the inner faces and where the pressure is given (also where an outlet is
+    /// closed: what would flow through it decides whether it opens); `r_at_f` is the
     /// pressure equation's coefficient on the faces, without the density.
     pub fn add_buoyancy_flux(&self, m: &FvMesh, r_at_f: &[f64], p: &ScalarField, flux: &mut [f64]) {
         let Some(b) = self.face_buoyancy(m) else { return };
         let ni = m.n_internal();
         for f in 0..flux.len() {
-            if f < ni || matches!(p.bc_of(m, f), Bc::Fixed) {
+            if f < ni || matches!(p.bcs[m.face_patch[f - ni]], Bc::Fixed) {
                 flux[f] += r_at_f[f] * b[f];
             }
+        }
+    }
+
+    /// The density (over ρ_ref) that the new value of a carried quantity φ and its two old ones have in the time term of
+    /// cell `c`, (c₀ r₀ φ − c₁ r₁ φ_old + c₂ r₂ φ_old_old)/Δt, for a scheme with the coefficients `(c₀, c₁, c₂)`.
+    ///
+    /// Each value has the density of its own time, as continuity has it by the same scheme. Where continuity goes by
+    /// Euler's formula ([`VariableDensity::euler`]) that would leave a force on a uniform φ, half of
+    /// (r − 2 r_old + r_old_old) φ/Δt: a flame or a cloud of dust that crosses a cell within a step changed the
+    /// velocity there by as much as the velocity itself. What BDF2 has more than Euler's formula,
+    /// ½ (φ − 2 φ_old + φ_old_old)/Δt, gets one density then, the smallest of the three: the whole of it where the
+    /// density stays, and next to nothing where it jumps.
+    pub fn time_densities(&self, c: usize, (c0, c1, _): (f64, f64, f64)) -> [f64; 3] {
+        let r = self.cells[c];
+        let r1 = self.old.as_ref().map_or(r, |o| o[c]);
+        let r2 = self.old_old.as_ref().map_or(r1, |o| o[c]);
+        if self.euler {
+            let steady = r.min(r1).min(r2);
+            [(r + (c0 - 1.0) * steady) / c0, (r1 + (c1 - 1.0) * steady) / c1, steady]
+        } else {
+            [r, r1, r2]
         }
     }
 
@@ -650,15 +745,15 @@ impl VariableDensity {
     pub fn add_terms(&self, m: &FvMesh, a: &mut LduMatrix, phi: &ScalarField, time: Option<(f64, TimeScheme)>, cont: &[f64]) {
         let vol = m.mesh.cell_volumes();
         if let (Some((dt, scheme)), Some(old)) = (time, phi.old.as_ref()) {
-            let (c0, c1, c2) = ops::ddt_coefficients(scheme, phi.old_old.is_some());
-            let r1 = self.old.as_deref().unwrap_or(&self.cells);
-            let r2 = self.old_old.as_deref().unwrap_or(r1);
+            let coefficients = ops::ddt_coefficients(scheme, phi.old_old.is_some());
+            let (c0, c1, c2) = coefficients;
             for c in 0..m.n_cells() {
                 let k = vol[c] / dt;
-                a.diag[c] += c0 * (self.cells[c] - 1.0) * k;
-                a.source[c] += c1 * (r1[c] - 1.0) * k * old[c];
+                let [r, r1, r2] = self.time_densities(c, coefficients);
+                a.diag[c] += c0 * (r - 1.0) * k;
+                a.source[c] += c1 * (r1 - 1.0) * k * old[c];
                 if let Some(oo) = &phi.old_old {
-                    a.source[c] -= c2 * (r2[c] - 1.0) * k * oo[c];
+                    a.source[c] -= c2 * (r2 - 1.0) * k * oo[c];
                 }
             }
         }
@@ -666,6 +761,13 @@ impl VariableDensity {
             *d -= e;
         }
     }
+}
+
+/// What leaves every cell with the volume fluxes `flux` beyond the volume it gives, `source` (m³/s).
+fn volume_error(m: &FvMesh, flux: &[f64], source: &[f64]) -> Vec<f64> {
+    let mut d = ops::divergence(m, flux);
+    d.iter_mut().zip(source).for_each(|(d, s)| *d -= s);
+    d
 }
 
 /// Cell vectors v from their face values v·S_f (`face`), by least squares: (Σ S Sᵀ/|S|) v =
@@ -723,5 +825,45 @@ mod tests {
         assert!((mix - 101_325.0 * m / (8.314_462_618 * 293.15)).abs() < 1e-9);
         let poly = Law::Polynomial { temperature: 0, coefficients: vec![1000.0, -0.2] };
         assert_eq!(poly.state(ViscosityLaw::Constant(1e-3), |_| 300.0), (940.0, 1e-3));
+    }
+
+    /// A flow of one speed keeps it where the density jumps within a time step (a flame, the edge of a cloud), also
+    /// where continuity goes by Euler's formula and momentum by BDF2. What went before never counts less than nothing
+    /// there, and where the density stays the scheme is BDF2 as it is.
+    #[test]
+    fn a_density_that_jumps_in_a_time_step_moves_no_uniform_flow() {
+        use fluidcraft_mesh::block::BlockMesh;
+        let m = FvMesh::new(BlockMesh::new([1; 3], [0.0; 3], [0.1; 3]).build().unwrap());
+        let (dt, speed) = (0.01, 3.0);
+        let mut phi = ScalarField::uniform(&m, "u", speed, Bc::ZeroGradient);
+        phi.store_old();
+        for levels in 1..=2 {
+            for [r, r1, r2] in [[5.0, 1.0, 1.0], [1.0, 5.0, 1.0], [1.0, 1.0, 5.0], [0.1, 1.0, 3.0], [400.0, 1.0, 1.0], [1.0, 400.0, 400.0]] {
+                for euler in [true, false] {
+                    let mut d = VariableDensity::new(&m, Law::Polynomial { temperature: 0, coefficients: vec![1.0] }, ViscosityLaw::Constant(0.0), 1.0, None);
+                    (d.cells, d.old, d.old_old, d.euler) = (vec![r], Some(vec![r1]), (levels == 2).then(|| vec![r2]), euler);
+                    let time = Some((dt, TimeScheme::Bdf2));
+                    let mut a = ops::ddt(&m, &phi, dt, TimeScheme::Bdf2, 1.0);
+                    let cont = d.continuity_error(&m, &vec![0.0; m.mesh.n_faces()], time, true);
+                    d.add_terms(&m, &mut a, &phi, time, &cont);
+                    let force = a.diag[0] * speed - a.source[0];
+                    let scale = r.max(r1).max(r2) * speed * m.mesh.cell_volumes()[0] / dt;
+                    assert!(force.abs() < 1e-12 * scale, "{r} {r1} {r2}, {levels} levels, Euler {euler}: {force:e} of {scale:e}");
+                    let (c0, c1, c2) = ops::ddt_coefficients(TimeScheme::Bdf2, levels == 2);
+                    let [now, before, first] = d.time_densities(0, (c0, c1, c2));
+                    if euler {
+                        assert!(c0 * now >= r && c1 * before >= r1 && first <= r.min(r1), "{now} {before} {first}");
+                        // the old speed counts for more than the one before it
+                        assert!(c1 * before > c2 * first);
+                    } else {
+                        assert_eq!([now, before], [r, r1]);
+                    }
+                }
+            }
+            phi.store_old();
+        }
+        let mut d = VariableDensity::new(&m, Law::Polynomial { temperature: 0, coefficients: vec![1.0] }, ViscosityLaw::Constant(0.0), 1.0, None);
+        (d.cells, d.old, d.old_old, d.euler) = (vec![2.5], Some(vec![2.5]), Some(vec![2.5]), true);
+        assert_eq!(d.time_densities(0, ops::ddt_coefficients(TimeScheme::Bdf2, true)), [2.5; 3]);
     }
 }

@@ -9,13 +9,15 @@ use crate::setup::{Continuum, Material, Phases, Setup};
 use crate::species::DensityModel;
 use serde_json::{json, Value};
 
-/// The `material.set` arguments that give material `m` constant properties again (its laws
-/// dropped, or only the law of `only`).
-fn constant_again(m: &Material, only: Option<Property>) -> Value {
+/// All four properties that can have a law of the temperature.
+const ALL: [Property; 4] = [Property::Density, Property::Viscosity, Property::Conductivity, Property::SpecificHeat];
+
+/// The `material.set` arguments that give material `m` constant properties again: the laws of
+/// `which` dropped.
+fn constant_again(m: &Material, which: &[Property]) -> Value {
     let mut c = m.clone();
-    match only {
-        Some(p) => *c.laws.law_mut(p) = None,
-        None => c.laws = Default::default(),
+    for &p in which {
+        *c.laws.law_mut(p) = None;
     }
     let mut j = serde_json::to_value(&c).unwrap_or(Value::Null);
     if let Some(o) = j.as_object_mut() {
@@ -67,9 +69,18 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
             } else if has(Property::Density) {
                 v.push(
                     Issue::info(node.clone(), format!("a free-surface run keeps {}'s density constant; its laws of the viscosity, conductivity and specific heat act with heat", m.name))
-                        .rule("properties.free_surface_density"),
+                        .rule("properties.free_surface_density")
+                        .fix("Drop the law of the density", "material.set", constant_again(&m, &[Property::Density])),
                 );
             }
+            continue;
+        }
+        if c.eulerian.is_some() {
+            v.push(
+                Issue::warning(node.clone(), format!("a run of two fluids mixed in each other keeps {}'s properties constant: its laws of the temperature are not used", m.name))
+                    .rule("properties.two_fluid_unused")
+                    .fix("Make the properties constant again", "material.set", constant_again(&m, &ALL)),
+            );
             continue;
         }
         if !c.equation_of_state.is_constant_density() {
@@ -78,11 +89,12 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
                     Issue::info(
                         node.clone(),
                         format!(
-                            "the density-based solver takes {}'s viscosity law; its laws of the density, conductivity and specific heat act in the pressure-based solver",
+                            "an ideal gas takes only {}'s law of the viscosity: its density follows the pressure and the temperature, its specific heat is constant, and its conductivity follows the viscosity",
                             m.name
                         ),
                     )
-                    .rule("properties.compressible"),
+                    .rule("properties.compressible")
+                    .fix("Drop the laws that are not used", "material.set", constant_again(&m, &[Property::Density, Property::Conductivity, Property::SpecificHeat])),
                 );
             }
             continue;
@@ -110,14 +122,14 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
             v.push(
                 Issue::warning(node.clone(), format!("{}'s non-Newtonian law gives its viscosity; the viscosity's law of the temperature is not used", m.name))
                     .rule("properties.non_newtonian")
-                    .fix("Make the viscosity constant again", "material.set", constant_again(&m, Some(Property::Viscosity))),
+                    .fix("Make the viscosity constant again", "material.set", constant_again(&m, &[Property::Viscosity])),
             );
         }
         if m.phase_change.is_some() {
             v.push(
                 Issue::warning(node.clone(), format!("{} melts and solidifies, which takes its constant properties; its laws of the temperature are not used", m.name))
                     .rule("properties.phase_change")
-                    .fix("Make the properties constant again", "material.set", constant_again(&m, None)),
+                    .fix("Make the properties constant again", "material.set", constant_again(&m, &ALL)),
             );
         }
         if has(Property::Density) {
@@ -220,8 +232,48 @@ mod tests {
         bad.laws.density = Some(PropertyLaw::Nasa { gas: "n2".into() });
         assert!(s.apply(SetupEdit::AddMaterial { material: bad }).is_err());
         // the fix's material.set takes the laws away
-        let fix = constant_again(&w, None);
+        let fix = constant_again(&w, &ALL);
         assert!(fix["material"].get("laws").is_none(), "{fix}");
+    }
+
+    /// What a run takes of the laws is said for a gas, for a free surface and for two fluids mixed in each other, and the fix
+    /// leaves only the laws that act.
+    #[test]
+    fn laws_that_a_run_leaves_out_are_said() {
+        let left = |s: &Setup, rule: &str| {
+            let i = s.issues().into_iter().find(|i| i.rule == rule).unwrap_or_else(|| panic!("{rule}: {:?}", rules(s)));
+            let mut s = s.clone();
+            let fix = i.fix.unwrap();
+            assert_eq!(fix.command, "material.set");
+            let m: Material = serde_json::from_value(fix.params["material"].clone()).unwrap();
+            let at = s.materials.find(&m.name).unwrap();
+            *s.materials.get_mut(at).unwrap() = m.clone();
+            assert!(!rules(&s).iter().any(|r| r == rule), "the fix of {rule} leaves it");
+            ALL.map(|p| m.laws.law(p).is_some())
+        };
+        let laws = PropertyLaws {
+            density: Some(PropertyLaw::PowerLaw { temperature: 300.0, exponent: -1.0 }),
+            viscosity: Some(PropertyLaw::PowerLaw { temperature: 300.0, exponent: 0.7 }),
+            conductivity: Some(PropertyLaw::PowerLaw { temperature: 300.0, exponent: 0.8 }),
+            specific_heat: Some(PropertyLaw::PowerLaw { temperature: 300.0, exponent: 0.1 }),
+        };
+        let with_laws = |name: &str, more: Value| {
+            let mut s = room(name, true);
+            let mut physics = serde_json::to_value(&s.physics.0[0]).unwrap();
+            physics.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            s.physics.0[0] = serde_json::from_value(physics).unwrap();
+            s.resolve();
+            let m = Material { laws: laws.clone(), ..s.material(name).unwrap() };
+            s.apply(SetupEdit::AddMaterial { material: m }).unwrap();
+            s
+        };
+        let gas = with_laws("Air", json!({"equation_of_state": {"type": "ideal_gas", "reference_pressure": 101325.0}}));
+        assert_eq!(left(&gas, "properties.compressible"), [false, true, false, false]);
+        let surface = with_laws("Water", json!({"phases": {"type": "free_surface", "liquid": "Water", "gas": "Air"}}));
+        assert_eq!(left(&surface, "properties.free_surface_density"), [false, true, true, true]);
+        let mut bubbles = with_laws("Water", json!({}));
+        bubbles.physics.0[0].eulerian = Some(serde_json::from_value(json!({"phases": [{"name": "Bubbles", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.003}]})).unwrap());
+        assert_eq!(left(&bubbles, "properties.two_fluid_unused"), [false; 4]);
     }
 
     /// A mixture's transport needs a mixture, and overrides the material's laws.

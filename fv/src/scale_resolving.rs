@@ -9,6 +9,9 @@ use crate::ops::Convection;
 use crate::turbulence::{des, les, Model};
 use crate::{FvMesh, V3};
 use fluidcraft_case::setup::{DesBase, DesVariant, ScaleResolving, SubgridModel, Turbulence};
+use fluidcraft_case::solver::LimitingCourant;
+use fluidcraft_mesh::geom::norm;
+use fluidcraft_mesh::{PatchKind, PolyMesh};
 
 /// Courant number the automatic time step of an LES aims at (Menter 2012: about 1 in the LES
 /// region at most; ½ keeps the resolved eddies' phase errors small).
@@ -143,11 +146,76 @@ pub fn statistics_start(s: &ScaleResolving, flow_through: f64) -> f64 {
         .unwrap_or(ScaleResolving::WASH_OUT_FLOW_THROUGHS * flow_through)
 }
 
+/// The cells of `mesh` farther from its wall faces `walls` than they are wide, as where a
+/// detached-eddy simulation resolves eddies; all cells if there are none. Closer than that the cells
+/// are thin and the flow goes along them, not through them, so they do not limit a time step.
+pub fn away_from_walls(mesh: &PolyMesh, walls: &[usize]) -> Vec<bool> {
+    let far = les::nearest_faces(mesh, walls).1;
+    let mut width = les::cell_sizes_of(mesh).h_max;
+    // a cell on a layer of polygons is twice as wide as its longest edge: it goes by its largest face
+    if mesh.patches().iter().all(|p| p.kind != PatchKind::Empty) {
+        let largest = |c: usize| mesh.cell_faces(c).iter().map(|&f| norm(mesh.face_areas()[f])).fold(0.0, f64::max);
+        width.iter_mut().enumerate().for_each(|(c, w)| *w = w.max(largest(c).sqrt()));
+    }
+    let away: Vec<bool> = far.iter().zip(&width).map(|(d, w)| d > w).collect();
+    if away.contains(&true) {
+        away
+    } else {
+        vec![true; away.len()]
+    }
+}
+
+/// Each cell's value as the middle one of its own and those of the cells it shares a face with (`of_two`
+/// of the two in the middle), twice over. A mesh of tetrahedra or polyhedra has slivers, alone or a few
+/// together, a hundred times thinner than the cells round them (one of 17 µm among 1.6 million cells
+/// round a car). They resolve nothing, and the scheme is implicit, so they do not decide how long a time
+/// step may be; a layer of thin cells does.
+pub fn as_the_cells_around(mesh: &PolyMesh, values: &[f64], of_two: fn(f64, f64) -> f64) -> Vec<f64> {
+    use rayon::prelude::*;
+    let (own, nb, ni) = (mesh.owner(), mesh.neighbour(), mesh.n_internal_faces());
+    let middle = |values: &[f64], around: &mut Vec<f64>, c: usize| {
+        around.clear();
+        around.push(values[c]);
+        around.extend(mesh.cell_faces(c).iter().filter(|f| **f < ni).map(|&f| values[if own[f] == c { nb[f] } else { own[f] }]));
+        let n = around.len();
+        let (_, upper, _) = around.select_nth_unstable_by(n / 2, f64::total_cmp);
+        let upper = *upper;
+        if n % 2 == 1 {
+            return upper;
+        }
+        of_two(around[..n / 2].iter().copied().fold(f64::NEG_INFINITY, f64::max), upper)
+    };
+    let pass = |values: &[f64]| -> Vec<f64> { (0..mesh.n_cells()).into_par_iter().map_init(Vec::new, |around, c| middle(values, around, c)).collect() };
+    pass(&pass(values))
+}
+
+/// The size of the smallest cell of `mesh` that is [`away_from_walls`], m (V^(1/3); in 2D the square root of its area), single
+/// slivers aside ([`as_the_cells_around`]).
+pub fn smallest_free_cell(mesh: &PolyMesh, walls: &[usize]) -> f64 {
+    let sizes = as_the_cells_around(mesh, &les::cell_sizes_of(mesh).cube_root, f64::min);
+    away_from_walls(mesh, walls).iter().zip(&sizes).filter(|(away, _)| **away).map(|(_, h)| *h).fold(f64::INFINITY, f64::min)
+}
+
+/// The Courant numbers that limit a time step of `dt` with the face fluxes `flux`: those of the cells `away` from the walls,
+/// single slivers aside ([`as_the_cells_around`]).
+pub fn limiting_courant(m: &FvMesh, flux: &[f64], dt: f64, away: &[bool]) -> Option<LimitingCourant> {
+    let co = as_the_cells_around(&m.mesh, &cell_courant(m, flux, dt), f64::max);
+    let (mut most, mut sum, mut above, mut n) = (None, 0.0, 0usize, 0usize);
+    for (c, &x) in co.iter().enumerate().filter(|(c, x)| away[*c] && x.is_finite()) {
+        if most.is_none_or(|(_, largest)| x > largest) {
+            most = Some((c, x));
+        }
+        (sum, above, n) = (sum + x, above + usize::from(x > 1.0), n + 1);
+    }
+    most.map(|(c, largest)| LimitingCourant { largest, mean: sum / n as f64, at: Some(m.mesh.cell_centres()[c]), above_one: above as f64 / n as f64 })
+}
+
 /// The automatic time step of a scale-resolving run (s): the Courant number of the model
 /// ([`LES_COURANT`], [`DES_COURANT`]) at the reference speed in the smallest cell (V^(1/3)) of
 /// the region the eddies are resolved in: every cell for LES, the cells farther from walls than
 /// their own longest edge for DES (its LES region; all cells if there are none) and for SAS
-/// (whose attached boundary layers stay RANS; Courant 1 as for DES).
+/// (whose attached boundary layers stay RANS; Courant 1 as for DES), single slivers aside
+/// ([`as_the_cells_around`]).
 pub fn time_step(m: &FvMesh, model: Model, wall_distance: &[f64], speed: f64) -> Option<f64> {
     let (courant, des) = match model {
         Model::Les(_) => (LES_COURANT, false),
@@ -159,11 +227,12 @@ pub fn time_step(m: &FvMesh, model: Model, wall_distance: &[f64], speed: f64) ->
         return None;
     }
     let sizes = les::cell_sizes(m);
+    let around = as_the_cells_around(&m.mesh, &sizes.cube_root, f64::min);
     let pick = |c: usize| !des || wall_distance.get(c).is_none_or(|y| *y > sizes.h_max[c]);
     let smallest = |all: bool| {
         (0..m.n_cells())
             .filter(|&c| all || pick(c))
-            .map(|c| sizes.cube_root[c])
+            .map(|c| around[c])
             .fold(f64::INFINITY, f64::min)
     };
     let d = match smallest(false) {
@@ -177,6 +246,54 @@ pub fn time_step(m: &FvMesh, model: Model, wall_distance: &[f64], speed: f64) ->
 mod tests {
     use super::*;
     use fluidcraft_mesh::block::BlockMesh;
+
+    /// One cell a thousand times thinner than those round it does not decide how long a time step may be, a whole layer of them does.
+    #[test]
+    fn a_single_sliver_does_not_limit_the_time_step() {
+        let cells = |mesh: &PolyMesh| {
+            let wide = |c: usize| {
+                let x = mesh.cell_faces(c).iter().flat_map(|&f| mesh.face(f)).map(|&p| mesh.points()[p][0]);
+                x.clone().fold(f64::NEG_INFINITY, f64::max) - x.fold(f64::INFINITY, f64::min)
+            };
+            (0..mesh.n_cells()).map(wide).collect::<Vec<_>>()
+        };
+        let least = |x: &[f64]| x.iter().copied().fold(f64::INFINITY, f64::min);
+        // ten by ten cells of 0.1 m, with the right side of those in the rows `rows` of column 4 pushed to 0.1 mm from the left one
+        let pushed = |rows: std::ops::Range<usize>| {
+            let mut mesh = BlockMesh::new_2d(10, 10, [0.0; 2], [1.0; 2], 0.1).build().unwrap();
+            let (low, high) = (0.1 * rows.start as f64 - 0.01, 0.1 * rows.end as f64 + 0.01);
+            let points = mesh.points().iter().map(|p| if (p[0] - 0.5).abs() < 0.01 && p[1] > low && p[1] < high { [0.4001, p[1], p[2]] } else { *p }).collect();
+            mesh.set_points(points);
+            mesh
+        };
+        let one = pushed(4..5);
+        let wide = cells(&one);
+        assert!((least(&wide) - 1e-4).abs() < 1e-12, "{}", least(&wide));
+        assert!((least(&as_the_cells_around(&one, &wide, f64::min)) - 0.1).abs() < 1e-12);
+        assert!(smallest_free_cell(&one, &[]) > 0.05, "{}", smallest_free_cell(&one, &[]));
+        let layer = pushed(0..10);
+        assert!((least(&as_the_cells_around(&layer, &cells(&layer), f64::min)) - 1e-4).abs() < 1e-12);
+    }
+
+    /// The Courant numbers that limit a time step are those of the cells away from walls: the thin ones at a floor have ten times as high ones
+    /// in a flow that goes down to it.
+    #[test]
+    fn the_thin_cells_along_a_wall_do_not_limit_the_time_step() {
+        let mesh = BlockMesh::new_2d(10, 40, [0.0; 2], [1.0; 2], 0.1).grading([1.0, 1e4, 1.0]).side(2, "floor", PatchKind::Wall).build().unwrap();
+        let floor: Vec<usize> = mesh.patch("floor").unwrap().faces().collect();
+        let away = away_from_walls(&mesh, &floor);
+        let height = |c: usize| mesh.cell_volumes()[c] / (0.1 * 0.1);
+        let flux: Vec<f64> = mesh.face_areas().iter().map(|a| -a[1]).collect();
+        let m = FvMesh::new(mesh.clone());
+        let free = (0..mesh.n_cells()).filter(|&c| away[c]);
+        let thinnest = free.clone().map(height).fold(f64::INFINITY, f64::min);
+        let all = cell_courant(&m, &flux, 0.01).into_iter().fold(0.0, f64::max);
+        let l = limiting_courant(&m, &flux, 0.01, &away).unwrap();
+        assert!((all / (0.01 / height(0)) - 1.0).abs() < 1e-9 && (l.largest / (0.01 / thinnest) - 1.0).abs() < 1e-9, "{all} {l:?}");
+        assert!(all > 100.0 * l.largest && l.mean < l.largest && l.at.is_some_and(|x| x[1] > 0.1), "{all} {l:?}");
+        let above = free.clone().filter(|&c| height(c) < 0.01).count() as f64 / free.count() as f64;
+        assert!((l.above_one - above).abs() < 1e-12, "{l:?} {above}");
+    }
 
     #[test]
     fn models_schemes_and_times() {

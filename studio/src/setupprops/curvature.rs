@@ -22,8 +22,10 @@ const ON: &str = "The production of turbulence is multiplied by a factor from 0 
 fn why_not(c: &Continuum) -> Option<String> {
     if c.free_surface() {
         Some("the free-surface solver has no curvature correction yet".into())
+    } else if c.eulerian.is_some() {
+        Some("the two-fluid (Eulerian) solver does not apply it".into())
     } else if !c.equation_of_state.is_constant_density() {
-        Some("the density-based solver runs without a turbulence model".into())
+        Some("a run of a compressible gas does not apply it yet".into())
     } else if !applies(c.turbulence) {
         Some(format!(
             "made for k-ω SST and Spalart–Allmaras (also under a DES), not {}",

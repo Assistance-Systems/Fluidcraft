@@ -779,7 +779,14 @@ fn a_step_costs_the_host_what_the_steady_iteration_does() {
                     steps += 1;
                 }
             }
-            let sum = per_iteration.iter().fold(gpu::GpuStats::default(), |a, b| gpu::GpuStats { submits: a.submits + b.submits, readbacks: a.readbacks + b.readbacks, passes: a.passes + b.passes, dispatches: a.dispatches + b.dispatches, writes: a.writes + b.writes });
+            let sum = per_iteration.iter().fold(gpu::GpuStats::default(), |a, b| gpu::GpuStats {
+                submits: a.submits + b.submits,
+                packets: a.packets + b.packets,
+                readbacks: a.readbacks + b.readbacks,
+                passes: a.passes + b.passes,
+                dispatches: a.dispatches + b.dispatches,
+                writes: a.writes + b.writes,
+            });
             let per = |v: u64| v as f64 / (steps * outer) as f64;
             (per(sum.submits), per(sum.readbacks), per(sum.passes), per(sum.dispatches), per(sum.writes), sum.submits as f64 / steps as f64, sum.readbacks as f64 / steps as f64)
         };

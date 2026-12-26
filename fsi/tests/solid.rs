@@ -191,9 +191,12 @@ fn fingerprints() -> [u64; 3] {
 }
 
 /// The fingerprints of the beam, the modal model and the spring mount in the channel, taken on
-/// Linux x86-64 with glibc's maths library (the branch's changes to the FSI crate are additions: a new
-/// structural model and its wiring, so the beam, modal and spring paths are byte for byte those of 590aace).
-const WITHOUT_SOLID: [u64; 3] = [926569264962532894, 8803846079676197458, 4438131714329940346];
+/// Linux x86-64 with glibc's maths library. Taken again when the flow in time was corrected: what the
+/// fluxes have over the velocities between the cells lasts for the time that the flow takes through a cell,
+/// whatever the step, and the pressure on a wall follows its cell within a step. Over the beam the three
+/// steps moved by 0.01 % in the velocity and 2.4 % in the pressure (over the spring by 0.005 and 0.25 %).
+/// With both corrections switched off the numbers were the old ones to the bit.
+const WITHOUT_SOLID: [u64; 3] = [18062844706413346993, 7472786976400589040, 11461638564860497539];
 
 /// FSI runs with the beam, the modal model and the spring mount give the same results as
 /// before the solid, bit for bit. Where the maths library is not the reference machine's they

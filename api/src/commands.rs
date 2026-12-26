@@ -4591,6 +4591,7 @@ fn run_status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
             "time_step_s": p.status.and_then(|x| x.time_step),
             "courant_max": p.status.and_then(|x| x.courant_max),
             "courant_mean": p.status.and_then(|x| x.courant_mean),
+            "courant_away_from_walls": p.status.and_then(|x| x.courant_away_from_walls),
             "interface_courant": p.status.and_then(|x| x.interface_courant),
             "inner_iterations": p.status.and_then(|x| x.inner_iterations),
             "max_inner_iterations": p.status.and_then(|x| x.max_inner_iterations),

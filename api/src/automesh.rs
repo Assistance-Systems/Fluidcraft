@@ -276,6 +276,19 @@ fn min_volume_row(v: f64) -> QualityRow {
     }
 }
 
+/// The smallest cell of a mesh away from its walls, `h` m across: the one that limits the time step of most runs in time.
+pub fn free_cell_row(h: f64) -> QualityRow {
+    QualityRow {
+        field: "free_cell_size",
+        label: "Smallest cell away from walls",
+        value: h,
+        text: length(h),
+        ok: true,
+        limit: "",
+        hint: "the edge of the smallest cell that is farther from the walls than it is long: the flow crosses it, so its size and the speed of the flow set the time step of a run in time. The thinner cells along a wall do not count, since the flow goes along them",
+    }
+}
+
 fn bad_cells_row(n: usize) -> QualityRow {
     QualityRow {
         field: "bad_cells",

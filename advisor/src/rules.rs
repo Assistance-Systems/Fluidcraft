@@ -388,7 +388,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.roughness_solver",
         category: Category::Physics,
         title: "Rough walls on a solver that has none",
-        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
+        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver, the free-surface solver and the two-fluid (Eulerian) solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
@@ -555,9 +555,9 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.mesh.block_for_body",
         category: Category::Mesh,
-        title: "Mesh without refinement at the body",
-        why: "A uniform block mesh has neither refinement nor prism layers at the body, so the boundary layer is not resolved and wall y+ is in the hundreds. In inviscid flow it smears the shock waves and the flow close to the body over its coarse cells.",
-        source: ERCOFTAC,
+        title: "Mesh without the part",
+        why: "A block mesh is the box round the part, cut into blocks. The part itself is not cut out of it: the flow goes straight through where it stands, and its drag, its lift and the pressure on it are zero. Such a mesh is for a duct, a tank or an empty tunnel, and to try a setup in seconds.",
+        source: "How FluidCraft makes its block mesh (fluidcraft::model::poly_mesh)",
     },
     RuleInfo {
         id: "bp.mesh.thin_part",
@@ -3520,12 +3520,7 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     }
     if let Some(m) = &f.fv_mesh {
         if m.source == FvSource::Block && f.flow.is_some() {
-            // inviscid flow has no boundary layer, but its shocks need fine cells all the same
-            let text = if f.physics.as_ref().is_some_and(|p| p.turbulence == Turbulence::Inviscid) {
-                "a block mesh has no refinement at the body: the shock waves and the flow close to it are smeared over its coarse cells"
-            } else {
-                "a block mesh has no refinement or prism layers at the body: the boundary layer is not resolved"
-            };
+            let text = "a block mesh is the empty box round the part, which is not in it: the flow goes straight through where the part stands, and the forces on it are zero";
             let i = Issue::warning(NodePath::new(&["meshes", &m.mesh]), text).rule("bp.mesh.block_for_body");
             v.push(match &m.automated_alternative {
                 Some(a) => i.fix(format!("Use mesh \"{a}\""), "solver.use_mesh", json!({"mesh": a})),

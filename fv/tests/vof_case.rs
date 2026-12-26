@@ -191,6 +191,7 @@ fn sea_with_waves_from_the_case() {
         earlier: vec![],
         dispersed: None,
         contact_angle: None,
+        water_level: None,
         eulerian: None,
         backflow: Default::default(),
         target_mass_flow: None,
@@ -403,4 +404,67 @@ fn a_calm_sea_with_k_omega_sst_stays_calm_with_a_bounded_eddy_viscosity() {
     assert!(umax < 1e-3, "calm sea moves at {umax} m/s");
     assert!(run.solver.mass_error().abs() < 1e-9);
     assert!(t.nut().iter().all(|v| v.is_finite()) && ratio < 100.0, "max ν_t/ν {ratio}");
+}
+
+/// The template's sea without the boat, as a stream of 2 m/s along X: it comes in at x−, water up to `level` and air above (water over the
+/// whole side without one), and leaves over the calm sea at x+ through its damping zone.
+fn stream_sea(level: Option<f64>) -> Setup {
+    use fluidcraft_case::setup::{Boundary, BoundaryKind, SetupEdit};
+    let mut setup = template();
+    setup.bodies.0.clear();
+    let edit = SetupEdit::SetBoundary { region: "Sea".into(), name: "Open sea".into(), kind: None, surfaces: Some(vec!["domain/x+".into()]), damping: Some(true) };
+    setup.apply(edit).unwrap();
+    let inlet = Boundary { name: "Inflow".into(), kind: BoundaryKind::inlet(2.0, [1.0, 0.0, 0.0]), ..Boundary::default_wall("domain/x-") };
+    let sides = Boundary { name: "Sides".into(), surfaces: vec!["domain/y-".into(), "domain/y+".into()], kind: BoundaryKind::Symmetry, ..Boundary::default_wall("") };
+    for boundary in [inlet, sides] {
+        setup.apply(SetupEdit::AddBoundary { region: "Sea".into(), boundary }).unwrap();
+    }
+    setup.apply(SetupEdit::SetWaterLevel { region: "Sea".into(), name: "Inflow".into(), level }).unwrap();
+    setup
+}
+
+/// A stream passes the damping zone in front of the side it leaves through. Damping pulled it to rest there, and the water piled up before
+/// the zone: a towing tank filled up while it ran.
+#[test]
+fn a_stream_with_a_level_keeps_its_water_and_its_speed() {
+    let (mut run, _) = free_surface_run(&stream_sea(Some(0.0)), "Sea", sea_box([40, 2, 16])).unwrap();
+    assert_eq!(run.solver.damping_target(), [2.0, 0.0, 0.0]);
+    let sail = |run: &mut fluidcraft_fv::vof::run::FreeSurfaceRun| {
+        let start = run.solver.water_volume();
+        for _ in 0..200 {
+            run.solver.step(0.1);
+        }
+        let s = &run.solver;
+        let speeds: Vec<f64> = (0..s.m.n_cells()).filter(|&c| s.alpha.cells[c] > 0.9).map(|c| s.u[0].cells[c]).collect();
+        let (lo, hi) = speeds.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &u| (lo.min(u), hi.max(u)));
+        (s.water_volume() / start - 1.0, lo, hi)
+    };
+    // one passage of the 40 m
+    let (gained, lo, hi) = sail(&mut run);
+    println!("stream of 2 m/s for 20 s: water volume {:+.2e}, the water runs at {lo:.4} to {hi:.4} m/s", gained);
+    assert!(gained.abs() < 1e-3 && lo > 1.98 && hi < 2.02, "{gained} {lo} {hi}");
+    // what the zone did to it when it pulled to rest
+    let (mut run, _) = free_surface_run(&stream_sea(Some(0.0)), "Sea", sea_box([40, 2, 16])).unwrap();
+    run.solver.set_damping_target([0.0; 3]);
+    let (gained, lo, _) = sail(&mut run);
+    println!("pulled to rest in the zone: water volume {:+.2e}, slowest water {lo:.4} m/s", gained);
+    assert!(gained > 0.02 || lo < 1.0, "{gained} {lo}");
+}
+
+/// Only an inlet that fills the cross-section makes a stream: one that pours down, or stands still, leaves the damping zones as they were,
+/// and the water starts at rest.
+#[test]
+fn an_inlet_that_pours_down_is_no_stream() {
+    use fluidcraft_case::setup::{BoundaryKind, SetupEdit};
+    for (kind, stream) in
+        [(BoundaryKind::inlet(2.0, [1.0, 0.0, 0.2]), true), (BoundaryKind::inlet(2.0, [0.2, 0.0, -1.0]), false), (BoundaryKind::inlet(0.0, [1.0, 0.0, 0.0]), false)]
+    {
+        let mut setup = stream_sea(Some(0.0));
+        setup.apply(SetupEdit::SetBoundary { region: "Sea".into(), name: "Inflow".into(), kind: Some(kind.clone()), surfaces: None, damping: None }).unwrap();
+        let (run, _) = free_surface_run(&setup, "Sea", sea_box([20, 2, 16])).unwrap();
+        let s = &run.solver;
+        assert_eq!(s.damping_target() != [0.0; 3], stream, "{kind:?}");
+        let fastest = (0..s.m.n_cells()).map(|c| s.u[0].cells[c].abs()).fold(0.0, f64::max);
+        assert_eq!(fastest > 1.0, stream, "{kind:?}: {fastest}");
+    }
 }

@@ -502,3 +502,56 @@ fn an_imported_channel_runs_on_the_boundaries_its_surfaces_got() {
     assert!(above_zero(0) && above_zero(1), "{values}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// What moves, joins or sounds is on the surfaces of an imported mesh as boundaries are, by the names the mesh gives them: the cylinder of a
+/// channel on springs, the pressure on it as the source of a noise, and the ends of the channel as a periodic pair. A run finds them there, and
+/// a mesh without them is said before the run.
+#[test]
+fn structures_noise_sources_and_periodic_pairs_are_on_the_surfaces_of_an_imported_mesh() {
+    let channel = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mesh/tests/data/channel_2d_v22.msh");
+    let dir = temp("mesh-import-structures");
+    let start = |out: &str| {
+        let mut s = Session::default();
+        execute(&mut s, "case.set", json!({"speed": 1.0, "out": dir.join(out)})).unwrap();
+        execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "laminar"}})).unwrap();
+        execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "transient", "turbulence": "laminar"})).unwrap();
+        execute(&mut s, "mesh.import", json!({"path": channel})).unwrap();
+        execute(&mut s, "solver.use_mesh", json!({"mesh": "channel_2d_v22"})).unwrap();
+        execute(&mut s, "stopping.add", json!({"criterion": {"name": "Four", "type": "steps", "steps": 4}})).unwrap();
+        s
+    };
+    let run = |s: &mut Session| {
+        let check = execute(s, "case.check", json!({})).unwrap().json;
+        assert_eq!(check["can_run"], true, "{check}");
+        execute(s, "run.start", json!({})).unwrap();
+        let st = execute(s, "run.status", json!({"wait_s": 240, "until_end": true})).unwrap().json;
+        assert_eq!((&st["state"], &st["reason"]), (&json!("finished"), &json!("Four")), "{st}");
+    };
+    let rules = |s: &mut Session| execute(s, "run.preflight", json!({})).unwrap().json["issues"].as_array().unwrap().clone();
+
+    // the cylinder on springs, which hears the pressure on it
+    let mut s = start("springs");
+    let springs = json!({"model": "spring_mount", "mass": 1.0, "free": [false, true, false], "stiffness": [0.0, 100.0, 0.0], "damping": [0.0, 0.0, 0.0]});
+    execute(&mut s, "fsi.add", json!({"fsi": {"name": "Springs", "surfaces": ["cylinder"], "structure": springs}})).unwrap();
+    execute(&mut s, "acoustics.source", json!({"name": "Walls", "source": {"type": "walls", "surfaces": ["cylinder"]}})).unwrap();
+    run(&mut s);
+    let folder = dir.join("springs/runs/001");
+    assert!(folder.join("acoustics").read_dir().is_ok_and(|mut d| d.next().is_some()), "the noise source was recorded");
+    // on a mesh of blocks there is no cylinder: the run would stop at the springs, and record nothing
+    execute(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": "Block"})).unwrap();
+    let all = rules(&mut s);
+    let said = |rule: &str| all.iter().find(|i| i["rule"] == rule).unwrap_or_else(|| panic!("{rule}: {all:?}"));
+    assert_eq!((&said("fsi.surface_not_in_mesh")["severity"], &said("acoustics.surface_not_in_mesh")["severity"]), (&json!("error"), &json!("warning")));
+
+    // its ends joined, with the mean flow held
+    let mut s = start("joined");
+    let region = s.case.setup.regions.get(0).unwrap().name.clone();
+    for end in ["inlet", "outlet"] {
+        execute(&mut s, "setup.delete", json!({"kind": "boundary", "region": region, "name": end})).unwrap();
+    }
+    let pair = json!({"name": "Along", "side_a": ["inlet"], "side_b": ["outlet"], "transform": {"type": "translation"}});
+    execute(&mut s, "periodic.add", json!({"region": region, "pair": pair})).unwrap();
+    run(&mut s);
+    std::fs::remove_dir_all(&dir).ok();
+}

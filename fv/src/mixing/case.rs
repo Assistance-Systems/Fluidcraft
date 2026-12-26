@@ -101,7 +101,7 @@ pub struct Plan {
 
 /// The connected parts of `mesh`: cells joined through internal faces (periodic pairs and glued
 /// interfaces included) share a part.
-fn connected_parts(mesh: &PolyMesh) -> Vec<usize> {
+pub(crate) fn connected_parts(mesh: &PolyMesh) -> Vec<usize> {
     let n = mesh.n_cells();
     let mut parent: Vec<usize> = (0..n).collect();
     fn root(p: &mut [usize], mut c: usize) -> usize {

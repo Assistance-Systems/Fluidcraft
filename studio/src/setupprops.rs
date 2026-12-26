@@ -587,6 +587,9 @@ pub fn edit_for(s: &Setup, node: &SetupNode, key: &str, new: Value) -> Option<(&
                 let angle = new.as_f64().map(|x| (x.to_degrees() * 1e9).round() / 1e9);
                 return Some(("boundary.contact_angle", json!({"region": r, "name": b, "angle": angle})));
             }
+            if key == "water_level" {
+                return Some(("boundary.water_level", json!({"region": r, "name": b, "level": new.as_f64()})));
+            }
             if let Some(sc) = key.strip_prefix("scalar.") {
                 let (name, flux) = match sc.strip_suffix(".flux") {
                     Some(n) => (n, true),
@@ -1843,10 +1846,8 @@ impl Panel<'_> {
     /// listed too, in red; `taken` names the other object that has a surface. An imported mesh the
     /// solver runs on has no sides of a region, so there they are not offered.
     fn surfaces(&mut self, ui: &mut egui::Ui, chosen: &[String], taken: &[(String, String)]) {
-        let mut known = self.s.surfaces();
-        // and the surfaces of the imported meshes
-        let mesh: Vec<String> = self.s.mesh_surfaces.iter().filter(|m| !known.contains(m)).cloned().collect();
-        known.extend(mesh);
+        // with the surfaces of the imported meshes
+        let known = self.s.named_surfaces();
         let offered = |x: &&String| !self.s.file_mesh || !x.starts_with("domain/") || chosen.contains(x);
         let mut all: Vec<String> = known.iter().filter(offered).cloned().collect();
         all.extend(chosen.iter().filter(|c| !known.contains(c)).cloned());
@@ -2906,6 +2907,9 @@ impl Panel<'_> {
             if (waves && matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. })) || b.contact_angle.is_some() {
                 me.contact_angle(ui, region, b);
             }
+            if (waves && inlet.is_some()) || b.water_level.is_some() {
+                me.inlet_water_level(ui, b);
+            }
             if matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Inlet { .. }) {
                 me.inlet_profile(ui, b);
                 // the speed above is then the wind at the reference height
@@ -3164,6 +3168,22 @@ impl Panel<'_> {
             }
             if !tension {
                 ui.weak("acts with surface tension");
+            }
+        });
+        ui.end_row();
+    }
+
+    /// How high the liquid stands in a velocity inlet of a free surface, with gas above it (`boundary.water_level`): empty is liquid over
+    /// the whole inlet.
+    fn inlet_water_level(&mut self, ui: &mut egui::Ui, b: &fluidcraft_case::setup::Boundary) {
+        crate::app::field(ui, "Inlet water level");
+        ui.horizontal(|ui| {
+            if let Some(v) = self.num_box(ui, "water_level", "Inlet water level", b.water_level, "m", Dim::LENGTH, 90.0, "whole inlet") {
+                self.change("water_level", json!(v));
+            }
+            ui.weak("m");
+            if b.water_level.is_some() && ui.small_button("Whole inlet").on_hover_text("Water comes in over the whole height of the inlet").clicked() {
+                self.change("water_level", Value::Null);
             }
         });
         ui.end_row();
@@ -4099,7 +4119,7 @@ mod tests {
                         v.extend([("kind.speed", json!(2.0)), ("wind.roughness_length", json!(0.03)), ("wind.gusts", json!(true)), ("wind.gusts.intensity", json!(0.2))]);
                         v.extend([("wind.gusts.length", json!(60.0)), ("wind.gusts.length", Value::Null), ("wind.gusts", json!(false)), ("wind", json!(false))]);
                     }
-                    "inlet" => v.extend([("kind.speed", json!(2.0)), ("wind", json!(true))]),
+                    "inlet" => v.extend([("kind.speed", json!(2.0)), ("wind", json!(true)), ("water_level", json!(0.5))]),
                     "wall" => v.extend([("contact_angle", json!(1.0)), ("solar.transmissivity", json!(0.7)), ("solar.absorptivity", json!(0.1)), ("solar.black", Value::Null), ("type", json!("slip_wall"))]),
                     "slip_wall" => v.extend([("contact_angle", json!(1.0)), ("type", json!("wall"))]),
                     _ => {}
@@ -4350,6 +4370,35 @@ mod tests {
         assert_eq!((id, p["angle"].as_f64()), ("boundary.contact_angle", Some(30.0)));
         let (_, p) = edit_for(&c.setup, &SetupNode::Boundary("Sea".into(), "Hull".into()), "contact_angle", Value::Null).unwrap();
         assert!(p["angle"].is_null());
+    }
+
+    /// A velocity inlet of a free surface shows how high the water stands in it; one of a single fluid does not, unless it was given.
+    #[test]
+    fn the_inlet_of_a_free_surface_has_a_water_level() {
+        use fluidcraft_case::setup::{Phases, SetupEdit};
+        let mut c = Case::default();
+        let inlet = SetupNode::Boundary("Tunnel".into(), "Inlet".into());
+        let rows = |c: &Case| {
+            let ctx = egui::Context::default();
+            let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
+            let mut text = vec![];
+            for _ in 0..2 {
+                let mut asked = None;
+                let mut out = ctx.run_ui(input(), |ui| asked = Some(show(ui, c, None, &inlet)));
+                text = painted_text(&std::mem::take(&mut out.shapes));
+                out.drop_without_applying_deltas();
+                assert!(asked.is_some_and(|a| a.commands.is_empty() && a.errors.is_empty()), "drawing asked for something");
+            }
+            text
+        };
+        let has = |c: &Case, what: &str| rows(c).iter().any(|t| t.contains(what));
+        assert!(!has(&c, "Inlet water level"));
+        c.setup.physics.0[0].phases = Phases::FreeSurface { liquid: "Water".into(), gas: "Air".into(), compressible_gas: false };
+        assert!(has(&c, "Inlet water level") && has(&c, "whole inlet") && !has(&c, "Whole inlet"));
+        c.setup.apply(SetupEdit::SetWaterLevel { region: "Tunnel".into(), name: "Inlet".into(), level: Some(0.25) }).unwrap();
+        assert!(has(&c, "0.25") && has(&c, "Whole inlet"));
+        let (id, p) = edit_for(&c.setup, &inlet, "water_level", Value::Null).unwrap();
+        assert!(id == "boundary.water_level" && p["level"].is_null(), "{id} {p}");
     }
 
     #[test]

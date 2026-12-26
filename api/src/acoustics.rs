@@ -113,7 +113,9 @@ fn around_part(s: &mut Session, p: AroundPart) -> Result<Output, ApiError> {
     };
     let walls: Vec<String> = s.case.setup.parts.iter().map(|x| format!("{}/*", x.name)).collect();
     if source == Some(AroundSource::Walls) && walls.is_empty() {
-        return Err(state("the case has no part whose walls could make the sound: import one first (geometry.import)"));
+        return Err(state(
+            "the case has no part whose walls could make the sound: import one first (geometry.import), or name the walls of an imported mesh yourself with acoustics.source",
+        ));
     }
     let need_box = source == Some(AroundSource::Permeable) || receiver.is_some();
     let (lo, hi) = match part_box(s) {

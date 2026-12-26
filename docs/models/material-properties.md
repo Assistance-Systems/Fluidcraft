@@ -192,7 +192,11 @@ The case checks (`case.check`) say when a method does not act:
 * `properties.free_surface_density`: a free-surface run keeps each fluid's density constant (its
   laws of the viscosity, conductivity and specific heat act with heat); `properties.no_energy`
   also covers a free-surface physics without heat;
-* `properties.compressible`: the density-based solver takes only the viscosity's method;
+* `properties.compressible`: an ideal gas takes only the viscosity's method. Its density follows
+  the pressure and the temperature, its specific heat is constant and its conductivity follows
+  the viscosity (fix: drop the others);
+* `properties.two_fluid_unused`: two fluids mixed in each other (bubbles, drops or grains with a
+  flow of their own) keep constant properties (fix: drop the methods);
 * `properties.mixture_overrides`: mixture transport gives the viscosity, conductivity and
   specific heat from the gases;
 * `properties.no_energy`: without heat the properties stay at their reference values (fix:
