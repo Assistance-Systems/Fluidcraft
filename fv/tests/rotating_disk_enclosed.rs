@@ -70,6 +70,8 @@ struct Moments {
     casing: f64,
     cells: usize,
     iterations: usize,
+    /// How far the torque on the disk swings to each side of its mean in a run that does not come to rest, as a share of it.
+    swing: Option<f64>,
 }
 
 fn run(case: &Case) -> Moments {
@@ -143,24 +145,26 @@ fn run(case: &Case) -> Moments {
     let moment = |b: &str| ReportSpec { id: b.into(), quantity: ReportQuantity::Moment { body: Some(b.into()), axis, origin: [0.0; 3] } };
     let reports = ["disk", "rim", "shaft", "casing"].map(moment);
     let scale = 2.0 * (360.0 / angle) / (0.5 * RHO * OMEGA * OMEGA * A.powi(5));
-    let (mut before, every) = (0.0, 200);
-    let mut now = [0.0; 4];
-    let mut done = 0;
+    let every = 200;
+    let mut past: Vec<[f64; 4]> = vec![];
     for it in 1..=case.iterations {
         step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap_or_else(|e| panic!("iteration {it}: {}", e.message));
-        done = it;
         if it % every == 0 || it == case.iterations {
             let v = solver.sample(&reports);
-            now = [0, 1, 2, 3].map(|i| scale * v[i].value);
+            past.push([0, 1, 2, 3].map(|i| scale * v[i].value));
             // at rest: the disk's torque stands still and the casing takes it up
+            let [.., before, now] = past[..] else { continue };
             let left = now.iter().sum::<f64>() / now[0];
-            if it >= 3 * every && (now[0] / before - 1.0_f64).abs() < 3e-4 && left.abs() < 0.03 {
-                break;
+            if past.len() > 2 && (now[0] / before[0] - 1.0).abs() < 3e-4 && left.abs() < 0.03 {
+                return Moments { faces: -now[0], rim: -now[1], casing: now[3], cells, iterations: it, swing: None };
             }
-            before = now[0];
         }
     }
-    Moments { faces: -now[0], rim: -now[1], casing: now[3], cells, iterations: done }
+    // it swings: the means over the second half
+    let last = &past[past.len() / 2..];
+    let [faces, rim, _, casing] = [0, 1, 2, 3].map(|i| last.iter().map(|m| m[i]).sum::<f64>() / last.len() as f64);
+    let swing = last.iter().map(|m| (m[0] / faces - 1.0).abs()).fold(0.0, f64::max);
+    Moments { faces: -faces, rim: -rim, casing, cells, iterations: case.iterations, swing: Some(swing) }
 }
 
 /// Runs the case, prints its line of the table and returns how far the torque lies from the measured one, in per cent.
@@ -169,7 +173,7 @@ fn compared(case: &Case) -> (Moments, f64) {
     let (measured, regime) = daily_nece(case.re, case.g);
     let off = 100.0 * (m.faces / measured - 1.0);
     println!(
-        "Re {:.0e} G {:<6} {:7} {:5} cells {:5} iterations: C_M {:.6}, Daily and Nece {measured:.6} ({regime}), {off:+.1} %; on the casing {:.3} of the disk's{}",
+        "Re {:.0e} G {:<6} {:7} {:5} cells {:5} iterations: C_M {:.6}, Daily and Nece {measured:.6} ({regime}), {off:+.1} %; on the casing {:.3} of the disk's{}{}",
         case.re,
         case.g,
         if case.turbulent { "SST" } else { "laminar" },
@@ -177,7 +181,8 @@ fn compared(case: &Case) -> (Moments, f64) {
         m.iterations,
         m.faces,
         m.casing / (m.faces + m.rim),
-        if case.corrected { " (with the curvature correction)" } else { "" }
+        if case.corrected { " (with the curvature correction)" } else { "" },
+        m.swing.map_or(String::new(), |s| format!("; never at rest: means over the second half of the run, in which the disk's torque swings by ±{:.1} %", 100.0 * s))
     );
     (m, off)
 }
@@ -250,6 +255,7 @@ fn the_torque_of_a_turbulent_disk_does_not_hang_on_the_grid() {
 #[test]
 #[ignore = "an hour: the whole chart (full tier)"]
 fn the_chart_of_daily_and_nece() {
+    // (at Re 1e5 the liquid in the two wide gaps never comes to rest, not in 12 000 iterations either)
     let laminar = |re, g| Case { re, g, turbulent: false, corrected: false, cells: LAMINAR, zone: false, iterations: 4000 };
     let cases = GAPS.into_iter().flat_map(|g| [1e3, 1e4, 1e5].map(|re| laminar(re, g)).into_iter().chain([1e5, 3e5, 1e6, 3e6, 1e7].map(|re| turbulent(re, g))));
     let far: Vec<String> = cases

@@ -250,7 +250,39 @@ pub fn run(flow: f64, fine: f64, most: usize, rest: f64, closure: Closure) -> Po
         100.0 * flow * want / watts,
         closure.told()
     );
+    println!("  {:.1} % of the flow runs back in front of the blades' tips; {:+.2} Pa on the room's wall beside the jet", 100.0 * back_in_front(&solver), beside_the_jet(&solver));
     Point { cells, iterations: done, rise, power, velocities: PLANES.map(|z| velocities(&solver, z)) }
+}
+
+/// The share of the flow that runs back just in front of the blades' tips, which end at 9.4 mm: air that leaks over the tips.
+fn back_in_front(solver: &FvSolver) -> f64 {
+    let (mesh, along) = (&solver.flow.m.mesh, &solver.flow.u[2].cells);
+    let (mut back, mut net) = (0.0, 0.0);
+    for (c, x) in mesh.cell_centres().iter().enumerate() {
+        if x[0].hypot(x[1]) < 1e-3 * DUCT && (9.6e-3..12e-3).contains(&x[2]) {
+            let flow = mesh.cell_volumes()[c] * along[c];
+            back += flow.max(0.0);
+            net -= flow;
+        }
+    }
+    back / net
+}
+
+/// The mean pressure (Pa) on the room's wall round the fan's exit, out to 1.1 times its radius. When the air in the room has begun to
+/// turn it is under nought, and the fan has that much less to blow against.
+fn beside_the_jet(solver: &FvSolver) -> f64 {
+    let (mesh, ni) = (&solver.flow.m.mesh, solver.flow.m.n_internal());
+    let wall = mesh.patches().iter().find(|p| p.name == "front").expect("the room's wall");
+    let (mut push, mut area) = (0.0, 0.0);
+    for f in wall.faces() {
+        let [x, y, _] = mesh.face_centres()[f];
+        if x.hypot(y) < 1.1e-3 * EXIT_RADIUS {
+            let a = mesh.face_areas()[f][2].abs();
+            push += a * DENSITY * solver.flow.p.boundary[f - ni];
+            area += a;
+        }
+    }
+    push / area
 }
 
 /// The middles of the bands of 4 % of the duct's radius that velocities are compared in.
@@ -261,19 +293,30 @@ fn bands() -> impl Iterator<Item = f64> {
 /// The run's mean velocities over the circumference in the plane at the height `at` (mm), band by band.
 fn velocities(solver: &FvSolver, at: f64) -> Vec<[f64; 3]> {
     let (mesh, u) = (&solver.flow.m.mesh, &solver.flow.u);
-    let near: Vec<(usize, f64)> = mesh.cell_centres().iter().enumerate().filter(|(_, x)| (1e3 * x[2] - at).abs() < 4.0).map(|(c, x)| (c, x[0].hypot(x[1]))).collect();
+    // the cells that the plane cuts: the area of the cut, and where it begins and ends as shares of the duct's radius
+    let cuts: Vec<(usize, f64, [f64; 2])> = (0..mesh.n_cells())
+        .filter_map(|c| {
+            let corners = || mesh.cell_faces(c).iter().flat_map(|&f| mesh.face(f)).map(|&p| mesh.points()[p].map(|v| 1e3 * v));
+            let [low, high] = reach(corners().map(|p| p[2]));
+            (low <= at && at < high).then(|| (c, mesh.cell_volumes()[c] / (high - low), reach(corners().map(|p| p[0].hypot(p[1]) / DUCT))))
+        })
+        .collect();
     bands()
         .map(|band| {
-            let (mut volume, mut down, mut round) = (0.0, 0.0, 0.0);
-            for &(c, r) in near.iter().filter(|(_, r)| (1e3 * r / DUCT - band).abs() < 0.02) {
-                let (v, x) = (mesh.cell_volumes()[c], mesh.cell_centres()[c]);
-                volume += v;
-                down -= v * u[2].cells[c];
-                round += v * (x[0] * u[1].cells[c] - x[1] * u[0].cells[c]) / r;
+            let (mut area, mut down, mut round) = (0.0, 0.0, 0.0);
+            for &(c, whole, [inner, outer]) in &cuts {
+                let (a, x) = (whole * ((outer.min(band + 0.02) - inner.max(band - 0.02)) / (outer - inner)).max(0.0), mesh.cell_centres()[c]);
+                area += a;
+                down -= a * u[2].cells[c];
+                round += a * (x[0] * u[1].cells[c] - x[1] * u[0].cells[c]) / x[0].hypot(x[1]);
             }
-            [band, down / volume, round / volume]
+            [band, down / area, round / area]
         })
         .collect()
+}
+
+fn reach(values: impl Iterator<Item = f64>) -> [f64; 2] {
+    values.fold([f64::MAX, f64::MIN], |[low, high], v| [low.min(v), high.max(v)])
 }
 
 /// The velocities measured by laser Doppler at 1.4 m³/s in one of the two [`PLANES`], in the same bands.

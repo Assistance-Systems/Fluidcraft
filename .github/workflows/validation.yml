@@ -40,7 +40,7 @@ jobs:
           for log in target/validation/*/*/log.txt; do
             [ -f "$log" ] || continue
             echo "::group::${log#target/validation/}"
-            grep -vE '^ *(Compiling|Downloading|Downloaded|Updating|Locking|Adding) ' "$log" | tail -n 300 | cut -c 1-500 || true
+            sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -vE '^ *(Compiling|Downloading|Downloaded|Updating|Locking|Adding) ' | tail -n 300 | cut -c 1-500 || true
             echo "::endgroup::"
           done
       - name: Keep results and logs
