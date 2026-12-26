@@ -479,6 +479,47 @@ pub fn shift_in_box(mesh: &PolyMesh, limit: f64, from: f64, rounds: usize, held:
     (out, moves)
 }
 
+/// Make cells lower: each of `cells` is a cell, one of its faces and the share of its height over that face
+/// it is to keep. Its points that are neither on the face, `held` nor on the boundary come that much nearer to
+/// the face, unless that folds or slants a face or skews one past what the mesh check lets pass.
+pub fn lower_in_box(mesh: &PolyMesh, cells: &[(usize, usize, f64)], held: &[usize], (lo, hi): (V3, V3)) -> PolyMesh {
+    /// The most skewness a face may get.
+    const SKEWED: f64 = 0.49;
+    let mut l = Local::with(mesh, TetCentre::Mesh);
+    let mut free: Vec<bool> = freedoms(mesh).iter().map(|f| *f == Freedom::Free).collect();
+    held.iter().for_each(|&p| free[p] = false);
+    let once = |mut v: Vec<usize>| { v.sort_unstable(); v.dedup(); v };
+    for &(c, f, share) in cells {
+        let set: Vec<usize> = once(mesh.cell_points(c).into_iter().filter(|&p| free[p] && !mesh.face(f).contains(&p)).collect());
+        let round = once(set.iter().flat_map(|&p| row(&l.pf, p).iter().copied()).collect());
+        let beside = once(set.iter().flat_map(|&p| row(&l.pc, p).iter().copied()).collect());
+        let faces = once(beside.iter().flat_map(|&c| mesh.cell_faces(c).iter().copied()).collect());
+        let n = scale(l.fa[f], 1.0 / norm(l.fa[f]).max(1e-300));
+        // some points stay, so the others may have to come nearer than the share says
+        let best = [1.0, 1.25, 1.5, 2.0].into_iter().find_map(|more| {
+            let k = more * (1.0 - share);
+            let moved: Vec<V3> = set.iter().map(|&p| sub(l.pts[p], scale(n, k.min(0.6) * dot(n, sub(l.pts[p], l.fc[f]))))).collect();
+            let inside = moved.iter().all(|x| (0..3).all(|a| x[a] > lo[a] && x[a] < hi[a]));
+            let to = |q: usize| set.binary_search(&q).map_or(l.pts[q], |i| moved[i]);
+            let now = l.evaluate_with(&|q| l.pts[q], &round, &beside, &faces, true)?;
+            let next = l.evaluate_with(&to, &round, &beside, &faces, true).filter(|_| inside)?;
+            let good = next.iter().zip(&now).all(|(a, b)| a.0 <= b.0.max(SLANTED) && a.1 <= b.1.max(SKEWED));
+            // the middle of the cell is what its height goes by
+            let high = |x: V3| dot(n, sub(x, l.fc[f])).abs();
+            let fresh: Vec<(usize, V3, V3)> = round.iter().map(|&g| { let (x, a) = polygon(&mesh.face(g).iter().map(|&q| to(q)).collect::<Vec<V3>>()); (g, x, a) }).collect();
+            let geo = |g: usize| fresh.iter().find(|r| r.0 == g).map_or((l.fc[g], l.fa[g]), |r| (r.1, r.2));
+            (good && high(l.cell_geo(c, &geo, &to).0) <= share * high(l.cc[c])).then_some(moved)
+        });
+        if let Some(moved) = best {
+            set.iter().zip(moved).for_each(|(&p, x)| l.pts[p] = x);
+            l.renew(&round, &beside);
+        }
+    }
+    let mut out = mesh.clone();
+    out.set_points(l.pts);
+    out
+}
+
 /// [`improve`] with the centre of a tetrahedron taken as `tets` says.
 pub fn improve_with(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre) -> (PolyMesh, OptimiseReport) {
     improve_all(mesh, (limit, limit, false), sweeps, tets, &[], None)
@@ -703,6 +744,30 @@ mod tests {
         assert!(skew(&fixed) < 0.42 && r.worst_after < 60.0, "{} {r:?}", skew(&fixed));
         assert_eq!((poorness((30.0, 0.4)), poorness((65.0, 0.0))), (30.0, 65.0));
         assert!((poorness((30.0, 0.5)) - 70.0).abs() < 1e-9 && poorness((30.0, f64::INFINITY)) < 80.0);
+    }
+
+    #[test]
+    fn a_cell_that_is_too_high_over_a_face_comes_down_to_it() {
+        let mut b = BlockMesh::new([4, 4, 4], [0.0; 3], [1.0; 3]);
+        for side in 0..6 {
+            b = b.side(side, &format!("s{side}"), PatchKind::Patch);
+        }
+        let m = b.build().unwrap();
+        let near = |v: V3, w: V3| norm(sub(v, w)) < 1e-9;
+        // a cell in the middle, and the face under it
+        let c = (0..m.n_cells()).find(|&c| near(m.cell_centres()[c], [0.375, 0.375, 0.375])).unwrap();
+        let f = m.cell_faces(c).iter().copied().find(|&f| near(m.face_centres()[f], [0.375, 0.375, 0.25])).unwrap();
+        let box_ = ([0.0; 3], [1.0; 3]);
+        let high = |m: &PolyMesh| m.cell_centres()[c][2] - 0.25;
+        let low = lower_in_box(&m, &[(c, f, 0.8)], &[], box_);
+        assert!(high(&low) <= 0.8 * high(&m) + 1e-12 && high(&low) > 0.7 * high(&m), "{}", high(&low));
+        let four = m.points().iter().zip(low.points()).filter(|(p, q)| !near(**p, **q)).count();
+        assert_eq!(four, 4);
+        assert!(crate::quality::check(&low).ok());
+        // with its far side held it stays
+        assert_eq!(lower_in_box(&m, &[(c, f, 0.8)], &m.cell_points(c), box_).points(), m.points());
+        // and so it does where that would slant the faces beside it too far
+        assert_eq!(lower_in_box(&m, &[(c, f, 0.05)], &[], box_).points(), m.points());
     }
 
     /// Three layers of thin cells over a flat wall (zmin), twice as thick at x = 1 as at x = 0:

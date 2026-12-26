@@ -184,6 +184,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         made.mesh = crate::optimise::improve_in_box(&made.mesh, LIMIT, POOR, true, SWEEPS, held, (lo, hi)).0;
         progress.check()?;
     }
+    lower(&mut made, (lo, hi));
     // on a surface with layers
     let layered = |t: u32| skins[patch(m.region[t as usize]) as usize].layers;
     let used: Vec<f64> = (0..m.x.len()).filter(|&p| !m.of[p].is_empty() && m.of[p].iter().all(|&t| layered(t))).map(|p| fronts.share[p]).collect();
@@ -208,31 +209,58 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
     Ok((made.mesh, report))
 }
 
-/// How thick the last layer is for the core cell above it, on every wall face.
-fn handoff(made: &Made) -> Option<Handoff> {
+/// The least a last layer should be of the cell above it.
+const STEP: f64 = 0.2;
+
+/// Where a stack of layers meets the core: the core cell, the face between them, the wall face, and how
+/// high the last layer and the core cell are.
+struct Top {
+    core: usize,
+    face: usize,
+    wall: usize,
+    last: f64,
+    above: f64,
+}
+
+fn tops(made: &Made) -> Vec<Top> {
     use crate::geom::{dot, norm, scale, sub};
-    /// The least a last layer should be of the cell above it.
-    const TARGET: f64 = 0.2;
     let m = &made.mesh;
     let centre = m.face_centres();
-    let mut all: Option<Handoff> = None;
-    for &[core, last, first] in &made.stacks {
-        let top = m.cell_faces(last).iter().copied().find(|&f| f < m.n_internal_faces() && (m.owner()[f] == core || m.neighbour()[f] == core));
-        let wall = m.cell_faces(first).iter().copied().find(|&f| f >= m.n_internal_faces());
-        let (Some(top), Some(wall)) = (top, wall) else { continue };
-        let way = scale(m.face_areas()[top], (if m.owner()[top] == core { -1.0 } else { 1.0 }) / norm(m.face_areas()[top]));
+    let of = |&[core, last, first]: &[usize; 3]| {
+        let face = m.cell_faces(last).iter().copied().find(|&f| f < m.n_internal_faces() && (m.owner()[f] == core || m.neighbour()[f] == core))?;
+        let wall = m.cell_faces(first).iter().copied().find(|&f| f >= m.n_internal_faces())?;
+        let n = scale(m.face_areas()[face], 1.0 / norm(m.face_areas()[face]));
         // both by where the cell has its middle
-        let last_height = 2.0 * dot(way, sub(centre[top], m.cell_centres()[last])).abs();
-        let core_height = 2.0 * dot(way, sub(m.cell_centres()[core], centre[top])).abs();
-        let ratio = last_height / core_height;
-        let a = all.get_or_insert(Handoff { columns: 0, below_target: 0, min_ratio: f64::INFINITY, worst_wall: wall, last_height, core_height });
-        a.columns += 1;
-        a.below_target += usize::from(ratio < TARGET);
-        if ratio < a.min_ratio {
-            *a = Handoff { min_ratio: ratio, worst_wall: wall, last_height, core_height, ..*a };
-        }
+        let high = |c: usize| 2.0 * dot(n, sub(centre[face], m.cell_centres()[c])).abs();
+        Some(Top { core, face, wall, last: high(last), above: high(core) })
+    };
+    made.stacks.iter().filter_map(of).collect()
+}
+
+/// How thick the last layer is for the core cell above it, on every wall face.
+fn handoff(made: &Made) -> Option<Handoff> {
+    let tops = tops(made);
+    let worst = tops.iter().min_by(|a, b| (a.last / a.above).total_cmp(&(b.last / b.above)))?;
+    Some(Handoff {
+        columns: tops.len(),
+        below_target: tops.iter().filter(|t| t.last < STEP * t.above).count(),
+        min_ratio: worst.last / worst.above,
+        worst_wall: worst.wall,
+        last_height: worst.last,
+        core_height: worst.above,
+    })
+}
+
+/// Bring core cells down that are still too high for the last layer under them.
+fn lower(made: &mut Made, sides: (V3, V3)) {
+    let tall: Vec<(usize, usize, f64)> = tops(made).iter().filter(|t| t.last < STEP * t.above).map(|t| (t.core, t.face, 0.97 * t.last / STEP / t.above)).collect();
+    if tall.is_empty() {
+        return;
     }
-    all
+    let mut held: Vec<usize> = made.stacks.iter().flat_map(|s| made.mesh.cell_points(s[1])).collect();
+    held.extend(&made.held);
+    held.extend(&made.base);
+    made.mesh = crate::optimise::lower_in_box(&made.mesh, &tall, &held, sides);
 }
 
 /// The middles of the faces far off orthogonal, each with how poor it is.
