@@ -53,7 +53,7 @@ enough to see the layer beside a wall, below about ten times ν/u_τ, that wall 
 | **Friction** of a turbulent flow between walls, 8 cells to the middle | | 2 to 9 % too much | 62 to 92 % too much |
 | between walls that rise one cell on two | | 1 % too little to 2 % too much | |
 | in a round pipe, 12 cells to the middle | | 3 to 5 % too much | |
-| in a pipe with sand on its wall | | 6 to 9 % too much | |
+| in a pipe with sand on its wall | | 3 to 9 % too much | |
 | **Drag coefficient** of a car-like body (Ahmed, 25°), 32 cells across | 0.299 | 0.27 | 0.72 |
 | its lift coefficient | 0.345 | 0.20 | 0.30 |
 | of a sphere at a Reynolds number of 1 million, 16 cells across | 0.1 to 0.2 | 0.05 | 0.47 |

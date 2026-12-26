@@ -37,21 +37,21 @@ Kind: another code (direct simulation), experiment, and exact.
 * Even streams along walls that rise 1 cell on 4, on 2 and on 1, and 5 on 2, going over the steps, along them and askew, for
   200 steps, and one over a floor on which one and two boxes of finer cells stand.
 * A ball that turns over a floor that slides and turns, with two blocks behind it, on one, two and three levels of cells: the
-  graphics card against the processor.
+  graphics card against the processor. In some of the runs the boxes of finer cells move on the way.
 
 ## Results
-Measured 2026-12-25 on the processor. The mean speed over u_τ:
+Measured 2026-12-26 on the processor. The mean speed over u_τ:
 
 | | Right | TRT | Cumulants | Walls that hold the fluid |
 |---|---|---|---|---|
 | Flat walls, 8 cells to the middle | 21.80 | 21.63 (−0.7 %) | 20.91 (−4.1 %) | TRT 17.15 (−21.3 %), cumulants 15.73 (−27.9 %) |
-| Walls that rise one cell on two, 8 cells | 21.80 | 21.88 (+0.4 %) | 21.61 (−0.8 %) | |
+| Walls that rise one cell on two, 8 cells | 21.80 | 21.86 (+0.3 %) | 21.60 (−0.9 %) | |
 | A round pipe, 12 cells to the middle | 20.61 | 20.31 (−1.5 %) | 20.16 (−2.2 %) | |
-| The pipe with sand on its wall | 14.98 | 14.57 (−2.7 %) | 14.34 (−4.3 %) | |
+| The pipe with sand on its wall | 14.98 | 14.76 (−1.5 %) | 14.36 (−4.1 %) | |
 
 A flow that is too slow at the friction it is given has too much friction at its own speed: 1.5 % and 8.7 % too much between
 flat walls with TRT and cumulants, where walls that hold the fluid have 62 % and 92 % too much, 3.0 % and 4.5 % in the pipe, and
-5.6 % and 9.2 % in the one with sand.
+3.0 % and 8.8 % in the one with sand.
 Of what is pushed the walls take 0.98 to 1.02, and the law gives 0.97 to 1.02 for the speed two cells out.
 
 | | Largest | At most |
@@ -65,8 +65,8 @@ Of what is pushed the walls take 0.98 to 1.02, and the law gives 0.97 to 1.02 fo
 | across the stream, in one layer | 1.1 % | 3 % |
 
 The graphics card (software Vulkan, lavapipe) against the processor, for a ball over a floor with two blocks on it, on one, two and
-three levels of cells: in single precision the velocities are within 1.2·10⁻⁵ of the stream and the forces within 2.0·10⁻⁵ of the
-largest one, in double precision within 7.7·10⁻⁶ and 6.6·10⁻⁷.
+three levels of cells, and with boxes that move: in single precision the velocities are within 1.3·10⁻⁵ of the stream and the
+forces within 2.0·10⁻⁵ of the largest one, in double precision within 7.7·10⁻⁶ and 6.6·10⁻⁷.
 
 ## Tolerances
 In `tolerances.toml`; the tests assert them.

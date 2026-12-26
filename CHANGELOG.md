@@ -122,7 +122,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   [The law of the wall](docs/models/lattice-wall-law.md).
 - **Rough walls in the lattice Boltzmann solver.** How rough a wall is was for the finite volumes only, but for the ground
   under a gusty wind. Now the lattice's walls feel it where they take the friction of the law of the wall: a painted hull, a
-  worn surface, hills with the roughness length of their land. In a pipe with sand on its wall the mean speed is 3 to
+  worn surface, hills with the roughness length of their land. In a pipe with sand on its wall the mean speed is 2 to
   4 % below Nikuradse's measurements. Where the walls hold the fluid the run says that they are as smooth, and the advisor
   offers the law. On the processor and the graphics card. See [Wall roughness](docs/models/wall-roughness.md#in-the-lattice-boltzmann-solver).
 - **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on

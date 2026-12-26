@@ -370,14 +370,14 @@ answer. There are 8 cells from the wall to the middle, and 12 in the pipe. The l
 |---|---|---|---|---|---|
 | between flat walls | TRT | 21.63 | −0.7 % | +1.5 % | +61.6 % |
 | | cumulant | 20.91 | −4.1 % | +8.7 % | +92.1 % |
-| between walls that rise 1 cell on 2 | TRT | 21.88 | +0.4 % | −0.7 % | |
-| | cumulant | 21.61 | −0.8 % | +1.7 % | |
+| between walls that rise 1 cell on 2 | TRT | 21.86 | +0.3 % | −0.6 % | |
+| | cumulant | 21.60 | −0.9 % | +1.8 % | |
 | all eddies simulated (Lee & Moser 2015) | | 21.80 | | | |
 | in a round pipe | TRT | 20.31 | −1.5 % | +3.0 % | +89 % (8 cells to the middle) |
 | | cumulant | 20.16 | −2.2 % | +4.5 % | |
 | measured (McKeon et al. 2005) | | 20.61 | | | |
-| in a rough pipe | TRT | 14.57 | −2.7 % | +5.6 % | |
-| | cumulant | 14.34 | −4.3 % | +9.2 % | |
+| in a rough pipe | TRT | 14.76 | −1.5 % | +3.0 % | |
+| | cumulant | 14.36 | −4.1 % | +8.8 % | |
 | measured (Nikuradse 1933) | | 14.98 | | | |
 
 **The Ahmed body** with a slant of 25°, on 32 cells across it:

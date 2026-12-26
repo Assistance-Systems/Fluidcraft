@@ -155,8 +155,8 @@ although their sand grains would be 16 m high.
 
 A pipe with sand on its wall, a sixtieth of the radius high, is a
 [validation case](../../validation/lbm-wall-law/README.md) against Nikuradse's (1933)
-measurements: at the same push the mean speed is 2.7 % too low with the TRT collision and 4.3 %
-with the cumulants, so the friction is 6 and 9 % too high. Along a smooth wall the fluid would go
+measurements: at the same push the mean speed is 1.5 % too low with the TRT collision and 4.1 %
+with the cumulants, so the friction is 3 and 9 % too high. Along a smooth wall the fluid would go
 63 % faster there.
 
 ## Ship hulls
