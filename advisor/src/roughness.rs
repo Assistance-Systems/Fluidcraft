@@ -15,15 +15,19 @@
 //!   height (Blocken, Stathopoulos & Carmeliet 2007).
 //! * `bp.boundary.ground_roughness`: ground of another roughness than the wind profile at the
 //!   inlet assumes (Richards & Hoxey 1993; Blocken et al. 2007).
+//! * `bp.physics.gusts_solver`: gusts in a wind that the finite volumes run, which have them in
+//!   their turbulence model.
 //! * `bp.physics.hull_roughness`: a ship hull and the ITTC 1978 roughness allowance ΔC_F
 //!   (Townsin's formula, 17th ITTC 1984; Schultz 2007).
 
 use crate::{Facts, SolverKind};
+use fluidcraft_case::gusts::Gusts;
 use fluidcraft_case::roughness::{
     ittc_roughness_allowance, length_text, WallRoughness, HULL_SURFACES, ITTC_HULL_ROUGHNESS,
     KS_PLUS_SMOOTH,
 };
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Phases, Setup, Turbulence, WallTreatment};
+use fluidcraft_case::wind::WindProfile;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -110,6 +114,9 @@ pub struct WindOverGround {
     pub main: bool,
     /// The roughness length z₀ the profile is for, m.
     pub roughness_length: f64,
+    /// The whole profile, with the gusts that a lattice Boltzmann run follows.
+    #[serde(default)]
+    pub wind: WindProfile,
     /// The region's ground: the walls and symmetry planes on the bottom of the domain, or
     /// named ground, terrain or floor.
     pub ground: Vec<GroundWall>,
@@ -204,6 +211,7 @@ impl RoughnessFacts {
                     inlet: b.name.clone(),
                     main: r.main_inlet().is_some_and(|m| m.name == b.name),
                     roughness_length: w.roughness_length,
+                    wind: *w,
                     ground,
                 });
             }
@@ -255,6 +263,12 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     }
     for w in &r.winds {
         ground(w, f.solver == SolverKind::Lbm, v);
+        if f.solver == SolverKind::Fv && w.wind.gusts.is_some() {
+            let text = format!("the gusts of the wind at inlet \"{}\" are for the lattice Boltzmann solver, which follows each of them; the finite volumes have them in their turbulence model, and run the same without", w.inlet);
+            let steady = WindProfile { gusts: None, ..w.wind };
+            let i = Issue::info(node(&w.region, &w.inlet), text).rule("bp.physics.gusts_solver");
+            v.push(i.fix("Take the gusts off", "boundary.wind", json!({"region": w.region, "name": w.inlet, "wind": steady})));
+        }
     }
     hulls(f, r, applied, v);
 }
@@ -307,12 +321,15 @@ fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
         let ground = lbm && w.surfaces.iter().any(|s| s == "domain/z-");
         r.winds.iter().find(|g| ground && g.main && g.region == w.region)
     };
-    for (w, wind) in r.walls.iter().filter_map(|w| Some((w, wind_over(w)?))) {
+    // (where gusts come in with the wind the ground takes its friction)
+    for (w, wind) in r.walls.iter().filter_map(|w| Some((w, wind_over(w)?))).filter(|(_, g)| g.wind.gusts.is_none()) {
         let text = format!(
-            "the lattice Boltzmann method has no rough walls: under the wind of inlet \"{}\" it takes no friction off the rough ground \"{}\", so the wind reaches the body as it came in, whatever the ground's z₀",
+            "the lattice Boltzmann method has no rough walls: under the steady wind of inlet \"{}\" it takes no friction off the rough ground \"{}\", so the wind reaches the body as it came in, whatever the ground's z₀. Gusts bring down what the ground takes: with them the ground has its friction, and the body meets the turbulent wind it stands in",
             wind.inlet, w.boundary
         );
-        v.push(Issue::info(node(&w.region, &w.boundary), text).rule("bp.physics.roughness_solver"));
+        let gusty = WindProfile { gusts: Some(Gusts::default()), ..wind.wind };
+        let i = Issue::info(node(&w.region, &w.boundary), text).rule("bp.physics.roughness_solver");
+        v.push(i.fix("Let gusts come in with the wind", "boundary.wind", json!({"region": w.region, "name": wind.inlet, "wind": gusty})));
     }
     // the other walls, and the other sides of a boundary that covers the bottom and more
     let beyond = |w: &RoughWall| w.surfaces.iter().any(|s| s != "domain/z-");
@@ -571,13 +588,13 @@ mod tests {
     use super::*;
     use crate::{advise, rule, Flow, Physics, Severity, StreamFacts};
     use fluidcraft_case::setup::{material, templates::wind_tunnel, Setup, Time};
-    use fluidcraft_case::wind::WindProfile;
 
-    const MINE: [&str; 5] = [
+    const MINE: [&str; 6] = [
         "bp.physics.roughness_solver",
         "bp.physics.roughness_low_y_plus",
         "bp.mesh.roughness_first_cell",
         "bp.boundary.ground_roughness",
+        "bp.physics.gusts_solver",
         "bp.physics.hull_roughness",
     ];
 
@@ -768,8 +785,9 @@ mod tests {
         })
     }
 
-    /// The lattice solver has no rough walls, but under a wind it takes no friction off a rough
-    /// or slip ground, so the wind arrives as it came in: only a smooth ground changes it.
+    /// The lattice solver has no rough walls, but under a steady wind it takes no friction off a
+    /// rough or slip ground, so the wind arrives as it came in: only a smooth ground changes it.
+    /// Gusts let the ground have its friction.
     #[test]
     fn under_a_wind_the_lattice_only_minds_a_smooth_ground() {
         let lbm = |s: &Setup| {
@@ -784,7 +802,17 @@ mod tests {
             (v[0].rule.as_str(), v[0].severity),
             ("bp.physics.roughness_solver", Severity::Info)
         );
-        assert!(v[0].message.contains("no friction") && v[0].fix.is_none(), "{v:?}");
+        assert!(v[0].message.contains("no friction"), "{v:?}");
+        let fix = v[0].fix.clone().unwrap();
+        assert_eq!((fix.command.as_str(), &fix.params["name"]), ("boundary.wind", &json!("Inlet")));
+        assert_eq!((&fix.params["wind"]["gusts"], &fix.params["wind"]["roughness_length"]), (&json!({}), &json!(0.03)));
+        let mut gusty = windy(0.03, Some(WallRoughness::roughness_length(0.03)));
+        boundary(&mut gusty, "Inlet").wind = serde_json::from_value(fix.params["wind"].clone()).unwrap();
+        assert!(lbm(&gusty).is_empty());
+        // the finite volumes have the gusts in their turbulence model
+        let v = mine(&facts(&gusty, WallTreatment::AllYPlus, Turbulence::KOmegaSst));
+        assert_eq!(v.iter().map(|i| i.rule.as_str()).collect::<Vec<_>>(), ["bp.physics.gusts_solver"]);
+        assert!(v[0].fix.as_ref().unwrap().params["wind"].get("gusts").is_none());
         let v = lbm(&windy(0.03, None));
         assert_eq!(v.len(), 1, "{v:?}");
         assert!(v[0].message.contains("lattice"), "{}", v[0].message);

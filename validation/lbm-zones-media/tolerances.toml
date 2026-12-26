@@ -1,0 +1,10 @@
+# Acceptance criteria. The runs are cargo tests that assert themselves (tests/lattice_zones.rs, tests/tunnel_zones.rs):
+#   exact:
+#     filter: pressure drop within 0.01 % (1 % with the cumulant collision, whose fluid is a little
+#     compressible); its force within 0.01 % of the momentum the air loses
+#     porous channel: within 0.1 % with 32 cells across, second order from 8 cells
+#     wind over plants: within 0.1 % of the wind at the tops with a constant viscosity, 2 % with an eddy viscosity
+#     filter on two grids: pressure drop and force within 1 %
+#   tunnel-filter: pressure drop, flow and force within 0.2 % (3 % with the cumulant collision)
+#   gpu: velocity in every cell within 0.02 % of the stream in single precision, 0.0001 % in double (measured
+#     0.0001 % and less)

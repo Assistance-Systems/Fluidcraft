@@ -25,11 +25,11 @@ Start the program
 
 Try an example
 --------------
-Studio's start page shows "Try an example": click a card (a ball in the wind, a wing, Santa
-at Mach 3.5), then press Run. The examples open at Draft quality, a few minutes on an
-ordinary computer. Raise Fidelity for a finer picture. Studio opens a copy in
-Documents/FluidCraft examples, so your changes are kept. The example cases are in the
-examples/ folder beside the app.
+Studio's start page shows "Try an example": click a card (a ball in the wind, a wing, water
+through a pipe bend, a house behind trees, a chip with a heat sink, Santa at Mach 3.5), then
+press Run: a few minutes on an ordinary computer. The ball and the wing open at Draft quality;
+raise Fidelity for a finer picture. Studio opens a copy in Documents/FluidCraft examples, so
+your changes are kept. The example cases are in the examples/ folder beside the app.
 
 What is where
 -------------

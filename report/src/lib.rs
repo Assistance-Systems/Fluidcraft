@@ -13,6 +13,7 @@
 //! * [`study`]  – parameter studies: design table (full factorial or one at a time), and the
 //!   envelope over the results (worst variant per goal, governing variant).
 //! * [`uncertainty`] – grid and time-step uncertainty of goals (GCI, Eça–Hoekstra safety factors).
+//! * [`wind_comfort`] – the page of a study of the wind comfort round buildings, with its maps.
 //! * [`stamp`]  – version, time and input hash for every report (QA-01).
 //! * [`text`]   – the words of the report in English and Norwegian.
 
@@ -26,5 +27,6 @@ pub mod stamp;
 pub mod study;
 pub mod text;
 pub mod uncertainty;
+pub mod wind_comfort;
 
 pub use model::*;

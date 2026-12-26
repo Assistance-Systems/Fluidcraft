@@ -1,7 +1,7 @@
 use fluidcraft_mesh::layers::{add_layers_with, LayerSpec};
 use fluidcraft_mesh::octree::{
     band_warnings, generate, generate_with, FreeSurfaceBand, OctreeSpec, RefinementBox,
-    RefinementCylinder, RefinementSphere, Surface,
+    RefinementCylinder, RefinementSphere, RefinementTurnedBox, Surface,
 };
 use fluidcraft_mesh::progress::{Progress, Stage};
 use fluidcraft_mesh::quality::check;
@@ -300,6 +300,50 @@ fn sphere_region_is_isotropic_inside_the_band() {
             );
         }
     }
+}
+
+#[test]
+fn turned_box_region_is_refined_along_its_own_sides() {
+    // a hedge 3 m long and 0.4 m deep and high, 30 degrees across the grid: its bounding box is far larger than it
+    let turn = 30f64;
+    let hedge = RefinementTurnedBox { centre: [0.1, 0.0, 0.0], extent: [3.0, 0.4, 0.4], turn, size: 0.0625 };
+    let mut s = OctreeSpec::new([-2.0; 3], [2.0; 3], 0.5);
+    s.turned_boxes.push(hedge.clone());
+    let m = generate(&s).unwrap();
+    let q = check(&m.mesh);
+    assert!(q.ok(), "{q}");
+    let (cc, vol) = (m.mesh.cell_centres(), m.mesh.cell_volumes());
+    let fine = hedge.size.powi(3);
+    let (sin, cos) = turn.to_radians().sin_cos();
+    let (mut inside, mut coarse) = (0, 0);
+    for c in 0..q.n_cells {
+        let d = [cc[c][0] - hedge.centre[0], cc[c][1], cc[c][2]];
+        // along its length, its depth and its height: how far outside each side
+        let own = [cos * d[0] + sin * d[1], cos * d[1] - sin * d[0], d[2]];
+        let out: V3 = std::array::from_fn(|k| own[k].abs() - 0.5 * hedge.extent[k]);
+        if out.iter().all(|x| *x < 0.0) {
+            assert!((vol[c] - fine).abs() < 1e-12, "cell at {:?} has volume {}", cc[c], vol[c]);
+            inside += 1;
+        }
+        // beside it, within the box round it along the axes, the cells stay larger
+        if out[1] > 0.6 && d[0].abs() < 1.4 && d[1].abs() < 0.9 && out[2] < 0.0 {
+            assert!(vol[c] >= 8.0 * fine * (1.0 - 1e-9), "cell at {:?}, {} m beside the hedge, has volume {}", cc[c], out[1], vol[c]);
+            coarse += 1;
+        }
+    }
+    let of_its_own = (hedge.extent.iter().product::<f64>() / fine) as usize;
+    assert!(inside > 9 * of_its_own / 10 && inside < 11 * of_its_own / 10, "{inside} cells in a box of {of_its_own}");
+    assert!(coarse > 30, "{coarse}");
+    // a turn of nothing is the plain box
+    let count = |turned: bool| {
+        let mut s = OctreeSpec::new([-2.0; 3], [2.0; 3], 0.5);
+        match turned {
+            true => s.turned_boxes.push(RefinementTurnedBox { turn: 0.0, ..hedge.clone() }),
+            false => s.boxes.push(RefinementBox { min: [-1.4, -0.2, -0.2], max: [1.6, 0.2, 0.2], size: hedge.size }),
+        }
+        generate(&s).unwrap().mesh.cell_volumes().len()
+    };
+    assert_eq!(count(true), count(false));
 }
 
 #[test]

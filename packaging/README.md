@@ -179,9 +179,10 @@ need, so that they match the Windows zip as far as it makes sense on those syste
 ```
 fluidcraft-<version>-linux-x64/            (tar.gz)
   fluidcraft-studio, fluidcraft, fluidcraft-mcp
-  examples/            start-page examples (santa, sphere-wake, wing-vortices) and the sphere and
-                       ellipsoid case files; generated like the Windows ones, but no .bat files,
-                       no reference cases (their programs are Windows programs)
+  examples/            start-page examples (santa, sphere-wake, wing-vortices, pipe-bend,
+                       house-and-trees, chip-cooling) and the sphere and ellipsoid case files;
+                       generated like the Windows ones, but no .bat files, no reference cases
+                       (their programs are Windows programs)
   documentation/       from `cargo xtask docs` (the validation/ and tests/ folders it also
                        writes are Windows-only and are left out)
   README.txt           from packaging/linux/README.txt
@@ -202,4 +203,5 @@ their README.txt says so. `packaging/macos/Info.plist` is the app bundle templat
 
 A new start-page example needs `example.txt` (title, then one line that says honestly what the
 example is: its fidelity and run time), a `preview.png`, and must open at Draft or Standard fidelity
-with under 3 million cells (the test in `api/examples/start_examples.rs` checks the ball and the wing).
+with under 3 million cells. A finite-volume one runs on the CPU: under 200 000 cells, and its card
+says how many. The test in `api/examples/start_examples.rs` checks all of them but Santa.

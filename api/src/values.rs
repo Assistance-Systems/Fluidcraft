@@ -1055,11 +1055,12 @@ fn domain_rule(case: &fluidcraft::case::Case) -> &'static str {
     }
 }
 
-/// The six sides of each region's domain (not of a region a sea mesh plan sizes).
+/// The six sides of each region's domain (not of a region a sea mesh plan sizes, nor of one whose
+/// fluid is inside the parts, which has no box around them).
 pub fn domain_rows(case: &fluidcraft::case::Case, changed_only: bool) -> Vec<Value> {
     use fluidcraft_case::setup::{DomainUnit, AXIS_SIDES};
     let mut out = vec![];
-    for r in case.setup.regions.iter().filter(|r| r.sea_mesh.is_none()) {
+    for r in case.setup.regions.iter().filter(|r| r.sea_mesh.is_none() && !r.domain.is_inside()) {
         let d = if r.domain.automatic { r.domain.automatic_like() } else { r.domain.clone() };
         let unit = match d.unit {
             DomainUnit::PartLengths => "part lengths",
@@ -1092,6 +1093,9 @@ fn domain_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
     let Some(r) = case.setup.regions.find(&name).and_then(|i| case.setup.regions.get_mut(i)) else {
         return Some(Err(format!("there is no region \"{name}\"")));
     };
+    if r.domain.is_inside() {
+        return Some(Err(format!("the fluid of region \"{name}\" is inside the parts: there is no box around them to size")));
+    }
     let Some(v) = new else {
         r.domain = Domain::automatic();
         return Some(Ok(()));

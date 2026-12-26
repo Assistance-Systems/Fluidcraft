@@ -41,6 +41,26 @@ pub fn norm(a: V3) -> f64 {
     dot(a, a).sqrt()
 }
 
+/// The area of a surface of triangles, and the length of its rim: the edges only one of the
+/// triangles has (corners at one place have the same three numbers).
+pub fn area_and_rim(tris: &[[V3; 3]]) -> (f64, f64) {
+    let area = tris.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum();
+    let mut edges: Vec<([[u64; 3]; 2], f64)> = Vec::with_capacity(3 * tris.len());
+    for t in tris {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            // (0 and −0 are one place)
+            let mut ends = [a, b].map(|p| p.map(|x| (x + 0.0).to_bits()));
+            ends.sort_unstable();
+            edges.push((ends, norm(sub(b, a))));
+        }
+    }
+    // summed in an order of their own: in that of a hash map, the last digit would differ from run
+    // to run, and the cells sized from it with it
+    edges.sort_unstable_by_key(|e| e.0);
+    let rim = edges.chunk_by(|a, b| a.0 == b.0).filter(|e| e.len() == 1).map(|e| e[0].1).sum();
+    (area, rim)
+}
+
 /// Centre and area vector of a polygon given by its points (right-hand rule).
 pub fn polygon(pts: &[V3]) -> (V3, V3) {
     let n = pts.len();
@@ -272,6 +292,28 @@ mod tests {
     use super::*;
     use crate::build::{build, PatchSpec};
     use crate::PatchKind;
+
+    #[test]
+    fn a_surface_has_the_same_rim_every_time() {
+        // a round lid 0.2 m wide: 97 triangles around its middle
+        let n = 97;
+        let at = |k: usize| {
+            let a = 2.0 * std::f64::consts::PI * (k % n) as f64 / n as f64;
+            [0.1 * a.cos(), 0.1 * a.sin(), 0.0]
+        };
+        let lid: Vec<[V3; 3]> = (0..n).map(|k| [[0.0; 3], at(k), at(k + 1)]).collect();
+        let half = std::f64::consts::PI / n as f64;
+        let (area, rim) = area_and_rim(&lid);
+        assert!((area - 0.01 * n as f64 * half.sin() * half.cos()).abs() < 1e-15 && (rim - 0.2 * n as f64 * half.sin()).abs() < 1e-13);
+        // to the last digit, whichever way round the triangles come
+        let other: Vec<[V3; 3]> = lid.iter().rev().map(|t| [t[2], t[0], t[1]]).collect();
+        assert!((0..50).all(|_| area_and_rim(&lid).1 == rim) && area_and_rim(&other).1 == rim);
+        // two lids that share an edge have it no more, and a closed surface has no rim
+        let square: Vec<[V3; 3]> = vec![[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], [[-0.0; 3], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]];
+        assert_eq!(area_and_rim(&square), (1.0, 4.0));
+        let closed: Vec<[V3; 3]> = square.iter().flat_map(|t| [*t, [t[0], t[2], t[1]]]).collect();
+        assert_eq!(area_and_rim(&closed).1, 0.0);
+    }
 
     /// One hexahedron on the points `pts` (bottom quad 0-3, top quad 4-7 above it, as a wall cell).
     fn one_cell(pts: Vec<V3>) -> PolyMesh {

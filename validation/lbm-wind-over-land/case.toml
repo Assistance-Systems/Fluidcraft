@@ -1,0 +1,48 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-wind-over-land"
+title = "A wind with gusts over flat land in the lattice Boltzmann solver"
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "PHYS-GUSTS"
+tests = "Gusts let in with the wind and the friction of rough ground in the lattice Boltzmann solver: over flat land with nothing on it the wind keeps the mean, the swings and the stress it came in with, on cells of 5, 2 and 0.6 m"
+doc = "docs/models/gusts.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "5-m-cells"
+tier = "quick"
+package = "fluidcraft"
+test = "tunnel_gusts"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "gusts"
+
+[[harness.run]]
+grid = "2-m-cells"
+tier = "standard"
+package = "fluidcraft"
+test = "tunnel_gusts"
+filter = "it_does_so_over_a_suburb"
+ignored = true
+
+[[harness.run]]
+grid = "0.6-m-cells"
+tier = "full"
+package = "fluidcraft"
+test = "tunnel_gusts"
+filter = "it_does_so_on_cells_as_high_as_a_step"
+ignored = true
+
+[setup]
+geometry = "an empty tunnel 250 m long, 150 m wide and 120 m high (5 m cells), 160 x 80 x 80 m (2 m cells) and 90 x 24 x 24 m (0.6 m cells); a wall one cell high and eight wide after 85 % of its length, since a tunnel needs a part"
+inlet = "8 m/s at 10 m, the log law of the land and its gusts"
+ground = "a wall with the roughness length of the land: 0.3 m (5 m cells) and 0.5 m; the sides and the top are mirrors"
+models = "large-eddy simulation (Smagorinsky) with the regularised collision; the means are over the last half of the run and across the tunnel"
+mesh = "37 440, 131 200 and 243 200 cells"
+measured = "the mean of the wind, its standard deviations and its stress at six places from the inlet to 70 % of the length, in every layer of cells"

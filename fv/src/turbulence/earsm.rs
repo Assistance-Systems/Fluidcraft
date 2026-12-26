@@ -110,6 +110,7 @@ use crate::field::{Bc, ScalarField};
 use crate::{grad, ops, FvMesh, V3};
 use fluidcraft_mesh::geom::dot;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Hellsten's weak-shear (diffusion) correction of C1'.
 pub const C_DIFF: f64 = 2.2;
@@ -219,6 +220,8 @@ pub struct Earsm {
     pub residuals: [f64; 2],
     /// Free-stream k, m²/s² (the floor of Γ3 is 200 k_∞).
     pub k_inf: f64,
+    /// The plants that make and break up turbulence ([`RansModel::set_canopies`]).
+    pub canopies: Vec<Arc<crate::vegetation::Canopy>>,
 }
 
 impl Earsm {
@@ -265,6 +268,7 @@ impl Earsm {
             alpha: 0.7,
             residuals: [0.0; 2],
             k_inf: k_inf.max(1e-14),
+            canopies: vec![],
         }
     }
 
@@ -375,12 +379,15 @@ impl RansModel for Earsm {
             .map(|c| nu(c) + blend(f[c], SIGMA_K) * self.nut[c])
             .collect();
         let gam_kf = ops::interpolate(m, &gam_k);
-        let su_k: Vec<f64> = prod.iter().map(|p| p.max(0.0)).collect();
-        let sp_k: Vec<f64> = (0..n)
+        let mut su_k: Vec<f64> = prod.iter().map(|p| p.max(0.0)).collect();
+        let mut sp_k: Vec<f64> = (0..n)
             .map(|c| {
                 BETA_STAR * self.omega.cells[c] + (-prod[c]).max(0.0) / self.k.cells[c].max(1e-30)
             })
             .collect();
+        for p in &self.canopies {
+            p.add_k(flow.u, &mut su_k, &mut sp_k);
+        }
         let rk = solve_transport(
             flow,
             &mut self.k,
@@ -408,6 +415,9 @@ impl RansModel for Earsm {
             let cross = blend(f[c], SIGMA_D) / w * dot(gk[c], gw[c]).max(0.0);
             su[c] = w * pw.max(0.0) + cross;
             sp[c] = blend(f[c], BETA) * w + (-pw).max(0.0);
+        }
+        for p in &self.canopies {
+            p.add_omega(flow.u, &self.k.cells, &self.omega.cells, &mut su, &mut sp);
         }
         let rw = solve_transport(
             flow,
@@ -440,6 +450,11 @@ impl RansModel for Earsm {
 
     fn nut_mut(&mut self) -> &mut Vec<f64> {
         &mut self.nut
+    }
+
+    fn set_canopies(&mut self, canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        self.canopies = canopies;
+        true
     }
 
     fn residuals(&self) -> [f64; 2] {

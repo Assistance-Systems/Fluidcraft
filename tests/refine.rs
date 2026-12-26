@@ -86,7 +86,7 @@ fn refined_sphere_drag_matches_uniform_grid() {
     let (cells, _) = r.cells();
     let diff = cd_refined / cd_uniform - 1.0;
     println!("lbm-refinement n8: Cd uniform {cd_uniform:.4} ({} cells), refined {cd_refined:.4} ({cells} cells), {:+.2} %", s.grid.n(), diff * 100.0);
-    // measured 2026-11-28: 2.9265 against 2.9114, -0.52 %
+    // measured 2026-12-25: 2.9265 against 2.9325, +0.21 %
     assert!(diff.abs() < 0.01, "refined drag {cd_refined} against uniform {cd_uniform}");
     assert!(cells * 4 < s.grid.n(), "refinement should need far fewer cells");
 }
@@ -216,7 +216,7 @@ fn dynamic_refinement_sphere_drag_matches_uniform_grid() {
     let tail = &cds[cds.len() * 4 / 5..];
     let cd = tail.iter().sum::<f64>() / tail.len() as f64;
     // uniform grid, 16 cells across, same tunnel (reference.csv)
-    let uniform = 1.2765;
+    let uniform = 1.2793;
     let diff = cd / uniform - 1.0;
     println!("lbm-dynamic-refinement n16: C_D {cd:.4} against uniform {uniform}, {:+.2} %, {} regrids, {:.3} M cells", diff * 100.0, c.regrids.len(), c.total_cells() as f64 / 1e6);
     assert!(!c.regrids.is_empty(), "the boxes never moved");

@@ -22,8 +22,119 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A report added after a run has its value at once.** A finite-volume run keeps the flow it ended with, and a probe, the flow through a plane or the force on one of the surfaces is read from it as soon as you add the report. Before, the run had to go on for it, and a report on a plane made after the run had to wait for a new run.
 - **Points around** in the *NACA airfoil* window sets how fine the mesh of a wing section is. Its drag needs a fine mesh, and only an agent could ask for one. The section comes with a *Lift coefficient* and its plot beside the drag's.
 - Agents: `run.preflight` and `case.level` give the cost of a finite-volume run (`estimate`, `levels`, `time`), `run.status` gives `meshing` and `answer`, reports give `trend` and `moves`, and `template.apply` and `geometry.import` take 3MF and STEP files.
+- **The flow inside your parts: pipes, ducts, valves, manifolds and tanks.** Set a region's **Where the
+  fluid is** to *Inside the parts* and FluidCraft finds the openings of the part as it is drawn, wall
+  thickness and all, puts a flat lid on each, makes one the inlet and the others outlets, and meshes
+  the hollow with trimmed hexahedra and prism layers. Parts that meet share their fluid, a closed part
+  in it is a body the flow goes around, and a part that is the volume of the fluid already is taken as
+  it is. The sizes of the mesh, the first layer and the advice go by the hydraulic diameter and the
+  speed at the narrowest opening, the reports by the pressure drop, and a pipe's own wall can conduct
+  heat. The region's panel lists the openings, the geometry scene shows the fluid with an arrow at each,
+  and agents have `region.set` with the domain `{"fluid": "inside"}`, `region.inside` and
+  `part.surface.close_openings`. The friction in a laminar pipe is within 0.2 % of 64/Re, straight or
+  askew to the mesh, and in a turbulent one at a Reynolds number of 100 000 within 2.5 % of the measured
+  one (`fv-pipe-inside-part`). See [Internal flow](docs/models/internal-flow.md).
+- **New case and the start page have a card for it, *Flow inside a part*.** Give it the pipe, the duct,
+  the valve or the tank, the speed at the inlet and the fluid: the case is ready to run, with its lids,
+  inlet and outlets in place, the pressure drop as the answer and a first picture that follows the
+  bend. Agents start it with `template.apply` and the template `internal_flow`.
+- **Laminar or turbulent by the pipe's own Reynolds number.** With the fluid inside the parts the
+  automatic turbulence model is laminar below a Reynolds number of 2300 at the narrowest opening and
+  k-ω SST above it, and advice (`bp.physics.passage_regime`) says when a model you picked does not fit.
+- **Boundary values as functions of position and time.** Right-click a boundary's number and pick
+  **Given as > Function (x, y, z, t)**: `2 * value * (1 - (2 * radius / width)^2)` is the developed flow
+  of a round pipe, `value * (1 + 0.5 * sin(2 * pi * 1 Hz * t))` a pulsating one, `t < 1 s ? value : 0 *
+  value` one that stops. For the speed, flow rate and total pressure of an inlet, the pressure of an
+  outlet, the temperature or heat flux of a wall and the passive scalars, in the pressure-based solver.
+  Units are checked as you type, a set of examples is one click away, and `radius`, `edge` and `width`
+  measure the opening wherever it lies. Agents have `boundary.function`. Pulsating flow between two
+  plates (Womersley's) comes within 0.7 % of the exact one, and a swinging wall temperature within 0.3 %
+  (`fv-boundary-functions`). See [Boundary values as functions](docs/models/boundary-functions.md).
+- **Conditions in expressions.** An expression of the parameters, a parameter and a function choose between
+  values: `U_inf > 20 m/s ? 2 mm : 5 mm`, with `< <= > >= == !=`, `&&`, `||` and `!`.
+- **Heat between solids that touch, with the resistance of the joint.** Make two parts that lie against each
+  other solids, and heat crosses from the one to the other where they touch: a chip, the paste and the heat
+  sink on it, a pipe in its insulation, a board in its case. FluidCraft finds where that is, face by face, on
+  meshes that need not match. A solid's panel has **Contact with other solids** with *One piece*, *Contact
+  resistance*, *Layer between them* (a paste or an air gap, by its thickness and conductivity) and *No heat
+  crosses*; agents have `solid.contact`. The run ends with the heat each solid gives the others, its hottest
+  temperature and the step in temperature across each joint, and advice (`bp.cht.perfect_contact`) says when
+  two parts touch without a contact given. Resistances in series come out exact (`fv-cht-contact`). See
+  [Conjugate heat transfer](docs/models/conjugate-heat-transfer.md#solids-that-touch).
+- **Trees, hedges, forests and reeds in the wind.** **+ Add to the set-up** > **Physics zones** > **New zone** >
+  **Tree**, **Hedge** or **Forest or shelter belt**, and pick the plant. Nothing is meshed: the leaves hold the wind back,
+  turn part of its work into turbulence (in the k-ε and k-ω models) and can cool the air. Six kinds of plant bring a leaf
+  area density and a drag coefficient from published measurements, which you can set yourself, along with the
+  leaves over the height and the constants of the turbulence. A crown keeps its leaf area on a coarse mesh,
+  because each cell takes the leaves of the part of it that the crown covers. The run reports the force on each
+  tree and the speed among its leaves, plants work in free-surface runs too (reeds, kelp), and advice
+  (`bp.vegetation.*`) speaks up about too few cells, too little room around the trees, a solver or a turbulence
+  model that leaves them out and numbers that do not fit a plant. The wind in a deep forest comes within 0.14 % of the exact solution
+  (`fv-vegetation-canopy`). See [Trees and other vegetation in the wind](docs/models/vegetation.md).
+- **Trees, filters, fans and propellers in the lattice Boltzmann solver, on the graphics card too.** A lattice run
+  blew through a case's physics zones as if they were not there. Now plants and porous media hold its flow back,
+  and fans and propeller disks push it, with the settings, the curves and the figures at the end of the run that
+  the finite volumes have. A hedge or a filter thinner than a cell keeps all of its resistance, zones may lie
+  across grids of different spacing, a saved run goes on with the push its fans had, and a run gives the same numbers
+  every time, however busy the computer is. A filter takes its pressure drop within 0.001 % in an exact flow and 0.05 %
+  in the tunnel, a fan runs on its curve within 0.5 %, and the graphics card gives the processor's flow
+  (`lbm-zones-media`, `lbm-zones-disks`). The case check says which zones the lattice still leaves out: nets, rotating
+  zones, actuator lines and propeller disks on blade elements.
+  See [Zones in the lattice Boltzmann solver](docs/models/lattice-zones.md).
+- **Wind comfort for people on foot round buildings.** How much of the time does it blow too hard to walk, stand or sit
+  there? **New case** > **Wind comfort round buildings** takes a map file or a model of the buildings, the land round
+  them and a file from a weather station (seklima.met.no, KNMI, Open-Meteo or any CSV file). FluidCraft gives the
+  tunnel the room, the ground, the wind and the cells that the guidelines of the Architectural Institute of Japan and
+  of COST Action 732 ask for, and runs the wind from every direction, one after the other. **Tools** > **Wind
+  comfort…** draws the ground in the classes of NEN 8100, Lawson or the City of London, marks where the wind is
+  dangerous, and writes a page to hand over, in English or Norwegian. The criteria of the City of London count the
+  gusts of a place beside its mean wind, and so does a study that goes by them; with the other two you choose. Another
+  weather station or standard needs no new run, and a study goes on where it was stopped. Agents have `wind_comfort.*`
+  and the template `wind_comfort`. Round a tower among low blocks in a wind tunnel the mean wind over 105 places came
+  out as measured, and 8 % over it with finer cells; a single place is often a quarter off (`fv-wind-tower`). See
+  [Wind comfort](docs/models/wind-comfort.md), also for what it leaves out.
+- **Gusts in the wind of the lattice Boltzmann solver, and ground that holds it back.** Over land the wind swings by a
+  tenth to a third of its speed, and that decides how far the wake of a building reaches. Tick **Gusts come in with the
+  wind** on an inlet with an atmospheric wind (`gusts` of `boundary.wind`), and the wind comes in with the swings and
+  the stress of the land in front of the tunnel, while a ground with a roughness length takes off it what that land
+  does. Over flat land it stays as it came in: the mean within 6 % at every height on cells of 5 and of 2 m, and within
+  7 % from 1.5 m up over a suburb on cells of 0.6 m (`lbm-wind-over-land`). On the processor and on the graphics card, and
+  with your own strength and length of the gusts. A tunnel that is made ready for a study of the wind comfort on a
+  lattice has them. See [A wind with gusts](docs/models/gusts.md).
+- **Finer cells down to the ground in the lattice Boltzmann solver.** With local refinement on, a part that stands on the
+  ground was refused, so a car or a building needed small cells in the whole tunnel. Now the boxes of finer cells stand on
+  the ground, a wall or a mirror of the tunnel with the part, also when they follow the flow, on the processor and on the
+  graphics card. A block on the ground gets the drag it has with small cells everywhere within 0.6 %, with a quarter of the
+  cells. **Room round the part** says how far they reach round it: round a low, wide part, such as a town, less than the
+  half part length that they always had spares many cells high over the roofs. A study of the wind comfort on a lattice has
+  them where people walk. See [Finer cells round the part](docs/models/lattice-refinement.md).
+- **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on
+  a wall was for the finite volumes only, and a lattice run with it was refused. Now the lattice slides a wall and turns
+  one about its own axis, on the processor and on the graphics card, also where finer cells stand on it, and the forces
+  on such a wall are there with the others. A belt shears the fluid as the exact solution says, a cylinder that turns in
+  another has its torque within 0.2 %, and the lid of a cavity at a Reynolds number of 100 stirs it within 0.5 % of its
+  speed of the published table (`lbm-moving-walls`). A wall that goes more than twice as fast as the wind makes the
+  run's steps shorter. Rotating zones still need the finite volumes.
+- **Buildings from a map in the finite-volume solver too.** It refused them, because buildings on a map share walls and
+  overlap. The mesher now takes what they fill together. Before, only the lattice solver ran them.
+- **Boxes at a slant.** A physics zone, a zone of finer cells and a derived part can be a **Turned box**: a hedge along
+  a street that runs at an angle, or a net across it. The mesher refines along the box's own sides.
+- **Physics zones in the 3D views.** The geometry scene draws the trees, fans, propellers, porous media and
+  rotating frames in outline; click one to select it. Right-click a zone > **Show in scene** puts its shape,
+  see-through, into a picture of the flow, and the scene editor lists the zones beside the derived parts.
+  `scene.add_displayer` and the `highlight` of `scene.render` take them by name.
+- **Physics zones in a wind tunnel, from Studio.** **+ Add to the set-up** offers porous media, fans, propellers,
+  nets and trees for a wind tunnel with a finite-volume solver too. Before, that took a command.
+- **A condition for the outside of a solid** (**Where nothing touches it**, `solid.outside`): convection, a
+  temperature or a heat flux wherever neither the fluid nor another solid touches it, such as the outer side
+  of a pipe with the flow inside it. Without one no heat crosses there, as before.
+- **Three more examples on the start page.** Water through a pipe bend, with the profile of a long pipe at its
+  inlet, a house behind trees in the wind, and a chip with a heat sink on a circuit board. Each has its pictures
+  set up and runs on the CPU in a few minutes.
 
 ### Changed
+- Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
+  old result give the pair the contact *No heat crosses*.
 - **Run after a finished run asks what you want**: the same case at the next fidelity, more iterations, or to start over. Before, it gave an error about the stopping criterion. Where the forces still changed at the end, the box above the tree says "Run longer" with a button beside it that goes on from there.
 - **The cells a mesh will have are estimated from the mesher's own grid**: within 30 % on the six parts measured, at Draft and Standard. On a slender part the old estimate was seven times too low.
 - **A temperature has settled when it moves by less than 1 % of how far it has gone**, not of its value in kelvin, and it is told in degrees: "Not settled: it still moved by 0.93 K". By the value, a chip that warms up by 32 K had settled with 1.6 K to go.
@@ -35,8 +146,37 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A run that has ended by itself reads "iteration 250", not "250 / 500 (50 %)", and has the number of its result folder everywhere in Studio.
 - Text fields, lists and buttons have an edge in light mode, where a field was white on white.
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
+- **The sides of a lattice tunnel lie where the domain has them**, whatever the size of the cells. A wall or an open side
+  lay half a cell inside it, and a mirror half a cell outside it. Forces change a little with that: a sphere with 16 cells
+  across it has a drag coefficient of 1.279 where it had 1.276.
+- The layer that damps sound at the open sides of a lattice tunnel is as deep and as strong with local refinement as
+  without it. It was deeper the larger the cells were there.
+- Boxes that follow the flow go by what a cell has more than half the cells at its height, and by the cells they can reach.
+  A wind that is sheared all the way up drew them out over the whole ground.
 
 ### Fixed
+- **A box keeps its edges in the finite-volume mesh, and each of its sides its own faces.** So does every part whose
+  sides have names of their own: a box or a cylinder made in FluidCraft, a STEP or 3MF part with named faces, buildings
+  from a map. The mesh followed the sharp edges inside one surface only and cut off those between two, by up to a cell,
+  and a strip along an edge could count as the side round the corner: on a coarse mesh the area of a roof was up to 11 %
+  off, and the force on it with it. Now the points between two sides all go onto the edge they share, so the box in the
+  mesh is the box itself, and the end of a pipe is round. The same box from an STL file, which is one surface, had its
+  edges all along. Forces on such parts change a little.
+- **A wind over land keeps its speed through the inlet of the lattice Boltzmann solver.** The air of the lowest cells lost
+  up to 40 % of its speed on the first few cells down the tunnel, so the wind on a low building was too weak. That solver
+  takes a rough ground as a mirror, and across the mirror the inlet let in the speed on the ground itself, which is none.
+  Now what comes in at an inlet is what the lattice carries on, also where the speed changes along it. The lowest cells
+  keep their speed within 2 %, and a flow that comes in at one speed is the same as before.
+- **The edges of the finer boxes in the lattice Boltzmann solver no longer hold the flow back.** Between the large cells the
+  flow was drawn with straight lines where it curves. A channel lost 4 to 6 % of its speed to a box in the middle of it, and
+  vortices that die away were 8 to 10 % off. Now the curve goes along, with what each of the collisions has in a cell beside
+  it, and what goes into a box comes out of it as it was: the channel is as without the box, and the vortices are within
+  0.7 %. Forces from runs with local refinement change with that: a sphere in a stream has the drag of small cells everywhere
+  within 0.1 % with one box, and was 0.6 % off.
+- **What a run with local refinement costs is told as it is.** The time and the memory before **Run**, the cells in the
+  report and Studio's mesh panel were those of a whole tunnel in the smallest cells: many times too many.
+- A part between two mirrors of a lattice tunnel, which goes from the one to the other, had a gap of one cell at one end.
+- The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
 - **Generate mesh** right after **Cancel** makes the mesh. It joined the one that was being cancelled, and ended with it.

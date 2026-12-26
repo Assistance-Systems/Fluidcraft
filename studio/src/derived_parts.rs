@@ -353,6 +353,20 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
                 ui.end_row();
             }
         }
+        PartShape::TurnedBox { centre, size, turn } => {
+            field(ui, "Centre");
+            xyz(ui, centre, step, bind, "centre");
+            ui.end_row();
+            field(ui, "Length, width, height");
+            xyz(ui, size, step, bind, "size");
+            ui.end_row();
+            field(ui, "Turned from X towards Y");
+            crate::app::in_row(ui, |ui| {
+                crate::xyz::number(ui, turn, "", fluidcraft_case::units::Dim::NONE, 1.0, crate::quantity::Range::ANY, None, None, "");
+                crate::app::unit_after(ui, "°");
+            });
+            ui.end_row();
+        }
         PartShape::Cylinder { from, to, radius } => {
             field(ui, "From (end centre)");
             xyz(ui, from, step, bind, "from");
@@ -597,7 +611,7 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: None, reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
         let mut panel = Panel::default();
         let (mut text, mut asked) = (vec![], vec![]);
         for _ in 0..2 {
@@ -621,7 +635,7 @@ mod tests {
     /// id; a number that follows a parameter shows its expression and what it comes to.
     #[test]
     fn every_shape_draws_and_a_bound_number_shows_its_expression() {
-        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: Some(([-1.0; 3], [3.0, 1.0, 1.0])), reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: Some(([-1.0; 3], [3.0, 1.0, 1.0])), reports: &[], symmetry: &[], inlets_inside: None };
         let mut case = Case::default();
         for k in NewPart::ALL {
             case.derived_parts.add(DerivedPart::new(k.label(), k.shape(&cx)));
@@ -655,6 +669,7 @@ mod tests {
             domain: Some(([-10.5; 3], [30.25; 3])),
             reports: &[],
             symmetry: &[],
+            inlets_inside: None,
         };
         let mut case = Case::default();
         for k in NewPart::ALL {

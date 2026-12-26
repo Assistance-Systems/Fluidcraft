@@ -1,0 +1,10 @@
+# Runs as `cargo test -p fluidcraft-fv --test boundary_functions`. The two tests of this case assert,
+# against the exact solutions (the distance between two waves counts their amplitudes and phases
+# together: that of the two as pointers):
+#   pulsating flow: the speed in every row of cells within 1 % of G / omega (measured 0.69 % with 40 cells
+#     across and 100 time steps), and at most a third of the error of half the cells and steps
+#     (measured 2.40 %: order 1.8);
+#   swinging temperature and swinging heat flux: the temperature in every cell down to 80 mm within 1 % of
+#     the surface's swing (measured 0.30 % and 0.14 % with 60 cells and 100 time steps), at most a quarter
+#     of the error of a third of the cells and steps (measured 2.36 % and 0.88 %), and at 21 mm the
+#     amplitude within 0.005 and the lag within 1 degree.

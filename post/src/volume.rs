@@ -26,6 +26,10 @@ pub fn cell_volumes(mesh: &ZoneMesh) -> Vec<f64> {
 fn inside(shape: &PartShape, x: [f64; 3]) -> Option<bool> {
     Some(match shape {
         PartShape::Cuboid { min, max } => (0..3).all(|k| x[k] >= min[k] && x[k] <= max[k]),
+        PartShape::TurnedBox { centre, size, turn } => {
+            let d = crate::parts::turned_back(sub(x, *centre), *turn);
+            (0..3).all(|k| d[k].abs() <= 0.5 * size[k])
+        }
         PartShape::Sphere { centre, radius } => {
             let d = sub(x, *centre);
             dot(d, d) <= radius * radius
@@ -50,7 +54,7 @@ fn inside(shape: &PartShape, x: [f64; 3]) -> Option<bool> {
 
 /// Whether a derived part selects cells: a box, a sphere, a cylinder or a threshold.
 pub fn selects_cells(shape: &PartShape) -> bool {
-    matches!(shape, PartShape::Cuboid { .. } | PartShape::Sphere { .. } | PartShape::Cylinder { .. } | PartShape::Threshold { .. })
+    shape.is_solid() || matches!(shape, PartShape::Threshold { .. })
 }
 
 /// The cells of `set` that `regions` (zone names) and `parts` (derived parts that select cells)
@@ -139,6 +143,13 @@ mod tests {
         let low = cells(&set, &set, &[], &[&t], Some(&f), &|_| 1.2).unwrap();
         assert!(!low.is_empty() && low.len() < all.len());
         assert!(low.iter().all(|c| c.2 <= 1.0));
+        // the same half as a box turned a right angle, and one at a slant that holds about its own volume
+        let turned = |size: [f64; 3], turn: f64| DerivedPart::new("Turned", PartShape::TurnedBox { centre: [0.25, 0.4, 0.3], size, turn });
+        let t = cells(&set, &set, &[], &[&turned([0.8, 0.5, 0.6], 90.0)], None, &|_| 1.2).unwrap();
+        assert_eq!(t.len(), h.len());
+        let t = cells(&set, &set, &[], &[&turned([0.5, 0.3, 0.6], 40.0)], None, &|_| 1.2).unwrap();
+        let v: f64 = t.iter().map(|c| c.0).sum();
+        assert!((v / 0.09 - 1.0).abs() < 0.15, "{v}");
         // a ball around the middle holds some cells but not all
         let ball = DerivedPart::new("Ball", PartShape::Sphere { centre: [0.5, 0.4, 0.3], radius: 0.2 });
         let b = cells(&set, &set, &[], &[&ball], None, &|_| 1.2).unwrap();

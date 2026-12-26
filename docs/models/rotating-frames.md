@@ -108,6 +108,11 @@ Select the wall and set *Wall moves* to *Rotates about an axis*, with the *Rotat
 If the wall is not a surface of revolution about that axis (a blade, a cam), the run keeps only
 the part of its motion along the wall and warns: put a rotating zone around it instead.
 
+The lattice Boltzmann solver turns such walls too, and slides them: the wheels of a car on its
+moving ground, a belt, a drum. Each of its small steps takes the wind less than a twentieth of a
+cell on, and a wall never more than a tenth, so a wall that goes more than twice as fast as the
+wind makes the steps shorter and the run longer. It has no rotating zones.
+
 ## Commands and case file
 
 ```json
@@ -337,7 +342,7 @@ Runs without a sliding zone take none of these paths and stay bit for bit as the
 | `bp.boundary.rotor_walls_still` | advice | no wall turns with a rotating zone, so it moves no fluid (fix: the region's only wall at rest turns with it). Sources: Luo, Issa & Gosman (1994); ANSYS Fluent User's Guide |
 | `bp.physics.frozen_rotor_unsteady` | advice | a frozen rotor in a transient run, or in a steady run whose reports keep swinging. Sources: Brucato et al. (1998); Gülich (2014); ANSYS Fluent Theory Guide |
 | `bp.physics.rotation_axis` | advice | the zone's own axis is not of unit length (fix: normalise it). Source: Batchelor (1967) |
-| `bp.physics.rotation_solver` | advice | rotating zones or walls on the lattice Boltzmann method or the density-based solver, which leave them at rest (fix on the lattice Boltzmann method: the finite-volume method) |
+| `bp.physics.rotation_solver` | advice | rotating zones on the lattice Boltzmann method, or zones or walls that turn on the density-based solver, which leave them at rest (fix on the lattice Boltzmann method: the finite-volume method) |
 | `bp.mesh.sliding_interface` | advice | a sliding mesh on a block or automated mesh, made in one piece with no seam about the axis (fix: frozen rotor). Sources: Rai (1986); ANSYS Fluent User's Guide |
 | `bp.time.sliding_step` | advice | a time step set by hand that turns a sliding rotor more than 2° (warning) or less than 0.5° (info, not for LES or DES) per step (fix: the automatic 1° step). Source: ITTC 7.5-03-03-01 (2014) |
 | `bp.run.sliding_revolutions` | advice | the stopping criteria end the run before 5 revolutions (warning), or the time statistics start before 5 (info; fix: start them after 5). Sources: Bakker et al. (1997); ANSYS Fluent User's Guide |
@@ -346,9 +351,10 @@ Runs without a sliding zone take none of these paths and stay bit for bit as the
 
 ## Limitations
 
-* Only the pressure-based finite-volume solver turns zones and walls, single-phase and with a
-  free surface ([free-surface-rotation.md](free-surface-rotation.md)); the lattice Boltzmann
-  method and the density-based solver leave them at rest (the advisor says so).
+* Only the pressure-based finite-volume solver has rotating zones, single-phase and with a
+  free surface ([free-surface-rotation.md](free-surface-rotation.md)). The lattice Boltzmann
+  method turns walls about an axis of their own, and the density-based solver only slides them
+  (the advisor says what they leave at rest).
 * A frozen rotor gives one rotor position.
 * Sliding meshes: one sliding zone per region, not beside frozen-rotor zones, periodic pairs (a
   sector), overset meshes, thermal radiation or FSI; a steady rotation rate; transient only.

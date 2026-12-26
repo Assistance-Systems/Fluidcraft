@@ -2636,6 +2636,8 @@ pub struct Case {
     pub views: ObjectList<fluidcraft_case::scene::NamedView>,
     /// The parameter study over part values (`[study]`), empty when there is none.
     pub study: crate::study::Study,
+    /// The study of the wind comfort round the case's buildings (`[wind_comfort]`), None when there is none.
+    pub wind_comfort: Option<fluidcraft_case::wind_comfort::WindComfort>,
     /// What is simulated, in solver-neutral terms (`[setup]`): parts, physics, regions with
     /// boundaries, bodies. Objects the wind-tunnel template made follow `tunnel` (see
     /// [`Case::sync_setup`]).
@@ -2770,6 +2772,7 @@ impl Case {
             derived_parts: ObjectList::default(),
             views: ObjectList::default(),
             study: Default::default(),
+            wind_comfort: None,
             setup: Case::wind_tunnel_setup(&o),
             template_inputs: crate::model::template_inputs(&o),
             inlet_synced: crate::model::Memo(Some(o.speed)),
@@ -2850,9 +2853,14 @@ impl Case {
     }
 
     /// The report a run of the case is mostly made for, as far as its reports tell: the drag
-    /// coefficient (a force coefficient along +X), else the first force coefficient. The run
-    /// stops when it settles ([`crate::preflight::set_level`]), and what a run found leads with it.
+    /// coefficient (a force coefficient along +X), else the first force coefficient; with the fluid
+    /// inside the parts the first pressure drop. The run stops when it settles
+    /// ([`crate::preflight::set_level`]), and what a run found leads with it.
     pub fn headline_report(&self) -> Option<&Report> {
+        let drop = |r: &&Report| matches!(r.kind, ReportKind::PressureDrop { .. });
+        if let Some(r) = self.reports.iter().find(drop).filter(|_| self.fluid_inside()) {
+            return Some(r);
+        }
         let along = |r: &&Report| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9);
         self.reports.iter().find(along).or_else(|| self.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
     }
@@ -2921,9 +2929,10 @@ impl Case {
 
     /// The lattice Boltzmann tunnel's size when you set it: the wind tunnel region's domain,
     /// unless it is automatic (then the tunnel is the lattice's own, [`crate::tunnel::extents`],
-    /// with its floor at the part when the domain says so).
+    /// with its floor at the part when the domain says so). Also the domain of a fluid inside the
+    /// parts, which has no tunnel.
     pub fn tunnel_domain(&self) -> Option<fluidcraft_case::setup::Domain> {
-        self.setup.regions.get(0).filter(|r| self.is_tunnel_region() && (!r.domain.automatic || r.domain.z_min == 0.0)).map(|r| r.domain.clone())
+        self.setup.regions.get(0).filter(|r| self.is_tunnel_region() && (!r.domain.automatic || r.domain.z_min == 0.0 || r.domain.is_inside())).map(|r| r.domain.clone())
     }
 
     /// Write every direction and placement that refers to a frame as the lab one it means, and
@@ -2968,6 +2977,14 @@ impl Case {
         // region's domain gives it when you set one
         o.faces = Some(self.tunnel_faces());
         o.domain = self.tunnel_domain();
+        // the zones of the tunnel's region, and which way plants grow in them
+        if let Some(r) = self.setup.regions.get(0).filter(|_| self.is_tunnel_region()) {
+            o.zones = r.zones.iter().cloned().collect();
+            o.up = fluidcraft_case::vegetation::up(self.setup.physics.by_name(&r.physics).and_then(|c| c.gravity));
+        }
+        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
+            o.moving = crate::moving::walls(self, &o);
+        }
         // the fluid is the material of the tunnel's physics; values set on the tunnel since the
         // setup was last made go to the material at the next sync, and a run before it has them
         if let Some(mut m) = self.tunnel_material() {
@@ -3000,6 +3017,7 @@ impl Case {
             );
         }
         v.extend(self.table_value_issues());
+        v.extend(self.function_issues());
         for m in &self.monitors.0 {
             for ts in &m.tables {
                 let ok = self.tables.by_name(&ts.table).is_some_and(|t| t.column(&ts.x).is_some() && t.column(&ts.y).is_some());
@@ -3088,6 +3106,7 @@ impl Case {
                     );
                 }
             }
+            v.extend(self.zones_left_out());
         }
         // melting and solidification run in the pressure-based finite-volume solver, in time
         if !matches!(self.solver.method, SolverMethod::FvRans { .. }) {
@@ -3396,9 +3415,7 @@ impl Case {
                 ));
             }
         }
-        if let Some(why) = crate::parts::unmeshable(&self.tunnel.parts).filter(|_| self.solver.method.is_fv() && !own_mesh) {
-            v.push(CaseIssue::error(NodePath::new(&["geometry", "parts"]), why).rule("part.buildings_lbm_only").hint("Pick the lattice Boltzmann solver (solver.set), or delete the buildings part."));
-        }
+        v.extend(self.inside_issues());
         // the wind tunnel's one STL file, imported with geometry.import (the file of a case that is
         // not a wind tunnel is not what it is made from)
         if self.tunnel.parts.is_empty() && !self.tunnel.stl.as_os_str().is_empty() && synced.is_tunnel_region() && !self.tunnel.stl.is_file() {
@@ -3412,6 +3429,103 @@ impl Case {
         // motion and launch checks of the bodies (geometry-based mass checks need the hull loaded)
         v.extend(fluidcraft_motion::setup::motion_issues(&synced.setup, |_| None));
         v.extend(synced.parameter_issues());
+        v
+    }
+
+    /// The physics zones that have no effect in a lattice Boltzmann run ([`crate::zones::left_out`]). The
+    /// advisor says it of nets (`bp.porous.solver`) and rotating zones (`bp.physics.rotation_solver`).
+    fn zones_left_out(&self) -> Vec<CaseIssue> {
+        use fluidcraft_case::zones::ZoneModel;
+        let Some(r) = self.setup.regions.get(0) else { return vec![] };
+        let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        r.zones
+            .iter()
+            .filter(|z| !matches!(z.model, ZoneModel::Net(_) | ZoneModel::Rotating(_)))
+            .filter_map(|z| {
+                let what = crate::zones::left_out(z)?;
+                let issue = CaseIssue::warning(
+                    NodePath::new(&["regions", &r.name, "zones", &z.name]),
+                    format!("zone \"{}\" has no effect in this run: it is {what}, which the lattice Boltzmann solver leaves out of the flow", z.name),
+                )
+                .rule("solver.zone_lattice")
+                .fix("Use the pressure-based finite-volume solver", "solver.set", json!({ "method": fv }));
+                Some(match z.model {
+                    ZoneModel::ActuatorDisk(_) => issue.hint("To keep the lattice solver, give the disk a thrust and a torque, or its open-water curve (zone.set)."),
+                    _ => issue.hint("Actuator lines need a run in time of the pressure-based finite-volume solver."),
+                })
+            })
+            .collect()
+    }
+
+    /// What stops a run of the fluid inside the parts ([`Case::fluid_inside`]).
+    fn inside_issues(&self) -> Vec<CaseIssue> {
+        let mut v = vec![];
+        let Some(r) = self.setup.regions.get(0).filter(|r| r.domain.is_inside()) else { return v };
+        let node = NodePath::new(&["regions", &r.name]);
+        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
+            let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+            v.push(
+                CaseIssue::error(node.clone(), format!("the fluid of region \"{}\" is inside the parts, and the lattice Boltzmann solver runs the flow around them only", r.name))
+                    .rule("solver.inside_lattice")
+                    .fix("Use the finite-volume solver", "solver.set", json!({ "method": fv })),
+            );
+            return v;
+        }
+        match self.active_mesh().map(|m| &m.kind) {
+            // an imported mesh is the fluid as it was meshed elsewhere
+            Some(MeshKind::Polyhedral { source: PolySource::File { .. } }) => return v,
+            Some(MeshKind::Polyhedral { source: PolySource::Block { .. } }) => {
+                v.push(
+                    CaseIssue::error(node.clone(), format!("the fluid of region \"{}\" is inside the parts, and mesh \"{}\" is a plain block, which does not follow their walls", r.name, self.solver.mesh))
+                        .rule("mesh.inside_block")
+                        .hint("Use an automated mesh, which fills the inside of the parts (mesh.add, then solver.use_mesh)."),
+                );
+            }
+            Some(MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } }) => {
+                let mesh = NodePath::new(&["meshes", &self.solver.mesh]);
+                let set = |field: &str, value: serde_json::Value| json!({ "node": mesh, "field": field, "value": value });
+                if !controls.mesher.is_default() {
+                    v.push(
+                        CaseIssue::error(mesh.clone(), format!("the fluid of region \"{}\" is inside the parts, which is meshed with trimmed hexahedra only so far", r.name))
+                            .rule("mesh.inside_mesher")
+                            .fix("Use the trimmed mesher", "value.set", set("mesher", json!(Mesher::Trimmed.word()))),
+                    );
+                }
+                if controls.adaptive_quality {
+                    v.push(
+                        CaseIssue::error(mesh.clone(), "adaptive mesh quality is for the flow around the parts, not inside them")
+                            .rule("mesh.inside_adaptive")
+                            .fix("Switch it off", "value.set", set("adaptive_quality", json!(false))),
+                    );
+                }
+            }
+            _ => {}
+        }
+        // while a study is planned its parts are not made
+        if !crate::parts::is_planning() {
+            // (a part that cannot be made has an issue of its own)
+            match self.inside().filter(|_| self.tunnel.parts.iter().all(|p| p.problem(std::path::Path::new(".")).is_none())) {
+                Some(Err(e)) => v.push(
+                    CaseIssue::error(node, format!("the fluid of region \"{}\" is inside the parts, but {e}", r.name))
+                        .rule("region.inside")
+                        .hint("Import the part whose inside is the fluid (parts.add), or put the fluid around the parts (region.set, domain fluid \"around\")."),
+                ),
+                Some(Ok(made)) => {
+                    // what conducts heat is the material of a part, not the fluid in it
+                    for (s, part) in self.setup.solids.iter().filter_map(|s| Some((s, s.part_name()?))) {
+                        let why = if made.is_fluid(part) {
+                            format!("part \"{part}\" is the fluid itself, which conducts heat already: a solid is a part in or around it, or a thin wall on its surfaces")
+                        } else if made.sheets.iter().any(|p| p == part) {
+                            crate::inside::no_thickness(part)
+                        } else {
+                            continue;
+                        };
+                        v.push(CaseIssue::error(NodePath::new(&["solids", &s.name]), format!("solid \"{}\": {why}", s.name)).rule("solid.inside"));
+                    }
+                }
+                None => {}
+            }
+        }
         v
     }
 
@@ -3766,7 +3880,7 @@ impl Case {
     pub fn volume_part_choices(&self) -> Vec<String> {
         let mut v: Vec<String> = self.setup.regions.iter().map(|r| r.name.clone()).collect();
         v.extend(self.setup.solids.iter().filter(|s| s.part_name().is_some()).map(|s| s.name.clone()));
-        v.extend(self.derived_parts.iter().filter(|p| matches!(p.shape, fluidcraft_case::scene::PartShape::Cuboid { .. } | fluidcraft_case::scene::PartShape::Sphere { .. } | fluidcraft_case::scene::PartShape::Cylinder { .. } | fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
+        v.extend(self.derived_parts.iter().filter(|p| p.shape.is_solid() || matches!(p.shape, fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
         v
     }
 
@@ -3932,8 +4046,8 @@ impl Case {
     /// tree node and below. `region` is a boundary's. Surface statistics, pressure drops and XY
     /// plots on a part's surfaces, on a boundary (by its name or as `<region>/<boundary>`) or on
     /// a region's boundaries follow too, and so do volume reports and histograms on a region or a
-    /// solid. Derived parts name no part, boundary or region; plots of reports follow reports, which
-    /// keep their names.
+    /// solid, and field scenes that draw a physics zone. Derived parts name no part, boundary or
+    /// region; plots of reports follow reports, which keep their names.
     pub fn follow_setup_rename(&mut self, kind: fluidcraft_case::setup::SetupKind, region: Option<&str>, old: &str, new: &str) {
         use fluidcraft_case::setup::SetupKind;
         if old == new {
@@ -3965,6 +4079,19 @@ impl Case {
             for x in self.tables.0.iter_mut().filter_map(|t| t.extraction_mut()).flat_map(|x| x.parts.iter_mut()) {
                 if let Some(m) = to(x) {
                     *x = m;
+                }
+            }
+        }
+        // a scene draws a zone by its name alone, which stands for anything else that has it
+        if kind == SetupKind::Zone {
+            let s = &self.setup;
+            let other = self.derived_parts.find(old).is_some()
+                || s.parts.by_name(old).is_some()
+                || self.tunnel.parts.iter().any(|p| p.name == old)
+                || s.regions.iter().any(|r| r.boundaries.by_name(old).is_some() || r.zones.by_name(old).is_some());
+            for sc in self.scenes.0.iter_mut().filter(|_| !other) {
+                if let SceneKind::Field(f) = &mut sc.kind {
+                    f.rename_surface(old, new);
                 }
             }
         }
@@ -4190,6 +4317,9 @@ impl Case {
                 for b in &mut self.bindings {
                     b.expression = rename_reference(&b.expression, &old, &n);
                 }
+                for f in self.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).flat_map(|b| b.functions.iter_mut()) {
+                    f.rename_reference(&old, &n);
+                }
                 for r in &mut self.reports.0 {
                     if let ReportKind::Expression { expression, .. } = &mut r.kind {
                         *expression = rename_reference(expression, &old, &n);
@@ -4404,6 +4534,7 @@ impl Case {
         if let Some(v) = f.study {
             c.study = v;
         }
+        c.wind_comfort = f.wind_comfort;
         if let Some(v) = f.setup {
             c.setup = v;
             // an inlet's profile file is written beside the case file: made absolute here, as the
@@ -4424,6 +4555,12 @@ impl Case {
             if matches!(c.solver.method, SolverMethod::Lbm { .. }) {
                 c.material_follows_tunnel();
             }
+        }
+        // a fluid inside the parts: the setup was made from their openings, so the ones it names
+        // are no news, and a boundary deleted since stays away
+        if c.fluid_inside() && c.is_tunnel_region() {
+            c.template_inputs.domain = Some(fluidcraft_case::setup::Domain::inside());
+            c.template_inputs.parts = c.tunnel.parts.clone();
         }
         // the inlet as it was saved: no change of yours
         c.inlet_synced = crate::model::Memo(c.main_inlet_speed());
@@ -4503,6 +4640,85 @@ impl Case {
         v
     }
 
+    /// Read the functions the boundaries' values follow (Given as: Function) with the case's
+    /// parameters, as a run starts. The first one that gives no value is the error.
+    pub fn read_functions(&mut self) -> Result<(), String> {
+        let values = self.parameter_values();
+        for r in self.setup.regions.0.iter_mut() {
+            for b in r.boundaries.0.iter_mut().filter(|b| !b.functions.is_empty()) {
+                b.read_functions(&values).map_err(|e| format!("boundary \"{}\" of region \"{}\": {e}", b.name, r.name))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Why a run of this case does not follow a function at the number `field` of a boundary of
+    /// `region`, and what to do about it; `None` when it does (see [`fluidcraft_case::function`]).
+    pub fn no_function(&self, region: &fluidcraft_case::setup::Region, b: &fluidcraft_case::setup::Boundary, field: &str) -> Option<(String, &'static str)> {
+        let phys = self.setup.physics.by_name(&region.physics);
+        // who follows them: the pressure-based finite-volume solver of one fluid
+        let solver = match (&self.solver.method, phys) {
+            (SolverMethod::FvRans { .. }, Some(p)) if p.free_surface() => Some("the free-surface solver"),
+            (SolverMethod::FvRans { .. }, Some(p)) if p.eulerian.is_some() => Some("the Eulerian multiphase solver"),
+            (SolverMethod::FvRans { .. }, _) => None,
+            (SolverMethod::FvDensity { .. }, _) => Some("the density-based solver"),
+            _ => Some("the lattice Boltzmann solver"),
+        };
+        let thermal = field == "thermal.value";
+        let wall = matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. });
+        if let Some(s) = solver {
+            Some((format!("{s} takes one value of {field} for all of the surface"), "The finite-volume solver of a single fluid follows functions (solver.set, method fv_rans)."))
+        } else if thermal && b.thermal.is_some_and(|t| t.outside_resistance(b.thin_wall).is_some()) {
+            Some(("a temperature behind a thin wall follows no function".into(), "Take the thin wall off (boundary.thin_wall), or use one temperature."))
+        } else if thermal && wall && phys.is_some_and(|p| p.film.is_some()) {
+            Some(("the heat of a wall with a liquid film follows no function".into(), "Use one temperature or heat flux for the wall."))
+        } else if field == "pressure" && b.target_mass_flow.is_some() {
+            Some(("the outlet's target mass flow sets its pressure".into(), "Take the target mass flow off (boundary.target_mass_flow), or use one pressure."))
+        } else {
+            None
+        }
+    }
+
+    /// Problems of the boundaries whose values follow functions: one that does not hold, a run that
+    /// does not follow it, and a steady run of one that changes with time.
+    fn function_issues(&self) -> Vec<CaseIssue> {
+        use fluidcraft_case::setup::Time;
+        let mut v = vec![];
+        if self.setup.regions.iter().all(|r| r.boundaries.iter().all(|b| b.functions.is_empty())) {
+            return v;
+        }
+        let values = self.parameter_values();
+        for r in self.setup.regions.iter() {
+            let steady = self.setup.physics.by_name(&r.physics).is_some_and(|p| p.time != Time::Transient);
+            for b in r.boundaries.iter() {
+                let node = NodePath::new(&["regions", &r.name, &b.name]);
+                for f in &b.functions {
+                    let wrong = |why: String, rule: &'static str, hint: &str| {
+                        let off = json!({"region": r.name, "name": b.name, "field": f.field, "expression": null});
+                        CaseIssue::error(node.clone(), format!("boundary \"{}\": {why}", b.name)).rule(rule).hint(hint).fix("Use the number", "boundary.function", off)
+                    };
+                    let made = match b.check_function(&f.field, &f.expression, &values) {
+                        Ok(made) => made,
+                        Err(e) => {
+                            v.push(wrong(e, "boundary.function", "Change the function (boundary.function), or let the number stand alone."));
+                            continue;
+                        }
+                    };
+                    if let Some((why, hint)) = self.no_function(r, b, &f.field) {
+                        v.push(wrong(format!("{} follows a function, but {why}", f.field), "boundary.function_ignored", hint));
+                    } else if made.in_time() && steady {
+                        v.push(
+                            CaseIssue::warning(node.clone(), format!("boundary \"{}\": the function of {} changes with time but the run is steady: it uses its value at time 0", b.name, f.field))
+                                .rule("boundary.function_steady")
+                                .hint("Switch the physics to transient (physics.set_time) for the value to follow the time."),
+                        );
+                    }
+                }
+            }
+        }
+        v
+    }
+
     /// Read the rows of the file tables from their copies in `base`, the case file's folder. A table whose
     /// file cannot be read keeps no rows; the problem is in the returned notes (and case.check).
     fn read_tables(&mut self, base: &Path) -> Vec<String> {
@@ -4536,6 +4752,7 @@ impl Case {
             derived_parts: (!self.derived_parts.is_empty()).then(|| self.derived_parts.clone()),
             views: (!self.views.is_empty()).then(|| self.views.clone()),
             study: (!self.study.is_empty()).then(|| self.study.clone()),
+            wind_comfort: self.wind_comfort.clone(),
             tables: self.tables.clone(),
             setup: Some(me.setup),
             accepted: self.accepted.clone(),
@@ -5080,6 +5297,8 @@ struct CaseFile {
     views: Option<ObjectList<fluidcraft_case::scene::NamedView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     study: Option<crate::study::Study>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wind_comfort: Option<fluidcraft_case::wind_comfort::WindComfort>,
     /// Tables (`[[tables]]`): a file table's rows are in its file under `tables/` next to the case
     /// file; an extracted table keeps how it is made, and its rows are read from a run's fields.
     #[serde(default, skip_serializing_if = "ObjectList::is_empty")]
@@ -5992,6 +6211,32 @@ mod tests {
         assert_eq!(i.fix.unwrap().command, "solver.set");
         c.solver.method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
         assert!(rule(&c).is_none());
+    }
+
+    /// A lattice run says which zones it leaves out of the flow, and not of those it takes.
+    #[test]
+    fn a_zone_the_lattice_leaves_out_is_said() {
+        use fluidcraft_case::zones::PhysicsZone;
+        let mut c = Case::default();
+        assert!(matches!(c.solver.method, SolverMethod::Lbm { .. }));
+        let disk = json!({ "type": "cylinder", "centre": [0, 0, 0], "axis": [1, 0, 0], "radius": 0.5, "length": 0.1 });
+        for (name, model) in [
+            ("Told", json!({ "type": "actuator_disk", "thrust": 5.0 })),
+            ("Fan", json!({ "type": "fan", "curve": [{ "flow": 0.0, "pressure_rise": 20.0 }] })),
+            ("Lime", json!({ "type": "vegetation" })),
+            ("Blades", json!({ "type": "actuator_disk", "mode": "blade_element" })),
+            ("Turbine", json!({ "type": "actuator_line", "rpm": 100.0 })),
+        ] {
+            let z: PhysicsZone = serde_json::from_value(json!({ "name": name, "shape": disk, "model": model })).unwrap_or_else(|e| panic!("{name}: {e}"));
+            c.setup.regions.0[0].zones.add(z);
+        }
+        let said = |c: &Case| c.issues().into_iter().filter(|i| i.rule == "solver.zone_lattice").collect::<Vec<_>>();
+        let v = said(&c);
+        assert_eq!(v.iter().map(|i| i.node.to_string()).collect::<Vec<_>>(), ["regions/Tunnel/zones/Blades", "regions/Tunnel/zones/Turbine"]);
+        assert!(v.iter().all(|i| !i.is_error() && i.fix.as_ref().unwrap().command == "solver.set"));
+        assert!(v[0].message.contains("a propeller disk on blade elements") && v[0].hint.as_deref().unwrap().contains("open-water curve"), "{v:?}");
+        c.solver.method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        assert!(said(&c).is_empty());
     }
 
     /// A report below or above a value, its standard deviation over the last samples, its

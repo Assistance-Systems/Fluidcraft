@@ -138,6 +138,7 @@ use crate::ops::Convection;
 use crate::solve::{self, Controls};
 use crate::{grad, ops, FvMesh, V3};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Damping constant of Wolfstein's eddy-viscosity length l_μ.
 pub const A_MU: f64 = 70.0;
@@ -244,6 +245,8 @@ pub struct KEpsilon {
     pub alpha: f64,
     /// Residuals of the last k and ε solves.
     pub residuals: [f64; 2],
+    /// The plants that make and break up turbulence ([`RansModel::set_canopies`]).
+    pub canopies: Vec<Arc<crate::vegetation::Canopy>>,
 }
 
 impl KEpsilon {
@@ -283,6 +286,7 @@ impl KEpsilon {
             lambda: vec![1.0; n],
             alpha: 0.7,
             residuals: [0.0; 2],
+            canopies: vec![],
         }
     }
 }
@@ -354,6 +358,9 @@ impl RansModel for KEpsilon {
             sp_k[c] = d;
             su_k[c] += d * k - e;
         }
+        for p in &self.canopies {
+            p.add_k(flow.u, &mut su_k, &mut sp_k);
+        }
         let rk = solve_transport(
             flow,
             &mut self.k,
@@ -412,6 +419,9 @@ impl RansModel for KEpsilon {
             su[c] = cst.c1 * e / k * nut * shear[c] + r * s * e / RNG_ETA0 + d * e;
             sp[c] = (cst.c2 + r) * e / k + d;
         }
+        for p in &self.canopies {
+            p.add_epsilon(flow.u, &self.k.cells, &self.epsilon.cells, &mut su, &mut sp);
+        }
         let blend_to = two_layer.then_some((lambda.as_slice(), eps_2l.as_slice()));
         let re = solve_epsilon(
             flow,
@@ -441,6 +451,11 @@ impl RansModel for KEpsilon {
 
     fn nut_mut(&mut self) -> &mut Vec<f64> {
         &mut self.nut
+    }
+
+    fn set_canopies(&mut self, canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        self.canopies = canopies;
+        true
     }
 
     fn residuals(&self) -> [f64; 2] {

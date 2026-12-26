@@ -279,6 +279,9 @@ fn spec_digest(s: &OctreeSpec, surfaces: bool) -> Digest {
     for c in &s.cylinders {
         d.point(c.centre).point(c.axis).f64(c.radius).f64(c.length).f64(c.size);
     }
+    for b in &s.turned_boxes {
+        d.point(b.centre).point(b.extent).f64(b.turn).f64(b.size);
+    }
     if let Some(b) = &s.band {
         d.f64(b.z).f64(b.half_thickness).f64(b.dz).f64(b.dx).f64(b.wave_height);
         for v in b.horizontal.iter().flatten() {
@@ -322,6 +325,12 @@ impl Recipe {
                 let mut b = Digest::default();
                 b.point(p.min).point(p.max);
                 i.digest("fluid box", &b);
+                // which of the surfaces are walls and openings of the fluid inside the parts
+                if let Some(w) = &p.inside {
+                    let mut d = Digest::default();
+                    d.text(&format!("{:?} {:?} {:?}", w.bounds, w.volumes, w.solids));
+                    i.digest("walls and openings", &d);
+                }
                 i.length("base size", p.base_size.value);
                 i.length("surface cell size", p.surface_size.value);
                 i.length("wake cell size", p.wake_size.value);
@@ -667,6 +676,11 @@ pub fn remember(m: Arc<Made>) {
 pub fn recall(hash: &str) -> Option<Arc<Made>> {
     let s = store().lock().unwrap_or_else(|e| e.into_inner());
     s.iter().rev().find(|m| m.hash == hash).cloned()
+}
+
+/// Let go of a mesh in memory that nobody will ask for again.
+pub(crate) fn forget(hash: &str) {
+    store().lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m.hash != hash);
 }
 
 /// The folder a case file keeps its generated meshes in: `<case name>.meshes` beside it.
@@ -1015,7 +1029,7 @@ fn lattice_cells(case: &Case, cells: usize, part_box: Option<PartBox>) -> Option
     match fluidcraft::tunnel::level_grids(size, &o) {
         Ok(g) => Some(fluidcraft::tunnel::level_cells(&g).0),
         Err(_) => {
-            let (d, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref());
+            let (d, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref(), o.faces.as_ref());
             Some(fluidcraft::tunnel::cells_in(d))
         }
     }

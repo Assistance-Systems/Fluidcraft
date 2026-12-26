@@ -33,6 +33,9 @@ pub struct LocalAsk {
     pub coarse: f64,
     /// The minimum surface size, m: the finest it gets.
     pub floor: f64,
+    /// The triangles are wound with their normals into the fluid, as those around a fluid inside the
+    /// parts are. Otherwise the fluid is outside the body that each part's triangles enclose.
+    pub wound: bool,
 }
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -62,8 +65,9 @@ fn part_of(n: &str) -> &str {
 
 /// The outward unit normal of each triangle (`None` for a degenerate one); the normals of each
 /// part (all faces named for it together) are turned round when its triangles enclose a negative
-/// volume, so the estimate does not depend on how the STL was wound.
-fn normals(parts: &[(String, Vec<[V3; 3]>)]) -> Vec<Vec<Option<V3>>> {
+/// volume, so the estimate does not depend on how the STL was wound. Those `wound` with their
+/// normals into the fluid already stay as they are.
+fn normals(parts: &[(String, Vec<[V3; 3]>)], wound: bool) -> Vec<Vec<Option<V3>>> {
     let mut volume: HashMap<&str, f64> = HashMap::new();
     for (name, tris) in parts {
         let v: f64 = tris.iter().map(|t| dot(t[0], cross(t[1], t[2])) / 6.0).sum();
@@ -72,7 +76,7 @@ fn normals(parts: &[(String, Vec<[V3; 3]>)]) -> Vec<Vec<Option<V3>>> {
     parts
         .iter()
         .map(|(name, tris)| {
-            let flip = if volume[part_of(name)] < 0.0 { -1.0 } else { 1.0 };
+            let flip = if !wound && volume[part_of(name)] < 0.0 { -1.0 } else { 1.0 };
             tris.iter().map(|t| unit(cross(sub(t[1], t[0]), sub(t[2], t[0]))).map(|n| n.map(|c| c * flip))).collect()
         })
         .collect()
@@ -121,7 +125,7 @@ pub fn local_sizes(parts: &[(String, Vec<[V3; 3]>)], ask: &LocalAsk) -> Vec<Vec<
     let all = || parts.iter().flat_map(|(_, t)| t.iter().flatten());
     let bb = Aabb::of_points(all());
     let tol = (1e-7 * bb.diagonal()).max(1e-12);
-    let normal = normals(parts);
+    let normal = normals(parts, ask.wound);
     let mut want: Vec<Vec<f64>> = parts.iter().map(|(_, t)| vec![f64::INFINITY; t.len()]).collect();
     if let Some(points) = ask.points {
         for (k, (_, tris)) in parts.iter().enumerate() {

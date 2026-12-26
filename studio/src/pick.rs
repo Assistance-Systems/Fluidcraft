@@ -5,7 +5,7 @@
 //! ([`crate::viewport::PICK`]): [`of_node`] says what it covers ([`Highlight`]): a boundary's
 //! surfaces of the parts and sides of the domain, a part's surfaces, a region's domain with the
 //! part surfaces its boundaries take, a derived part's shape, and the surfaces of a report, a
-//! body, a periodic pair, a mesh interface or a surface control. [`derived_shape`] makes a
+//! body, a physics zone, a periodic pair, a mesh interface or a surface control. [`derived_shape`] makes a
 //! derived part into what the geometry scene draws of it (it has no solution to cut). Field
 //! scenes show the same highlight over their pictures ([`Highlight::in_field_scenes`]).
 
@@ -105,13 +105,14 @@ impl Highlight {
         fluidcraft_post::highlight::Highlighted { surfaces, derived }
     }
 
-    /// Whether the geometry scene can show it: surfaces, sides, the domain, or a derived part
-    /// with a shape of its own (an isosurface or a threshold needs a solution).
+    /// Whether the geometry scene can show it: surfaces, sides, the domain, a physics zone, or a
+    /// derived part with a shape of its own (an isosurface or a threshold needs a solution).
     pub fn shows_in_geometry(&self, case: &Case) -> bool {
         !self.surfaces.is_empty()
             || self.sides != 0
             || self.domain
-            || self.derived.iter().any(|d| case.derived_parts.by_name(d).is_some_and(|p| derived_shape(&p.shape, 1.0, [-1.0; 3], [1.0; 3]).is_some()))
+            || (!self.derived.is_empty()
+                && fluidcraft_api::scenes::derived_parts(case).iter().any(|p| self.derived.contains(&p.name) && derived_shape(&p.shape, 1.0, [-1.0; 3], [1.0; 3]).is_some()))
     }
 }
 
@@ -152,6 +153,8 @@ pub fn of_node(n: &NodeId, case: &Case) -> Highlight {
             }
         }),
         NodeId::Obj(Kind::DerivedPart, p) => case.derived_parts.by_name(p).map(|p| Highlight { derived: vec![p.name.clone()], ..Default::default() }),
+        // a field scene draws a zone by its name
+        NodeId::Setup(SetupNode::Zone(_, z)) => fluidcraft_api::scenes::zone_parts(case).into_iter().find(|p| p.name == *z).map(|p| Highlight { derived: vec![p.name], ..Default::default() }),
         _ => None,
     };
     found.unwrap_or_default()
@@ -164,7 +167,7 @@ pub enum Hit {
     Surface(String),
     /// A side of the domain: 0..6 for −X, +X, −Y, +Y, −Z, +Z.
     Side(usize),
-    /// A derived part, by name.
+    /// A derived part or a physics zone, by name.
     Derived(String),
 }
 
@@ -186,9 +189,15 @@ fn part_node_of(case: &Case, s: &str) -> Option<NodeId> {
     }
 }
 
+/// The physics zone called `n`, with its region: what a scene draws under that name when no
+/// derived part has it.
+fn zone_called<'a>(case: &'a Case, n: &str) -> Option<(&'a str, &'a fluidcraft_case::zones::PhysicsZone)> {
+    case.setup.regions.iter().find_map(|r| Some((r.name.as_str(), r.zones.by_name(n)?)))
+}
+
 /// The tree node a click on `hit` selects: a surface of a part picks the boundary that takes it
 /// (the part when none does), a side of the domain its boundary (the region when none does), a
-/// derived part itself.
+/// derived part or a physics zone itself.
 pub fn owner(hit: &Hit, case: &Case) -> Option<NodeId> {
     let boundary = |r: &str, b: &fluidcraft_case::setup::Boundary| NodeId::Setup(SetupNode::Boundary(r.to_string(), b.name.clone()));
     match hit {
@@ -200,7 +209,10 @@ pub fn owner(hit: &Hit, case: &Case) -> Option<NodeId> {
             Some((r, b)) => Some(boundary(r, b)),
             None => case.setup.regions.get(0).map(|r| NodeId::Setup(SetupNode::Region(r.name.clone()))),
         },
-        Hit::Derived(n) => case.derived_parts.by_name(n).map(|p| NodeId::obj(Kind::DerivedPart, &p.name)),
+        Hit::Derived(n) => match case.derived_parts.by_name(n) {
+            Some(p) => Some(NodeId::obj(Kind::DerivedPart, &p.name)),
+            None => zone_called(case, n).map(|(r, z)| NodeId::Setup(SetupNode::Zone(r.to_string(), z.name.clone()))),
+        },
     }
 }
 
@@ -216,7 +228,7 @@ fn type_words(b: &fluidcraft_case::setup::Boundary) -> String {
 
 /// What the label beside the mouse says of `hit`: "Inlet (velocity inlet), −X" for a side of
 /// the domain, "Hull/deck: wall (Hull walls)" for a surface of a part, "Plane 1 (plane section)"
-/// for a derived part.
+/// for a derived part, "Oak (vegetation)" for a physics zone.
 pub fn hover_text(hit: &Hit, case: &Case) -> String {
     match hit {
         Hit::Surface(s) => match boundary_taking(case, s) {
@@ -233,7 +245,7 @@ pub fn hover_text(hit: &Hit, case: &Case) -> String {
         }
         Hit::Derived(n) => match case.derived_parts.by_name(n) {
             Some(p) => format!("{n} ({})", p.shape.label().to_lowercase()),
-            None => n.clone(),
+            None => zone_called(case, n).map_or_else(|| n.clone(), |(_, z)| format!("{n} ({})", z.model.label().to_lowercase())),
         },
     }
 }
@@ -356,6 +368,13 @@ fn fan(pts: &[V3], o: &mut Outline) {
     o.lines.push(l);
 }
 
+/// The six sides of a box, whose corner `i` has the larger number along axis `k` where bit `k` of `i` is set.
+fn sides(corner: impl Fn(usize) -> V3, o: &mut Outline) {
+    for q in [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]] {
+        fan(&q.map(&corner), o);
+    }
+}
+
 /// A circle of `n` points about `c` in the plane of `u` and `v` (unit vectors), radius `r`.
 fn circle(c: V3, u: V3, v: V3, r: f32, n: usize) -> Vec<V3> {
     (0..=n)
@@ -388,9 +407,11 @@ pub fn derived_shape(shape: &PartShape, k: f64, lo: V3, hi: V3) -> Option<Outlin
         }
         PartShape::Cuboid { min, max } => {
             let (a, b) = (f(min), f(max));
-            for q in [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]] {
-                fan(&q.map(|i| corner(a, b, i)), &mut o);
-            }
+            sides(|i| corner(a, b, i), &mut o);
+        }
+        PartShape::TurnedBox { centre, size, turn } => {
+            let at = fluidcraft_case::setup::ZoneShape::TurnedBox { centre: *centre, size: *size, turn: *turn }.corners();
+            sides(|i| f(&at[i]), &mut o);
         }
         PartShape::Sphere { centre, radius } => {
             let (c, r) = (f(centre), len(*radius));
@@ -552,6 +573,15 @@ mod tests {
         assert_eq!(owner(&Hit::Derived("Plane 1".into()), &case), Some(NodeId::obj(Kind::DerivedPart, "Plane 1")));
         assert_eq!(hover_text(&Hit::Derived("Plane 1".into()), &case), "Plane 1 (plane section)");
         assert_eq!(owner(&Hit::Derived("Gone".into()), &case), None);
+        // and so does a physics zone, which the geometry and the field scenes show like one
+        let region = case.setup.regions.get(0).unwrap().name.clone();
+        let oak = serde_json::from_value(serde_json::json!({"name": "Oak", "shape": {"type": "sphere", "centre": [0.0, 0.0, 5.0], "radius": 3.0}, "model": {"type": "vegetation", "plant": "tree"}})).unwrap();
+        case.setup.regions.0[0].zones.0.push(oak);
+        let node = NodeId::Setup(SetupNode::Zone(region, "Oak".into()));
+        assert_eq!(owner(&Hit::Derived("Oak".into()), &case), Some(node.clone()));
+        assert_eq!(hover_text(&Hit::Derived("Oak".into()), &case), "Oak (vegetation)");
+        assert_eq!(of_node(&node, &case).in_field_scenes(&case).derived, ["Oak"]);
+        assert!(of_node(&node, &case).shows_in_geometry(&case));
         // no word for a direction but X, Y and Z
         for k in 0..6 {
             let t = hover_text(&Hit::Side(k), &case).to_lowercase();
