@@ -2038,6 +2038,8 @@ fn derived(s: &Session) -> Value {
     let re = speed * l / o.nu;
     let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
+    use fluidcraft::tunnel::{takes_law, takes_les};
+    let wall_law = takes_law(o.wall_treatment, tau, re);
     // the lattice Boltzmann solver and the pressure-based solver with a constant density keep the density constant: the Mach
     // number says how far that holds (a case without an inlet, such as a drop, has no speed to
     // take it from); the density-based solver's free stream has a Mach number of its own, and so has the
@@ -2082,8 +2084,13 @@ fn derived(s: &Session) -> Value {
         "finest_cell_size_m": grids.last().map(|g| g.dx),
         "cell_updates_per_step": updates,
         "memory_gb": memory_of(cells, &o) as f64 / 1e9,
-        "les": tau < 0.51,
-        "les_note": if tau < 0.51 { "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on and results are indicative only" } else { "laminar and resolved" },
+        "les": takes_les(tau),
+        "wall_law": wall_law,
+        "les_note": match (takes_les(tau), wall_law) {
+            (true, true) => "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on, the walls take the friction of the law of the wall, and results are indicative only",
+            (true, false) => "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on and results are indicative only",
+            _ => "laminar and resolved",
+        },
         "flow_through_time_s": dims[0] as f64 * dx / o.speed,
         "time_step_s": dx * u_lat / o.speed,
     });
@@ -2382,7 +2389,7 @@ fn material_library_delete(_: &mut Session, p: MaterialLibraryDelete) -> Result<
 
 fn physics_choices(s: &mut Session, p: NameParam) -> Result<Output, ApiError> {
     let c = s.case.setup.physics.by_name(&p.name).ok_or_else(|| bad(format!("no physics named \"{}\"", p.name)))?;
-    Ok(json!({"physics": c, "choices": c.choices(s.case.setup.moving_bodies())}).into())
+    Ok(json!({"physics": c, "choices": s.case.physics_choices(c)}).into())
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -4187,7 +4194,8 @@ fn run_preflight(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
                 r["device_note"] = json!(p);
             }
             if e.under_resolved {
-                r["accuracy_note"] = json!("The grid is coarse for this Reynolds number: a turbulence model (LES) is switched on and the result is indicative. A finer level gives a more reliable answer.");
+                let model = e.turbulence_model();
+                r["accuracy_note"] = json!(format!("The grid is coarse for this Reynolds number: {model} is switched on and the result is indicative. A finer level gives a more reliable answer."));
             }
         }
         // a mesh read from a file holds the geometry: a run on one needs no part

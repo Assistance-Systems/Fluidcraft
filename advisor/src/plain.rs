@@ -133,7 +133,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.line.time_step", "The blade tips skip over cells each step. Shorten the time step."),
     ("bp.line.width", "The spreading width of the blade force doesn't suit the cells. Aim for about two cells."),
     ("bp.line.points", "Too few points along the blade, or points too far apart. The load will ripple. Add points."),
-    ("bp.physics.roughness_solver", "Only the pressure-based finite-volume solver can handle rough walls. Here the roughness is ignored."),
+    ("bp.physics.roughness_solver", "These walls are run as smooth ones here: the roughness is ignored. It counts in the pressure-based finite-volume solver, and in the lattice solver where its walls use the law of the wall."),
     ("bp.physics.gusts_solver", "This solver already has the gusts in its turbulence model, so the ones at the inlet do nothing here. Only the lattice solver uses them."),
     ("bp.physics.roughness_low_y_plus", "Rough walls work with any mesh fineness here. This is only a note: no action needed."),
     ("bp.physics.hull_roughness", "Model hulls are smooth, real ones are not. Add the standard roughness allowance when you scale results to full size."),

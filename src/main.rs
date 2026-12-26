@@ -332,6 +332,8 @@ fn main() {
                 zones: Vec::new(),
                 up: [0.0, 0.0, 1.0],
                 moving: Vec::new(),
+                rough: Vec::new(),
+                wall_treatment: Default::default(),
                 collision: fluidcraft::sim::collision(),
                 init: tunnel::InitOpts {
                     mode: match opt(&args, "--init", String::from("freestream")).as_str() {

@@ -115,6 +115,12 @@ have to find them by trial. Each one is checked against the code or the docs of 
   largest cells across the part its drag is about half a per cent off. Just inside a box a wind over rough
   ground is up to 40 % too strong in the lowest of the finer cells and 7 % too weak in the third and fourth, and
   right further in.
+* The [law of the wall](models/lattice-wall-law.md) on the lattice has the friction between walls and in pipes
+  right, and brings the drag of a car-like body within 5 % of the measured one. The parts of that drag are not
+  right, and its lift is 43 % too low on 32 cells. With a slant of 35° at its back the air should leave it and
+  take the lift away; on 32 cells it does not, and the lift coefficient is 0.36 where 0.004 is measured. On fewer
+  than 32 cells the air stays on a round body too long: a sphere at a Reynolds number of 1 million has a third of
+  its drag on 16.
 * Beside sides with a given velocity, which `fluidcraft tunnel` has when it runs without a case, the lattice has
   a layer that damps sound, and that layer raises the drag of a part by 3 to 5 %. A new case has slip walls
   there and no such layer.

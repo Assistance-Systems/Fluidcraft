@@ -283,8 +283,9 @@ realizable k-ε (two-layer) or Wilcox k-ω and an all y+, low y+ or wall-functio
 Its turbulence models are partly validated (see VALIDATION.md): before you rely on a number,
 check how close the validation cases nearest to your flow come. With a free surface the solver
 runs laminar flow or k-ω SST only, and k-ω SST is not validated with a free surface; the other
-models are errors there. Turbulent lattice Boltzmann (LES) is not validated yet, so it is no
-safer choice for turbulent flow.
+models are errors there. Turbulent lattice Boltzmann (LES) is validated for the friction between
+walls and in pipes. Round a car-like body it has the drag right but not the lift, and below a
+Reynolds number of 500 000 it is qualitative only, so it is no safer choice for turbulent flow.
 
 A transient finite-volume run picks its time step from its mesh unless you set one (physics >
 **Time step**): Courant number 1 on the cell smallest along the flow at the fastest inflow, so
@@ -772,6 +773,8 @@ cases set up for each and what they will compare.
   sea carries with it, let in at the inlet, and the friction of rough ground.
 * [Finer cells round the part in the lattice Boltzmann solver](models/lattice-refinement.md): boxes of
   smaller and smaller cells inside each other, down to the ground the part stands on.
+* [The law of the wall in the lattice Boltzmann solver](models/lattice-wall-law.md): the right friction on a
+  car, a building or a ship where the cells are too large to see the layer of slow air on it.
 * [Cavitation](models/cavitation.md): a liquid boiling where its pressure falls below the vapour
   pressure (Schnerr–Sauer, Zwart, Kunz, Merkle) on the VOF solver, with the cavitation number.
 * [More fluids](models/multiphase-vof.md): three or more immiscible fluids on a free surface, each
@@ -1665,6 +1668,7 @@ force is about twice the measurement), so the panel pressures are for informatio
 | Collision | TRT (two-relaxation-time) with magic parameter Λ = 3/16; in LES mode, regularised collision with the Smagorinsky model. Or the cumulant collision (Geier et al. 2015) on D3Q27, built for very low viscosity |
 | Equilibrium | Incompressible model of He & Luo (1997), so density acts only as pressure |
 | Curved walls | Linear interpolated bounce-back (Bouzidi et al. 2001), using exact wall distances from the geometry |
+| Walls with large cells | The friction of the [law of the wall](models/lattice-wall-law.md) (Reichardt 1951), given by walls that slide with the fluid (after Asmuth et al. 2021), where the turbulence model is on and the Reynolds number is 500 000 or more |
 | Forces | Momentum exchange on every wall link |
 | Inlet / outlet | Velocity faces by velocity bounce-back (moving-wall form, exact mass flux per link). Where the speed changes along the face, a link lets in what the two cells it joins carry on, so a wind over land keeps its profile; pressure outlet by regularised non-equilibrium extrapolation (Latt et al. 2008) |
 | Atmospheric wind | An inlet's wind profile (`boundary.wind`) is the log law above the ground, on the inlet faces and in the starting field; the inlet's speed is the wind at its reference height. With [gusts](models/gusts.md) it has the swings and the stress of a wind over that land (Kraichnan 1970; Townsend 1976), and a rough ground holds it back |
@@ -1801,7 +1805,9 @@ other command) shows that command's options without running anything.
 
 The run reports the Reynolds number and the relaxation time τ. If τ falls below 0.51, the flow
 is under-resolved on that grid, so the LES model switches on and the numbers should be read
-as indicative.
+as indicative. From a Reynolds number of 500 000 the walls then take the friction of the
+[law of the wall](models/lattice-wall-law.md); in a case, *Wall treatment* in the physics can
+say otherwise.
 
 ## Example: 20 mm ball in water
 
@@ -1814,7 +1820,7 @@ as indicative.
 
 This is Re = 1000 on 16 cells per diameter, far coarser than the flow needs, so the LES model
 switches on. The run is stable and the wake looks right, but C_D comes out at 0.75, while
-standard correlations give about 0.44. At high Reynolds numbers the current LES mode is
+standard correlations give about 0.44. At Reynolds numbers like this one the LES mode is
 qualitative only: see the turbulent test in [VALIDATION.md](../VALIDATION.md#6-turbulent-flow-square-cylinder-at-re--22-000-not-validated-yet).
 
 ## Meshes for the finite-volume solver

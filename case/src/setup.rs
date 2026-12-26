@@ -1438,6 +1438,16 @@ impl Continuum {
         add("equation_of_state", "ideal_gas", self.free_surface().then_some("an ideal gas with a free surface is not supported yet"));
         v
     }
+
+    /// [`Continuum::choices`] for the physics of a wind tunnel that the lattice Boltzmann solver runs. Whether its walls take
+    /// the friction of the law of the wall does not go by the turbulence model.
+    pub fn choices_on_lattice(&self, moving_bodies: bool) -> Vec<Choice> {
+        let mut v = self.choices(moving_bodies);
+        for c in v.iter_mut().filter(|c| c.field == "wall_treatment") {
+            (c.allowed, c.why_not) = (true, None);
+        }
+        v
+    }
 }
 
 // ------------------------------------------------------------------ geometry, regions, bodies
@@ -8990,6 +9000,11 @@ mod turbulence_tests {
         assert_eq!(turb, ["inviscid", "laminar", "k_omega_sst", "k_omega_sst_gamma", "k_omega_sst_gamma_re_theta", "spalart_allmaras", "realizable_k_epsilon", "standard_k_epsilon", "rng_k_epsilon", "elliptic_blending_k_epsilon", "k_omega", "k_omega_earsm", "ssg_lrr_rsm", "les", "des", "k_omega_sst_sas"]);
         // the template runs LES (lattice solver), so the wall treatment is greyed out
         assert!(ch.iter().filter(|c| c.field == "wall_treatment").all(|c| !c.allowed));
+        // (but where the lattice solver runs it, its walls can take the friction of the law of the wall, and nothing else changes)
+        let on = c.choices_on_lattice(false);
+        assert!(on.iter().filter(|c| c.field == "wall_treatment").all(|c| c.allowed && c.why_not.is_none()));
+        let rest = |v: &[Choice]| -> Vec<Choice> { v.iter().filter(|c| c.field != "wall_treatment").cloned().collect() };
+        assert_eq!(rest(&on), rest(&ch));
         let e: SetupEdit = serde_json::from_value(json!({"command": "physics.set", "name": "Fluid", "turbulence": "realizable_k_epsilon", "wall_treatment": "wall_functions"})).unwrap();
         s.apply(e).unwrap();
         let c = s.physics.get(0).unwrap();

@@ -6,8 +6,9 @@
 //!
 //! The rules:
 //!
-//! * `bp.physics.roughness_solver`: rough walls on a solver without rough walls (the lattice
-//!   Boltzmann method, the density-based and the free-surface solvers).
+//! * `bp.physics.roughness_solver`: rough walls that are run as smooth ones (on the lattice
+//!   Boltzmann method where its walls hold the fluid, and on the density-based and the
+//!   free-surface solvers).
 //! * `bp.physics.roughness_low_y_plus`: rough walls where the physics resolves the viscous
 //!   sublayer: what works (the rough law of the wall at any y+) and what does not (a transition
 //!   model, which has no roughness-induced transition).
@@ -255,7 +256,7 @@ fn is_ground(b: &Boundary) -> bool {
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let Some(r) = &f.roughness else { return };
     let applied = solver(f, r, v);
-    if applied {
+    if applied && f.solver == SolverKind::Fv {
         low_y_plus(r, v);
         for w in &r.walls {
             first_cells(w, r, v);
@@ -306,8 +307,9 @@ fn set_roughness(region: &str, boundary: &str, r: WallRoughness) -> serde_json::
     json!({"region": region, "name": boundary, "roughness": r})
 }
 
-/// Rough walls on a solver that has none: the lattice Boltzmann method (fix: the finite-volume
-/// method), the density-based and the free-surface solvers. False there (the roughness is not
+/// Rough walls that are run as smooth ones: on the lattice Boltzmann method where its walls hold the
+/// fluid (fix: the friction of the law of the wall, or the finite-volume method), the density-based
+/// and the free-surface solvers. False there (the roughness is not
 /// applied), true where it is. The lattice solver takes no friction off a rough ground under a
 /// wind, which is said as it is instead.
 fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
@@ -337,6 +339,10 @@ fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
     let Some(first) = smooth.first() else {
         return false;
     };
+    let lattice = f.lattice.as_ref().filter(|l| lbm && l.les_at_reynolds.is_some());
+    if lattice.is_some_and(|l| l.wall_law) {
+        return true;
+    }
     let which = if lbm {
         "the lattice Boltzmann method"
     } else if density_based {
@@ -345,6 +351,15 @@ fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
         "the free-surface solver"
     };
     let walls = names(smooth.iter().map(|w| w.boundary.as_str()));
+    if lattice.is_some() {
+        let i = Issue::warning(
+            node(&first.region, &first.boundary),
+            format!("the walls of the lattice Boltzmann method hold the fluid here, so it takes {walls} as smooth. They feel their roughness where they take the friction of the law of the wall: by themselves from a Reynolds number of 500 000 on, and below that with the wall treatment Wall functions"),
+        );
+        let law = json!({"name": first.physics, "wall_treatment": WallTreatment::WallFunctions});
+        v.push(i.rule("bp.physics.roughness_solver").fix("Take the friction of the law of the wall", "physics.set", law));
+        return false;
+    }
     let i = Issue::warning(
         node(&first.region, &first.boundary),
         format!("{which} has no rough walls: it takes {walls} as smooth; the pressure-based finite-volume solver (one fluid, RANS or DES) takes their roughness"),
@@ -586,7 +601,7 @@ fn hulls(f: &Facts, r: &RoughnessFacts, applied: bool, v: &mut Vec<Issue>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{advise, rule, Flow, Physics, Severity, StreamFacts};
+    use crate::{advise, rule, Flow, Lattice, Physics, Severity, StreamFacts};
     use fluidcraft_case::setup::{material, templates::wind_tunnel, Setup, Time};
 
     const MINE: [&str; 6] = [
@@ -631,6 +646,11 @@ mod tests {
             roughness: RoughnessFacts::of(s),
             ..Default::default()
         }
+    }
+
+    /// A lattice whose cells cannot resolve the Reynolds number `re`.
+    fn coarse(re: f64, wall_law: bool) -> Lattice {
+        Lattice { mesh: "Mesh".into(), cells_across: 32, upstream: 3.0, downstream: 6.0, sides: 3.0, les_at_reynolds: Some(re), wall_law }
     }
 
     /// The findings of the rough-wall rules, each checked to be in the catalog.
@@ -684,6 +704,17 @@ mod tests {
             "{}",
             v[0].message
         );
+        // where its grid cannot resolve the flow, its walls can take the law's friction, and then they feel it
+        for (wall_law, says) in [(false, 1), (true, 0)] {
+            f.lattice = Some(coarse(1e5, wall_law));
+            let v = mine(&f);
+            assert_eq!(v.len(), says, "{v:?}");
+            if let Some(i) = v.first() {
+                let fix = i.fix.as_ref().unwrap();
+                assert_eq!((fix.command.as_str(), &fix.params), ("physics.set", &json!({"name": "Fluid", "wall_treatment": "wall_functions"})));
+                assert!(i.message.contains("\"Part surface\" as smooth") && i.message.contains("500 000"), "{}", i.message);
+            }
+        }
         // density based: a hint, no fix
         let mut f = facts(&s, WallTreatment::AllYPlus, Turbulence::KOmegaSst);
         f.stream = Some(StreamFacts {
@@ -855,6 +886,12 @@ mod tests {
         boundary(&mut s, "Terrain").roughness = rough;
         let v = lbm(&s);
         assert!(v.iter().any(|i| i.message.contains("\"Terrain\" as smooth")), "{v:?}");
+        // but where the lattice's walls take the friction of the law, it does
+        let mut f = facts(&s, WallTreatment::AllYPlus, Turbulence::Laminar);
+        f.solver = SolverKind::Lbm;
+        f.lattice = Some(coarse(1e7, true));
+        let v = mine(&f);
+        assert!(v.iter().all(|i| !i.message.contains("as smooth")) && v.iter().any(|i| i.message.contains("no friction")), "{v:?}");
     }
 
     #[test]

@@ -163,9 +163,9 @@ A good session goes like this:
 6. **Explain.** It tells you the result, where the case stands on the ladder, and what
    FluidCraft has and has not validated for this kind of flow ([VALIDATION.md](../VALIDATION.md)).
    An agent in a client such as Claude Desktop cannot read that file, so the server's instructions
-   carry a short summary of it: what is validated, where FluidCraft is weak (turbulent flow on the
-   lattice is qualitative: a sphere at Re 1000 on 16 cells per diameter gives C_D about 0.75
-   against 0.44) and what is not validated yet.
+   carry a short summary of it: what is validated, where FluidCraft is weak (turbulent flow round a
+   part on the lattice is qualitative below Re 500 000: a sphere at Re 1000 on 16 cells per diameter
+   gives C_D about 0.75 against 0.44) and what is not validated yet.
 
 ### A recorded session
 
@@ -256,19 +256,22 @@ case-sensitive): a misspelt rule is answered with the closest rule ids, and a no
 match with the nodes where the advice fires now.
 
 Two cases the ladder does not call ready. Where the lattice grid cannot resolve the Reynolds
-number (the lattice then switches a Smagorinsky large-eddy model on, which `case_set` reports as
-`derived.les`), `bp.mesh.lattice_under_resolved` warns that forces are indicative only: in
-FluidCraft's validation a sphere at Re 1000 on 16 cells per diameter had a drag coefficient of
-0.75 against about 0.44, and turbulent lattice results are not validated at any resolution, so
-more cells (`case_level`) make the grid nearer the flow but not yet a number to rely on. And the
-checks of a finished run (residuals, settled forces, wall y+) belong to the setup that made it:
-new stopping criteria, more flow-throughs and `run_more` keep them, a change of the physics, mesh,
-solver, reports or flow takes them away (`run_checked` is then false) and the next step says that
-the case changed since the run and to run it again. A run you stop during its start-up is not judged
-either: `run_checked` is false until `run_more` has taken it further. The start-up is the first 300
-iterations of a steady run, and the first flow-through (at least 100 time steps) of a run in time.
-A force or moment about zero, such as the lift of a symmetric body, is judged for settling against
-the largest force or moment of its kind in the case, not against its own mean.
+number, the lattice switches a Smagorinsky large-eddy model on (`case_set` reports it as
+`derived.les`), and `bp.mesh.lattice_under_resolved` says what its forces are worth. Below a Reynolds
+number of 500 000 they are indicative only: in FluidCraft's validation a sphere at Re 1000 on 16
+cells per diameter had a drag coefficient of 0.75 against about 0.44, so more cells (`case_level`)
+make the grid nearer the flow but not yet a number to rely on. From there on the walls take the
+friction of the law of the wall (`derived.wall_law`), and the forces are a first estimate: a
+car-like body had its drag within 5 % and its lift 43 % too low.
+
+And the checks of a finished run (residuals, settled forces, wall y+) belong to the setup that made
+it: new stopping criteria, more flow-throughs and `run_more` keep them, a change of the physics,
+mesh, solver, reports or flow takes them away (`run_checked` is then false) and the next step says
+that the case changed since the run and to run it again. A run you stop during its start-up is not
+judged either: `run_checked` is false until `run_more` has taken it further. The start-up is the
+first 300 iterations of a steady run, and the first flow-through (at least 100 time steps) of a run
+in time. A force or moment about zero, such as the lift of a symmetric body, is judged for settling
+against the largest force or moment of its kind in the case, not against its own mean.
 
 The same advisor runs in Studio: the box above the simulation tree shows the next step and the
 ladder, and the nodes the advice is about get a yellow or red dot in the tree. An agent and a

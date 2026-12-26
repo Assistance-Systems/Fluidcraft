@@ -7241,7 +7241,7 @@ impl eframe::App for Studio {
         }
         self.keys_window.show(&ctx);
         self.macro_frame(&ctx);
-        if let Some((name, field, value)) = self.models_window.show(&ctx, &self.session.case.setup) {
+        if let Some((name, field, value)) = self.models_window.show(&ctx, &self.session.case) {
             let mut p = serde_json::json!({ "name": name });
             p[field] = value;
             self.exec_command("physics.set", p, false);

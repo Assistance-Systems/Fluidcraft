@@ -51,7 +51,8 @@ by any of these vendors.
 * **Validated physics.** Laminar flow, natural convection, turbulent heat transfer on plates and
   in channels, the dam break and the wedge entry are validated. The RANS models match NASA's flat
   plate but miss parts of separated, transitional and buoyant flows; turbulent lattice
-  Boltzmann, ship resistance and moving bodies are not validated yet. Many models are built but
+  Boltzmann has the friction between walls and the drag of a car-like body, not its lift; ship
+  resistance and moving bodies are not validated yet. Many models are built but
   have not been run against their reference cases. [VALIDATION.md](../VALIDATION.md) has every
   case and every miss.
 * **Scale.** Runs use the CPU cores or one GPU of a single computer.

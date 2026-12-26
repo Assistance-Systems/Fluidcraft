@@ -107,6 +107,23 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   cells. **Room round the part** says how far they reach round it: round a low, wide part, such as a town, less than the
   half part length that they always had spares many cells high over the roofs. A study of the wind comfort on a lattice has
   them where people walk. See [Finer cells round the part](docs/models/lattice-refinement.md).
+- **The law of the wall in the lattice Boltzmann solver: the right friction on large cells.** On a car, a ship or a building
+  the layer of slow air beside the wall is far thinner than a cell of the lattice, and walls that simply hold the air took
+  up to twice the friction they should. The air left the body too soon, and the drag came out at more than twice the
+  measured one. Now the walls take the friction that has been measured for such a layer. It is on by itself where the
+  lattice cannot resolve the flow and the Reynolds number is 500 000 or more, and **Wall treatment** in the physics decides
+  it otherwise. The mean speed between two walls is within 4 % on eight cells from the wall to the middle, where it was
+  21 to 28 % off, also when the walls lie at a slant to the cells, and in a pipe within 3 % (`lbm-wall-law`). The Ahmed body,
+  a simplified car, has a drag coefficient of 0.285 on 32 cells, where 0.30 is measured and 0.72 came out before. In the
+  streets round a tower among low blocks the mean wind is within 25 % of the measured one at 75 % of 105 places, where it
+  was at 61 % (`lbm-wind-tower`). At a sharp edge the stream leaves the part along the side that it came by. On the processor
+  and the graphics card, with finer cells round the part and on walls that move. See
+  [The law of the wall](docs/models/lattice-wall-law.md).
+- **Rough walls in the lattice Boltzmann solver.** How rough a wall is was for the finite volumes only, but for the ground
+  under a gusty wind. Now the lattice's walls feel it where they take the friction of the law of the wall: a painted hull, a
+  worn surface, hills with the roughness length of their land. In a pipe with sand on its wall the mean speed is 3 to
+  4 % below Nikuradse's measurements. Where the walls hold the fluid the run says that they are as smooth, and the advisor
+  offers the law. On the processor and the graphics card. See [Wall roughness](docs/models/wall-roughness.md#in-the-lattice-boltzmann-solver).
 - **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on
   a wall was for the finite volumes only, and a lattice run with it was refused. Now the lattice slides a wall and turns
   one about its own axis, on the processor and on the graphics card, also where finer cells stand on it, and the forces
@@ -145,6 +162,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A run that has ended by itself reads "iteration 250", not "250 / 500 (50 %)", and has the number of its result folder everywhere in Studio.
 - Text fields, lists and buttons have an edge in light mode, where a field was white on white.
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
+- **Forces from a lattice run at a Reynolds number of 500 000 or more change**, most of all the drag of round and
+  streamlined parts, since the walls take the friction of the law of the wall there. Set **Wall treatment** to *Low y+* for
+  the walls it had before.
 - **The sides of a lattice tunnel lie where the domain has them**, whatever the size of the cells. A wall or an open side
   lay half a cell inside it, and a mirror half a cell outside it. Forces change a little with that: a sphere with 16 cells
   across it has a drag coefficient of 1.279 where it had 1.276.
@@ -175,11 +195,17 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **What a run with local refinement costs is told as it is.** The time and the memory before **Run**, the cells in the
   report and Studio's mesh panel were those of a whole tunnel in the smallest cells: many times too many.
 - A part between two mirrors of a lattice tunnel, which goes from the one to the other, had a gap of one cell at one end.
+- **A part that stands on a mirror of a lattice tunnel**, such as a house on a ground without friction or half a car, has
+  round it the flow that the whole of it would have. At the foot some of its wall was taken to be half a cell off, wherever it
+  was. For half a cube, nine cells wide, the drag was 0.1 to 0.2 % off for that and the lift coefficient up to 0.04.
 - **A part placed in a frame is shown, measured and meshed where the frame puts it.** The 3D view, the scenes, the part's
   size, the cells, the memory and the time before **Run**, and a mesh generated before the run left the frame out: with the
   part 5 m away in its frame, all of these had it at the middle of the case. The run itself had it in its place, but for a
   lattice run from the command line, which also turned an inlet's direction in a frame wrong. A frame can now be made before
   the first part.
+- **Air in a gap one cell wide comes to rest in a lattice run.** Two walls a cell apart threw it to and fro at every step
+  and nothing slowed it down. Under a wheel that rolls on the road it could grow until the run broke. This is for runs with
+  the lattice's turbulence model, which all large Reynolds numbers have.
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.

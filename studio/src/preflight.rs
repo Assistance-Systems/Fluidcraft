@@ -351,7 +351,7 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, mesh: Option<&
             if e.under_resolved && !issues.iter().any(|i| i.rule == LATTICE_UNDER_RESOLVED) {
                 ui.colored_label(
                     warning_text(ui),
-                    format!("The grid is coarse for this flow (Reynolds number {:.1e}): a turbulence model (LES) is switched on and the result is indicative.", e.reynolds),
+                    format!("The grid is coarse for this flow (Reynolds number {:.1e}): {} is switched on and the result is indicative.", e.reynolds, e.turbulence_model()),
                 );
             }
             if e.seconds.is_none() {

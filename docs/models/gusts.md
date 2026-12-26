@@ -123,8 +123,8 @@ The swings stay near the land's all along the tunnel. Halfway, from the third ce
 
 ## What it leaves out
 
-* **The buildings' own walls.** They are smooth no-slip walls without a law for what goes on closer to them than a cell.
-  Behind sharp edges that matters little.
+* **Balconies and ledges on the buildings.** Their walls are flat, and take the friction that the
+  [law of the wall](lattice-wall-law.md) gives a smooth wall, or one as rough as you [say it is](wall-roughness.md).
 * **Hills, heat and the turning of the wind with height.** The land is flat and even, and the air neither rises nor sinks
   by itself.
 * **Other solvers.** The finite volumes take the gusts in their turbulence model and let the setting be. The case check

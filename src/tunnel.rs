@@ -13,6 +13,7 @@ use crate::refine::{self, Refined, Region};
 use crate::sim::Sim;
 use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
+use fluidcraft_case::setup::WallTreatment;
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_mesh::memory::{self, Fit, Left};
 use rayon::prelude::*;
@@ -88,6 +89,13 @@ pub struct TunnelOpts {
     /// [`crate::case::Case::tunnel_opts`] fills them in for a lattice run).
     #[serde(skip)]
     pub moving: Vec<crate::moving::MovingWall>,
+    /// The walls that are rough, as `moving`. They are where they take the friction of the law of the wall.
+    #[serde(skip)]
+    pub rough: Vec<crate::moving::RoughWall>,
+    /// Whether the walls take their friction from the law of the wall ([`takes_law`]): the physics' wall treatment (a full
+    /// case's [`crate::case::Case::tunnel_opts`] fills it in).
+    #[serde(skip)]
+    pub wall_treatment: WallTreatment,
 }
 
 fn upwards() -> [f64; 3] {
@@ -255,6 +263,29 @@ impl Default for PrecursorOpts {
 const PRECURSOR_MIN_TAU: f64 = 0.51;
 /// Lattice inlet speed of every tunnel.
 pub const U_LAT: f64 = 0.05;
+/// The Reynolds number of a part, by its largest size across the wind, from which its walls take the friction of the law of
+/// the wall unless you say something else. That is the law of a layer that is turbulent all the way. On a smooth part at a
+/// lower Reynolds number much of the layer is laminar: it has less friction, and it leaves a round part sooner (a sphere has
+/// a drag coefficient of 0.4 to 0.5 up to 3e5, and near 0.1 beyond 4e5).
+pub const TURBULENT: f64 = 5e5;
+
+/// Whether a run whose finest cells have the relaxation time `tau` takes a turbulence model: they are too large for the
+/// smallest eddies of its flow.
+pub fn takes_les(tau: f64) -> bool {
+    tau < 0.51
+}
+
+/// Whether the walls of such a run at the Reynolds number `re` take the friction of the law of the wall, with the wall
+/// treatment `t` of its physics. (Where its cells are small enough to see the layer beside a wall, that wall holds the fluid
+/// all the same.)
+pub fn takes_law(t: WallTreatment, tau: f64, re: f64) -> bool {
+    takes_les(tau)
+        && match t {
+            WallTreatment::AllYPlus => re >= TURBULENT,
+            WallTreatment::LowYPlus => false,
+            WallTreatment::WallFunctions => true,
+        }
+}
 
 impl Default for TunnelOpts {
     fn default() -> Self {
@@ -279,6 +310,8 @@ impl Default for TunnelOpts {
             zones: Vec::new(),
             up: upwards(),
             moving: Vec::new(),
+            rough: Vec::new(),
+            wall_treatment: WallTreatment::default(),
         }
     }
 }
@@ -842,6 +875,8 @@ pub struct TunnelCase {
     pub dt: f64,
     pub tau: f64,
     pub les: bool,
+    /// The walls take the friction of the law of the wall.
+    pub wall_law: bool,
     /// Lattice inlet speed.
     pub u_lat: f64,
     pub total_steps: usize,
@@ -1068,11 +1103,12 @@ impl TunnelCase {
         let nu_lat = u * coarse as f64 / re;
         let tau = 3.0 * nu_lat * (1u64 << levels) as f64 + 0.5;
         // the precursor is laminar by definition; its Reynolds cap keeps τ ≥ 0.51
-        let les = re_cap.is_none() && tau < 0.51;
+        let les = re_cap.is_none() && takes_les(tau);
         // the outer faces as the setup's boundaries make them; the speed is the free stream's
         let faces = o.faces.clone().unwrap_or_else(|| TunnelFaces::legacy(o.speed));
         let to_lattice = if o.speed > 0.0 { u / o.speed } else { 0.0 };
-        let (walls, told) = crate::moving::on_lattice(o, &faces.kinds, &mesh, to_lattice);
+        let wall_law = les && takes_law(o.wall_treatment, tau, re);
+        let (walls, told) = crate::moving::on_lattice(o, &faces.kinds, &mesh, to_lattice, wall_law);
         let setup = Setup {
             collision: o.collision,
             grid,
@@ -1173,6 +1209,7 @@ impl TunnelCase {
             dt,
             tau,
             les,
+            wall_law,
             u_lat: u,
             total_steps: (o.flow_throughs * dims[0] as f64 / u) as usize,
             step: 0,
@@ -1702,7 +1739,11 @@ impl TunnelCase {
             self.cells() as f64 / 1e6,
             self.dx,
             self.tau,
-            if self.les { "  → under-resolved, Smagorinsky LES switched on (results are indicative only)" } else { "" },
+            match (self.les, self.wall_law) {
+                (true, true) => "  → under-resolved, Smagorinsky LES with the law of the wall switched on (results are indicative only)",
+                (true, false) => "  → under-resolved, Smagorinsky LES switched on (results are indicative only)",
+                _ => "",
+            },
         ) + &self.refinement_note()
     }
 
@@ -2183,6 +2224,29 @@ mod tests {
         c.setup.physics.0[0].energy = Some(fluidcraft_case::setup::Energy::at(293.15));
         let w = lattice_limits(&c);
         assert!(w.len() == 1 && w[0].contains("ignores"), "{w:?}");
+    }
+
+    /// Walls take the friction of the law of the wall where the cells are too large for the flow, from the Reynolds number at
+    /// which the layer beside them is turbulent, or as the wall treatment of the physics says; and a run tells which.
+    #[test]
+    fn the_wall_treatment_says_which_walls_take_the_law_of_the_wall() {
+        use WallTreatment::*;
+        let (coarse, fine) = (0.5001, 0.52);
+        for (t, slow, fast) in [(AllYPlus, false, true), (LowYPlus, false, false), (WallFunctions, true, true)] {
+            assert_eq!([takes_law(t, coarse, 1e4), takes_law(t, coarse, TURBULENT)], [slow, fast], "{t:?}");
+            assert!(!takes_law(t, fine, 1e7), "{t:?}: the cells see all of the flow");
+        }
+        let case = |nu: f64, wall_treatment| {
+            let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+            TunnelCase::new(ball, &TunnelOpts { cells: 8, speed: 1.0, nu, wall_treatment, ..TunnelOpts::default() }, false).unwrap()
+        };
+        for (nu, t, law) in [(1e-6, AllYPlus, true), (1e-5, AllYPlus, false), (1e-6, LowYPlus, false), (1e-5, WallFunctions, true)] {
+            let c = case(nu, t);
+            assert_eq!((c.les, c.wall_law, c.summary().contains("law of the wall")), (true, law, law), "{t:?}, nu {nu}: {}", c.summary());
+            assert_eq!(c.sim.setup().wall_speeds().is_empty(), !law, "{t:?}, nu {nu}");
+        }
+        let c = case(0.05, WallFunctions);
+        assert!(!c.les && !c.wall_law && !c.summary().contains("law"), "{}", c.summary());
     }
 
     /// What `with_cpu_fallback` did with an `attempt` that works on the devices in `works_on` and that fails on the GPU

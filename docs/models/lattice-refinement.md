@@ -164,8 +164,8 @@ The tests are in `tests/refine_ground.rs` and `tests/refine.rs`. A sphere in a s
 
 ## What it does not do
 
-* There are no wall functions. Smaller cells at the ground resolve more of its boundary layer, but not all of it at the
-  Reynolds number of a car or a building.
+* Smaller cells at the ground resolve more of its boundary layer, but not all of it at the Reynolds number of a car or a
+  building. What they do not see there is up to the [law of the wall](lattice-wall-law.md).
 * A run with boxes saves no restart file, so it cannot be taken up again.
 * The boxes are boxes: a long thin part at a slant gets fine cells in the whole box round it.
 

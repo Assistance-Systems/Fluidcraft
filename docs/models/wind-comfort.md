@@ -207,6 +207,12 @@ the two are close, 0.72 and 0.68.
   point is often a quarter off or more. Finer cells do not by themselves come closer: from the one grid to the other the
   wind gets 8 % stronger. At Draft a building 18 m tall has 15 cells along its height, at Standard 30. See
   [the validation case](../../validation/fv-wind-tower/README.md).
+* **Round the same tower on the lattice, with the gusts of the wind**, the run has the mean of the speed, as an
+  anemometer does. In a wake that is far higher than the speed of the mean above: 0.53 behind the tower, where the
+  table has 0.32. With 8 cells along a cube it is 12 % too weak over all the points: 6 % in front of the tower, 15 %
+  beside it and 17 % behind it. 75 % of the points are within 25 % and 99 % within a factor of two, and the swings of the
+  wind are 15 % too small. That takes the [law of the wall](lattice-wall-law.md) on the ground and the buildings, which
+  buildings of full size have by themselves. See [the validation case](../../validation/lbm-wind-tower/README.md).
 
 A study therefore tells windy places from calm ones and one design from another better than it tells the exact class
 of a place near the edge between two.

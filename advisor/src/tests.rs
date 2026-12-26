@@ -292,7 +292,7 @@ fn lattice_resolution_and_short_runs() {
     let f = Facts {
         solver: SolverKind::Lbm,
         flow: Some(Flow { speed: 10.0, nu: 1.5e-5, length: 1.0, frontal: 1.0, frontal_area: 1.0 }),
-        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: 12, upstream: 2.0, downstream: 5.0, sides: 1.5, les_at_reynolds: None }),
+        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: 12, upstream: 2.0, downstream: 5.0, sides: 1.5, les_at_reynolds: None, wall_law: false }),
         time: TimeFacts { user_dt: None, flow_throughs: Some(1.0), ..Default::default() },
         ..Default::default()
     };
@@ -2277,7 +2277,7 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
 fn lattice(cells: usize, les_at_reynolds: Option<f64>) -> Facts {
     Facts {
         solver: SolverKind::Lbm,
-        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: cells, upstream: 2.0, downstream: 5.0, sides: 1.5, les_at_reynolds }),
+        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: cells, upstream: 2.0, downstream: 5.0, sides: 1.5, les_at_reynolds, wall_law: false }),
         time: TimeFacts { flow_throughs: Some(3.0), ..Default::default() },
         ..Default::default()
     }
@@ -2329,6 +2329,21 @@ fn a_lattice_grid_that_cannot_resolve_the_reynolds_number_is_not_ready_to_run() 
     assert!(big.iter().any(|i| i.message.contains("Reynolds number 4.7·10^4")), "{big:?}");
     let edge = advise(&lattice(32, Some(99800.0)));
     assert!(edge.iter().any(|i| i.message.contains("Reynolds number 1.0·10^5")), "{edge:?}");
+    // where the walls take the friction of the law of the wall it says how good the forces are then, and
+    // nothing of a case without it
+    let mut law = lattice(32, Some(2.8e6));
+    law.lattice.as_mut().unwrap().wall_law = true;
+    let all = advise(&law);
+    let i = all.iter().find(|i| i.rule == "bp.mesh.lattice_under_resolved").expect("still flagged");
+    assert_eq!(i.severity, Severity::Warning);
+    for want in ["Good for pictures and flow patterns", "32 cells across the body", "indicative, not validated", "law of the wall", "0.29 against 0.30 measured", "0.20 against 0.35"] {
+        assert!(i.message.contains(want), "{want} missing from {}", i.message);
+    }
+    assert!(!i.message.contains("0.75"), "{}", i.message);
+    let hint = i.hint.as_deref().unwrap();
+    assert!(hint.contains("case.level") && hint.contains("round body") && hint.contains("finite-volume RANS solver is validated"), "{hint}");
+    assert!(info.why.contains("law of the wall") && info.why.contains("0.29 against 0.30"), "{}", info.why);
+    assert_eq!(i.fix.as_ref().map(|f| f.command.as_str()), Some("solver.set"));
 }
 
 #[test]

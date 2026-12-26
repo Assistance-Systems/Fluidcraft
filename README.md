@@ -125,7 +125,8 @@ and turbulent heat transfer on plates and in channels are validated against publ
 benchmarks. The turbulence models are partly validated: on the flat plate they match NASA's
 results with the first cell at y⁺ ≈ 1 or in the log layer, but separated, transitional and
 buoyant turbulent flows still miss parts of the measurements. Turbulent lattice Boltzmann (LES)
-and ship resistance are not validated yet, and the free-fall drop only partly. The table below
+has the friction right between walls and in pipes, and the drag of a car-like body, but not its
+lift. Ship resistance is not validated yet, and the free-fall drop only partly. The table below
 and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much. The lattice
 Boltzmann solver and the pressure-based finite-volume solver with a constant density are
 incompressible: above about Mach 0.3 (100 m/s in air) their results leave out density changes

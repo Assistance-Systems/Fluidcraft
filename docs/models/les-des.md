@@ -28,10 +28,11 @@ a fine grid where the eddies matter, small time steps and a long run to average.
 | Typical use | forces, pressures, design loops | bluff bodies, cars, buildings, cavities at high Re | moderate Re, transition, noise sources, reference data |
 
 The lattice Boltzmann solver has its own Smagorinsky LES, which switches on by itself when
-the lattice is too coarse for the Reynolds number; this page is about the finite-volume solver.
-The advisor warns when the lattice does it (`bp.mesh.lattice_under_resolved`): its forces are
-then indicative only (a sphere at Re 1000 on 16 cells per diameter had a drag coefficient of 0.75
-against about 0.44 in FluidCraft's validation).
+the lattice is too coarse for the Reynolds number, with [the law of the wall](lattice-wall-law.md)
+for its walls from a Reynolds number of 500 000; this page is about the finite-volume solver.
+The advisor tells when the lattice does it (`bp.mesh.lattice_under_resolved`). Below that
+Reynolds number its forces are then indicative only (a sphere at Re 1000 on 16 cells per diameter
+had a drag coefficient of 0.75 against about 0.44 in FluidCraft's validation).
 
 ## Setting it up
 

@@ -165,12 +165,13 @@ results folder `out` is relative too. Give absolute paths to geometry_import, ca
 and case_set {out}. case_save writes the case so a person can open it in FluidCraft Studio.
 Validated range (say plainly when a result lies outside it): laminar flow at Re 20 to 100 (cylinder
 drag within 2 % at 40 cells per diameter, sphere +3 % at 20), natural convection, turbulent heat
-transfer on plates and in channels, shock pressures of the density-based solver (within 1 %).
-Partial: RANS (flat-plate skin friction within 5 %, but separated, transitional and buoyant flow miss
-parts of the measurements). Weak: turbulent flow on the lattice (LES switches on by itself when the
-cells are too coarse) is qualitative only: a sphere at Re 1000 on 16 cells per diameter gives C_D
-about 0.75 against 0.44. Not validated yet: ship resistance, moving bodies, LES and DES on the
-finite-volume solver, and the newer models (particles, radiation, porous and rotating zones, FSI).
+transfer on plates and in channels, shock pressures of the density-based solver (within 1 %). Partial:
+RANS (flat-plate skin friction within 5 %, but separated, transitional and buoyant flow miss parts of
+the measurements), and the lattice from Re 500 000 on, with the law of the wall (a car-like body on 32
+cells: drag within 5 %, lift 43 % too low). Weak: turbulent flow on the lattice below that (LES, on by
+itself) is qualitative only: a sphere at Re 1000 on 16 cells per diameter gives C_D about 0.75 against
+0.44. Not validated yet: ship resistance, moving bodies, LES and DES on the finite-volume solver, and
+the newer models (particles, radiation, porous and rotating zones, FSI).
 VALIDATION.md in the FluidCraft repository has every case and miss, for people.";
 
 /// What the `wind_tunnel` prompt asks of the agent once the person's part, speed and fluid are

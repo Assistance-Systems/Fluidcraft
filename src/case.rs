@@ -3001,10 +3001,13 @@ impl Case {
         // the zones of the tunnel's region, and which way plants grow in them
         if let Some(r) = self.setup.regions.get(0).filter(|_| self.is_tunnel_region()) {
             o.zones = r.zones.iter().cloned().collect();
-            o.up = fluidcraft_case::vegetation::up(self.setup.physics.by_name(&r.physics).and_then(|c| c.gravity));
+            let physics = self.setup.physics.by_name(&r.physics);
+            o.up = fluidcraft_case::vegetation::up(physics.and_then(|c| c.gravity));
+            o.wall_treatment = physics.map(|c| c.wall_treatment).unwrap_or_default();
         }
         if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
             o.moving = crate::moving::walls(self, &o);
+            o.rough = crate::moving::rough(self);
         }
         // the fluid is the material of the tunnel's physics; values set on the tunnel since the
         // setup was last made go to the material at the next sync, and a run before it has them
@@ -3409,10 +3412,9 @@ impl Case {
         synced.sync_setup();
         v.extend(self.surface_report_issues(&synced));
         v.extend(synced.stat_report_issues());
-        // the lattice solver does act on the roughness of the ground under a wind
+        // the lattice has a turbulence model of its own: its run and the advisor say when a rough wall is smooth to it
         let lattice = matches!(synced.solver.method, SolverMethod::Lbm { .. }) && synced.is_tunnel_region();
-        let wind_ground = synced.setup.regions.get(0).filter(|_| lattice).and_then(|r| crate::model::frictionless_ground(r).map(|b| NodePath::new(&["regions", &r.name, &b.name])));
-        v.extend(synced.setup.issues().into_iter().filter(|i| i.rule != "geometry.none" && !(i.rule == "boundary.roughness_unused" && Some(&i.node) == wind_ground.as_ref())));
+        v.extend(synced.setup.issues().into_iter().filter(|i| i.rule != "geometry.none" && !(i.rule == "boundary.roughness_unused" && lattice)));
         for p in self.tunnel.parts.iter().filter(|p| p.placement.frame.is_some()) {
             if let Err(e) = self.setup.frame_named(p.placement.frame.as_deref()) {
                 v.push(CaseIssue::error(NodePath::new(&["geometry", &p.name]), format!("part \"{}\" is placed in a frame: {e}", p.name)).rule("part.frame_missing"));

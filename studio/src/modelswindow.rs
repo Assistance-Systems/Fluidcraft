@@ -2,11 +2,12 @@
 //! Right-click a physics > Models…: every model group of the physics on one page, with the
 //! chosen model, the other choices greyed with their reasons, and the groups FluidCraft chose
 //! automatically marked "auto" (STAR-CCM+: Physics Model Selection; Fluent: Models). The choices
-//! are those of `Continuum::choices` (`physics.choices`), and picking one is `physics.set`.
+//! are those of `Case::physics_choices` (`physics.choices`), and picking one is `physics.set`.
 
 use crate::setuptree::choice_label;
 use eframe::egui::{self, RichText};
-use fluidcraft_case::setup::{Continuum, Setup};
+use fluidcraft::case::Case;
+use fluidcraft_case::setup::Continuum;
 use serde_json::{json, Value};
 
 /// One choice of a group.
@@ -30,9 +31,9 @@ pub struct Group {
     pub opts: Vec<Opt>,
 }
 
-/// The groups of `c`, in the order of its panel.
-pub fn groups(c: &Continuum, moving_bodies: bool) -> Vec<Group> {
-    let choices = c.choices(moving_bodies);
+/// The groups of the physics `c` of `case`, in the order of its panel.
+pub fn groups(case: &Case, c: &Continuum) -> Vec<Group> {
+    let choices = case.physics_choices(c);
     let time = serde_json::to_value(c.time).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     let phases = if c.mixture.is_some() { "mixture" } else if c.free_surface() { "free_surface" } else { "single" };
     let gravity = if c.gravity.is_some() { "on" } else { "off" };
@@ -41,7 +42,7 @@ pub fn groups(c: &Continuum, moving_bodies: bool) -> Vec<Group> {
         ("time", "Time", time, false, true),
         ("turbulence", "Turbulence", c.turbulence.id().to_string(), c.turbulence_choice.as_ref().is_some_and(|r| r.is_auto()), true),
     ];
-    if c.turbulence.uses_wall_treatment() {
+    if c.turbulence.uses_wall_treatment() || case.lattice_runs(&c.name) {
         v.push(("wall_treatment", "Wall treatment", c.wall_treatment.id().to_string(), false, true));
     }
     v.push(("gravity", "Gravity", gravity.to_string(), false, true));
@@ -85,9 +86,9 @@ impl ModelsWindow {
     }
 
     /// Draw the window; a pick comes back as the physics, the `physics.set` key and its value.
-    pub fn show(&mut self, ctx: &egui::Context, s: &Setup) -> Option<(String, &'static str, Value)> {
+    pub fn show(&mut self, ctx: &egui::Context, case: &Case) -> Option<(String, &'static str, Value)> {
         let name = self.physics.clone()?;
-        let Some(c) = s.physics.by_name(&name) else {
+        let Some(c) = case.setup.physics.by_name(&name) else {
             self.physics = None;
             return None;
         };
@@ -96,7 +97,7 @@ impl ModelsWindow {
         crate::modal::window(ctx, format!("Models: {name}")).open(&mut open).default_width(460.0).show(ctx, |ui| {
             ui.weak("The chosen model of each group; the others greyed with the reason. \"auto\": FluidCraft chose it from the flow (set it to make it yours).");
             ui.add_space(4.0);
-            for g in groups(c, s.moving_bodies()) {
+            for g in groups(case, c) {
                 ui.horizontal(|ui| {
                     ui.strong(g.title);
                     if g.auto {
@@ -137,16 +138,17 @@ mod tests {
     use super::*;
     use fluidcraft_case::setup::Turbulence;
 
-    fn physics() -> Continuum {
-        let s = fluidcraft_api::Session::default();
-        s.case.setup.physics.get(0).cloned().expect("a new case has a physics")
+    fn physics() -> (Case, Continuum) {
+        let case = fluidcraft_api::Session::default().case.clone();
+        let c = case.setup.physics.get(0).cloned().expect("a new case has a physics");
+        (case, c)
     }
 
     #[test]
     fn every_group_names_its_chosen_model_and_greys_the_rest_with_reasons() {
-        let mut c = physics();
+        let (case, mut c) = physics();
         c.turbulence = Turbulence::Les;
-        let g = groups(&c, false);
+        let g = groups(&case, &c);
         let titles: Vec<&str> = g.iter().map(|x| x.title).collect();
         assert!(titles.starts_with(&["Phases", "Time", "Turbulence"]), "{titles:?}");
         for x in &g {
@@ -161,13 +163,26 @@ mod tests {
         assert!(!g[0].pickable && time.pickable);
     }
 
+    /// A lattice's walls can take the law of the wall, so its physics has the choice though it has no turbulence model.
+    #[test]
+    fn a_lattice_case_has_the_wall_treatment_to_pick_from() {
+        let (mut case, c) = physics();
+        assert!(!c.turbulence.uses_wall_treatment(), "{:?}", c.turbulence);
+        let walls = |case: &Case| groups(case, &c).into_iter().find(|x| x.field == "wall_treatment");
+        case.solver.method = fluidcraft::case::SolverMethod::Lbm { collision: Default::default(), gpu: false };
+        let g = walls(&case).expect("the lattice has it");
+        assert!(g.pickable && g.opts.len() == 3 && g.opts.iter().all(|o| o.why_not.is_none()), "{g:?}");
+        case.solver.method = fluidcraft::case::SolverMethod::FvRans { time: Default::default(), turbulence: Default::default() };
+        assert!(walls(&case).is_none(), "laminar in the finite volumes");
+    }
+
     #[test]
     fn an_automatic_turbulence_choice_is_marked_and_picks_are_physics_set_parameters() {
-        let mut c = physics();
+        let (case, mut c) = physics();
         c.turbulence_choice = Some(fluidcraft_case::Resolved::auto(Turbulence::Laminar, "rule", "formula", vec![]));
-        assert!(groups(&c, false).iter().find(|x| x.field == "turbulence").unwrap().auto);
+        assert!(groups(&case, &c).iter().find(|x| x.field == "turbulence").unwrap().auto);
         c.turbulence_choice = Some(fluidcraft_case::Resolved::user(Turbulence::Laminar));
-        assert!(!groups(&c, false).iter().find(|x| x.field == "turbulence").unwrap().auto);
+        assert!(!groups(&case, &c).iter().find(|x| x.field == "turbulence").unwrap().auto);
         assert_eq!(pick("time", "transient"), Some(("time", json!("transient"))));
         assert_eq!(pick("gravity", "off"), Some(("gravity_off", json!(true))));
         assert_eq!(pick("gravity", "on").map(|p| p.0), Some("gravity"));

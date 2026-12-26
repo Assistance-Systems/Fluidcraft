@@ -367,6 +367,11 @@ impl Refined {
             }
         });
         s.sync_buffers();
+        s.law.keep(&old.law, |i| {
+            let c = g.coords3(i);
+            let oc: [i64; 3] = std::array::from_fn(|k| c[k] as i64 + off[k]);
+            (0..3).all(|k| oc[k] >= 0 && (oc[k] as usize) < od[k]).then(|| og.idx(oc[0] as usize, oc[1] as usize, oc[2] as usize))
+        });
         s.time = old.time;
         s.force = old.force;
         s.torque = old.torque;
