@@ -52,8 +52,10 @@ See tolerances.toml (the tests assert them).
 
 ## How to run
 `cargo xtask validate fv-propeller-p4119` (about half a minute of processor time), `--tier standard`
-(four advance ratios on 74 324 cells), `--tier full` (the same on 217 152 cells, about an hour and a
-half of processor time).
+(four advance ratios on 74 324 cells, and the design point with the curvature correction, about a quarter
+of an hour on four processors), `--tier full` (the four ratios on 217 152 cells and with the correction, the
+transition equation, and the design point on three grids, about an hour and a quarter on four processors).
+A single run: `cargo xtask validate fv-propeller-p4119:blade-three-grids`; `case.toml` has the names.
 
 ## Sources (clean-room)
 * The section: D. T. Valentine, "The effect of nose radius on the cavitation-inception

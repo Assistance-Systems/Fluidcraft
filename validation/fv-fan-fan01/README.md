@@ -60,8 +60,12 @@ See tolerances.toml (the tests assert them).
 * The struts and the motor's mount behind the rotor are left out.
 
 ## How to run
-`cargo xtask validate fv-fan-fan01` (about 40 seconds of processor time), `--tier standard` (120 000
-cells, about 20 minutes of processor time), `--tier full` (five more flows, about an hour and a half).
+`cargo xtask validate fv-fan-fan01` (about 40 seconds of processor time), `--tier standard` (the design
+flow on 119 884 cells without and with the curvature correction, about a quarter of an hour on four
+processors), `--tier full` (all eight flows without and with the correction, the transition equation, and
+the design flow on four grids, about five hours on four processors). A single run is quicker:
+`cargo xtask validate fv-fan-fan01:sector-four-grids` takes an hour and a half of these. `case.toml` has
+the names.
 
 ## Sources (clean-room)
 * F. Krömer, C. Junger, S. Becker, M. Kaltenbacher, F. Czwielong and S. Schoder, "FAN 01

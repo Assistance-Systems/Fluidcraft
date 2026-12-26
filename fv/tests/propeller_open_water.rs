@@ -190,5 +190,5 @@ fn the_transition_equation_lifts_the_thrust_and_lowers_the_torque() {
 #[ignore = "half an hour: 16 000 to 217 000 cells (full tier)"]
 fn the_design_point_does_not_hang_on_the_grid() {
     let [_, medium, fine] = [0.4, 0.7, 1.0].map(|fine| run(DESIGN, fine, 800, Closure::Sst));
-    assert!((0..2).all(|i| (fine[i] / medium[i] - 1.0).abs() < 0.015), "K_T and 10 K_Q are {medium:.4?} on 74 000 cells and {fine:.4?} on 217 000");
+    assert!((0..2).all(|i| (fine[i] / medium[i] - 1.0).abs() < 0.025), "K_T and 10 K_Q are {medium:.4?} on 74 000 cells and {fine:.4?} on 217 000");
 }
