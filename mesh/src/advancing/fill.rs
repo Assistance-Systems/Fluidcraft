@@ -37,8 +37,12 @@ pub struct Core {
 /// How near to the front the points of the lattice come, in cells of the wall there.
 const CLEAR: f64 = 0.62;
 
-/// How far off the front the first row of points is.
-const FIRST_ROW: f64 = 0.85;
+/// How far off the front the first row of points is, at most and at least.
+const FIRST_ROW: [f64; 2] = [0.85, 0.45];
+
+/// Between the two it is so many times as far as the last layer is high. The cell above that layer goes
+/// half the way, so it is three times as high.
+const LAST_LAYERS: f64 = 6.0;
 
 fn sorted(mut f: [u32; 3]) -> [u32; 3] {
     f.sort_unstable();
@@ -82,7 +86,9 @@ impl Near {
     }
 }
 
-pub fn fill(m: &mut SurfaceMesh, fronts: &mut Fronts, lattice: &BccLattice, lo: V3, hi: V3, progress: &Progress) -> Result<Core, MeshError> {
+/// Fill the room outside the stacks of `fronts`. `last` gives how high the last layer of a stack is from
+/// the share of the planned height the stack has.
+pub fn fill(m: &mut SurfaceMesh, fronts: &mut Fronts, last: impl Fn(f64) -> f64, lattice: &BccLattice, lo: V3, hi: V3, progress: &Progress) -> Result<Core, MeshError> {
     let top: Vec<V3> = m.x.iter().zip(&fronts.reach).map(|(&x, &r)| add(x, r)).collect();
     let live: Vec<u32> = m.live().collect();
     let tri = |k: usize| m.tris[live[k] as usize].map(|p| top[p as usize]);
@@ -124,9 +130,11 @@ pub fn fill(m: &mut SurfaceMesh, fronts: &mut Fronts, lattice: &BccLattice, lo: 
         let on = sides_of(top[p], lo, hi);
         let n = unit([0, 1, 2].map(|a| if on >> (2 * a) & 3 != 0 { 0.0 } else { around[p][a] }));
         let h = m.h[p];
-        let q = add(top[p], scale(n, FIRST_ROW * h));
+        let high = last(fronts.share[p]);
+        let row = if high > 0.0 { (LAST_LAYERS * high).clamp(FIRST_ROW[1] * h, FIRST_ROW[0] * h) } else { FIRST_ROW[0] * h };
+        let q = add(top[p], scale(n, row));
         let inside = (0..3).all(|a| on >> (2 * a) & 3 != 0 || (q[a] > lo[a] + 0.4 * h && q[a] < hi[a] - 0.4 * h));
-        if norm(n) > 0.0 && inside && clear(q, 0.95 * CLEAR) && !near.any(q, 0.6 * h) {
+        if norm(n) > 0.0 && inside && clear(q, 0.95 * CLEAR.min(row / h)) && !near.any(q, 0.6 * h) {
             near.put(q, h);
             pts.push(q);
         }

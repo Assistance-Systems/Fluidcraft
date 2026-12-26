@@ -101,13 +101,6 @@ const AGAIN: usize = 2;
 /// Mesh the room round `skins`. `spec` gives the domain and the sizes in it, its surfaces standing
 /// for how fine the cells near the parts are.
 pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Progress) -> Result<(PolyMesh, LayerReport), MeshError> {
-    let dbg = std::env::var("FC_DBG_ALM").is_ok();
-    let clock = std::time::Instant::now();
-    let say = |what: &str| {
-        if dbg {
-            eprintln!("{:7.2} s {what}", clock.elapsed().as_secs_f64());
-        }
-    };
     let (lo, hi) = (spec.min, spec.max);
     let mut soup = unite::Soup::default();
     for (i, s) in skins.iter().enumerate() {
@@ -115,18 +108,15 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         soup.from.extend(s.sizes.iter().map(|&h| (i as u32, h)));
     }
     let mut soup = unite::without_strips(unite::unite(soup));
-    let feet = unite::stand(&mut soup, lo, hi);
-    say(&format!("parts: {} triangles, {feet} feet", soup.tris.len()));
+    unite::stand(&mut soup, lo, hi);
     let reference = surface::Reference::new(&soup, lo, hi)?;
     let m = surface::remesh(&reference, MOST_SURFACE_POINTS, progress)?;
     surface::check(&m, &reference)?;
-    say(&format!("surface: {} points, {} triangles", m.x.len(), m.tris.len()));
     let n = if skins.iter().any(|s| s.layers) { stack.layers } else { 0 };
     let total = if n > 0 { stack.total() } else { 0.0 };
     let patch = |region: u32| reference.patch[region as usize];
     let fronts = stack::aim(&m, lo, hi, |r| n > 0 && skins[patch(r) as usize].layers);
     let lattice = bcc_lattice(&even(spec), progress)?;
-    say(&format!("lattice: {} points", lattice.points.len()));
     let names: Vec<String> = skins.iter().map(|s| s.name.clone()).collect();
     let one_way = (m, fronts);
     // all from the fans on, with the points `barred` going without
@@ -138,7 +128,6 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
                 (m, fronts) = one_way.clone();
                 fan::open(&mut m, &mut fronts, lo, hi, total, patch, barred);
                 let tangled = stack::tangled(&m, &fronts);
-                say(&format!("fans: {} points, {} tangled", m.x.len() - one_way.0.x.len(), tangled.len()));
                 let before = barred.len();
                 barred.extend(tangled.into_iter().filter(|&p| (p as usize) < one_way.0.x.len()));
                 if barred.len() == before {
@@ -147,17 +136,14 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
             }
             stack::grow(&m, &mut fronts, lo, hi, total);
         }
-        say("stacks");
-        let core = fill::fill(&mut m, &mut fronts, &lattice, lo, hi, progress)?;
-        say(&format!("core: {} points", core.d.x.len()));
+        let last = |share: f64| if share > 0.0 { total * share * (1.0 - stack.levels(share)[n - 1]) } else { 0.0 };
+        let core = fill::fill(&mut m, &mut fronts, last, &lattice, lo, hi, progress)?;
         progress.at(Stage::Layers, 0.0);
         let mut made = cells::cells(&m, &fronts, &core, if n > 0 { Some(stack) } else { None }, &names, &reference, lo, hi)?;
-        say(&format!("cells: {}", made.mesh.n_cells()));
         for (from, held) in [(LIMIT, &made.held), (POOR, &made.base)] {
-            let (smooth, done) = crate::optimise::improve_in_box(&made.mesh, LIMIT, from, SWEEPS, held, (lo, hi));
+            let (smooth, _) = crate::optimise::improve_in_box(&made.mesh, LIMIT, from, SWEEPS, held, (lo, hi));
             progress.check()?;
             made.mesh = smooth;
-            say(&format!("smoothed: {done:?}"));
         }
         // what is left goes by whole cells and by points in turn
         for _ in 0..TURNS {
@@ -165,10 +151,9 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
             if moves == 0 {
                 break;
             }
-            let (smooth, done) = crate::optimise::improve_in_box(&moved, LIMIT, POOR, SWEEPS, &made.base, (lo, hi));
+            let (smooth, _) = crate::optimise::improve_in_box(&moved, LIMIT, POOR, SWEEPS, &made.base, (lo, hi));
             progress.check()?;
             made.mesh = smooth;
-            say(&format!("{moves} cells moved, smoothed: {done:?}"));
         }
         Ok((m, fronts, made))
     };
@@ -179,7 +164,6 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
     for _ in 0..if n > 0 { AGAIN } else { 0 } {
         let before = barred.len();
         barred.extend(beside(&one_way.0, &m, &poor));
-        say(&format!("poor: {} faces, {} points without a fan now, {before} before", poor.len(), barred.len()));
         if barred.len() == before {
             break;
         }
@@ -190,7 +174,6 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         };
         let left = folded(&other.2.mesh);
         let sum = |f: &[(V3, f64)]| f.iter().map(|f| f.1).sum::<f64>();
-        say(&format!("before {} {:.1}, now {} {:.1}", poor.len(), sum(&poor), left.len(), sum(&left)));
         if sum(&left) < sum(&poor) {
             (m, fronts, made) = other;
             poor = left;
@@ -234,8 +217,8 @@ fn handoff(made: &Made) -> Option<Handoff> {
         let (Some(top), Some(wall)) = (top, wall) else { continue };
         let way = scale(m.face_areas()[top], (if m.owner()[top] == core { -1.0 } else { 1.0 }) / norm(m.face_areas()[top]));
         // both by where the cell has its middle
-        let last_height = 2.0 * dot(way, sub(centre[top], m.cell_centres()[last]));
-        let core_height = 2.0 * dot(way, sub(m.cell_centres()[core], centre[top]));
+        let last_height = 2.0 * dot(way, sub(centre[top], m.cell_centres()[last])).abs();
+        let core_height = 2.0 * dot(way, sub(m.cell_centres()[core], centre[top])).abs();
         let ratio = last_height / core_height;
         let a = all.get_or_insert(Handoff { columns: 0, below_target: 0, min_ratio: f64::INFINITY, worst_wall: wall, last_height, core_height });
         a.columns += 1;
