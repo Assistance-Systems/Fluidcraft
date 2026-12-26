@@ -212,6 +212,8 @@ that in too.
 
 * **Radiation** between walls, in a gas and from a fire.
 * **Heat inside solids.** A part's wall has the condition it is given.
+* **The room that air takes up when a wall warms it.** Only the heat of a fire makes volume. A wall that gives 1 MW to an ideal gas would
+  add 2.8 m³ to it in a second.
 * **Reactions and droplets.** The finite volumes have them.
 * **Some of the quickness of gas that is very light**, as above.
 * A jet that is let out at a slant to its surface comes out straight.

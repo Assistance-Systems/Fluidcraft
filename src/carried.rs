@@ -226,6 +226,9 @@ const BESIDE_A_WALL: f64 = 0.5;
 const SPREADS: f64 = 0.2;
 /// How many cells a mouth needs for its jet to have the right width from the start.
 const WIDE: f64 = 12.0;
+/// The most that a gas is shown to be as warm as its surroundings, times. The air beside a wall that gives it more heat than it can take
+/// away may get more of it than any temperature stands for.
+const HOTTEST: f64 = 50.0;
 
 /// The case's fluid before it carries anything more.
 struct Air<'a> {
@@ -446,10 +449,15 @@ fn warmth(reference: f64, ideal: bool, t: f64) -> f64 {
     if ideal { reference * (1.0 - reference / t) } else { t - reference }
 }
 
+/// T/T₀ of an ideal gas that has the part `h` of T₀ in heat ([`warmth`]), and no more than [`HOTTEST`].
+fn hotter(h: f64) -> f64 {
+    if h < 1.0 - 1.0 / HOTTEST || h.is_nan() { 1.0 / (1.0 - h) } else { HOTTEST }
+}
+
 /// The share of the volume that what goes along as 1 of a gas has, in a fluid that has `of` each of the `things`: T/T₀ with
 /// the density of an ideal gas.
 fn spread(things: &[Thing], of: impl Fn(usize) -> f64) -> f64 {
-    let warmer = |(k, t): (usize, &Thing)| if let Is::Heat { reference, ideal: true } = t.is { Some(1.0 / (1.0 - of(k) / reference)) } else { None };
+    let warmer = |(k, t): (usize, &Thing)| if let Is::Heat { reference, ideal: true } = t.is { Some(hotter(of(k) / reference)) } else { None };
     things.iter().enumerate().find_map(warmer).unwrap_or(1.0)
 }
 
@@ -679,11 +687,12 @@ impl Carries {
     fn release(&mut self, air: &Air) {
         let Some(s) = &air.mixture else { return };
         let gases: Vec<usize> = (0..self.things.len()).filter(|&k| matches!(self.things[k].is, Is::Gas { .. })).collect();
+        // the gas by itself, at the temperature and the pressure of the surroundings
+        let all = air.packed(air.starts_at());
         for z in &s.releases {
             let Some(k) = s.components.iter().position(|c| c.is(&z.gas)) else { continue };
             let mut has = vec![None; self.things.len()];
-            gases.iter().enumerate().for_each(|(i, &t)| has[t] = Some(if i == k { 1.0 } else { 0.0 }));
-            // the gas by itself, at the temperature and the pressure of the surroundings
+            gases.iter().enumerate().for_each(|(i, &t)| has[t] = Some(if i == k { all } else { 0.0 }));
             let only: Vec<f64> = has.iter().zip(&self.things).map(|(h, t)| h.unwrap_or(t.start)).collect();
             let flow = z.mass_flow / (air.rho * denser(&self.things, |k| only[k]));
             self.know(&only);
@@ -893,7 +902,7 @@ impl Carries {
         };
         match shown {
             Shown::Temperature(k) => match self.things[k].is {
-                Is::Heat { reference, ideal: true } => reference / (1.0 - of(k) / reference),
+                Is::Heat { reference, ideal: true } => reference * hotter(of(k) / reference),
                 Is::Heat { reference, .. } => reference + of(k),
                 _ => f64::NAN,
             },
@@ -1275,6 +1284,47 @@ mod tests {
         let shown = |s: Shown, x: f64| o.carries.value(s, &[x, 0.0]);
         assert!(near(shown(Shown::OfLowerLimit, 0.05), 1.0, 0.15), "{}", shown(Shown::OfLowerLimit, 0.05));
         assert_eq!([0.01, 0.08, 0.5].map(|x| shown(Shown::Flammable, x)), [0.0, 1.0, 0.0]);
+    }
+
+    /// As many kilograms of the gas come out, and they take up as much room as they do in air that is as warm as at the start,
+    /// whatever the reference temperature.
+    #[test]
+    fn a_zone_lets_out_its_gas_in_air_that_is_not_at_the_reference_temperature() {
+        for start in [T0, T0 - 25.0, T0 + 40.0] {
+            let mut c = stack(BoundaryKind::Wall { slip: false });
+            gases(&mut c, &["ch4"]);
+            physics(&mut c).energy = Some(Energy { reference_temperature: Some(T0), ..Energy::at(start) });
+            physics(&mut c).density = DensityModel::IdealGas { reference_pressure: 101_325.0 };
+            let shape = ZoneShape::Sphere { centre: [5.0, 0.0, 2.0], radius: 0.6 };
+            let release = ReleaseZone { name: "Leak".into(), gas: "ch4".into(), mass_flow: 0.2, shape, start: 0.0, duration: None };
+            physics(&mut c).species.as_mut().unwrap().releases = vec![release];
+            let o = c.tunnel_opts();
+            let ([_, ch4], [r]) = (&o.carries.things[..], &o.carries.releases[..]) else { panic!("{:?}", o.carries) };
+            let Is::Gas { properties, carrier, .. } = &ch4.is else { panic!("{ch4:?}") };
+            let density = 101_325.0 * properties.molar_mass / 8.314_462_618 / start;
+            assert!(near(r.flow, 0.2 / density, 1e-6), "{start} K: {} m³/s of {density} kg/m³", r.flow);
+            // what goes along as 1 of it is as heavy as at the reference temperature
+            let kilograms = r.flow * r.has[1].unwrap() * o.rho * properties.molar_mass / carrier.molar_mass;
+            assert!(near(kilograms, 0.2, 1e-6) && r.has[0].is_none(), "{start} K: {kilograms} kg/s");
+        }
+    }
+
+    /// Air that has got more heat than any temperature stands for is shown as very hot, and not as colder than nothing.
+    #[test]
+    fn air_with_too_much_heat_is_shown_as_very_hot() {
+        let mut c = stack(BoundaryKind::Wall { slip: false });
+        physics(&mut c).energy = Some(Energy::at(T0));
+        physics(&mut c).density = DensityModel::IdealGas { reference_pressure: 101_325.0 };
+        gases(&mut c, &["co2"]);
+        boundary(&mut c, TOP).thermal = Some(ThermalBc::HeatFlux { value: 1e6 });
+        boundary(&mut c, TOP).species = vec![SpeciesCondition { gas: "co2".into(), mass_fraction: 1.0 }];
+        let o = c.tunnel_opts();
+        let shown = |s: Shown, h: f64| o.carries.value(s, &[h * T0, 0.1]);
+        assert!(near(shown(Shown::Temperature(0), 0.5), 2.0 * T0, 1e-9) && shown(Shown::Temperature(0), f64::NAN).is_nan());
+        for h in [0.99, 1.0, 1.2] {
+            let (t, x, dense) = (shown(Shown::Temperature(0), h), shown(Shown::MoleFraction(1), h), shown(Shown::Density, h));
+            assert!(near(t, HOTTEST * T0, 1e-9) && x == 1.0 && dense > 0.0, "{h}: {t} K, {x}, {dense} kg/m³");
+        }
     }
 
     /// The leaves of a tree take the heat they need from the air among them.

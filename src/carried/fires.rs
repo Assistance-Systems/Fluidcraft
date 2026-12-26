@@ -419,6 +419,33 @@ mod tests {
         assert!(o.carries.notes.iter().any(|n| n.contains("Pool") && n.contains("Part surface Top")), "{:?}", o.carries.notes);
     }
 
+    /// A run that is taken up again has the heat and the smoke of its fire, the hour of its curve and the mean of its eddies: it goes on as if
+    /// it had not stopped.
+    #[test]
+    fn a_fire_burns_on_in_a_run_that_is_taken_up_again() {
+        use crate::lbm::{read_state, state_bytes};
+        use crate::tunnel::{read_for_run, TunnelCase};
+        let on = FireShape::Sphere { centre: [5.0, 0.0, 2.0], radius: 1.8 };
+        let c = burning(Fire::new("Bin", on, HrrCurve::Table { points: vec![[0.0, 0.0], [0.1, 5e7]] }));
+        let run = || {
+            let o = TunnelOpts { cells: 8, ..c.in_lab().tunnel_opts() };
+            TunnelCase::new(read_for_run(&o, false, None).unwrap().mesh(), &o, false).unwrap()
+        };
+        let mut a = run();
+        a.advance(20);
+        let saved = fluidcraft_case::checkpoint::Reader::new(state_bytes(&mut a)).unwrap();
+        let mut b = run();
+        read_state(&mut b, &saved).unwrap();
+        let goes_on = |c: &mut TunnelCase| {
+            let force = c.advance(10).force;
+            let s = c.sim.levels_cached().finest();
+            (force, s.all_amounts(), s.steady_strain())
+        };
+        let ((push, has, mean), other) = (goes_on(&mut a), goes_on(&mut b));
+        assert!(has.iter().any(|v| *v > 1.0) && mean.iter().any(|v| *v != 0.0), "nothing burns");
+        assert!(push == other.0 && has == other.1 && mean == other.2, "{push:?} and {:?}", other.0);
+    }
+
     /// What no run can be made of says so, and so does a plume that is too thin for the cells.
     #[test]
     fn a_fire_that_cannot_burn_says_why() {
