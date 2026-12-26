@@ -265,7 +265,7 @@ fn a_lattice_run_goes_on_in_the_middle_of_a_sample() {
         let folder = std::path::PathBuf::from(before["folder"].as_str().unwrap());
         before = run(&mut s, "run.resume", json!({"file": folder.join(file["file"].as_str().unwrap())}));
         println!("{how}: after {at} steps, {} of a sample of {sampling}", at % sampling);
-        assert!(at % sampling > 0 || how == "by the clock", "the file of step {at} is of the end of a sample");
+        assert!(!at.is_multiple_of(sampling) || how == "by the clock", "the file of step {at} is of the end of a sample");
         let after: Vec<Value> = all.iter().filter(|r| step(r) > at).cloned().collect();
         assert!(!after.is_empty() && rows(&before) == after, "{how}, after {at} steps: {before} against {after:?}");
     }

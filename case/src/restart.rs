@@ -218,20 +218,35 @@ fn write_over(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Re
     })
 }
 
-/// Rename `tmp` over `path`. On Windows a virus scanner or a sync program (OneDrive) can hold a
-/// file for a moment after it was written, and the rename fails while it does: it is tried again
-/// for half a second.
+/// Rename `tmp` over `path`. Windows refuses that while somebody else has one of the two files: a virus
+/// scanner or a sync program (OneDrive) that looks at what was just written, or another save of the same
+/// file. There it is tried again and again, for about two seconds.
 fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
-    let mut left = if cfg!(windows) { 20 } else { 0 };
-    loop {
-        match std::fs::rename(tmp, path) {
-            Err(_) if left > 0 => {
-                left -= 1;
-                std::thread::sleep(std::time::Duration::from_millis(25));
+    let more = if cfg!(windows) && !path.is_dir() { 250 } else { 0 };
+    patiently(|| std::fs::rename(tmp, path), more)
+}
+
+/// Do `rename`, and do it again up to `more` times while Windows says that somebody else has the file.
+/// The saves of one program take turns, and the wait between two tries is another one each time: with the
+/// same for all, two programs that got in each other's way once would do so the next time too.
+fn patiently(mut rename: impl FnMut() -> std::io::Result<()>, more: u32) -> std::io::Result<()> {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    use std::sync::{Mutex, TryLockError};
+    static TURN: Mutex<()> = Mutex::new(());
+    for _ in 0..more {
+        let turn = TURN.try_lock();
+        if !matches!(turn, Err(TryLockError::WouldBlock)) {
+            match rename() {
+                // access denied, a sharing violation, a locked part, being deleted, mapped into memory
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33 | 303 | 1224)) => {}
+                done => return done,
             }
-            r => return r,
         }
+        drop(turn);
+        // 1 to 15 ms, by chance
+        std::thread::sleep(Duration::from_millis(1 + RandomState::new().build_hasher().finish() % 15));
     }
+    rename()
 }
 
 impl RestartDir {
@@ -364,30 +379,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Two windows, or an agent beside Studio, can save one file at the same moment: each save goes
-    /// well, the file is whole whenever somebody reads it, and nothing is left beside it.
+    /// What saver `i` writes: one letter, as many times as the letter says.
+    fn text(i: usize) -> Vec<u8> {
+        vec![b'a' + i as u8; 20_000 + 5_000 * i]
+    }
+
+    /// Save `p` as saver `i`, 25 times and for a quarter of a second at least, and see after each time
+    /// that the file holds what one saver wrote, all of it.
+    fn save_and_look(p: &Path, i: usize) {
+        let since = Instant::now();
+        let mut n = 0;
+        while n < 25 || since.elapsed() < Duration::from_millis(250) {
+            write_atomic(p, &text(i)).unwrap_or_else(|e| panic!("save {n} of saver {i}: {e}"));
+            let read = std::fs::read(p).unwrap_or_else(|e| panic!("reading after save {n} of saver {i}: {e}"));
+            assert!(read == text((read[0] - b'a') as usize), "half a file after save {n} of saver {i}");
+            n += 1;
+        }
+    }
+
+    /// Two saves of one file can meet: each goes well, the file is whole whenever somebody reads it, and
+    /// nothing is left beside it.
     #[test]
     fn saves_of_one_file_at_once_do_not_disturb_each_other() {
         let d = tmp("at-once");
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("materials.json");
-        // what thread i writes: one letter, as many times as the letter says
-        let text = |i: usize| vec![b'a' + i as u8; 20_000 + 5_000 * i];
         write_atomic(&p, &text(0)).unwrap();
         std::thread::scope(|s| {
             for i in 0..4 {
-                let (p, text) = (&p, &text);
-                s.spawn(move || {
-                    for n in 0..25 {
-                        write_atomic(p, &text(i)).unwrap_or_else(|e| panic!("save {n} of thread {i}: {e}"));
-                        let read = std::fs::read(p).unwrap();
-                        assert!(read == text((read[0] - b'a') as usize), "half a file after save {n} of thread {i}");
-                    }
-                });
+                let p = &p;
+                s.spawn(move || save_and_look(p, i));
             }
         });
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temporary file is left behind");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    const PROGRAMS: usize = 3;
+
+    /// The same from programs of their own, as two windows or an agent beside Studio are.
+    #[test]
+    fn saves_of_one_file_by_several_programs_do_not_disturb_each_other() {
+        let d = tmp("programs");
+        let saved = d.join("saved");
+        std::fs::create_dir_all(&saved).unwrap();
+        let start = |i: usize| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "restart::tests::one_of_several_programs_that_save", "--ignored", "--nocapture"])
+                .env("FLUIDCRAFT_TEST_SAVER", i.to_string())
+                .env("FLUIDCRAFT_TEST_FOLDER", &d)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        for (i, program) in (0..PROGRAMS).map(start).collect::<Vec<_>>().into_iter().enumerate() {
+            let out = program.wait_with_output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "program {i}: {said}");
+        }
+        assert_eq!(std::fs::read_dir(&saved).unwrap().count(), 1, "no temporary file is left behind");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[ignore = "one of the programs that saves_of_one_file_by_several_programs_do_not_disturb_each_other starts"]
+    fn one_of_several_programs_that_save() {
+        let (Some(d), Ok(i)) = (std::env::var_os("FLUIDCRAFT_TEST_FOLDER").map(PathBuf::from), std::env::var("FLUIDCRAFT_TEST_SAVER")) else { return };
+        // they start together: each says that it is there, and waits a while for the others
+        std::fs::write(d.join(format!("ready-{i}")), "").unwrap();
+        let since = Instant::now();
+        while (0..PROGRAMS).any(|k| !d.join(format!("ready-{k}")).exists()) && since.elapsed().as_secs() < 20 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        save_and_look(&d.join("saved/materials.json"), i.parse().unwrap());
+    }
+
+    /// The part of a save that only Windows needs: it goes on while somebody else has the file, not
+    /// for ever, and not after another error.
+    #[test]
+    fn a_file_that_somebody_else_has_is_tried_again() {
+        let tries = std::cell::Cell::new(0);
+        let fails = |times: u32, code: i32| {
+            tries.set(0);
+            let tries = &tries;
+            move || {
+                tries.set(tries.get() + 1);
+                if tries.get() <= times {
+                    Err(std::io::Error::from_raw_os_error(code))
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        for code in [5, 32] {
+            // the saves of other tests take their turns too: only the tries that were made count
+            patiently(fails(12, code), 10_000).unwrap();
+            assert_eq!(tries.get(), 13);
+            assert_eq!(patiently(fails(99, code), 20).unwrap_err().raw_os_error(), Some(code));
+            assert!((2..=21).contains(&tries.get()), "{} tries", tries.get());
+        }
+        // a full disk (112 on Windows)
+        assert_eq!(patiently(fails(99, 112), 20).unwrap_err().raw_os_error(), Some(112));
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]

@@ -65,7 +65,9 @@ scripts and agents share), `fv/` (finite volume), `mesh/`, `case/` (shared contr
 * Run `cargo xtask check` (or `--fast`) and the validation cases your change touches, and paste
   the summary lines in the pull request. **GitHub Actions do not run on their own** in this
   repository: every workflow is started by hand (`workflow_dispatch`). Do not add `push`,
-  `pull_request` or `schedule` triggers; `cargo xtask check` rejects them.
+  `pull_request` or `schedule` triggers; `cargo xtask check` rejects them. The CI workflow runs the
+  tests of `fluidcraft`, `fv` and `mesh` on Linux, Windows and macOS. Give it the names of other
+  packages to run theirs instead, such as `fluidcraft-case fluidcraft-api`.
 * Tests that compare a run's fingerprint (a hash of every bit of its fields) with a stored one
   compare it only where the maths library gives the reference machine's bits (Linux x86-64, glibc
   2.39, a CPU with FMA and AVX2), and elsewhere check that the run repeats. On the reference

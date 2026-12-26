@@ -80,7 +80,8 @@ fn materials_saved_at_once_are_all_kept() {
     let kept = execute(&mut Session::default(), "material.library.list", json!({"search": "oil no."})).unwrap().json;
     let mut kept: Vec<String> = kept["materials"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect();
     let mut saved: Vec<String> = names.chunks(4).flat_map(|some| some[1..].to_vec()).collect();
-    (kept.sort(), saved.sort());
+    kept.sort();
+    saved.sort();
     assert_eq!(kept, saved);
     remove_library();
 }
