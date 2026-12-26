@@ -834,6 +834,17 @@ impl GpuSimple {
         Ok(())
     }
 
+    /// Give the boundary faces `first..first + v.len()` (indices among the boundary faces, [`FvMesh::n_internal`] less
+    /// the face index) the velocities `v`: the values of an inlet that follow time, written before a step. The face
+    /// fluxes of the step are made from them.
+    pub fn set_boundary_velocity(&self, first: usize, v: &[crate::V3]) -> Result<(), String> {
+        for i in 0..3 {
+            let comp: Vec<f64> = v.iter().map(|x| x[i]).collect();
+            self.u[i].set_boundary_range(first, &comp)?;
+        }
+        Ok(())
+    }
+
     /// Copy the device's velocity, pressure and fluxes into `s`.
     pub fn to_host(&self, s: &mut Simple) -> Result<(), String> {
         for i in 0..3 {
