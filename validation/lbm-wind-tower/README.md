@@ -45,26 +45,27 @@ Kind: experiment.
   those ten passes are a whole train of them.
 
 ## Results
-Measured 2026-12-26 on the processor, with 8 cells along a cube. The speed is over that of the wind at the height H:
+Measured 2026-12-26 on the processor, with 8 cells along a cube. The means are over ten passes of the wind, from the third to the
+twelfth, and both runs have the same gusts. The speed is over that of the wind at the height H:
 
 | | Measured | Law of the wall | Walls that hold the air |
 |---|---|---|---|
-| All 105 points | 0.588 | 0.474 (−19 %) | 0.471 (−20 %) |
-| In front of the tower | 0.650 | 0.616 (−5 %) | 0.624 (−4 %) |
-| Beside it | 0.575 | 0.431 (−25 %) | 0.368 (−36 %) |
-| Behind it | 0.534 | 0.357 (−33 %) | 0.382 (−28 %) |
-| Points within a factor of two | | 95 % | 78 % |
-| Points within 25 % (VDI 3783 asks for 66 %) | | 47 % | 61 % |
-| Correlation | | 0.64 | 0.50 |
-| Standard deviation, all points | 0.220 | 0.171 (−22 %) | 0.108 (−51 %) |
-| The wind that counts with its gusts, all points | 0.734 | 0.592 (−19 %) | 0.513 (−30 %) |
-| its points within 25 % | | 63 % | 54 % |
+| All 105 points | 0.588 | 0.474 (−19 %) | 0.428 (−27 %) |
+| In front of the tower | 0.650 | 0.616 (−5 %) | 0.592 (−9 %) |
+| Beside it | 0.575 | 0.431 (−25 %) | 0.346 (−40 %) |
+| Behind it | 0.534 | 0.357 (−33 %) | 0.317 (−41 %) |
+| Points within a factor of two | | 95 % | 79 % |
+| Points within 25 % (VDI 3783 asks for 66 %) | | 47 % | 37 % |
+| Correlation | | 0.64 | 0.54 |
+| Standard deviation, all points | 0.220 | 0.171 (−22 %) | 0.130 (−41 %) |
+| The wind that counts with its gusts, all points | 0.734 | 0.592 (−19 %) | 0.494 (−33 %) |
+| its points within 25 % | | 63 % | 34 % |
 
 In front of the tower the wind is right. Beside it and in its wake it is too weak: the air that comes down the tower and goes
 round its foot is a cell or two thick there, and the points lie less than one cell above the ground. Walls that hold the air slow
-down a layer as thick as their cells are large, which is a large part of the street, and the wind there hardly swung. With the
-law of the wall it swings three quarters as much as was measured, it comes closer beside the tower, and few points are off by more
-than a factor of two. Behind the tower the mean is no better with it.
+down a layer as thick as their cells are large, which is a large part of the street. The law of the wall brings the wind closer
+to the measured one in all three places, and beside the tower it does so in every one of the ten passes. With it the wind swings
+three quarters as much as was measured and not three fifths, and few points are off by more than a factor of two.
 
 **A short run has much luck in it.** From one pass of the wind to the next the mean over all points swings by 9 %, and that at a
 typical point by 18 %. Over four passes one run had 73 % of the points within 25 %, and another 41 to 64 %, by which four passes

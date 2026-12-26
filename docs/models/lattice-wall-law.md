@@ -59,15 +59,15 @@ enough to see the layer beside a wall, below about ten times ν/u_τ, that wall 
 | of a sphere at a Reynolds number of 1 million, 16 cells across | 0.1 to 0.2 | 0.05 | 0.47 |
 | of a cylinder there, 16 cells across | 0.2 to 0.4 | 0.44 | 1.09 |
 | of a square column, 8 cells across | 2.0 to 2.2 | 1.7 to 1.8 | 1.7 to 1.9 |
-| **Wind in the streets** round a tower, 8 cells along a low block: its mean | | 19 % too little | 20 % too little |
-| how much it swings | | 22 % too little | 51 % too little |
-| places with a mean within a factor of two | | 95 % | 78 % |
+| **Wind in the streets** round a tower, 8 cells along a low block: its mean | | 19 % too little | 27 % too little |
+| how much it swings | | 22 % too little | 41 % too little |
+| places with a mean within a factor of two | | 95 % | 79 % |
 
 The first of two numbers is with the TRT collision and the last with the cumulants. The flows between walls and in pipes are the
 validation case [`lbm-wall-law`](../../validation/lbm-wall-law/README.md), and the car-like body is
 [`lbm-ahmed`](../../validation/lbm-ahmed/README.md), which also tells where its drag comes from: the sum is near in part
 because errors cancel. The tower is [`lbm-wind-tower`](../../validation/lbm-wind-tower/README.md): with the law the wind comes
-closer beside the tower, a quarter too weak instead of a third, and behind the tower it stays a third too weak.
+closer, a quarter too weak beside the tower and a third behind it, where it was two fifths too weak in both places.
 
 The square column is measured at a Reynolds number of 22 000 (Lyn et al. 1995) and calculated at 1 million. The air leaves such
 a column at its edges at any speed, so friction counts for little there.

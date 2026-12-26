@@ -115,10 +115,10 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   it otherwise. The mean speed between two walls is within 4 % on eight cells from the wall to the middle, where it was
   21 to 28 % off, also when the walls lie at a slant to the cells, and in a pipe within 3 % (`lbm-wall-law`). The Ahmed body,
   a simplified car, has a drag coefficient of 0.27 on 32 cells, where 0.30 is measured and 0.72 came out before. In the
-  streets round a tower among low blocks the wind swings three quarters as much as was measured, where it swung half as much;
-  its mean is still a quarter too weak beside the tower and a third behind it (`lbm-wind-tower`). At a sharp edge the stream
-  leaves the part along the side that it came by. On the processor and the graphics card, with finer cells round the part and
-  on walls that move. See
+  streets round a tower among low blocks the mean wind is 19 % weaker than the measured one, where it was 27 %, and it
+  swings 22 % too little, where it was 41 %; beside the tower it is still a quarter too weak and behind it a third
+  (`lbm-wind-tower`). At a sharp edge the stream leaves the part along the side that it came by. On the processor and
+  the graphics card, with finer cells round the part and on walls that move. See
   [The law of the wall](docs/models/lattice-wall-law.md).
 - **Rough walls in the lattice Boltzmann solver.** How rough a wall is was for the finite volumes only, but for the ground
   under a gusty wind. Now the lattice's walls feel it where they take the friction of the law of the wall: a painted hull, a
