@@ -69,7 +69,7 @@ pub fn figures(case: &Case, set: &FieldSet) -> (Vec<Figure>, Vec<String>) {
     for sc in case.scenes.iter().filter(|s| s.in_report) {
         let scene = match &sc.kind {
             SceneKind::Field(f) => f.clone(),
-            k @ (SceneKind::VelocityHorizontal | SceneKind::VelocityVertical) => match crate::scenes::velocity_plane(k, set, case.fluid_inside()) {
+            k @ (SceneKind::VelocityHorizontal | SceneKind::VelocityVertical) => match crate::scenes::velocity_plane(k, set, case.fluid_inside(), crate::mesh::part_box_of(case)) {
                 Some(f) => f,
                 None => continue,
             },

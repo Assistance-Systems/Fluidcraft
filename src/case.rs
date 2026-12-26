@@ -2667,9 +2667,10 @@ pub enum UpdateUnit {
 pub enum SceneKind {
     /// The part inside its tunnel.
     Geometry,
-    /// Velocity magnitude on the mid-height plane.
+    /// Velocity magnitude on a plane across Z: through the middle of the domain, or through that of the parts where
+    /// the first passes beside them, as above a car on its road ([`crate::tunnel::picture_plane`]).
     VelocityHorizontal,
-    /// Velocity magnitude on the mid-span plane.
+    /// Velocity magnitude on a plane across Y, placed the same way.
     VelocityVertical,
     /// The named mesh, with any others drawn in the same scene (e.g. the LBM lattice and a
     /// finite-volume mesh over it).

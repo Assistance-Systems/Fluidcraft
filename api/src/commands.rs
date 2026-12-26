@@ -1012,7 +1012,7 @@ pub fn registry() -> &'static [CommandSpec] {
                 "Values of any field on a derived part from the run's live or saved fields: along a line probe (distance, position, value: data for a plot), at a point probe, or on a surface part (area, area-weighted mean, min, max).",
                 part_probe,
             ),
-            cmd("scene.render", true, "A picture of a field scene (its sections, surfaces, isosurfaces, streamlines and arrows, coloured by any field) from the run's live or saved fields, or of the velocity magnitude on a mid plane of the tunnel, as PNG. Before any run a field scene is drawn from the finite-volume solver's mesh (made now when it is not generated), whose fields are its cell volume and quality (Cell volume, Cell size, Non-orthogonality, Skewness, Volume change, Aspect ratio), so a threshold on them shows the bad cells; `before_run` says so. `highlight` shows boundaries, parts, derived parts or physics zones in the pick colour, as Studio shows what is selected.", scene_render),
+            cmd("scene.render", true, "A picture of a field scene (its sections, surfaces, isosurfaces, streamlines and arrows, coloured by any field) from the run's live or saved fields, or of the velocity magnitude on a plane through the middle of the tunnel or of the parts, as PNG. Before any run a field scene is drawn from the finite-volume solver's mesh (made now when it is not generated), whose fields are its cell volume and quality (Cell volume, Cell size, Non-orthogonality, Skewness, Volume change, Aspect ratio), so a threshold on them shows the bad cells; `before_run` says so. `highlight` shows boundaries, parts, derived parts or physics zones in the pick colour, as Studio shows what is selected.", scene_render),
             cmd(
                 "scene.pick",
                 true,
@@ -5305,10 +5305,11 @@ fn report_history(s: &mut Session, p: History) -> Result<Output, ApiError> {
 pub struct Render {
     /// A field scene to draw, by name: its displayers (sections, surfaces, isosurfaces,
     /// streamlines, arrows, thresholds) from the run's fields. A velocity-plane scene
-    /// ("Velocity, Z section") is drawn as its mid-plane section coloured by velocity
-    /// magnitude, for any solver. Without it, `plane` is drawn.
+    /// ("Velocity, Z section") is drawn as its section coloured by velocity magnitude, through the
+    /// middle of the domain or of the parts, for any solver. Without it, `plane` is drawn.
     pub scene: Option<String>,
-    /// The velocity magnitude on a mid plane of the tunnel (lattice runs), when no scene is given.
+    /// The velocity magnitude on a plane through the middle of the tunnel, or of the parts where that
+    /// passes beside them (lattice runs), when no scene is given.
     pub plane: Option<Plane>,
     /// Pixels per grid cell (1 to 16) of a plane; chosen to give about 1200 pixels across when absent.
     pub scale: Option<usize>,
@@ -5631,7 +5632,7 @@ fn scene_drawing(s: &mut Session, name: &str, run: Option<u32>, step: Option<u64
             }
             f
         }
-        (None, Some(k)) => crate::scenes::velocity_plane(&k, &set, s.case.fluid_inside()).ok_or_else(|| state("the fields have no extent to place the plane in"))?,
+        (None, Some(k)) => crate::scenes::velocity_plane(&k, &set, s.case.fluid_inside(), s.part_box()).ok_or_else(|| state("the fields have no extent to place the plane in"))?,
         (None, None) => unreachable!("a field scene or a velocity plane"),
     };
     let functions = crate::scenes::functions(&s.case);

@@ -5,6 +5,7 @@
 //! a scene looks the same everywhere.
 
 use fluidcraft::case::{Case, Scene, SceneKind};
+use fluidcraft::tunnel::picture_plane;
 use fluidcraft_case::motion::Transform;
 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, DerivedPart, Displayer, FieldFunction, FieldRef, FieldScene, PartShape, RangeSpec, Shape, View};
 use fluidcraft_post::scene::{Geometry, Parts};
@@ -48,20 +49,24 @@ pub fn inlets_inside(case: &Case) -> Option<Vec<String>> {
 }
 
 /// The field scene a velocity-plane scene ("Velocity, Z section", "Velocity, Y section") stands
-/// for, placed in the solution `set`: a section through the middle of the domain
+/// for, placed in the solution `set`: a section through the middle of the domain, or of the `parts`' box
+/// (m) where that passes beside them ([`picture_plane`]),
 /// coloured by velocity magnitude over the range on the plane, with the part's surfaces ([`grey_part`],
 /// with the fluid `inside` them or not), seen square on (from above for the
 /// horizontal plane, x to the right and y up; from the side for the vertical one, x to the right
 /// and z up). It draws every solver's fields, live or saved, the same way; None for other kinds
 /// or fields with no extent.
-pub fn velocity_plane(kind: &SceneKind, set: &FieldSet, inside: bool) -> Option<FieldScene> {
+pub fn velocity_plane(kind: &SceneKind, set: &FieldSet, inside: bool, parts: Option<crate::mesh::PartBox>) -> Option<FieldScene> {
     let (normal, view, name) = match kind {
         SceneKind::VelocityHorizontal => ([0.0, 0.0, 1.0], View::Top, "Plane across Z"),
         SceneKind::VelocityVertical => ([0.0, 1.0, 0.0], View::Right, "Plane across Y"),
         _ => return None,
     };
     let (lo, hi) = set.bounds()?;
-    let origin = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
+    let origin = [0, 1, 2].map(|a| {
+        let middle = 0.5 * (lo[a] + hi[a]);
+        parts.map_or(middle, |(from, to)| picture_plane(middle, [from[a], to[a]]))
+    });
     let plane = Displayer::new(
         name,
         Shape::Section { origin, normal },
@@ -72,8 +77,8 @@ pub fn velocity_plane(kind: &SceneKind, set: &FieldSet, inside: bool) -> Option<
 
 /// The scene that shows a run from its start: the first field scene of the case's own, as an
 /// example has or a user makes, else a velocity plane. That is the one from above, or the one from
-/// the side when only that goes through the part, whose box is `size`: on a road the middle of the
-/// domain lies far above a car, and the plane from above shows nothing of it. With the fluid inside
+/// the side when the part, whose box is `size`, reaches the middle of the domain only that way: a car
+/// on its road is seen best with the road under it and its wake behind. With the fluid inside
 /// the parts it is the plane that cuts them the longest way, so that a bent pipe shows from end to
 /// end.
 pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
@@ -1164,6 +1169,28 @@ mod tests {
         assert_eq!(name(&pipe, Some([0.13, 0.13, 0.06])), "Velocity, Z section");
         assert_eq!(name(&pipe, Some([1.0, 0.06, 0.06])), "Velocity, Z section");
         assert_eq!(name(&pipe, None), "Velocity, Z section");
+    }
+
+    /// A quick scene goes through the middle of the domain, and through the part where that is over its roof.
+    #[test]
+    fn a_quick_scene_cuts_through_the_part() {
+        use fluidcraft_case::field::CellType;
+        use fluidcraft_post::{Zone, ZoneMesh};
+        let mesh = ZoneMesh::Lattice { dims: [9, 5, 4], origin: [-3.5, -2.0, 0.5], spacing: 1.0 };
+        let air = Zone { name: "Air".into(), mesh, transform: Transform::default(), mask: Arc::new(vec![CellType::Active; 180]), fields: vec![] };
+        let set = FieldSet { zones: vec![air], ..Default::default() };
+        let (lo, hi) = set.bounds().unwrap();
+        let middle: [f64; 3] = std::array::from_fn(|a| 0.5 * (lo[a] + hi[a]));
+        let cut = |kind: SceneKind, parts| {
+            let f = velocity_plane(&kind, &set, false, parts).unwrap();
+            f.displayers.iter().find_map(|d| if let Shape::Section { origin, normal } = d.shape { Some((origin, normal)) } else { None }).unwrap()
+        };
+        assert_eq!(cut(SceneKind::VelocityHorizontal, None), (middle, [0.0, 0.0, 1.0]));
+        // a car on its road, and beside the middle of it
+        let car = |y: f64| Some(([-1.0, y - 0.8, 0.0], [2.0, y + 0.8, 1.4]));
+        assert_eq!(cut(SceneKind::VelocityHorizontal, car(0.0)), ([middle[0], middle[1], 0.7], [0.0, 0.0, 1.0]));
+        assert_eq!(cut(SceneKind::VelocityVertical, car(0.0)).0[1], middle[1]);
+        assert_eq!(cut(SceneKind::VelocityVertical, car(1.5)).0[1], 1.5);
     }
 
     #[test]

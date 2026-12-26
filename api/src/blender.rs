@@ -70,7 +70,7 @@ impl Default for Request {
 pub fn scene_for(case: &fluidcraft::case::Case, name: &str, set: &fluidcraft_post::FieldSet) -> Result<FieldScene, String> {
     match case.scenes.by_name(name).map(|s| s.kind.clone()) {
         Some(k @ (SceneKind::VelocityHorizontal | SceneKind::VelocityVertical)) => {
-            crate::scenes::velocity_plane(&k, set, case.fluid_inside()).ok_or_else(|| "the fields have no extent to place the plane in".to_string())
+            crate::scenes::velocity_plane(&k, set, case.fluid_inside(), crate::mesh::part_box_of(case)).ok_or_else(|| "the fields have no extent to place the plane in".to_string())
         }
         _ => crate::scenes::field_scene(case, name).cloned(),
     }

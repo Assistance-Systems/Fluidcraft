@@ -848,6 +848,8 @@ pub struct TunnelCase {
     pub is_precursor: bool,
     /// Grid cells across the part.
     pub cells_across: usize,
+    /// The cells its pictures cut through, across Y and across Z ([`picture_plane`]).
+    cuts: [usize; 2],
     /// How the flow field was initialised (text for the output window).
     pub init_note: String,
     /// What the user has to know before trusting the results: parts too thin for the cells.
@@ -893,12 +895,22 @@ struct WindPoints {
 /// A collected chunk: its sample, pictures and residuals.
 pub type Collected = (Sample, Pictures, Option<Vec<fluidcraft_case::Residual>>);
 
-/// Which picture planes to read back with a chunk.
+/// Where a quick picture of the flow cuts across one axis: through the `middle` of the domain, or through that of the
+/// parts, from `part[0]` to `part[1]`, where the first passes beside them, as far above a car on its road.
+pub fn picture_plane(middle: f64, part: [f64; 2]) -> f64 {
+    if part[0] <= middle && middle <= part[1] {
+        middle
+    } else {
+        0.5 * (part[0] + part[1])
+    }
+}
+
+/// Which picture planes to read back with a chunk ([`picture_plane`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Planes {
-    /// Mid-height plane (x horizontal, y vertical).
+    /// The plane across Z (x horizontal, y vertical).
     pub xy: bool,
-    /// Mid-span plane (x horizontal, z vertical).
+    /// The plane across Y (x horizontal, z vertical).
     pub xz: bool,
 }
 
@@ -1190,6 +1202,10 @@ impl TunnelCase {
             init_note,
             warnings,
             cells_across: o.cells,
+            cuts: [1, 2].map(|a| {
+                let at = picture_plane(grid.origin[a] + (dims[a] / 2) as f64 * grid.dx, [mesh_lo[a], mesh_hi[a]]);
+                (((at - grid.origin[a]) / grid.dx).round() as usize).min(dims[a] - 1)
+            }),
             speed: o.speed,
             rho: o.rho,
             // forces are measured on the finest level, in its lattice units
@@ -1512,17 +1528,17 @@ impl TunnelCase {
         self.collected
     }
 
-    /// Cells of the mid-height plane, row by row from the bottom.
+    /// Cells of the plane across Z, row by row from the bottom.
     fn plane_xy(&self) -> Vec<u32> {
-        let [nx, ny, nz] = self.dims;
-        let k = nz / 2;
+        let [nx, ny, _] = self.dims;
+        let k = self.cuts[1];
         (0..nx * ny).map(|c| (c + nx * ny * k) as u32).collect()
     }
 
-    /// Cells of the mid-span plane, row by row from the bottom.
+    /// Cells of the plane across Y, row by row from the bottom.
     fn plane_xz(&self) -> Vec<u32> {
         let [nx, ny, nz] = self.dims;
-        let j = ny / 2;
+        let j = self.cuts[0];
         (0..nx * nz).map(|c| ((c % nx) + nx * (j + ny * (c / nx))) as u32).collect()
     }
 
@@ -1640,8 +1656,8 @@ impl TunnelCase {
     fn level_plane_cells(&self, planes: Planes) -> Vec<Vec<u32>> {
         let r = self.sim.levels_cached();
         let g0 = r.levels[0].solver.grid;
-        let [_, ny, nz] = self.dims;
-        let (ymid, zmid) = (g0.center(0, ny / 2, 0)[1], g0.center(0, 0, nz / 2)[2]);
+        let [j, k] = self.cuts;
+        let (ymid, zmid) = (g0.center(0, j, 0)[1], g0.center(0, 0, k)[2]);
         r.levels
             .iter()
             .map(|lv| {
@@ -1663,17 +1679,17 @@ impl TunnelCase {
             .collect()
     }
 
-    /// Speed on the mid-height plane (`xz` false) or mid-span plane, drawn from the finest
+    /// Speed on the plane across Z (`xz` false) or across Y, drawn from the finest
     /// level at each point, at up to the finest spacing (at most 2048 pixels wide before
     /// `scale`).
     fn composite(&mut self, xz: bool, scale: usize, sync: bool) -> output::Image {
-        let [nx, ny, nz] = self.dims;
+        let ([nx, ny, nz], [j, k]) = (self.dims, self.cuts);
         let u = self.u_lat as f32;
         let r = if sync { self.sim.levels() } else { self.sim.levels_cached() };
         let g = r.levels[0].solver.grid;
         let f = (1usize << (r.levels.len() - 1)).min((2048 / nx).max(1));
         let d = g.dx / f as f64;
-        let (h, mid) = if xz { (nz, g.center(0, ny / 2, 0)[1]) } else { (ny, g.center(0, 0, nz / 2)[2]) };
+        let (h, mid) = if xz { (nz, g.center(0, j, 0)[1]) } else { (ny, g.center(0, 0, k)[2]) };
         let at = |i: usize, a: usize| g.origin[a] - 0.5 * g.dx + (i as f64 + 0.5) * d;
         output::Image::from_field(
             nx * f,
@@ -1687,24 +1703,24 @@ impl TunnelCase {
         )
     }
 
-    /// Velocity magnitude on the mid-height plane (x horizontal, y vertical), as RGB.
+    /// Velocity magnitude on the plane across Z (x horizontal, y vertical), as RGB.
     /// Reads back only that plane.
     pub fn speed_slice_xy(&mut self, scale: usize) -> output::Image {
         if self.levels() > 1 {
             return self.composite(false, scale, true);
         }
-        let (u, k) = (self.u_lat as f32, self.dims[2] / 2);
+        let (u, k) = (self.u_lat as f32, self.cuts[1]);
         let cells: Vec<usize> = self.plane_xy().into_iter().map(|c| c as usize).collect();
         output::speed_xy(self.sim.state_of(&cells), k, u, scale)
     }
 
-    /// Velocity magnitude on the mid-span plane (x horizontal, z vertical), as RGB.
+    /// Velocity magnitude on the plane across Y (x horizontal, z vertical), as RGB.
     /// Reads back only that plane.
     pub fn speed_slice_xz(&mut self, scale: usize) -> output::Image {
         if self.levels() > 1 {
             return self.composite(true, scale, true);
         }
-        let (u, j) = (self.u_lat as f32, self.dims[1] / 2);
+        let (u, j) = (self.u_lat as f32, self.cuts[0]);
         let cells: Vec<usize> = self.plane_xz().into_iter().map(|c| c as usize).collect();
         output::speed_xz(self.sim.state_of(&cells), j, u, false, scale)
     }
@@ -2406,6 +2422,35 @@ mod tests {
         assert!(s.force.iter().all(|v| v.is_finite()));
         let img = c.speed_slice_xy(1);
         assert_eq!((img.w, img.h), (c.dims[0], c.dims[1]));
+    }
+
+    /// The pictures of a part on its road go through the part, where the middle of the tunnel is over its roof; those
+    /// of one in the free air go through the middle.
+    #[test]
+    fn the_pictures_cut_through_the_part() {
+        let ball = |z: f64, sides: [f64; 6], levels: usize| {
+            let refinement = RefineOpts { mode: RefineMode::Fixed, levels, wake: 1.0, ..Default::default() };
+            let o = TunnelOpts { cells: 8, domain: Some(fluidcraft_case::setup::Domain::part_lengths(sides)), refinement, ..Default::default() };
+            TunnelCase::new(TriMesh::new(stl::icosphere([0.0, 0.0, z], 0.5, 2)), &o, false).unwrap()
+        };
+        let free = ball(0.0, [2.0; 6], 0);
+        assert_eq!(free.cuts, [free.dims[1] / 2, free.dims[2] / 2]);
+        for levels in [0, 1] {
+            let mut c = ball(0.5, [2.0, 2.0, 2.0, 2.0, 0.0, 3.0], levels);
+            let g = c.sim.setup().grid;
+            let [y, z] = c.cuts;
+            let at = g.center(0, y, z);
+            assert!(y == c.dims[1] / 2 && (at[2] - 0.5).abs() <= g.dx, "{levels} levels: {at:?}");
+            // so the ball is on both, where the wind still blows as it comes in
+            for (picture, up, cells) in [(c.speed_slice_xy(1), y, c.dims[1]), (c.speed_slice_xz(1), z, c.dims[2])] {
+                let row = picture.h - 1 - up * (picture.h / cells);
+                let pixel = |x: f64| {
+                    let i = ((x - g.origin[0]) / g.dx).round() as usize * (picture.w / c.dims[0]);
+                    &picture.rgb[3 * (row * picture.w + i)..][..3]
+                };
+                assert_ne!(pixel(0.0), pixel(-1.5), "{levels} levels: nothing of the ball");
+            }
+        }
     }
 
     /// How many steps a run submits at a time follows the speed of the computer: its samples, its

@@ -5644,8 +5644,8 @@ impl Studio {
             field(ui, "Shows");
             match &mut s.kind {
                 SceneKind::Geometry => ui.label("the part in its tunnel"),
-                SceneKind::VelocityHorizontal => ui.label("velocity magnitude on a plane across Z, at the middle of the domain"),
-                SceneKind::VelocityVertical => ui.label("velocity magnitude on a plane across Y, at the middle of the domain"),
+                SceneKind::VelocityHorizontal => ui.label("velocity magnitude on a plane across Z"),
+                SceneKind::VelocityVertical => ui.label("velocity magnitude on a plane across Y"),
                 SceneKind::Mesh { mesh, .. } => {
                     egui::ComboBox::from_id_salt("scene_mesh")
                         .selected_text(mesh.clone())
@@ -5689,7 +5689,9 @@ impl Studio {
         });
         if matches!(self.session.case.scenes.get(i).unwrap().kind, SceneKind::VelocityHorizontal | SceneKind::VelocityVertical) {
             ui.add_space(6.0);
-            ui.weak("This quick scene always cuts the middle of the domain and, while a lattice case runs, shows a flat live picture.");
+            ui.weak(
+                "This quick scene cuts the middle of the domain, or the middle of the parts where that passes beside them. While a lattice case runs it shows a flat live picture.",
+            );
             let r = ui.button("Make it an editable 3D scene").on_hover_text(
                 "Turn it into a field scene: set where the plane lies in X, Y and Z, add more planes and displayers, colour by any field, turn it in 3D and store the camera",
             );
@@ -5717,12 +5719,18 @@ impl Studio {
         }
     }
 
+    /// The box round the parts, m.
+    fn part_metres(&self) -> Option<fluidcraft_api::mesh::PartBox> {
+        let scale = self.session.case.tunnel.scale;
+        self.part_box.map(|(lo, hi)| (lo.map(|v| v * scale), hi.map(|v| v * scale)))
+    }
+
     /// Make velocity-plane scene `i` a field scene with the same plane (through the middle of the
-    /// domain, or of the part before there is a solution), which can then be edited.
+    /// part before there is a solution), which can then be edited.
     fn velocity_plane_to_field_scene(&mut self, i: usize) {
         let kind = self.session.case.scenes.get(i).unwrap().kind.clone();
         let inside = self.session.case.fluid_inside();
-        let f = match self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&kind, set, inside)) {
+        let f = match self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&kind, set, inside, self.part_metres())) {
             Some(f) => f,
             None => {
                 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Displayer, FieldRef, FieldScene, RangeSpec, Shape, View};
@@ -5743,9 +5751,8 @@ impl Studio {
         let set = self.field_views.fields.clone();
         let catalog = fluidcraft_api::scenes::catalog(case, set.as_deref());
         let surfaces = set.as_deref().map(|s| fluidcraft_api::scenes::surface_names(s, &self.field_views.part_geometry(case))).unwrap_or_default();
-        let scale = case.tunnel.scale;
-        let (centre, size) = match self.part_box {
-            Some((lo, hi)) => ([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]) * scale), [0, 1, 2].map(|a| (hi[a] - lo[a]) * scale).into_iter().fold(0.0, f64::max)),
+        let (centre, size) = match self.part_metres() {
+            Some((lo, hi)) => ([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])), [0, 1, 2].map(|a| hi[a] - lo[a]).into_iter().fold(0.0, f64::max)),
             None => ([0.0; 3], 1.0),
         };
         let parts = case.derived_parts.iter().map(|p| (p.name.clone(), p.shape.label(), p.shape.is_surface())).collect();
@@ -6002,7 +6009,8 @@ impl Studio {
                         // the plane as a field scene (part, axes, colour scale), from any solver's
                         // fields: a finite-volume run live or finished, a lattice run's last
                         // fields, or the solution saved with an opened case
-                        let plane = self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&k, set, self.session.case.fluid_inside()));
+                        let plane =
+                            self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&k, set, self.session.case.fluid_inside(), self.part_metres()));
                         match (tex.filter(|_| plane.is_none()), plane, &self.run) {
                             // a running lattice case: its quick live picture of the plane
                             (Some(t), _, _) => {
