@@ -197,7 +197,8 @@ pub fn record(root: &Path, summary: &[Value], tier: Tier, gpu: bool, note: Optio
         r["version"] = json!(ver.0);
         r["describe"] = json!(ver.1);
         // the configurations (grid/variant runs) this record covers
-        r["configurations"] = json!(c.runs.iter().filter(|x| x.tier <= tier && (gpu || !x.gpu)).map(|x| format!("{}{}", x.grid, if x.gpu { " (GPU)" } else { "" })).collect::<Vec<_>>());
+        r["configurations"] =
+            json!(c.runs.iter().filter(|x| x.tier <= tier && (gpu || !x.gpu)).map(|x| format!("{}{}", x.grid, if x.gpu { " (GPU)" } else { "" })).collect::<Vec<_>>());
         if let Some(n) = note {
             r["note"] = json!(n);
         }
@@ -272,7 +273,9 @@ fn write_status(root: &Path, rs: &[Row]) -> Result<(), String> {
     o.push_str("depend on has changed since. The full history is `results/validation_runs.jsonl`.\n\n");
     o.push_str(&format!("**{} cases: {} up to date, {} stale, {} never run.**\n\n", rs.len(), count("up to date"), count("STALE"), count("never run")));
     o.push_str("*Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The \"Declared\" column is the status the case claims in its case.toml; \"Last run\" is the ledger.\n\n");
-    o.push_str("| Case | Phenomenon | Model | Declared | State | Last result | Tier | Version | Last run (UTC) | Commit | Machine |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
+    o.push_str(
+        "| Case | Phenomenon | Model | Declared | State | Last result | Tier | Version | Last run (UTC) | Commit | Machine |\n|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
     for r in rs {
         let (phen, model) = classify(root, r.case);
         let (v, t, ts, c, h, ver) = match r.last {
