@@ -241,7 +241,12 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **The air along a wall no longer jumps where the wall layers get thinner or thicker.** The centre of a thin cell was worked out in two ways, and
   where two neighbours got one each a false step in pressure came between them: in a nozzle the speed along the wall went from 130 to 147 m/s
   from one cell to the next, and the run never came to rest. All cells of such layers follow one rule now. The drag moves on automated meshes
-  with wall layers: a car's is 3 % lower and a wing's the same, but a ball at a high Reynolds number gets 0.190 where it had 0.151.
+  with wall layers: a car's is 3 % lower, that of a ball at a high Reynolds number 4 % lower, and a wing's the same.
+- **An even stream through flat triangles or tetrahedra is no longer lost.** They were taken for the cells of a wall layer, with their centres in
+  the middle of their faces, and a little noise then fed itself. A stream of 4 m/s was lost in iteration 28 through triangles four times as long
+  as high in a plane mesh 1 m deep, as those of other programs often are, and in iteration 3 through triangles 32 times as long as high. Quads
+  and triangles side by side, uneven quads and flat tetrahedra did the same. Now only a cell with a second wide face over its first counts as one
+  of a layer. The noise dies out on cells of every shape up to 32 times as long as high.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more
