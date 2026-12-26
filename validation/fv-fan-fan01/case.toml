@@ -1,0 +1,50 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-fan-fan01"
+title = "Axial fan in its duct (benchmark FAN-01)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-MRF"
+tests = "Rotating zone (frozen rotor) with a rotational periodic pair round one blade of an axial fan with a gap at its tip, in a duct at rest: pressure rise, shaft power and velocities, k-ω SST"
+doc = "VALIDATION.md#rotating-parts-an-axial-fan-in-its-duct-fan-01"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "sector-25624"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "a_coarse_fan_takes_about_the_measured_power"
+
+[[harness.run]]
+grid = "sector-119884"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "the_fan_at_its_design_flow"
+ignored = true
+
+[[harness.run]]
+grid = "sector-119884-curvature-correction"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "the_curvature_correction_brings_the_rise_nearer"
+ignored = true
+
+[[harness.run]]
+grid = "sector-119884-five-flows"
+tier = "full"
+package = "fluidcraft-fv"
+test = "ducted_fan"
+filter = "the_fans_characteristic"
+ignored = true
+
+[setup]
+geometry = "nine blades between a hub of 248 mm and a tip circle of 495 mm in a duct of 500 mm (gap 2.5 mm), a bell mouth in front and a diffuser to 550 mm behind; chord and stagger at twelve radii cut from the data set's CAD model; section NACA 4510 with the model's camber and thickness"
+flow = "air (1.2 kg/m³, assumed) at 1486 rpm; volume flow 1.19 to 1.91 m³/s, 1.40 m³/s for the velocities"
+domain = "one blade's sector of 40°; in front of the bell mouth a cylinder of stream, behind the diffuser a room of 2.8 m by 1.25 m radius"
+zone = "a rotating zone (frozen rotor) of the duct's length; blade and hub turn with it, the duct inside it is at rest"
+turbulence = "k-ω SST, first cells at y+ about 1 on the blades"
+reports = "total-to-static pressure rise (from the inlet's total pressure to the room's static pressure) and the shaft power of blades and hub"

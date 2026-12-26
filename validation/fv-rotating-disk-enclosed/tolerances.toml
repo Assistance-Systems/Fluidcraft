@@ -1,5 +1,10 @@
-# The quick tier runs `cargo test -p fluidcraft-fv --test rotating a_rotating_inner_cylinder_drives_circular_couette_flow`,
-# which asserts the torque on a turning wall within 2 % of the exact Couette torque.
-# Targets for the disk runs once they are set up (not yet asserted):
-#   regime I (laminar, merged): C_M G Re within 2 % of 2π on a mesh with 20 cells across the gap
-#   regimes II to IV: C_M within the scatter of Daily & Nece's data about their correlations
+# Runs as `cargo test --release -p fluidcraft-fv --test rotating_disk_enclosed`; the tests assert themselves
+# (fv/tests/rotating_disk_enclosed.rs). C_M against Daily and Nece's law of the regime:
+#   quick:     laminar, Re 1e4, G 0.115, 1632 cells:                  < 3 %   (measured 0.0 %);
+#              the casing takes up the disk's torque within 2 %
+#              a rotating zone against a turning wall, Re 1e3:         < 0.1 % (measured 0.02 %)
+#   standard:  k-ω SST, all four gaps, Re 1e6:                        < 4 %   (measured +0.3 to +2.2 %)
+#                                      Re 1e7:                        < 8 %   (measured +0.3 to +7.2 %)
+#   full:      Re 1e6, G 0.115, half and twice the cells each way:    < 4 % and < 2 % from the standard grid (measured +0.8 and −0.1 %)
+#              the chart, Re 1e3 to 1e7, four gaps:                   < 20 %  (measured −5.5 to +15.7 %, the largest at the
+#              borders between two regimes)
