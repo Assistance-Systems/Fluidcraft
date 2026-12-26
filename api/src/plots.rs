@@ -195,6 +195,7 @@ pub fn plot_of(s: &Session, name: &str, run: Option<u32>) -> Result<Plot, String
         let set = crate::histogram::source(s, &fluidcraft::reports::Histogram { run: run.or(h.run), ..h.clone() })?;
         return crate::histogram::plot(&s.case, m, &set).map(|(p, ..)| p);
     }
+    s.await_reports();
     let now = s.report_context();
     match s.stored_run(run)? {
         Some(st) => {

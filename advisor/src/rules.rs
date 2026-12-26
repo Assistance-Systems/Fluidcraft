@@ -3,10 +3,10 @@
 //! fix that is a command. Thresholds are the guidelines' own, rounded; where guidelines differ
 //! (ship, vehicle and building practice), the rule takes the milder value and says so.
 
-use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind};
+use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind, Trend};
 use fluidcraft_case::regime::{gas_mach, recommend_turbulence, Regime, INCOMPRESSIBLE_BELOW_MACH, LAMINAR_BELOW_RE, SHOCKS_FROM_MACH, TURBULENT_BELOW_SHARE};
 use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
-use fluidcraft_case::{Issue, NodePath};
+use fluidcraft_case::{Issue, NodePath, Severity};
 use serde_json::json;
 
 const ERCOFTAC: &str = "ERCOFTAC Best Practice Guidelines for industrial CFD (Casey & Wintergerste, 2000)";
@@ -69,6 +69,13 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "Turbulence model in laminar flow",
         why: "Below a Reynolds number of about 1000 the flow around a body is laminar; a turbulence model adds eddy viscosity that is not there.",
         source: "Schlichting & Gersten, Boundary-Layer Theory",
+    },
+    RuleInfo {
+        id: "bp.physics.passage_regime",
+        category: Category::Physics,
+        title: "Laminar or turbulent flow in a passage",
+        why: "The flow in a pipe or duct is laminar below a Reynolds number (mean speed times hydraulic diameter over the kinematic viscosity) of about 2300, and turbulent from about 4000. A laminar run of a turbulent flow loses far too little pressure: at Re 10⁵ in a smooth pipe the friction factor is 0.018, where the laminar 64/Re gives 0.0006. A turbulence model in a laminar flow adds friction and mixing that are not there. Between the two the flow switches back and forth.",
+        source: "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, ch. 8; Moody (1944), Trans. ASME 66",
     },
     RuleInfo {
         id: "bp.physics.transitional",
@@ -242,7 +249,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.rotation_solver",
         category: Category::Physics,
         title: "Rotating parts on a solver that does not turn them",
-        why: "Only FluidCraft's pressure-based finite-volume solver turns rotating zones and walls, in single-phase runs. The lattice Boltzmann method and the density-based solver leave them at rest, so a rotor there stands still and drives no flow. The free-surface solver leaves turning walls at rest and refuses rotating zones; a propeller under the free surface can be a propeller disk instead.",
+        why: "Only FluidCraft's pressure-based finite-volume solver has rotating zones, in single-phase runs and with a free surface. The lattice Boltzmann method turns a wall about an axis of its own, such as a wheel, and the density-based solver slides walls and turns none. A rotor in a zone stands still in both and drives no flow.",
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
@@ -263,7 +270,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.disk.cells",
         category: Category::Mesh,
         title: "Cells in a propeller disk or fan",
-        why: "A disk's force acts on the cells inside it. With fewer than 10 cells along its radius the load across the radius and the slipstream's contraction are smeared, and with fewer than 3 through its thickness its pressure jump sits in one or two cell layers, where the velocities wiggle next to it. A refinement zone around the disk gives it its own cells.",
+        why: "A disk's force acts on the cells inside it. With fewer than 10 cells along its radius the load across the radius and the slipstream's contraction are smeared, and with fewer than 3 through its thickness its pressure jump sits in one or two cell layers, where the velocities wiggle next to it. A refinement zone around the disk gives it its own cells. The cells of a lattice share the disk's volume, so there its thickness is of no consequence; they follow from the part and the refinement boxes around it.",
         source: "ITTC 7.5-03-03-01 (2024), Practical guidelines for ship self-propulsion CFD, §2.1.2 (at least 10 cells along the propeller's radius, 10 through its axial extent)",
     },
     RuleInfo {
@@ -382,8 +389,15 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.roughness_solver",
         category: Category::Physics,
         title: "Rough walls on a solver that has none",
-        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile.",
+        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
         source: "FluidCraft (set-up check)",
+    },
+    RuleInfo {
+        id: "bp.physics.gusts_solver",
+        category: Category::Physics,
+        title: "Gusts on a solver that models them",
+        why: "A wind over land is turbulent. The lattice Boltzmann solver follows the gusts one by one as they are carried through the domain, so it needs them at the inlet. The finite-volume solver has all of them in its turbulence model: the wind profile gives it the turbulent energy and the dissipation of the land upstream, and gusts at the inlet would count them twice.",
+        source: "Richards & Hoxey (1993), Appropriate boundary conditions for computational wind engineering models using the k-ε turbulence model, J. Wind Eng. Ind. Aerodyn. 46–47, 145–153; FluidCraft (set-up check)",
     },
     RuleInfo {
         id: "bp.physics.roughness_low_y_plus",
@@ -578,7 +592,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.mesh.two_d_chord",
         category: Category::Mesh,
         title: "A 2D mesh whose body cannot be found",
-        why: "The coefficients of a 2D case divide by the body's chord times the mesh's thickness, so that the lift and drag coefficients are those of the section for any thickness. FluidCraft finds the body as the walls shorter than half the domain along X: a channel's walls are as long as the domain and an airfoil's or a cylinder's are not. When every wall is as long as the domain, or the mesh was imported before each surface's reach was kept, there is no chord, and the coefficients divide by 1 m² and 1 m.",
+        why: "The coefficients of a 2D case divide by the body's chord times the mesh's thickness, so that the lift and drag coefficients are those of the section for any thickness. FluidCraft finds the body as the walls shorter than half the domain along X: a channel's walls are as long as the domain and an airfoil's or a cylinder's are not. When every wall is as long as the domain, or the mesh was imported before each surface's reach was kept, there is no chord, and the coefficients divide by 1 m² and 1 m. A case without coefficient reports, or whose reports set their own reference values, needs no chord.",
         source: "FluidCraft: 2D reference values (mesh.import, mesh.airfoil); NASA Turbulence Modeling Resource, 2D NACA 0012 (coefficients per unit span on the chord)",
     },
     RuleInfo {
@@ -676,7 +690,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.convergence.settled",
         category: Category::Convergence,
         title: "Forces settled at the end of the run",
-        why: "A force still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle.",
+        why: "A force still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
         source: ERCOFTAC,
     },
     RuleInfo {
@@ -977,8 +991,8 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.porous.solver",
         category: Category::Physics,
         title: "A porous zone or net the solver does not include",
-        why: "Porous zones and nets are momentum sources of the pressure-based finite-volume solver, in single-phase runs and in free-surface (VOF) runs, where each fluid in a cell takes its own share. The lattice Boltzmann tunnel and the density-based solver do not include them yet, so in their runs the zone has no effect.",
-        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/solver.rs and, for free-surface runs, fv/src/vof/zones.rs; the other solvers do not read them)",
+        why: "Porous zones and nets are momentum sources of the pressure-based finite-volume solver, in single-phase runs and in free-surface (VOF) runs, where each fluid in a cell takes its own share. The lattice Boltzmann tunnel has porous zones, but not nets, and the density-based solver has neither, so in their runs such a zone has no effect.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/solver.rs and, for free-surface runs, fv/src/vof/zones.rs, and the lattice's are in src/zones.rs)",
     },
     RuleInfo {
         id: "bp.porous.cells_across",
@@ -1014,6 +1028,83 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "A very resistive porous zone in a steady run",
         why: "Where a porous zone takes a large pressure drop (many dynamic pressures), the flow has to find its way through and around it while the pressure across it builds up from the initial field. A solver that keeps the resistance as an explicit source loses diagonal dominance and converges slowly; FluidCraft keeps it implicit, so the run stays stable, but check that the zone's pressure drop has settled, and start from a run with a lower resistance if it has not.",
         source: "Ansys Fluent User's Guide (solution strategies for porous media: the resistance as a momentum source, a good initial guess of the pressure drop)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.solver",
+        category: Category::Physics,
+        title: "Trees the solver leaves out",
+        why: "Trees, hedges and other vegetation act on the wind through sources in the momentum, turbulence and energy equations of the pressure-based finite-volume solver, in single-phase runs and in free-surface runs, and through a force in the lattice Boltzmann tunnel. The density-based solver does not have them, so in its runs the wind blows through the zone as if nothing stood there.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/vegetation.rs, the lattice's are in src/zones.rs; the density-based solver does not read them)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.room",
+        category: Category::Domain,
+        title: "Trees close to the inlet, a side or the top",
+        why: "Most of the wind that meets a tree or a shelter belt turns aside and passes it. An inlet close in front holds the wind straight, and sides or a top close by squeeze it, so more of it blows through the leaves than would in the open. A shelter belt in front of a house took 21 % more force with two heights to the inlet, the sides and the top, 12 % with three, 7 % with four and 4 % with five, and the house behind it felt 36, 17, 9 and 5 % more drag. A wind tunnel sizes itself for the parts in it, not for the trees around them: there it was 40 %. The advice asks for four times the plants' size (their height, or their width across the wind when that is less), and its fix gives five.",
+        source: "COST Action 732 (Franke et al., 2007): five heights before, beside and above a building; FluidCraft numerics, measured on a shelter belt and a tree (docs/models/vegetation.md)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.cells_across",
+        category: Category::Mesh,
+        title: "Too few cells across a crown",
+        why: "The mesh does not follow the crowns: each cell takes the leaves of the part it covers, so a tree keeps its leaf area on any mesh. The wind that turns past the crown and closes behind it still needs cells to do it in. With four cells across a round crown its drag lies within a few per cent of a much finer mesh's for an open crown, and within about a tenth for a dense one; with two cells it can miss by a quarter.",
+        source: "FluidCraft numerics, measured on a cylinder of leaves in a uniform wind (docs/models/vegetation.md)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.turbulence",
+        category: Category::Physics,
+        title: "Trees with a turbulence model that takes only their drag",
+        why: "The wakes of leaves and branches turn the work of the wind into turbulence, and the large eddies break up on them. That turbulence mixes the wind back into the lee of a tree and carries fumes out of a street. The k-ε and k-ω models have terms for it. Spalart–Allmaras carries no turbulence energy to add it to, and the Reynolds stress and elliptic-blending models would need terms of their own, so with them the plants only hold the wind back. A large-eddy or detached-eddy simulation makes the crowns' eddies itself.",
+        source: "Green (1992), PHOENICS J. Comput. Fluid Dyn. Appl. 5, 294–312; Katul, Mahrt, Poggi & Sanz (2004), One- and two-equation models for canopy turbulence, Boundary-Layer Meteorol. 113, 81–109",
+    },
+    RuleInfo {
+        id: "bp.vegetation.leaf_area",
+        category: Category::Physics,
+        title: "More leaves than trees carry",
+        why: "The leaf area index, the one-sided area of the leaves over each square metre of ground, is about 2 to 10 in forests and crops. The leaf area density is that index over the height of the crown, so a density that fits a small street tree, about 1 m²/m³, gives a tall one several times too many leaves, and the wind goes round it as round a wall.",
+        source: "Katul, Mahrt, Poggi & Sanz (2004), Boundary-Layer Meteorol. 113, 81–109 (eight canopies with leaf area indices of 2 to 10); Majumdar et al. (2024), The drag length is key to quantifying tree canopy drag, arXiv:2411.01570",
+    },
+    RuleInfo {
+        id: "bp.vegetation.drag",
+        category: Category::Physics,
+        title: "A drag coefficient of the leaves given with the ½",
+        why: "Studies of plants in the wind write the drag per volume as ρ C_d a u², without the ½ of other drag coefficients, and find C_d from 0.1 to 0.3. A coefficient taken from a text that writes ½ ρ C_d a u² is twice as large and doubles the drag here.",
+        source: "Majumdar et al. (2024), The drag length is key to quantifying tree canopy drag, arXiv:2411.01570 (Table A.2: 0.13 to 0.2 in forests)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.cooling",
+        category: Category::Physics,
+        title: "Trees that cool more than the sun heats",
+        why: "Leaves cool the air by turning water into vapour, with heat from the sun and from the air. On a clear summer day the sun gives about 1000 W to each square metre of ground at noon, so a crown that takes more than that from the air over each square metre has a cooling set too high. The setting is per cubic metre of the zone: simulations of street trees take 250 to 350 W/m³ over crowns a few metres high.",
+        source: "Gromke et al. (2015), CFD analysis of transpirational cooling by vegetation, Build. Environ. 83, 11–26",
+    },
+    RuleInfo {
+        id: "bp.convergence.wind_start",
+        category: Category::Convergence,
+        title: "A run under a wind that starts the same at every height",
+        why: "The wind over land is slow near the ground. A run that starts with one speed everywhere has too much of it there, and only the friction of the ground takes it out, a little in each iteration: 300 m into open land the wind at a person's height was a third too strong after 60 iterations and 9 % after 150, and it took some 400 to come down to the inlet's. A run that starts from the wind of the inlet has it from the first iteration.",
+        source: "FluidCraft numerics, measured on 300 m of open land (docs/models/wind-comfort.md); Blocken, Stathopoulos & Carmeliet (2007), Atmos. Environ. 41(2), 238–252 (the wind of the inlet must reach the buildings unchanged)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.room",
+        category: Category::Domain,
+        title: "Room round the buildings",
+        why: "An inlet, sides or a top close to the buildings squeeze the wind past them, and it blows harder in the streets than it would in the open. The guidelines ask for five heights of the tallest building in front, to the sides and above, ten to fifteen behind, and buildings that fill at most 3 % of the tunnel's cross-section.",
+        source: "Tominaga et al. (2008), AIJ guidelines for practical applications of CFD to pedestrian wind environment around buildings, J. Wind Eng. Ind. Aerodyn. 96, 1749–1761; COST Action 732 (Franke et al., 2007)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.cells",
+        category: Category::Mesh,
+        title: "Cells where people walk",
+        why: "The wind changes fast close to the ground. In the first cell it is the law of the wall that says how strong it is, not the flow round the buildings, so the height the wind is judged at (1.5 to 1.75 m) should be in the third cell above the ground or higher.",
+        source: "Tominaga et al. (2008), J. Wind Eng. Ind. Aerodyn. 96, 1749–1761 (evaluation height in the third grid cell or higher)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.lattice",
+        category: Category::Physics,
+        title: "Wind comfort in a wind without gusts",
+        why: "Over land the ground slows the wind down, and gusts bring faster air to the ground just as quickly: the two keep each other in balance, and the gusts fill the wake behind a building. The finite volumes have the gusts in their turbulence model. The lattice Boltzmann solver follows them one by one, so they have to come in with the wind. Without them the ground takes no friction off the wind on the lattice, since the wind would only get weaker on its way to the buildings: near the ground it blows too hard in the open, and the calm behind a building reaches too far.",
+        source: "Tominaga et al. (2008), AIJ guidelines for practical applications of CFD to pedestrian wind environment around buildings, J. Wind Eng. Ind. Aerodyn. 96, 1749–1761 (large eddy simulation, turbulence at the inflow); FluidCraft (src/gusts.rs)",
     },
     RuleInfo {
         id: "bp.phase_change.time_step",
@@ -1079,11 +1170,25 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Incropera & DeWitt, §5.5 (Fourier number); Verstraete & Scholl (2016), Int. J. Heat Mass Transfer 101, 852–869 (time scales of coupled fluid and solid)",
     },
     RuleInfo {
+        id: "bp.cht.temperature_report",
+        category: Category::Convergence,
+        title: "A solid that makes heat, and no report of its temperature",
+        why: "How hot a solid that makes heat gets is most often what its run is for. A report follows it from the first iteration: its plot shows whether it has settled, a stopping criterion can wait for it, and it stands first in what the run found. Without one it is only in the run's log and in the pictures.",
+        source: ERCOFTAC,
+    },
+    RuleInfo {
         id: "bp.cht.material_values",
         category: Category::Physics,
         title: "Solid properties outside the range of real solids",
         why: "Solids have densities of about 10 (foams) to 23 000 kg/m³, specific heats of about 100 to 5000 J/(kg·K) and conductivities of about 0.01 (aerogels, insulation) to 2500 W/(m·K) (diamond). A value outside these is most likely in another unit: g/cm³, kJ/(kg·K) or W/(mm·K).",
         source: "Incropera & DeWitt, Appendix A (Tables A.1–A.3, thermophysical properties of solids)",
+    },
+    RuleInfo {
+        id: "bp.cht.perfect_contact",
+        category: Category::Physics,
+        title: "Parts that touch without a contact resistance",
+        why: "Two parts that are pressed together touch only at the tips of their roughness, with air, paste or glue in between, and heat needs a step in the temperature to cross: most measured joints have a thermal resistance of 5e-6 to 5e-4 m²·K/W, 0.5 to 50 K at 10 W/cm². Solids that touch pass heat as if they were one piece until they are given a contact, which is right for parts that are soldered, welded or cast together and too cool for the rest.",
+        source: "Çengel, Heat Transfer: A Practical Approach, §3-2 (the range of measured contact resistances); Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, §3.1.4",
     },
     RuleInfo {
         id: "bp.particles.volume_fraction",
@@ -1897,6 +2002,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     let mut v = vec![];
     compressibility(f, &mut v);
     physics(f, &mut v);
+    crate::passage::rules(f, &mut v);
     rheology(f, &mut v);
     crate::rotation::rules(f, &mut v);
     crate::roughness::rules(f, &mut v);
@@ -1924,6 +2030,8 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::properties::rules(f, &mut v);
     periodic(f, &mut v);
     crate::porous::rules(f, &mut v);
+    crate::vegetation::rules(f, &mut v);
+    crate::wind_site::rules(f, &mut v);
     crate::phase_change::rules(f, &mut v);
     cht(f, &mut v);
     particles(f, &mut v);
@@ -2110,7 +2218,7 @@ fn physics_node(name: &str) -> NodePath {
     NodePath::new(&["physics", name])
 }
 
-fn set_turbulence(name: &str, t: Turbulence) -> serde_json::Value {
+pub(crate) fn set_turbulence(name: &str, t: Turbulence) -> serde_json::Value {
     json!({"name": name, "turbulence": t.id()})
 }
 
@@ -2301,11 +2409,15 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
     }
     if let Some(r) = &f.run {
         if r.steady && r.finished && p.time == Time::Steady {
-            if let Some(s) = r.settled.iter().find(|s| s.spread > 0.05 && s.drift < 0.5 * s.spread) {
+            if let Some(s) = r.settled.iter().find(|s| s.swings() && !hardly_counts(f, s)) {
                 // a force about zero swings against the case's largest load, not its own mean
-                let of = s.scale.as_ref().map_or(String::new(), |(load, _)| format!(" of \"{load}\""));
+                let by = match (&s.scale, s.change) {
+                    (Some((load, _)), _) => format!("{:.0} % of \"{load}\"", 100.0 * s.spread),
+                    (None, Some(_)) => s.moves_by(s.spread),
+                    (None, None) => format!("{:.0} %", 100.0 * s.spread),
+                };
                 v.push(
-                    Issue::warning(node, format!("{} keeps swinging by {:.0} %{of} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report, 100.0 * s.spread))
+                    Issue::warning(node, format!("{} keeps swinging by {by} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report))
                         .rule("bp.physics.unsteady_flow")
                         .fix("Make the run transient", "physics.set", json!({"name": p.name, "time": "transient"}))
                         .hint("then average the forces over several swings"),
@@ -2430,6 +2542,10 @@ fn domain_json(sides: [f64; 6]) -> serde_json::Value {
 }
 
 fn domain(f: &Facts, v: &mut Vec<Issue>) {
+    // buildings need room by how tall they are, not by how far the town reaches: `wind_site` has that
+    if f.wind_study() {
+        return;
+    }
     if let (Some(d), Some(flow)) = (&f.domain, &f.flow) {
         let node = NodePath::new(&["regions", &d.region]);
         let have = [d.x_min, d.x_max, d.y_min, d.y_max, d.z_min, d.z_max];
@@ -2706,7 +2822,7 @@ fn multiphase(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
-fn blockage_text(b: f64) -> String {
+pub(crate) fn blockage_text(b: f64) -> String {
     format!("the body blocks {:.1} % of the domain's cross-section (best practice: at most 3 %), which speeds the flow up around it", 100.0 * b)
 }
 
@@ -3116,6 +3232,14 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                     .rule("bp.cht.material_values"),
             );
         }
+        if s.unwatched {
+            let report = json!({"name": format!("Highest temperature of {}", s.name), "type": "volume", "statistic": "maximum", "field": "Temperature", "parts": [s.name]});
+            v.push(Issue::info(node.clone(), format!("solid \"{}\" makes heat, and no report says how hot it gets", s.name)).rule("bp.cht.temperature_report").fix(
+                "Report its highest temperature",
+                "report.add",
+                json!({ "report": report }),
+            ));
+        }
         // a part that stays at one temperature
         if let (false, Some(l), Some(h)) = (s.thin_wall, s.length, s.h) {
             let bi = h * l / s.conductivity.max(1e-300);
@@ -3137,6 +3261,25 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                 );
             }
         }
+    }
+    // parts that touch and pass heat as if they were one piece
+    if let Some(first) = f.touching.first() {
+        let pair = |[a, b]: &[String; 2]| format!("\"{a}\" and \"{b}\"");
+        let named: Vec<String> = f.touching.iter().take(3).map(pair).collect();
+        let more = match f.touching.len().saturating_sub(named.len()) {
+            0 => String::new(),
+            n => format!(" (and {n} more pair{})", if n == 1 { "" } else { "s" }),
+        };
+        let i = Issue::info(
+            NodePath::new(&["solids", &first[0]]),
+            format!("solids {}{more} have no contact of their own: where they touch, heat crosses as if they were one piece, with no step in the temperature. That is right for parts that are soldered, welded or cast together; pressed or glued parts are hotter behind the joint", named.join(", ")),
+        )
+        .rule("bp.cht.perfect_contact")
+        .hint("Give the two a contact (solid.contact, or Contact with other solids in the solid's panel): a resistance, 5e-6 to 5e-4 m²·K/W for most joints, or a layer of paste or glue by its thickness and conductivity.");
+        v.push(match &f.touching[..] {
+            [one] => i.fix("They are one piece", "solid.contact", json!({"solids": one, "contact": {"type": "perfect"}})),
+            _ => i,
+        });
     }
     let coupled: Vec<&SolidFacts> = f.solids.iter().filter(|s| s.coupled).collect();
     let Some(p) = &f.physics else { return };
@@ -3374,6 +3517,15 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let mesh = f.fv_mesh.as_ref().map_or("meshes".to_string(), |m| format!("meshes/{}", m.mesh));
+    // prism layers you switched off: `bp.mesh.prism_layers` asks for them back, and is quiet once you
+    // have given a reason, so what the wall got without them is for information
+    let bare = f.sea.is_none() && f.fv_mesh.as_ref().and_then(|m| m.layers.as_ref()).is_some_and(|l| l.none);
+    let told = |mut i: Issue| {
+        if bare {
+            i.severity = Severity::Info;
+        }
+        i.rule("bp.mesh.wall_y_plus")
+    };
     // the transition model resolves the laminar sublayer: first cells at y+ about 1, at most 2
     let (lo, hi) = if p.turbulence.resolves_transition() { (0.0, 2.0) } else { p.wall_treatment.y_plus_range() };
     let what = format!("wall y+ was {:.2}–{:.2} (median {:.2})", y.min, y.max, y.median);
@@ -3382,8 +3534,8 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if density_based(f) {
         if y.above > 0.1 {
             let text = format!("{what}: {} of the wall is above y+ 2, and the density-based solver's k-ω SST has no wall functions: it needs the first cells at y+ about 1 to resolve the boundary layer", pct(y.above));
-            let i = Issue::warning(mesh.as_str(), text).rule("bp.mesh.wall_y_plus");
-            v.push(if f.sea.is_some() { i } else { i.hint("make the first prism layer thinner, or grade the wall mesh finer towards the wall") });
+            let i = told(Issue::warning(mesh.as_str(), text));
+            v.push(if f.sea.is_some() || bare { i } else { i.hint("make the first prism layer thinner, or grade the wall mesh finer towards the wall") });
         }
         return;
     }
@@ -3392,6 +3544,8 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     let layer = |remedy: &'static str| {
         if f.sea.is_some() {
             "the sea mesh puts no prism layers on the hull, so there is no first layer to change; read pressure loads, motions and the wave pattern from this run, not friction"
+        } else if bare {
+            "the mesh has no prism layers, so these are its surface cells"
         } else {
             remedy
         }
@@ -3425,7 +3579,10 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         // above the log layer's end (300) is a coarser wall mesh, not an error
         _ if p.wall_treatment == WallTreatment::AllYPlus && f.sea.is_none() && y.median <= ALL_Y_PLUS_TIP_MEDIAN && y.max <= ALL_Y_PLUS_TIP_MAX_FACTOR * hi => Some(Issue::info(
             mesh.as_str(),
-            format!("{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh. For friction or heat transfer at the walls, make the first prism layer thinner"),
+            format!(
+                "{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh{}",
+                if bare { "" } else { ". For friction or heat transfer at the walls, make the first prism layer thinner" }
+            ),
         )),
         _ if y.above > 0.1 => Some(Issue::warning(mesh.as_str(), format!("{what}: {} of the wall is above y+ {hi}, beyond the log layer; {}", pct(y.above), layer("make the first prism layer thinner")))),
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&y.median) => Some(Issue::info(
@@ -3434,9 +3591,7 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         )),
         _ => None,
     };
-    if let Some(i) = issue {
-        v.push(i.rule("bp.mesh.wall_y_plus"));
-    }
+    v.extend(issue.map(told));
 }
 
 fn time(f: &Facts, v: &mut Vec<Issue>) {
@@ -3623,6 +3778,14 @@ fn autosave(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
+/// Whether it does not matter to the result that `s` still moves: a small load beside a much
+/// larger one, moving by less than a hundredth of that, which no stopping criterion watches and
+/// which is not the value the run is made for.
+fn hardly_counts(f: &Facts, s: &crate::Settling) -> bool {
+    let wanted = f.stopping.watched.contains(&s.report) || f.stopping.suggest.as_ref().is_some_and(|x| x.0 == s.report);
+    !wanted && s.of_largest.is_some_and(|share| share * s.spread.max(s.drift) < 0.01)
+}
+
 fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     let steady_fv = f.solver == SolverKind::Fv && f.physics.as_ref().is_some_and(|p| p.time == Time::Steady && !p.free_surface);
     if steady_fv && f.stopping.watched.is_empty() {
@@ -3660,13 +3823,16 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let unsteady = v.iter().any(|i| i.rule == "bp.physics.unsteady_flow");
-    let settled = r.settled.iter().all(|s| s.spread < 0.01 && s.drift < 0.01) && !r.settled.is_empty();
+    let settled = r.settled.iter().all(|s| (s.spread < 0.01 && s.drift < 0.01) || hardly_counts(f, s)) && !r.settled.is_empty();
     if r.steady {
         if let Some((eq, orders)) = &r.residual_drop {
             if *orders < 3.0 && !unsteady {
                 let text = format!("the {eq} residual fell only {orders:.1} orders of magnitude (best practice: at least 3)");
                 v.push(if settled {
                     Issue::info("plots", format!("{text}, but the forces are flat")).rule("bp.convergence.residuals")
+                } else if r.draft {
+                    // more iterations on its coarse mesh make no result to use: Standard does
+                    Issue::info("plots", format!("{text}: a Draft stops as soon as its answer has roughly settled")).rule("bp.convergence.residuals")
                 } else {
                     Issue::warning("plots", text).rule("bp.convergence.residuals").hint("run more iterations, or check the mesh quality where the residuals stay high")
                 });
@@ -3683,13 +3849,29 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
             Some((load, size)) => format!(" (its mean {} is about zero beside \"{load}\", {}, so the share is of that)", short(s.mean), short(*size)),
             None => String::new(),
         };
-        if r.steady && (s.spread > 0.01 || s.drift > 0.01) {
-            v.push(
-                Issue::warning(node, format!("{}{of} still moves by {:.1} % over the last fifth of the run; a converged steady run ends flat (within 1 %)", s.report, 100.0 * s.spread.max(s.drift)))
-                    .rule("bp.convergence.settled")
-                    .hint("run more iterations, or add a stopping criterion that waits for it to settle"),
-            );
-        } else if !r.steady && s.drift > 0.02 {
+        let trend = s.trend(r.steady);
+        if hardly_counts(f, s) {
+            if trend == Trend::Changing || (r.steady && trend == Trend::Swings) {
+                let moves = 100.0 * s.spread.max(s.drift);
+                let of_load = match moves * s.of_largest.unwrap_or(1.0) {
+                    x if x < 0.1 => "less than 0.1 %".to_string(),
+                    x => format!("only {x:.1} %"),
+                };
+                let text = format!("{} still moves by {moves:.1} % over the last fifth of the run, but that is {of_load} of the case's largest load", s.report);
+                v.push(Issue::info(node, text).rule("bp.convergence.settled"));
+            }
+        } else if r.steady && trend != Trend::Settled {
+            // a temperature is judged by how far it has gone, not by its value
+            let flat = s.change.map_or("1 %".to_string(), |c| format!("{}, 1 % of how far it has gone", crate::kelvin(0.01 * c)));
+            let text =
+                format!("{}{of} still moves by {} over the last fifth of the run; a converged steady run ends flat (within {flat})", s.report, s.moves_by(s.spread.max(s.drift)));
+            v.push(if r.draft {
+                Issue::info(node, text).rule("bp.convergence.settled").hint("a Draft is a quick look: run at Standard for a result to use")
+            } else {
+                Issue::warning(node, text).rule("bp.convergence.settled").hint("run more iterations, or add a stopping criterion that waits for it to settle")
+            });
+        } else if !r.steady && trend == Trend::Changing && s.change.is_none() {
+            // (a temperature that rises through a run in time is most often what the run is for)
             v.push(
                 Issue::warning(node, format!("the mean of {}{of} still drifts by {:.1} % over the last fifth of the run: run longer before averaging", s.report, 100.0 * s.drift))
                     .rule("bp.convergence.settled"),
@@ -3727,7 +3909,7 @@ fn verification(f: &Facts, v: &mut Vec<Issue>) {
     v.push(Issue::info("study", text).rule("bp.verification.grid_study").hint("Tools > Parameter study, varying the grid (cells); report.html then shows the uncertainty"));
 }
 
-fn sci(x: f64) -> String {
+pub(crate) fn sci(x: f64) -> String {
     if x >= 1e4 {
         let e = x.log10().floor();
         format!("{:.1}·10^{}", x / 10f64.powf(e), e as i32)
@@ -3736,7 +3918,7 @@ fn sci(x: f64) -> String {
     }
 }
 
-fn short(x: f64) -> String {
+pub(crate) fn short(x: f64) -> String {
     if x >= 0.1 {
         format!("{x:.2}")
     } else {

@@ -4,6 +4,7 @@
 // D3Q19 with TRT or regularised LES, or D3Q27 with the cumulant collision;
 // shifted populations (f - w), fused pull-streaming + collision,
 // interpolated bounce-back (Bouzidi), velocity bounce-back faces, momentum-exchange forces.
+// Where something acts on the fluid, `accelerate`, `leaving` and `shown` are those of zones.wgsl.
 
 const FLUID: u32 = 0u;
 const WALL: u32 = 1u;
@@ -17,7 +18,7 @@ struct Params {
     groups_x: u32,
     sym: u32,       // bit 2a+side: symmetry face
     periodic: u32,  // bit a: periodic axis
-    misc: u32,      // bit 0: LES, bit 1: incompressible, bit 2: sponge
+    misc: u32,      // bit 0: LES, bit 1: incompressible, bit 2: sponge, bit 3: a wall moves
     n_pres: u32, ramp_steps: u32, p1: u32, p2: u32,
     wp: real, wm: real, tau0: real, cs2: real,
     unused: real,
@@ -76,7 +77,7 @@ fn residual(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
                 ua = ja / (1.0 + ra);
                 ub = jb / (1.0 + rb);
             }
-            let dd = vec4<real>(ra - rb, ua - ub);
+            let dd = vec4<real>(ra - rb, shown(idx, ua) - shown(idx, ub));
             d = dd * dd;
             c = 1.0;
         }
@@ -256,6 +257,14 @@ fn collide(g: ptr<function, array<real, Q>>, idx: u32) {
     }
 }
 
+// what population i of boundary cell b gains as it bounces back half a cell away from a wall that moves with the
+// velocity of that link
+fn push(b: u32, i: u32) -> real {
+    let o = (b * Q + i) * 3u;
+    let cu = (real(CX[i]) * real(uv[o]) + real(CY[i]) * real(uv[o + 1u]) + real(CZ[i]) * real(uv[o + 2u])) * ramp_now();
+    return 6.0 * WT[i] * cu;
+}
+
 fn update(idx: u32) -> vec3<real> {
     var g: array<real, Q>;
     g[0] = src[at(idx, 0u)];
@@ -274,9 +283,7 @@ fn update(idx: u32) -> vec3<real> {
         let fl = flags[nb];
         if (fl == VEL) {
             // velocity bounce-back: a wall moving with the prescribed velocity
-            let o = (b * Q + i) * 3u;
-            let cu = (real(CX[i]) * real(uv[o]) + real(CY[i]) * real(uv[o + 1u]) + real(CZ[i]) * real(uv[o + 2u])) * ramp_now();
-            g[i] = src[at(idx, opp(i))] + 6.0 * WT[i] * cu;
+            g[i] = src[at(idx, opp(i))] + push(b, i);
         } else if (fl == WALL || fl == BODY) {
             // interpolated bounce-back (surface_m in solver/kernel.rs and surface.wgsl repeat the expression)
             let d = opp(i);
@@ -295,6 +302,10 @@ fn update(idx: u32) -> vec3<real> {
                 let a = 0.5 / q;
                 v = a * gd + (1.0 - a) * src[at(idx, i)];
             }
+            if ((P.misc & 8u) != 0u) {
+                // the wall takes the fluid with it (solver/walls.rs)
+                if (q < 0.5) { v += push(b, i); } else { v += push(b, i) * 0.5 / q; }
+            }
             g[i] = v;
             if (fl == BODY) {
                 // momentum exchange without the constant 2 w_d term of the shifted populations:
@@ -307,6 +318,7 @@ fn update(idx: u32) -> vec3<real> {
         }
     }
     collide(&g, idx);
+    if (!CUMULANT) { accelerate(&g, idx); }
     return force;
 }
 
@@ -422,12 +434,6 @@ fn chim(m: real, z: real, p: real, u: real) -> vec3<real> {
     return vec3<real>(k0, d - u * k0, s - 2.0 * u * d + u * u * k0);
 }
 
-fn chim_inv(k0: real, k1: real, k2: real, u: real) -> vec3<real> {
-    let m = 0.5 * (k0 * (u * u - u) + k1 * (2.0 * u - 1.0) + k2);
-    let p = 0.5 * (k0 * (u * u + u) + k1 * (2.0 * u + 1.0) + k2);
-    return vec3<real>(m, k0 * (1.0 - u * u) - 2.0 * u * k1 - k2, p);
-}
-
 fn collide_cumulant(g: ptr<function, array<real, Q>>, idx: u32) {
     var k: array<real, 27>;
     var drho: real = 0.0;
@@ -457,10 +463,6 @@ fn collide_cumulant(g: ptr<function, array<real, Q>>, idx: u32) {
         k[o] = r.x; k[o + 1u] = r.y; k[o + 2u] = r.z;
     }
 
-    let ax = 1.0 / 3.0 + u.x * u.x;
-    let ay = 1.0 / 3.0 + u.y * u.y;
-    let az = 1.0 / 3.0 + u.z * u.z;
-    let usq = dot(u, u);
     // full second-order central moments, as deviations from the weights' moments
     let k110 = u.x * u.y + k[4];
     let k101 = u.x * u.z + k[10];
@@ -482,61 +484,20 @@ fn collide_cumulant(g: ptr<function, array<real, Q>>, idx: u32) {
     }
     let mxxmyy = (1.0 - w1) * (dxx - dyy);
     let mxxmzz = (1.0 - w1) * (dxx - dzz);
+    // From here on the moments are about the velocity v the fluid leaves with: its own, unless something
+    // acts on it. The central moments themselves are the same about either.
+    let v = leaving(idx, u);
+    let usq = dot(u, u);
     // bulk part relaxes in one step (w2 = 1): trace → rho
     let trdev = drho - usq;
-    let ex = (mxxmyy + mxxmzz + usq + trdev) / 3.0 - u.x * u.x;
-    let ey = (trdev + usq + mxxmzz - 2.0 * mxxmyy) / 3.0 - u.y * u.y;
-    let ez = (trdev + usq + mxxmyy - 2.0 * mxxmzz) / 3.0 - u.z * u.z;
+    let ex = (mxxmyy + mxxmzz + usq + trdev) / 3.0 - v.x * v.x;
+    let ey = (trdev + usq + mxxmzz - 2.0 * mxxmyy) / 3.0 - v.y * v.y;
+    let ez = (trdev + usq + mxxmyy - 2.0 * mxxmzz) / 3.0 - v.z * v.z;
     let c110 = (1.0 - w1) * k110;
     let c101 = (1.0 - w1) * k101;
     let c011 = (1.0 - w1) * k011;
 
-    // post-collision deviations: every cumulant of order >= 3 is zero, so by default the full
-    // moment is zero and the deviation is minus the weights' moment
-    let tx = vec3<real>(1.0, -u.x, ax);
-    let ty = vec3<real>(1.0, -u.y, ay);
-    let tz = vec3<real>(1.0, -u.z, az);
-    for (var c = 0u; c < 3u; c++) {
-        for (var b = 0u; b < 3u; b++) {
-            for (var a = 0u; a < 3u; a++) {
-                k[a + 3u * b + 9u * c] = -tx[a] * ty[b] * tz[c];
-            }
-        }
-    }
-    let ir = 1.0 / rho;
-    k[0] = drho;
-    k[2] = ex; k[6] = ey; k[18] = ez;
-    k[4] = c110 - u.x * u.y;
-    k[10] = c101 - u.x * u.z;
-    k[12] = c011 - u.y * u.z;
-    // fourth order
-    k[8] = (ax * ey + ay * ex + ex * ey + 2.0 * c110 * c110 - drho * ax * ay) * ir;
-    k[20] = (ax * ez + az * ex + ex * ez + 2.0 * c101 * c101 - drho * ax * az) * ir;
-    k[24] = (ay * ez + az * ey + ey * ez + 2.0 * c011 * c011 - drho * ay * az) * ir;
-    k[14] = (ax * (c011 - u.y * u.z) + ex * c011 + 2.0 * c110 * c101 - drho * ax * u.y * u.z) * ir;
-    k[16] = (ay * (c101 - u.x * u.z) + ey * c101 + 2.0 * c110 * c011 - drho * ay * u.x * u.z) * ir;
-    k[22] = (az * (c110 - u.x * u.y) + ez * c110 + 2.0 * c101 * c011 - drho * az * u.x * u.y) * ir;
-    // sixth order: (P + 2 S + 8 R) / rho^2 with P = c200 c020 c002, minus ax ay az
-    let pdev = ax * ay * ez + ax * az * ey + ay * az * ex + ax * ey * ez + ay * ex * ez + az * ex * ey + ex * ey * ez
-        - ax * ay * az * (2.0 * drho + drho * drho);
-    let sv = (ax + ex) * c011 * c011 + (ay + ey) * c101 * c101 + (az + ez) * c110 * c110;
-    k[26] = (pdev + 2.0 * sv + 8.0 * c110 * c101 * c011) * ir * ir;
-
-    for (var o = 0u; o < 27u; o += 3u) {
-        let r = chim_inv(k[o], k[o + 1u], k[o + 2u], u.x);
-        k[o] = r.x; k[o + 1u] = r.y; k[o + 2u] = r.z;
-    }
-    for (var a = 0u; a < 3u; a++) {
-        for (var c = 0u; c < 3u; c++) {
-            let o = a + 9u * c;
-            let r = chim_inv(k[o], k[o + 3u], k[o + 6u], u.y);
-            k[o] = r.x; k[o + 3u] = r.y; k[o + 6u] = r.z;
-        }
-    }
-    for (var o = 0u; o < 9u; o++) {
-        let r = chim_inv(k[o], k[o + 9u], k[o + 18u], u.z);
-        k[o] = r.x; k[o + 9u] = r.y; k[o + 18u] = r.z;
-    }
+    from_cumulants(&k, drho, v, vec3<real>(ex, ey, ez), vec3<real>(c110, c101, c011));
     for (var i = 0u; i < Q; i++) {
         dst[at(idx, i)] = k[u32((CX[i] + 1) + 3 * (CY[i] + 1) + 9 * (CZ[i] + 1))];
     }

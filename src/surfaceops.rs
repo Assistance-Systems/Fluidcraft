@@ -1,5 +1,6 @@
 //! Part surface operations (STAR-CCM+: Parts > Surfaces > Rename, Split by Angle, Split
-//! Non-Contiguous, Combine) and feature curves (sharp edges of a part).
+//! Non-Contiguous, Combine, and the lids that close a part for the flow inside it) and feature
+//! curves (sharp edges of a part).
 //!
 //! A part keeps its operations as a list ([`SurfaceOp`]) that is replayed on the surface the
 //! part's source makes, every time it is made. A re-import of the file therefore keeps the
@@ -12,6 +13,7 @@
 
 use crate::geometry::{cross, dot, sub, V3};
 use crate::parts::Surface;
+use fluidcraft_mesh::shells::weld;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -45,15 +47,36 @@ pub enum SurfaceOp {
     SplitApart { surface: String },
     /// Make the surfaces one, named `into` (it takes the place of the first of them).
     Combine { surfaces: Vec<String>, into: String },
+    /// Put a flat lid on each opening of the part's hollows (the ends of a pipe, the ports of a
+    /// tank), each a surface named `<name> 1`, `<name> 2`, … (`Opening` when left out), the
+    /// openings of the largest hollow first, from low x to high x. What
+    /// counts as an opening: [`fluidcraft_mesh::hollow`]. Flow inside the part comes in and goes
+    /// out through the lids; flow around it sees a closed body.
+    CloseOpenings {
+        #[serde(default = "opening", skip_serializing_if = "is_opening")]
+        name: String,
+    },
+}
+
+fn opening() -> String {
+    SurfaceOp::OPENING.into()
+}
+
+fn is_opening(name: &String) -> bool {
+    *name == opening()
 }
 
 impl SurfaceOp {
+    /// What the lids on openings are called unless you name them.
+    pub const OPENING: &'static str = "Opening";
+
     /// Whether the operation names `surface`.
     pub fn names(&self, surface: &str) -> bool {
         match self {
             SurfaceOp::Rename { from, to } => from == surface || to == surface,
             SurfaceOp::SplitByAngle { surface: s, .. } | SurfaceOp::SplitApart { surface: s } => s == surface,
             SurfaceOp::Combine { surfaces, into } => into == surface || surfaces.iter().any(|s| s == surface),
+            SurfaceOp::CloseOpenings { name } => surface.strip_prefix(name.as_str()).and_then(|n| n.strip_prefix(' ')).is_some_and(|n| n.parse::<usize>().is_ok()),
         }
     }
 
@@ -94,9 +117,27 @@ impl SurfaceOp {
             }
             SurfaceOp::SplitByAngle { surface, angle_deg } => split(head, s, &find(s, surface)?, surface, Some(*angle_deg)),
             SurfaceOp::SplitApart { surface } => split(head, s, &find(s, surface)?, surface, None),
+            SurfaceOp::CloseOpenings { name } => {
+                check_surface_name(name)?;
+                if !s.sides.is_empty() {
+                    return Err("its openings are closed already".into());
+                }
+                let found = fluidcraft_mesh::hollow::find(&s.tris);
+                if found.hollows.is_empty() {
+                    return Err(NO_HOLLOW.into());
+                }
+                let first = s.groups.len();
+                // a number whose name a surface has already is passed over
+                let free: Vec<String> = (1..).map(|k| format!("{name} {k}")).filter(|n| !s.groups.contains(&full(n))).take(found.hollows.iter().map(|h| h.openings.len()).sum()).collect();
+                s.close(&found, |k| full(&free[k - 1]));
+                Ok(s.groups[first..].iter().map(|g| g[head.len()..].to_string()).collect())
+            }
         }
     }
 }
+
+/// Why a part has nothing to close.
+const NO_HOLLOW: &str = "it has no hollow: an opening is a hole in a flat face (the end of a pipe, the face of a flange) or the free edge of a sheet. A hole through a curved wall is closed in the CAD program. A part that is the fluid itself needs no lids";
 
 /// A surface name: not empty, no `*` (a pattern's wildcard), no spaces around.
 pub fn check_surface_name(n: &str) -> Result<(), String> {
@@ -183,30 +224,6 @@ fn split(head: &str, s: &mut Surface, gi: &usize, name: &str, angle: Option<f64>
         *g = pos[*g as usize];
     }
     Ok(names)
-}
-
-/// The corners of `tris` welded: the id of each corner, by position (to a tenth of a millionth of
-/// the part's size).
-fn weld(tris: &[[V3; 3]]) -> Vec<[u32; 3]> {
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in tris.iter().flatten() {
-        for a in 0..3 {
-            lo[a] = lo[a].min(v[a]);
-            hi[a] = hi[a].max(v[a]);
-        }
-    }
-    let diag = (0..3).map(|a| (hi[a] - lo[a]).max(0.0).powi(2)).sum::<f64>().sqrt();
-    let q = if diag.is_finite() && diag > 0.0 { diag * 1e-7 } else { 1e-9 };
-    let mut ids: HashMap<[i64; 3], u32> = HashMap::new();
-    tris.iter()
-        .map(|t| {
-            t.map(|v| {
-                let key = v.map(|x| (x / q).round() as i64);
-                let n = ids.len() as u32;
-                *ids.entry(key).or_insert(n)
-            })
-        })
-        .collect()
 }
 
 /// Triangle adjacency of an STL-like soup: for each edge (a pair of welded corners, low first),

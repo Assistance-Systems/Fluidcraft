@@ -25,15 +25,32 @@
 //!   In weak strain (η < η0) R raises the dissipation of ε, as the standard model's larger C2
 //!   does; in rapid strain (η > η0) it turns into a source of ε, which takes k and ν_t down where
 //!   the standard model overproduces them (stagnation points, separating and reattaching flow,
-//!   strongly curved streamlines). C2* < 0 (η beyond about 6.6) puts the term on the right-hand
-//!   side, explicitly. The model runs in its high-Reynolds-number form (ν_t = C_μ k²/ε): the
-//!   two-layer treatment takes the place of the theory's differential viscosity relation near
-//!   walls, and the swirl modification of some codes is not included.
+//!   strongly curved streamlines). The model runs in its high-Reynolds-number form (ν_t = C_μ
+//!   k²/ε): the two-layer treatment takes the place of the theory's differential viscosity relation
+//!   near walls, and the swirl modification of some codes is not included.
 //!
 //! Both satisfy the log law with κ² = σ_ε (C2* − C1) √C_μ: κ = 0.433 for the standard model,
 //! 0.398 for RNG (C2* = 2.176 at the log layer's η = 1/√C_μ = 3.44). In decaying homogeneous
 //! turbulence (no strain) k falls as t^(−n), n = 1/(C2 − 1): 1.09 standard, 1.47 RNG (grid
 //! turbulence measures 1.1 to 1.4; Mohamed & LaRue 1990).
+//!
+//! # The bound on the eddy viscosity
+//!
+//! ```text
+//! ν_t = C_μ k min(k/ε, 1/(√3 C_μ S))
+//! ```
+//!
+//! With ν_t > k/(√3 S) the normal stress 2k/3 − 2 ν_t S_ij, the mean of a square, can come out below
+//! zero (Schumann 1977). Durbin (1996) keeps the time scale of ν_t below that, as [`super::ebke`]
+//! does. Turbulence that has settled to its shear is not touched: S k/ε is 3.3 in the log layer and
+//! 4.8 in a homogeneous shear, and the bound begins at 6.4 (6.8 for RNG). It holds where a stream
+//! runs into a body, and in single cells on a mesh round a real part: where ε falls by orders of
+//! magnitude from one cell to the next, the convection can take more of it out of a cell than comes
+//! in. k²/ε then made such a cell the source of a cloud of turbulence. Round a wing on its automated
+//! mesh ν_t was 5·10⁷ ν at the nose, and the drag coefficient went between 0.29 and 1.14 for 400
+//! iterations and never came to rest; with the bound it does, at 0.254, as with k-ω SST. Realizable
+//! k-ε, k-ω and SST have limits of their own. The production of ε, C1 P/T with the time scale T that
+//! ν_t has, is C1 C_μ k S² with and without the bound.
 //!
 //! # Kato–Launder production
 //!
@@ -70,7 +87,23 @@
 //!
 //! As the realizable model's: bounded convection, the dissipation in the k equation linearised
 //! about the current k with dε/dk of the near-wall layer, λ under-relaxed between updates.
-//! The production of ε takes the P of the k equation (the old ν_t); the sink of ε is implicit.
+//!
+//! The k equation is solved first, with the production of the last ν_t. Where a run starts, or a
+//! stream meets a shear its turbulence is not used to, that production is far above ε, and k grows
+//! many times over in one iteration. The ε equation then takes both its production, C1 C_μ k S², and
+//! its sink, C2 ε²/k, at the k just solved. With the P that the k equation had, as until 2026-12-23,
+//! ε stayed an iteration behind: ν_t = C_μ k²/ε grew with the square of k, k with ν_t, and round a
+//! car ν_t reached 10⁹ ν and the air 1200 m/s.
+//!
+//! The new k alone sends ε too far the other way, since the sink is linear in the new ε. At a given
+//! k the two balance at ε_e = k S √(C1 C_μ/C2), and the solve gave ε_e²/ε, as far above ε_e as the ε
+//! before it was below: turbulence died out along a plate that RNG had turbulent. Their sum is
+//! C2 (ε_e + ε)(ε_e − ε)/k; with the first bracket of the last iteration the solve goes to ε_e and
+//! never past it. That is the plain sink and C2 ε_e/k = S √(C1 C2 C_μ) more on the diagonal, with the
+//! same times the last ε on the other side. It holds ε back as a time step of 1/(S √(C1 C2 C_μ))
+//! would (a time-dependent run needs only what its own step leaves of it), and nothing of it is left
+//! once the run has converged. Of RNG's C2* the sink, C2 + C_μ η³/(1 + β η³), is implicit and the
+//! source, η/η0 times the second part, explicit.
 //!
 //! # Literature
 //!
@@ -82,6 +115,9 @@
 //! * V. Yakhot, S. A. Orszag, S. Thangam, T. B. Gatski & C. G. Speziale (1992), Development of
 //!   turbulence models for shear flows by a double expansion technique, Phys. Fluids A 4(7),
 //!   1510–1520.
+//! * U. Schumann (1977), Realizability of Reynolds-stress turbulence models, Phys. Fluids 20(5),
+//!   721–725; P. A. Durbin (1996), On the k-ε stagnation point anomaly, Int. J. Heat Fluid Flow
+//!   17(1), 89–90.
 //! * M. Kato & B. E. Launder (1993), The modelling of turbulent flow around stationary and
 //!   vibrating square cylinders, Proc. 9th Symp. Turbulent Shear Flows, Kyoto, 10-4-1 to 10-4-6.
 //! * D. C. Wilcox (2006), Turbulence Modeling for CFD, 3rd ed., DCW Industries, ch. 4 (the log
@@ -102,6 +138,7 @@ use crate::ops::Convection;
 use crate::solve::{self, Controls};
 use crate::{grad, ops, FvMesh, V3};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Damping constant of Wolfstein's eddy-viscosity length l_μ.
 pub const A_MU: f64 = 70.0;
@@ -162,16 +199,19 @@ impl Variant {
     /// C2* of the sink of ε at the strain parameter η = S k/ε: C2 for the standard model,
     /// C2 + C_μ η³ (1 − η/η0) / (1 + β η³) for RNG.
     pub fn c2_eff(self, eta: f64) -> f64 {
-        let c = self.constants();
+        self.constants().c2 + self.strain_term(eta) * (1.0 - eta / RNG_ETA0)
+    }
+
+    /// C_μ η³ / (1 + β η³) of RNG's C2*, 0 for the standard model.
+    fn strain_term(self, eta: f64) -> f64 {
+        let c_mu = self.constants().c_mu;
         match self {
-            Variant::Standard => c.c2,
+            Variant::Standard => 0.0,
             // above η = 1 divided through by η³, so that no η overflows
-            Variant::Rng if eta > 1.0 => {
-                c.c2 + c.c_mu * (1.0 - eta / RNG_ETA0) / (eta.powi(-3) + RNG_BETA)
-            }
+            Variant::Rng if eta > 1.0 => c_mu / (eta.powi(-3) + RNG_BETA),
             Variant::Rng => {
                 let e3 = eta * eta * eta;
-                c.c2 + c.c_mu * e3 * (1.0 - eta / RNG_ETA0) / (1.0 + RNG_BETA * e3)
+                c_mu * e3 / (1.0 + RNG_BETA * e3)
             }
         }
     }
@@ -205,6 +245,8 @@ pub struct KEpsilon {
     pub alpha: f64,
     /// Residuals of the last k and ε solves.
     pub residuals: [f64; 2],
+    /// The plants that make and break up turbulence ([`RansModel::set_canopies`]).
+    pub canopies: Vec<Arc<crate::vegetation::Canopy>>,
 }
 
 impl KEpsilon {
@@ -244,6 +286,7 @@ impl KEpsilon {
             lambda: vec![1.0; n],
             alpha: 0.7,
             residuals: [0.0; 2],
+            canopies: vec![],
         }
     }
 }
@@ -315,6 +358,9 @@ impl RansModel for KEpsilon {
             sp_k[c] = d;
             su_k[c] += d * k - e;
         }
+        for p in &self.canopies {
+            p.add_k(flow.u, &mut su_k, &mut sp_k);
+        }
         let rk = solve_transport(
             flow,
             &mut self.k,
@@ -353,7 +399,8 @@ impl RansModel for KEpsilon {
             };
         }
 
-        // ε equation: production C1 (ε/k) P, sink C2* ε²/k (a source where RNG's C2* < 0).
+        // ε equation: production C1 (ε/k) P and sink C2* ε²/k, with the k just solved in both, and ε
+        // held back at the rate `d` (see the module doc).
         let ge0 = grad::least_squares(m, &self.epsilon);
         self.epsilon.update_boundary(m, Some(&ge0));
         let ge = grad::least_squares(m, &self.epsilon);
@@ -361,15 +408,19 @@ impl RansModel for KEpsilon {
         let gam_ef = ops::interpolate(m, &gam_e);
         let mut su = vec![0.0; n];
         let mut sp = vec![0.0; n];
+        // what the time derivative of a time-dependent run holds back already
+        let held = flow.time.map_or(0.0, |(dt, _)| 1.0 / dt);
         for c in 0..n {
             let (k, e) = (self.k.cells[c].max(K_FLOOR), self.epsilon.cells[c]);
-            su[c] = cst.c1 * e / k * prod[c];
-            let c2 = self.variant.c2_eff(s2[c].sqrt() * k / e);
-            if c2 >= 0.0 {
-                sp[c] = c2 * e / k;
-            } else {
-                su[c] -= c2 * e * e / k;
-            }
+            let nut = lambda[c] * cmu * k * k / e + (1.0 - lambda[c]) * nut_2l[c];
+            let s = s2[c].sqrt();
+            let r = self.variant.strain_term(s * k / e);
+            let d = ((cst.c1 * cst.c2 * cmu * shear[c]).sqrt() - held).max(0.0);
+            su[c] = cst.c1 * e / k * nut * shear[c] + r * s * e / RNG_ETA0 + d * e;
+            sp[c] = (cst.c2 + r) * e / k + d;
+        }
+        for p in &self.canopies {
+            p.add_epsilon(flow.u, &self.k.cells, &self.epsilon.cells, &mut su, &mut sp);
         }
         let blend_to = two_layer.then_some((lambda.as_slice(), eps_2l.as_slice()));
         let re = solve_epsilon(
@@ -384,10 +435,11 @@ impl RansModel for KEpsilon {
             &fixed,
         );
 
-        // Eddy viscosity.
+        // Eddy viscosity, bounded where the strain is strong.
         for c in 0..n {
             let (k, e) = (self.k.cells[c], self.epsilon.cells[c]);
-            self.nut[c] = lambda[c] * cmu * k * k / e + (1.0 - lambda[c]) * nut_2l[c];
+            let bound = lambda[c] * largest_nut(k, s2[c].sqrt());
+            self.nut[c] = (lambda[c] * cmu * k * k / e).min(bound) + (1.0 - lambda[c]) * nut_2l[c];
         }
         self.lambda = lambda;
         self.residuals = [rk, re];
@@ -399,6 +451,11 @@ impl RansModel for KEpsilon {
 
     fn nut_mut(&mut self) -> &mut Vec<f64> {
         &mut self.nut
+    }
+
+    fn set_canopies(&mut self, canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        self.canopies = canopies;
+        true
     }
 
     fn residuals(&self) -> [f64; 2] {
@@ -465,23 +522,10 @@ fn solve_epsilon(
     a.add(&ops::laplacian(m, gamma_f, phi, Some(grad)));
     let mut plain = ops::convection(m, flow.flux, phi, Convection::Upwind, None);
     plain.add(&ops::laplacian(m, gamma_f, phi, None));
-    for c in 0..m.n_cells() {
-        let loss = plain.source[c] - a.source[c];
-        if loss > 0.0 && phi.cells[c] > 0.0 {
-            a.source[c] += loss;
-            a.diag[c] += loss / phi.cells[c];
-        }
-    }
+    let mut own_diag = a.diag.clone();
+    super::implicit_losses(&mut a, &plain, &phi.cells);
     if let Some((dt, sch)) = flow.time {
-        a.add(&ops::ddt_moving(
-            m,
-            phi,
-            dt,
-            sch,
-            1.0,
-            flow.old_volumes.0,
-            flow.old_volumes.1,
-        ));
+        super::add_ddt(&mut a, &mut own_diag, &ops::ddt_moving(m, phi, dt, sch, 1.0, flow.old_volumes.0, flow.old_volumes.1));
     }
     for c in 0..m.n_cells() {
         a.source[c] += vol[c] * su[c];
@@ -498,6 +542,7 @@ fn solve_epsilon(
         }
     }
     a.relax(m, &phi.cells, alpha);
+    a.tame_rows(m, &own_diag, super::ROW_LIMIT);
     a.freeze(m, fixed, &phi.cells);
     let ctl = Controls {
         tolerance: 1e-14,
@@ -519,6 +564,12 @@ pub fn production_per_nut(s2: f64, w2: f64, kato_launder: bool) -> f64 {
     } else {
         s2
     }
+}
+
+/// k/(√3 S), m²/s, with the strain rate `s` = √(2 S_ij S_ij): the largest eddy viscosity with which no
+/// normal stress 2k/3 − 2 ν_t S_ij of the model can be negative (see the module doc).
+pub fn largest_nut(k: f64, s: f64) -> f64 {
+    k / (3f64.sqrt() * s)
 }
 
 /// c_l = κ C_μ^(−3/4) of Wolfstein's lengths.
@@ -747,6 +798,110 @@ mod tests {
                 assert!((model.nut[c] - c_mu * k * k / e).abs() <= 1e-12 * c_mu * k * k / e);
             }
             assert_eq!(BETA_STAR, C_MU);
+        }
+    }
+
+    /// A stream that meets a shear far stronger than its turbulence is used to, S k/ε = 100, as the
+    /// cells round a body do when a run starts: 300 updates of the model, with `each` after every one.
+    fn into_a_shear(v: Variant, shear: f64, mut each: impl FnMut(&KEpsilon)) {
+        let (n, nu) = (50, 1e-6);
+        let mesh = BlockMesh::new_2d(n, 1, [0.0, 0.0], [1.0, 0.1], 0.1)
+            .side(0, "inlet", PatchKind::Patch)
+            .side(1, "outlet", PatchKind::Patch)
+            .side(2, "bottom", PatchKind::Symmetry)
+            .side(3, "top", PatchKind::Symmetry)
+            .build()
+            .unwrap();
+        let m = FvMesh::new(mesh);
+        let flux: Vec<f64> = m.mesh.face_areas().iter().map(|s| s[0]).collect();
+        let vel = [1.0, 0.0, 0.0].map(|x| ScalarField::uniform(&m, "u", x, Bc::Fixed));
+        let grad_u = vec![vec![[0.0, shear, 0.0]; n], vec![[0.0; 3]; n], vec![[0.0; 3]; n]];
+        let y = vec![1.0; n];
+        let wall = WallState::new(&m, vec![], WallTreatment::AllYPlus, nu);
+        let flow = FlowState {
+            m: &m,
+            flux: &flux,
+            u: &vel,
+            grad_u: &grad_u,
+            nu,
+            nu_cells: None,
+            time: None,
+            old_volumes: (None, None),
+            y: &y,
+            wall: &wall,
+            curvature: None,
+            convection: crate::ops::Convection::Upwind,
+        };
+        let k = 1e-5;
+        let inflow = Inflow { k, omega: shear * k / 100.0 / (v.constants().c_mu * k) };
+        let bcs: Vec<TurbBc> = (m.mesh.patches().iter())
+            .map(|p| match p.name.as_str() {
+                "inlet" => TurbBc::Inlet(inflow),
+                _ if p.kind == PatchKind::Empty => TurbBc::Empty,
+                _ => TurbBc::ZeroGradient,
+            })
+            .collect();
+        let mut model = KEpsilon::new(&m, &bcs, inflow, v, false);
+        for _ in 0..300 {
+            model.update(&flow);
+            each(&model);
+        }
+        assert!(model.residuals.iter().all(|r| *r < 1e-9), "{v:?}: {:?}", model.residuals);
+    }
+
+    /// The eddy viscosity goes to where it settles, and is at no iteration far above it. At the outlet
+    /// it comes to 1.9 times (RNG 2.5) that: the turbulence there grows in the shear until what comes
+    /// from the inlet has reached it. The limit was 2 until ν_t had its bound, and most of it settled at
+    /// the inlet, at 5 times as much as anywhere now; the outlet's 2.5 were there then too.
+    #[test]
+    fn a_sudden_shear_does_not_make_the_eddy_viscosity_run_away() {
+        for v in [Variant::Standard, Variant::Rng] {
+            let mut largest = vec![];
+            into_a_shear(v, 5.0, |model| largest.push(model.nut.iter().fold(0.0, |a: f64, b| a.max(*b))));
+            let (at, most) = largest.iter().enumerate().fold((0, 0.0), |a, (i, x)| if *x > a.1 { (i, *x) } else { a });
+            println!("{v:?}: at most {most:.3e} m²/s after {} updates, {:.3e} settled", at + 1, largest[299]);
+            assert!(most < 3.0 * largest[299], "{v:?}: {most} m²/s after {} updates, {} settled", at + 1, largest[299]);
+        }
+    }
+
+    /// No cell of it has at any iteration more than the largest eddy viscosity that leaves the normal
+    /// stresses above zero, though C_μ k²/ε asks for up to 10 times as much. Downstream the turbulence
+    /// settles to the shear, at the S k/ε of a homogeneous one, and there ν_t is C_μ k²/ε.
+    #[test]
+    fn the_eddy_viscosity_stays_below_its_bound() {
+        for v in [Variant::Standard, Variant::Rng] {
+            let (shear, c) = (5.0, v.constants());
+            // P/ε = (C2* − 1)/(C1 − 1) with P/ε = C_μ (S k/ε)²; RNG's η0 is that fixed point
+            let homogeneous = if v == Variant::Rng { RNG_ETA0 } else { ((c.c2 - 1.0) / (c.c1 - 1.0) / c.c_mu).sqrt() };
+            let (mut over, mut outlet) = (0.0f64, [0.0; 2]);
+            into_a_shear(v, shear, |model| {
+                for (i, nut) in model.nut.iter().enumerate() {
+                    let (k, e) = (model.k.cells[i], model.epsilon.cells[i]);
+                    let (plain, bound) = (c.c_mu * k * k / e, largest_nut(k, shear));
+                    assert!((nut / plain.min(bound) - 1.0).abs() < 1e-9, "{v:?}, cell {i}: {nut} m²/s, C_μ k²/ε {plain}, bound {bound}");
+                    over = over.max(plain / bound);
+                    outlet = [shear * k / e, plain / bound];
+                }
+            });
+            println!(
+                "{v:?}: C_μ k²/ε up to {over:.1} times the bound, {:.2} times at the outlet, S k/ε {:.2} there, {homogeneous:.2} in a homogeneous shear",
+                outlet[1], outlet[0]
+            );
+            assert!(over > 5.0 && outlet[1] < 1.0, "{v:?}: {over}, {outlet:?}");
+            assert!((outlet[0] / homogeneous - 1.0).abs() < 0.2, "{v:?}: S k/ε {} at the outlet, {homogeneous} in a homogeneous shear", outlet[0]);
+        }
+    }
+
+    /// The bound itself: in the strain that is hardest on it, a stretching along one axis with the
+    /// same squeeze across, the stress along that axis comes out as zero; in others all stay above.
+    #[test]
+    fn the_largest_eddy_viscosity_leaves_no_normal_stress_below_zero() {
+        for (strain, zero) in [([2.0, -1.0, -1.0], true), ([1.0, -1.0, 0.0], false), ([1.0, 1.0, -2.0], false), ([3.0, -1.0, -2.0], false)] {
+            let (k, rate) = (0.7, 40.0);
+            let s = (2.0 * strain.iter().map(|x| (rate * x) * (rate * x)).sum::<f64>()).sqrt();
+            let nut = largest_nut(k, s);
+            let least = strain.iter().map(|x| 2.0 / 3.0 * k - 2.0 * nut * rate * x).fold(f64::INFINITY, f64::min);
+            assert!(least > -1e-12 && (least < 1e-12) == zero, "{strain:?}: {least}");
         }
     }
 

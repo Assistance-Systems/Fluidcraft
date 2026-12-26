@@ -344,12 +344,14 @@ pub fn divergence(m: &FvMesh, t: &[M3], kinds: &[TurbBc], sym: &[Option<usize>])
 /// fluid) by that weight. A cell on several wall faces (a corner) takes the largest weight w
 /// and the sum of the faces' wall-law shears, each by its weight: (1 − w) g + Σ w_f g_f, the
 /// shear across each of two perpendicular walls (and the same for either of a corner's mirror
-/// images, which the first face alone would not give). `g` holds the cells' gradients; `u` is
-/// the velocity with its boundary values, `nu` the kinematic viscosity.
+/// images, which the first face alone would not give), but only of those that govern it
+/// ([`super::wall::WallFace::governs`], `y` the wall distance). `g` holds the cells' gradients; `u`
+/// is the velocity with its boundary values, `nu` the kinematic viscosity.
 pub fn wall_gradients(
     m: &FvMesh,
     u: &[ScalarField; 3],
     wall: &WallState,
+    y: &[f64],
     nu: f64,
     g: &mut [M3],
 ) -> Vec<f64> {
@@ -366,7 +368,7 @@ pub fn wall_gradients(
             WallTreatment::WallFunctions if y_plus >= 11.06 => 1.0,
             WallTreatment::WallFunctions => 0.0,
         };
-        if wt <= 0.0 {
+        if wt <= 0.0 || !w.governs(y) {
             continue;
         }
         let c = w.cell;

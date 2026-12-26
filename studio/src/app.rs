@@ -21,8 +21,9 @@ use fluidcraft::case::{
     Basis, Case, Edit, Kind, Logic, MeshKind, Normalisation, ObjectList, PolySource, Precision, Progress, RansModel, RefArea, ReferenceValues, Report, ReportContext, ReportKind,
     RunKind, SceneKind, SolverMethod, StopCriterion, StopKind, TimeScheme, XAxis,
 };
+use fluidcraft::geometry::Grid;
 use fluidcraft::solver::Collision;
-use fluidcraft::tunnel::{bytes_per_cell, layout, level_cells, level_grids, RefineMode, Sample};
+use fluidcraft::tunnel::{bytes_per_cell, grids_of, level_cells, level_grids, RefineMode, Sample, TunnelOpts};
 use fluidcraft::refine::Criterion;
 use fluidcraft_case::resolved::Resolved;
 use fluidcraft_case::setup::{Turbulence, WallTreatment};
@@ -71,6 +72,21 @@ type BuiltMesh = (MeshKey, Arc<dyn fluidcraft::meshview::MeshDisplay>, Arc<Vec<[
 /// digest of what it was made from.
 type MeshResult = Result<(Arc<dyn fluidcraft::meshview::MeshDisplay>, f64, Option<String>), String>;
 
+/// Which mesh a mesh scene gets.
+#[derive(Clone, Copy, PartialEq)]
+enum Show {
+    /// Made of the settings as they are now, and kept with the case.
+    Made,
+    /// The generated mesh the case keeps.
+    Kept,
+    /// The mesh a run made of these settings, for as long as it is in memory. The case does not
+    /// keep it.
+    OfRun,
+}
+
+/// A run's mesh made room for others in memory before a scene showed it.
+const MESH_GONE: &str = "the mesh of the run is not in memory any more";
+
 struct Run {
     /// The session's number for this run.
     id: u64,
@@ -79,6 +95,8 @@ struct Run {
     /// Step limit from the stopping criteria, if they have one.
     total: Option<usize>,
     samples: Vec<Sample>,
+    /// Its samples were cleared (Clear solution, with only the history ticked): the flow stays.
+    history_cleared: bool,
     /// Samples of the simplified initialisation run, with times shifted to end at 0 once
     /// the full case starts.
     pre_samples: Vec<Sample>,
@@ -86,7 +104,10 @@ struct Run {
     residuals: Vec<ResidualRow>,
     /// The simplified initialisation run is going.
     in_precursor: bool,
+    /// Set once the solver is set up.
     ctx: Option<ReportContext>,
+    /// The job making the run's mesh, until the solver is set up on it.
+    meshing: Option<Arc<fluidcraft_api::meshjob::Job>>,
     mlups: f64,
     /// How a finite-volume run goes, at its latest sample.
     status: Option<fluidcraft_api::run::StepStatus>,
@@ -103,8 +124,67 @@ struct Run {
     /// The one-click fix of the error that ended the run (a lower under-relaxation, a shorter
     /// time step), as a button in the Output window until it is used.
     fix: Option<fluidcraft::case::Fix>,
-    /// Criteria and reports the run has, to send it changes.
-    sent: (ObjectList<StopCriterion>, ObjectList<Report>, ObjectList<fluidcraft::case::Scene>),
+    /// What of the case the run has, to send it changes.
+    sent: Sent,
+}
+
+/// What a run takes of its case as it goes, and its reports after it has ended.
+struct Sent {
+    stopping: ObjectList<StopCriterion>,
+    reports: ObjectList<Report>,
+    scenes: ObjectList<fluidcraft::case::Scene>,
+    /// What the reports are taken on.
+    derived_parts: ObjectList<fluidcraft_case::scene::DerivedPart>,
+    field_functions: ObjectList<fluidcraft_case::scene::FieldFunction>,
+    parameters: ObjectList<fluidcraft_case::params::Parameter>,
+}
+
+impl Sent {
+    fn of(c: &Case) -> Sent {
+        Sent {
+            stopping: c.stopping.clone(),
+            reports: c.reports.clone(),
+            scenes: c.scenes.clone(),
+            derived_parts: c.derived_parts.clone(),
+            field_functions: c.field_functions.clone(),
+            parameters: c.parameters.clone(),
+        }
+    }
+
+    fn is_of(&self, c: &Case) -> bool {
+        self.stopping == c.stopping
+            && self.reports == c.reports
+            && self.scenes == c.scenes
+            && self.derived_parts == c.derived_parts
+            && self.field_functions == c.field_functions
+            && self.parameters == c.parameters
+    }
+}
+
+impl Run {
+    /// What a run that is going does before its first step, to read: it makes its mesh, or sets
+    /// its solver up. None once it steps, and when it has ended.
+    fn preparing(&self) -> Option<String> {
+        if self.ctx.is_some() || self.finished.is_some() {
+            return None;
+        }
+        Some(match &self.meshing {
+            Some(j) if j.cancelled() => "Stopping the mesher.".into(),
+            // (on a large mesh the first guess of the flow takes a while)
+            Some(j) if j.over() => "The mesh is made. Setting up the solver and the flow it starts from.".into(),
+            Some(j) => {
+                let (stage, done) = j.at();
+                format!("Making the mesh: {} {:.0} %. The run starts when it is made.", stage.word(), 100.0 * done)
+            }
+            None => "Setting up the run.".into(),
+        })
+    }
+
+    /// The step the run goes on to at most. None when nothing limits it, and once it has ended by
+    /// itself: the step it came to is then all of it, and "250 / 500 (50 %)" looks half done.
+    fn last_step(&self) -> Option<usize> {
+        self.total.filter(|n| *n > 0 && !matches!(self.finished, Some((false, _))))
+    }
 }
 
 pub struct Studio {
@@ -179,8 +259,12 @@ pub struct Studio {
     /// What each mesh scene shows and where its camera is, by scene name.
     mesh_scenes: std::collections::HashMap<String, MeshScene>,
     mesh_job: Option<(String, MeshKey, Receiver<MeshResult>)>,
+    /// The mesh of a run that was not in memory when a scene asked for it: not asked for again.
+    mesh_gone: Option<(String, MeshKey)>,
     /// Where each mesh stands (generated, up to date, its cells), for the tree and the panel.
     mesh_status: crate::meshstatus::MeshStatuses,
+    /// What the run found, for the box above the tree, the tree and the Report values table.
+    answers: crate::answer::Answers,
     /// Check mesh: the latest check of each mesh, and the one running.
     mesh_checks: crate::meshcheck::MeshChecks,
     /// The Import mesh window, while it is open.
@@ -201,6 +285,8 @@ pub struct Studio {
     import_parts: crate::importdialog::ImportDialog,
     /// The parameter-study window.
     study: crate::study::StudyWindow,
+    /// The Wind comfort window.
+    wind_comfort: crate::windcomfort::WindComfortWindow,
     /// The Render in Blender window.
     blender: crate::blender_window::BlenderWindow,
     /// The time bar over the field scenes (playback of the solution history) and Tools > Export animation.
@@ -330,11 +416,12 @@ struct SceneContext {
     domain: Option<([f64; 3], [f64; 3])>,
     reports: Vec<(String, String)>,
     symmetry: Vec<(fluidcraft_case::scene::MirrorAxis, bool)>,
+    inlets_inside: Option<Vec<String>>,
 }
 
 impl SceneContext {
     fn editor(&self) -> crate::scene_editor::Context<'_> {
-        crate::scene_editor::Context { catalog: &self.catalog, surfaces: &self.surfaces, parts: &self.parts, centre: self.centre, size: self.size, speed: self.speed, domain: self.domain, reports: &self.reports, symmetry: &self.symmetry }
+        crate::scene_editor::Context { catalog: &self.catalog, surfaces: &self.surfaces, parts: &self.parts, centre: self.centre, size: self.size, speed: self.speed, domain: self.domain, reports: &self.reports, symmetry: &self.symmetry, inlets_inside: self.inlets_inside.as_deref() }
     }
 }
 
@@ -390,6 +477,7 @@ impl Studio {
             None => None,
         };
         crate::unitswindow::load(cc.storage);
+        crate::preflight::load_speeds(cc.storage);
         // Use a 2x raster for the 40-point start page icon.
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../site/assets/app-80.png")).expect("invalid embedded Studio header icon");
         let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
@@ -435,7 +523,9 @@ impl Studio {
             meshes: Default::default(),
             mesh_scenes: Default::default(),
             mesh_job: None,
+            mesh_gone: None,
             mesh_status: Default::default(),
+            answers: Default::default(),
             mesh_checks: Default::default(),
             mesh_import: None,
             airfoil: None,
@@ -447,6 +537,7 @@ impl Studio {
             setup_dialogs: Default::default(),
             import_parts: Default::default(),
             study: Default::default(),
+            wind_comfort: Default::default(),
             blender: Default::default(),
             timebar: Default::default(),
             ribbon_tab: None,
@@ -742,10 +833,67 @@ impl Studio {
         self.edits.rebase(&self.session.case);
     }
 
+    /// Follow the commands an agent has given: another case, plots and scenes it added, a part it
+    /// picked, each with its line in the Output.
+    fn agent_did(&mut self, done: Vec<fluidcraft_api::control::Done>) {
+        self.commanded = true;
+        self.edits.rebase(&self.session.case);
+        let worked = |c: &[&str]| done.iter().any(|d| d.error.is_none() && c.contains(&d.command.as_str()));
+        // (a new case has no solution, and its output folder may hold the runs of another)
+        let opened = worked(&["case.open", "recovery.open"]);
+        if opened || worked(&["case.new", "template.apply"]) {
+            self.reset_case_views();
+        }
+        // the plots and scenes the agent added, not those of a whole case it opened or made
+        let added: Vec<NodeId> = done
+            .iter()
+            .filter(|d| matches!(d.command.as_str(), "monitor.add" | "scene.add" | "object.duplicate"))
+            .filter_map(|d| d.touched.as_ref())
+            .filter_map(|t| t.kind.filter(|k| matches!(k, Kind::Monitor | Kind::Scene)).map(|k| NodeId::obj(k, &t.name)))
+            .collect();
+        // the last part the agent added, to select as the tree's menu does, or the part it
+        // renamed while it was selected
+        let named = |c: &str| done.iter().rev().filter(|d| d.command == c && d.error.is_none()).find_map(|d| d.node.clone());
+        let lost = matches!(self.selected, NodeId::TunnelPart(_)) && !self.selected.exists(&self.session.case);
+        let new_part = named("parts.add").or(named("parts.rename").filter(|_| lost));
+        for d in done {
+            // the line keeps the node the command was about, so a click on it selects it
+            let node = d
+                .touched
+                .as_ref()
+                .and_then(|t| t.kind.map(|k| NodeId::obj(k, &t.name)))
+                .or_else(|| d.node.as_deref().and_then(|n| crate::setuptree::node_of(&self.session.case, n)));
+            match d.error {
+                None => self.info(format!("agent: {}", d.command)),
+                Some(e) => self.error(format!("agent: {} failed: {e}", d.command)),
+            }
+            if let Some(n) = node {
+                self.outlog.set_node(self.log.len() - 1, n);
+            }
+        }
+        self.after_agent();
+        if opened {
+            self.show_kept_solution();
+        }
+        // show the case the agent works on, and the plots and scenes it adds, as the tree's
+        // menus do, so you can watch what it makes
+        self.start_page = false;
+        // (unless a later command of the same frame renamed or deleted it)
+        let added: Vec<NodeId> = added.into_iter().filter(|n| n.exists(&self.session.case)).collect();
+        for n in added {
+            self.open_tab(n);
+            self.reveal = true;
+        }
+        if let Some(n) = new_part.and_then(|n| crate::setuptree::node_of(&self.session.case, &n)).filter(|n| n.exists(&self.session.case)) {
+            self.selected = n;
+            self.reveal = true;
+        }
+    }
+
     /// Log the notes a command's result has.
     fn notes(&mut self, r: &serde_json::Value) {
-        for n in r["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) {
-            self.info(n.to_string());
+        for n in r["notes"].as_array().into_iter().flatten().chain([&r["note"]]).filter_map(|n| n.as_str()) {
+            self.info(upper_first(n));
         }
     }
 
@@ -761,7 +909,9 @@ impl Studio {
         self.airfoil = None;
         self.mesh_checks = Default::default();
         self.mesh_status = Default::default();
+        self.answers = Default::default();
         self.mesh_job = None;
+        self.wind_comfort.another_case();
         self.field_views.reset_case();
         self.link_sync.reset();
         self.stored = Default::default();
@@ -769,7 +919,11 @@ impl Studio {
         self.anchor = None;
         self.paste_into = None;
         self.strip_term = None;
-        self.solution.show_numerics = false;
+        self.solution.show_numerics = None;
+        // plots and quick scenes have the same names in every case, so the tabs of the case before
+        // would stay, with nothing in them yet
+        self.tabs.clear();
+        self.active = 0;
     }
 
     /// Open a case file (`case.open`, as an agent would) and show it.
@@ -784,15 +938,22 @@ impl Studio {
                 self.selected = crate::setuptree::home(&self.session.case);
                 // the tabs, selection, folders and layout the case had when it was last open
                 self.restore_view();
+                if self.tabs.is_empty() {
+                    self.show_geometry();
+                }
                 self.recent.push(p);
                 self.start_page = false;
                 self.info(format!("opened case {}", p.display()));
-                // the solution kept with the case: its field scenes show the last saved fields,
-                // its plots and Report values its newest run
-                self.field_views.load_saved(self.session.output_dir());
+                self.show_kept_solution();
             }
             Err(e) => self.error(e),
         }
+    }
+
+    /// The solution kept with the case just opened: its field scenes show the last saved fields,
+    /// its plots and Report values its newest run.
+    fn show_kept_solution(&mut self) {
+        self.field_views.load_saved(self.session.output_dir());
     }
 
     /// Save the case to a file (`case.save`).
@@ -885,11 +1046,17 @@ impl Studio {
             Ok(r) => r,
             Err(e) => return self.error(format!("new case: {e}")),
         };
-        self.notes(&r);
+        match r["part_not_read"].as_str() {
+            // (a STEP file is read by SolidCraft only now)
+            Some(e) => self.error(format!("the case was made without its part, which could not be read: {e}")),
+            None => self.notes(&r),
+        }
         self.reset_case_views();
         self.ribbon_tab = Some(crate::ribbon::Tab::Geometry);
-        // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes
-        if !crate::setuptree::is_setup_case(&self.session.case) {
+        let round_buildings = self.session.case.wind_comfort.is_some();
+        // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes (that round
+        // buildings has the fidelity picked with its other inputs)
+        if !crate::setuptree::is_setup_case(&self.session.case) && !round_buildings {
             let _ = fluidcraft::preflight::set_level(&mut self.session.case, fluidcraft::preflight::Level::Draft);
             if empty {
                 self.session.mark_saved();
@@ -902,6 +1069,11 @@ impl Studio {
         self.selected = crate::setuptree::first_input(&self.session.case, self.part.is_some());
         self.reveal = true;
         self.start_page = false;
+        // the rest of a study of the wind comfort is in its window: what was done to the tunnel, and the runs
+        if round_buildings {
+            self.wind_comfort.open = true;
+            self.wind_comfort.done("wind_comfort.prepare", &serde_json::json!({"did": r["notes"]}));
+        }
         self.info(if empty { "new empty case".to_string() } else { format!("new case from the template \"{title}\"; save it to keep it") });
     }
 
@@ -938,6 +1110,7 @@ impl Studio {
                     }
                 }
                 self.after_agent();
+                self.notes(&r);
             }
             Err(e) => self.error(format!("{id}: {e}")),
         }
@@ -983,7 +1156,7 @@ impl Studio {
     /// journal records and undo takes back); one that is kept and up to date is shown as it is. A
     /// lattice and an overset drop's meshes are only shown: their solver lays them out at each run.
     fn generate_mesh(&mut self, ctx: &egui::Context, name: &str) {
-        if !self.start_mesh_job(ctx, name, false) {
+        if !self.start_mesh_job(ctx, name, Show::Made) {
             return;
         }
         self.info(format!("generating {name}…"));
@@ -1003,10 +1176,10 @@ impl Studio {
         }
     }
 
-    /// Make or read mesh `name` on a background thread (see [`Studio::generate_mesh`]); with
-    /// `kept_only`, only read its generated mesh. False when it cannot be made now, with the
-    /// reason in the output.
-    fn start_mesh_job(&mut self, ctx: &egui::Context, name: &str, kept_only: bool) -> bool {
+    /// Make or read mesh `name` on a background thread (see [`Studio::generate_mesh`]), or fetch
+    /// one that is there already (`show`). False when it cannot be made now, with the reason in the
+    /// output.
+    fn start_mesh_job(&mut self, ctx: &egui::Context, name: &str, show: Show) -> bool {
         let Some(key) = self.mesh_key(name) else {
             self.error(format!("\"{name}\" cannot be made: there is no such mesh"));
             return false;
@@ -1021,9 +1194,10 @@ impl Studio {
         let mut case = self.session.case.clone();
         // the overset view meshes the solver's mesh: make it this one
         case.solver.mesh = name.to_string();
+        case.inlets_follow_the_mesh();
         let file = self.session.case_path.clone();
         let mesh = name.to_string();
-        let kept = self.session.case.meshes.by_name(name).and_then(|m| m.generated.clone()).filter(|_| kept_only);
+        let kept = self.session.case.meshes.by_name(name).and_then(|m| m.generated.clone()).filter(|_| show == Show::Kept);
         let job = key.clone();
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -1031,7 +1205,7 @@ impl Studio {
             .name("mesher".into())
             .spawn(move || {
                 let t = std::time::Instant::now();
-                let r: Result<(Arc<dyn fluidcraft::meshview::MeshDisplay>, Option<String>), String> = match job {
+                let r: Result<(Arc<dyn fluidcraft::meshview::MeshDisplay>, Option<String>), String> = fluidcraft_api::guard::attempt(|| match job {
                     MeshKey::Lattice { cells, .. } => {
                         let mut opts = opts;
                         opts.cells = cells;
@@ -1040,10 +1214,15 @@ impl Studio {
                     }
                     MeshKey::Sea { .. } if fluidcraft_api::fv::overset_sea_plan(&case).is_some() => fluidcraft_api::fv::overset_view(&case).map(|(v, _)| (Arc::new(v) as _, None)),
                     _ if kept.is_some() => fluidcraft_api::mesh::load(file.as_deref(), kept.as_ref().unwrap()).map(|m| (m.mesh.clone() as _, Some(m.hash.clone()))),
+                    _ if show == Show::OfRun => {
+                        let part_box = fluidcraft_api::mesh::part_box_of(&case);
+                        let made = fluidcraft_api::mesh::recipe(&case, &mesh, part_box).map(|r| fluidcraft_api::mesh::recall(&r.inputs().hash()));
+                        made.and_then(|m| m.ok_or_else(|| MESH_GONE.into())).map(|m| (m.mesh.clone() as _, None))
+                    }
                     // the way runs make it, so the scene shows the cells and surface names the solver
                     // gets; made as a job, which the status bar shows with its Cancel
                     _ => fluidcraft_api::meshjob::obtain(&case, file.as_deref(), true, &mesh, None).map(|(m, _, _)| (m.mesh.clone() as _, Some(m.hash.clone()))),
-                };
+                });
                 let _ = tx.send(r.map(|(m, hash)| (m, t.elapsed().as_secs_f64(), hash)));
                 ctx.request_repaint();
             })
@@ -1152,7 +1331,12 @@ impl Studio {
                 match self.exec("mesh.airfoil", params) {
                     Ok(r) => {
                         let name = r["mesh"].as_str().unwrap_or_default().to_string();
-                        self.info(format!("made {name}: {} cells, {} layers, first cell {}", crate::meshstatus::count(r["cells"].as_u64().unwrap_or(0) as usize, false), r["airfoil"]["layers"], r["airfoil"]["first_cell"]));
+                        let first = fluidcraft_api::automesh::length(r["airfoil"]["first_cell"].as_f64().unwrap_or(0.0));
+                        self.info(format!(
+                            "made {name}: {} cells, {} layers, first cell {first}",
+                            crate::meshstatus::count(r["cells"].as_u64().unwrap_or(0) as usize, false),
+                            r["airfoil"]["layers"]
+                        ));
                         self.selected = NodeId::obj(Kind::Mesh, &name);
                         self.reveal = true;
                         self.generate_mesh(ctx, &name);
@@ -1232,6 +1416,8 @@ impl Studio {
                 self.meshes.insert(name, (key, m, Arc::new(part)));
             }
             Err(e) if e == fluidcraft_api::meshjob::CANCELLED => self.info(format!("{name}: meshing was cancelled, nothing was kept")),
+            // (the scene goes on without it, and offers to make it)
+            Err(e) if e == MESH_GONE => self.mesh_gone = Some((name, key)),
             Err(e) => self.error(format!("meshing failed: {e}")),
         }
     }
@@ -1280,12 +1466,18 @@ impl Studio {
         let mut go: Option<String> = None;
         let mut layers = Vec::new();
         let mut waiting: Vec<(String, bool, bool)> = Vec::new();
+        // the mesh a run made of the settings as they are now shows by itself, also in the place of
+        // an older one
+        let of_run = |n: &str, key: &MeshKey| self.mesh_status.get(n).is_some_and(|s| s.in_memory.is_some()) && self.mesh_gone.as_ref().is_none_or(|(m, k)| m != n || k != key);
+        let mut fetch: Option<String> = None;
         for n in &names {
             let Some(key) = self.mesh_key(n) else { continue };
             let meshing = self.mesh_job.as_ref().is_some_and(|j| j.0 == *n);
             match self.meshes.get(n) {
                 Some((k, m, part)) => {
-                    if *k != key {
+                    if *k != key && of_run(n, &key) {
+                        fetch = Some(n.clone());
+                    } else if *k != key {
                         ui.horizontal(|ui| {
                             ui.colored_label(crate::preflight::warning_text(ui), format!("The settings of {n} have changed since it was generated."));
                             if ui.add_enabled(self.can_mesh(n), egui::Button::new(format!("Regenerate {n}"))).clicked() {
@@ -1295,7 +1487,10 @@ impl Studio {
                     }
                     layers.push((n.clone(), m.clone(), part.clone()));
                 }
-                None => waiting.push((n.clone(), meshing, matches!(key, MeshKey::File { .. }))),
+                None => {
+                    fetch = fetch.or_else(|| of_run(n, &key).then(|| n.clone()));
+                    waiting.push((n.clone(), meshing, matches!(key, MeshKey::File { .. })));
+                }
             }
         }
         // a generated mesh that is up to date shows as it is, read from memory or its file (once:
@@ -1303,8 +1498,8 @@ impl Studio {
         if self.mesh_job.is_none() {
             let hash = |n: &str| self.session.case.meshes.by_name(n).and_then(|m| m.generated.as_ref()).map(|g| g.inputs_hash.clone()).unwrap_or_default();
             let kept = waiting.iter().find(|(n, _, _)| self.mesh_status.get(n).is_some_and(|s| s.generated && s.up_to_date) && self.mesh_status.try_show(&hash(n))).map(|w| w.0.clone());
-            if let Some(n) = kept {
-                if self.start_mesh_job(ui.ctx(), &n, true) {
+            if let Some((n, show)) = kept.map(|n| (n, Show::Kept)).or(fetch.map(|n| (n, Show::OfRun))) {
+                if self.start_mesh_job(ui.ctx(), &n, show) {
                     for w in waiting.iter_mut().filter(|w| w.0 == n) {
                         w.1 = true;
                     }
@@ -1390,11 +1585,23 @@ impl Studio {
         self.begin_run();
     }
 
+    /// Where a run goes on from: `r` is what run.resume answers.
+    fn continuing(&self, r: &serde_json::Value) -> String {
+        let at = match self.session.case.solver.method.run_kind() {
+            RunKind::Steady => format!("iteration {}", r["step"]),
+            _ => format!("step {} (t = {} s)", r["step"], r["time"]),
+        };
+        format!("continuing from {at} of {}", r["continues_from"].as_str().unwrap_or(""))
+    }
+
     /// Continue run `run` (the newest with a restart file when `None`) from its newest restart file.
     fn resume(&mut self, run: Option<u32>) {
         match self.exec("run.resume", serde_json::json!({ "run": run })) {
             Ok(r) => {
-                self.info(format!("continuing from step {} (t = {}) of {}", r["step"], r["time"], r["continues_from"].as_str().unwrap_or("")));
+                self.info(self.continuing(&r));
+                for d in r["damaged_restart_files"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) {
+                    self.error(format!("a newer restart file is damaged and was not used: {d}"));
+                }
                 self.begin_run();
             }
             Err(e) => self.error(format!("cannot continue: {e}")),
@@ -1405,7 +1612,7 @@ impl Studio {
     fn resume_from(&mut self, file: std::path::PathBuf) {
         match self.exec("run.resume", serde_json::json!({ "file": file })) {
             Ok(r) => {
-                self.info(format!("continuing from step {} (t = {}) of {}", r["step"], r["time"], r["continues_from"].as_str().unwrap_or("")));
+                self.info(self.continuing(&r));
                 self.begin_run();
             }
             Err(e) => self.error(format!("cannot continue: {e}")),
@@ -1462,10 +1669,12 @@ impl Studio {
             device: String::new(),
             total: None,
             samples: vec![],
+            history_cleared: false,
             pre_samples: vec![],
             residuals: vec![],
             in_precursor: false,
             ctx: None,
+            meshing: None,
             mlups: 0.0,
             status: None,
             finished: None,
@@ -1474,25 +1683,28 @@ impl Studio {
             met: vec![],
             table: Default::default(),
             fix: None,
-            sent: (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone()),
+            sent: Sent::of(&self.session.case),
         });
-        if let Some(sc) = self.session.case.scenes.iter().find(|s| s.kind == SceneKind::VelocityHorizontal) {
+        // the picture or plot in front stays there; from the geometry or the mesh a picture opens
+        if self.tabs.get(self.active).is_some_and(|n| n.shows_a_run(&self.session.case)) {
+            return;
+        }
+        if let Some(sc) = fluidcraft_api::scenes::live_scene(&self.session.case, self.session.part.as_ref().map(|p| p.size)) {
             let n = NodeId::obj(Kind::Scene, &sc.name);
             self.open_tab(n);
         }
     }
 
-    /// Send changed stopping criteria and reports to a running case.
+    /// Send the run what it takes of its case when that has changed. One that has ended gives the
+    /// reports made or changed since their values, from the solution it keeps.
     fn sync_run(&mut self, ctx: &egui::Context) {
-        // wait until a typed number is finished, so "450" is not sent as "4" first
-        if ctx.egui_wants_keyboard_input() {
+        // wait until a typed number is finished, so "450" is not sent as "4" first, and until one
+        // that is dragged is let go
+        if ctx.egui_wants_keyboard_input() || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
-        let Some(r) = self.run.as_mut() else { return };
-        if r.finished.is_some() || (r.sent.0 == self.session.case.stopping && r.sent.1 == self.session.case.reports && r.sent.2 == self.session.case.scenes) {
-            return;
-        }
-        r.sent = (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone());
+        let Some(r) = self.run.as_mut().filter(|r| !r.sent.is_of(&self.session.case)) else { return };
+        r.sent = Sent::of(&self.session.case);
         self.session.push_criteria();
     }
 
@@ -1503,6 +1715,7 @@ impl Studio {
         self.mesh_status.update(&self.session.case, self.session.case_path.as_deref(), ctx);
         self.field_views.poll();
         self.stored.poll(&self.session);
+        self.answers.update(&self.session, self.stored.get(), ctx);
         let mut msgs = vec![];
         while let Ok(m) = self.run_rx.try_recv() {
             msgs.push(m);
@@ -1518,7 +1731,13 @@ impl Studio {
             }
             let run = self.run.as_mut().unwrap();
             match m {
+                FromWorker::Meshing(job) => run.meshing = Some(job),
                 FromWorker::Ready { summary, device, total, ctx, precursor } => {
+                    if run.meshing.take().is_some() {
+                        // the mesh is in memory now: the tree gives its cells, a mesh scene shows it
+                        self.mesh_status.refresh();
+                        self.mesh_gone = None;
+                    }
                     if run.in_precursor && !precursor {
                         // full case starts: the initialisation ends at t = 0
                         let t_end = run.pre_samples.last().map_or(0.0, |s| s.time);
@@ -1540,8 +1759,11 @@ impl Studio {
                 FromWorker::Limit(total) => run.total = total,
                 // the advisor reads where the Courant number was largest from the session's run
                 FromWorker::CourantSpot(_) => {}
+                // the study of the wind comfort reads it from the runs of its own
+                FromWorker::Wind(_) => {}
                 FromWorker::Met(m) => run.met = m,
                 FromWorker::HistoryCleared => {
+                    run.history_cleared = true;
                     run.samples.clear();
                     run.pre_samples.clear();
                     run.residuals.clear();
@@ -1554,7 +1776,7 @@ impl Studio {
                     });
                     self.going_on(total);
                     let from = self.run.as_ref().map_or(0, |r| r.first_step);
-                    self.info(format!("run {id} goes on from {what} {from}"));
+                    self.info(format!("run {} goes on from {what} {from}", self.session.run_number()));
                 }
                 FromWorker::Residuals(row) => {
                     if !run.in_precursor {
@@ -1577,6 +1799,7 @@ impl Studio {
                     run.mlups = mlups;
                     run.status = status;
                 }
+                FromWorker::Reports(changed) => fluidcraft_api::run::take_reports(&mut run.samples, changed),
                 // the time step the run picked: the physics' automatic time step shows it
                 FromWorker::TimeStep(_) => {
                     // the automatic time step follows the run: not a field's edit
@@ -1602,7 +1825,16 @@ impl Studio {
                 FromWorker::Finished { stopped, reason } => {
                     let m = if stopped { "run stopped".to_string() } else { format!("run finished: {reason}") };
                     if !stopped {
-                        self.notices.run_ended(ctx, false, &reason);
+                        // what it found, and why it ended there
+                        let found = fluidcraft_api::report_table::run_answer(&self.session).map(|a| format!("{}\n{}\n", a.line(), a.in_words)).unwrap_or_default();
+                        let why =
+                            if self.session.case.stopping.by_name(&reason).is_some() { format!("Ended by its stopping criterion \"{reason}\".") } else { upper_first(&reason) };
+                        self.notices.run_ended(ctx, false, &format!("{found}{why}"));
+                    }
+                    run.meshing = None;
+                    if run.ctx.is_none() {
+                        // stopped before its first step: scenes and plots say so, not what it was at
+                        run.summary = format!("The run was {reason}: it has no results.");
                     }
                     run.finished = Some((stopped, reason));
                     self.info(m);
@@ -1616,11 +1848,12 @@ impl Studio {
                 FromWorker::Fields(_) => {}
                 FromWorker::Fix(f) => run.fix = Some(f),
                 FromWorker::Error(e) => {
+                    run.meshing = None;
                     run.finished = Some((true, "error".into()));
                     run.summary = format!("could not start: {e}");
                     // a diverged steady run: open Solver > Numerics at the row the hint names
-                    if e.contains("momentum_relaxation") {
-                        self.solution.show_numerics = true;
+                    if let Some(value) = crate::solution::named_value(&e) {
+                        self.solution.show_numerics = Some(value);
                         self.show_properties(NodeId::Solver);
                     }
                     self.notices.run_ended(ctx, true, &e);
@@ -1711,7 +1944,7 @@ impl Studio {
                     self.show_start_page();
                 }
                 ui.separator();
-                if ui.add_enabled(!self.running(), egui::Button::new("Import STL…")).on_hover_text("Read an STL file as the case's part").on_disabled_hover_text(crate::nodeactions::LOCKED).clicked() {
+                if ui.add_enabled(!self.running(), egui::Button::new("Import part…")).on_hover_text("Read STL, 3MF or STEP files as the case's parts, a unit each").on_disabled_hover_text(crate::nodeactions::LOCKED).clicked() {
                     self.import_dialog();
                 }
                 ui.separator();
@@ -1862,6 +2095,9 @@ impl Studio {
             ui.menu_button("Tools", |ui| {
                 if ui.button("Parameter study…").on_hover_text("Vary inputs from a table and run every variant; see the worst case per goal.").clicked() {
                     self.study.open = true;
+                }
+                if ui.button("Wind comfort…").on_hover_text("How often it blows too hard for people on foot round the buildings: the wind from every direction, by NEN 8100 or Lawson").clicked() {
+                    self.wind_comfort.open = true;
                 }
                 if ui.button("Jobs…").on_hover_text("Runs that go on in the background, also when Studio is closed").clicked() {
                     self.jobs.open = true;
@@ -2290,7 +2526,7 @@ impl Studio {
             });
             ui.end_row();
         });
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             if ui.button("Open editor").on_hover_text("Tools > Field functions: every function, with the fields and functions you can write").clicked() {
                 self.field_functions.open = true;
             }
@@ -2318,6 +2554,11 @@ impl Studio {
         self.commanded = true;
         let r = fluidcraft_api::execute(&mut self.session, id, params).map(|o| o.json).map_err(|e| e.message);
         self.edits.rebase(&self.session.case);
+        // another mesh: what followed it
+        let another_mesh = matches!(id, "solver.use_mesh" | "solver.set" | "object.delete" | "mesh.import" | "mesh.airfoil");
+        for line in r.as_ref().ok().filter(|_| another_mesh).and_then(|r| r["notes"].as_array()).into_iter().flatten().filter_map(|l| l.as_str()) {
+            self.info(line);
+        }
         r
     }
 
@@ -2580,11 +2821,21 @@ impl Studio {
         ctx.request_repaint();
     }
 
+    /// Where the solver's mesh stands, as the check in the background last found it.
+    fn solver_mesh(&self) -> Option<&fluidcraft_api::mesh::MeshStatus> {
+        self.mesh_status.get(&self.session.case.solver.mesh)
+    }
+
+    /// What a run of the case as it is now will cost, once that is known.
+    fn run_cost(&self) -> Option<crate::preflight::Cost> {
+        crate::preflight::Cost::of(&self.session, self.solver_mesh())
+    }
+
     /// The problems before a run: the case's own and the generated mesh being out of date (from
     /// the statuses the tree keeps, so it costs nothing).
     fn preflight_issues(&self) -> Vec<fluidcraft::case::CaseIssue> {
         let mut v = self.mesh_status.advice(&self.session).0;
-        v.extend(self.mesh_status.get(&self.session.case.solver.mesh).and_then(fluidcraft_api::mesh::stale_issue));
+        v.extend(self.solver_mesh().and_then(fluidcraft_api::mesh::stale_issue));
         v
     }
 
@@ -2631,12 +2882,11 @@ impl Studio {
         }
     }
 
-    /// Grid size and spacing of a lattice with `cells` across the part, when a part is loaded,
+    /// The grids of a lattice with `cells` across the part, coarsest first, when a part is loaded,
     /// in the tunnel the run makes (the region's domain when you set one).
-    fn lattice(&self, cells: usize) -> Option<([usize; 3], f64)> {
-        let s = self.session.case.tunnel.scale;
-        let domain = self.session.case.tunnel_domain();
-        self.part_size.map(|sz| layout(sz.map(|v| v * s), cells, domain.as_ref()))
+    fn lattice(&self, cells: usize) -> Option<Vec<Grid>> {
+        let o = TunnelOpts { cells, ..self.session.case.tunnel_opts() };
+        self.part_size.map(|sz| grids_of(sz.map(|v| v * o.scale), &o))
     }
 
     /// Time step and flow-through time of the run as set up now, s: the lattice's, or a
@@ -2651,16 +2901,7 @@ impl Studio {
     /// values (`pending`); a report that needs no run has its value from the part's geometry,
     /// also before a run.
     fn report_row(&self, r: &Report) -> Option<fluidcraft_api::report_table::Row> {
-        self.report_rows().into_iter().find(|x| x.name == r.name)
-    }
-
-    /// The Report values table as report.get gives it: from the session's run, or in a case
-    /// opened again that has not run since, from its newest stored run.
-    fn report_rows(&self) -> Vec<fluidcraft_api::report_table::Row> {
-        match self.stored.get().filter(|_| self.session.run.is_none()) {
-            Some(st) => fluidcraft_api::report_table::stored_rows(&self.session, st),
-            None => fluidcraft_api::report_table::table(&self.session),
-        }
+        self.answers.rows.iter().find(|x| x.name == r.name).cloned()
     }
 
     /// The window's keys, as [`crate::keys::KEYS`] has them. Unless a text field has the keyboard,
@@ -2790,8 +3031,7 @@ impl Studio {
             self.error(format!("cannot run: {m}"));
             return;
         }
-        let est = self.session.estimate();
-        if crate::preflight::needs_summary(&self.preflight_issues(), est.as_ref()) {
+        if crate::preflight::needs_summary(&self.preflight_issues(), self.run_cost().as_ref()) {
             self.preflight = true;
         } else {
             self.start(ctx);
@@ -2828,7 +3068,7 @@ impl Studio {
             what: crate::solution::step_word(self.plotted_kind()),
             blocker,
             step_size: self.session.case.solver.step_size(),
-            run: self.session.run_id,
+            run: self.session.run_number(),
         }
     }
 
@@ -2840,7 +3080,11 @@ impl Studio {
         match a {
             Act::Run if goes_on => match self.exec(a.command(goes_on), serde_json::json!({})) {
                 Ok(r) => self.going_on(r["step_limit"].as_u64().map(|n| n as usize)),
-                Err(e) => self.error(format!("cannot run: {e}")),
+                Err(e) => match fluidcraft_api::run::met_in(&e) {
+                    // it has done what it was set to do: what more do you want of it?
+                    Some(why) => self.solution.ask_next(why, &self.solution_state(None)),
+                    None => self.error(format!("cannot run: {e}")),
+                },
             },
             Act::Run | Act::StartOver => self.request_run(ctx),
             Act::Initialize => match self.exec(a.command(goes_on), serde_json::json!({})) {
@@ -2871,17 +3115,56 @@ impl Studio {
         }
     }
 
+    /// The question what to do with a run that has met its stopping criterion, while it is open.
+    fn ask_next(&mut self, ctx: &egui::Context) {
+        use crate::solution::{Act, Next};
+        if !self.solution.asking() {
+            return;
+        }
+        let finer = fluidcraft::preflight::level_of(&self.session.case)
+            .and_then(|l| l.finer())
+            .filter(|_| fluidcraft::preflight::takes_level(&self.session.case))
+            .map(|l| (l, self.cost_of(l).map_or(String::new(), |c| c.line())));
+        let st = self.solution_state(None);
+        match crate::solution::done_dialog(ctx, &mut self.solution, &st, finer) {
+            None => {}
+            Some(Next::At(l)) => self.run_at(ctx, l),
+            Some(Next::StartOver) => self.solution_act(ctx, Act::StartOver),
+            Some(Next::More(n)) => self.run_longer(n),
+        }
+    }
+
+    /// Go on with the finished run for `n` steps, whatever its stopping criteria say.
+    fn run_longer(&mut self, n: usize) {
+        match self.exec("run.more", serde_json::json!({"steps": n})) {
+            Ok(r) => self.going_on(r["step_limit"].as_u64().map(|n| n as usize)),
+            Err(e) => self.error(format!("cannot run: {e}")),
+        }
+    }
+
+    /// Run the case at another fidelity.
+    fn run_at(&mut self, ctx: &egui::Context, l: fluidcraft::preflight::Level) {
+        self.action(ctx, crate::preflight::Action::Level(l));
+        self.solution_act(ctx, crate::solution::Act::Run);
+    }
+
+    /// What a run at fidelity `l` would cost.
+    fn cost_of(&self, l: fluidcraft::preflight::Level) -> Option<crate::preflight::Cost> {
+        crate::preflight::Cost::of_levels(&self.session, self.solver_mesh()).into_iter().find(|(x, _)| *x == l).and_then(|(_, c)| c)
+    }
+
     /// Clear the latest run's solution (`run.clear`, as an agent would): its flow in memory with
     /// its history, or only the history the plots show.
     fn clear_solution(&mut self, fields: bool, history: bool) {
+        let run = self.session.run_number();
         match self.exec("run.clear", serde_json::json!({"fields": fields, "history": history})) {
             Ok(r) => {
                 let folder = r["folder_kept"].as_str().map_or(String::new(), |f| format!("; its folder stays: {f}"));
                 if fields {
                     self.forget_run();
-                    self.info(format!("cleared the solution of run {}{folder}", r["run"]));
+                    self.info(format!("cleared the solution of run {run}{folder}"));
                 } else {
-                    self.info(format!("cleared the history of run {}: Run goes on with its flow{folder}", r["run"]));
+                    self.info(format!("cleared the history of run {run}: Run goes on with its flow{folder}"));
                 }
             }
             Err(e) => self.error(format!("cannot clear the solution: {e}")),
@@ -2900,7 +3183,7 @@ impl Studio {
     /// it is going again, counting on from its latest step, with the case's criteria and reports.
     fn going_on(&mut self, total: Option<usize>) {
         let from = self.session.run.as_ref().map_or(0, |r| r.progress(|p| p.first_step));
-        let sent = (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone());
+        let sent = Sent::of(&self.session.case);
         if let Some(run) = self.run.as_mut() {
             run.finished = None;
             run.total = total;
@@ -2931,6 +3214,7 @@ impl Studio {
             Act::Level(l) => self.action(ctx, crate::preflight::Action::Level(l)),
             Act::Report => self.report_window.open_for(&self.session),
             Act::Study => self.study.open = true,
+            Act::WindComfort => self.wind_comfort.open = true,
             Act::Blender => self.blender.open = true,
             Act::DarkTheme => {
                 let dark = ctx.theme() == egui::Theme::Dark;
@@ -3300,7 +3584,7 @@ impl Studio {
             Some(MeshKey::Auto { .. }) => Some(self.automesh.plan(&key_text, &self.session.case, name)),
             _ => None,
         };
-        let precision = self.session.case.tunnel_opts().precision;
+        let opts = self.session.case.tunnel_opts();
         let generated = self.session.case.meshes.get(i).unwrap().generated.clone();
         let status = self.mesh_status.get(name).cloned();
         let mut value_changes: Vec<crate::automesh::Change> = vec![];
@@ -3328,12 +3612,12 @@ impl Studio {
                     field(ui, "Cells across part");
                     ui.add(egui::Slider::new(cells, 8..=256).logarithmic(true));
                     ui.end_row();
-                    if let Some((dims, dx)) = stats {
-                        let nc: usize = dims.iter().product();
+                    if let Some(grids) = &stats {
+                        let (nc, dims) = (level_cells(grids).0, grids[0].dims());
                         field(ui, "Cell size");
-                        ui.label(format!("{dx:.3e} m"));
+                        ui.label(format!("{:.3e} m", grids[grids.len() - 1].dx));
                         ui.end_row();
-                        field(ui, "Grid");
+                        field(ui, if grids.len() > 1 { "Coarsest grid" } else { "Grid" });
                         ui.label(format!("{} × {} × {}", dims[0], dims[1], dims[2]));
                         ui.end_row();
                         field(ui, "Cells");
@@ -3343,7 +3627,7 @@ impl Studio {
                             SolverMethod::Lbm { collision, .. } => collision,
                             _ => Collision::Trt,
                         };
-                        let gb = (nc * bytes_per_cell(col, precision)) as f64 / 1e9;
+                        let gb = nc as f64 * bytes_per_cell(col, opts.precision) as f64 / 1e9;
                         field(ui, "Memory");
                         let c = if gb > 10.0 { Color32::from_rgb(210, 100, 40) } else { ui.visuals().text_color() };
                         ui.colored_label(c, format!("{gb:.2} GB"));
@@ -3369,6 +3653,10 @@ impl Studio {
                         ui.end_row();
                     }
                     if r.mode != RefineMode::Off {
+                        field(ui, "Room round the part");
+                        ui.add(egui::Slider::new(&mut r.margin, 0.05..=3.0).suffix(" part lengths"))
+                            .on_hover_text("how far the finest box reaches round the part, at least eight of its cells; each coarser box reaches twice as far");
+                        ui.end_row();
                         field(ui, "Wake length");
                         ui.add(egui::Slider::new(&mut r.wake, 0.0..=6.0).suffix(" part lengths along +X")).on_hover_text("how far the finest box reaches past the part along +X (the flow direction); each coarser box reaches twice as far");
                         ui.end_row();
@@ -3400,8 +3688,7 @@ impl Studio {
                                 .on_hover_text("most cells all levels may hold together; 0 = no limit. The threshold is raised when the flow asks for more");
                             ui.end_row();
                         }
-                        let mut o = self.session.case.tunnel.clone();
-                        o.cells = *cells;
+                        let o = TunnelOpts { cells: *cells, refinement: r.clone(), ..opts.clone() };
                         if let Some(sz) = self.part_size {
                             match level_grids(sz.map(|v| v * o.scale), &o) {
                                 Ok(g) => {
@@ -3430,7 +3717,7 @@ impl Studio {
                     match source {
                         PolySource::Block { cells } => {
                             field(ui, "Cells in X, Y, Z");
-                            ui.horizontal(|ui| {
+                            in_row(ui, |ui| {
                                 for c in cells.iter_mut() {
                                     ui.add(egui::DragValue::new(c).range(1..=2048));
                                 }
@@ -3443,7 +3730,7 @@ impl Studio {
                         PolySource::File { path, unit, thickness_2d, .. } => {
                             // each change through value.set on the mesh's node
                             field(ui, "File");
-                            ui.horizontal(|ui| {
+                            in_row(ui, |ui| {
                                 ui.label(path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).on_hover_text(path.display().to_string());
                                 if ui.small_button("Browse…").on_hover_text("Read the mesh from another file").clicked() {
                                     if let Some(p) = pick_mesh_file() {
@@ -3459,7 +3746,7 @@ impl Studio {
                             ui.end_row();
                             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("msh")) {
                                 field(ui, "2D thickness");
-                                ui.horizontal(|ui| {
+                                in_row(ui, |ui| {
                                     use crate::quantity::{Num, Range, Typed};
                                     let t = thickness_2d.unwrap_or(fluidcraft::case::THICKNESS_2D);
                                     let id = egui::Id::unique(("mesh thickness 2d", name));
@@ -3528,7 +3815,7 @@ impl Studio {
             }
         }
         let polyhedral = matches!(self.session.case.meshes.get(i).map(|m| &m.kind), Some(MeshKind::Polyhedral { .. }));
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             let checking = self.mesh_checks.running() == Some(name);
             let tip = "Every quality check of the mesh a run would use, with the limit it is judged by";
             if key.is_some() && !self.mesh_checks.has(name) && ui.add_enabled(self.can_mesh(name) && !checking, egui::Button::new("Check mesh")).on_hover_text(tip).clicked() {
@@ -3602,13 +3889,23 @@ impl Studio {
     }
 
     /// What the 3D views draw see-through of the node picked in the tree, with the mesh it
-    /// belongs to, in metres: an automated mesh's wake refinement, or a refinement zone.
+    /// belongs to, in metres: an automated mesh's wake refinement, a refinement zone, or a
+    /// physics zone with the edges of the region's others (for the mesh scenes: the geometry
+    /// scene draws every zone itself).
     fn picked_preview(&self) -> Option<(String, crate::viewport::Preview)> {
         match &self.selected {
             NodeId::Obj(Kind::Mesh, m) | NodeId::MeshControl(m, _) => Some((m.clone(), self.automesh.preview(m)?)),
             NodeId::MeshZone(m, z) => {
                 let zone = crate::tree::zones_of(&self.session.case, m)?.iter().find(|x| &x.name == z)?;
                 Some((m.clone(), crate::viewport::Preview::shape(&zone.shape)))
+            }
+            NodeId::Setup(crate::setuptree::SetupNode::Zone(r, z)) => {
+                let zones = &self.session.case.setup.regions.by_name(r)?.zones;
+                let mut v = crate::viewport::Preview::shape(&zones.by_name(z)?.shape);
+                for other in zones.iter().filter(|o| o.name != *z) {
+                    v.lines.extend(crate::viewport::Preview::shape(&other.shape).lines);
+                }
+                Some((self.session.case.solver.mesh.clone(), v))
             }
             // a part's feature curves, and the picked surface see-through: for the Geometry view only
             NodeId::TunnelPart(p) => Some((String::new(), self.part_view(p, None)?)),
@@ -3785,7 +4082,7 @@ impl Studio {
         let mut flow_pick: Option<Turbulence> = None;
         grid(ui, &mut |ui| {
             field(ui, "Solver");
-            egui::ComboBox::from_id_salt("solver").width(260.0).selected_text(crate::tree::solver_label(&self.session.case.solver.method)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("solver").width(room(ui).min(260.0)).selected_text(crate::tree::solver_label(&self.session.case.solver.method)).show_ui(ui, |ui| {
                 for (t, m) in solver_choices(&self.session.case) {
                     if ui.selectable_label(self.session.case.solver.method == m, t).clicked() {
                         set = Some(m);
@@ -3814,7 +4111,7 @@ impl Studio {
                     ui.label(text).on_hover_text(why);
                     ui.end_row();
                     field(ui, "Device").on_hover_text("GPU when one is found, or the CPU (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         let mut g = *gpu;
                         ui.selectable_value(&mut g, true, "GPU");
                         ui.selectable_value(&mut g, false, "CPU");
@@ -3828,7 +4125,7 @@ impl Studio {
                     // a change goes through solver.set, which gives the physics the same model
                     let (mut t, mut m) = (*time, *turbulence);
                     field(ui, "Time");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         ui.selectable_value(&mut t, TimeScheme::Steady, "Steady (SIMPLEC)");
                         ui.selectable_value(&mut t, TimeScheme::Transient, "Transient (PIMPLE)");
                     });
@@ -3845,14 +4142,14 @@ impl Studio {
                 SolverMethod::FvDensity { flux, time } => {
                     field(ui, "Time").on_hover_text("Steady: iterations with local time steps to a steady state. Transient: time-accurate steps of the physics' time step (the solver sub-cycles at its stable time step).");
                     let mut t = *time;
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         ui.selectable_value(&mut t, TimeScheme::Steady, "Steady");
                         ui.selectable_value(&mut t, TimeScheme::Transient, "Transient");
                     });
                     ui.end_row();
                     let now = flow_now;
                     field(ui, "Flow").on_hover_text("Inviscid: no viscosity (the Euler equations), walls slip and forces are pressure forces. Laminar: viscosity and heat conduction (Navier–Stokes), walls hold the gas and take a temperature or a heat flux, and forces add friction; the boundary layers need prism layers. k-ω SST: turbulent flow, resolved to the wall (no wall functions): the first cell at y+ of about 1, so prism layers or a graded wall mesh. (STAR-CCM+: Inviscid / Laminar / SST K-Omega; Fluent: Viscous model)");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         for (t, text) in [(Turbulence::Inviscid, "Inviscid (Euler)"), (Turbulence::Laminar, "Laminar (Navier–Stokes)"), (Turbulence::KOmegaSst, "k-ω SST (Navier–Stokes)")] {
                             if ui.selectable_label(now == Some(t), text).clicked() && now != Some(t) {
                                 flow_pick = Some(t);
@@ -3879,7 +4176,7 @@ impl Studio {
             if let Some(r) = &threads_row {
                 threads_pick = crate::solution::threads_row(ui, r);
             }
-            save_fields_pick = save_fields_row(ui, self.session.case.solver.save_fields());
+            save_fields_pick = save_fields_row(ui, self.session.case.solver.save_fields(), self.session.case.solver.method.run_kind() == RunKind::Steady);
             autosave_pick = autosave_row(ui, self.session.case.solver.autosave());
             if let Some(r) = &self.run {
                 field(ui, "Running on");
@@ -3897,7 +4194,7 @@ impl Studio {
                 }
                 grid(ui, &mut |ui| {
                     field(ui, "Collision model").on_hover_text("TRT (two-relaxation-time, D3Q19 velocity set) or cumulant (D3Q27). (STAR-CCM+ LBM: collision operator)");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         if ui.selectable_label(auto, "Automatic").on_hover_text("Cumulant above Reynolds number 10 000, else TRT").clicked() && !auto {
                             pick = Some(None);
                         }
@@ -4053,7 +4350,7 @@ impl Studio {
             ui.end_row();
             if c.kind.ends_run() {
                 field(ui, "Logic");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     ui.selectable_value(&mut c.logic, Logic::Or, "Or").on_hover_text("this criterion alone stops the run");
                     ui.selectable_value(&mut c.logic, Logic::And, "And").on_hover_text("the run stops when all 'and' criteria are met together");
                 });
@@ -4063,7 +4360,7 @@ impl Studio {
             match &mut c.kind {
                 StopKind::PhysicalTime { seconds } => {
                     field(ui, "Physical time");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "seconds", &mut asked, |ui| {
                             ui.add(egui::DragValue::new(seconds).range(1e-9..=1e9).speed(0.01).custom_formatter(|v, _| fmt_num(v)).suffix(" s"));
                         })
@@ -4072,7 +4369,7 @@ impl Studio {
                 }
                 StopKind::FlowThroughs { passes } => {
                     field(ui, "Flow-throughs");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "passes", &mut asked, |ui| {
                             ui.add(egui::DragValue::new(&mut *passes).range(0.01..=1000.0).speed(0.1));
                         })
@@ -4086,7 +4383,7 @@ impl Studio {
                 }
                 StopKind::Steps { steps } => {
                     field(ui, "Steps");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "steps", &mut asked, |ui| {
                             ui.add(egui::DragValue::new(steps).range(1..=usize::MAX / 4).speed(10.0));
                         })
@@ -4095,7 +4392,7 @@ impl Studio {
                 }
                 StopKind::WallTime { seconds } => {
                     field(ui, "Run time");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "seconds", &mut asked, |ui| {
                             let mut min = *seconds / 60.0;
                             if ui.add(egui::DragValue::new(&mut min).range(0.01..=1e6).speed(1.0).suffix(" min")).changed() {
@@ -4111,7 +4408,7 @@ impl Studio {
                          STAR-CCM+: Minimum limit of a residual monitor criterion; Fluent: absolute criteria of the residual monitors",
                     );
                     let speed = below.abs().max(1e-30) * 0.05;
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         ui.add(egui::DragValue::new(below).range(1e-30..=1e3).speed(speed).custom_formatter(|v, _| format!("{v:e}")).custom_parser(|t| t.trim().parse().ok()));
                         badge(ui, "below", &mut asked);
                     });
@@ -4160,7 +4457,7 @@ impl Studio {
                     if !steady {
                         field(ui, "Window in").on_hover_text("what the window and the start count");
                         let was = *basis;
-                        ui.horizontal(|ui| {
+                        in_row(ui, |ui| {
                             ui.selectable_value(basis, Basis::Time, "Seconds").on_hover_text("simulated time");
                             ui.selectable_value(basis, Basis::Iterations, "Time steps").on_hover_text("one sample per time step");
                         });
@@ -4176,7 +4473,7 @@ impl Studio {
                     }
                     let unit = if steady { "iterations" } else if *basis == Basis::Iterations { "time steps" } else { "s" };
                     field(ui, "Window").on_hover_text("the report must stay within the variation below over this last stretch of the run");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "window", &mut asked, |ui| {
                             ui.add(counted(&mut *window, if unit == "s" { 1e-9 } else { 1.0 }, unit));
                         });
@@ -4189,7 +4486,7 @@ impl Studio {
                         ui.end_row();
                     }
                     field(ui, "Check from");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "start", &mut asked, |ui| {
                             ui.add(counted(&mut *start, 0.0, unit)).on_hover_text("ignore the start-up transient");
                         });
@@ -4197,7 +4494,7 @@ impl Studio {
                     });
                     ui.end_row();
                     field(ui, "Max. variation");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         // bound, the tolerance is a fraction (0.01 for 1 %)
                         fx.number(ui, "tolerance", &mut asked, |ui| {
                             if *relative {
@@ -4223,7 +4520,7 @@ impl Studio {
                     });
                     ui.end_row();
                     field(ui, "Stop when it is");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         ui.selectable_value(above, false, "Below").on_hover_text("the report has dropped below the value (STAR-CCM+: Minimum)");
                         ui.selectable_value(above, true, "Above").on_hover_text("the report has risen above the value (STAR-CCM+: Maximum)");
                         fx.number(ui, "value", &mut asked, |ui| {
@@ -4233,7 +4530,7 @@ impl Studio {
                     ui.end_row();
                     let unit = if *basis == Basis::Time { "s" } else if steady { "iterations" } else { "time steps" };
                     field(ui, "Check from");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "start", &mut asked, |ui| {
                             ui.add(counted(&mut *start, 0.0, unit)).on_hover_text("ignore the start-up transient");
                         })
@@ -4252,7 +4549,7 @@ impl Studio {
                     ui.add(egui::DragValue::new(samples).range(2..=1_000_000).speed(1.0));
                     ui.end_row();
                     field(ui, "Max. standard deviation");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "below", &mut asked, |ui| {
                             if *relative {
                                 let mut pct = *below * 100.0;
@@ -4268,7 +4565,7 @@ impl Studio {
                     ui.end_row();
                     let unit = if *basis == Basis::Time { "s" } else if steady { "iterations" } else { "time steps" };
                     field(ui, "Check from");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "start", &mut asked, |ui| {
                             ui.add(counted(&mut *start, 0.0, unit)).on_hover_text("ignore the start-up transient");
                         })
@@ -4287,7 +4584,7 @@ impl Studio {
                     ui.add(egui::DragValue::new(samples).range(1..=1_000_000).speed(1.0));
                     ui.end_row();
                     field(ui, "Max. relative change").on_hover_text("from one sample to the next, as a share of the report's value");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "below", &mut asked, |ui| {
                             let mut pct = *below * 100.0;
                             if ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(1e-4).max_decimals(6).suffix(" %")).changed() {
@@ -4298,7 +4595,7 @@ impl Studio {
                     ui.end_row();
                     let unit = if *basis == Basis::Time { "s" } else if steady { "iterations" } else { "time steps" };
                     field(ui, "Check from");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "start", &mut asked, |ui| {
                             ui.add(counted(&mut *start, 0.0, unit)).on_hover_text("ignore the start-up transient");
                         })
@@ -4307,7 +4604,7 @@ impl Studio {
                 }
                 StopKind::MaxInnerIterations { iterations } => {
                     field(ui, "Inner iterations").on_hover_text("The most inner iterations a time step takes; after them the run goes on to the next time step, whatever the residuals");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "iterations", &mut asked, |ui| {
                             ui.add(egui::DragValue::new(iterations).range(1..=1000).speed(0.2));
                         });
@@ -4320,7 +4617,7 @@ impl Studio {
                         "A time step's inner iterations end once the residuals of its equations (momentum, pressure and the transported variables, \
                          not continuity) are below this, as the solver scales them, whatever the residual plot's normalisation",
                     );
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "below", &mut asked, |ui| {
                             let speed = below.abs().max(1e-30) * 0.05;
                             ui.add(egui::DragValue::new(below).range(1e-30..=1e3).speed(speed).custom_formatter(|v, _| format!("{v:e}")).custom_parser(|t| t.trim().parse().ok()));
@@ -4355,6 +4652,9 @@ impl Studio {
         };
         let row = self.report_row(self.session.case.reports.get(i).unwrap());
         let value = row.as_ref().and_then(|x| Some((x.latest?, x.mean?)));
+        let going = self.running();
+        let settles = !self.session.case.reports.get(i).unwrap().of_the_run();
+        let stands = row.as_ref().filter(|x| settles && x.step.is_some()).map(|x| fluidcraft_api::report_table::in_words(x, going));
         // added while the run goes: when it gets values
         let pending = row.and_then(|x| x.pending);
         // the reference values the case's coefficients take now (the run's without a part)
@@ -4385,11 +4685,11 @@ impl Studio {
                 _ => None,
             })
             .collect();
-        // the parts' named surfaces a force or moment report can be taken on, and every name
-        // a typed pattern may match: the same with the lattice solver, which has no loads on the
-        // domain's walls, and with the finite-volume solver the domain's walls and an imported
-        // mesh's patches too
-        let known: Vec<String> = self.session.case.setup.parts.iter().flat_map(|p| p.surfaces.iter().map(move |s| format!("{}/{s}", p.name))).collect();
+        // the named surfaces a force or moment report can be taken on (the parts', or an imported
+        // mesh's walls), and every name a typed pattern may match: the same with the lattice
+        // solver, which has no loads on the domain's walls, and with the finite-volume solver the
+        // domain's walls and an imported mesh's patches too
+        let known = if cur.needs_run() { self.session.case.load_surfaces() } else { self.session.case.part_surfaces() };
         let fv = matches!(self.session.case.solver.method, SolverMethod::FvRans { .. });
         let valid = if fv { self.session.case.report_surfaces() } else { known.clone() };
         // what a surface statistic can be taken on, and the fields it can read
@@ -4455,7 +4755,7 @@ impl Studio {
                 }
                 if let Some(f) = fref {
                     field(ui, "Field").on_hover_text("The field read at the point, any field a scene can show; a vector's component or magnitude");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         egui::ComboBox::from_id_salt("probe field").selected_text(f.name.as_str()).show_ui(ui, |ui| {
                             for (n, u) in &fields {
                                 let text = if u.is_empty() { n.clone() } else { format!("{n} [{u}]") };
@@ -4524,7 +4824,7 @@ impl Studio {
                 ui.end_row();
                 if statistic.uses_field() {
                     field(ui, "Field").on_hover_text("The field whose statistic is taken, any field a scene can show; a vector's component or magnitude");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         egui::ComboBox::from_id_salt("surface statistic field").selected_text(fref.name.as_str()).show_ui(ui, |ui| {
                             for (n, u) in &fields {
                                 let text = if u.is_empty() { n.clone() } else { format!("{n} [{u}]") };
@@ -4557,7 +4857,7 @@ impl Studio {
                 ui.end_row();
                 if statistic.uses_field() {
                     field(ui, "Field").on_hover_text("The field whose statistic is taken, any field a scene can show; a vector's component or magnitude");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         egui::ComboBox::from_id_salt("volume field").selected_text(fref.name.as_str()).show_ui(ui, |ui| {
                             for (n, u) in &fields {
                                 let text = if u.is_empty() { n.clone() } else { format!("{n} [{u}]") };
@@ -4577,7 +4877,7 @@ impl Studio {
                     });
                     ui.end_row();
                 }
-                field(ui, "Regions and parts").on_hover_text("The cells the statistic is taken over, together: whole regions, and the cells inside a box, sphere or cylinder or where a threshold holds (derived parts). STAR-CCM+: the report's parts; Fluent: the cell zones");
+                field(ui, "Regions and parts").on_hover_text("The cells the statistic is taken over, together: whole regions, solids that conduct heat, and the cells inside a box, sphere or cylinder or where a threshold holds (derived parts). STAR-CCM+: the report's parts; Fluent: the cell zones");
                 state.1 |= parts_picker(ui, parts, &choices, None, "volume parts");
                 ui.end_row();
             } else if let ReportKind::System { quantity } = &mut draft.kind {
@@ -4595,7 +4895,7 @@ impl Studio {
                 state.1 |= *direction != before;
                 ui.end_row();
                 field(ui, "Plane").on_hover_text("The point is found on the plane across this axis at this value, in the part's coordinates");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     egui::ComboBox::from_id_salt("centre of pressure plane").selected_text(format!("across {}", plane.axis.label())).show_ui(ui, |ui| {
                         for a in fluidcraft::reports::CopAxis::ALL {
                             state.1 |= ui.selectable_value(&mut plane.axis, a, format!("across {}", a.label())).changed();
@@ -4691,7 +4991,7 @@ impl Studio {
                     crate::xyz::direction(ui, direction);
                     ui.end_row();
                 }
-                reference_rows(ui, &r.name.clone(), &mut draft.kind, used.as_ref(), &areas, &explain, &mut state);
+                reference_rows(ui, &r.name.clone(), &mut draft.kind, (used.as_ref(), rctx.is_some_and(|c| c.section)), &areas, &explain, &mut state);
                 field(ui, "Surfaces").on_hover_text("The named surfaces the force or moment is taken on (STAR-CCM+: the report's parts); the whole part when none is ticked: the part's own surfaces, not the tunnel's walls, so the friction on a road that moves with the wind is not in it (type domain/z- to take the floor). A name with * takes every surface it matches: Wing/* is every surface of the part Wing.");
                 hovered = surfaces_picker(ui, &mut r.surfaces, &known, &valid, &r.name).or(hovered.take());
                 ui.end_row();
@@ -4699,7 +4999,7 @@ impl Studio {
             // which part of the force, and a value for each surface
             if matches!(r.kind, ReportKind::Force { .. } | ReportKind::ForceCoefficient { .. } | ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. } | ReportKind::CentreOfPressure { .. }) {
                 field(ui, "Part of the force").on_hover_text("The total force, or only the pressure's share or the wall shear's (STAR-CCM+: force report, pressure and shear; Fluent: pressure, viscous and total force). The lattice Boltzmann solver gives the total only");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     egui::ComboBox::from_id_salt("force part").selected_text(draft.part.label()).show_ui(ui, |ui| {
                         for p in fluidcraft::reports::ForcePart::ALL {
                             if ui.add_enabled(!lattice || p.is_total(), egui::Button::selectable(draft.part == p, p.label())).clicked() {
@@ -4740,6 +5040,11 @@ impl Studio {
                     field(ui, if r.average_over.is_some() { "Mean, over the window" } else { "Mean, last quarter" });
                     ui.label(format!("{}{u}", number(mean))).on_hover_text(format!("{mean}{u}; every report's minimum and maximum too: right-click Reports, then Show values"));
                     ui.end_row();
+                    if let Some(words) = &stands {
+                        field(ui, "At the end").on_hover_text("Whether the value has come to rest, over the last fifth of the run");
+                        ui.add(egui::Label::new(words).wrap());
+                        ui.end_row();
+                    }
                 }
                 None if !r.needs_run() => {
                     field(ui, "Value");
@@ -4894,7 +5199,7 @@ impl Studio {
                 // a steady run has no time: its plots count iterations whatever the axis says
                 field(ui, "Iteration");
             } else {
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     ui.selectable_value(&mut m.x_axis, XAxis::Time, "Physical time");
                     ui.selectable_value(&mut m.x_axis, XAxis::Step, "Step");
                 });
@@ -4954,7 +5259,7 @@ impl Studio {
                     return;
                 }
                 field(ui, "Sample every").on_hover_text("The plot draws every Nth sample, or the first sample after each interval of simulated time, so a long run stays readable. The run keeps every sample");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     let steps = matches!(draft.sampling.every, SampleEvery::Steps(_));
                     let mut by_steps = steps;
                     ui.selectable_value(&mut by_steps, true, "Samples");
@@ -4975,7 +5280,7 @@ impl Studio {
                 });
                 ui.end_row();
                 field(ui, "Start at").on_hover_text("The plot draws the samples from this step (a steady run's iteration) or time on");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     let label = |s: &Option<SampleStart>| match s {
                         None => "The first sample",
                         Some(SampleStart::Step(_)) => "Step",
@@ -5038,7 +5343,7 @@ impl Studio {
         grid(ui, &mut |ui| {
             field(ui, "Field").on_hover_text("The field whose values are sorted into bins: any field of the solution, a derived field or a field function (STAR-CCM+: histogram plot, the scalar)");
             let before = h.field.clone();
-            let cx = crate::scene_editor::Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[] };
+            let cx = crate::scene_editor::Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
             crate::scene_editor::field_picker(ui, "histogram field", &mut h.field, &cx, false, true);
             state.1 |= h.field != before;
             ui.end_row();
@@ -5069,7 +5374,7 @@ impl Studio {
             state.1 |= r.drag_stopped() || r.lost_focus();
             ui.end_row();
             field(ui, "Range").on_hover_text("From the lowest to the highest value, or a range you set: values beyond it are left out and their weight is said under the plot");
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 let auto = matches!(h.range, HistogramRange::Auto);
                 let mut is_auto = auto;
                 ui.selectable_value(&mut is_auto, true, "Automatic");
@@ -5090,7 +5395,7 @@ impl Studio {
             });
             ui.end_row();
             field(ui, "Weighting").on_hover_text("What each value counts for: one, the cell's volume, the face's area, or the mass flow through the face (STAR-CCM+: Weighted By)");
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 for w in HistogramWeighting::ALL {
                     state.1 |= ui.selectable_value(&mut h.weighting, w, w.label()).changed();
                 }
@@ -5162,7 +5467,7 @@ impl Studio {
         let (auto_x, auto_1, auto_2) = (auto(None), auto(Some(Axis::First)), auto(Some(Axis::Second)));
         ui.add_space(6.0);
         egui::CollapsingHeader::new("Axes").id_salt("plot axes").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 ui.label("Plot title");
                 ui.add(egui::TextEdit::singleline(&mut draft.title).hint_text(&m.name).desired_width(170.0)).on_hover_text("Empty: the plot's name");
             });
@@ -5208,6 +5513,7 @@ impl Studio {
             return;
         }
         let meshes: Vec<String> = self.session.case.meshes.iter().map(|m| m.name.clone()).collect();
+        let steady = self.session.case.solver.method.run_kind() == RunKind::Steady;
         let mut open = false;
         grid(ui, &mut |ui| {
             let s = self.session.case.scenes.get_mut(i).unwrap();
@@ -5236,13 +5542,16 @@ impl Studio {
                     "How often the picture is redrawn while the case runs (STAR-CCM+: update trigger; Fluent: animation frequency). \
                      Each redraw reads only this plane back from the GPU, so even every step stays cheap.",
                 );
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     ui.label("every");
                     let speed = if u.unit == UpdateUnit::Steps { 1.0 } else { 0.1 };
                     let min = if u.unit == UpdateUnit::Steps { 1.0 } else { 0.0 };
                     ui.add(egui::DragValue::new(&mut u.every).speed(speed).range(min..=f64::MAX));
-                    ui.selectable_value(&mut u.unit, UpdateUnit::Steps, "steps").on_hover_text("time steps (iterations)");
-                    ui.selectable_value(&mut u.unit, UpdateUnit::SimSeconds, "s simulated").on_hover_text("seconds of physical time in the simulation");
+                    ui.selectable_value(&mut u.unit, UpdateUnit::Steps, steps_word(steady));
+                    // a steady run has no time to simulate; a case that counts it all the same shows it
+                    if !steady || u.unit == UpdateUnit::SimSeconds {
+                        ui.selectable_value(&mut u.unit, UpdateUnit::SimSeconds, "s simulated").on_hover_text("seconds of physical time in the simulation");
+                    }
                     ui.selectable_value(&mut u.unit, UpdateUnit::WallSeconds, "s real time").on_hover_text("seconds on the clock");
                     if u.unit == UpdateUnit::Steps {
                         u.every = u.every.round().max(1.0);
@@ -5288,13 +5597,14 @@ impl Studio {
     /// domain, or of the part before there is a solution), which can then be edited.
     fn velocity_plane_to_field_scene(&mut self, i: usize) {
         let kind = self.session.case.scenes.get(i).unwrap().kind.clone();
-        let f = match self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&kind, set)) {
+        let inside = self.session.case.fluid_inside();
+        let f = match self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&kind, set, inside)) {
             Some(f) => f,
             None => {
                 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Displayer, FieldRef, FieldScene, RangeSpec, Shape, View};
                 let c = self.scene_context().centre;
                 let (normal, view, label) = if kind == SceneKind::VelocityVertical { ([0.0, 1.0, 0.0], View::Right, "Plane across Y") } else { ([0.0, 0.0, 1.0], View::Top, "Plane across Z") };
-                let part = Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] });
+                let part = fluidcraft_api::scenes::grey_part(inside);
                 let color = ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec { range: RangeSpec::Visible, ..ColorScaleSpec::default() } };
                 FieldScene { displayers: vec![part, Displayer::new(label, Shape::Section { origin: c, normal }, color)], view, outline: true, axes: true, ..Default::default() }
             }
@@ -5318,7 +5628,8 @@ impl Studio {
         let domain = set.as_deref().and_then(|s| s.bounds());
         let reports = case.reports.iter().map(|r| (r.name.clone(), r.shown_unit())).collect();
         let symmetry = fluidcraft_api::scenes::symmetry_sides(case);
-        SceneContext { catalog, surfaces, parts, centre, size, speed: case.tunnel.speed, domain, reports, symmetry }
+        let inlets_inside = fluidcraft_api::scenes::inlets_inside(case);
+        SceneContext { catalog, surfaces, parts, centre, size, speed: case.tunnel.speed, domain, reports, symmetry, inlets_inside }
     }
 
     /// A derived part placed around the part ("Derived parts > New"); a surface from a file
@@ -5459,7 +5770,9 @@ impl Studio {
 
     /// A field scene's editor: its displayers and every field the solution has to colour them by.
     fn field_scene_props(&mut self, ui: &mut egui::Ui, i: usize, name: &str) {
-        let c = self.scene_context();
+        let mut c = self.scene_context();
+        // a scene draws the physics zones by their names too
+        c.parts.extend(fluidcraft_api::scenes::zone_parts(&self.session.case).into_iter().map(|z| (z.name, crate::scene_editor::ZONE, true)));
         let cx = c.editor();
         let open = ui.button("Open the scene").clicked();
         self.scene_pictures(ui, i, name);
@@ -5474,8 +5787,9 @@ impl Studio {
     /// A field scene's Save a picture every, set through `object.set` (also while the case runs).
     fn scene_pictures(&mut self, ui: &mut egui::Ui, i: usize, name: &str) {
         let Some(mut sc) = self.session.case.scenes.get(i).cloned() else { return };
+        let steady = self.session.case.solver.method.run_kind() == RunKind::Steady;
         let SceneKind::Field(f) = &mut sc.kind else { return };
-        if let Some(h) = crate::pictures::ui(ui, name, f.hardcopy) {
+        if let Some(h) = crate::pictures::ui(ui, name, f.hardcopy, steady) {
             f.hardcopy = h;
             self.exec_command("object.set", serde_json::json!({ "kind": Kind::Scene, "name": name, "object": sc }), false);
         }
@@ -5517,8 +5831,9 @@ impl Studio {
                 match sc.kind.clone() {
                     SceneKind::Geometry => {
                         // the picked mesh's wake refinement or refinement zone, see-through, in
-                        // the part's units
-                        let preview = self.picked_preview().map(|(_, p)| p.scaled(self.session.case.tunnel.scale));
+                        // the part's units; a physics zone it highlights like a derived part
+                        let zone = matches!(self.selected, NodeId::Setup(crate::setuptree::SetupNode::Zone(..)));
+                        let preview = self.picked_preview().filter(|_| !zone).map(|(_, p)| p.scaled(self.session.case.tunnel.scale));
                         match (&mut self.part, &self.part_shown) {
                             // on the GPU when there is one, else painted on the CPU
                             (Some(v), Some(shown)) => {
@@ -5527,13 +5842,31 @@ impl Studio {
                                     Some(g) => self.geometry_pick(ui, g),
                                     None => {
                                         let picked: Vec<bool> = shown.names(&self.session.case).iter().map(|n| hl.takes(n)).collect();
-                                        v.ui(ui, true, hl.sides_only(), &picked, preview.as_ref());
+                                        v.ui(ui, !self.session.case.fluid_inside(), hl.sides_only(), &picked, preview.as_ref());
                                     }
                                 }
                             }
                             _ => {
                                 crate::theme::paint_ground(ui.painter(), ui.available_rect_before_wrap(), ui.visuals());
-                                ui.centered_and_justified(|ui| ui.weak("Press Import part (or right-click Parts, then Import STL), or drop an STL file on the window."));
+                                let mesh = crate::setuptree::mesh_without_a_part(&self.session.case).filter(|_| self.part.is_none()).map(String::from);
+                                match mesh {
+                                    Some(m) => {
+                                        let show = ui.vertical_centered(|ui| {
+                                            ui.add_space(ui.available_height() * 0.4);
+                                            ui.weak(format!("No part is needed: the case runs on the mesh \"{m}\"."));
+                                            ui.add_enabled(!self.running(), egui::Button::new("Show the mesh")).clicked()
+                                        });
+                                        if show.inner {
+                                            let ctx = ui.ctx().clone();
+                                            self.command(&ctx, Command::GenerateMesh(m));
+                                        }
+                                    }
+                                    None => {
+                                        ui.centered_and_justified(|ui| {
+                                            ui.weak("Press Import part (or right-click Parts, then Import part…), or drop an STL, 3MF or STEP file on the window.")
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -5544,7 +5877,7 @@ impl Studio {
                         // the plane as a field scene (part, axes, colour scale), from any solver's
                         // fields: a finite-volume run live or finished, a lattice run's last
                         // fields, or the solution saved with an opened case
-                        let plane = self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&k, set));
+                        let plane = self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&k, set, self.session.case.fluid_inside()));
                         match (tex.filter(|_| plane.is_none()), plane, &self.run) {
                             // a running lattice case: its quick live picture of the plane
                             (Some(t), _, _) => {
@@ -5687,8 +6020,10 @@ impl Studio {
     /// maximum over the last quarter of the run, unit, samples, source and a coefficient's
     /// reference values: the table report.get gives, updated as the run goes.
     fn report_values_view(&mut self, ui: &mut egui::Ui) {
-        use fluidcraft_api::report_table::{number, reference_words, text, HEADINGS};
-        let rows = self.report_rows();
+        use fluidcraft_api::report_table::{in_words, number, reference_words, text, trend_words, Trend};
+        // (the file's columns, with what a value has come to beside it: at the end of the line it is out of view)
+        const HEADINGS: [&str; 10] = ["Report", "Latest", "Mean", "Minimum", "Maximum", "Unit", "At the end of the run", "Samples", "Source", "Reference values"];
+        let rows = self.answers.rows.clone();
         // where the values come from: the session's run, or a case opened again's newest stored run
         let stored = self.stored.get().filter(|_| self.session.run.is_none());
         let at = match stored {
@@ -5700,6 +6035,7 @@ impl Studio {
             None => fluidcraft_api::report_table::run_label(&self.session),
         };
         let has_run = self.session.run.is_some() || stored.is_some();
+        let going = self.running();
         ui.horizontal(|ui| {
             let copy = ui.add_enabled(!rows.is_empty(), egui::Button::new("Copy")).on_hover_text("Copy the table, tab-separated: it pastes into a spreadsheet as rows and columns");
             if copy.clicked() {
@@ -5766,6 +6102,12 @@ impl Studio {
                         };
                     }
                     ui.label(&r.unit);
+                    match r.trend {
+                        Some(Trend::Changing) if !going => ui.colored_label(crate::preflight::warning_text(ui), trend_words(r)).on_hover_text(in_words(r, going)),
+                        Some(_) => ui.label(trend_words(r)).on_hover_text(in_words(r, going)),
+                        None if r.made_after => ui.weak(trend_words(r)).on_hover_text(in_words(r, going)),
+                        None => ui.weak(""),
+                    };
                     match r.samples {
                         0 => ui.weak("–"),
                         n => ui.monospace(n.to_string()).on_hover_text("samples in the last quarter of the run"),
@@ -6217,7 +6559,10 @@ impl Studio {
             let (_, f) = j.at();
             ui.add(egui::ProgressBar::new(f as f32).desired_width(120.0));
             status_label(ui, j.text(), "Meshing progress");
-            let stop = ui.add_enabled(!j.cancelled(), egui::Button::new("Cancel")).on_hover_text("Stop meshing: nothing is kept, and the case does not change").on_disabled_hover_text("Stopping");
+            let stop = ui
+                .add_enabled(!j.cancelled(), egui::Button::new("Cancel"))
+                .on_hover_text("Stop meshing: nothing is kept, and the case does not change. A run that waits for this mesh stops too")
+                .on_disabled_hover_text("Stopping");
             if stop.clicked() {
                 j.cancel();
             }
@@ -6251,7 +6596,24 @@ impl Studio {
                 }
             }
             Some(r) => {
-                Self::meshing_status(ui);
+                let meshing = Self::meshing_status(ui);
+                if r.ctx.is_none() {
+                    // no step to count yet, or ever when it ended here
+                    match &r.finished {
+                        None if meshing => {}
+                        None => {
+                            ui.spinner();
+                            ui.label("setting up the run");
+                        }
+                        Some((_, why)) if why == "error" => {
+                            ui.weak("the run did not start: Output says why");
+                        }
+                        Some((_, why)) => {
+                            ui.weak(format!("run {why}"));
+                        }
+                    }
+                    return;
+                }
                 let step = if r.in_precursor { &r.pre_samples } else { &r.samples }.last().map_or(0, |s| s.step);
                 if r.in_precursor {
                     ui.label("initialising (simplified model):");
@@ -6264,12 +6626,12 @@ impl Studio {
                     Some(_) => ("time step", "Steps"),
                     None => ("step", "Steps"),
                 };
-                let counted = match r.total {
-                    Some(total) if total > 0 => {
+                let counted = match r.last_step() {
+                    Some(total) => {
                         let percent = (100 * step / total).min(100);
                         format!("{what} {step} / {total} ({percent} %)")
                     }
-                    _ => {
+                    None => {
                         if r.finished.is_none() {
                             ui.spinner();
                         }
@@ -6305,7 +6667,9 @@ impl Studio {
                     let done = step.saturating_sub(r.first_step);
                     if done > 0 && total > step {
                         let el = r.started.elapsed().as_secs_f64();
-                        ui.label(format!("about {} left", fmt_time(el / done as f64 * (total - step) as f64)));
+                        // one that ends when its answer has settled seldom takes all its steps
+                        let about = if fluidcraft_api::cost::ends_sooner(&self.session.case) { "at most" } else { "about" };
+                        ui.label(format!("{about} {} left", fmt_time(el / done as f64 * (total - step) as f64)));
                     }
                 }
                 ui.weak(&r.device);
@@ -6329,7 +6693,7 @@ fn rans_rows(ui: &mut egui::Ui, model: RansModel, wall: Option<WallTreatment>) -
         "The RANS model of the turbulence (STAR-CCM+: turbulence model of the physics continuum; Fluent: viscous model). \
          Each is checked on NASA's turbulent flat plate; see VALIDATION.md.",
     );
-    egui::ComboBox::from_id_salt("rans_model").width(260.0).selected_text(m.label()).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt("rans_model").width(room(ui).min(260.0)).selected_text(m.label()).show_ui(ui, |ui| {
         for r in RansModel::ALL {
             ui.selectable_value(&mut m, r, r.label()).on_hover_text(explain(r.label()));
         }
@@ -6339,7 +6703,7 @@ fn rans_rows(ui: &mut egui::Ui, model: RansModel, wall: Option<WallTreatment>) -
     if let Some(w) = wall.filter(|_| m != RansModel::Laminar) {
         let mut pick = w;
         field(ui, "Wall treatment").on_hover_text(explain("Wall treatment"));
-        egui::ComboBox::from_id_salt("wall_treatment").width(260.0).selected_text(pick.label()).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("wall_treatment").width(room(ui).min(260.0)).selected_text(pick.label()).show_ui(ui, |ui| {
             for x in WallTreatment::ALL {
                 ui.selectable_value(&mut pick, x, x.label()).on_hover_text(explain(x.label()));
             }
@@ -6362,7 +6726,7 @@ fn turbulence_choice_row(ui: &mut egui::Ui, choice: Option<&Resolved<Turbulence>
          or fully turbulent. A model you pick is locked.",
     );
     let mut reset = false;
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         if c.is_auto() {
             ui.label("FluidCraft (automatic)").on_hover_text(c.explain("Turbulence"));
         } else {
@@ -6385,8 +6749,175 @@ fn explain(label: &str) -> String {
     fluidcraft_api::glossary::lookup(label).map(|t| t.plain.to_string()).unwrap_or_default()
 }
 
+/// The width from here to the edge of what is seen: a panel that scrolls sideways can have more.
+pub(crate) fn room(ui: &egui::Ui) -> f32 {
+    ui.available_width().min(ui.clip_rect().max.x - ui.cursor().min.x)
+}
+
+/// A note that wraps at the edge of what is seen, also below a row that is wider.
+pub(crate) fn note(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let text = text.into().into_galley(ui, Some(egui::TextWrapMode::Wrap), room(ui).max(60.0), egui::TextStyle::Body);
+    ui.label(text)
+}
+
+/// Fields side by side, which go on below where a narrow panel ends.
+pub(crate) fn in_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let room = room(ui).max(60.0);
+    // from the top of its cell: a grid centres a row as if it had one line, and cut off the second
+    ui.vertical(|ui| {
+        ui.set_max_width(room);
+        ui.horizontal_wrapped(add).inner
+    })
+}
+
+/// The unit after a number in a row, which may have none. (An empty text in a row that goes on below
+/// takes the next one back to the row's left, over the number.)
+pub(crate) fn unit_after(ui: &mut egui::Ui, unit: &str) {
+    if !unit.is_empty() {
+        ui.weak(unit);
+    }
+}
+
+/// Cards side by side, their tops in line, with more rows of them right below where the window ends:
+/// `add` draws each after [`keep_together`] with its width.
+pub(crate) fn cards<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // the row starts low and grows with its cards: a layout in all the room there is starts as high
+    // as the rest of the window, and its second row comes below that
+    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+        add(ui)
+    })
+    .inner
+}
+
+/// In a row that wraps, goes on below when the next `width` points do not fit on this line, so
+/// that a word stays with the field after it.
+pub(crate) fn keep_together(ui: &mut egui::Ui, width: f32) {
+    let started = ui.cursor().min.x > ui.max_rect().min.x + 1.0;
+    if started && ui.layout().main_wrap() && ui.available_size_before_wrap().x < width {
+        ui.end_row();
+        ui.set_row_height(ui.spacing().interact_size.y);
+    }
+}
+
+/// What a property panel at its narrowest cuts off: what it draws past its edge, each with where
+/// it ends, the texts cut short with "…", those written over each other and the units written twice.
+/// For the tests of the panels, which want none. A table that scrolls sideways in a place of its own
+/// does not count, nor a text longer than the box it is typed in.
+#[cfg(test)]
+pub(crate) fn past_the_edge(mut panel: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    drawn_past(276.0, |ui| egui::ScrollArea::both().show(ui, &mut panel).content_size.x)
+}
+
+/// [`past_the_edge`] for a page that fills a window `wide` points wide and does not scroll sideways.
+#[cfg(test)]
+pub(crate) fn past_the_window(wide: f32, mut page: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    drawn_past(wide, |ui| {
+        page(ui);
+        ui.min_rect().width()
+    })
+}
+
+/// Where `page` writes each of its texts in a window `wide` points wide.
+#[cfg(test)]
+pub(crate) fn texts_on(wide: f32, mut page: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Pos2)> {
+    let (shapes, _) = drawn(wide, |ui| {
+        page(ui);
+        wide
+    });
+    shapes
+        .iter()
+        .filter_map(|(_, s)| match s {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `draw` draws past `edge`, when it says that it is wider than that.
+#[cfg(test)]
+fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> {
+    let (shapes, wide) = drawn(edge, draw);
+    let over = wide > edge + 1.0;
+    let past = |x: f32| over && x > edge + 1.0;
+    let mut v = vec![];
+    if over {
+        v.push(format!("it is {wide:.0} wide"));
+    }
+    v.extend(shapes.iter().filter_map(|(_, s)| match s {
+        egui::Shape::Text(t) if t.galley.elided => Some(format!("cut short: {}", t.galley.text())),
+        egui::Shape::Text(t) if past(t.pos.x + t.galley.rect.max.x) => Some(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
+        egui::Shape::Rect(r) if past(r.rect.max.x) => Some(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
+        _ => None,
+    }));
+    v.extend(written_over(&shapes));
+    v.extend(unit_twice(&shapes));
+    v
+}
+
+/// Each line of the texts drawn, with where it is seen: a field shows as much of a long path as it has room for.
+#[cfg(test)]
+fn lines(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<(egui::Rect, String)> {
+    // (not the names of a plot's upright axes, which are turned)
+    let texts = shapes.iter().filter_map(|(seen, s)| if let egui::Shape::Text(t) = s { Some((*seen, t)) } else { None }).filter(|(_, t)| t.angle == 0.0);
+    // (in a row that goes on below, a text's lines start at the row's left, and its first at its place)
+    let rows = texts.flat_map(|(seen, t)| t.galley.rows.iter().map(move |r| (r.rect_without_leading_space().translate(t.pos.to_vec2()).intersect(seen), r.text().trim().to_string())));
+    rows.filter(|(_, text)| !text.is_empty()).collect()
+}
+
+/// The units that are written twice: "0.2 m" with an "m" of its own right after it.
+#[cfg(test)]
+fn unit_twice(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<String> {
+    let lines = lines(shapes);
+    let after = |a: &egui::Rect, b: &egui::Rect| (a.center().y - b.center().y).abs() < 4.0 && (0.0..24.0).contains(&(b.min.x - a.max.x));
+    // (two numbers side by side are no units)
+    let is_unit = |word: &str| fluidcraft_case::units::parse_unit(word).is_ok() && !word.contains(|c: char| c.is_ascii_digit());
+    let ends = lines.iter().filter_map(|(r, t)| Some((r, t, t.rsplit(' ').next()?))).filter(|(.., word)| is_unit(word));
+    ends.filter(|(r, _, unit)| lines.iter().any(|(b, t)| t == unit && after(r, b))).map(|(_, t, unit)| format!("\"{t}\" has another \"{unit}\" after it")).collect()
+}
+
+/// The texts that are written over each other: a row whose last line lies behind the next row.
+#[cfg(test)]
+fn written_over(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<String> {
+    // (the boxes of two lines right below each other touch)
+    let lines: Vec<(egui::Rect, String)> = lines(shapes).into_iter().map(|(r, t)| (r.shrink(2.0), t)).filter(|(r, _)| r.is_positive()).collect();
+    let mut v = vec![];
+    for (i, (a, one)) in lines.iter().enumerate() {
+        v.extend(lines[i + 1..].iter().filter(|(b, _)| a.intersects(*b)).map(|(_, other)| format!("\"{one}\" and \"{other}\" are written over each other")));
+    }
+    v
+}
+
+/// The shapes `draw` draws in a high window `wide` points wide, each with the part of the window it is seen in, and
+/// what `draw` returns.
+#[cfg(test)]
+fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<(egui::Rect, egui::Shape)>, f32) {
+    fn each(seen: egui::Rect, s: egui::Shape, all: &mut Vec<(egui::Rect, egui::Shape)>) {
+        match s {
+            egui::Shape::Vec(v) => v.into_iter().for_each(|s| each(seen, s, all)),
+            s => all.push((seen, s)),
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut last = (vec![], 0.0);
+    // the first passes lay out, the last draws with the sizes they found
+    for _ in 0..3 {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide, 4000.0))), ..Default::default() };
+        last = (vec![], 0.0);
+        let out = ctx.run_ui(input, |ui| last.1 = draw(ui));
+        out.shapes.iter().for_each(|s| each(s.clip_rect, s.shape.clone(), &mut last.0));
+        out.drop_without_applying_deltas();
+    }
+    last
+}
+
+/// The label of a property. A long one takes two lines in a narrow panel: on one it left no room
+/// for the value beside it.
 pub(crate) fn field(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let r = ui.label(text);
+    let widest = (0.36 * ui.clip_rect().width()).max(96.0);
+    let label = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), widest, egui::TextStyle::Body);
+    let r = ui.label(label);
     match fluidcraft_api::glossary::lookup(text) {
         // also what F1 explains over it, or in the field on its row
         Some(t) => crate::help::explained(r, t),
@@ -6416,14 +6947,16 @@ fn clipped<R>(ui: &mut egui::Ui, room: f32, add: impl FnOnce(&mut egui::Ui) -> R
 }
 
 /// `text` with its first letter in upper case, for a sentence on its own (a hover text).
-fn upper_first(text: &str) -> String {
+pub(crate) fn upper_first(text: &str) -> String {
     let mut c = text.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// A two-column property grid.
-fn grid(ui: &mut egui::Ui, body: &mut dyn FnMut(&mut egui::Ui)) {
-    egui::Grid::new("props").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| body(ui));
+pub(crate) fn grid(ui: &mut egui::Ui, body: &mut dyn FnMut(&mut egui::Ui)) {
+    // a width at all is what makes a note in the second column wrap at the edge of the panel
+    let wide = ui.clip_rect().width();
+    egui::Grid::new("props").num_columns(2).max_col_width(wide).striped(true).spacing([12.0, 6.0]).show(ui, |ui| body(ui));
 }
 
 /// A number for a property field: plain decimals for everyday sizes, scientific otherwise.
@@ -6496,51 +7029,13 @@ impl eframe::App for Studio {
         self.commanded = false;
         let done = self.control.as_ref().map(|c| c.poll(&mut self.session)).unwrap_or_default();
         if !done.is_empty() {
-            self.commanded = true;
-            self.edits.rebase(&self.session.case);
-            if done.iter().any(|d| d.error.is_none() && matches!(d.command.as_str(), "case.open" | "case.new" | "template.apply" | "recovery.open")) {
-                self.reset_case_views();
-            }
-            // the plots and scenes the agent added, not those of a whole case it opened or made
-            let added: Vec<NodeId> = done
-                .iter()
-                .filter(|d| matches!(d.command.as_str(), "monitor.add" | "scene.add" | "object.duplicate"))
-                .filter_map(|d| d.touched.as_ref())
-                .filter_map(|t| t.kind.filter(|k| matches!(k, Kind::Monitor | Kind::Scene)).map(|k| NodeId::obj(k, &t.name)))
-                .collect();
-            // the last part the agent added, to select as the tree's menu does, or the part it
-            // renamed while it was selected
-            let named = |c: &str| done.iter().rev().filter(|d| d.command == c && d.error.is_none()).find_map(|d| d.node.clone());
-            let lost = matches!(self.selected, NodeId::TunnelPart(_)) && !self.selected.exists(&self.session.case);
-            let new_part = named("parts.add").or(named("parts.rename").filter(|_| lost));
-            for d in done {
-                // the line keeps the node the command was about, so a click on it selects it
-                let node = d.touched.as_ref().and_then(|t| t.kind.map(|k| NodeId::obj(k, &t.name))).or_else(|| d.node.as_deref().and_then(|n| crate::setuptree::node_of(&self.session.case, n)));
-                match d.error {
-                    None => self.info(format!("agent: {}", d.command)),
-                    Some(e) => self.error(format!("agent: {} failed: {e}", d.command)),
-                }
-                if let Some(n) = node {
-                    self.outlog.set_node(self.log.len() - 1, n);
-                }
-            }
-            self.after_agent();
-            // show the case the agent works on, and the plots and scenes it adds, as the tree's
-            // menus do, so you can watch what it makes
-            self.start_page = false;
-            // (unless a later command of the same frame renamed or deleted it)
-            let added: Vec<NodeId> = added.into_iter().filter(|n| n.exists(&self.session.case)).collect();
-            for n in added {
-                self.open_tab(n);
-                self.reveal = true;
-            }
-            if let Some(n) = new_part.and_then(|n| crate::setuptree::node_of(&self.session.case, &n)).filter(|n| n.exists(&self.session.case)) {
-                self.selected = n;
-                self.reveal = true;
-            }
+            self.agent_did(done);
         }
         self.poll(&ctx);
         self.session.tick_autosave();
+        for n in std::mem::take(&mut self.session.notices) {
+            self.error(n);
+        }
         self.shortcuts(&ctx);
         // drag and drop part or case files onto the window: what a drop does, while they are
         // held over it
@@ -6580,14 +7075,36 @@ impl eframe::App for Studio {
         self.save_prompt(&ctx);
         self.mesh_import_window(&ctx);
         self.airfoil_window(&ctx);
-        if let Some((fields, history)) = crate::solution::clear_dialog(&ctx, &mut self.solution, self.session.run_id) {
+        if let Some((fields, history)) = crate::solution::clear_dialog(&ctx, &mut self.solution, self.session.run_number()) {
             self.clear_solution(fields, history);
         }
+        self.ask_next(&ctx);
         for (ok, line) in self.study.show(&ctx, &mut self.session) {
             if ok {
                 self.info(line);
             } else {
                 self.error(line);
+            }
+        }
+        for asked in self.wind_comfort.show(&ctx, &self.session) {
+            match asked {
+                crate::windcomfort::Asked::Open(p) => self.open_path(p),
+                crate::windcomfort::Asked::Run(id, p) => match self.exec(id, p) {
+                    Ok(r) => {
+                        self.after_agent();
+                        self.notes(&r);
+                        self.wind_comfort.done(id, &r);
+                        // (whose data the buildings are)
+                        if let Some(c) = r["credit"].as_str() {
+                            self.info(c);
+                        }
+                        if let Some(p) = r["wrote"].as_str().filter(|_| id == "wind_comfort.report") {
+                            self.info(format!("wrote {p}"));
+                            open_in_browser(Path::new(p));
+                        }
+                    }
+                    Err(e) => self.error(format!("wind comfort: {e}")),
+                },
             }
         }
         let output = self.session.output_dir();
@@ -6711,9 +7228,9 @@ impl eframe::App for Studio {
             }
         }
         if self.preflight {
-            let est = self.session.estimate();
             let issues = self.preflight_issues();
-            if let Some(a) = crate::preflight::summary(&ctx, &mut self.preflight, &self.session, est.as_ref(), &issues) {
+            let mesh = self.mesh_status.get(&self.session.case.solver.mesh);
+            if let Some(a) = crate::preflight::summary(&ctx, &mut self.preflight, &self.session, mesh, &issues) {
                 self.action(&ctx, a);
             }
         }
@@ -6737,11 +7254,12 @@ impl eframe::App for Studio {
         }
     }
 
-    /// Keep the recent cases for the next session.
+    /// Keep the recent cases, the settings and how fast runs go here for the next session.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.recent.store(storage);
         self.recent_macros.store(storage);
         crate::unitswindow::store(storage);
+        crate::preflight::store_speeds(storage);
         self.store_views(storage);
         self.prefs.store(storage);
     }
@@ -6837,7 +7355,9 @@ impl Studio {
         let right = self.prefs.workspace.dock_right(full);
         if self.prefs.workspace != crate::prefs::Workspace::Focus {
             let widest = (full * 0.35).max(290.0);
-            egui::Panel::left("tree").resizable(true).default_size(290.0).min_size(215.0).max_size(widest).frame(dock(ui.visuals())).show(ui, |ui| {
+            // room for the names of a new case's models, where the window has it
+            let width = (full * 0.23).clamp(290.0, 330.0);
+            egui::Panel::left("tree").resizable(true).default_size(width).min_size(215.0).max_size(widest).frame(dock(ui.visuals())).show(ui, |ui| {
                 // Let the user resize the browser, not a long node name or a property row.
                 clipped(ui, ui.available_width(), |ui| {
                     (cmds, carried) = self.tree_card(ui, &ctx, !right);
@@ -6920,11 +7440,12 @@ impl Studio {
         });
         let mut cmds = vec![];
         let busy = self.running();
-        let issues = self.mesh_status.advice(&self.session).0;
-        self.next_step(ui, &issues);
+        let (issues, facts) = self.mesh_status.advice(&self.session);
+        self.next_step(ui, &issues, &facts);
         let bar = self.tree_filter.bar(ui);
         crate::tree::set_pass_time(self.timing().map(|t| t.1));
         crate::tree::set_met(self.run.as_ref().map(|r| r.met.clone()).unwrap_or_default());
+        crate::tree::set_values(self.answers.values.clone());
         // on a narrow window the tree has the properties under it
         let split = share.then(|| crate::setuptree::split_height(ui));
         let tree_h = split.map_or_else(|| ui.available_height(), |s| s.0);
@@ -7005,7 +7526,7 @@ impl Studio {
     fn run_track(&mut self, ui: &mut egui::Ui) {
         let Some(r) = &self.run else { return };
         let step = if r.in_precursor { &r.pre_samples } else { &r.samples }.last().map_or(0, |s| s.step);
-        let (id, total) = (r.id, r.total);
+        let (id, total) = (self.session.run_number(), r.last_step());
         let asked = self.timebar.track(ui, &mut self.session, id, step, total);
         self.states_asked(asked);
     }
@@ -7077,26 +7598,47 @@ impl Studio {
                 self.after_agent();
                 self.selected = crate::setuptree::home(&self.session.case);
                 self.start_page = false;
+                self.show_kept_solution();
             }
             Ok(_) => self.info("discarded the autosaved work"),
             Err(e) => self.error(e),
         }
     }
 
-    /// The one thing to do next, above the tree: the first red problem, else the first
-    /// yellow one, with its fix; or "press Run" when all is green.
-    fn next_step(&mut self, ui: &mut egui::Ui, issues: &[fluidcraft::case::CaseIssue]) {
+    /// Where the case stands, above the tree: how the run goes or what it found, then the one
+    /// thing to do next (the first red problem, else the first yellow one, with its fix; a Draft
+    /// at Standard; "press Run" when all is green), the fidelity with its cost and the ladder.
+    fn next_step(&mut self, ui: &mut egui::Ui, issues: &[fluidcraft::case::CaseIssue], facts: &fluidcraft_advisor::Facts) {
+        use crate::answer::Stand;
         use fluidcraft::case::Severity;
         let first = issues.iter().find(|i| i.is_error()).or_else(|| issues.iter().find(|i| i.severity == Severity::Warning));
+        let stand = self.stand(facts);
+        let outdated = if self.running() || self.session.run.is_none() { None } else { self.session.solution_outdated() };
+        let no_part = self.part.is_none() && self.session.missing_for_run().is_some();
+        let run_fix = self.run.as_ref().and_then(|r| r.fix.as_ref()).map(|f| f.label.clone()).filter(|_| matches!(stand, Some(Stand::Failed(_))) && outdated.is_none());
+        // a Draft has done its part: the same case at Standard is the next step, one click away
+        let finer = (stand == Some(Stand::Done) && outdated.is_none() && fluidcraft::preflight::level_of(&self.session.case) == Some(fluidcraft::preflight::Level::Draft))
+            .then_some(fluidcraft::preflight::Level::Standard);
         let mut fix = None;
         let mut import = false;
         let mut go_to = None;
         let mut open_scene = None;
+        let mut level = None;
+        let mut go_finer = false;
+        let mut fix_run = false;
+        let mut longer = None;
+        let mut open_values = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // the run first: how it stands and what it found
+            if let Some(stand) = &stand {
+                open_values = crate::answer::show(ui, stand, self.answers.answer.as_ref(), outdated.as_deref());
+            }
+            let says_next = no_part || first.is_some() || stand.is_none() || run_fix.is_some();
+            let next = |ui: &mut egui::Ui| {
                 // (a finite-volume case on an imported mesh runs without a part)
-                if self.part.is_none() && self.session.missing_for_run().is_some() {
+                if no_part {
                     let t = if crate::setuptree::is_setup_case(&self.session.case) { "Next: import the part's STL file." } else { "Next: import the part to put in the wind tunnel." };
                     ui.colored_label(crate::preflight::error_text(ui), t);
                     import = ui.button("Import part…").clicked();
@@ -7120,26 +7662,46 @@ impl Studio {
                         if ui.button(&f.label).clicked() {
                             fix = Some((i.rule.clone(), i.node.0.clone()));
                         }
+                    } else if i.rule == crate::solution::RUN_LONGER && stand == Some(Stand::Done) {
+                        longer = crate::solution::longer_button(ui, &self.solution_state(None));
                     }
-                } else if self.running() {
-                    ui.colored_label(crate::preflight::ok_text(ui), "Running. Watch the plots; stopping criteria and reports can be changed now.");
-                } else if let Some((stopped, _)) = self.run.as_ref().and_then(|r| r.finished.clone()) {
-                    let t = if stopped {
-                        "Stopped. Change what you need and press Run again."
-                    } else if self.session.case.solver.method.is_fv() {
-                        // a finite-volume case has no fidelity level: its mesh sets the detail
-                        "Done. Look at the reports, or make the mesh finer and run again."
-                    } else {
-                        "Done. Look at the reports, or pick a finer fidelity and run again."
-                    };
-                    ui.colored_label(crate::preflight::ok_text(ui), t);
-                } else {
+                } else if stand.is_none() {
                     ui.colored_label(crate::preflight::ok_text(ui), "Ready: press Run.");
                 }
-            });
+                if let Some(label) = &run_fix {
+                    fix_run = ui.button(label).on_hover_text("Make this change and run again").clicked();
+                }
+            };
+            if says_next {
+                ui.horizontal_wrapped(next);
+            }
+            // how accurate the run will be and what that costs, where the eye is before Run (on an
+            // imported mesh, whose cells are given, the cost alone)
+            if !no_part && !self.running() && !first.is_some_and(|i| i.is_error()) {
+                if let Some(l) = finer {
+                    let cost = self.cost_of(l);
+                    ui.horizontal_wrapped(|ui| {
+                        go_finer = ui
+                            .button(RichText::new(format!("Run at {}", l.label())).strong())
+                            .on_hover_text("The Draft gave a rough answer on a coarse mesh. Standard makes the cells half the size, and its result is one to use.")
+                            .clicked();
+                        if let Some(c) = cost {
+                            ui.label(RichText::new(c.line()).weak()).on_hover_text(c.tip());
+                        }
+                    });
+                }
+                // (what the finer level costs stands beside its button)
+                let picker = if finer.is_some() { crate::preflight::level_picker } else { crate::preflight::level_and_cost };
+                // (the cells of a mesh file that has not been read yet are not known)
+                if fluidcraft::preflight::takes_level(&self.session.case) || self.run_cost().is_some() {
+                    level = ui.horizontal_wrapped(|ui| picker(ui, &self.session, self.solver_mesh(), true)).inner;
+                }
+            }
             // the scenes the case has prepared (streamlines, vortices ...), one click away
             let prepared: Vec<String> = self.session.case.scenes.iter().filter(|s| s.kind != SceneKind::Geometry).map(|s| s.name.clone()).collect();
-            if !prepared.is_empty() && (self.run.is_some() || self.session.case_path.is_some()) {
+            // (while a run makes its mesh or sets its solver up they have nothing to show)
+            let shown = self.run.as_ref().map_or(self.session.case_path.is_some(), |r| r.preparing().is_none());
+            if !prepared.is_empty() && shown {
                 ui.menu_button(format!("Scenes ({})", prepared.len()), |ui| {
                     for n in &prepared {
                         if ui.button(n).clicked() {
@@ -7149,12 +7711,31 @@ impl Studio {
                     }
                 });
             }
-            if self.part.is_some() && crate::advisor::ladder(ui, &self.mesh_status.verdict(&self.session)) {
+            let verdict = fluidcraft_advisor::verdict(issues, facts.run.as_ref(), &facts.study);
+            // (a run that goes is past "Ready to run", and is judged when it ends)
+            let past = self.running() && verdict.stage == fluidcraft_advisor::Stage::ReadyToRun;
+            if !no_part && !past && crate::advisor::ladder(ui, &verdict) {
                 self.advisor.open = true;
             }
         });
+        let ctx = ui.ctx().clone();
         if let Some(n) = open_scene {
             self.open_tab(NodeId::obj(Kind::Scene, &n));
+        }
+        if open_values {
+            self.command(&ctx, Command::Open(NodeId::ReportValues));
+        }
+        if let Some(a) = level {
+            self.action(&ctx, a);
+        }
+        if let Some(l) = finer.filter(|_| go_finer) {
+            self.run_at(&ctx, l);
+        }
+        if fix_run {
+            self.run_fix_and_again(&ctx);
+        }
+        if let Some(n) = longer {
+            self.run_longer(n);
         }
         if import {
             self.import_dialog();
@@ -7166,6 +7747,32 @@ impl Studio {
             self.selected = n;
             self.reveal = true;
         }
+    }
+
+    /// Where the run stands, for the box above the tree: Studio's run, or in a case opened again
+    /// its newest stored one; none before the case has run.
+    fn stand(&self, facts: &fluidcraft_advisor::Facts) -> Option<crate::answer::Stand> {
+        use crate::answer::Stand;
+        let Some(run) = &self.run else {
+            return self.stored.get().filter(|_| self.session.run.is_none()).map(|st| Stand::Stored(crate::stored::StoredRuns::label(st)));
+        };
+        let Some((stopped, reason)) = &run.finished else {
+            return Some(run.preparing().map_or(Stand::Running, Stand::NoValues));
+        };
+        let at = run.samples.last().map(|x| format!("{} {}", crate::solution::step_word(self.plotted_kind()), x.step));
+        Some(match (stopped, at) {
+            (_, None) if run.history_cleared => Stand::NoValues("The history of the run is cleared. Run goes on with its flow, and the plots start again.".into()),
+            (true, _) if reason == "error" => {
+                let error = self.session.run.as_ref().and_then(|r| r.progress(|p| p.error.clone()));
+                Stand::Failed(crate::answer::cause(&error.unwrap_or_default()))
+            }
+            (true, at) => Stand::Stopped(at),
+            // Initialize sets the solution up and waits
+            (false, None) => Stand::NoValues("Initialised: the scenes show the start. Run and Step go on from it.".into()),
+            // ended after the steps it was given (Step), not where its stopping criteria end it
+            (false, at) if facts.run.as_ref().is_some_and(|r| r.stopped_early) => Stand::Stopped(at),
+            (false, _) => Stand::Done,
+        })
     }
 
     /// The frame ends: a settings field that changed the case and was let go becomes a command
@@ -7226,17 +7833,24 @@ fn mesh_highlight(n: &NodeId, case: &Case) -> Option<Highlight> {
     }
 }
 
-/// Restart files ("Autosave"): on or off, how often (minutes of wall-clock time) and how many to
-/// keep. Returns the new settings when the user changed them.
+/// What a run counts its steps as: a steady one goes on in iterations, the others in time steps.
+pub(crate) fn steps_word(steady: bool) -> &'static str {
+    if steady {
+        "iterations"
+    } else {
+        "steps"
+    }
+}
+
 /// "Save fields every [10] [min wall-clock] keep [10]": the saved states a run writes, to open
-/// later (File > Saved states…).
-fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSettings) -> Option<fluidcraft_case::results::SaveFieldsSettings> {
+/// later (File > Saved states…). A `steady` run is not asked about simulated time.
+fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSettings, steady: bool) -> Option<fluidcraft_case::results::SaveFieldsSettings> {
     use fluidcraft_case::results::SaveUnit;
     let mut b = a;
     field(ui, "Save fields").on_hover_text(
         "Saved states: the run saves every zone and field now and then, so you can open any of those moments later, also while the run goes (File > Saved states…). The last state is always saved. (STAR-CCM+: Auto Save of simulation files every so many iterations or seconds; solution history)",
     );
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let mut on = b.enabled();
         if ui.checkbox(&mut on, "").on_hover_text("Save the fields while the run goes (off: only the last state)").changed() {
             b.every = if on { fluidcraft_case::results::SaveFieldsSettings::default().every } else { 0.0 };
@@ -7248,11 +7862,15 @@ fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSet
             ui.label("every");
             let speed = if b.unit == SaveUnit::SimSeconds { 0.01 } else { 1.0 };
             ui.add(egui::DragValue::new(&mut b.every).range(0.0..=1e9).speed(speed));
-            egui::ComboBox::from_id_salt("save_fields_unit").selected_text(b.unit.label()).show_ui(ui, |ui| {
+            let word = |u: SaveUnit| if u == SaveUnit::Steps { steps_word(steady) } else { u.label() };
+            egui::ComboBox::from_id_salt("save_fields_unit").selected_text(word(b.unit)).show_ui(ui, |ui| {
                 for u in SaveUnit::ALL {
-                    ui.selectable_value(&mut b.unit, u, u.label());
+                    if !steady || u != SaveUnit::SimSeconds {
+                        ui.selectable_value(&mut b.unit, u, word(u));
+                    }
                 }
             });
+            keep_together(ui, 90.0);
             ui.label("keep");
             ui.add(egui::DragValue::new(&mut b.keep).range(0..=10000)).on_hover_text("The newest this many saved states of each run are kept; 0 keeps them all");
         });
@@ -7261,12 +7879,14 @@ fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSet
     (b != a).then_some(b)
 }
 
+/// Restart files ("Autosave"): on or off, how often (minutes of wall-clock time) and how many to
+/// keep. Returns the new settings when the user changed them.
 fn autosave_row(ui: &mut egui::Ui, a: fluidcraft_case::restart::AutosaveSettings) -> Option<fluidcraft_case::restart::AutosaveSettings> {
     let mut b = a;
     field(ui, "Autosave").on_hover_text(
         "Restart files: the run saves its whole state now and then, so it can continue after a crash, a power cut or a restarted machine (Continue), or run for longer. (STAR-CCM+: Auto Save; Fluent: autosave data files)",
     );
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let mut on = b.enabled();
         if ui.checkbox(&mut on, "").on_hover_text("Save restart files while the run goes").changed() {
             b.every_minutes = if on { 15.0 } else { 0.0 };
@@ -7275,6 +7895,7 @@ fn autosave_row(ui: &mut egui::Ui, a: fluidcraft_case::restart::AutosaveSettings
         ui.add_enabled_ui(on, |ui| {
             ui.label("every");
             ui.add(egui::DragValue::new(&mut b.every_minutes).range(1.0..=1440.0).speed(1.0).suffix(" min"));
+            keep_together(ui, 90.0);
             ui.label("keep");
             ui.add(egui::DragValue::new(&mut b.keep).range(1..=20)).on_hover_text("The newest this many files are kept; older ones are deleted");
         });
@@ -7288,7 +7909,7 @@ fn autosave_row(ui: &mut egui::Ui, a: fluidcraft_case::restart::AutosaveSettings
 fn device_row(ui: &mut egui::Ui, set: Option<fluidcraft_case::numerics::RunDevice>, pick: &mut Option<Option<bool>>) {
     use fluidcraft_case::numerics::RunDevice;
     field(ui, "Device").on_hover_text("Auto: the GPU when the case runs on it and has enough cells, else the CPU. A case the GPU cannot take runs on the CPU, and the run says why before it starts. (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let mut now = set;
         ui.selectable_value(&mut now, None, "Auto");
         ui.selectable_value(&mut now, Some(RunDevice::Gpu), "GPU");
@@ -7308,7 +7929,7 @@ fn precision_row(ui: &mut egui::Ui, solver: &fluidcraft::case::SolverSpec, pick:
     let current = solver.precision.clone().unwrap_or_else(|| auto_value.clone());
     let auto = current.is_auto();
     field(ui, "Precision");
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let text = format!("Automatic: {}", auto_value.value.label(method));
         if ui.selectable_label(auto, text).on_hover_text(fluidcraft::preflight::explain_precision(&auto_value)).clicked() && !auto {
             *pick = Some(None);
@@ -7344,7 +7965,7 @@ fn pressure_solver_row(ui: &mut egui::Ui, case: &fluidcraft::case::Case, pick: &
     let now = case.solver.linear_solver;
     let resolved = ls::resolved(case);
     field(ui, "Pressure solver").on_hover_text("The linear solver for the pressure equation. Automatic takes AMG on large meshes and DIC on small ones. (STAR-CCM+ and Fluent: Algebraic Multigrid, AMG)");
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let text = match resolved.value {
             LinearSolver::Auto => "Automatic".to_string(),
             v => format!("Automatic: {}", v.id().to_ascii_uppercase()),
@@ -7384,7 +8005,7 @@ fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) ->
         ui.weak("Settings of the algebraic multigrid (AMG). The defaults suit most cases; Reset hands one back.");
         grid(ui, &mut |ui| {
             field(ui, "AMG cycle").on_hover_text("How the solver visits the coarse levels: V once, W twice (stronger, the default), F in between. (STAR-CCM+ and Fluent: AMG cycle type)");
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 let mut c = o.cycle;
                 egui::ComboBox::from_id_salt("amg_cycle").selected_text(c.label()).show_ui(ui, |ui| {
                     for k in AmgCycle::ALL {
@@ -7406,7 +8027,7 @@ fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) ->
             ];
             for (f, label, tip, now, default, lo, hi) in counts {
                 field(ui, label).on_hover_text(tip);
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     let mut n = now;
                     let r = ui.add(egui::DragValue::new(&mut n).range(lo..=hi).speed(if f == "amg_min_cells" { 1000.0 } else { 0.1 }));
                     if f == "amg_min_cells" {
@@ -7467,7 +8088,7 @@ fn reference_number(ui: &mut egui::Ui, v: &mut f64, unit: &str, state: &mut (boo
 /// `value.explain` says); Reset hands it back, Keep this value makes the automatic one yours.
 fn reference_optional(ui: &mut egui::Ui, id: (&str, &str), v: &mut Option<f64>, now: Option<f64>, (unit, dim): (&str, fluidcraft_case::units::Dim), explain: &str, state: &mut (bool, bool)) {
     use crate::quantity::{Num, Range, Typed};
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let auto = v.is_none();
         let shown = v.or(now.filter(|x| x.is_finite()));
         let o = Num::new(egui::Id::unique(("reference value", id.0, id.1)), shown, unit, dim).width(80.0).range(Range::above(0.0)).hint("import a part").source(auto).show(ui);
@@ -7498,34 +8119,47 @@ fn reference_optional(ui: &mut egui::Ui, id: (&str, &str), v: &mut Option<f64>, 
 }
 
 /// The reference values of a coefficient report, as rows of its properties grid, on the copy
-/// `kind`: the area (the part's frontal area along X, a value, or a Frontal area report's), the
-/// length (moment coefficients), the speed and the density, each automatic unless set. `used`:
-/// the values the case takes now and where each comes from; `areas`: the Frontal area reports.
-fn reference_rows(ui: &mut egui::Ui, report: &str, kind: &mut ReportKind, used: Option<&ReferenceValues>, areas: &[String], explain: &dyn Fn(&str) -> String, state: &mut (bool, bool)) {
+/// `kind`: the area (the part's frontal area along X, a 2D section's chord × thickness, a value, or
+/// a Frontal area report's), the length (moment coefficients), the speed and the density, each
+/// automatic unless set. `used`: the values the case takes now and where each comes from, and
+/// whether its body is a 2D section; `areas`: the Frontal area reports.
+fn reference_rows(
+    ui: &mut egui::Ui,
+    report: &str,
+    kind: &mut ReportKind,
+    used: (Option<&ReferenceValues>, bool),
+    areas: &[String],
+    explain: &dyn Fn(&str) -> String,
+    state: &mut (bool, bool),
+) {
     use fluidcraft_case::units::Dim;
+    let (used, section) = used;
     let (area, length, speed, density) = match kind {
         ReportKind::ForceCoefficient { reference_area, reference_speed, reference_density, .. } => (reference_area, None, reference_speed, reference_density),
         ReportKind::MomentCoefficient { reference_area, reference_length, reference_speed, reference_density, .. } => (reference_area, Some(reference_length), reference_speed, reference_density),
         _ => return,
     };
-    field(ui, "Reference area").on_hover_text(
-        "A in ½ ρ U² A: the part's frontal area along X, the same for every solver, unless you set one or take a Frontal area report's (STAR-CCM+ and Fluent: reference area)",
-    );
+    let automatic = if section { "Chord × thickness" } else { "Frontal area along X" };
+    field(ui, "Reference area").on_hover_text(if section {
+        "A in ½ ρ U² A: the section's chord × the mesh's thickness unless you set one, so the coefficient is the section's for any thickness (STAR-CCM+ and Fluent: reference area)"
+    } else {
+        "A in ½ ρ U² A: the part's frontal area along X, the same for every solver, unless you set one or take a Frontal area report's (STAR-CCM+ and Fluent: reference area)"
+    });
     ui.vertical(|ui| {
         match used {
             Some(u) if u.area.is_finite() => ui.label(format!("{} m² ({})", fmt_num(u.area), u.area_from)),
             Some(u) => ui.label(RichText::new(format!("no value ({})", u.area_from)).color(crate::preflight::warning_text(ui))),
             None => ui.weak(format!("({}; import a part to see it)", area.describe())),
         };
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             let label = |a: &RefArea| match a {
-                RefArea::Auto => "Frontal area along X".to_string(),
+                RefArea::Auto => automatic.to_string(),
                 RefArea::Value(_) => "Set value".to_string(),
                 RefArea::Report { report } => format!("From report \"{report}\""),
             };
             let mut pick = None;
             egui::ComboBox::from_id_salt("reference area").selected_text(label(area)).show_ui(ui, |ui| {
-                if ui.selectable_label(area.is_auto(), "Frontal area along X").clicked() {
+                if ui.selectable_label(area.is_auto(), automatic).clicked() {
                     pick = Some(RefArea::Auto);
                 }
                 if ui.selectable_label(matches!(area, RefArea::Value(_)), "Set value").clicked() && !matches!(area, RefArea::Value(_)) {
@@ -7548,7 +8182,7 @@ fn reference_rows(ui: &mut egui::Ui, report: &str, kind: &mut ReportKind, used: 
             if let RefArea::Value(v) = area {
                 reference_number(ui, v, "m²", state);
             }
-            // automatic (the part's frontal area along X) or yours: Reset and Keep as for any value
+            // automatic or yours: Reset and Keep as for any value
             let now = used.map(|u| u.area).filter(|a| a.is_finite() && *a > 0.0);
             match crate::quantity::source(ui, area.is_auto(), &explain("reference_area")) {
                 Some(crate::quantity::Typed::Reset) => {
@@ -7567,7 +8201,8 @@ fn reference_rows(ui: &mut egui::Ui, report: &str, kind: &mut ReportKind, used: 
     });
     ui.end_row();
     if let Some(l) = length {
-        field(ui, "Reference length").on_hover_text("L in ½ ρ U² A L: the part's larger extent along Y or Z unless you set one (STAR-CCM+ and Fluent: reference length)");
+        let what = if section { "the section's chord" } else { "the part's larger extent along Y or Z" };
+        field(ui, "Reference length").on_hover_text(format!("L in ½ ρ U² A L: {what} unless you set one (STAR-CCM+ and Fluent: reference length)"));
         reference_optional(ui, (report, "length"), l, used.and_then(|u| u.length), ("m", Dim::LENGTH), &explain("reference_length"), state);
         ui.end_row();
     }
@@ -7596,7 +8231,7 @@ fn display_unit_row(ui: &mut egui::Ui, report: &str, unit: &mut Option<String>, 
     let (mut text, mut problem) = ui.data_mut(|d| d.get_temp::<(String, String)>(id)).unwrap_or_default();
     let mut pick: Option<Option<String>> = None;
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             let now = unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
             egui::ComboBox::from_id_salt("report display unit").selected_text(now.map_or(si_label.clone(), str::to_string)).show_ui(ui, |ui| {
                 if ui.selectable_label(now.is_none(), &si_label).clicked() {
@@ -7655,8 +8290,6 @@ fn with_draft(kind: &ReportKind, draft: &ReportKind) -> ReportKind {
     }
 }
 
-/// What a report's "starts at the next sample" or "takes effect when the run restarts or
-/// resumes" means, on hover.
 /// The first clause of a long message, for the one-line "Next:" box: up to its first ": ", ". "
 /// or "; " when that says enough, else its first words. A short message stays whole.
 fn headline(msg: &str) -> String {
@@ -7674,11 +8307,14 @@ fn headline(msg: &str) -> String {
     }
 }
 
+/// What it means that a report "starts at the next sample", is "being worked out from the run's
+/// solution" or "takes effect when the run restarts or resumes", on hover.
 fn pending_hint(p: &str) -> &'static str {
-    if p == fluidcraft_api::report_table::NEXT_RUN {
-        "The running solver cannot take this report as it goes (a force on named surfaces in a lattice Boltzmann run that started without any, or a surface statistic on a derived part made since the run started): it gets values in the next run (Solution > Start over), or when a run resumes from a restart file"
-    } else {
-        "Added or changed while the run goes: the run samples it from its next sample on, and its curves in the plots start there"
+    use fluidcraft_api::report_table::{FROM_SOLUTION, NEXT_RUN};
+    match p {
+        NEXT_RUN => "The running solver cannot take this report as it goes (a force on named surfaces in a lattice Boltzmann run that started without any): it gets values in the next run (Solution > Start over), or when a run resumes from a restart file",
+        FROM_SOLUTION => "Added or changed after the run: it gets its value from the flow the run ended with, in a moment",
+        _ => "Added or changed since the run started: the run samples it from its next sample on, and its curves in the plots start there",
     }
 }
 
@@ -7702,7 +8338,7 @@ fn window_row(ui: &mut egui::Ui, w: &mut Option<fluidcraft::reports::Window>, of
     if off.is_some() {
         choices.insert(0, None);
     }
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let mut pick = None;
         egui::ComboBox::from_id_salt(id).selected_text(label(w)).show_ui(ui, |ui| {
             for c in choices {
@@ -7759,8 +8395,8 @@ fn parts_picker(ui: &mut egui::Ui, parts: &mut Vec<String>, choices: &[String], 
             }
         });
         for p in parts.clone().into_iter().filter(|p| !choices.contains(p)) {
-            ui.horizontal(|ui| {
-                ui.label(&p).on_hover_text("A mesh surface or pattern, or a name the case no longer has");
+            in_row(ui, |ui| {
+                ui.label(&p).on_hover_text("A mesh surface or pattern, a boundary of a mesh that is not in use, or a name the case no longer has");
                 if ui.small_button("x").on_hover_text("take it out").clicked() {
                     parts.retain(|x| *x != p);
                 }
@@ -7806,7 +8442,7 @@ fn surfaces_picker(ui: &mut egui::Ui, surfaces: &mut Vec<String>, known: &[Strin
         // patterns, and names no part has
         let typed: Vec<String> = surfaces.iter().filter(|s| !known.contains(s)).cloned().collect();
         for s in typed {
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 let matched = valid.iter().filter(|k| fluidcraft::case::surface_matches(&s, k)).count();
                 let r = if matched == 0 {
                     ui.label(RichText::new(&s).color(crate::preflight::error_text(ui))).on_hover_text("No surface of the case has this name")
@@ -7827,7 +8463,7 @@ fn surfaces_picker(ui: &mut egui::Ui, surfaces: &mut Vec<String>, known: &[Strin
         }
         let id = ui.make_persistent_id(("report surface pattern", report));
         let mut text: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             let edit = ui.add(egui::TextEdit::singleline(&mut text).hint_text("Part/* or a name").desired_width(140.0));
             let add = ui.small_button("Add").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if add && !text.trim().is_empty() {
@@ -7868,5 +8504,197 @@ mod headline_tests {
         assert_eq!(headline("Ready: press Run."), "Ready: press Run.");
         let no_stop = "word ".repeat(40);
         assert!(headline(&no_stop).chars().count() <= 110);
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Studio's fields change the case itself. What a run that has ended takes of it reaches the
+    /// run once the mouse is let go, and the values come back to the plots and the tree.
+    #[test]
+    fn a_report_made_after_a_run_gets_its_value_and_follows_its_plane() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-studio-reports-after-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stl = dir.join("ball.stl");
+        fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+        let ctx = egui::Context::default();
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None);
+        studio.start_page = false;
+        for (command, params) in [
+            ("geometry.import", json!({"path": stl, "unit": "m"})),
+            ("case.set", json!({"speed": 1.0, "out": dir.join("out")})),
+            ("mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}})),
+            ("solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}})),
+            ("solver.use_mesh", json!({"mesh": "Block"})),
+            ("physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"})),
+            ("object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 5}})),
+        ] {
+            studio.exec(command, params).unwrap_or_else(|e| panic!("{command}: {e}"));
+        }
+        studio.start(&ctx);
+        let wait = |studio: &mut Studio, what: &str, there: &dyn Fn(&Studio) -> bool| {
+            let from = std::time::Instant::now();
+            while !there(studio) {
+                assert!(from.elapsed().as_secs() < 120, "{what} did not come");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                studio.poll(&ctx);
+            }
+        };
+        wait(&mut studio, "the end of the run", &|s| s.run.as_ref().is_some_and(|r| r.finished.is_some()));
+
+        let c = &mut studio.session.case;
+        let plane = |x: f64| serde_json::from_value(json!({"name": "Across", "shape": {"type": "plane", "origin": [x, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}})).unwrap();
+        c.derived_parts.add(plane(1.0));
+        // of a field that differs from plane to plane whatever the flow does
+        let report: Report = serde_json::from_value(
+            json!({"name": "Mean distance", "type": "surface", "statistic": "area_average", "field": "Distance from Z axis", "field_unit": "m", "parts": ["Across"]}),
+        )
+        .unwrap();
+        let key = report.solver_key().unwrap();
+        c.reports.add(report);
+        // its values in the plots, a sample each
+        let values = |s: &Studio| s.run.as_ref().unwrap().samples.iter().map(|x| x.surface_stat(key)).collect::<Vec<_>>();
+        studio.sync_run(&ctx);
+        wait(&mut studio, "the value", &|s| values(s).last().is_some_and(|v| v.is_finite()));
+        let first = values(&studio);
+        assert!(first.len() == 5 && first[..4].iter().all(|v| v.is_nan()), "{first:?}");
+        wait(&mut studio, "the value in the tree", &|s| {
+            s.answers.values.get("Mean distance").is_some_and(|v| v.text.ends_with(" m") && v.tip.contains("Made or changed after the run"))
+        });
+
+        // the plane is dragged: sent when the mouse is let go, not at every place on the way
+        let given = |s: &Studio| s.session.run.as_ref().unwrap().progress(|p| p.reports_given);
+        let before = given(&studio);
+        let drag = |studio: &mut Studio, x: f64, pressed: bool| {
+            studio.session.case.derived_parts.0[0] = plane(x);
+            let pos = egui::pos2(5.0, 5.0);
+            let events = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |_| studio.sync_run(&ctx)).drop_without_applying_deltas();
+        };
+        drag(&mut studio, 1.5, true);
+        assert_eq!(given(&studio), before);
+        drag(&mut studio, 2.0, false);
+        assert_eq!(given(&studio), before + 1);
+        wait(&mut studio, "the value on the moved plane", &|s| values(s).last().is_some_and(|v| v.is_finite() && *v != first[4]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    type Draw<'a> = &'a dyn Fn(&mut egui::Ui);
+
+    /// The coefficients of a 2D section do not divide by its frontal area, and the panel says so.
+    #[test]
+    fn the_drag_of_a_section_says_that_it_divides_by_the_chord() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let texts: Vec<String> = texts_on(330.0, |ui| studio.report_props(ui, "Drag coefficient")).into_iter().map(|t| t.0).collect();
+        assert!(["0.01 m² (chord × thickness)", "Chord × thickness"].iter().all(|x| texts.iter().any(|t| t == x)), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.to_lowercase().contains("frontal area")), "{texts:?}");
+    }
+
+    /// The panel of a force offers the surfaces of the mesh in use: the part's, or an imported
+    /// mesh's walls.
+    #[test]
+    fn a_force_is_taken_on_the_walls_of_the_mesh_in_use() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        let offered = |studio: &mut Studio| {
+            let texts = texts_on(330.0, |ui| studio.report_props(ui, "Drag coefficient")).into_iter().map(|t| t.0);
+            texts.filter(|t| ["Part/surface", "wall_airfoil", "inlet"].contains(&t.as_str())).collect::<Vec<_>>()
+        };
+        assert_eq!(offered(&mut studio), ["Part/surface"]);
+        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        assert_eq!(offered(&mut studio), ["wall_airfoil"]);
+    }
+
+    /// A case on an imported mesh is complete without a part: nothing asks for one, and the box above
+    /// the tree says what the run costs.
+    #[test]
+    fn a_case_on_an_imported_mesh_asks_for_no_part_and_says_what_its_run_costs() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        let says = |studio: &mut Studio| {
+            let ctx = egui::Context::default();
+            for _ in 0..500 {
+                studio.mesh_status.update(&studio.session.case, None, &ctx);
+                if studio.solver_mesh().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let mut v = texts_on(330.0, |ui| drop(studio.tree_card(ui, &ctx, false)));
+            v.extend(texts_on(600.0, |ui| studio.view(ui, &NodeId::obj(Kind::Scene, "Geometry"))));
+            v.into_iter().map(|t| t.0).collect::<Vec<_>>().join("\n")
+        };
+        let empty = says(&mut studio);
+        assert!(["Next: import the part", "(none: press Import part", "Press Import part"].iter().all(|x| empty.contains(x)), "{empty}");
+        // (a section that no other test makes: they run side by side, and share the files)
+        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 44, "radius_chords": 10})).unwrap();
+        studio.mesh_status.refresh();
+        let wing = says(&mut studio);
+        assert!(["Ready: press Run.", " cells, ", " on the "].iter().all(|x| wing.contains(x)), "{wing}");
+        assert!(
+            ["(none needed: the case runs on the mesh \"NACA 0012\")", "No part is needed: the case runs on the mesh \"NACA 0012\"."].iter().all(|x| wing.contains(x)),
+            "{wing}"
+        );
+        assert!(!wing.contains("mport part") && !wing.contains("mport the part"), "{wing}");
+    }
+
+    /// A steady run saves its fields every so many iterations: it has no time to simulate.
+    #[test]
+    fn a_steady_run_saves_its_fields_by_the_iteration() {
+        use fluidcraft_case::results::{SaveFieldsSettings, SaveUnit};
+        let a = SaveFieldsSettings { every: 50.0, unit: SaveUnit::Steps, keep: 10 };
+        let says = |steady: bool, word: &str| texts_on(300.0, |ui| grid(ui, &mut |ui| assert_eq!(save_fields_row(ui, a, steady), None))).iter().any(|t| t.0 == word);
+        assert!(says(true, "iterations") && !says(true, "steps"));
+        assert!(says(false, "steps") && !says(false, "iterations"));
+    }
+
+    /// The tests of the panels go by [`past_the_edge`]: it finds the faults that cut nothing off too.
+    #[test]
+    fn a_text_over_another_and_a_unit_twice_are_found() {
+        let found = |panel: Draw| past_the_edge(|ui| panel(ui)).join("\n");
+        // a row of a panel that goes on for some lines: only [`in_row`] makes room for them
+        let sides = |ui: &mut egui::Ui, wrap: &dyn Fn(&mut egui::Ui, Draw)| {
+            grid(ui, &mut |ui| {
+                field(ui, "Sides");
+                wrap(ui, &|ui| (0..14).for_each(|i| drop(ui.button(format!("side {i}")))));
+                ui.end_row();
+                field(ui, "Next");
+                ui.label("the row below");
+                ui.end_row();
+            });
+        };
+        assert!(found(&|ui| sides(ui, &|ui, row| drop(ui.horizontal_wrapped(row)))).contains("written over each other"));
+        assert_eq!(found(&|ui| sides(ui, &|ui, row| drop(in_row(ui, row)))), "");
+        // a number without a unit, and what follows it
+        let radiative = |ui: &mut egui::Ui, unit: Draw| {
+            drop(in_row(ui, |ui| {
+                ui.label("0.35");
+                unit(ui);
+                ui.weak("Auto");
+            }))
+        };
+        assert_eq!(found(&|ui| radiative(ui, &|ui| drop(ui.weak("")))), "\"0.35\" and \"Auto\" are written over each other");
+        assert_eq!(found(&|ui| radiative(ui, &|ui| unit_after(ui, ""))), "");
+        // a unit once and twice, in the number's own text or after it
+        for number in ["0.2 m", "m"] {
+            let size = |ui: &mut egui::Ui, again: bool| {
+                ui.horizontal(|ui| {
+                    ui.label(number);
+                    if again {
+                        unit_after(ui, "m");
+                    }
+                });
+            };
+            assert_eq!(found(&|ui| size(ui, true)), format!("\"{number}\" has another \"m\" after it"));
+            assert_eq!(found(&|ui| size(ui, false)), "");
+        }
     }
 }

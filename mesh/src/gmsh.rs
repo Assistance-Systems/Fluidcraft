@@ -141,8 +141,89 @@ fn elem_nodes(kind: u32) -> usize {
     }
 }
 
+/// The lines of the file that are not blank, with their numbers so that an error can say where it
+/// is. What the file says about itself (how many nodes follow, how many numbers a line has) is
+/// never taken on trust: a damaged file ends in an error, not in a crash.
+struct Lines<'a> {
+    rest: std::str::Lines<'a>,
+    /// The line taken last, counted from 1.
+    at: usize,
+    /// Bytes in the file: no list in it can have more entries.
+    size: usize,
+}
+
+impl<'a> Lines<'a> {
+    fn new(text: &'a str) -> Lines<'a> {
+        Lines { rest: text.lines(), at: 0, size: text.len() }
+    }
+
+    fn next(&mut self) -> Option<&'a str> {
+        loop {
+            let l = self.rest.next()?.trim();
+            self.at += 1;
+            if !l.is_empty() {
+                return Some(l);
+            }
+        }
+    }
+
+    /// An error at the line taken last.
+    fn bad(&self, why: &str) -> MeshError {
+        MeshError::Parse(format!("line {}: {why}", self.at))
+    }
+
+    /// The next line of the list of `what`.
+    fn take(&mut self, what: &str) -> Result<&'a str, MeshError> {
+        match self.next() {
+            Some(l) if l.starts_with('$') => Err(self.bad(&format!("the list of {what} has fewer entries than the file says"))),
+            Some(l) => Ok(l),
+            None => Err(MeshError::Parse(format!("the file ends inside its list of {what}, so it is cut short. Save or copy it again"))),
+        }
+    }
+
+    fn int(&self, s: &str) -> Result<i64, MeshError> {
+        s.parse().map_err(|_| self.bad(&format!("expected a whole number, found {s}")))
+    }
+
+    fn coordinate(&self, s: &str) -> Result<f64, MeshError> {
+        s.parse().ok().filter(|x: &f64| x.is_finite()).ok_or_else(|| self.bad(&format!("expected a coordinate, found {s}")))
+    }
+
+    /// The next line of the list of `what` as whole numbers, at least `least` of them.
+    fn ints(&mut self, what: &str, least: usize) -> Result<Vec<i64>, MeshError> {
+        let l = self.take(what)?;
+        let v = l.split_whitespace().map(|s| self.int(s)).collect::<Result<Vec<_>, _>>()?;
+        if v.len() < least {
+            return Err(self.bad(&format!("{} numbers in the list of {what}, where at least {least} belong", v.len())));
+        }
+        Ok(v)
+    }
+
+    /// The number at the start of the next line, which says how many `what` follow.
+    fn count(&mut self, what: &str) -> Result<usize, MeshError> {
+        let n = self.ints(what, 1)?[0];
+        self.checked_count(n, what)
+    }
+
+    /// `n` as the count of `what`, when the file has room for that many.
+    fn checked_count(&self, n: i64, what: &str) -> Result<usize, MeshError> {
+        usize::try_from(n).ok().filter(|&n| n <= self.size).ok_or_else(|| self.bad(&format!("{n} {what} cannot be in this file")))
+    }
+}
+
+/// The first three words of a node's line, as its coordinates.
+fn node(lines: &Lines, words: &[&str]) -> Result<V3, MeshError> {
+    let &[x, y, z, ..] = words else { return Err(lines.bad("a node needs three coordinates")) };
+    Ok([lines.coordinate(x)?, lines.coordinate(y)?, lines.coordinate(z)?])
+}
+
+/// The node numbers of an element.
+fn tags(numbers: &[i64]) -> Vec<usize> {
+    numbers.iter().map(|&x| x as usize).collect()
+}
+
 fn parse_raw(text: &str) -> Result<Raw, MeshError> {
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut lines = Lines::new(text);
     let mut version = 0.0;
     let mut raw = Raw {
         nodes: HashMap::new(),
@@ -152,16 +233,14 @@ fn parse_raw(text: &str) -> Result<Raw, MeshError> {
     // Format 4: physical tags of each entity, keyed by (dim, entity tag).
     let mut entity_phys: HashMap<(u32, i64), i64> = HashMap::new();
     let perr = |s: &str| MeshError::Parse(s.to_string());
-    let num = |s: &str| -> Result<f64, MeshError> { s.parse::<f64>().map_err(|_| perr(&format!("bad number {s}"))) };
-    let int = |s: &str| -> Result<i64, MeshError> { s.parse::<i64>().map_err(|_| perr(&format!("bad integer {s}"))) };
 
     while let Some(line) = lines.next() {
         match line {
             "$MeshFormat" => {
-                let l = lines.next().ok_or_else(|| perr("empty $MeshFormat"))?;
-                let f: Vec<&str> = l.split_whitespace().collect();
-                version = num(f[0])?;
-                if f.get(1) != Some(&"0") {
+                let mut f = lines.take("format numbers")?.split_whitespace();
+                let v = f.next().unwrap_or("");
+                version = v.parse().map_err(|_| lines.bad(&format!("expected the format version, found {v}")))?;
+                if f.next() != Some("0") {
                     return Err(perr("This is a binary Gmsh file. FluidCraft reads Gmsh (.msh) in text format 2.2 or 4.1 only. Save it again as text (in Gmsh, untick Binary when saving the mesh), or let FluidCraft mesh the geometry itself."));
                 }
                 if !(2.0..3.0).contains(&version) && !(4.0..5.0).contains(&version) {
@@ -169,131 +248,76 @@ fn parse_raw(text: &str) -> Result<Raw, MeshError> {
                 }
             }
             "$PhysicalNames" => {
-                let n = int(lines.next().ok_or_else(|| perr("bad $PhysicalNames"))?)?;
-                for _ in 0..n {
-                    let l = lines.next().ok_or_else(|| perr("bad $PhysicalNames"))?;
+                for _ in 0..lines.count("physical names")? {
+                    let l = lines.take("physical names")?;
                     let mut it = l.splitn(3, char::is_whitespace);
-                    let dim = int(it.next().unwrap_or(""))? as u32;
-                    let tag = int(it.next().unwrap_or("").trim())?;
+                    let dim = lines.int(it.next().unwrap_or(""))? as u32;
+                    let tag = lines.int(it.next().unwrap_or("").trim())?;
                     let name = it.next().unwrap_or("").trim().trim_matches('"').to_string();
                     raw.names.insert((dim, tag), name);
                 }
             }
             "$Entities" if version >= 4.0 => {
-                let counts: Vec<i64> = lines
-                    .next()
-                    .ok_or_else(|| perr("bad $Entities"))?
-                    .split_whitespace()
-                    .map(int)
-                    .collect::<Result<_, _>>()?;
-                for (dim, &n) in counts.iter().enumerate() {
+                let counts = lines.ints("entities", 1)?;
+                let counts = counts.iter().map(|&n| lines.checked_count(n, "entities")).collect::<Result<Vec<_>, _>>()?;
+                for (dim, n) in counts.into_iter().enumerate() {
                     for _ in 0..n {
-                        let f: Vec<&str> = lines
-                            .next()
-                            .ok_or_else(|| perr("bad $Entities"))?
-                            .split_whitespace()
-                            .collect();
-                        let tag = int(f[0])?;
+                        let f: Vec<&str> = lines.take("entities")?.split_whitespace().collect();
                         // points: tag x y z nPhys …; others: tag minx miny minz maxx maxy maxz nPhys …
                         let at = if dim == 0 { 4 } else { 7 };
-                        let np = int(f.get(at).ok_or_else(|| perr("bad entity line"))?)?;
-                        if np > 0 {
-                            entity_phys.insert((dim as u32, tag), int(f[at + 1])?);
+                        let word = |k: usize| f.get(k).copied().ok_or_else(|| lines.bad("an entity with too few numbers"));
+                        let tag = lines.int(word(0)?)?;
+                        if lines.int(word(at)?)? > 0 {
+                            entity_phys.insert((dim as u32, tag), lines.int(word(at + 1)?)?);
                         }
                     }
                 }
             }
             "$Nodes" => {
                 if version >= 4.0 {
-                    let h: Vec<i64> = lines
-                        .next()
-                        .ok_or_else(|| perr("bad $Nodes"))?
-                        .split_whitespace()
-                        .map(int)
-                        .collect::<Result<_, _>>()?;
-                    for _ in 0..h[0] {
-                        let b: Vec<i64> = lines
-                            .next()
-                            .ok_or_else(|| perr("bad node block"))?
-                            .split_whitespace()
-                            .map(int)
-                            .collect::<Result<_, _>>()?;
+                    for _ in 0..lines.count("nodes")? {
+                        let b = lines.ints("nodes", 4)?;
                         if b[2] != 0 {
                             return Err(perr("parametric nodes are not supported"));
                         }
-                        let n = b[3] as usize;
+                        let n = lines.checked_count(b[3], "nodes")?;
                         let mut tags = Vec::with_capacity(n);
                         for _ in 0..n {
-                            tags.push(int(lines.next().ok_or_else(|| perr("bad node tags"))?)? as usize);
+                            let l = lines.take("nodes")?;
+                            tags.push(lines.int(l)? as usize);
                         }
                         for t in tags {
-                            let c: Vec<f64> = lines
-                                .next()
-                                .ok_or_else(|| perr("bad node coordinates"))?
-                                .split_whitespace()
-                                .map(num)
-                                .collect::<Result<_, _>>()?;
-                            raw.nodes.insert(t, [c[0], c[1], c[2]]);
+                            let c: Vec<&str> = lines.take("nodes")?.split_whitespace().collect();
+                            raw.nodes.insert(t, node(&lines, &c)?);
                         }
                     }
                 } else {
-                    let n = int(lines.next().ok_or_else(|| perr("bad $Nodes"))?)?;
-                    for _ in 0..n {
-                        let f: Vec<&str> = lines
-                            .next()
-                            .ok_or_else(|| perr("bad node"))?
-                            .split_whitespace()
-                            .collect();
-                        raw.nodes
-                            .insert(int(f[0])? as usize, [num(f[1])?, num(f[2])?, num(f[3])?]);
+                    for _ in 0..lines.count("nodes")? {
+                        let f: Vec<&str> = lines.take("nodes")?.split_whitespace().collect();
+                        raw.nodes.insert(lines.int(f[0])? as usize, node(&lines, &f[1..])?);
                     }
                 }
             }
             "$Elements" => {
                 if version >= 4.0 {
-                    let h: Vec<i64> = lines
-                        .next()
-                        .ok_or_else(|| perr("bad $Elements"))?
-                        .split_whitespace()
-                        .map(int)
-                        .collect::<Result<_, _>>()?;
-                    for _ in 0..h[0] {
-                        let b: Vec<i64> = lines
-                            .next()
-                            .ok_or_else(|| perr("bad element block"))?
-                            .split_whitespace()
-                            .map(int)
-                            .collect::<Result<_, _>>()?;
+                    for _ in 0..lines.count("elements")? {
+                        let b = lines.ints("elements", 4)?;
                         let (dim, etag, kind, n) = (b[0] as u32, b[1], b[2] as u32, b[3]);
                         let phys = entity_phys.get(&(dim, etag)).copied();
-                        for _ in 0..n {
-                            let f: Vec<i64> = lines
-                                .next()
-                                .ok_or_else(|| perr("bad element"))?
-                                .split_whitespace()
-                                .map(int)
-                                .collect::<Result<_, _>>()?;
-                            push_element(&mut raw, kind, f[1..].iter().map(|&x| x as usize).collect(), phys)?;
+                        for _ in 0..lines.checked_count(n, "elements")? {
+                            let f = lines.ints("elements", 1)?;
+                            push_element(&mut raw, kind, tags(&f[1..]), phys).map_err(|e| lines.bad(&e))?;
                         }
                     }
                 } else {
-                    let n = int(lines.next().ok_or_else(|| perr("bad $Elements"))?)?;
-                    for _ in 0..n {
-                        let f: Vec<i64> = lines
-                            .next()
-                            .ok_or_else(|| perr("bad element"))?
-                            .split_whitespace()
-                            .map(int)
-                            .collect::<Result<_, _>>()?;
+                    for _ in 0..lines.count("elements")? {
+                        let f = lines.ints("elements", 3)?;
                         let kind = f[1] as u32;
-                        let ntags = f[2] as usize;
-                        let phys = if ntags > 0 && f[3] != 0 { Some(f[3]) } else { None };
-                        push_element(
-                            &mut raw,
-                            kind,
-                            f[3 + ntags..].iter().map(|&x| x as usize).collect(),
-                            phys,
-                        )?;
+                        let (Some(t), Some(nodes)) = (f.get(3..), usize::try_from(f[2]).ok().and_then(|n| f.get(3..)?.get(n..))) else {
+                            return Err(lines.bad(&format!("an element says it has {} tags, and the line ends before them", f[2])));
+                        };
+                        let phys = t.first().copied().filter(|&p| f[2] > 0 && p != 0);
+                        push_element(&mut raw, kind, tags(nodes), phys).map_err(|e| lines.bad(&e))?;
                     }
                 }
             }
@@ -306,17 +330,12 @@ fn parse_raw(text: &str) -> Result<Raw, MeshError> {
     Ok(raw)
 }
 
-fn push_element(raw: &mut Raw, kind: u32, nodes: Vec<usize>, physical: Option<i64>) -> Result<(), MeshError> {
+fn push_element(raw: &mut Raw, kind: u32, nodes: Vec<usize>, physical: Option<i64>) -> Result<(), String> {
     if elem_dim(kind).is_none() {
-        return Err(MeshError::Parse(format!(
-            "element type {kind} is not supported (only linear lines, triangles, quads, tetrahedra, hexahedra, prisms and pyramids)"
-        )));
+        return Err(format!("element type {kind} is not supported (only linear lines, triangles, quads, tetrahedra, hexahedra, prisms and pyramids)"));
     }
     if nodes.len() != elem_nodes(kind) {
-        return Err(MeshError::Parse(format!(
-            "element type {kind} with {} nodes",
-            nodes.len()
-        )));
+        return Err(format!("element type {kind} with {} nodes", nodes.len()));
     }
     raw.elements.push(Element { kind, nodes, physical });
     Ok(())
@@ -555,5 +574,48 @@ mod tests {
         std::fs::write(&g, "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n").unwrap();
         assert!(check_format(&g).is_ok());
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// A file that is cut short, edited by hand or spoiled on the way ends in an error that says
+    /// where, never in a crash or in memory for a list that cannot be in the file.
+    #[test]
+    fn damaged_files_are_refused_with_the_line() {
+        let v2 = "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n4\n1 0 0 0\n2 1 0 0\n3 0 1 0\n4 0 0 1\n$EndNodes\n$Elements\n1\n1 4 2 1 1 1 2 3 4\n$EndElements\n";
+        let v4 = "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n$Entities\n1 0 0 1\n1 0 0 0 0\n1 0 0 0 1 1 1 1 7 0\n$EndEntities\n$Nodes\n1 4 1 4\n3 1 0 4\n1\n2\n3\n4\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n$EndNodes\n$Elements\n1 1 1 1\n3 1 4 1\n1 1 2 3 4\n$EndElements\n";
+        for good in [v2, v4] {
+            assert_eq!(parse(good, 1.0).unwrap().n_cells(), 1);
+        }
+        for (good, from, to, says) in [
+            (v2, "\n2 1 0 0", "\n2 1 0", "line 7: a node needs three coordinates"),
+            (v2, "\n2 1 0 0", "\n2 nan 0 0", "line 7: expected a coordinate, found nan"),
+            (v2, "\n2 1 0 0", "\n2 1e999 0 0", "line 7: expected a coordinate, found 1e999"),
+            (v2, "$Nodes\n4", "$Nodes\n9000000000000000000", "line 5: 9000000000000000000 nodes cannot be in this file"),
+            (v2, "$Nodes\n4", "$Nodes\n-1", "line 5: -1 nodes cannot be in this file"),
+            (v2, "$Nodes\n4", "$Nodes\n5", "line 10: the list of nodes has fewer entries than the file says"),
+            (v2, "1 4 2 1 1 1 2 3 4", "1 4", "line 13: 2 numbers in the list of elements, where at least 3 belong"),
+            (v2, "1 4 2 1 1 1 2 3 4", "1 4 9223372036854775807 1 1 1 2 3 4", "line 13: an element says it has 9223372036854775807 tags"),
+            (v2, "1 4 2 1 1 1 2 3 4", "1 4 -2 1 1 1 2 3 4", "line 13: an element says it has -2 tags"),
+            (v2, "1 4 2 1 1 1 2 3 4", "1 4 2 1 1 1 2 3", "line 13: element type 4 with 3 nodes"),
+            (v2, "1 4 2 1 1 1 2 3 4", "1 4 2 1 1 1 2 3 9", "unknown node 9"),
+            (v2, "1 4 2 1 1 1 2 3 4\n$EndElements\n", "", "the file ends inside its list of elements, so it is cut short"),
+            (v4, "3 1 0 4", "3 1 0", "line 11: 3 numbers in the list of nodes, where at least 4 belong"),
+            (v4, "3 1 0 4", "3 1 0 9000000000000000000", "line 11: 9000000000000000000 nodes cannot be in this file"),
+            (v4, "3 1 4 1", "3 1 4", "line 23: 3 numbers in the list of elements"),
+            (v4, "1 1 1 1 7 0", "1 1 1 1", "line 7: an entity with too few numbers"),
+            (v4, "$EndMeshFormat\n$Entities\n1 0 0 1", "$EndMeshFormat\n$Entities\n1 0 0 99999999", "line 5: 99999999 entities cannot be in this file"),
+            (v4, "\n0 1 0\n", "\n0 1\n", "line 18: a node needs three coordinates"),
+        ] {
+            assert!(good.contains(from), "{from:?}");
+            let e = parse(&good.replacen(from, to, 1), 1.0).expect_err(says).to_string();
+            assert!(e.contains(says), "{e}\nshould say: {says}");
+        }
+        // cut anywhere: an error or, past the last element, the same mesh
+        for good in [v2, v4] {
+            for k in 0..good.len() {
+                if let Ok(m) = parse(&good[..k], 1.0) {
+                    assert_eq!(m.n_cells(), 1, "cut at {k}");
+                }
+            }
+        }
     }
 }

@@ -122,13 +122,13 @@ fn cumulant_runs_in_double_precision() {
 const U: f64 = 0.05;
 
 /// Sphere in a refined box (two levels inside the base grid), in either precision.
-fn refined(p: Precision) -> Refined {
+fn refined(p: Precision, collision: Collision, nu: f64) -> Refined {
     let dx = 0.25;
     let base = Setup {
-        collision: Default::default(),
+        collision,
         grid: Grid::new([36, 24, 24], [-3.0 + 0.5 * dx; 3], dx),
         faces: [[Face::Velocity, Face::Pressure], [Face::Velocity, Face::Velocity], [Face::Velocity, Face::Velocity]],
-        nu: 0.004,
+        nu,
         smagorinsky: None,
         obstacles: vec![Obstacle { shape: Box::new(Sphere { c: [0.0; 3], r: 0.5 }), measure: true }],
         velocity: Box::new(|_| [U, 0.0, 0.0]),
@@ -155,7 +155,7 @@ fn refined_double_matches_single() {
         clear: 5,
     };
     let run = |p: Precision| {
-        let mut r = refined(p);
+        let mut r = refined(p, Collision::Trt, 0.004);
         let mut changed = false;
         for k in 0..120 {
             r.step();
@@ -272,12 +272,20 @@ mod gpu {
     }
 
     /// Refinement levels, their coupling and a regrid on the GPU in double precision give the
-    /// CPU's double precision flow.
+    /// CPU's double precision flow. The coupling makes the populations of a cell in three ways: for
+    /// the two-relaxation-time collision, for that with a turbulence model, which levels with a low
+    /// viscosity have, and for the cumulant collision.
     #[test]
     fn gpu_refined_double_matches_cpu() {
         if !gpu_f64() {
             return;
         }
+        for (collision, nu) in [(Collision::Trt, 0.02), (Collision::Trt, 0.004), (Collision::Cumulant, 0.004)] {
+            refined_double_on_both(collision, nu);
+        }
+    }
+
+    fn refined_double_on_both(collision: Collision, nu: f64) {
         let adapt = Adapt {
             criterion: Criterion::Vorticity,
             threshold: 0.05,
@@ -286,8 +294,8 @@ mod gpu {
             keep: vec![([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]), ([-0.75, -0.75, -0.75], [0.75, 0.75, 0.75])],
             clear: 5,
         };
-        let mut cpu = refined(Precision::Double);
-        let mut gpu = Sim::with_levels(refined(Precision::Double), true).expect("GPU");
+        let mut cpu = refined(Precision::Double, collision, nu);
+        let mut gpu = Sim::with_levels(refined(Precision::Double, collision, nu), true).expect("GPU");
         for round in 0..2 {
             for _ in 0..30 {
                 cpu.step();
@@ -304,8 +312,8 @@ mod gpu {
         for (l, (a, b)) in cpu.levels.iter().zip(&g.levels).enumerate() {
             assert_eq!(b.solver.precision(), Precision::Double);
             let d = max_du(&a.solver, &b.solver) / U;
-            eprintln!("refined, level {l}: GPU against CPU in double, max |du| {d:.2e} of U");
-            assert!(d < 1e-9, "level {l}: GPU and CPU double differ by {d}");
+            eprintln!("refined, {collision:?}, nu {nu}, level {l}: GPU against CPU in double, max |du| {d:.2e} of U");
+            assert!(d < 1e-9, "{collision:?}, nu {nu}, level {l}: GPU and CPU double differ by {d}");
         }
     }
 }

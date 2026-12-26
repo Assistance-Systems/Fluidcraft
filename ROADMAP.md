@@ -36,18 +36,20 @@ validation suite so anyone can check that the results are right.
 4. **Post-processing and workflow (mostly done).** Done: 3D scenes with slices, isosurfaces and
    streamlines, force and moment reports, parameter studies, HTML reports and Blender renders,
    and STEP files as parts (read through SolidCraft). Open: a live link to SolidCraft.
-5. **More physics (in progress).** Done: energy equation and buoyancy, free surface (VOF) and
-   waves, 6-DOF motion with overset and morphing meshes, hull panel pressures
-   from a run. Built, with validation cases set up but not run yet: conjugate heat
-   transfer and fluid–structure interaction with a large-deflection elastic solid, rotating
-   zones, sliding meshes and mixing planes, propeller and blade-element disks, actuator lines and
-   fans, porous zones, radiation and solar loads, gas mixtures, reactions and fires,
-   temperature-dependent and non-Newtonian viscosity (also in the turbulence models), cavitation
-   and heat in the free surface, the mixture and Eulerian multiphase models with bubble sizes and
-   heat between the phases, particles, spray, colliding spheres and wall films with icing, noise,
-   static and dynamic mooring lines, LES and DES with a free surface and more turbulence models
-   ([docs/models](docs/models/)). Open: running those validation cases, and validating the
-   free-fall drop and ship resistance.
+5. **More physics (in progress).** Done: energy equation and buoyancy, free surface (VOF) and waves,
+   6-DOF motion with overset and morphing meshes, hull panel pressures from a run, the flow inside
+   pipes, ducts and tanks, boundary values that vary with place and time, heat between solids that
+   touch, and trees and hedges in the wind, which stand with fans, propeller disks and porous media
+   in the lattice Boltzmann solver too. Built, with validation cases set up but not run yet:
+   conjugate heat transfer and fluid–structure interaction with a large-deflection elastic solid,
+   rotating zones, sliding meshes and mixing planes, propeller and blade-element disks, actuator
+   lines and fans, porous zones, radiation and solar loads, gas mixtures, reactions and fires,
+   temperature-dependent and non-Newtonian viscosity (also in the turbulence models), cavitation and
+   heat in the free surface, the mixture and Eulerian multiphase models with bubble sizes and heat
+   between the phases, particles, spray, colliding spheres and wall films with icing, noise, static
+   and dynamic mooring lines, LES and DES with a free surface and more turbulence models
+   ([docs/models](docs/models/)). Open: running those validation cases, and validating the free-fall
+   drop and ship resistance.
 6. **Scale-out (started).** The finite-volume solver is being moved onto the GPU (linear solvers and
    operators done, a first transient free-surface step in review). Next: the rest of the solver,
    then several GPUs in one machine, then MPI across machines with domain decomposition.
@@ -83,7 +85,7 @@ validation suite so anyone can check that the results are right.
   incompressible. Above Mach 0.3 (about 100 m/s in air) their results leave density changes out,
   and from about Mach 0.7 they miss shock waves; the advisor warns. The pressure-based solver can
   let the gas compress (an ideal gas with heat, up to about Mach 0.8, laminar or k-ω SST, without
-  shock capturing; the model is built and checked against exact cases, and not validated yet). The density-based solver captures shock waves, and runs
+  shock capturing; partly validated). The density-based solver captures shock waves, and runs
   inviscid, laminar or k-ω SST flow (the turbulence model is wall-resolved, with no wall
   functions, and validated on supersonic flat plates only). The lattice Boltzmann method
   ignores heat and passive scalars (use the finite-volume method for them), and the
@@ -98,6 +100,9 @@ validation suite so anyone can check that the results are right.
   double precision and shows a warning; the other precisions come in a later version.
 * The lattice Boltzmann solver cannot continue a run with a refined grid from a restart file
   (`fluidcraft run --resume`): it refuses the restart.
+* The lattice Boltzmann solver has [porous media, plants, fans and propeller disks](docs/models/lattice-zones.md).
+  It leaves out nets, rotating zones, actuator lines and propeller disks on blade elements, and the
+  case check says so before a run.
 * The lattice Boltzmann solver refuses boundaries it does not have: moving walls, flow-rate
   (mass or volume) and total-pressure inlets, flow-split outlets, free streams of a
   compressible gas, and the sea boundaries (calm sea and wave inlet). It also refuses an inlet,

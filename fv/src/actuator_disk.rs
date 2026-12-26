@@ -101,14 +101,11 @@ use crate::field::ScalarField;
 use crate::sources::{MomentumSource, SourceContext};
 use crate::{FvMesh, V3};
 use fluidcraft_case::setup::{unit, BoundaryKind, Region, ZoneShape};
-use fluidcraft_case::zones::{ActuatorDisk, DiskMode, Distribution, Fan, Inflow};
+use fluidcraft_case::zones::{too_close, ActuatorDisk, DiskMode, DiskOnMesh, Distribution, Fan, Inflow};
 use fluidcraft_mesh::geom::{cross, dot, norm, scale, sub};
 use std::f64::consts::PI;
 
-pub use fluidcraft_case::zones::{CELLS_ALONG_RADIUS, CELLS_THROUGH_THICKNESS, CLEAR_DIAMETERS, FEW_CELLS};
-/// A zone whose cells (outside the hub) fill less than this fraction of its cylinder is
-/// partly outside the fluid (in a hull or a wall, or larger than the duct it sits in).
-pub const LEAST_FILLED: f64 = 0.5;
+pub use fluidcraft_case::zones::{advance_speed, operating_point, radial_shape, OperatingPoint, CELLS_ALONG_RADIUS, CELLS_THROUGH_THICKNESS, CLEAR_DIAMETERS, FEW_CELLS, LEAST_FILLED};
 
 /// Why a disk or fan cannot be built: what is wrong and what to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,23 +201,6 @@ impl DiskCells {
     }
 }
 
-/// The axial and tangential force per unit volume of `distribution` at radius `r` of a disk of
-/// radius `big_r` with hub radius `hub`, each up to a constant factor (see the module
-/// documentation).
-pub fn radial_shape(distribution: Distribution, r: f64, hub: f64, big_r: f64) -> (f64, f64) {
-    match distribution {
-        Distribution::Uniform => (1.0, 1.0),
-        Distribution::Optimum => {
-            let rh = hub / big_r;
-            let rs = (((r / big_r) - rh) / (1.0 - rh)).clamp(0.0, 1.0);
-            let fx = rs * (1.0 - rs).sqrt();
-            // r* (1 − r'_h) + r'_h is r' = r/R
-            let rp = rs * (1.0 - rh) + rh;
-            (fx, if rp > 0.0 { fx / rp } else { 0.0 })
-        }
-    }
-}
-
 /// The kinematic force (m/s²) per newton of thrust and per newton-metre of torque in each cell
 /// of `d`, for fluid of density `rho`, spread by `distribution`, the torque turning by `sense`
 /// (+1 right-handed about the axis).
@@ -239,102 +219,12 @@ fn unit_loads(d: &DiskCells, distribution: Distribution, sense: f64, rho: f64) -
     Ok((thrust, torque))
 }
 
-/// The advance speed of a disk whose cells average `v_disk` along its axis while it pushes with
-/// `thrust` (N) on fluid of density `rho` over `area` (m²): `v_disk` less the speed the disk adds
-/// by momentum theory, w = T/(2ρA·v_disk). A propeller's is at least zero; reverse flow
-/// through the disk (v_disk ≤ 0) is taken as it is.
-pub fn advance_speed(v_disk: f64, thrust: f64, rho: f64, area: f64) -> f64 {
-    if v_disk <= 0.0 || area <= 0.0 {
-        return v_disk;
-    }
-    let w = thrust / (2.0 * rho * area * v_disk);
-    if thrust > 0.0 {
-        (v_disk - w).max(0.0)
-    } else {
-        v_disk - w
-    }
-}
-
-/// Where a propeller disk works: its thrust and torque, the speeds it sees and, with a rotation
-/// rate, its advance ratio and coefficients.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct OperatingPoint {
-    /// Thrust on the fluid along the axis (N) and torque in the sense the propeller turns (N·m).
-    pub thrust: f64,
-    pub torque: f64,
-    /// The axial velocity averaged over the disk's cells, m/s.
-    pub disk_velocity: f64,
-    /// The advance speed V_A, m/s.
-    pub advance_speed: f64,
-    /// J, KT and KQ, with a rotation rate.
-    pub coefficients: Option<(f64, f64, f64)>,
-    /// J lay beyond the open-water curve, which was held at its end.
-    pub beyond_curve: bool,
-}
-
-impl OperatingPoint {
-    /// Open-water efficiency J KT / (2π KQ).
-    pub fn efficiency(&self) -> Option<f64> {
-        let (j, kt, kq) = self.coefficients?;
-        (kq.abs() > 1e-12).then(|| j * kt / (2.0 * PI * kq))
-    }
-}
-
-/// The operating point of propeller `disk` of diameter `diameter` (m) in fluid of density `rho`
-/// at advance speed `v_a` (m/s), the disk's cells averaging `v_disk`: the given thrust and
-/// torque, or those of the open-water curve at J = V_A/(nD).
-pub fn operating_point(disk: &ActuatorDisk, diameter: f64, rho: f64, v_disk: f64, v_a: f64) -> OperatingPoint {
-    let n = disk.rps();
-    let mut p = OperatingPoint { thrust: disk.thrust, torque: disk.torque, disk_velocity: v_disk, advance_speed: v_a, ..Default::default() };
-    if n <= 0.0 {
-        return p;
-    }
-    let j = v_a / (n * diameter);
-    let (t_unit, q_unit) = (rho * n * n * diameter.powi(4), rho * n * n * diameter.powi(5));
-    match disk.mode {
-        DiskMode::Given => p.coefficients = Some((j, disk.thrust / t_unit, disk.torque / q_unit)),
-        // a disk on its blade elements is its own source (crate::blade_element)
-        DiskMode::BladeElement => {}
-        DiskMode::OpenWater => {
-            let (kt, kq, inside) = disk.coefficients(j).unwrap_or((0.0, 0.0, false));
-            p.thrust = kt * t_unit;
-            p.torque = kq * q_unit;
-            p.coefficients = Some((j, kt, kq));
-            p.beyond_curve = !inside;
-        }
-    }
-    p
-}
-
 /// The warnings about a disk or fan's cells, and for a propeller disk (`clear` set) about the
 /// inlets and outlets of `region` within [`CLEAR_DIAMETERS`] of it.
 pub(crate) fn mesh_warnings(what: &str, d: &DiskCells, m: &FvMesh, region: Option<&Region>, clear: bool) -> Vec<String> {
-    let mut v = vec![];
-    let n = d.cells.len();
     let (along, across) = d.cell_sizes(m);
-    let (radial, axial) = (d.radius / across, d.thickness / along);
-    if n < FEW_CELLS {
-        v.push(format!(
-            "{what} holds only {n} cells, so its force sits in a handful of cells and the flow through it is poorly resolved: refine the mesh in it (a refinement zone around it) to at least 10 cells along its radius"
-        ));
-    } else {
-        if radial < CELLS_ALONG_RADIUS {
-            v.push(format!("{what} has about {radial:.0} cells along its radius, and ITTC 7.5-03-03-01 asks for at least 10: refine the mesh in it (a refinement zone around it)"));
-        }
-        if axial < CELLS_THROUGH_THICKNESS {
-            v.push(format!(
-                "{what} is about {axial:.1} cells thick, so its pressure jump sits in one or two cell layers: make it at least 3 cells thick (ITTC 7.5-03-03-01 asks for 10 through a propeller's axial extent), with a thicker zone or finer cells"
-            ));
-        }
-    }
-    let filled = d.volume() / (d.area() * d.thickness);
-    if filled < LEAST_FILLED {
-        v.push(format!(
-            "only {:.0} % of {what}'s cylinder (outside its hub) holds fluid cells: the zone is partly in a solid or larger than the duct it sits in, so its force crowds into the cells inside and its area (π (R² − R_H²)) is larger than the flow's; make the cylinder fit the {}",
-            100.0 * filled,
-            if clear { "propeller" } else { "duct" }
-        ));
-    }
+    let on = DiskOnMesh { cells: d.cells.len(), along_radius: d.radius / across, through: Some(d.thickness / along), filled: d.volume() / (d.area() * d.thickness) };
+    let mut v = on.warnings(what, clear, "refine the mesh in it (a refinement zone around it)");
     let (Some(r), true) = (region, clear) else { return v };
     let diameter = 2.0 * d.radius;
     let fc = m.mesh.face_centres();
@@ -352,15 +242,7 @@ pub(crate) fn mesh_warnings(what: &str, d: &DiskCells, m: &FvMesh, region: Optio
             .flat_map(|p| p.faces())
             .map(|f| norm(sub(fc[f], d.centre)))
             .fold(f64::INFINITY, f64::min);
-        if gap / diameter >= CLEAR_DIAMETERS {
-            continue;
-        }
-        let at = format!("{} \"{}\" is {:.1} diameters from {what}", if inlet { "the inlet" } else { "the outlet" }, b.name, gap / diameter);
-        v.push(if inlet {
-            format!("{at}: it holds back the speed-up the disk draws in front of it (3 % of it is still there two diameters upstream), so move it at least two diameters upstream")
-        } else {
-            format!("{at}: the slipstream has not settled there (it reaches 98 % of its final speed two diameters behind the disk), so move it at least two diameters downstream")
-        });
+        v.extend(too_close(what, &format!("{} \"{}\"", if inlet { "the inlet" } else { "the outlet" }, b.name), inlet, gap / diameter));
     }
     v
 }
@@ -448,32 +330,13 @@ impl MomentumSource for PropellerDisk {
     }
 
     fn report(&self, _ctx: &SourceContext) -> Vec<(String, f64, &'static str)> {
-        let p = &self.point;
-        let mut v = vec![
-            ("Thrust".to_string(), p.thrust, "N"),
-            ("Torque".to_string(), p.torque, "N·m"),
-            ("Axial velocity at the disk".to_string(), p.disk_velocity, "m/s"),
-            ("Advance speed".to_string(), p.advance_speed, "m/s"),
-        ];
-        if let Some((j, kt, kq)) = p.coefficients {
-            v.push(("Advance ratio J".into(), j, ""));
-            v.push(("Thrust coefficient KT".into(), kt, ""));
-            v.push(("Torque coefficient KQ".into(), kq, ""));
-            if let Some(e) = p.efficiency() {
-                v.push(("Open-water efficiency".into(), e, ""));
-            }
-            v.push(("Power".into(), 2.0 * PI * self.disk.rps() * p.torque, "W"));
-        }
-        v
+        self.point.figures(self.disk.rps())
     }
 
     fn warnings(&self) -> Vec<String> {
         let mut v = self.built.clone();
-        if let (true, Some((j, _, _)), Some((lo, hi))) = (self.point.beyond_curve, self.point.coefficients, self.disk.j_range()) {
-            v.push(format!(
-                "propeller disk \"{}\" works at J = {j:.3}, beyond its open-water curve (J {lo} to {hi}): KT and KQ are held at the curve's end; extend the curve or check the rotation rate",
-                self.name
-            ));
+        if let (true, Some((j, _, _))) = (self.point.beyond_curve, self.point.coefficients) {
+            v.extend(self.disk.beyond_curve(&self.name, j));
         }
         v
     }
@@ -490,11 +353,9 @@ pub struct FanZone {
     cells: DiskCells,
     /// Kinematic force per newton of thrust, per cell (uniform along the axis).
     unit: Vec<V3>,
-    /// Volume flow (m³/s) and pressure rise (Pa) of the latest outer iteration, and whether the
-    /// flow lay within the fan curve.
+    /// Volume flow (m³/s) and pressure rise (Pa) of the latest outer iteration.
     flow: f64,
     rise: f64,
-    inside: bool,
     built: Vec<String>,
 }
 
@@ -505,8 +366,8 @@ impl FanZone {
         let d = DiskCells::new(m, shape, fan.hub_radius, cells)?;
         let (unit, _) = unit_loads(&d, Distribution::Uniform, 1.0, rho)?;
         let built = mesh_warnings(&format!("fan \"{name}\""), &d, m, None, false);
-        let (rise, inside) = fan.pressure_rise(0.0);
-        Ok(FanZone { name: name.into(), fan: fan.clone(), cells: d, unit, flow: 0.0, rise, inside, built })
+        let rise = fan.pressure_rise(0.0).0;
+        Ok(FanZone { name: name.into(), fan: fan.clone(), cells: d, unit, flow: 0.0, rise, built })
     }
 
     /// Volume flow (m³/s) and pressure rise (Pa) at the latest outer iteration.
@@ -522,7 +383,7 @@ impl MomentumSource for FanZone {
 
     fn prepare(&mut self, ctx: &SourceContext) {
         self.flow = self.cells.area() * self.cells.axial_velocity(ctx.u);
-        (self.rise, self.inside) = self.fan.pressure_rise(self.flow);
+        self.rise = self.fan.pressure_rise(self.flow).0;
     }
 
     fn add(&self, _ctx: &SourceContext, i: usize, su: &mut [f64], _sp: &mut [f64]) {
@@ -533,23 +394,12 @@ impl MomentumSource for FanZone {
     }
 
     fn report(&self, _ctx: &SourceContext) -> Vec<(String, f64, &'static str)> {
-        vec![
-            ("Volume flow".into(), self.flow, "m³/s"),
-            ("Pressure rise".into(), self.rise, "Pa"),
-            ("Thrust".into(), self.rise * self.cells.area(), "N"),
-            ("Air power".into(), self.rise * self.flow, "W"),
-        ]
+        Fan::figures(self.flow, self.rise, self.cells.area())
     }
 
     fn warnings(&self) -> Vec<String> {
         let mut v = self.built.clone();
-        if !self.inside && self.fan.curve.len() > 1 {
-            let (lo, hi) = (self.fan.curve[0].flow, self.fan.curve[self.fan.curve.len() - 1].flow);
-            v.push(format!(
-                "fan \"{}\" runs at {:.4} m³/s, beyond its fan curve ({lo} to {hi} m³/s): the pressure rise is held at the curve's end; extend the curve",
-                self.name, self.flow
-            ));
-        }
+        v.extend(self.fan.beyond_curve(&self.name, self.flow));
         v
     }
 

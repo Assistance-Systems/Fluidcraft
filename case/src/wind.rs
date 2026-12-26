@@ -35,6 +35,10 @@ pub struct WindProfile {
     /// Height of the ground or sea surface, m (None: the bottom of the domain).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground: Option<f64>,
+    /// The gusts the wind carries, for the lattice Boltzmann solver, which follows them through the domain (None: a
+    /// steady wind). The finite volumes have them in their turbulence model instead. See [`crate::gusts`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gusts: Option<crate::gusts::Gusts>,
 }
 
 impl Default for WindProfile {
@@ -43,6 +47,7 @@ impl Default for WindProfile {
             reference_height: 10.0,
             roughness_length: WindProfile::OPEN_SEA,
             ground: None,
+            gusts: None,
         }
     }
 }
@@ -88,6 +93,12 @@ impl WindProfile {
         self.friction_velocity(u_ref).powi(2) / crate::setup::C_MU.sqrt()
     }
 
+    /// Turbulence intensity u′/U at the reference height (0.1 = 10 %), the same in any wind:
+    /// about 6 % over the open sea, 11 % over open land and 22 % over a suburb.
+    pub fn intensity(&self) -> f64 {
+        (2.0 / 3.0 * self.k(1.0)).sqrt()
+    }
+
     /// Dissipation rate at height `z`, m²/s³.
     pub fn epsilon(&self, u_ref: f64, z: f64) -> f64 {
         self.friction_velocity(u_ref).powi(3) / (KAPPA * (self.height(z) + self.roughness_length))
@@ -109,13 +120,73 @@ impl WindProfile {
         if self.ground.is_some_and(|g| !g.is_finite()) {
             return Some("the ground height must be a number".into());
         }
-        None
+        self.gusts.and_then(|g| g.problem())
+    }
+}
+
+/// The land or sea a wind blows over, by the roughness length it is usually given (Wieringa 1992; the terrain
+/// categories 0 to IV of EN 1991-1-4, 4.3.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Land {
+    /// Open sea, or a coast that faces it.
+    Sea,
+    /// Flat land with grass and nothing in the way, as round a weather station.
+    Open,
+    /// Farmland with hedges, trees and houses far apart.
+    Farmland,
+    /// A suburb, a village, an industrial area or a wood.
+    #[default]
+    Suburb,
+    /// The middle of a town.
+    City,
+}
+
+impl Land {
+    pub const ALL: [Land; 5] = [Land::Sea, Land::Open, Land::Farmland, Land::Suburb, Land::City];
+
+    /// Its aerodynamic roughness length, m.
+    pub fn roughness_length(self) -> f64 {
+        match self {
+            Land::Sea => WindProfile::OPEN_SEA,
+            Land::Open => 0.03,
+            Land::Farmland => 0.1,
+            Land::Suburb => 0.5,
+            Land::City => 1.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Land::Sea => "Open sea",
+            Land::Open => "Open, flat land",
+            Land::Farmland => "Farmland, scattered houses",
+            Land::Suburb => "Suburb, village or wood",
+            Land::City => "Town centre",
+        }
+    }
+
+    /// The land whose roughness is nearest to `length` (m), by its logarithm.
+    pub fn nearest(length: f64) -> Land {
+        let off = |l: &Land| (length.max(1e-9) / l.roughness_length()).ln().abs();
+        Land::ALL.into_iter().min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or_default()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn land_is_known_by_its_roughness() {
+        assert!(Land::ALL.windows(2).all(|w| w[0].roughness_length() < w[1].roughness_length()));
+        for l in Land::ALL {
+            assert_eq!(Land::nearest(l.roughness_length()), l);
+        }
+        assert_eq!((Land::nearest(0.01), Land::nearest(0.2), Land::nearest(2.0)), (Land::Open, Land::Farmland, Land::City));
+        assert_eq!(serde_json::to_value(Land::Farmland).unwrap(), "farmland");
+    }
 
     #[test]
     fn the_profile_meets_its_reference_speed_and_is_consistent() {
@@ -134,6 +205,9 @@ mod tests {
             "{}",
             w.friction_velocity(10.0)
         );
+        // more turbulent over rougher ground: open sea, open land, a suburb
+        let intensity = [0.0002, 0.05, 0.7].map(|roughness_length| WindProfile { roughness_length, ..w }.intensity());
+        assert_eq!(intensity.map(|i| (1000.0 * i).round() / 10.0), [5.6, 11.5, 22.4]);
         assert!(WindProfile {
             roughness_length: 0.0,
             ..w

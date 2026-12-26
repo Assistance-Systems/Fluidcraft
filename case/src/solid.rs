@@ -18,13 +18,18 @@
 //! touch the fluid ([`SolidBoundary`]: a temperature, a heat flux, convection to surroundings at
 //! h and T∞, or adiabatic).
 //!
+//! Solids that touch each other pass heat where they do, found from their surfaces with no setting:
+//! as if they were one piece, or through the joint a [`SolidContact`] gives the two (a contact
+//! resistance, a thin layer, no heat at all). What touches neither the fluid nor another solid has
+//! the solid's condition for the outside ([`Solid::outside`]).
+//!
 //! Temperatures are in kelvin, heat fluxes in W/m², heat transfer coefficients in W/(m²·K).
 
 use crate::issue::{Issue, NodePath};
 use crate::objects::named;
 use crate::provenance::Provenance;
 use crate::resolved::{Input, Resolved};
-use crate::setup::{Phases, Provenanced, Setup, Time};
+use crate::setup::{BoundaryKind, Phases, Provenanced, Setup, Time};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -249,10 +254,79 @@ impl SolidBc {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SolidBoundary {
     /// Surfaces of the solid's part, "<part>/<surface>". A listed surface is not coupled to
-    /// the fluid, even where the fluid touches it.
+    /// the fluid or another solid, even where one touches it.
     pub surfaces: Vec<String>,
     #[serde(flatten)]
     pub condition: SolidBc,
+}
+
+/// How two solids that touch pass heat to each other.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Joint {
+    /// As if they were one piece (welded, soldered, cast together); what solids that touch have
+    /// until they are given something else.
+    Perfect,
+    /// A thermal resistance over a unit area, m²·K/W: most measured joints have 5e-6 to 5e-4
+    /// (Çengel, *Heat Transfer: A Practical Approach*, §3-2).
+    Resistance { value: f64 },
+    /// A layer too thin to mesh, by its thickness (m) and its thermal conductivity (W/(m·K)):
+    /// thermal paste, glue, a pad, a narrow gap of air. Its resistance is thickness over
+    /// conductivity.
+    Layer { thickness: f64, conductivity: f64 },
+    /// No heat crosses.
+    Insulated,
+}
+
+impl Joint {
+    /// Its thermal resistance over a unit area, m²·K/W; infinite when no heat crosses.
+    pub fn resistance(&self) -> f64 {
+        match *self {
+            Joint::Perfect => 0.0,
+            Joint::Resistance { value } => value,
+            Joint::Layer { thickness, conductivity } => thickness / conductivity,
+            Joint::Insulated => f64::INFINITY,
+        }
+    }
+
+    /// What is wrong with the numbers, if anything.
+    pub fn problem(&self) -> Option<String> {
+        match *self {
+            Joint::Resistance { value } if !(value.is_finite() && value >= 0.0) => Some("the contact resistance must be zero or more (m²·K/W)".into()),
+            Joint::Layer { thickness, .. } if !(thickness.is_finite() && thickness >= 0.0) => Some("the thickness of the layer between them must be zero or more (m)".into()),
+            Joint::Layer { conductivity, .. } if !(conductivity.is_finite() && conductivity > 0.0) => Some("the conductivity of the layer between them must be above zero (W/(m·K))".into()),
+            _ => None,
+        }
+    }
+}
+
+/// The joint between two solids that touch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SolidContact {
+    /// The names of the two solids, in either order.
+    pub solids: [String; 2],
+    #[serde(flatten)]
+    pub joint: Joint,
+}
+
+impl SolidContact {
+    /// Whether it is the joint of solids `a` and `b`.
+    pub fn is_of(&self, a: &str, b: &str) -> bool {
+        let [x, y] = &self.solids;
+        (x == a && y == b) || (x == b && y == a)
+    }
+
+    /// Whether it is a joint of solid `name`.
+    pub fn has(&self, name: &str) -> bool {
+        self.solids.iter().any(|s| s == name)
+    }
+}
+
+/// The joint `setup` gives solids `a` and `b` where they touch, if it gives them one.
+pub fn joint(setup: &Setup, a: &str, b: &str) -> Option<Joint> {
+    setup.solid_contacts.iter().find(|c| c.is_of(a, b)).map(|c| c.joint)
 }
 
 /// What a solid is.
@@ -296,6 +370,11 @@ pub struct Solid {
     /// of the part exchanges heat with the fluid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub boundaries: Vec<SolidBoundary>,
+    /// The condition where a part's surfaces touch neither the fluid nor another solid (the
+    /// underside of what stands on a floor, the outside of a pipe with the fluid inside it); None:
+    /// no heat crosses there. Surfaces in `boundaries` have their own. A part only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<SolidBc>,
     /// Cell size of the solid's conduction mesh, m; None: automatic (twice the fluid mesh's
     /// cell on the part, and at least four cells across the part).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -350,6 +429,7 @@ impl Solid {
             heat_source: None,
             initial_temperature: None,
             boundaries: vec![],
+            outside: None,
             cell_size: None,
             provenance: Provenance::User,
         }
@@ -382,6 +462,11 @@ impl Solid {
         }
     }
 
+    /// Whether heat is made (or taken out) inside it.
+    pub fn makes_heat(&self) -> bool {
+        self.heat_source.is_some_and(|q| q.value() != 0.0)
+    }
+
     /// Take the library's values again when the material is built in and the values are not
     /// locked.
     pub fn refresh(&mut self) {
@@ -405,7 +490,8 @@ impl Solid {
     }
 
     /// Surfaces of the solid that exchange heat with the fluid: a part's surfaces without a
-    /// condition of their own, or a thin wall's surfaces.
+    /// condition of their own that are walls of the fluid (not its openings), or a thin wall's
+    /// surfaces.
     pub fn interface_surfaces(&self, setup: &Setup) -> Vec<String> {
         match &self.shape {
             SolidShape::Part { part } => setup
@@ -416,6 +502,7 @@ impl Solid {
                         .iter()
                         .map(|s| format!("{part}/{s}"))
                         .filter(|s| self.condition_of(s).is_none())
+                        .filter(|s| setup.regions.get(0).and_then(|r| r.boundary_for(s)).is_none_or(|b| matches!(b.kind, BoundaryKind::Wall { .. })))
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -443,9 +530,39 @@ pub fn interface_surfaces(setup: &Setup) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Problems with the contacts between the solids, at the first solid of each.
+fn contact_issues(setup: &Setup) -> Vec<Issue> {
+    let mut v = vec![];
+    for (i, c) in setup.solid_contacts.iter().enumerate() {
+        let [a, b] = &c.solids;
+        let node = NodePath::new(&["solids", a]);
+        let part = |n: &str| setup.solids.by_name(n).is_some_and(|s| s.part_name().is_some());
+        if let Some(n) = [a, b].into_iter().find(|n| !part(n)) {
+            let why = if setup.solids.by_name(n).is_some() { "is a thin wall: only the insides of parts touch each other" } else { "does not exist" };
+            v.push(
+                Issue::error(node.clone(), format!("a contact is given for solids \"{a}\" and \"{b}\", and \"{n}\" {why}"))
+                    .rule("solid.contact_unknown")
+                    .fix("Remove the contact", "solid.contact", json!({"solids": c.solids, "contact": null})),
+            );
+        } else if a == b {
+            v.push(
+                Issue::error(node.clone(), format!("a contact is given for solid \"{a}\" with itself: name the two solids that touch"))
+                    .rule("solid.contact_unknown")
+                    .fix("Remove the contact", "solid.contact", json!({"solids": c.solids, "contact": null})),
+            );
+        } else if setup.solid_contacts[..i].iter().any(|x| x.is_of(a, b)) {
+            v.push(Issue::error(node.clone(), format!("solids \"{a}\" and \"{b}\" have two contacts: keep one")).rule("solid.contact_twice"));
+        }
+        if let Some(p) = c.joint.problem() {
+            v.push(Issue::error(node, format!("the contact between \"{a}\" and \"{b}\": {p}")).rule("solid.contact_value"));
+        }
+    }
+    v
+}
+
 /// Problems with the solids, at tree nodes `solids/<name>`.
 pub fn issues(setup: &Setup) -> Vec<Issue> {
-    let mut v = vec![];
+    let mut v = contact_issues(setup);
     if setup.solids.is_empty() {
         return v;
     }
@@ -487,6 +604,9 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
                     v.push(Issue::error(node.clone(), format!("thin wall \"{}\" is on no surface: list the wall surfaces it covers", s.name)).rule("solid.thin_wall_surfaces"));
                 }
             }
+        }
+        if let Some(p) = s.outside.and_then(|b| b.problem()) {
+            v.push(Issue::error(node.clone(), format!("the outside of solid \"{}\": {p}", s.name)).rule("solid.boundary_value"));
         }
         if let Some(p) = s.properties.value.problem() {
             v.push(
@@ -536,8 +656,10 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
         }
         // heat must be able to leave a steady solid: through the fluid or a boundary
         let interfaces = s.interface_surfaces(setup);
+        let open = s.part_name().and_then(|p| setup.parts.by_name(p)).is_some_and(|p| p.surfaces.iter().any(|x| s.condition_of(&format!("{}/{x}", p.name)).is_none()));
         let out = !interfaces.is_empty()
             || s.boundaries.iter().any(|b| b.condition.lets_heat_out())
+            || (open && s.outside.is_some_and(|b| b.lets_heat_out()))
             || matches!(&s.shape, SolidShape::ThinWall { outside, .. } if outside.lets_heat_out());
         if !out
             && phys.is_some_and(|p| p.time == Time::Steady)
@@ -614,10 +736,16 @@ fn check(s: &Solid) -> Result<(), String> {
             return Err(p);
         }
     }
+    if let Some(p) = s.outside.and_then(|b| b.problem()) {
+        return Err(p);
+    }
     if let SolidShape::ThinWall {
         thickness, outside, ..
     } = &s.shape
     {
+        if s.outside.is_some() {
+            return Err("a thin wall has its outside condition in its shape: {\"shape\": {\"type\": \"thin_wall\", …, \"outside\": …}}, or use solid.outside".into());
+        }
         if !(thickness.is_finite() && *thickness > 0.0) {
             return Err("the wall thickness must be above zero (m)".into());
         }
@@ -733,6 +861,77 @@ pub fn set_boundary(
     Ok(NodePath::new(&["solids", name]))
 }
 
+/// `solid.outside`: the condition where a solid part touches neither the fluid nor another solid, or
+/// a thin wall's outside condition; None: no heat crosses there.
+pub fn set_outside(
+    setup: &mut Setup,
+    name: &str,
+    condition: Option<SolidBc>,
+) -> Result<NodePath, String> {
+    if let Some(p) = condition.and_then(|c| c.problem()) {
+        return Err(p);
+    }
+    let s = find(setup, name)?;
+    match &mut s.shape {
+        SolidShape::Part { .. } => s.outside = condition,
+        SolidShape::ThinWall { outside, .. } => *outside = condition.unwrap_or(SolidBc::Adiabatic),
+    }
+    s.provenance.touch();
+    Ok(NodePath::new(&["solids", name]))
+}
+
+/// `solid.contact`: the joint between two solids where they touch; None: as if they were one piece,
+/// with nothing said about it.
+pub fn set_contact(
+    setup: &mut Setup,
+    solids: [String; 2],
+    joint: Option<Joint>,
+) -> Result<NodePath, String> {
+    if let Some(p) = joint.and_then(|j| j.problem()) {
+        return Err(p);
+    }
+    let [a, b] = &solids;
+    if joint.is_some() {
+        for n in [a, b] {
+            let s = setup
+                .solids
+                .by_name(n)
+                .ok_or_else(|| format!("no solid named \"{n}\""))?;
+            if s.part_name().is_none() {
+                return Err(format!("\"{n}\" is a thin wall: only the insides of parts touch each other"));
+            }
+        }
+        if a == b {
+            return Err("name two different solids".into());
+        }
+    } else if !setup.solid_contacts.iter().any(|c| c.is_of(a, b)) {
+        return Err(format!("solids \"{a}\" and \"{b}\" have no contact of their own to remove"));
+    }
+    let node = NodePath::new(&["solids", a]);
+    let at = setup.solid_contacts.iter().position(|c| c.is_of(a, b));
+    match (joint, at) {
+        (Some(j), Some(i)) => setup.solid_contacts[i].joint = j,
+        (Some(joint), None) => setup.solid_contacts.push(SolidContact { solids, joint }),
+        (None, _) => {
+            let (a, b) = (a.clone(), b.clone());
+            setup.solid_contacts.retain(|c| !c.is_of(&a, &b));
+        }
+    }
+    Ok(node)
+}
+
+/// Let the contacts follow solid `name` to its new name, or go with it when it is deleted.
+pub fn contacts_follow(setup: &mut Setup, name: &str, new: Option<&str>) {
+    match new {
+        Some(new) => {
+            for n in setup.solid_contacts.iter_mut().flat_map(|c| c.solids.iter_mut()).filter(|n| *n == name) {
+                *n = new.to_string();
+            }
+        }
+        None => setup.solid_contacts.retain(|c| !c.has(name)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -846,5 +1045,121 @@ mod tests {
         let empty: Setup = serde_json::from_str("{}").unwrap();
         assert!(empty.solids.is_empty());
         assert!(!serde_json::to_string(&empty).unwrap().contains("solids"));
+    }
+
+    fn chip_and_board() -> Setup {
+        let mut setup: Setup = serde_json::from_value(json!({
+            "parts": [
+                {"name": "Chip", "file": "chip.stl", "scale": 1.0, "surfaces": ["top", "under"]},
+                {"name": "Board", "file": "board.stl", "scale": 1.0, "surfaces": ["top", "under"]}]
+        }))
+        .unwrap();
+        for name in ["Chip", "Board"] {
+            setup.apply(SetupEdit::AddSolid { solid: Solid::part(name, name, "Copper") }).unwrap();
+        }
+        setup
+    }
+
+    fn contact_rules(setup: &Setup) -> Vec<String> {
+        setup.issues().into_iter().map(|i| i.rule).filter(|r| r.starts_with("solid.contact")).collect()
+    }
+
+    #[test]
+    fn two_solids_get_the_joint_where_they_touch_and_it_follows_their_names() {
+        let mut setup = chip_and_board();
+        let both = |a: &str, b: &str| [a.to_string(), b.to_string()];
+        assert_eq!(joint(&setup, "Chip", "Board"), None);
+        // thermal paste, 0.1 mm of 5 W/(m·K): t/k = 2e-5 m²·K/W
+        let paste = Joint::Layer { thickness: 1e-4, conductivity: 5.0 };
+        setup.apply(SetupEdit::SetSolidContact { solids: both("Chip", "Board"), contact: Some(paste) }).unwrap();
+        assert!((joint(&setup, "Board", "Chip").unwrap().resistance() - 2e-5).abs() < 1e-18);
+        // the same two named the other way round: the joint is replaced, not doubled
+        setup.apply(SetupEdit::SetSolidContact { solids: both("Board", "Chip"), contact: Some(Joint::Resistance { value: 1e-4 }) }).unwrap();
+        assert_eq!(setup.solid_contacts.len(), 1);
+        assert_eq!(joint(&setup, "Chip", "Board"), Some(Joint::Resistance { value: 1e-4 }));
+        assert!(contact_rules(&setup).is_empty());
+        // the case file: one [[solid_contacts]] with its numbers beside the names
+        let text = serde_json::to_value(&setup).unwrap();
+        assert_eq!(text["solid_contacts"], json!([{"solids": ["Chip", "Board"], "type": "resistance", "value": 1e-4}]));
+        let back: Setup = serde_json::from_value(text).unwrap();
+        assert_eq!(back.solid_contacts, setup.solid_contacts);
+        // a new name goes along, and the joint goes with either solid
+        contacts_follow(&mut setup, "Chip", Some("CPU"));
+        assert_eq!(setup.solid_contacts[0].solids, both("CPU", "Board"));
+        contacts_follow(&mut setup, "CPU", Some("Chip"));
+        let mut without = setup.clone();
+        without.apply(SetupEdit::Delete { kind: crate::setup::SetupKind::Solid, name: "Board".into(), region: None }).unwrap();
+        assert!(without.solid_contacts.is_empty());
+        // taken away again, and not twice
+        setup.apply(SetupEdit::SetSolidContact { solids: both("Board", "Chip"), contact: None }).unwrap();
+        assert!(setup.solid_contacts.is_empty() && !serde_json::to_string(&setup).unwrap().contains("solid_contacts"));
+        assert!(setup.apply(SetupEdit::SetSolidContact { solids: both("Board", "Chip"), contact: None }).is_err());
+        // no heat crosses an insulating joint; two solids in perfect contact have none
+        assert_eq!((Joint::Perfect.resistance(), Joint::Insulated.resistance()), (0.0, f64::INFINITY));
+    }
+
+    #[test]
+    fn a_joint_needs_two_solid_parts_and_numbers_that_hold() {
+        let mut setup = chip_and_board();
+        setup
+            .apply(SetupEdit::AddSolid {
+                solid: serde_json::from_value(json!({"name": "Pane", "material": "Glass",
+                    "shape": {"type": "thin_wall", "surfaces": ["ground"], "thickness": 0.004, "outside": {"type": "adiabatic"}}})).unwrap(),
+            })
+            .unwrap();
+        let mut set = |a: &str, b: &str, joint: Joint| setup.apply(SetupEdit::SetSolidContact { solids: [a.into(), b.into()], contact: Some(joint) });
+        for (a, b, joint, why) in [
+            ("Chip", "Lid", Joint::Perfect, "no solid named \"Lid\""),
+            ("Chip", "Pane", Joint::Perfect, "thin wall"),
+            ("Chip", "Chip", Joint::Perfect, "two different solids"),
+            ("Chip", "Board", Joint::Resistance { value: -1.0 }, "zero or more"),
+            ("Chip", "Board", Joint::Layer { thickness: 1e-3, conductivity: 0.0 }, "above zero"),
+            ("Chip", "Board", Joint::Layer { thickness: f64::NAN, conductivity: 1.0 }, "zero or more"),
+        ] {
+            let e = set(a, b, joint).unwrap_err();
+            assert!(e.contains(why), "{e}");
+        }
+        assert!(setup.solid_contacts.is_empty());
+        // what the commands refuse is said of a case file written by hand
+        let c = |a: &str, b: &str, joint: Joint| SolidContact { solids: [a.into(), b.into()], joint };
+        setup.solid_contacts = vec![
+            c("Chip", "Board", Joint::Resistance { value: f64::INFINITY }),
+            c("Board", "Chip", Joint::Perfect),
+            c("Board", "Lid", Joint::Perfect),
+            c("Pane", "Board", Joint::Perfect),
+            c("Board", "Board", Joint::Perfect),
+        ];
+        assert_eq!(contact_rules(&setup), ["solid.contact_value", "solid.contact_twice", "solid.contact_unknown", "solid.contact_unknown", "solid.contact_unknown"]);
+        // and the fix takes the contact away
+        let fix = setup.issues().into_iter().find(|i| i.message.contains("\"Lid\" does not exist")).and_then(|i| i.fix).unwrap();
+        assert_eq!((fix.command.as_str(), &fix.params), ("solid.contact", &json!({"solids": ["Board", "Lid"], "contact": null})));
+        setup.apply(SetupEdit::SetSolidContact { solids: ["Board".into(), "Lid".into()], contact: None }).unwrap();
+        assert_eq!(contact_rules(&setup).len(), 4);
+    }
+
+    #[test]
+    fn the_outside_of_a_solid_has_a_condition_of_its_own() {
+        let mut setup = chip_and_board();
+        let air = SolidBc::Convection { coefficient: 10.0, ambient: 293.15 };
+        setup.apply(SetupEdit::SetSolidOutside { name: "Board".into(), condition: Some(air) }).unwrap();
+        assert_eq!(setup.solids.by_name("Board").unwrap().outside, Some(air));
+        assert!(setup.apply(SetupEdit::SetSolidOutside { name: "Board".into(), condition: Some(SolidBc::Temperature { value: 0.0 }) }).is_err());
+        assert!(setup.apply(SetupEdit::SetSolidOutside { name: "Lid".into(), condition: None }).is_err());
+        setup.apply(SetupEdit::SetSolidOutside { name: "Board".into(), condition: None }).unwrap();
+        assert!(!serde_json::to_string(&setup.solids.by_name("Board").unwrap()).unwrap().contains("outside"));
+        // a thin wall keeps it in its shape
+        let pane = json!({"name": "Pane", "material": "Glass", "shape": {"type": "thin_wall", "surfaces": ["ground"], "thickness": 0.004, "outside": {"type": "adiabatic"}}});
+        let mut twice: Solid = serde_json::from_value(pane.clone()).unwrap();
+        twice.outside = Some(air);
+        assert!(setup.apply(SetupEdit::AddSolid { solid: twice }).unwrap_err().contains("solid.outside"));
+        setup.apply(SetupEdit::AddSolid { solid: serde_json::from_value(pane).unwrap() }).unwrap();
+        let outside = |s: &Setup| match &s.solids.by_name("Pane").unwrap().shape {
+            SolidShape::ThinWall { outside, .. } => *outside,
+            _ => unreachable!(),
+        };
+        setup.apply(SetupEdit::SetSolidOutside { name: "Pane".into(), condition: Some(air) }).unwrap();
+        assert_eq!(outside(&setup), air);
+        setup.apply(SetupEdit::SetSolidOutside { name: "Pane".into(), condition: None }).unwrap();
+        assert_eq!(outside(&setup), SolidBc::Adiabatic);
     }
 }

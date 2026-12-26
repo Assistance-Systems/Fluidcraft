@@ -79,6 +79,30 @@ fn unsaved_work_survives_a_crash() {
 }
 
 #[test]
+fn work_that_cannot_be_kept_for_recovery_is_told_once() {
+    let dir = tmp("cannot");
+    let folder = dir.join("recovery");
+    // a file where the folder should be
+    std::fs::write(&folder, "").unwrap();
+    let mut s = Session::default();
+    s.enable_autosave(folder.clone());
+    for speed in [15.0, 16.0] {
+        execute(&mut s, "case.set", json!({"speed": speed})).unwrap();
+    }
+    let told = std::mem::take(&mut s.notices);
+    assert!(told.len() == 1 && told[0].contains("unsaved work is not kept for recovery") && told[0].contains(&folder.display().to_string()), "{told:?}");
+    // once it can be written, the work is kept, and a new failure is told again
+    std::fs::remove_file(&folder).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 17.0})).unwrap();
+    assert_eq!((s.notices.len(), files(&folder, ".fluidcraft.toml").len()), (0, 1));
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::write(&folder, "").unwrap();
+    execute(&mut s, "case.set", json!({"speed": 18.0})).unwrap();
+    assert_eq!(s.notices.len(), 1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn recovered_work_can_be_discarded() {
     let dir = tmp("discard");
     let mut a = Session::default();

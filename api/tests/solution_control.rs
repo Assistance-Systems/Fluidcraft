@@ -56,6 +56,7 @@ fn run_and_step_go_on_with_the_solution_in_the_same_run() {
     // Maximum steps is a total: met already, so Run says so and does nothing
     let e = execute(&mut s, "run.more", json!({})).unwrap_err();
     assert!(e.message.contains("\"Maximum steps\" is met already") && e.message.contains("run.step"), "{e}");
+    assert_eq!(fluidcraft_api::run::met_in(&e.message), Some("Maximum steps"), "Studio asks what to do instead");
     assert_eq!(execute(&mut s, "run.status", json!({})).unwrap().json["state"], "finished");
 
     // raised, the run goes on to it

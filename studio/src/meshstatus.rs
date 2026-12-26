@@ -7,6 +7,7 @@
 use crate::preflight::{OK, WARN};
 use eframe::egui;
 use fluidcraft::case::{Case, MeshState};
+use fluidcraft_api::guard;
 use fluidcraft_api::mesh::MeshStatus;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -62,6 +63,9 @@ impl Badge {
                 let why = if s.why.is_empty() { "its settings changed".to_string() } else { s.why.join("; ") };
                 b.stale = Some(format!("Out of date: {why}. The next run meshes first; Generate mesh makes it again."));
             }
+        } else if let Some(n) = s.in_memory {
+            b.cells = Some(format!("{} cells", count(n, false)));
+            b.detail = "The mesh your last run made. It is in memory, and the next run uses it. Generate mesh keeps it with the case.".into();
         } else if let Some(n) = s.planned_cells {
             b.planned = true;
             b.cells = Some(if s.planned_exact { format!("{} cells", count(n, false)) } else { format!("about {} cells", count(n, true)) });
@@ -100,6 +104,10 @@ pub fn generated_rows(ui: &mut egui::Ui, g: Option<&MeshState>, s: Option<&MeshS
         }
         (None, Some(s)) if s.made_by_run => {
             ui.weak("none: the solver lays it out at the start of each run");
+        }
+        (None, Some(MeshStatus { in_memory: Some(n), .. })) => {
+            ui.label(format!("{} cells, made by your last run", count(*n, false)))
+                .on_hover_text("It is in memory, and the next run uses it. Generate mesh keeps it with the case.");
         }
         (None, Some(s)) => {
             let planned = s.planned_cells.map(|n| if s.planned_exact { format!(" ({} cells planned)", count(n, false)) } else { format!(" (about {} cells planned)", count(n, true)) });
@@ -168,10 +176,16 @@ impl MeshStatuses {
                     self.job = None;
                 }
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => self.job = None,
+                Err(TryRecvError::Disconnected) => {
+                    // the check met a fault: not again until something changes
+                    self.sig = Some(*sig);
+                    self.job = None;
+                }
             }
         }
-        if self.looked.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+        if let Some(wait) = self.looked.and_then(|t| Duration::from_millis(400).checked_sub(t.elapsed())).filter(|w| !w.is_zero()) {
+            // the change this frame may show is looked at in time, also when nothing else moves
+            ctx.request_repaint_after(wait);
             return;
         }
         self.looked = Some(Instant::now());
@@ -182,9 +196,13 @@ impl MeshStatuses {
         let (tx, rx) = channel();
         let (case, file, ctx) = (case.clone(), case_file.map(Path::to_path_buf), ctx.clone());
         let spawned = std::thread::Builder::new().name("mesh status".into()).spawn(move || {
-            let part_box = fluidcraft_api::mesh::part_box_of(&case);
-            let all = case.meshes.iter().filter_map(|m| fluidcraft_api::mesh::status(&case, file.as_deref(), part_box, &m.name).ok().map(|s| (m.name.clone(), s))).collect();
-            let _ = tx.send(all);
+            let all = guard::caught(|| {
+                let part_box = fluidcraft_api::mesh::part_box_of(&case);
+                case.meshes.iter().filter_map(|m| fluidcraft_api::mesh::status(&case, file.as_deref(), part_box, &m.name).ok().map(|s| (m.name.clone(), s))).collect()
+            });
+            if let Ok(all) = all {
+                let _ = tx.send(all);
+            }
             ctx.request_repaint();
         });
         if spawned.is_ok() {
@@ -218,11 +236,6 @@ impl MeshStatuses {
                 && self.sig == Some(signature(&s.case, s.case_path.as_deref()))
         });
         s.advice_with_status(status)
-    }
-
-    pub fn verdict(&self, s: &fluidcraft_api::Session) -> fluidcraft_advisor::Verdict {
-        let (issues, facts) = self.advice(s);
-        fluidcraft_advisor::verdict(&issues, facts.run.as_ref(), &facts.study)
     }
 
     pub fn get(&self, mesh: &str) -> Option<&MeshStatus> {
@@ -266,6 +279,10 @@ mod tests {
         let planned = MeshStatus { mesh: "Auto".into(), planned_cells: Some(30_917), ..Default::default() };
         let b = Badge::of(&planned);
         assert_eq!((b.cells.as_deref(), b.planned, b.stale.is_some()), (Some("about 31 k cells"), true, false));
+        // the mesh a run made has a count of its own
+        let b = Badge::of(&MeshStatus { in_memory: Some(29_871), ..planned.clone() });
+        assert_eq!((b.cells.as_deref(), b.planned), (Some("29.9 k cells"), false));
+        assert!(b.detail.contains("the next run uses it"), "{b:?}");
         let stale = MeshStatus { generated: true, cells: Some(41_644), faces: Some(130_000), points: Some(45_000), why: vec!["base size changed: 0.500 m → 0.400 m".into()], ..planned.clone() };
         let b = Badge::of(&stale);
         assert_eq!((b.cells.as_deref(), b.planned), (Some("41.6 k cells"), false));

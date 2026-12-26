@@ -1,0 +1,31 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-boundary-functions"
+title = "Pulsating channel flow and a swinging wall temperature, given as functions"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "VAL-INT-02"
+tests = "Boundary values that follow a function of the time: the total pressure that drives Womersley's pulsating flow between two plates, and a wall whose temperature or heat flux swings over a medium at rest"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "pulsating-flow"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "boundary_functions"
+filter = "a_pulsating_pressure_drives_the_flow_of_womersley"
+
+[[harness.run]]
+grid = "swinging-heat"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "boundary_functions"
+filter = "a_swinging_temperature_or_heat_flux_sends_a_wave_into_the_medium"
+
+[setup]
+geometry = "a channel 0.2 m long and 2h = 0.1 m high between no-slip walls, 20 and 40 cells across; a slab 0.12 m deep of a medium at rest, 20 and 60 cells deep"
+fluid = "density 1000 kg/m3 and kinematic viscosity 1e-3 m2/s; the medium: 4 MJ/(m3 K) and 400 W/(m K)"
+conditions = "total pressure G L (0.2 + cos(omega t)) at the inlet with G = 1 Pa/m and h sqrt(omega / nu) = 5, 0 Pa at the outlet, 50 and 100 time steps to the period; T = 300 K + 10 K cos(2 pi t / 10 s) at the slab's surface, or the heat flux that makes it swing as much, 34 and 100 time steps to the period"
+measured = "amplitude and phase of the speed in each row of cells half the channel down, and of the temperature in each cell down to 0.08 m, over the fourth period"

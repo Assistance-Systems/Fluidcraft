@@ -11,6 +11,7 @@
 //! network, nothing happens and nothing is shown.
 
 use eframe::egui::{self, RichText};
+use fluidcraft_api::guard;
 use std::sync::mpsc::{channel, Receiver};
 
 /// The public release information (GitHub's "latest release", never a draft or pre-release).
@@ -98,8 +99,8 @@ impl UpdateCheck {
         self.rx = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let answer = fetch_latest().map(|t| newer_from_json(&t, env!("CARGO_PKG_VERSION")));
-            let _ = tx.send(answer.flatten());
+            let answer = guard::caught(|| fetch_latest().and_then(|t| newer_from_json(&t, env!("CARGO_PKG_VERSION"))));
+            let _ = tx.send(answer.ok().flatten());
             ctx.request_repaint();
         });
     }

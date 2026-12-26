@@ -1,0 +1,6 @@
+# Runs as `cargo test --release -p fluidcraft-api --test wind_tower -- --ignored the_wind_round_a_tower_among_low_blocks`
+# (and `the_same_on_finer_cells`); the test asserts its own tolerances (api/tests/wind_tower.rs): the mean over the 105
+# points within 10 % of the measured (the uncertainty of the measurements), the mean in each of the three places within
+# 25 % (the deviation VDI 3783 part 9 allows a value), the correlation of the speed above 0.7, and nine in ten points
+# within a factor of two. The hit rate of that guideline is printed and not asserted: it is not met. No [[check]] tables:
+# the harness reads the test's exit status.

@@ -55,7 +55,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, part: &str, surface: &str, d: &mut D
     ui.add_enabled_ui(!busy, |ui| {
         egui::Grid::new(("part surface", part, surface)).num_columns(2).striped(true).show(ui, |ui| {
             ui.label("Name");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(180.0));
                 let go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let new = d.name.trim().to_string();
@@ -66,7 +66,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, part: &str, surface: &str, d: &mut D
             ui.end_row();
 
             ui.label("Split by angle").on_hover_text("Cut the surface where neighbouring triangles' normals differ by more than this angle (STAR-CCM+: Split by Angle, 89 degrees)");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if ui.add(egui::DragValue::new(&mut d.angle).range(1.0..=179.0).speed(0.5).suffix(" deg")).changed() {
                     d.preview = None;
                 }
@@ -79,7 +79,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, part: &str, surface: &str, d: &mut D
             });
             ui.end_row();
             ui.label("");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if ui.button("Preview").on_hover_text("Count the surfaces a split at this angle would make, without splitting").clicked() {
                     out.push(Ask::Preview { part: part.into(), surface: surface.into(), angle: d.angle });
                 }
@@ -105,7 +105,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, part: &str, surface: &str, d: &mut D
             ui.end_row();
 
             ui.label("Combine with").on_hover_text("One surface of both, named after this one");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.menu_button("pick a surface", |ui| {
                     for o in all.iter().filter(|o| *o != surface) {
                         if ui.button(o).clicked() {
@@ -132,7 +132,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, part: &str, surface: &str, d: &mut D
 pub fn feature_angle_row(ui: &mut egui::Ui, part: &fluidcraft::parts::Part) -> Option<(&'static str, Value)> {
     let mut out = None;
     let mut a = part.feature_angle.value;
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         ui.label("Feature angle").on_hover_text(fluidcraft_api::glossary::lookup("Feature angle").map(|t| t.plain).unwrap_or_default());
         let r = ui.add(egui::DragValue::new(&mut a).range(1.0..=179.0).speed(0.5).suffix(" deg"));
         if r.drag_stopped() || r.lost_focus() {
@@ -173,6 +173,8 @@ mod tests {
             let out = ctx.run_ui(input, |ui| assert!(show(ui, &c, "Rod", &surface, &mut d, false).is_empty(), "drawing asked for nothing"));
             out.drop_without_applying_deltas();
         }
+        let past = crate::app::past_the_edge(|ui| drop(show(ui, &c, "Rod", &surface, &mut Draft::default(), false)));
+        assert!(past.is_empty(), "cut off in a narrow panel: {past:#?}");
         assert_eq!(d.angle, 89.0, "split by angle starts at 89 degrees");
         d.set_preview(89.0, Some(3));
         assert_eq!(d.preview, Some((89.0, 3)));

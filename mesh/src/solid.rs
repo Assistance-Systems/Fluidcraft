@@ -240,4 +240,45 @@ mod tests {
         let q = crate::quality::check(&m.mesh);
         assert!(q.ok(), "{q:?}");
     }
+
+    /// The sides of a pipe meet its ends in circles, and so do the faces of its mesh: the points that both have are all
+    /// on the circle, with room between them.
+    #[test]
+    fn a_pipe_has_round_ends() {
+        let (l, size) = (0.02, 1e-3);
+        for (radii, n, turn) in [([0.020, 0.024], 48, 0.0), ([0.024, 0.030], 60, 0.03), ([0.0113, 0.0207], 90, 0.2)] {
+            let at = |r: f64, i: usize, z: f64| {
+                let a = turn + std::f64::consts::TAU * i as f64 / n as f64;
+                [1.0 + r * a.cos(), r * a.sin(), z]
+            };
+            let quad = |a: V3, b: V3, c: V3, d: V3| [[a, b, c], [a, c, d]];
+            let [r0, r1] = radii;
+            let around = |f: &dyn Fn(usize, usize) -> Vec<[V3; 3]>| (0..n).flat_map(|i| f(i, (i + 1) % n)).collect::<Vec<_>>();
+            let inside = around(&|i, j| quad(at(r0, i, 0.0), at(r0, i, l), at(r0, j, l), at(r0, j, 0.0)).to_vec());
+            let outside = around(&|i, j| quad(at(r1, i, 0.0), at(r1, j, 0.0), at(r1, j, l), at(r1, i, l)).to_vec());
+            let end = |i, j, z| if z == 0.0 { quad(at(r0, i, z), at(r0, j, z), at(r1, j, z), at(r1, i, z)) } else { quad(at(r0, i, z), at(r1, i, z), at(r1, j, z), at(r0, j, z)) };
+            let ends = around(&|i, j| [end(i, j, 0.0), end(i, j, l)].concat());
+            let pipe = [("Pipe/inside", &inside[..]), ("Pipe/outside", &outside[..]), ("Pipe/ends", &ends[..])];
+            let m = mesh_inside(&pipe, size, 100_000).unwrap();
+            let q = crate::quality::check(&m.mesh);
+            assert!(q.ok() && q.n_negative_volumes == 0, "{q}");
+            let points = |name: &str| -> std::collections::HashSet<usize> { m.mesh.patch(name).unwrap().faces().flat_map(|f| m.mesh.face(f).to_vec()).collect() };
+            let x = m.mesh.points();
+            for ((name, side), r) in pipe.iter().zip(radii) {
+                let area = |t: &[[V3; 3]]| t.iter().map(|t| 0.5 * norm(crate::geom::cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum::<f64>();
+                let faces: f64 = m.mesh.patch(name).unwrap().faces().map(|f| norm(m.mesh.face_areas()[f])).sum();
+                let rim: Vec<V3> = points(name).intersection(&points("Pipe/ends")).map(|p| x[*p]).collect();
+                // the edges of the circles, each a polygon
+                let off = |p: V3| {
+                    let edge = |i: usize, z: f64| norm(sub(closest_on_triangle(p, &[at(r, i, z), at(r, (i + 1) % n, z), at(r, i, z)]), p));
+                    (0..n).flat_map(|i| [edge(i, 0.0), edge(i, l)]).fold(f64::INFINITY, f64::min)
+                };
+                let farthest = rim.iter().map(|p| off(*p)).fold(0.0, f64::max);
+                let nearest = rim.iter().enumerate().flat_map(|(i, p)| rim[..i].iter().map(|o| norm(sub(*o, *p)))).fold(f64::INFINITY, f64::min);
+                println!("{name}, {n} corners: {} points on the rims, at most {farthest:e} m off, at least {:.3} cells apart, area {:.4}", rim.len(), nearest / size, faces / area(side));
+                assert!(farthest < 1e-9 && nearest > 0.2 * size, "{name}: {farthest} m off, {nearest} m apart");
+                assert!((faces / area(side) - 1.0).abs() < 0.01, "{name}: {faces} of {} m2", area(side));
+            }
+        }
+    }
 }

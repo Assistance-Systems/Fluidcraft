@@ -1,0 +1,12 @@
+# Acceptance criteria. The runs are cargo tests that assert themselves (tests/tunnel_gusts.rs, tests/gusts.rs):
+#   5-m-cells, 2-m-cells, 0.6-m-cells: the mean of the wind over that of the land at every place and height within
+#     the lowest cell   8 %  10 %  35 %
+#     the second        5 %  10 %  20 %
+#     the third         5 %   8 %  12 %
+#     the fourth        5 %   6 %  12 %
+#     above             5 %   6 %   8 %
+#     and, from the third cell (the fifth on 0.6 m) to half the height of the tunnel, the standard deviations along,
+#     across and up and down 1.3 to 2.8, 1.1 to 2.3 and 0.9 to 1.7 times the friction velocity (2.4, 1.9 and 1.25 over
+#     land) and the stress 0.4 to 1.6 of its square
+#   gpu: the velocity in every cell as on the processor (tests/gusts.rs)
+# No [[check]] tables: the harness reads the tests' exit status.

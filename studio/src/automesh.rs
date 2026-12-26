@@ -33,7 +33,8 @@ pub struct Planned {
     /// control's.
     pub base: f64,
     pub surface: f64,
-    /// The parts' largest extent, m: the drag step of a zone's numbers comes from it.
+    /// The parts' largest extent, or the width of the passages when the fluid is inside them, m: the
+    /// drag step of a zone's numbers comes from it.
     pub body_length: f64,
     /// The parts' surfaces, by the names surface controls cover them by ("Ball/Surface").
     pub surfaces: Vec<String>,
@@ -65,7 +66,7 @@ impl Planned {
             base: p.base_size.value,
             surface: p.surface_size.value,
             body_length: p.body_length,
-            surfaces: p.parts.iter().map(|(n, _)| n.clone()).collect(),
+            surfaces: p.named().into_iter().map(|(_, n)| n.to_string()).collect(),
             prism_layers: p.prism_layers.value,
             wake: p.wake_boxes(),
             wake_axis: p.wake.direction.value.axis(),
@@ -269,7 +270,7 @@ pub fn value_rows(ui: &mut egui::Ui, mesh: &str, plan: &Plan, fx: &Fx, more: &mu
         }
         let explain = shown(&r.explain);
         crate::app::field(ui, r.label).on_hover_text(&explain);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if word_row(ui, r, &explain, out) {
                 return;
             }
@@ -368,21 +369,20 @@ pub fn report_ui(ui: &mut egui::Ui, plan: &Plan) {
 pub fn zones_row(ui: &mut egui::Ui, zones: &[MeshZone], plan: &Plan) -> bool {
     crate::app::field(ui, "Refinement zones").on_hover_text("Spheres, boxes or cylinders with cells of their own size; each is a node under the mesh in the tree");
     let linked = plan.as_ref().map_or(&[][..], |p| p.linked.as_slice());
-    let add = ui
-        .horizontal(|ui| {
-            if zones.is_empty() && linked.is_empty() {
-                ui.weak("none");
-            } else if !zones.is_empty() {
-                ui.label(zones.iter().map(|z| z.name.as_str()).collect::<Vec<_>>().join(", "));
-            }
-            for l in linked {
-                ui.weak(format!("from physics zone {}", l.name)).on_hover_text(&l.text);
-            }
-            ui.button("New refinement zone")
-                .on_hover_text("A ball at the parts with cells of its own size, where the flow needs finer cells than the surface and wake get: a nose, a gap, a jet, a propeller")
-                .clicked()
-        })
-        .inner;
+    let add = crate::app::in_row(ui, |ui| {
+        if zones.is_empty() && linked.is_empty() {
+            ui.weak("none");
+        } else if !zones.is_empty() {
+            ui.label(zones.iter().map(|z| z.name.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        for l in linked {
+            ui.weak(format!("from physics zone {}", l.name)).on_hover_text(&l.text);
+        }
+        ui.button("New refinement zone")
+            .on_hover_text("A ball at the parts with cells of its own size, where the flow needs finer cells than the surface and wake get: a nose, a gap, a jet, a propeller")
+            .clicked()
+    })
+    .inner;
     ui.end_row();
     add
 }
@@ -400,13 +400,25 @@ fn xyz_row(ui: &mut egui::Ui, label: &str, v: &mut [f64; 3], step: f64, directio
 /// or dragged by its unit by `step` a point; true when it changed.
 fn length_row(ui: &mut egui::Ui, label: &str, v: &mut f64, step: f64) -> bool {
     crate::app::field(ui, label);
-    let changed = ui.horizontal(|ui| crate::xyz::number(ui, v, "m", Dim::LENGTH, step, Range::above_to(0.0, 1e4), None, None, "")).inner;
+    let changed = crate::app::in_row(ui, |ui| crate::xyz::number(ui, v, "m", Dim::LENGTH, step, Range::above_to(0.0, 1e4), None, None, "")).inner;
     ui.end_row();
     changed
 }
 
+/// How far a box is turned, in degrees, as a row of the properties grid; true when it changed.
+fn turn_row(ui: &mut egui::Ui, turn: &mut f64) -> bool {
+    crate::app::field(ui, "Turned from X towards Y");
+    let changed = crate::app::in_row(ui, |ui| {
+        let changed = crate::xyz::number(ui, turn, "", Dim::NONE, 1.0, Range::ANY, None, None, "");
+        crate::app::unit_after(ui, "°");
+        changed
+    });
+    ui.end_row();
+    changed.inner
+}
+
 /// The settings of refinement zone `z` as rows of the properties grid, each change handed back
-/// as the fields of a `mesh.zone.set`: its name; its shape (a sphere, a box or a cylinder,
+/// as the fields of a `mesh.zone.set`: its name; its shape (a sphere, a box, a turned box or a cylinder,
 /// switched in the same place) with its centre or corners along X, Y and Z and its sizes, in
 /// metres; and the cell size inside, with the size its cells come out at.
 pub fn zone_rows(ui: &mut egui::Ui, mesh: &str, z: &MeshZone, plan: &Plan, out: &mut Vec<serde_json::Value>) {
@@ -418,15 +430,20 @@ pub fn zone_rows(ui: &mut egui::Ui, mesh: &str, z: &MeshZone, plan: &Plan, out: 
     }
     ui.end_row();
     crate::app::field(ui, "Shape");
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let now = match z.shape {
             ZoneShape::Sphere { .. } => "sphere",
             ZoneShape::Box { .. } => "box",
             ZoneShape::Cylinder { .. } => "cylinder",
+            ZoneShape::TurnedBox { .. } => "turned_box",
         };
-        for (kind, label) in [("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")] {
+        for (kind, label) in [("sphere", "Sphere"), ("box", "Box"), ("turned_box", "Turned box"), ("cylinder", "Cylinder")] {
             let r = ui.selectable_label(now == kind, label);
-            let r = if kind == "cylinder" { r.on_hover_text("a disk or a tube around an axis: a propeller, a rotor, a jet") } else { r };
+            let r = match kind {
+                "cylinder" => r.on_hover_text("a disk or a tube around an axis: a propeller, a rotor, a jet"),
+                "turned_box" => r.on_hover_text("a box turned about the vertical: along a street that runs at a slant"),
+                _ => r,
+            };
             if r.clicked() && now != kind {
                 out.push(serde_json::json!({"shape": kind}));
             }
@@ -439,6 +456,9 @@ pub fn zone_rows(ui: &mut egui::Ui, mesh: &str, z: &MeshZone, plan: &Plan, out: 
     let changed = match &mut shape {
         ZoneShape::Sphere { centre, radius } => xyz_row(ui, "Centre", centre, step, false) | length_row(ui, "Radius", radius, step),
         ZoneShape::Box { min, max } => xyz_row(ui, "From corner", min, step, false) | xyz_row(ui, "To corner", max, step, false),
+        ZoneShape::TurnedBox { centre, size, turn } => {
+            xyz_row(ui, "Centre", centre, step, false) | xyz_row(ui, "Length, width, height", size, step, false) | turn_row(ui, turn)
+        }
         ZoneShape::Cylinder { centre, axis, radius, length } => {
             xyz_row(ui, "Centre", centre, step, false)
                 | xyz_row(ui, "Axis direction", axis, step, true)
@@ -450,7 +470,7 @@ pub fn zone_rows(ui: &mut egui::Ui, mesh: &str, z: &MeshZone, plan: &Plan, out: 
         out.push(serde_json::json!({"shape": shape}));
     }
     crate::app::field(ui, "Cell size inside");
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let n = Num::new(id.with("size"), Some(z.size), "mm", Dim::LENGTH).range(Range::above_to(0.0, 1e4)).width(70.0).drag(0.0);
         if let Some(Typed::Value(v)) = n.show(ui).typed {
             out.push(serde_json::json!({"size": v}));
@@ -509,7 +529,7 @@ pub fn control_rows(ui: &mut egui::Ui, mesh: &str, c: &SurfaceControl, plan: &Pl
             }
         }
         for p in patterns {
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.label(p.as_str()).on_hover_text("a pattern: * stands for any run of characters");
                 if ui.small_button("Remove").clicked() {
                     out.push(serde_json::json!({"surfaces": c.surfaces.iter().filter(|x| *x != p).collect::<Vec<_>>()}));
@@ -525,7 +545,7 @@ pub fn control_rows(ui: &mut egui::Ui, mesh: &str, c: &SurfaceControl, plan: &Pl
     // the cell size: the mesh's, or its own
     let (base, surface) = planned.map_or((0.0, 0.0), |p| (p.base, p.surface));
     crate::app::field(ui, "Cell size").on_hover_text("The cell size on its surfaces; the mesh's surface cell size unless you give one");
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let same = c.size.is_none();
         let mesh_size = if surface > 0.0 { format!("Same as the mesh ({})", length(surface)) } else { "Same as the mesh".to_string() };
         if ui.selectable_label(same, mesh_size).clicked() && !same {
@@ -565,7 +585,7 @@ pub fn control_rows(ui: &mut egui::Ui, mesh: &str, c: &SurfaceControl, plan: &Pl
 
     // the prism layers: as the mesh has them, or none
     crate::app::field(ui, "Prism layers").on_hover_text("Prism layers on its surfaces: as the mesh has them, or none (where the boundary layer does not matter)");
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let n = planned.map(|p| p.prism_layers);
         let same = match n {
             Some(0) => "Same as the mesh (none)".to_string(),
@@ -594,16 +614,15 @@ pub fn control_rows(ui: &mut egui::Ui, mesh: &str, c: &SurfaceControl, plan: &Pl
 /// The mesh panel's row of surface controls: their names, and a button that adds one.
 pub fn controls_row(ui: &mut egui::Ui, controls: &[SurfaceControl]) -> bool {
     crate::app::field(ui, "Surface controls").on_hover_text("Some surfaces with a cell size of their own, or no prism layers; each is a node under the mesh in the tree");
-    let add = ui
-        .horizontal(|ui| {
-            if controls.is_empty() {
-                ui.weak("none");
-            } else {
-                ui.label(controls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "));
-            }
-            ui.button("New surface control").on_hover_text("Give some surfaces of the parts a cell size of their own, or no prism layers").clicked()
-        })
-        .inner;
+    let add = crate::app::in_row(ui, |ui| {
+        if controls.is_empty() {
+            ui.weak("none");
+        } else {
+            ui.label(controls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        ui.button("New surface control").on_hover_text("Give some surfaces of the parts a cell size of their own, or no prism layers").clicked()
+    })
+    .inner;
     ui.end_row();
     add
 }
@@ -710,6 +729,43 @@ mod tests {
         assert!(!text.iter().any(|t| t.contains("widget ID")), "{text:?}");
         assert!(text.iter().any(|t| t == "${h}") && text.iter().any(|t| t == "= 0.5 m"), "{text:?}");
         assert!(text.iter().filter(|t| *t == "ƒx").count() >= 8, "a ƒx button on each of the other sizes: {text:?}");
+        // the browser as it is when Studio starts shows the whole of every row
+        let zones: Vec<MeshZone> = [
+            ZoneShape::Sphere { centre: [-12.345, 6.789, 0.0], radius: 0.5 },
+            ZoneShape::Box { min: [-12.345, 6.789, 0.0], max: [12.345, 9.0, 1.0] },
+            ZoneShape::Cylinder { centre: [0.0; 3], axis: [1.0, 0.0, 0.0], radius: 0.5, length: 12.345 },
+            ZoneShape::TurnedBox { centre: [-12.345, 6.789, 0.0], size: [12.345, 0.5, 1.25], turn: 337.5 },
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(k, shape)| MeshZone { name: format!("Refinement zone {k}"), shape, size: 0.0123 })
+        .collect();
+        let surfaces = plan.as_ref().map(|p| p.surfaces.clone()).unwrap_or_default();
+        let controls: Vec<SurfaceControl> = [None, Some(MeshLength::Metres(0.0123)), Some(MeshLength::PercentOfBase(12.5))]
+            .into_iter()
+            .enumerate()
+            .map(|(k, size)| SurfaceControl {
+                name: format!("Surface control {k}"),
+                surfaces: surfaces.iter().cloned().chain(["Ball with a long name/*".to_string()]).collect(),
+                size,
+                prism_layers: SurfaceLayers::Same,
+            })
+            .collect();
+        let fits = |what: &str, draw: &mut dyn FnMut(&mut egui::Ui)| {
+            let past = crate::app::past_the_edge(|ui| crate::app::grid(ui, &mut *draw));
+            assert!(past.is_empty(), "{what}: cut off in a narrow panel: {past:#?}");
+        };
+        fits("the mesh", &mut |ui| {
+            value_rows(ui, "Automated mesh", &plan, &fx, &mut true, &mut vec![], &mut vec![]);
+            zones_row(ui, &zones, &plan);
+            controls_row(ui, &controls);
+        });
+        for z in &zones {
+            fits(&z.name, &mut |ui| zone_rows(ui, "Automated mesh", z, &plan, &mut vec![]));
+        }
+        for c in &controls {
+            fits(&c.name, &mut |ui| control_rows(ui, "Automated mesh", c, &plan, &mut vec![]));
+        }
         assert_eq!(binding_field("surface_size", true), "controls.surface_size.percent_of_base");
         assert_eq!(binding_field("y_plus", false), "controls.y_plus");
         std::fs::remove_dir_all(&dir).ok();

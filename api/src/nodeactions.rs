@@ -1236,8 +1236,31 @@ fn tunnel_part(case: &Case, path: &str, name: &str, st: State) -> Vec<NodeAction
         v.push(NodeAction { params: Some(json!({ "target": format!("{name}/{var}") })), ..study.locked(st.busy) });
     }
     v.extend(part_items(&case.setup, Some(name), st.busy));
+    v.extend(lids(case, p).map(|a| a.locked(st.busy)));
     v.push(show_in_scene(case, path));
     v
+}
+
+/// Closing the openings of part `p` with lids, or taking them off again. None for a shape or
+/// buildings, which have no openings; greyed for a part that is seen to have no hollow.
+fn lids(case: &Case, p: &fluidcraft::parts::Part) -> Option<NodeAction> {
+    use fluidcraft::parts::PartSource;
+    if p.surface_ops.iter().any(|o| matches!(o, fluidcraft::surfaceops::SurfaceOp::CloseOpenings { .. })) {
+        let a = NodeAction::kind("Take the lids off").run("part.surface.close_openings", json!({"part": p.name, "remove": true}));
+        return Some(a.hint("The openings of the part are open again, and the lids are no surfaces of it"));
+    }
+    let own = || {
+        let Some(g) = crate::session::case_part_geometry(case) else { return vec![] };
+        let of: Vec<bool> = g.groups.iter().map(|n| n.strip_prefix(&p.name).is_some_and(|r| r.starts_with('/'))).collect();
+        g.tris.iter().zip(&g.tri_group).filter(|(_, k)| of.get(**k as usize) == Some(&true)).map(|(t, _)| *t).collect()
+    };
+    matches!(p.source, PartSource::Discrete { .. } | PartSource::Parametric { .. }).then(|| {
+        let none = fluidcraft::inside::has_hollow(p, std::path::Path::new("."), own) == Some(false);
+        NodeAction::kind("Close the openings with lids")
+            .run("part.surface.close_openings", json!({ "part": p.name }))
+            .unless(none.then(|| "It has no hollow to close: an opening is a hole in a flat face, such as the end of a pipe, or the free edge of a sheet".to_string()))
+            .hint("A flat lid on each end of a pipe and each port of a valve or a tank, a surface of its own that the flow inside comes in or goes out through (STAR-CCM+: Fill Holes)")
+    })
 }
 
 /// The surfaces of part `part` of the wind tunnel, or of the case's one STL part (which the
@@ -1378,7 +1401,20 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
             v.push(show_in_scene(case, path));
             v.push(extract_to_table(case, name));
         }
+        SetupKind::Region if s.regions.get(0).is_some_and(|r| r.name == name && r.sea_mesh.is_none()) => {
+            let inside = case.fluid_inside();
+            let side = |label: &str, domain: Value, on: bool, hint: &str| NodeAction::kind(label).run("region.set", json!({"name": name, "domain": domain})).checked(on).hint(hint);
+            v.push(
+                NodeAction::kind("Where the fluid is")
+                    .items(vec![
+                        side("Around the parts", json!({"fluid": "around", "automatic": true}), !inside, "In a box around the parts, as in a wind tunnel"),
+                        side("Inside the parts", json!({"fluid": "inside"}), inside, "In a pipe, a duct, a valve or a tank: its openings get lids, which become the inlet and the outlets"),
+                    ])
+                    .locked(busy),
+            );
+        }
         SetupKind::Material => v.push(save_to_library(name)),
+        SetupKind::Solid => v.extend(report_temperature(case, name, busy)),
         SetupKind::Physics => {
             v.push(NodeAction::kind("Models…").run("physics.choices", json!({ "name": name })).studio("models").hint("Every model group of this physics on one page: the chosen model, the other choices greyed with the reason, and which are automatic"));
         }
@@ -1396,9 +1432,19 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
                 v.push(NodeAction::kind("Add a mooring line").items(mooring_lines(s, b)).hint("A line that holds the body to an anchor: a catenary of chain, a spring or a taut line").locked(busy));
             }
         }
+        SetupKind::Zone => v.push(show_in_scene(case, path)),
         _ => {}
     }
     v
+}
+
+/// On a solid with a mesh of its own: a report of how hot it gets, once.
+fn report_temperature(case: &Case, solid: &str, busy: bool) -> Option<NodeAction> {
+    case.setup.solids.by_name(solid)?.part_name()?;
+    let report = fluidcraft::case::Report::highest_temperature(solid);
+    let there = case.reports.iter().find(|r| r.kind == report.kind).map(|r| format!("Report \"{}\" gives it", r.name));
+    let a = NodeAction::kind("Report its highest temperature").run("report.add", json!({ "report": report }));
+    Some(a.hint("How hot it gets: the value stands above the tree and in the Report values table as the run goes").unless(there).locked(busy))
 }
 
 /// The lines a body can get: a catenary line of chain, a spring or a taut line, from below its

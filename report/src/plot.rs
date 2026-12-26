@@ -618,8 +618,8 @@ pub fn svg(p: &Plot) -> String {
     let clip = CLIP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     o += &format!("<clipPath id=\"pc{clip}\"><rect x=\"{ax:.1}\" y=\"{ay:.1}\" width=\"{aw:.1}\" height=\"{ah:.1}\"/></clipPath>");
     let class = |paint: &Paint| match paint {
-        Paint::Series(i, None) => (format!("c{}", i % 6), String::new()),
-        Paint::Series(i, Some(c)) => (format!("c{}", i % 6), format!(" style=\"stroke:{}\"", fluidcraft_case::plotstyle::colour_hex(*c))),
+        Paint::Series(i, None) => (format!("c{}", i % PALETTE.len()), String::new()),
+        Paint::Series(i, Some(c)) => (format!("c{}", i % PALETTE.len()), format!(" style=\"stroke:{}\"", fluidcraft_case::plotstyle::colour_hex(*c))),
         _ => (String::new(), String::new()),
     };
     for mk in &f.marks {

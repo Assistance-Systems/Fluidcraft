@@ -110,6 +110,7 @@ use crate::field::{Bc, ScalarField};
 use crate::{grad, ops, FvMesh, V3};
 use fluidcraft_mesh::geom::dot;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// Hellsten's weak-shear (diffusion) correction of C1'.
 pub const C_DIFF: f64 = 2.2;
@@ -219,6 +220,8 @@ pub struct Earsm {
     pub residuals: [f64; 2],
     /// Free-stream k, m²/s² (the floor of Γ3 is 200 k_∞).
     pub k_inf: f64,
+    /// The plants that make and break up turbulence ([`RansModel::set_canopies`]).
+    pub canopies: Vec<Arc<crate::vegetation::Canopy>>,
 }
 
 impl Earsm {
@@ -265,6 +268,7 @@ impl Earsm {
             alpha: 0.7,
             residuals: [0.0; 2],
             k_inf: k_inf.max(1e-14),
+            canopies: vec![],
         }
     }
 
@@ -295,10 +299,12 @@ impl Earsm {
                 WallTreatment::WallFunctions if y_plus >= Y_PLUS_LAM => (w_log, w_log, 1.0),
                 WallTreatment::WallFunctions => (w_vis, 10.0 * w_vis, 0.0),
             };
-            nw.omega[c] = nw.omega[c].max(w_cell);
-            nw.fixed[c] = true;
-            nw.weight[c] = nw.weight[c].max(g);
-            nw.production[c] = nw.production[c].max(u_tau.powi(3) / (KAPPA * d));
+            if w.governs(flow.y) {
+                nw.omega[c] = nw.omega[c].max(w_cell);
+                nw.fixed[c] = true;
+                nw.weight[c] = nw.weight[c].max(g);
+                nw.production[c] = nw.production[c].max(u_tau.powi(3) / (KAPPA * d));
+            }
             self.omega.boundary[w.face - ni] = w_face;
             self.k.boundary[w.face - ni] = g * self.k.cells[c].max(0.0);
         }
@@ -311,10 +317,11 @@ impl Earsm {
         u: &[ScalarField; 3],
         grad_u: &[Vec<V3>],
         wall: &super::WallState,
+        y: &[f64],
         nu: f64,
     ) -> Vec<M3> {
         let mut g = stress::cell_gradients(grad_u, m.n_cells());
-        stress::wall_gradients(m, u, wall, nu, &mut g);
+        stress::wall_gradients(m, u, wall, y, nu, &mut g);
         g
     }
 }
@@ -340,7 +347,7 @@ impl RansModel for Earsm {
         self.omega.update_boundary(m, Some(&gw0));
         let gk = grad::least_squares(m, &self.k);
         let gw = grad::least_squares(m, &self.omega);
-        let g = Earsm::gradients(m, flow.u, flow.grad_u, flow.wall, flow.nu);
+        let g = Earsm::gradients(m, flow.u, flow.grad_u, flow.wall, flow.y, flow.nu);
 
         // Blending function, and the production per unit k from the anisotropy as it stands.
         let mut f = vec![0.0; n];
@@ -372,12 +379,15 @@ impl RansModel for Earsm {
             .map(|c| nu(c) + blend(f[c], SIGMA_K) * self.nut[c])
             .collect();
         let gam_kf = ops::interpolate(m, &gam_k);
-        let su_k: Vec<f64> = prod.iter().map(|p| p.max(0.0)).collect();
-        let sp_k: Vec<f64> = (0..n)
+        let mut su_k: Vec<f64> = prod.iter().map(|p| p.max(0.0)).collect();
+        let mut sp_k: Vec<f64> = (0..n)
             .map(|c| {
                 BETA_STAR * self.omega.cells[c] + (-prod[c]).max(0.0) / self.k.cells[c].max(1e-30)
             })
             .collect();
+        for p in &self.canopies {
+            p.add_k(flow.u, &mut su_k, &mut sp_k);
+        }
         let rk = solve_transport(
             flow,
             &mut self.k,
@@ -405,6 +415,9 @@ impl RansModel for Earsm {
             let cross = blend(f[c], SIGMA_D) / w * dot(gk[c], gw[c]).max(0.0);
             su[c] = w * pw.max(0.0) + cross;
             sp[c] = blend(f[c], BETA) * w + (-pw).max(0.0);
+        }
+        for p in &self.canopies {
+            p.add_omega(flow.u, &self.k.cells, &self.omega.cells, &mut su, &mut sp);
         }
         let rw = solve_transport(
             flow,
@@ -437,6 +450,11 @@ impl RansModel for Earsm {
 
     fn nut_mut(&mut self) -> &mut Vec<f64> {
         &mut self.nut
+    }
+
+    fn set_canopies(&mut self, canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        self.canopies = canopies;
+        true
     }
 
     fn residuals(&self) -> [f64; 2] {
@@ -481,7 +499,7 @@ impl RansModel for Earsm {
         let grad_u: Vec<Vec<V3>> = (0..3)
             .map(|i| crate::periodic::velocity_gradient(m, s.u, i))
             .collect();
-        let g = Earsm::gradients(m, s.u, &grad_u, s.wall, s.nu);
+        let g = Earsm::gradients(m, s.u, &grad_u, s.wall, s.y, s.nu);
         let sym = stress::symmetry_axes(m, s.u, s.kinds);
         let mut t: Vec<M3> = (0..m.n_cells())
             .map(|c| {

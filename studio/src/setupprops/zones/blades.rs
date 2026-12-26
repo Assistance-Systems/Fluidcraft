@@ -104,13 +104,13 @@ pub(super) fn model_edit(model: &Value, key: &str, new: &Value) -> Option<Value>
 
 impl Panel<'_> {
     /// A row with a number kept as typed (degrees stay degrees), `unit` shown after it.
-    fn plain_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, v: f64, unit: &str) {
+    pub(super) fn plain_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, v: f64, unit: &str) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(x) = self.num_box(ui, key, label, Some(v), "", Dim::NONE, 90.0, "") {
                 self.change(key, json!(x));
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
         });
         ui.end_row();
     }
@@ -127,7 +127,7 @@ impl Panel<'_> {
         let b = blades.unwrap_or_default();
         let json = serde_json::to_value(&b).unwrap_or_default();
         crate::app::field(ui, "Start from");
-        ui.horizontal_wrapped(|ui| {
+        crate::app::in_row(ui, |ui| {
             for p in presets() {
                 if ui.small_button(p.label).on_hover_text(p.source).clicked() {
                     self.out.commands.push(Command::Exec("zone.blade_preset".into(), json!({"region": region, "zone": z.name, "preset": p.id})));
@@ -259,7 +259,7 @@ impl Panel<'_> {
             let mut edit = None;
             let grid = self.id(&format!("polar {k} table"));
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     ui.weak("Name");
                     let others: Vec<String> = polars.iter().enumerate().filter(|(j, _)| *j != k).filter_map(|(_, q)| q["name"].as_str().map(String::from)).collect();
                     let check = move |t: &str| {
@@ -321,7 +321,7 @@ impl Panel<'_> {
             }
         }
         crate::app::field(ui, if polars.is_empty() { "Polars" } else { "" });
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if polars.is_empty() {
                 ui.weak("None: every section takes the thin-aerofoil default (C_L = 2πα, C_D = 0.01)");
             }

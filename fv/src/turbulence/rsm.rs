@@ -433,8 +433,10 @@ impl Rsm {
                 WallTreatment::WallFunctions if y_plus >= Y_PLUS_LAM => (w_log, w_log, 1.0),
                 WallTreatment::WallFunctions => (w_vis, 10.0 * w_vis, 0.0),
             };
-            nw.omega[c] = nw.omega[c].max(w_cell);
-            nw.fixed[c] = true;
+            if w.governs(flow.y) {
+                nw.omega[c] = nw.omega[c].max(w_cell);
+                nw.fixed[c] = true;
+            }
             self.omega.boundary[w.face - ni] = w_face;
             for f in self.r.iter_mut() {
                 f.boundary[w.face - ni] = g * f.cells[c];
@@ -479,7 +481,7 @@ impl RansModel for Rsm {
             .map(|c| [0, 1, 2].map(|x| 0.5 * (gr[0][c][x] + gr[1][c][x] + gr[2][c][x])))
             .collect();
         let mut g = stress::cell_gradients(flow.grad_u, n);
-        stress::wall_gradients(m, flow.u, flow.wall, flow.nu, &mut g);
+        stress::wall_gradients(m, flow.u, flow.wall, flow.y, flow.nu, &mut g);
 
         // Blending, and the sources from the stresses as they stand.
         let eps_set = Coefficients::EPSILON;

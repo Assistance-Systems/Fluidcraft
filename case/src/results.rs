@@ -151,9 +151,9 @@ pub struct RunReference {
     pub density: f64,
     /// Reference speed, m/s.
     pub speed: f64,
-    /// Reference area: the part's frontal area along X, m².
+    /// Reference area: the part's frontal area along X (a 2D section's chord × thickness), m².
     pub area: f64,
-    /// Reference length: the part's larger extent along Y or Z, m.
+    /// Reference length: the part's larger extent along Y or Z (a 2D section's chord), m.
     pub length: f64,
     /// The pressure the pressure coefficients are measured from: the gauge pressure of the
     /// undisturbed stream, Pa. Runs from before it was kept have none.
@@ -349,6 +349,23 @@ pub fn list(output: &Path) -> Vec<(u32, PathBuf)> {
 pub fn read_manifest(dir: &Path) -> std::io::Result<RunManifest> {
     let t = std::fs::read_to_string(dir.join("run.json"))?;
     serde_json::from_str(&t).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+fn write_manifest(dir: &Path, m: &RunManifest) -> std::io::Result<()> {
+    let tmp = dir.join("run.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(m).unwrap_or_default())?;
+    std::fs::rename(tmp, dir.join("run.json"))
+}
+
+/// The run in `dir` ended without its writer ([`RunWriter::finish`]), by a fault of the program: a
+/// manifest that still says the run goes says that it failed, and why.
+pub fn end_failed(dir: &Path, reason: &str) -> std::io::Result<()> {
+    let mut m = read_manifest(dir)?;
+    if m.state != "running" {
+        return Ok(());
+    }
+    (m.state, m.reason, m.finished_ms) = ("failed".into(), Some(reason.into()), Some(now_ms()));
+    write_manifest(dir, &m)
 }
 
 /// The samples of a run: the header's columns and the rows (step, time, columns…).
@@ -586,6 +603,8 @@ pub struct RunWriter {
     /// `residuals.csv`, made at the first [`RunWriter::residuals`], with its equations
     residuals: Option<(Vec<String>, std::io::BufWriter<std::fs::File>)>,
     flushed_ms: u64,
+    /// The first write that failed ([`RunWriter::failed`]).
+    lost: Option<String>,
 }
 
 struct ReportFile {
@@ -611,9 +630,27 @@ impl RunWriter {
         let mut samples = std::io::BufWriter::new(std::fs::File::create(dir.join("samples.csv"))?);
         let head: Vec<String> = ["step".to_string(), "time [s]".to_string()].into_iter().chain(manifest.columns.iter().map(|c| header_cell(&format!("{} [{}]", c.name, c.unit)))).collect();
         writeln!(samples, "{}", head.join(","))?;
-        let w = RunWriter { dir, manifest, samples, body: None, panels: None, reports: None, residuals: None, flushed_ms: now_ms() };
+        let w = RunWriter { dir, manifest, samples, body: None, panels: None, reports: None, residuals: None, flushed_ms: now_ms(), lost: None };
         w.write_manifest()?;
         Ok(w)
+    }
+
+    /// Keep that writing `what` failed with `e`. The first failure of the run comes back as a line
+    /// for the user, and later ones do not: a full disk fails every write after it.
+    pub fn failed(&mut self, what: &str, e: &dyn std::fmt::Display) -> Option<String> {
+        if self.lost.is_some() {
+            return None;
+        }
+        self.lost = Some(format!("{what}: {e}"));
+        Some(format!(
+            "writing {what} to {} failed: {e}. The run goes on, but what it could not write is missing from its folder: free some space on that disk, or give the case another output folder",
+            self.dir.display()
+        ))
+    }
+
+    /// What the run could not write first, when a write of it failed.
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.as_deref()
     }
 
     /// Write out what the CSV files hold so far.
@@ -690,8 +727,8 @@ impl RunWriter {
     /// taken away while the run goes), the file is written again with every column so far:
     /// earlier lines are empty in new columns, later ones in columns that went.
     pub fn report_values(&mut self, step: u64, time: f64, columns: &[(Column, serde_json::Value)], values: &[f64]) -> std::io::Result<()> {
-        let same = self.reports.as_ref().is_some_and(|r| r.columns.len() == columns.len() && r.columns.iter().zip(columns).all(|(a, b)| a.0 == b.0));
-        if !same {
+        let has_them = self.reports.as_ref().is_some_and(|r| columns.iter().all(|c| r.columns.iter().any(|a| a.0 == c.0)));
+        if !has_them {
             let (mut all, rows) = match self.reports.take() {
                 Some(r) => (r.columns, r.rows),
                 None => (vec![], vec![]),
@@ -707,15 +744,7 @@ impl RunWriter {
                 v.resize(all.len().max(old), f64::NAN);
                 (s, t, v)
             }).collect();
-            let defs: Vec<&serde_json::Value> = all.iter().map(|(_, d)| d).collect();
-            std::fs::write(self.dir.join("reports.json"), serde_json::to_string_pretty(&defs).unwrap_or_default())?;
-            let mut file = std::io::BufWriter::new(std::fs::File::create(self.dir.join("reports.csv"))?);
-            let head: Vec<String> = ["step".to_string(), "time [s]".to_string()].into_iter().chain(all.iter().map(|(c, _)| header_cell(&format!("{} [{}]", c.name, c.unit)))).collect();
-            writeln!(file, "{}", head.join(","))?;
-            for (s, t, v) in &rows {
-                writeln!(file, "{}", report_line(*s, *t, v))?;
-            }
-            self.reports = Some(ReportFile { columns: all, rows, file });
+            self.rewrite_report_values(all, rows)?;
         }
         let r = self.reports.as_mut().expect("made above");
         let mut row = vec![f64::NAN; r.columns.len()];
@@ -727,6 +756,34 @@ impl RunWriter {
         writeln!(r.file, "{}", report_line(step, time, &row))?;
         r.rows.push((step, time, row));
         Ok(())
+    }
+
+    /// Write `reports.csv` again with these columns and these lines (step, time and a value for
+    /// each column): the run's reports have changed.
+    pub fn rewrite_report_values(&mut self, columns: Vec<(Column, serde_json::Value)>, rows: Vec<(u64, f64, Vec<f64>)>) -> std::io::Result<()> {
+        // lines that wait for the disk go to the old file now: once the new one is there, they would be
+        // written over it when the old one is closed
+        if let Some(old) = self.reports.as_mut() {
+            old.file.flush()?;
+        }
+        let defs: Vec<&serde_json::Value> = columns.iter().map(|(_, d)| d).collect();
+        std::fs::write(self.dir.join("reports.json"), serde_json::to_string_pretty(&defs).unwrap_or_default())?;
+        let mut file = std::io::BufWriter::new(std::fs::File::create(self.dir.join("reports.csv"))?);
+        let head: Vec<String> =
+            ["step".to_string(), "time [s]".to_string()].into_iter().chain(columns.iter().map(|(c, _)| header_cell(&format!("{} [{}]", c.name, c.unit)))).collect();
+        writeln!(file, "{}", head.join(","))?;
+        for (s, t, v) in &rows {
+            writeln!(file, "{}", report_line(*s, *t, v))?;
+        }
+        // a run that has ended may write nothing after this
+        file.flush()?;
+        self.reports = Some(ReportFile { columns, rows, file });
+        Ok(())
+    }
+
+    /// The columns of `reports.csv` so far, each with its report's definition.
+    pub fn report_columns(&self) -> &[(Column, serde_json::Value)] {
+        self.reports.as_ref().map_or(&[], |r| &r.columns)
     }
 
     /// The residuals of an iteration (time step): a line of `residuals.csv` (made at the first
@@ -762,9 +819,7 @@ impl RunWriter {
     }
 
     pub fn write_manifest(&self) -> std::io::Result<()> {
-        let tmp = self.dir.join("run.json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&self.manifest).unwrap_or_default())?;
-        std::fs::rename(tmp, self.dir.join("run.json"))
+        write_manifest(&self.dir, &self.manifest)
     }
 
     pub fn sample(&mut self, step: u64, time: f64, values: &[f64]) -> std::io::Result<()> {
@@ -849,14 +904,32 @@ impl RunWriter {
         self.manifest.state = state.into();
         self.manifest.reason = reason;
         self.manifest.finished_ms = Some(now_ms());
-        self.flush()?;
-        self.write_manifest()
+        // how it ended is written also when the last samples cannot be
+        let samples = self.flush();
+        self.write_manifest().and(samples)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_write_that_fails_is_told_once_and_remembered() {
+        let out = std::env::temp_dir().join(format!("fluidcraft-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut w = RunWriter::create(&out, RunManifest::new(0, "fv_rans"), "").unwrap();
+        assert_eq!(w.lost(), None);
+        // a folder with something in it where run.json should be: no system replaces it with a file
+        std::fs::remove_file(w.dir.join("run.json")).unwrap();
+        std::fs::create_dir_all(w.dir.join("run.json").join("x")).unwrap();
+        let e = w.finish("finished", None).unwrap_err();
+        let told = w.failed("run.json", &e).unwrap();
+        assert!(told.contains("run.json") && told.contains(&w.dir.display().to_string()) && told.contains(&e.to_string()), "{told}");
+        assert_eq!(w.failed("samples.csv", &e), None);
+        assert_eq!(w.lost(), Some(format!("run.json: {e}").as_str()));
+        std::fs::remove_dir_all(&out).ok();
+    }
 
     #[test]
     fn report_values_take_a_column_per_report_and_new_reports_add_columns() {
@@ -881,6 +954,53 @@ mod tests {
         // a run without such reports kept none
         let (d, h, r) = read_reports(&out).unwrap();
         assert!(d.is_empty() && h.is_empty() && r.is_empty());
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// The reports change after the run has ended: what the file has goes, and it can be read at once.
+    #[test]
+    fn report_values_are_written_again_when_the_reports_change() {
+        let out = std::env::temp_dir().join(format!("fluidcraft-reports-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut w = RunWriter::create(&out, RunManifest::new(0, "fv_rans"), "").unwrap();
+        let col = |n: &str, u: &str| (Column { name: n.into(), unit: u.into() }, serde_json::json!({ "name": n }));
+        assert!(w.report_columns().is_empty());
+        w.report_values(1, 0.1, &[col("Inlet mass flow", "kg/s")], &[-2.0]).unwrap();
+        w.finish("finished", None).unwrap();
+        let two = vec![col("Speed", "m/s"), col("Inlet mass flow", "kg/s")];
+        w.rewrite_report_values(two.clone(), vec![(1, 0.1, vec![f64::NAN, -2.0]), (2, 0.2, vec![1.5, -2.5])]).unwrap();
+        assert_eq!(w.report_columns(), two);
+        let read = |w: &RunWriter| read_reports(&w.dir).unwrap();
+        let (defs, head, rows) = read(&w);
+        assert_eq!((defs, head), (two.iter().map(|c| c.1.clone()).collect(), ["step", "time [s]", "Speed [m/s]", "Inlet mass flow [kg/s]"].map(String::from).to_vec()));
+        assert!(rows[0][2].is_nan() && rows[0][3] == -2.0 && rows[1] == [2.0, 0.2, 1.5, -2.5], "{rows:?}");
+        // the run goes on: its lines follow, in the columns the file has
+        w.report_values(3, 0.3, &two[1..], &[-3.0]).unwrap();
+        w.finish("finished", None).unwrap();
+        let rows = read(&w).2;
+        assert!(rows.len() == 3 && rows[2][2].is_nan() && rows[2][3] == -3.0, "{rows:?}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// The reports change while the run goes, with lines that are not on the disk yet: they are not
+    /// written over the new file.
+    #[test]
+    fn report_values_are_written_again_while_lines_wait_for_the_disk() {
+        let out = std::env::temp_dir().join(format!("fluidcraft-reports-waiting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut w = RunWriter::create(&out, RunManifest::new(0, "fv_rans"), "").unwrap();
+        let col = |n: &str, u: &str| (Column { name: n.into(), unit: u.into() }, serde_json::json!({ "name": n }));
+        let two = [col("Inlet mass flow", "kg/s"), col("Speed", "m/s")];
+        for i in 1..=20 {
+            w.report_values(i, 0.1 * i as f64, &two[..1], &[-2.0]).unwrap();
+        }
+        let rows = |n: u64| (1..=n).map(|i| (i, 0.1 * i as f64, vec![-2.0, i as f64])).collect::<Vec<_>>();
+        w.rewrite_report_values(two.to_vec(), rows(20)).unwrap();
+        w.report_values(21, 2.1, &two, &[-2.0, 21.0]).unwrap();
+        w.finish("finished", None).unwrap();
+        let (_, head, back) = read_reports(&w.dir).unwrap();
+        assert_eq!(head, ["step", "time [s]", "Inlet mass flow [kg/s]", "Speed [m/s]"]);
+        assert_eq!(back, (1..=21).map(|i| vec![i as f64, 0.1 * i as f64, -2.0, i as f64]).collect::<Vec<_>>());
         let _ = std::fs::remove_dir_all(&out);
     }
 

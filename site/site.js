@@ -84,6 +84,26 @@ async function loadCylinderStudy() {
 }
 if (location.protocol !== "file:") loadCylinderStudy().catch(() => { /* Keep the static result offline. */ });
 
+// Screenshots of Studio. Without script, the results view stays.
+const views = document.querySelector(".views");
+views.addEventListener("click", event => {
+  const selected = event.target.closest("button");
+  if (!selected) return;
+  for (const button of views.querySelectorAll("button")) {
+    const active = button === selected;
+    button.setAttribute("aria-pressed", String(active));
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !active;
+  }
+});
+views.hidden = false;
+// Open the screenshot in the colour scheme that is on screen.
+for (const link of document.querySelectorAll(".gallery a")) {
+  link.addEventListener("click", () => {
+    const image = link.querySelector("img");
+    if (image.currentSrc) link.href = image.currentSrc;
+  });
+}
+
 // Three views of the same saved finite-volume case.
 const scene = document.querySelector(".scene");
 const fields = document.querySelector(".fields");

@@ -160,6 +160,7 @@ impl Case {
         match r {
             Root::Setup => {
                 let mut s: fluidcraft_case::setup::Setup = serde_json::from_value(v)?;
+                s.meshes_as_in(&self.setup);
                 s.refresh_auto();
                 self.setup = s;
             }
@@ -314,11 +315,24 @@ impl Case {
             .collect()
     }
 
+    /// The boundary values whose function uses parameter `name`: the boundary's tree node and the field.
+    pub fn functions_using(&self, name: &str) -> Vec<(NodePath, &str)> {
+        let mut v = vec![];
+        for r in self.setup.regions.iter() {
+            for b in r.boundaries.iter() {
+                let used = b.functions.iter().filter(|f| f.references().iter().any(|x| x == name));
+                v.extend(used.map(|f| (NodePath::new(&["regions", &r.name, &b.name]), f.field.as_str())));
+            }
+        }
+        v
+    }
+
     /// What uses parameter `name`, in words: `parameter "Re"`, `regions/Tunnel/Inlet speed`,
     /// `report "Drag per speed"`.
     pub fn parameter_users(&self, name: &str) -> Vec<String> {
         let mut v: Vec<String> = self.parameters_using(name).into_iter().map(|p| format!("parameter \"{p}\"")).collect();
         v.extend(self.bindings_using(name).into_iter().map(|b| format!("{} {}", b.node, b.field)));
+        v.extend(self.functions_using(name).into_iter().map(|(node, field)| format!("{} {field} (function)", node.0)));
         v.extend(self.reports_using(name).into_iter().map(|r| format!("report \"{r}\"")));
         v
     }
@@ -373,6 +387,13 @@ impl Case {
         node_in(root, &mut j, rest, node).is_ok()
     }
 
+    /// Whether `node` is, or is in, an inlet that waits for the solver to run on its mesh again
+    /// ([`Case::inlets_follow_the_mesh`]).
+    pub fn is_put_aside(&self, node: &str) -> bool {
+        let (node, region) = (NodePath::from(node.trim_matches('/')), self.setup.regions.get(0).map_or("", |r| r.name.as_str()));
+        self.setup.other_inlets.iter().any(|b| node.starts_with(&NodePath::new(&["regions", region, &b.name])))
+    }
+
     /// Problems of the parameters and the bindings, each at its tree node.
     pub(crate) fn parameter_issues(&self) -> Vec<CaseIssue> {
         if self.parameters.is_empty() && self.bindings.is_empty() {
@@ -401,6 +422,10 @@ impl Case {
         for b in &self.bindings {
             let Err(e) = self.check_in(&values, b, &mut roots) else { continue };
             let node = binding_tree_node(self, b);
+            // an inlet put aside with its mesh comes back with its numbers
+            if e.rule == "binding.target_missing" && self.is_put_aside(&b.node) {
+                continue;
+            }
             let i = if e.rule == "binding.target_missing" {
                 CaseIssue::warning(node, format!("{} follows {}, but {}", b.field, b.expression, e.message))
             } else {

@@ -10,6 +10,7 @@ use crate::states::Asked;
 use eframe::egui::{self, Color32, RichText};
 use fluidcraft::case::{Case, SceneKind};
 use fluidcraft_api::animation::{self, Request};
+use fluidcraft_api::guard;
 use fluidcraft_api::session::OpenedState;
 use fluidcraft_api::states::{self, SavedState};
 use fluidcraft_api::Session;
@@ -57,20 +58,10 @@ impl Default for TimeBar {
     }
 }
 
-/// "step 400, t = 1.250 s" for the label. A steady run has no time: its states are iterations
-/// (the saved "time" is only the count), so they read "iteration 400".
-fn moment(st: &SavedState, steady: bool) -> String {
-    match (st.step, steady) {
-        (Some(n), true) => format!("iteration {n}"),
-        (None, true) => format!("iteration {}", st.time.round()),
-        (Some(n), false) => format!("step {n}, t = {:.4} s", st.time),
-        (None, false) => format!("t = {:.4} s", st.time),
-    }
-}
-
-/// Whether the case's runs count iterations, not time.
-fn steady(case: &Case) -> bool {
-    case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady
+/// Leave only the states of the session's own run, whose folder is `run`, also while it has none.
+/// The output folder can hold runs of another case: every new case starts out in the same one.
+fn keep_own(states: &mut Vec<SavedState>, run: &Path) {
+    states.retain(|x| x.file.starts_with(run));
 }
 
 impl TimeBar {
@@ -87,6 +78,9 @@ impl TimeBar {
             Ok(l) => {
                 self.history.running = l.running();
                 self.history.states = animation::history(&l, run);
+                if let (None, Some(own)) = (&s.opened, &s.run_dir) {
+                    keep_own(&mut self.history.states, own);
+                }
                 self.history.run = run.or_else(|| self.history.states.first().and_then(|x| x.run));
             }
             Err(_) => self.history.states.clear(),
@@ -111,7 +105,7 @@ impl TimeBar {
         std::thread::Builder::new()
             .name("time bar".into())
             .spawn(move || {
-                let _ = tx.send(states::load(&st, case.as_ref(), &|_| {}));
+                let _ = tx.send(guard::attempt(|| states::load(&st, case.as_ref(), &|_| {})));
                 repaint.request_repaint();
             })
             .expect("time bar thread");
@@ -213,7 +207,7 @@ impl TimeBar {
                 }
             }
             ui.label(format!("State {} of {}", k, n));
-            ui.label(moment(&self.history.states[k - 1], steady(&s.case)));
+            ui.label(self.history.states[k - 1].moment());
             ui.checkbox(&mut self.looping, "Loop").on_hover_text("Start again from the first state after the last");
             ui.add(egui::DragValue::new(&mut self.speed).range(0.2..=60.0).speed(0.1).suffix(" states/s")).on_hover_text("How fast Play goes");
             if here.is_some() {
@@ -294,7 +288,7 @@ impl TimeBar {
                 let size = if r.hovered() || here == Some(i) { 6.0 } else { 4.5 };
                 let diamond = vec![c - egui::vec2(0.0, size), c + egui::vec2(size, 0.0), c + egui::vec2(0.0, size), c - egui::vec2(size, 0.0)];
                 ui.painter().add(egui::Shape::convex_polygon(diamond, if here == Some(i) { shown } else { mark }, egui::Stroke::NONE));
-                if r.on_hover_text(format!("Saved state: {}. Click to show it.", moment(state, steady(&s.case)))).clicked() {
+                if r.on_hover_text(format!("Saved state: {}. Click to show it.", state.moment())).clicked() {
                     go = Some(i);
                 }
             }
@@ -531,7 +525,8 @@ impl ExportWindow {
         std::thread::Builder::new()
             .name("export animation".into())
             .spawn(move || {
-                let r = states::list(&output).map_err(|e| e.to_string()).and_then(|l| {
+                let r = guard::attempt(|| {
+                    let l = states::list(&output).map_err(|e| e.to_string())?;
                     animation::export(&case, &l, &req, &mut |a, b| {
                         count.store(a, Ordering::Relaxed);
                         let _ = tx.send(Msg::Progress(a, b));
@@ -570,16 +565,19 @@ mod tests {
     use super::*;
 
     fn state(step: Option<u64>) -> SavedState {
-        SavedState { run: Some(1), step, time: 1.25, kind: states::StateKind::Fields, file: PathBuf::from("a"), bytes: 1, saved_ms: 0 }
+        SavedState { run: Some(1), step, time: 1.25, steady: false, kind: states::StateKind::Fields, file: PathBuf::from("a"), bytes: 1, saved_ms: 0 }
     }
 
     #[test]
-    fn the_bar_names_a_moment_by_step_and_time() {
-        assert_eq!(moment(&state(Some(400)), false), "step 400, t = 1.2500 s");
-        assert_eq!(moment(&state(None), false), "t = 1.2500 s");
-        // a steady run's states are iterations: no time to quote
-        assert_eq!(moment(&state(Some(400)), true), "iteration 400");
-        assert_eq!(moment(&state(None), true), "iteration 1");
+    fn a_run_of_this_session_shows_its_own_states_only() {
+        let saved = |file: &str| SavedState { file: PathBuf::from(file), ..state(Some(51)) };
+        let mut states = vec![saved("/results/001/fields/51.fc")];
+        // the run that is going makes its mesh: the state of the case before it is not one of its own
+        keep_own(&mut states, Path::new("/results/002"));
+        assert!(states.is_empty());
+        let mut states = vec![saved("/results/002/fields/50.fc"), saved("/results/002/fields/100.fc")];
+        keep_own(&mut states, Path::new("/results/002"));
+        assert_eq!(states.len(), 2);
     }
 
     #[test]

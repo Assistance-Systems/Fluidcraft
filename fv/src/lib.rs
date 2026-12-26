@@ -32,6 +32,8 @@
 //! * [`combustion`] – reactions in the gas mixture: rates (finite rate, eddy dissipation),
 //!   species and heat sources with the mixture's own specific heat, ignition zones
 //! * [`blade_element`] – propeller disks whose thrust and torque come from their blade sections
+//! * [`vegetation`] – trees, hedges and other plants: their drag on the wind, the turbulence they
+//!   make and break up, the heat they take from the air
 //! * [`actuator_line`] – rotors as lines of blade-element forces that turn every time step
 //! * [`phase_change`] – solidification and melting (enthalpy–porosity): latent heat and the
 //!   Carman–Kozeny sink of the mushy zone
@@ -70,6 +72,7 @@ pub mod density;
 pub mod eulerian;
 pub mod field;
 pub mod film;
+pub mod functions;
 pub mod fire;
 #[cfg(feature = "gpu")]
 pub mod gpu;
@@ -87,6 +90,7 @@ pub mod periodic;
 pub mod phase_change;
 pub mod porous;
 pub mod properties;
+pub mod sanity;
 pub mod scalar;
 pub mod scale_resolving;
 pub mod sea_mesh;
@@ -101,6 +105,7 @@ pub mod species;
 pub mod stats;
 pub mod turbulence;
 pub mod cores;
+pub mod vegetation;
 pub mod ventilation;
 pub mod viscosity;
 pub mod vof;
@@ -109,6 +114,7 @@ pub use constraint::CellConstraint;
 pub use field::{Bc, ScalarField};
 pub use fluidcraft_mesh::{PatchKind, PolyMesh, V3};
 pub use matrix::LduMatrix;
+pub(crate) use sanity::{sane, RUNAWAY};
 
 use fluidcraft_mesh::geom::{dot, sub};
 
@@ -118,7 +124,8 @@ pub struct FvMesh {
     /// Linear interpolation weight of the owner value on each internal face:
     /// φ_f = w φ_P + (1 − w) φ_N.
     pub weight: Vec<f64>,
-    /// Owner centre to neighbour centre (internal faces) or to the face centre (boundary faces).
+    /// Owner centre to neighbour centre (internal faces) or to the face centre (boundary faces; only
+    /// straight at the face where a wall layer ends on it askew, see [`to_boundary`]).
     pub delta: Vec<V3>,
     /// Patch index of each boundary face (indexed by `f − n_internal_faces`).
     pub face_patch: Vec<usize>,
@@ -129,6 +136,9 @@ pub struct FvMesh {
     /// are then limited everywhere (limiting only around the rough cells let the default
     /// sphere diverge); a better mesh keeps the unlimited second-order schemes.
     pub poor: bool,
+    /// The internal faces between a crushed cell and a much larger one ([`ops::LOPSIDED`]):
+    /// none on most meshes.
+    pub lopsided: Vec<usize>,
     /// The factored least-squares gradient matrices (see `grad::least_squares`).
     pub(crate) lsq: std::sync::Mutex<grad::LsqCache>,
     /// Per face the geometry of a diffusive flux (see `ops::diffusion_geometry`).
@@ -184,6 +194,10 @@ impl Neighbours {
     }
 }
 
+fn lopsided_faces(weight: &[f64]) -> Vec<usize> {
+    (0..weight.len()).filter(|&f| ops::lopsided(weight[f])).collect()
+}
+
 fn rough_cells(mesh: &PolyMesh, delta: &[V3]) -> Vec<bool> {
     let (sf, own, nb) = (mesh.face_areas(), mesh.owner(), mesh.neighbour());
     let ni = mesh.n_internal_faces();
@@ -231,7 +245,20 @@ impl FvMesh {
         }
         let rough = rough_cells(&mesh, &delta);
         let poor = rough.iter().any(|&r| r);
-        FvMesh { mesh, weight, delta, face_patch, rough, poor, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
+        let lopsided = lopsided_faces(&weight);
+        FvMesh { mesh, weight, delta, face_patch, rough, poor, lopsided, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
+    }
+
+    /// A mesh of `cells` cells of which only the addressing counts, for the matrix of several
+    /// meshes solved together ([`cht`]): internal face `f` couples cell `owner[f]` to the higher
+    /// cell `neighbour[f]`, in the order of the owners. It has no geometry.
+    pub(crate) fn addressing(cells: usize, mut owner: Vec<usize>, neighbour: Vec<usize>) -> Result<FvMesh, fluidcraft_mesh::MeshError> {
+        let ni = neighbour.len();
+        // (one boundary face, on the last cell, tells the mesh how many cells there are)
+        owner.push(cells.saturating_sub(1));
+        let end = fluidcraft_mesh::Patch { name: "end".into(), kind: PatchKind::Patch, start: ni, len: 1 };
+        let mesh = PolyMesh::new(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![vec![0, 1, 2]; ni + 1], owner, neighbour, vec![end])?;
+        Ok(FvMesh { mesh, weight: vec![], delta: vec![], face_patch: vec![0], rough: vec![], poor: false, lopsided: vec![], lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() })
     }
 
     /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow
@@ -239,6 +266,7 @@ impl FvMesh {
     pub fn set_points(&mut self, points: Vec<V3>) {
         self.mesh.set_points(points);
         let (weight, delta) = geometry(&self.mesh);
+        self.lopsided = lopsided_faces(&weight);
         self.weight = weight;
         self.rough = rough_cells(&self.mesh, &delta);
         self.poor = self.rough.iter().any(|&r| r);
@@ -334,7 +362,8 @@ impl FvMesh {
     }
 }
 
-/// Face interpolation weights and centre-to-centre vectors.
+/// Face interpolation weights and centre-to-centre vectors, those to the boundary faces as
+/// [`to_boundary`] has them.
 fn geometry(mesh: &PolyMesh) -> (Vec<f64>, Vec<V3>) {
     let ni = mesh.n_internal_faces();
     let (cc, fc, sf) = (mesh.cell_centres(), mesh.face_centres(), mesh.face_areas());
@@ -362,5 +391,141 @@ fn geometry(mesh: &PolyMesh) -> (Vec<f64>, Vec<V3>) {
             delta.push(sub(fc[f], cc[own[f]]));
         }
     }
+    for p in mesh.patches().iter().filter(|p| p.kind != PatchKind::Empty) {
+        for f in p.faces() {
+            delta[f] = to_boundary(mesh, f, delta[f]);
+        }
+    }
     (weight, delta)
+}
+
+/// How wide a side of a cell is, over how far the cell reaches back from it, when the cell counts as
+/// one of a wall layer that ends there to [`to_boundary`].
+const LAYER_END: f64 = 0.2;
+
+/// The vector `d` from the centre of a boundary cell to the centre of its face `f`; where a wall
+/// layer ends on that boundary askew, so that the face lies off to the side of the centre of a thin
+/// cell, only the part along the face's normal.
+///
+/// What the boundary does not give (the velocity on an outlet, the speed along a wall for the wall
+/// law) is the cell's own value, carried over to the face's normal with the cell's gradient. In the
+/// cells of a wall layer that step can lead out of the cell, along a gradient that holds only across
+/// it or is wrong along the wall:
+///
+/// * The mesh lets the walls of a building on the ground slope over the lowest cells, so the layers
+///   on them end on the ground askew: a face there can lie 0.1 m to the side of the centre of a cell
+///   1.5 mm thick. The wind of 8 m/s, all of it gained within a few such cells, came to 1600 m/s at
+///   that distance, the wall law made turbulence of its third power, and a block on rough ground had
+///   2.4 times its drag.
+/// * In a layer along a curved wall, seen from a cell 16 µm high in a 100 mm pipe its neighbour 9 mm
+///   away sits 0.8 mm lower, 50 cells further into the flow, and the fit through both gives a slope
+///   along the wall of a tenth of the slope across it. Times the 5 mm to the face that turned the
+///   outflow of a few cells round: they drew in what they let out, and turbulent flow through a pipe
+///   at 10° to the axes diverged from the second iteration.
+///
+/// The part along the normal alone leaves the cell its own value there. Every other face has `d` as
+/// it is, which the second order of the schemes rests on.
+///
+/// A layer that ends on the boundary shows in the face, a strip much narrower than the cell reaches
+/// back from it. The flatness of the cell would pick others too: a tetrahedron's volume over its
+/// largest face is a third of its height, and a cell of a two-dimensional mesh is as flat as that
+/// mesh is thick. Both carry their gradient sideways well.
+fn to_boundary(mesh: &PolyMesh, f: usize, d: V3) -> V3 {
+    let sf = mesh.face_areas()[f];
+    let area = fluidcraft_mesh::geom::norm(sf).max(1e-300);
+    let n = sf.map(|v| v / area);
+    let along = n.map(|v| v * dot(d, n));
+    let width = area / length(mesh, f).max(1e-300);
+    if width >= LAYER_END * 2.0 * dot(d, n).abs() {
+        return d;
+    }
+    let side = sub(d, along);
+    if dot(side, side) <= (0.25 * width).powi(2) {
+        return d;
+    }
+    along
+}
+
+/// The length of boundary face `f`, between the two of its points that lie farthest apart; in two
+/// dimensions its length across the mesh, so that its width is the one in the plane of the flow.
+fn length(mesh: &PolyMesh, f: usize) -> f64 {
+    let points = || mesh.face(f).iter().map(|&p| mesh.points()[p]);
+    let empty = |g: usize| mesh.patch_of_face(g).is_some_and(|p| mesh.patches()[p].kind == PatchKind::Empty);
+    if let Some(&g) = mesh.cell_faces(mesh.owner()[f]).iter().find(|&&g| empty(g)) {
+        let across = mesh.face_areas()[g];
+        let (lo, hi) = points().map(|x| dot(x, across)).fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        return (hi - lo) / fluidcraft_mesh::geom::norm(across).max(1e-300);
+    }
+    points().flat_map(|a| points().map(move |b| fluidcraft_mesh::geom::norm(sub(a, b)))).fold(0.0, f64::max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft_mesh::block::{BlockMesh, CellShape};
+
+    /// From the centre of the cell of boundary face `f` to the centre of the face.
+    fn plain(m: &PolyMesh, f: usize) -> V3 {
+        sub(m.face_centres()[f], m.cell_centres()[m.owner()[f]])
+    }
+
+    /// A row of cells `height` high and `h` long along x between an inlet and an outlet, with the
+    /// points at the outlet moved up by `up`: a wall layer that a side of the box cuts askew.
+    fn layer(h: f64, height: f64, up: f64) -> PolyMesh {
+        let mut m = BlockMesh::new([3, 1, 1], [0.0; 3], [3.0 * h, h, height]).build().unwrap();
+        let points = m.points().iter().map(|p| if p[0] > 2.5 * h { [p[0], p[1], p[2] + up] } else { *p }).collect();
+        m.set_points(points);
+        m
+    }
+
+    #[test]
+    fn a_side_takes_what_is_straight_behind_it_where_a_wall_layer_ends_on_it_askew() {
+        let out = |m: &PolyMesh| m.patches().iter().find(|p| p.name == "xmax").map(|p| p.start).unwrap();
+        // 10 µm high, 5 mm long: the outlet's face lies 0.1 mm above the middle of its cell
+        let skewed = layer(5e-3, 1e-5, 2e-4);
+        let f = out(&skewed);
+        let (fv, straight) = (FvMesh::new(skewed.clone()), plain(&skewed, f));
+        assert!(straight[2] > 5e-5, "{straight:?}");
+        assert!(fv.delta[f][2].abs() < 1e-12 && (fv.delta[f][0] - straight[0]).abs() < 1e-12, "{:?}", fv.delta[f]);
+        // every other face is as it was: the walls the cells lie on, and the inlet the layer meets at a right angle
+        for g in (skewed.n_internal_faces()..skewed.n_faces()).filter(|&g| g != f) {
+            assert_eq!(fv.delta[g], plain(&skewed, g), "face {g}");
+        }
+        // a cell as high as it is long carries its gradient sideways well
+        let thick = layer(5e-3, 5e-3, 2e-3);
+        assert_eq!(FvMesh::new(thick.clone()).delta[out(&thick)], plain(&thick, out(&thick)));
+        // the same when the points of the mesh move
+        let mut moved = FvMesh::new(layer(5e-3, 1e-5, 0.0));
+        assert_eq!(moved.delta[f], plain(&moved.mesh, f));
+        moved.set_points(skewed.points().to_vec());
+        assert_eq!(moved.delta, fv.delta);
+        // the same in two dimensions, whatever the thickness of the mesh
+        for deep in [1e-6, 1e-3, 1.0] {
+            let mut flat = BlockMesh::new_2d(3, 1, [0.0; 2], [1.5e-2, 1e-5], deep).build().unwrap();
+            let points = flat.points().iter().map(|p| if p[0] > 1.25e-2 { [p[0], p[1] + 2e-4, p[2]] } else { *p }).collect();
+            flat.set_points(points);
+            let (fv, straight) = (FvMesh::new(flat.clone()), plain(&flat, out(&flat)));
+            assert!(straight[1] > 5e-5, "{straight:?}");
+            assert!(fv.delta[out(&flat)][1].abs() < 1e-12, "{deep} m thick: {:?}", fv.delta[out(&flat)]);
+        }
+    }
+
+    /// Cells of any other shape are measured to the middle of their sides, or a linear field would
+    /// not come out as it is: a tetrahedron's volume over its largest face is a third of its height,
+    /// and a cell of a two-dimensional mesh is as flat as the mesh is thick.
+    #[test]
+    fn cells_that_are_no_wall_layer_keep_the_middle_of_their_sides() {
+        let check = |name: &str, m: PolyMesh| {
+            let fv = FvMesh::new(m);
+            for f in fv.mesh.n_internal_faces()..fv.mesh.n_faces() {
+                assert_eq!(fv.delta[f], plain(&fv.mesh, f), "{name}: face {f}");
+            }
+        };
+        for shape in [CellShape::Hex, CellShape::Tet, CellShape::Prism, CellShape::Poly] {
+            check(&format!("{shape:?}"), BlockMesh::new([10; 3], [0.0; 3], [1.0; 3]).shape(shape).distort(0.3).build().unwrap());
+        }
+        for deep in [1e-3, 0.1, 1.0] {
+            check(&format!("{deep} m thick"), BlockMesh::new_2d(32, 32, [0.0; 2], [1.0; 2], deep).distort(0.3).build().unwrap());
+        }
+    }
 }

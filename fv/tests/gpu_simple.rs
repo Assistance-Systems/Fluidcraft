@@ -20,6 +20,9 @@ use fluidcraft_mesh::PatchKind;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+#[path = "common/crushed.rs"]
+mod crushed;
+
 fn device() -> Option<Arc<GpuContext>> {
     match gpu::context() {
         Ok(c) => {
@@ -433,6 +436,52 @@ fn convection_schemes_limiter_and_correctors_are_the_cpus() {
         s.settings.non_orth_correctors = 0;
         g.non_orth_correctors = 0;
     });
+}
+
+/// Prism layers crushed against the wall under core cells of ordinary size: the pressure's coefficient and the
+/// corrections at the faces between them are the CPU's (`ops::LOPSIDED`).
+#[test]
+fn crushed_layers_on_a_wall_are_the_cpus() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (lean, pushed) in [(0.0, 0.0), (0.5, 0.2), (1.0, 0.3)] {
+            // (what is left of a solve moves the pressure under the stack the more, the thinner its layers)
+            let layer = match p {
+                Precision::F64 => 1e-4,
+                Precision::F32 => 1e-3,
+            };
+            let stack = crushed::Stack { layer: Some(layer), lean, bump: 0.2, pushed };
+            assert!(!stack.mesh().lopsided.is_empty());
+            compare(&format!("channel with layers of {layer} m leaning {lean}, core pushed {pushed}"), &ctx, &|| stack.channel(), p, 15);
+        }
+    }
+}
+
+/// The pressure's boundary values made again after every solve (what the flow inside the parts takes:
+/// `Settings::fresh_boundary`), with the plans in the submissions of the solves and apart from them.
+#[test]
+fn boundary_values_that_follow_every_pressure_solve_are_the_cpus() {
+    let Some(ctx) = device() else { return };
+    let fresh = |correctors: usize| {
+        let mut s = channel_2d(8, CellShape::Hex, 0.3);
+        s.settings.fresh_boundary = true;
+        s.settings.non_orth_correctors = correctors;
+        s
+    };
+    for p in precisions(&ctx) {
+        for correctors in [0, 1, 3] {
+            compare(&format!("distorted channel, fresh boundary, {correctors} correctors"), &ctx, &|| fresh(correctors), p, 15);
+        }
+        compare_with("distorted channel, fresh boundary, timed", &ctx, &|| fresh(2), p, 10, |_, g| g.profile = true);
+    }
+    // it is another iteration than without
+    let (mut with, mut without) = (fresh(1), fresh(1));
+    without.settings.fresh_boundary = false;
+    for _ in 0..5 {
+        cpu_iterate(&mut with);
+        cpu_iterate(&mut without);
+    }
+    assert!(maxdiff(&with.p.cells, &without.p.cells) > 1e-4);
 }
 
 #[test]

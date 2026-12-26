@@ -185,7 +185,16 @@ mod tests {
     use super::*;
 
     fn st(run: u32, step: u64, kind: StateKind) -> SavedState {
-        SavedState { run: Some(run), step: Some(step), time: step as f64 * 0.1, kind, file: PathBuf::from(format!("r{run}_{step}_{}", kind.label())), bytes: 1, saved_ms: 0 }
+        SavedState {
+            run: Some(run),
+            step: Some(step),
+            time: step as f64 * 0.1,
+            steady: false,
+            kind,
+            file: PathBuf::from(format!("r{run}_{step}_{}", kind.label())),
+            bytes: 1,
+            saved_ms: 0,
+        }
     }
 
     #[test]

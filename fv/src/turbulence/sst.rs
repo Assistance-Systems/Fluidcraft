@@ -59,6 +59,7 @@ use crate::field::{Bc, ScalarField};
 use crate::{grad, ops, par, FvMesh};
 use fluidcraft_mesh::geom::dot;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 const A1: f64 = 0.31;
 // Inner (1, k-ω) and outer (2, k-ε) constants.
@@ -107,6 +108,8 @@ pub struct KOmegaSst {
     /// An extra source in the ω equation (1/s²) per cell: the damping of turbulence at a
     /// free-surface interface ([`RansModel::set_interface_source`]).
     pub interface_source: Option<Vec<f64>>,
+    /// The plants that make and break up turbulence ([`RansModel::set_canopies`]).
+    pub canopies: Vec<Arc<crate::vegetation::Canopy>>,
 }
 
 impl KOmegaSst {
@@ -149,6 +152,7 @@ impl KOmegaSst {
             des: None,
             sas: None,
             interface_source: None,
+            canopies: vec![],
         }
     }
 
@@ -208,10 +212,12 @@ impl KOmegaSst {
                 WallTreatment::WallFunctions => (w_vis, 10.0 * w_vis, 0.0),
             };
             // a cell on several wall faces (a corner) takes the largest values
-            nw.omega[c] = nw.omega[c].max(w_cell);
-            nw.fixed[c] = true;
-            nw.weight[c] = nw.weight[c].max(g);
-            nw.production[c] = nw.production[c].max(u_tau.powi(3) / (KAPPA * d));
+            if w.governs(flow.y) {
+                nw.omega[c] = nw.omega[c].max(w_cell);
+                nw.fixed[c] = true;
+                nw.weight[c] = nw.weight[c].max(g);
+                nw.production[c] = nw.production[c].max(u_tau.powi(3) / (KAPPA * d));
+            }
             self.omega.boundary[w.face - ni] = w_face;
             self.k.boundary[w.face - ni] = g * self.k.cells[c].max(0.0);
         }
@@ -322,6 +328,9 @@ impl RansModel for KOmegaSst {
                 sp_k[c] *= cp.destruction[c];
             }
         }
+        for p in &self.canopies {
+            p.add_k(flow.u, &mut prod_k, &mut sp_k);
+        }
         let rk = solve_transport(flow, &mut self.k, &gk, &gam_kf, &prod_k, &sp_k, self.alpha, None, 1e-16);
 
         // ω equation.
@@ -329,7 +338,7 @@ impl RansModel for KOmegaSst {
         let mut gam_wf = ops::interpolate(m, &gam_w);
         near_wall_flux(m, flow.y, &self.omega.cells, &mut gam_wf);
         let mean = near_wall_source_factor(m, flow.y, &self.omega.cells, &wall.fixed);
-        let (mut su, sp): (Vec<f64>, Vec<f64>) = crate::team::map(n, par::MIN_LEN, |c| {
+        let (mut su, mut sp): (Vec<f64>, Vec<f64>) = crate::team::map(n, par::MIN_LEN, |c| {
             let w = self.omega.cells[c];
             // γ P / ν_t, with the same limiter as k (P / ν_t = S², or S Ω with the transition
             // model, below the limit).
@@ -359,6 +368,10 @@ impl RansModel for KOmegaSst {
             for c in 0..n {
                 su[c] += q[c];
             }
+        }
+        // plants in the wind
+        for p in &self.canopies {
+            p.add_omega(flow.u, &self.k.cells, &self.omega.cells, &mut su, &mut sp);
         }
         let rw = solve_transport(
             flow,
@@ -390,6 +403,15 @@ impl RansModel for KOmegaSst {
 
     fn set_interface_source(&mut self, source: Option<Vec<f64>>) -> bool {
         self.interface_source = source;
+        true
+    }
+
+    /// (a detached-eddy or scale-adaptive simulation makes the eddies behind the plants itself)
+    fn set_canopies(&mut self, canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        if self.des.is_some() || self.sas.is_some() {
+            return false;
+        }
+        self.canopies = canopies;
         true
     }
 

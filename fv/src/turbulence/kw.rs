@@ -93,6 +93,7 @@ use crate::field::{Bc, ScalarField};
 use crate::{grad, ops, FvMesh, V3};
 use fluidcraft_mesh::geom::dot;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// σ*, k diffusion.
 const SIGMA_K: f64 = 0.6;
@@ -135,6 +136,8 @@ pub struct KOmega2006 {
     pub alpha: f64,
     /// Residuals of the last k and ω solves.
     pub residuals: [f64; 2],
+    /// The plants that make and break up turbulence ([`RansModel::set_canopies`]).
+    pub canopies: Vec<Arc<crate::vegetation::Canopy>>,
 }
 
 impl KOmega2006 {
@@ -171,6 +174,7 @@ impl KOmega2006 {
             production_limit: false,
             alpha: 0.7,
             residuals: [0.0; 2],
+            canopies: vec![],
         }
     }
 
@@ -204,11 +208,13 @@ impl KOmega2006 {
                 WallTreatment::WallFunctions => (w_vis.max(w_log), (10.0 * w_vis).max(w_log), 1.0),
             };
             // a cell on several wall faces (a corner) takes the largest values
-            nw.fixed[c] = true;
-            nw.omega[c] = nw.omega[c].max(w_cell);
-            nw.weight[c] = nw.weight[c].max(g);
-            nw.production[c] = nw.production[c].max(tau_t * dudy);
-            nw.strain2[c] = nw.strain2[c].max(dudy * dudy);
+            if w.governs(flow.y) {
+                nw.fixed[c] = true;
+                nw.omega[c] = nw.omega[c].max(w_cell);
+                nw.weight[c] = nw.weight[c].max(g);
+                nw.production[c] = nw.production[c].max(tau_t * dudy);
+                nw.strain2[c] = nw.strain2[c].max(dudy * dudy);
+            }
             self.omega.boundary[w.face - ni] = w_face;
             // k = 0 on the wall in the sublayer, no k flux into the wall in the log layer
             self.k.boundary[w.face - ni] = g * self.k.cells[c].max(0.0);
@@ -312,7 +318,10 @@ impl RansModel for KOmega2006 {
         // k equation.
         let gam_k: Vec<f64> = (0..n).map(|c| nu(c) + SIGMA_K * k_over_w[c]).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
-        let sp_k: Vec<f64> = (0..n).map(|c| BETA_STAR * self.omega.cells[c]).collect();
+        let mut sp_k: Vec<f64> = (0..n).map(|c| BETA_STAR * self.omega.cells[c]).collect();
+        for p in &self.canopies {
+            p.add_k(flow.u, &mut prod_k, &mut sp_k);
+        }
         let rk = solve_transport(
             flow,
             &mut self.k,
@@ -337,6 +346,9 @@ impl RansModel for KOmega2006 {
             su[c] = prod_w[c] + if cross > 0.0 { SIGMA_D * cross / w } else { 0.0 };
             let chi = vortex_stretching([g_u[0][c], g_u[1][c], g_u[2][c]], w);
             sp[c] = beta(chi) * w;
+        }
+        for p in &self.canopies {
+            p.add_omega(flow.u, &self.k.cells, &self.omega.cells, &mut su, &mut sp);
         }
         let rw = solve_transport(
             flow,
@@ -363,6 +375,11 @@ impl RansModel for KOmega2006 {
 
     fn nut_mut(&mut self) -> &mut Vec<f64> {
         &mut self.nut
+    }
+
+    fn set_canopies(&mut self, canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        self.canopies = canopies;
+        true
     }
 
     fn residuals(&self) -> [f64; 2] {

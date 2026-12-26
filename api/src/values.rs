@@ -226,6 +226,7 @@ pub fn change(setup: &Setup, node: &str, field: &str, new: Option<&Value>) -> Re
         }
     }
     let mut s: Setup = serde_json::from_value(j).map_err(|e| format!("the value does not fit: {e}"))?;
+    s.meshes_as_in(setup);
     s.refresh_auto();
     Ok(s)
 }
@@ -1054,11 +1055,12 @@ fn domain_rule(case: &fluidcraft::case::Case) -> &'static str {
     }
 }
 
-/// The six sides of each region's domain (not of a region a sea mesh plan sizes).
+/// The six sides of each region's domain (not of a region a sea mesh plan sizes, nor of one whose
+/// fluid is inside the parts, which has no box around them).
 pub fn domain_rows(case: &fluidcraft::case::Case, changed_only: bool) -> Vec<Value> {
     use fluidcraft_case::setup::{DomainUnit, AXIS_SIDES};
     let mut out = vec![];
-    for r in case.setup.regions.iter().filter(|r| r.sea_mesh.is_none()) {
+    for r in case.setup.regions.iter().filter(|r| r.sea_mesh.is_none() && !r.domain.is_inside()) {
         let d = if r.domain.automatic { r.domain.automatic_like() } else { r.domain.clone() };
         let unit = match d.unit {
             DomainUnit::PartLengths => "part lengths",
@@ -1091,6 +1093,9 @@ fn domain_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
     let Some(r) = case.setup.regions.find(&name).and_then(|i| case.setup.regions.get_mut(i)) else {
         return Some(Err(format!("there is no region \"{name}\"")));
     };
+    if r.domain.is_inside() {
+        return Some(Err(format!("the fluid of region \"{name}\" is inside the parts: there is no box around them to size")));
+    }
     let Some(v) = new else {
         r.domain = Domain::automatic();
         return Some(Ok(()));
@@ -1124,15 +1129,24 @@ pub fn report_rows(case: &fluidcraft::case::Case, ctx: Option<&fluidcraft::case:
         let node = format!("reports/{}", r.name);
         let num = |x: Option<f64>| x.filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v));
         let shown = |x: Option<f64>, unit: &str| x.filter(|v| v.is_finite()).map_or_else(|| "(import a part to see it)".to_string(), |v| format!("{} {unit}", crate::labels::num(v)));
-        // the area: the part's frontal area along X, a number, or a Frontal area report's
+        // the area: the part's frontal area along X (a 2D section's chord × thickness), a number, or
+        // a Frontal area report's
+        let section = ctx.is_some_and(|c| c.section);
+        let (rule, why) = if section {
+            ("the section's chord × the mesh's thickness", "the coefficient is then the section's for any thickness")
+        } else {
+            ("the part's frontal area along X", "the same rule for every solver")
+        };
         let a = match area {
             RefArea::Value(v) => Some(*v),
             _ => used.as_ref().map(|u| u.area),
         };
         let (auto, explain) = match area {
-            RefArea::Auto => (true, format!("The reference area A in ½ ρ U² A, {}, is automatic: the part's frontal area along X, the same rule for every solver.", shown(a, "m²"))),
-            RefArea::Value(v) => (false, format!("The reference area, {} m², was set by you; reset it to take the part's frontal area along X again.", crate::labels::num(*v))),
-            RefArea::Report { report } => (false, format!("The reference area comes from the Frontal area report \"{report}\" ({}); reset it to take the part's frontal area along X again.", shown(a, "m²"))),
+            RefArea::Auto => (true, format!("The reference area A in ½ ρ U² A, {}, is automatic: {rule}, {why}.", shown(a, "m²"))),
+            RefArea::Value(v) => (false, format!("The reference area, {} m², was set by you; reset it to take {rule} again.", crate::labels::num(*v))),
+            RefArea::Report { report } => {
+                (false, format!("The reference area comes from the Frontal area report \"{report}\" ({}); reset it to take {rule} again.", shown(a, "m²")))
+            }
         };
         let mut rows = vec![row(&node, "reference_area", num(a), "m²", auto, true, explain)];
         let mut optional = |field: &str, set: &Option<f64>, now: Option<f64>, unit: &str, what: &str| {
@@ -1143,7 +1157,7 @@ pub fn report_rows(case: &fluidcraft::case::Case, ctx: Option<&fluidcraft::case:
             rows.push(row(&node, field, num(set.or(now)), unit, set.is_none(), true, explain));
         };
         if let Some(l) = length {
-            optional("reference_length", l, used.as_ref().and_then(|u| u.length), "m", "the part's larger extent along Y or Z");
+            optional("reference_length", l, used.as_ref().and_then(|u| u.length), "m", if section { "the section's chord" } else { "the part's larger extent along Y or Z" });
         }
         optional("reference_speed", speed, used.as_ref().map(|u| u.speed), "m/s", "the inlet's speed");
         optional("reference_density", density, used.as_ref().map(|u| u.density), "kg/m³", "the fluid's density");
@@ -1198,6 +1212,7 @@ fn report_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
 /// is FluidCraft's suggestion; value.reset puts the suggestion back.
 pub fn stop_rows(case: &fluidcraft::case::Case, pass_time: Option<f64>, changed_only: bool) -> Vec<Value> {
     use fluidcraft::case::{converged_default, StopKind, INNER_RESIDUAL_LIMIT, MAX_INNER_ITERATIONS, RESIDUAL_LIMIT};
+    use fluidcraft::preflight::Level;
     let run = case.solver.method.run_kind();
     let steady = run == fluidcraft::case::RunKind::Steady;
     let mut out = vec![];
@@ -1218,7 +1233,21 @@ pub fn stop_rows(case: &fluidcraft::case::Case, pass_time: Option<f64>, changed_
                 } else {
                     "a report of a run in time settles within 1 % over half a flow-through, judged from the end of the first one".to_string()
                 };
-                push("tolerance", *tolerance, t, "", rule.clone());
+                // the case's fidelity has a say of its own in how closely its answer settles (at
+                // Standard a criterion as FluidCraft suggests it for any case is no setting of yours)
+                match fluidcraft::preflight::level_of_criterion(case, c).filter(|l| *l != Level::Standard || *tolerance != t) {
+                    Some(l) => {
+                        let within = l.settles_within();
+                        push(
+                            "tolerance",
+                            *tolerance,
+                            within,
+                            "",
+                            format!("at {} a steady run's report settles within {} % over 100 iterations, judged from iteration 200", l.label(), within * 100.0),
+                        );
+                    }
+                    None => push("tolerance", *tolerance, t, "", rule.clone()),
+                }
                 // a window or start over another count than the suggestion's is yours
                 let (w, s) = if *basis == b { (w, s) } else { (f64::NAN, f64::NAN) };
                 push("window", *window, w, basis.unit(), rule.clone());
@@ -1246,12 +1275,13 @@ fn stop_change(case: &mut fluidcraft::case::Case, pass_time: Option<f64>, node: 
         Ok(x) => x,
         Err(e) => return Some(Err(e)),
     };
+    let level = case.stopping.get(i).and_then(|c| fluidcraft::preflight::level_of_criterion(case, c));
     let c = case.stopping.get_mut(i)?;
     let r = match (&mut c.kind, field) {
         (StopKind::Asymptotic { report, window, tolerance, start, basis, .. }, "tolerance" | "window" | "start") => {
             let StopKind::Asymptotic { window: w, tolerance: t, start: s, basis: b, .. } = converged_default(report, run, pass_time) else { return None };
             match field {
-                "tolerance" => *tolerance = x.unwrap_or(t),
+                "tolerance" => *tolerance = x.unwrap_or(level.map_or(t, |l| l.settles_within())),
                 // the suggestion's window and start count what it counts
                 _ if x.is_none() && *basis != b => {
                     (*window, *start, *basis) = (w, s, b);
@@ -1400,10 +1430,18 @@ fn file_change(case: &mut fluidcraft::case::Case, name: &str, field: &str, new: 
             let m = fluidcraft::model::poly_mesh(&PolySource::File { path: p.clone(), unit: *unit, thickness_2d: *thickness_2d, surfaces: vec![] }, None, None)?;
             *path = p;
             let surfaces = crate::meshimport::surfaces_of(&m, *unit);
+            let (before, was) = (case.clone(), case.before_the_mesh_changes());
             crate::meshimport::keep_surfaces(case, name, surfaces.clone());
             let added = crate::meshimport::map_surfaces(case, &surfaces).into_iter().filter(|r| r["added"] == true);
             let text = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
-            return Ok(added.map(|r| format!("surface \"{}\" got boundary \"{}\" ({}, from its name)", text(&r, "surface"), text(&r, "boundary"), text(&r, "type").replace('_', " "))).collect());
+            let mut notes: Vec<String> = added
+                .map(|r| format!("surface \"{}\" got boundary \"{}\" ({}, from its name)", text(&r, "surface"), text(&r, "boundary"), text(&r, "type").replace('_', " ")))
+                .collect();
+            if case.solver.mesh == name {
+                case.follow_the_mesh(was);
+                notes.extend(case.followed_the_mesh(&before));
+            }
+            return Ok(notes);
         }
         ("file", Some(v)) => return Err(format!("{v} is not a file: give the mesh file's path")),
         ("file", None) => return Err("an imported mesh is read from its file: give another file instead (value.set)".into()),

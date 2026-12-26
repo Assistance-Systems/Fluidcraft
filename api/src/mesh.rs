@@ -16,8 +16,13 @@
 //! saved case names are written there, the others removed. Until then a file may outlive the
 //! state that named it, and an undone state finds its mesh in memory or in its file.
 
+mod planned;
+pub use planned::estimate_cells;
+
 use crate::automesh::{length, QualityRow};
+use crate::meshjob::{self, Job};
 use fluidcraft::case::{Case, MeshCheck, MeshKind, MeshState, PolySource};
+use fluidcraft::preflight::Level;
 use fluidcraft_case::motion::RigidBodyState;
 use fluidcraft_fv::auto_mesh::{MeshPlan, QualitySummary};
 use fluidcraft_mesh::layers::LayerReport;
@@ -221,6 +226,7 @@ pub fn recipe(case: &Case, name: &str, part_box: Option<PartBox>) -> Result<Reci
             // the automated mesher meshes the solver's mesh: make it this one
             let mut c = case.clone();
             c.solver.mesh = name.to_string();
+            c.inlets_follow_the_mesh();
             c.sync_setup();
             if c.meshes_from_sea_plan() {
                 if crate::fv::meshes_overset(&c) {
@@ -273,6 +279,9 @@ fn spec_digest(s: &OctreeSpec, surfaces: bool) -> Digest {
     for c in &s.cylinders {
         d.point(c.centre).point(c.axis).f64(c.radius).f64(c.length).f64(c.size);
     }
+    for b in &s.turned_boxes {
+        d.point(b.centre).point(b.extent).f64(b.turn).f64(b.size);
+    }
     if let Some(b) = &s.band {
         d.f64(b.z).f64(b.half_thickness).f64(b.dz).f64(b.dx).f64(b.wave_height);
         for v in b.horizontal.iter().flatten() {
@@ -316,6 +325,12 @@ impl Recipe {
                 let mut b = Digest::default();
                 b.point(p.min).point(p.max);
                 i.digest("fluid box", &b);
+                // which of the surfaces are walls and openings of the fluid inside the parts
+                if let Some(w) = &p.inside {
+                    let mut d = Digest::default();
+                    d.text(&format!("{:?} {:?} {:?}", w.bounds, w.volumes, w.solids));
+                    i.digest("walls and openings", &d);
+                }
                 i.length("base size", p.base_size.value);
                 i.length("surface cell size", p.surface_size.value);
                 i.length("wake cell size", p.wake_size.value);
@@ -498,60 +513,6 @@ impl Recipe {
     }
 }
 
-/// About how many cells the automated mesh of `p` will have, without meshing: the far field at
-/// the base size, a shell of refined cells around the parts (the buffer layers of each size from
-/// the surface cell to the base size), the wake box, the refinement zones (yours and the physics
-/// zones') and the prism layers.
-pub fn estimate_cells(p: &MeshPlan) -> usize {
-    let vol = |lo: V3, hi: V3| (0..3).map(|a| (hi[a] - lo[a]).max(0.0)).product::<f64>();
-    let b = p.base_size.value.max(1e-12);
-    // the octree halves the base size until a size is met
-    let cell = |h: f64| {
-        let mut c = b;
-        while c > h * 1.000_001 && c > b / 1e6 {
-            c /= 2.0;
-        }
-        c
-    };
-    let area = |tris: &[[V3; 3]]| -> f64 {
-        tris.iter()
-            .map(|t| {
-                let (u, v) = ([t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]], [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]]);
-                0.5 * fluidcraft_mesh::geom::norm(fluidcraft_mesh::geom::cross(u, v))
-            })
-            .sum()
-    };
-    let buffer = fluidcraft_fv::sea_mesh::buffer_layers(p.growth.value) as f64;
-    // each surface at its own cell size (a surface control's, or the mesh's), with its layers
-    let (mut shell, mut prisms) = (0.0, 0.0);
-    for (i, (_, tris)) in p.parts.iter().enumerate() {
-        let a = area(tris);
-        let own = p.surfaces.get(i);
-        let s = cell(own.map_or(p.surface_size.value, |o| o.size));
-        let mut h = s;
-        while h < b * 0.999 {
-            shell += a * (buffer + 1.0) / (h * h);
-            h *= 2.0;
-        }
-        if own.is_none_or(|o| o.layers) {
-            prisms += a / (s * s) * p.prism_layers.value as f64;
-        }
-    }
-    let far = vol(p.min, p.max) / (b * b * b);
-    let w = cell(p.wake_size.value);
-    let wake: f64 = p.wake_boxes().into_iter().map(|(lo, hi)| vol(lo, hi)).sum::<f64>() / (w * w * w);
-    let zones: f64 = p.all_zones().map(|z| z.volume() / z.cell_size(b).powi(3)).sum();
-    // the cubes of the octree; the other meshers cut them into tetrahedra (12 and a bit to a cube,
-    // where the cut and the bodies take some away) or make a polyhedron at each cube's centre and
-    // corner (2.3 to a cube, as measured); the prism layers add a few per cent more, not counted
-    let cubes = far + shell + wake + zones;
-    let per_cube = fluidcraft_fv::auto_mesh::cells_per_cube(p.controls.mesher);
-    match p.controls.mesher {
-        fluidcraft::case::Mesher::Trimmed => (cubes + prisms).round() as usize,
-        _ => (per_cube * cubes).round() as usize,
-    }
-}
-
 // ---------------------------------------------------------------------------------------- made
 
 /// A mesh made (or taken from the store) with its checks.
@@ -717,6 +678,11 @@ pub fn recall(hash: &str) -> Option<Arc<Made>> {
     s.iter().rev().find(|m| m.hash == hash).cloned()
 }
 
+/// Let go of a mesh in memory that nobody will ask for again.
+pub(crate) fn forget(hash: &str) {
+    store().lock().unwrap_or_else(|e| e.into_inner()).retain(|m| m.hash != hash);
+}
+
 /// The folder a case file keeps its generated meshes in: `<case name>.meshes` beside it.
 pub fn mesh_dir(case_file: &Path) -> PathBuf {
     let name = case_file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -840,35 +806,60 @@ pub fn obtain(case: &Case, case_file: Option<&Path>, keep: bool, name: &str, par
 }
 
 /// The mesh a run of the case uses: the generated mesh of the solver's mesh when it is up to
-/// date, else made now. Says which in `note` ("meshing first: …" with the reason). A copy of the
-/// case a run or job works on names the generated mesh's file ([`for_run_copy`]).
-pub fn for_run(case: &Case, part_box: Option<PartBox>, note: &dyn Fn(String)) -> Result<(Arc<Made>, Recipe), String> {
+/// date, the same mesh when an earlier run made it and it is still in memory, else made now by a
+/// job in the background ([`crate::meshjob`]). It stays in memory for the next run. Says which in
+/// `note` ("meshing first: …" with the reason). `watch` is called before a mesh has to be made,
+/// and then with the job, ten times a second for as long as it is at it; true ends it with
+/// [`crate::meshjob::CANCELLED`], as Cancel on the job does. A copy of the case a run or job works
+/// on names the generated mesh's file ([`for_run_copy`]).
+pub fn for_run(case: &Case, part_box: Option<PartBox>, note: &dyn Fn(String), watch: &mut dyn FnMut(Option<&Arc<Job>>) -> bool) -> Result<(Arc<Made>, Arc<Recipe>), String> {
     let name = case.solver.mesh.clone();
-    let r = recipe(case, &name, part_box)?;
+    let r = Arc::new(recipe(case, &name, part_box)?);
     let inputs = r.inputs();
+    let hash = inputs.hash();
     let st = case.meshes.by_name(&name).and_then(|m| m.generated.as_ref());
-    match st {
-        Some(st) if st.inputs_hash == inputs.hash() => match load(None, st) {
+    let first = match st {
+        Some(st) if st.inputs_hash == hash => match load(None, st) {
             Ok(m) => {
                 note(format!("uses the generated mesh \"{name}\" ({} cells) without meshing again", m.mesh.n_cells()));
                 return Ok((m, r));
             }
-            Err(e) => note(format!("meshing first: the generated mesh \"{name}\" is up to date but cannot be used: {e}")),
+            Err(e) => format!("the generated mesh \"{name}\" is up to date but cannot be used: {e}"),
         },
         Some(st) => {
             let why = inputs.changes(&st.inputs);
-            note(format!("meshing first: the generated mesh \"{name}\" is out of date ({})", if why.is_empty() { "its settings changed".into() } else { why.join("; ") }));
+            format!("the generated mesh \"{name}\" is out of date ({})", if why.is_empty() { "its settings changed".into() } else { why.join("; ") })
         }
-        None => note(format!("meshing first: \"{name}\" has no generated mesh (Generate mesh keeps one for the next runs)")),
+        None => format!("\"{name}\" has no generated mesh"),
+    };
+    if let Some(m) = recall(&hash) {
+        note(format!("uses the mesh \"{name}\" made before ({} cells) without meshing again", m.mesh.n_cells()));
+        return Ok((m, r));
     }
-    // the same mesh being made in the background (Generate mesh): taken when it is made, not made twice
-    if let Some(job) = crate::meshjob::running_hash(&inputs.hash()) {
-        note(format!("waits for \"{name}\" being made ({})", job.text()));
-        if let Some(Ok(m)) = job.wait(None) {
-            return Ok((m, r));
+    if watch(None) {
+        return Err(meshjob::CANCELLED.into());
+    }
+    note(format!("meshing first: {first}"));
+    // the same mesh being made already (Generate mesh, another run): taken when it is made, not
+    // made twice
+    let going = meshjob::join(&hash);
+    if going.is_some() {
+        note(format!("waits for the mesh \"{name}\", which is being made already"));
+    }
+    let job = going.unwrap_or_else(|| meshjob::start_on(&name, r.clone(), Some(rayon::current_num_threads())));
+    loop {
+        if watch(Some(&job)) {
+            // the mesher goes on for whoever else waits for this mesh (Generate mesh, another run)
+            job.leave();
+            if job.cancelled() {
+                job.wait(None);
+            }
+            return Err(meshjob::CANCELLED.into());
+        }
+        if let Some(made) = job.wait(Some(std::time::Duration::from_millis(100))) {
+            return made.map(|m| (m, r));
         }
     }
-    Ok((Arc::new(r.make()?), r))
 }
 
 /// Make the case copy a run or a job works on name the file of its solver's generated mesh,
@@ -958,6 +949,14 @@ pub struct MeshStatus {
     /// automated mesh (from its plan).
     pub planned_cells: Option<usize>,
     pub planned_exact: bool,
+    /// The cells of this very mesh as a run made it, when it is still in memory: the next run
+    /// starts on it without meshing. None when it is generated (`cells` has them then).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_memory: Option<usize>,
+    /// About how many cells an automated mesh would have at each fidelity (`case.level` sets it).
+    /// Empty for other meshes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<LevelCells>,
     /// The most cells the mesher makes (automated and sea meshes): above it meshing stops, and
     /// what that means for this mesh ([`cell_limit_text`]).
     pub cell_limit: Option<usize>,
@@ -976,6 +975,24 @@ pub struct MeshStatus {
     pub made_by_run: bool,
     /// Why the mesh cannot be made as the case is now (no part, a bad setting).
     pub problem: Option<String>,
+}
+
+/// About how many cells an automated mesh has at a fidelity.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct LevelCells {
+    pub level: Level,
+    pub cells: usize,
+}
+
+/// The cells of the automated mesh of `p` at each fidelity.
+fn level_cells(p: MeshPlan) -> Vec<LevelCells> {
+    let mut plan = p;
+    let mut out = vec![];
+    for level in Level::ALL {
+        plan = plan.at(level.into());
+        out.push(LevelCells { level, cells: estimate_cells(&plan) });
+    }
+    out
 }
 
 /// What the mesher's cell limit means for a mesh planned with about `planned` cells: "the mesher
@@ -1012,8 +1029,8 @@ fn lattice_cells(case: &Case, cells: usize, part_box: Option<PartBox>) -> Option
     match fluidcraft::tunnel::level_grids(size, &o) {
         Ok(g) => Some(fluidcraft::tunnel::level_cells(&g).0),
         Err(_) => {
-            let (d, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref());
-            Some(d.iter().product())
+            let (d, _) = fluidcraft::tunnel::layout(size, cells, o.domain.as_ref(), o.faces.as_ref());
+            Some(fluidcraft::tunnel::cells_in(d))
         }
     }
 }
@@ -1059,6 +1076,9 @@ pub fn status(case: &Case, case_file: Option<&Path>, part_box: Option<PartBox>, 
     s.cell_limit = r.cell_limit();
     s.cell_limit_text = s.cell_limit.map(|l| cell_limit_text(s.planned_cells, l));
     let inputs = r.inputs();
+    if !m.generated.as_ref().is_some_and(|st| st.inputs_hash == inputs.hash()) {
+        s.in_memory = recall(&inputs.hash()).map(|m| m.mesh.n_cells());
+    }
     match &m.generated {
         None => s.why = vec!["not generated yet: a run makes the mesh first".into()],
         Some(st) if st.inputs_hash != inputs.hash() => {
@@ -1071,6 +1091,9 @@ pub fn status(case: &Case, case_file: Option<&Path>, part_box: Option<PartBox>, 
             Ok(()) => s.up_to_date = true,
             Err(e) => s.why = vec![format!("its stored copy cannot be used: {e}")],
         },
+    }
+    if let Recipe::Auto(p) = r {
+        s.levels = level_cells(*p);
     }
     Ok(s)
 }

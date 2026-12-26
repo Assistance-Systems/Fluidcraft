@@ -2,9 +2,10 @@
 //! The wind tunnel with and without grid refinement: sphere of diameter 1, Re = 100.
 //! cargo run --release --example tunnel_refine_check -- [cells_across] [flow_throughs] [levels]
 //! Env: DYN=vorticity|gradient (boxes follow the flow), THR (threshold), WAKE (start wake), TRACE,
-//! DOUBLE (double precision).
+//! DOUBLE (double precision), CUMULANT (that collision).
 use fluidcraft::geometry::TriMesh;
 use fluidcraft::refine::Criterion;
+use fluidcraft::solver::Collision;
 use fluidcraft::stl;
 use fluidcraft::tunnel::{RefineMode, RefineOpts, TunnelCase, TunnelOpts};
 use std::time::Instant;
@@ -29,7 +30,8 @@ fn main() {
             }
         }
         let precision = if env("DOUBLE").is_some() { fluidcraft::case::Precision::Double } else { fluidcraft::case::Precision::Single };
-        let o = TunnelOpts { cells, speed: 1.0, nu: 0.01, flow_throughs: ft, refinement, precision, ..Default::default() };
+        let collision = if env("CUMULANT").is_some() { Collision::Cumulant } else { Collision::Trt };
+        let o = TunnelOpts { cells, speed: 1.0, nu: 0.01, flow_throughs: ft, refinement, precision, collision, ..Default::default() };
         let t = Instant::now();
         let mut c = TunnelCase::new(TriMesh::new(tris.clone()), &o, false).unwrap();
         println!("{}", c.summary());

@@ -20,6 +20,7 @@ use crate::render3d::Render3d;
 use crate::tree::Command;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
 use eframe::egui_wgpu::RenderState;
+use fluidcraft_api::guard;
 use fluidcraft_case::scene::{ColorBy, Component, DerivedPart, FieldFunction, FieldScene, View as Look};
 use fluidcraft_post::highlight::Highlighted;
 use fluidcraft_post::pick::{read, DrawingPick, Reading};
@@ -186,7 +187,9 @@ impl View {
         let (tx, rx) = channel();
         let (of, repaint) = (d.clone(), ctx.clone());
         let made = std::thread::Builder::new().name("probe".into()).spawn(move || {
-            if tx.send(DrawingPick::new(&of)).is_ok() {
+            // a drawing that cannot be read shows no values, and is not tried again
+            let pick = guard::caught(|| DrawingPick::new(&of)).unwrap_or_else(|_| DrawingPick::new(&Drawing::default()));
+            if tx.send(pick).is_ok() {
                 repaint.request_repaint();
             }
         });
@@ -447,7 +450,10 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>, repaint: egui::Context) {
         let d = match &kept {
             Some((k, d)) if *k == job.key => d.clone(),
             _ => {
-                let d = Arc::new(fluidcraft_api::scenes::drawing_with(&job.scene, &job.set, &job.functions, &job.geometry, &job.parts, &job.meshes, &job.symmetry, job.live.clone()));
+                let live = job.live.clone();
+                let made =
+                    guard::caught(|| fluidcraft_api::scenes::drawing_with(&job.scene, &job.set, &job.functions, &job.geometry, &job.parts, &job.meshes, &job.symmetry, live));
+                let d = Arc::new(made.unwrap_or_else(|e| Drawing { notes: vec![format!("this scene could not be drawn. {e}")], ..Default::default() }));
                 kept = Some((job.key.clone(), d.clone()));
                 lit = None;
                 d
@@ -455,9 +461,13 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>, repaint: egui::Context) {
         };
         let mut l = match lit.take() {
             Some(l) if l.highlight == job.highlight => l,
-            _ => Lit { overlay: fluidcraft_post::highlight::overlay(&d, &job.highlight).map(Arc::new), highlight: job.highlight.clone(), with: None },
+            _ => Lit {
+                overlay: guard::caught(|| fluidcraft_post::highlight::overlay(&d, &job.highlight)).ok().flatten().map(Arc::new),
+                highlight: job.highlight.clone(),
+                with: None,
+            },
         };
-        let image = job.picture.map(|p| {
+        let image = job.picture.and_then(|p| {
             let with = l.with.get_or_insert_with(|| match &l.overlay {
                 Some(o) => {
                     let mut w = (*d).clone();
@@ -466,7 +476,7 @@ fn worker(jobs: Receiver<Job>, done: Sender<Done>, repaint: egui::Context) {
                 }
                 None => d.clone(),
             });
-            (picture(with, &job.scene, p), p)
+            Some((guard::caught(|| picture(with, &job.scene, p)).ok()?, p))
         });
         let overlay = l.overlay.clone();
         lit = Some(l);
@@ -498,7 +508,7 @@ fn options(scene: &FieldScene, p: &Picture) -> RenderOptions {
 
 /// The camera of the CPU picture `p` of `d`: the scene's view, turned, zoomed and panned.
 fn camera(d: &Drawing, scene: &FieldScene, p: &Picture, opts: &RenderOptions) -> Camera {
-    let mut cam = Camera::fit(&scene.view, bounds(d), opts.scene_aspect(d));
+    let mut cam = Camera::fit(&scene.view, d.focus.unwrap_or_else(|| bounds(d)), opts.scene_aspect(d));
     cam.orbit(p.turn.yaw, -p.turn.pitch);
     cam.zoom(p.turn.zoom);
     let h = p.size[1].max(1) as f32 / p.pixels_per_point;
@@ -608,7 +618,7 @@ impl FieldViews {
             .name("saved fields".into())
             .spawn(move || {
                 let runs = fluidcraft_case::results::list(&output);
-                if let Some(f) = runs.iter().rev().find_map(|(run, _)| fluidcraft_api::fields::load(&output, *run, None).ok()) {
+                if let Some(f) = runs.iter().rev().find_map(|(run, _)| guard::attempt(|| fluidcraft_api::fields::load(&output, *run, None)).ok()) {
                     if let (Ok(()), Some(ctx)) = (tx.send(Arc::new(f)), ctx) {
                         ctx.request_repaint();
                     }
@@ -633,7 +643,7 @@ impl FieldViews {
         let (tx, rx) = channel();
         let (case, ctx) = (case.clone(), self.ctx.clone());
         let spawned = std::thread::Builder::new().name("mesh fields".into()).spawn(move || {
-            if let (Ok(()), Some(ctx)) = (tx.send(fluidcraft_api::fields::mesh_set(&case, case_file.as_deref(), None, false)), ctx) {
+            if let (Ok(()), Some(ctx)) = (tx.send(guard::attempt(|| fluidcraft_api::fields::mesh_set(&case, case_file.as_deref(), None, false))), ctx) {
                 ctx.request_repaint();
             }
         });
@@ -726,6 +736,7 @@ impl FieldViews {
         let Some(set) = self.fields.clone().or(before_run.clone()) else {
             let text = match (&self.mesh, &self.before_run_hint) {
                 _ if running => "The scene appears with the first fields from the run.".to_string(),
+                _ if self.loading.is_some() => "Reading the fields the run saved…".to_string(),
                 _ if self.mesh_loading.is_some() => "Reading the mesh…".to_string(),
                 (Some((_, Err(e))), _) => format!("Run the case to see this scene: it is drawn from the solution's fields. Before a run it shows the mesh, which cannot be read now: {e}."),
                 (_, Some(hint)) => format!("Run the case to see this scene: it is drawn from the solution's fields. {hint}"),

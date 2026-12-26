@@ -1,0 +1,11 @@
+# Acceptance criteria. The quick runs are cargo tests that assert themselves (fv/tests/cht_contact.rs):
+#   flat (two_parts_with_paste_between_them_conduct_the_exact_heat):
+#     heat flow into the chip, out of it, into the sink and out of it:  within 1e-6 of q A
+#     temperature on the chip's side of the joint:                      within 1e-5 K
+#     step in temperature across the joint:                             within 1e-5 K of q R''
+#   round (lagging_on_a_pipe_touches_it_all_the_way_round), with a contact resistance and without:
+#     heat flow across the joint:                                       within 1 %
+#     shared area:                                                      within 1 % of 2 pi r L
+#     heat in on the inside and out on the outside:                     within 1e-6 of the heat across
+# The unit tests in fv/src/cht/tests.rs hold two solids in series, a block cut in two, a chip on a
+# larger board and two bodies that share their heat in time to round-off.

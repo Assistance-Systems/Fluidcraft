@@ -73,7 +73,7 @@ impl Panel<'_> {
                     Some(PorousFit::Measured { points, thickness, transverse }) => {
                         for (i, pt) in points.iter().enumerate() {
                             crate::app::field(ui, &format!("Measured point {}", i + 1));
-                            ui.horizontal(|ui| {
+                            crate::app::in_row(ui, |ui| {
                                 if let Some(v) = self.num_box(ui, &format!("model.fit.points.{i}.0"), "velocity", Some(pt[0]), "m/s", Dim::NONE, 60.0, "") {
                                     self.change(&format!("model.fit.points.{i}.0"), json!(v));
                                 }
@@ -113,7 +113,7 @@ impl Panel<'_> {
             ZoneModel::Net(n) => {
                 let sn = n.solidity_resolved();
                 crate::app::field(ui, "Net solidity");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if let Some(v) = self.num_box(ui, "model.solidity", "net solidity", Some(sn.value), "", Dim::NONE, 70.0, "") {
                         self.change("model.solidity", json!(v));
                     }
@@ -128,7 +128,7 @@ impl Panel<'_> {
                 self.pick(ui, "model.screen", "Screen model", &screen, &screens());
                 if matches!(z.shape, ZoneShape::Cylinder { .. }) {
                     crate::app::field(ui, "Net layer thickness");
-                    ui.horizontal(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         if let Some(v) = self.num_box(ui, "model.thickness", "net layer thickness", n.thickness, "m", Dim::LENGTH, 70.0, "3 cells") {
                             self.change("model.thickness", json!(v));
                         }

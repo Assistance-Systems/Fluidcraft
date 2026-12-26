@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+pulsating_flow,amplitude_middle,1.0542,,,"Exact: |1 - cosh(l y)/cosh(l h)| with l = sqrt(i omega / nu), over G / omega, for flow between two plates under a pressure gradient that swings; h sqrt(omega / nu) = 5 at y = 0.025 h (Womersley (1955), J. Physiol. 127, 553-563, solves the round pipe; White (2006), Viscous Fluid Flow, 3rd ed., McGraw-Hill, chapter 3)"
+pulsating_flow,lag_middle_deg,91.19,,,"Exact, as above: the phase behind the pressure gradient"
+pulsating_flow,amplitude_quarter,1.0513,,,"Exact, as above at y = 0.475 h"
+pulsating_flow,lag_quarter_deg,82.07,,,"Exact, as above at y = 0.475 h"
+swinging_temperature,amplitude_21mm,0.3082,,,"Exact: exp(-k x) with k = sqrt(omega / (2 alpha)) at x = 21 mm, alpha = 1e-4 m2/s, over the surface's swing (Carslaw & Jaeger (1959), Conduction of Heat in Solids, 2nd ed., Oxford University Press, sec. 2.6)"
+swinging_temperature,lag_21mm_deg,67.44,,,"Exact, as above: k x"
+swinging_heat_flux,amplitude_21mm,0.3082,,,"Exact: a flux q cos(omega t) gives the surface the swing q / (sqrt(2) lambda k), an eighth of a turn later (Carslaw & Jaeger (1959), sec. 2.9)"
+swinging_heat_flux,lag_21mm_deg,112.44,,,"Exact, as above: k x + 45 degrees"

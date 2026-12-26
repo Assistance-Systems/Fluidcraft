@@ -13,6 +13,7 @@ START HERE:
 
 USAGE:
   fluidcraft --help                         (this text; also -h and help)
+  fluidcraft <command> --help               (the lines about that command; nothing is run)
   fluidcraft --version
   fluidcraft validate poiseuille
   fluidcraft validate cylinder [--case 1|2] [--n 20] [--u 0.075]   (--n: a multiple of 10)
@@ -23,11 +24,15 @@ USAGE:
                  not report is skipped)
   fluidcraft tunnel <part.stl> [--scale 0.001] [--speed 10] [--nu 1.46e-5] [--rho 1.225]
                               [--cells 32] [--passes 3] [--out out] [--save case.fluidcraft.toml]
+                              (--scale turns the lengths in the file into metres: 0.001 for a part
+                               in mm, 1 when left out; --speed is in m/s, --nu in m²/s and --rho in
+                               kg/m³; --cells counts across the part, and --passes is how many times
+                               the flow goes through the tunnel)
                               [--init rest|freestream|precursor] (default freestream)
                               [--init-coarsen 2] [--init-re 500] [--init-passes 1]
                               (precursor: a laminar TRT run, Re capped, on a coarser grid,
                                whose field starts the full run)
-                              [--refine off|auto|1..4] [--refine-wake 1]
+                              [--refine off|auto|1..4] [--refine-margin 0.5] [--refine-wake 1]
                               (nested grid levels around the part and wake; --cells is
                                across the part on the finest level)
                               [--refine-follow [vorticity|gradient]] [--refine-threshold 0.05]
@@ -80,6 +85,26 @@ or with one that is not a number or not among the choices, --gpu with a build th
 support). A study exits 0 when at least one design point ran: the ones that failed are in the
 status column of <out>/study.csv.
 ";
+
+/// The help on `command`: its own lines of [`USAGE`], or all of the text for one that has none.
+fn help_on(command: Option<&str>) -> String {
+    let mut own = false;
+    let lines: Vec<&str> = USAGE
+        .lines()
+        .filter(|l| {
+            own = match l.strip_prefix("  fluidcraft ") {
+                Some(rest) => rest.split_whitespace().next() == command,
+                // what is said about a command stands further in than the command
+                None => own && l.starts_with("   "),
+            };
+            own
+        })
+        .collect();
+    if lines.is_empty() {
+        return USAGE.into();
+    }
+    format!("{}\n\nRun `fluidcraft --help` for the other commands, --gpu, --cumulant and --double, and the exit codes.\n", lines.join("\n"))
+}
 
 /// Wrong usage: `msg`, then the usage text, on stderr, and exit code 2.
 fn usage_error(msg: &str) -> ! {
@@ -150,7 +175,7 @@ fn max_error_limits(args: &[String]) -> Vec<(String, f64)> {
     limits
 }
 
-/// The options (`--name`) each command knows, besides `--gpu`, `--cumulant`, `--double` and `--help`.
+/// The options (`--name`) each command knows, besides `--gpu`, `--cumulant` and `--double`.
 /// `None` for a command or subcommand with none to check (it is reported by its own code).
 fn known_options(args: &[String]) -> Option<&'static [&'static str]> {
     Some(match (args.first()?.as_str(), args.get(1).map(String::as_str)) {
@@ -160,7 +185,7 @@ fn known_options(args: &[String]) -> Option<&'static [&'static str]> {
         ("validate", Some("square")) => &["--max-error", "--n", "--span", "--cs"],
         ("validate", _) => &["--max-error"],
         ("tunnel", _) => &[
-            "--scale", "--speed", "--nu", "--rho", "--cells", "--passes", "--out", "--save", "--init", "--init-coarsen", "--init-re", "--init-passes", "--refine", "--refine-wake", "--refine-follow", "--refine-threshold",
+            "--scale", "--speed", "--nu", "--rho", "--cells", "--passes", "--out", "--save", "--init", "--init-coarsen", "--init-re", "--init-passes", "--refine", "--refine-margin", "--refine-wake", "--refine-follow", "--refine-threshold",
             "--refine-every", "--refine-max-cells",
         ],
         ("run", _) => &["--resume"],
@@ -174,7 +199,7 @@ fn known_options(args: &[String]) -> Option<&'static [&'static str]> {
 /// An option the command does not know is a usage error, so a typo such as `--cell 64` does not start
 /// a run with the default grid.
 fn reject_unknown_options(args: &[String]) {
-    const GLOBAL: [&str; 6] = ["--gpu", "--cumulant", "--double", "--help", "-h", "--version"];
+    const GLOBAL: [&str; 3] = ["--gpu", "--cumulant", "--double"];
     let Some(known) = known_options(args) else { return };
     for a in args.iter().skip(1) {
         // a value such as -1 or -.5 is no option; only --name and -x are
@@ -193,16 +218,19 @@ fn flag(args: &[String], name: &str) -> bool {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        None => {
-            eprint!("{USAGE}");
-            std::process::exit(2);
-        }
-        Some("--help" | "-h" | "help") => {
-            let _ = std::io::stdout().write_all(USAGE.as_bytes());
-            return;
-        }
-        _ => {}
+    let Some(first) = args.first() else {
+        eprint!("{USAGE}");
+        std::process::exit(2);
+    };
+    // a question about the program never starts a run, wherever it stands among the arguments
+    if first == "help" || flag(&args, "--help") || flag(&args, "-h") {
+        let command = args.iter().map(String::as_str).find(|a| !matches!(*a, "help" | "--help" | "-h"));
+        let _ = std::io::stdout().write_all(help_on(command).as_bytes());
+        return;
+    }
+    if matches!(first.as_str(), "-V" | "version") || flag(&args, "--version") {
+        println!("fluidcraft {}", env!("CARGO_PKG_VERSION"));
+        return;
     }
     reject_unknown_options(&args);
     if flag(&args, "--gpu") {
@@ -218,9 +246,8 @@ fn main() {
     if flag(&args, "--double") {
         fluidcraft::sim::USE_DOUBLE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    match args.first().map(String::as_str) {
-        Some("--version" | "-V" | "version") => println!("fluidcraft {}", env!("CARGO_PKG_VERSION")),
-        Some("validate") => {
+    match first.as_str() {
+        "validate" => {
             const CASES: &str = "poiseuille, cylinder, sphere or square";
             // read before anything runs, so that a malformed limit stops the command at once
             let limits = max_error_limits(&args);
@@ -275,7 +302,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("tunnel") => {
+        "tunnel" => {
             let Some(stl) = args.get(1) else {
                 usage_error("tunnel needs a part file (an STL)");
             };
@@ -302,6 +329,9 @@ fn main() {
                 faces: None,
                 fluid: None,
                 domain: None,
+                zones: Vec::new(),
+                up: [0.0, 0.0, 1.0],
+                moving: Vec::new(),
                 collision: fluidcraft::sim::collision(),
                 init: tunnel::InitOpts {
                     mode: match opt(&args, "--init", String::from("freestream")).as_str() {
@@ -321,6 +351,7 @@ fn main() {
                 refinement: tunnel::RefineOpts {
                     mode: refine_mode,
                     levels: refine_levels,
+                    margin: opt(&args, "--refine-margin", 0.5),
                     wake: opt(&args, "--refine-wake", 1.0),
                     dynamic: follow.is_some(),
                     criterion: match follow.flatten().unwrap_or("vorticity") {
@@ -351,7 +382,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("run") => {
+        "run" => {
             let c = load_case(&args);
             let resume = option_maybe_value(&args, "--resume").map(|v| v.unwrap_or("latest"));
             if let Err(e) = tunnel::run_from(&c, resume) {
@@ -359,16 +390,16 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("mesh") => mesh_command(&args),
-        Some("parts") => parts_command(&args),
-        Some("study") => {
+        "mesh" => mesh_command(&args),
+        "parts" => parts_command(&args),
+        "study" => {
             let c = load_case(&args);
             if let Err(e) = fluidcraft::study::run(&c) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }
         }
-        Some("solidcraft-params") => {
+        "solidcraft-params" => {
             let Some(d) = args.get(1) else {
                 usage_error("solidcraft-params needs a SolidCraft design file");
             };
@@ -380,8 +411,7 @@ fn main() {
                 }
             }
         }
-        Some(other) => usage_error(&format!("unknown command \"{other}\"")),
-        None => unreachable!("no arguments are handled above"),
+        other => usage_error(&format!("unknown command \"{other}\"")),
     }
 }
 

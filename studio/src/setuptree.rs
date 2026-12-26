@@ -15,7 +15,8 @@ use crate::tree::{leaf_with, status_color, status_of, Command, NodeId, TreeState
 use eframe::egui::{self, RichText};
 use fluidcraft::case::{Case, CaseIssue, Kind, NodePath, Severity};
 use fluidcraft_case::fsi::{BeamSpec, BeamSupport, ExternalSpec, FsiCoupling, ModalSpec, MountSpec, Structure, Transport};
-use fluidcraft_case::setup::{Boundary, Phases, Region, Setup, SetupKind};
+use fluidcraft_case::setup::{Boundary, Phases, Region, Setup, SetupKind, ZoneShape};
+use fluidcraft_case::zones::PhysicsZone;
 // one list of boundary types and one way to start an object, for the tree, the properties and
 // the command layer's `node.actions`
 pub use fluidcraft_api::nodeactions::{boundary_kind as kind_json, boundary_type, new_launch, solid_for_part, BOUNDARY_TYPES};
@@ -44,7 +45,8 @@ pub enum SetupNode {
     Mooring(String),
     Panels(String),
     Frame(String),
-    /// A physics zone of a region (porous medium, propeller disk, rotating frame): region, zone.
+    /// A physics zone of a region (porous medium, propeller disk, rotating frame, trees):
+    /// region, zone.
     Zone(String, String),
     /// A periodic pair of a region: region, pair.
     Periodic(String, String),
@@ -695,6 +697,8 @@ pub fn interface<'a>(s: &'a Setup, r: &str, x: &str) -> Option<&'a fluidcraft_ca
 }
 
 /// `zone.add` templates for the "New zone" menu: (label, zone JSON) at `centre`, sized `size` (m).
+/// Plants stand on the ground at `centre` in a size of their own ([`plant`] puts them in front of
+/// the parts).
 pub fn new_zones(centre: [f64; 3], size: f64) -> Vec<(&'static str, Value)> {
     let h = 0.5 * size;
     let cyl = json!({"type": "cylinder", "centre": centre, "axis": [1.0, 0.0, 0.0], "radius": h, "length": 0.1 * size});
@@ -733,6 +737,22 @@ pub fn new_zones(centre: [f64; 3], size: f64) -> Vec<(&'static str, Value)> {
             json!({"name": "Actuator line", "shape": {"type": "cylinder", "centre": centre, "axis": [1.0, 0.0, 0.0], "radius": h, "length": 0.1 * size},
                    "model": {"type": "actuator_line", "rpm": 100.0, "hub_radius": 0.05 * h, "blades": {"count": 3, "kind": "turbine"}}}),
         ),
+        // a street tree: a crown 6 m wide and 7 m high on a trunk of 3 m, which the wind passes
+        (
+            "Tree",
+            json!({"name": "Tree", "shape": {"type": "cylinder", "centre": [centre[0], centre[1], centre[2] + 6.5], "axis": [0.0, 0.0, 1.0], "radius": 3.0, "length": 7.0},
+                   "model": {"type": "vegetation", "plant": "tree"}}),
+        ),
+        (
+            "Hedge",
+            json!({"name": "Hedge", "shape": {"type": "box", "min": [centre[0] - 0.5, centre[1] - 5.0, centre[2]], "max": [centre[0] + 0.5, centre[1] + 5.0, centre[2] + 2.0]},
+                   "model": {"type": "vegetation", "plant": "hedge"}}),
+        ),
+        (
+            "Forest or shelter belt",
+            json!({"name": "Forest", "shape": {"type": "box", "min": [centre[0] - 25.0, centre[1] - 25.0, centre[2]], "max": [centre[0] + 25.0, centre[1] + 25.0, centre[2] + 20.0]},
+                   "model": {"type": "vegetation", "plant": "deciduous_forest", "leaves": {"spread": "crown", "densest": 0.7}}}),
+        ),
     ]
 }
 
@@ -762,6 +782,13 @@ pub fn phase_materials(p: &Phases) -> Vec<&str> {
 /// keeps its own, simpler tree.
 pub fn is_setup_case(case: &Case) -> bool {
     fluidcraft_api::setupedit::is_setup_case(&case.setup)
+}
+
+/// The mesh made elsewhere that the case runs on: its walls are the body, so it needs no part.
+pub fn mesh_without_a_part(case: &Case) -> Option<&str> {
+    use fluidcraft::case::{MeshKind, PolySource};
+    let m = case.active_mesh().filter(|_| case.solver.method.is_fv())?;
+    matches!(m.kind, MeshKind::Polyhedral { source: PolySource::File { .. } }).then_some(m.name.as_str())
 }
 
 /// Every node of the setup tree in tree order, with the folder it is in.
@@ -907,8 +934,12 @@ pub fn node_of(case: &Case, path: &str) -> Option<NodeId> {
 
 /// The node to show when nothing else is picked: the boat (the first body) of a setup case,
 /// else its first part or region; the part of a wind tunnel. A wind tunnel made of parts shows
-/// its first part in either tree.
+/// its first part in either tree. With the fluid inside the parts it is their region, which lists
+/// the openings and says which one is the inlet.
 pub fn home(case: &Case) -> NodeId {
+    if let Some(r) = case.setup.regions.get(0).filter(|r| r.domain.is_inside()) {
+        return NodeId::Setup(SetupNode::Region(r.name.clone()));
+    }
     if !is_setup_case(case) {
         return tunnel_part(case);
     }
@@ -1057,7 +1088,7 @@ fn branch<'a, 'b>(
     ui: &mut egui::Ui,
     cx: &mut Cx<'a, 'b>,
     node: SetupNode,
-    text: String,
+    text: impl Into<RichText>,
     word: &str,
     children: impl FnOnce(&mut egui::Ui, &mut Cx<'a, 'b>),
     mut menu: impl FnMut(&mut egui::Ui, Slot, &mut Vec<Command>),
@@ -1072,7 +1103,7 @@ fn branch<'a, 'b>(
     let mut resp = None;
     let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
     let open = state.is_open();
-    state.show_header(ui, |ui| resp = leaf_with(ui, n.clone(), RichText::new(text), Some(word), cx.st, cx.out)).body(|ui| children(ui, cx));
+    state.show_header(ui, |ui| resp = leaf_with(ui, n.clone(), text.into(), Some(word), cx.st, cx.out)).body(|ui| children(ui, cx));
     cx.st.header_drawn(&path, id);
     cx.st.folds(&n, &path, open);
     if let Some(r) = resp {
@@ -1082,7 +1113,7 @@ fn branch<'a, 'b>(
 }
 
 /// A node without children.
-fn node(ui: &mut egui::Ui, cx: &mut Cx, node: SetupNode, text: String, word: &str, mut menu: impl FnMut(&mut egui::Ui, Slot, &mut Vec<Command>)) {
+fn node(ui: &mut egui::Ui, cx: &mut Cx, node: SetupNode, text: impl Into<RichText>, word: &str, mut menu: impl FnMut(&mut egui::Ui, Slot, &mut Vec<Command>)) {
     let n = NodeId::Setup(node);
     if !cx.st.shows(&n) {
         return;
@@ -1090,7 +1121,7 @@ fn node(ui: &mut egui::Ui, cx: &mut Cx, node: SetupNode, text: String, word: &st
     // indent like a branch's header, so leaves line up with nodes that have children
     ui.horizontal(|ui| {
         ui.add_space(ui.spacing().indent);
-        if let Some(r) = leaf_with(ui, n.clone(), RichText::new(text), Some(word), cx.st, cx.out) {
+        if let Some(r) = leaf_with(ui, n.clone(), text.into(), Some(word), cx.st, cx.out) {
             let (case, st) = (cx.case, crate::tree::state(cx.st));
             r.context_menu(|ui| crate::nodeactions::menu(ui, case, &n, st, cx.out, &mut menu));
         }
@@ -1160,10 +1191,13 @@ fn boundary_folder<'a, 'b>(ui: &mut egui::Ui, cx: &mut Cx<'a, 'b>, s: &Setup, r:
                 let cx = &mut cx;
                 let bn = SetupNode::Boundary(rn.clone(), b.name.clone());
                 let t = boundary_type(b);
-                let text = format!("{}  ({})", b.name, t.word.to_lowercase());
+                // one the mesh in use does not have, such as a side of the wind tunnel on an
+                // imported mesh, does nothing now
+                let text =
+                    if case.on_mesh(b) { RichText::new(format!("{}  ({})", b.name, t.word.to_lowercase())) } else { RichText::new(format!("{}  (not used)", b.name)).weak() };
                 if b.damping.is_some() {
                     let damping = SetupNode::Damping(rn.clone(), b.name.clone());
-                    branch(ui, cx, bn, text, t.word, |ui, cx| node(ui, cx, damping, "Wave damping".into(), "Wave damping", none), new_menu(new));
+                    branch(ui, cx, bn, text, t.word, |ui, cx| node(ui, cx, damping, "Wave damping", "Wave damping", none), new_menu(new));
                 } else {
                     node(ui, cx, bn, text, t.word, new_menu(new));
                 }
@@ -1188,10 +1222,17 @@ fn new_boundary_menu(ui: &mut egui::Ui, s: &Setup, region: &str, out: &mut Vec<C
 }
 
 /// The "New zone" menu of a region: a porous medium, a propeller disk or a rotating frame, at
-/// the origin and a metre across, to be placed in its properties.
-fn new_zone_menu(ui: &mut egui::Ui, s: &Setup, region: &str, out: &mut Vec<Command>) {
-    let taken = s.regions.by_name(region).map(|r| r.zones.iter().map(|z| z.name.clone()).collect::<Vec<_>>()).unwrap_or_default();
+/// the origin and a metre across, to be placed in its properties; or a tree, a hedge or a forest
+/// in front of the parts ([`plant`]).
+fn new_zone_menu(ui: &mut egui::Ui, case: &Case, region: &str, out: &mut Vec<Command>) {
+    let none = Default::default();
+    let zones = case.setup.regions.by_name(region).map_or(&none, |r| &r.zones);
+    let taken: Vec<String> = zones.iter().map(|z| z.name.clone()).collect();
+    let parts = part_box(case);
     for (label, mut z) in new_zones([0.0; 3], 1.0) {
+        if let (Some(b), "vegetation") = (parts, z["model"]["type"].as_str().unwrap_or_default()) {
+            plant(&mut z, b, &zones.0);
+        }
         let base = z["name"].as_str().unwrap_or("Zone").to_string();
         let mut name = base.clone();
         let mut n = 2;
@@ -1202,6 +1243,44 @@ fn new_zone_menu(ui: &mut egui::Ui, s: &Setup, region: &str, out: &mut Vec<Comma
         z["name"] = json!(name);
         exec(ui, label, "zone.add", json!({"region": region, "zone": z}), out);
     }
+}
+
+/// The box of the parts the fluid flows around, m. Their triangles are read once and remembered.
+fn part_box(case: &Case) -> Option<([f64; 3], [f64; 3])> {
+    if case.fluid_inside() {
+        return None;
+    }
+    let plain = case.plain_part();
+    let g = fluidcraft::reference::part_geometry(&case.tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()?;
+    Some((g.lo, g.hi))
+}
+
+/// Puts the plants of the new zone `z`, a template that stands at the origin, on the ground in
+/// front of parts whose box is from `lo` to `hi`, half their own height away from them. Where
+/// plants of `zones` stand already they go beside them, so that one click after another makes a
+/// row across a wind along X.
+fn plant(z: &mut Value, (lo, hi): ([f64; 3], [f64; 3]), zones: &[PhysicsZone]) {
+    let Ok(mut shape) = serde_json::from_value::<ZoneShape>(z["shape"].clone()) else { return };
+    let (a, b) = shape.bounds();
+    let tenth = |v: f64| (v * 10.0).round() / 10.0;
+    let (x, y) = (tenth(lo[0] - 0.5 * b[2] - b[0]), tenth(0.5 * (lo[1] + hi[1])));
+    // a hedge goes on where the last one ends; crowns get a third of their width between them
+    let step = (b[1] - a[1]) * if matches!(shape, ZoneShape::Box { .. } | ZoneShape::TurnedBox { .. }) { 1.0 } else { 4.0 / 3.0 };
+    let at = |i: usize| [x, y + i.div_ceil(2) as f64 * if i % 2 == 0 { -step } else { step }, lo[2]];
+    let taken = |d: [f64; 3]| {
+        zones.iter().any(|o| {
+            let (p, q) = o.shape.bounds();
+            (0..3).all(|k| a[k] + d[k] < q[k] - 1e-6 && b[k] + d[k] > p[k] + 1e-6)
+        })
+    };
+    // the middle first, then one place to each side, then two
+    let d = (0..200).map(at).find(|d| !taken(*d)).unwrap_or(at(0));
+    let moved = |c: [f64; 3]| [0, 1, 2].map(|k| c[k] + d[k]);
+    match &mut shape {
+        ZoneShape::Sphere { centre, .. } | ZoneShape::Cylinder { centre, .. } | ZoneShape::TurnedBox { centre, .. } => *centre = moved(*centre),
+        ZoneShape::Box { min, max } => (*min, *max) = (moved(*min), moved(*max)),
+    }
+    z["shape"] = json!(shape);
 }
 
 /// The "New periodic pair or interface" menu of a region: a translational pair, a rotational
@@ -1417,7 +1496,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
             for r in s.regions.iter() {
                 let rn = r.name.clone();
                 let new_boundary = |ui: &mut egui::Ui, out: &mut Vec<Command>| new_boundary_menu(ui, s, &r.name, out);
-                let new_zone = |ui: &mut egui::Ui, out: &mut Vec<Command>| new_zone_menu(ui, s, &r.name, out);
+                let new_zone = |ui: &mut egui::Ui, out: &mut Vec<Command>| new_zone_menu(ui, case, &r.name, out);
                 let new_join = |ui: &mut egui::Ui, out: &mut Vec<Command>| new_join_menu(ui, &r.name, out);
                 branch(
                     ui,
@@ -1442,7 +1521,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                                     node(ui, cx, SetupNode::Zone(rn.clone(), z.name.clone()), text, "Physics zone", new_menu(new_zone));
                                 }
                                 if r.zones.is_empty() {
-                                    ui.weak("  (none: right-click to add a porous medium, propeller disk or rotating frame)");
+                                    ui.weak("  (none: right-click to add a porous medium, propeller disk, rotating frame or tree)");
                                 }
                             },
                             new_menu(new_zone),
@@ -1480,7 +1559,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                         }
                         if r.sea_mesh.is_some() {
                             let about = "How big the sea is and where its cells are fine; every size is automatic and can be set.";
-                            node(ui, cx, SetupNode::SeaMesh(rn.clone()), "Sea mesh plan".into(), "Sea mesh plan", note(about));
+                            node(ui, cx, SetupNode::SeaMesh(rn.clone()), "Sea mesh plan", "Sea mesh plan", note(about));
                         }
                     },
                     new_menu(new_boundary),
@@ -1537,7 +1616,7 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
                         );
                     }
                     if s.parts.is_empty() {
-                        ui.weak("  (none: right-click Parts, then Import STL)");
+                        ui.weak("  (none: right-click Parts, then Import part…)");
                     }
                 },
                 |ui, slot, out| crate::tree::geometry_menu(ui, case, busy, slot, out),
@@ -1598,7 +1677,7 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
                         "Body",
                         |ui, cx| {
                             if has_launch {
-                                node(ui, cx, launch, "Launch".into(), "Launch", note(about));
+                                node(ui, cx, launch, "Launch", "Launch", note(about));
                             }
                             if lines > 0 {
                                 node(ui, cx, mooring, format!("Mooring lines  ({lines})"), "Mooring line", none);
@@ -1671,9 +1750,20 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
     }
 }
 
+/// Why `case`'s solver takes no physics zones, or None when it does.
+fn no_zones(case: &Case) -> Option<&'static str> {
+    use fluidcraft::case::SolverMethod as M;
+    match case.solver.method {
+        M::Lbm { .. } => Some("The lattice Boltzmann solver leaves trees, fans, porous media and other physics zones out. Pick a finite-volume solver under Solvers first."),
+        M::FvDensity { .. } => Some("The density-based solver leaves trees, fans, porous media and other physics zones out. Pick the pressure-based finite-volume solver under Solvers first."),
+        _ => None,
+    }
+}
+
 /// "Add to the set-up": the folders the tree leaves out while they are empty (solids, bodies,
-/// hull panels, frames, FSI couplings, far-field noise), each with its New menu, so a case
-/// shows only what it uses and the rest is one click away.
+/// hull panels, frames, FSI couplings, far-field noise, a region's physics zones), each with its
+/// New menu, so a case shows only what it uses and the rest is one click away. What the solver
+/// leaves out is greyed, with the reason.
 pub fn add_menu(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec<Command>) {
     if st.filtering() {
         return;
@@ -1699,14 +1789,13 @@ pub fn add_menu(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Ve
         kinds.push(("Far-field noise", "acoustics"));
     }
     let mut owned: Vec<(String, String)> = vec![];
-    if setup {
-        for r in s.regions.iter() {
-            if r.zones.is_empty() {
-                owned.push((format!("Physics zones in {}", r.name), format!("regions/{}/zones", r.name)));
-            }
-            if r.periodic.is_empty() && r.interfaces.is_empty() {
-                owned.push((format!("Periodic pairs and interfaces in {}", r.name), format!("regions/{}/joins", r.name)));
-            }
+    for r in s.regions.iter() {
+        // a wind tunnel has them too: trees round a house, a filter, a fan
+        if r.zones.is_empty() {
+            owned.push((format!("Physics zones in {}", r.name), format!("regions/{}/zones", r.name)));
+        }
+        if setup && r.periodic.is_empty() && r.interfaces.is_empty() {
+            owned.push((format!("Periodic pairs and interfaces in {}", r.name), format!("regions/{}/joins", r.name)));
         }
     }
     if case.monitors.iter().next().is_none() {
@@ -1749,13 +1838,18 @@ pub fn add_menu(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Ve
             });
         }
         for (title, path) in &owned {
+            let why = no_zones(case).filter(|_| path.ends_with("/zones"));
+            if let Some(why) = why {
+                ui.add_enabled(false, egui::Button::new(title)).on_disabled_hover_text(why);
+                continue;
+            }
             ui.menu_button(title, |ui| {
                 // a region's zones and joins have choices of their own, drawn by the folder
                 let region = path.split('/').nth(1).unwrap_or_default().to_string();
                 let mut m = |ui: &mut egui::Ui, slot: Slot, out: &mut Vec<Command>| {
                     if let Slot::Menu(_) = slot {
                         if path.ends_with("/zones") {
-                            new_zone_menu(ui, s, &region, out);
+                            new_zone_menu(ui, case, &region, out);
                         } else if path.ends_with("/joins") {
                             new_join_menu(ui, &region, out);
                         }
@@ -2051,6 +2145,32 @@ mod tests {
         Case::from_template(&t)
     }
 
+    /// One click after another on "Tree" in front of a house 12 m wide that stands at z = 2.
+    #[test]
+    fn new_plants_stand_in_front_of_the_part_in_a_row() {
+        let house = ([-4.0, -5.0, 2.0], [4.0, 7.0, 9.0]);
+        let row = |what: &str, n: usize| {
+            let mut zones: Vec<PhysicsZone> = vec![];
+            for i in 0..n {
+                let mut z = new_zones([0.0; 3], 1.0).into_iter().find(|t| t.0 == what).unwrap().1;
+                plant(&mut z, house, &zones);
+                z["name"] = json!(format!("{what} {i}"));
+                zones.push(serde_json::from_value(z).unwrap());
+            }
+            zones.iter().map(|z| z.shape.bounds()).collect::<Vec<_>>()
+        };
+        // a tree 10 m high stands 5 m in front of the house, its crown from 3 m above the ground
+        let trees = row("Tree", 4);
+        assert_eq!(trees[0], ([-15.0, -2.0, 5.0], [-9.0, 4.0, 12.0]));
+        // the next ones to one side, to the other and beyond, with 2 m between the crowns
+        assert_eq!(trees.iter().map(|t| t.0[1]).collect::<Vec<_>>(), [-2.0, 6.0, -10.0, 14.0]);
+        // hedges go on where the last one ends
+        let hedges = row("Hedge", 3);
+        assert_eq!(hedges[0], ([-6.0, -4.0, 2.0], [-5.0, 6.0, 4.0]));
+        assert_eq!(hedges.iter().map(|t| t.0[1]).collect::<Vec<_>>(), [-4.0, 6.0, -14.0]);
+        assert_eq!(row("Forest or shelter belt", 1)[0], ([-64.0, -24.0, 2.0], [-14.0, 26.0, 22.0]));
+    }
+
     #[test]
     fn the_wind_tunnel_keeps_its_tree_and_the_lifeboat_gets_the_setup_tree() {
         assert!(!is_setup_case(&Case::default()));
@@ -2097,6 +2217,10 @@ mod tests {
         assert!(!NodeId::Setup(SetupNode::Part("Ball".into())).exists(&c), "not also as a setup part");
         assert_eq!(part_node(&c), ball);
         assert_eq!(home(&c), ball);
+        // with the fluid inside it, the region that lists its openings
+        let mut inside = c.clone();
+        inside.setup.regions.0[0].domain = fluidcraft_case::setup::Domain::inside();
+        assert_eq!((part_node(&inside), home(&inside)), (ball.clone(), NodeId::Setup(SetupNode::Region("Tunnel".into()))));
         assert_eq!(node_of(&c, "geometry/parts/Ball"), Some(ball.clone()));
         assert_eq!(node_of(&c, "geometry/Ball"), Some(ball), "the setup part's own path");
         // its surface, in the Surfaces folder under it

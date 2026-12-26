@@ -10,10 +10,11 @@
 //! iterations" or "Inner residuals below" end it ([`inner_iterations`]).
 
 use crate::fields::{fields_due, save_post, Sent, Snapshots};
-use crate::run::{Budget, More, Normaliser, ResidualRow, RunEvent, RunRequest, StepStatus};
+use crate::run::{written, Budget, More, Normaliser, Requests, ResidualRow, RunEvent, RunRequest, StepStatus};
+use crate::wind_points::{has_energy, FvWind};
 use fluidcraft::case::PolySource;
 use fluidcraft::case::{
-    applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
+    applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, Logic, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
     MAX_INNER_ITERATIONS, STEADY_ITERATION_CAP,
 };
 use fluidcraft::tunnel::Sample;
@@ -24,9 +25,11 @@ use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::{BodyMeshMotion, BodyMotion, Continuum, Initial, Setup, TimeStepping, Turbulence, WallTreatment};
 use fluidcraft_case::setup::{Phases, Time};
 use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver, SolverError};
+use fluidcraft_fv::cht::case::SolidMeshes;
 use fluidcraft_fv::compressible::solver::GasSolver;
 use fluidcraft_fv::compressible::FluxScheme;
 use fluidcraft_fv::solver::FvSolver;
+use fluidcraft_mesh::memory::{size, Fit, Left};
 use fluidcraft_motion::setup::{start_pose, StartPose};
 use fluidcraft_motion::{v3, CouplingSettings, Dofs, HullSurface, Kinematics, Mat3, SixDof};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -73,10 +76,11 @@ pub(crate) fn context(case: &Case, part_box: Option<([f64; 3], [f64; 3])>) -> Re
     let length = part_box.map(|(lo, hi)| fluidcraft::reference::reference_length(lo, hi)).filter(|l| *l > 0.0).unwrap_or(1.0);
     // a 2D case: the reference length is the body's chord, the reference area chord × thickness,
     // so that its coefficients are those of the section (the same for any thickness)
-    if let Some((chord, thickness)) = case.two_d().and_then(|t| t.chord.map(|c| (c, t.thickness))) {
-        return ReportContext::new(rho, speed, chord * thickness, chord);
-    }
-    ReportContext::new(rho, speed, frontal_area, length)
+    let ctx = match case.section() {
+        Some((chord, thickness)) => ReportContext::new(rho, speed, chord * thickness, chord).of_section(true),
+        None => ReportContext::new(rho, speed, frontal_area, length),
+    };
+    ctx.starting_at(case.start_temperature())
 }
 
 /// The reference values of the case's part, read as the solvers read it (None when it cannot be).
@@ -128,6 +132,21 @@ fn report_specs(reports: &ObjectList<Report>) -> (Vec<ReportSpec>, Vec<fluidcraf
     (specs, probes, fluidcraft::case::surface_load_specs(reports))
 }
 
+/// The point probes' values among `samples`, what the solver sampled for them ([`report_specs`]),
+/// as a run's sample keeps them.
+fn probe_slots(probes: &[fluidcraft::case::ProbeSpec], samples: &[fluidcraft_case::solver::Sample]) -> [(u64, f64); fluidcraft::case::MAX_PROBES] {
+    let at = |id: String| samples.iter().find(|s| s.id == id).map_or(f64::NAN, |s| s.value);
+    let values: Vec<f64> = probes.iter().enumerate().map(|(k, p)| p.quantity.of([0, 1, 2].map(|a| at(format!("probe {k} u{a}"))), at(format!("probe {k} p")))).collect();
+    Sample::probe_slots(probes, &values)
+}
+
+/// The same for the forces and moments on named surfaces, from `loads`, the solver's on each of
+/// its wall surfaces.
+fn load_slots(specs: &[fluidcraft::case::SurfaceLoadSpec], loads: &[fluidcraft_case::solver::SurfaceLoad]) -> [(u64, f64); fluidcraft::case::MAX_SURFACE_REPORTS] {
+    let values: Vec<f64> = specs.iter().map(|s| s.value(loads).unwrap_or(f64::NAN)).collect();
+    Sample::load_slots(specs, &values)
+}
+
 /// The value of sample `id` among `samples`, 0 when the solver has none (a moment from a
 /// solver that does not compute moments).
 fn sampled(samples: &[fluidcraft_case::solver::Sample], id: &str) -> f64 {
@@ -167,7 +186,7 @@ fn state_bytes(s: &dyn Solver) -> Vec<u8> {
 /// Run the job on this thread. Answers requests between chunks: snapshots of the fields and VTK
 /// files of them; velocity-plane pictures are refused with the reason.
 pub fn run(job: FvJob, stopping: ObjectList<StopCriterion>, reports: ObjectList<Report>, rec: Option<(RunWriter, SaveFieldsSettings)>, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
-    run_live(job, stopping, reports, None, rec, sink, rx, Restart::default())
+    run_live(job, stopping, reports, None, rec, sink, Requests::new(rx), Restart::default())
 }
 
 /// [`run`], also sending live snapshots of the fields ([`RunEvent::Fields`]) as `live`'s scenes
@@ -202,30 +221,72 @@ thread_local! {
     pub(crate) static SIZED_FOR_MESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The cells a finite-volume run says it has in its summary ("...; 136590 cells; steady").
+pub(crate) fn cells_of(summary: &str) -> Option<usize> {
+    summary.split("; ").find_map(|s| s.strip_suffix(" cells")?.parse().ok())
+}
+
+/// Whether a finite-volume run says in its summary that it is steady: it counts iterations, and what
+/// its files call the time is that count.
+pub(crate) fn steady_of(summary: &str) -> bool {
+    summary.split("; ").any(|s| s == "steady")
+}
+
+/// What a finite-volume run warns about in its summary ("...; steady; warning: a still wall ...").
+pub(crate) fn notes_of(summary: &str) -> impl Iterator<Item = &str> {
+    summary.split("; warning: ").skip(1)
+}
+
 /// The cells the run's mesh has, when that is known before the run makes it: a generated or block
-/// mesh's count, or an imported mesh's (read from its file).
-pub(crate) fn cells_before_run(case: &fluidcraft::case::Case, part_box: Option<([f64; 3], [f64; 3])>) -> Option<usize> {
+/// mesh's count, or an imported mesh's (read from its file). Cancel while it is read stops the run,
+/// as Stop does.
+pub(crate) fn cells_before_run(case: &fluidcraft::case::Case, part_box: Option<([f64; 3], [f64; 3])>, sink: &dyn Fn(RunEvent), rx: &mut Requests) -> Option<usize> {
     if let Some(n) = fluidcraft::linear_solver::mesh_cells(case) {
         return Some(n);
     }
     let imported = matches!(case.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::File { .. } }));
-    imported.then(|| crate::mesh::for_run(case, part_box, &|_| {}).ok()).flatten().map(|(m, _)| m.mesh.n_cells())
+    if !imported {
+        return None;
+    }
+    let read = crate::mesh::for_run(case, part_box, &|_| {}, &mut watch_mesh(sink, rx));
+    match read {
+        Ok((m, _)) => Some(m.mesh.n_cells()),
+        Err(e) => {
+            if e == crate::meshjob::CANCELLED {
+                rx.stop();
+            }
+            None
+        }
+    }
+}
+
+/// What a run does while its mesh is made: tells which job makes it, once, and says whether the
+/// run was asked to stop.
+fn watch_mesh<'a>(sink: &'a dyn Fn(RunEvent), rx: &'a mut Requests) -> impl FnMut(Option<&Arc<crate::meshjob::Job>>) -> bool + 'a {
+    let mut told = false;
+    move |job| {
+        if let Some(job) = job.filter(|_| !told) {
+            told = true;
+            sink(RunEvent::Meshing(job.clone()));
+        }
+        rx.stop_asked()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn run_live(
+pub(crate) fn run_live(
     job: FvJob,
     stopping: ObjectList<StopCriterion>,
     reports: ObjectList<Report>,
     live: Option<ObjectList<Scene>>,
     mut rec: Option<(RunWriter, SaveFieldsSettings)>,
     sink: &dyn Fn(RunEvent),
-    rx: Receiver<RunRequest>,
+    mut rx: Requests,
     restart: Restart,
 ) {
     let fail = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, e: String| {
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.finish("failed", Some(e.clone()));
+            crate::run::close(w, "failed", e.clone(), sink);
         }
         sink(RunEvent::Error(e))
     };
@@ -234,8 +295,9 @@ pub fn run_live(
     // binds to the boundary that names it
     fluidcraft::parts::forget_failed_surface_names();
     case.sync_setup_parts();
-    // the tables boundaries follow (Given as: Table, profiles from tables), read from the case's tables
-    if let Err(e) = case.bake_tables() {
+    // the tables boundaries follow (Given as: Table, profiles from tables), read from the case's tables,
+    // and the functions, read with its parameters
+    if let Err(e) = case.bake_tables().and_then(|_| case.read_functions()) {
         return fail(&mut rec, e);
     }
     // Single precision for the finite-volume solver is mixed precision: the linear solves of
@@ -293,21 +355,48 @@ pub fn run_live(
             Err(e) => return fail(&mut rec, e),
         }
     }
+    // what this solver does not take is said before the mesh is made, which can take minutes.
+    // Periodic pairs and mesh interfaces are joined by the pressure-based solver only; the
+    // free-surface solver glues mesh interfaces (a sliding rotor's) and says itself what it
+    // does not take (periodic pairs, mixing planes)
+    if let Some(r) = case.setup.regions.get(0).filter(|r| density_based && (!r.periodic.is_empty() || !r.interfaces.is_empty())) {
+        return fail(&mut rec, format!("region {} has periodic pairs or mesh interfaces, which the density-based solver does not join yet (at regions/{}). Delete them (setup.delete), or run single-phase, constant-density flow on the pressure-based solver", r.name, r.name));
+    }
+    if !case.setup.fsi.is_empty() && (free_surface || eulerian || density_based) {
+        return fail(&mut rec, "FSI runs with the pressure-based single-phase solver for now: remove the FSI coupling, or switch to it".into());
+    }
+    if (free_surface || density_based) && crate::particles::region_model(&case.setup).is_some() {
+        return fail(&mut rec, "particles are tracked with the pressure-based finite-volume solver only: switch them off in the physics (particles.set with particles null), or use the pressure-based solver".into());
+    }
     // the mesh is made the one way Generate mesh and Studio's mesh scene make it (the automated
     // mesh of a sea region from its sea plan, with the hull cut in); a generated mesh that is up
     // to date is used as it is, and the output says which
-    let (made, recipe) = match crate::mesh::for_run(&case, job.part_box, &|n| sink(RunEvent::Note(n))) {
+    let (made, recipe) = match crate::mesh::for_run(&case, job.part_box, &|n| sink(RunEvent::Note(n)), &mut watch_mesh(sink, &mut rx)) {
         Ok(x) => x,
+        // stopped, by Stop on the run or Cancel on its mesh: there is no solution to go on with
+        Err(e) if e == crate::meshjob::CANCELLED => {
+            let reason = "stopped while its mesh was made".to_string();
+            if let Some((w, _)) = rec.as_mut() {
+                crate::run::close(w, "stopped", reason.clone(), sink);
+            }
+            return sink(RunEvent::Finished { stopped: true, reason });
+        }
         Err(e) => return fail(&mut rec, e),
     };
     let mut notes = made.warnings.clone();
     let mut sea_reference = None;
     // the parts' own surfaces, which the insides of conducting solid parts are meshed from
-    let mut part_surfaces = None;
-    match &recipe {
+    let mut solid_meshes = SolidMeshes::FromFluidMesh;
+    match &*recipe {
         crate::mesh::Recipe::Auto(plan) => {
             notes.extend(plan_y_plus_note(plan.y_plus.value, phys));
-            part_surfaces = Some(plan.parts.clone());
+            if !case.setup.solids.is_empty() {
+                solid_meshes = match crate::inside::materials(&case) {
+                    None => SolidMeshes::Surfaces(plan.parts.clone()),
+                    Some(Ok(walls)) => SolidMeshes::Walls(walls),
+                    Some(Err(e)) => return fail(&mut rec, e),
+                };
+            }
         }
         crate::mesh::Recipe::Sea { reference, .. } => sea_reference = Some(*reference),
         _ => {}
@@ -318,17 +407,9 @@ pub fn run_live(
         Err(a) => (*a.mesh).clone(),
     };
     let cells = mesh.n_cells();
-    // periodic pairs and mesh interfaces are joined by the pressure-based solver only; the
-    // free-surface solver glues mesh interfaces (a sliding rotor's) and says itself what it
-    // does not take (periodic pairs, mixing planes)
-    if let Some(r) = case.setup.regions.get(0).filter(|r| !r.periodic.is_empty() || !r.interfaces.is_empty()) {
-        let density = matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. });
-        if density {
-            return fail(&mut rec, format!("region {} has periodic pairs or mesh interfaces, which the density-based solver does not join yet (at regions/{}). Delete them (setup.delete), or run single-phase, constant-density flow on the pressure-based solver", r.name, r.name));
-        }
-    }
-    if !case.setup.fsi.is_empty() && (free_surface || eulerian || matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. })) {
-        return fail(&mut rec, "FSI runs with the pressure-based single-phase solver for now: remove the FSI coupling, or switch to it".into());
+    match memory_note(cells, matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }), Left::now()) {
+        Ok(note) => notes.extend(note),
+        Err(e) => return fail(&mut rec, e),
     }
     // a run in time without a free surface picks its time step from the cell smallest along
     // the flow (the initial flow's direction, else X)
@@ -342,11 +423,7 @@ pub fn run_live(
         smallest_cell_along(&mesh, if n > 0.0 { v.map(|c| c / n) } else { [1.0, 0.0, 0.0] })
     });
     // Lagrangian particles ride on the pressure-based solver's flow (crate::particles)
-    let density_based = matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. });
     let mut particles = if free_surface || density_based {
-        if crate::particles::region_model(&case.setup).is_some() {
-            return fail(&mut rec, "particles are tracked with the pressure-based finite-volume solver only: switch them off in the physics (particles.set with particles null), or use the pressure-based solver".into());
-        }
         None
     } else {
         let ctx = context(&case, job.part_box);
@@ -414,6 +491,8 @@ pub fn run_live(
         // the structure on the coupled walls; mode files are taken from the case file's folder
         // when it was read
         fluidcraft_fsi::setup::build(&case.setup, &region, mesh, std::path::Path::new(".")).map(|mut s| {
+            // what the functions the boundaries' values follow come to
+            s.fv.function_notes().iter().for_each(|n| sink(RunEvent::Note(n.clone())));
             // the liquid film on the walls: the droplets join it, a steady run settles it at the end
             film = s.fv.film().cloned();
             if let (Some(p), Some(f)) = (particles.as_mut(), film.clone()) {
@@ -437,13 +516,10 @@ pub fn run_live(
             Box::new(s) as Box<dyn Solver>
         })
     } else {
-        use fluidcraft_fv::cht::case::SolidMeshes;
-        let solids = match part_surfaces {
-            Some(p) if !case.setup.solids.is_empty() => SolidMeshes::Surfaces(p),
-            _ => SolidMeshes::FromFluidMesh,
-        };
-        FvSolver::with_solids(&case.setup, &region, mesh, solids).map(|mut s| {
+        FvSolver::with_solids(&case.setup, &region, mesh, solid_meshes).map(|mut s| {
             notes.extend(s.solid_notes().iter().cloned());
+            // what the functions the boundaries' values follow come to
+            s.function_notes().iter().for_each(|n| sink(RunEvent::Note(n.clone())));
             // the GPU: yours, or by the numerics' automatic rule. What keeps a case on the CPU is said in the device
             // the run starts with ("CPU (GPU not used: why)"), and the case runs on the CPU as it always did.
             if case.solver.numerics.wants_gpu(cells) {
@@ -728,16 +804,15 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     let along = case.setup.free_stream(region).map(|f| f.velocity).or_else(|| fluidcraft::model::main_inlet(region).and_then(|b| b.inflow_direction()));
     // the user's zones with cells of their own size, the physics zones' and the other settings
     // go into whichever plan the parts make
-    let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| {
-        plan_with(faces, domain, base, layers, &controls, flow).map(|mut p| {
-            p.zones = zones.clone();
-            p.refine_physics_zones(&physics);
-            if let Some(d) = along {
-                p.flow_along(d);
-            }
-            p
-        })
+    let settled = |mut p: fluidcraft_fv::auto_mesh::MeshPlan| {
+        p.zones = zones.clone();
+        p.refine_physics_zones(&physics);
+        if let Some(d) = along {
+            p.flow_along(d);
+        }
+        p
     };
+    let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| plan_with(faces, domain, base, layers, &controls, flow).map(settled);
     let phys = case.setup.physics.by_name(&region.physics);
     let inlet = case.setup.inflow_speed(region);
     let initial = phys.and_then(|p| match p.initial {
@@ -769,12 +844,16 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         // the density-based solver's inviscid flow has no boundary layer: no prism layers
         inviscid: phys.is_some_and(|p| p.turbulence == fluidcraft_case::setup::Turbulence::Inviscid),
     };
+    // the fluid inside the parts: its walls and openings instead of a box around them
+    if let Some(made) = case.inside() {
+        let made = made?;
+        let fluid = crate::inside::fluid(&case, region, &made);
+        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0);
+        return fluidcraft_fv::auto_mesh::inside::plan(&fluid, base_size, prism_layers, &controls, Flow { speed, ..flow }).map(settled);
+    }
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
     // "Sting/Side"), which the setup names in the parts' wall, so a report can take one part
     // or some of its surfaces
-    if let Some(why) = fluidcraft::parts::unmeshable(&case.tunnel.parts) {
-        return Err(why);
-    }
     if !case.tunnel.parts.is_empty() {
         let s = fluidcraft::parts::surface(&case.tunnel.parts, std::path::Path::new("."))?;
         let mut faces: Vec<(String, Vec<[[f64; 3]; 3]>)> = vec![];
@@ -860,6 +939,18 @@ impl Pace {
         }
         self.per_step
     }
+
+    /// What a run on `cells` cells that has gone for `elapsed` seconds reads about itself.
+    fn read(&self, q: fluidcraft::reports::SystemQuantity, cells: usize, elapsed: f64) -> f64 {
+        use fluidcraft::reports::SystemQuantity as Q;
+        match q {
+            Q::CellCount => cells as f64,
+            Q::StepTime => self.per_step,
+            Q::ElapsedTime => elapsed,
+            Q::Memory => self.memory.map_or(f64::NAN, |m| m as f64),
+            Q::Mlups => cells as f64 / self.per_step / 1e6,
+        }
+    }
 }
 
 /// Run `solver` to the end of the stopping criteria (`sea_mesh`: the mesh is the automated sea mesh
@@ -878,7 +969,7 @@ fn run_solver(
     mut live: Option<ObjectList<Scene>>,
     mut rec: Option<(RunWriter, SaveFieldsSettings)>,
     sink: &dyn Fn(RunEvent),
-    rx: Receiver<RunRequest>,
+    mut rx: Requests,
     restart: Restart,
     mut particles: Option<crate::particles::ParticleRun>,
     film: Option<fluidcraft_fv::film::FilmLink>,
@@ -886,7 +977,7 @@ fn run_solver(
 ) {
     let fail = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, e: String| {
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.finish("failed", Some(e.clone()));
+            crate::run::close(w, "failed", e.clone(), sink);
         }
         sink(RunEvent::Error(e))
     };
@@ -940,7 +1031,8 @@ fn run_solver(
                 let tol = 1e-9 * info.time.abs().max(1.0);
                 let kept: Vec<&(f64, fluidcraft_case::motion::RigidBodyState)> = earlier.iter().filter(|(t, _)| *t <= info.time + tol).collect();
                 for (t, b) in &kept {
-                    let _ = w.body_state(*t, b);
+                    let r = w.body_state(*t, b);
+                    written(w, "body.csv", r, sink);
                 }
                 // the earlier motion should reach the restart, one time step apart
                 let step = kept.len().checked_sub(2).map(|i| kept[i + 1].0 - kept[i].0);
@@ -957,7 +1049,12 @@ fn run_solver(
                 };
             }
         }
-        sink(RunEvent::Note(format!("continued from {} at step {} (t = {:.4} s)", path.display(), info.step, info.time)));
+        let at = if case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady {
+            format!("iteration {}", info.step)
+        } else {
+            format!("step {} (t = {:.4} s)", info.step, info.time)
+        };
+        sink(RunEvent::Note(format!("continued from {} at {at}", path.display())));
         if let Some(g) = gap {
             sink(RunEvent::Note(g));
         }
@@ -1053,6 +1150,7 @@ fn run_solver(
     if transient && fsi_outer.is_none() && !stopping.iter().any(|c| c.enabled && matches!(c.kind, StopKind::MaxInnerIterations { .. })) {
         sink(RunEvent::Note(format!("no criterion limits the inner iterations of a time step: each takes {MAX_INNER_ITERATIONS} at the most")));
     }
+    // (read back with [`cells_of`], [`steady_of`] and [`notes_of`])
     let mut summary = format!(
         "{}; {cells} cells; {}",
         solver.name(),
@@ -1082,12 +1180,16 @@ fn run_solver(
         w.manifest.solver = if matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }) { "fv_density" } else { "fv_rans" }.into();
         w.manifest.summary = summary;
         w.manifest.device = device.into();
-        let _ = w.write_manifest();
+        let r = w.write_manifest();
+        written(w, "run.json", r, sink);
     }
 
     let (mut specs, mut probes, mut surface_specs) = report_specs(&reports);
     // the probes and loads samples.csv has columns for, as the run started
     let columns = (probes.clone(), surface_specs.clone());
+    // the case the reports are taken on: the run's, with its derived parts and field functions as
+    // they are now
+    let mut on = case.clone();
     // reports on named surfaces: from the solver's loads on each wall surface
     if !surface_specs.is_empty() {
         let walls: Vec<String> = solver.surface_loads().into_iter().map(|l| l.surface).collect();
@@ -1134,6 +1236,8 @@ fn run_solver(
     let mut met: Vec<String> = vec![];
     // the time step of the latest step, for where the Courant number is largest at the end
     let mut last_dt = 0.0;
+    // the points the mean wind is measured at, when the run is asked to
+    let mut wind: Option<FvWind> = None;
     // the run goes in stretches: until its stopping criteria (or a Step's steps) end it, then it
     // keeps its solution and waits; More takes it on from where it is
     loop {
@@ -1147,13 +1251,19 @@ fn run_solver(
                     Ok(r) => match answer(r, &mut snaps, solver.as_ref(), steps, sink) {
                         Some(RunRequest::Stop) => break 'run (true, "stopped by the user".to_string()),
                         Some(RunRequest::Criteria(s, r)) => {
+                            let others = r != reports;
                             (stopping, reports) = (applicable(&s, kind), r);
                             // reports added or changed while the run goes: sampled from the next step
                             (specs, probes, surface_specs) = report_specs(&reports);
-                            crate::surface_reports::Recorder::follow(&mut stats, case, &reports, ctx.rho);
+                            let changed = crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
+                            if let Some((w, _)) = rec.as_mut().filter(|_| others || changed) {
+                                crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                            }
                             total = limit(budget, from, &stopping);
-                            sink(RunEvent::Limit(total));
+                            sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
+                            sink(RunEvent::Reports(if changed { samples.clone() } else { vec![] }));
                         }
+                        Some(RunRequest::ReportsOn(now)) => on = now.in_run(case),
                         Some(RunRequest::Scenes(s)) => {
                             if let Some(p) = pictures.as_mut() {
                                 p.set_scenes(&s, steps as u64, solver.time());
@@ -1164,10 +1274,15 @@ fn run_solver(
                         }
                         Some(RunRequest::Numerics(n)) => take_numerics(solver.as_mut(), &mut numerics, n, case, steps, sink),
                         Some(RunRequest::Normalisation(n)) => read = n,
+                        Some(RunRequest::MeasureWind(points)) => {
+                            wind = Some(FvWind::new(points, !transient, has_energy(solver.fields()), total, steps, solver.time()));
+                            sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
+                        }
                         _ => {}
                     },
                 }
             }
+            let (mut ends, mut out_of_time) = (None, false);
             if let Some(last) = samples.last().filter(|_| budget.criteria()) {
                 // the latest residuals as the residual plot shows them, for a steady run's
                 // residual limit
@@ -1180,22 +1295,31 @@ fn run_solver(
                     sink(RunEvent::Met(now.clone()));
                     met = now;
                 }
-                if let Some(r) = should_stop(&stopping, &p) {
-                    break (false, r);
+                ends = should_stop(&stopping, &p);
+                out_of_time = stopping.iter().any(|c| c.enabled && c.logic == Logic::Or && matches!(c.kind, StopKind::WallTime { .. }) && c.met(&p));
+            }
+            if ends.is_none() && total.is_some_and(|t| steps >= t) {
+                let own = budget.end(from, None).is_some_and(|e| steps >= e);
+                ends = Some(if own {
+                    budget.reason(if transient { "time step" } else { "iteration" })
+                } else if capped(&stopping) {
+                    format!("safety limit of {STEADY_ITERATION_CAP} iterations (no stopping criterion limits the run)")
+                } else {
+                    "step limit".into()
+                });
+            }
+            // a steady run that measures the wind goes on until its mean holds still, but not past a limit on the time
+            if let Some(w) = wind.as_mut().filter(|_| budget.criteria() && !out_of_time) {
+                let before = w.ended();
+                if let Some(why) = before.clone().or(ends.take()) {
+                    ends = w.over(steps, why);
+                    if before.is_none() && ends.is_none() {
+                        sink(RunEvent::Limit(w.end(total)));
+                    }
                 }
             }
-            if total.is_some_and(|t| steps >= t) {
-                let own = budget.end(from, None).is_some_and(|e| steps >= e);
-                break (
-                    false,
-                    if own {
-                        budget.reason(if transient { "time step" } else { "iteration" })
-                    } else if capped(&stopping) {
-                        format!("safety limit of {STEADY_ITERATION_CAP} iterations (no stopping criterion limits the run)")
-                    } else {
-                        "step limit".into()
-                    },
-                );
+            if let Some(why) = ends {
+                break (false, why);
             }
             // one step (a steady run's iteration) at a time, each sampled: the plots and the
             // stopping criteria see every one
@@ -1241,7 +1365,8 @@ fn run_solver(
             }
             // the body's motion, every step (body.csv)
             if let (Some(b), Some((w, _))) = (body.as_ref(), rec.as_mut()) {
-                let _ = w.body_state(b.time(), &b.committed().into());
+                let r = w.body_state(b.time(), &b.committed().into());
+                written(w, "body.csv", r, sink);
             }
             // and its mooring lines' tensions
             if let (Some(m), Some(b)) = (mooring.as_mut(), body.as_ref()) {
@@ -1276,41 +1401,27 @@ fn run_solver(
             let f = solver.sample(&specs);
             let force = ["Fx", "Fy", "Fz"].map(|n| sampled(&f, n));
             let moment = ["Mx", "My", "Mz"].map(|n| sampled(&f, n));
-            let probe_values: Vec<f64> = (0..probes.len())
-                .map(|k| {
-                    let u = [0, 1, 2].map(|a| f.iter().find(|s| s.id == format!("probe {k} u{a}")).map_or(f64::NAN, |s| s.value));
-                    let p = f.iter().find(|s| s.id == format!("probe {k} p")).map_or(f64::NAN, |s| s.value);
-                    probes[k].quantity.of(u, p)
-                })
-                .collect();
             // the solver's forces on its wall surfaces, when a report takes them
             let loads = if surface_specs.is_empty() && !stats.as_ref().is_some_and(|s| s.needs_loads()) { vec![] } else { solver.surface_loads() };
-            let surface_values: Vec<f64> = if surface_specs.is_empty() { vec![] } else { surface_specs.iter().map(|s| s.value(&loads).unwrap_or(f64::NAN)).collect() };
             let (mut surface_stats, notes) = stats.as_mut().map(|s| s.sample(solver.fields(), &mut snaps, solver.time(), steps as u64, &loads)).unwrap_or_default();
             notes.into_iter().for_each(|n| sink(RunEvent::Note(n)));
             // what the run reads about itself
-            surface_stats.extend(crate::surface_reports::system_values(&reports, |q| {
-                use fluidcraft::reports::SystemQuantity as Q;
-                match q {
-                    Q::CellCount => cells as f64,
-                    Q::StepTime => per_step,
-                    Q::ElapsedTime => wall + started.elapsed().as_secs_f64(),
-                    Q::Memory => pace.memory.map_or(f64::NAN, |m| m as f64),
-                    Q::Mlups => mlups,
-                }
-            }));
+            surface_stats.extend(crate::surface_reports::system_values(&reports, |q| pace.read(q, cells, wall + started.elapsed().as_secs_f64())));
             let sample = Sample {
                 step: steps,
                 time: solver.time(),
                 force,
                 moment,
                 cd: force[0] / (0.5 * ctx.rho * ctx.speed * ctx.speed * ctx.frontal_area),
-                probes: Sample::probe_slots(&probes, &probe_values),
-                loads: Sample::load_slots(&surface_specs, &surface_values),
+                probes: probe_slots(&probes, &f),
+                loads: load_slots(&surface_specs, &loads),
                 courant: courant.map_or([f64::NAN; 2], |c| [c.0, c.1]),
                 surface_stats,
             };
             samples.push(sample.clone());
+            if let Some(w) = wind.as_mut() {
+                w.follow(&mut snaps, solver.fields(), steps, solver.time(), false);
+            }
             if let Some((w, save)) = rec.as_mut() {
                 let mut row = vec![force[0], force[1], force[2], sample.cd, moment[0], moment[1], moment[2]];
                 row.extend(columns.0.iter().map(|p| sample.probe(p.key())));
@@ -1318,8 +1429,9 @@ fn run_solver(
                 if writes_courant {
                     row.extend(sample.courant);
                 }
-                let _ = w.sample(steps as u64, sample.time, &row);
-                crate::surface_reports::write_values(w, &reports, &sample);
+                let r = w.sample(steps as u64, sample.time, &row);
+                written(w, "samples.csv", r, sink);
+                crate::surface_reports::write_values(w, &reports, &columns, &sample, sink);
                 // one snapshot of the fields for a saved state and the pictures due at this step
                 let save_now = saves.due(steps as u64, sample.time);
                 let draw_now = pictures.as_ref().is_some_and(|p| p.due(steps as u64, sample.time));
@@ -1327,7 +1439,7 @@ fn run_solver(
                     let set = Arc::new(snaps.take(solver.fields(), sample.time, steps as u64));
                     if save_now {
                         // the fields only: restart files are what a run continues from
-                        save_post(w, &set, save.keep);
+                        save_post(w, &set, save.keep, sink);
                         saves.saved(steps as u64, sample.time);
                     }
                     if let Some(p) = pictures.as_mut().filter(|_| draw_now) {
@@ -1348,7 +1460,8 @@ fn run_solver(
                 sink(RunEvent::Residuals(row.clone()));
                 // kept with the run, so its residual plot shows them again after reopening
                 if let Some((w, _)) = rec.as_mut() {
-                    let _ = w.residuals(&row.line());
+                    let r = w.residuals(&row.line());
+                    written(w, "residuals.csv", r, sink);
                 }
             }
             if autosave.due(steps as u64) {
@@ -1358,7 +1471,13 @@ fn run_solver(
             }
             sink(RunEvent::Sample { sample: Box::new(sample), mlups, status: Some(status) });
         };
-        wall += started.elapsed().as_secs_f64();
+        let took = started.elapsed().as_secs_f64();
+        wall += took;
+        // how fast it went, for the estimates of the next runs (one that fell back to the CPU went at both speeds)
+        let on_gpu = device.starts_with("GPU");
+        if on_gpu == solver.device_label().is_some_and(|d| d.starts_with("GPU")) {
+            crate::cost::record(case, on_gpu, rayon::current_num_threads(), cells, steps - from, took);
+        }
         // a steady run's particles go through the final flow; the results join the run folder
         if let Some(p) = particles.as_mut().filter(|_| steps > from) {
             match p.finish(solver.fields(), solver.time()) {
@@ -1385,6 +1504,11 @@ fn run_solver(
         if let Some(f) = film.as_ref().filter(|_| !transient && steps > from) {
             f.lock().settle();
         }
+        if let Some(w) = wind.as_mut() {
+            w.follow(&mut snaps, solver.fields(), steps, solver.time(), true);
+            w.rest();
+            w.mean().into_iter().for_each(|m| sink(RunEvent::Wind(Arc::new(m))));
+        }
         // the final fields, for the scenes, the solution history and the advisor's checks of the
         // finished run (the wall y+ and the like), with a window or without one (an agent's
         // headless session has no live scenes, and its advice after the run needs them too)
@@ -1398,7 +1522,8 @@ fn run_solver(
         if let Some(spot) = solver.courant_spot(last_dt).filter(|_| stepped && last_dt > 0.0) {
             sink(RunEvent::CourantSpot(spot));
         }
-        let y_note = if density { gas_wall_y_plus_note(solver.fields(), phys) } else { wall_y_plus_note(solver.fields(), phys, sea_mesh) };
+        let walls = if sea_mesh { WallMesh::Sea } else { WallMesh::of(case) };
+        let y_note = if density { gas_wall_y_plus_note(solver.fields(), phys, walls) } else { wall_y_plus_note(solver.fields(), phys, walls) };
         if let Some(n) = y_note.filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
@@ -1408,11 +1533,11 @@ fn run_solver(
         if let Some(n) = roughness_note(solver.fields()).filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
-        // what the physics zones report: pressure drops, net drag and lift, rotor torque and power
-        for n in solver.report_lines().into_iter().filter(|_| stepped) {
+        if let Some(n) = temperature_note(solver.fields()).filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
-        for n in solid_heat_notes(solver.as_ref(), &case.setup).into_iter().filter(|_| stepped) {
+        // what the physics zones report: pressure drops, net drag and lift, rotor torque and power
+        for n in solver.report_lines().into_iter().filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
         if let Some(st) = rec.as_ref().and_then(|(w, _)| fluidcraft_fsi::flow::read_record(&w.dir.join("fsi.csv"))) {
@@ -1431,14 +1556,15 @@ fn run_solver(
             restart_at = steps;
         }
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.save_state(steps as u64, solver.time(), &state_bytes(solver.as_ref()));
+            let r = w.save_state(steps as u64, solver.time(), &state_bytes(solver.as_ref()));
+            written(w, "the solver's state", r, sink);
             if let Some(f) = &last {
-                save_post(w, f, 0);
+                save_post(w, f, 0, sink);
             }
             if let Some(p) = pictures.as_mut() {
                 p.flush(w, sink);
             }
-            let _ = w.finish(if stopped { "stopped" } else { "finished" }, Some(reason.clone()));
+            crate::run::close(w, if stopped { "stopped" } else { "finished" }, reason.clone(), sink);
         }
         let mixed = fluidcraft_fv::solve::take_mixed_stats();
         if mixed.solves > 0 {
@@ -1458,13 +1584,41 @@ fn run_solver(
             match answer(r, &mut snaps, solver.as_ref(), steps, sink) {
                 Some(RunRequest::Stop) => return,
                 Some(RunRequest::Numerics(n)) => take_numerics(solver.as_mut(), &mut numerics, n, case, steps, sink),
+                Some(RunRequest::ReportsOn(now)) => on = now.in_run(case),
+                // the reports made or changed since it ended get their values from its solution, on
+                // the latest sample
+                Some(RunRequest::Criteria(_, r)) => {
+                    let others = r != reports;
+                    reports = r;
+                    (specs, probes, surface_specs) = report_specs(&reports);
+                    let changed = crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
+                    let slots = crate::surface_reports::slots(&reports);
+                    let completed = samples.last_mut().filter(|s| slots.iter().flatten().any(|k| k.held(s).is_none())).map(|s| {
+                        let loads = solver.surface_loads();
+                        s.probes = probe_slots(&probes, &solver.sample(&specs));
+                        s.loads = load_slots(&surface_specs, &loads);
+                        if let (Some(r), Some(set)) = (stats.as_mut(), last.as_deref()) {
+                            let (values, notes) = r.complete(&s.surface_stats, solver.fields(), set, &loads);
+                            s.surface_stats.extend(values);
+                            notes.into_iter().for_each(|n| sink(RunEvent::Note(n)));
+                        }
+                        let system = crate::surface_reports::system_values(&reports, |q| pace.read(q, cells, wall));
+                        let new: Vec<(u64, f64)> = system.into_iter().filter(|(k, _)| !s.surface_stats.iter().any(|(x, _)| x == k)).collect();
+                        s.surface_stats.extend(new);
+                        s.clone()
+                    });
+                    if let Some((w, _)) = rec.as_mut().filter(|_| others || changed || completed.is_some()) {
+                        crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                    }
+                    sink(RunEvent::Reports(if changed { samples.clone() } else { completed.into_iter().collect() }));
+                }
                 // how the residual plot scales the residuals comes with More
                 Some(RunRequest::More(m)) => {
                     let More { budget, stopping: st, reports: re, scenes: sc, numerics: nu, normalisation: no, reply } = *m;
                     take_numerics(solver.as_mut(), &mut numerics, nu, case, steps, sink);
                     (stopping, reports, read) = (applicable(&st, kind), re, no);
                     (specs, probes, surface_specs) = report_specs(&reports);
-                    crate::surface_reports::Recorder::follow(&mut stats, case, &reports, ctx.rho);
+                    crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
                     if let Some(p) = pictures.as_mut() {
                         p.set_scenes(&sc, steps as u64, solver.time());
                     }
@@ -1487,10 +1641,16 @@ fn run_solver(
         };
         (budget, from) = (next, steps);
         total = limit(budget, from, &stopping);
-        crate::run::reopen(rec.as_mut().map(|(w, _)| w));
-        sink(RunEvent::Continued { total });
-        let _ = reply.send(Ok(total));
+        crate::run::reopen(rec.as_mut().map(|(w, _)| w), sink);
+        let end = with_the_wind(total, budget, wind.as_ref());
+        sink(RunEvent::Continued { total: end });
+        let _ = reply.send(Ok(end));
     }
+}
+
+/// The step a run ends at, at the latest, when its criteria end it at `total`: what the mean wind takes comes after.
+fn with_the_wind(total: Option<usize>, budget: Budget, wind: Option<&FvWind>) -> Option<usize> {
+    wind.filter(|_| budget.criteria()).map_or(total, |w| w.end(total))
 }
 
 /// Numerics changed while the run goes (or waits): the solver takes them from its next step
@@ -1506,6 +1666,33 @@ fn take_numerics(solver: &mut dyn Solver, now: &mut fluidcraft_case::numerics::F
     let what = new.describe(shape).unwrap_or_else(|| "all automatic".into());
     sink(RunEvent::Note(format!("numerics from {step} {}: {what}", steps + 1)));
     *now = new;
+}
+
+/// Whether a run on `cells` cells has the memory it takes, with `left` of it left: an error when
+/// it could not run, and a line for the output when the disk would have to stand in for the memory
+/// (many times slower). A run takes 2.5 kB per cell with the density-based solver and 3.3 kB with
+/// the pressure-based one (steady k-ω SST on 451,600 cells); up to 1.6 kB more is held from
+/// making the mesh. It is refused by the least it takes, and warned about by the most.
+fn memory_note(cells: usize, density_based: bool, left: Option<Left>) -> Result<Option<String>, String> {
+    let Some(left) = left else { return Ok(None) };
+    let (least, most) = if density_based { (2_000, 3_800) } else { (3_000, 4_900) };
+    let n = cells as u64;
+    let count = crate::meshcheck::count(cells);
+    if left.fit(n * least) == Fit::No {
+        let fits = crate::meshcheck::count((left.ram / most) as usize);
+        return Err(format!(
+            "a run on {count} cells needs at least {} of memory, and {} is left: use a coarser mesh (about {fits} cells fit), or close other programs",
+            size(n * least),
+            size(left.all)
+        ));
+    }
+    Ok((left.fit(n * most) != Fit::Ram).then(|| {
+        format!(
+            "{count} cells may take {} of memory, and {} is free: the run gets many times slower when it does not fit. Close other programs, or use a coarser mesh",
+            size(n * most),
+            size(left.ram)
+        )
+    }))
 }
 
 /// A warning when the automated mesh puts the first cell outside the y+ range the wall
@@ -1526,19 +1713,50 @@ fn plan_y_plus_note(y_plus: f64, phys: Option<&Continuum>) -> Option<String> {
     })
 }
 
+/// What a mesh has along its walls, which decides what can be done about their y+.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WallMesh {
+    /// Prism layers, or whatever a mesh made elsewhere has.
+    Layers,
+    /// An automated mesh whose prism layers are switched off.
+    Bare,
+    /// The automated sea mesh of a ship or lifeboat case, which puts none on the hull.
+    Sea,
+}
+
+impl WallMesh {
+    /// The mesh the case runs on, when that is not a sea mesh.
+    fn of(case: &Case) -> WallMesh {
+        match case.active_mesh().map(|m| &m.kind) {
+            Some(MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } }) if controls.no_prism_layers => WallMesh::Bare,
+            _ => WallMesh::Layers,
+        }
+    }
+
+    /// What to do about first cells that are too thick.
+    fn thinner(self) -> &'static str {
+        match self {
+            WallMesh::Bare => "give the mesh prism layers",
+            _ => "make the first prism layer thinner",
+        }
+    }
+}
+
 /// The wall y+ of the first cells at the end of a RANS run against the range its wall
 /// treatment is accurate in, as a line for the output window: what to change when more than a
 /// tenth of the wall faces fall outside it. `None` without a RANS model (or DES) or walls. The
-/// automated sea mesh of a ship or lifeboat case (`sea_mesh`) has no prism layers on the hull, so
-/// the advice there never asks for a thinner or thicker first layer: it says the mesh has none
-/// (the advisor's `bp.mesh.prism_layers` says so before the run) and what to read from the run.
-fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, sea_mesh: bool) -> Option<String> {
+/// automated sea mesh of a ship or lifeboat case has no prism layers on the hull, so the advice
+/// there never asks for a thinner or thicker first layer: it says the mesh has none (the advisor's
+/// `bp.mesh.prism_layers` says so before the run) and what to read from the run.
+fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, walls: WallMesh) -> Option<String> {
     let p = phys.filter(|p| p.turbulence.uses_wall_treatment())?;
     let v = fields.boundary_values(0, "Wall y+")?;
     // rough walls take their rough law at any y+ ([`roughness_note`])
     let rough = fields.boundary_values(0, "Roughness Reynolds number");
     let smooth = |b: usize| !rough.as_ref().is_some_and(|r| r.get(b).is_some_and(|k| *k > 0.0));
-    let mut y: Vec<f64> = v.iter().enumerate().filter(|(b, x)| x.is_finite() && **x > 0.0 && smooth(*b)).map(|(_, x)| *x).collect();
+    // a wall on the sides of the region (the road under a car) has no layer to change
+    let region_sides = region_side_faces(fields);
+    let mut y: Vec<f64> = v.iter().enumerate().filter(|(b, x)| x.is_finite() && **x > 0.0 && smooth(*b) && !region_sides.contains(b)).map(|(_, x)| *x).collect();
     if y.is_empty() {
         return None;
     }
@@ -1552,18 +1770,18 @@ fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, sea_mesh
     let median = y[y.len() / 2];
     let what = format!("Wall y+ {:.2}–{:.2}, median {median:.2} ({})", y[0], y[y.len() - 1], p.wall_treatment.label());
     // what the layer remedies of a mesh with prism layers become on a sea mesh without any
-    let thinner = if sea_mesh { "" } else { ", or make the first prism layer thinner" };
+    let thinner = if walls == WallMesh::Sea { String::new() } else { format!(", or {}", walls.thinner()) };
     let advice = match p.wall_treatment {
-        _ if transition && above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}: the transition model needs the first cell at y+ of about 1 to follow the laminar boundary layer, so make the first prism layer thinner"),
+        _ if transition && above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}: the transition model needs the first cell at y+ of about 1 to follow the laminar boundary layer, so {}", walls.thinner()),
         WallTreatment::LowYPlus if above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}, too coarse for low y+: choose the all-y+ wall treatment{thinner}"),
         WallTreatment::WallFunctions if below > 10.0 => {
-            let thicker = if sea_mesh { "" } else { ", or make the first prism layer thicker" };
+            let thicker = if walls == WallMesh::Layers { ", or make the first prism layer thicker" } else { "" };
             format!("{below:.0} % of the wall faces are below y+ {lo}, in the buffer layer where wall functions are inaccurate: choose the all-y+ wall treatment{thicker}")
         }
-        _ if above > 10.0 && sea_mesh => format!(
+        _ if above > 10.0 && walls == WallMesh::Sea => format!(
             "{above:.0} % of the wall faces are above y+ {hi}, beyond the log layer: the sea mesh puts no prism layers on the hull, so there is no first layer to make thinner; read pressure loads, motions and the wave pattern from this run, not friction"
         ),
-        _ if above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}, beyond the log layer: make the first prism layer thinner"),
+        _ if above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}, beyond the log layer: {}", walls.thinner()),
         // Spalart–Allmaras' skin friction is 2–8 % high with the first cell at y+ 3–8 and 5 % at
         // y+ 10 (VALIDATION.md)
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&median) => {
@@ -1574,12 +1792,30 @@ fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, sea_mesh
     Some(format!("{what}: {advice}"))
 }
 
+/// The boundary faces of zone 0 on the sides of the region, when there are other walls with a y+.
+fn region_side_faces(fields: &dyn FieldSource) -> std::collections::HashSet<usize> {
+    if fields.zones().is_empty() {
+        return Default::default();
+    }
+    let fluidcraft_case::field::MeshView::Poly { mesh, .. } = fields.mesh_view(0) else { return Default::default() };
+    let faces = |sides: bool| mesh.patches().iter().filter(move |p| p.name.starts_with("domain/") == sides).flat_map(|p| p.faces()).map(|f| f - mesh.n_internal_faces());
+    let y = fields.boundary_values(0, "Wall y+");
+    let wall = |b: usize| y.as_ref().and_then(|y| y.get(b)).is_some_and(|y| y.is_finite() && *y > 0.0);
+    if faces(false).any(wall) {
+        faces(true).collect()
+    } else {
+        Default::default()
+    }
+}
+
 /// The wall y+ of the first cells at the end of a k-ω SST run on the density-based solver, as a
 /// line for the output window. That solver has no wall functions, so its range is y+ up to 2
 /// whatever the physics' wall treatment says. `None` without the model or walls.
-fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>) -> Option<String> {
+fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, walls: WallMesh) -> Option<String> {
     phys.filter(|p| p.turbulence == Turbulence::KOmegaSst)?;
-    let mut y: Vec<f64> = fields.boundary_values(0, "Wall y+")?.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
+    let region_sides = region_side_faces(fields);
+    let mut y: Vec<f64> =
+        fields.boundary_values(0, "Wall y+")?.iter().enumerate().filter(|(b, x)| x.is_finite() && **x > 0.0 && !region_sides.contains(b)).map(|(_, x)| *x).collect();
     if y.is_empty() {
         return None;
     }
@@ -1587,39 +1823,34 @@ fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>) -> O
     let above = 100.0 * y.iter().filter(|x| **x > 2.0).count() as f64 / y.len() as f64;
     let what = format!("Wall y+ {:.2}–{:.2}, median {:.2}", y[0], y[y.len() - 1], y[y.len() / 2]);
     Some(if above > 10.0 {
-        format!("{what}: {above:.0} % of the wall faces are above y+ 2, and the density-based solver's k-ω SST has no wall functions: make the first prism layer thinner")
+        format!("{what}: {above:.0} % of the wall faces are above y+ 2, and the density-based solver's k-ω SST has no wall functions: {}", walls.thinner())
     } else {
         format!("{what}: fits the wall-resolved k-ω SST")
     })
 }
 
-/// The heat each conducting solid gives the fluid through the surfaces they share (W, negative
-/// when the fluid heats it), with what it makes and its mean temperature, as lines for the
-/// output window. Empty without solids.
-pub fn solid_heat_notes(solver: &dyn Solver, setup: &Setup) -> Vec<String> {
-    let mut v = vec![];
-    for s in setup.solids.iter() {
-        let mut specs: Vec<ReportSpec> = s
-            .interface_surfaces(setup)
-            .into_iter()
-            .map(|f| ReportSpec { id: format!("q {f}"), quantity: ReportQuantity::SurfaceAverage { field: "Heat flow".into(), surface: f, component: 0 } })
-            .collect();
-        specs.push(ReportSpec { id: "mean".into(), quantity: ReportQuantity::VolumeAverage { field: "Temperature".into(), zone: Some(s.name.clone()), component: 0 } });
-        let got = solver.sample(&specs);
-        let q: f64 = got.iter().filter(|x| x.id.starts_with("q ")).map(|x| x.value).sum();
-        let mut line = format!("Solid {}: {q:.4} W into the fluid", s.name);
-        if let Some(h) = s.heat_source.filter(|h| h.value() != 0.0) {
-            match h {
-                fluidcraft_case::solid::HeatSource::Total { value } => line.push_str(&format!(" (it makes {value:.4} W)")),
-                fluidcraft_case::solid::HeatSource::PerVolume { value } => line.push_str(&format!(" (it makes {value:.4e} W/m³)")),
+/// A line when the run ended with a temperature nothing can have: below absolute zero, or no number at all. The flow can look sound all
+/// the same, as it does not feel its temperature unless the density or the buoyancy follows it. `None` when all of them can be.
+fn temperature_note(fields: &dyn FieldSource) -> Option<String> {
+    (0..fields.zones().len()).find_map(|zone| {
+        fields.names(zone).iter().filter(|f| f.unit == "K" && f.name.starts_with("Temperature")).find_map(|f| {
+            let t = fields.cell_values(zone, &f.name)?;
+            let bad = t.iter().filter(|t| t.is_nan() || **t < 0.0).count();
+            // the coldest, or the first without a number
+            let c = t.iter().position(|t| t.is_nan()).or_else(|| (0..t.len()).min_by(|&a, &b| t[a].total_cmp(&t[b]))).filter(|_| bad > 0)?;
+            let place = match fields.mesh_view(zone) {
+                fluidcraft_case::field::MeshView::Poly { mesh, .. } => mesh.cell_centres().get(c).map(|[x, y, z]| format!(" at ({x:.4}, {y:.4}, {z:.4}) m")),
+                _ => None,
             }
-        }
-        if let Some(t) = got.iter().find(|x| x.id == "mean") {
-            line.push_str(&format!(", mean temperature {:.2} K", t.value));
-        }
-        v.push(line);
-    }
-    v
+            .unwrap_or_default();
+            let what = if t[c].is_nan() { "is no number".to_string() } else { format!("falls to {:.1} K", t[c]) };
+            Some(format!(
+                "{} {what}{place}, in {bad} of {} cells: nothing is colder than 0 K, so the heat of this run is wrong. Check that the temperatures you gave are in kelvin, that the walls do not take out more heat than the flow brings, and the mesh near that point",
+                f.name,
+                t.len()
+            ))
+        })
+    })
 }
 
 /// The roughness Reynolds number k_s⁺ of the rough walls at the end of a run, as a line for the
@@ -1721,6 +1952,31 @@ mod tests {
     use fluidcraft_case::field::{CellType, FieldInfo, MeshView, ZoneInfo};
     use std::borrow::Cow;
 
+    /// A run is refused only when even the least it takes is more than RAM and swap space
+    /// together, and told of beforehand when the disk would have to help.
+    #[test]
+    fn a_run_that_does_not_fit_in_memory_is_told_before_it_starts() {
+        let gb = 1_000_000_000;
+        let left = Some(Left { ram: 16 * gb, all: 20 * gb });
+        assert_eq!(memory_note(3_000_000, false, left), Ok(None));
+        let slow = memory_note(4_000_000, false, left).unwrap().unwrap();
+        assert!(slow.contains("4.00 M cells") && slow.contains("19.6 GB") && slow.contains("16.0 GB is free"), "{slow}");
+        assert_eq!(memory_note(4_000_000, true, left), Ok(None), "the density-based solver takes less");
+        let refused = memory_note(7_000_000, false, left).unwrap_err();
+        assert!(refused.contains("at least 21.0 GB") && refused.contains("20.0 GB is left") && refused.contains("about 3.27 M cells fit"), "{refused}");
+        assert_eq!(memory_note(usize::MAX / 100_000, false, None), Ok(None), "a system that does not tell what is left");
+    }
+
+    #[test]
+    fn a_runs_summary_is_read_back() {
+        let steady = "Pressure-based solver; 136590 cells; steady; warning: a still wall; it moves in the case; warning: a coarse mesh";
+        assert_eq!((cells_of(steady), steady_of(steady)), (Some(136590), true));
+        assert_eq!(notes_of(steady).collect::<Vec<_>>(), ["a still wall; it moves in the case", "a coarse mesh"]);
+        let in_time = "Pressure-based solver; 8 cells; time step 1.000e-3 s";
+        assert_eq!((cells_of(in_time), steady_of(in_time), notes_of(in_time).count()), (Some(8), false, 0));
+        assert_eq!((cells_of(""), steady_of(""), notes_of("").count()), (None, false, 0), "a lattice run says nothing of the kind");
+    }
+
     /// A solver's fields with a "Wall y+" boundary field and nothing else.
     struct WallYPlus(Vec<f64>);
 
@@ -1745,6 +2001,45 @@ mod tests {
         }
     }
 
+    /// A solver's fields with temperatures on a row of cells of 1 m, and nothing else.
+    struct Temperatures(Vec<f64>, fluidcraft_mesh::PolyMesh);
+
+    impl Temperatures {
+        fn new(t: &[f64]) -> Temperatures {
+            Temperatures(t.to_vec(), fluidcraft_mesh::block::BlockMesh::new([t.len(), 1, 1], [0.0; 3], [t.len() as f64, 1.0, 1.0]).build().unwrap())
+        }
+    }
+
+    impl FieldSource for Temperatures {
+        fn zones(&self) -> Vec<ZoneInfo> {
+            vec![ZoneInfo { name: "Air".into(), cells: self.0.len() }]
+        }
+        fn names(&self, _zone: usize) -> Vec<FieldInfo> {
+            let f = |name: &str, unit: &str| FieldInfo { name: name.into(), unit: unit.into(), components: 1 };
+            vec![f("Pressure", "Pa"), f("Temperature", "K")]
+        }
+        fn cell_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+            (name == "Temperature").then(|| Cow::Borrowed(&self.0[..]))
+        }
+        fn cell_mask(&self, _zone: usize) -> Cow<'_, [CellType]> {
+            Cow::Borrowed(&[])
+        }
+        fn mesh_view(&self, _zone: usize) -> MeshView<'_> {
+            MeshView::Poly { mesh: &self.1, transform: Default::default() }
+        }
+    }
+
+    /// Nothing is colder than 0 K: a run that ends with such a temperature, or with one that is no number, says where.
+    #[test]
+    fn a_temperature_nothing_can_have_is_told() {
+        assert_eq!(temperature_note(&Temperatures::new(&[293.15, 0.0, 800.0])), None);
+        assert_eq!(temperature_note(&WallYPlus(vec![1.0])), None, "a run without temperatures");
+        let n = temperature_note(&Temperatures::new(&[293.15, -4.0, -12.34, 300.0])).unwrap();
+        assert!(n.starts_with("Temperature falls to -12.3 K at (2.5000, 0.5000, 0.5000) m, in 2 of 4 cells"), "{n}");
+        let n = temperature_note(&Temperatures::new(&[293.15, f64::NAN, -5.0])).unwrap();
+        assert!(n.starts_with("Temperature is no number at (1.5000, 0.5000, 0.5000) m, in 2 of 3 cells"), "{n}");
+    }
+
     /// A case whose physics runs k-ω SST with wall treatment `w`.
     fn case_with(w: WallTreatment) -> Case {
         let mut case = Case::default();
@@ -1755,34 +2050,88 @@ mod tests {
     }
 
     /// Faces of a coarse sea mesh's hull (y+ in the thousands, some NaN where the gas is) and the
-    /// note for each wall treatment: a mesh with prism layers is told to thin the first one, a sea
-    /// mesh, which has none, is not.
+    /// note for each wall treatment: a mesh with prism layers is told to thin the first one, one
+    /// with them switched off to have them back, and a sea mesh, which can have none, neither.
     #[test]
     fn the_wall_y_plus_note_asks_a_sea_mesh_for_no_prism_layer() {
         let y = WallYPlus(vec![3000.0, 2500.0, f64::NAN, 4000.0, 3500.0, 2800.0, f64::NAN, 3200.0, 3100.0, 120.0]);
         for w in [WallTreatment::AllYPlus, WallTreatment::WallFunctions] {
             let case = case_with(w);
             let phys = Some(&case.setup.physics.0[0]);
-            let layered = wall_y_plus_note(&y, phys, false).unwrap();
+            let layered = wall_y_plus_note(&y, phys, WallMesh::Layers).unwrap();
             assert!(layered.starts_with("Wall y+ 120.00–4000.00") && layered.contains("above y+ 300") && layered.contains("make the first prism layer thinner"), "{w:?}: {layered}");
-            let sea = wall_y_plus_note(&y, phys, true).unwrap();
+            // with the layers switched off there is no first one either
+            let bare = wall_y_plus_note(&y, phys, WallMesh::Bare).unwrap();
+            assert!(bare.contains("above y+ 300") && bare.ends_with("give the mesh prism layers"), "{w:?}: {bare}");
+            let sea = wall_y_plus_note(&y, phys, WallMesh::Sea).unwrap();
             assert!(sea.starts_with("Wall y+ 120.00–4000.00") && sea.contains("88 % of the wall faces are above y+ 300"), "{w:?}: {sea}");
             assert!(sea.contains("no prism layers on the hull") && sea.contains("pressure loads") && !sea.contains("make the first prism layer"), "{w:?}: {sea}");
         }
         // the other remedies lose their prism-layer half on a sea mesh and keep the treatment's
         let low = case_with(WallTreatment::LowYPlus);
-        let sea = wall_y_plus_note(&y, Some(&low.setup.physics.0[0]), true).unwrap();
+        let sea = wall_y_plus_note(&y, Some(&low.setup.physics.0[0]), WallMesh::Sea).unwrap();
         assert!(sea.contains("choose the all-y+ wall treatment") && !sea.contains("prism layer"), "{sea}");
         let thin = WallYPlus(vec![4.0, 6.0, 8.0, 9.0, 12.0, 15.0, 20.0, 25.0, 35.0, 40.0]);
         let wf = case_with(WallTreatment::WallFunctions);
-        let layered = wall_y_plus_note(&thin, Some(&wf.setup.physics.0[0]), false).unwrap();
+        let layered = wall_y_plus_note(&thin, Some(&wf.setup.physics.0[0]), WallMesh::Layers).unwrap();
         assert!(layered.contains("make the first prism layer thicker"), "{layered}");
-        let sea = wall_y_plus_note(&thin, Some(&wf.setup.physics.0[0]), true).unwrap();
-        assert!(sea.contains("choose the all-y+ wall treatment") && !sea.contains("prism layer"), "{sea}");
+        for walls in [WallMesh::Sea, WallMesh::Bare] {
+            let other = wall_y_plus_note(&thin, Some(&wf.setup.physics.0[0]), walls).unwrap();
+            assert!(other.contains("choose the all-y+ wall treatment") && !other.contains("prism layer"), "{walls:?}: {other}");
+        }
         // a mesh that fits has nothing to say about layers either way
         let fits = WallYPlus(vec![40.0, 50.0, 60.0]);
-        for sea_mesh in [false, true] {
-            assert!(wall_y_plus_note(&fits, Some(&wf.setup.physics.0[0]), sea_mesh).unwrap().ends_with("fits the wall treatment"));
+        for walls in [WallMesh::Layers, WallMesh::Bare, WallMesh::Sea] {
+            assert!(wall_y_plus_note(&fits, Some(&wf.setup.physics.0[0]), walls).unwrap().ends_with("fits the wall treatment"));
         }
+    }
+
+    #[test]
+    fn the_road_under_a_car_does_not_make_the_layers_on_the_car_too_thick() {
+        /// The "Wall y+" of the boundary faces of a mesh.
+        struct OnMesh(Vec<f64>, fluidcraft_mesh::PolyMesh);
+
+        impl FieldSource for OnMesh {
+            fn zones(&self) -> Vec<ZoneInfo> {
+                vec![ZoneInfo { name: "Fluid".into(), cells: self.1.n_cells() }]
+            }
+            fn names(&self, _zone: usize) -> Vec<FieldInfo> {
+                Vec::new()
+            }
+            fn cell_values(&self, _zone: usize, _name: &str) -> Option<Cow<'_, [f64]>> {
+                None
+            }
+            fn cell_mask(&self, _zone: usize) -> Cow<'_, [CellType]> {
+                Cow::Borrowed(&[])
+            }
+            fn mesh_view(&self, _zone: usize) -> MeshView<'_> {
+                MeshView::Poly { mesh: &self.1, transform: Default::default() }
+            }
+            fn boundary_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+                (name == "Wall y+").then(|| Cow::Borrowed(&self.0[..]))
+            }
+        }
+
+        let case = case_with(WallTreatment::AllYPlus);
+        // y+ 60 on what lies below, and 100 000 on the road above it
+        let note = |below: &str| {
+            let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, 2], [0.0; 3], [3.0, 1.0, 2.0]);
+            for (side, name) in b.sides.iter_mut().zip(["domain/x-", "domain/x+", "domain/y-", "domain/y+", below, "domain/z-"]) {
+                side.0 = name.into();
+            }
+            let mesh = b.build().unwrap();
+            let mut y = vec![f64::NAN; mesh.n_faces() - mesh.n_internal_faces()];
+            for (name, value) in [(below, 60.0), ("domain/z-", 1e5)] {
+                mesh.patch(name).unwrap().faces().for_each(|f| y[f - mesh.n_internal_faces()] = value);
+            }
+            let fields = OnMesh(y, mesh);
+            let (phys, walls) = (Some(&case.setup.physics.0[0]), WallMesh::of(&case));
+            (wall_y_plus_note(&fields, phys, walls).unwrap(), gas_wall_y_plus_note(&fields, phys, walls).unwrap())
+        };
+        let (all_y_plus, gas) = note("Car/Surface");
+        assert!(all_y_plus.contains("60.00–60.00") && all_y_plus.ends_with("fits the wall treatment"), "{all_y_plus}");
+        assert!(gas.contains("60.00–60.00"), "{gas}");
+        // a channel's own floor and roof are its walls
+        assert!(note("domain/z+").0.contains("50 % of the wall faces are above y+ 300"), "{}", note("domain/z+").0);
     }
 }

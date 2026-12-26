@@ -3191,7 +3191,8 @@ impl GpuTwoFluid {
     fn first_bad_cell(&self) -> Result<usize, String> {
         let p = self.p.cells.download()?;
         let u: Vec<Vec<f64>> = self.uc.iter().chain(self.ud.iter()).map(|f| f.cells.download()).collect::<Result<_, _>>()?;
-        Ok((0..p.len()).find(|&c| !(p[c].is_finite() && u.iter().all(|x| x[c].is_finite()))).unwrap_or(0))
+        let sane = |c: usize| u.chunks(3).all(|u| crate::sane([0, 1, 2].map(|i| u[i][c])));
+        Ok((0..p.len()).find(|&c| !(p[c].is_finite() && sane(c))).unwrap_or(0))
     }
 
     // ---- reading the internals (the tests) ------------------------------------------------------------------------------------------

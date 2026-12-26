@@ -4,6 +4,7 @@
 
 mod acoustics;
 mod advisor;
+mod answer;
 mod app;
 mod tableprops;
 mod automesh;
@@ -61,6 +62,7 @@ mod ribbon;
 mod ribbon_icons;
 mod scene_editor;
 mod importdialog;
+mod insideview;
 mod keys;
 mod selection;
 mod setupdialogs;
@@ -84,6 +86,7 @@ mod bugreport;
 mod updatecheck;
 mod viewport;
 mod views3d;
+mod windcomfort;
 mod worker;
 mod xyplot;
 mod xyz;
@@ -134,7 +137,7 @@ fn main() -> eframe::Result {
         eprintln!("{NO_DISPLAY}");
         std::process::exit(1);
     }
-    bugreport::install_panic_hook();
+    let _whole = bugreport::install_panic_hook();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../site/assets/app.png")).expect("invalid embedded Studio icon");
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

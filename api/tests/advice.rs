@@ -145,6 +145,73 @@ fn a_finished_run_is_checked_until_the_setup_changes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Twenty iterations tell nothing about where the flow settles: a run you ended there is told
+/// neither that its residuals fell too little nor that the flow never settles.
+#[test]
+fn a_run_ended_during_its_start_up_is_not_judged() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-early-{}", std::process::id()));
+    let mut s = ball(&dir, 1.0);
+    let until_end = |s: &mut Session| {
+        let st = execute(s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
+        assert_eq!(st["state"], "finished", "{st}");
+        st["step"].as_u64().unwrap()
+    };
+    execute(&mut s, "object.set", json!({"kind": "stop", "name": "Ten", "object": {"name": "Ten", "type": "steps", "steps": 60}})).unwrap();
+    // with the other advice out of the way, the verdict is about the run
+    for w in advice(&mut s)["advice"].as_array().unwrap().iter().filter(|w| w["severity"] == "warning") {
+        execute(&mut s, "advice.accept", json!({"rule": w["rule"], "node": w["node"], "reason": "not what this test is about"})).unwrap();
+    }
+    let about_the_run = |a: &Value| {
+        a["advice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| ["convergence", "verification"].contains(&i["category"].as_str().unwrap()) && i["rule"] != "bp.convergence.criterion")
+            .count()
+    };
+    execute(&mut s, "run.step", json!({"n": 20})).unwrap();
+    assert_eq!(until_end(&mut s), 20);
+    let a = advice(&mut s);
+    assert_eq!((&a["run_checked"], about_the_run(&a)), (&json!(false), 0), "{a}");
+    assert_eq!(a["verdict"]["stage"], "ready_to_run", "{a}");
+    assert!(a["verdict"]["next"].as_str().unwrap().starts_with("the run was stopped before its result had settled: Run goes on from there"), "{a}");
+    // ended by its own criterion it is judged, however short
+    execute(&mut s, "run.more", json!({})).unwrap();
+    assert!((21..=60).contains(&until_end(&mut s)));
+    let a = advice(&mut s);
+    assert_eq!(a["run_checked"], true, "{a}");
+    assert!(about_the_run(&a) > 0, "{a}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run in time that is to last some flow-throughs is only starting during the first of them,
+/// however many small time steps that takes: a lattice run you stop there is not told that its
+/// forces still change.
+#[test]
+fn a_run_in_time_stopped_in_its_first_flow_through_is_not_judged() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-crossing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 10.0, "cells": 8, "flow_throughs": 2.0, "out": dir.join("out")})).unwrap();
+    let (step, pass) = s.timing().unwrap();
+    assert!(pass / step > 300.0, "the flow crosses the domain in {} steps", pass / step);
+    execute(&mut s, "run.step", json!({"n": 120})).unwrap();
+    let st = execute(&mut s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
+    assert_eq!((&st["state"], &st["step"]), (&json!("finished"), &json!(120)), "{st}");
+    // enough samples to tell how the drag stands, also where 120 steps take no time
+    let samples = s.run.as_ref().unwrap().progress(|p| p.samples.len());
+    assert!(samples >= 100, "{samples} samples");
+    assert_eq!(st["answer"]["trend"], "changing", "{st}");
+    let a = advice(&mut s);
+    assert_eq!(a["run_checked"], false, "{a}");
+    assert!(find(&a, "bp.convergence.settled").is_none(), "{a}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_ball_blocks_its_disc_not_its_bounding_box() {
     // the lattice tunnel is 1.5 diameters to each side, so 4 D across: a ball's bounding box would
@@ -398,6 +465,67 @@ fn a_conducting_ball_gets_its_biot_number_from_the_flow_around_it() {
     // PVC conducts 2000 times worse: Bi ≈ 16, no hint
     execute(&mut s, "solid.material", json!({"name": "Ball", "material": "PVC"})).unwrap();
     assert!(find(&advice(&mut s), "bp.cht.biot").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A solid that makes heat is there for its temperature: the advice asks for a report of it until
+/// there is one, its menu makes the same report, and the case knows what that is taken on.
+#[test]
+fn a_solid_that_makes_heat_gets_a_report_of_how_hot_it_gets() {
+    use fluidcraft_api::nodeactions::{actions, State};
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-hot-{}", std::process::id()));
+    let mut s = ball(&dir, 10.0);
+    execute(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}})).unwrap();
+    let part = s.case.setup.parts.get(0).unwrap().name.clone();
+    execute(&mut s, "solid.add", json!({"solid": {"name": "Ball", "shape": {"type": "part", "part": part}, "material": "Copper"}})).unwrap();
+    let rule = "bp.cht.temperature_report";
+    assert!(find(&advice(&mut s), rule).is_none(), "it makes no heat");
+    execute(&mut s, "solid.heat_source", json!({"name": "Ball", "heat_source": {"type": "total", "value": 50.0}})).unwrap();
+    let item = |s: &Session| actions(&s.case, "solids/Ball", State::of(s)).unwrap().into_iter().find(|a| a.label == "Report its highest temperature").unwrap();
+    let offered = item(&s);
+    assert!(offered.enabled, "{offered:?}");
+    let fix = find(&advice(&mut s), rule).expect("nothing reports how hot it gets")["fix"].clone();
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    let r = s.case.reports.iter().last().unwrap().clone();
+    assert_eq!((r.name.as_str(), r.unit().as_ref()), ("Highest temperature of Ball", "K"));
+    assert_eq!(serde_json::to_value(&r).unwrap(), offered.params.unwrap()["report"], "the menu makes the same report");
+    assert!(find(&advice(&mut s), rule).is_none());
+    assert!(!s.case.issues().iter().any(|i| i.rule == "report.part_unknown"), "{:?}", s.case.issues());
+    assert_eq!(item(&s).why_not.as_deref(), Some("Report \"Highest temperature of Ball\" gives it"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The wind near the ground brings turbulence of its own, so the flow over a building is turbulent
+/// from its edges on. FluidCraft's choice of model goes by that, and so does the advice on yours: a
+/// transition model is for the same building in a smooth stream.
+#[test]
+fn a_building_in_the_wind_gets_no_transition_model() {
+    use fluidcraft_case::setup::Turbulence;
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-wind-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("dome.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0, 0.0, 5.0], 5.0, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": stl, "scale": 1.0, "speed": 8.0, "ground": true}})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})).unwrap();
+    execute(&mut s, "value.reset", json!({"node": "physics/Fluid", "field": "turbulence_choice"})).unwrap();
+    let model = |s: &Session| s.case.setup.physics.get(0).unwrap().turbulence;
+    let blow = |s: &mut Session, wind: Value| execute(s, "boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": wind})).unwrap();
+    let open_land = json!({"reference_height": 10.0, "roughness_length": 0.05});
+    assert_eq!(model(&s), Turbulence::KOmegaSstGamma);
+    blow(&mut s, open_land.clone());
+    assert_eq!(model(&s), Turbulence::KOmegaSst);
+    blow(&mut s, Value::Null);
+    assert_eq!(model(&s), Turbulence::KOmegaSstGamma);
+
+    let rule = "bp.physics.transitional";
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "turbulence": "k_omega_sst"})).unwrap();
+    let i = find(&advice(&mut s), rule).expect("a smooth stream")["message"].as_str().unwrap().to_string();
+    assert!(i.contains("at 1 % free-stream turbulence"), "{i}");
+    blow(&mut s, open_land);
+    assert!(find(&advice(&mut s), rule).is_none());
+    let tu = s.advice_with_status(None).1.inlet.unwrap().intensity;
+    assert!((tu - 0.115).abs() < 0.001, "{tu}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

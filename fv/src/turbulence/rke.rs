@@ -145,6 +145,7 @@ use crate::ops;
 use crate::solve;
 use crate::{grad, FvMesh, V3};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// A0 of C_μ (Shih et al. 1995 and STAR-CCM+; Fluent uses 4.04).
 pub const A0: f64 = 4.0;
@@ -181,6 +182,8 @@ pub struct RealizableKEpsilon {
     pub alpha: f64,
     /// Residuals of the last k and ε solves.
     pub residuals: [f64; 2],
+    /// The plants that make and break up turbulence ([`RansModel::set_canopies`]).
+    pub canopies: Vec<Arc<crate::vegetation::Canopy>>,
 }
 
 impl RealizableKEpsilon {
@@ -212,6 +215,7 @@ impl RealizableKEpsilon {
             lambda: vec![1.0; n],
             alpha: 0.7,
             residuals: [0.0; 2],
+            canopies: vec![],
         }
     }
 }
@@ -279,6 +283,9 @@ impl RansModel for RealizableKEpsilon {
             sp_k[c] = d;
             su_k[c] += d * k - e;
         }
+        for p in &self.canopies {
+            p.add_k(flow.u, &mut su_k, &mut sp_k);
+        }
         let rk = solve_transport(flow, &mut self.k, &gk, &gam_kf, &su_k, &sp_k, self.alpha, None, K_FLOOR);
 
         // Two layers, from the new k.
@@ -323,6 +330,9 @@ impl RansModel for RealizableKEpsilon {
             su[c] = C1_MIN.max(eta / (eta + 5.0)) * s * e;
             sp[c] = C2 * e / (k + (nu * e).sqrt());
         }
+        for p in &self.canopies {
+            p.add_epsilon(flow.u, &self.k.cells, &self.epsilon.cells, &mut su, &mut sp);
+        }
         let blend_to = two_layer.then_some((lambda.as_slice(), eps_2l.as_slice()));
         let re = solve_blended(
             flow,
@@ -353,6 +363,11 @@ impl RansModel for RealizableKEpsilon {
 
     fn nut_mut(&mut self) -> &mut Vec<f64> {
         &mut self.nut
+    }
+
+    fn set_canopies(&mut self, canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        self.canopies = canopies;
+        true
     }
 
     fn residuals(&self) -> [f64; 2] {
@@ -483,8 +498,8 @@ fn invariants(flow: &FlowState) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     (s2, w2, w3)
 }
 
-/// The cells next to walls and what the wall law gives there, averaged over each cell's wall
-/// faces (cells of other kinds keep zeros).
+/// The cells next to walls and what the wall law gives there, averaged over the wall faces that
+/// govern each cell ([`super::wall::WallFace::governs`]; cells of other kinds keep zeros).
 pub(super) struct WallCells {
     pub(super) cells: Vec<usize>,
     pub(super) is_wall: Vec<bool>,
@@ -507,7 +522,7 @@ impl WallCells {
         let (mut shear, mut inv_ky) = (vec![0.0; n], vec![0.0; n]);
         let (mut p_all, mut p_log) = (vec![0.0; n], vec![0.0; n]);
         let c_mu4 = C_MU.powf(0.25);
-        for (i, f) in w.faces.iter().enumerate() {
+        for (i, f) in w.faces.iter().enumerate().filter(|(_, f)| f.governs(flow.y)) {
             let ut = w.u_tau[i];
             let c = f.cell;
             // rough faces: from the virtual origin (d + y₀, the speed u_P + u_τ ΔB)
@@ -562,16 +577,9 @@ pub(super) fn solve_blended(
     let vol = m.mesh.cell_volumes();
     let mut a = ops::convection(m, flow.flux, phi, flow.convection, Some(grad));
     a.add(&ops::laplacian(m, gamma_f, phi, Some(grad)));
+    let mut own_diag = a.diag.clone();
     if let Some((dt, sch)) = flow.time {
-        a.add(&ops::ddt_moving(
-            m,
-            phi,
-            dt,
-            sch,
-            1.0,
-            flow.old_volumes.0,
-            flow.old_volumes.1,
-        ));
+        super::add_ddt(&mut a, &mut own_diag, &ops::ddt_moving(m, phi, dt, sch, 1.0, flow.old_volumes.0, flow.old_volumes.1));
     }
     for c in 0..m.n_cells() {
         a.source[c] += vol[c] * su[c];
@@ -588,6 +596,7 @@ pub(super) fn solve_blended(
         }
     }
     a.relax(m, &phi.cells, alpha);
+    a.tame_rows(m, &own_diag, super::ROW_LIMIT);
     a.freeze(m, fixed, &phi.cells);
     let ctl = super::transport_controls();
     let r = solve::bicgstab(&a, m, &mut phi.cells, &ctl).initial_residual;

@@ -30,9 +30,9 @@ use serde_json::json;
 pub struct RotationFacts {
     /// Every rotating zone, region by region.
     pub zones: Vec<RotorFacts>,
-    /// Every wall with a motion (its own, or a zone's), as (region, boundary).
+    /// Every wall with a motion (its own, or a zone's), as (region, boundary, motion).
     #[serde(default)]
-    pub moving_walls: Vec<(String, String)>,
+    pub moving_walls: Vec<(String, String, WallMotion)>,
     /// When the stopping criteria end a run through time, s of simulated time (the earliest
     /// physical time, or the steps at the physics' time step), when they say; filled in by the
     /// command layer, which knows the stopping criteria ([`RotationFacts::ending`]).
@@ -104,14 +104,7 @@ impl RotorSurface {
     /// Zone shape `shape` against the free surface of physics `p` in region `r`.
     pub fn of(shape: &ZoneShape, p: &fluidcraft_case::setup::Continuum, r: &fluidcraft_case::setup::Region) -> RotorSurface {
         let up = p.gravity.and_then(|g| unit(g.map(|x| -x))).unwrap_or([0.0, 0.0, 1.0]);
-        let (centre, half) = match *shape {
-            ZoneShape::Sphere { centre, radius } => (dot(centre, up), radius),
-            ZoneShape::Box { min, max } => (0.5 * (dot(min, up) + dot(max, up)), (0..3).map(|k| 0.5 * (max[k] - min[k]).abs() * up[k].abs()).sum()),
-            ZoneShape::Cylinder { centre, axis, radius, length } => {
-                let a = dot(unit(axis).unwrap_or([1.0, 0.0, 0.0]), up);
-                (dot(centre, up), 0.5 * length * a.abs() + radius * (1.0 - a * a).max(0.0).sqrt())
-            }
-        };
+        let (bottom, top) = shape.extent(up);
         // the region's own start, else its physics', as the free-surface run starts
         let level = match r.initial.as_ref().unwrap_or(&p.initial) {
             Initial::CalmWater { level } => Some(*level),
@@ -120,7 +113,7 @@ impl RotorSurface {
                 _ => None,
             }),
         };
-        RotorSurface { bottom: centre - half, top: centre + half, level }
+        RotorSurface { bottom, top, level }
     }
 
     /// The still water level when it runs through the zone.
@@ -140,7 +133,7 @@ impl RotationFacts {
             let scale_resolving = phys.is_some_and(|p| p.turbulence.is_scale_resolving());
             let statistics_start = phys.and_then(|p| p.scale_resolving.as_ref()).filter(|s| s.statistics_on(scale_resolving)).and_then(|s| s.statistics_start());
             let walls: Vec<_> = r.boundaries.iter().filter(|b| matches!(b.kind, BoundaryKind::Wall { slip: false })).collect();
-            f.moving_walls.extend(r.boundaries.iter().filter(|b| b.motion.is_some()).map(|b| (r.name.clone(), b.name.clone())));
+            f.moving_walls.extend(r.boundaries.iter().filter_map(|b| Some((r.name.clone(), b.name.clone(), b.motion.clone()?))));
             for z in r.zones.iter() {
                 let ZoneModel::Rotating(m) = &z.model else { continue };
                 let spin = m.spin(&z.shape);
@@ -197,7 +190,7 @@ impl RotationFacts {
 /// The rotating-machinery rules' findings.
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let Some(rot) = &f.rotation else { return };
-    // only the pressure-based finite-volume solver turns zones and walls
+    // only the pressure-based finite-volume solver turns zones, and walls with them
     let density_based = f.stream.as_ref().is_some_and(|s| s.mach.is_some());
     if f.solver == SolverKind::Lbm || density_based {
         not_turned(f.solver == SolverKind::Lbm, rot, v);
@@ -217,19 +210,25 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
-/// A solver that turns no zones and no walls: the lattice Boltzmann method (fix: the
-/// finite-volume method) and the density-based solver.
+/// What a solver without rotating zones leaves at rest: the lattice Boltzmann method (fix: the finite-volume method), which
+/// slides a wall and turns it about an axis of its own, and the density-based solver, which only slides one.
 fn not_turned(lbm: bool, rot: &RotationFacts, v: &mut Vec<Issue>) {
     let rotors = rot.zones.as_slice();
+    let stands = |m: &WallMotion| match m {
+        WallMotion::Slides { .. } => false,
+        WallMotion::Rotating { .. } => !lbm,
+        WallMotion::WithZone { .. } => true,
+    };
+    let walls: Vec<_> = rot.moving_walls.iter().filter(|(_, _, m)| stands(m)).collect();
     let mut what: Vec<String> = rotors.iter().map(|z| format!("zone \"{}\"", z.zone.name)).collect();
-    what.extend(rot.moving_walls.iter().map(|(_, b)| format!("wall \"{b}\"")));
-    let node = match (rotors.first(), rot.moving_walls.first()) {
+    what.extend(walls.iter().map(|(_, b, _)| format!("wall \"{b}\"")));
+    let node = match (rotors.first(), walls.first()) {
         (Some(z), _) => NodePath::new(&["regions", &z.region, "zones", &z.zone.name]),
-        (None, Some((r, b))) => NodePath::new(&["regions", r, b]),
+        (None, Some((r, b, _))) => NodePath::new(&["regions", r, b]),
         (None, None) => return,
     };
-    let solver = if lbm { "the lattice Boltzmann method" } else { "the density-based solver" };
-    let i = Issue::warning(node, format!("{solver} turns nothing: it leaves {} at rest; the pressure-based finite-volume solver turns them", what.join(" and ")))
+    let solver = if lbm { "the lattice Boltzmann method has no rotating zones" } else { "the density-based solver turns nothing" };
+    let i = Issue::warning(node, format!("{solver}: it leaves {} at rest; the pressure-based finite-volume solver turns them", what.join(" and ")))
         .rule("bp.physics.rotation_solver");
     v.push(if lbm {
         i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}))
@@ -275,8 +274,8 @@ fn shape(z: &RotorFacts, spin: &Spin, node: &NodePath, v: &mut Vec<Issue>) {
     let name = &z.zone.name;
     let tell = |text: String, label: &str, params: serde_json::Value| Issue::warning(node.clone(), text).rule("bp.physics.rotating_zone_shape").fix(label, "zone.set", params);
     match &z.zone.shape {
-        ZoneShape::Box { min, max } => {
-            let c = enclosing_cylinder(spin, min, max);
+        ZoneShape::Box { .. } | ZoneShape::TurnedBox { .. } => {
+            let c = enclosing_cylinder(spin, &z.zone.shape.corners());
             v.push(tell(
                 format!("zone \"{name}\" is a box: as the rotor turned, its corners would sweep through the stator; a rotating zone is round about its axis"),
                 "Make it a cylinder about the axis",
@@ -358,7 +357,7 @@ fn unsteady(f: &Facts, z: &RotorFacts, m: &Rotating, node: &NodePath, v: &mut Ve
     if !z.mixing_planes.is_empty() {
         return;
     }
-    if let Some(s) = r.settled.iter().find(|s| s.spread > 0.05 && s.drift < 0.5 * s.spread) {
+    if let Some(s) = r.settled.iter().find(|s| s.swings()) {
         v.push(
             Issue::warning(
                 node.clone(),
@@ -572,12 +571,11 @@ fn set_zone(z: &RotorFacts, change: impl FnOnce(&mut PhysicsZone)) -> serde_json
     json!({"region": z.region, "zone": j})
 }
 
-/// The cylinder about `spin`'s axis around the box from `min` to `max` (radius and length
+/// The cylinder about `spin`'s axis around the box with these corners (radius and length
 /// rounded up to three digits).
-fn enclosing_cylinder(spin: &Spin, min: &[f64; 3], max: &[f64; 3]) -> ZoneShape {
+fn enclosing_cylinder(spin: &Spin, corners: &[[f64; 3]]) -> ZoneShape {
     let (mut lo, mut hi, mut radius) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
-    for i in 0..8 {
-        let p = [[min[0], max[0]][i & 1], [min[1], max[1]][(i >> 1) & 1], [min[2], max[2]][(i >> 2) & 1]];
+    for &p in corners {
         let along = dot(sub(p, spin.origin), spin.axis);
         lo = lo.min(along);
         hi = hi.max(along);
@@ -717,7 +715,7 @@ mod tests {
         assert_eq!(r.zones[0].turning, ["Blades"]);
         assert_eq!(r.zones[0].still, ["Tank walls"]);
         assert!(!r.zones[0].transient);
-        assert_eq!(r.moving_walls, [("Tank".to_string(), "Blades".to_string())]);
+        assert_eq!(r.moving_walls, [("Tank".to_string(), "Blades".to_string(), WallMotion::WithZone { zone: "Rotor".into() })]);
         assert!(mine(&f).is_empty(), "{:?}", mine(&f));
         // a wall turning on its own at the zone's rotation turns with it; a sphere about a point
         // of the axis is round about it
@@ -792,7 +790,7 @@ mod tests {
         // steady, with the torque swinging by 20 % at the end
         let s = tank(cylinder(), rotor(json!({})), with_zone(), "steady");
         let mut f = facts(&s);
-        let swing = Settling { report: "Torque".into(), mean: 2.0, spread: 0.2, drift: 0.01, scale: None };
+        let swing = Settling { report: "Torque".into(), mean: 2.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None };
         f.run = Some(RunFacts { finished: true, steady: true, steps: 1000, settled: vec![swing], ..Default::default() });
         let v = mine(&f);
         assert_eq!((v[0].rule.as_str(), v[0].severity), ("bp.physics.frozen_rotor_unsteady", Severity::Warning));
@@ -935,8 +933,20 @@ mod tests {
         let v = mine(&f);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!(v[0].rule, "bp.physics.rotation_solver");
-        assert!(v[0].message.starts_with("the lattice Boltzmann method turns nothing: it leaves zone \"Rotor\" and wall \"Blades\" at rest"), "{}", v[0].message);
+        assert!(v[0].message.starts_with("the lattice Boltzmann method has no rotating zones: it leaves zone \"Rotor\" and wall \"Blades\" at rest"), "{}", v[0].message);
         assert_eq!(v[0].fix.as_ref().unwrap().command, "solver.set");
+        // walls that move by themselves it has: a wheel and the ground under it
+        let alone = |motion: serde_json::Value, solver: SolverKind| {
+            let mut s = tank(cylinder(), rotor(json!({})), motion, "steady");
+            s.regions.0[0].zones.0.clear();
+            let mut f = facts(&s);
+            f.solver = solver;
+            f
+        };
+        let (wheel, ground) = (json!({"type": "rotating", "rpm": 60.0, "origin": [0, 0, 0], "axis": [0, 0, 1]}), json!({"type": "slides", "velocity": [1.0, 0.0, 0.0]}));
+        for motion in [&wheel, &ground] {
+            assert!(mine(&alone(motion.clone(), SolverKind::Lbm)).is_empty());
+        }
         // the density-based solver neither, with a hint to the pressure-based one
         let mut f = facts(&s);
         f.stream = Some(crate::StreamFacts {
