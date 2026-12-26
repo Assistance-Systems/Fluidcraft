@@ -61,7 +61,9 @@ pub struct QualityRow {
 /// A length for people: metres from 10 cm up, millimetres below that, micrometres below 0.1 mm.
 pub fn length(v: f64) -> String {
     let a = v.abs();
-    if a >= 100.0 {
+    if a == 0.0 {
+        "0 m".into()
+    } else if a >= 100.0 {
         format!("{v:.0} m")
     } else if a >= 10.0 {
         format!("{v:.1} m")
@@ -640,6 +642,7 @@ mod tests {
     fn lengths_read_well() {
         assert_eq!(length(120.0), "120 m");
         assert_eq!(length(12.34), "12.3 m");
+        assert_eq!(length(0.0), "0 m");
         assert_eq!(length(0.25), "0.250 m");
         assert_eq!(length(0.0123), "12.30 mm");
         assert_eq!(length(1.5e-5), "15.0 µm");

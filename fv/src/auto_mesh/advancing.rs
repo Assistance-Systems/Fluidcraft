@@ -45,7 +45,7 @@ pub fn generate(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
         return Err(format!("the mesh has {} cells, more than this mesher's limit: a larger base size or surface size keeps it under", quality.cells));
     }
     if quality.bad_cells > 0 {
-        warnings.push(format!("{} cells have a face above 70° non-orthogonality or no volume", quality.bad_cells));
+        warnings.push(super::bad_cells_told(quality.bad_cells, None));
     }
     if let Some(q) = quality.detail.as_ref().filter(|q| !q.ok()) {
         warnings.push(format!("the mesh has cells that are not closed (the faces of a cell leave a gap of up to {:.0e} of their area): the solver cannot use it; try the other mesher or another base size", q.max_open_ratio));

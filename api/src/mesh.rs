@@ -500,7 +500,7 @@ impl Recipe {
                 progress.at(Stage::Check, 0.0);
                 let q = fluidcraft_fv::auto_mesh::summary(&mesh);
                 if q.bad_cells > 0 && !matches!(self, Recipe::Sea { .. }) {
-                    warnings.push(format!("{} cells have a face above 70° non-orthogonality or no volume", q.bad_cells));
+                    warnings.push(fluidcraft_fv::auto_mesh::bad_cells_told(q.bad_cells, None));
                 }
                 q
             }

@@ -1406,10 +1406,10 @@ fn trimmed(
                 if r.unlayered_faces > 0 {
                     let walls = r.unlayered_faces + layered;
                     warnings.push(format!(
-                        "{} of {} wall faces ({:.0}%) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts, a skewed wall); a smaller surface size gives more even wall faces",
+                        "{} of {} wall faces ({}) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts, a skewed wall); a smaller surface size gives more even wall faces",
                         r.unlayered_faces,
                         walls,
-                        100.0 * r.unlayered_faces as f64 / walls as f64
+                        share(r.unlayered_faces, walls)
                     ));
                 }
                 layers = r;
@@ -1444,9 +1444,20 @@ fn trimmed(
 
 /// What a mesh with `n` bad cells says of them. `past` is the worst angle beside the wall layers where no stack stayed within
 /// the limit ([`LayerReport::past_limit`]).
-fn bad_cells_told(n: usize, past: Option<f64>) -> String {
+pub fn bad_cells_told(n: usize, past: Option<f64>) -> String {
     let layers = past.map_or(String::new(), |deg| format!(": the prism layers stand at up to {deg:.0}° there, the best of the stacks tried"));
-    format!("{n} cells have a face above 70° non-orthogonality or no volume{layers}")
+    let cells = if n == 1 { "1 cell has".to_string() } else { format!("{n} cells have") };
+    format!("{cells} a face above 70° non-orthogonality or no volume{layers}")
+}
+
+/// The share `n` of `of` is, in words: "12%", and "under 1%" where the whole number would say none.
+fn share(n: usize, of: usize) -> String {
+    let p = 100.0 * n as f64 / of.max(1) as f64;
+    if n > 0 && p < 1.0 {
+        "under 1%".into()
+    } else {
+        format!("{p:.0}%")
+    }
 }
 
 /// How many cells a mesher makes to a cube of the octree, about, as measured on a sphere and on
@@ -1686,9 +1697,9 @@ fn offset_layers(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Res
     }
     if report.unlayered_faces > 0 {
         warnings.push(format!(
-            "{} of {walls} wall faces ({:.0}%) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts); a smaller surface size gives more even wall faces",
+            "{} of {walls} wall faces ({}) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts); a smaller surface size gives more even wall faces",
             report.unlayered_faces,
-            100.0 * report.unlayered_faces as f64 / walls as f64
+            share(report.unlayered_faces, walls)
         ));
     }
     // the size jump from the last layer to the core's cell above it: the median over the wall
@@ -1843,9 +1854,9 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
         // every layered wall face carries `layers` prism cells
         let walls = r.unlayered_faces + r.prism_cells / r.layers.max(1);
         warnings.push(format!(
-            "{} of {walls} wall faces ({:.0}%) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts); a smaller surface size gives more even wall faces",
+            "{} of {walls} wall faces ({}) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts); a smaller surface size gives more even wall faces",
             r.unlayered_faces,
-            100.0 * r.unlayered_faces as f64 / walls as f64
+            share(r.unlayered_faces, walls)
         ));
     }
     Ok((grown, r))
@@ -1916,6 +1927,13 @@ mod tests {
     use super::*;
     use fluidcraft_case::setup::{MeshLength, WakeRefinement};
     use fluidcraft_mesh::geom::{norm, sub};
+
+    #[test]
+    fn a_few_faces_of_many_are_not_told_as_none() {
+        assert_eq!([share(1, 2667), share(27, 2667), share(320, 2667), share(0, 2667), share(5, 5)], ["under 1%", "1%", "12%", "0%", "100%"]);
+        assert_eq!(bad_cells_told(1, None), "1 cell has a face above 70° non-orthogonality or no volume");
+        assert!(bad_cells_told(29, Some(78.4)).starts_with("29 cells have a face above 70°") && bad_cells_told(29, Some(78.4)).contains("up to 78° there"));
+    }
 
     fn cube(lo: V3, hi: V3) -> Vec<[V3; 3]> {
         let c = |i: usize| {
