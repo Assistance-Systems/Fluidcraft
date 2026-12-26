@@ -225,16 +225,23 @@ impl<'a> Local<'a> {
     }
 
     /// Worst angle and skewness of each face in `faces`, and whether the geometry is valid,
-    /// with point `p` at `x` (the rest as they are).
-    fn evaluate(&self, p: usize, x: V3, faces: &[usize]) -> Option<Vec<(f64, f64)>> {
+    /// with point `p` at `x` (the rest as they are). `folded`: centres on the wrong side of a face
+    /// count as an angle over 90 degrees.
+    fn evaluate(&self, p: usize, x: V3, faces: &[usize], folded: bool) -> Option<Vec<(f64, f64)>> {
+        self.evaluate_with(&|q| if q == p { x } else { self.pts[q] }, row(&self.pf, p), row(&self.pc, p), faces, folded)
+    }
+
+    /// The same with the points where `pt_of` has them; `round` and `cells` are the faces and the
+    /// cells that have a moved point.
+    fn evaluate_with(&self, pt_of: &dyn Fn(usize) -> V3, round: &[usize], cells: &[usize], faces: &[usize], folded: bool) -> Option<Vec<(f64, f64)>> {
         let own = self.m.owner();
         let nb = self.m.neighbour();
         let ni = self.m.n_internal_faces();
-        // the faces round `p` as they are with it at `x`, made once
-        let moved: Vec<(usize, V3, V3)> = row(&self.pf, p)
+        // the faces round the moved points as they are then, made once
+        let moved: Vec<(usize, V3, V3)> = round
             .iter()
             .map(|&f| {
-                let fp: Vec<V3> = self.m.face(f).iter().map(|&q| if q == p { x } else { self.pts[q] }).collect();
+                let fp: Vec<V3> = self.m.face(f).iter().map(|&q| pt_of(q)).collect();
                 let (c, a) = polygon(&fp);
                 (f, c, a)
             })
@@ -245,11 +252,9 @@ impl<'a> Local<'a> {
                 None => (self.fc[f], self.fa[f]),
             }
         };
-        let pt_of = |q: usize| if q == p { x } else { self.pts[q] };
-        let cells: &[usize] = row(&self.pc, p);
         let mut cgeo: Vec<(usize, V3, f64)> = Vec::with_capacity(cells.len());
         for &c in cells {
-            let (cc, cv) = self.cell_geo(c, &geo_of, &pt_of);
+            let (cc, cv) = self.cell_geo(c, &geo_of, pt_of);
             if cv <= 0.0 {
                 return None;
             }
@@ -262,13 +267,13 @@ impl<'a> Local<'a> {
             let co = centre(own[f]);
             if f < ni {
                 let cn = centre(nb[f]);
-                if dot(sub(cn, co), fa) <= 0.0 {
+                if !folded && dot(sub(cn, co), fa) <= 0.0 {
                     return None;
                 }
                 out.push(Self::metrics(fc, fa, co, cn));
             } else {
                 // the owner's centre must stay inside its boundary face
-                if dot(sub(fc, co), fa) <= 0.0 {
+                if !folded && dot(sub(fc, co), fa) <= 0.0 {
                     return None;
                 }
                 out.push(Self::metrics(fc, fa, co, fc));
@@ -279,12 +284,17 @@ impl<'a> Local<'a> {
 
     fn apply(&mut self, p: usize, x: V3) {
         self.pts[p] = x;
-        for &f in row(&self.pf, p).to_vec().iter() {
+        self.renew(&row(&self.pf, p).to_vec(), &row(&self.pc, p).to_vec());
+    }
+
+    /// The faces and then the cells whose points have moved.
+    fn renew(&mut self, faces: &[usize], cells: &[usize]) {
+        for &f in faces {
             let (c, a) = self.face_geo(f);
             self.fc[f] = c;
             self.fa[f] = a;
         }
-        for &c in row(&self.pc, p).to_vec().iter() {
+        for &c in cells {
             let (cc, cv) = self.cell_geo(c, &|f| (self.fc[f], self.fa[f]), &|q| self.pts[q]);
             self.cc[c] = cc;
             self.cv[c] = cv;
@@ -358,23 +368,110 @@ pub fn improve(mesh: &PolyMesh, limit: f64, sweeps: usize) -> (PolyMesh, Optimis
 
 /// [`improve`] of a mesh in the box from `lo` to `hi` that leaves the points `held` where they are,
 /// besides those on walls, and lets none out of the box: a cell with a corner pushed out through its
-/// flat face on a side of the domain can have better angles, and its volume does not tell.
-pub fn improve_in_box(mesh: &PolyMesh, limit: f64, sweeps: usize, held: &[usize], (lo, hi): (V3, V3)) -> (PolyMesh, OptimiseReport) {
-    improve_all(mesh, limit, sweeps, TetCentre::Mesh, held, Some((lo, hi)))
+/// flat face on a side of the domain can have better angles, and its volume does not tell. Only
+/// faces more than `from` degrees off have the points round them moved; what those moves lower is all
+/// that the faces have over `limit`.
+pub fn improve_in_box(mesh: &PolyMesh, limit: f64, from: f64, sweeps: usize, held: &[usize], (lo, hi): (V3, V3)) -> (PolyMesh, OptimiseReport) {
+    improve_all(mesh, (limit, from), sweeps, TetCentre::Mesh, held, Some((lo, hi)))
+}
+
+/// Move the cells beside faces more than `from` degrees off orthogonal as wholes, to lower what the
+/// faces round them have over `limit` degrees: the points of a cell that are neither `held` nor on
+/// the boundary all go the same way. Where the middle of a cell has to come to another place no
+/// single point of it can bring it there without folding a face first. Returns how many moves it made.
+pub fn shift_in_box(mesh: &PolyMesh, limit: f64, from: f64, rounds: usize, held: &[usize], (lo, hi): (V3, V3)) -> (PolyMesh, usize) {
+    /// The longest move, for the size of the cell, and how often it is halved.
+    const FIRST: f64 = 0.3;
+    const HALVED: usize = 4;
+    let mut l = Local::with(mesh, TetCentre::Mesh);
+    let mut free: Vec<bool> = freedoms(mesh).iter().map(|f| *f == Freedom::Free).collect();
+    held.iter().for_each(|&p| free[p] = false);
+    let (own, nb) = (mesh.owner(), mesh.neighbour());
+    let once = |mut v: Vec<usize>| { v.sort_unstable(); v.dedup(); v };
+    let total = |a: &[(f64, f64)]| a.iter().map(|x| (x.0 - limit).max(0.0).powi(2)).sum::<f64>();
+    let mut moves = 0;
+    for _ in 0..rounds {
+        let mut bad: Vec<(f64, usize)> = (0..nb.len()).map(|f| (l.angle(f), f)).filter(|b| b.0 > from).collect();
+        bad.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let before = moves;
+        for (_, f) in bad {
+            for c in [own[f], nb[f]] {
+                let all: Vec<usize> = mesh.cell_points(c).into_iter().filter(|&p| free[p]).collect();
+                let away: Vec<usize> = all.iter().copied().filter(|p| !mesh.face(f).contains(p)).collect();
+                let mut best: Option<(f64, &Vec<usize>, V3)> = None;
+                for set in [&all, &away] {
+                    if set.len() < 2 || l.angle(f) <= from {
+                        continue;
+                    }
+                    let round = once(set.iter().flat_map(|&p| row(&l.pf, p).iter().copied()).collect());
+                    let cells = once(set.iter().flat_map(|&p| row(&l.pc, p).iter().copied()).collect());
+                    let faces = once(cells.iter().flat_map(|&c| mesh.cell_faces(c).iter().copied()).collect());
+                    let try_it = |by: V3| {
+                        let out = |p: V3| (0..3).any(|a| p[a] + by[a] - lo[a] < 0.2 * (p[a] - lo[a]) || hi[a] - p[a] - by[a] < 0.2 * (hi[a] - p[a]));
+                        if set.iter().any(|&p| out(l.pts[p])) {
+                            return None;
+                        }
+                        l.evaluate_with(&|q| if set.binary_search(&q).is_ok() { add(l.pts[q], by) } else { l.pts[q] }, &round, &cells, &faces, true)
+                    };
+                    let Some(now) = try_it([0.0; 3]) else { continue };
+                    let worst = now.iter().map(|x| x.0).fold(0.0f64, f64::max);
+                    let start = total(&now);
+                    let score = |by: V3| {
+                        let next = try_it(by)?;
+                        next.iter().zip(&now).all(|(a, b)| a.1 <= b.1.max(MAX_SKEW) && a.0 <= worst.min(b.0.max(80.0))).then(|| total(&next))
+                    };
+                    let (n, away) = (scale(l.fa[f], 1.0 / norm(l.fa[f]).max(1e-300)), sub(l.cc[c], l.fc[f]));
+                    let side = sub(away, scale(n, dot(away, n)));
+                    let side = scale(side, 1.0 / norm(side).max(1e-300));
+                    let ways = [n, side, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+                    let (mut by, mut least) = ([0.0; 3], start);
+                    let mut h = FIRST * l.cv[c].abs().cbrt();
+                    for _ in 0..=HALVED {
+                        let mut better = false;
+                        for d in ways.into_iter().flat_map(|w| [scale(w, h), scale(w, -h)]) {
+                            if let Some(v) = score(add(by, d)).filter(|&v| v < least - 1e-3 * start) {
+                                (by, least, better) = (add(by, d), v, true);
+                            }
+                        }
+                        if !better {
+                            h *= 0.5;
+                        }
+                    }
+                    let gain = start - least;
+                    if gain > 0.01 * start && best.as_ref().is_none_or(|b| gain > b.0) {
+                        best = Some((gain, set, by));
+                    }
+                }
+                if let Some((_, set, by)) = best {
+                    set.iter().for_each(|&p| l.pts[p] = add(l.pts[p], by));
+                    let round = once(set.iter().flat_map(|&p| row(&l.pf, p).iter().copied()).collect());
+                    let cells = once(set.iter().flat_map(|&p| row(&l.pc, p).iter().copied()).collect());
+                    l.renew(&round, &cells);
+                    moves += 1;
+                }
+            }
+        }
+        if moves == before {
+            break;
+        }
+    }
+    let mut out = mesh.clone();
+    out.set_points(l.pts);
+    (out, moves)
 }
 
 /// [`improve`] with the centre of a tetrahedron taken as `tets` says.
 pub fn improve_with(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre) -> (PolyMesh, OptimiseReport) {
-    improve_all(mesh, limit, sweeps, tets, &[], None)
+    improve_all(mesh, (limit, limit), sweeps, tets, &[], None)
 }
 
-fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held: &[usize], domain: Option<(V3, V3)>) -> (PolyMesh, OptimiseReport) {
+fn improve_all(mesh: &PolyMesh, (limit, from): (f64, f64), sweeps: usize, tets: TetCentre, held: &[usize], domain: Option<(V3, V3)>) -> (PolyMesh, OptimiseReport) {
     let mut l = Local::with(mesh, tets);
     let mut fr = freedoms(mesh);
     held.iter().for_each(|&p| fr[p] = Freedom::Fixed);
     let ni = mesh.n_internal_faces();
     let nf = mesh.n_faces();
-    let bad = |l: &Local| -> Vec<usize> { (0..nf).filter(|&f| l.angle(f) > limit).collect() };
+    let bad = |l: &Local| -> Vec<usize> { (0..nf).filter(|&f| l.angle(f) > from).collect() };
     let worst = |l: &Local| (0..nf).map(|f| l.angle(f)).fold(0.0f64, f64::max);
     let first = bad(&l);
     let mut report = OptimiseReport {
@@ -398,6 +495,10 @@ fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held
         csr(mesh.n_points(), pairs.into_iter())
     };
     let mut faces_bad = first;
+    // a point that found no better place is tried again once something in its cells has moved
+    let mut clock = 0usize;
+    let mut stirred = vec![0usize; mesh.n_cells()];
+    let mut settled = vec![usize::MAX; mesh.n_points()];
     for _ in 0..sweeps {
         if faces_bad.is_empty() {
             break;
@@ -419,12 +520,23 @@ fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held
         cand.dedup();
         let mut moved = 0;
         for &p in &cand {
-            let faces = l.faces_around(p);
-            let Some(now) = l.evaluate(p, l.pts[p], &faces) else { continue };
-            let now_worst = now.iter().map(|x| x.0).fold(0.0f64, f64::max);
-            if now_worst <= limit {
+            if settled[p] != usize::MAX && row(&l.pc, p).iter().all(|&c| stirred[c] <= settled[p]) {
                 continue;
             }
+            settled[p] = clock;
+            let faces = l.faces_around(p);
+            let Some(now) = l.evaluate(p, l.pts[p], &faces, domain.is_some()) else { continue };
+            let now_worst = now.iter().map(|x| x.0).fold(0.0f64, f64::max);
+            if now_worst <= from {
+                continue;
+            }
+            // What a move has to lower: the worst angle, or in a box what all of them have over the
+            // limit. Round faces whose own points are held no move helps, and with the worst alone
+            // to go by their neighbours are bent a little each time without end.
+            let total = |a: &[(f64, f64)]| a.iter().map(|x| (x.0 - limit).max(0.0).powi(2)).sum::<f64>();
+            let measure = |a: &[(f64, f64)]| if domain.is_some() { total(a) } else { a.iter().map(|x| x.0).fold(0.0f64, f64::max) };
+            let start = measure(&now);
+            let less = if domain.is_some() { 1e-3 * start } else { 0.01 };
             // inverse-distance weighted mean of the edge neighbours
             let x0 = l.pts[p];
             let (mut sw, mut sx) = (0.0, [0.0; 3]);
@@ -442,21 +554,22 @@ fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held
             if let Freedom::Plane(u) = fr[p] {
                 step = sub(step, scale(u, dot(step, u)));
             }
-            // the worst face around the point after a move to `x`, if the move is allowed
+            // the measure of the faces around the point after a move to `x`, if the move is allowed
             let score = |l: &Local, x: V3| -> Option<f64> {
                 // no nearer to a side of the box than a fifth of what it was
                 let near = |(lo, hi): (V3, V3)| (0..3).any(|a| x0[a] != lo[a] && x0[a] != hi[a] && (x[a] - lo[a] < 0.2 * (x0[a] - lo[a]) || hi[a] - x[a] < 0.2 * (hi[a] - x0[a])));
                 if domain.is_some_and(near) {
                     return None;
                 }
-                let next = l.evaluate(p, x, &faces)?;
+                let next = l.evaluate(p, x, &faces, domain.is_some())?;
                 let skew_ok = next.iter().zip(&now).all(|(a, b)| a.1 <= b.1.max(MAX_SKEW));
-                skew_ok.then(|| next.iter().map(|x| x.0).fold(0.0f64, f64::max))
+                let worse = domain.is_some() && next.iter().zip(&now).any(|(a, b)| a.0 > now_worst.min(b.0.max(80.0)));
+                (skew_ok && !worse).then(|| measure(&next))
             };
             let mut best: Option<(V3, f64)> = None;
             for k in [1.0, 0.5, 0.25, 0.1] {
                 let x = add(x0, scale(step, k));
-                if let Some(w) = score(&l, x).filter(|&w| w < now_worst - 0.01) {
+                if let Some(w) = score(&l, x).filter(|&w| w < start - less) {
                     best = Some((x, w));
                     break;
                 }
@@ -465,7 +578,7 @@ fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held
             // from a quarter of the shortest edge down
             if best.is_none() {
                 let mut h = row(&edges, p).iter().map(|&q| norm(sub(l.pts[q], x0))).fold(f64::INFINITY, f64::min) * 0.25;
-                let (mut x, mut w) = (x0, now_worst);
+                let (mut x, mut w) = (x0, start);
                 for _ in 0..4 {
                     let mut improved = false;
                     for dir in [
@@ -484,7 +597,7 @@ fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held
                             }
                         }
                         let y = add(x, d);
-                        if let Some(v) = score(&l, y).filter(|&v| v < w - 0.01) {
+                        if let Some(v) = score(&l, y).filter(|&v| v < w - less) {
                             (x, w) = (y, v);
                             improved = true;
                         }
@@ -493,13 +606,15 @@ fn improve_all(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre, held
                         h *= 0.5;
                     }
                 }
-                if w < now_worst - 0.01 {
+                if w < start - less {
                     best = Some((x, w));
                 }
             }
             if let Some((x, _)) = best {
                 l.apply(p, x);
                 moved += 1;
+                clock += 1;
+                row(&l.pc, p).iter().for_each(|&c| stirred[c] = clock);
             }
         }
         report.moves += moved;
@@ -682,5 +797,24 @@ mod tests {
         let (base, rb) = improve(&m, 30.0, 30);
         assert_eq!(same.points(), base.points());
         assert_eq!(rs, rb);
+    }
+
+    #[test]
+    fn a_cell_that_leans_as_a_whole_comes_back_as_a_whole() {
+        // the eight corners of the cell in the middle all moved the same way
+        let m = BlockMesh::new([5, 5, 5], [0.0; 3], [1.0; 3]).build().unwrap();
+        let c = (0..m.n_cells()).min_by(|&a, &b| norm(sub(m.cell_centres()[a], [0.5; 3])).total_cmp(&norm(sub(m.cell_centres()[b], [0.5; 3])))).unwrap();
+        let mut leaning = m.clone();
+        let mut pts = m.points().to_vec();
+        let corners = m.cell_points(c);
+        corners.iter().for_each(|&p| pts[p] = add(pts[p], [0.13, 0.06, 0.0]));
+        leaning.set_points(pts);
+        let worst = |m: &PolyMesh| { let l = Local::new(m); (0..m.n_internal_faces()).map(|f| l.angle(f)).fold(0.0, f64::max) };
+        let before = worst(&leaning);
+        let (out, moves) = shift_in_box(&leaning, 10.0, 20.0, 10, &[], ([0.0; 3], [1.0; 3]));
+        assert!(moves > 0 && worst(&out) < 0.6 * before, "{moves}: {before} {}", worst(&out));
+        // points that are held stay where they are
+        let (out, _) = shift_in_box(&leaning, 10.0, 20.0, 10, &corners, ([0.0; 3], [1.0; 3]));
+        assert!(corners.iter().all(|&p| out.points()[p] == leaning.points()[p]));
     }
 }

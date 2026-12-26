@@ -30,6 +30,19 @@ pub const SHARP: f64 = 35.0;
 /// A line that turns by more than this at a point has a corner there, degrees.
 const CORNER_TURN: f64 = 35.0;
 
+/// Between two sides that are flat, or two pieces of a line that are straight, for as long as this
+/// many cells, a turn of more than this many degrees is an edge or a corner too: the part has it, and
+/// does not come out round. A cell across it would have its middle outside itself.
+const WIDE: f64 = 1.0;
+const SLIGHT: f64 = 18.0;
+/// What turns by less than this is flat or straight, degrees.
+const FLAT: f64 = 5.0;
+
+/// A surface that turns by this much within a cell gets smaller ones there, degrees.
+const TURN: f64 = 60.0;
+/// The size of the smallest of those, for the one asked for.
+const BENT: f64 = 0.25;
+
 pub(crate) fn unit(v: V3) -> V3 {
     let l = norm(v);
     if l > 0.0 { scale(v, 1.0 / l) } else { [0.0; 3] }
@@ -129,8 +142,38 @@ impl Reference {
                 edges.entry(key(a, b)).or_default().push((i as u32, a < b));
             }
         }
+        // How far the surface goes on flat from the middle of an edge of triangle `t`, square to it.
+        let flat = |e: (u32, u32), t: u32, far: f64| {
+            let (a, b) = (x[e.0 as usize], x[e.1 as usize]);
+            let (n, from) = (normals[t as usize], scale(add(a, b), 0.5));
+            let along = unit(sub(b, a));
+            let mut way = cross(n, along);
+            let third = |t: u32, e: (u32, u32)| tris[t as usize].into_iter().find(|&p| p != e.0 && p != e.1).unwrap_or(e.0);
+            if dot(way, sub(x[third(t, e) as usize], from)) < 0.0 {
+                way = scale(way, -1.0);
+            }
+            // out over the edge that the way crosses, one triangle after the other
+            let (mut e, mut t) = (e, t);
+            for _ in 0..200 {
+                let c = third(t, e);
+                let side = |p: u32| dot(sub(x[p as usize], from), along);
+                let next = if (side(e.0) > 0.0) == (side(c) > 0.0) { key(e.1, c) } else { key(e.0, c) };
+                let (u, v) = (side(next.0), side(next.1));
+                let k = if u == v { 0.5 } else { (u / (u - v)).clamp(0.0, 1.0) };
+                let d = dot(sub(add(x[next.0 as usize], scale(sub(x[next.1 as usize], x[next.0 as usize]), k)), from), way);
+                if d >= far {
+                    return true;
+                }
+                let Some(&(u, _)) = edges[&next].iter().find(|u| u.0 != t) else { return false };
+                if dot(normals[u as usize], n) < FLAT.to_radians().cos() {
+                    return false;
+                }
+                (e, t) = (next, u);
+            }
+            false
+        };
         // the lines
-        let cos = SHARP.to_radians().cos();
+        let (cos, slight) = (SHARP.to_radians().cos(), SLIGHT.to_radians().cos());
         let mut on_line: Vec<((u32, u32), f64, u8)> = vec![];
         let mut parent: Vec<u32> = (0..tris.len() as u32).collect();
         for (&e, ts) in &edges {
@@ -141,7 +184,8 @@ impl Reference {
                 [_] => return Err(unsupported("the part's surface is not closed")),
                 [(i, up), (j, down)] if up != down => {
                     let (n, m) = (normals[i as usize], normals[j as usize]);
-                    if patch[i as usize] != patch[j as usize] || (norm(n) > 0.0 && norm(m) > 0.0 && dot(n, m) < cos) {
+                    let turned = norm(n) > 0.0 && norm(m) > 0.0 && dot(n, m) < slight;
+                    if patch[i as usize] != patch[j as usize] || (turned && (dot(n, m) < cos || flat(e, i, WIDE * finest) && flat(e, j, WIDE * finest))) {
                         on_line.push((e, finest, 0));
                     } else {
                         let (a, b) = (root(&mut parent, i), root(&mut parent, j));
@@ -164,10 +208,27 @@ impl Reference {
         let mut around: Vec<(&u32, &Vec<usize>)> = at.iter().collect();
         around.sort_unstable();
         for (&v, es) in around {
+            let far = |k: usize, v: u32| if on_line[k].0 .0 == v { on_line[k].0 .1 } else { on_line[k].0 .0 };
+            let way = |k: usize, v: u32| unit(sub(x[far(k, v) as usize], x[v as usize]));
+            // does the line go on straight from here, by way of its piece `k`?
+            let straight = |k: usize| {
+                let (first, mut k, mut p) = (way(k, v), k, v);
+                for _ in 0..200 {
+                    p = far(k, p);
+                    if dot(sub(x[p as usize], x[v as usize]), first) >= WIDE * on_line[k].1 {
+                        return true;
+                    }
+                    let [a, b] = at[&p][..] else { return false };
+                    k = if a == k { b } else { a };
+                    if dot(way(k, p), first) < FLAT.to_radians().cos() {
+                        return false;
+                    }
+                }
+                false
+            };
             let turns = |i: usize, j: usize| {
-                let far = |k: usize| if on_line[k].0 .0 == v { on_line[k].0 .1 } else { on_line[k].0 .0 };
-                let (u, w) = (unit(sub(x[far(i) as usize], x[v as usize])), unit(sub(x[far(j) as usize], x[v as usize])));
-                dot(u, w) > -CORNER_TURN.to_radians().cos()
+                let on = -dot(way(i, v), way(j, v));
+                on < CORNER_TURN.to_radians().cos() || on < slight && straight(i) && straight(j)
             };
             if es.len() != 2 || on_line[es[0]].2 != on_line[es[1]].2 || turns(es[0], es[1]) {
                 corner[v as usize] = true;
@@ -187,20 +248,108 @@ impl Reference {
             .collect();
         let tri_bvh = Bvh::new(tris.iter().map(|t: &[u32; 3]| Aabb::of_points(t.map(|p| x[p as usize]).iter())).collect());
         let seg_bvh = Bvh::new(segs.iter().map(|s| Aabb::of_points(s.0.map(|p| x[p as usize]).iter())).collect());
-        let r = Reference { x, tris, normal: normals, patch, size, region, segs, corner, curve_side, tri_bvh, seg_bvh };
+        let mut r = Reference { x, tris, normal: normals, patch, size, region, segs, corner, curve_side, tri_bvh, seg_bvh };
         if r.crosses_itself() {
             return Err(unsupported("parts of the surface run through each other"));
         }
+        r.bends(&edges);
         Ok(r)
+    }
+
+    /// Smaller cells where the surface or a line turns within less than one: a triangle across the
+    /// nose of a wing would cut it off, and the layers on its two sides would run apart.
+    fn bends(&mut self, edges: &HashMap<(u32, u32), Vec<(u32, bool)>>) {
+        use rayon::prelude::*;
+        let cos = TURN.to_radians().cos();
+        let least = |s: f64, h: f64| h.min(s.max(BENT * h));
+        // of small triangles that lie together and face alike, one speaks for all
+        let centre = |i: usize| self.tri(i).iter().fold([0.0; 3], |s, &p| add(s, scale(p, 1.0 / 3.0)));
+        let mut alike: HashMap<(u32, [i64; 3], [i64; 3]), Vec<u32>> = HashMap::new();
+        for i in 0..self.tris.len() {
+            let g = 0.25 * BENT * self.size[i];
+            let large = norm(normal_of(self.tri(i))) > g * g;
+            let place = if large { [i as i64, i64::MAX, 0] } else { centre(i).map(|v| (v / g).floor() as i64) };
+            alike.entry((self.region[i], place, self.normal[i].map(|v| (4.0 * v).round() as i64))).or_default().push(i as u32);
+        }
+        let sizes: Vec<(Vec<u32>, f64)> = alike
+            .into_values()
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .map(|group| {
+                let i = group[0] as usize;
+                let (c, h) = (centre(i), self.size[i]);
+                // outwards from the triangle, the nearest first
+                let mut next = BinaryHeap::from([(std::cmp::Reverse(0u64), i as u32)]);
+                let mut seen = HashSet::from([i as u32]);
+                while let Some((std::cmp::Reverse(d), t)) = next.pop() {
+                    let d = d as f64 * 1e-6 * h;
+                    if dot(self.normal[t as usize], self.normal[i]) < cos && norm(self.normal[t as usize]) > 0.0 {
+                        return (group, least(d, h));
+                    }
+                    let v = self.tris[t as usize];
+                    for e in [key(v[0], v[1]), key(v[1], v[2]), key(v[2], v[0])] {
+                        for &(u, _) in &edges[&e] {
+                            if self.region[u as usize] == self.region[i] && seen.insert(u) {
+                                let d = norm(sub(closest_on_triangle(c, &self.tri(u as usize)), c));
+                                if d < h {
+                                    next.push((std::cmp::Reverse((d / h * 1e6) as u64), u));
+                                }
+                            }
+                        }
+                    }
+                }
+                (group, h)
+            })
+            .collect();
+        for (group, h) in sizes {
+            group.into_iter().for_each(|i| self.size[i as usize] = self.size[i as usize].min(h));
+        }
+        let mut at: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (i, s) in self.segs.iter().enumerate() {
+            s.0.iter().for_each(|&p| at.entry(p).or_default().push(i as u32));
+        }
+        let sizes: Vec<f64> = (0..self.segs.len())
+            .into_par_iter()
+            .map(|i| {
+                let (ends, _, h) = self.segs[i];
+                let [a, b] = ends.map(|p| self.x[p as usize]);
+                let (mid, mut s) = (scale(add(a, b), 0.5), h);
+                for (from, to) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+                    let way = unit(sub(self.x[to as usize], self.x[from as usize]));
+                    let (mut on, mut p) = (i as u32, to);
+                    while !self.corner[p as usize] {
+                        let Some(&j) = at[&p].iter().find(|&&j| j != on) else { break };
+                        let v = self.segs[j as usize].0;
+                        let q = if v[0] == p { v[1] } else { v[0] };
+                        let d = norm(sub(closest_on_segment(mid, self.x[p as usize], self.x[q as usize]), mid));
+                        if d >= h || j as usize == i {
+                            break;
+                        }
+                        if dot(way, unit(sub(self.x[q as usize], self.x[p as usize]))) < cos {
+                            s = s.min(least(d, h));
+                            break;
+                        }
+                        (on, p) = (j, q);
+                    }
+                }
+                s
+            })
+            .collect();
+        for (s, h) in self.segs.iter_mut().zip(sizes) {
+            s.2 = h;
+        }
     }
 
     pub fn tri(&self, i: usize) -> [V3; 3] {
         self.tris[i].map(|p| self.x[p as usize])
     }
 
-    /// Does an edge of the surface go through a triangle it has no point in common with?
+    /// Does an edge of the surface go through a triangle it has no point in common with, by more than
+    /// parts that were made one can be off where they meet?
     fn crosses_itself(&self) -> bool {
         use rayon::prelude::*;
+        let all = Aabb::of_points(self.x.iter());
+        let off = 5e-5 * (0..3).map(|a| all.hi[a] - all.lo[a]).fold(0.0, f64::max);
         (0..self.tris.len()).into_par_iter().any(|i| {
             let (t, p) = (self.tris[i], self.tri(i));
             let mut hit = false;
@@ -209,10 +358,11 @@ impl Reference {
                     return;
                 }
                 let q = self.tri(j);
+                let off = off * norm(normal_of(q));
                 hit = (0..3).any(|k| {
                     let (a, b) = (p[k], p[(k + 1) % 3]);
                     let (s, r) = (side(q[0], q[1], q[2], a), side(q[0], q[1], q[2], b));
-                    if s * r >= 0.0 {
+                    if s * r >= 0.0 || s.abs().min(r.abs()) < off {
                         return false;
                     }
                     let o = [0, 1, 2].map(|e| side(a, b, q[e], q[(e + 1) % 3]));
@@ -231,13 +381,18 @@ impl Reference {
 
     /// The nearest place of a region that faces about the way `way` does: at a thin trailing edge the
     /// other side of the same smooth surface may be the nearer one.
-    fn on_region(&self, region: u32, p: V3, way: V3, r: f64) -> (V3, f64) {
-        self.nearest(p, r, |i| self.region[i] == region && dot(self.normal[i], way) > 0.3).map_or((p, r), |(q, i)| (q, self.size[i]))
+    pub fn on_region(&self, region: u32, p: V3, way: V3, r: f64) -> Option<(V3, f64)> {
+        self.nearest(p, r, |i| self.region[i] == region && dot(self.normal[i], way) > 0.3).map(|(q, i)| (q, self.size[i]))
     }
 
-    fn on_curve(&self, curve: u32, p: V3, r: f64) -> (V3, f64) {
+    /// The nearest place of any line.
+    pub fn on_line(&self, p: V3, r: f64) -> Option<V3> {
+        search(&self.seg_bvh, p, r, |i| Some(closest_on_segment(p, self.x[self.segs[i].0[0] as usize], self.x[self.segs[i].0[1] as usize]))).map(|q| q.0)
+    }
+
+    fn on_curve(&self, curve: u32, p: V3, r: f64) -> Option<(V3, f64)> {
         let near = search(&self.seg_bvh, p, r, |i| (self.segs[i].1 == curve).then(|| closest_on_segment(p, self.x[self.segs[i].0[0] as usize], self.x[self.segs[i].0[1] as usize])));
-        near.map_or((p, r), |(q, i)| (q, self.segs[i].2))
+        near.map(|(q, i)| (q, self.segs[i].2))
     }
 }
 
@@ -355,6 +510,7 @@ pub enum Hold {
 }
 
 /// A surface mesh of triangles that can be changed bit by bit.
+#[derive(Clone)]
 pub struct SurfaceMesh {
     pub x: Vec<V3>,
     pub hold: Vec<Hold>,
@@ -438,7 +594,7 @@ impl SurfaceMesh {
         }
     }
 
-    fn drop(&mut self, t: u32) {
+    pub fn drop(&mut self, t: u32) {
         self.alive[t as usize] = false;
         for p in self.tris[t as usize] {
             self.of[p as usize].retain(|&u| u != t);
@@ -529,14 +685,18 @@ impl SurfaceMesh {
         unit(tris.iter().fold([0.0; 3], |s, &t| add(s, self.way[t as usize])))
     }
 
-    /// Would the triangles round `a` stay well shaped and turned the same way with `a` at `to`?
+    /// Would the triangles round `a` stay turned the same way with `a` at `to`, and well shaped, or no
+    /// thinner than the thinnest of them is? The parts can come with bundles of needles, which are
+    /// thinned out one by one.
     fn may_move(&self, a: u32, to: V3, skip: Option<u32>) -> bool {
+        let shape = |v: [V3; 3]| norm(normal_of(v)) / longest(v).powi(2);
+        let least = self.of[a as usize].iter().map(|&t| shape(self.tri(t))).fold(THIN, f64::min);
         self.of[a as usize].iter().filter(|&&t| skip.is_none_or(|b| !self.tris[t as usize].contains(&b))).all(|&t| {
             let old = self.tri(t);
             let v = self.tris[t as usize];
             let new = [0, 1, 2].map(|k| if v[k] == a { to } else { old[k] });
             let n = normal_of(new);
-            norm(n) > THIN * longest(new).powi(2) && dot(n, self.way[t as usize]) > 0.7 * norm(n)
+            norm(n) > least * longest(new).powi(2) && dot(n, self.way[t as usize]) > 0.7 * norm(n)
         })
     }
 
@@ -639,6 +799,57 @@ const GRADING: f64 = 0.2;
 /// Rounds of splitting, collapsing, flipping and sliding.
 const ROUNDS: usize = 12;
 
+/// Where two walls face each other nearer than their cells are wide, the size that fits.
+///
+/// The layers of both walls and a row of cells between them share that room. With wall cells wider
+/// than it, those of one wall would reach through the layers of the other.
+struct Narrow {
+    at: Vec<(V3, f64)>,
+    bvh: Bvh,
+}
+
+impl Narrow {
+    /// The size of the cells for the room between two walls.
+    const SHARE: f64 = 0.7;
+    /// The smallest size, for that asked for.
+    const LEAST: f64 = 0.125;
+
+    fn new(m: &SurfaceMesh) -> Option<Narrow> {
+        use rayon::prelude::*;
+        let live: Vec<u32> = m.live().collect();
+        let bvh = Bvh::new(live.iter().map(|&t| Aabb::of_points(m.tri(t).iter())).collect());
+        let at: Vec<(V3, f64)> = (0..m.x.len() as u32)
+            .into_par_iter()
+            .filter(|&p| matches!(m.hold[p as usize], Hold::Region(_)) && !m.of[p as usize].is_empty())
+            .filter_map(|p| {
+                let (x, h) = (m.x[p as usize], m.h[p as usize]);
+                let n = m.facing(&m.of[p as usize]);
+                let mut room = f64::INFINITY;
+                bvh.query_ray(x, n, h / Self::SHARE, |k| {
+                    let t = live[k];
+                    // a wall that looks back at this one
+                    if !m.tris[t as usize].contains(&p) && dot(n, unit(normal_of(m.tri(t)))) < -0.8 {
+                        room = room.min(super::stack::ray(x, n, m.tri(t)).unwrap_or(f64::INFINITY));
+                    }
+                });
+                (room * Self::SHARE < h).then(|| (x, (Self::SHARE * room).max(Self::LEAST * h)))
+            })
+            .collect();
+        (!at.is_empty()).then(|| Narrow { bvh: Bvh::new(at.iter().map(|a| Aabb { lo: a.0, hi: a.0 }).collect()), at })
+    }
+
+    /// `h`, or less near a narrow place.
+    fn limit(&self, p: V3, h: f64) -> f64 {
+        let r = h / GRADING;
+        let mut out = h;
+        self.bvh.query_box(&Aabb { lo: p.map(|v| v - r), hi: p.map(|v| v + r) }, |i| {
+            let (x, s) = self.at[i];
+            out = out.min(s + GRADING * norm(sub(x, p)));
+        });
+        out
+    }
+}
+
 /// An even mesh of the reference surface.
 pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<SurfaceMesh, MeshError> {
     let n = r.x.len();
@@ -669,135 +880,167 @@ pub fn remesh(r: &Reference, most: usize, progress: &Progress) -> Result<Surface
             }
         }
     }
-    let place = |hold: Hold, p: V3, way: V3, h: f64| match hold {
-        Hold::Region(g) => r.on_region(g, p, way, 0.2 * h),
-        Hold::Curve(c) => r.on_curve(c, p, 0.2 * h),
-        Hold::Corner => (p, h),
+    // where there is none that faces the same way, as at the very tip of a cone, the point stays
+    let place = |narrow: &Option<Narrow>, hold: Hold, p: V3, way: V3, h: f64| {
+        let (p, h) = match hold {
+            Hold::Region(g) => r.on_region(g, p, way, 0.2 * h),
+            Hold::Curve(c) => r.on_curve(c, p, 0.2 * h),
+            Hold::Corner => None,
+        }
+        .unwrap_or((p, h));
+        (p, narrow.as_ref().map_or(h, |n| n.limit(p, h)))
     };
-    for round in 0..ROUNDS {
-        progress.check()?;
-        // the size changes gently
-        let edges = m.edges();
-        for _ in 0..50 {
-            let mut changed = false;
-            for &(a, b) in &edges {
-                let l = GRADING * norm(sub(m.x[a as usize], m.x[b as usize]));
-                for (a, b) in [(a, b), (b, a)] {
-                    if m.h[a as usize] > (m.h[b as usize] + l) * 1.0001 {
-                        m.h[a as usize] = m.h[b as usize] + l;
-                        changed = true;
+    let mut narrow: Option<Narrow> = None;
+    loop {
+        for round in 0..ROUNDS {
+            progress.check()?;
+            // the size changes gently
+            let edges = m.edges();
+            for _ in 0..50 {
+                let mut changed = false;
+                for &(a, b) in &edges {
+                    let l = GRADING * norm(sub(m.x[a as usize], m.x[b as usize]));
+                    for (a, b) in [(a, b), (b, a)] {
+                        if m.h[a as usize] > (m.h[b as usize] + l) * 1.0001 {
+                            m.h[a as usize] = m.h[b as usize] + l;
+                            changed = true;
+                        }
                     }
                 }
-            }
-            if !changed {
-                break;
-            }
-        }
-        // split what is too long, the longest first
-        let rank = |v: f64| (v * 1e6) as u64;
-        let mut long: BinaryHeap<(u64, u32, u32)> = edges.iter().filter(|e| m.ratio(e.0, e.1) > 4.0 / 3.0).map(|&(a, b)| (rank(m.ratio(a, b)), a, b)).collect();
-        while let Some((_, a, b)) = long.pop() {
-            if m.on_edge(a, b).is_empty() || m.ratio(a, b) <= 4.0 / 3.0 {
-                continue;
-            }
-            if m.x.len() > most {
-                return Err(unsupported(format!("the surface needs more than {most} points at this cell size")));
-            }
-            let mid = scale(add(m.x[a as usize], m.x[b as usize]), 0.5);
-            let hold = match m.lines.get(&(a, b)) {
-                Some(&c) => Hold::Curve(c),
-                None => Hold::Region(m.region[m.on_edge(a, b)[0] as usize]),
-            };
-            let (at, h) = place(hold, mid, m.facing(&m.on_edge(a, b)), m.h[a as usize].min(m.h[b as usize]));
-            let l = norm(sub(m.x[a as usize], m.x[b as usize]));
-            let h = h.min(m.h[a as usize].min(m.h[b as usize]) + GRADING * 0.5 * l);
-            let p = m.split(a, b, at, h);
-            for q in m.round(p) {
-                let k = m.ratio(p, q);
-                if k > 4.0 / 3.0 {
-                    long.push((rank(k), p.min(q), p.max(q)));
+                if !changed {
+                    break;
                 }
             }
-        }
-        progress.check()?;
-        // collapse what is too short, the shortest first
-        let mut short: Vec<(f64, u32, u32)> = m.edges().into_iter().map(|(a, b)| (m.ratio(a, b), a, b)).filter(|e| e.0 < 0.75).collect();
-        short.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-        for (_, a, b) in short {
-            if m.on_edge(a, b).is_empty() || m.ratio(a, b) >= 0.75 {
-                continue;
-            }
-            if !m.collapse(a, b) {
-                m.collapse(b, a);
-            }
-        }
-        // flip: for even numbers of neighbours first, for a Delaunay surface at the end
-        let late = round + 5 >= ROUNDS;
-        for _ in 0..if late { 6 } else { 1 } {
-            let mut flips = 0;
-            for (a, b) in m.edges() {
-                flips += usize::from(better_flipped(&m, a, b, late) && m.flip(a, b));
-            }
-            if flips == 0 {
-                break;
-            }
-        }
-        // slide
-        for _ in 0..3 {
-            for p in 0..m.x.len() as u32 {
-                if m.of[p as usize].is_empty() {
+            // split what is too long, the longest first
+            let rank = |v: f64| (v * 1e6) as u64;
+            let mut long: BinaryHeap<(u64, u32, u32)> = edges.iter().filter(|e| m.ratio(e.0, e.1) > 4.0 / 3.0).map(|&(a, b)| (rank(m.ratio(a, b)), a, b)).collect();
+            while let Some((_, a, b)) = long.pop() {
+                if m.on_edge(a, b).is_empty() || m.ratio(a, b) <= 4.0 / 3.0 {
                     continue;
                 }
-                let here = m.x[p as usize];
-                let round: Vec<u32> = match m.hold[p as usize] {
-                    Hold::Corner => continue,
-                    Hold::Curve(_) => m.round(p).into_iter().filter(|&q| m.is_line(p, q)).collect(),
-                    Hold::Region(_) => m.round(p),
-                };
-                // the middle of the neighbours, those with small triangles weighing more
-                let (mut s, mut w) = ([0.0; 3], 0.0);
-                for &q in &round {
-                    let k = 1.0 / m.h[q as usize];
-                    s = add(s, scale(m.x[q as usize], k));
-                    w += k;
+                if m.x.len() > most {
+                    return Err(unsupported(format!("the surface needs more than {most} points at this cell size")));
                 }
-                let mid = scale(s, 1.0 / w);
-                let way = m.facing(&m.of[p as usize]);
-                let (to, h) = place(m.hold[p as usize], mid, way, m.h[p as usize]);
-                for part in [1.0, 0.5, 0.2] {
-                    let to = if part == 1.0 { to } else { place(m.hold[p as usize], add(here, scale(sub(to, here), part)), way, h).0 };
-                    if m.may_move(p, to, None) {
-                        m.x[p as usize] = to;
-                        for t in m.of[p as usize].clone() {
-                            m.look(t);
+                let mid = scale(add(m.x[a as usize], m.x[b as usize]), 0.5);
+                let hold = match m.lines.get(&(a, b)) {
+                    Some(&c) => Hold::Curve(c),
+                    None => Hold::Region(m.region[m.on_edge(a, b)[0] as usize]),
+                };
+                let (at, h) = place(&narrow, hold, mid, m.facing(&m.on_edge(a, b)), m.h[a as usize].min(m.h[b as usize]));
+                let l = norm(sub(m.x[a as usize], m.x[b as usize]));
+                // an edge across the tip of a cone: the place next to its middle can be one of its ends
+                if norm(sub(at, mid)) > 0.45 * l {
+                    continue;
+                }
+                let h = h.min(m.h[a as usize].min(m.h[b as usize]) + GRADING * 0.5 * l);
+                // the points round it follow at once: with smaller triangles only on one side, a point on
+                // a flat triangle's long side would be split from its ends without end
+                let mut lower = vec![m.split(a, b, at, h)];
+                while let Some(p) = lower.pop() {
+                    for q in m.round(p) {
+                        let most = m.h[p as usize] + GRADING * norm(sub(m.x[p as usize], m.x[q as usize]));
+                        if m.h[q as usize] > most * 1.0001 {
+                            m.h[q as usize] = most;
+                            lower.push(q);
                         }
-                        break;
+                        let k = m.ratio(p, q);
+                        if k > 4.0 / 3.0 {
+                            long.push((rank(k), p.min(q), p.max(q)));
+                        }
                     }
                 }
-                m.h[p as usize] = h;
+            }
+            progress.check()?;
+            // collapse what is too short, the shortest first
+            let mut short: Vec<(f64, u32, u32)> = m.edges().into_iter().map(|(a, b)| (m.ratio(a, b), a, b)).filter(|e| e.0 < 0.75).collect();
+            short.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then((a.1, a.2).cmp(&(b.1, b.2))));
+            for (_, a, b) in short {
+                if m.on_edge(a, b).is_empty() || m.ratio(a, b) >= 0.75 {
+                    continue;
+                }
+                if !m.collapse(a, b) {
+                    m.collapse(b, a);
+                }
+            }
+            // flip: for even numbers of neighbours first, for a Delaunay surface at the end
+            let late = round + 5 >= ROUNDS;
+            for _ in 0..if late { 6 } else { 1 } {
+                let mut flips = 0;
+                for (a, b) in m.edges() {
+                    flips += usize::from(better_flipped(&m, a, b, late) && m.flip(a, b));
+                }
+                if flips == 0 {
+                    break;
+                }
+            }
+            // slide
+            for _ in 0..3 {
+                for p in 0..m.x.len() as u32 {
+                    if m.of[p as usize].is_empty() {
+                        continue;
+                    }
+                    let here = m.x[p as usize];
+                    let round: Vec<u32> = match m.hold[p as usize] {
+                        Hold::Corner => continue,
+                        Hold::Curve(_) => m.round(p).into_iter().filter(|&q| m.is_line(p, q)).collect(),
+                        Hold::Region(_) => m.round(p),
+                    };
+                    // the middle of the neighbours, those with small triangles weighing more
+                    let (mut s, mut w) = ([0.0; 3], 0.0);
+                    for &q in &round {
+                        let k = 1.0 / m.h[q as usize];
+                        s = add(s, scale(m.x[q as usize], k));
+                        w += k;
+                    }
+                    let mid = scale(s, 1.0 / w);
+                    let way = m.facing(&m.of[p as usize]);
+                    let (to, h) = place(&narrow, m.hold[p as usize], mid, way, m.h[p as usize]);
+                    for part in [1.0, 0.5, 0.2] {
+                        let to = if part == 1.0 { to } else { place(&narrow, m.hold[p as usize], add(here, scale(sub(to, here), part)), way, h).0 };
+                        if m.may_move(p, to, None) {
+                            m.x[p as usize] = to;
+                            for t in m.of[p as usize].clone() {
+                                m.look(t);
+                            }
+                            break;
+                        }
+                    }
+                    m.h[p as usize] = h;
+                }
             }
         }
-    }
-    // what the last slide left crowded: points with three triangles, points close together and
-    // points close to the edge across a triangle
-    for _ in 0..10 {
-        let mut taken = 0;
-        for p in 0..m.x.len() as u32 {
-            if !matches!(m.hold[p as usize], Hold::Region(_)) || m.of[p as usize].is_empty() {
-                continue;
+        // what the last slide left crowded: points with three triangles, points close together and
+        // points close to the edge across a triangle
+        for _ in 0..10 {
+            let mut taken = 0;
+            for p in 0..m.x.len() as u32 {
+                if !matches!(m.hold[p as usize], Hold::Region(_)) || m.of[p as usize].is_empty() {
+                    continue;
+                }
+                let mut to: Vec<(f64, u32)> = m.round(p).into_iter().map(|q| (m.ratio(p, q), q)).collect();
+                to.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                let low = m.of[p as usize].iter().any(|&t| { let v = m.tri(t); norm(normal_of(v)) < 0.35 * m.h[p as usize] * longest(v) && longest(v) == norm(sub(v[(m.at(t, p) + 1) % 3], v[(m.at(t, p) + 2) % 3])) });
+                if to.len() == 3 || to[0].0 < 0.5 || low {
+                    taken += usize::from(to.into_iter().any(|(_, q)| m.collapse(p, q)));
+                }
             }
-            let mut to: Vec<(f64, u32)> = m.round(p).into_iter().map(|q| (m.ratio(p, q), q)).collect();
-            to.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let low = m.of[p as usize].iter().any(|&t| { let v = m.tri(t); norm(normal_of(v)) < 0.35 * m.h[p as usize] * longest(v) && longest(v) == norm(sub(v[(m.at(t, p) + 1) % 3], v[(m.at(t, p) + 2) % 3])) });
-            if to.len() == 3 || to[0].0 < 0.5 || low {
-                taken += usize::from(to.into_iter().any(|(_, q)| m.collapse(p, q)));
+            for (a, b) in m.edges() {
+                taken += usize::from(better_flipped(&m, a, b, true) && m.flip(a, b));
+            }
+            if taken == 0 {
+                break;
             }
         }
-        for (a, b) in m.edges() {
-            taken += usize::from(better_flipped(&m, a, b, true) && m.flip(a, b));
-        }
-        if taken == 0 {
+        // once more with smaller triangles where another wall is near ahead
+        if narrow.is_some() {
             break;
+        }
+        match Narrow::new(&m) {
+            Some(n) => narrow = Some(n),
+            None => break,
+        }
+        for p in 0..m.x.len() {
+            m.h[p] = narrow.as_ref().map_or(m.h[p], |n| n.limit(m.x[p], m.h[p]));
         }
     }
     m.compact();
@@ -904,5 +1147,33 @@ pub(crate) mod tests {
         assert!(matches!(new(two), Err(MeshError::Topology(e)) if e.contains("run through each other")));
         t.pop();
         assert!(matches!(new(t), Err(MeshError::Topology(e)) if e.contains("not closed")));
+    }
+
+    #[test]
+    fn cells_are_smaller_where_the_surface_turns_within_one() {
+        // a bar 1 m long with a round nose of 2 cm, and cells of 5 cm asked for
+        let n = 24;
+        let (r, h) = (0.02, 0.05);
+        let mut outline: Vec<[f64; 2]> = (0..=n).map(|i| { let a = std::f64::consts::PI * (0.5 + i as f64 / n as f64); [r * a.cos(), r * a.sin()] }).collect();
+        outline.extend([[1.0, -0.2], [1.0, 0.2]]);
+        let at = |i: usize, y: f64| { let p = outline[i % outline.len()]; [p[0], y, p[1]] };
+        let mut t = vec![];
+        for i in 0..outline.len() {
+            t.push([at(i, 0.0), at(i + 1, 1.0), at(i, 1.0)]);
+            t.push([at(i, 0.0), at(i + 1, 0.0), at(i + 1, 1.0)]);
+        }
+        for i in 1..outline.len() - 1 {
+            t.push([at(0, 0.0), at(i + 1, 0.0), at(i, 0.0)]);
+            t.push([at(0, 1.0), at(i, 1.0), at(i + 1, 1.0)]);
+        }
+        let r = Reference::new(&soup(t, h), [-3.0; 3], [3.0; 3]).unwrap();
+        let m = remesh(&r, 1_000_000, &Progress::NONE).unwrap();
+        check(&m, &r).unwrap();
+        let longest = |on: &dyn Fn(V3) -> bool| m.live().map(|t| m.tri(t)).filter(|t| t.iter().all(|&p| on(p))).flat_map(|t| (0..3).map(move |k| norm(sub(t[k], t[(k + 1) % 3])))).fold(0.0, f64::max);
+        let (nose, back) = (longest(&|p| p[0] < -0.01 && (0.1..0.9).contains(&p[1])), longest(&|p| p[0] > 0.999));
+        assert!(nose < 0.6 * h && back > 0.8 * h, "{nose} {back}");
+        // and the nose is still round: no point of it is a tenth of the radius off
+        let furthest = m.live().flat_map(|t| m.tri(t)).fold(0.0, |s: f64, p| s.min(p[0]));
+        assert!(furthest < -0.018, "{furthest}");
     }
 }

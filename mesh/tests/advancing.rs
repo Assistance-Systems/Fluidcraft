@@ -50,6 +50,7 @@ fn askew(t: Tris) -> Tris {
 
 const H: f64 = 1.0 / 24.0;
 const LAYERS: usize = 5;
+const RATIO: f64 = 1.3;
 
 /// The parts `t` (each a surface of its own) in a box two lengths wide on every side, on the ground
 /// when `ground`.
@@ -65,9 +66,12 @@ fn mesh(parts: &[Tris], ground: bool) -> Result<(PolyMesh, LayerReport), MeshErr
         spec.surfaces.push(Surface { name: name.clone(), triangles: t.clone(), size: Some(H), remove_inside: true });
         skins.push(Skin { name, sizes: vec![H; t.len()], triangles: t.clone(), layers: true });
     }
-    let ratio = 1.3f64;
-    let first = 0.45 * H * (ratio - 1.0) / (ratio.powi(LAYERS as i32) - 1.0);
-    generate(&skins, &spec, &Stack { layers: LAYERS, first, ratio }, &Progress::NONE)
+    generate(&skins, &spec, &Stack { layers: LAYERS, first: first(), ratio: RATIO }, &Progress::NONE)
+}
+
+/// The thickness of the layer on the wall.
+fn first() -> f64 {
+    0.45 * H * (RATIO - 1.0) / (RATIO.powi(LAYERS as i32) - 1.0)
 }
 
 /// How far the points `on` a sharp edge are from the edges of the mesh's wall, at the most.
@@ -109,26 +113,38 @@ fn off_orthogonal(m: &PolyMesh, f: usize) -> f64 {
     (dot(d, a) / norm(d) / norm(a)).acos().to_degrees()
 }
 
+/// What a mesh is measured by here.
+struct Marks {
+    /// The most a face is off orthogonal, degrees.
+    angle: f64,
+    /// How many faces may be more than 70 degrees off.
+    slanted: usize,
+    /// The share of the wall whose first layer has the thickness asked for, within a tenth.
+    first: f64,
+    /// How far off the part's volume may be: nothing with flat sides, a little where it is round.
+    volume: f64,
+}
+
+/// A part whose edges and corners have room round them.
+const OPEN: Marks = Marks { angle: 70.0, slanted: 0, first: 0.999, volume: 0.0 };
+
 /// What holds for every part here; `solid` is the volume the flow does not get.
-fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64) {
+fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
     let q = quality::check(m);
-    let walls: usize = m.patches().iter().filter(|p| p.name.starts_with("Part")).map(|p| p.len).sum();
-    println!("{name}: {} cells, {walls} wall faces, worst {:.1} degrees, {r:?}", q.n_cells, q.max_non_orthogonality);
-    if name.contains("wedge") {
-        // where a very sharp edge ends in a corner a few cells are slanted, and a face or two much so
-        let slanted = (0..m.neighbour().len()).filter(|&f| off_orthogonal(m, f) > 80.0).count();
-        assert!(q.ok() && q.n_bad_cells < 40 && slanted < 8, "{name}: {slanted} {q:?}");
-        // the layers go on round the edge, where no wall face lies under them
-        assert!(r.prism_cells > LAYERS * walls && r.prism_cells.is_multiple_of(LAYERS), "{name}: {r:?}");
-    } else {
-        assert!(q.ok() && q.n_bad_cells == 0 && q.max_non_orthogonality < 70.0, "{name}: {q:?}");
-        // a stack on every wall face, with all its layers and none of them thin
-        assert_eq!(r.prism_cells, LAYERS * walls, "{name}");
-    }
-    assert_eq!((r.unlayered_faces, r.thin_faces), (0, 0), "{name}: {r:?}");
+    let walls: Vec<usize> = m.patches().iter().filter(|p| p.name.starts_with("Part")).flat_map(|p| p.faces()).collect();
+    let mut off: Vec<(f64, V3)> = (0..m.neighbour().len()).map(|f| (off_orthogonal(m, f), m.face_centres()[f])).filter(|o| o.0 > 70.0).collect();
+    off.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let area = |f: usize| norm(m.face_areas()[f]);
+    let whole: f64 = walls.iter().filter(|&&f| (m.cell_volumes()[m.owner()[f]] / area(f) / first() - 1.0).abs() < 0.1).map(|&f| area(f)).sum();
+    let share = whole / walls.iter().map(|&f| area(f)).sum::<f64>();
+    println!("{name}: {} cells, {} wall faces, worst {:.1} degrees, {} over 70, first layer {share:.4}, {r:?}", q.n_cells, walls.len(), q.max_non_orthogonality, off.len());
+    assert!(q.ok() && q.max_non_orthogonality < marks.angle && off.len() <= marks.slanted, "{name}: {} faces over 70 degrees, the worst {:.3?}", off.len(), &off[..off.len().min(8)]);
+    assert!(share >= marks.first, "{name}: the first layer is right on {share} of the wall");
+    // a stack on every wall face with all its layers, and more round the edges, where no face lies under them
+    assert!(r.prism_cells >= LAYERS * walls.len() && r.prism_cells.is_multiple_of(LAYERS), "{name}: {r:?}");
     let room = m.points().iter().fold([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]], |b, p| [[0, 1, 2].map(|a| b[0][a].min(p[a])), [0, 1, 2].map(|a| b[1][a].max(p[a]))]);
     let all: f64 = (0..3).map(|a| room[1][a] - room[0][a]).product();
-    assert!((all - m.volume() - solid).abs() < 1e-6 * all, "{name}: {} and {solid}", all - m.volume());
+    assert!((all - m.volume() - solid).abs() < 1e-6 * all + marks.volume * solid, "{name}: {} and {solid}", all - m.volume());
 }
 
 #[test]
@@ -139,7 +155,7 @@ fn sharp_edges_are_edges_of_the_mesh_with_whole_layers_round_them() {
     ];
     for (name, t) in parts {
         let (m, r) = mesh(std::slice::from_ref(&t), false).unwrap();
-        good(name, &m, &r, volume(&t));
+        good(name, &m, &r, volume(&t), &OPEN);
         assert_eq!(r.thinned_points, 0, "{name}: {r:?}");
         let off = off_the_wall_edges(&m, &sharp(&t));
         assert!(off < 1e-9, "{name}: an edge is {off} m off");
@@ -151,7 +167,7 @@ fn a_house_on_the_ground_gets_layers_down_to_the_ground() {
     let (s, c) = 0.39f64.sin_cos();
     let t = moved(prism(&[[0.0, 0.0], [0.7, 0.0], [0.7, 0.35], [0.35, 0.6], [0.0, 0.35]], 1.0), |p| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]);
     let (m, r) = mesh(std::slice::from_ref(&t), true).unwrap();
-    good("a house", &m, &r, volume(&t));
+    good("a house", &m, &r, volume(&t), &OPEN);
 }
 
 #[test]
@@ -160,9 +176,62 @@ fn parts_that_stand_on_and_run_into_each_other_are_meshed_as_one() {
     let cabin = block([0.3, 0.1, 0.25], [0.7, 0.4, 0.45]);
     let fin = block([0.8, 0.2, 0.1], [0.92, 0.3, 0.5]);
     let (m, r) = mesh(&[body, cabin, fin], false).unwrap();
-    good("three blocks", &m, &r, 0.125 + 0.4 * 0.3 * 0.2 + 0.12 * 0.1 * 0.25);
+    good("three blocks", &m, &r, 0.125 + 0.4 * 0.3 * 0.2 + 0.12 * 0.1 * 0.25, &OPEN);
     // each keeps its own wall
     assert!((0..3).all(|i| m.patch(&format!("Part{i}")).is_some_and(|p| p.len > 0)));
+}
+
+/// Corners where edges go out and in at once, needles, and walls that nearly meet.
+#[test]
+fn hard_corners_get_their_layers_too() {
+    let ring = |n: usize, at: &dyn Fn(usize) -> f64| (0..n).map(|i| { let a = std::f64::consts::TAU * i as f64 / n as f64; [at(i) * a.cos(), at(i) * a.sin()] }).collect::<Vec<_>>();
+    // a point on a round foot
+    let cone: Tris = { let c = ring(48, &|_| 0.18); (0..48).flat_map(|i| { let (a, b) = (c[i], c[(i + 1) % 48]); [[[a[0], a[1], 0.0], [b[0], b[1], 0.0], [0.0, 0.0, 1.0]], [[b[0], b[1], 0.0], [a[0], a[1], 0.0], [0.0; 3]]] }).collect() };
+    // a block with a groove along it, of three blocks that run into each other
+    let groove = |w: f64| [block([0.0; 3], [1.0, 0.4, 0.2]), block([0.0, 0.0, 0.1], [0.5 - 0.5 * w, 0.4, 0.5]), block([0.5 + 0.5 * w, 0.0, 0.1], [1.0, 0.4, 0.5])].to_vec();
+    let grooved = |w: f64| 0.4 * (0.5 - 0.3 * w);
+    // three blocks in a corner of a fourth: edges that go out and edges that go in meet in one point
+    let corner = vec![block([0.0; 3], [0.5; 3]), block([0.4, 0.4, 0.0], [1.0, 1.0, 0.5]), block([0.0, 0.1, 0.4], [0.5, 0.5, 1.0])];
+    let cornered = 0.125 + 0.18 - 0.005 + 0.12 - 0.02;
+    // the edges of a wheel face the body, 2 cm off, and the body's lower edge faces the wheel
+    let wheel = vec![block([0.0, 0.06, 0.03], [1.0, 0.26, 0.2]), block([0.3, 0.0, 0.0], [0.6, 0.04, 0.08])];
+    // two parts that share a whole face
+    let house = block([0.0; 3], [0.7, 1.0, 0.35]);
+    let roof = moved(prism(&[[0.0, 0.0], [0.7, 0.0], [0.35, 0.2]], 1.0), |p| [p[0], p[1], p[2] + 0.35]);
+    for (name, parts, solid, marks) in [
+        ("a cone of 20 degrees", vec![cone.clone()], volume(&cone), Marks { first: 0.97, volume: 0.04, ..OPEN }),
+        ("a groove two cells wide", groove(2.0 * H), grooved(2.0 * H), OPEN),
+        ("a groove half a cell wide", groove(0.5 * H), grooved(0.5 * H), Marks { angle: 80.0, slanted: 10, first: 0.6, volume: 0.0 }),
+        ("blocks round a corner", corner, cornered, OPEN),
+        ("a block close to the side of another", wheel, 0.2 * 0.17 + 0.3 * 0.04 * 0.08, Marks { first: 0.9, ..OPEN }),
+        ("a roof on a house", vec![house, roof], 0.7 * 0.35 + 0.7 * 0.2 / 2.0, OPEN),
+    ] {
+        let parts: Vec<Tris> = parts.into_iter().map(askew).collect();
+        let (m, r) = mesh(&parts, false).unwrap();
+        good(name, &m, &r, solid, &marks);
+        if let [t] = &parts[..] {
+            let off = off_the_wall_edges(&m, &sharp(t));
+            assert!(off < 1e-9, "{name}: an edge is {off} m off");
+        }
+    }
+}
+
+/// The middles of the triangles of a round wall lie under it, and the wall is moved out onto the part.
+#[test]
+fn a_round_wall_lies_on_the_part() {
+    let n = 96;
+    let r = 0.25;
+    let ring: Vec<[f64; 2]> = (0..n).map(|i| { let a = std::f64::consts::TAU * f64::from(i) / f64::from(n); [r * a.cos(), r * a.sin()] }).collect();
+    let t = prism(&ring, 0.5);
+    let (m, rep) = mesh(std::slice::from_ref(&t), false).unwrap();
+    good("a cylinder", &m, &rep, volume(&t), &Marks { volume: 0.002, ..OPEN });
+    // every corner of the wall, on the side and on the rims
+    let flat = r * (std::f64::consts::PI / f64::from(n)).cos();
+    for p in m.patches().iter().filter(|p| p.name.starts_with("Part")).flat_map(|p| p.faces()).flat_map(|f| m.face(f).to_vec()) {
+        let x = m.points()[p];
+        let d = x[0].hypot(x[2]);
+        assert!(d < r + 1e-9 && (d > flat - 1e-9 || x[1] < 1e-9 || x[1] > 0.5 - 1e-9), "{x:?} {d}");
+    }
 }
 
 #[test]
@@ -187,7 +256,7 @@ fn no_point_leaves_the_domain_whatever_the_rounding() {
         let (s, c) = (0.39 + f64::from(k) * 1e-15).sin_cos();
         let t = moved(prism(&[[0.0, 0.0], [0.7, 0.0], [0.7, 0.35], [0.35, 0.6], [0.0, 0.35]], 1.0), |p| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]);
         let (m, r) = mesh(std::slice::from_ref(&t), true).unwrap();
-        good("a house turned a little", &m, &r, volume(&t));
+        good("a house turned a little", &m, &r, volume(&t), &OPEN);
         assert!(m.points().iter().all(|p| p[2] >= 0.0), "{k}");
     }
 }

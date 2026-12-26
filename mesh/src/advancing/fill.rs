@@ -10,8 +10,9 @@
 //! and the layers meet face to face. What the flow reaches from the far field without crossing
 //! the front is the core.
 
-use super::delaunay::{side, Delaunay, FACES, GHOST};
-use super::fan::is_strip;
+use super::delaunay::{Delaunay, FACES, GHOST};
+use super::fan::{self, is_strip};
+use super::fit::{fit, Fit};
 use super::stack::Fronts;
 use super::surface::{normal_of, sides_of, unit, SurfaceMesh};
 use crate::geom::{add, cross, dot, norm, scale, sub};
@@ -44,24 +45,40 @@ fn sorted(mut f: [u32; 3]) -> [u32; 3] {
     f
 }
 
-/// Points by place, to ask whether one lies near: a grid for each power of two of the size.
+/// Points by place, to ask whether one lies near: a grid for each power of two of the size, once with
+/// the points of that size alone and once with the smaller ones as well, so that neither a small nor
+/// a large distance takes many cells to search.
 struct Near {
-    grids: HashMap<i32, HashMap<[i64; 3], Vec<V3>>>,
+    own: HashMap<i32, Grid>,
+    all: HashMap<i32, Grid>,
+    /// The power of two of the largest distance that will be asked for.
+    top: i32,
 }
 
+type Grid = HashMap<[i64; 3], Vec<V3>>;
+
 impl Near {
+    fn new(largest: f64) -> Near {
+        Near { own: HashMap::new(), all: HashMap::new(), top: largest.log2().ceil() as i32 }
+    }
+
     fn put(&mut self, p: V3, h: f64) {
         let l = h.log2().floor() as i32;
-        let g = 2f64.powi(l);
-        self.grids.entry(l).or_default().entry(p.map(|v| (v / g).floor() as i64)).or_default().push(p);
+        let at = |l: i32| p.map(|v| (v / 2f64.powi(l)).floor() as i64);
+        self.own.entry(l).or_default().entry(at(l)).or_default().push(p);
+        for l in l..=self.top.max(l) {
+            self.all.entry(l).or_default().entry(at(l)).or_default().push(p);
+        }
     }
 
     fn any(&self, p: V3, r: f64) -> bool {
-        self.grids.iter().any(|(&l, grid)| {
+        let level = r.log2().ceil() as i32;
+        let within = |l: i32, grid: &Grid| {
             let g = 2f64.powi(l);
             let (a, b) = (p.map(|v| ((v - r) / g).floor() as i64), p.map(|v| ((v + r) / g).floor() as i64));
             (a[0]..=b[0]).any(|i| (a[1]..=b[1]).any(|j| (a[2]..=b[2]).any(|k| grid.get(&[i, j, k]).is_some_and(|v| v.iter().any(|&q| norm(sub(q, p)) < r)))))
-        })
+        };
+        self.all.get(&level).is_some_and(|g| within(level, g)) || self.own.iter().any(|(&l, g)| l > level && within(l, g))
     }
 }
 
@@ -83,9 +100,20 @@ pub fn fill(m: &mut SurfaceMesh, fronts: &mut Fronts, lattice: &BccLattice, lo: 
         });
         ok
     };
+    // the distance to the nearest neighbour at each point of the lattice
+    let mut space = vec![f64::INFINITY; lattice.points.len()];
+    for t in &lattice.tets {
+        for i in 0..4 {
+            for j in 0..i {
+                let l = norm(sub(lattice.points[t[i]], lattice.points[t[j]]));
+                space[t[i]] = space[t[i]].min(l);
+                space[t[j]] = space[t[j]].min(l);
+            }
+        }
+    }
     // the first row: a point out from each point of the front
     let mut pts: Vec<V3> = vec![];
-    let mut near = Near { grids: HashMap::new() };
+    let mut near = Near::new(space.iter().copied().filter(|s| s.is_finite()).fold(widest, f64::max));
     let mut around = vec![[0.0; 3]; top.len()];
     for k in 0..live.len() {
         for p in m.tris[live[k] as usize] {
@@ -104,17 +132,7 @@ pub fn fill(m: &mut SurfaceMesh, fronts: &mut Fronts, lattice: &BccLattice, lo: 
         }
     }
     progress.check()?;
-    // the lattice, with the distance to its nearest neighbour at each point
-    let mut space = vec![f64::INFINITY; lattice.points.len()];
-    for t in &lattice.tets {
-        for i in 0..4 {
-            for j in 0..i {
-                let l = norm(sub(lattice.points[t[i]], lattice.points[t[j]]));
-                space[t[i]] = space[t[i]].min(l);
-                space[t[j]] = space[t[j]].min(l);
-            }
-        }
-    }
+    // the lattice
     {
         use rayon::prelude::*;
         let kept: Vec<V3> = lattice
@@ -137,13 +155,12 @@ pub fn fill(m: &mut SurfaceMesh, fronts: &mut Fronts, lattice: &BccLattice, lo: 
     pts.extend(&top);
     let ids = d.insert_all(&pts, |k| { progress.at(Stage::Refine, 0.9 + 0.1 * k as f64 / n as f64); progress.cancelled() }).ok_or(MeshError::Cancelled)?;
     let mut core = Core { id: ids[first..].to_vec(), wall: vec![], d, fluid: vec![] };
-    recover(m, fronts, &mut core, progress)?;
+    core.fluid = recover(m, fronts, &mut core, progress)?;
     core.wall = vec![u32::MAX; core.d.x.len()];
     for (p, &i) in core.id.iter().enumerate() {
         core.wall[i as usize] = p as u32;
     }
-    flood(m, &mut core)?;
-    peel(m, &mut core);
+    peel(m, &fronts.reach, &mut core);
     Ok(core)
 }
 
@@ -179,10 +196,16 @@ fn between(core: &Core) -> (HashSet<(u32, u32)>, HashSet<[u32; 3]>) {
 /// Rounds of flips and splits.
 const ROUNDS: usize = 40;
 
-/// Make every triangle of the front a face of the tetrahedra.
-fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: &Progress) -> Result<(), MeshError> {
+/// Rounds of splits before what is missing is fitted in without, and what share of it a round
+/// has to do away with for another one to come first.
+const SPLITS: usize = 3;
+const WORTH: f64 = 0.25;
+
+/// Make every triangle of the front a face of the tetrahedra, and tell which of them are in the flow.
+fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: &Progress) -> Result<Vec<bool>, MeshError> {
     let start = m.x.len();
-    for _ in 0..ROUNDS {
+    let mut before = usize::MAX;
+    for round in 0..ROUNDS {
         progress.check()?;
         let (edges, faces) = between(core);
         let has_edge = |core: &Core, a: u32, b: u32| { let (a, b) = (core.id[a as usize], core.id[b as usize]); edges.contains(&(a.min(b), a.max(b))) };
@@ -198,7 +221,7 @@ fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: 
                 let v = m.tris[t as usize];
                 for k in 0..3 {
                     let (a, b) = (v[k], v[(k + 1) % 3]);
-                    if m.flipped(a, b).is_some_and(|(on, new)| new.iter().all(|&f| has_face(core, f)) && flat(m, on, new)) && m.flip(a, b) {
+                    if m.flipped(a, b).is_some_and(|(on, new)| new.iter().all(|&f| has_face(core, f)) && flat(m, &fronts.reach, on, new)) && m.flip(a, b) {
                         now += 1;
                         break;
                     }
@@ -208,11 +231,21 @@ fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: 
                 break;
             }
         }
+        let missing = m.live().filter(|&t| !has_face(core, m.tris[t as usize])).count();
+        let left: Option<HashSet<u32>> = if missing == 0 || round >= SPLITS && missing as f64 > (1.0 - WORTH) * before as f64 {
+            match fit(m, &core.id, &mut core.d)? {
+                Fit::Done(fluid) => return Ok(fluid),
+                Fit::Left(t) => Some(t.into_iter().collect()),
+            }
+        } else {
+            None
+        };
+        before = missing;
         // split what is still missing
         let mut cuts: Vec<(f64, u32, u32)> = vec![];
         for t in m.live() {
             let v = m.tris[t as usize];
-            if has_face(core, v) {
+            if has_face(core, v) || left.as_ref().is_some_and(|l| !l.contains(&t)) {
                 continue;
             }
             let at = |p: u32| add(m.x[p as usize], fronts.reach[p as usize]);
@@ -221,9 +254,6 @@ fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: 
             e.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
             cuts.push((e[0].1, e[0].2, e[0].3));
         }
-        if cuts.is_empty() {
-            return Ok(());
-        }
         cuts.sort_by(|a, b| b.0.total_cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2))));
         let mut touched: HashSet<u32> = HashSet::new();
         for (_, a, b) in cuts {
@@ -231,12 +261,24 @@ fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: 
             if on.is_empty() || on.iter().any(|&t| m.tris[t as usize].iter().any(|p| touched.contains(p))) {
                 continue;
             }
+            let at = |m: &SurfaceMesh, p: u32| m.x[p as usize];
+            if at(m, a) != at(m, b) && on.iter().any(|&t| is_strip(m, t)) {
+                // all of a fan at once
+                let first = m.x.len();
+                if let Some(pairs) = fan::split(m, &fronts.reach, a, b, |p| !touched.contains(&p)) {
+                    for (k, (i, j)) in pairs.into_iter().enumerate() {
+                        fronts.between(i, j);
+                        core.id.push(core.d.insert(add(m.x[first + k], fronts.reach[first + k])));
+                        touched.extend([i, j, (first + k) as u32]);
+                    }
+                    continue;
+                }
+            }
             touched.extend(on.iter().flat_map(|&t| m.tris[t as usize]));
             let half = |u: V3, w: V3| scale(add(u, w), 0.5);
             let (i, j) = (a as usize, b as usize);
             let p = m.split(a, b, half(m.x[i], m.x[j]), 0.5 * (m.h[i] + m.h[j]));
-            fronts.reach.push(half(fronts.reach[i], fronts.reach[j]));
-            fronts.share.push(0.5 * (fronts.share[i] + fronts.share[j]));
+            fronts.between(a, b);
             let at = add(m.x[p as usize], fronts.reach[p as usize]);
             core.id.push(core.d.insert(at));
         }
@@ -248,60 +290,31 @@ fn recover(m: &mut SurfaceMesh, fronts: &mut Fronts, core: &mut Core, progress: 
 }
 
 /// Is the surface under the four corners of a flip flat enough for either diagonal?
-fn flat(m: &SurfaceMesh, on: [u32; 2], new: [[u32; 3]; 2]) -> bool {
-    let n = on.map(|t| unit(normal_of(m.tri(t))));
-    // in a fan the triangles have no area on the part, and stay in it
+fn flat(m: &SurfaceMesh, reach: &[V3], on: [u32; 2], new: [[u32; 3]; 2]) -> bool {
+    let base = |t: [u32; 3]| normal_of(t.map(|p| m.x[p as usize]));
     let strip = on.map(|t| is_strip(m, t));
+    let n = on.map(|t| base(m.tris[t as usize]));
     if strip[0] || strip[1] {
-        return strip[0] && strip[1] && new.iter().all(|t| norm(normal_of(t.map(|p| m.x[p as usize]))) < 1e-9 * m.h[t[0] as usize].powi(2));
-    }
-    let mean = unit(add(n[0], n[1]));
-    let size = on.map(|t| norm(normal_of(m.tri(t))));
-    new.iter().all(|t| { let k = normal_of(t.map(|p| m.x[p as usize])); dot(unit(k), mean) > 0.8 && norm(k) > 0.02 * (size[0] + size[1]) })
-}
-
-/// Find the tetrahedra the flow reaches from the first corner of the domain that lies in it.
-fn flood(m: &SurfaceMesh, core: &mut Core) -> Result<(), MeshError> {
-    let front: HashMap<[u32; 3], u32> = m.live().map(|t| (sorted(m.tris[t as usize].map(|p| core.id[p as usize])), t)).collect();
-    let d = &core.d;
-    core.fluid = vec![false; d.v.len()];
-    // each triangle of the front has the flow on the side its normal points to: every tetrahedron
-    // on that side is a start, and none on the other may be reached
-    let mut todo: Vec<u32> = vec![];
-    let mut solid: Vec<u32> = vec![];
-    for t in d.real() {
-        for i in 0..4 {
-            let f = FACES[i].map(|k| d.v[t as usize][k]);
-            if let Some(&w) = front.get(&sorted(f)) {
-                let v = m.tris[w as usize].map(|p| d.x[core.id[p as usize] as usize]);
-                if side(v[0], v[1], v[2], d.x[d.v[t as usize][i] as usize]) > 0.0 { todo.push(t) } else { solid.push(t) }
-            }
+        // In a fan the triangles have no area on the part. Those between the same two points of an
+        // edge may change places, and those that lie on a wall may with that wall's own.
+        let places = |t: &[u32]| { let mut p: Vec<[u64; 3]> = t.iter().map(|&p| m.x[p as usize].map(f64::to_bits)).collect(); p.sort_unstable(); p.dedup(); p.len() };
+        let all: Vec<u32> = on.iter().flat_map(|&t| m.tris[t as usize]).collect();
+        if places(&all) < 3 {
+            return places(&all) == 1 || new.iter().all(|t| places(t) == 2);
         }
+        let top = |t: [u32; 3]| unit(normal_of(t.map(|p| add(m.x[p as usize], reach[p as usize]))));
+        let up = on.map(|t| top(m.tris[t as usize]));
+        let wall = add(n[0], n[1]);
+        return !(strip[0] && strip[1]) && dot(up[0], up[1]) > 0.985 && new.iter().all(|&t| dot(top(t), up[0]) > 0.9 && (places(&t) < 3 || dot(unit(base(t)), unit(wall)) > 0.8 && norm(base(t)) > 0.02 * norm(wall)));
     }
-    // the pieces of the flow not joined to the far field (the inside of a hollow part) are left out:
-    // the far field is what has the most tetrahedra round it
-    for &t in &todo {
-        core.fluid[t as usize] = true;
-    }
-    let starts = todo.clone();
-    while let Some(t) = todo.pop() {
-        for i in 0..4 {
-            let u = d.n[t as usize][i];
-            if !core.fluid[u as usize] && !d.ghost(u) && !front.contains_key(&sorted(FACES[i].map(|k| d.v[t as usize][k]))) {
-                core.fluid[u as usize] = true;
-                todo.push(u);
-            }
-        }
-    }
-    if starts.is_empty() || solid.iter().any(|&t| core.fluid[t as usize]) {
-        return Err(MeshError::Topology("the prism layers do not close round the part".into()));
-    }
-    Ok(())
+    let mean = unit(add(unit(n[0]), unit(n[1])));
+    let size = n.map(norm);
+    new.iter().all(|&t| dot(unit(base(t)), mean) > 0.8 && norm(base(t)) > 0.02 * (size[0] + size[1]))
 }
 
 /// Four points of the front in one plane can have a tetrahedron with no height lying on the front.
 /// It leaves the flow, and the front takes its other two faces.
-fn peel(m: &mut SurfaceMesh, core: &mut Core) {
+fn peel(m: &mut SurfaceMesh, reach: &[V3], core: &mut Core) {
     let mut todo: Vec<u32> = core.d.real().filter(|&t| core.fluid[t as usize] && core.d.v[t as usize].iter().all(|&q| core.wall[q as usize] != u32::MAX)).collect();
     for _ in 0..6 {
         let mut left = vec![];
@@ -317,7 +330,7 @@ fn peel(m: &mut SurfaceMesh, core: &mut Core) {
             let n = [on[0], on[1]].map(|i| unit(normal_of(FACES[i].map(|k| p[k]))));
             // the edge the two faces share: the corners that are opposite neither
             let e: Vec<usize> = (0..4).filter(|k| !on.contains(k)).collect();
-            if dot(n[0], n[1]) > 0.94 && m.flipped(v[e[0]], v[e[1]]).is_some_and(|(o, new)| flat(m, o, new)) && m.flip(v[e[0]], v[e[1]]) {
+            if dot(n[0], n[1]) > 0.94 && m.flipped(v[e[0]], v[e[1]]).is_some_and(|(o, new)| flat(m, reach, o, new)) && m.flip(v[e[0]], v[e[1]]) {
                 core.fluid[t as usize] = false;
             } else {
                 left.push(t);

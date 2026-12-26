@@ -1758,18 +1758,26 @@ is `controls.mesher`.
 **Advancing layers** is the one to pick for a part with sharp edges: a box, a building, a wing with a
 sharp trailing edge, a car made of blocks. It works the other way round. First it lays even
 triangles on the part, with every sharp edge and corner as an edge and a corner of the mesh. Then the
-prism layers grow out from there. At an edge like that of a box they meet in the bisecting line, round
-a sharper one, such as a trailing edge, they go like a fan, and they fill an inward corner too, at
-their whole thickness everywhere. Polyhedra take the room that
-is left, as fine as the other sizes ask for. It has about 1.2 to 1.9 times as many cells as a trimmed
-mesh with the same sizes, and a run costs more per cell. Good to know:
+prism layers grow out from there. Round every edge that turns outwards by more than 50° they go like a
+fan, round a corner like a cap, and they fill inward edges and corners too, so the first layer has the
+thickness you asked for all the way round. Polyhedra take the room that is left, as fine as the other
+sizes ask for. It has about 1.2 to 1.9 times as many cells as a trimmed mesh with the same sizes, and a
+run costs more per cell. Good to know:
 
-* Parts that run into each other or stand on each other, such as a cabin on a body, are joined into one
-  surface first. Each keeps its own name and forces.
+* Parts that run into each other or stand on each other, such as a cabin on a body or a roof on a
+  house, are joined into one surface first. Each keeps its own name and forces.
 * Under a wheel that rests on the ground the room for the flow goes down to nothing. The part is
   taken to go straight down to the ground from where it is half a surface cell above it.
-* Where another wall is close ahead, the layers take a third of the way to it, and the warnings say
-  so when many are thin.
+* Where another wall is close ahead, as between a wheel and the body, the cells get smaller, down to an
+  eighth, and the layers take a third of the way to that wall. The layer on the wall keeps its
+  thickness as long as there is room for it, and those above it grow more slowly. The warnings say so
+  when many are thin.
+* A nose or an edge line that turns by more than 60° within one cell gets smaller cells too, down to a
+  quarter.
+* A face narrower than an eighth of a cell between two sharp edges, such as a small chamfer or the blunt
+  trailing edge of a wing, becomes one edge. To keep it, ask for smaller cells there.
+* On a round part the corners of the wall lie on the part itself, so its volume and its
+  curvature are closer to the real ones than the triangles alone would give.
 * A surface with holes, or parts that touch only along a line or at a point, cannot be meshed this way.
   The polyhedral mesher takes over, and the mesh's warnings say why.
 
