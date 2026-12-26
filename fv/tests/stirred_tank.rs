@@ -329,6 +329,11 @@ fn a_stirred_tank_takes_the_measured_power() {
 #[test]
 #[ignore = "an hour: 390 000 cells, three thicknesses (full tier)"]
 fn the_power_falls_with_the_blades_thickness() {
-    let power = [0.0082, 0.0204, 0.0337].map(|t_over_d| run(t_over_d, 1.0, 2000).power / measured(t_over_d));
-    assert!(power.iter().all(|p| (p - 1.0).abs() < 0.2), "over the measured power: {power:?}");
+    let thickness = [0.0082, 0.0204, 0.0337];
+    let power = thickness.map(|t_over_d| run(t_over_d, 1.0, 2000).power);
+    for (t_over_d, p) in thickness.into_iter().zip(power) {
+        let want = measured(t_over_d);
+        assert!((p / want - 1.0).abs() < 0.2, "t/D {t_over_d}: the power number {p:.2} is far from the measured {want:.2}");
+    }
+    assert!(power[0] > power[1] && power[1] > power[2], "the power numbers of thin, middle and thick blades: {power:.2?}");
 }

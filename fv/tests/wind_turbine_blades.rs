@@ -183,7 +183,7 @@ fn the_power_curve() {
 }
 
 #[test]
-#[ignore = "half an hour: 320 000 cells at the design point (full tier)"]
+#[ignore = "half an hour: 305 000 cells at the design point (full tier)"]
 fn the_design_point_on_a_finer_grid() {
     compared(6.0, 1.0, 900, [0.03, 0.05]);
 }

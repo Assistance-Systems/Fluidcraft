@@ -22,8 +22,9 @@ regime with the largest value.
 rotational periodic sides, on a grid of rings that gets finer towards all walls. Disk, rim and
 shaft turn as walls (`rotating`), or stand in a rotating zone that holds all of the liquid
 (`with_zone`); the casing is at rest. Laminar up to Re 1e5, k-ω SST with the first cells at y+ 1
-from Re 1e5. The liquid starts with 0.4 of the disk's speed. A closed casing has no pressure drop
-to follow, so the swirl settles five times as fast with a momentum relaxation of 0.95.
+from Re 1e5. The liquid starts with 0.4 of the disk's speed. The momentum is relaxed by 0.85 and
+the turbulence by 0.8: the solver's own 0.6 takes four times as many iterations in the narrow gaps,
+and with 0.95 the liquid in the widest one never comes to rest.
 
 ## Results
 FluidCraft 0.13.0. The torque against the measured law, in per cent, k-ω SST, 6784 cells (8576
@@ -36,7 +37,7 @@ from Re 3e6):
 | 0.115 | +5.9 | +6.4 | −0.0 | −1.6 | −0.1 |
 | 0.217 | +9.2 | +8.3 | +2.3 | +0.4 | +3.5 |
 
-Laminar, 4120 cells:
+Laminar, 4400 cells:
 
 | Gap s/a | Re 1e3 | 1e4 | 1e5 |
 |---|---|---|---|
@@ -49,7 +50,7 @@ At Re 1e6 to 1e7 the torque is within −2 and +7 % of the measurements for all 
 differences stand at the borders between two regimes (Re 1e4 with the narrowest gap, 1e3 with the
 next), where the flow passes gradually from one law to the other and the laws have a corner, and
 at Re 1e5, where the measured flow is still laminar and k-ω SST is not. A rotating zone and a
-turning wall give the same torque to 0.06 %, and the difference falls with the grid.
+turning wall give the same torque to 0.02 %.
 
 ## Tolerances
 See tolerances.toml (the tests assert them).

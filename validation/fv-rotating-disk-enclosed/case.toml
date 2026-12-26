@@ -54,4 +54,4 @@ parameters = "G = s / a = 0.0255, 0.0637, 0.115 and 0.217 (Daily and Nece's four
 walls = "disk, rim and shaft: wall motion 'rotating' (or 'turns with zone' with a rotating zone that holds all of the liquid); casing at rest; symmetry at half the disk's thickness"
 turbulence = "laminar up to Re 1e5, k-ω SST from 1e5 with the first cells at y+ 1"
 report = "torque on the disk's face about the shaft; C_M = 2 T / (ρ ω² a⁵) with T on both faces"
-solver = "steady, momentum relaxation 0.95 and turbulence 0.9 (a closed casing has no pressure drop); the liquid starts with 0.4 of the disk's speed"
+solver = "steady, momentum relaxation 0.85 and turbulence 0.8; the liquid starts with 0.4 of the disk's speed"
