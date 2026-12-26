@@ -21,9 +21,13 @@ GRID = "#e6e6e6"
 rows = list(csv.DictReader(open("results/rotating.csv")))
 
 
-def points(case, quantity):
-    """The points of one quantity: where, what FluidCraft gave, what was measured."""
-    return [(float(r["at"]), float(r["fluidcraft"]), float(r["measured"])) for r in rows if r["case"] == case and r["quantity"] == quantity]
+def points(case, quantity, finer=False):
+    """The points of one quantity: where, what FluidCraft gave, what was measured. With `finer`, those that were run on a second, finer grid."""
+    at = {}
+    for r in sorted(rows, key=lambda r: int(r["cells"])):
+        if r["case"] == case and r["quantity"] == quantity:
+            at.setdefault(float(r["at"]), []).append((float(r["at"]), float(r["fluidcraft"]), float(r["measured"])))
+    return [grids[int(finer)] for grids in at.values() if len(grids) > int(finer)]
 
 
 def curve(path, column):
@@ -52,6 +56,11 @@ def computed(ax, x, y, line=False):
     ax.plot(x, y, color=SERIES, lw=1.8 if line else 0, marker="o", ms=7, mec="white", mew=1.4, zorder=4)
 
 
+def on_a_finer_grid(ax, case, quantity):
+    p = points(case, quantity, finer=True)
+    ax.plot([q[0] for q in p], [q[1] for q in p], lw=0, marker="D", ms=6, mfc="white", mec=SERIES, mew=1.5, zorder=5)
+
+
 def label(ax, x, y, text, dx=0, dy=8, ha="center"):
     ax.annotate(text, (x, y), textcoords="offset points", xytext=(dx, dy), ha=ha, fontsize=9, color=TEXT)
 
@@ -77,6 +86,7 @@ ax = axes[0][1]
 p = sorted(points("tank", "power number"))
 ax.plot([q[0] for q in p], [q[2] for q in p], color=MUTED, lw=1.2, zorder=2)
 computed(ax, [q[0] for q in p], [q[1] for q in p])
+on_a_finer_grid(ax, "tank", "power number")
 label(ax, p[1][0], p[1][2], "Rutherford and others' fit", dx=0, dy=8, ha="left")
 ax.set_ylim(0, 7)
 panel(ax, "Stirred tank, Rushton turbine: power number", "blade thickness over the turbine's diameter")
@@ -97,6 +107,7 @@ for ax, quantity, column, title, top in ((axes[1][1], "rise (Pa)", 1, "pressure 
     measured(ax, x, y)
     p = sorted(points("fan", quantity))
     computed(ax, [q[0] for q in p], [q[1] for q in p])
+    on_a_finer_grid(ax, "fan", quantity)
     ax.set_ylim(0, top)
     panel(ax, f"Axial fan FAN-01: {title}", "volume flow, m³/s")
 
@@ -114,8 +125,9 @@ panel(ax, "Wind turbine NTNU T1: power and thrust coefficients", "tip speed rati
 handles = [
     plt.Line2D([], [], color=MUTED, lw=1.2, marker="o", ms=4.5, mfc="white", mec=MUTED, mew=1.2, label="Measured"),
     plt.Line2D([], [], color=SERIES, lw=0, marker="o", ms=7, mec="white", mew=1.4, label="FluidCraft 0.13.0, k-ω SST"),
+    plt.Line2D([], [], color=SERIES, lw=0, marker="D", ms=6, mfc="white", mec=SERIES, mew=1.5, label="The same on a finer grid"),
 ]
-fig.legend(handles=handles, loc="upper left", ncol=2, frameon=False, fontsize=9.5, labelcolor=TEXT, bbox_to_anchor=(0.045, 1.0))
+fig.legend(handles=handles, loc="upper left", ncol=3, frameon=False, fontsize=9.5, labelcolor=TEXT, bbox_to_anchor=(0.045, 1.0))
 fig.tight_layout(rect=(0, 0, 1, 0.97), w_pad=3, h_pad=2.5)
 fig.savefig("results/rotating.png", facecolor="white")
 print("wrote results/rotating.png")

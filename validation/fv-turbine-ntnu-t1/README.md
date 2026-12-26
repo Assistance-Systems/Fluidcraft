@@ -39,7 +39,7 @@ The design point on finer and finer grids:
 
 | Cells at tip speed ratio 6 | C_P | C_T |
 |---|---|---|
-| 19 288 | 0.394 | 0.763 |
+| 19 288 | 0.392 | 0.759 |
 | 69 648 | 0.430 | 0.762 |
 | 155 756 | 0.463 | 0.783 |
 | 304 896 | 0.466 | 0.783 |

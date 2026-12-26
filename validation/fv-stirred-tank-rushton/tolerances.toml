@@ -5,7 +5,7 @@
 #   standard:  t/D 0.0337, 0.0204 and 0.0082, 92 000 cells:  < 20 %                (gives +3 %, −5 %, −15 %);
 #              tank and baffles take up the turbine's torque within 10 %
 #              t/D 0.0082, the curvature correction on:  < 16 %                 (gives −13 %)
-#   full:      the same on 390 000 cells:                    < 20 %                (gives −7 % at t/D 0.0082)
+#   full:      the same on 390 000 cells:                    < 20 %                (gives +3 %, −5 %, −7 %)
 # The quick tier also runs `--test rotating a_rotating_frame_around_the_cylinder_gives_the_same_flow`, which holds the rotating
 # frame's velocity to 3 % of the wall's speed and its torque to 2 % of exact circular Couette flow, and `--test sliding_case
 # couette_flow_stays_exact_while_the_rotor_zone_slides_and_its_torque_is_reported`.

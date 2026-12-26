@@ -103,6 +103,16 @@ have to find them by trial. Each one is checked against the code or the docs of 
   Use the density-based solver for shocks and check validation for your flow regime.
 * What turns runs on the processor: the graphics card's solver has no rotating zones, no turning walls
   and no rotational periodic sides, so *Auto* takes the CPU for such a case and says so.
+* Air that comes back in through a pressure outlet has the velocity of the cell beside it, swirl
+  included. So nothing at the open side of a room stops the air in it from turning, and a swirling
+  jet that draws air in there can spin the room up in a long run: behind the fan FAN-01 that moved
+  the fan's pressure rise by 16 Pa after 2700 iterations, with its power as it was. Look at the
+  pressure beside such a jet, and end the run when the forces have come to rest.
+* The answer of a steady run at rest depends a little on the momentum relaxation, since the
+  smoothing of the pressure between the cells grows with it. The fan FAN-01 takes 350 W on
+  45 000 cells with the solver's own 0.6 and 339 W with 0.75, and 336 and 332 W on 120 000. It is
+  an error of the grid and shrinks with a finer one. Keep the relaxation as it is when you compare
+  runs.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to

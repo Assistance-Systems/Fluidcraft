@@ -356,16 +356,22 @@ needed at their design points, with k-ω SST and the first cells at y+ about 1:
 
 | Rotor | Cells per blade | Off from the measurement |
 |---|---|---|
-| Ship propeller P4119: thrust, torque | 16 000 | −4, +4 % |
+| Ship propeller P4119: thrust, torque | 16 000 | 0, +8 % |
 | | 74 000 | −4, +1 % |
 | | 217 000 | −3, +0.4 % |
 | Wind turbine NTNU T1: power, thrust | 19 000 | −15, −6 % |
 | | 70 000 | −7, −6 % |
 | | 156 000 | 0, −3 % |
 | | 305 000 | +1, −3 % |
-| Axial fan FAN-01: pressure rise, power | 26 000 | +17, +8 % |
-| | 45 000 | +11, +4 % |
+| Axial fan FAN-01: pressure rise, power | 26 000 | +9, +4 % |
+| | 45 000 | +16, +5 % |
 | | 120 000 | +7, +1 % |
+| | 355 000 | +9, +1 % |
+
+The finer the grid, the longer it takes to come to rest: at its design flow the fan needs 500
+iterations on 26 000 cells, 800 on 45 000, 1150 on 120 000 and about 2000 on 355 000, and what it
+shows on the way there can be 10 % off. Away from the design flow it takes longer still: at 85 %
+of it the fan needs 2300 iterations on 120 000 cells.
 
 These grids follow the blade: 20 to 56 cells along each side of its section, close together at the
 nose and the trailing edge. The automatic mesh does not do that yet, and it has holes where a
@@ -394,8 +400,8 @@ blade is thinner than about one and a half of its surface cells
   the liquid has come to rest, and the rotor's own torque can look settled long before that.
 * k-ω SST and Spalart–Allmaras feel that the flow turns only with the [curvature
   correction](curvature-correction.md) on, which is off by default and which the advisor suggests
-  for what turns. The measured fan and the stirred tank come nearer to the measurement with it,
-  and the disk, the propeller and the wind turbine stay as they are
+  for what turns. The measured fan up to its design flow and the stirred tank come nearer to the
+  measurement with it, and the disk, the propeller and the wind turbine stay as they are
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)).
 * In 2D the axis must point out of the plane.
 * Turning walls must be no-slip walls; a slip wall has no friction to pass motion on.

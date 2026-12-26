@@ -61,19 +61,19 @@ and the trailing vortices are averaged away at the plane.
 ## Results
 FluidCraft 0.13.0, k-ω SST:
 
-| t/D | N_P, measured (the fit) | 84 000 to 92 000 cells | | 390 000 cells | |
+| t/D | N_P, measured (the fit) | 84 000 to 92 000 cells | | 388 000 to 441 000 cells | |
 |---|---|---|---|---|---|
 | 0.0082 | 5.95 | 5.08 | −15 % | 5.55 | −7 % |
-| 0.0204 | 5.27 | 5.00 | −5 % | not yet | |
-| 0.0337 | 4.53 | 4.67 | +3 % | not yet | |
+| 0.0204 | 5.27 | 5.00 | −5 % | 5.03 | −5 % |
+| 0.0337 | 4.53 | 4.67 | +3 % | 4.66 | +3 % |
 
-The thinner the blades, the more power the turbine takes in the runs too, but by 9 % from the
-thickest to the thinnest where the fit has 31 %. The middle blades come out at 5.00, next to the
-4.99 that Gimbun and others interpolate between the measurements themselves. On the coarser grid a
-blade is two cells thick, and four on the finer one. The runs on 390 000 cells are still to come.
-The flow does not come quite to rest: tank and baffles take up the turbine's torque within 3 to 6 %,
-and in runs of 900 iterations the power number swings by up to 2 % about its mean. The velocities in
-the turbine's stream, the sliding mesh and the mixing plane are not compared yet.
+The thinner the blades, the more power the turbine takes in the runs too, but by 9 % and 19 % on the
+two grids from the thickest to the thinnest where the fit has 31 %. The middle blades come out at
+5.00, next to the 4.99 that Gimbun and others interpolate between the measurements themselves. On
+the coarser grid a blade is two cells thick, and four on the finer one. The flow does not come quite
+to rest: tank and baffles take up the turbine's torque within 2 to 6 %, and in runs of 900
+iterations the power number swings by up to 2 % about its mean. The velocities in the turbine's
+stream, the sliding mesh and the mixing plane are not compared yet.
 
 With the curvature correction, which the advisor suggests for all that turns, the thin blades' power
 number is 5.18 (−13 %) for 5.03 without it, both as means from iteration 450 to 900.
