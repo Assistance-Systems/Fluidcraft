@@ -2430,7 +2430,12 @@ mod tests {
     fn the_pictures_cut_through_the_part() {
         let ball = |z: f64, sides: [f64; 6], levels: usize| {
             let refinement = RefineOpts { mode: RefineMode::Fixed, levels, wake: 1.0, ..Default::default() };
-            let o = TunnelOpts { cells: 8, domain: Some(fluidcraft_case::setup::Domain::part_lengths(sides)), refinement, ..Default::default() };
+            let mut faces = TunnelFaces::legacy(10.0);
+            if sides[4] == 0.0 {
+                faces.kinds[2][0] = Face::Symmetry;
+            }
+            let domain = Some(fluidcraft_case::setup::Domain::part_lengths(sides));
+            let o = TunnelOpts { cells: 8, domain, faces: Some(faces), refinement, ..Default::default() };
             TunnelCase::new(TriMesh::new(stl::icosphere([0.0, 0.0, z], 0.5, 2)), &o, false).unwrap()
         };
         let free = ball(0.0, [2.0; 6], 0);
