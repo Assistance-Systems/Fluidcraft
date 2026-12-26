@@ -1,0 +1,33 @@
+id = "vof-kleefsman-dambreak"
+title = "3D dam break against a box, MARIN experiment (Kleefsman et al. 2005, SPHERIC test 2)"
+solver = "fv"
+model = "vof"
+# The test: a tank of 3.22 x 1 x 1 m with an open roof; a door holds back 1.228 m x 1 m x 0.55 m of
+# water, is pulled up almost instantly, and the water runs 1.1 m down the tank and hits a box
+# (0.161 m in x, 0.403 m across, 0.161 m high) standing on the floor. Measured at MARIN: the water
+# height at four vertical probes, the pressure at eight sensors on the box (P1-P4 on the front,
+# P5-P8 on the top) and the force on the box, 1 kHz.
+# The computation: the door is removed at t = 0 (the water is released at once), laminar, free-slip
+# tank walls, octree mesh with cells of h in the water's path and h/2 round the box
+# (fv/examples/dambreak_box.rs).
+tank = [3.22, 1.0, 1.0]
+water_column = [1.228, 1.0, 0.55]
+box = [0.161, 0.403, 0.161]
+cells_h = [0.08, 0.05]
+end_time = 3.0
+
+[harness]
+solver = "vof"
+status = "partial"
+work_package = "VAL-LB-DB"
+tests = "3D dam break with a box: arrival of the water at the probes, the reservoir level and the first pressure peaks on the box against the MARIN measurements"
+doc = "VALIDATION.md#3d-dam-break-against-a-box-marin-kleefsman-2005"
+runner = "cargo-test"
+grid_family = ["h80"]
+
+[[harness.run]]
+grid = "h80"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "vof_kleefsman"
+filter = "kleefsman_dambreak_box_80mm"

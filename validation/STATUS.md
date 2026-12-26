@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**242 cases: 17 up to date, 225 stale, 0 never run.**
+**243 cases: 17 up to date, 226 stale, 0 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -234,6 +234,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-hydrostatic | hydrostatic | finite volume, free surface (VOF) | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 03:04:46 | d646085+ | desktop |
 | vof-interface-damping-stratified | interface-damping-stratified | finite volume, free surface (VOF) | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 03:04:47 | d646085+ | desktop |
 | vof-kcs-self-propulsion-sliding | kcs-self-propulsion-sliding | finite volume, free surface (VOF) | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 03:04:53 | d646085+ | desktop |
+| vof-kleefsman-dambreak | kleefsman-dambreak | finite volume, free surface (VOF) | partial | STALE | PASS | standard | 0.12.0 | 2026-12-20 12:49:47 | 5c84610 | vm |
 | vof-laplace-droplet | laplace-droplet | finite volume, free surface (VOF) | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 04:41:55 | d646085+ | desktop |
 | vof-les-plunging-breaker | les-plunging-breaker | finite volume, free surface (VOF) | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 03:04:55 | d646085+ | desktop |
 | vof-open-boundaries | open-boundaries | finite volume, free surface (VOF) | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 03:07:11 | d646085+ | desktop |
@@ -253,7 +254,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 03:26:29 | d646085+ | desktop |
 | waves-theory | theory | wave solver | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 04:30:10 | d646085+ | desktop |
 
-## Phenomena checked by more than one case (7 of 227)
+## Phenomena checked by more than one case (7 of 228)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 

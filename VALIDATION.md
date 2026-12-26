@@ -2064,6 +2064,33 @@ pressure still rises with the grid (0.62 → 0.72 at P1). Status **partial**: th
 late measured peaks at the outer sensors (40–60 ms, wetted earlier in the computation) and a
 finer grid are open. Details in the case README.
 
+### 3D dam break against a box (MARIN, Kleefsman 2005)
+
+[`validation/vof-kleefsman-dambreak/`](validation/vof-kleefsman-dambreak/): the green-water dam
+break of MARIN (Kleefsman et al. 2005, J. Comput. Phys. 206, 363–393; SPHERIC test 2): 1.228 × 1 ×
+0.55 m of water released in a 3.22 × 1 × 1 m tank against a 0.161 × 0.403 × 0.161 m box, with the
+water height at four probes and the pressure at eight sensors on the box (1 kHz; data file of the
+SPHERIC test case). `fv/examples/dambreak_box.rs` runs it on an octree mesh with the box cut out
+(80 mm cells, 27 700 cells, 3 s; 50 mm, 89 500 cells, 1.23 s; 30 mm, 974 000 cells, 2.5 s, 3.5 h on the GPU of a 4070 Ti):
+
+| | measured | 80 mm | 50 mm | 30 mm |
+|---|---|---|---|---|
+| Water at H2 above 50 mm (s) | 0.406 | 0.408 | 0.397 | 0.398 |
+| Reservoir H4 below 0.40 m (s) | 0.585 | 0.583 | 0.599 | 0.607 |
+| P1 peak, front, 21 mm up (kPa) | 9.86 | 7.57 | 9.54 | 10.89 |
+| P3 peak, front, 101 mm up (kPa) | 6.32 | 3.01 | 3.61 | 4.24 |
+| P4 peak, front, 141 mm up (kPa) | 6.89 | 2.13 | 1.74 | 2.70 |
+
+![Dam break with a box](results/kleefsman-dambreak/kleefsman_dambreak.png)
+
+The release, the front and the reservoir level are right (the reservoir to 0.01 m), and the peak
+on the lowest front sensors converge (P1 77, 97, 110 % of the measurement; P2 65, 89, 98 %). P3 rises
+with the grid to 67 % but P4 stays at 39 % of its measured peak, and the sensors on the top of the
+box read too high on the finest grid (39 to 108 %); the cause is not found. The mean pressure on
+the front sensors agrees to 0 to 12 % after 1.5 s on the 30 mm grid. Status **partial**; the quick check `vof_kleefsman` (standard tier)
+holds the 80 mm numbers. The data file is the SPHERIC one, the numbering of its probes H1 and H3
+is the reverse of the figure's (see the case's README).
+
 ### KCS in regular head waves (Tokyo 2015 Case 2.10)
 
 [`validation/kcs-waves/`](validation/kcs-waves/): the KCS towed in regular head waves, free in
