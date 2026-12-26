@@ -1932,6 +1932,7 @@ impl Checkpointable for FvSolver {
             c.save(w);
         }
         w.f64s("flux", &self.flow.flux);
+        self.flow.outlets.save(w);
         if let Some(st) = &self.stats {
             st.save(w);
         }
@@ -2034,6 +2035,7 @@ impl Checkpointable for FvSolver {
             c.load(r)?;
         }
         r.f64s_into("flux", &mut self.flow.flux)?;
+        self.flow.outlets.load(&self.flow.m, &mut self.flow.p, r)?;
         if let Some(st) = self.stats.as_mut() {
             st.load(r)?;
         }

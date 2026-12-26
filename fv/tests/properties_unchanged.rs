@@ -177,7 +177,10 @@ fn fingerprints() -> [u64; 5] {
 /// two gas rooms the speed along the wall moved by up to 6 % and the one across it, 0.08 m/s at most, by
 /// up to 28 %; the speeds of the flame moved by up to 9 %. In the first two every field is the same
 /// within 10⁻¹³ of itself.
-const BEFORE: [u64; 5] = [3938849603023576969, 8203115532954604383, 15007752752951659444, 631363552074649956, 2099270869205557168];
+/// The flame was taken once more that day (it was 2099270869205557168), when the time term of its velocity took
+/// the densities that go with its continuity equation (`VariableDensity::time_densities`): its pressure moved by
+/// 0.3 % and its speed by 0.14 %, all other fields stayed within 10⁻¹¹ of themselves.
+const BEFORE: [u64; 5] = [3938849603023576969, 8203115532954604383, 15007752752951659444, 631363552074649956, 16610481074052893285];
 
 /// Runs with constant properties (and the gas runs with their built-in laws) give the same
 /// results as before, bit for bit.

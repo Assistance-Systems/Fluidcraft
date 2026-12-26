@@ -9,7 +9,12 @@
 //! * air bubbles from an aerator rise through a tank and leave through its degassing surface:
 //!   what came in is what left plus what the tank holds, step by step, and a checkpoint restarts
 //!   the run exactly;
-//! * a steady run with an inlet that brings sand settles without leaving the bounds.
+//! * a steady run with an inlet that brings sand settles without leaving the bounds;
+//! * a stream keeps its speed whatever cloud it carries, in time and steady, in water and in air;
+//! * a heavy cloud of dust starts to fall as potential flow says, up to 430 times as heavy as the air;
+//! * bubbles and sand move alike with long and with short time steps;
+//! * dust that turbulence holds up has the profile where its weight and the turbulence balance;
+//! * a closed tank gives way to its bubbles at the surface.
 
 use fluidcraft_case::checkpoint::{Reader, Writer};
 use fluidcraft_case::setup::Setup;
@@ -249,4 +254,221 @@ fn steady_channel_with_sand_stays_bounded() {
     let cc = s.flow.m.mesh.cell_centres();
     let near = |y: f64| (0..a.len()).filter(|c| cc[*c][0] > 0.3 && (cc[*c][1] - y).abs() < 0.006).map(|c| a[c]).sum::<f64>();
     assert!(near(0.005) > near(0.055), "{} {}", near(0.005), near(0.055));
+}
+
+/// The flow through a tube of 40 cells, 1 m long, with slip sides and without gravity, at 1 m/s: a cloud with the
+/// fraction `inlet` of sand comes into `fluid` that holds `start` of it.
+fn tube(fluid: &str, time: &str, start: f64, inlet: f64) -> FvSolver {
+    let setup: Setup = serde_json::from_value(json!({
+        "physics": [{"name": "Fluid", "phases": {"type": "single", "material": fluid}, "time": time, "turbulence": "laminar",
+                     "initial": {"type": "uniform", "velocity": [1.0, 0.0, 0.0]},
+                     "mixture": {"dispersed": {"type": "particles", "name": "Sand", "density": 2650.0}, "diameter": 1e-4, "initial": start}}],
+        "regions": [{"name": "Tube", "physics": "Fluid",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [
+                        {"name": "Inlet", "surfaces": ["left"], "type": "inlet", "speed": 1.0, "direction": [1.0, 0.0, 0.0], "dispersed": {"type": "fraction", "value": inlet}},
+                        {"name": "Outlet", "surfaces": ["right"], "type": "outlet", "pressure": 0.0},
+                        {"name": "Sides", "surfaces": ["bottom", "top"], "type": "symmetry"}]}]
+    }))
+    .unwrap();
+    let mesh = BlockMesh::new_2d(40, 1, [0.0, 0.0], [1.0, 0.1], 0.01)
+        .side(0, "left", PatchKind::Patch)
+        .side(1, "right", PatchKind::Patch)
+        .side(2, "bottom", PatchKind::Symmetry)
+        .side(3, "top", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    FvSolver::new(&setup, "Tube", mesh).unwrap()
+}
+
+/// The largest speed in the plane of the mesh, m/s.
+fn fastest(s: &FvSolver) -> f64 {
+    let [u, v, _] = &s.flow.u;
+    u.cells.iter().zip(&v.cells).map(|(u, v)| u.hypot(*v)).fold(0.0, f64::max)
+}
+
+/// Both fluids keep their volume, so a stream of 1 m/s through a straight tube goes on at 1 m/s wherever a cloud of
+/// sand in it begins or ends. In 0.13.0 the speed at its edge was 0.92 to 1.09 m/s with sand in water, 0.4 to
+/// 1.1 m/s with a thousandth of sand in air, and with 20 % in air the run was lost.
+#[test]
+fn a_cloud_does_not_change_the_speed_of_the_stream_that_carries_it() {
+    for (fluid, start, inlet) in [("Water", 0.0, 0.2), ("Water", 0.2, 0.0), ("Air", 0.0, 1e-3), ("Air", 0.05, 0.2), ("Air", 0.2, 0.05)] {
+        let off = |s: &FvSolver| s.flow.u[0].cells.iter().map(|u| (u - 1.0).abs()).fold(0.0, f64::max);
+        let mut s = tube(fluid, "transient", start, inlet);
+        for step in 0..10 {
+            step_coupled(&mut s, &mut [], 0.05, 10, 0.0).unwrap();
+            assert!(off(&s) < 1e-6, "{fluid} {start} to {inlet}, step {step}: {:e}", off(&s));
+        }
+        // half a metre of it has come in
+        let mean = fraction(&s).iter().sum::<f64>() / 40.0;
+        assert!((mean / (0.5 * (start + inlet)) - 1.0).abs() < 1e-3, "{fluid} {start} to {inlet}: {mean}");
+        let mut s = tube(fluid, "steady", start, inlet);
+        for _ in 0..200 {
+            step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+        }
+        assert!(off(&s) < 1e-6, "{fluid} {start} to {inlet}, steady: {:e}", off(&s));
+        assert!(fraction(&s).iter().all(|a| (a / inlet.max(1e-3) - inlet / inlet.max(1e-3)).abs() < 1e-3), "{fluid} {start} to {inlet}: {:?}", fraction(&s));
+    }
+}
+
+/// A closed box of 1 m with `n` × `n` cells of `fluid` at rest and `mixture` in it.
+fn closed_box(fluid: &str, n: usize, mixture: serde_json::Value) -> FvSolver {
+    let mut setup = tank("transient", mixture, false);
+    setup.physics.get_mut(0).unwrap().phases = serde_json::from_value(json!({"type": "single", "material": fluid})).unwrap();
+    FvSolver::new(&setup, "Tank", box_mesh(n, n, 1.0, 1.0, PatchKind::Wall)).unwrap()
+}
+
+/// A round cloud of dust too fine to slip, R times as heavy as the air round it, starts to fall with g (R − 1)/(R + 1)
+/// (its own mass and that of the air it pushes aside, which for a cylinder is as much again), and the air passes it with
+/// twice its speed at most. In 0.13.0 a cloud 23 times as heavy as air had 840 m/s in it after 0.04 s, and one 430
+/// times as heavy was lost in the first step.
+#[test]
+fn a_heavy_cloud_starts_to_fall_as_potential_flow_says() {
+    let n = 32;
+    let d = 1.0 / n as f64;
+    for (fraction_in, within) in [(1e-3, 0.12), (0.01, 0.06), (0.2, 0.02)] {
+        // the circle, row by row of the mesh
+        let rows: Vec<serde_json::Value> = (0..n)
+            .map(|j| (j as f64 + 0.5) * d)
+            .filter(|y| (y - 0.6).abs() < 0.125)
+            .map(|y| {
+                let half = (0.125f64.powi(2) - (y - 0.6).powi(2)).sqrt();
+                json!({"region": {"type": "box", "min": [0.5 - half, y - 0.5 * d, -1.0], "max": [0.5 + half, y + 0.5 * d, 1.0]}, "fraction": fraction_in})
+            })
+            .collect();
+        let mut s = closed_box("Air", n, json!({"dispersed": {"type": "particles", "name": "Dust", "density": 2650.0}, "diameter": 1e-7, "start": rows}));
+        let start = held(&s);
+        let (dt, steps) = (0.005, 8);
+        for _ in 0..steps {
+            step_coupled(&mut s, &mut [], dt, 30, 1e-5).unwrap();
+        }
+        let r = 1.0 + fraction_in * (2650.0 / s.flow.density.as_ref().unwrap().rho_ref - 1.0);
+        let exact = G * (r - 1.0) / (r + 1.0) * dt * steps as f64;
+        let vol = s.flow.m.mesh.cell_volumes();
+        let falls = -fraction(&s).iter().zip(vol).zip(&s.flow.u[1].cells).map(|((a, v), u)| a * v * u).sum::<f64>() / held(&s);
+        println!("{r:.1} times as heavy as air: falls at {falls:.4} m/s, exact {exact:.4}; the fastest air {:.4} m/s", fastest(&s));
+        assert!((falls / exact - 1.0).abs() < within, "{r}: {falls} {exact}");
+        assert!(fastest(&s) < 2.2 * exact, "{r}: {} {exact}", fastest(&s));
+        assert!((held(&s) / start - 1.0).abs() < 1e-12);
+    }
+}
+
+/// Bubbles take 0.01 s to change their slip and 0.1 mm sand in air 0.08 s. Steps shorter than that swung the flow up in
+/// 0.13.0: bubbles to 128 m/s with steps of 1 ms, sand to 148 m/s, half of which was gone. The answer goes by the time,
+/// not by the steps.
+#[test]
+fn bubbles_and_sand_move_alike_with_long_and_short_steps() {
+    let sand = |a: f64| {
+        json!({"dispersed": {"type": "particles", "name": "Sand", "density": 2650.0}, "diameter": 1e-4,
+                               "start": [{"region": {"type": "box", "min": [0.0, 0.5, -1.0], "max": [0.25, 1.0, 1.0]}, "fraction": a}]})
+    };
+    let bubbles = json!({"dispersed": {"type": "bubbles", "gas": "air"}, "diameter": 3e-3,
+                         "start": [{"region": {"type": "box", "min": [0.25, 0.125, -1.0], "max": [0.625, 0.5, 1.0]}, "fraction": 0.2}]});
+    for (fluid, mixture, fast, within) in [("Water", bubbles, 0.11, 0.05), ("Water", sand(0.2), 0.19, 0.05), ("Air", sand(0.01), 0.95, 0.15), ("Air", sand(0.2), 1.5, 0.2)] {
+        let run = |dt: f64, steps: usize| {
+            let mut s = closed_box(fluid, 16, mixture.clone());
+            let start = held(&s);
+            for _ in 0..steps {
+                step_coupled(&mut s, &mut [], dt, 30, 1e-6).unwrap();
+            }
+            assert!((held(&s) / start - 1.0).abs() < 1e-12, "{} {start}", held(&s));
+            // what drifts is part of the mass balance: what crosses the faces is what the cells gain
+            let d = s.flow.density.as_ref().unwrap();
+            let t = s.flow.transient.as_ref().unwrap();
+            let error = d.continuity_error(&s.flow.m, &d.mass_flux, Some((t.dt, t.scheme)), true).iter().fold(0.0, |m: f64, e| m.max(e.abs()));
+            let through = d.mass_flux.iter().fold(0.0, |m: f64, f| m.max(f.abs()));
+            assert!(error < 1e-3 * through, "{fluid}, {dt} s: {error:e} of {through:e}");
+            fastest(&s)
+        };
+        let (long, short) = (run(0.02, 5), run(0.002, 50));
+        println!("{fluid}: the fastest after 0.1 s {long:.4} m/s with steps of 20 ms, {short:.4} m/s with steps of 2 ms");
+        assert!((long / short - 1.0).abs() < within, "{fluid}: {long} {short}");
+        assert!((0.8 * fast..1.2 * fast).contains(&short), "{fluid}: {short}");
+    }
+}
+
+/// Dust that settles through air whose turbulence spreads it comes to rest where both balance: u_t α (1 − α)^n =
+/// −Γ dα/dy with Γ = ν_t/Sc_t. In 0.13.0 the turbulence spread it by the mixture's density over the air's too much:
+/// with a thousandth of dust 3.3 times as much of it hung under the ceiling. The eddy viscosity is that of a
+/// Spalart–Allmaras run without walls that rub, which nothing makes or takes away.
+#[test]
+fn turbulence_holds_dust_up_where_its_weight_is_balanced() {
+    let ny = 40;
+    for (fluid, diameter, mean, ratio, dt, steps) in [("Air", 2e-5, 1e-3, 750.0, 2.0, 80), ("Water", 1e-4, 0.1, 3000.0, 5.0, 150)] {
+        let mut setup = tank("transient", json!({"dispersed": {"type": "particles", "name": "Dust", "density": 2650.0}, "diameter": diameter, "initial": mean}), false);
+        let physics = setup.physics.get_mut(0).unwrap();
+        physics.phases = serde_json::from_value(json!({"type": "single", "material": fluid})).unwrap();
+        physics.turbulence = serde_json::from_value(json!("spalart_allmaras")).unwrap();
+        physics.initial_turbulence = serde_json::from_value(json!({"intensity": 0.05, "viscosity_ratio": ratio})).unwrap();
+        let walls = &mut setup.regions.get_mut(0).unwrap().boundaries;
+        walls.get_mut(0).unwrap().kind = walls.get(1).unwrap().kind.clone();
+        let mut s = FvSolver::new(&setup, "Tank", box_mesh(1, ny, 0.05, 1.0, PatchKind::Wall)).unwrap();
+        for _ in 0..steps {
+            step_coupled(&mut s, &mut [], dt, 10, 1e-6).unwrap();
+        }
+        let x = s.flow.mixture.as_ref().unwrap();
+        let (ut, n, nut) = (x.terminal(G), x.slip.exponent.unwrap(), s.flow.turbulence.as_ref().unwrap().nut()[0]);
+        // (the first-order flux of the settling dust spreads it a little too, as u_t Δy/2 more would)
+        let gamma = nut / x.schmidt + 0.5 * ut / ny as f64;
+        // the profile with the fraction `floor` at the floor: the means of the cells
+        let profile = |floor: f64| {
+            let (sub, mut a) = (50, floor);
+            let dy = 1.0 / (ny * sub) as f64;
+            let slope = |a: f64| -ut / gamma * a * (1.0 - a).powf(n);
+            let cell = |_| {
+                let mut sum = 0.0;
+                for _ in 0..sub {
+                    let next = a + dy * slope(a + 0.5 * dy * slope(a));
+                    sum += 0.5 * (a + next) / sub as f64;
+                    a = next;
+                }
+                sum
+            };
+            (0..ny).map(cell).collect::<Vec<f64>>()
+        };
+        let (mut lo, mut hi) = (0.0, 0.6);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            *(if profile(mid).iter().sum::<f64>() < mean * ny as f64 { &mut lo } else { &mut hi }) = mid;
+        }
+        let exact = profile(lo);
+        let cc = s.flow.m.mesh.cell_centres();
+        let mut cells: Vec<usize> = (0..ny).collect();
+        cells.sort_by(|p, q| cc[*p][1].total_cmp(&cc[*q][1]));
+        let a: Vec<f64> = cells.iter().map(|c| fraction(&s)[*c]).collect();
+        println!("{fluid}: {:.3e} at the floor, exact {:.3e}; {:.3e} under the ceiling, exact {:.3e}", a[0], exact[0], a[ny - 1], exact[ny - 1]);
+        for (k, (a, e)) in a.iter().zip(&exact).enumerate() {
+            assert!((a / e - 1.0).abs() < 0.03, "{fluid}, cell {k} from the floor: {a:e}, exact {e:e}");
+        }
+    }
+}
+
+/// Bubbles that are fed into a closed tank push as much water away. It leaves at the surface, as if the water stood
+/// higher, until as many bubbles leave there. In 0.13.0 all of it went out through one cell in a corner of the tank,
+/// with 0.19 m/s round it.
+#[test]
+fn a_closed_tank_gives_way_at_its_surface() {
+    let flow = 2e-5;
+    let aerator = json!({"dispersed": {"type": "bubbles", "gas": "air"}, "diameter": 3e-3, "drag": {"type": "ishii_zuber"},
+                         "injections": [{"name": "Aerator", "place": {"type": "zone", "shape": {"type": "box", "min": [0.04, 0.0, -1.0], "max": [0.06, 0.02, 1.0]}},
+                                         "rate": {"volume_flow": flow}}]});
+    for degassing in [true, false] {
+        let mut s = FvSolver::new(&tank("transient", aerator.clone(), degassing), "Tank", box_mesh(10, 15, 0.1, 0.15, PatchKind::Wall)).unwrap();
+        for _ in 0..5 {
+            step_coupled(&mut s, &mut [], 0.02, 30, 1e-6).unwrap();
+        }
+        let m = &s.flow.m;
+        let out = fluidcraft_fv::ops::divergence(m, &s.flow.flux);
+        let top: f64 = (0..out.len()).filter(|c| m.mesh.cell_centres()[*c][1] > 0.14).map(|c| -out[c]).sum();
+        // with a surface that lets bubbles out the water rises there; without one all of the tank gives way
+        let (at_the_top, in_the_corner) = if degassing { (1.0, 0.0) } else { (1.0 / 15.0, 1.0 / 150.0) };
+        println!(
+            "degassing {degassing}: {:.4} of the feed at the top, {:.4} in the corner, {:.4} m/s there",
+            top / flow,
+            -out[0] / flow,
+            s.flow.u[0].cells[0].hypot(s.flow.u[1].cells[0])
+        );
+        assert!((top / flow - at_the_top).abs() < 1e-3, "{degassing}: {}", top / flow);
+        assert!((out[0] / flow + in_the_corner).abs() < 1e-3, "{degassing}: {}", out[0] / flow);
+    }
 }

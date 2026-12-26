@@ -392,6 +392,8 @@ fn kinds() -> Vec<(&'static str, Extra)> {
         ("an outflow", Extra { outlet: json!({"type": "outflow"}), ..Default::default() }),
         ("a mass flow out", Extra { inlet: json!({"type": "total_pressure_inlet", "total_pressure": 0.8}), outlet: json!({"target_mass_flow": 0.3}), ..Default::default() }),
         ("no flow back in", Extra { outlet: json!({"backflow": "prevent"}), ..Default::default() }),
+        ("an outlet that is closed", Extra { floor: json!({"type": "outlet", "pressure": 5.0, "backflow": "prevent"}), ..Default::default() }),
+        ("an outlet that is closed in part", Extra { floor: json!({"type": "outlet", "pressure": 0.2, "backflow": "prevent"}), ..Default::default() }),
         ("a channel that repeats itself, driven", driven(json!({}))),
         ("a channel that repeats itself, driven, LES", in_time(driven(json!({"turbulence": "les"})))),
         (

@@ -139,7 +139,10 @@ fn fingerprints() -> [u64; 3] {
 /// the flow and not by the step: the speed across the channel moved by up to 1.7 %, and the slow
 /// stir of the tank, 2 mm/s, by up to 3.5 %. In the free-surface run every field is the same within
 /// 3·10⁻¹⁴ of itself.
-const BEFORE: [u64; 3] = [0x277b7e301810a78f, 0xe03a6ef51e2444de, 0xf6fb1e0e88ae9a4a];
+/// The second was taken again on 2026-12-26 (it was 0xe03a6ef51e2444de), when the mixture model took
+/// its bubbles along with the flow of the volume, and the water that they push aside left the tank
+/// through its surface and not through one cell in a corner.
+const BEFORE: [u64; 3] = [0x277b7e301810a78f, 0x220073d8e04a343e, 0xf6fb1e0e88ae9a4a];
 
 #[test]
 fn runs_without_the_eulerian_model_are_unchanged_bit_for_bit() {
