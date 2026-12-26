@@ -1836,7 +1836,7 @@ impl Studio {
             let run = self.run.as_mut().unwrap();
             match m {
                 FromWorker::Meshing(job) => run.meshing = Some(job),
-                FromWorker::Ready { summary, device, total, ctx, precursor } => {
+                FromWorker::Ready { summary, device, total, ctx, precursor, from } => {
                     if run.meshing.take().is_some() {
                         // the mesh is in memory now: the tree gives its cells, a mesh scene shows it
                         self.mesh_status.refresh();
@@ -1858,6 +1858,7 @@ impl Studio {
                     run.device = device;
                     run.total = total;
                     run.ctx = Some(ctx);
+                    run.first_step = from;
                     run.started = std::time::Instant::now();
                 }
                 FromWorker::Limit(total) => run.total = total,

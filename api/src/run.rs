@@ -456,8 +456,9 @@ pub enum RunEvent {
     /// made and the solver set up on it.
     Meshing(Arc<Job>),
     /// A case is set up and starts running. `precursor` marks the simplified run that
-    /// initialises the full case; a second `Ready` follows when the full case starts.
-    Ready { summary: String, device: String, total: Option<usize>, ctx: ReportContext, precursor: bool },
+    /// initialises the full case; a second `Ready` follows when the full case starts. `from` is
+    /// the step it starts at: 0, or the step of the restart file it goes on from.
+    Ready { summary: String, device: String, total: Option<usize>, ctx: ReportContext, precursor: bool, from: usize },
     /// The sample is boxed: with its probe and surface-load slots it is much larger than the
     /// other events. `status`: how a finite-volume run goes (the lattice gives its speed in
     /// MLUPS instead).
@@ -1201,7 +1202,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         Some(mut pre) => {
             let ctx = pre.report_context();
             let device = device_name(&pre, &fallback);
-            sink(RunEvent::Ready { summary: pre.summary(), device, total: Some(pre.total_steps), ctx, precursor: true });
+            sink(RunEvent::Ready { summary: pre.summary(), device, total: Some(pre.total_steps), ctx, precursor: true, from: 0 });
             if drive_precursor(&mut pre, &opts, &mut rx, sink, live_slices, &scenes, live_nu) {
                 sink(slice(&mut pre));
                 if live_fields {
@@ -1270,7 +1271,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     let end = |budget: Budget, from: usize, stopping: &ObjectList<StopCriterion>| budget.end(from, if budget.criteria() { step_limit(stopping, dt, pass) } else { None });
     let limit = end(budget, from, &stopping);
     case.total_steps = limit.unwrap_or(UNBOUNDED);
-    sink(RunEvent::Ready { summary: case.summary(), device: device_name(&case, &fallback), total: limit, ctx: rctx, precursor: false });
+    sink(RunEvent::Ready { summary: case.summary(), device: device_name(&case, &fallback), total: limit, ctx: rctx, precursor: false, from });
     if let Some(r) = rec.as_mut() {
         r.w.manifest.summary = case.summary();
         r.w.manifest.device = device_name(&case, &fallback);
@@ -1591,8 +1592,8 @@ pub struct Progress {
     /// Step limit of the current phase, when the criteria give one.
     pub total_steps: Option<usize>,
     pub step: usize,
-    /// The step the current stretch of the run started at: 0, or the step a run that had
-    /// ended went on from ([`RunEvent::Continued`]).
+    /// The step the current stretch of the run started at: 0, or the step it went on from, of a
+    /// run that had ended ([`RunEvent::Continued`]) or of a restart file.
     pub first_step: usize,
     pub mlups: f64,
     /// How a finite-volume run goes, at its latest sample.
@@ -1730,7 +1731,7 @@ impl RunHandle {
         let sh = shared.clone();
         let sink: EventTap = Arc::new(move |e| {
             let e = match e {
-                RunEvent::Ready { summary, device, total, ctx, precursor } => RunEvent::Ready { summary, device, total, ctx: ReportContext { statics, ..ctx }, precursor },
+                RunEvent::Ready { summary, device, total, ctx, precursor, from } => RunEvent::Ready { summary, device, total, ctx: ReportContext { statics, ..ctx }, precursor, from },
                 e => e,
             };
             {
@@ -1740,14 +1741,14 @@ impl RunHandle {
                 p.elapsed_s = p.started.elapsed().as_secs_f64();
                 match e {
                     RunEvent::Meshing(job) => p.meshing = Some(job.clone()),
-                    RunEvent::Ready { summary, device, total, ctx, precursor } => {
+                    RunEvent::Ready { summary, device, total, ctx, precursor, from } => {
                         p.meshing = None;
                         p.state = if *precursor { RunState::Initialising } else { RunState::Running };
                         p.summary = summary.clone();
                         p.device = device.clone();
                         p.total_steps = *total;
-                        p.step = 0;
-                        p.first_step = 0;
+                        p.step = *from;
+                        p.first_step = *from;
                         p.mlups = 0.0;
                         p.status = None;
                         p.inner_at_max = (0, 0);

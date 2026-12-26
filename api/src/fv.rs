@@ -1267,7 +1267,7 @@ fn run_solver(
         .to_owned(),
     };
     let device = device.as_str();
-    sink(RunEvent::Ready { summary: summary.clone(), device: device.into(), total, ctx, precursor: false });
+    sink(RunEvent::Ready { summary: summary.clone(), device: device.into(), total, ctx, precursor: false, from });
     if let Some((w, _)) = rec.as_mut() {
         w.manifest.solver = if matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }) { "fv_density" } else { "fv_rans" }.into();
         w.manifest.summary = summary;

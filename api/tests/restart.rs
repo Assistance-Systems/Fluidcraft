@@ -61,7 +61,9 @@ fn a_finite_volume_run_continues_from_its_restart_file_as_if_it_had_not_stopped(
     execute(&mut b, "stopping.add", json!({"criterion": {"name": "Longer", "type": "steps", "steps": 16}})).unwrap();
     let r = execute(&mut b, "run.resume", json!({})).unwrap().json;
     assert_eq!(r["step"], 8, "{r}");
-    execute(&mut b, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap();
+    let st = execute(&mut b, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap().json;
+    // (the time left is told from the iterations of this run: it counted those of the first run as well)
+    assert_eq!((&st["step"], &st["went_on_from_step"]), (&json!(16), &json!(8)), "{st}");
     let gb = execute(&mut b, "results.get", json!({"samples": true, "max_rows": 1000})).unwrap().json;
     assert_eq!(gb["manifest"]["run"], 2);
     assert_eq!(gb["manifest"]["steps"], 16);
@@ -230,6 +232,7 @@ fn a_lattice_run_continues_from_its_restart_file() {
     assert!(g2["manifest"]["steps"].as_u64().unwrap() > saved, "{g2}");
     let st = execute(&mut s, "run.status", json!({})).unwrap().json;
     assert!(st.to_string().contains("continued from"), "{st}");
+    assert_eq!(st["went_on_from_step"].as_u64(), Some(saved), "{st}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
