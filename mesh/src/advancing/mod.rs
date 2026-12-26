@@ -155,6 +155,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         say(&format!("cells: {}", made.mesh.n_cells()));
         for (from, held) in [(LIMIT, &made.held), (POOR, &made.base)] {
             let (smooth, done) = crate::optimise::improve_in_box(&made.mesh, LIMIT, from, SWEEPS, held, (lo, hi));
+            progress.check()?;
             made.mesh = smooth;
             say(&format!("smoothed: {done:?}"));
         }
@@ -165,6 +166,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
                 break;
             }
             let (smooth, done) = crate::optimise::improve_in_box(&moved, LIMIT, POOR, SWEEPS, &made.base, (lo, hi));
+            progress.check()?;
             made.mesh = smooth;
             say(&format!("{moves} cells moved, smoothed: {done:?}"));
         }
@@ -181,7 +183,11 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         if barred.len() == before {
             break;
         }
-        let Ok(other) = build(&mut barred) else { break };
+        let other = match build(&mut barred) {
+            Ok(other) => other,
+            Err(MeshError::Cancelled) => return Err(MeshError::Cancelled),
+            Err(_) => break,
+        };
         let left = folded(&other.2.mesh);
         let sum = |f: &[(V3, f64)]| f.iter().map(|f| f.1).sum::<f64>();
         say(&format!("before {} {:.1}, now {} {:.1}", poor.len(), sum(&poor), left.len(), sum(&left)));
