@@ -38,11 +38,12 @@ pub fn to_look_at(c: &MeshCheck) -> String {
     }
 }
 
-/// The check's one line for the Output: size, extents and what to look at.
-fn summary(name: &str, cells: usize, size: [f64; 3], checks: &[MeshCheck]) -> String {
+/// The check's one line for the Output: size, extents and what to look at. `fit`: nothing that fails hinders a run.
+fn summary(name: &str, cells: usize, size: [f64; 3], checks: &[MeshCheck], fit: bool) -> String {
     let bad: Vec<String> = checks.iter().filter(|c| !c.ok).map(to_look_at).collect();
     let verdict = match bad.len() {
         0 => "every check is within what the solver handles well".to_string(),
+        _ if fit => MeshCheck::fit_to_run(&bad),
         1 => format!("1 check to look at: {}", bad[0]),
         n => format!("{n} checks to look at: {}", bad.join("; ")),
     };
@@ -122,6 +123,7 @@ pub fn check(case: &Case, case_file: Option<&Path>, name: &str, part_box: Option
     let patches: Vec<Value> = made.mesh.patches().iter().map(|p| json!({"name": p.name, "type": p.kind.foam_name(), "faces": p.len})).collect();
     let (lo, hi) = q.bounds;
     let worst = if worst > 0 { worst_cells(&made.mesh, worst) } else { vec![] };
+    let fit = MeshCheck::before_a_run(&checks, m.kind.is_automated()).is_empty();
     Ok(json!({
         "mesh": name,
         "type": m.kind.describe(),
@@ -133,12 +135,13 @@ pub fn check(case: &Case, case_file: Option<&Path>, name: &str, part_box: Option
         "extents": extents_json(lo, hi),
         "checks": crate::mesh::checks_json(&checks),
         "ok": checks.iter().all(|c| c.ok),
+        "fit_to_run": fit,
         "to_look_at": checks.iter().filter(|c| !c.ok).map(to_look_at).collect::<Vec<_>>(),
         "patches": patches,
         "warnings": made.warnings,
         "worst_lines": worst_lines(&worst),
         "worst_cells": worst,
-        "summary": summary(name, q.n_cells, q.extents(), &checks),
+        "summary": summary(name, q.n_cells, q.extents(), &checks, fit),
     }))
 }
 
@@ -193,6 +196,7 @@ fn lattice(case: &Case, name: &str, cells: usize, part_box: Option<PartBox>) -> 
         "extents": extents_json(from, to),
         "checks": crate::mesh::checks_json(&checks),
         "ok": n > 0,
+        "fit_to_run": n > 0,
         "to_look_at": Vec::<String>::new(),
         "patches": [],
         "warnings": [],

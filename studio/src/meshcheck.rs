@@ -100,6 +100,7 @@ impl MeshChecks {
             });
         }
         let checks: Vec<MeshCheck> = serde_json::from_value(r["checks"].clone()).unwrap_or_default();
+        fit_line(ui, &checks, r["fit_to_run"] == true);
         grid(ui, ("mesh_check", name), &checks);
         let patches = r["patches"].as_array().cloned().unwrap_or_default();
         if !patches.is_empty() {
@@ -178,6 +179,16 @@ fn extents_tip(e: &Value) -> String {
     }
 }
 
+/// Before the table of checks, where some are past their limits and none of them hinders a run (`fit`): what that means.
+pub fn fit_line(ui: &mut egui::Ui, checks: &[MeshCheck], fit: bool) {
+    if fit && checks.iter().any(|c| !c.ok) {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(OK, "Fit to run on.");
+            ui.weak("What says \"check\" lies at edges and in the thin layers at the walls, as on nearly every part.");
+        });
+    }
+}
+
 /// Quality checks as a table: what is checked, then its value, the verdict and the limit it is
 /// judged by, which go on below in a narrow panel; what each means on hover.
 pub fn grid(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, checks: &[MeshCheck]) {
@@ -225,6 +236,12 @@ mod tests {
         checks.by_name.insert("Automated mesh".into(), Checked { key: "then".into(), result });
         let past = crate::app::past_the_edge(|ui| assert!(!checks.section(ui, "Automated mesh", "now", true)));
         assert!(past.is_empty(), "{past:#?}");
+        // some of its checks are past their limits, and none of them hinders a run
+        let told = |checks: &MeshChecks| crate::app::texts_on(400.0, |ui| assert!(!checks.section(ui, "Automated mesh", "now", true)));
+        let says = |checks: &MeshChecks, words: &str| told(checks).iter().any(|(t, _)| t.contains(words));
+        assert!(says(&checks, "check") && says(&checks, "Fit to run on."), "{:?}", told(&checks));
+        checks.by_name.get_mut("Automated mesh").unwrap().result["fit_to_run"] = false.into();
+        assert!(!says(&checks, "Fit to run on."), "{:?}", told(&checks));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

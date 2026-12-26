@@ -2206,6 +2206,14 @@ its solver at each run: its check gives its grids, the finest cell size, the cel
 and the memory the solver needs. When the generated mesh a run would use fails a check, the run's
 preflight says so as a warning, naming each failing check and its limit.
 
+An automated mesh gives that warning only for what can stop or spoil a run: cells with no volume or
+turned faces, faces between cells above 70°, a wall that did not reach the part's surface, and prism
+layers under half their planned thickness on more than a tenth of the walls. Skewness, volume
+change, aspect ratio, the last prism layer and boundary faces above 70° are past their limits at
+edges and in the thin layers at the walls of nearly every part, and the runs come out well. The
+mesh's panel then says **Fit to run on** above the checks, which keep their verdicts and limits,
+and agents get `fit_to_run` beside `quality_ok`.
+
 **Inspecting a volume jump in 0.13.** In the mesh scene, select **Colour by > Volume
 change > Histogram and worst volume pair**. The histogram counts cells across the whole
 mesh. Choose **Inspect pair in 3D** to see both neighbours and their shared face.

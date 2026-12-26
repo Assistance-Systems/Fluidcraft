@@ -62,6 +62,11 @@ impl MeshSpec {
     pub fn new(name: impl Into<String>, kind: MeshKind) -> MeshSpec {
         MeshSpec { name: name.into(), kind, generated: None }
     }
+
+    /// The failing checks of its generated mesh to look at before a run ([`MeshCheck::before_a_run`]).
+    pub fn to_look_at(&self) -> Vec<&MeshCheck> {
+        self.generated.as_ref().map_or(vec![], |g| MeshCheck::before_a_run(&g.quality, self.kind.is_automated()))
+    }
 }
 
 /// A generated mesh kept with the case: what it was made from, its size and quality. The mesh
@@ -124,6 +129,26 @@ impl MeshCheck {
         } else {
             format!("{what} (good: {})", self.limit)
         }
+    }
+
+    /// Whether a run may stop or give a wrong answer where this check fails. The others tell how even a mesh is: they fail at
+    /// edges and in the thin layers at the walls in the automated mesh of nearly every part, also in that of the long wing at
+    /// 4.11° (Final), whose lift and drag come within 1 % of the measured ones (`fv-rectangular-wing`).
+    pub fn hinders_a_run(&self) -> bool {
+        const EVENNESS: [&str; 6] = ["max_skewness", "min_volume_change", "volume_jump_cells", "max_aspect_ratio", "last_layer", "severe_boundary_faces"];
+        !EVENNESS.contains(&self.field.as_str())
+    }
+
+    /// The failing ones of `checks` to look at before a run. An `automated` mesh is FluidCraft's own work: only those that
+    /// hinder a run count. Whoever made another mesh can even it out, so there all of them do.
+    pub fn before_a_run(checks: &[MeshCheck], automated: bool) -> Vec<&MeshCheck> {
+        checks.iter().filter(|c| !c.ok && (!automated || c.hinders_a_run())).collect()
+    }
+
+    /// What the failing checks of an automated mesh say where none of them hinders a run, each named with its limit in `past`.
+    pub fn fit_to_run(past: &[String]) -> String {
+        let n = if past.len() == 1 { "1 check is past its limit".to_string() } else { format!("{} checks are past their limits", past.len()) };
+        format!("fit to run on. At edges and in the thin layers at the walls {n}, as on nearly every part: {}", past.join("; "))
     }
 }
 
@@ -229,6 +254,11 @@ impl PolySource {
 }
 
 impl MeshKind {
+    /// FluidCraft makes the mesh from the parts (or from a region's sea mesh plan).
+    pub fn is_automated(&self) -> bool {
+        matches!(self, MeshKind::Polyhedral { source: PolySource::Automated { .. } })
+    }
+
     pub fn describe(&self) -> &'static str {
         match self {
             MeshKind::Lattice { .. } => "Lattice (LBM)",
@@ -3399,13 +3429,20 @@ impl Case {
         v.extend(self.surfaces_not_in_the_mesh());
         // the generated mesh a run would use fails a quality check (they were checked when it was made)
         if let Some(m) = self.active_mesh().filter(|m| m.kind.fits(&self.solver.method)) {
-            let bad: Vec<String> = m.generated.iter().flat_map(|g| g.quality.iter()).filter(|c| !c.ok).map(MeshCheck::to_look_at).collect();
+            let bad: Vec<String> = m.to_look_at().into_iter().map(MeshCheck::to_look_at).collect();
+            let past: Vec<String> = m.generated.iter().flat_map(|g| &g.quality).filter(|c| !c.ok).map(MeshCheck::to_look_at).collect();
             if !bad.is_empty() {
                 let what = if bad.len() == 1 { "1 quality check to look at".to_string() } else { format!("{} quality checks to look at", bad.len()) };
                 v.push(
                     CaseIssue::warning(node_path(Kind::Mesh, &m.name), format!("the generated mesh \"{}\" has {what}: {}", m.name, bad.join("; ")))
                         .rule("mesh.quality")
                         .hint("Right-click the mesh and choose Check mesh to see each limit. Repair invalid geometry before running. Other failures can slow convergence."),
+                );
+            } else if !past.is_empty() {
+                v.push(
+                    CaseIssue::info(node_path(Kind::Mesh, &m.name), format!("the generated mesh \"{}\" is {}", m.name, MeshCheck::fit_to_run(&past)))
+                        .rule("mesh.quality")
+                        .hint("There is nothing to do before a run. How much the mesh decides the answer shows when the case is run at a finer fidelity too."),
                 );
             }
         }

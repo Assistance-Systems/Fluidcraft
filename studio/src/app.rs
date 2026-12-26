@@ -1477,8 +1477,8 @@ impl Studio {
                 let kept = self.session.case.meshes.by_name(&name).and_then(|x| x.generated.as_ref()).map(|g| g.inputs_hash.clone());
                 if hash.is_some_and(|h| kept.as_ref() != Some(&h) && self.mesh_key(&name).as_ref() == Some(&key)) {
                     match self.exec("mesh.make", serde_json::json!({ "mesh": name })) {
-                        Ok(r) => {
-                            let bad = r["quality"].as_array().map_or(0, |q| q.iter().filter(|c| c["ok"] == false).count());
+                        Ok(_) => {
+                            let bad = self.session.case.meshes.by_name(&name).map_or(0, |m| m.to_look_at().len());
                             if bad > 0 {
                                 self.info(format!("{name}: {bad} quality check{} to look at (see the mesh's properties)", if bad == 1 { "" } else { "s" }));
                             }
@@ -3961,7 +3961,7 @@ impl Studio {
             check = self.mesh_checks.section(ui, name, &key_text, self.can_mesh(name));
         } else {
             match &generated {
-                Some(g) => crate::meshstatus::quality(ui, g),
+                Some(g) => crate::meshstatus::quality(ui, g, self.session.case.meshes.get(i).is_some_and(|m| m.to_look_at().is_empty())),
                 None => {
                     if let Some(p) = &plan {
                         crate::automesh::report_ui(ui, p);

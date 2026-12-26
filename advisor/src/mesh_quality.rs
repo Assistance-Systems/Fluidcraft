@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Advice from a measured mesh. A small last-layer thickness ratio and a small
 //! volume ratio need not occur at the same face, so keep the findings separate.
+//! On an automated mesh both are tips: such meshes have them at edges and in the
+//! thin layers at the walls of nearly every part, and run to a settled answer.
 
 use crate::{Facts, FvSource, SolverKind};
 use fluidcraft_case::{Issue, NodePath};
@@ -96,8 +98,10 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             _ => "Refine the coarse side locally and grade the change in cell size. Regenerate and compare the ratio and skewness.",
         };
         let hint = format!("Use Check mesh to locate the worst Volume change. {action}");
-        let mut issue = Issue::warning(node.clone(), message).rule("bp.mesh.volume_change").hint(hint);
-        if matches!(m.source, FvSource::Automated) && q.adaptive_quality == Some(false) {
+        let automated = matches!(m.source, FvSource::Automated);
+        let issue = if automated { Issue::info(node.clone(), message) } else { Issue::warning(node.clone(), message) };
+        let mut issue = issue.rule("bp.mesh.volume_change").hint(hint);
+        if automated && q.adaptive_quality == Some(false) {
             // An explicit, undoable settings change. Regeneration remains a
             // separate decision and the stored report immediately goes stale.
             issue = issue.fix("Enable Adaptive mesh quality", "value.set", serde_json::json!({
@@ -110,7 +114,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     if let (FvSource::Automated, Some(r)) = (m.source, q.thin_last_layer()) {
         let message = format!("mesh \"{}\" has a minimum last-layer to core thickness ratio of {r:.4e}, below 0.2", m.mesh);
         let hint = "Refine the core just outside the prism stack. Keep the first layer thickness and target y+ fixed. Regenerate and compare the thickness ratio and wall coverage.";
-        v.push(Issue::warning(node, message).rule("bp.mesh.layer_transition").hint(hint));
+        v.push(Issue::info(node, message).rule("bp.mesh.layer_transition").hint(hint));
     }
 }
 
@@ -137,7 +141,7 @@ mod tests {
         assert_eq!(issues.len(), 1);
         let i = &issues[0];
         assert_eq!(i.rule, "bp.mesh.volume_change");
-        assert_eq!(i.severity, Severity::Warning);
+        assert_eq!(i.severity, Severity::Info, "a run copes with it on an automated mesh");
         let fix = i.fix.as_ref().unwrap();
         assert_eq!(fix.command, "value.set");
         assert_eq!(fix.params, serde_json::json!({"node": "meshes/Body", "field": "adaptive_quality", "value": true}));
@@ -150,6 +154,7 @@ mod tests {
         assert!(issues[0].fix.is_none());
         assert!(!issues[0].hint.as_deref().unwrap().contains("Adaptive mesh quality"));
         assert_eq!(issues[1].rule, "bp.mesh.layer_transition");
+        assert_eq!(issues[1].severity, Severity::Info);
         assert!(issues[1].hint.as_deref().unwrap().contains("target y+"));
     }
 
@@ -163,6 +168,7 @@ mod tests {
         q.min_volume_change = Some(0.01);
         let issues = findings(FvSource::File, q);
         assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, Severity::Warning, "whoever made the file can even it out");
         assert!(issues[0].hint.as_deref().unwrap().contains("source mesher"));
         assert!(issues[0].fix.is_none());
         assert!(!issues[0].message.contains("smaller cells"));
@@ -181,6 +187,7 @@ mod tests {
             let issues = findings(FvSource::File, MeshQualityFacts { min_volume_change: Some(0.001), ..q });
             assert_eq!(issues.len(), 1);
             assert_eq!(issues[0].rule, "bp.mesh.invalid_geometry");
+            assert_eq!(issues[0].severity, Severity::Warning);
             assert!(issues[0].fix.is_none() && issues[0].hint.as_deref().unwrap().contains("source mesher"));
         }
     }

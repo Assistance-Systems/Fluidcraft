@@ -1037,8 +1037,15 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
         let check = match (g.quality.is_empty(), bad.len()) {
             (true, _) => (if nb { "ikke kontrollert" } else { "not checked" }).to_string(),
             (false, 0) => (if nb { "alle kontroller er innenfor det løseren takler godt" } else { "every check is within what the solver handles well" }).to_string(),
+            (false, 1) if nb && m.to_look_at().is_empty() => {
+                format!("egnet til å kjøre på. Ved kanter og i de tynne lagene langs veggene er 1 kontroll utenfor grensen sin, som på nesten alle deler: {}", bad[0])
+            }
+            (false, n) if nb && m.to_look_at().is_empty() => {
+                format!("egnet til å kjøre på. Ved kanter og i de tynne lagene langs veggene er {n} kontroller utenfor grensene sine, som på nesten alle deler: {}", bad.join("; "))
+            }
+            (false, _) if m.to_look_at().is_empty() => fluidcraft::case::MeshCheck::fit_to_run(&bad),
             (false, n) => {
-                let head = if nb { format!("{n} kontroller å se på") } else { format!("{n} check{} to look at", if n == 1 { "" } else { "s" }) };
+                let head = if nb { format!("{n} kontroll{} å se på", if n == 1 { "" } else { "er" }) } else { format!("{n} check{} to look at", if n == 1 { "" } else { "s" }) };
                 format!("{head}: {}", bad.join("; "))
             }
         };
@@ -1751,6 +1758,51 @@ mod page_tests {
     /// The drag settles, the lift still climbs, by little of the whole force, and the side force swings.
     fn three(k: f64) -> [f64; 3] {
         [11.39 * (1.0 + (-k / 20.0).exp()), 10.0 + 0.5 * (k * 0.9).sin(), 2.0 + 0.004 * k]
+    }
+
+    #[test]
+    fn a_mesh_fit_to_run_on_is_told_so_in_both_languages() {
+        use fluidcraft::case::{MeshCheck, MeshState};
+        let check = |field: &str, label: &str, text: &str, limit: &str| MeshCheck {
+            field: field.into(),
+            label: label.into(),
+            value: 1.0,
+            text: text.into(),
+            ok: false,
+            limit: limit.into(),
+        };
+        let quality = vec![check("max_skewness", "Max skewness", "0.822", "at most 0.5")];
+        let mut c = steady(Level::Standard);
+        let i = c.meshes.iter().position(|m| m.name == c.solver.mesh).unwrap();
+        c.meshes.0[i].generated = Some(MeshState {
+            inputs_hash: "1".into(),
+            inputs: Default::default(),
+            cells: 180_555,
+            faces: 600_000,
+            points: 210_000,
+            quality,
+            warnings: vec![],
+            made_at_ms: 0,
+            seconds: 12.0,
+            file: None,
+        });
+        let told = |c: &Case, nb: bool| {
+            let d = run_details(c, &run("finished", &[]), nb);
+            let rows = d.groups.iter().flat_map(|g| g.rows.iter());
+            rows.filter(|r| r.name == if nb { "Meshkontroll" } else { "Mesh check" }).map(|r| r.value.clone()).collect::<Vec<_>>().join("|")
+        };
+        assert_eq!(
+            told(&c, false),
+            "fit to run on. At edges and in the thin layers at the walls 1 check is past its limit, as on nearly every part: max skewness 0.822 (good: at most 0.5)"
+        );
+        assert_eq!(
+            told(&c, true),
+            "egnet til å kjøre på. Ved kanter og i de tynne lagene langs veggene er 1 kontroll utenfor grensen sin, som på nesten alle deler: max skewness 0.822 (good: at most 0.5)"
+        );
+        // faces that lean too far between cells: to look at, with the others
+        c.meshes.0[i].generated.as_mut().unwrap().quality.push(check("max_non_orthogonality", "Max non-orthogonality", "78.1°", "below 70°"));
+        assert_eq!(told(&c, false), "2 checks to look at: max skewness 0.822 (good: at most 0.5); max non-orthogonality 78.1° (good: below 70°)");
+        assert!(told(&c, true).starts_with("2 kontroller å se på: max skewness"), "{}", told(&c, true));
     }
 
     #[test]

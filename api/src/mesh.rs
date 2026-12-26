@@ -657,6 +657,7 @@ pub fn made_json(name: &str, m: &Made, r: &Recipe, source: Source) -> serde_json
         "surfaces": surfaces,
         "quality": checks_json(&m.checks),
         "quality_ok": m.checks.iter().all(|c| c.ok),
+        "fit_to_run": MeshCheck::before_a_run(&m.checks, matches!(r, Recipe::Auto(_) | Recipe::Sea { .. })).is_empty(),
         "warnings": m.warnings,
         "seconds": m.seconds,
         "source": source,
@@ -983,6 +984,8 @@ pub struct MeshStatus {
     /// The quality checks of the generated mesh, with their verdicts.
     pub quality: Vec<MeshCheck>,
     pub quality_ok: Option<bool>,
+    /// No check that can stop or spoil a run fails ([`MeshCheck::before_a_run`]).
+    pub fit_to_run: Option<bool>,
     pub warnings: Vec<String>,
     /// When it was made (ms since 1970) and how long it took (s).
     pub made_at_ms: Option<u64>,
@@ -1084,6 +1087,7 @@ pub fn status(case: &Case, case_file: Option<&Path>, part_box: Option<PartBox>, 
         s.points = Some(st.points);
         s.quality = st.quality.clone();
         s.quality_ok = Some(st.quality.iter().all(|q| q.ok));
+        s.fit_to_run = Some(m.to_look_at().is_empty());
         s.warnings = st.warnings.clone();
         s.made_at_ms = Some(st.made_at_ms);
         s.seconds = Some(st.seconds);
