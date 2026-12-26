@@ -35,6 +35,13 @@ have to find them by trial. Each one is checked against the code or the docs of 
   [inside of the part](models/internal-flow.md): a pipe, a duct, a valve or a tank. The inside is meshed
   with trimmed hexahedra only, without adaptive quality. An opening needs a flat face around it, or a
   flat free edge in a sheet, to get its lid.
+* The automatic mesh does not follow a thin blade. Where a blade is thinner than about one and a
+  half surface cells it gets holes that the flow goes through, and nothing says so: of the ship
+  propeller P4119, from one STL at *Standard* in 0.13.0, 40 % of the blades outside 80 % of the
+  radius is open, and the run ran away after 21 iterations. On grids that follow the blades the
+  same propeller is within 3 % of the measurement, so import such a mesh for a propeller, a fan or
+  a turbine, or let an actuator disk or line stand in for the blades. [How fine it must
+  be](models/rotating-frames.md#how-fine-a-rotors-grid-must-be) has numbers.
 * The automatic mesher stops above 20 million cells. The mesh's cell estimate says when the plan
   comes near the limit; a larger base size keeps it under.
 * The cells and the time shown before a finite-volume run are estimates until the mesh is made. The
@@ -106,6 +113,24 @@ have to find them by trial. Each one is checked against the code or the docs of 
   meshes, waves and surface tension still require the CPU. Compressible GPU cases have
   separate restrictions. The pressure-based ideal gas solver has no shock capturing.
   Use the density-based solver for shocks and check validation for your flow regime.
+* What turns runs on the processor: the graphics card's solver has no rotating zones, no turning walls
+  and no rotational periodic sides, so *Auto* takes the CPU for such a case and says so.
+* Air that comes back in through a pressure outlet has the velocity of the cell beside it, swirl
+  included. So nothing at the open side of a room stops the air in it from turning, and a swirling
+  jet that draws air in there can spin the room up in a long run: behind the fan FAN-01 that moved
+  the fan's pressure rise by 16 Pa after 2700 iterations, with its power as it was. Look at the
+  pressure beside such a jet, and end the run when the forces have come to rest.
+* Between rotational periodic sides 0.13.0 does not turn everything that has a direction with the
+  velocity: among others not the force of a rotating zone, which lets a small false flow through
+  those sides, the limiter of the velocity's slopes, the shear on walls beside the sides, and the
+  strain rate in the [curvature correction](models/curvature-correction.md). The error goes down
+  with the cells. One blade's sector of a wind turbine gives 5 % more power than all three blades on
+  the same cells when it has 19 288 of them, and 0.5 % more when it has 69 648
+  ([VALIDATION.md](../VALIDATION.md#rotating-parts)). A whole rotor without periodic sides has none
+  of it.
+* The answer of a steady run at rest depends a little on the momentum relaxation in 0.13.0. The
+  fan FAN-01 takes 350 W on 45 000 cells with the solver's own 0.6 and 339 W with 0.75, and 336
+  and 332 W on 120 000. Keep the relaxation as it is when you compare runs.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to

@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! An axial fan in its duct (validation case `fv-fan-fan01`): pressure rise, shaft power and velocities against the open benchmark
+//! FAN-01: F. Krömer, C. Junger, S. Becker, M. Kaltenbacher, F. Czwielong and S. Schoder, "FAN 01 Benchmark: Low pressure Axial Fan in
+//! a short Duct", https://zenodo.org/records/20037409 (CC BY 4.0), measured in an ISO 5801 inlet test chamber and described in S.
+//! Schoder and F. Czwielong, https://arxiv.org/abs/2211.12014.
+//!
+//! The rotor has nine blades between a hub of 248 mm and a tip circle of 495 mm, and turns at 1486 rpm in a duct of 500 mm with a
+//! bell mouth in front and a short diffuser behind. Air is drawn from the chamber through the fan and blown into the room, so the rise
+//! is from the total pressure in front to the static pressure of the room.
+//!
+//! One blade's sector is run in a rotating zone (frozen rotor), with the gap of 2.5 mm at the tip, the duct at rest, and a room of
+//! 2.5 m behind it. k-ω SST, first cells at y+ 1 on the blade.
+//!
+//! Tests that take minutes are `#[ignore]`d: `cargo test --release -p fluidcraft-fv --test ducted_fan -- --ignored --nocapture`.
+
+#[path = "common/blade.rs"]
+#[allow(dead_code)]
+mod blade;
+#[path = "common/turned.rs"]
+#[allow(dead_code)]
+mod turned;
+
+use blade::{laid_off, numbers, sector, table, Blade, Face, Fineness, Ring, P2};
+use fluidcraft_case::setup::{InletTurbulence, Setup};
+use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver};
+use fluidcraft_fv::solver::FvSolver;
+use fluidcraft_mesh::{PatchKind, PolyMesh};
+use serde_json::json;
+use std::f64::consts::PI;
+use turned::pieces;
+
+const BLADES: usize = 9;
+const RPM: f64 = 1486.0;
+/// Standard air of ISO 5801.
+const DENSITY: f64 = 1.2;
+const VISCOSITY: f64 = 1.81e-5;
+
+/// The planes the velocities were measured in, in front of the blades and behind them (heights in mm). The data set gives them as 20
+/// and 90 mm from an origin it does not name; 70 mm apart they fit in front of the blades' nose and behind the trailing edge at the
+/// hub only about here.
+const PLANES: [f64; 2] = [28.0, -42.0];
+
+/// Radius and chord (mm) and the chord line's angle from the axis (degrees), cut from the data set's CAD model.
+const STATIONS: [[f64; 3]; 12] = [
+    [124.0, 99.3, 43.4],
+    [135.0, 89.73, 48.05],
+    [150.0, 79.17, 53.33],
+    [165.0, 71.34, 57.15],
+    [180.0, 65.82, 60.26],
+    [195.0, 61.55, 62.85],
+    [210.0, 58.49, 65.10],
+    [225.0, 56.50, 67.09],
+    [235.0, 55.76, 68.31],
+    [240.0, 55.40, 68.89],
+    [244.0, 55.07, 69.30],
+    [247.5, 54.77, 69.64],
+];
+
+/// The section: a NACA 4510 (4510's camber and thickness as they fit the CAD model's sections, 3.8 % and 10.45 %) cut at 95.6 % of
+/// its chord, which leaves the trailing edge 0.6 mm thick.
+fn section(x: f64, upper: bool, _: f64, _: f64) -> P2 {
+    let (thick, camber, cut) = (0.1045, 0.038, 0.956);
+    let mean = |x: f64| 4.0 * camber * x * (1.0 - x);
+    let at = x * cut;
+    let half = 5.0 * thick * (0.2969 * at.sqrt() - 0.1260 * at - 0.3516 * at.powi(2) + 0.2843 * at.powi(3) - 0.1015 * at.powi(4));
+    let [x, y] = laid_off(at, upper, half, mean(at), 4.0 * camber * (1.0 - 2.0 * at));
+    // over the cut chord, whose line runs from the nose to the middle of the cut
+    [x / cut, (y - x * mean(cut) / cut) / cut]
+}
+
+// Heights over the blades' radial line, upstream positive, and radii (mm). The hub's front edge is rounded with 15 mm; the last 30° of
+// the arc, where the grid would lie flat, are left out.
+const HUB: f64 = 124.0;
+const TIP: f64 = 247.5;
+const DUCT: f64 = 250.0;
+const BELL_MOUTH: f64 = 150.5;
+const FRONT: f64 = 59.49;
+const ROUNDED: f64 = 46.5;
+const BACK: f64 = -53.5;
+const DIFFUSER: f64 = -95.5;
+const EXIT: f64 = -223.5;
+const EXIT_RADIUS: f64 = 275.0;
+/// The start of the duct (in front of the bell mouth its wall slides along with the stream, which stands for the free stream drawn from
+/// the chamber), and the room's end and radius.
+const START: f64 = 1000.0;
+const ROOM: f64 = -3000.0;
+const FAR: f64 = 1250.0;
+
+const PATCHES: [(&str, PatchKind); 8] = [
+    ("blade", PatchKind::Wall),
+    ("hub", PatchKind::Wall),
+    ("duct", PatchKind::Wall),
+    ("stream", PatchKind::Wall),
+    ("inlet", PatchKind::Patch),
+    ("outlet", PatchKind::Patch),
+    ("room", PatchKind::Patch),
+    ("front", PatchKind::Wall),
+];
+
+/// Where a ring of radius `r` runs at the height `z` (mm): the hub's ring follows its rounded edge and the duct's the diffuser.
+fn contour(r: f64, z: f64) -> f64 {
+    let hub = HUB - 15.0 + (15.0f64.powi(2) - (z.clamp(ROUNDED, FRONT) - ROUNDED).powi(2)).sqrt();
+    let duct = DUCT + (EXIT_RADIUS - DUCT) * ((DIFFUSER - z) / (DIFFUSER - EXIT)).clamp(0.0, 1.0);
+    if r <= HUB {
+        r * hub / HUB
+    } else if r <= DUCT {
+        hub + (r - HUB) / (DUCT - HUB) * (duct - hub)
+    } else {
+        duct + (r - DUCT) / (FAR - DUCT) * (FAR - duct)
+    }
+}
+
+/// One blade's sector in metres; `fine` is the number of cells along each direction over the base grid's.
+pub fn mesh(fine: f64) -> PolyMesh {
+    let n = |x: f64| (x * fine).round().max(2.0) as usize;
+    let h = |x: f64| x / fine;
+    let blade = Blade {
+        count: BLADES,
+        stations: STATIONS.iter().map(|[r, c, stagger]| [r * 1e-3, c * 1e-3, 90.0 - stagger, 1.0, 1.0]).collect(),
+        section: &section,
+        hung: 0.42,
+        // the sections at the hub nearly fill the pitch: in its middle
+        at: 0.045,
+    };
+    let mut block = Fineness { side: 2 * n(24.0), edge: 2 * n(3.0), out: n(32.0), first: h(1.5e-5), shift: 0 };
+    block.shift = block.upright() - 1;
+    let above = pieces(ROUNDED, &[(FRONT, n(6.0), h(3.0), h(0.8)), (BELL_MOUTH, n(14.0), h(0.8), h(15.0)), (START, n(10.0), h(15.0), h(150.0))]);
+    let below = pieces(BACK, &[(DIFFUSER, n(12.0), h(0.8), h(5.0)), (EXIT, n(16.0), h(5.0), h(5.0)), (ROOM, n(24.0), h(5.0), h(400.0))]);
+    let radii = pieces(0.0, &[(HUB, n(14.0), h(14.0), h(1.0)), (TIP, n(40.0), h(0.15), h(0.3)), (DUCT, n(10.0), h(0.15), h(0.04)), (FAR, n(18.0), h(0.5), h(150.0))]);
+    let metres = |v: &[f64]| v.iter().map(|x| x * 1e-3).collect::<Vec<f64>>();
+    let rings: Vec<Ring> = metres(&radii).into_iter().map(|r| Ring { r, above: metres(&above), below: metres(&below) }).collect();
+    let near = |a: f64, b: f64| (1e3 * a - b).abs() < 1e-6;
+    sector(
+        &blade,
+        &block,
+        &rings,
+        |r, z| (r * 1e3 < HUB && z * 1e3 > BACK && z * 1e3 < FRONT) || (r * 1e3 > DUCT && z * 1e3 > EXIT),
+        |r, z| 1e-3 * contour(1e3 * r, 1e3 * z),
+        &PATCHES,
+        |face| match face {
+            Face::Blade => 0,
+            Face::Ring { r, .. } if near(r, HUB) => 1,
+            Face::Ring { r, z } if near(r, DUCT) => {
+                if 1e3 * z > BELL_MOUTH {
+                    3
+                } else {
+                    2
+                }
+            }
+            Face::Ring { .. } => 6,
+            Face::Level { z, .. } if near(z, START) => 4,
+            Face::Level { z, .. } if near(z, ROOM) => 5,
+            Face::Level { r, .. } if 1e3 * r < HUB => 1,
+            Face::Level { .. } => 7,
+        },
+    )
+}
+
+pub struct Point {
+    pub cells: usize,
+    pub iterations: usize,
+    /// Total-to-static pressure rise (Pa) and shaft power (W).
+    pub rise: f64,
+    pub power: f64,
+    /// Bands of the radius in the two [`PLANES`]: the band's middle over the duct's radius, and the mean velocities along the duct and
+    /// with the rotation (m/s).
+    pub velocities: [Vec<[f64; 3]>; 2],
+}
+
+/// Runs the fan at the volume flow `flow` (m³/s) until rise and power stand still within `rest` for 200 iterations, `most` at the
+/// longest, with the curvature correction on if `corrected`.
+pub fn run(flow: f64, fine: f64, most: usize, rest: f64, corrected: bool) -> Point {
+    let mesh = mesh(fine);
+    let cells = mesh.n_cells();
+    assert!(mesh.cell_volumes().iter().all(|v| *v > 0.0), "folded cells");
+    let speed = flow / (PI * (1e-3 * DUCT).powi(2));
+    let axis = [0.0, 0.0, 1.0];
+    let nu = VISCOSITY / DENSITY;
+    let mut turbulence = InletTurbulence::auto(speed, nu);
+    (turbulence.intensity.value, turbulence.intensity.locked) = (0.01, true);
+    (turbulence.viscosity_ratio.value, turbulence.viscosity_ratio.locked) = (5.0, true);
+    turbulence.refresh(speed, nu);
+    let with_zone = json!({"type": "with_zone", "zone": "Rotor"});
+    let setup: Setup = serde_json::from_value(json!({
+        "materials": [{"name": "Air", "density": DENSITY, "viscosity": VISCOSITY}],
+        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Air"}, "time": "steady", "gravity": null, "turbulence": "k_omega_sst",
+            "curvature_correction": corrected.then(|| json!({})),
+            "initial": {"type": "uniform", "velocity": [0.0, 0.0, -speed]}}],
+        "regions": [{"name": "Fan", "physics": "Flow",
+            "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+            "boundaries": [
+                {"name": "blade", "surfaces": ["blade"], "type": "wall", "motion": with_zone},
+                {"name": "hub", "surfaces": ["hub"], "type": "wall", "motion": with_zone},
+                {"name": "duct", "surfaces": ["duct"], "type": "wall"},
+                {"name": "stream", "surfaces": ["stream"], "type": "wall", "motion": {"type": "slides", "velocity": [0.0, 0.0, -speed]}},
+                {"name": "front", "surfaces": ["front"], "type": "wall", "slip": true},
+                {"name": "inlet", "surfaces": ["inlet"], "type": "inlet", "speed": speed, "direction": [0.0, 0.0, -1.0], "turbulence": turbulence},
+                {"name": "outlet", "surfaces": ["outlet"], "type": "outlet", "pressure": 0.0, "backflow": "prevent"},
+                {"name": "room", "surfaces": ["room"], "type": "outlet", "pressure": 0.0}],
+            "periodic": [{"name": "Pitch", "side_a": ["side_a"], "side_b": ["side_b"], "transform": {"type": "rotation", "axis": axis, "angle": 360.0 / BLADES as f64}}],
+            "zones": [{"name": "Rotor", "model": {"type": "rotating", "rpm": RPM},
+                "shape": {"type": "cylinder", "centre": [0.0, 0.0, 0.5e-3 * (BELL_MOUTH + EXIT)], "axis": axis, "radius": 0.3, "length": 1e-3 * (BELL_MOUTH - EXIT)}}]}]
+    }))
+    .expect("the case");
+    let mut solver = FvSolver::new(&setup, "Fan", mesh).unwrap_or_else(|e| panic!("{}", e.message));
+    let moment = |b: &str| ReportSpec { id: b.into(), quantity: ReportQuantity::Moment { body: Some(b.into()), axis, origin: [0.0; 3] } };
+    let pressure = ReportSpec { id: "inlet".into(), quantity: ReportQuantity::SurfaceAverage { field: "Pressure".into(), surface: "inlet".into(), component: 0 } };
+    let reports = [moment("blade"), moment("hub"), pressure];
+    let omega = RPM * PI / 30.0;
+    let every = 50;
+    let mut means: Vec<[f64; 2]> = vec![];
+    let mut sum = [0.0; 2];
+    let mut done = 0;
+    for it in 1..=most {
+        step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap_or_else(|e| panic!("iteration {it}: {}", e.message));
+        done = it;
+        let v = solver.sample(&reports);
+        sum[0] -= (v[2].value + 0.5 * DENSITY * speed * speed) / every as f64;
+        sum[1] -= omega * BLADES as f64 * (v[0].value + v[1].value) / every as f64;
+        if it % every == 0 {
+            means.push(sum);
+            if it % (4 * every) == 0 {
+                println!("{it:5} iterations: rise {:.2} Pa, power {:.2} W", sum[0], sum[1]);
+            }
+            sum = [0.0; 2];
+            let last = &means[means.len().saturating_sub(5)..];
+            let spread = |i: usize| {
+                let (lo, hi) = last.iter().fold((f64::MAX, f64::MIN), |(lo, hi), m| (lo.min(m[i]), hi.max(m[i])));
+                hi - lo
+            };
+            if last.len() == 5 && spread(0) < rest * 126.0 && spread(1) < rest * 333.0 {
+                break;
+            }
+        }
+    }
+    let last = &means[means.len().saturating_sub(4).max(means.len() / 2)..];
+    let [rise, power] = [0, 1].map(|i| last.iter().map(|m| m[i]).sum::<f64>() / last.len() as f64);
+    let [want, watts] = measured(flow);
+    println!(
+        "{flow:.3} m3/s {cells:7} cells {done:5} iterations: rise {rise:.1} Pa, measured {want:.1}; power {power:.1} W, measured {watts:.1} ({:+.1} %); efficiency {:.1} %, measured {:.1}",
+        100.0 * (power / watts - 1.0),
+        100.0 * flow * rise / power,
+        100.0 * flow * want / watts
+    );
+    Point { cells, iterations: done, rise, power, velocities: PLANES.map(|z| velocities(&solver, z)) }
+}
+
+/// The middles of the bands of 4 % of the duct's radius that velocities are compared in.
+fn bands() -> impl Iterator<Item = f64> {
+    (0..12).map(|i| 0.54 + 0.04 * i as f64)
+}
+
+/// The run's mean velocities over the circumference in the plane at the height `at` (mm), band by band.
+fn velocities(solver: &FvSolver, at: f64) -> Vec<[f64; 3]> {
+    let (mesh, u) = (&solver.flow.m.mesh, &solver.flow.u);
+    let near: Vec<(usize, f64)> = mesh.cell_centres().iter().enumerate().filter(|(_, x)| (1e3 * x[2] - at).abs() < 4.0).map(|(c, x)| (c, x[0].hypot(x[1]))).collect();
+    bands()
+        .map(|band| {
+            let (mut volume, mut down, mut round) = (0.0, 0.0, 0.0);
+            for &(c, r) in near.iter().filter(|(_, r)| (1e3 * r / DUCT - band).abs() < 0.02) {
+                let (v, x) = (mesh.cell_volumes()[c], mesh.cell_centres()[c]);
+                volume += v;
+                down -= v * u[2].cells[c];
+                round += v * (x[0] * u[1].cells[c] - x[1] * u[0].cells[c]) / r;
+            }
+            [band, down / volume, round / volume]
+        })
+        .collect()
+}
+
+/// The velocities measured by laser Doppler at 1.4 m³/s in one of the two [`PLANES`], in the same bands.
+fn measured_velocities(plane: usize) -> Vec<[f64; 3]> {
+    let points = numbers::<5>(include_str!("../../validation/fv-fan-fan01/velocities.csv"));
+    bands()
+        .map(|band| {
+            let here: Vec<&[f64; 5]> = points.iter().filter(|m| m[0] == plane as f64 && (m[1] - band).abs() < 0.02).collect();
+            let mean = |c: usize| here.iter().map(|m| m[c]).sum::<f64>() / here.len() as f64;
+            [band, mean(2), mean(3)]
+        })
+        .collect()
+}
+
+/// The measured total-to-static pressure rise (Pa) and shaft power (W) at a volume flow, with straight lines between the points.
+fn measured(flow: f64) -> [f64; 2] {
+    let curve = numbers::<3>(include_str!("../../validation/fv-fan-fan01/characteristic.csv"));
+    [1, 2].map(|c| table(&curve, flow, c))
+}
+
+/// Runs a flow at which velocities were measured and prints them beside the run's, band by band.
+pub fn compared(fine: f64, most: usize, rest: f64, corrected: bool) -> Point {
+    let p = run(1.4032, fine, most, rest, corrected);
+    for (plane, name) in ["in front of the blades", "behind them"].into_iter().enumerate() {
+        println!("{name}: r/R, along the duct (measured), with the rotation (measured), m/s");
+        for (a, b) in p.velocities[plane].iter().zip(measured_velocities(plane)) {
+            println!("  {:.2}  {:6.2} ({:6.2})  {:6.2} ({:6.2})", a[0], a[1], b[1], a[2], b[2]);
+        }
+    }
+    p
+}
+
+/// The rise and the power may be off by no more than these shares of the measured ones.
+fn within(flow: f64, p: &Point, rise: f64, power: f64) {
+    let want = measured(flow);
+    assert!((p.rise / want[0] - 1.0).abs() < rise, "{flow} m³/s: the pressure rises by {:.0} Pa, measured {:.0}", p.rise, want[0]);
+    assert!((p.power / want[1] - 1.0).abs() < power, "{flow} m³/s: the shaft takes {:.0} W, measured {:.0}", p.power, want[1]);
+}
+
+/// A grid small enough to run with the other tests, ended before the room behind the fan is at rest.
+#[test]
+fn a_coarse_fan_takes_about_the_measured_power() {
+    let p = run(1.4032, 0.4, 150, 0.01, false);
+    within(1.4032, &p, 0.3, 0.15);
+}
+
+/// At the flow the velocities were measured at: rise, power, and the velocities away from hub and tip.
+#[test]
+#[ignore = "minutes: 120 000 cells (standard tier)"]
+fn the_fan_at_its_design_flow() {
+    let p = compared(0.7, 800, 0.01, false);
+    within(1.4032, &p, 0.12, 0.05);
+    for (run, measured) in p.velocities[1].iter().zip(measured_velocities(1)).filter(|(a, _)| (0.6..0.84).contains(&a[0])) {
+        assert!((run[1] / measured[1] - 1.0).abs() < 0.12 && (run[2] - measured[2]).abs() < 1.0, "behind the blades at r/R {:.2}: {run:?}, measured {measured:?}", run[0]);
+    }
+}
+
+/// The curvature correction that the advisor suggests for all that turns: the rise comes within 5 % (it is 7 % high without).
+#[test]
+#[ignore = "minutes: 120 000 cells, the curvature correction on (standard tier)"]
+fn the_curvature_correction_brings_the_rise_nearer() {
+    let p = compared(0.7, 1200, 0.005, true);
+    within(1.4032, &p, 0.05, 0.05);
+}
+
+/// The characteristic from where the blades stall to nearly free delivery.
+#[test]
+#[ignore = "an hour and a half: 120 000 cells, five flows (full tier)"]
+fn the_fans_characteristic() {
+    for flow in [1.1861, 1.3056, 1.4941, 1.6998, 1.9072] {
+        let p = run(flow, 0.7, 800, 0.01, false);
+        within(flow, &p, 0.25, 0.10);
+    }
+}
