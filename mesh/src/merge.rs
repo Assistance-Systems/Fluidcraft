@@ -41,7 +41,7 @@ fn tilt(c: V3, centre: V3, area: V3) -> f64 {
 
 /// The single boundary loop of a set of faces (all oriented the same way), or `None` when
 /// their union is not one simple polygon.
-fn outline(faces: &[&[usize]]) -> Option<Vec<usize>> {
+pub(crate) fn outline(faces: &[&[usize]]) -> Option<Vec<usize>> {
     let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
     for f in faces {
         for k in 0..f.len() {

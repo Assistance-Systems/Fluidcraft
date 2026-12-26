@@ -905,7 +905,7 @@ pub fn mesh_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, n
             ("mesher", None) => next.mesher = Default::default(),
             ("mesher", Some(v)) => {
                 let t = v.as_str().unwrap_or_default();
-                next.mesher = fluidcraft::case::Mesher::parse(t).ok_or_else(|| format!("{v} is not a mesher: give \"trimmed\", \"tet\" or \"polyhedral\""))?;
+                next.mesher = fluidcraft::case::Mesher::parse(t).ok_or_else(|| format!("{v} is not a mesher: give \"trimmed\", \"tet\", \"polyhedral\" or \"advancing_layers\""))?;
                 if next.adaptive_quality && next.mesher != fluidcraft::case::Mesher::Trimmed {
                     next.adaptive_quality = false;
                     notes.push("Adaptive mesh quality was switched off because it requires the trimmed mesher.".into());
