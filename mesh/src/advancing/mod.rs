@@ -31,7 +31,7 @@ pub mod stack;
 pub mod surface;
 pub mod unite;
 
-use crate::layers::LayerReport;
+use crate::layers::{Handoff, LayerReport};
 use cells::Made;
 use stack::Fronts;
 use std::collections::{HashMap, HashSet};
@@ -90,7 +90,7 @@ const MOST_SURFACE_POINTS: usize = 2_000_000;
 /// Faces further than this off orthogonal have the points round them moved, degrees.
 const LIMIT: f64 = 60.0;
 /// Further than this off, the layers beside a face give way too, whether they are whole or not.
-const POOR: f64 = 72.0;
+const POOR: f64 = 69.5;
 const SWEEPS: usize = 20;
 /// How often cells are moved as wholes and then their points again.
 const TURNS: usize = 4;
@@ -200,6 +200,7 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
     let layered = |t: u32| skins[patch(m.region[t as usize]) as usize].layers;
     let used: Vec<f64> = (0..m.x.len()).filter(|&p| !m.of[p].is_empty() && m.of[p].iter().all(|&t| layered(t))).map(|p| fronts.share[p]).collect();
     let thin = m.live().filter(|&t| layered(t) && m.tris[t as usize].iter().map(|&p| fronts.share[p as usize]).sum::<f64>() < 1.5).count();
+    let above = handoff(&made);
     let report = if n == 0 {
         LayerReport::default()
     } else {
@@ -211,10 +212,39 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
             min_share: used.iter().copied().fold(1.0, f64::min),
             // two triangles of the front to each wall face
             thin_faces: thin / 2,
+            min_last_to_cell: above.map_or(0.0, |a| a.min_ratio),
+            handoff: above,
             ..Default::default()
         }
     };
     Ok((made.mesh, report))
+}
+
+/// How thick the last layer is for the core cell above it, on every wall face.
+fn handoff(made: &Made) -> Option<Handoff> {
+    use crate::geom::{dot, norm, scale, sub};
+    /// The least a last layer should be of the cell above it.
+    const TARGET: f64 = 0.2;
+    let m = &made.mesh;
+    let centre = m.face_centres();
+    let mut all: Option<Handoff> = None;
+    for &[core, last, first] in &made.stacks {
+        let top = m.cell_faces(last).iter().copied().find(|&f| f < m.n_internal_faces() && (m.owner()[f] == core || m.neighbour()[f] == core));
+        let wall = m.cell_faces(first).iter().copied().find(|&f| f >= m.n_internal_faces());
+        let (Some(top), Some(wall)) = (top, wall) else { continue };
+        let way = scale(m.face_areas()[top], (if m.owner()[top] == core { -1.0 } else { 1.0 }) / norm(m.face_areas()[top]));
+        // both by where the cell has its middle
+        let last_height = 2.0 * dot(way, sub(centre[top], m.cell_centres()[last]));
+        let core_height = 2.0 * dot(way, sub(m.cell_centres()[core], centre[top]));
+        let ratio = last_height / core_height;
+        let a = all.get_or_insert(Handoff { columns: 0, below_target: 0, min_ratio: f64::INFINITY, worst_wall: wall, last_height, core_height });
+        a.columns += 1;
+        a.below_target += usize::from(ratio < TARGET);
+        if ratio < a.min_ratio {
+            *a = Handoff { min_ratio: ratio, worst_wall: wall, last_height, core_height, ..*a };
+        }
+    }
+    all
 }
 
 /// The middles of the faces far off orthogonal, each with how poor it is.
@@ -247,14 +277,20 @@ fn beside(m: &SurfaceMesh, fanned: &SurfaceMesh, poor: &[(V3, f64)]) -> Vec<u32>
     on
 }
 
+/// How many times the sizes asked for the cells of the core get, in a domain from `min` to `max` with root
+/// cells of about `base`.
+pub fn longer(min: V3, max: V3, base: f64) -> f64 {
+    let longest = (0..3).map(|a| { let n = (max[a] - min[a]) / base; n / n.round().max(1.0) }).fold(1.0, f64::max);
+    if longest < 1.3 { longest * (1.0 + 1e-9) } else { 1.0 }
+}
+
 /// `spec` with its sizes a little larger where the domain is no whole number of base sizes long: the
 /// octree halves its cells along each axis by itself until they are no larger than asked, and a root
 /// cell a hundredth too long along one axis would make cells half as long along that one.
 fn even(spec: &OctreeSpec) -> OctreeSpec {
     let mut s = spec.clone();
-    let longest = (0..3).map(|a| { let n = (spec.max[a] - spec.min[a]) / spec.base_size; n / n.round().max(1.0) }).fold(1.0, f64::max);
-    if longest < 1.3 {
-        let k = longest * (1.0 + 1e-9);
+    let k = longer(spec.min, spec.max, spec.base_size);
+    if k > 1.0 {
         s.surfaces.iter_mut().filter_map(|x| x.size.as_mut()).for_each(|h| *h *= k);
         s.boxes.iter_mut().for_each(|x| x.size *= k);
         s.spheres.iter_mut().for_each(|x| x.size *= k);

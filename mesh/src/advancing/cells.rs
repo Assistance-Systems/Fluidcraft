@@ -11,6 +11,9 @@
 //!   is an edge of the mesh, to the last digit.
 //! * **Prisms.** Every wall face goes down through the layers to the part: a corner of it that is
 //!   the middle of a triangle is the middle of the same triangle in each layer.
+//! * **At the root of a fan the layers are one cell.** On the edge and at the corner a fan starts
+//!   from, its innermost cells would come to points of a thousandth of their neighbours' volume, and
+//!   no wall lies under them that would need them.
 
 use super::delaunay::FACES;
 use super::fan::is_strip;
@@ -18,14 +21,21 @@ use super::fill::Core;
 use super::stack::Fronts;
 use super::surface::{normal_of, sides_of, unit, Reference, SurfaceMesh};
 use crate::build::{build, PatchSpec};
-use crate::geom::{add, cross, dot, norm, scale, sub};
+use crate::geom::{add, cross, dot, norm, polygon, scale, sub};
 use crate::{MeshError, PatchKind, PolyMesh, V3};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Edge = (u32, u32);
 
 /// From this share of its height on, a stack is not moved to make better cells.
 const WHOLE: f64 = 0.95;
+/// How far out from a corner and from an edge the layers of a fan are one cell, in cells of the wall:
+/// from there on a cell of the fan has a fiftieth of the volume of the cells beside it, about.
+const ROOT: [f64; 2] = [0.25, 0.05];
+/// At a corner the layer on the part is one cell up to this height, even where it goes further out.
+const ROOT_FIRST: f64 = 0.3;
+/// The least a cell of a layer at a corner has of the volume of one on the wall.
+const NARROW: f64 = 0.1;
 
 fn key(a: u32, b: u32) -> Edge {
     (a.min(b), a.max(b))
@@ -50,8 +60,10 @@ pub struct Made {
     pub mesh: PolyMesh,
     /// Wall faces of the parts, each with a stack of prisms unless there are no layers.
     pub walls: usize,
-    /// The core cells come first of each stack: how many prisms there are in all.
+    /// The cells of the stacks that stand on a wall face.
     pub prisms: usize,
+    /// The core cell above each of those stacks and its outermost and innermost prism.
+    pub stacks: Vec<[usize; 3]>,
     /// The points of whole layers but those on their outside.
     pub held: Vec<usize>,
     /// The points of the layers that lie on the part.
@@ -195,7 +207,7 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
 
     let mut cells: Vec<Vec<Vec<usize>>> = vec![Vec::new(); n_cells];
     // the edges whose middle is a corner of the mesh
-    let mut middle: std::collections::HashSet<Edge> = Default::default();
+    let mut middle: HashSet<Edge> = Default::default();
     // the edges, each with the tetrahedra round it
     let mut edges: Vec<(Edge, u32)> = Vec::with_capacity(6 * tets.len());
     for &t in &tets {
@@ -335,6 +347,8 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
     }
     // the layers
     let n = stack.map_or(0, |s| s.layers);
+    let along = straight_on(stacks.iter().flatten().map(|s| &s.0), |q| d.x[q as usize]);
+    let through = |f: &[Node], i: usize| matches!(f[i], Node::Point(p) if along.contains(&p)) || through(f, i, is_line);
     // where the layers of the stack at each point of the surface end
     let levels: Vec<Vec<f64>> = fronts.share.iter().map(|&s| stack.map_or(vec![0.0, 1.0], |t| t.levels(s))).collect();
     let mut lower: HashMap<Node, usize> = HashMap::new();
@@ -359,9 +373,11 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
     let mut base: HashMap<usize, usize> = HashMap::new();
     let mut ground: HashMap<Vec<[u64; 3]>, usize> = HashMap::new();
     let mut held: Vec<usize> = vec![];
-    let mut prisms = 0;
+    let mut standing: Vec<[usize; 3]> = vec![];
+    let mut roots: BTreeMap<Vec<usize>, Root> = BTreeMap::new();
     let off = if n > 0 { off_the_part(m, part, lo, hi) } else { HashMap::new() };
     for c in order {
+        let above = out.len();
         out.push(std::mem::take(&mut cells[c]));
         for (f, which) in &stacks[c] {
             let top: Vec<usize> = f.iter().map(|&k| pts.get(k, core)).collect();
@@ -412,6 +428,8 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
             let high: Vec<bool> = f.iter().map(tall).collect();
             let level = |i: usize, k: usize| if k == n || !high[i] { top[i] } else if k == 0 { base[&low[i]] } else { low[i] + k };
             let feet: Vec<Vec<usize>> = loops((0..f.len()).map(|i| level(i, 0)).collect()).into_iter().filter(|p| has_area(p, &pts.x)).collect();
+            // the outermost of the stack comes first
+            let first = out.len();
             for k in (0..n).rev() {
                 let mut faces: Vec<Vec<usize>> = vec![(0..f.len()).map(|i| level(i, k + 1)).collect()];
                 if k > 0 {
@@ -419,18 +437,43 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
                 } else {
                     faces.extend(feet.iter().cloned());
                 }
-                for i in 0..f.len() {
-                    let j = (i + 1) % f.len();
-                    let side = closed_up(vec![level(i, k), level(j, k), level(j, k + 1), level(i, k + 1)]);
-                    if side.len() > 2 {
-                        faces.push(side);
+                for i in (0..f.len()).filter(|&i| !through(f, i)) {
+                    // a side goes on over a corner that only the wall under it has
+                    let mut on = vec![i, (i + 1) % f.len()];
+                    if through(f, on[1]) {
+                        on.push((i + 2) % f.len());
+                    }
+                    let round = |on: &[usize]| closed_up(on.iter().map(|&i| level(i, k)).chain(on.iter().rev().map(|&i| level(i, k + 1))).collect());
+                    let whole = round(&on);
+                    if (1..whole.len()).all(|a| !whole[a + 1..].contains(&whole[a - 1])) {
+                        faces.extend((whole.len() > 2).then_some(whole));
+                    } else {
+                        faces.extend(on.windows(2).map(round).filter(|side| side.len() > 2));
                     }
                 }
                 out.push(faces);
-                prisms += 1;
             }
             if feet.is_empty() {
-                held.extend((0..f.len()).map(|i| level(i, 0)));
+                let foot = |i: usize| level(i, 0);
+                held.extend((0..f.len()).map(foot));
+                // all of it at a corner, or along an edge
+                let mut on: Vec<usize> = (0..f.len()).map(foot).collect();
+                on.sort_unstable();
+                on.dedup();
+                let corner = on.len() == 1;
+                let out_to = |k: usize| (0..f.len()).map(|i| norm(sub(pts.x[level(i, k)], pts.x[foot(i)]))).fold(0.0, f64::max);
+                let h = f.iter().map(|k| match *k { Node::Point(a) | Node::Edge(a, _) => a, Node::Face(f) => f[0], Node::Square(f) => f[0] }).map(|q| m.h[core.wall[q as usize] as usize]).fold(f64::INFINITY, f64::min);
+                let far = ROOT[usize::from(!corner)] * h;
+                let mut one = (1..n).take_while(|&k| out_to(k) < far).count();
+                if corner && one == 0 && out_to(1) < ROOT_FIRST * h || !corner && one == 1 && n > 2 {
+                    one += 1;
+                }
+                let root = roots.entry(on).or_default();
+                root.one = root.one.max(one);
+                root.least = (0..n).map(|k| NARROW * h * h * (out_to(k + 1) - out_to(k))).collect();
+                root.stacks.push((0..n).map(|k| first + n - 1 - k).collect());
+            } else {
+                standing.push([above, first, first + n - 1]);
             }
             walls = walls + feet.len() - 1;
             for mut k in feet {
@@ -439,14 +482,26 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
             }
         }
     }
+    let gone = gather(&mut out, roots.into_values(), &pts.x);
+    let shift: Vec<usize> = gone.iter().scan(0, |s, &g| { *s += usize::from(g); Some(*s) }).collect();
+    let mut kept = gone.iter().map(|g| !g);
+    out.retain(|_| kept.next().unwrap_or(true));
+    standing.iter_mut().flatten().for_each(|c| *c -= shift[*c]);
+    // without the points inside what is one cell now
+    let mut new = vec![usize::MAX; pts.x.len()];
+    out.iter().flatten().flatten().for_each(|&p| new[p] = 0);
+    let old: Vec<usize> = (0..new.len()).filter(|&p| new[p] == 0).collect();
+    old.iter().enumerate().for_each(|(i, &p)| new[p] = i);
+    out.iter_mut().flatten().flatten().for_each(|p| *p = new[*p]);
+    let x = old.iter().map(|&p| pts.x[p]).collect();
     let specs = patches(names);
     let lost = std::cell::Cell::new(0);
-    let mesh = build(pts.x, &out, &specs, |f, x| {
+    let mesh = build(x, &out, &specs, |f, x| {
         let on = x.iter().fold(63u8, |s, &q| s & sides_of(q, lo, hi));
         if on != 0 {
             return names.len() + on.trailing_zeros() as usize;
         }
-        let mut k = f.to_vec();
+        let mut k: Vec<usize> = f.iter().map(|&p| old[p]).collect();
         k.sort_unstable();
         bottom.get(&k).map_or_else(|| { lost.set(lost.get() + 1); 0 }, |&p| p as usize)
     })?;
@@ -462,8 +517,166 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
         match *k { Node::Point(a) => s(&[a]), Node::Edge(a, b) => s(&[a, b]), Node::Face(f) => s(&f), Node::Square(f) => s(&f) }
     };
     held.extend(lower.iter().flat_map(|(k, &i)| if share(k) >= WHOLE { i..i + n } else if share(k) >= kept { i..i + n.min(2) } else { i..i + 1 }));
-    let base = lower.into_values().collect();
-    Ok(Made { mesh, walls, prisms, held, base })
+    let still = |p: Vec<usize>| p.into_iter().map(|p| new[p]).filter(|&p| p != usize::MAX).collect::<Vec<usize>>();
+    let (held, base) = (still(held), still(lower.into_values().collect()));
+    Ok(Made { mesh, walls, prisms: standing.len() * n, stacks: standing, held, base })
+}
+
+/// The corners that come before and after corner `i` of the wall face `f`.
+fn beside(f: &[Node], i: usize) -> [Node; 2] {
+    [f[(i + f.len() - 1) % f.len()], f[(i + 1) % f.len()]]
+}
+
+/// Whether corner `i` of the wall face `f` is the middle of an edge with one wall face on its other side
+/// too, that goes on from the middle of one triangle to that of the other. At a line there are two.
+fn through(f: &[Node], i: usize, is_line: impl Fn(u32, u32) -> bool) -> bool {
+    let [a, b] = beside(f, i);
+    let side = |n: Node| matches!(n, Node::Face(_) | Node::Square(_));
+    matches!(f[i], Node::Edge(p, q) if !is_line(p, q)) && side(a) && side(b) && a != b
+}
+
+/// The points in the middle of a line that goes straight on, with one wall face on each side of it: those
+/// two have one side in common, not one before the point and another after it.
+fn straight_on<'a>(walls: impl Iterator<Item = &'a Vec<Node>>, x: impl Fn(u32) -> V3) -> HashSet<u32> {
+    /// The most a line turns there, as a cosine: 18°.
+    const STRAIGHT: f64 = 0.95;
+    let mut at: HashMap<u32, Vec<[Node; 2]>> = HashMap::new();
+    for f in walls {
+        for (i, n) in f.iter().enumerate() {
+            if let Node::Point(p) = *n {
+                at.entry(p).or_default().push(beside(f, i));
+            }
+        }
+    }
+    let on = |p: u32, two: &[[Node; 2]]| {
+        let &[a, [c, d]] = two else { return false };
+        let away = |n: Node| match n { Node::Edge(u, v) => Some(unit(sub(x(if u == p { v } else { u }), x(p)))), _ => None };
+        a[0] != a[1] && (a == [c, d] || a == [d, c]) && away(c).zip(away(d)).is_some_and(|(u, v)| dot(u, v) < -STRAIGHT)
+    };
+    at.into_iter().filter(|(p, two)| on(*p, two)).map(|a| a.0).collect()
+}
+
+/// The stacks that stand on one corner of the part, or on one piece of an edge, where no wall is.
+#[derive(Default)]
+struct Root {
+    /// How many layers of them, from the part outwards, are to be one cell.
+    one: usize,
+    /// The cells of each stack, from the part outwards.
+    stacks: Vec<Vec<usize>>,
+    /// The least volume of a cell in each layer.
+    least: Vec<f64>,
+}
+
+type Faces = Vec<Vec<usize>>;
+
+/// Make one cell of the innermost layers of each of `roots`, and one stack of a narrow stack and the one
+/// beside it. Says which of `cells` are gone.
+fn gather(cells: &mut [Faces], roots: impl Iterator<Item = Root>, x: &[V3]) -> Vec<bool> {
+    let mut gone = vec![false; cells.len()];
+    for Root { one, stacks, least } in roots {
+        // the innermost, as far out as its middle sees all its sides
+        let inner = |k: usize| stacks.iter().flat_map(|s| s[..k].iter().copied()).collect::<Vec<usize>>();
+        let whole = |k: &usize| {
+            let faces = around(inner(*k).iter().flat_map(|&c| &cells[c]));
+            (inner(*k).len() > 1 && size(&faces, x).1).then_some((*k, faces))
+        };
+        let (from, mut root) = (1..=one).rev().find_map(|k| whole(&k)).unwrap_or((0, vec![]));
+        let mut left: Vec<(Vec<usize>, Vec<Faces>)> = stacks.iter().map(|s| (s[from..].to_vec(), s[from..].iter().map(|&c| cells[c].clone()).collect())).collect();
+        inner(from).iter().skip(1).for_each(|&c| gone[c] = true);
+        // the narrow stacks, the narrowest first, each to the one it has the largest side with
+        let share = |s: &[Faces]| s.iter().zip(&least[from..]).map(|(f, l)| size(f, x).0 / l).fold(f64::INFINITY, f64::min);
+        let mut narrow: Vec<(f64, usize)> = left.iter().map(|s| (share(&s.1), s.0[0])).filter(|s| s.0 < 1.0).collect();
+        while let Some(at) = (0..narrow.len()).min_by(|&i, &j| narrow[i].0.total_cmp(&narrow[j].0).then(narrow[i].1.cmp(&narrow[j].1))) {
+            let (_, id) = narrow.swap_remove(at);
+            let Some(i) = left.iter().position(|s| s.0[0] == id) else { continue };
+            let area = |f: &Vec<usize>| norm(flat(f, x).1);
+            let side = |j: usize| shared(&left[i].1[0], &left[j].1[0]).iter().map(area).sum::<f64>();
+            let mut to: Vec<(f64, usize)> = (0..left.len()).filter(|&j| j != i).map(|j| (side(j), j)).filter(|s| s.0 > 0.0).collect();
+            to.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+            let two = |j: usize| {
+                let mut under = root.clone();
+                let mut both: Vec<Faces> = left[i].1.iter().zip(&left[j].1).map(|(a, b)| around(a.iter().chain(b))).collect();
+                for k in 0..both.len() {
+                    let (below, this) = both.split_at_mut(k);
+                    one_side(below.last_mut().unwrap_or(&mut under), &mut this[0], x);
+                }
+                (both.iter().all(|f| size(f, x).1) && (root.is_empty() || size(&under, x).1)).then_some((j, under, both))
+            };
+            let Some((j, under, both)) = to.iter().find_map(|t| two(t.1)) else { continue };
+            root = under;
+            narrow.retain(|n| n.1 != left[j].0[0]);
+            let share = share(&both);
+            left[j].1 = both;
+            if share < 1.0 {
+                narrow.push((share, left[j].0[0]));
+            }
+            left.swap_remove(i).0.iter().for_each(|&c| gone[c] = true);
+        }
+        if from > 0 {
+            cells[stacks[0][0]] = root;
+        }
+        for (at, faces) in left {
+            at.into_iter().zip(faces).for_each(|(c, f)| cells[c] = f);
+        }
+    }
+    gone
+}
+
+/// Where cells `a` and `b` meet in several faces that make one polygon, make them one face.
+fn one_side(a: &mut Faces, b: &mut Faces, x: &[V3]) {
+    let faces = shared(a, b);
+    if faces.len() < 2 {
+        return;
+    }
+    let corners: usize = a.iter().map(Vec::len).sum();
+    let middle = scale(a.iter().flatten().fold([0.0; 3], |s, &p| add(s, x[p])), 1.0 / corners as f64);
+    // all of them the way they look from there
+    let out: Faces = faces.iter().map(|f| { let (at, way) = flat(f, x); if dot(way, sub(at, middle)) > 0.0 { f.clone() } else { f.iter().rev().copied().collect() } }).collect();
+    if let Some(all) = crate::merge::outline(&out.iter().map(Vec::as_slice).collect::<Vec<_>>()) {
+        for c in [a, b] {
+            c.retain(|f| !faces.iter().any(|g| same(f, g)));
+            c.push(all.clone());
+        }
+    }
+}
+
+/// The middle of a face and its area as a vector.
+fn flat(f: &[usize], x: &[V3]) -> (V3, V3) {
+    polygon(&f.iter().map(|&p| x[p]).collect::<Vec<V3>>())
+}
+
+fn same(f: &[usize], g: &[usize]) -> bool {
+    f.len() == g.len() && f.iter().all(|p| g.contains(p))
+}
+
+/// The faces of `a` that `b` has too.
+fn shared(a: &[Vec<usize>], b: &[Vec<usize>]) -> Faces {
+    a.iter().filter(|f| b.iter().any(|g| same(f, g))).cloned().collect()
+}
+
+/// The faces round cells with the faces `all`: those between two of them are inside.
+fn around<'a>(all: impl Iterator<Item = &'a Vec<usize>>) -> Faces {
+    let mut faces: BTreeMap<Vec<usize>, (usize, &Vec<usize>)> = BTreeMap::new();
+    for f in all {
+        let mut k = f.clone();
+        k.sort_unstable();
+        faces.entry(k).or_insert((0, f)).0 += 1;
+    }
+    faces.into_values().filter(|f| f.0 == 1).map(|f| f.1.clone()).collect()
+}
+
+/// The volume of the cell that `faces` bound, and whether its middle is well inside each of them.
+fn size(faces: &[Vec<usize>], x: &[V3]) -> (f64, bool) {
+    let flat: Vec<(V3, V3)> = faces.iter().map(|f| flat(f, x)).collect();
+    let all: f64 = flat.iter().map(|f| norm(f.1)).sum();
+    let near = scale(flat.iter().fold([0.0; 3], |s, f| add(s, scale(f.0, norm(f.1)))), 1.0 / all);
+    // each face with that point makes a pyramid, whose middle is a quarter of the way in
+    let up = |f: &(V3, V3), from: V3| dot(sub(f.0, from), f.1).abs();
+    let v: f64 = flat.iter().map(|f| up(f, near)).sum();
+    let mid = scale(flat.iter().fold([0.0; 3], |s, f| add(s, scale(add(scale(f.0, 0.75), scale(near, 0.25)), up(f, near)))), 1.0 / v);
+    // which way a face looks is not known here, but the pyramids only add up to the same from inside
+    let w: f64 = flat.iter().map(|f| up(f, mid)).sum();
+    (v / 3.0, (w / v - 1.0).abs() < 1e-6 && flat.iter().all(|f| up(f, mid) > 0.1 * norm(sub(f.0, mid)) * norm(f.1)))
 }
 
 /// Polygon `p` without the corners that are one with the corner before them.
@@ -582,7 +795,7 @@ fn join(core: &Core, tets: &[u32], nr: &[u32]) -> (Vec<[usize; 4]>, usize) {
 /// each to the next, over the middle of the edge between where the mesh has a corner there, and
 /// closed over `q` itself where the fan is open. `parted` says of an edge whether the fan ends
 /// at it though triangles go on.
-fn fans(q: u32, tris: &[[u32; 3]], middle: &std::collections::HashSet<Edge>, parted: impl Fn(u32, u32) -> bool) -> Vec<Vec<Node>> {
+fn fans(q: u32, tris: &[[u32; 3]], middle: &HashSet<Edge>, parted: impl Fn(u32, u32) -> bool) -> Vec<Vec<Node>> {
     let ends: Vec<[u32; 2]> = tris.iter().map(|t| { let mut o = t.iter().copied().filter(|&p| p != q); [o.next().unwrap_or(q), o.next().unwrap_or(q)] }).collect();
     let next = |i: usize, e: u32, used: &[bool]| -> Option<usize> {
         if parted(q, e) {
@@ -639,4 +852,62 @@ fn fans(q: u32, tris: &[[u32; 3]], middle: &std::collections::HashSet<Edge>, par
         out.push(poly);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two columns of two layers beside each other: the points, and the cells with the lower ones first.
+    /// Each cell is `wide[column]` by 1 by `high[layer]`.
+    fn columns(wide: [f64; 2], high: [f64; 2]) -> (Vec<V3>, Vec<Faces>) {
+        let (xs, zs) = ([0.0, wide[0], wide[0] + wide[1]], [0.0, high[0], high[0] + high[1]]);
+        let at = |i: usize, j: usize, k: usize| i + 3 * j + 6 * k;
+        let x = (0..18).map(|p| [xs[p % 3], (p / 3 % 2) as f64, zs[p / 6]]).collect();
+        let cell = |i: usize, k: usize| {
+            let c = |a: usize, b: usize, c: usize| at(i + a, b, k + c);
+            vec![
+                vec![c(0, 0, 0), c(0, 1, 0), c(1, 1, 0), c(1, 0, 0)],
+                vec![c(0, 0, 1), c(1, 0, 1), c(1, 1, 1), c(0, 1, 1)],
+                vec![c(0, 0, 0), c(1, 0, 0), c(1, 0, 1), c(0, 0, 1)],
+                vec![c(0, 1, 0), c(0, 1, 1), c(1, 1, 1), c(1, 1, 0)],
+                vec![c(0, 0, 0), c(0, 0, 1), c(0, 1, 1), c(0, 1, 0)],
+                vec![c(1, 0, 0), c(1, 1, 0), c(1, 1, 1), c(1, 0, 1)],
+            ]
+        };
+        (x, vec![cell(0, 0), cell(0, 1), cell(1, 0), cell(1, 1)])
+    }
+
+    fn root(one: usize, least: f64) -> Root {
+        Root { one, stacks: vec![vec![0, 1], vec![2, 3]], least: vec![least; 2] }
+    }
+
+    #[test]
+    fn the_innermost_layers_of_a_fan_become_one_cell() {
+        let (x, mut cells) = columns([1.0, 1.0], [0.5, 0.5]);
+        assert_eq!(gather(&mut cells, [root(1, 0.0)].into_iter(), &x), [false, false, true, false]);
+        // the wall between the two is gone, and each of the layer above still has a face of its own on it
+        assert_eq!(cells[0].len(), 10);
+        assert_eq!(size(&cells[0], &x), (1.0, true));
+        assert_eq!((shared(&cells[0], &cells[1]).len(), shared(&cells[0], &cells[3]).len()), (1, 1));
+    }
+
+    #[test]
+    fn a_narrow_stack_joins_the_one_beside_it_layer_by_layer() {
+        let (x, mut cells) = columns([1.0, 0.1], [0.5, 0.5]);
+        assert_eq!(gather(&mut cells, [root(0, 0.1)].into_iter(), &x), [false, false, true, true]);
+        let v = [0, 1].map(|c| size(&cells[c], &x));
+        assert!(v.iter().all(|v| (v.0 - 0.55).abs() < 1e-12 && v.1), "{v:?}");
+        // one face between the two layers, not two
+        assert_eq!(shared(&cells[0], &cells[1]).len(), 1);
+        assert_eq!(shared(&cells[0], &cells[1])[0].len(), 6);
+    }
+
+    #[test]
+    fn stacks_wide_enough_stay_as_they_are() {
+        let (x, mut cells) = columns([1.0, 0.5], [0.5, 0.5]);
+        let before = cells.clone();
+        assert_eq!(gather(&mut cells, [root(0, 0.1)].into_iter(), &x), [false; 4]);
+        assert_eq!(cells, before);
+    }
 }

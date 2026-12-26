@@ -1874,7 +1874,8 @@ sharp trailing edge, a car made of blocks. It works the other way round. First i
 triangles on the part, with every sharp edge and corner as an edge and a corner of the mesh. Then the
 prism layers grow out from there. Round every edge that turns outwards by more than 50° they go like a
 fan, round a corner like a cap, and they fill inward edges and corners too, so the first layer has the
-thickness you asked for all the way round. Polyhedra take the room that is left, as fine as the other
+thickness you asked for all the way round. Where a fan starts, its innermost cells would be needles, so
+they are joined into one cell along the edge and one at the corner. Polyhedra take the room that is left, as fine as the other
 sizes ask for. It has about 1.2 to 2 times as many cells as a trimmed mesh with the same sizes, and a
 run costs more per cell. Good to know:
 

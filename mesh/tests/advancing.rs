@@ -115,10 +115,6 @@ fn off_orthogonal(m: &PolyMesh, f: usize) -> f64 {
 
 /// What a mesh is measured by here.
 struct Marks {
-    /// The most a face is off orthogonal, degrees.
-    angle: f64,
-    /// How many faces may be more than 70 degrees off.
-    slanted: usize,
     /// The share of the wall whose first layer has the thickness asked for, within a tenth.
     first: f64,
     /// How far off the part's volume may be: nothing with flat sides, a little where it is round.
@@ -126,7 +122,7 @@ struct Marks {
 }
 
 /// A part whose edges and corners have room round them.
-const OPEN: Marks = Marks { angle: 70.0, slanted: 0, first: 0.999, volume: 0.0 };
+const OPEN: Marks = Marks { first: 0.999, volume: 0.0 };
 
 /// What holds for every part here; `solid` is the volume the flow does not get.
 fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
@@ -138,10 +134,15 @@ fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
     let whole: f64 = walls.iter().filter(|&&f| (m.cell_volumes()[m.owner()[f]] / area(f) / first() - 1.0).abs() < 0.1).map(|&f| area(f)).sum();
     let share = whole / walls.iter().map(|&f| area(f)).sum::<f64>();
     println!("{name}: {} cells, {} wall faces, worst {:.1} degrees, {} over 70, first layer {share:.4}, {r:?}", q.n_cells, walls.len(), q.max_non_orthogonality, off.len());
-    assert!(q.ok() && q.max_non_orthogonality < marks.angle && off.len() <= marks.slanted, "{name}: {} faces over 70 degrees, the worst {:.3?}", off.len(), &off[..off.len().min(8)]);
+    assert!(q.ok() && q.max_non_orthogonality < 70.0, "{name}: {} faces over 70 degrees, the worst {:.3?}", off.len(), &off[..off.len().min(8)]);
     assert!(share >= marks.first, "{name}: the first layer is right on {share} of the wall");
-    // a stack on every wall face with all its layers, and more round the edges, where no face lies under them
-    assert!(r.prism_cells >= LAYERS * walls.len() && r.prism_cells.is_multiple_of(LAYERS), "{name}: {r:?}");
+    // a stack on every wall face with all its layers, thick enough at the top for the core above it
+    assert_eq!(r.prism_cells, LAYERS * walls.len(), "{name}: {r:?}");
+    let above = r.handoff.unwrap();
+    println!("    last layer {:.3} of the cell above at least, {} of {} below 0.2; volume change {:.4}, skewness {:.2}", above.min_ratio, above.below_target, above.columns, q.min_volume_change, q.max_skewness);
+    assert!(above.columns == walls.len() && above.below_target * 20 <= above.columns, "{name}: {above:?}");
+    // no needles where a fan starts from an edge or a corner
+    assert!(q.min_volume_change > 0.004, "{name}: a cell has {} of its neighbour's volume", q.min_volume_change);
     let room = m.points().iter().fold([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]], |b, p| [[0, 1, 2].map(|a| b[0][a].min(p[a])), [0, 1, 2].map(|a| b[1][a].max(p[a]))]);
     let all: f64 = (0..3).map(|a| room[1][a] - room[0][a]).product();
     assert!((all - m.volume() - solid).abs() < 1e-6 * all + marks.volume * solid, "{name}: {} and {solid}", all - m.volume());
@@ -201,10 +202,10 @@ fn hard_corners_get_their_layers_too() {
     for (name, parts, solid, marks) in [
         ("a cone of 20 degrees", vec![cone.clone()], volume(&cone), Marks { first: 0.97, volume: 0.06, ..OPEN }),
         ("a groove two cells wide", groove(2.0 * H), grooved(2.0 * H), OPEN),
-        ("a groove half a cell wide", groove(0.5 * H), grooved(0.5 * H), Marks { angle: 80.0, slanted: 10, first: 0.6, volume: 0.0 }),
-        ("blocks round a corner", corner, cornered, Marks { angle: 75.0, slanted: 4, ..OPEN }),
-        ("a block close to the side of another", wheel, 0.2 * 0.17 + 0.3 * 0.04 * 0.08, Marks { angle: 75.0, slanted: 4, first: 0.9, ..OPEN }),
-        ("a roof on a house", vec![house, roof], 0.7 * 0.35 + 0.7 * 0.2 / 2.0, OPEN),
+        ("a groove half a cell wide", groove(0.5 * H), grooved(0.5 * H), Marks { first: 0.85, ..OPEN }),
+        ("blocks round a corner", corner, cornered, OPEN),
+        ("a block close to the side of another", wheel, 0.2 * 0.17 + 0.3 * 0.04 * 0.08, Marks { first: 0.9, ..OPEN }),
+        ("a roof on a house", vec![house, roof], 0.7 * 0.35 + 0.7 * 0.2 / 2.0, Marks { first: 0.998, ..OPEN }),
     ] {
         let parts: Vec<Tris> = parts.into_iter().map(askew).collect();
         let (m, r) = mesh(&parts, false).unwrap();
