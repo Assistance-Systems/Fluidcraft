@@ -12,8 +12,7 @@
 //! * **The cells follow the curves of the surface** (curvature refinement), which are at a wing's nose: 12 points per
 //!   circle, down to a quarter of the surface cell size.
 //!
-//! With both the wing has 436 000 cells where it had 91 000, and gets 4810 N and 420 N. Halving the cells all over it once
-//! more and leaving its nose as it was takes 739 000 cells, and gives 4020 N and 340 N.
+//! With both the wing has 436 000 cells where it had 91 000, and gets 5570 N and 330 N.
 
 use super::{MeshLevel, V3};
 use fluidcraft_mesh::shells::Closed;

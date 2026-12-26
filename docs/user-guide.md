@@ -826,14 +826,14 @@ cargo run --release -p fluidcraft-api --example santa_case -- --out santa
 ```
 
 This writes `santa/santa.fluidcraft.toml` with the geometry beside it (`rudolph.stl`, his nose a
-surface of its own, and `sleigh.stl`). Open the case in Studio and press **Run**: about 380 000
-cells at Mach 3.5 and −10 °C. The run stops when its residuals are below 1e-5, after about 1 300
-iterations (about 5 minutes on four cores; the case allows 2000). `--base` sets the automated
-mesh's base size, 0.5 m by default, and `--mach` the speed. The mesh has a refinement zone,
-*Nose*: a ball of 8 mm cells around the nose, which the 3 cm cells on the surfaces would cross only
-three or four times. The scenes *Mach number*, *Temperature* and *Schlieren* show the plane
+surface of its own, and `sleigh.stl`). Open the case in Studio and press **Run**: about 360 000
+cells at Mach 3.5 and −10 °C. The run stops when its residuals are below 1e-5, after about 1 400
+iterations (about 8 minutes on four cores; the case allows 2000). `--base` sets the automated
+mesh's base size, 0.4 m by default, and `--mach` the speed. The mesh has a refinement zone,
+*Nose*: a ball of 8 mm cells around the nose, which the 2.5 cm cells on the surfaces would cross only
+four or five times. The scenes *Mach number*, *Temperature* and *Schlieren* show the plane
 through the team, and *Rudolph's nose* his surface temperature. Under **Derived parts**, *Nose
-tip* reads the temperature where the air stops (pick the field *Temperature in C*): about 608 °C
+tip* reads the temperature where the air stops (pick the field *Temperature in C*): about 603 °C
 on this mesh, close to the 635 °C of air brought fully to rest and past the 525 °C at which things
 start to glow red; *Line into the nose* plots it along the axis through the bow shock.
 
@@ -2007,7 +2007,7 @@ surface, and where it is little for their length
 * gives them finer cells where they curve, as at the nose of a wing (12 points per circle).
 
 That wing at 8.2° in a wind of 47 m/s got 2130 N of lift and 1470 N of drag at Standard without it, where a wind tunnel
-gave 5010 and 250 N. With it, it gets 4810 and 420 N, on 436 000 cells instead of 91 000. The drag of a wing asks for more
+gave 5010 and 250 N. With it, it gets 5570 and 330 N, on 436 000 cells instead of 91 000. The drag of a wing asks for more
 cells still: run it at Final too, and the numbers under the run say [how far the mesh decides it](#a-run-from-start-to-answer).
 
 Where too few cells lie across all the same, at Draft, with a size of your own or on a large thin plate, the advice says

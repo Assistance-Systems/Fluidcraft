@@ -99,8 +99,8 @@ each surface, and offers a button **Use the finite-volume solver**.
 ## 5. The mesh
 
 **Fidelity**, in the box above the tree and on the **Solve** tab, decides how fine the mesh is and
-when the run stops. A new case has **Draft**: 27 000 cells for the test car, and a rough answer in a
-minute or a few. **Standard** gave 155 000 cells, and **Final** has about four times as many. The list
+when the run stops. A new case has **Draft**: 54 000 cells for the test car, and a rough answer in a
+minute or a few. **Standard** gave 181 000 cells, and **Final** has about four times as many. The list
 says what each one costs on your computer. Stay on Draft until the set-up is right.
 
 The sizes themselves are under **Meshes > Automated mesh**: a *Base size*, the cell size on the
@@ -140,8 +140,8 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
 
    The run stops when the drag coefficient has stayed within 1 % over 100 iterations (0.5 % at
    Standard, 0.2 % at Final), when every residual is below 1e-5, or after 500 iterations at Draft
-   and 2000 at Standard and Final. The test car at Standard takes 0.27 s per iteration on four CPU
-   threads, so nine minutes at the most.
+   and 2000 at Standard and Final. The test car at Standard settled after 377 iterations, which
+   took five minutes on four CPU threads.
 2. When it ends, the box shows the drag coefficient and the force, and says whether they have
    settled. After a Draft, **Run at Standard** beside them runs the same case with cells half the
    size. That is the result to read on from here.

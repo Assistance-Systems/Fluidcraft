@@ -118,9 +118,9 @@ fn card_text(name: &str) -> (&'static str, &'static str) {
             "Wing tip vortices",
             "A finite wing at 10 degrees in a 20 m/s wind: the vortices at its tips and the pressure on its skin. Draft quality, a few minutes: raise Fidelity for the picture shown.",
         ),
-        "pipe-bend" => ("Water through a pipe bend", "The flow inside a part: the swirl after the bend and the pressure lost in it. About 137 000 cells on the CPU, a few minutes."),
-        "house-and-trees" => ("A house behind trees", "Wind over a house in the shelter of three trees. About 169 000 cells on the CPU, a few minutes."),
-        _ => ("Cooling a chip", "A chip on a circuit board with a heat sink on it, in a stream of air: how hot the chip gets. About 195 000 cells on the CPU, a few minutes."),
+        "pipe-bend" => ("Water through a pipe bend", "The flow inside a part: the swirl after the bend and the pressure lost in it. About 140 000 cells on the CPU, a few minutes."),
+        "house-and-trees" => ("A house behind trees", "Wind over a house in the shelter of three trees. About 149 000 cells on the CPU, a few minutes."),
+        _ => ("Cooling a chip", "A chip on a circuit board with a heat sink on it, in a stream of air: how hot the chip gets. About 132 000 cells on the CPU, a few minutes."),
     }
 }
 
@@ -296,8 +296,8 @@ fn house_and_trees(s: &mut Session, dir: &Path) -> Vec<String> {
     for a in advice["advice"].as_array().unwrap().iter().filter(|a| a["rule"].as_str().is_some_and(|r| r.starts_with("bp.vegetation"))) {
         ok(execute(s, a["fix"]["command"].as_str().unwrap(), a["fix"]["params"].clone()));
     }
-    mesh_and_steps(s, "3 m", "0.75 m", 0, 500);
-    until_settled(s, "Drag coefficient", 100, 0.01, true);
+    mesh_and_steps(s, "2 m", "0.5 m", 0, 500);
+    until_settled(s, "Drag coefficient", 100, 0.002, true);
     without_layers(s, "A quick example of the wind around a house. Thin cells along its walls give it about a sixth more drag, and take longer to compute.");
     let speed = json!({"map": "blue_red", "title": "Wind"});
     let field = json!({"name": "Velocity", "component": "magnitude"});
