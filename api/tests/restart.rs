@@ -203,6 +203,42 @@ fn a_lattice_run_continues_from_its_restart_file() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Restart files are saved in the middle of a sample too, by the count of steps and by the clock: the run that goes on
+/// from one gives the samples that the run that never stopped gives. (The first one used to leave out the steps before
+/// the file.)
+#[test]
+fn a_lattice_run_goes_on_in_the_middle_of_a_sample() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-api-restart-sample-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"cells": 8, "flow_throughs": 0.5, "device": "cpu", "out": dir.join("out")})).unwrap();
+    execute(&mut s, "run.autosave", json!({"every_steps": 250, "every_minutes": 0, "keep": 2})).unwrap();
+    let rows = |g: &Value| g["rows"].as_array().unwrap().clone();
+    let step = |r: &Value| r[0].as_f64().unwrap() as u64;
+    let unbroken = run(&mut s, "run.start", json!({}));
+    let all = rows(&unbroken);
+    let sampling = step(&all[0]);
+    assert!(sampling > 1 && step(&all[1]) == 2 * sampling, "samples of more than one step: {unbroken}");
+    // from the file before the last one of each run; the second saves by the clock, as often as it can
+    execute(&mut s, "run.autosave", json!({"every_steps": 0, "every_minutes": 1e-6, "keep": 2})).unwrap();
+    let mut before = unbroken;
+    for how in ["by the count of steps", "by the clock"] {
+        let file = &before["manifest"]["restarts"][0];
+        let at = file["step"].as_u64().unwrap();
+        let folder = std::path::PathBuf::from(before["folder"].as_str().unwrap());
+        before = run(&mut s, "run.resume", json!({"file": folder.join(file["file"].as_str().unwrap())}));
+        println!("{how}: after {at} steps, {} of a sample of {sampling}", at % sampling);
+        assert!(at % sampling > 0 || how == "by the clock", "the file of step {at} is of the end of a sample");
+        let after: Vec<Value> = all.iter().filter(|r| step(r) > at).cloned().collect();
+        assert!(!after.is_empty() && rows(&before) == after, "{how}, after {at} steps: {before} against {after:?}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn a_refined_lattice_says_why_it_cannot_continue_instead_of_picking_another_grids_restart_file() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-api-restart-refined-{}", std::process::id()));

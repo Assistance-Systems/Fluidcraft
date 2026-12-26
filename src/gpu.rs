@@ -94,6 +94,7 @@ struct Pending {
     slot: usize,
     steps: usize,
     over: usize,
+    whole: bool,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     pick: Option<PendingPick>,
     /// the chunk's read-back slot also holds the residual sums
@@ -116,6 +117,8 @@ pub struct Chunk {
     pub steps: usize,
     /// The steps the sums are over ([`crate::sim::Chunk::over`]).
     pub over: usize,
+    /// Whether they start again after it ([`crate::sim::Sim::submit_picking`]).
+    pub whole: bool,
     /// Cells picked with [`GpuSolver::submit_picking`] and their populations at the end of the
     /// chunk (cell-major, Q per cell).
     pub picked: Option<(Vec<u32>, Vec<f32>)>,
@@ -713,7 +716,7 @@ impl GpuSolver {
                 });
                 PendingPick { cells, buf, mapped: rx }
             });
-            self.pending.push_back(Pending { index, slot, steps: k, over, mapped: rx, pick, residual });
+            self.pending.push_back(Pending { index, slot, steps: k, over, whole, mapped: rx, pick, residual });
         }
     }
 
@@ -785,7 +788,7 @@ impl GpuSolver {
             k.buf.unmap();
             (k.cells, v)
         });
-        Chunk { force: f, torque: t, steps: p.steps, over: p.over, picked, residual, surf, zones }
+        Chunk { force: f, torque: t, steps: p.steps, over: p.over, whole: p.whole, picked, residual, surf, zones }
     }
 
     /// Take over what `cpu`'s zones do after their disks' loads changed ([`crate::refine::Refined::set_disk_loads`]):
