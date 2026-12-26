@@ -23,14 +23,19 @@
 #   subgrid model that is too weak on 32^3 cells; plain central differencing dissipates nothing of its own, so the energy piles up at the cut-off and the large
 #   scales decay faster than measured. Every bound is above the error of the central scheme (measured, README of the case), by a margin; the bounded scheme's numbers
 #   stay in the sensitivity diagnostic (shells 1-3 within 5.0 %, 1-8 within 10.5 %, all shells within 13.6 %, decay within 1.9 %, single shells within 44 %).
-#   TOL_LARGE_SCALES 40 % (was 10 %): energy of the shells 1-3 (k < 0.39 1/cm) over the measured (measured at most 31.8 %: WALE at station 171, 23.6 % Smagorinsky)
-#   TOL_ENERGY_CONTAINING 30 % (was 15 %): shells 1-8 (k < 0.96 1/cm, about three quarters of the resolved energy) (21.3 %: WALE at station 171)
-#   TOL_RESOLVED 35 % (was 20 %): all 15 resolved shells (28.9 %: WALE at station 98): the pile-up at the cut-off, so it is the loosest
-#   TOL_DECAY 25 % (was 6 %): decay of the resolved energy from station 98 to 171 over the measured decay (16.5 %: the LES decays faster); the table's two integrals
+#   ONE OF THEM WAS LOOSENED AGAIN ON 2026-12-25 (TOL_RESOLVED, 35 to 42 %), THE REASON: the coupling of pressure and velocity took energy from the smallest
+#   eddies, and more the longer the time step was (Simple::old_share). It takes less now and no longer goes by the step, so more of the pile-up that the
+#   subgrid model leaves is seen: WALE at station 98 has 1.358 times the measured energy at this step, 1.371 at half of it and 1.379 at a quarter; it had
+#   1.289, 1.319 and 1.350. The exact test (les_translating_vortex.rs) is closer: a vortex at rest keeps 0.948 of its energy at a Courant number of 0.12, before 0.875.
+#   The errors below are measured with that.
+#   TOL_LARGE_SCALES 40 % (was 10 %): energy of the shells 1-3 (k < 0.39 1/cm) over the measured (measured at most 32.0 %: WALE at station 171, 24.0 % Smagorinsky)
+#   TOL_ENERGY_CONTAINING 30 % (was 15 %): shells 1-8 (k < 0.96 1/cm, about three quarters of the resolved energy) (19.3 %: WALE at station 171)
+#   TOL_RESOLVED 42 % (was 20 %, then 35 %): all 15 resolved shells (35.8 %: WALE at station 98): the pile-up at the cut-off, so it is the loosest of the sums
+#   TOL_DECAY 25 % (was 6 %): decay of the resolved energy from station 98 to 171 over the measured decay (14.6 %: the LES decays faster); the table's two integrals
 #     are 0.7 % and -1.1 % from the measured r.m.s., so 2 % is the least the data support
-#   TOL_SHELL 55 % (unchanged): any one shell with 2 <= j <= 8 (40.9 %: shell 8 at station 98, WALE): the random-phase start has not built the phase correlations of the
+#   TOL_SHELL 55 % (unchanged): any one shell with 2 <= j <= 8 (50.5 %: shell 8 at station 98, WALE): the random-phase start has not built the phase correlations of the
 #     experiment's turbulence; a bound this loose is a guard, not a claim
-#   NOT asserted: the shells above j = 8, which are 56 to 158 % high (the pile-up), and the comparison with the experiment's total energy (it includes scales the
+#   NOT asserted: the shells above j = 8, which are 38 to 190 % high (the pile-up), and the comparison with the experiment's total energy (it includes scales the
 #     box does not resolve)
 # Full run, 64^3 (workstation, not run yet): finite fields, the energy never grows, shells 1-3 within TOL_LARGE_SCALES. Its error bounds are
 #   to be set from its first measured result, with the reason written here, before the case can be called validated.

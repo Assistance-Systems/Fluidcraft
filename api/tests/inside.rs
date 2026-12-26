@@ -122,6 +122,20 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     // and it can run as it is
     let ready = run(&mut s, "run.preflight", json!({}));
     assert_eq!(ready["can_run"], true, "{ready}");
+    // a study leaves out what changes nothing here: where the pipe is, how it is turned while there is no gravity,
+    // and when the water boils
+    let varied = |s: &mut Session| -> Vec<String> {
+        let v = run(s, "study.inputs", json!({}));
+        v["inputs"].as_array().unwrap().iter().map(|i| i["key"].as_str().unwrap().to_string()).collect()
+    };
+    let has = |keys: &[String], end: &str| keys.iter().any(|k| k.ends_with(end));
+    let keys = varied(&mut s);
+    assert!(has(&keys, "/viscosity") && has(&keys, "Part/scale") && has(&keys, "Part/file"), "{keys:?}");
+    assert!(!["Part/translate.x", "Part/rotate.y", "/vapour_pressure"].iter().any(|k| has(&keys, k)), "{keys:?}");
+    run(&mut s, "physics.set", json!({"name": "Fluid", "gravity": [0.0, 0.0, -9.81]}));
+    let keys = varied(&mut s);
+    assert!(has(&keys, "Part/rotate.y"), "{keys:?}");
+    run(&mut s, "case.undo", json!({}));
     // one step back
     run(&mut s, "case.undo", json!({}));
     assert!(s.case == old);
@@ -219,6 +233,12 @@ fn a_part_that_is_the_fluid_opens_where_a_boundary_says_so() {
     let out = run(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"fluid": "inside"}}));
     // its six sides are walls until you say otherwise
     assert_eq!(out["inside"]["openings"], json!([]));
+    // nothing flows through it so far, so no run is made for its pressure drop: a torque leads once there is one
+    let advice = |s: &mut Session| run(s, "advice.list", json!({}))["advice"].to_string();
+    assert_eq!(s.case.headline_report(), None);
+    assert!(!advice(&mut s).contains("\"report\":\"Pressure drop\""));
+    run(&mut s, "report.add", json!({"report": {"name": "Torque", "type": "moment", "axis": [0, 0, 1], "about": [0, 0, 0]}}));
+    assert_eq!(s.case.headline_report().map(|r| r.name.as_str()), Some("Torque"));
     let sides = s.case.tunnel.parts[0].surface_names(Path::new(".")).unwrap();
     assert_eq!(sides.len(), 6);
     let end = |x: f64| {

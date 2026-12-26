@@ -33,8 +33,14 @@
 //!   `step,time [s]`, a column per equation as the solver scales it, then the same columns over
 //!   their largest of the run's first 5 measurements (`<equation> (first 5)`) and not normalised
 //!   (`<equation> (off)`). Read with [`read_residuals`].
+//! - `checks.json`: what the checks go by of a run that has ended (how far its residuals fell, how
+//!   much its reports still move, its y+), written by the session that ran it, so that a case
+//!   opened again is judged by its run and not as one that has not run.
 //!
 //! A run that is still going (or that crashed) has `finished_ms: null` and `state: "running"`.
+//!
+//! `<output>/runs/along.json` lists runs that go with a case file they were not started from, such
+//! as those made before the case was saved for the first time ([`Along`]).
 
 use crate::motion::RigidBodyState;
 use serde::{Deserialize, Serialize};
@@ -128,6 +134,18 @@ pub struct RunManifest {
     /// Pictures the scenes saved as the run went ("Save a picture every"), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<PictureEntry>,
+    /// The digest of the part as the run took it: runs with the same one had parts of the same
+    /// shape, whatever their files are called. None without a part, and for runs from before it
+    /// was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// What a parameter study gave this run in place of the case's own: "Inlet speed 12 m/s". None
+    /// for a run of the case as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Where the flow the run ended with is wrong: it holds more energy there than it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_spot: Option<crate::solver::EnergySpot>,
 }
 
 /// A picture a scene saved during a run ([`RunManifest::pictures`]).
@@ -190,6 +208,9 @@ impl RunManifest {
             resumed_from: None,
             reference: None,
             pictures: vec![],
+            shape: None,
+            variant: None,
+            energy_spot: None,
         }
     }
 
@@ -308,10 +329,29 @@ impl FieldSaves {
         }
         match s.unit {
             SaveUnit::Steps => step >= self.last_step + (s.every.round() as u64).max(1),
-            // a little slack so a step that lands a hair short of the mark still counts
-            SaveUnit::SimSeconds => time + 1e-9 * s.every.max(1.0) >= self.last_time + s.every,
+            SaveUnit::SimSeconds => time >= self.mark(),
             SaveUnit::WallMinutes => self.last_wall.elapsed().as_secs_f64() >= s.every * 60.0,
         }
+    }
+
+    /// How many steps of `dt` it is from `step`, at physical time `time`, to the one after which the
+    /// next save is due. `None` when the clock on the wall decides, or nothing is saved.
+    pub fn due_in(&self, step: u64, time: f64, dt: f64) -> Option<u64> {
+        let s = &self.settings;
+        if !s.enabled() {
+            return None;
+        }
+        match s.unit {
+            SaveUnit::Steps => Some((self.last_step + (s.every.round() as u64).max(1)).saturating_sub(step).max(1)),
+            SaveUnit::SimSeconds => Some(((self.mark() - time) / dt).ceil().max(1.0) as u64),
+            SaveUnit::WallMinutes => None,
+        }
+    }
+
+    /// The physical time from which the next save is due: a little early, so that a step that lands a
+    /// hair short of a whole interval still counts.
+    fn mark(&self) -> f64 {
+        self.last_time + self.settings.every - 1e-9 * self.settings.every.max(1.0)
     }
 
     /// A state was saved after `step`, at `time`. Physical time counts in whole intervals, so
@@ -333,17 +373,73 @@ pub fn runs_dir(output: &Path) -> PathBuf {
     output.join("runs")
 }
 
-/// The run folders in an output folder, by number.
+/// The run folders of an output folder, by number: those in it, and those somewhere else that go
+/// with a case that writes here ([`Along`]).
 pub fn list(output: &Path) -> Vec<(u32, PathBuf)> {
     let mut v: Vec<(u32, PathBuf)> = std::fs::read_dir(runs_dir(output))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| Some((e.file_name().to_str()?.parse::<u32>().ok()?, e.path())))
-        .filter(|(_, p)| p.join("run.json").exists())
         .collect();
+    for (n, dir) in along(output).into_iter().filter_map(|a| Some((a.run, a.folder?))) {
+        // (two cases can have the same one)
+        if v.iter().all(|(m, d)| *m != n && *d != dir) {
+            v.push((n, dir));
+        }
+    }
+    v.retain(|(_, p)| p.join("run.json").exists());
     v.sort_by_key(|(n, _)| *n);
     v
+}
+
+/// A run that goes with a case file it was not started from: made before the case was saved for
+/// the first time, or saved as this file. It stays where it was written, and the output folder of
+/// the case lists it (`runs/along.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Along {
+    /// Its number in this output folder.
+    pub run: u32,
+    /// Where it is; None when it is in this output folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    /// The name of the case file it goes with.
+    pub case: String,
+}
+
+const ALONG: &str = "along.json";
+
+/// The runs in `output` that go with a case file they were not started from.
+pub fn along(output: &Path) -> Vec<Along> {
+    std::fs::read_to_string(runs_dir(output).join(ALONG)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Have the runs in the folders `runs` go with the case file called `case`, which writes its
+/// results to `output`: that folder lists them from now on, under their own numbers where those are
+/// free. Nothing is moved or copied, so a run that still goes is not disturbed.
+pub fn go_along(output: &Path, case: &str, runs: &[PathBuf]) -> std::io::Result<()> {
+    let here = runs_dir(output);
+    let (mut all, mut listed) = (along(output), list(output));
+    let before = all.len();
+    for dir in runs {
+        let free = |n: &u32| listed.iter().all(|l| l.0 != *n);
+        let known = listed.iter().find(|l| l.1 == *dir).map(|l| l.0);
+        let own = || dir.file_name()?.to_str()?.parse::<u32>().ok().filter(free);
+        let run = known.or_else(own).unwrap_or_else(|| listed.iter().map(|l| l.0).max().unwrap_or(0) + 1);
+        let a = Along { run, folder: (dir.parent() != Some(here.as_path())).then(|| dir.clone()), case: case.into() };
+        if !all.contains(&a) {
+            all.push(a);
+        }
+        listed.push((run, dir.clone()));
+    }
+    if all.len() == before {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&here)?;
+    // whole or not at all, for a reader that looks in while it is written
+    let tmp = here.join("along.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&all).unwrap_or_default())?;
+    std::fs::rename(tmp, here.join(ALONG))
 }
 
 pub fn read_manifest(dir: &Path) -> std::io::Result<RunManifest> {
@@ -355,6 +451,17 @@ fn write_manifest(dir: &Path, m: &RunManifest) -> std::io::Result<()> {
     let tmp = dir.join("run.json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(m).unwrap_or_default())?;
     std::fs::rename(tmp, dir.join("run.json"))
+}
+
+/// The run in `dir`, a variant of a study, has the set-up its case was given since: it is an
+/// ordinary run of the case from now on.
+pub fn no_variant(dir: &Path) -> std::io::Result<()> {
+    let mut m = read_manifest(dir)?;
+    match m.variant.take() {
+        // (a run that goes writes its manifest again when it ends)
+        Some(_) if m.state != "running" => write_manifest(dir, &m),
+        _ => Ok(()),
+    }
 }
 
 /// The run in `dir` ended without its writer ([`RunWriter::finish`]), by a fault of the program: a
@@ -931,6 +1038,43 @@ mod tests {
         std::fs::remove_dir_all(&out).ok();
     }
 
+    /// A run made before its case was saved is listed with the case, under its own number where
+    /// that is free, and new runs count on from there.
+    #[test]
+    fn a_run_from_before_the_case_was_saved_goes_with_it() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-along-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (unsaved, out) = (dir.join("Untitled").join("out"), dir.join("out"));
+        let run = |output: &Path| {
+            let mut w = RunWriter::create(output, RunManifest::new(0, "fv_rans"), "").unwrap();
+            w.finish("finished", None).unwrap();
+            w.dir.clone()
+        };
+        let made: Vec<PathBuf> = (0..3).map(|_| run(&unsaved)).collect();
+        assert!(list(&out).is_empty() && along(&out).is_empty());
+        go_along(&out, "a.fluidcraft.toml", &made[1..2]).unwrap();
+        assert_eq!(list(&out), [(2, made[1].clone())]);
+        // the case's next run counts on
+        let own = run(&out);
+        assert_eq!(list(&out), [(2, made[1].clone()), (3, own.clone())]);
+        // another case saved here: its run 3 meets the first one's, and it is told once
+        for _ in 0..2 {
+            go_along(&out, "b.fluidcraft.toml", &made[2..]).unwrap();
+        }
+        assert_eq!(list(&out), [(2, made[1].clone()), (3, own.clone()), (4, made[2].clone())]);
+        // the first case saved as another file: a run that is here already keeps its number
+        go_along(&out, "c.fluidcraft.toml", &[made[1].clone(), own]).unwrap();
+        let of = |case: &str| along(&out).iter().filter(|a| a.case == case).map(|a| (a.run, a.folder.is_some())).collect::<Vec<_>>();
+        assert_eq!(of("a.fluidcraft.toml"), [(2, true)]);
+        assert_eq!(of("b.fluidcraft.toml"), [(4, true)]);
+        assert_eq!(of("c.fluidcraft.toml"), [(2, true), (3, false)]);
+        assert_eq!(list(&out).len(), 3);
+        // a folder that is gone is not listed
+        std::fs::remove_dir_all(&made[1]).unwrap();
+        assert_eq!(list(&out).iter().map(|r| r.0).collect::<Vec<_>>(), [3, 4]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn report_values_take_a_column_per_report_and_new_reports_add_columns() {
         let out = std::env::temp_dir().join(format!("fluidcraft-reports-{}", std::process::id()));
@@ -1035,12 +1179,19 @@ mod tests {
         // the marks stay on whole intervals whatever the time step
         sim.saved(11, 0.13);
         assert!(!sim.due(12, 0.19) && sim.due(13, 0.2));
+        // a run that takes many steps at a time asks how many are left to the next save
+        assert_eq!((steps.due_in(100, 0.0, 1.0), steps.due_in(120, 0.0, 1.0), steps.due_in(150, 0.0, 1.0)), (Some(50), Some(30), Some(1)));
+        for (step, time, dt) in [(12, 0.15, 0.01), (12, 0.15, 0.012), (12, 0.19, 0.1), (40, 0.13, 1e-4)] {
+            let n = sim.due_in(step, time, dt).unwrap();
+            assert!(sim.due(step + n, time + n as f64 * dt) && !sim.due(step + n - 1, time + (n - 1) as f64 * dt), "{n} steps of {dt} from {time}");
+        }
         let wall = FieldSaves::new(SaveFieldsSettings { every: 10.0, unit: SaveUnit::WallMinutes, keep: 0 }, 0, 0.0);
-        assert!(!wall.due(1_000_000, 1e6));
+        assert!(!wall.due(1_000_000, 1e6) && wall.due_in(0, 0.0, 1.0).is_none());
         let wall = FieldSaves::new(SaveFieldsSettings { every: 1e-9, unit: SaveUnit::WallMinutes, keep: 0 }, 0, 0.0);
         std::thread::sleep(std::time::Duration::from_millis(1));
         assert!(wall.due(1, 0.0));
-        assert!(!FieldSaves::new(SaveFieldsSettings::OFF, 0, 0.0).due(u64::MAX / 2, 1e9));
+        let off = FieldSaves::new(SaveFieldsSettings::OFF, 0, 0.0);
+        assert!(!off.due(u64::MAX / 2, 1e9) && off.due_in(0, 0.0, 1.0).is_none());
         assert_eq!(SaveFieldsSettings::default().describe(), "every 10 min wall-clock, keeping the newest 10");
         assert_eq!(SaveFieldsSettings::sim_seconds(0.25).describe(), "every 0.25 s simulated, keeping all");
         assert_eq!(SaveFieldsSettings::OFF.describe(), "only the last state");

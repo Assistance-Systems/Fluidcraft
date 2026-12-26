@@ -3,7 +3,7 @@
 //!
 //! [`plan`] chooses every size and says why (each is a [`Resolved`] value the user can lock):
 //!
-//! * **Base size**: the far-field cell, a quarter of the body length unless given.
+//! * **Base size**: the far-field cell, a fifth of the body length unless given ([`MeshLevel::base_size`]).
 //! * **Surface size**: the cell on the parts, a sixteenth of the base size (four halvings).
 //! * **Wake refinement**: behind the parts along the flow, two body lengths long and a little
 //!   wider than the part, at a quarter of the base size, so the wake is not smeared by the
@@ -22,7 +22,8 @@ use crate::sea_mesh::buffer_layers;
 use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshLevel, MeshZone, Mesher, SurfaceLayers, ZoneRefine, ZoneShape};
 use fluidcraft_case::zones::PhysicsZone;
 use fluidcraft_case::{Input, Resolved, Source};
-use fluidcraft_mesh::layers::{add_layers_with, LayerReport, LayerSpec};
+use fluidcraft_mesh::geom::{cross, norm, sub};
+use fluidcraft_mesh::layers::{add_layers_within, LayerReport, LayerSpec};
 use fluidcraft_mesh::progress::{Progress, Stage};
 use fluidcraft_mesh::MeshError;
 use fluidcraft_mesh::octree::{OctreeSpec, RefinementBox, RefinementCylinder, RefinementSphere, RefinementTurnedBox, Surface};
@@ -57,9 +58,11 @@ pub struct MeshPlan {
     pub max: V3,
     /// Largest extent of the parts, m.
     pub body_length: f64,
+    /// Set for parts that are thin for their length, which have finer cells.
+    pub thin: Option<thin::Thin>,
     pub base_size: Resolved<f64>,
     pub surface_size: Resolved<f64>,
-    /// Points per circle of the curvature refinement: `None` is off (the automatic value).
+    /// Points per circle of the curvature refinement: `None` is off (the automatic value, but for thin parts).
     pub curvature: Resolved<Option<f64>>,
     /// Cells across a gap of the gap refinement: `None` is off (the automatic value).
     pub proximity: Resolved<Option<f64>>,
@@ -159,6 +162,7 @@ mod advancing;
 pub mod clearance;
 mod diagonal;
 pub mod inside;
+pub mod thin;
 pub use adaptive::Adaptation;
 
 #[derive(Clone, Debug)]
@@ -310,38 +314,51 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, pris
     } else {
         // the fidelity makes every automatic size larger or smaller, through the base size
         Resolved::auto(
-            l / 4.0 * controls.level.cell_factor(),
+            controls.level.base_size(l),
             "automesh.base",
             match controls.level {
-                MeshLevel::Draft => "half the body length, for the Draft fidelity (twice the Standard size)",
-                MeshLevel::Standard => "a quarter of the body length",
-                MeshLevel::Final => "an eighth of the body length, for the Final fidelity (half the Standard size)",
+                MeshLevel::Draft => "two fifths of the body length, for the Draft fidelity (twice the Standard size)",
+                MeshLevel::Standard => "a fifth of the body length",
+                MeshLevel::Final => "a tenth of the body length, for the Final fidelity (half the Standard size)",
             },
             vec![Input::new("body length", m(l))],
         )
     };
     let b = base.value;
-    let surface_size = match controls.surface_size {
-        Some(s) => Resolved::user(s.metres(b)),
-        None if within.is_some() => Resolved::auto(
+    let groups: Vec<&[[V3; 3]]> = parts.iter().map(|(_, t)| t.as_slice()).collect();
+    let thin = if within.is_none() { thin::Thin::of(&groups, l) } else { None };
+    let mean_thickness = |t: &thin::Thin| Input::new("mean thickness", m(t.thickness));
+    let surface_size = match (controls.surface_size, &thin) {
+        (Some(s), _) => Resolved::user(s.metres(b)),
+        (None, _) if within.is_some() => Resolved::auto(
             b,
             "automesh.surface_inside",
             "the base size: the cells are alike from wall to wall, and finer in the passages that need it (gap refinement)",
             vec![Input::new("base size", m(b))],
         ),
-        None => Resolved::auto(
-            b / 16.0,
-            "automesh.surface",
-            "the base size halved four times",
-            vec![Input::new("base size", m(b))],
+        (None, Some(t)) if t.halved_more > 0 => Resolved::auto(
+            t.surface_size(b),
+            "automesh.surface_thin",
+            format!(
+                "the base size halved {} times, where a part that is not as thin for its length has it halved four times",
+                ["five", "six", "seven", "eight"].get(t.halved_more as usize - 1).map_or_else(|| (4 + t.halved_more).to_string(), |w| w.to_string())
+            ),
+            vec![Input::new("base size", m(b)), mean_thickness(t)],
         ),
+        (None, _) => Resolved::auto(b / 16.0, "automesh.surface", "the base size halved four times", vec![Input::new("base size", m(b))]),
     };
-    let curvature = match controls.curvature {
-        Some(v) => Resolved::user(Some(v)),
-        None => Resolved::auto(None, "automesh.curvature", "off: small radii get the surface cell size, as anywhere else", vec![]),
+    let curvature = match (controls.curvature, &thin) {
+        (Some(v), _) => Resolved::user((v > 0.0).then_some(v)),
+        (None, Some(t)) => Resolved::auto(
+            Some(thin::POINTS),
+            "automesh.curvature_thin",
+            "12 points per circle: the parts are thin for their length, and the flow that turns round a curved edge of them needs finer cells there",
+            vec![mean_thickness(t)],
+        ),
+        (None, None) => Resolved::auto(None, "automesh.curvature", "off: small radii get the surface cell size, as anywhere else", vec![]),
     };
     let proximity = match controls.proximity {
-        Some(v) => Resolved::user(Some(v)),
+        Some(v) => Resolved::user((v > 0.0).then_some(v)),
         None if within.is_some() => Resolved::auto(
             Some(inside::PER_GAP),
             "automesh.proximity_inside",
@@ -352,6 +369,12 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, pris
     };
     let min_surface_size = match controls.min_surface_size {
         Some(s) => Resolved::user(s.metres(b)),
+        None if thin.is_some() && curvature.is_auto() && proximity.value.is_none() => Resolved::auto(
+            surface_size.value * thin::FLOOR,
+            "automesh.min_surface_thin",
+            "a quarter of the surface cell size: the finest cells the curves of thin parts get by themselves",
+            vec![Input::new("surface cell size", m(surface_size.value))],
+        ),
         None => Resolved::auto(
             surface_size.value / 8.0,
             "automesh.min_surface",
@@ -437,6 +460,7 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, pris
         min,
         max,
         body_length: l,
+        thin,
         base_size: base,
         surface_size,
         curvature,
@@ -470,6 +494,8 @@ const MAX_RATIO: f64 = 1.5;
 /// The stack fills this share of the wall cell: the layers take the steep part of the profile
 /// and the shrunk cell above keeps the rest, so the last layer hands over at a modest jump.
 const STACK_SHARE: f64 = 0.45;
+/// How often the stacks are grown to find those that fit, over all the layer counts tried. Most meshes take one to ten.
+const LAYER_TRIES: usize = 120;
 
 /// Thickness of `n` layers from `first` at `ratio`.
 fn stack(first: f64, ratio: f64, n: usize) -> f64 {
@@ -731,6 +757,18 @@ impl MeshPlan {
         out
     }
 
+    /// The surface cell size of the parts, m, on average where some of their surfaces have one of their own.
+    pub fn size_on_the_parts(&self) -> f64 {
+        let area = |tris: &[[V3; 3]]| tris.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum::<f64>();
+        let sizes: Vec<(f64, f64)> = self.parts.iter().zip(&self.surfaces).map(|((_, t), s)| (area(t), s.size)).collect();
+        let all: f64 = sizes.iter().map(|(a, _)| a).sum();
+        if all > 0.0 {
+            sizes.iter().map(|(a, h)| a * h).sum::<f64>() / all
+        } else {
+            self.surface_size.value
+        }
+    }
+
     /// The box around the parts, m.
     pub fn part_bounds(&self) -> (V3, V3) {
         bounds(&self.parts).unwrap_or((self.min, self.max))
@@ -854,9 +892,19 @@ impl MeshPlan {
         sizes.iter().enumerate().map(|(i, s)| crate::surface_size::bins(s, coarse(i), floor)).collect()
     }
 
+    /// The octree's grid of root cells: the base size, or a little smaller where the domain is no
+    /// whole number of base sizes long. Root cells a little larger would be halved once more than
+    /// the base size itself wherever finer cells are asked for, and so double their number.
+    pub fn grid(&self) -> OctreeSpec {
+        let base = self.base_size.value;
+        let mut s = OctreeSpec::new(self.min, self.max, base);
+        s.root = Some([0, 1, 2].map(|a| ((self.max[a] - self.min[a]) / base - 1e-6).ceil().max(1.0) as usize));
+        s
+    }
+
     /// The octree mesh spec of this plan.
     pub fn spec(&self) -> OctreeSpec {
-        let mut s = OctreeSpec::new(self.min, self.max, self.base_size.value);
+        let mut s = self.grid();
         s.buffer_layers = buffer_layers(self.growth.value);
         for (i, (name, tris)) in self.parts.iter().enumerate() {
             s.surfaces.push(Surface {
@@ -941,6 +989,13 @@ impl MeshPlan {
                 )),
                 _ => {}
             }
+        }
+        if let Some((t, across)) = self.thin.map(|t| (t, t.thickness / self.size_on_the_parts())).filter(|(_, n)| *n < thin::TOO_FEW) {
+            w.push(format!(
+                "the parts are thin for their length: {} on average, with {across:.1} surface cells across, which are too few for the lift and the drag. Cells of {} give two or three",
+                m(t.thickness),
+                m(t.needs)
+            ));
         }
         let b = self.base_size.value;
         if !self.surface_size.is_auto() && self.surface_size.value >= b {
@@ -1090,7 +1145,9 @@ pub fn generate_observed(
     } else if plan.controls.adaptive_quality {
         adaptive::generate(plan, &spec, progress, &mut observe)?
     } else {
-        let out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
+        // a flat wall just past the side of a cell takes the fine cells that hold it into the part with it: the coarse
+        // ones beside them, its wall then, are halved too
+        let (out, _) = fluidcraft_mesh::octree::generate_wall_resolved(&spec, progress).map_err(mesh_error)?;
         let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
         trimmed(plan, out, relax, &mut adaptive::Trial::default(), progress, &mut observe)?
     };
@@ -1120,7 +1177,18 @@ fn thin_parts(plan: &MeshPlan, mesh: &PolyMesh) -> Result<Vec<String>, String> {
     let lost = cover.lost(&in_cells(mesh, &cover.within()), |t| surface[t].1);
     // cells as large as it is thick leave holes in a plate that is not along the grid: two across
     let fix = |thickness: f64| format!("A surface size of {} or less on it (a surface control) puts it in the mesh", m(0.5 * thickness));
-    let words: Vec<String> = lost.iter().map(|l| l.say(part(l.group), fix)).collect();
+    let mut words: Vec<String> = lost.iter().map(|l| l.say(part(l.group), fix)).collect();
+    // where a surface is the outline of the fluid alone, the solid is on its other side
+    if let Some(w) = &plan.inside {
+        let outline = |i: usize| solid[i].is_none() && w.bounds.get(i) == Some(&inside::Bound::Wall);
+        for v in w.volumes.iter().filter(|v| v.iter().any(|&i| outline(i))) {
+            let tris: Vec<[V3; 3]> = v.iter().flat_map(|&i| plan.parts[i].1.iter().copied()).collect();
+            let of: Vec<usize> = v.iter().flat_map(|&i| std::iter::repeat_n(i, plan.parts[i].1.len())).collect();
+            let size = |t: usize| plan.surfaces.get(of[t]).map_or(plan.surface_size.value, |s| s.size);
+            let cover = Coverage::round_the_fluid(&tris, |t| if outline(of[t]) { size(t) } else { 0.0 });
+            words.extend(cover.lost(&in_cells(mesh, &cover.within()), |t| of[t]).iter().map(|l| l.say(&plan.parts[l.group].0, fix)));
+        }
+    }
     if !lost.is_empty() && lost.iter().all(|l| l.whole()) && closing().all(|(_, s)| lost.iter().any(|l| l.group == s)) {
         return Err(format!("automated mesh: {}", words.join("; ")));
     }
@@ -1148,19 +1216,22 @@ fn trimmed(
         w.slide(&plan.parts, &mut out.mesh);
     }
     let surfaces: Vec<(&str, &[[V3; 3]])> = patches.iter().zip(&plan.parts).map(|(n, (_, t))| (n.as_str(), t.as_slice())).collect();
+    // where a part is thinner than the cells the steps of its two sides can touch: each gets points of its own, which
+    // go to its own side
+    if !trial.exact_diagonal {
+        if let Some(m) = fluidcraft_mesh::layers::part_sides(&out.mesh, &patches).map_err(mesh_error)? {
+            out.mesh = m;
+        }
+    }
     // the snapped wall's points then slide along the surface until its faces are even (no
     // slivers where a step of the staircase met a shallow surface)
-    let snapper = if plan.inside.is_some() {
-        fluidcraft_mesh::snap::snap_inside
-    } else if adaptive {
-        fluidcraft_mesh::snap::snap_guarded
-    } else {
-        fluidcraft_mesh::snap::snap_relaxed
-    };
     let snap = if trial.exact_diagonal {
         // The cut surface was verified against the CAD before this step.
         SnapReport::default()
+    } else if let Some(w) = &plan.inside {
+        fluidcraft_mesh::snap::snap_inside(&mut out.mesh, &surfaces, &w.standing(), 3, relax, progress).map_err(mesh_error)?
     } else {
+        let snapper = if adaptive { fluidcraft_mesh::snap::snap_guarded } else { fluidcraft_mesh::snap::snap_relaxed };
         snapper(&mut out.mesh, &surfaces, 3, relax, progress).map_err(mesh_error)?
     };
     observe(TrimmedStage::Snap, &out.mesh);
@@ -1244,19 +1315,20 @@ fn trimmed(
             let mut grown: Result<(PolyMesh, LayerReport), MeshError> = Err(MeshError::Topology("no layer count gave a mesh without bad cells".into()));
             let mut kept = spec.layers;
             let mut worse = 0;
+            let mut tries = LAYER_TRIES;
             for &n in &counts {
                 let try_spec = LayerSpec { layers: n, ..spec.clone() };
-                let mut r = add_layers_with(merged, &try_spec, progress).map(|g| (g, bad_merged));
+                let mut r = add_layers_within(merged, &try_spec, progress, &mut tries).map(|g| (g, bad_merged));
                 let retry = r.is_err();
                 if let Err(e) = &r {
                     if matches!(e, MeshError::Cancelled) {
                         return Err(MeshError::Cancelled.to_string());
                     }
-                    r = add_layers_with(snapped, &try_spec, progress).map(|g| (g, bad_snapped));
+                    r = add_layers_within(snapped, &try_spec, progress, &mut tries).map(|g| (g, bad_snapped));
                 }
                 match r {
                     Ok((g, bad_before)) => {
-                        if summary(&g.0).bad_cells <= bad_before {
+                        if g.1.past_limit.is_some() || summary(&g.0).bad_cells <= bad_before {
                             grown = Ok(g);
                             from_snapped = retry;
                             kept = n;
@@ -1358,10 +1430,7 @@ fn trimmed(
     let quality = summary(&out.mesh);
     progress.at(Stage::Check, 1.0);
     if quality.bad_cells > 0 {
-        warnings.push(format!(
-            "{} cells have a face above 70° non-orthogonality or no volume",
-            quality.bad_cells
-        ));
+        warnings.push(bad_cells_told(quality.bad_cells, layers.past_limit));
     }
     Ok(AutoMesh {
         mesh: out.mesh,
@@ -1371,6 +1440,13 @@ fn trimmed(
         adaptation: None,
         warnings,
     })
+}
+
+/// What a mesh with `n` bad cells says of them. `past` is the worst angle beside the wall layers where no stack stayed within
+/// the limit ([`LayerReport::past_limit`]).
+fn bad_cells_told(n: usize, past: Option<f64>) -> String {
+    let layers = past.map_or(String::new(), |deg| format!(": the prism layers stand at up to {deg:.0}° there, the best of the stacks tried"));
+    format!("{n} cells have a face above 70° non-orthogonality or no volume{layers}")
 }
 
 /// How many cells a mesher makes to a cube of the octree, about, as measured on a sphere and on
@@ -1442,7 +1518,7 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
     progress.at(Stage::Check, 0.5);
     let quality = summary(&mesh);
     if quality.bad_cells > 0 {
-        warnings.push(format!("{} cells have a face above 70° non-orthogonality or no volume", quality.bad_cells));
+        warnings.push(bad_cells_told(quality.bad_cells, layers.past_limit));
     }
     if let Some(q) = quality.detail.as_ref().filter(|q| !q.ok()) {
         warnings.push(format!(
@@ -1710,11 +1786,12 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
     }
     let bad_before = summary(&mesh).bad_cells;
     let (mut grown, mut worse, mut failed) = (None, 0, None);
+    let mut tries = LAYER_TRIES;
     // FC_DBG_LEAN, as in the layers module: say what each stack tried came to
     let dbg = std::env::var("FC_DBG_LEAN").is_ok();
     for &n in &counts {
-        match add_layers_with(&mesh, &LayerSpec { layers: n, ..spec.clone() }, progress) {
-            Ok((g, r)) if summary(&g).bad_cells <= bad_before => {
+        match add_layers_within(&mesh, &LayerSpec { layers: n, ..spec.clone() }, progress, &mut tries) {
+            Ok((g, r)) if r.past_limit.is_some() || summary(&g).bad_cells <= bad_before => {
                 if dbg {
                     eprintln!("layers on the cut mesh: {n} layers fit ({} bad cells against {bad_before} without them); {r:?}", summary(&g).bad_cells);
                 }
@@ -1814,11 +1891,12 @@ pub fn refine_core(
     grade(&mut trial, walls, &mut layers, sweeps)?;
     let quality = summary(&trial);
     let before = fluidcraft_mesh::quality::check(&mesh.mesh);
+    // The sum of the cell volumes is no test here: a cell with warped faces gets its volume by another rule once it is thin
+    // (see `handoff/balance.rs`), while the space the cells fill stays the same.
     if quality.max_non_orthogonality > before.max_non_orthogonality + 1e-9
         || quality.max_skewness > before.max_skewness + 1e-12
-        || (trial.volume() - before.volume).abs() > 1e-9 * before.volume
     {
-        return Err("core sizing would worsen peak quality or volume conservation".into());
+        return Err("core sizing would worsen peak quality".into());
     }
     let candidate = AutoMesh {
         mesh: trial,
@@ -1865,6 +1943,21 @@ mod tests {
         Domain::automatic()
     }
 
+    /// The domain is rarely a whole number of base sizes long. Its cells are a little smaller than
+    /// asked for then, not half of it, and hardly change from one version of a part to the next.
+    #[test]
+    fn cells_are_hardly_smaller_than_asked_for() {
+        let flow = Flow { speed: 30.0, nu: 1.46e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
+        for width in [0.2, 1.0, 1.4, 1.8, 2.2, 2.6, 4.0] {
+            let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [4.0, width, 1.4]))];
+            let p = plan(&parts, &domain(), 0.0, 5, flow).unwrap();
+            for asked in [p.base_size.value, p.wake_size.value, p.surface_size.value] {
+                let cell = p.grid().cell_size(asked);
+                assert!(cell.iter().all(|c| *c <= asked * (1.0 + 1e-9) && *c > 0.9 * asked), "{width} m wide: {cell:?} for {asked}");
+            }
+        }
+    }
+
     #[test]
     fn plan_explains_its_sizes() {
         let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [4.0, 1.8, 1.4]))];
@@ -1883,8 +1976,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.body_length, 4.0);
-        assert!((p.base_size.value - 1.0).abs() < 1e-12 && p.base_size.is_auto());
-        assert!((p.surface_size.value - 1.0 / 16.0).abs() < 1e-12);
+        assert!((p.base_size.value - 0.8).abs() < 1e-12 && p.base_size.is_auto());
+        assert!((p.surface_size.value - 0.8 / 16.0).abs() < 1e-12);
         assert_eq!(p.min, [-8.0, -8.0, -8.0]);
         assert_eq!(p.max, [28.0, 9.8, 9.4]);
         // Re = 8.2e6: Cf = 2.68e-3, u_tau = 1.10 m/s, y = 13 µm
@@ -1948,7 +2041,7 @@ mod tests {
             (p.prism_layers.value, p.y_plus.value, p.prism_ratio.value),
             (5, 1.0, 1.5)
         );
-        // a slow 1 m part: y⁺ = 1 is 0.29 mm, and the layers fill 0.45 of the 15.6 mm wall cell
+        // a slow 1 m part: y⁺ = 1 is 0.29 mm, and the layers fill 0.45 of the 12.5 mm wall cell
         let ball = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 1.0, 1.0]))];
         let slow = plan(
             &ball,
@@ -1971,7 +2064,7 @@ mod tests {
             "{n} {}",
             slow.prism_ratio.value
         );
-        assert!((stack(slow.first_layer.value, slow.prism_ratio.value, n) - 0.45 * 0.015625).abs() < 1e-6);
+        assert!((stack(slow.first_layer.value, slow.prism_ratio.value, n) - 0.45 * 0.0125).abs() < 1e-6);
         assert!(slow.warnings().is_empty(), "{:?}", slow.warnings());
     }
 
@@ -2152,21 +2245,29 @@ mod tests {
         assert!((a.mesh.volume() - fluid).abs() < 0.05, "{} vs {fluid}", a.mesh.volume());
     }
 
-    /// What is thinner than the cells is not in the mesh, and the flow goes through it: an error
-    /// when that is all there is, else a warning that names it and the size that has it in.
+    /// What is thinner than the cells both ways, as a mast is, is not in the mesh, and the flow goes
+    /// through it: an error when that is all there is, else a warning that names it and the size that
+    /// has it in. A plate as thin is in the mesh.
     #[test]
     fn a_part_thinner_than_the_cells_is_told() {
         let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 30.0, resolve_wall: false, inviscid: true };
-        let made = |parts: &[(String, Vec<[V3; 3]>)]| generate(&plan(parts, &domain(), 0.5, 0, flow).unwrap());
-        let plate = ("Plate/front".to_string(), cube([0.1; 3], [0.103, 1.1, 1.1]));
-        let e = made(std::slice::from_ref(&plate)).err().unwrap_or_default();
-        assert!(e.contains("Plate is not in the mesh") && e.contains("3.00 mm thick") && e.contains("size of 1.50 mm or less"), "{e}");
+        // (the cells are given: by themselves they are smaller on a mast that stands alone)
+        let controls = AutoMeshControls { surface_size: Some(fluidcraft_case::setup::MeshLength::Metres(0.0625)), curvature: Some(0.0), ..Default::default() };
+        let made = |parts: &[(String, Vec<[V3; 3]>)]| generate(&plan_with(parts, &domain(), 0.5, 0, &controls, flow).unwrap());
+        let told = |m: &AutoMesh| m.warnings.iter().any(|w| w.contains("the mesh ("));
+        let mast = |half: f64| ("Mast".to_string(), cube([0.5 - half, 0.5 - half, 1.0], [0.5 + half, 0.5 + half, 2.0]));
+        let e = made(&[mast(0.0015)]).err().unwrap_or_default();
+        assert!(e.contains("Mast is not in the mesh") && e.contains("3.00 mm thick") && e.contains("size of 1.50 mm or less"), "{e}");
+
+        // 3 mm in cells of 62 mm: both its sides and its edges are there, and nothing else is taken out
+        let plate = made(&[("Plate/front".to_string(), cube([0.1; 3], [0.103, 1.1, 1.1]))]).unwrap();
+        assert!(!told(&plate), "{:?}", plate.warnings);
+        let area: f64 = plate.mesh.patch("Plate/front").unwrap().faces().map(|f| norm(plate.mesh.face_areas()[f])).sum();
+        assert!((area - 2.0).abs() < 0.05, "{area} m² for the two sides of a square metre");
 
         let body = ("Box".to_string(), cube([0.0; 3], [1.0; 3]));
-        let mast = |half: f64| ("Mast".to_string(), cube([0.5 - half, 0.5 - half, 1.0], [0.5 + half, 0.5 + half, 2.0]));
         let thin = made(&[body.clone(), mast(0.005)]).unwrap();
         assert!(thin.warnings[0].contains("Mast is not in the mesh"), "{:?}", thin.warnings);
-        let told = |m: &AutoMesh| m.warnings.iter().any(|w| w.contains("the mesh ("));
         assert!(told(&thin), "{:?}", thin.warnings);
         // four cells across it: nothing to say, nor for a box alone
         for parts in [vec![body.clone(), mast(0.0625)], vec![body]] {
@@ -2274,17 +2375,25 @@ mod tests {
     }
 
     /// A part whose layers are switched off gets none, and it is an obstacle to the stack of the
-    /// part next to it: two balls with a gap between them that is 0.4 of the stack's thickness or less.
+    /// part next to it: two balls with a gap between them less than twice as wide as the stack is thick.
     #[test]
     fn a_part_without_layers_is_an_obstacle_to_the_stack_of_the_part_next_to_it() {
         use fluidcraft_case::setup::{SurfaceControl, SurfaceLayers};
         let ball = |c: V3| fluidcraft_mesh::implicit::triangulate(&|p| norm(sub(p, c)) - 0.5, c.map(|v| v - 0.6), c.map(|v| v + 0.6), 0.04);
-        let parts = vec![("A/surface".to_string(), ball([0.5; 3])), ("B/surface".to_string(), ball([1.6, 0.5, 0.5]))];
+        let (gap, metres) = (0.2, |x: f64| Some(fluidcraft_case::setup::MeshLength::Metres(x)));
+        let parts = vec![("A/surface".to_string(), ball([0.5; 3])), ("B/surface".to_string(), ball([1.5 + gap, 0.5, 0.5]))];
         let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
         let off = SurfaceControl { name: "B".into(), surfaces: vec!["B/*".into()], size: None, prism_layers: SurfaceLayers::Off };
-        let controls = AutoMeshControls { mesher: Mesher::Tet, surfaces: vec![off], ..Default::default() };
-        let p = plan_with(&parts, &domain(), 2.0, 0, &controls, flow).unwrap();
-        let a = generate(&p).unwrap();
+        // (two cells between the stack and B: where the cut closes a gap narrower than a cell, no stack stands on an inflated
+        // surface, and the layers are fitted into the cells there are)
+        let controls = AutoMeshControls { mesher: Mesher::Tet, surfaces: vec![off], surface_size: metres(0.0625), total_thickness: metres(0.1125), ..Default::default() };
+        let room = Domain::part_lengths([2.0, 6.0, 2.0, 2.0, 2.0, 2.0]);
+        let made = |parts: &[(String, Vec<[V3; 3]>)]| {
+            let p = plan_with(parts, &room, 2.0, 0, &controls, flow).unwrap();
+            let a = generate(&p).unwrap();
+            (p, a)
+        };
+        let (p, a) = made(&parts);
         let (walls_a, walls_b) = (a.mesh.patch("A/surface").unwrap().len, a.mesh.patch("B/surface").unwrap().len);
         println!("stack {} m of {} layers; wall faces A {walls_a}, B {walls_b}; {} cells, bad {}; {:?}; {:?}", p.total_thickness.value, p.prism_layers.value, a.quality.cells, a.quality.bad_cells, a.layers, a.warnings);
         // every prism stands under a wall face of A: none under B's
@@ -2293,9 +2402,11 @@ mod tests {
         assert!(stacks > 0 && stacks + a.layers.unlayered_faces <= walls_a, "{stacks} stacks and {} bare faces under {walls_a} wall faces of A", a.layers.unlayered_faces);
         assert!(a.layers.unlayered_faces * 33 <= walls_a, "{:?}", a.layers);
         assert_eq!(a.quality.bad_cells, 0, "{:?}", a.quality);
-        // where the balls face each other the stack takes 0.4 of the way to B's wall, 0.1 m off
-        let share = 0.4 * 0.1 / p.total_thickness.value;
+        // where the balls face each other the stack takes 0.4 of the way to B's wall; without B it is whole
+        let share = 0.4 * gap / p.total_thickness.value;
         assert!(a.layers.thinned_points > 0 && (a.layers.min_share - share).abs() < 0.02, "{share}: {:?}", a.layers);
+        let (_, alone) = made(&parts[..1]);
+        assert!(alone.layers.min_share > 0.9, "{:?}", alone.layers);
     }
 
     #[test]
@@ -2321,7 +2432,7 @@ mod tests {
 
     #[test]
     fn the_fidelity_scales_every_automatic_size_and_leaves_yours() {
-        let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [4.0, 1.8, 1.4]))];
+        let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [5.0, 1.8, 1.4]))];
         let flow = Flow { speed: 30.0, nu: 1.46e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
         let at = |level: MeshLevel, base: f64| plan_with(&parts, &domain(), base, 0, &AutoMeshControls { level, ..Default::default() }, flow).unwrap();
         let (draft, standard, fine) = (at(MeshLevel::Draft, 0.0), at(MeshLevel::Standard, 0.0), at(MeshLevel::Final, 0.0));
@@ -2341,6 +2452,49 @@ mod tests {
                 (&fine.base_size, &fine.surface_size, &fine.wake_size, &fine.first_layer, &fine.prism_layers)
             );
         }
+    }
+
+    /// The cells of a long plate go by its thickness and not by its length alone, as far as they do not become more than on
+    /// a cube of that length, and the plan says when they are too few.
+    #[test]
+    fn parts_that_are_thin_for_their_length_get_finer_cells() {
+        use fluidcraft_case::setup::{MeshLength, SurfaceControl};
+        let flow = Flow { speed: 30.0, nu: 1.46e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
+        let with = |size: V3, c: AutoMeshControls| plan_with(&[("Part/surface".to_string(), cube([0.0; 3], size))], &domain(), 0.0, 0, &c, flow).unwrap();
+        let at = |level: MeshLevel| AutoMeshControls { level, ..Default::default() };
+        let long = [1.0, 6.0, 0.08];
+        let told = |p: &MeshPlan| p.warnings().iter().any(|w| w.contains("thin for their length"));
+
+        // 73 mm thick on average: one of the usual cells of 75 mm, so they are halved once more at every fidelity
+        let p = with(long, at(MeshLevel::Standard));
+        let t = p.thin.unwrap();
+        assert!((t.thickness - 0.96 / 13.12).abs() < 1e-12 && t.halved_more == 1 && t.needs == 0.0375, "{t:?}");
+        assert_eq!((p.surface_size.value, p.curvature.value, p.min_surface_size.value), (0.0375, Some(12.0), 0.0375 / 4.0));
+        let why = p.surface_size.explain("surface cell size");
+        assert!(p.surface_size.is_auto() && why.contains("halved five times") && why.contains("mean thickness"), "{why}");
+        assert!(!told(&p), "{:?}", p.warnings());
+        assert_eq!(p.clone().at(MeshLevel::Final).surface_size.value, 0.01875);
+        let draft = p.at(MeshLevel::Draft);
+        assert!(draft.surface_size.value == 0.075 && told(&draft), "a Draft has one across: {:?}", draft.warnings());
+
+        // a size you set is yours, and so is the refinement of curves: with 0 it is off
+        let set = |c: AutoMeshControls| with(long, c);
+        let coarse = set(AutoMeshControls { surface_size: Some(MeshLength::Metres(0.075)), curvature: Some(0.0), ..Default::default() });
+        assert_eq!((coarse.surface_size.value, coarse.curvature.value, coarse.min_surface_size.value), (0.075, None, 0.075 / 8.0));
+        assert!(told(&coarse) && !coarse.curvature.is_auto(), "{:?}", coarse.warnings());
+        assert_eq!(set(AutoMeshControls { curvature: Some(20.0), ..Default::default() }).min_surface_size.value, 0.0375 / 8.0);
+        // and cells of their own on the part's surfaces count
+        let mine = SurfaceControl { name: "Wing".into(), surfaces: vec!["Part/*".into()], size: Some(MeshLength::Metres(0.02)), ..Default::default() };
+        let fine = set(AutoMeshControls { surface_size: Some(MeshLength::Metres(0.075)), surfaces: vec![mine], ..Default::default() });
+        assert!(fine.size_on_the_parts() == 0.02 && !told(&fine), "{:?}", fine.warnings());
+
+        // a square plate has so much surface that finer cells are more than a cube has: it keeps its cells, and says so
+        let p = with([1.0, 1.0, 0.01], at(MeshLevel::Standard));
+        assert_eq!((p.surface_size.value, p.thin.unwrap().halved_more, p.thin.unwrap().needs), (0.0125, 0, 0.003125));
+        assert!(told(&p), "{:?}", p.warnings());
+        // a thick part is as it was
+        let p = with([4.0, 1.8, 1.4], at(MeshLevel::Standard));
+        assert_eq!((p.thin, p.surface_size.value, p.curvature.value, p.min_surface_size.value), (None, 0.05, None, 0.05 / 8.0));
     }
 
     #[test]
@@ -2455,8 +2609,7 @@ mod tests {
             resolve_wall: false,
             inviscid: true,
         };
-        let mut p = plan(&parts, &domain(), 0.0, 0, flow).unwrap();
-        assert_eq!(p.base_size.value, 0.25);
+        let mut p = plan(&parts, &domain(), 0.25, 0, flow).unwrap();
         let ahead = [-1.2, 0.2, 0.2];
         let (lo, hi) = ([0.2, 0.0, 1.4], [0.8, 0.4, 1.8]);
         let in_ball = |c: V3| norm(sub(c, ahead)) < 0.2;
@@ -2505,8 +2658,7 @@ mod tests {
         use fluidcraft_case::zones::PhysicsZone;
         let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 0.4, 0.4]))];
         let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: true };
-        let mut p = plan(&parts, &domain(), 0.0, 0, flow).unwrap();
-        assert_eq!(p.base_size.value, 0.25);
+        let mut p = plan(&parts, &domain(), 0.25, 0, flow).unwrap();
         let zone = |name: &str, model: serde_json::Value, refine: ZoneRefine| -> PhysicsZone {
             let mut z: PhysicsZone = serde_json::from_value(serde_json::json!({"name": name, "shape": {"type": "cylinder", "centre": [-0.6, 0.2, 0.2], "axis": [1.0, 0.0, 0.0], "radius": 0.3, "length": 0.1}, "model": model})).unwrap();
             z.refine = refine;
@@ -2543,20 +2695,7 @@ mod tests {
     #[test]
     fn automatic_layers_meet_the_plan_but_warn_about_the_displaced_core() {
         let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 0.4, 0.4]))];
-        let p = plan(
-            &parts,
-            &domain(),
-            0.0,
-            0,
-            Flow {
-                speed: 10.0,
-                nu: 1.5e-5,
-                y_plus: 1.0,
-                resolve_wall: false,
-                inviscid: false,
-            },
-        )
-        .unwrap();
+        let p = plan(&parts, &domain(), 0.25, 0, Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false }).unwrap();
         let a = generate(&p).unwrap();
         let wall = a.mesh.patch("Part/surface").unwrap().len;
         assert_eq!(a.layers.prism_cells, p.prism_layers.value * wall, "{:?}", a.layers);
@@ -2612,20 +2751,21 @@ mod tests {
         let flow = air();
         let parts = vec![("Pin/surface".to_string(), cylinder(0.05, 0.5, 24))];
         let plan = |c: AutoMeshControls| plan_with(&parts, &domain(), 0.5, 0, &c, flow).unwrap();
-        let base = AutoMeshControls { surface_size: Some(MeshLength::Metres(0.04)), ..Default::default() };
+        // (a pin this long gets some by itself)
+        let base = AutoMeshControls { surface_size: Some(MeshLength::Metres(0.04)), curvature: Some(0.0), ..Default::default() };
         let off = plan(base.clone());
-        // off by default: the surface is one piece, as before
-        assert!(off.curvature.is_auto() && off.curvature.value.is_none() && off.spec().surfaces.len() == 1);
+        // off: the surface is one piece
+        assert!(off.curvature.value.is_none() && off.spec().surfaces.len() == 1);
         let on = plan(AutoMeshControls { curvature: Some(36.0), ..base.clone() });
         assert_eq!(on.curvature.value, Some(36.0));
         assert!(!on.curvature.is_auto());
         let (h_off, n_off) = finest(&off);
         let (h_on, n_on) = finest(&on);
-        assert!(h_off > 0.03 && h_on < 0.6 * h_off && n_on > n_off, "{h_off} {h_on} {n_off} {n_on}");
+        assert!(h_off > 0.025 && h_on < 0.6 * h_off && n_on > n_off, "{h_off} {h_on} {n_off} {n_on}");
         // the minimum surface size bounds it
         let floor = plan(AutoMeshControls { curvature: Some(36.0), min_surface_size: Some(MeshLength::Metres(0.02)), ..base });
         let f = finest(&floor).0;
-        assert!(f > 0.0155 && f > 2.0 * h_on, "{f}");
+        assert!(f > 0.0125 && f > 2.0 * h_on, "{f}");
         assert!(AutoMeshControls { curvature: Some(2.0), ..Default::default() }.problem().unwrap().contains("points per circle"));
     }
 

@@ -23,6 +23,9 @@ pub struct WindFacts {
     /// The case's study of the wind comfort round its buildings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub study: Option<WindStudyFacts>,
+    /// The mesh has the cells of such a study: the case may be that of one of its directions, which has no study.
+    #[serde(default)]
+    pub for_people: bool,
 }
 
 /// A study of the wind comfort round buildings (`[wind_comfort]` of a case).
@@ -48,10 +51,11 @@ pub struct WindStudyFacts {
 pub const ROOM: [f64; 4] = [5.0, 10.0, 5.0, 5.0];
 
 impl Facts {
-    /// The case is a study of the wind people on foot meet round buildings: the forces on these are not what it asks, and
-    /// the wind leaves their sharp corners at the same places whatever the first cell at the walls is.
+    /// The case is a study of the wind people on foot meet round buildings, or one of its directions: the forces on these
+    /// are not what it asks, and the wind leaves their sharp corners at the same places whatever the first cell at the
+    /// walls is.
     pub(crate) fn wind_study(&self) -> bool {
-        self.wind.as_ref().is_some_and(|w| w.study.is_some())
+        self.wind.as_ref().is_some_and(|w| w.study.is_some() || w.for_people)
     }
 }
 
@@ -76,16 +80,6 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         );
     }
     let Some(s) = &w.study else { return };
-    if f.solver == SolverKind::Lbm && !w.gusts {
-        v.push(
-            Issue::warning(
-                NodePath::new(&["solver"]),
-                "the study of the wind comfort runs on a lattice under a wind without gusts: the ground takes no speed off it, so it blows too hard in the open, and the calm behind the buildings reaches too far",
-            )
-            .rule("bp.wind_comfort.lattice")
-            .fix("Let gusts come in with the wind", "wind_comfort.prepare", json!({"solver": "lattice"})),
-        );
-    }
     let (solver, mesh) = match f.solver {
         SolverKind::Lbm => ("lattice", f.lattice.as_ref().map(|l| &l.mesh)),
         _ => ("finite_volume", f.fv_mesh.as_ref().map(|m| &m.mesh)),
@@ -102,6 +96,17 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     } else if s.blockage > 0.032 {
         let i = if s.blockage > 0.05 { Issue::warning(region.clone(), blockage_text(s.blockage)) } else { Issue::info(region.clone(), blockage_text(s.blockage)) };
         v.push(prepare(i.rule("bp.wind_comfort.room")));
+    }
+    // after the room: making the tunnel ready lets gusts in too
+    if f.solver == SolverKind::Lbm && !w.gusts {
+        v.push(
+            Issue::warning(
+                NodePath::new(&["solver"]),
+                "the study of the wind comfort runs on a lattice under a wind without gusts: the ground takes no speed off it, so it blows too hard in the open, and the calm behind the buildings reaches too far",
+            )
+            .rule("bp.wind_comfort.lattice")
+            .fix("Let gusts come in with the wind", "wind_comfort.prepare", json!({"solver": "lattice"})),
+        );
     }
     if let Some(c) = s.cell.filter(|c| *c > 0.5 * s.height) {
         let mesh = mesh.map_or(region, |m| NodePath::new(&["meshes", m]));

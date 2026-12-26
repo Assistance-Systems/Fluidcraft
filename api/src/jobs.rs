@@ -96,9 +96,8 @@ fn log_file(dir: &Path, id: &str) -> PathBuf {
 }
 
 pub fn write(dir: &Path, j: &Job) -> std::io::Result<()> {
-    let tmp = dir.join(format!("{}.json.tmp", j.id));
-    std::fs::write(&tmp, serde_json::to_string_pretty(j).unwrap_or_default())?;
-    std::fs::rename(tmp, job_file(dir, &j.id))
+    // the worker, and every program that shows the queue or changes it, can write a job at the same moment
+    fluidcraft_case::restart::write_atomic(&job_file(dir, &j.id), serde_json::to_string_pretty(j).unwrap_or_default().as_bytes())
 }
 
 pub fn read(dir: &Path, id: &str) -> Option<Job> {
@@ -385,6 +384,7 @@ fn run_one(dir: &Path, j: &mut Job) -> (String, Option<String>) {
         return ("failed".into(), Some(n.clone()));
     }
     s.history_every = j.history_every_s;
+    s.runs_of = j.case_file.clone();
     if let Err(e) = s.start_run_from(j.resume.clone()) {
         append_log(dir, &j.id, &[format!("failed: {e}")]);
         return ("failed".into(), Some(e));

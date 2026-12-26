@@ -145,7 +145,19 @@ impl XyPlots {
             ui.end_row();
             crate::app::field(ui, "Fields").on_hover_text("A series for each field on each part");
             ui.vertical(|ui| {
-                let cx = crate::scene_editor::Context { catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
+                let cx = crate::scene_editor::Context {
+                    catalog,
+                    surfaces: &[],
+                    parts: &[],
+                    centre: [0.0; 3],
+                    size: 1.0,
+                    speed: 1.0,
+                    domain: None,
+                    reports: &[],
+                    ranges: &[],
+                    symmetry: &[],
+                    inlets_inside: None,
+                };
                 let mut gone = None;
                 for (i, f) in x.fields.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
@@ -200,7 +212,7 @@ impl XyPlots {
 /// A plot of `m` with no series yet.
 fn empty(m: &Monitor) -> Plot {
     let x_label = m.xy.as_ref().map_or("", |xy| xy.x.label()).to_string();
-    Plot { title: m.name.clone(), x_label, y_label: String::new(), series: vec![], style: m.style.clone() }
+    Plot { title: m.name.clone(), x_label, y_label: String::new(), series: vec![], history: false, style: m.style.clone() }
 }
 
 /// Put `name` in `list` (at its end) or take it out.

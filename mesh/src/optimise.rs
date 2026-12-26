@@ -34,15 +34,16 @@ pub const MAX_SKEW: f64 = 4.0;
 /// How [`improve_with`] takes the centre of a tetrahedron.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TetCentre {
-    /// By the mesh's own rule ([`cell_centre_volume`]), as the solver sees the cell: where a
-    /// tetrahedron is flat its centre is where its faces' centres are, not its centroid.
+    /// By the mesh's own rule ([`cell_centre_volume`]), as the solver sees the cell: a tetrahedron, flat
+    /// or not, has its centre in its centroid.
     #[default]
     Mesh,
     /// At its centroid. The cells of a polyhedral mesh are the dual of the tetrahedra, with a point
     /// of the dual at each centroid: nobody sees the tetrahedra as cells, and the lines that are to
-    /// be orthogonal to the faces are the ones between centroids. With the mesh's rule the pass
-    /// made flat tetrahedra look orthogonal at centres the dual does not use, and the polyhedral
-    /// mesh of the Rudolph part had 53 cells above 70° where the centroids give 2.
+    /// be orthogonal to the faces are the ones between centroids. This holds whatever the mesh's rule
+    /// is: when that one had flat tetrahedra in the middle of their faces, the pass made them look
+    /// orthogonal at centres the dual does not use, and the polyhedral mesh of the Rudolph part had
+    /// 53 cells above 70° where the centroids give 2.
     Centroid,
 }
 
@@ -862,25 +863,26 @@ mod tests {
         m
     }
 
-    /// The pass takes a tetrahedron at its centroid when asked to (the points of a polyhedral dual
-    /// are there), and as the mesh does otherwise, where a flat one has its centre in its faces.
+    /// The pass takes a tetrahedron at its centroid, flat ones as well: by the mesh's own rule, and when asked to (the points of
+    /// a polyhedral dual are there).
     #[test]
-    fn the_centre_of_a_tetrahedron_is_the_meshs_or_its_centroid() {
+    fn the_centre_of_a_tetrahedron_is_its_centroid() {
         let m = flattened_tets();
         let (mesh, centroid) = (Local::new(&m), Local::with(&m, TetCentre::Centroid));
-        let mut apart = 0;
+        let mut flat = 0;
         for c in 0..m.n_cells() {
             let pts: Vec<V3> = m.cell_points(c).into_iter().map(|p| m.points()[p]).collect();
             assert_eq!(pts.len(), 4);
             let mean = scale(pts.iter().fold([0.0; 3], |a, &p| add(a, p)), 0.25);
             assert_eq!(mesh.cc[c], m.cell_centres()[c], "cell {c}");
-            assert!(norm(sub(centroid.cc[c], mean)) < 1e-12, "cell {c}: centre {:?} against the centroid {mean:?}", centroid.cc[c]);
-            assert!((centroid.cv[c] - m.cell_volumes()[c]).abs() < 1e-12 * (1.0 + m.cell_volumes()[c]), "cell {c}");
-            if norm(sub(mesh.cc[c], mean)) > 1e-3 {
-                apart += 1;
+            for (l, rule) in [(&mesh, "the mesh's rule"), (&centroid, "the centroid")] {
+                assert!(norm(sub(l.cc[c], mean)) < 1e-12, "cell {c} by {rule}: centre {:?} against the centroid {mean:?}", l.cc[c]);
             }
+            assert!((centroid.cv[c] - m.cell_volumes()[c]).abs() < 1e-12 * (1.0 + m.cell_volumes()[c]), "cell {c}");
+            let widest = m.cell_faces(c).iter().map(|&f| norm(m.face_areas()[f])).fold(0.0, f64::max);
+            flat += (m.cell_volumes()[c] < 0.02 * widest * widest.sqrt()) as usize;
         }
-        assert!(apart > 0, "no tetrahedron of the block is one the mesh's rule takes off its centroid");
+        assert!(flat > 0, "no tetrahedron of the block is flat");
         // a mesh that is not tetrahedra is the same either way
         let hex = BlockMesh::new([3, 3, 3], [0.0; 3], [1.0; 3]).build().unwrap();
         let (a, b) = (Local::new(&hex), Local::with(&hex, TetCentre::Centroid));

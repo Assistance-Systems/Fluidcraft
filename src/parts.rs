@@ -85,7 +85,13 @@ impl LengthUnit {
     /// exports are usually in millimetres, so a part larger than 20 units is taken to be in
     /// mm, else in m.
     pub fn guess(largest: f64) -> LengthUnit {
-        if largest > 20.0 {
+        LengthUnit::guess_beyond(largest, 20.0)
+    }
+
+    /// [`LengthUnit::guess`] for a part that may be `metres` large: mm for one larger than as many of
+    /// its units, else m.
+    pub fn guess_beyond(largest: f64, metres: f64) -> LengthUnit {
+        if largest > metres {
             LengthUnit::Mm
         } else {
             LengthUnit::M
@@ -600,7 +606,7 @@ pub fn planning<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Whether this thread plans a study ([`planning`]).
-pub(crate) fn is_planning() -> bool {
+pub fn is_planning() -> bool {
     PLANNING.with(Cell::get)
 }
 
@@ -1106,9 +1112,7 @@ pub fn resolve_paths(parts: &mut [Part], base: &Path) {
             PartSource::Discrete { file, .. } | PartSource::Buildings { file, .. } => file,
             _ => continue,
         };
-        if path.is_relative() && !path.as_os_str().is_empty() {
-            *path = base.join(&*path);
-        }
+        crate::case::from_folder(base, path);
     }
 }
 

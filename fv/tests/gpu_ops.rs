@@ -8,6 +8,11 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::needless_range_loop)]
 
+#[path = "common/crushed.rs"]
+mod crushed;
+#[path = "common/thin_layers.rs"]
+mod thin_layers;
+
 use fluidcraft_fv::field::{Bc, ScalarField};
 use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, Kernels, Precision, Transport, TransportOptions};
 use fluidcraft_fv::grad;
@@ -242,6 +247,34 @@ fn gradients_and_limiter_match_cpu() {
     }
 }
 
+/// The gradient that convection takes (`grad::for_convection`), scheme by scheme, on a mesh with cells of thin wall layers
+/// that overreach at the bends of the wall, and on one without any.
+#[test]
+fn the_gradient_of_the_convection_matches_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for ridge in [true, false] {
+            let m = thin_layers::mesh(1e-3, ridge);
+            let d = dev_for(&ctx, &m, p);
+            assert_eq!(d.geom.overreaching.is_some(), ridge);
+            let mut phi = ScalarField::uniform(&m, "u", 0.0, Bc::ZeroGradient);
+            for (c, v) in phi.cells.iter_mut().enumerate() {
+                *v = rough(m.mesh.cell_centres()[c]);
+            }
+            phi.update_boundary(&m, None);
+            let ls = grad::least_squares(&m, &phi);
+            let (gp, g_in, out) = (d.field_from(&phi).unwrap(), upload_vectors(&d, &ls), d.cell_vector("lim").unwrap());
+            for scheme in [Convection::Upwind, Convection::LinearUpwind, Convection::Central, Convection::LimitedLinear, Convection::BoundedCentral, Convection::Hybrid] {
+                d.exec(|pl| d.for_convection(pl, &gp, &g_in, scheme, &out)).unwrap();
+                let cpu = grad::for_convection(&m, &phi, &ls, scheme);
+                check_vectors(&out.download_vectors().unwrap(), &cpu, tol(p), &format!("ridge {ridge} {scheme:?} {p:?}"));
+                let limited = (0..m.n_cells()).filter(|&c| cpu[c] != ls[c]).count();
+                assert_eq!(limited > 0, ridge && matches!(scheme, Convection::LinearUpwind | Convection::Hybrid), "{scheme:?}: {limited} cells limited");
+            }
+        }
+    }
+}
+
 /// A linear field has its exact gradient from the least-squares kernel on every mesh (the
 /// kernel's own correctness, not only agreement with the CPU).
 #[test]
@@ -343,6 +376,36 @@ fn kept_least_squares_geometry() {
                 assert_eq!(used, vec![("k_grad_ls", 1)], "{tag}: a field with other empty patches");
                 check_vectors(&out.download_vectors().unwrap(), &grad::least_squares(&m, &other), t, &format!("{tag}: other empty patches"));
             }
+        }
+    }
+}
+
+/// In the cells of crushed layers at a fold of the wall the gradient is made another way (`FvMesh::crushed`), and the
+/// device does the same: with the kept matrices, without them, and where only the cells of the boundary are made again.
+#[test]
+fn the_gradient_over_a_fold_of_crushed_layers_matches_cpu() {
+    let Some(ctx) = device() else { return };
+    let m = crushed::Stack { layer: Some(1e-4), lean: 0.5, bump: 0.0, pushed: 0.1 }.over_a_ridge(0.25);
+    let mut phi = mixed_field(&m, rough);
+    let first = grad::least_squares(&m, &phi);
+    let before = phi.clone();
+    phi.update_boundary(&m, Some(&first));
+    let then = grad::least_squares(&m, &phi);
+    for p in precisions(&ctx) {
+        for kept in [true, false] {
+            let mut d = dev_for(&ctx, &m, p);
+            d.attach_topology(&m);
+            d.lsq_kept = kept;
+            assert!(d.geom.by_faces.as_ref().is_some_and(|l| l.len == crushed::CELLS[0] * crushed::LAYERS));
+            let (gp, out) = (d.field_from(&before).unwrap(), d.cell_vector("g").unwrap());
+            d.exec(|pl| d.grad_least_squares(pl, &gp, &out)).unwrap();
+            check_vectors(&out.download_vectors().unwrap(), &first, tol(p), &format!("{p:?}, kept {kept}"));
+            d.exec(|pl| {
+                d.update_boundary(pl, &gp, Some(&out))?;
+                d.grad_least_squares_again(pl, &gp, &out)
+            })
+            .unwrap();
+            check_vectors(&out.download_vectors().unwrap(), &then, tol(p), &format!("{p:?}, kept {kept}: again"));
         }
     }
 }
@@ -562,6 +625,53 @@ fn laplacian_matches_cpu() {
                 let (a, b) = (ops::laplacian(&good, &gamma(&good), &phi_g, Some(&grad::least_squares(&good, &phi_g))), ops::laplacian(&m, &gm, &phi, Some(&g)));
                 let cut = a.source.iter().zip(&b.source).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
                 assert!(cut > 1e-6, "the non-orthogonal limit did not cut anything ({cut:e})");
+            }
+        }
+    }
+}
+
+/// Convection and diffusion held within bounds, in a steady run and in one in time, on the sides of a hot spot, where the two
+/// schemes ask for more than a cell may take on meshes whose cells slant.
+#[test]
+fn transport_within_bounds_matches_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (name, m) in meshes() {
+            let d = dev_for(&ctx, &m, p);
+            let phi = mixed_field(&m, |x| rough(x) + if (x[0] - 0.5).abs() < 0.2 && (x[1] - 0.4).abs() < 0.2 { 20.0 } else { 0.0 });
+            let gp = d.field_from(&phi).unwrap();
+            let (fx, gm) = (flux(&m), gamma(&m));
+            let (fl, ga) = (upload_faces(&d, &fx), upload_faces(&d, &gm));
+            let g = grad::least_squares(&m, &phi);
+            let gl = grad::cell_limited(&m, &phi, &g);
+            let (gd, gld) = (upload_vectors(&d, &g), upload_vectors(&d, &gl));
+            let shares = gpu::GpuArray::new(&ctx, p, "shares", m.n_cells(), 4).unwrap();
+            let mat = d.matrix().unwrap();
+            let mut free = ops::convection(&m, &fx, &phi, Convection::LimitedLinear, Some(&gl));
+            free.add(&ops::laplacian(&m, &gm, &phi, Some(&g)));
+            for steady in [false, true] {
+                d.exec(|pl| {
+                    d.zero_matrix(pl, &mat);
+                    d.transport_bounded(pl, &mat, &fl, &ga, &gp, &gd, &gld, &shares, steady)
+                })
+                .unwrap();
+                let (mut dev, mut cpu) = (mat.download().unwrap(), ops::transport_bounded(&m, &fx, &gm, &phi, &g, &gl, steady));
+                let tag = format!("{name} {p:?} within bounds, steady {steady}");
+                // the pull of a steady run is in the diagonal and, times the cell's value, in the source: compared by itself
+                // (it has fewer digits, a ratio of two small numbers where a cell stands close to its neighbour), then taken out
+                let pulled = cpu.diag.iter().zip(&free.diag).filter(|(a, b)| a > b).count();
+                check(&dev.diag, &cpu.diag, if steady { 100.0 } else { 1.0 } * tol(p), &format!("{tag}: diagonal"));
+                for a in [&mut dev, &mut cpu] {
+                    for c in 0..m.n_cells() {
+                        a.source[c] -= (a.diag[c] - free.diag[c]) * phi.cells[c];
+                        a.diag[c] = free.diag[c];
+                    }
+                }
+                check_matrix(&dev, &cpu, tol(p), &tag);
+                let held = cpu.source.iter().zip(&free.source).filter(|(a, b)| (*a - *b).abs() > 1e-6).count();
+                if ["graded skewed hex", "tetrahedra", "polyhedra"].contains(&name) {
+                    assert!(held > 0 && (pulled > 0) == steady, "{tag}: {held} cells held back, {pulled} pulled");
+                }
             }
         }
     }

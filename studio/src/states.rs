@@ -59,6 +59,56 @@ fn size(bytes: u64) -> String {
     }
 }
 
+/// A moment that a run saved, with what it has of it.
+struct Moment<'a> {
+    /// What opens it: the file of its fields, or where there is none, which is slower, its restart file.
+    open: &'a SavedState,
+    /// What a run goes on from.
+    restart: Option<&'a SavedState>,
+    /// The size of its files together.
+    bytes: u64,
+}
+
+impl Moment<'_> {
+    /// Its files and what each of them is.
+    fn files(&self) -> String {
+        let of = |st: &SavedState| {
+            let what = match st.kind {
+                StateKind::Fields => "Every zone and field, which opens fast",
+                StateKind::Restart => "The whole state of the solver, to go on from",
+                StateKind::Vtu => "The fields of the cells as ParaView reads them",
+            };
+            format!("{what}: {}", st.file.display())
+        };
+        let other = self.restart.filter(|r| r.file != self.open.file);
+        std::iter::once(self.open).chain(other).map(of).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The moments of `states`, each once, in the order of the first of its files.
+fn moments(states: &[SavedState]) -> Vec<Moment<'_>> {
+    let mut all: Vec<Moment> = vec![];
+    for st in states {
+        let restart = Some(st).filter(|st| st.can_continue());
+        // the fields and the restart file of one step of a run
+        let other = |m: &&mut Moment| {
+            let kinds = [m.open.kind, st.kind];
+            st.step.is_some() && (m.open.run, m.open.step) == (st.run, st.step) && kinds.contains(&StateKind::Fields) && kinds.contains(&StateKind::Restart)
+        };
+        match all.iter_mut().rev().find(other) {
+            Some(m) => {
+                m.bytes += st.bytes;
+                m.restart = m.restart.or(restart);
+                if st.kind == StateKind::Fields {
+                    m.open = st;
+                }
+            }
+            None => all.push(Moment { open: st, restart, bytes: st.bytes }),
+        }
+    }
+    all
+}
+
 fn ago(ms: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -79,6 +129,14 @@ impl StatesWindow {
         self.open = true;
         self.folder = folder;
         self.listed = None;
+    }
+
+    /// Read the last moment that run `run` of the case saved, also with the window closed.
+    pub fn open_run(&mut self, ctx: &egui::Context, s: &Session, run: u32) -> Result<(), String> {
+        let folder = s.output_dir();
+        let st = states::pick(&states::list(&folder)?, Some(run), None, None)?.clone();
+        self.start_loading(ctx, st, folder, s.case.clone());
+        Ok(())
     }
 
     /// Whether a state is being read.
@@ -106,7 +164,7 @@ impl StatesWindow {
         let mut close = false;
         let mut window_open = self.open;
         crate::modal::window(ctx, "Saved states").open(&mut window_open).default_size([700.0, 420.0]).show(ctx, |ui| {
-            ui.label("Every moment the runs saved: their fields (as Solver > Save fields says) and their restart files. Open one to look at it in the field scenes; the files are only read, so a run that is still going is not disturbed. (STAR-CCM+: the simulation files of Auto Save; solution history)");
+            ui.label("Every moment the runs saved, the newest first. Open shows one in the field scenes and only reads its files, so a run that is still going is not disturbed. Continue starts a new run from there. (STAR-CCM+: the simulation files of Auto Save; solution history)");
             ui.horizontal(|ui| {
                 ui.label("Folder:");
                 ui.monospace(folder.display().to_string());
@@ -156,37 +214,31 @@ impl StatesWindow {
                 ui.weak(n);
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("saved_states").num_columns(7).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for h in ["Run", "Step", "Time", "Kind", "Size", "Saved", ""] {
+                egui::Grid::new("saved_states").num_columns(5).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for h in ["Run", "Moment", "Size", "Saved", ""] {
                         ui.strong(h);
                     }
                     ui.end_row();
-                    for st in l.states.iter().rev() {
+                    for m in moments(&l.states).iter().rev() {
+                        let st = m.open;
                         let state = st.run.and_then(|r| l.runs.iter().find(|x| x.run == r)).map(|x| x.state.as_str()).unwrap_or("");
                         let run = st.run.map(|r| r.to_string()).unwrap_or_else(|| "–".into());
                         let r = ui.label(if state == "running" { format!("{run} (running)") } else { run });
-                        r.on_hover_text(st.file.display().to_string());
-                        ui.label(st.step.map(|n| n.to_string()).unwrap_or_default());
-                        ui.label(format!("{:.4} s", st.time));
-                        let (kind, why) = match st.kind {
-                            StateKind::Fields => ("Fields", "Every zone and field: opens fast"),
-                            StateKind::Restart => ("Restart", "The whole solver state: opens its cell fields, and a run can continue from it"),
-                            StateKind::Vtu => ("VTU", "Cell fields in a .vtu file (as ParaView reads it)"),
-                        };
-                        ui.label(kind).on_hover_text(why);
-                        ui.label(size(st.bytes));
+                        r.on_hover_text(m.files());
+                        ui.label(st.moment());
+                        ui.label(size(m.bytes));
                         ui.label(ago(st.saved_ms));
                         ui.horizontal(|ui| {
-                            let is_open = s.opened.as_ref().is_some_and(|o| o.state.file == st.file);
+                            let is_open = s.opened.as_ref().is_some_and(|o| o.state.file == st.file || m.restart.is_some_and(|r| o.state.file == r.file));
                             if ui.add_enabled(self.loading.is_none() && !is_open, egui::Button::new("Open").small()).on_hover_text("Show this moment in the field scenes (read-only)").clicked() {
                                 open_it = Some(st.clone());
                             }
                             if ui.small_button("Export for ParaView…").on_hover_text("Write this moment's flow field for ParaView (.vtu), or every saved step of its run as a time series").clicked() {
                                 export = Some((st.clone(), folder.clone(), own));
                             }
-                            if st.can_continue() {
+                            if let Some(st) = m.restart {
                                 if own {
-                                    let tip = "Continue the run from this restart file: a new run that starts here (raise the stopping criteria first to run longer)";
+                                    let tip = "Continue the run from this restart file, as a new run that starts here";
                                     if ui.add_enabled(!running, egui::Button::new("Continue").small()).on_hover_text(tip).on_disabled_hover_text("A run is going").clicked() {
                                         resume = Some(st.file.clone());
                                     }
@@ -278,5 +330,31 @@ impl StatesWindow {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_moment_is_listed_once_with_all_it_has() {
+        let state = |run: u32, step: u64, kind: StateKind| SavedState {
+            run: Some(run),
+            step: Some(step),
+            time: step as f64,
+            steady: true,
+            kind,
+            file: format!("{run}/{step}.{}", kind.label()).into(),
+            bytes: 100,
+            saved_ms: 0,
+        };
+        let (fields, restart) = (StateKind::Fields, StateKind::Restart);
+        // the end of a run has both files, and on its way it saved one kind or the other
+        let states = [state(1, 200, restart), state(1, 200, fields), state(2, 100, fields), state(2, 150, restart), state(2, 200, fields), state(2, 200, restart)];
+        let listed: Vec<_> = moments(&states).iter().map(|m| (m.open.run.unwrap(), m.open.moment(), m.open.kind, m.restart.is_some(), m.bytes)).collect();
+        let at = |run: u32, n: u64, kind: StateKind, goes_on: bool, bytes: u64| (run, format!("iteration {n}"), kind, goes_on, bytes);
+        assert_eq!(listed, [at(1, 200, fields, true, 200), at(2, 100, fields, false, 100), at(2, 150, restart, true, 100), at(2, 200, fields, true, 200)]);
+        assert!(moments(&states)[0].files().contains("1/200.fields\nThe whole state of the solver"));
     }
 }

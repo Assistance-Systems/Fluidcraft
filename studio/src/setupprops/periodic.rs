@@ -8,6 +8,7 @@
 //! the rotating zone whose side turns.
 
 use super::{text, Panel, SET};
+use crate::quantity::shown_unit;
 use crate::setuptree::SetupNode;
 use eframe::egui::{self, RichText};
 use fluidcraft_case::mixing::{InterfaceKind, MixingAveraging, MixingPlane};
@@ -128,7 +129,7 @@ impl Panel<'_> {
     /// Tick boxes for the surfaces of one side (`key`: "side_a" or "side_b"), as for a
     /// boundary's surfaces; `taken` names what else has a surface.
     fn side(&mut self, ui: &mut egui::Ui, key: &str, title: &str, chosen: &[String], taken: &[(String, String)]) {
-        let known = self.s.surfaces();
+        let known = self.s.named_surfaces();
         let mut all = known.clone();
         all.extend(chosen.iter().filter(|c| !known.contains(c)).cloned());
         ui.add_space(4.0);
@@ -193,13 +194,13 @@ impl Panel<'_> {
         crate::app::in_row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             for i in 0..3 {
-                if let Some(x) = self.num_box(ui, &format!("{key}.{i}"), label, v.map(|v| v[i]), unit, dim, 56.0, "auto") {
+                if let Some(x) = self.bare_box(ui, &format!("{key}.{i}"), label, v.map(|v| v[i]), unit, dim, 56.0, "auto") {
                     let mut n = v.unwrap_or([0.0; 3]);
                     n[i] = x;
                     self.change(key, json!(n));
                 }
             }
-            crate::app::unit_after(ui, unit);
+            crate::app::unit_after(ui, shown_unit(unit, dim));
             self.auto_or_set(ui, key, v.is_some(), why);
         });
         ui.end_row();
@@ -214,7 +215,6 @@ impl Panel<'_> {
             if let Some(x) = self.num_box(ui, key, label, angle, "°", Dim::ANGLE, 70.0, "auto") {
                 self.change(key, json!(x));
             }
-            ui.weak("°");
             self.auto_or_set(ui, key, angle.is_some(), "found from the mesh: the angle between the centres of the two sides about the axis");
         });
         ui.end_row();

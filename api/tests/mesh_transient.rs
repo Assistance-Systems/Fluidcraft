@@ -130,9 +130,7 @@ fn prepare(h: f64, mode: &str) -> Result<(Session, AutoMesh), String> {
             return Err("grading made no moves".into());
         }
     }
-    if matches!(mode, "sized" | "graded") {
-        println!("final {mode} handoff={:?}", auto.layers.handoff);
-    }
+    println!("final {mode} handoff={:?}", auto.layers.handoff);
     let mesh_s = start.elapsed().as_secs_f64();
     let q = quality::check(&auto.mesh);
     let audit = quality::audit::inspect(&auto.mesh);

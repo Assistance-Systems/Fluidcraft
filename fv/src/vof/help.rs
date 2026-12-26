@@ -108,9 +108,9 @@ pub const FIELD_HELP: &[(&str, &str)] = &[
     ("vof.scheme", "How the water surface is moved between cells. Keep CICSAM unless you want to compare with STAR-CCM+ (HRIC)."),
 ];
 
-/// Preflight checks of a set-up free-surface case. Errors block the run; warnings colour the
-/// node yellow. Each issue explains the problem in plain words and, where possible, carries a
-/// one-click fix as a command of the shared command layer. `physics` is the name of the
+/// What the solver sees on the mesh at hand when a free-surface case is set up, for the notes of the
+/// run ([`super::case::check`]). Each issue explains the problem in plain words and, where possible,
+/// carries a one-click fix as a command of the shared command layer. `physics` is the name of the
 /// physics object in the case (its node is `physics/<name>`).
 pub fn check(s: &TwoPhase, dt: Option<f64>, physics: &str) -> Vec<Issue> {
     let mut out = Vec::new();
@@ -181,10 +181,10 @@ pub fn check(s: &TwoPhase, dt: Option<f64>, physics: &str) -> Vec<Issue> {
     if band > 0 && irregular as f64 > 0.05 * band as f64 {
         let mut issue =
             Issue::new(
-                Severity::Warning,
+                Severity::Info,
                 NodePath::from("mesh"),
                 format!(
-                    "{irregular} of the {band} cell faces at the water surface are skewed or not at right angles. A flat surface on such cells sloshes by itself by about the size of the irregularity."
+                    "{irregular} of the {band} cell faces at the water surface are skewed or not at right angles. Waves lose height about twice as fast on such cells."
                 ),
             )
             .rule("vof.mesh.surface_band")
@@ -199,8 +199,9 @@ pub fn check(s: &TwoPhase, dt: Option<f64>, physics: &str) -> Vec<Issue> {
 
 /// Number of internal faces in the free-surface band that are irregular (more than 2°
 /// between the face normal and the line between the cell centres, or the face centre more than
-/// 2 % of that distance off the line), and the number of faces in the band. The hydrostatic
-/// tank test shows visible sloshing from 5 % random point displacement.
+/// 2 % of that distance off the line), and the number of faces in the band. On rows and columns
+/// that wave a standing wave falls to 0.942 of its height in half a period, on straight ones to
+/// 0.97 (VALIDATION.md, "Cells that slant").
 pub fn surface_band_quality(s: &TwoPhase) -> (usize, usize, Option<[f64; 3]>) {
     let m = &s.m;
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
@@ -231,19 +232,22 @@ pub fn surface_band_quality(s: &TwoPhase) -> (usize, usize, Option<[f64; 3]>) {
     (bad, band, worst.map(|w| w.0))
 }
 
+/// The lowest and the highest point of patch `k`, as heights against gravity.
+pub(super) fn heights(s: &TwoPhase, k: usize) -> (f64, f64) {
+    let mesh = &s.m.mesh;
+    let points = mesh.patches()[k].faces().flat_map(|f| mesh.face(f)).map(|&i| s.height(mesh.points()[i]));
+    points.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| (a.min(h), b.max(h)))
+}
+
 /// Checks of the "open to calm sea" sides and the damping zones.
 fn open_boundary_checks(s: &TwoPhase) -> Vec<Issue> {
     let mut out = Vec::new();
     let m = &s.m;
-    let pts = m.mesh.points();
     let cc = m.mesh.cell_centres();
     for &(k, _, level) in &s.atmosphere {
         let Some(l) = level else { continue };
         let patch = &m.mesh.patches()[k];
-        let (lo, hi) = patch
-            .faces()
-            .flat_map(|f| m.mesh.face(f).iter().map(|&i| s.height(pts[i])))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), h| (a.min(h), b.max(h)));
+        let (lo, hi) = heights(s, k);
         let node = NodePath::from(format!("boundaries/{}", patch.name));
         if l <= lo || l >= hi {
             out.push(
@@ -260,13 +264,13 @@ fn open_boundary_checks(s: &TwoPhase) -> Vec<Issue> {
                 .hint("Set the outside water level to the still water level of the sea, which normally lies between the bottom and the top of this side."),
             );
         }
-        // Is there a damping zone reaching this patch?
+        // Is there a damping zone reaching this patch, or with waves one that takes them in?
         let fc = m.mesh.face_centres();
         let covered = s
             .damping_zones
             .iter()
             .any(|z| patch.faces().any(|f| z.rate(fc[f]) > 0.0));
-        if !covered {
+        if !covered && !s.forcing_zones.iter().any(|z| patch.faces().any(|f| z.rate(fc[f]) > 0.0)) {
             out.push(
                 Issue::warning(
                     node,

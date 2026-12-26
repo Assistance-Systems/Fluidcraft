@@ -60,6 +60,7 @@ mod render3d;
 mod report_expr;
 mod ribbon;
 mod ribbon_icons;
+mod runs;
 mod scene_editor;
 mod importdialog;
 mod insideview;
@@ -86,6 +87,7 @@ mod bugreport;
 mod updatecheck;
 mod viewport;
 mod views3d;
+mod watched;
 mod windcomfort;
 mod worker;
 mod xyplot;
@@ -149,6 +151,8 @@ fn main() -> eframe::Result {
     };
     let start = std::env::args().nth(1).map(std::path::PathBuf::from);
     let run = eframe::run_native("FluidCraft Studio", opts, Box::new(move |cc| Ok(Box::new(app::Studio::new(cc, start)))));
+    // the window is gone, and a run that was under way stops after the step it is in
+    fluidcraft_api::run::wait_for_runs(fluidcraft_api::run::LAST_STEP);
     if let Err(e) = &run {
         // the event loop could not start: no display server answered, say so in plain words
         let text = format!("{e:?}");

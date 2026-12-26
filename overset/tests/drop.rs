@@ -27,9 +27,9 @@ fn free_fall_overset_matches_whole_domain_motion() {
     );
     // validation/overset-vs-wdm-drop/tolerances.toml
     assert!(peak.abs() < 0.06, "peak force {peak}");
-    assert!(rms < 0.04, "RMS force difference {rms}");
-    assert!(dv < 0.025, "speed difference {dv}");
-    assert!(dy < 0.01, "position difference {dy}");
+    assert!(rms < 0.025, "RMS force difference {rms}");
+    assert!(dv < 0.005, "speed difference {dv}");
+    assert!(dy < 0.003, "position difference {dy}");
     assert!(o.mass_error.abs() < 1e-10 && w.mass_error.abs() < 1e-10, "mass {} {}", o.mass_error, w.mass_error);
     // The water the hand-over correction puts back stays small (it was 2.8 % while moving
     // cut cells kept their p_rgh).

@@ -28,7 +28,8 @@
 //!
 //! Shock waves are not captured: the energy equation is not the conservative one a shock needs (the
 //! advisor warns from Mach 0.7, and the density-based solver captures them). What else this version
-//! does not do yet is refused with the reason and the way out ([`plan`] and [`check_boundary`]):
+//! does not do yet is refused with the reason and the way out ([`fluidcraft_case::left_out`], which
+//! the check of the case says before the run, and [`check_boundary`]):
 //! total-pressure and flow-rate inlets, the far-field condition, gravity, mixtures and the other
 //! physics that need a variable density of their own, conducting solids, zones, periodic pairs and
 //! mesh interfaces, and the turbulence models other than k-ω SST.
@@ -40,11 +41,10 @@ use crate::density::{Compressible, Gas, Law, Temperature, VariableDensity, Visco
 use crate::simple::Simple;
 use fluidcraft_case::field::FieldInfo;
 use fluidcraft_case::gas::{Viscosity, R_UNIVERSAL};
-use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, DensityModel, Material, Region, Setup, Turbulence};
+use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, Material, Region, Setup};
 use fluidcraft_case::solver::SolverError;
 use fluidcraft_case::species::GasProperties;
 use fluidcraft_case::NodePath;
-use serde_json::json;
 
 fn err(message: impl Into<String>, node: &str, hint: &str) -> SolverError {
     SolverError { node: Some(NodePath(node.into())), hint: Some(hint.into()), ..SolverError::new(message) }
@@ -91,26 +91,9 @@ impl GasPlan {
 pub fn plan(setup: &Setup, phys: &Continuum, mat: &Material, region: &Region, pnode: &str) -> Result<Option<GasPlan>, SolverError> {
     let Some(gas) = setup.gas(phys) else { return Ok(None) };
     let gas = gas.map_err(|e| err(e, pnode, "check the molar mass of the ideal gas and the material's heat properties"))?;
-    // (every refusal can be answered by making the flow incompressible)
-    let constant = |e: SolverError| e.with_fix("Set the density constant", "physics.set", json!({"name": phys.name, "equation_of_state": {"type": "constant_density"}}));
-    let refuse = |what: &str, way_out: &str| -> SolverError {
-        constant(err(format!("physics {} is an ideal gas, and the pressure-based solver does not run it together with {what} yet", phys.name), pnode, way_out))
-    };
-    let density_way = "set the density constant for incompressible flow, or choose the density-based solver for a compressible flow with this feature";
-    if !matches!(phys.density, DensityModel::Constant) {
-        return Err(err(
-            format!("physics {} is an ideal gas and has a density model of its own besides it", phys.name),
-            pnode,
-            "keep the ideal gas and set the density model to constant: the gas's density follows its temperature and pressure by itself",
-        )
-        .with_fix("Keep the ideal gas", "density.set", json!({"physics": phys.name, "density": DensityModel::Constant})));
-    }
-    if phys.gravity.is_some() {
-        return Err(refuse(
-            "gravity",
-            "switch gravity off (a gas at these speeds does not feel its own weight), or for hot air that rises set the density constant and the density model to an ideal gas (low Mach number)",
-        )
-        .with_fix("Switch gravity off", "physics.set", json!({"name": phys.name, "gravity_off": true})));
+    // what the gas does not run together with yet: the check of the case names all of it, the run stops at the first
+    if let Some(i) = fluidcraft_case::left_out::gas_refusals(setup, phys, region).into_iter().next() {
+        return Err(SolverError { node: Some(i.node), hint: i.hint, fix: i.fix, ..SolverError::new(i.message) });
     }
     let Some(energy) = &phys.energy else {
         return Err(err(
@@ -119,58 +102,6 @@ pub fn plan(setup: &Setup, phys: &Continuum, mat: &Material, region: &Region, pn
             "switch heat on in the physics",
         ));
     };
-    if energy.radiation.is_some() {
-        return Err(refuse("thermal radiation", density_way));
-    }
-    if !phys.scalars.is_empty() {
-        return Err(refuse("passive scalars", density_way));
-    }
-    // the turbulence models the gas has been validated with (laminar flow, k-ω SST); an inviscid
-    // physics keeps the solver's own message
-    if !matches!(phys.turbulence, Turbulence::Laminar | Turbulence::KOmegaSst | Turbulence::Inviscid) {
-        return Err(refuse(
-            &format!("the turbulence model {}", phys.turbulence.label()),
-            "choose laminar flow or k-ω SST (the other models run with constant density), or the density-based solver",
-        )
-        .with_fix("Use k-ω SST", "physics.set", json!({"name": phys.name, "turbulence": Turbulence::KOmegaSst.id()})));
-    }
-    if phys.curvature_correction.is_some() || phys.qcr.is_some() || phys.kato_launder {
-        return Err(refuse("the curvature correction, QCR or Kato–Launder options of the turbulence model", "switch the option off, or set the density constant"));
-    }
-    let features: [(bool, &str); 14] = [
-        (phys.species.is_some(), "gas mixtures"),
-        (!phys.fires.is_empty(), "fires"),
-        (phys.mixture.is_some(), "the mixture model"),
-        (phys.eulerian.is_some(), "Eulerian multiphase flow"),
-        (phys.film.is_some(), "a liquid film"),
-        (phys.evaporation.is_some(), "evaporation"),
-        (phys.particles.is_some(), "Lagrangian particles"),
-        (phys.cavitation.is_some(), "cavitation"),
-        (phys.multiphase.is_some(), "multiphase flow"),
-        (phys.surface_tension.is_some(), "surface tension"),
-        (phys.waves.is_some(), "waves"),
-        (phys.solar.is_some(), "solar load"),
-        (phys.ventilation.is_some(), "ventilation and comfort"),
-        (phys.broadband_noise.is_some(), "broadband noise sources"),
-    ];
-    if let Some((_, what)) = features.iter().find(|(on, _)| *on) {
-        return Err(refuse(what, density_way));
-    }
-    if mat.non_newtonian.is_some() {
-        return Err(refuse(&format!("the non-Newtonian fluid {}", mat.name), "pick a Newtonian material"));
-    }
-    if !setup.solids.is_empty() {
-        return Err(refuse("conducting solids", "delete the solids, or set the density constant"));
-    }
-    if !region.zones.is_empty() {
-        return Err(refuse("physics zones (porous media, propeller disks, fans, rotating frames)", "delete the zones, or set the density constant"));
-    }
-    if !region.periodic.is_empty() || !region.interfaces.is_empty() {
-        return Err(refuse("periodic pairs or mesh interfaces", "delete them, or set the density constant"));
-    }
-    if !setup.injectors.is_empty() {
-        return Err(refuse("particle injectors", "delete the injectors, or set the density constant"));
-    }
     let cp = mat.thermal.map(|t| t.specific_heat).unwrap_or(gas.gas_constant * gas.gamma / (gas.gamma - 1.0));
     let reference_pressure = phys.equation_of_state.reference_pressure();
     let reference_temperature = energy.initial_temperature;

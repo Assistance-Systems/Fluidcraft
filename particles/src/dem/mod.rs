@@ -86,6 +86,8 @@ pub struct Particle {
     pub age: f64,
 }
 
+crate::restart::stored!(Particle { id, injector, material, x, v, w, r, m, rho, place, age });
+
 impl Particle {
     /// Moment of inertia of a solid sphere, (2/5) m r².
     pub fn inertia(&self) -> f64 {
@@ -173,6 +175,9 @@ struct Memory {
     /// The momentum the fluid gave it by drag, per cell, N s (two-way coupling).
     drag: Vec<(u32, V3)>,
 }
+
+// the rest is a step's own work, done afresh in every step
+crate::restart::stored!(Memory { pairs, walls, near, near_at, near_reach, ..Memory::default() });
 
 /// What the engine counted since the counters were last cleared.
 #[derive(Clone, Debug, Default, PartialEq)]

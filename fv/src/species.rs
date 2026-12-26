@@ -32,7 +32,6 @@
 use crate::density::{Gas, Law, Temperature, VariableDensity, ViscosityLaw};
 use crate::scalar::{Buoyancy, BuoyancyTerm, ScalarBc, ScalarSpec};
 use crate::simple::Simple;
-use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::field::FieldInfo;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, Material, ThermalProperties, Time};
 use fluidcraft_case::solver::SolverError;
@@ -388,41 +387,6 @@ impl GasRun {
             }
         }
         out
-    }
-
-    /// Write the density state (the cells' density, its old levels and the mass fluxes).
-    pub fn save(&self, flow: &Simple, w: &mut Writer) {
-        let Some(d) = &flow.density else { return };
-        w.f64s("density.r", &d.cells);
-        w.f64s("density.mass_flux", &d.mass_flux);
-        if let Some(o) = &d.old {
-            w.f64s("density.old", o);
-        }
-        if let Some(o) = &d.old_old {
-            w.f64s("density.old_old", o);
-        }
-    }
-
-    /// Read what [`GasRun::save`] wrote, after the scalars and fluxes are back (a checkpoint
-    /// without it starts the density from the scalars).
-    pub fn load(&self, flow: &mut Simple, r: &mut Reader) -> Result<(), CheckpointError> {
-        let (m, scalars, flux) = (&flow.m, &flow.scalars, &flow.flux);
-        let Some(d) = flow.density.as_mut() else { return Ok(()) };
-        d.update(m, scalars, 1.0);
-        if r.has("density.r") {
-            r.f64s_into("density.r", &mut d.cells)?;
-            r.f64s_into("density.mass_flux", &mut d.mass_flux)?;
-            d.old = if r.has("density.old") { Some(r.f64s("density.old")?) } else { None };
-            d.old_old = if r.has("density.old_old") { Some(r.f64s("density.old_old")?) } else { None };
-            // the faces follow the cells as in the run
-            let ni = m.n_internal();
-            let mut faces = crate::ops::interpolate(m, &d.cells);
-            faces[ni..].copy_from_slice(&d.boundary);
-            d.faces = faces;
-        } else {
-            d.reset_mass_flux(flux);
-        }
-        Ok(())
     }
 }
 

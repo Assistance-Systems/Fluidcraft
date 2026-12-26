@@ -93,28 +93,56 @@ fn implicit_panel_in_a_channel_stays_finite_and_converges() {
     assert!((rec.max_displacement - s.stats.max_displacement).abs() < 1e-6 * s.stats.max_displacement);
 }
 
+/// A run that is saved, stopped and started again goes on as if it had not stopped, to the last bit: with every way
+/// to couple, in time (the mesh fluxes of the step before and the iterations that are used again come along) and
+/// steady (in the middle of a round of coupling iterations).
 #[test]
 fn a_restart_continues_the_coupled_run() {
-    let mut a = solver("transient", json!({"reuse_steps": 2}));
-    for _ in 0..2 {
-        step(&mut a, 0.02);
+    let couplings = [
+        json!({"flow_iterations": 3}),
+        json!({"flow_iterations": 3, "reuse_steps": 2}),
+        json!({"flow_iterations": 3, "acceleration": "aitken"}),
+        json!({"flow_iterations": 3, "acceleration": "constant", "relaxation": 0.2}),
+        json!({"flow_iterations": 3, "coupling": "explicit"}),
+    ];
+    let mut found = vec![];
+    for (time, coupling) in ["transient", "steady"].iter().flat_map(|t| couplings.iter().map(move |c| (*t, c))) {
+        // a panel heavy and stiff enough for the explicit coupling too
+        let new = || {
+            let mut st = setup(time, coupling.clone());
+            if let fluidcraft_case::fsi::Structure::Beam(b) = &mut st.fsi.0[0].structure {
+                b.density = 8000.0;
+                b.youngs_modulus = 1.0e8;
+            }
+            fluidcraft_fsi::setup::build(&st, "Channel", mesh(), Path::new(".")).unwrap()
+        };
+        let go = |s: &mut FsiSolver, n: usize| (0..n).for_each(|_| if time == "steady" { drop(step_coupled(s, &mut [], 1.0, 1, 0.0).unwrap()) } else { drop(step(s, 0.02)) });
+        let (first, more) = if time == "steady" { (23, 10) } else { (3, 3) };
+        let mut a = new();
+        go(&mut a, first);
+        let mut w = Writer::new();
+        a.save(&mut w);
+        let mut b = new();
+        b.load(&mut Reader::new(w.finish()).unwrap()).unwrap();
+        assert_eq!((b.time(), b.monitor_displacement()), (a.time(), a.monitor_displacement()));
+        assert_eq!(b.fv.flow.m.mesh.points(), a.fv.flow.m.mesh.points(), "the mesh is restored where the structure left it");
+        go(&mut a, more);
+        go(&mut b, more);
+        let state = |s: &FsiSolver| {
+            [s.fv.flow.p.cells.clone(), s.fv.flow.flux.clone(), s.fv.flow.m.mesh.points().iter().flatten().copied().collect(), s.monitor_displacement().to_vec()].concat()
+        };
+        let (x, y) = (state(&a), state(&b));
+        let apart = x.iter().zip(&y).filter(|(p, q)| p.to_bits() != q.to_bits()).count();
+        if apart > 0 {
+            found.push(format!(
+                "{time}, {coupling}: {apart} of {} values; the middle of the panel at {:e} m, {:e} m after the restart",
+                x.len(),
+                a.monitor_displacement()[1],
+                b.monitor_displacement()[1]
+            ));
+        }
     }
-    let mut w = Writer::new();
-    a.save(&mut w);
-    let mut b = solver("transient", json!({"reuse_steps": 2}));
-    b.load(&mut Reader::new(w.finish()).unwrap()).unwrap();
-    assert_eq!(b.time(), a.time());
-    assert_eq!(b.monitor_displacement(), a.monitor_displacement());
-    let (pa, pb) = (a.fv.flow.m.mesh.points().to_vec(), b.fv.flow.m.mesh.points().to_vec());
-    assert_eq!(pa, pb, "the mesh is restored where the structure left it");
-    step(&mut a, 0.02);
-    step(&mut b, 0.02);
-    let (da, db) = (a.monitor_displacement()[1], b.monitor_displacement()[1]);
-    println!("continued {da:e}, restarted {db:e}");
-    // the same to the coupling tolerance (the reused iterations and the mesh flux of the step
-    // before are not in the restart file)
-    assert!((da - db).abs() < 1e-2 * da.abs(), "{da} vs {db}");
-    assert_eq!(a.stats.unconverged + b.stats.unconverged, 0);
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 #[test]
@@ -185,6 +213,20 @@ fn steady_panel_settles_under_the_static_load() {
     assert!(s.stats.steps >= 10, "the structure was solved every 5 iterations after 25");
     assert!(d[1] < 0.0 && d[1] > -0.01 && d[1].is_finite(), "{d:?}");
     assert!(last < 0.1, "the coupling settles: {last}");
+}
+
+/// The physics may name a material of the library that the case has no copy of, as `physics.set` leaves it.
+#[test]
+fn a_fluid_from_the_library_has_its_density() {
+    let mut s = setup("transient", json!({}));
+    let mut water = s.physics.get(0).unwrap().clone();
+    water.phases = fluidcraft_case::setup::Phases::Single { material: "Water".into() };
+    *s.physics.get_mut(0).unwrap() = water;
+    s.materials = Default::default();
+    assert!(s.material("Water").is_some() && s.materials.is_empty());
+    let mut run = fluidcraft_fsi::setup::build(&s, "Channel", mesh(), Path::new(".")).unwrap();
+    let info = step(&mut run, 0.001);
+    assert!(info.residuals.iter().all(|r| r.value.is_finite()), "{info:?}");
 }
 
 #[test]

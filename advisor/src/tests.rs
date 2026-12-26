@@ -7,7 +7,18 @@ fn fv(turbulence: Turbulence, speed: f64) -> Facts {
         solver: SolverKind::Fv,
         flow: Some(Flow { speed, nu: 1.5e-5, length: 1.0, frontal: 1.0, frontal_area: 1.0 }),
         physics: Some(Physics { name: "Fluid".into(), time: Time::Steady, turbulence, wall_treatment: WallTreatment::AllYPlus, free_surface: false, moving_body: false }),
-        domain: Some(DomainFacts { region: "Tunnel".into(), x_min: 2.0, x_max: 6.0, y_min: 2.0, y_max: 2.0, z_min: 2.0, z_max: 2.0, body: 1.0, cross_section: 36.0 }),
+        domain: Some(DomainFacts {
+            region: "Tunnel".into(),
+            x_min: 6.0,
+            x_max: 6.0,
+            y_min: 3.5,
+            y_max: 3.5,
+            z_min: 3.5,
+            z_max: 3.5,
+            body: 1.0,
+            cross_section: 64.0,
+            size: [1.0; 3],
+        }),
         stopping: StoppingFacts { watched: vec!["Drag coefficient".into()], suggest: None },
         ..Default::default()
     }
@@ -78,20 +89,34 @@ fn small_domain_and_blockage_get_fixes_that_meet_the_rule() {
     let fix = i.fix.unwrap();
     assert_eq!(fix.command, "region.set");
     let d = &fix.params["domain"];
-    assert_eq!((d["x_min"].as_f64(), d["x_max"].as_f64(), d["y_min"].as_f64(), d["z_max"].as_f64()), (Some(2.0), Some(5.0), Some(2.0), Some(2.0)));
+    assert_eq!((d["x_min"].as_f64(), d["x_max"].as_f64(), d["y_min"].as_f64(), d["z_max"].as_f64()), (Some(2.0), Some(5.0), Some(3.5), Some(3.5)));
     assert_eq!((d["unit"].as_str(), d["automatic"].as_bool()), (Some("part_lengths"), Some(false)));
     // the fix is a domain region.set takes
     let _: fluidcraft_case::setup::Domain = serde_json::from_value(d.clone()).unwrap();
-    // 1 m² in a 3×3 m section: 11 % blockage
-    let mut f = fv(Turbulence::KOmegaSst, 10.0);
-    f.domain.as_mut().unwrap().cross_section = 9.0;
-    let i = advise(&f).into_iter().find(|i| i.rule == "bp.domain.blockage").unwrap();
+    // a cube with 2 of its lengths before it, to its sides, under it and over it: what every wind tunnel had once
+    let room = |x: f64, sides: f64, ground: bool| {
+        let mut f = fv(Turbulence::KOmegaSst, 10.0);
+        let d = f.domain.as_mut().unwrap();
+        (d.x_min, d.y_min, d.y_max, d.z_min, d.z_max) = (x, sides, sides, if ground { 0.0 } else { sides }, sides);
+        d.cross_section = (1.0 + 2.0 * sides) * (1.0 + sides + d.z_min);
+        advise(&f).into_iter().find(|i| i.rule == "bp.domain.blockage")
+    };
+    let i = room(2.0, 2.0, false).unwrap();
     assert_eq!(i.severity, Severity::Warning);
+    assert!(i.message.contains("the inlet is 2.0 body lengths before it, and it fills 4.0 % of the flow's way") && i.message.contains("about 20 % too high"), "{}", i.message);
+    // the fix is the room it needs, and no advice is left with it
     let p = &i.fix.unwrap().params["domain"];
-    // widened by √(0.111/0.03) about the body: (2 + 0.5) · 1.92 − 0.5
-    let w = p["y_min"].as_f64().unwrap();
-    assert!((w - (2.5 * (1.0f64 / 9.0 / 0.03).sqrt() - 0.5)).abs() < 1e-9, "{w}");
-    assert_eq!((p["y_max"].as_f64(), p["x_min"].as_f64()), (Some(w), Some(2.0)));
+    let side = |k: &str| p[k].as_f64().unwrap();
+    assert_eq!([side("x_min"), side("x_max"), side("y_min"), side("y_max"), side("z_min"), side("z_max")], [5.5, 6.0, 3.1, 3.1, 3.1, 3.1]);
+    assert!(room(5.5, 3.1, false).is_none());
+    // on the ground the air sees twice as much of it
+    let i = room(2.0, 2.0, true).unwrap();
+    assert!(i.message.contains("6.7 %") && i.message.contains("about 37 % too high"), "{}", i.message);
+    assert_eq!(i.fix.unwrap().params["domain"]["z_min"], 0.0);
+    // more to the sides alone does not do: the inlet is as close
+    assert_eq!(room(2.0, 8.0, true).unwrap().severity, Severity::Warning);
+    // a little small: told, not warned about
+    assert_eq!(room(5.0, 3.0, true).unwrap().severity, Severity::Info);
 }
 
 #[test]
@@ -124,6 +149,37 @@ fn a_grounded_body_in_uniform_wind_is_offered_a_wind_profile() {
     assert!(!rules(&f).contains(&"bp.boundary.wind_profile".to_string()));
 }
 
+/// A drag that stands still has not settled while the lift is on its way down: one line tells of it, for the drag
+/// and its coefficient, and a report of the lift tells it itself.
+#[test]
+fn a_force_has_not_settled_while_the_rest_of_it_is_on_its_way() {
+    use crate::rest_on_its_way;
+    let force = |lift: fn(f64) -> f64| (1..=400).map(|k| (k as f64, [10.0, 0.0, lift(k as f64)])).collect::<Vec<_>>();
+    let falls = rest_on_its_way(&force(|k| 12.0 - 0.01 * k), Ended::Cut).unwrap();
+    // 0.99 N in its last 100 iterations, of 13.1 N
+    assert!(falls.0 == 2 && (falls.1 - 0.0754).abs() < 1e-3, "{falls:?}");
+    assert_eq!(rest_on_its_way(&force(|k| 12.0 - 0.01 * k), Ended::InTime), None, "a run in time may move");
+    assert_eq!(rest_on_its_way(&force(|k| 8.0 + (0.4 * k).sin()), Ended::Cut), None, "it swings about 8 N");
+    assert_eq!(rest_on_its_way(&force(|k| 8.0 - 0.004 * k), Ended::Cut), None, "3 % of the force");
+    assert_eq!(rest_on_its_way(&force(|_| 0.0), Ended::Cut), None);
+    assert_eq!(rest_on_its_way(&[], Ended::Cut), None);
+
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    f.stopping.watched = vec!["Drag coefficient".into()];
+    let still =
+        |report: &str| Settling { report: report.into(), mean: 0.43, spread: 0.004, drift: 0.003, scale: None, of_largest: None, change: None, over: Some(100), rest: Some(falls) };
+    let run = |settled: Vec<Settling>| Some(RunFacts { finished: true, steady: true, steps: 330, residual_drop: Some(("p".into(), 3.4)), settled, ..Default::default() });
+    let told = |f: &Facts| advise(f).into_iter().filter(|i| i.rule == "bp.convergence.settled").map(|i| i.message).collect::<Vec<_>>();
+    f.run = run(vec![still("Drag coefficient"), still("Drag force")]);
+    let said =
+        "Drag coefficient stands still, but the force along Z moved by 7.5 % of the whole force over the last 100 iterations: the flow is still on its way, and may take it along";
+    assert_eq!(told(&f), [said]);
+    let lift = Settling { report: "Lift force".into(), mean: 8.5, spread: 0.117, drift: 0.117, of_largest: Some(0.85), rest: None, ..still("") };
+    f.run = run(vec![still("Drag force"), lift]);
+    let told = told(&f);
+    assert!(told.len() == 1 && told[0].starts_with("Lift force still moves by 11.7 %"), "{told:?}");
+}
+
 #[test]
 fn run_checks_residuals_settling_and_y_plus() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
@@ -134,7 +190,7 @@ fn run_checks_residuals_settling_and_y_plus() {
         draft: false,
         steps: 500,
         residual_drop: Some(("Ux".into(), 2.0)),
-        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None }],
+        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None, over: None, rest: None }],
         wall_y_plus: YPlus::of(&[0.5, 0.8, 40.0, 400.0, 500.0], WallTreatment::AllYPlus.y_plus_range()),
         failed: None,
         laminar_share: None,
@@ -142,6 +198,7 @@ fn run_checks_residuals_settling_and_y_plus() {
         unyielded_share: None,
         inner_at_max: None,
         courant: None,
+        energy_spot: None,
     });
     let r = rules(&f);
     for want in ["bp.convergence.residuals", "bp.convergence.settled", "bp.mesh.wall_y_plus", "bp.verification.grid_study"] {
@@ -154,7 +211,7 @@ fn run_checks_residuals_settling_and_y_plus() {
         finished: true,
         steady: true,
         residual_drop: Some(("Ux".into(), 4.0)),
-        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.002, drift: 0.001, scale: None, of_largest: None, change: None }],
+        settled: vec![Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.002, drift: 0.001, scale: None, of_largest: None, change: None, over: None, rest: None }],
         ..Default::default()
     });
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
@@ -167,9 +224,30 @@ fn run_checks_residuals_settling_and_y_plus() {
 }
 
 #[test]
+fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    let spot = fluidcraft_case::solver::EnergySpot { at: [1.02, 0.03, 0.0], speed: 471.3, times: 246.2, cells: 12 };
+    let run = RunFacts { finished: true, steady: true, draft: true, steps: 500, energy_spot: Some(spot), ..Default::default() };
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.convergence.energy");
+    f.run = Some(run.clone());
+    let i = told(&f).unwrap();
+    assert!(i.severity == Severity::Warning && i.message.contains("wrong near [1.02, 0.03, 0] m: it moves at 471 m/s there and holds 246 times more energy"), "{}", i.message);
+    assert!(i.message.contains("(12 cells like it)") && i.hint.as_ref().unwrap().contains("Standard"), "{i:?}");
+    assert!(plain_for(&i).unwrap().starts_with("Run at a finer fidelity, or make the cells finer"));
+    // a Draft that found no more than a rough answer is not where this case stands
+    assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::AgainstBestPractice);
+    // from Standard on the way out is finer cells where it is wrong
+    f.run = Some(RunFacts { draft: false, ..run.clone() });
+    assert!(told(&f).unwrap().hint.unwrap().starts_with("make the cells finer there"));
+    // nothing before the run has ended
+    f.run = Some(RunFacts { finished: false, ..run });
+    assert!(told(&f).is_none());
+}
+
+#[test]
 fn a_draft_that_ends_before_all_has_settled_is_sent_on_to_standard() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
-    let still = |report: &str| Settling { report: report.into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None };
+    let still = |report: &str| Settling { report: report.into(), mean: 0.3, spread: 0.03, drift: 0.03, scale: None, of_largest: None, change: None, over: None, rest: None };
     let run = RunFacts { finished: true, steady: true, steps: 250, residual_drop: Some(("Uy".into(), 2.1)), settled: vec![still("Side force")], ..Default::default() };
     let convergence = |f: &Facts| {
         advise(f).into_iter().filter(|i| i.rule.starts_with("bp.convergence.") && i.rule != "bp.convergence.criterion").map(|i| (i.rule.clone(), i.severity)).collect::<Vec<_>>()
@@ -190,8 +268,18 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     // the drag and still moves by 4 % of itself, which is 0.2 % of the drag
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
     f.stopping.watched = vec!["Drag coefficient".into()];
-    let drag = Settling { report: "Drag coefficient".into(), mean: 1.14, spread: 0.0046, drift: 0.004, scale: None, of_largest: None, change: None };
-    let side = |moves: f64| Settling { report: "Side force".into(), mean: 0.0154, spread: moves, drift: moves, scale: None, of_largest: Some(0.046), change: None };
+    let drag = Settling { report: "Drag coefficient".into(), mean: 1.14, spread: 0.0046, drift: 0.004, scale: None, of_largest: None, change: None, over: None, rest: None };
+    let side = |moves: f64| Settling {
+        report: "Side force".into(),
+        mean: 0.0154,
+        spread: moves,
+        drift: moves,
+        scale: None,
+        of_largest: Some(0.046),
+        change: None,
+        over: None,
+        rest: None,
+    };
     let run =
         |side: Settling| RunFacts { finished: true, steady: true, steps: 360, residual_drop: Some(("Uy".into(), 2.1)), settled: vec![drag.clone(), side], ..Default::default() };
     f.run = Some(run(side(0.042)));
@@ -201,6 +289,8 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     assert!(severity == Severity::Info && text.contains("moves by 4.2 %") && text.contains("only 0.2 % of the case's largest load"), "{text}");
     let (severity, text) = of(&all, "bp.convergence.residuals").unwrap();
     assert!(severity == Severity::Info && text.contains("the forces are flat"), "{text}");
+    let plainly = |rule: &str| plain_for(all.iter().find(|i| i.rule == rule).unwrap()).unwrap();
+    assert!(plainly("bp.convergence.settled").contains("The answer holds") && plainly("bp.convergence.residuals").contains("have come to rest"));
     assert_eq!(verdict(&all, f.run.as_ref(), &f.study).stage, Stage::Valid);
     // swinging as little it says nothing about the flow, and moving by 1.4 % of the drag it counts
     f.run = Some(run(Settling { drift: 0.01, ..side(0.1) }));
@@ -214,8 +304,78 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
 }
 
 #[test]
+fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
+    // a heat sink in a slow stream at Standard, ended by its criterion on how hot it gets: the lift is
+    // a third of the drag and swings by a third of itself, an eighth of the drag
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    f.stopping.watched = vec!["Highest temperature of Sink".into()];
+    let warm = |moves: f64| Settling {
+        report: "Highest temperature of Sink".into(),
+        mean: 325.6,
+        spread: moves,
+        drift: moves,
+        scale: None,
+        of_largest: None,
+        change: Some(32.4),
+        over: None,
+        rest: None,
+    };
+    let drag = Settling { report: "Drag force".into(), mean: 1.4e-3, spread: 0.009, drift: 0.004, scale: None, of_largest: None, change: None, over: None, rest: None };
+    let lift = |swings: f64| Settling {
+        report: "Lift force".into(),
+        mean: -4.7e-4,
+        spread: swings,
+        drift: 0.02,
+        scale: None,
+        of_largest: Some(0.34),
+        change: None,
+        over: None,
+        rest: None,
+    };
+    let run = |warm: Settling, lift: Settling| {
+        Some(RunFacts { finished: true, steady: true, steps: 313, residual_drop: Some(("Uz".into(), 1.9)), settled: vec![warm, drag.clone(), lift], ..Default::default() })
+    };
+    let of = |f: &Facts, rule: &str| advise(f).into_iter().find(|i| i.rule == rule);
+    f.run = run(warm(0.0034), lift(0.32));
+    assert!(of(&f, "bp.physics.unsteady_flow").is_none(), "{:?}", advise(&f));
+    let i = of(&f, "bp.convergence.settled").unwrap();
+    assert_eq!((i.severity, i.node.0.as_str()), (Severity::Info, "reports/Lift force"));
+    assert_eq!(i.message, "Lift force keeps swinging by 32 % at the end of the steady run, but the answer has settled (Highest temperature of Sink)");
+    assert!(plain_for(&i).unwrap().contains("has come to rest"), "{:?}", plain_for(&i));
+    let i = of(&f, "bp.convergence.residuals").unwrap();
+    assert!(i.severity == Severity::Info && i.message.ends_with("but the answer has settled"), "{}", i.message);
+    assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
+    // one that sways by less than the flow of an unsteady run does leaves it standing too, but not one that keeps falling
+    for (drift, severity, says) in [(0.01, Severity::Info, "Lift force keeps swinging by 4 %"), (0.03, Severity::Warning, "Lift force still moves by 4.0 %")] {
+        f.run = run(warm(0.0034), Settling { drift, of_largest: Some(0.6), ..lift(0.04) });
+        let i = of(&f, "bp.convergence.settled").unwrap();
+        assert!(i.severity == severity && i.message.starts_with(says), "{i:?}");
+    }
+    // a lift about zero swings by a share of the drag itself
+    let about_zero = |swings: f64| Settling { scale: Some(("Drag force".into(), 1.4e-3)), of_largest: None, ..lift(swings) };
+    f.run = run(warm(0.0034), about_zero(0.12));
+    assert!(of(&f, "bp.convergence.settled").unwrap().message.contains("swinging by 12 % of \"Drag force\""));
+    // the flow is told to be unsteady when the swing is large beside the drag, when the answer moves
+    // too, and when the load that swings is what the run watches or nothing is watched
+    let unsteady = |f: &Facts| of(f, "bp.physics.unsteady_flow").is_some_and(|i| i.severity == Severity::Warning && i.message.starts_with("Lift force keeps swinging"));
+    f.run = run(warm(0.0034), lift(0.7));
+    assert!(unsteady(&f));
+    f.run = run(warm(0.0034), about_zero(0.3));
+    assert!(unsteady(&f));
+    f.run = run(warm(0.03), lift(0.32));
+    assert!(unsteady(&f));
+    f.run = run(warm(0.0034), lift(0.32));
+    for watched in [vec!["Highest temperature of Sink".to_string(), "Lift force".into()], vec![]] {
+        f.stopping.watched = watched;
+        assert!(unsteady(&f), "{:?}", f.stopping.watched);
+    }
+}
+
+#[test]
 fn where_a_report_stands_at_the_end_of_a_run() {
-    let at = |spread: f64, drift: f64, steady: bool| Settling { report: "Drag".into(), mean: 1.0, spread, drift, scale: None, of_largest: None, change: None }.trend(steady);
+    let at = |spread: f64, drift: f64, steady: bool| {
+        Settling { report: "Drag".into(), mean: 1.0, spread, drift, scale: None, of_largest: None, change: None, over: None, rest: None }.trend(steady)
+    };
     assert_eq!((at(0.004, 0.002, true), at(0.004, 0.002, false)), (Trend::Settled, Trend::Settled));
     // a steady run that moves more is on its way, or swings and never settles
     assert_eq!((at(0.03, 0.03, true), at(0.03, 0.001, true), at(0.3, 0.05, true)), (Trend::Changing, Trend::Changing, Trend::Swings));
@@ -226,7 +386,7 @@ fn where_a_report_stands_at_the_end_of_a_run() {
 #[test]
 fn a_run_stopped_during_its_start_up_is_not_judged() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
-    let swinging = Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.4, drift: 0.05, scale: None, of_largest: None, change: None };
+    let swinging = Settling { report: "Drag coefficient".into(), mean: 0.3, spread: 0.4, drift: 0.05, scale: None, of_largest: None, change: None, over: None, rest: None };
     let run = RunFacts { steady: true, steps: 51, residual_drop: Some(("Ux".into(), 0.8)), settled: vec![swinging], ..Default::default() };
     // ended there it would be told that the flow never settles, and to run in time
     f.run = Some(RunFacts { finished: true, ..run.clone() });
@@ -252,7 +412,7 @@ fn oscillating_steady_run_points_to_transient() {
         finished: true,
         steady: true,
         residual_drop: Some(("p".into(), 1.2)),
-        settled: vec![Settling { report: "Lift coefficient".into(), mean: 0.1, spread: 0.4, drift: 0.01, scale: None, of_largest: None, change: None }],
+        settled: vec![Settling { report: "Lift coefficient".into(), mean: 0.1, spread: 0.4, drift: 0.01, scale: None, of_largest: None, change: None, over: None, rest: None }],
         ..Default::default()
     });
     let all = advise(&f);
@@ -292,7 +452,16 @@ fn lattice_resolution_and_short_runs() {
     let f = Facts {
         solver: SolverKind::Lbm,
         flow: Some(Flow { speed: 10.0, nu: 1.5e-5, length: 1.0, frontal: 1.0, frontal_area: 1.0 }),
-        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: 12, upstream: 2.0, downstream: 5.0, sides: 1.5, les_at_reynolds: None }),
+        lattice: Some(Lattice {
+            mesh: "Lattice".into(),
+            cells_across: 12,
+            upstream: 2.0,
+            downstream: 5.0,
+            sides: 1.5,
+            cross_section: 16.0,
+            on_ground: false,
+            les_at_reynolds: None,
+        }),
         time: TimeFacts { user_dt: None, flow_throughs: Some(1.0), ..Default::default() },
         ..Default::default()
     };
@@ -301,20 +470,57 @@ fn lattice_resolution_and_short_runs() {
     assert_eq!(res.severity, Severity::Warning);
     assert_eq!(res.fix.as_ref().unwrap().command, "case.level");
     assert!(all.iter().any(|i| i.rule == "bp.time.run_length"));
-    // a cube in the tunnel: 1/16 of the cross-section, a tip only
+    // a cube in the lattice's own tunnel: 1/16 of the flow's way and an inlet 2 of its sizes before it, a tip only
     let b = all.iter().find(|i| i.rule == "bp.domain.blockage").unwrap();
     assert_eq!(b.severity, Severity::Info);
+    assert!(b.message.contains("2.0 frontal sizes before it") && b.message.contains("6.2 %") && b.message.contains("about 24 % too high"), "{}", b.message);
+    // on the ground the air sees its mirror image too, and a slender body is not worth a word
+    let mut g = f.clone();
+    let l = g.lattice.as_mut().unwrap();
+    (l.cross_section, l.on_ground) = (10.0, true);
+    let b = advise(&g).into_iter().find(|i| i.rule == "bp.domain.blockage").unwrap();
+    assert!(b.message.contains("about 43 % too high"), "{}", b.message);
+    let mut slender = f;
+    slender.flow.as_mut().unwrap().frontal_area = 0.2;
+    assert!(!rules(&slender).contains(&"bp.domain.blockage".to_string()));
 }
 
 #[test]
 fn settling_and_y_plus_statistics() {
     let flat: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1.0 + if i % 2 == 0 { 0.001 } else { -0.001 })).collect();
-    let s = Settling::of("Cd", &flat).unwrap();
+    let s = Settling::of("Cd", &flat, Ended::InTime).unwrap();
     assert!(s.spread < 0.003 && s.drift < 0.001, "{s:?}");
     let ramp: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1.0 + 0.01 * i as f64)).collect();
-    let s = Settling::of("Cd", &ramp).unwrap();
+    let s = Settling::of("Cd", &ramp, Ended::InTime).unwrap();
     assert!(s.drift > 0.09, "{s:?}");
-    assert!(Settling::of("Cd", &ramp[..20]).is_none());
+    assert!(Settling::of("Cd", &ramp[..20], Ended::InTime).is_none());
+    // the drag of a wing section, which rests for a while after its start and then falls slowly:
+    // stopped there it moved by less than 1 % in the last fifth, and is 28 % off
+    let after = |k: usize, start: usize, over: f64| (-(k.saturating_sub(start) as f64) / over).exp();
+    let drag = |n: usize| (1..=n).map(|k| (k as f64, 0.0091 + 0.0026 * after(k, 60, 250.0) + 0.02 * after(k, 0, 8.0))).collect::<Vec<_>>();
+    let at = |n: usize, ended: Ended| Settling::of("Cd", &drag(n), ended).unwrap();
+    assert_eq!((at(60, Ended::AtRest).trend(true), at(60, Ended::Cut).trend(true)), (Trend::Settled, Trend::Changing), "{:?}", at(60, Ended::Cut));
+    assert_eq!([60, 150, 300, 500, 1500].map(|n| at(n, Ended::Cut).over), [Some(30), Some(75), Some(100), None, None]);
+    assert_eq!((at(300, Ended::Cut).trend(true), at(1500, Ended::Cut).trend(true)), (Trend::Changing, Trend::Settled));
+    // one that falls and rises again there does not swing yet: half a wave is no wave
+    let wave = |n: usize| (1..=n).map(|k| (k as f64, 0.016 + 0.001 * (k as f64 * std::f64::consts::PI / 30.0).sin())).collect::<Vec<_>>();
+    assert_eq!([60, 300].map(|n| Settling::of("Cd", &wave(n), Ended::Cut).unwrap().trend(true)), [Trend::Changing, Trend::Swings]);
+    assert_eq!((crate::judged_over(None), crate::judged_over(Some(30))), ("the last fifth of the run".into(), "the last 30 iterations".into()));
+    // a car's drag that went off once more after 450 iterations and came back: a criterion on it ended
+    // the run when it had stood still for 100, and a fifth of the run is 170
+    let car = |k: usize| 758.0 + 25.0 * (-((k as f64 - 615.0) / 80.0).powi(2)).exp();
+    let car: Vec<(f64, f64)> = (1..=850).map(|k| (k as f64, car(k))).collect();
+    let end = |ended: Ended| Settling::of("Drag force", &car, ended).map(|s| (s.trend(true), s.over)).unwrap();
+    assert_eq!((end(Ended::AtRest), end(Ended::Cut)), ((Trend::Settled, Some(crate::STANDS_STILL)), (Trend::Changing, None)));
+    // one that creeps on by 0.3 % in 100 iterations is not at rest, however little that is: the run of
+    // 2500 has moved it by 1.5 % in its last fifth
+    let creeps: Vec<(f64, f64)> = (1..=2500).map(|k| (k as f64, 1.0 + 3e-5 * k as f64)).collect();
+    let s = Settling::of("Lift", &creeps, Ended::AtRest).unwrap();
+    assert_eq!((s.trend(true), s.over), (Trend::Changing, None), "{s:?}");
+    // nor is a chip that gets 0.1 K warmer in 100 iterations, of the 10 K it has got in 1000
+    let chip: Vec<(f64, f64)> = (1..=1000).map(|k| (k as f64, 303.0 + 1e-3 * k as f64)).collect();
+    let s = Settling::of_temperature("Chip", &chip, Ended::AtRest, 293.15).unwrap();
+    assert_eq!((s.trend(true), s.over), (Trend::Changing, None), "{s:?}");
     let y = YPlus::of(&[f64::NAN, 1.0, 2.0, 3.0, 50.0], (0.0, 2.0)).unwrap();
     assert_eq!((y.min, y.median, y.max), (1.0, 3.0, 50.0));
     assert!((y.above - 0.5).abs() < 1e-12);
@@ -396,8 +602,13 @@ fn a_sea_mesh_run_is_not_told_to_make_a_first_prism_layer_thinner() {
 #[test]
 fn a_mesh_without_prism_layers_is_told_once() {
     let mut f = fv(Turbulence::KOmegaSst, 10.0);
-    let mesh =
-        |none: bool| FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: Some(PlannedLayers { none, ..Default::default() }) };
+    let mesh = |none: bool| FvMesh {
+        mesh: "Automated mesh".into(),
+        source: FvSource::Automated,
+        automated_alternative: None,
+        layers: Some(PlannedLayers { none, ..Default::default() }),
+        thin: None,
+    };
     f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&[32.0, 900.0, 911.0, 7700.0], WallTreatment::AllYPlus.y_plus_range()), ..Default::default() });
     f.fv_mesh = Some(mesh(false));
     let wall = |f: &Facts| advise(f).into_iter().filter(|i| i.rule == "bp.mesh.wall_y_plus" || i.rule == "bp.mesh.prism_layers").collect::<Vec<_>>();
@@ -413,6 +624,15 @@ fn a_mesh_without_prism_layers_is_told_once() {
     assert!(y.message.contains("(median 911.00)") && y.message.ends_with("beyond the log layer; the mesh has no prism layers, so these are its surface cells"), "{}", y.message);
     let reason = Accepted { rule: "bp.mesh.prism_layers".into(), node: "meshes/Automated mesh".into(), reason: "rough ground and sharp edges".into() };
     assert!(apply_accepted(bare, &[reason]).iter().all(|i| i.severity == Severity::Info));
+
+    // a study of the wind round it has none on purpose, and neither has the case of one of its directions
+    f.run = None;
+    let mut told = |study: bool, for_people: bool| {
+        let study = buildings().wind.unwrap().study.filter(|_| study);
+        f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study, for_people });
+        wall(&f).len()
+    };
+    assert_eq!([told(false, false), told(true, true), told(false, true)], [1, 0, 0]);
 }
 
 /// "Make them thinner or thicker" leaves the reader to find out which.
@@ -906,7 +1126,7 @@ fn cavitation_rules_follow_the_cavitation_number_the_depth_and_the_model() {
     assert_eq!(fix.params["cavitation"]["reference_pressure"], 2e5);
     // an automated mesh without refinement zones
     let mut meshed = cavitating(CavitationModel::default(), 2e5, 10.0);
-    meshed.fv_mesh = Some(FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None });
+    meshed.fv_mesh = Some(FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None, thin: None });
     meshed.cavitation.as_mut().unwrap().mesh_zones = Some(0);
     let i = advise(&meshed).into_iter().find(|i| i.rule == "bp.cavitation.mesh").unwrap();
     assert_eq!(i.node.to_string(), "meshes/Automated mesh");
@@ -2252,6 +2472,9 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
     assert_eq!(fix.command, "value.set");
     assert_eq!(fix.params["value"]["max_dt"], 0.005);
     assert_eq!(fix.params["value"]["target_max_courant"], 0.5);
+    // the cells it was read in are named: a report over all cells has the thin ones along walls too, with far more
+    let i = mine(&run(None, CourantRunFacts { away_from_walls: true, ..co(3.2, 2.0) })).unwrap();
+    assert!(i.message.contains("the Courant number away from walls reached 3.2 near"), "{}", i.message);
     // the free surface: 0.5 is the limit there, sub-steps divide it
     let mut c = co(0.4, 0.4);
     c.max_interface = Some(0.9);
@@ -2277,7 +2500,7 @@ fn courant_number_a_run_reached_and_a_failure_it_probably_caused() {
 fn lattice(cells: usize, les_at_reynolds: Option<f64>) -> Facts {
     Facts {
         solver: SolverKind::Lbm,
-        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: cells, upstream: 2.0, downstream: 5.0, sides: 1.5, les_at_reynolds }),
+        lattice: Some(Lattice { mesh: "Lattice".into(), cells_across: cells, upstream: 2.0, downstream: 5.0, sides: 1.5, cross_section: 16.0, on_ground: false, les_at_reynolds }),
         time: TimeFacts { flow_throughs: Some(3.0), ..Default::default() },
         ..Default::default()
     }
@@ -2351,23 +2574,23 @@ fn a_force_about_zero_is_judged_against_the_largest_load() {
     // of it, so 44 % of itself and 0.4 % of the drag
     let flat = |mean: f64| (0..100).map(|i| (i as f64, mean * (1.0 + if i % 2 == 0 { 0.0005 } else { -0.0005 }))).collect::<Vec<_>>();
     let wobble: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1e-6 + 0.5e-6 * ((i % 7) as f64 / 7.0 - 0.5))).collect();
-    let own = Settling::of("Lift force", &wobble).unwrap();
+    let own = Settling::of("Lift force", &wobble, Ended::InTime).unwrap();
     assert!(own.spread > 0.3 && own.scale.is_none(), "against its own mean it never settles: {own:?}");
-    let scaled = Settling::of_scaled("Lift force", &wobble, Some(("Drag force", 1e-4))).unwrap();
+    let scaled = Settling::of_scaled("Lift force", &wobble, Ended::InTime, Some(("Drag force", 1e-4))).unwrap();
     assert_eq!(scaled.scale, Some(("Drag force".to_string(), 1e-4)));
     assert!(scaled.spread < 0.01 && scaled.drift < 0.01, "{scaled:?}");
     assert_eq!(scaled.mean, own.mean);
-    let drag = Settling::of_scaled("Drag force", &flat(1e-4), Some(("Drag force", 1e-4))).unwrap();
+    let drag = Settling::of_scaled("Drag force", &flat(1e-4), Ended::InTime, Some(("Drag force", 1e-4))).unwrap();
     assert!(drag.scale.is_none() && drag.spread < 0.01, "the largest load is its own scale: {drag:?}");
     // a force above the share is not about zero: it keeps its own mean
-    let third = Settling::of_scaled("Lift force", &flat(3e-5), Some(("Drag force", 1e-4))).unwrap();
+    let third = Settling::of_scaled("Lift force", &flat(3e-5), Ended::InTime, Some(("Drag force", 1e-4))).unwrap();
     assert!(third.scale.is_none(), "{third:?}");
     for steady in [true, false] {
         assert!(!rules(&drag_run(vec![scaled.clone(), drag.clone()], steady)).contains(&"bp.convergence.settled".to_string()), "steady {steady}");
     }
     // a drag that really drifts (6 % over the last fifth) still says so, in both kinds of run
     let ramp: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1e-4 * (1.0 + 0.005 * i as f64))).collect();
-    let moving = Settling::of_scaled("Drag force", &ramp, Some(("Drag force", 1e-4))).unwrap();
+    let moving = Settling::of_scaled("Drag force", &ramp, Ended::InTime, Some(("Drag force", 1e-4))).unwrap();
     assert!(moving.drift > 0.05 && moving.scale.is_none(), "{moving:?}");
     for steady in [true, false] {
         let all = advise(&drag_run(vec![scaled.clone(), moving.clone()], steady));
@@ -2378,14 +2601,14 @@ fn a_force_about_zero_is_judged_against_the_largest_load() {
     // a force about zero that does move against the load says so, and against what it is judged:
     // a mean of 1e-6 that rises by 4e-6 over the last fifth is 4 % of a drag of 1e-4
     let rising: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1e-6 + 4e-6 / 19.0 * (i as f64 - 89.5))).collect();
-    let s = Settling::of_scaled("Lift force", &rising, Some(("Drag force", 1e-4))).unwrap();
+    let s = Settling::of_scaled("Lift force", &rising, Ended::InTime, Some(("Drag force", 1e-4))).unwrap();
     assert!(s.scale.is_some() && (0.03..0.05).contains(&s.drift), "{s:?}");
     let all = advise(&drag_run(vec![s], false));
     let i = all.iter().find(|i| i.rule == "bp.convergence.settled").unwrap();
     assert!(i.message.contains("about zero beside \"Drag force\"") && i.message.contains("so the share is of that") && i.message.contains("drifts by 4.0 %"), "{}", i.message);
     // swinging, in a steady run, is told against the load too
     let swing: Vec<(f64, f64)> = (0..100).map(|i| (i as f64, 1e-6 + 4e-5 * if i % 2 == 0 { 1.0 } else { -1.0 })).collect();
-    let s = Settling::of_scaled("Lift force", &swing, Some(("Drag force", 1e-4))).unwrap();
+    let s = Settling::of_scaled("Lift force", &swing, Ended::InTime, Some(("Drag force", 1e-4))).unwrap();
     assert!(s.spread > 0.5, "{s:?}");
     let all = advise(&drag_run(vec![s], true));
     assert!(all.iter().any(|i| i.rule == "bp.physics.unsteady_flow" && i.message.contains("swinging by 80 % of \"Drag force\"")), "{all:?}");
@@ -2419,7 +2642,7 @@ fn a_run_of_an_earlier_setup_says_so_in_the_next_step() {
 #[test]
 fn only_firing_advice_can_be_accepted_and_a_typo_is_told_what_it_could_be() {
     let found = vec![
-        Issue::info("meshes/Lattice", "24 cells across the body gives trends").rule("bp.mesh.lattice_resolution"),
+        Issue::info("meshes/Lattice", "24 cells across the body gives a rough answer").rule("bp.mesh.lattice_resolution"),
         Issue::warning("reports/Drag force", "still drifts").rule("bp.convergence.settled"),
         Issue::warning("reports/Lift force", "still drifts").rule("bp.convergence.settled"),
         Issue::error("geometry", "no part").rule("geometry.none"),
@@ -2608,14 +2831,14 @@ fn two_d_rules_fire_for_a_lost_body_scale_resolving_models_and_a_transient_wake(
 #[test]
 fn a_temperature_is_judged_by_how_far_it_has_gone() {
     let after = |n: usize| (1..=n).map(|k| (k as f64, 325.4 - 32.25 * (-(k as f64) / 25.0).exp())).collect::<Vec<_>>();
-    let at = |n: usize| Settling::of_temperature("Chip", &after(n), 293.15).unwrap();
+    let at = |n: usize| Settling::of_temperature("Chip", &after(n), Ended::InTime, 293.15).unwrap();
     let (early, late) = (at(80), at(200));
     assert_eq!((early.trend(true), late.trend(true)), (Trend::Changing, Trend::Settled), "{early:?} {late:?}");
     assert_eq!((early.moves_by(early.spread).as_str(), late.moves_by(late.spread).as_str()), ("1.1 K", "0.04 K"));
-    assert_eq!(Settling::of("Chip", &after(80)).unwrap().trend(true), Trend::Settled, "1.1 K of 324 K");
+    assert_eq!(Settling::of("Chip", &after(80), Ended::InTime).unwrap().trend(true), Trend::Settled, "1.1 K of 324 K");
     // one that stays where it started settles too: it moves by a hundredth of a kelvin
     let still: Vec<(f64, f64)> = (0..100).map(|k| (k as f64, 293.15 + 0.005 * (k as f64).sin())).collect();
-    assert_eq!(Settling::of_temperature("Room", &still, 293.15).unwrap().trend(true), Trend::Settled);
+    assert_eq!(Settling::of_temperature("Room", &still, Ended::InTime, 293.15).unwrap().trend(true), Trend::Settled);
     assert_eq!([0.004, 0.123, 3.12, 31.2].map(crate::kelvin), ["less than 0.01 K", "0.12 K", "3.1 K", "31 K"]);
 
     // told in kelvin at the end of a steady run; one that still warms up in a run in time is what
@@ -2635,9 +2858,20 @@ fn a_temperature_is_judged_by_how_far_it_has_gone() {
 fn buildings() -> Facts {
     let study = WindStudyFacts { tall: 20.0, room: [100.0, 300.0, 100.0, 100.0], blockage: 0.02, height: 1.75, cell: Some(0.6), draft: false };
     let mut f = fv(Turbulence::KOmegaSst, 5.0);
-    f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study: Some(study) });
+    f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study: Some(study), for_people: true });
     // a town 300 m long, with less than two of its lengths in front
-    f.domain = Some(DomainFacts { region: "Town".into(), x_min: 0.33, x_max: 1.0, y_min: 0.33, y_max: 0.33, z_min: 0.0, z_max: 0.33, body: 300.0, cross_section: 50.0 });
+    f.domain = Some(DomainFacts {
+        region: "Town".into(),
+        x_min: 0.33,
+        x_max: 1.0,
+        y_min: 0.33,
+        y_max: 0.33,
+        z_min: 0.0,
+        z_max: 0.33,
+        body: 300.0,
+        cross_section: 50.0,
+        size: [300.0, 200.0, 20.0],
+    });
     f
 }
 
@@ -2680,7 +2914,7 @@ fn the_wind_round_buildings_gets_room_and_cells_by_their_height() {
     let even = |f: &mut Facts| f.wind.as_mut().unwrap().starts_from_it = false;
     assert_eq!(one(&even, "bp.convergence.wind_start").fix.unwrap().params["initial"]["type"], "from_inlets");
     let mut f = fv(Turbulence::KOmegaSst, 5.0);
-    f.wind = Some(WindFacts { region: "Tunnel".into(), starts_from_it: false, gusts: false, study: None });
+    f.wind = Some(WindFacts { region: "Tunnel".into(), starts_from_it: false, gusts: false, study: None, for_people: false });
     assert_eq!(found(&f).len(), 1);
     f.physics.as_mut().unwrap().time = Time::Transient;
     assert!(found(&f).is_empty());

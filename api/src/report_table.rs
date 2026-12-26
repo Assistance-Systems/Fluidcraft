@@ -9,16 +9,20 @@
 use crate::run::{Progress, RunSpec};
 use crate::session::Session;
 use crate::surface_reports::Slot;
-use fluidcraft::case::{Case, ObjectList, ReferenceValues, Report, ReportContext, ReportKind, RunKind};
+use fluidcraft::case::{Case, Logic, ObjectList, ReferenceValues, Report, ReportContext, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::tunnel::Sample;
 pub use fluidcraft_advisor::Trend;
+use fluidcraft_advisor::{Ended, Settling};
+use fluidcraft_case::setup::HeatSource;
+use fluidcraft_case::solver::EnergySpot;
+use fluidcraft_case::thermal::ThermalBc;
 use serde::Serialize;
 
 /// Where values that need no run come from.
 pub const GEOMETRY: &str = "geometry";
 
 /// One report's values.
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Row {
     pub name: String,
     /// "N", "N m", "m²", … ("" for a number without one).
@@ -45,14 +49,28 @@ pub struct Row {
     /// it: None with too few samples to tell, and for a report that needs no run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trend: Option<Trend>,
+    /// How many of the run's last iterations that is over, where it is more than its last fifth.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<usize>,
     /// How far apart its largest and smallest value there are, as a share of its mean (of the
     /// case's largest load for a force about zero, such as the lift of a symmetric body; for a
     /// temperature, of how far it has gone from the one the flow starts at).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moves: Option<f64>,
-    /// The same for a temperature, in K.
+    /// The same for a temperature, in steps of its unit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moved: Option<f64>,
+    /// The case's largest load of its kind, for a force or moment that is about zero beside it:
+    /// `moves` is a share of that one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about_zero_beside: Option<String>,
+    /// The force stands still, but the rest of the force on the part is on its way: "the force along Z
+    /// moved by 7.1 % of the whole force". It has not settled then ([`Settling::rest`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rest: Option<String>,
+    /// What the trend was judged by.
+    #[serde(skip)]
+    pub settling: Option<Settling>,
     /// Made or changed after the run: its one value is that of the flow the run ended with.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub made_after: bool,
@@ -72,6 +90,10 @@ pub const FROM_SOLUTION: &str = "being worked out from the run's solution";
 /// run that started without any), once the case runs again.
 pub const NEXT_RUN: &str = "takes effect when the run restarts or resumes";
 
+/// What [`Row::pending`] says of a report that a run which is over has no value of, and the fields
+/// it saved cannot give.
+pub const ANOTHER_RUN: &str = "gets a value from the next run";
+
 fn finite(v: f64) -> Option<f64> {
     v.is_finite().then_some(v)
 }
@@ -79,14 +101,15 @@ fn finite(v: f64) -> Option<f64> {
 /// The rows of `reports` from `samples` (oldest first) of a run of `kind` with context `ctx`, the
 /// values coming from `source` ("run 3"). Reports that need no run take their value from `ctx`,
 /// whatever the samples.
-pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&ReportContext>, source: &str, kind: RunKind) -> Vec<Row> {
+pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&ReportContext>, source: &str, end: impl Into<End>) -> Vec<Row> {
+    let End { kind, ended } = end.into();
     let q = samples.len() * 3 / 4;
     let slots = crate::surface_reports::slots(reports);
     // every report's values through the run: statistics and running averages need them all
     let series = ctx.map(|c| fluidcraft::reports::Series::new(reports, samples, c));
     let settled = series.as_ref().map(|all| {
         let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| samples.iter().zip(all.at(i).iter()).map(|(x, v)| (x.time, *v)).collect()).collect();
-        crate::advice::settling::settling(&reports.0, &values, ctx.and_then(|c| c.start))
+        crate::advice::settling::settling_of(&reports.0, samples, &values, ended, ctx.and_then(|c| c.start))
     });
     reports
         .iter()
@@ -94,11 +117,11 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
         .map(|(i, r)| {
             let reference = ctx.and_then(|c| r.reference(c));
             // in the report's display unit
-            let size = r.shown_factor();
-            let value = |s: &Sample, c: &ReportContext| r.value(s, c) / size;
+            let shown = fluidcraft::case::shown_as(reports, r);
+            let value = |s: &Sample, c: &ReportContext| shown.of(r.value(s, c));
             let base = Row {
                 name: r.name.clone(),
-                unit: r.shown_unit(),
+                unit: shown.unit.clone(),
                 latest: None,
                 mean: None,
                 min: None,
@@ -109,8 +132,12 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                 source: String::new(),
                 reference,
                 trend: None,
+                over: None,
                 moves: None,
                 moved: None,
+                about_zero_beside: None,
+                rest: None,
+                settling: None,
                 made_after: false,
                 pending: None,
             };
@@ -129,12 +156,12 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                         Some(w) => series.of_report(&Report { average_over: None, ..r.clone() })[w.first(samples)..].to_vec(),
                         None => all[q..].to_vec(),
                     };
-                    let values: Vec<f64> = window.iter().map(|v| v / size).filter(|v| v.is_finite()).collect();
+                    let values: Vec<f64> = window.iter().map(|v| shown.of(*v)).filter(|v| v.is_finite()).collect();
                     let n = values.len();
                     let stat = |f: fn(f64, f64) -> f64, init: f64| (n > 0).then(|| values.iter().copied().fold(init, f));
                     let end = settled.iter().flatten().find(|s| s.report == r.name).filter(|s| s.spread.is_finite() && s.drift.is_finite());
                     Row {
-                        latest: all.last().and_then(|v| finite(v / size)),
+                        latest: all.last().and_then(|v| finite(shown.of(*v))),
                         mean: (n > 0).then(|| values.iter().sum::<f64>() / n as f64),
                         min: stat(f64::min, f64::INFINITY),
                         max: stat(f64::max, f64::NEG_INFINITY),
@@ -143,8 +170,12 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                         time: Some(last.time),
                         source: source.into(),
                         trend: end.map(|s| s.trend(kind == RunKind::Steady)),
+                        over: end.and_then(|s| s.over),
                         moves: end.map(|s| s.spread),
-                        moved: end.and_then(|s| Some(s.spread * s.change?)),
+                        moved: end.and_then(|s| Some(shown.of(s.spread * s.change?) - shown.of(0.0))),
+                        about_zero_beside: end.and_then(|s| Some(s.scale.as_ref()?.0.clone())),
+                        rest: end.filter(|s| s.own_trend(kind == RunKind::Steady) == Trend::Settled).and_then(Settling::rest_in_words),
+                        settling: end.cloned(),
                         made_after: made_after(reports, &slots, i, samples, 0),
                         ..base
                     }
@@ -204,7 +235,49 @@ pub fn table(s: &Session) -> Vec<Row> {
 /// the source of its values.
 pub fn stored_rows(s: &Session, st: &crate::report::StoredRun) -> Vec<Row> {
     let ctx = context_for(&s.case.reports, st.ctx, s.report_context());
-    rows(&s.case.reports_with_parameters(), &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run), st.case.solver.method.run_kind())
+    let reports = s.case.as_run(&st.case).reports_with_parameters();
+    let mut v = rows(&reports, &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run), End::of_stored(&st.case, &st.manifest));
+    if let Some(last) = st.samples.last().filter(|_| v.iter().any(|r| r.latest.is_none())) {
+        let (slots, lacking) = (crate::surface_reports::slots(&reports), st.lacking(&s.case));
+        for (row, slot) in v.iter_mut().zip(&slots).filter(|(row, _)| row.latest.is_none()) {
+            let Some(slot) = slot.filter(|x| x.held(last).is_none()) else { continue };
+            row.pending = Some(if lacking.as_ref().is_some_and(|(l, _)| l.has(slot)) { FROM_SOLUTION } else { ANOTHER_RUN });
+        }
+    }
+    v
+}
+
+/// How the run that values are of ended, which decides what it takes for them to have settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct End {
+    pub kind: RunKind,
+    pub ended: Ended,
+}
+
+impl End {
+    /// `reason` is what the run says ended it: a criterion of `stopping`, or several of them.
+    pub fn of(kind: RunKind, stopping: &ObjectList<StopCriterion>, reason: Option<&str>) -> End {
+        let limit = |c: &StopCriterion| matches!(c.kind, StopKind::Steps { .. } | StopKind::WallTime { .. });
+        let met = |c: &StopCriterion| reason.is_some_and(|r| r == c.name || c.logic == Logic::And && r.contains(&c.name));
+        let ended = match kind {
+            RunKind::Steady if stopping.iter().any(|c| !limit(c) && met(c)) => Ended::AtRest,
+            RunKind::Steady => Ended::Cut,
+            RunKind::Transient | RunKind::Lattice => Ended::InTime,
+        };
+        End { kind, ended }
+    }
+
+    /// Of the stored run of `case` that `run` tells of.
+    pub fn of_stored(case: &Case, run: &fluidcraft_case::results::RunManifest) -> End {
+        End::of(case.solver.method.run_kind(), &case.stopping, run.reason.as_deref())
+    }
+}
+
+impl From<RunKind> for End {
+    /// Of a run that ended by itself.
+    fn from(kind: RunKind) -> End {
+        End { kind, ended: if kind == RunKind::Steady { Ended::AtRest } else { Ended::InTime } }
+    }
 }
 
 /// How the run `spec` counts: iterations of a steady run, or steps in time.
@@ -215,9 +288,9 @@ pub fn kind_of(spec: &RunSpec) -> RunKind {
 /// The rows of the session's reports from its run (`spec`, as far as `p` has gone), each that
 /// has no value yet saying when it gets one ([`Waiting::pending`]).
 pub fn run_rows(s: &Session, spec: &RunSpec, p: &Progress) -> Vec<Row> {
-    let reports = s.case.reports_with_parameters();
+    let reports = s.case_of_run().reports_with_parameters();
     let ctx = context_for(&s.case.reports, p.ctx, s.report_context());
-    let mut v = rows(&reports, &p.samples, ctx.as_ref(), &run_label(s), kind_of(spec));
+    let mut v = rows(&reports, &p.samples, ctx.as_ref(), &run_label(s), End::of(kind_of(spec), &s.case.stopping, p.reason.as_deref()));
     let waiting = Waiting { slots: crate::surface_reports::slots(&reports), reports: &reports, spec, p };
     for (i, row) in v.iter_mut().enumerate() {
         if row.latest.is_none() {
@@ -303,11 +376,24 @@ fn percent(x: f64) -> String {
     }
 }
 
-/// Where a report stands, in a word or two: "settled", "swings by 9 %", "still changing", "made
-/// after the run"; empty when there is nothing to judge by.
+/// The load that `r` is about zero beside, when it moves by little of that one: it is on its way to
+/// no other value, so there is nothing to wait for.
+pub(crate) fn about_zero(r: &Row) -> Option<&str> {
+    let moves = r.trend.is_some_and(|t| t != Trend::Settled) && r.moves.is_some_and(|m| m < fluidcraft_advisor::SWINGS_BESIDE_THE_ANSWER);
+    r.about_zero_beside.as_deref().filter(|_| moves)
+}
+
+/// Its value is not final: it was on its way to another one when the run ended.
+pub fn on_its_way(r: &Row) -> bool {
+    r.trend == Some(Trend::Changing) && about_zero(r).is_none()
+}
+
+/// Where a report stands, in a word or two: "settled", "swings by 9 %", "about zero", "still
+/// changing", "made after the run"; empty when there is nothing to judge by.
 pub fn trend_words(r: &Row) -> String {
     match (r.trend, moves_by(r)) {
         (Some(Trend::Settled), _) => "settled".into(),
+        _ if about_zero(r).is_some() => "about zero".into(),
         (Some(Trend::Swings), Some(by)) => format!("swings by {by}"),
         (Some(Trend::Swings), None) => "swings".into(),
         (Some(Trend::Changing), _) => "still changing".into(),
@@ -318,7 +404,7 @@ pub fn trend_words(r: &Row) -> String {
 
 /// How much a report still moves at the end of the run: "1.2 %", for a temperature "0.93 K".
 pub(crate) fn moves_by(r: &Row) -> Option<String> {
-    r.moved.map(fluidcraft_advisor::kelvin).or_else(|| r.moves.map(percent))
+    r.moved.map(|step| fluidcraft_advisor::degrees(step, &r.unit)).or_else(|| r.moves.map(percent))
 }
 
 /// A report's value to read at a glance: "1.139", "12.31 N"; for one that swings its mean with how
@@ -336,10 +422,10 @@ pub fn at_a_glance(r: &Row) -> Option<String> {
     }
 }
 
-/// `v` with two significant digits, "0.052", "1.3", "120", and how many decimals that has (none
-/// for a number too small or too large to write out).
+/// `v` with two significant digits, "0.052", "1.3", "120", "0.00062", and how many decimals that has
+/// (none for a number too small or too large to write out).
 fn two_digits(v: f64) -> (String, Option<usize>) {
-    if !(1e-3..1e6).contains(&v.abs()) {
+    if !(1e-5..1e6).contains(&v.abs()) {
         return (format!("{v:.1e}"), None);
     }
     let v: f64 = format!("{v:.1e}").parse().unwrap_or(v);
@@ -356,11 +442,14 @@ pub(crate) fn constant(r: &Row) -> bool {
 /// Where a report stands at the end of the run, in a sentence; `going`: the run is not there yet.
 pub fn in_words(r: &Row, going: bool) -> String {
     let moves = moves_by(r).unwrap_or_else(|| percent(0.0));
+    let over = fluidcraft_advisor::judged_over(r.over);
     match r.trend {
         _ if going => "So far: the run is not at its end yet.".into(),
-        Some(Trend::Settled) => format!("Settled: it moved by {moves} over the last fifth of the run."),
+        Some(Trend::Settled) => format!("Settled: it moved by {moves} over {over}."),
+        Some(_) if about_zero(r).is_some() => format!("About zero: over {over} it moved by {moves} of \"{}\".", about_zero(r).unwrap_or_default()),
         Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
-        Some(Trend::Changing) => format!("Not settled: it still moved by {moves} over the last fifth of the run."),
+        Some(Trend::Changing) if r.rest.is_some() => format!("Not settled: it stands still, but {} over {over}.", r.rest.as_deref().unwrap_or_default()),
+        Some(Trend::Changing) => format!("Not settled: it still moved by {moves} over {over}."),
         None if constant(r) => "The same at every step.".into(),
         None if r.made_after => "Made or changed after the run: this is its value in the flow the run ended with.".into(),
         None => "Too few steps to tell whether it has settled.".into(),
@@ -377,14 +466,21 @@ pub struct Found {
 /// What a run found, to read at a glance.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Answer {
-    /// The report the run is mostly made for ([`Case::headline_report`]), then the force behind
-    /// it: the drag coefficient and the drag force. Then how warm the solids are, or first of all
-    /// when one of them makes heat ([`Case::solid_temperatures`]).
+    /// What the flow is asked for ([`Case::flow_report`]), then the force behind it: the drag
+    /// coefficient and the drag force. Then how warm the solids are, or first of all when one of them
+    /// makes heat ([`Case::solid_temperatures`]): the first of these is [`Case::headline_report`].
     pub values: Vec<Found>,
-    /// Where the first of them stands at the end of the run.
+    /// How far the solid that makes heat is over the flow that comes in ([`Over`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over: Option<String>,
+    /// Where the first of them stands at the end of the run; none when the flow is wrong.
     pub trend: Option<Trend>,
-    /// The same in a sentence.
+    /// The same in a sentence, or that the flow is wrong.
     pub in_words: String,
+    /// The solver found that the flow behind the values is wrong somewhere ([`EnergySpot`]): they are
+    /// no answer to use, however still they stand.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wrong: bool,
 }
 
 impl Answer {
@@ -394,12 +490,24 @@ impl Answer {
     }
 }
 
-/// What the run behind `rows` (of `case`'s reports) found; `going`: it is not at its end yet.
-/// None before it has a value.
-pub fn answer(case: &Case, rows: &[Row], going: bool) -> Option<Answer> {
+/// What is wrong with a flow that holds more energy at `e` than it can: "the flow is wrong in 12 cells,
+/// which hold up to 246 times more energy than what drives it", in Norwegian with `nb`.
+pub fn wrong_in_words(e: &EnergySpot, nb: bool) -> String {
+    let times = format!("{:.0}", e.times);
+    match (e.cells, nb) {
+        (0 | 1, false) => format!("the flow is wrong in one cell, which holds {times} times more energy than what drives it"),
+        (n, false) => format!("the flow is wrong in {n} cells, which hold up to {times} times more energy than what drives it"),
+        (0 | 1, true) => format!("strømmen er feil i én celle, som har {times} ganger mer energi enn det som driver den"),
+        (n, true) => format!("strømmen er feil i {n} celler, som har opptil {times} ganger mer energi enn det som driver den"),
+    }
+}
+
+/// What the run behind `rows` (of `case`'s reports) found; `going`: it is not at its end yet, and
+/// `wrong`: where the flow it ended with cannot be as it is. None before it has a value.
+pub fn answer(case: &Case, rows: &[Row], going: bool, wrong: Option<&EnergySpot>) -> Option<Answer> {
     const TEMPERATURES: usize = 2;
     let mut names: Vec<&str> = vec![];
-    if let Some(head) = case.headline_report() {
+    if let Some(head) = case.flow_report() {
         names.push(&head.name);
         // the force a coefficient stands for: the same load on the same surfaces, in newtons
         if let ReportKind::ForceCoefficient { direction, .. } = &head.kind {
@@ -416,12 +524,54 @@ pub fn answer(case: &Case, rows: &[Row], going: bool) -> Option<Answer> {
     }
     let mut found = names.iter().filter_map(|n| rows.iter().find(|r| r.name == *n)).filter_map(|r| Some((r, Found { report: r.name.clone(), value: at_a_glance(r)? }))).peekable();
     let first = found.peek()?.0;
-    Some(Answer { trend: first.trend, in_words: in_words(first, going), values: found.map(|f| f.1).collect() })
+    let wrong = wrong.filter(|_| !going);
+    let (trend, in_words) = match wrong {
+        Some(e) => (None, format!("Do not use this answer: {}.", wrong_in_words(e, false))),
+        None => (first.trend, in_words(first, going)),
+    };
+    Some(Answer { trend, in_words, wrong: wrong.is_some(), over: over(case, first).map(|o| o.in_words(false)), values: found.map(|f| f.1).collect() })
+}
+
+/// How far the solid that makes heat is over the flow that comes in, as a heat sink's data sheet gives
+/// it, in steps of the unit the temperature is shown in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Over {
+    pub rise: f64,
+    /// For each watt, when the solid makes all the heat there is.
+    pub each: Option<f64>,
+    pub unit: String,
+}
+
+impl Over {
+    /// "32.4 °C over the flow that comes in (3.24 °C/W)", in Norwegian with `nb`.
+    pub fn in_words(&self, nb: bool) -> String {
+        let number = |v: f64| if nb { number(v).replace('.', ",") } else { number(v) };
+        let each = self.each.map_or_else(String::new, |v| format!(" ({} {}/W)", number(v), self.unit));
+        format!("{} {} over {}{each}", number(self.rise), self.unit, if nb { "strømmen som kommer inn" } else { "the flow that comes in" })
+    }
+}
+
+/// [`Over`] for the report `row` of how hot a solid that makes heat gets; None for any other report.
+pub fn over(case: &Case, row: &Row) -> Option<Over> {
+    let hot = case.solid_temperatures().into_iter().find(|t| t.1 && t.0.name == row.name)?.0;
+    let given = case.setup.regions.get(0).and_then(|r| r.main_inlet()).and_then(|b| match b.thermal {
+        Some(ThermalBc::Temperature { value }) => Some(value),
+        _ => None,
+    });
+    let shown = fluidcraft::case::shown_as(&case.reports, hot);
+    let value = if row.trend == Some(Trend::Swings) { row.mean } else { row.latest }?;
+    let rise = value - shown.of(given.or_else(|| case.start_temperature())?);
+    let mut heat = case.setup.solids.iter().filter(|s| s.makes_heat()).map(|s| s.heat_source);
+    let each = match (heat.next().flatten(), heat.next()) {
+        (Some(HeatSource::Total { value }), None) => Some(rise / value),
+        _ => None,
+    };
+    (rise > 0.0).then_some(Over { rise, each, unit: shown.unit })
 }
 
 /// [`answer`] for the session's run as far as it has gone.
 pub fn run_answer(s: &Session) -> Option<Answer> {
-    s.run.as_ref()?.progress(|p| answer(&s.case, &run_rows(s, &s.run.as_ref()?.spec, p), p.state.active()))
+    s.run.as_ref()?.progress(|p| answer(&s.case, &run_rows(s, &s.run.as_ref()?.spec, p), p.state.active(), p.energy_spot.as_ref()))
 }
 
 /// The column headings of [`text`].
@@ -475,6 +625,51 @@ mod tests {
     }
 
     #[test]
+    fn a_hot_part_is_told_over_the_flow_that_comes_in() {
+        let sink = Over { rise: 32.42, each: Some(3.242), unit: "°C".into() };
+        assert_eq!(sink.in_words(false), "32.42 °C over the flow that comes in (3.242 °C/W)");
+        assert_eq!(sink.in_words(true), "32,42 °C over strømmen som kommer inn (3,242 °C/W)");
+        assert_eq!(Over { each: None, ..sink }.in_words(false), "32.42 °C over the flow that comes in");
+    }
+
+    /// A steady run that ended by what it came to is judged by its last fifth, or by the stretch such a
+    /// criterion watches where the fifth is longer; one that you or its limit ended has to have stood
+    /// still for as long as that.
+    #[test]
+    fn a_run_that_was_cut_short_is_judged_over_more_of_it() {
+        let mut stopping = ObjectList::default();
+        for (name, logic, kind) in [
+            ("Maximum steps", Logic::Or, StopKind::Steps { steps: 60 }),
+            ("Residual limit", Logic::Or, StopKind::Residual { equations: vec![], below: 1e-5 }),
+            ("An hour", Logic::And, StopKind::WallTime { seconds: 3600.0 }),
+            ("Low residuals", Logic::And, StopKind::Residual { equations: vec![], below: 1e-3 }),
+        ] {
+            stopping.add(StopCriterion { name: name.into(), logic, ..StopCriterion::new(kind) });
+        }
+        let ended = |kind: RunKind, reason: Option<&str>| End::of(kind, &stopping, reason).ended;
+        for (reason, so) in [("Maximum steps", Ended::Cut), ("Residual limit", Ended::AtRest), ("An hour and Low residuals", Ended::AtRest), ("stopped by the user", Ended::Cut)] {
+            assert_eq!((ended(RunKind::Steady, Some(reason)), ended(RunKind::Lattice, Some(reason))), (so, Ended::InTime), "{reason}");
+        }
+        assert_eq!(ended(RunKind::Steady, None), Ended::Cut);
+        // a drag that rests for its last fifth only
+        let mut reports = ObjectList::default();
+        reports.add(Report::force("Drag force", [1.0, 0.0, 0.0]));
+        let samples: Vec<Sample> = (1..=60).map(|k| sample(k, 10.0 + 0.5 * (45_usize.saturating_sub(k)) as f64)).collect();
+        let ctx = ReportContext::new(2.0, 1.0, 0.5, 1.0);
+        let row = |end: End| rows(&reports, &samples, Some(&ctx), "run 3", end).remove(0);
+        let (whole, short) = (row(RunKind::Steady.into()), row(End::of(RunKind::Steady, &stopping, Some("Maximum steps"))));
+        assert_eq!((trend_words(&whole).as_str(), whole.over), ("settled", None));
+        assert_eq!((trend_words(&short).as_str(), short.over), ("still changing", Some(30)));
+        assert!(in_words(&short, false).ends_with("over the last 30 iterations."), "{}", in_words(&short, false));
+        // a car's drag that went off once more and came back, 130 iterations before a criterion on it
+        // ended the run: the last fifth has the end of that too
+        let samples: Vec<Sample> = (1..=850).map(|k| sample(k, 750.0 + 0.3 * (720_usize.saturating_sub(k)) as f64)).collect();
+        let row = |reason: &str| rows(&reports, &samples, Some(&ctx), "run 1", End::of(RunKind::Steady, &stopping, Some(reason))).remove(0);
+        assert_eq!(in_words(&row("Residual limit"), false), "Settled: it moved by less than 0.1 % over the last 100 iterations.");
+        assert_eq!(in_words(&row("Maximum steps"), false), "Not settled: it still moved by 1.6 % over the last fifth of the run.");
+    }
+
+    #[test]
     fn rows_have_the_last_quarters_statistics() {
         let mut reports = ObjectList::default();
         reports.add(Report::force("Drag force", [1.0, 0.0, 0.0]));
@@ -521,7 +716,7 @@ mod tests {
 
     #[test]
     fn the_answer_of_a_run_says_the_drag_and_whether_it_has_settled() {
-        let get = |(case, rows): (Case, Vec<Row>), going: bool| answer(&case, &rows, going);
+        let get = |(case, rows): (Case, Vec<Row>), going: bool| answer(&case, &rows, going, None);
         let settled = |k: usize| 11.39 * (1.0 + (-(k as f64) / 20.0).exp());
         let a = get(after(300, settled), false).unwrap();
         assert_eq!((a.line().as_str(), a.trend), ("Drag coefficient 1.139, Drag force 11.39 N", Some(Trend::Settled)));
@@ -546,6 +741,7 @@ mod tests {
     #[test]
     fn a_solid_that_makes_heat_is_what_the_run_is_for() {
         let mut case = Case::starting(Default::default());
+        case.setup.physics.0[0].energy = Some(serde_json::from_value(serde_json::json!({"initial_temperature": 293.15})).unwrap());
         case.setup.solids.add(
             serde_json::from_value(
                 serde_json::json!({"name": "Chip", "shape": {"type": "part", "part": "Chip"}, "material": "Copper", "heat_source": {"type": "total", "value": 5.0}}),
@@ -559,7 +755,7 @@ mod tests {
         let ctx = ReportContext::new(2.0, 1.0, 10.0, 1.0).starting_at(Some(293.15));
         let at = |case: &Case, n: usize| {
             let samples: Vec<Sample> = (1..=n).map(|k| Sample { step: k, time: k as f64, force: [11.39, 0.0, 0.0], surface_stats: vec![(key, warm(k))], ..EMPTY }).collect();
-            answer(case, &rows(&case.reports, &samples, Some(&ctx), "run 1", RunKind::Steady), false).unwrap()
+            answer(case, &rows(&case.reports, &samples, Some(&ctx), "run 1", RunKind::Steady), false, None).unwrap()
         };
         let names = |a: &Answer| a.values.iter().map(|f| f.report.clone()).collect::<Vec<_>>();
         let a = at(&case, 80);
@@ -567,12 +763,44 @@ mod tests {
         assert_eq!((a.trend, a.in_words.as_str()), (Some(Trend::Changing), "Not settled: it still moved by 1.1 K over the last fifth of the run."));
         let a = at(&case, 200);
         assert_eq!((a.trend, a.in_words.as_str()), (Some(Trend::Settled), "Settled: it moved by 0.04 K over the last fifth of the run."));
+        // with how far it is over the air, and that for each of its 5 W while it makes all the heat
+        assert_eq!(a.over.as_deref(), Some("31.84 K over the flow that comes in (6.368 K/W)"));
+        let second = fluidcraft_case::solid::Solid { name: "Board".into(), ..case.setup.solids.0[0].clone() };
+        case.setup.solids.add(second);
+        assert_eq!(at(&case, 200).over.as_deref(), Some("31.84 K over the flow that comes in"));
+        case.setup.solids.0.pop();
         // not heated: the drag leads
         case.setup.solids.0[0].heat_source = None;
         assert_eq!(names(&at(&case, 200)), ["Drag coefficient", "Drag force", "Highest temperature of Chip"]);
+        assert_eq!(at(&case, 200).over, None);
         // a report of something else in the solid, or of a temperature in the air, is not among them
         case.reports.0.last_mut().unwrap().kind = Report::highest_temperature("Tunnel").kind;
         assert_eq!(names(&at(&case, 200)), ["Drag coefficient", "Drag force"]);
+    }
+
+    /// The drag of a car with a steep rear stood still for 100 iterations with the lift on its way down: it had not
+    /// settled, and went on to another value.
+    #[test]
+    fn a_drag_has_not_settled_while_the_lift_is_on_its_way() {
+        let case = Case::starting(Default::default());
+        let ctx = ReportContext::new(2.0, 1.0, 10.0, 1.0);
+        let at_the_end = |lift: &dyn Fn(f64) -> f64, kind: RunKind| {
+            let samples: Vec<Sample> = (1..=400).map(|k| Sample { step: k, time: k as f64, force: [10.0 + 0.001 * (k % 3) as f64, 0.0, lift(k as f64)], ..EMPTY }).collect();
+            let v = rows(&case.reports, &samples, Some(&ctx), "run 1", kind);
+            (answer(&case, &v, false, None).unwrap(), v)
+        };
+        let (a, v) = at_the_end(&|k| 12.0 - 0.01 * k, RunKind::Steady);
+        assert_eq!(a.trend, Some(Trend::Changing));
+        // 0.79 N of the 13.1 N it all is
+        assert_eq!(a.in_words, "Not settled: it stands still, but the force along Z moved by 6.0 % of the whole force over the last fifth of the run.");
+        let drag = v.iter().find(|r| r.name == "Drag force").unwrap();
+        assert!(on_its_way(drag) && trend_words(drag) == "still changing" && drag.moves.unwrap() < 0.001, "{drag:?}");
+        // one that swings about a mean leaves the drag as it is, and so does one that moves a little
+        for lift in [&(|k: f64| 4.0 + (0.4 * k).sin()) as &dyn Fn(f64) -> f64, &|k| 8.0 - 0.001 * k] {
+            assert_eq!(at_the_end(lift, RunKind::Steady).0.trend, Some(Trend::Settled));
+        }
+        // a run in time is judged by the mean of each load alone
+        assert_eq!(at_the_end(&|k| 12.0 - 0.01 * k, RunKind::Transient).0.trend, Some(Trend::Settled));
     }
 
     #[test]
@@ -586,6 +814,11 @@ mod tests {
             [words(Some(Trend::Settled), Some(0.001)), words(Some(Trend::Swings), Some(0.094)), words(Some(Trend::Changing), Some(0.2)), words(None, None)],
             ["settled", "swings by 9.4 %", "still changing", ""]
         );
+        // beside the drag it is nothing, unless it swings by much of that
+        let beside = |moves| Row { trend: Some(Trend::Changing), moves: Some(moves), about_zero_beside: Some("Drag force".into()), ..lift.clone() };
+        assert_eq!((trend_words(&beside(0.013)), on_its_way(&beside(0.013))), ("about zero".into(), false));
+        assert_eq!(in_words(&beside(0.013), false), "About zero: over the last fifth of the run it moved by 1.3 % of \"Drag force\".");
+        assert_eq!((trend_words(&beside(0.3)), on_its_way(&beside(0.3))), ("still changing".into(), true));
     }
 
     /// A report whose values are of the last sample alone was made after the run; one that needs a
@@ -639,7 +872,7 @@ mod tests {
 
     #[test]
     fn half_a_swing_has_two_digits() {
-        assert_eq!([0.0517, 1.26, 12.6, 126.0, 0.00996, 0.0].map(|v| two_digits(v).0), ["0.052", "1.3", "13", "130", "0.010", "0.0e0"]);
+        assert_eq!([0.0517, 1.26, 12.6, 126.0, 0.00996, 6.2e-4, 3e-7, 0.0].map(|v| two_digits(v).0), ["0.052", "1.3", "13", "130", "0.010", "0.00062", "3.0e-7", "0.0e0"]);
     }
 
     #[test]

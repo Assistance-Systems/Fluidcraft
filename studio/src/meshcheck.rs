@@ -156,7 +156,7 @@ fn worst_cells(ui: &mut egui::Ui, name: &str, worst: &[Value]) {
                             ui.label(text);
                         }
                         if let [Some(x), Some(y), Some(z)] = ["x", "y", "z"].map(|k| c[k].as_f64()) {
-                            ui.weak(format!("at X {x:.4}, Y {y:.4}, Z {z:.4} m"));
+                            ui.weak(format!("at {}", crate::quantity::point([x, y, z])));
                         }
                     });
                     ui.end_row();
@@ -168,12 +168,14 @@ fn worst_cells(ui: &mut egui::Ui, name: &str, worst: &[Value]) {
 
 /// The corners of the domain, on hover over its extents.
 fn extents_tip(e: &Value) -> String {
-    let v = |k: &str| -> Vec<f64> { e[k].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default() };
-    let (lo, hi) = (v("min"), v("max"));
-    if lo.len() != 3 || hi.len() != 3 {
-        return String::new();
+    let corner = |k: &str| -> Option<String> {
+        let v: Vec<f64> = e[k].as_array()?.iter().filter_map(|x| x.as_f64()).collect();
+        Some(crate::quantity::point(v.try_into().ok()?))
+    };
+    match (corner("min"), corner("max")) {
+        (Some(lo), Some(hi)) => format!("From {lo}\nto {hi}"),
+        _ => String::new(),
     }
-    format!("From X {:.4} m, Y {:.4} m, Z {:.4} m\nto X {:.4} m, Y {:.4} m, Z {:.4} m", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
 }
 
 /// Quality checks as a table: what is checked, then its value, the verdict and the limit it is

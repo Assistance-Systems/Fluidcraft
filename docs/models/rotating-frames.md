@@ -374,8 +374,9 @@ shows on the way there can be 10 % off. Away from the design flow it takes longe
 of it the fan needs 2300 iterations on 120 000 cells.
 
 These grids follow the blade: 20 to 56 cells along each side of its section, close together at the
-nose and the trailing edge. The automatic mesh does not do that yet, and it has holes where a
-blade is thinner than about one and a half of its surface cells
+nose and the trailing edge. The automatic mesh does not do that yet. Its cells are as long as they are
+wide, so it takes more of them: from one STL at *Standard* the propeller has 646 000 cells, 215 000
+for each blade, and gets 1 % more thrust and 5 % more torque than was measured
 ([known limits](../known-limits.md#meshing)).
 
 ## Limitations
@@ -403,10 +404,10 @@ blade is thinner than about one and a half of its surface cells
   for what turns. The measured fan up to its design flow and the stirred tank come nearer to the
   measurement with it, and the disk, the propeller and the wind turbine stay as they are
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)).
-* Between rotational periodic sides 0.13.0 does not turn everything that has a direction with the
-  velocity, the force of a rotating zone among others. On grids as fine as those of the measured
-  rotors that moves little, but a coarse sector can be 5 % off:
-  [known limits](../known-limits.md#solvers-and-packages).
+* The measured rotors in [VALIDATION.md](../../VALIDATION.md#rotating-parts) are runs with 0.13.0, which did
+  not turn everything that has a direction between rotational periodic sides, the force of a rotating
+  zone among others. That is corrected since. On grids as fine as theirs it moves little, but a coarse
+  sector was 5 % off: [known limits](../known-limits.md#solvers-and-packages).
 * In 2D the axis must point out of the plane.
 * Turning walls must be no-slip walls; a slip wall has no friction to pass motion on.
 

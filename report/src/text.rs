@@ -44,6 +44,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "state" => ("State", "Tilstand"),
         "reason" => ("Ended because", "Stoppet fordi"),
         "run_failed" => ("The run failed", "Kjøringen feilet"),
+        "run_wrong" => ("Not to be used", "Skal ikke brukes"),
         "steps" => ("Time steps", "Tidssteg"),
         "iterations" => ("Iterations", "Iterasjoner"),
         "iteration" => ("iteration", "iterasjon"),
@@ -67,11 +68,24 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         ),
         "contents" => ("Contents", "Innhold"),
         "study" => ("Parameter study", "Parameterstudie"),
+        "study_of" => ("of", "av"),
         "variant" => ("Variant", "Variant"),
         "envelope" => ("Envelope", "Envelope"),
         "worst" => ("Worst", "Verst"),
         "best" => ("Best", "Best"),
         "in_variant" => ("in", "i"),
+        "lowest_highest" => ("Lowest and highest", "Lavest og høyest"),
+        "lowest" => ("Lowest", "Lavest"),
+        "highest" => ("Highest", "Høyest"),
+        "to_pick_one" => (
+            "To be sure which of them is best, run the study at Final: larger cells can turn two designs round.",
+            "Kjør studien på Final for å være sikker på hvilken som er best. Med større celler kan to utforminger bytte plass.",
+        ),
+        "run_no" => ("run", "kjøring"),
+        "still_changing" => (
+            "The value was still on its way to another one when the run ended: let it run longer before you rely on it.",
+            "Verdien var fortsatt på vei mot en annen da kjøringen sluttet: la den gå lenger før du stoler på den.",
+        ),
         "governing" => ("Governing variant", "Dimensjonerende variant"),
         "governing_note" => ("worst for the most goals", "verst for flest mål"),
         "design_table" => ("Design table", "Designtabell"),
@@ -102,6 +116,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "oscillatory" => ("oscillatory", "oscillerende"),
         "divergent" => ("divergent: no estimate", "divergent: intet estimat"),
         "conv_same" => ("converged", "konvergert"),
+        "two_grids" => ("two grids: a first idea", "to gitre: et første anslag"),
         "resolution" => ("Grid resolution", "Gitteroppløsning"),
         "resolution_note" => (
             "The cell size against the absolute scales of the flow. A ratio of 1 or less meets the criterion; 3 means the cells are three times too large. The scales are estimates unless the solver measured the dissipation; see their source.",
@@ -167,7 +182,11 @@ pub fn fidelity(lang: Lang, f: Fidelity) -> (&'static str, &'static str) {
         ),
         Fidelity::Verified => (
             if nb { "Verifisert" } else { "Verified" },
-            if nb { "Mesh- og tidsstegstudie gjort; usikkerhet oppgitt for hovedmålene." } else { "Mesh and time-step study done; uncertainty stated for the main goals." },
+            if nb {
+                "Kjøringer på tre mesh gir den numeriske usikkerheten, som er oppgitt for hovedverdiene."
+            } else {
+                "Runs on three meshes give the numerical uncertainty, stated for the main values."
+            },
         ),
     }
 }

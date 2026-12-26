@@ -25,7 +25,7 @@ pub enum Fidelity {
     /// Converged on a reasonable mesh, single case, no uncertainty estimate: "Not verified" on the
     /// page (Draft is the name of a run's fidelity).
     Draft,
-    /// Mesh and time-step study done; uncertainty stated for the main goals.
+    /// Runs on three meshes give the numerical uncertainty, stated for the main values.
     Verified,
 }
 
@@ -220,6 +220,11 @@ pub struct Plot {
     /// The first axis's title; from the series on it when empty.
     pub y_label: String,
     pub series: Vec<Series>,
+    /// Its horizontal axis is the run, by step or by time: the first of it is a start-up, left out
+    /// of the automatic vertical range ([`crate::plot::ranges`]). In any other plot (along a part,
+    /// a histogram, a study) every point counts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history: bool,
     /// How it looks: title, axes and series ([`crate::plot`] draws it).
     #[serde(default, skip_serializing_if = "fluidcraft_case::plotstyle::PlotStyle::is_default")]
     pub style: fluidcraft_case::plotstyle::PlotStyle,
@@ -242,6 +247,9 @@ pub struct RunInfo {
     /// Why it ended (the stopping criterion that was met, or the error).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// It ended with a flow that cannot be: its values are no result.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wrong: bool,
     pub steps: usize,
     /// It counted iterations towards a steady flow, not time steps: it has no simulated time, and
     /// what a value passes through on the way is no peak of the flow.

@@ -219,7 +219,8 @@ pub fn issues(setup: &Setup, c: &Continuum) -> Vec<Issue> {
             json!({"physics": c.name, "waves": null}),
         ));
     }
-    if c.energy.is_some() {
+    // (an ideal gas needs its heat: `physics.ideal_gas` comes first)
+    if c.energy.is_some() && c.equation_of_state.is_constant_density() {
         v.push(Issue::error(node.clone(), "heat is not available with more fluids yet: every fluid would need its own heat properties").rule("multiphase.energy").fix(
             "Switch heat off",
             "energy.set",

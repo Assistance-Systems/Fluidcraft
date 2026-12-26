@@ -17,7 +17,9 @@
 //! `α = ½`, the height of the `α = ½` crossing between the centres. Zero on boundary faces, on faces between cells of
 //! equal density when the owner is not cut, and where neither rule gives a level. The level of a cut cell is that of
 //! the horizontal plane that holds the water of the cell and of its face neighbours above and below (faces that look
-//! up or down by less than 60° from the vertical; a boundary face or a side face counts the cell itself again).
+//! up or down by less than 60° from the vertical; a boundary face or a side face counts the cell itself again). It
+//! counts by how clearly that column of cells is cut (`CLEARLY_CUT`): the level of a column with a trace of air is only its
+//! top, and between two cells of mostly water, or of mostly air, what is left is their force in that fluid alone.
 //!
 //! # How it differs from the CPU's code, and what is the same
 //!
@@ -283,6 +285,8 @@ pub struct GpuLevelGravity {
     max_group: usize,
     /// The local level of the cut cells of the last run (the other cells hold what an earlier run left).
     level: GpuArray,
+    /// How much those levels count, 0 to 1 (`cut_level`).
+    clear: GpuArray,
     group: wgpu::Buffer,
     fstart: wgpu::Buffer,
     fpts: wgpu::Buffer,
@@ -364,6 +368,7 @@ impl GpuLevelGravity {
             n_points,
             max_group: t.max_group,
             level: dev.cell_scalar("level-gravity-level")?,
+            clear: dev.cell_scalar("level-gravity-clear")?,
             group: ctx.storage_from("level-groups", bytemuck::cast_slice(&t.group)),
             fstart: ctx.storage_from("level-face-starts", bytemuck::cast_slice(&t.fstart)),
             fpts: ctx.storage_from("level-face-points", bytemuck::cast_slice(&t.fpts)),
@@ -383,7 +388,7 @@ impl GpuLevelGravity {
 
     /// Bytes of device memory the tables and the levels take.
     pub fn bytes(&self) -> u64 {
-        [&self.group, &self.fstart, &self.fpts, &self.points, &self.cell_data].iter().map(|b| b.size()).sum::<u64>() + self.level.bytes()
+        [&self.group, &self.fstart, &self.fpts, &self.points, &self.cell_data].iter().map(|b| b.size()).sum::<u64>() + self.level.bytes() + self.clear.bytes()
     }
 
     /// The local level of the cut cells (`1e-10 < α < 1 − 1e-10`) of the last run, a device array over the cells.
@@ -413,15 +418,15 @@ impl GpuLevelGravity {
         plan.push(Step::Dispatch(dev.op(
             "k_lg_level",
             &[Cst, Cfc, Cc, Fc],
-            &[(Own, &self.group), (Nbr, &self.fstart), (Fpat, &self.fpts), (Ia, alpha), (Ib, &self.points), (Ic, &self.cell_data), (Oa, &self.level.buf)],
-            &[up[0], up[1], up[2], self.tol.0, self.tol.1],
+            &[(Own, &self.group), (Nbr, &self.fstart), (Fpat, &self.fpts), (Ia, alpha), (Ib, &self.points), (Ic, &self.cell_data), (Oa, &self.level.buf), (Ob, &self.clear.buf)],
+            &[up[0], up[1], up[2], self.tol.0, self.tol.1, crate::vof::inter::CLEARLY_CUT],
             &[self.n_points as u32],
             nc,
         )?));
         plan.push(Step::Dispatch(dev.op(
             "k_lg_face",
             &[Own, Nbr, Cc, Sf, Dlt],
-            &[(Ia, rho), (Ib, alpha), (Ic, &self.level.buf), (Id, r_auf), (Oa, phig)],
+            &[(Ia, rho), (Ib, alpha), (Ic, &self.level.buf), (Id, r_auf), (Ie, &self.clear.buf), (Oa, phig)],
             &[up[0], up[1], up[2], g, self.rho_water, self.rho_air],
             &[],
             nf,

@@ -26,11 +26,11 @@ use std::sync::{Mutex, OnceLock};
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Level {
-    /// A rough answer in a few minutes: trends and set-up check.
+    /// A rough answer in a few minutes, to check the set-up.
     Draft,
     /// A usable answer: the grid most validation cases use.
     Standard,
-    /// A finer grid and a longer run, for numbers you hand over.
+    /// A finer grid and a longer run, for numbers you hand over and to tell which of two designs is better.
     Final,
 }
 
@@ -94,9 +94,9 @@ impl Level {
     /// What the level is for, in plain words.
     pub fn purpose(self) -> &'static str {
         match self {
-            Level::Draft => "a rough answer in minutes: check the set-up and see trends",
+            Level::Draft => "a rough answer in minutes, to check the set-up",
             Level::Standard => "a usable answer on a medium grid",
-            Level::Final => "a fine grid and a longer run, for numbers you hand over",
+            Level::Final => "a fine grid and a longer run, for numbers you hand over and to tell which of two designs is better",
         }
     }
 
@@ -289,7 +289,8 @@ pub(crate) fn steady_length(case: &Case) -> Option<String> {
     let on = || case.stopping.iter().filter(|c| c.enabled && c.logic == Logic::Or);
     let settles = on().find_map(|c| match &c.kind {
         StopKind::Asymptotic { report, window, tolerance, relative: true, basis: Basis::Iterations, .. } if headline == Some(report) => {
-            Some(format!("stops when \"{report}\" stays within {} % over {window} iterations", (tolerance * 1e6).round() / 1e4))
+            let (within, rest) = ((tolerance * 1e6).round() / 1e4, case.rest_within(report, *tolerance));
+            Some(format!("stops when \"{report}\" stays within {within} %{}{rest} over {window} iterations", case.share_of(report)))
         }
         _ => None,
     });

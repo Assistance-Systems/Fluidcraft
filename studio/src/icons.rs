@@ -58,7 +58,7 @@ pub fn glyph_of(node: &NodeId, word: Option<&str>) -> Option<Glyph> {
         NodeId::RenderTest | NodeId::Group(..) => return None,
         NodeId::Displayer(..) => Glyph::Scene,
         NodeId::PartSurface(..) => Glyph::Part,
-        NodeId::ReportValues | NodeId::Table(_) => Glyph::Table,
+        NodeId::ReportValues | NodeId::Runs | NodeId::Study | NodeId::Table(_) => Glyph::Table,
         NodeId::Obj(k, _) => match k {
             Kind::Mesh => Glyph::Mesh,
             Kind::Stop => Glyph::Stop,

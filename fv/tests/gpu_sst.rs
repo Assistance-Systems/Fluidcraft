@@ -510,6 +510,15 @@ fn the_speed_along_a_wall_where_crushed_layers_end_is_the_cpus() {
     compare("box with crushed layers", &ctx, &|| box_with_a_crushed_stack(1e-4), Precision::F64, 4);
 }
 
+/// A wind over a ridge with crushed layers: the flow past the thin cells at the folds, whose gradients are made of the values
+/// on their faces, is the CPU's (`FvMesh::crushed`).
+#[test]
+fn a_wind_over_a_ridge_with_crushed_layers_is_the_cpus() {
+    let Some(ctx) = device().filter(|c| c.supports(Precision::F64)) else { return };
+    let stack = crushed::Stack { layer: Some(1e-4), lean: 0.5, bump: 0.0, pushed: 0.0 };
+    compare("wind over a ridge", &ctx, &|| stack.in_the_wind(Model::KOmegaSst), Precision::F64, 12);
+}
+
 /// A device solver made from a case that has been iterated on the CPU (the turbulence fields, the wall state
 /// and the viscosity of the faces come from the host's state, not from the initial one).
 #[test]

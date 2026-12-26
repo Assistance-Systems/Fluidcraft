@@ -566,15 +566,20 @@ impl Displayer {
         self.rename_surfaces(&|n| (n == old).then(|| new.to_string()));
     }
 
+    /// [`Displayer::surface_names`], to change; None for a displayer that names none.
+    pub fn surface_names_mut(&mut self) -> Option<&mut Vec<String>> {
+        match &mut self.shape {
+            Shape::Surfaces { names } | Shape::SurfaceStreamlines { on: names, .. } => Some(names),
+            Shape::Streamlines { seeds: Seeds::Surfaces { names, .. }, .. } => Some(names),
+            Shape::Vectors { at: VectorSites::Surfaces { names }, .. } => Some(names),
+            _ => None,
+        }
+    }
+
     /// Follow surfaces that were renamed: each name `to` gives a new name for. True when one
     /// changed.
     pub fn rename_surfaces(&mut self, to: &dyn Fn(&str) -> Option<String>) -> bool {
-        let names = match &mut self.shape {
-            Shape::Surfaces { names } | Shape::SurfaceStreamlines { on: names, .. } => names,
-            Shape::Streamlines { seeds: Seeds::Surfaces { names, .. }, .. } => names,
-            Shape::Vectors { at: VectorSites::Surfaces { names }, .. } => names,
-            _ => return false,
-        };
+        let Some(names) = self.surface_names_mut() else { return false };
         let mut hit = false;
         for n in names.iter_mut() {
             if let Some(m) = to(n) {
@@ -607,8 +612,9 @@ impl Displayer {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Shape {
-    /// Boundary surfaces, by boundary or patch name, and derived parts by name; empty = every
-    /// wall (the parts).
+    /// Surfaces by the names the mesh has for them ("House/walls", "domain/z-") and derived parts by
+    /// theirs; the name of a boundary or a part stands for its surfaces. Empty = every wall (the
+    /// parts).
     Surfaces {
         #[serde(default)]
         names: Vec<String>,
@@ -867,6 +873,23 @@ impl FieldRef {
             Some(s) => format!("{}: {s}", self.name),
         }
     }
+
+    /// Whether it is a temperature of FluidCraft's own. Those count from absolute zero, so in °C they
+    /// are 273.15 less than in kelvin; a field of yours in kelvin may be a difference of two, which is
+    /// as much in both.
+    pub fn is_temperature(&self) -> bool {
+        matches!(
+            self.name.as_str(),
+            "Temperature"
+                | "Wall temperature"
+                | "Total temperature"
+                | "Film temperature"
+                | "Film surface temperature"
+                | "Droplet temperature"
+                | "Operative temperature"
+                | "Mean radiant temperature"
+        )
+    }
 }
 
 /// Part of a field. `Magnitude` is the value of a scalar, the length of a vector and the Frobenius
@@ -970,6 +993,11 @@ pub struct ColorScaleSpec {
     /// The colour bar's title; empty = the field's name and component.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// The unit the colour bar and a value under the pointer are read in, of the field's own kind (°C
+    /// for a temperature, km/h for a speed); empty = the preferred one (Settings > Units). The range
+    /// stays in SI units.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unit: String,
     /// About how many numbers the colour bar shows; 0 = as many as fit.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub labels: u32,

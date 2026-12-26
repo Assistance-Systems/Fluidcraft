@@ -137,11 +137,13 @@ fn fingerprints() -> [u64; 3] {
 /// (8cb925e), on the reference machine's floating point (see `golden/mod.rs`), except the first, a k-ω SST run:
 /// SST takes the cell mean of its ω sources next to walls since 2026-12-19, so it was taken again then (it was
 /// 0x7c31_1f3e_2451_935e).
-const BEFORE: [u64; 3] = [
-    0x9e6e_d4b5_5527_2763,
-    0x65d3_8c6b_5369_00a0,
-    0x80f6_182d_881f_afef,
-];
+/// All three were taken again on 2026-12-25 (they were 0x9e6e_d4b5_5527_2763, 0x65d3_8c6b_5369_00a0 and
+/// 0x80f6_182d_881f_afef). The third, in time, when the face fluxes took in what the iterations of a step hold
+/// back, and kept what they have over the interpolated velocity for a time that goes by the flow and not by the
+/// step: after its first steps from rest its speeds are up to 9 % from what they were, and its pressure, 0.02
+/// Pa at most, up to 42 %. A run of such a room with cells and steps eight times finer is as far from the one
+/// as from the other. In the other two every field is the same within 5·10⁻¹² of itself.
+const BEFORE: [u64; 3] = [0xeb4d_03bd_6608_98cd, 0x13b2_a168_b7eb_05ea, 0xee25_8a8e_3647_8b85];
 
 #[test]
 fn runs_without_noise_sources_or_sun_are_unchanged() {

@@ -6,7 +6,7 @@
 //! runs it.
 
 use eframe::egui;
-use fluidcraft_api::states::{self, Listing, SavedState, StateKind};
+use fluidcraft_api::states::{Listing, SavedState, StateKind};
 use fluidcraft_api::Session;
 use fluidcraft_post::{FieldInfo, FieldKind, FieldSet, Origin};
 use serde_json::{json, Value};
@@ -60,7 +60,7 @@ impl ExportWindow {
     /// writing them).
     fn refresh(&mut self, s: &Session) {
         if self.listed.is_none_or(|t| t.elapsed().as_secs_f64() > 3.0) {
-            self.listing = states::list(&s.output_dir()).ok();
+            self.listing = s.saved_states().ok();
             self.listed = Some(std::time::Instant::now());
         }
     }
@@ -80,8 +80,8 @@ impl ExportWindow {
         self.pick = if s.run.is_some() || s.opened.is_some() {
             Pick::Current
         } else {
-            match self.listing.as_ref().and_then(|l| l.runs.last()) {
-                Some(r) => Pick::Run(r.run, Step::Latest),
+            match self.listing.as_ref().and_then(|l| l.run_of(None)) {
+                Some(r) => Pick::Run(r, Step::Latest),
                 None => Pick::Current,
             }
         };

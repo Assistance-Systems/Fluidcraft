@@ -13,7 +13,7 @@ use crate::guard::lock;
 use crate::mesh::Digest;
 use crate::run::{RunRequest, RunState};
 use crate::session::{Part, Session};
-use fluidcraft::case::{Case, ReportKind, SolverMethod, TimeScheme};
+use fluidcraft::case::{Case, ReportKind, SceneKind, SolverMethod, TimeScheme};
 use fluidcraft::reports::needs;
 use fluidcraft::wind_comfort::WindPlan;
 use fluidcraft_case::broadband::has_k_and_epsilon;
@@ -73,16 +73,54 @@ pub fn folder(out: &Path) -> PathBuf {
     out.join("wind_comfort")
 }
 
-/// What the files of the direction `from` are called: `from_030`, `from_022.5`.
-fn file_stem(from: f64) -> String {
+/// What the files of the direction `from` are called: `from_030-5f2c81d0`, `from_022.5-5f2c81d0`. The end is the start
+/// of its digest ([`key`]): a case with other buildings that shares the folder, or this one before a change, keeps files
+/// of its own there.
+fn file_stem(from: f64, key: &str) -> String {
     let s = format!("from_{from:05.1}");
-    s.strip_suffix(".0").map(str::to_string).unwrap_or(s)
+    format!("{}-{}", s.strip_suffix(".0").unwrap_or(&s), key.get(..8).unwrap_or(key))
 }
 
-/// The case of the wind from `from` in the study of a case with the output folder `out`, which opens as any case and
-/// has the flow in it.
-pub fn case_file(out: &Path, from: f64) -> PathBuf {
-    folder(out).join(file_stem(from) + ".fluidcraft.toml")
+/// The list of the other folders a study is kept in, in its own.
+const ALONG: &str = "along.json";
+
+/// The folders the study of a case with the output folder `out` is kept in: its own first, then those it wrote to before
+/// the case was saved in the file it has.
+fn folders(out: &Path) -> Vec<PathBuf> {
+    let own = folder(out);
+    let others: Vec<PathBuf> = std::fs::read_to_string(own.join(ALONG)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    std::iter::once(own).chain(others).collect()
+}
+
+/// Have what the study of a case has in the output folder `was` found from `out` too, where the case writes its results
+/// from now on. Nothing is moved or copied, so a study that runs goes on, and what it finds is found as well.
+fn go_along(was: &Path, out: &Path) -> std::io::Result<()> {
+    let own = crate::session::absolute(&folder(out));
+    let mut others = folders(out).split_off(1);
+    let before = others.len();
+    for f in folders(was).iter().map(|f| crate::session::absolute(f)) {
+        if f != own && f.is_dir() && !others.contains(&f) {
+            others.push(f);
+        }
+    }
+    if others.len() == before {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&own)?;
+    // whole or not at all, for a reader that looks in while it is written
+    let tmp = own.join("along.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(&others).unwrap_or_default())?;
+    std::fs::rename(tmp, own.join(ALONG))
+}
+
+impl Session {
+    /// The directions of the case's wind comfort study that have been run go with it to the file `to`.
+    pub(crate) fn take_wind_comfort_to(&self, to: &Path) -> Result<(), String> {
+        if self.case.wind_comfort.is_none() {
+            return Ok(());
+        }
+        go_along(&self.output_dir(), &self.output_dir_of(Some(to))).map_err(|e| format!("the wind directions run so far could not be listed with the case: {e}"))
+    }
 }
 
 /// A digest of all the flow of the wind from `from` is made from, and of where it is measured: the turned case but for
@@ -162,6 +200,8 @@ pub struct Known {
     /// For each bearing of the plan the digest its measurement must have.
     keys: Vec<String>,
     pub measured: Vec<Option<Arc<Measured>>>,
+    /// The case each of those was measured in.
+    cases: Vec<Option<PathBuf>>,
 }
 
 impl Known {
@@ -170,15 +210,23 @@ impl Known {
         let settings = case.wind_comfort.as_ref().ok_or("the case has no wind comfort study (wind_comfort.set makes one)")?;
         let plan = Arc::new(WindPlan::new(case, settings)?);
         let keys: Vec<String> = plan.bearings.iter().map(|b| key(&plan, *b)).collect();
+        let folders = folders(out);
         let read = |(from, key): (&f64, &String)| {
-            let text = std::fs::read(folder(out).join(file_stem(*from) + ".json")).ok()?;
-            let m: Measured = serde_json::from_slice(&text).ok()?;
             let all = |v: &[Vec<Option<f32>>]| v.len() == plan.heights.len() && v.iter().all(|s| s.len() == plan.map.len());
-            let whole = m.key == *key && m.heights == plan.heights && all(&m.share) && m.swings.as_deref().is_none_or(all);
-            whole.then(|| Arc::new(m))
+            folders.iter().map(|f| f.join(file_stem(*from, key))).find_map(|stem| {
+                let file = |ending: &str| PathBuf::from(format!("{}{ending}", stem.display()));
+                let m: Measured = serde_json::from_slice(&std::fs::read(file(".json")).ok()?).ok()?;
+                let whole = m.key == *key && m.heights == plan.heights && all(&m.share) && m.swings.as_deref().is_none_or(all);
+                whole.then(|| (Arc::new(m), file(".fluidcraft.toml")))
+            })
         };
-        let measured = plan.bearings.iter().zip(&keys).map(read).collect();
-        Ok(Known { plan, keys, measured })
+        let (measured, cases) = plan.bearings.iter().zip(&keys).map(read).map(Option::unzip).unzip();
+        Ok(Known { plan, keys, measured, cases })
+    }
+
+    /// The directions that have been run, each with its case: that opens as any case and has the flow in it.
+    pub fn flows(&self) -> impl Iterator<Item = (f64, &Path)> {
+        self.plan.bearings.iter().zip(&self.cases).filter_map(|(from, case)| Some((*from, case.as_deref()?)))
     }
 
     /// The bearings that have no measurement, by their number in the plan.
@@ -305,6 +353,9 @@ impl StudyHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let jobs: Vec<(f64, String)> = todo.iter().map(|i| (known.plan.bearings[*i], known.keys[*i].clone())).collect();
         let job = Job { plan: known.plan.clone(), dir: folder(out), shared: shared.clone(), stop: stop.clone(), started: Instant::now(), notify };
+        // there from now on, for a case that is saved while the first direction runs ([`go_along`]); `run_one` says what is
+        // wrong when it cannot be made
+        let _ = std::fs::create_dir_all(&job.dir);
         std::thread::spawn(move || job.run_all(&jobs));
         StudyHandle { shared, stop }
     }
@@ -373,11 +424,16 @@ impl Job {
 
     /// Run the wind from `from` and keep what it measures. False when it was stopped.
     fn run_one(&self, from: f64, key: &str) -> Result<bool, String> {
-        let stem = file_stem(from);
+        let stem = file_stem(from, key);
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let mut s = Session::default();
         s.case = self.plan.case(from);
         s.case.tunnel.out = PathBuf::from(&stem);
+        // (the first scene of the flow is the one a case that has been run is opened at)
+        let (scene, scenes) = (self.plan.scene(from), &mut s.case.scenes.0);
+        scenes.retain(|x| x.name != scene.name);
+        let at = scenes.iter().position(|x| x.kind != SceneKind::Geometry).unwrap_or(scenes.len());
+        scenes.insert(at, scene);
         let file = self.dir.join(format!("{stem}.fluidcraft.toml"));
         s.case.save(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         s.case_path = Some(file);
@@ -508,8 +564,9 @@ pub struct Set {
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "Option<f64>")]
     pub height: Option<Option<f64>>,
-    /// The bearing the model's y axis points to, degrees clockwise from north. null: north, or as buildings imported
-    /// from a map are turned (geometry.import_buildings, wind_from).
+    /// The bearing the case's y axis points to, degrees clockwise from north. null: north for buildings that stand as
+    /// they were drawn, and as far round as they have been turned about z (or imported turned, `wind_from` of
+    /// geometry.import_buildings).
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "Option<f64>")]
     pub y_axis: Option<Option<f64>>,
@@ -1051,12 +1108,119 @@ fn report(s: &mut Session, p: Report) -> Result<Output, ApiError> {
         }
     });
     let html = page(&s.case, &k, lang, title).map_err(state)?;
-    let path = resolve(s, &p.path.unwrap_or_else(|| s.case.tunnel.out.join("wind_comfort.html")));
+    let path = crate::commands::to_write(s, p.path, "wind_comfort.html");
     if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(d).map_err(|e| io(format!("{}: {e}", d.display())))?;
     }
     std::fs::write(&path, html).map_err(|e| io(format!("{}: {e}", path.display())))?;
     Ok(json!({"wrote": path}).into())
+}
+
+/// Where the directions of a study are kept, and which case finds them.
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use crate::execute;
+
+    fn run(s: &mut Session, id: &str, p: Value) -> Value {
+        execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")).json
+    }
+
+    /// A folder for one test, with folders to save cases in.
+    fn dir_for(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-wind-comfort-{test}-{}", std::process::id()));
+        for f in ["town", "copy", "other"] {
+            std::fs::create_dir_all(dir.join(f)).unwrap();
+        }
+        dir
+    }
+
+    /// An unsaved case of a house `height` m high, with a study of four directions, that writes under `dir`.
+    fn house(dir: &Path, height: f64) -> Session {
+        let mut s = Session::default();
+        s.unsaved_output_root = Some(dir.join("FluidCraft"));
+        run(&mut s, "parts.add", json!({"name": "House", "source": {"type": "box", "size": [8.0, 8.0, height]}, "placement": {"translate": [0.0, 0.0, height / 2.0]}}));
+        run(&mut s, "wind_comfort.prepare", json!({"land": "farmland", "level": "draft"}));
+        run(&mut s, "wind_comfort.set", json!({"directions": 4}));
+        s
+    }
+
+    fn known_of(s: &Session) -> Known {
+        Known::of(&s.case, &s.output_dir()).unwrap()
+    }
+
+    /// Keep the wind from direction `i` as a study of the case that writes to `study` does, as if it had been run: `share` of
+    /// the inlet's all over the ground.
+    fn keep(s: &Session, study: &Path, i: usize, share: f32) {
+        let Known { plan, keys, .. } = known_of(s);
+        let (from, heights) = (plan.bearings[i], plan.heights.clone());
+        let share = vec![vec![Some(share); plan.map.len()]; heights.len()];
+        let m = Measured { from, key: keys[i].clone(), version: String::new(), ended: String::new(), drift: None, samples: 1, seconds: 1.0, heights, share, swings: None };
+        std::fs::create_dir_all(study).unwrap();
+        std::fs::write(study.join(file_stem(from, &keys[i]) + ".json"), serde_json::to_string(&m).unwrap()).unwrap();
+    }
+
+    /// The directions of the case that have been run, with the share of the inlet's wind each has.
+    fn found(s: &Session) -> Vec<(f64, f32)> {
+        known_of(s).measured.iter().flatten().map(|m| (m.from, m.share[0][0].unwrap())).collect()
+    }
+
+    /// Two cases that are not saved write to one folder, and so do two that are saved beside each other.
+    #[test]
+    fn two_cases_in_one_folder_keep_the_directions_of_each() {
+        let dir = dir_for("two");
+        let (low, high) = (house(&dir, 6.0), house(&dir, 9.0));
+        let study = folder(&low.output_dir());
+        assert_eq!(study, folder(&high.output_dir()));
+        keep(&low, &study, 0, 0.25);
+        keep(&high, &study, 0, 0.5);
+        assert_eq!((found(&low), found(&high)), (vec![(0.0, 0.25)], vec![(0.0, 0.5)]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_directions_that_have_been_run_stay_with_a_case_that_is_saved() {
+        let dir = dir_for("saved");
+        let mut s = house(&dir, 6.0);
+        let first = folder(&s.output_dir());
+        keep(&s, &first, 0, 0.25);
+        run(&mut s, "case.save", json!({"path": dir.join("town/house.fluidcraft.toml")}));
+        assert_ne!(folder(&s.output_dir()), first);
+        // also one that a study which was running when the case was saved is done with later, and one run from the file
+        keep(&s, &first, 1, 0.5);
+        keep(&s, &folder(&s.output_dir()), 2, 0.75);
+        let all = vec![(0.0, 0.25), (90.0, 0.5), (180.0, 0.75)];
+        assert_eq!(found(&s), all);
+        // each is opened where it is
+        let folders: Vec<PathBuf> = known_of(&s).flows().map(|(_, case)| case.parent().unwrap().to_path_buf()).collect();
+        assert_eq!(folders, [first.clone(), first, folder(&s.output_dir())]);
+
+        // and in another file, by itself or as a copy, and when that is opened another day
+        for (name, copy) in [("copy", true), ("other", false)] {
+            let file = dir.join(name).join("house.fluidcraft.toml");
+            run(&mut s, "case.save", json!({"path": file, "copy": copy}));
+            let mut again = Session::default();
+            run(&mut again, "case.open", json!({"path": file}));
+            assert_eq!(found(&again), all, "{name}");
+        }
+        assert_eq!(found(&s), all);
+
+        // another house has none of them, saved in the same folder or not
+        let mut high = house(&dir, 9.0);
+        run(&mut high, "case.save", json!({"path": dir.join("other/high.fluidcraft.toml")}));
+        assert_eq!(found(&high), []);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A case without a study, or with one that has run nothing, leaves no folder behind when it is saved.
+    #[test]
+    fn a_case_that_has_run_no_direction_gets_no_folder_for_them() {
+        let dir = dir_for("none");
+        let mut s = house(&dir, 6.0);
+        run(&mut s, "case.save", json!({"path": dir.join("town/house.fluidcraft.toml")}));
+        assert!(!folder(&s.output_dir()).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[cfg(test)]

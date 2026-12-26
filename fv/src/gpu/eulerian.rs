@@ -88,13 +88,15 @@
 //!    faces' viscosity, the wall treatment's `wall_nu` of the turbulence on no-slip walls), the explicit forces (`k_eu_force`: the virtual mass's convective parts, the lift force from the curl of the continuous
 //!    phase's velocity, Antal's wall lubrication from the wall distance and normal that the host uploads once), the momentum operators of the phases (`k_eu_opface`, `k_eu_opbnd`, `k_eu_opcell`: upwind
 //!    convection in non-conservative form, diffusion, boundary shares, the diagonal and H), the elimination
-//!    (`k_eu_elim`), the face fluxes and the pressure matrix (`k_eu_pface` for the inner faces; for the boundary faces `k_eu_afb`, the
+//!    (`k_eu_elim`), the pressure difference that carries the mixture's weight across each face (`k_eu_carry`), the face fluxes and the
+//!    pressure matrix (`k_eu_pface` for the inner faces; for the boundary faces `k_eu_afb`, the
 //!    fraction the phases are weighted with, `k_eu_obnd` for the outlets, `k_eu_bstar`, `k_eu_bsum`, `k_eu_lvl` and `k_eu_bfix` for the
 //!    inlets and the degassing surface with the five sums of its level flux; then [`FvDevice::laplacian`], `k_eu_psrc` and, when no
 //!    outlet holds the pressure, the pin of its level), the solve (the pressure matrix is symmetric: [`DeviceMethod::PcgAmg`], or the
 //!    mixed-precision [`DeviceMethod::PcgAmgMixed`], with Jacobi-preconditioned CG and then BiCGStab as the ladder it goes down when a solve
 //!    is refused or does not meet its rule: see [`GpuTwoFluidOptions`]) and the correction of fluxes (`k_eu_flux`, `k_eu_fout`), boundary
-//!    pressures and velocities. The assembly runs in the first submission of the solve and the correction in its last one, so a corrector
+//!    pressures (`k_eu_pbnd`) and, with the net force on the mixture in each cell (`k_eu_net`: from what the pressure differences across its
+//!    faces have beside the weight), velocities (`k_eu_ucorr`). The assembly runs in the first submission of the solve and the correction in its last one, so a corrector
 //!    costs the solve's own submissions and read-backs and nothing else. The first block of iterations of a corrector's solve is sized by
 //!    what the same corrector needed in the step before (the three differ), so that one block is enough: a step is 7 submissions and
 //!    read-backs, 8 with turbulence;
@@ -147,8 +149,8 @@
 //!   pressure its level is held in the cell highest against gravity (`k_eu_gpin` in place of the first cell's pin), and the degassing surface's level flux
 //!   has the gas's expansion in it, the sum of the dilatation times the cell volumes (`k_eu_wsum`, `k_red_fin`; only where no outlet holds the pressure);
 //! * every kernel that has the dispersed phase's density takes the **cell's own** (plane 4 of `dia`): the drag's and virtual mass's pair (`k_eu_pair`), the
-//!   forces (`k_eu_force`), the elimination (`k_eu_elim`), the face fluxes (`k_eu_pface`) and the boundary faces' (`k_eu_obnd`, `k_eu_pbnd`), the velocity
-//!   correction (`k_eu_ucorr`: the buoyancy `1 - rho_c / rho_d` of the cell), and the heat's volumetric heat capacity (`k_eu_hprep`: from `rho`);
+//!   forces (`k_eu_force`), the elimination (`k_eu_elim`: with it the slip that the weight gives the phases and the weight of the mixture, which the
+//!   kernels after it take from there) and the heat's volumetric heat capacity (`k_eu_hprep`: from `rho`);
 //! * the **bubbles' diameter** follows the density, `d = d_32 (rho_d,settings / rho)^(1/3)` (the host's `pair_at`; `eu_cbrt`: the exponential of a third of the
 //!   logarithm and a Newton step, 1e-16 to 2.4e-16 of the diameter from the host's `cbrt`), and so do the Eotvos numbers; the population balance's sources take the
 //!   volume scale of the cell's gas (the second plane of `k_eu_popeps`).
@@ -159,7 +161,7 @@
 //! 2 sub-steps; the slots a step does not use return at once), `k_eu_bsum` for the mass at the boundaries, `k_eu_gas`, `k_eu_d32`, `k_eu_gasp` in each of the three
 //! correctors, and with the classes `k_eu_ctot` and `k_eu_renorm`; and one buffer copy (the volume fraction the transport starts from, which the heat keeps without
 //! the gas as well). With heat a step with gas takes more dispatches than without (the heat's solves iterate otherwise: another problem). The kernels bind
-//! 13 arrays (`k_eu_gas`, `k_eu_gasadv`, the widest there is; `k_eu_force`, `k_eu_opcell`, `k_eu_pface`, `k_eu_pbnd` and `k_eu_ucorr` bind 13 too),
+//! 13 arrays (`k_eu_gas`, `k_eu_gasadv`, the widest there is; `k_eu_force`, `k_eu_opcell` and `k_eu_pface` bind 13 too),
 //! `k_eu_gasinit` and `k_eu_gasp` 6, `k_eu_wsum` 3, `k_eu_gpin` and `k_eu_ctot` 2 ([`kernel_bindings`] gives the tally of every kernel built).
 //!
 //! The expanding gas runs in both precisions where there is no heat (heat stays 64-bit): the kernels alone agree with the host to 2.5e-7, the stages to 2e-4
@@ -178,7 +180,11 @@
 //!
 //! The step's Courant number comes from the control block the step reads anyway; [`GpuTwoFluid::max_dt`] is the CPU's `max_dt` (the
 //! Courant number of the fluxes at a step of 1 s, taken from that read-back, or from one submission of its own when the state was just
-//! loaded, against the host's speed hint over the smallest cell spacing).
+//! loaded, against the host's speed hint over the smallest cell spacing; no longer than the time before it).
+//!
+//! **Thick phases** (glycerol, oil): the CPU ends a long step with a solve of the whole friction in them (`eulerian::friction`). The device has
+//! not got that. Where a step would leave out more than a hundredth of the friction, [`GpuTwoFluid::max_dt`] gives the longest one that does not and
+//! [`GpuTwoFluid::step`] refuses a longer one.
 //!
 //! The 64-bit results are the CPU's to round-off in the stages (the same state in, the same arithmetic in the same order: the
 //! transport and its ledger to 1e-13, an operator and its elimination to 1e-12 of the largest entry, the five sums of the level flux
@@ -194,10 +200,11 @@ use super::geom::{pack, unpack};
 use super::krylov::DeviceMethod;
 use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
+use crate::eulerian::friction::thick_phases;
 use crate::eulerian::popbal::{PopBal, PopSettings};
 use crate::eulerian::thermo::{HeatSettings, ThermalPatch};
 use crate::eulerian::{up_of, Ledger, PatchBc, Settings, StepStats, TwoFluid, GPU_POP_CLASSES_MAX, GPU_POP_SOURCES_CLASSES_MAX};
-use crate::field::Bc;
+use crate::field::{Bc, ScalarField};
 use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
 use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, TurbulentDispersion, WallLubrication, G0, PACKING_DRAG, PACKING_RAMP};
@@ -1239,7 +1246,7 @@ struct Inner {
     h6: GpuArray,
     hbya6: GpuArray,
     d4: GpuArray,
-    gp3: GpuArray,
+    net3: GpuArray,
     up: [GpuArray; 2],
     lo: [GpuArray; 2],
     star_c: GpuArray,
@@ -1354,6 +1361,10 @@ pub struct GpuTwoFluid {
     /// The host's speed the flow will reach and the smallest cell spacing (`TwoFluid::speed_hint`, `h_min`), for the time-step control.
     speed_hint: f64,
     h_min: f64,
+    /// The host's longest first step, s (`TwoFluid::first_step`), and the kinematic viscosity times the time step, m², from which a phase is
+    /// thick (`TwoFluid::thick_rule`).
+    first_step: f64,
+    thick_from: f64,
     /// The Courant number of the current face fluxes at a step of 1 s: known from the read-back of the last step, else read from the device.
     courant1: Mutex<Option<f64>>,
     w: Inner,
@@ -1594,7 +1605,7 @@ impl GpuTwoFluid {
         let h6 = arr("h6", n, 6)?;
         let hbya6 = arr("hbya6", n, 6)?;
         let d4 = arr("d4", n, 4)?;
-        let gp3 = arr("grad-p", n, 3)?;
+        let net3 = arr("net-force", n, 3)?;
         let up = [arr("upper-c", ni, 1)?, arr("upper-d", ni, 1)?];
         let lo = [arr("lower-c", ni, 1)?, arr("lower-d", ni, 1)?];
         let bt2 = arr("boundary-diagonal", nb, 2)?;
@@ -1605,6 +1616,7 @@ impl GpuTwoFluid {
         let phat = arr("pressure-phi", nf, 1)?;
         let coef = arr("coef", nf, 1)?;
         let ffix = arr("fixed-flux", nb, 1)?;
+        let carried = arr("carried", nf, 1)?;
         let afb = arr("boundary-alpha", nb, 1)?;
         let level = arr("level-flux", nb, 1)?;
         let bpar = arr("boundary-kind", nb, 3)?;
@@ -1707,7 +1719,7 @@ impl GpuTwoFluid {
         } else {
             None
         };
-        // the kind of every boundary face (0 closed, 1 inlet, 2 pressure outlet, 3 degassing), the fraction its patch carries and whether it
+        // the kind of every boundary face (0 closed, 1 inlet, 2 pressure outlet, 3 degassing, 4 empty), the fraction its patch carries and whether it
         // is a no-slip wall (the continuous phase's turbulence has its wall treatment there)
         {
             let mut kinds = vec![0.0; 3 * nb];
@@ -1716,7 +1728,8 @@ impl GpuTwoFluid {
                     PatchBc::Inlet { alpha, .. } => (1.0, *alpha),
                     PatchBc::Outlet { alpha, .. } => (2.0, *alpha),
                     PatchBc::Degassing => (3.0, 0.0),
-                    PatchBc::Wall | PatchBc::Slip | PatchBc::Empty => (0.0, 0.0),
+                    PatchBc::Wall | PatchBc::Slip => (0.0, 0.0),
+                    PatchBc::Empty => (4.0, 0.0),
                 };
                 kinds[b] = kind;
                 kinds[nb + b] = a;
@@ -1730,9 +1743,6 @@ impl GpuTwoFluid {
         let pk = pr.packing.clamp(0.0, 1.0);
         let sub_scalars = [pk, PACKING_RAMP.min(0.5 * pk).max(1e-6)];
         let g = s.settings.gravity;
-        let kb = 1.0 - pr.rho_c / pr.rho_d;
-        // the dispersed phase's buoyancy per unit mass, then gravity and rho_c for the cells' own of the expanding gas (work package E9)
-        let fb = [g[0] * kb, g[1] * kb, g[2] * kb, g[0], g[1], g[2], pr.rho_c];
 
         // ---- the volume fraction's transport: the count of sub-steps, then the sub-steps and the finish -------------------------------
         let mut decide = Plan::new();
@@ -1906,7 +1916,7 @@ impl GpuTwoFluid {
             }
             // the kernel always binds the same arrays: a gradient it does not read in this case (the dispersed phase's without virtual mass, both
             // without it and without lift) is any array of the right kind
-            let (gcb, gdb) = (|i: usize| &grads_c.get(i).unwrap_or(&gp3).buf, |i: usize| &grads_d.get(i).unwrap_or(&gp3).buf);
+            let (gcb, gdb) = (|i: usize| &grads_c.get(i).unwrap_or(&net3).buf, |i: usize| &grads_d.get(i).unwrap_or(&net3).buf);
             let (force_scalars, force_ints) = force_constants(&pr);
             // the explicit forces read the factors of k_eu_pair
             push(
@@ -1936,7 +1946,9 @@ impl GpuTwoFluid {
             )?;
         }
         let phase_flux = [&gc, &gd];
-        let phase_field = [&uc[0], &ud[0]];
+        // the operator's conditions, one for the three components (`operator_conditions`), on fields of one cell
+        let conditions = |u: &[ScalarField; 3]| GpuField::new(&ctx, prec, "operator-conditions", 1, 1, crate::eulerian::operator_conditions(u));
+        let phase_conditions = [conditions(&s.uc)?, conditions(&s.ud)?];
         for ph in 0..2usize {
             push(
                 &mut before,
@@ -1959,7 +1971,7 @@ impl GpuTwoFluid {
                     &[
                         (Ia, &alpha.buf),
                         (Ib, &pair8.buf),
-                        (Ic, &phase_field[ph].bc_table),
+                        (Ic, &phase_conditions[ph].bc_table),
                         (Id, &phase_flux[ph].buf),
                         (Ie, &coef.buf),
                         (Ig, &ub6.buf),
@@ -1992,35 +2004,47 @@ impl GpuTwoFluid {
                 &dev,
                 "k_eu_elim",
                 &[Vol],
-                &[(Ia, &h6.buf), (Ib, &e2.buf), (Ic, &pair8.buf), (Id, &old6.buf), (Ie, &f6.buf), (Ig, &ctl.buf), (Ih, dia_buf), (Oa, &hbya6.buf), (Ob, &d4.buf)],
-                &[pr.rho_c, pr.rho_d],
+                &[(Ia, &h6.buf), (Ib, &e2.buf), (Ic, &pair8.buf), (Id, &old6.buf), (Ie, &f6.buf), (Ig, &ctl.buf), (Ih, dia_buf), (Ii, &alpha.buf), (Oa, &hbya6.buf), (Ob, &d4.buf)],
+                &[pr.rho_c, pr.rho_d, g[0], g[1], g[2]],
                 &[gas_flag],
                 n,
             ),
         )?;
+        push(&mut before, eop(&dev, "k_eu_carry", &[Own, Nbr, Wt, Dlt], &[(Ia, &d4.buf), (Oa, &carried.buf)], &g, &[], nf))?;
         push(
             &mut before,
             eop(
                 &dev,
                 "k_eu_pface",
                 &[Own, Nbr, Wt, Sf],
-                &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &alpha.buf), (Id, dia_buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &phat.buf)],
-                &fb,
-                &[gas_flag],
+                &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &alpha.buf), (Id, &carried.buf), (Ie, &coef.buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &phat.buf)],
+                &[],
+                &[],
                 ni,
             ),
         )?;
         if has_outlet {
-            // the pressure outlets: the predicted fluxes from the cells' HbyA and the coefficient of the pressure equation on their faces
+            // the pressure outlets: the predicted fluxes from the cells' velocities and the coefficient of the pressure equation on their faces
             push(
                 &mut before,
                 eop(
                     &dev,
                     "k_eu_obnd",
                     &[Own, Sf],
-                    &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &afb.buf), (Id, dia_buf), (Ik, &bpar.buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &ffix.buf)],
-                    &fb,
-                    &[gas_flag],
+                    &[
+                        (Ia, &hbya6.buf),
+                        (Ib, &d4.buf),
+                        (Ic, &afb.buf),
+                        (Id, &carried.buf),
+                        (Ie, &coef.buf),
+                        (Ik, &bpar.buf),
+                        (Oa, &star_c.buf),
+                        (Ob, &star_d.buf),
+                        (Oc, &gam.buf),
+                        (Od, &ffix.buf),
+                    ],
+                    &[],
+                    &[],
                     nb,
                 ),
             )?;
@@ -2152,14 +2176,26 @@ impl GpuTwoFluid {
             eop(
                 &dev,
                 "k_eu_pbnd",
-                &[Own, Fpat, Sf],
-                &[(Ia, &p.cells.buf), (Ib, &hbya6.buf), (Ic, &p.bc_table), (Id, &d4.buf), (Ie, &afb.buf), (Ig, &coef.buf), (Ih, &ffix.buf), (Ii, dia_buf), (Oa, &p.boundary.buf)],
-                &fb,
-                &[gas_flag],
+                &[Own, Sf],
+                &[
+                    (Ia, &p.cells.buf),
+                    (Ib, &ffix.buf),
+                    (Ic, &d4.buf),
+                    (Id, &hbya6.buf),
+                    (Ie, &old6.buf),
+                    (Ig, &alpha.buf),
+                    (Ih, &carried.buf),
+                    (Ii, &coef.buf),
+                    (Ik, &bpar.buf),
+                    (Oa, &p.boundary.buf),
+                ],
+                &[],
+                &[],
                 nb,
             ),
         )?;
-        dev.grad_least_squares(&mut after, &p, &gp3)?;
+        let differences = [(Ia, &p.cells.buf), (Ib, &p.boundary.buf), (Ic, &p.bc_table), (Id, &carried.buf), (Oa, &net3.buf)];
+        push(&mut after, eop(&dev, "k_eu_net", &[Own, Nbr, Cst, Cfc, Fpat, Sf, Dlt], &differences, &[], &[], n))?;
         push(
             &mut after,
             eop(
@@ -2169,9 +2205,8 @@ impl GpuTwoFluid {
                 &[
                     (Ia, &hbya6.buf),
                     (Ib, &d4.buf),
-                    (Ic, &gp3.buf),
+                    (Ic, &net3.buf),
                     (Id, &p.cells.buf),
-                    (Ie, dia_buf),
                     (Oa, &uc[0].cells.buf),
                     (Ob, &uc[1].cells.buf),
                     (Oc, &uc[2].cells.buf),
@@ -2180,8 +2215,8 @@ impl GpuTwoFluid {
                     (Og, &ud[2].cells.buf),
                     (Oh, &bad.buf),
                 ],
-                &fb,
-                &[gas_flag],
+                &[],
+                &[],
                 n,
             ),
         )?;
@@ -2225,7 +2260,7 @@ impl GpuTwoFluid {
             h6,
             hbya6,
             d4,
-            gp3,
+            net3,
             up,
             lo,
             star_c,
@@ -2298,6 +2333,8 @@ impl GpuTwoFluid {
             expected: Vec::new(),
             speed_hint: s.speed_hint,
             h_min: s.h_min,
+            first_step: s.first_step(),
+            thick_from: s.thick_rule().1,
             courant1: Mutex::new(None),
             w: inner,
         })
@@ -2326,6 +2363,8 @@ impl GpuTwoFluid {
         self.settings = s.settings.clone();
         self.speed_hint = s.speed_hint;
         self.h_min = s.h_min;
+        self.first_step = s.first_step();
+        self.thick_from = s.thick_rule().1;
         self.forget_courant();
         self.alpha.upload(&s.alpha)?;
         if self.w.heat.is_some() || self.w.gas.is_some() {
@@ -2463,12 +2502,30 @@ impl GpuTwoFluid {
     }
 
     /// The largest time step at the Courant number of the settings, from the flow, or before it moves from the speed it will reach (terminal
-    /// slip, inlets): `TwoFluid::max_dt` on the device. The Courant number is the one the last step read back with its control block, so the
-    /// time-step control costs no read-back of its own between steps.
+    /// slip, inlets), and no longer than all the time before it: `TwoFluid::max_dt` on the device. The Courant number is the one the last step
+    /// read back with its control block, so the time-step control costs no read-back of its own between steps. A thick phase takes shorter
+    /// steps here than on the host ([`GpuTwoFluid::step`]).
     pub fn max_dt(&self) -> Result<f64, String> {
         let c = self.courant_unit()?;
         let hint = self.speed_hint / self.h_min.max(1e-300);
-        Ok(self.settings.courant / c.max(hint).max(1e-300))
+        let before = if self.time > 0.0 { self.time } else { self.first_step };
+        let dt = (self.settings.courant / c.max(hint).max(1e-300)).min(before);
+        Ok(self.friction_dt(dt)?.unwrap_or(dt))
+    }
+
+    /// Where a step of `dt` s leaves out too much of the friction inside a thick phase, the longest step that does not. The host finishes the
+    /// friction of such a step at its end (`eulerian::friction`), which the device does not have. Waits for the device only when a phase would
+    /// be thick if there were enough of it.
+    fn friction_dt(&self, dt: f64) -> Result<Option<f64>, String> {
+        let pair = &self.settings.pair;
+        let thick = |volumes| thick_phases(pair, dt, self.thick_from, volumes);
+        if thick((1.0, 1.0)) == [false; 2] {
+            return Ok(None);
+        }
+        let [c, d] = thick(self.volumes()?);
+        let nu = f64::max(if c { pair.mu_c / pair.rho_c } else { 0.0 }, if d { pair.mu_d / pair.rho_d } else { 0.0 });
+        // a hair under the limit, which itself counts as thin
+        Ok((c || d).then(|| 0.999 * self.thick_from / nu))
     }
 
     /// Run `plan` with the control block copied to the staging buffer, wait, read it: one submission.
@@ -3081,10 +3138,16 @@ impl GpuTwoFluid {
         ctx.guarded(|| self.turbulence_step(dt).map(|_| ()))
     }
 
-    /// One time step of `dt` s (`TwoFluid::step`).
+    /// One time step of `dt` s (`TwoFluid::step`). A step so long that it leaves out part of the friction in a thick phase is refused: the
+    /// message says how long it may be ([`GpuTwoFluid::max_dt`] stays under it).
     pub fn step(&mut self, dt: f64) -> Result<StepStats, String> {
         if !(dt.is_finite() && dt > 0.0) {
             return Err(format!("the time step must be a positive number, not {dt}"));
+        }
+        if let Some(longest) = self.friction_dt(dt)? {
+            return Err(format!(
+                "a fluid in this case is so thick that a time step of {dt:.3e} s leaves out part of its friction on the GPU: take steps of at most {longest:.3e} s (max_dt does), or run the case on the CPU"
+            ));
         }
         let ctx = self.dev.ctx.clone();
         ctx.guarded(|| self.step_inner(dt))
@@ -3198,7 +3261,7 @@ impl GpuTwoFluid {
     // ---- reading the internals (the tests) ------------------------------------------------------------------------------------------
 
     /// An internal array by name, read back (waits): `pair8` (B_d, B_c, c_vm,d, c_vm,c, nu_c, nu_d, nu_bit, K), `u6`, `ub6`, `old6`, `f6`,
-    /// `e2`, `h6`, `hbya6`, `d4` (D_c, D_d, R_c, R_d), `gradp`, `star_c`, `star_d`, `gamma`, `phi`, `upper_c`, `lower_c`, `upper_d`,
+    /// `e2`, `h6`, `hbya6`, `d4` (D_c, D_d, the mixture's D, its weight beyond the continuous phase's), `net` (the net force on the mixture), `star_c`, `star_d`, `gamma`, `phi`, `upper_c`, `lower_c`, `upper_d`,
     /// `lower_d`, the pressure matrix `diag`, `upper`, `lower`, `source`, `ctl`, and the arrays of the open boundaries: `afb` (the dispersed
     /// fraction the pressure equation weights the phases with on each boundary face), `ffix` (the fluxes the pressure does not decide),
     /// `level` (the level flux of each degassing face), `bpar` (the kind of each boundary face, then its patch's fraction, then 1 on a no-slip wall), `bsum` (the
@@ -3241,7 +3304,7 @@ impl GpuTwoFluid {
             "h6" => &w.h6,
             "hbya6" => &w.hbya6,
             "d4" => &w.d4,
-            "gradp" => &w.gp3,
+            "net" => &w.net3,
             "star_c" => &w.star_c,
             "star_d" => &w.star_d,
             "gamma" => &w.gam,

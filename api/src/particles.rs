@@ -34,6 +34,7 @@
 use crate::commands::{ApiError, Output};
 use crate::session::Session;
 use fluidcraft::case::Case;
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::field::{CellType, FieldInfo, FieldSource, MeshView, ZoneInfo};
 use fluidcraft_case::particles::{ParticleBc, ParticleModel, ParticleResults};
 use fluidcraft_case::setup::{BoundaryKind, Continuum, Phases, Region, Setup, Time};
@@ -435,6 +436,54 @@ impl ParticleRun {
         Ok(self.latest.clone().expect("set above"))
     }
 
+    /// The particles' part of a restart file: those that a run in time has in the flow, and the force, the heat and
+    /// the vapour that the flow gets from them until they are tracked again.
+    pub fn save(&self, w: &mut Writer) {
+        w.scope("particles", |w| {
+            if self.transient {
+                self.cloud.save(w);
+            }
+            if let Some(u) = &self.previous {
+                w.f64s("previous_velocity", u.as_flattened());
+            }
+            if let Some(s) = &self.shared {
+                w.f64s("force", s.0.read().unwrap_or_else(|e| e.into_inner()).as_flattened());
+            }
+            if let Some(d) = &self.droplets {
+                let d = d.0.read().unwrap_or_else(|e| e.into_inner());
+                w.f64s("heat", &d.0);
+                w.f64s("vapour", &d.1);
+            }
+            w.u64("since", self.since.into());
+        });
+    }
+
+    /// Go on from what [`ParticleRun::save`] wrote. Returns what the run's notes should say when the file has no
+    /// particles, or some that have no place in this case.
+    pub fn load(&mut self, r: &mut Reader) -> Result<Option<String>, CheckpointError> {
+        let n = self.cloud.tracker.mesh().n_cells();
+        r.scope("particles", |r| {
+            let note = if self.transient { self.cloud.load(r)? } else { None };
+            // (nothing yet, or a value for every cell)
+            let read = |r: &Reader, name: &str, each: usize| match r.has(name).then(|| r.f64s(name)).transpose()? {
+                Some(v) if v.len() == each * n => Ok(Some(v)),
+                Some(v) if !v.is_empty() => Err(CheckpointError::Mismatch("its particles are in another mesh".into())),
+                _ => Ok(None),
+            };
+            self.previous = read(r, "previous_velocity", 3)?.map(|v| v.as_chunks::<3>().0.to_vec());
+            if let (Some(s), Some(v)) = (&self.shared, read(r, "force", 3)?) {
+                *s.0.write().unwrap_or_else(|e| e.into_inner()) = v.as_chunks::<3>().0.to_vec();
+            }
+            if let (Some(d), Some(heat), Some(vapour)) = (&self.droplets, read(r, "heat", 1)?, read(r, "vapour", 1)?) {
+                *d.0.write().unwrap_or_else(|e| e.into_inner()) = (heat, vapour);
+            }
+            if r.has("since") {
+                self.since = r.u64("since")? as u32;
+            }
+            Ok(note)
+        })
+    }
+
     /// The DEM's history so far as CSV (None without the DEM).
     pub fn dem_csv(&self) -> Option<String> {
         self.cloud.dem.as_ref().map(|d| d.csv())
@@ -681,10 +730,8 @@ pub fn spray_facts(setup: &Setup, c: &Continuum, speed: f64, cross_section: Opti
     })
 }
 
-/// The erosion map of the latest run in output folder `out`, for the advisor.
-pub fn erosion_run_facts(out: &Path) -> Option<fluidcraft_advisor::ErosionRunFacts> {
-    let n = fluidcraft_case::results::list(out).last()?.0;
-    let dir = crate::fields::run_folder(out, n).ok()?;
+/// The erosion map of the run in `dir`, for the advisor.
+pub fn erosion_run_facts(dir: &Path) -> Option<fluidcraft_advisor::ErosionRunFacts> {
     let e = read(&dir.join(FILE)).ok()?.erosion?;
     let (fewest_impacts, sparse_share) = e.sparse_faces(fluidcraft_advisor::IMPACTS_PER_FACE);
     Some(fluidcraft_advisor::ErosionRunFacts { fewest_impacts, sparse_share, min_wall_cell: e.min_wall_cell })
@@ -722,11 +769,9 @@ pub fn dem_facts(setup: &Setup, c: &Continuum) -> Option<fluidcraft_advisor::Dem
     })
 }
 
-/// What the DEM of the latest run in `out` gave: the largest overlap, the spheres that reached
-/// a wall, and the cells against the particle size.
-pub fn dem_run_facts(out: &Path) -> Option<fluidcraft_advisor::DemRunFacts> {
-    let n = fluidcraft_case::results::list(out).last()?.0;
-    let dir = crate::fields::run_folder(out, n).ok()?;
+/// What the DEM of the run in `dir` gave: the largest overlap, the spheres that reached a wall, and
+/// the cells against the particle size.
+pub fn dem_run_facts(dir: &Path) -> Option<fluidcraft_advisor::DemRunFacts> {
     let d = read(&dir.join(FILE)).ok()?.dem?;
     Some(fluidcraft_advisor::DemRunFacts { max_overlap: d.max_overlap, wall_passes: d.wall_passes, cell_diameters: d.cell_diameters })
 }
@@ -870,7 +915,7 @@ pub fn track(s: &mut Session, p: Track) -> Result<Output, ApiError> {
         Some(n) => Some(n),
         None if p.step.is_some() => return Err(err("bad_params", "step needs run: the number of the run whose saved fields to track through (results.list)")),
         None if s.run.is_some() => None,
-        None => Some(fluidcraft_case::results::list(&out).last().map(|r| r.0).ok_or_else(|| err("state", "nothing to track through: run the case first"))?),
+        None => Some(s.newest_run().map(|r| r.0).ok_or_else(|| err("state", "nothing to track through: run the case first"))?),
     };
     let set = match saved {
         Some(n) => s.load_fields(n, p.step).map_err(|e| err("state", e))?,
@@ -897,7 +942,7 @@ pub fn track(s: &mut Session, p: Track) -> Result<Output, ApiError> {
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Fates {
-    /// Run number (results.list); default the latest.
+    /// Run number (results.list); default the case's newest, before those a study made.
     pub run: Option<u32>,
     /// Include up to this many tracks (thinned to 50 points each); default none.
     #[serde(default)]
@@ -909,7 +954,7 @@ pub fn fates(s: &mut Session, p: Fates) -> Result<Output, ApiError> {
     let out = s.output_dir();
     let n = match p.run {
         Some(n) => n,
-        None => fluidcraft_case::results::list(&out).last().map(|r| r.0).ok_or_else(|| err("state", format!("no runs in {} yet", out.display())))?,
+        None => s.newest_run().map(|r| r.0).ok_or_else(|| err("state", format!("no runs in {} yet", out.display())))?,
     };
     let dir = crate::fields::run_folder(&out, n).map_err(|e| err("bad_params", e))?;
     let file = dir.join(FILE);

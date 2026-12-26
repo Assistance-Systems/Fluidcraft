@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+4.11-degrees,lift_coefficient,0.310,,,"E. N. Jacobs, Tests of Six Symmetrical Airfoils in the Variable Density Wind Tunnel, NACA TN 385 (1931), Table IV: NACA 0012, Reynolds number 3.23 million, 5 by 30 inches; the angle with the downwash of the tips added as the report's text gives it"
+4.11-degrees,drag_coefficient,0.0150,,,"The same table, with the drag of the downwash added"
+8.28-degrees,lift_coefficient,0.610,,,"The same table"
+8.28-degrees,drag_coefficient,0.0319,,,"The same table, with the drag of the downwash added"
+12.36-degrees,lift_coefficient,0.912,,,"The same table"
+12.36-degrees,drag_coefficient,0.0606,,,"The same table, with the drag of the downwash added"

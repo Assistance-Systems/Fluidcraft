@@ -5,8 +5,9 @@
 //! A solid part is meshed from its own surface: the part's triangles (those the automated
 //! fluid mesh is made around), or, when the fluid mesh came from elsewhere, the fluid mesh's
 //! own faces on the part's surfaces ([`fluidcraft_mesh::solid::mesh_inside`]). Its cells are
-//! about twice the fluid's faces on the part (conduction needs no boundary-layer cells) and at
-//! least four across the part's thinnest side, unless the solid gives its own size.
+//! about twice the fluid's faces on the part (conduction needs no boundary-layer cells), at least
+//! four across the part's thinnest side and small enough for its fins and other thin places, unless
+//! the solid gives its own size.
 //!
 //! Every surface of a part without a condition of its own is open: it exchanges heat with the
 //! fluid where that wets it, with another solid part where they touch ([`super::contact`]), and
@@ -18,6 +19,7 @@ use crate::{FvMesh, V3};
 use fluidcraft_case::setup::{Boundary, Setup, ThermalBc};
 use fluidcraft_case::solid::{self as case_solid, SolidShape};
 use fluidcraft_mesh::geom::{cross, dot, norm, sub};
+use fluidcraft_mesh::solid::{mesh_inside, size_text, CellSize};
 use fluidcraft_mesh::PolyMesh;
 
 /// Most cells of one solid's conduction mesh: the cell size grows beyond it.
@@ -110,7 +112,8 @@ pub fn face_size(m: &PolyMesh, part: &str) -> Option<f64> {
 }
 
 /// The automatic cell size of a solid bounded by `surfaces`: twice the fluid's faces on it
-/// (`fluid_face`), at most a quarter of the thinnest side of its box, m.
+/// (`fluid_face`), at most a quarter of the thinnest side of its box, m. Where the solid is thinner
+/// than that, its cells are made less across it ([`CellSize::AtMost`]).
 pub fn auto_cell_size(surfaces: &[(&str, &[[V3; 3]])], fluid_face: Option<f64>) -> f64 {
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
@@ -184,19 +187,16 @@ pub fn mesh_solids(
                 s.name
             ));
         }
-        let size = s.cell_size.unwrap_or_else(|| {
-            let size = auto_cell_size(&list, face_size(fluid, part));
-            if walls { size.min(thickness(&list) / ACROSS_WALL) } else { size }
-        });
-        let m = fluidcraft_mesh::solid::mesh_inside(&list, size, MAX_SOLID_CELLS)
-            .map_err(|e| format!("solid {}: {e}", s.name))?;
+        let size = s.cell_size.map_or_else(
+            || {
+                let size = auto_cell_size(&list, face_size(fluid, part));
+                CellSize::AtMost(if walls { size.min(thickness(&list) / ACROSS_WALL) } else { size })
+            },
+            CellSize::Given,
+        );
+        let m = mesh_inside(&list, size, MAX_SOLID_CELLS).map_err(|e| format!("solid {}: {e}", s.name))?;
         notes.extend(m.warnings.iter().map(|w| format!("solid {}: {w}", s.name)));
-        notes.push(format!(
-            "solid {}: conduction mesh of {} cells of {:.3} mm",
-            s.name,
-            m.mesh.n_cells(),
-            m.size * 1e3
-        ));
+        notes.push(format!("solid {}: conduction mesh of {} cells of {}", s.name, m.mesh.n_cells(), size_text(m.size)));
         out.push((s.name.clone(), m.mesh));
     }
     Ok((out, notes))

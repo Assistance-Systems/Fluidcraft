@@ -801,14 +801,15 @@ mod tests {
         let t = tunnel_box(&case, ([0.0; 3], [1000.0; 3]));
         assert!(near(t, [-1000.0, -3000.0, 0.0], [3000.0, 5000.0, 6000.0]), "{t:?}");
         case.tunnel.scale = 1.0;
-        // the finite-volume mesh's lengths for an automatic domain: 2, 6, 2, 2, 2, 2 part lengths
+        // the finite-volume mesh's lengths for an automatic domain: 6 part lengths behind the part, and as much
+        // to the other sides as a cube needs
         set(&mut case, Domain::automatic());
         case.solver.method = fluidcraft::case::SolverMethod::FvRans { time: fluidcraft::case::TimeScheme::Steady, turbulence: fluidcraft::case::RansModel::KOmegaSst };
         let t = tunnel_box(&case, part);
-        assert!(near(t, [-2.0, -2.0, -2.0], [7.0, 3.0, 3.0]), "{t:?}");
+        assert!(near(t, [-5.5, -3.1, -3.1], [7.0, 4.1, 4.1]), "{t:?}");
         case.ground_parts().unwrap();
         let t = tunnel_box(&case, part);
-        assert!(near(t, [-2.0, -2.0, 0.0], [7.0, 3.0, 3.0]), "{t:?}");
+        assert!(near(t, [-8.0, -4.3, 0.0], [7.0, 5.3, 5.3]), "{t:?}");
         // a part without a size has the lattice's tunnel around it (no lengths to scale)
         let flat = tunnel_box(&case, ([0.0; 3], [0.0; 3]));
         assert!(flat.0.iter().chain(flat.1.iter()).all(|v| v.is_finite()));

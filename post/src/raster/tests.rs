@@ -174,6 +174,31 @@ fn a_nearer_triangle_hides_a_farther_one_in_either_order() {
 }
 
 #[test]
+fn what_lies_under_a_floor_stays_hidden_however_small_its_triangles_are() {
+    // a floor wider than the eye is far, so the near plane is a hair from the eye, and under it a
+    // wall whose triangles are about a pixel each in a small picture
+    let floor = square(-150.0, -100.0, 250.0, 100.0, 0.0, [0.0, 1.0, 0.0, 1.0]);
+    let (n, h) = (160, 0.125f32);
+    let (mut positions, mut indices) = (vec![], vec![]);
+    for j in 0..20 {
+        for i in 0..n {
+            let (x, z) = (h * (i as f32 - 0.5 * n as f32), -0.3 - h * j as f32);
+            let k = positions.len() as u32;
+            positions.extend([[x, 0.0, z], [x + h, 0.0, z], [x + h, 0.0, z - h], [x, 0.0, z - h]]);
+            indices.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
+        }
+    }
+    let cam = Camera { eye: [-35.0, -40.0, 36.0], target: [0.0; 3], up: [0.0, 0.0, 1.0], fov_y: DEFAULT_FOV_Y, ortho_height: 0.0 };
+    for opacity in [1.0, 0.5] {
+        let wall = surface(positions.clone(), indices.clone(), [1.0, 0.0, 0.0, opacity]);
+        let d = drawing(vec![Primitive::Triangles(floor.clone()), Primitive::Triangles(wall)]);
+        let img = render(&d, &cam, &plain(300, 200));
+        let shows = (0..200).flat_map(|y| (0..300).map(move |x| (x, y))).filter(|&(x, y)| img.pixel(x, y)[0] > 0 && img.pixel(x, y)[1] < 250).count();
+        assert_eq!(shows, 0, "the wall under the floor, of opacity {opacity}, shows");
+    }
+}
+
+#[test]
 fn a_line_on_a_surface_shows_and_one_behind_it_does_not() {
     let grey = [0.5, 0.5, 0.5, 1.0];
     let on = LineSet { positions: vec![[-0.8, 0.0, 0.0], [0.8, 0.0, 0.0]], strips: vec![0, 2], color: [0.0, 0.0, 0.0, 1.0], width: 2.0, ..LineSet::default() };

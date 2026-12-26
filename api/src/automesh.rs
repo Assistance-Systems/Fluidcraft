@@ -156,7 +156,9 @@ fn adaptive_quality_row(c: &AutoMeshControls) -> PlanRow {
     };
     let mut r = row("adaptive_quality", "Adaptive mesh quality", &setting, if on { 1.0 } else { 0.0 }, if on { "On" } else { "Off" }.into());
     r.word = Some(if on { "on" } else { "off" }.into());
-    r.explain.push_str(" Experimental option for trimmed hexahedra. Refines large cells at walls and checks surface snapping and prism layers. It can add cells and take longer to generate.");
+    r.explain.push_str(
+        " Experimental option for trimmed hexahedra. Checks surface snapping and prism layers and tries again where they fail. It can add cells and take longer to generate.",
+    );
     r
 }
 
@@ -271,6 +273,19 @@ fn min_volume_row(v: f64) -> QualityRow {
         ok: v > 0.0,
         limit: "above 0 m³",
         hint: "a cell with no volume or a negative one is broken and stops the solver",
+    }
+}
+
+/// The smallest cell of a mesh away from its walls, `h` m across: the one that limits the time step of most runs in time.
+pub fn free_cell_row(h: f64) -> QualityRow {
+    QualityRow {
+        field: "free_cell_size",
+        label: "Smallest cell away from walls",
+        value: h,
+        text: length(h),
+        ok: true,
+        limit: "",
+        hint: "the edge of the smallest cell that is farther from the walls than it is long: the flow crosses it, so its size and the speed of the flow set the time step of a run in time. The thinner cells along a wall do not count, since the flow goes along them",
     }
 }
 
@@ -461,6 +476,7 @@ pub fn plan_json(name: &str, p: &MeshPlan) -> Value {
         "mesh": name,
         "sizes": plan_rows(p),
         "body_length": p.body_length,
+        "thin_for_its_length": p.thin.map(|t| json!({"mean_thickness": t.thickness, "surface_cells_across": t.thickness / p.size_on_the_parts(), "surface_size_it_needs": t.needs})),
         "domain": {"min": p.min, "max": p.max},
         "wake_box": p.wake_box().map(|(lo, hi)| json!({"min": lo, "max": hi})),
         "wake": {"on": p.wake.on.value, "direction": p.wake.direction.value, "length": p.wake.length.value, "spread_angle": p.wake.spread_angle.value, "boxes": p.wake_boxes().into_iter().map(|(lo, hi)| json!({"min": lo, "max": hi})).collect::<Vec<_>>()},
@@ -633,9 +649,9 @@ mod tests {
 
     #[test]
     fn explanations_use_the_shown_value() {
-        let r = Resolved::auto(0.30000000000000004, "automesh.base", "a quarter of the body length", vec![]);
+        let r = Resolved::auto(0.30000000000000004, "automesh.base", "a fifth of the body length", vec![]);
         let row = row("base_size", "Base size", &r, r.value, length(r.value));
-        assert_eq!(row.explain, "base size = 0.300 m is automatic: a quarter of the body length.");
+        assert_eq!(row.explain, "base size = 0.300 m is automatic: a fifth of the body length.");
         assert!(row.auto);
         let q = QualitySummary { cells: 1200, max_non_orthogonality: 72.0, max_skewness: 0.2, min_volume: 1e-6, bad_cells: 3, detail: None };
         let bad: Vec<&str> = quality_rows(&q).iter().filter(|r| !r.ok).map(|r| r.field).collect();

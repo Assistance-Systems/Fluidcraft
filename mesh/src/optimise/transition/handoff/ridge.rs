@@ -8,9 +8,12 @@ use std::collections::BTreeMap;
 
 // Bounded candidates calibrated on the extruded wedge. These are
 // dimensionless trial values, never a substitute for post-checking.
-const SLIDE: f64 = 0.29;
-const LEAN: f64 = 0.42;
-const GROW: f64 = 1.14;
+// Set anew when every thin cell got its centre by one rule (geom.rs):
+// 0.29, 0.42 and 1.14 leave a skewness of 0.508 there, over the 0.5
+// that is allowed. With these the ridge is no longer the worst place.
+const SLIDE: f64 = 0.27;
+const LEAN: f64 = 0.72;
+const GROW: f64 = 1.25;
 
 #[derive(Default)]
 struct Root {

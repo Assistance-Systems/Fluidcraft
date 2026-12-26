@@ -83,6 +83,11 @@ fn row(ui: &mut egui::Ui, k: &str) {
     }
 }
 
+/// What the part has, in words: over more lines where the panel is too narrow for one.
+fn told(ui: &mut egui::Ui, what: String) {
+    ui.add(egui::Label::new(what).wrap());
+}
+
 /// Note what a number field did: whether it is being edited, and its new value under `key`
 /// when it was handed over.
 fn note(e: (bool, Option<f64>), key: String, values: &mut BTreeMap<String, Value>, editing: &mut bool) {
@@ -203,17 +208,20 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
                 ui.label(shown).on_hover_text(file.display().to_string());
                 ui.end_row();
                 row(ui, "Wind from");
-                ui.label(wind_from.map_or_else(|| "not turned: x is east, y north".to_string(), |b| format!("{b}° (turned to run along +X)")));
+                told(ui, wind_from.map_or_else(|| "not turned: x is east, y north".to_string(), |b| format!("{b}° (turned to run along +X)")));
                 ui.end_row();
                 row(ui, "Cropped");
-                ui.label(match crop {
-                    None => "no".to_string(),
-                    Some(Crop::Degrees([w, s, e, n])) => format!("{w}° to {e}° east, {s}° to {n}° north"),
-                    Some(Crop::Metres([x0, y0, x1, y1])) => format!("{x0} to {x1} m east, {y0} to {y1} m north"),
-                });
+                told(
+                    ui,
+                    match crop {
+                        None => "no".to_string(),
+                        Some(Crop::Degrees([w, s, e, n])) => format!("{w}° to {e}° east, {s}° to {n}° north"),
+                        Some(Crop::Metres([x0, y0, x1, y1])) => format!("{x0} to {x1} m east, {y0} to {y1} m north"),
+                    },
+                );
                 ui.end_row();
                 row(ui, "Heights");
-                ui.label(format!("{level_height} m a level, {default_height} m where the map says neither"));
+                told(ui, format!("{level_height} m a level, {default_height} m where the map says neither"));
                 ui.end_row();
             }
             (PartSource::Parametric { design, parameters, bodies }, PartSource::Parametric { parameters: was, .. }) => {
@@ -228,7 +236,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
                 ui.end_row();
                 if !bodies.is_empty() {
                     row(ui, "Bodies");
-                    ui.label(bodies.join(", "));
+                    told(ui, bodies.join(", "));
                     ui.end_row();
                 }
                 let mut drop = None;
@@ -293,11 +301,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
     }
     ui.weak("Pick the part to see its feature curves in the Geometry view.");
     ui.add_space(6.0);
-    if let Some((var, _)) = cur.variables().into_iter().next() {
-        if ui.button("Vary in a parameter study…").on_hover_text("Open the parameter study with a value of this part as an input: each variant makes the part again").clicked() {
-            out.push(Command::StudyPart(format!("{}/{var}", cur.name)));
-        }
-    }
+    vary(ui, &cur.name, &mut out);
 
     if let Some(src) = new_source {
         out.push(Command::Exec("parts.set".into(), json!({"name": cur.name, "source": src})));
@@ -378,7 +382,20 @@ pub fn file_part_placement(ui: &mut egui::Ui, name: &str) -> Vec<Command> {
     if let Some(pl) = whole.or_else(|| (!values.is_empty()).then(|| with_values(&was, &values))) {
         out.push(Command::Exec("part.set".into(), json!({"name": name, "placement": placement_json(&pl)})));
     }
+    vary(ui, name, &mut out);
     out
+}
+
+/// The button that opens the parameter study with a value of part `name`.
+fn vary(ui: &mut egui::Ui, name: &str, out: &mut Vec<Command>) {
+    ui.add_space(6.0);
+    if ui
+        .button("Vary in a parameter study…")
+        .on_hover_text("Try several values of this part: how it is turned, how large it is, or another file in its place. A run is made with each")
+        .clicked()
+    {
+        out.push(Command::StudyPart(name.into()));
+    }
 }
 
 /// `was` with the numbers let go in the placement's fields (`translate.x`, `rotate.z`, `scale`).

@@ -34,7 +34,7 @@ impl ReportWindow {
     /// Open the window for the run the report reads: the session's own run, else the latest
     /// stored run of the case's output folder.
     pub fn open_for(&mut self, s: &Session) {
-        let dir = s.run_dir.clone().or_else(|| fluidcraft_case::results::list(&s.output_dir()).last().map(|r| r.1.clone()));
+        let dir = s.run_dir.clone().or_else(|| s.newest_run().map(|r| r.1));
         self.steps = dir.and_then(|d| fluidcraft_case::results::read_manifest(&d).ok()).map(|m| m.post.iter().map(|h| h.step).collect()).unwrap_or_default();
         if self.step.is_some_and(|n| !self.steps.contains(&n)) {
             self.step = None;

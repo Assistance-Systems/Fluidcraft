@@ -4,6 +4,7 @@
 //! distorted, in 3D and in 2D.
 
 use fluidcraft_fv::field::{Bc, ScalarField};
+use fluidcraft_fv::matrix::LduMatrix;
 use fluidcraft_fv::ops::{self, Convection};
 use fluidcraft_fv::solve::{self, Controls};
 use fluidcraft_fv::{grad, FvMesh, V3};
@@ -135,6 +136,93 @@ fn convection_diffusion_is_second_order_on_all_cell_shapes() {
     check_order("convection-diffusion tet", CellShape::Tet, 0.0, 5, true);
     check_order("convection-diffusion prism", CellShape::Prism, 0.0, 6, true);
     check_order("convection-diffusion poly distorted", CellShape::Poly, 0.3, 6, true);
+}
+
+/// Convection with the limited linear scheme and diffusion as the scalars are transported: with
+/// [`ops::transport_bounded`] (`Some`: in its steady form or not) or the two operators on their own.
+fn transport(m: &FvMesh, flux: &[f64], gamma: f64, phi: &ScalarField, bounded: Option<bool>) -> LduMatrix {
+    let gam = ops::uniform_gamma(m, gamma);
+    let g = grad::least_squares(m, phi);
+    let gl = grad::cell_limited(m, phi, &g);
+    match bounded {
+        Some(steady) => ops::transport_bounded(m, flux, &gam, phi, &g, &gl, steady),
+        None => {
+            let mut a = ops::convection(m, flux, phi, Convection::LimitedLinear, Some(&gl));
+            a.add(&ops::laplacian(m, &gam, phi, Some(&g)));
+            a
+        }
+    }
+}
+
+/// Solve [`transport`] with a source to rest, under-relaxed with `alpha`.
+fn settle(m: &FvMesh, flux: &[f64], gamma: f64, phi: &mut ScalarField, source: &dyn Fn(V3) -> f64, bounded: Option<bool>, alpha: f64) {
+    let ctl = Controls { tolerance: 1e-13, rel_tol: 0.0, max_iter: 5000 };
+    for _ in 0..200 {
+        phi.update_boundary(m, Some(&grad::least_squares(m, phi)));
+        let mut a = transport(m, flux, gamma, phi, bounded);
+        ops::add_source(m, &mut a, source);
+        a.relax(m, &phi.cells, alpha);
+        let old = phi.cells.clone();
+        assert!(solve::bicgstab(&a, m, &mut phi.cells, &ctl).converged);
+        if old.iter().zip(&phi.cells).all(|(a, b)| (a - b).abs() < 1e-9 * a.abs().max(1.0)) {
+            break;
+        }
+    }
+}
+
+/// Where the solution is smooth, keeping every cell within what is round it costs no accuracy.
+#[test]
+fn transport_within_bounds_is_second_order_on_all_cell_shapes() {
+    let (gamma, u) = (0.05, [1.0, 0.6, 0.3]);
+    let source = |x: V3| gamma * neg_lap3(x) + (0..3).map(|k| u[k] * grad3(x)[k]).sum::<f64>();
+    for (shape, distort, n) in [(CellShape::Hex, 0.3, 12), (CellShape::Tet, 0.0, 10), (CellShape::Prism, 0.0, 12), (CellShape::Poly, 0.3, 12)] {
+        let error = |n: usize, bounded: Option<bool>| {
+            let m = mesh(n, shape, distort);
+            let mut phi = ScalarField::uniform(&m, "phi", 1.0, Bc::Fixed);
+            phi.fix_all(&m, exact3);
+            settle(&m, &ops::flux_of(&m, |_| u), gamma, &mut phi, &source, bounded, 1.0);
+            l2_error(&m, &phi.cells, exact3)
+        };
+        let ([free, steady, timed], coarse) = ([None, Some(true), Some(false)].map(|b| error(2 * n, b)), error(n, Some(true)));
+        println!("{shape:?} distorted {distort}: error {steady:.4e} within bounds (order {:.2}), {timed:.4e} in time, {free:.4e} without", order(coarse, steady));
+        assert!(steady < 1.001 * free && timed < 1.001 * free && order(coarse, steady) > 1.8, "{shape:?}");
+    }
+}
+
+/// A hot spot in a cold wind, on meshes whose cells are not boxes: no air comes out colder than the
+/// wind (but for what a slanted cell at the outlet takes its outflow from), and what one cell gives
+/// another one gets.
+#[test]
+fn air_beside_a_hot_spot_is_not_colder_than_the_wind() {
+    let (gamma, wind) = (0.003, 300.0);
+    let burns = |x: V3| if (0..3).all(|k| (x[k] - 0.4).abs() < 0.1) { 1e5 } else { 0.0 };
+    for (shape, distort) in [(CellShape::Hex, 0.3), (CellShape::Tet, 0.0), (CellShape::Tet, 0.3), (CellShape::Poly, 0.0), (CellShape::Poly, 0.3)] {
+        let m = mesh(9, shape, distort);
+        let flux = ops::flux_of(&m, |_| [1.0, 0.3, 0.2]);
+        // the share of the hottest air's rise that the coldest lies under the wind
+        let below = |bounded: Option<bool>| {
+            let mut phi = ScalarField::uniform(&m, "T", wind, Bc::Fixed);
+            for side in ["xmax", "ymax", "zmax"] {
+                phi.set_bc(&m, side, Bc::ZeroGradient);
+            }
+            settle(&m, &flux, gamma, &mut phi, &burns, bounded, 0.8);
+            let (least, most) = phi.cells.iter().fold((f64::INFINITY, 0.0), |(a, b): (f64, f64), v| (a.min(*v), b.max(*v)));
+            println!("{shape:?} distorted {distort}, {bounded:?}: {least:.4} to {most:.1} K");
+            ((wind - least) / (most - wind), phi)
+        };
+        let ((free, _), (steady, phi), (timed, _)) = (below(None), below(Some(true)), below(Some(false)));
+        assert!(free > 5e-4 && steady < 2e-4 && timed < 2e-4, "{shape:?} distorted {distort}: {free} without, {steady} within bounds, {timed} in time");
+
+        // all cells together leave undone where they start from what the plain operators do: the faces
+        // between them only move it
+        let mut rough = phi.clone();
+        rough.cells.iter_mut().enumerate().for_each(|(c, t)| *t += 500.0 * ((c * 7919) % 101) as f64 / 101.0);
+        let left = [None, Some(true), Some(false)].map(|b| transport(&m, &flux, gamma, &rough, b).residual(&m, &rough.cells));
+        let size = left[0].iter().fold(0.0, |a: f64, r| a.max(r.abs()));
+        assert!(left[1..].iter().all(|l| l.iter().zip(&left[0]).any(|(a, b)| (a - b).abs() > 1e-3 * size)));
+        let whole = left.map(|r| r.iter().sum::<f64>());
+        assert!(whole[1..].iter().all(|w| (w - whole[0]).abs() < 1e-9 * size), "{shape:?} distorted {distort}: {whole:?} of {size}");
+    }
 }
 
 #[test]

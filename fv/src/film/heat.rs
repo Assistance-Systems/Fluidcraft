@@ -978,6 +978,13 @@ impl FilmRun {
             w.f64s("film.salt", &th.salt);
             w.f64s("film.ice_salt", &th.ice_salt);
         }
+        // what the gas takes up over its next time step, the water that has landed since the last, and what that did
+        w.f64s("film.vapour_out", &th.vapour_out);
+        w.f64s("film.arrived", &th.arrived_now);
+        w.f64s("film.evaporation_rate", &th.evaporation_rate);
+        w.f64s("film.freezing_fraction", &th.freezing_fraction);
+        w.f64s("film.ice_rate", &th.ice_rate);
+        w.bytes("film.rime", &th.rime.iter().map(|&r| u8::from(r)).collect::<Vec<u8>>());
         let b = &th.budget;
         w.f64s("film.heat_budget", &[b.initial, b.brought, b.left, b.wall, b.gas, b.vapour, b.ice, b.evaporated, b.frozen]);
     }
@@ -995,6 +1002,15 @@ impl FilmRun {
         if !th.salt.is_empty() && r.has("film.salt") {
             r.f64s_into("film.salt", &mut th.salt)?;
             r.f64s_into("film.ice_salt", &mut th.ice_salt)?;
+        }
+        if r.has("film.vapour_out") {
+            r.f64s_into("film.vapour_out", &mut th.vapour_out)?;
+            r.f64s_into("film.arrived", &mut th.arrived_now)?;
+            r.f64s_into("film.evaporation_rate", &mut th.evaporation_rate)?;
+            r.f64s_into("film.freezing_fraction", &mut th.freezing_fraction)?;
+            r.f64s_into("film.ice_rate", &mut th.ice_rate)?;
+            let rime = r.bytes("film.rime")?;
+            th.rime.iter_mut().zip(rime).for_each(|(x, y)| *x = y != 0);
         }
         if let [initial, brought, left, wall, gas, vapour, ice, evaporated, frozen] = r.f64s("film.heat_budget")?[..] {
             th.budget = HeatBudget { initial, brought, left, wall, gas, vapour, ice, evaporated, frozen };

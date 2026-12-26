@@ -137,7 +137,6 @@ impl Panel<'_> {
                 if let Some(v) = me.num_box(ui, "max_frequency", "Highest frequency of interest", a.max_frequency, "Hz", Dim::FREQUENCY, 90.0, "not set") {
                     me.change("max_frequency", json!(v));
                 }
-                ui.weak("Hz");
                 if a.max_frequency.is_some() && ui.small_button("Clear").on_hover_text("No highest frequency: nothing is checked against one").clicked() {
                     me.change("max_frequency", Value::Null);
                 }
@@ -205,7 +204,8 @@ impl Panel<'_> {
         });
     }
 
-    /// Tick boxes for the walls a source covers: every surface of a part ("<part>/*") or one.
+    /// Tick boxes for the walls a source covers: every surface of a part ("<part>/*") or one, and those of the imported
+    /// meshes.
     fn wall_surfaces(&mut self, ui: &mut egui::Ui, chosen: &[String]) {
         let mut all: Vec<(String, String)> = vec![];
         for p in self.s.parts.iter() {
@@ -214,6 +214,8 @@ impl Panel<'_> {
                 all.extend(p.surfaces.iter().map(|x| (format!("{}/{x}", p.name), format!("{}/{x}", p.name))));
             }
         }
+        let of_the_parts = self.s.surfaces();
+        all.extend(self.s.mesh_surfaces.iter().filter(|x| !of_the_parts.contains(x)).map(|x| (x.clone(), format!("{x} (imported mesh)"))));
         for c in chosen {
             if !all.iter().any(|(v, _)| v == c) {
                 all.push((c.clone(), format!("{c} (no part has it)")));

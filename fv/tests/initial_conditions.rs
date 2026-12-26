@@ -66,6 +66,11 @@ fn a_run_starts_from_the_inlets_or_from_expressions_of_the_position() {
     s.apply(SetupEdit::SetRegionInitial { region: "Box".into(), initial: Some(Initial::Uniform { velocity: [0.0, 3.0, 0.0] }) }).unwrap();
     let run = FvSolver::new(&s, "Box", mesh()).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(run.flow.u[1].cells.iter().all(|u| *u == 3.0) && run.flow.u[0].cells.iter().all(|u| *u == 0.0));
+
+    // calm water in one fluid, which the case check warns of: at rest
+    s.apply(SetupEdit::SetRegionInitial { region: "Box".into(), initial: Some(Initial::CalmWater { level: 0.5 }) }).unwrap();
+    let run = FvSolver::new(&s, "Box", mesh()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!((0..3).all(|k| run.flow.u[k].cells.iter().all(|u| *u == 0.0)));
 }
 
 #[test]

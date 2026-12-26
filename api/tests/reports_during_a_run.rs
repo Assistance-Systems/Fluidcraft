@@ -235,6 +235,84 @@ fn values_from_after_the_run_are_kept_with_it() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A case opened again has the values that its reports ask for now, not those they asked for when it
+/// ran: of a plane that was moved since, and of a point added since, from the flow the run saved.
+#[test]
+fn a_case_opened_again_has_the_values_its_reports_ask_for_now() {
+    let (mut s, dir) = ball("again", 10);
+    let path = dir.join("case.fluidcraft.toml");
+    plane(&mut s, "Wake plane", 1.0);
+    plane(&mut s, "Further plane", 2.0);
+    // the lowest speed behind the ball, which grows with the way from it (the mean stays the same)
+    for (name, on) in [("Plane speed", "Wake plane"), ("Further speed", "Further plane")] {
+        add(&mut s, json!({"name": name, "type": "surface", "statistic": "minimum", "field": "Velocity", "parts": [on]}));
+    }
+    execute(&mut s, "case.save", json!({ "path": path })).unwrap();
+    run(&mut s, "run.start", json!({}));
+    let (near, far) = (history(&mut s)("Plane speed [m/s]"), history(&mut s)("Further speed [m/s]"));
+    assert!(far[9] > 1.1 * near[9], "{near:?} {far:?}");
+    let points = [
+        json!({"name": "Point speed", "type": "probe", "at": [1.0, 0.2, 0.0], "quantity": "speed"}),
+        json!({"name": "Point pressure", "type": "probe", "at": [1.0, 0.2, 0.0], "field": "Pressure"}),
+    ];
+    let open = || {
+        let mut t = Session::default();
+        execute(&mut t, "case.open", json!({ "path": path })).unwrap();
+        assert!(t.run.is_none());
+        t
+    };
+    let move_to = |s: &mut Session, x: f64| {
+        execute(s, "object.patch", json!({"kind": "derived_part", "name": "Wake plane", "path": "/shape/origin/0", "value": x})).unwrap();
+    };
+    // (the fields are saved with fewer digits than the solver has)
+    let about = |a: f64, b: f64| (a - b).abs() <= 1e-4 * a.abs().max(b.abs());
+
+    let mut t = open();
+    assert_eq!(history(&mut t)("Plane speed [m/s]"), near);
+    // moved, it has the value the run itself gives for the new place, at the end only
+    let moved = [&mut s, &mut t].map(|s| {
+        move_to(s, 1.5);
+        let v = history(s)("Plane speed [m/s]");
+        assert!(v[..9].iter().all(|x| x.is_nan()), "{v:?}");
+        let table = execute(s, "report.get", json!({})).unwrap().json["table"].clone();
+        assert_eq!(table.as_array().unwrap().iter().find(|r| r["name"] == "Plane speed").unwrap()["made_after"], true);
+        execute(s, "case.undo", json!({})).unwrap();
+        assert_eq!(history(s)("Plane speed [m/s]"), near, "back where it was, with all its values");
+        v[9]
+    });
+    assert!(about(moved[0], moved[1]) && moved[0] > 1.02 * near[9] && moved[0] < 0.98 * far[9], "{moved:?} between {} and {}", near[9], far[9]);
+    // where another report was taken while the run went it has all of that one's
+    move_to(&mut t, 2.0);
+    assert_eq!(history(&mut t)("Plane speed [m/s]"), far);
+    execute(&mut t, "case.undo", json!({})).unwrap();
+
+    // points added now have the values they get after the run itself
+    let after = [&mut s, &mut t].map(|s| {
+        points.iter().for_each(|p| add(s, p.clone()));
+        ["Point speed", "Point pressure"].map(|n| value(s, n))
+    });
+    assert!(after[0].iter().zip(after[1]).all(|(a, b)| about(*a, b)), "{after:?}");
+    // the force on a surface takes the values on its faces, which are not saved
+    add(&mut t, json!({"name": "Force on the walls", "type": "force", "direction": [1.0, 0.0, 0.0], "surfaces": ["*"]}));
+    assert_eq!(pending(&mut t, "Force on the walls"), "gets a value from the next run");
+
+    // moved after the run, saved, and opened again: also in a run folder from before what a value is
+    // of was kept with it
+    move_to(&mut s, 1.5);
+    execute(&mut s, "case.save", json!({})).unwrap();
+    let there = value(&mut s, "Plane speed");
+    assert!(close(there, moved[0]));
+    drop(s);
+    assert!(close(value(&mut open(), "Plane speed"), there), "the value it had");
+    let kept = std::fs::read_dir(dir.join("out/runs")).unwrap().next().unwrap().unwrap().path().join("reports.json");
+    let mut defs: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(defs.iter().filter_map(|d| d.as_object().unwrap().get("of")).count(), 2, "{defs:?}");
+    defs.iter_mut().for_each(|d| drop(d.as_object_mut().unwrap().remove("of")));
+    std::fs::write(&kept, serde_json::to_string(&defs).unwrap()).unwrap();
+    assert!(about(value(&mut open(), "Plane speed"), there));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// Eight probes and eight forces on named surfaces take every slot a sample has for them. One of each
 /// that is changed after the run keeps its new value too when the run is opened again.
 #[test]
@@ -257,6 +335,9 @@ fn a_probe_and_a_force_changed_in_a_run_full_of_them_are_kept_with_it() {
     for (n, v) in names.iter().zip(values) {
         assert!(close(value(&mut t, n), v), "{n}: {} was {v}", value(&mut t, n));
     }
+    // one that is moved in the case opened again has its value from the flow the run saved
+    execute(&mut t, "object.patch", json!({"kind": "report", "name": "Probe 6", "path": "/at", "value": [1.0, 0.0, -0.7]})).unwrap();
+    assert!((value(&mut t, "Probe 6") - values[1]).abs() < 0.05 * values[1], "beside the ball the flow is much the same on either side");
     std::fs::remove_dir_all(&dir).ok();
 }
 

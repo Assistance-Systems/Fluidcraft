@@ -708,15 +708,16 @@ impl Slip {
         a * self.rho_d + (1.0 - a) * self.rho_c
     }
 
-    /// The dispersed phase's drift flux per unit slip, f(α) = α (1 − α) (ρ_c/ρ_m) H(α): its
-    /// volume flux relative to the mixture's centre of mass is f(α) times the single particle's
-    /// slip u_t (Manninen et al. 1996: u_dm = (1 − c_d) u_dc, c_d = α ρ_d/ρ_m). It rises from
-    /// zero, peaks and falls to zero at the packing limit, continuously.
+    /// The dispersed phase's drift flux per unit slip, f(α) = α (1 − α) H(α): its volume flux
+    /// relative to the mixture's volume is f(α) times the single particle's slip u_t, which is
+    /// Kynch's (1952) batch flux of a suspension in a closed vessel. It rises from zero, peaks
+    /// and falls to zero at the packing limit, continuously. (Relative to the mixture's centre
+    /// of mass it is ρ_c/ρ_m of that; Manninen et al. 1996: u_dm = (1 − c_d) u_dc, c_d = α ρ_d/ρ_m.)
     pub fn flux_shape(&self, alpha: f64) -> f64 {
         if alpha <= 0.0 || alpha >= self.packing {
             return 0.0;
         }
-        alpha * (1.0 - alpha) * self.rho_c / self.mixture_density(alpha) * self.hindrance(alpha)
+        alpha * (1.0 - alpha) * self.hindrance(alpha)
     }
 
     /// The fraction below the packing limit where [`Slip::flux_shape`] is largest (by golden
@@ -938,7 +939,8 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
                 json!({"physics": c.name, "species": null}),
             ));
         }
-        if c.energy.is_some() {
+        // (an ideal gas needs its heat: `mixture.compressible` comes first)
+        if c.energy.is_some() && c.equation_of_state.is_constant_density() {
             v.push(Issue::error(node.clone(), "heat is not carried with the mixture model yet").rule("mixture.energy").fix(
                 "Switch heat off",
                 "energy.set",

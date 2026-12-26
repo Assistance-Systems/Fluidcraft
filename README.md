@@ -110,9 +110,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 242 cases. Of these, 77 are
+**What has been checked.** The [catalogue](validation/README.md) lists 243 cases. Of these, 77 are
 verified against exact or manufactured solutions, 22 are validated against published data,
-36 are partial matches and 107 await validation or miss their targets.
+37 are partial matches and 107 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -174,10 +174,11 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Turbulent flat plate (NASA TMR), four turbulence models | FV RANS | C_f within 3.4 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer (k-ω SST within 1.5 %); up to 8 % off in the buffer layer (y⁺ 3–10) | k-ω SST validated, three models partial |
 | Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 1.6–2.2 % past the experiment (NASA's CFL3D with the same model: 4.5 %), 0.15–0.18 H short of CFL3D's; C_f within 4 % of CFL3D | Partial |
 | Transition, ERCOFTAC T3A | FV RANS, γ model | Transition ends at Re_x 2.6e5 (measured 2.7e5) but starts 13 % late; the low-turbulence T3A− misses | Partial |
-| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | In 0.13.0: drag −1.4 % and +1.9 % on the mesh the program picks by itself. Lift 15 % low at 25°, 3 % with half the base size, and right at 35°; on the finest mesh the flow stays on the 35° slant, which it should not | Partial |
-| Simple shapes in the wind (Hoerner): disc, half balls, cubes | FV RANS, SST, automated mesh | Drag +2 to +7 % with 5 lengths of room; −23 % for a half ball with its round side first | Partial |
-| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | Front +7 %; the suction on the roof 42 % too weak and on the back 34 % | Partial |
-| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | Lift within 4.3 % up to 10°, drag −9 to +25 %; the section stalls at 12°, five degrees too early | Partial |
+| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | Drag −11 % and +2.5 % on the mesh the program picks by itself. Lift at 25° −30 %. With half the base size and the wind tunnel's still ground −2.8 % and −5.9 % there. Hardly any lift at 35°, as measured | Partial |
+| Simple shapes in the wind (Hoerner): disc, half balls, cone, cubes | FV RANS, SST, automated mesh | Drag 1 to 6 % too high for the disc, the cubes and the half ball with its flat side first, +19 % for the cone and −27 % for the half ball with its round side first | Partial |
+| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | Front +8.0 %; the suction on the roof 41 % too weak and on the back 34 % | Partial |
+| Rectangular wing, span 6 chords, NACA 0012, Re = 3.2 million (NACA, 1931) | FV RANS, SST, automated mesh | Lift +8.4 % and drag +13 % at 8°, +10 % and +31 % at 4°. With half the base size +3.9 % and +5.3 %, +0.7 % and −0.5 % | Partial |
+| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | Lift within 3 % up to 15°. Drag +5.1 % at 0°, +17 % at 10° and +40 % at 15° | Partial |
 | Natural convection, Ra 10³–10⁶ (de Vahl Davis) | FV, energy | Mean Nusselt number within 0.4 % on the finest grids (the suite reruns Ra 10³–10⁵) | Validated |
 | Turbulent heat transfer: heated plate (Kays & Crawford), heated channel (Gnielinski, Dean) | FV RANS, energy | Stanton number +3 to +7 % (resolved) and +1 to +3 % (wall function) up to the correlation's range, Nusselt number within 6 % of Gnielinski, friction factor −1 to +8.5 % of Dean; the references are textbook correlations, good to about 5–10 % | Validated |
 | Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
@@ -223,7 +224,7 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
 | macOS | Apple silicon or Intel (Metal); untested |
 | No GPU | It runs on the CPU, more slowly |
 | Memory, lattice Boltzmann | Studio's estimate is 160 bytes per cell (TRT, single precision; 224 with cumulant collision). By that estimate alone about 50 million cells fit in 8 GB of graphics memory and about 100 million in 16 GB (about 35 and 70 million with cumulant collision). Approximate: the system and display need memory too, and the driver limits one buffer, which typically caps a grid at a few tens of millions of cells. *Before you run* says whether a grid fits |
-| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 73 000 cells; large meshes and graphics cards are not measured systematically yet. *Before you run* says what a case needs |
+| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 1 million cells; graphics cards are not measured systematically yet. *Before you run* says what a case needs |
 
 **Windows**
 
@@ -236,7 +237,8 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
    walks through it in ten minutes. For your own part, choose **New case** and give it an STL, 3MF or
    STEP file: **Wind tunnel** for the flow around it, **Flow inside a part** for a pipe, a duct, a
-   valve or a tank, **Wind comfort round buildings** for the wind in the streets of a map or a model.
+   valve or a tank, **Wind on a building**, **Wind comfort round buildings** for the wind in the streets of
+   a map or a model, or **Cooling a hot part**.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 
@@ -266,7 +268,7 @@ The start page has ready-to-run examples (supersonic flow around Santa and Rudol
 ball, the tip vortices of a wing, water through a pipe bend, a house behind trees, a chip with a heat
 sink), each with its pictures already set up, and a new case starts from a template:
 
-![Studio's start page](docs/images/studio-start-page-dark.png)
+![Studio's start page: six examples with a picture each, the tutorials, and a card for each kind of new case](docs/images/studio-start-page-dark.png)
 
 Before a run, Studio says what it will do and how long it should take, and checks the setup:
 

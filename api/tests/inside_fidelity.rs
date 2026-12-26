@@ -117,18 +117,21 @@ fn the_cells_told_for_the_inside_are_about_the_cells_made() {
 }
 
 #[test]
-fn a_plate_in_the_pipe_too_thin_for_the_mesh_is_told() {
-    let (mut s, dir) = around("plate", &[(0.0, 0.01), (0.1, 0.01)]);
-    let plate = |thick: f64| json!({"name": "Plate", "source": {"type": "box", "size": [thick, 0.008, 0.008]}, "placement": {"translate": [0.05, 0.0, 0.0]}});
-    run(&mut s, "parts.add", plate(1e-4));
+fn a_wire_in_the_pipe_too_thin_for_the_mesh_is_told() {
+    let (mut s, dir) = around("wire", &[(0.0, 0.01), (0.1, 0.01)]);
+    let part = |name: &str, size: [f64; 3]| json!({"name": name, "source": {"type": "box", "size": size}, "placement": {"translate": [0.05, 0.0, 0.0]}});
+    run(&mut s, "parts.add", part("Wire", [1e-4, 1e-4, 0.008]));
     inside(&mut s);
     let e = execute(&mut s, "mesh.make", json!({}));
     let told = e.map(|o| o.json.to_string()).unwrap_or_else(|e| e.message);
-    assert!(told.contains("Plate is not in the mesh"), "{told}");
-    // the pipe itself is around the fluid, not in it, and a plate thick enough is in the mesh
-    run(&mut s, "parts.delete", json!({"name": "Plate"}));
-    run(&mut s, "parts.add", plate(6e-3));
-    let told = run(&mut s, "mesh.make", json!({})).to_string();
-    assert!(!told.contains("missing from the mesh") && !told.contains("not in the mesh"), "{told}");
+    assert!(told.contains("Wire is not in the mesh"), "{told}");
+    run(&mut s, "parts.delete", json!({"name": "Wire"}));
+    // the pipe itself is around the fluid, not in it, and a plate is in the mesh however thin it is
+    for thick in [1e-4, 6e-3] {
+        run(&mut s, "parts.add", part("Plate", [thick, 0.008, 0.008]));
+        let told = run(&mut s, "mesh.make", json!({})).to_string();
+        assert!(!told.contains("missing from the mesh") && !told.contains("not in the mesh"), "{thick}: {told}");
+        run(&mut s, "parts.delete", json!({"name": "Plate"}));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

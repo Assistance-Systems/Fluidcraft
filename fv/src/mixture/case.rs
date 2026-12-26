@@ -170,7 +170,8 @@ pub fn build(flow: &mut Simple, setup: &Setup, phys: &Continuum, mat: &Material,
     x.schmidt = mx.turbulent_schmidt;
     x.roles = roles;
     x.feeds = feeds;
-    x.update_slip(flow);
+    x.settle();
+    x.start_balance(flow);
     x.initial_volume = x.volume(flow);
     flow.mixture = Some(x);
     hydrostatic_start(flow);

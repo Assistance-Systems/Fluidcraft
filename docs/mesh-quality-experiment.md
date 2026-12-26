@@ -75,6 +75,12 @@ radius 0.5 m icosphere at subdivision 4, air at 17.1 m/s, steady k-ω SST and
 199,188 faces, 194,120 internal, and 82,592 points. The plan requests
 0.609668 mm first height, growth 1.224015 and total height 14.0625 mm.
 
+These are the numbers of the time of the experiment. The layers have
+been made in another way since, and thin cells have their centre and
+volume by another rule. The ordinary mesh halves its coarse wall cells as
+well now, so the 72 small cells are gone and it has
+[the adaptive one's cells](adaptive-mesh-quality.md).
+
 | Checkpoint | Cells | Faces | Minimum volume ratio | Smaller cells ≤ 0.01 | Max internal angle | Max boundary angle | Max skew | Median seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Octree | 35,644 | 115,804 | 0.125000 | 0 | 25.24° | 35.26° | 0.142134 | 0.449 |

@@ -10,6 +10,10 @@
 #![cfg(feature = "gpu")]
 
 mod common;
+#[path = "common/crushed.rs"]
+mod crushed;
+#[path = "common/thin_layers.rs"]
+mod thin_layers;
 
 use common::{tmr_freestream, tmr_mesh, NU};
 use fluidcraft_fv::gpu::{self, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuSimple, GpuSimpleOptions, Kernels, Precision};
@@ -406,6 +410,28 @@ fn a_channel_with_inlet_and_outlet_steps_like_the_cpu() {
     }
 }
 
+/// Laminar air over a ridge with thin wall layers, whose cells beside the bends take a limited gradient.
+#[test]
+fn thin_layers_over_a_ridge_step_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        compare_steps("ridge with thin layers", &ctx, &thin_layers::air, p, TimeScheme::Bdf2, 0.02, 6, 6, 0.0, &no_hook);
+    }
+}
+
+/// The flow over crushed layers: the lopsided faces have a coefficient of the pressure of their own, the walls take
+/// their pressure again before each of its solves, and the relaxation's share of the velocity goes with its flux.
+#[test]
+fn a_channel_with_crushed_layers_steps_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let channel = || crushed::Stack { layer: Some(1e-3), lean: 0.5, bump: 0.2, pushed: 0.2 }.channel();
+    for p in precisions(&ctx) {
+        compare_steps("channel with crushed layers", &ctx, &channel, p, TimeScheme::Bdf2, 0.05, 4, 4, 0.0, &no_hook);
+    }
+    // (in small steps the pressure's residual is the difference of large, nearly equal numbers: 32 bits leave it one digit)
+    compare_steps("channel with crushed layers", &ctx, &channel, Precision::F64, TimeScheme::Bdf2, 1e-3, 4, 4, 0.0, &no_hook);
+}
+
 /// The start of the vortex shedding run of tests/dfg.rs: BDF2 and Euler on the coarse mesh, from rest.
 #[test]
 fn the_dfg_cylinder_steps_like_the_cpu() {
@@ -753,7 +779,14 @@ fn a_step_costs_the_host_what_the_steady_iteration_does() {
                     steps += 1;
                 }
             }
-            let sum = per_iteration.iter().fold(gpu::GpuStats::default(), |a, b| gpu::GpuStats { submits: a.submits + b.submits, readbacks: a.readbacks + b.readbacks, passes: a.passes + b.passes, dispatches: a.dispatches + b.dispatches, writes: a.writes + b.writes });
+            let sum = per_iteration.iter().fold(gpu::GpuStats::default(), |a, b| gpu::GpuStats {
+                submits: a.submits + b.submits,
+                packets: a.packets + b.packets,
+                readbacks: a.readbacks + b.readbacks,
+                passes: a.passes + b.passes,
+                dispatches: a.dispatches + b.dispatches,
+                writes: a.writes + b.writes,
+            });
             let per = |v: u64| v as f64 / (steps * outer) as f64;
             (per(sum.submits), per(sum.readbacks), per(sum.passes), per(sum.dispatches), per(sum.writes), sum.submits as f64 / steps as f64, sum.readbacks as f64 / steps as f64)
         };

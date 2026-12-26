@@ -45,7 +45,8 @@ use crate::search::{Aabb, Bvh};
 use crate::snap::closest_on_triangle;
 use crate::{MeshError, PolyMesh};
 use rayon::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// A stack of prism layers: `layers` of them, the first `first` thick and each `ratio` times the
 /// one below it.
@@ -229,7 +230,22 @@ fn inflate_solid(
     if edges.values().any(|&n| n != 2) {
         return Err(topology("a surface to inflate is not closed"));
     }
-    let edges: Vec<(usize, usize)> = edges.into_keys().collect();
+    // the vertices at the other end of each vertex's edges: `ends[from[v]..from[v + 1]]`
+    let mut from = vec![0usize; nv + 1];
+    for &(u, v) in edges.keys() {
+        from[u + 1] += 1;
+        from[v + 1] += 1;
+    }
+    for v in 0..nv {
+        from[v + 1] += from[v];
+    }
+    let (mut at_end, mut ends) = (from.clone(), vec![0usize; from[nv]]);
+    for (u, v) in edges.into_keys() {
+        ends[at_end[u]] = v;
+        ends[at_end[v]] = u;
+        at_end[u] += 1;
+        at_end[v] += 1;
+    }
     // the normals point out of the solid: the signed volume says which way it is wound
     let o = pos[0];
     let volume: f64 = tri.iter().map(|t| dot(sub(pos[t[0]], o), cross(sub(pos[t[1]], o), sub(pos[t[2]], o)))).sum();
@@ -305,22 +321,24 @@ fn inflate_solid(
             }
         });
     }
+    // The shallowest vertex first, each lets its neighbours be a little deeper than itself at the most. Every vertex is then
+    // right the first time it is taken, however many edges lie between it and the shallow place and whichever way they are
+    // numbered. (Sweeps over all the edges, 200 at the most, did not reach the end of a fine surface, and stopped at another
+    // place each time the mesh was made. Depths are never negative, so their bits sort as they do.)
     let slope = |d: &mut [f64]| {
-        for _ in 0..200 {
-            let mut changed = false;
-            for &(u, v) in &edges {
-                let room = DEPTH_SLOPE * norm(sub(pos[u], pos[v]));
-                if d[u] > d[v] + room {
-                    d[u] = d[v] + room;
-                    changed = true;
-                }
-                if d[v] > d[u] + room {
-                    d[v] = d[u] + room;
-                    changed = true;
-                }
+        let most = |d: &[f64], v: usize, u: usize| d[v] + DEPTH_SLOPE * norm(sub(pos[u], pos[v]));
+        let shallow = |v: &usize| ends[from[*v]..from[*v + 1]].iter().any(|&u| d[u] > most(d, *v, u));
+        let mut next: BinaryHeap<Reverse<(u64, usize)>> = (0..nv).filter(shallow).map(|v| Reverse((d[v].to_bits(), v))).collect();
+        while let Some(Reverse((depth, v))) = next.pop() {
+            if depth != d[v].to_bits() {
+                continue; // a neighbour has made it shallower since
             }
-            if !changed {
-                break;
+            for &u in &ends[from[v]..from[v + 1]] {
+                let deepest = most(d, v, u);
+                if d[u] > deepest {
+                    d[u] = deepest;
+                    next.push(Reverse((deepest.to_bits(), u)));
+                }
             }
         }
     };
@@ -737,6 +755,7 @@ pub fn extrude(core: &PolyMesh, inflation: &Inflation, patches: &[String], stack
         min_last_to_cell,
         handoff: None,
         unlayered_faces: bare.len(),
+        past_limit: None,
     };
     let stacked: Vec<usize> = stacked_faces().collect();
     Ok(Extruded { mesh, report, bare, stacked })

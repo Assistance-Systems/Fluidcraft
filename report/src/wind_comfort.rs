@@ -8,9 +8,9 @@
 
 use crate::html::{self, esc};
 use crate::model::{Lang, Stamp};
-use crate::plot::{fmt_tick, ticks};
+use crate::plot::{labelled, ticks};
 use crate::text::t;
-use fluidcraft_case::plotstyle::colour_hex;
+use fluidcraft_case::plotstyle::{colour_hex, AxisStyle};
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_case::wind_comfort::{GroundMap, PointWind, WindClass, WindClimate, WindDanger, WindStandard};
 
@@ -310,13 +310,14 @@ fn map(r: &WindComfortReport) -> (String, f64) {
     let lo = r.map.first.map(|v| v - 0.5 * r.map.spacing);
     let hi = [0, 1].map(|a| lo[a] + r.map.count[a] as f64 * r.map.spacing);
     let bottom = top + h;
-    for v in ticks(lo[0], hi[0], 8) {
+    let round = |lo: f64, hi: f64, n: usize| labelled(ticks(lo, hi, n), &AxisStyle::default());
+    for (v, label) in round(lo[0], hi[0], 8) {
         let x = left + (v - lo[0]) / r.map.spacing * cell;
-        o += &format!("<path class=\"tickline\" d=\"M{x:.1} {bottom:.1}v4\"/><text x=\"{x:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{}</text>", bottom + 17.0, fmt_tick(v));
+        o += &format!("<path class=\"tickline\" d=\"M{x:.1} {bottom:.1}v4\"/><text x=\"{x:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{label}</text>", bottom + 17.0);
     }
-    for v in ticks(lo[1], hi[1], (h / 80.0).max(2.0) as usize) {
+    for (v, label) in round(lo[1], hi[1], (h / 80.0).max(2.0) as usize) {
         let y = bottom - (v - lo[1]) / r.map.spacing * cell;
-        o += &format!("<path class=\"tickline\" d=\"M{left} {y:.1}h-4\"/><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>", left - 7.0, y + 4.0, fmt_tick(v));
+        o += &format!("<path class=\"tickline\" d=\"M{left} {y:.1}h-4\"/><text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"end\">{label}</text>", left - 7.0, y + 4.0);
     }
     o += &format!("<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\">x (m)</text>", left + 0.5 * w, bottom + 36.0);
     o += &format!("<text transform=\"translate(12 {:.1}) rotate(-90)\" text-anchor=\"middle\">y (m)</text>", top + 0.5 * h);
@@ -371,11 +372,11 @@ fn rose(r: &WindComfortReport) -> String {
     let (lang, c) = (r.lang, &r.climate);
     let (cx, cy, radius) = (170.0, 160.0, 126.0);
     let most = c.sectors.iter().map(|s| s.percent).fold(0.0, f64::max);
-    let rings: Vec<f64> = ticks(0.0, 1.05 * most.max(1e-6), 3).into_iter().filter(|v| *v > 0.0).collect();
-    let scale = radius / rings.last().copied().unwrap_or(0.0).max(most).max(1e-6);
+    let rings: Vec<(f64, String)> = labelled(ticks(0.0, 1.05 * most.max(1e-6), 3), &AxisStyle::default()).into_iter().filter(|r| r.0 > 0.0).collect();
+    let scale = radius / rings.last().map_or(0.0, |r| r.0).max(most).max(1e-6);
     let at = |bearing: f64, d: f64| [cx + d * bearing.to_radians().sin(), cy - d * bearing.to_radians().cos()];
     let mut o = format!("<svg class=\"rose\" viewBox=\"0 0 340 320\" style=\"max-width:340px\" role=\"img\" aria-label=\"{}\">", say(lang, "Wind rose", "Vindrose"));
-    for v in &rings {
+    for (v, _) in &rings {
         o += &format!("<circle class=\"ring\" cx=\"{cx}\" cy=\"{cy}\" r=\"{:.1}\"/>", v * scale);
     }
     let half = (0.46 * 360.0 / c.sectors.len().max(1) as f64).min(20.0);
@@ -398,9 +399,9 @@ fn rose(r: &WindComfortReport) -> String {
     }
     // the rings' figures where the wind seldom comes from
     let calm = c.sectors.iter().min_by(|a, b| a.percent.total_cmp(&b.percent)).map_or(45.0, |s| s.from);
-    for v in &rings {
+    for (v, label) in &rings {
         let [x, y] = at(calm, v * scale);
-        o += &format!("<text x=\"{x:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{} %</text>", y + 4.0, fmt_tick(*v));
+        o += &format!("<text x=\"{x:.1}\" y=\"{:.1}\" text-anchor=\"middle\">{label} %</text>", y + 4.0);
     }
     for b in [0.0, 90.0, 180.0, 270.0] {
         let [x, y] = at(b, radius + 16.0);

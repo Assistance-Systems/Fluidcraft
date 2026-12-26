@@ -294,23 +294,26 @@ fn a_steady_run_is_as_long_as_its_mesh_asks() {
         (within, kinds().find_map(|k| if let StopKind::Steps { steps } = k { Some(*steps) } else { None }))
     };
     let said = |r: &Value| r["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).find(|n| n.starts_with("the run")).map(String::from);
-    let stops =
-        |within: &str, most: usize| Some(format!("the run stops when \"Drag coefficient\" stays within {within} % over 100 iterations, at the latest after {most} iterations"));
+    let stops = |within: f64, most: usize| {
+        let rest = format!("{} % ({} % while it keeps rising or falling)", 4.0 * within, 2.0 * within);
+        let settled = format!("\"Drag coefficient\" stays within {within} % and the rest of the force within {rest} over 100 iterations");
+        Some(format!("the run stops when {settled}, at the latest after {most} iterations"))
+    };
     execute(&mut s, "case.level", json!({"level": "draft"})).unwrap();
     assert_eq!(length(&s), (Some(0.01), Some(500)));
 
     let r = execute(&mut s, "mesh.import", json!({"path": channel})).unwrap().json;
-    assert_eq!((length(&s), said(&r)), ((Some(0.002), Some(2000)), stops("0.2", 2000)), "{r}");
+    assert_eq!((length(&s), said(&r)), ((Some(0.002), Some(2000)), stops(0.2, 2000)), "{r}");
     // it is FluidCraft's choice there, as the Draft's is on its mesh, not one of yours
     let yours = |s: &mut Session| execute(s, "value.list", json!({"changed_only": true})).unwrap().json["values"].to_string().contains("stopping/");
     assert!(!yours(&mut s));
     let r = execute(&mut s, "solver.use_mesh", json!({"mesh": auto})).unwrap().json;
-    assert_eq!((length(&s), said(&r)), ((Some(0.01), Some(500)), stops("1", 500)), "{r}");
+    assert_eq!((length(&s), said(&r)), ((Some(0.01), Some(500)), stops(1.0, 500)), "{r}");
     assert!(!yours(&mut s));
 
     execute(&mut s, "value.set", json!({"node": "stopping/Drag coefficient converged", "field": "tolerance", "value": 0.004})).unwrap();
     let r = execute(&mut s, "solver.use_mesh", json!({"mesh": "channel_2d_v22"})).unwrap().json;
-    assert_eq!((length(&s), said(&r)), ((Some(0.004), Some(2000)), stops("0.4", 2000)), "{r}");
+    assert_eq!((length(&s), said(&r)), ((Some(0.004), Some(2000)), stops(0.4, 2000)), "{r}");
     execute(&mut s, "object.delete", json!({"kind": "mesh", "name": "channel_2d_v22"})).unwrap();
     assert_eq!(length(&s), (Some(0.004), Some(500)));
     std::fs::remove_dir_all(&dir).ok();
@@ -498,5 +501,58 @@ fn an_imported_channel_runs_on_the_boundaries_its_surfaces_got() {
     let values = execute(&mut s, "report.compute", json!({"names": ["Drop", "On the cylinder"]})).unwrap().json;
     let above_zero = |i: usize| values["reports"][i]["latest"].as_f64().is_some_and(|v| v > 0.0);
     assert!(above_zero(0) && above_zero(1), "{values}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// What moves, joins or sounds is on the surfaces of an imported mesh as boundaries are, by the names the mesh gives them: the cylinder of a
+/// channel on springs, the pressure on it as the source of a noise, and the ends of the channel as a periodic pair. A run finds them there, and
+/// a mesh without them is said before the run.
+#[test]
+fn structures_noise_sources_and_periodic_pairs_are_on_the_surfaces_of_an_imported_mesh() {
+    let channel = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mesh/tests/data/channel_2d_v22.msh");
+    let dir = temp("mesh-import-structures");
+    let start = |out: &str| {
+        let mut s = Session::default();
+        execute(&mut s, "case.set", json!({"speed": 1.0, "out": dir.join(out)})).unwrap();
+        execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "laminar"}})).unwrap();
+        execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "transient", "turbulence": "laminar"})).unwrap();
+        execute(&mut s, "mesh.import", json!({"path": channel})).unwrap();
+        execute(&mut s, "solver.use_mesh", json!({"mesh": "channel_2d_v22"})).unwrap();
+        execute(&mut s, "stopping.add", json!({"criterion": {"name": "Four", "type": "steps", "steps": 4}})).unwrap();
+        s
+    };
+    let run = |s: &mut Session| {
+        let check = execute(s, "case.check", json!({})).unwrap().json;
+        assert_eq!(check["can_run"], true, "{check}");
+        execute(s, "run.start", json!({})).unwrap();
+        let st = execute(s, "run.status", json!({"wait_s": 240, "until_end": true})).unwrap().json;
+        assert_eq!((&st["state"], &st["reason"]), (&json!("finished"), &json!("Four")), "{st}");
+    };
+    let rules = |s: &mut Session| execute(s, "run.preflight", json!({})).unwrap().json["issues"].as_array().unwrap().clone();
+
+    // the cylinder on springs, which hears the pressure on it
+    let mut s = start("springs");
+    let springs = json!({"model": "spring_mount", "mass": 1.0, "free": [false, true, false], "stiffness": [0.0, 100.0, 0.0], "damping": [0.0, 0.0, 0.0]});
+    execute(&mut s, "fsi.add", json!({"fsi": {"name": "Springs", "surfaces": ["cylinder"], "structure": springs}})).unwrap();
+    execute(&mut s, "acoustics.source", json!({"name": "Walls", "source": {"type": "walls", "surfaces": ["cylinder"]}})).unwrap();
+    run(&mut s);
+    let folder = dir.join("springs/runs/001");
+    assert!(folder.join("acoustics").read_dir().is_ok_and(|mut d| d.next().is_some()), "the noise source was recorded");
+    // on a mesh of blocks there is no cylinder: the run would stop at the springs, and record nothing
+    execute(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [8, 4, 4]}})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": "Block"})).unwrap();
+    let all = rules(&mut s);
+    let said = |rule: &str| all.iter().find(|i| i["rule"] == rule).unwrap_or_else(|| panic!("{rule}: {all:?}"));
+    assert_eq!((&said("fsi.surface_not_in_mesh")["severity"], &said("acoustics.surface_not_in_mesh")["severity"]), (&json!("error"), &json!("warning")));
+
+    // its ends joined, with the mean flow held
+    let mut s = start("joined");
+    let region = s.case.setup.regions.get(0).unwrap().name.clone();
+    for end in ["inlet", "outlet"] {
+        execute(&mut s, "setup.delete", json!({"kind": "boundary", "region": region, "name": end})).unwrap();
+    }
+    let pair = json!({"name": "Along", "side_a": ["inlet"], "side_b": ["outlet"], "transform": {"type": "translation"}});
+    execute(&mut s, "periodic.add", json!({"region": region, "pair": pair})).unwrap();
+    run(&mut s);
     std::fs::remove_dir_all(&dir).ok();
 }

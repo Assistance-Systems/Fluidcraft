@@ -10,6 +10,7 @@
 
 use crate::case::surface_matches;
 use crate::geometry::V3;
+use fluidcraft_mesh::shells::Closed;
 use rayon::prelude::*;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -163,6 +164,8 @@ pub struct PartGeometry {
     areas: Mutex<Vec<Area>>,
     /// How far surfaces reach from an axis, worked out so far.
     reaches: Mutex<Vec<(String, V3, V3, f64)>>,
+    /// What the surfaces close, once it has been asked for.
+    closed: OnceLock<Option<Closed>>,
 }
 
 /// A projected area worked out: direction, surface patterns, area (None: no surface matched).
@@ -171,7 +174,14 @@ type Area = (V3, Vec<String>, Option<f64>);
 impl PartGeometry {
     pub fn new(s: crate::parts::Surface) -> PartGeometry {
         let (lo, hi) = bounds(&s.tris);
-        PartGeometry { tris: s.tris, tri_group: s.tri_group, groups: s.groups, lo, hi, areas: Mutex::new(vec![]), reaches: Mutex::new(vec![]) }
+        PartGeometry { tris: s.tris, tri_group: s.tri_group, groups: s.groups, lo, hi, areas: Mutex::new(vec![]), reaches: Mutex::new(vec![]), closed: OnceLock::new() }
+    }
+
+    /// The mean thickness and the area of what the part's surfaces close, where it is thin: less than a tenth of its length
+    /// thick. None for a thicker part and for surfaces that close nothing.
+    pub fn thin(&self) -> Option<Closed> {
+        let length = (0..3).map(|a| self.hi[a] - self.lo[a]).fold(0.0, f64::max);
+        *self.closed.get_or_init(|| Closed::thinner_than(&[&self.tris], 0.1 * length))
     }
 
     /// Projected area along `normal` of the surfaces `patterns` match (`*` for any run of

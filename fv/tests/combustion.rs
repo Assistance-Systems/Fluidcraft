@@ -317,6 +317,51 @@ fn premixed_flame_runs_down_a_tube() {
     assert!(cell(&solver, "T", 0) < 310.0 && (composition(&solver, 0)[0] - yf).abs() < 1e-6);
 }
 
+/// A flame saved in the middle of its run goes on from the file as if it had not stopped: every number of the steps
+/// that follow is the same to the last bit. (The step after a flame's has two densities to know of: the one it ended
+/// with, and the one its gases were last solved with. Without the second in the file, the next step took the cold
+/// gas the solver had been made with for the density of the step before, and drew a flame's worth of gas in.)
+#[test]
+fn a_flame_goes_on_from_its_restart_file_as_if_it_had_not_stopped() {
+    use fluidcraft_case::checkpoint::{Reader, Writer};
+    // (the multigrid keeps its levels from step to step on the thread, and a resumed run makes them anew)
+    fluidcraft_fv::solve::set_sym_solver(fluidcraft_fv::solve::SymSolver::Dic);
+    let l = 0.01;
+    let boundaries = json!([
+        {"name": "Closed end", "surfaces": ["xmin"], "type": "wall"},
+        {"name": "Open end", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+        {"name": "Sides", "surfaces": ["bottom", "top"], "type": "symmetry"}]);
+    let zone = json!({"name": "Spark", "shape": {"type": "box", "min": [0.75 * l, -1.0, -1.0], "max": [1.0, 1.0, 1.0]}, "temperature": 2300.0, "duration": 1e-3});
+    let s = setup(json!({"time": "transient"}), boundaries, Some(zone));
+    let make = || FvSolver::new(&s, "Box", mesh(50, 1, [l, 1e-3], [PatchKind::Wall, PatchKind::Patch, PatchKind::Symmetry, PatchKind::Symmetry])).unwrap();
+    let go = |solver: &mut FvSolver| {
+        for _ in 0..3 {
+            step_coupled(solver, &mut [], 2e-4, 8, 1e-9).unwrap();
+        }
+    };
+    let mut a = make();
+    (0..5).for_each(|_| go(&mut a));
+    let mut w = Writer::new();
+    w.object("flow", &a);
+    let mut b = make();
+    Reader::new(w.finish()).unwrap().object("flow", &mut b).unwrap();
+    go(&mut a);
+    go(&mut b);
+    let (da, db) = (a.flow.density.as_ref().unwrap(), b.flow.density.as_ref().unwrap());
+    assert!(a.flow.scalar("T").unwrap().cells.iter().any(|t| *t > 2000.0), "a flame");
+    let worst = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(p, q)| (p - q).abs()).fold(0.0, f64::max);
+    println!(
+        "density {:.1e}, mass flux {:.1e}, temperature {:.1e} K",
+        worst(&da.cells, &db.cells),
+        worst(&da.mass_flux, &db.mass_flux),
+        worst(&a.flow.scalar("T").unwrap().cells, &b.flow.scalar("T").unwrap().cells)
+    );
+    assert_eq!(a.flow.p.cells, b.flow.p.cells);
+    assert_eq!(da.mass_flux, db.mass_flux);
+    assert_eq!(da.cells, db.cells);
+    assert_eq!(a.flow.scalar("T").unwrap().cells, b.flow.scalar("T").unwrap().cells);
+}
+
 /// Methane and oxygen mass fractions of methane–air (nitrogen and oxygen) at equivalence
 /// ratio `phi`.
 fn at_equivalence_ratio(phi: f64) -> (f64, f64) {

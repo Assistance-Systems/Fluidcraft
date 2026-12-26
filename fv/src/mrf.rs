@@ -268,7 +268,7 @@ impl MomentumSource for RotatingZone {
 pub fn frame_flux(m: &FvMesh, spin: &Spin, inside: &[bool], turning: &[bool]) -> (Vec<f64>, f64) {
     let mesh = &m.mesh;
     let (own, nb) = (mesh.owner(), mesh.neighbour());
-    let (fc, sf, cc) = (mesh.face_centres(), mesh.face_areas(), mesh.cell_centres());
+    let (fc, sf) = (mesh.face_centres(), mesh.face_areas());
     let (n, ni, nf) = (m.n_cells(), m.n_internal(), mesh.n_faces());
     let within = |f: usize| f < ni && inside[own[f]] && inside[nb[f]];
     let mut flux = vec![0.0; nf];
@@ -321,8 +321,7 @@ pub fn frame_flux(m: &FvMesh, spin: &Spin, inside: &[bool], turning: &[bool]) ->
     }
     let mut a = LduMatrix::zeros(m);
     for f in (0..ni).filter(|&f| within(f)) {
-        let d = [cc[nb[f]][0] - cc[own[f]][0], cc[nb[f]][1] - cc[own[f]][1], cc[nb[f]][2] - cc[own[f]][2]];
-        let g = norm(sf[f]) / norm(d).max(1e-300);
+        let g = norm(sf[f]) / norm(m.delta[f]).max(1e-300);
         a.upper[f] = -g;
         a.lower[f] = -g;
         a.diag[own[f]] += g;

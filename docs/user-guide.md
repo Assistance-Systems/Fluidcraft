@@ -35,11 +35,10 @@ Use the **Workspace** button at the start of the ribbon or **View > Workspace** 
 Studio remembers the workspace between sessions. **View > Layout** still controls split views.
 
 Start with **File > New case**, or a card on the start page: **Wind tunnel** for the flow around a
-part, **Flow inside a part** for the flow through a pipe, a duct, a valve or a tank and the pressure
-drop it takes ([Internal flow](models/internal-flow.md)), **Wind comfort round buildings** for how often
-it blows too hard for people on foot in the streets of a map or a model ([Wind
-comfort](models/wind-comfort.md)). Pick the part (an STL, 3MF or STEP file),
-the speed and the fluid, and press **Create**. The dialog shows how large the part becomes,
+part, **Flow inside a part** for the flow through a pipe, a duct, a valve or a tank, **Wind on a
+building**, **Wind comfort round buildings**, or **Cooling a hot part** ([Ready-made
+starts](#ready-made-starts)). Pick the part (an STL, 3MF or STEP file), the speed and the few other
+values it asks for, and press **Create**. The dialog shows how large the part becomes,
 so a file in millimetres read as metres is seen before the case is made. Then pick a
 [fidelity](#a-run-from-start-to-answer) and press **Run**. **Import part** (or a file dropped on the
 window) adds parts later. It takes one or more STL,
@@ -64,7 +63,7 @@ Each ribbon tab groups the tools for one part of the work.
 | **Mesh** | Generate, import, check and clear a mesh |
 | **Physics** | The models, materials, boundaries and initial conditions, field functions, units |
 | **Solve** | Initialize, Step, Start over, Continue, Clear solution, Jobs; the Step count, **Fidelity** with the cells and the time it takes, and **Run on** GPU or CPU |
-| **Results** | New scenes (section, pressure on the part, streamlines, vectors, vortices), the plots, the report values, HTML report, export, animation, Render in Blender, saved states |
+| **Results** | New scenes (section, pressure on the part, streamlines, vectors, vortices), the plots, the report values, the runs side by side, HTML report, export, animation, Render in Blender, saved states |
 | **Study** | Parameter study, parameters, best practice, compare, versions, history |
 | **Scene** | Split or one view, light or dark, the user guide and the keyboard shortcuts |
 
@@ -95,9 +94,13 @@ the run found and how far it has settled.
 
 | Fidelity | For | Finite volume, automated mesh | Lattice Boltzmann |
 |---|---|---|---|
-| **Draft** | a rough answer in minutes: check the set-up and see trends | cells twice the Standard size; a steady run stops when the drag stays within 1 % over 100 iterations, after 500 at most | 16 cells across the part, 2 flow-throughs |
-| **Standard** | a usable answer | a base size of a quarter of the part's length; within 0.5 %, after 2000 at most | 32 cells across the part, 3 flow-throughs |
-| **Final** | numbers you hand over | cells half the Standard size; within 0.2 %, after 2000 at most | 48 cells across the part, 4 flow-throughs |
+| **Draft** | a rough answer in minutes, to check the set-up | cells twice the Standard size; a steady run stops when the drag stays within 1 % over 100 iterations and the rest of the force within 4 %, after 500 at most | 16 cells across the part, 2 flow-throughs |
+| **Standard** | a usable answer | a base size of a fifth of the part's length; within 0.5 % (the rest of the force 2 %), after 2000 at most | 32 cells across the part, 3 flow-throughs |
+| **Final** | numbers you hand over, and which of two designs is better | cells half the Standard size; within 0.2 % (the rest of the force 0.8 %), after 2000 at most | 48 cells across the part, 4 flow-throughs |
+
+The rest of the force is the lift and the side force. They may sway by that much; while one of them
+keeps rising or falling, half as much is let through, so a run doesn't end with the lift still on its
+way.
 
 With the [fluid inside the parts](models/internal-flow.md) the Standard base size is a sixteenth of
 the fluid's hydraulic diameter, and the pressure drop takes the drag's place: a steady run stops when
@@ -109,7 +112,7 @@ cells it was given, so it has none, and a steady run on it goes on as long as at
 base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
 
 **What it costs** stands beside the fidelity: the cells, the time and the device, such as "about
-54 k cells, 2 to 16 min on the CPU". The span is for a steady run that stops when its answer has
+221 k cells, 2 to 23 min on the CPU". The span is for a steady run that stops when its answer has
 settled: from the first iteration at which that can be told to the most it may take. The mouse on
 it shows the memory, the time of an iteration and what ends the run. The speed is a rough figure
 until a run on this computer has measured it, and Studio remembers what the runs measured. When a
@@ -122,19 +125,144 @@ makes one first, and the box says how far that has come. **Stop** works then too
 memory, so the next run of the same mesh starts at once.
 
 **The answer** is there when the run ends: the drag coefficient and the drag force, and whether
-to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth of the run"). For a
-part that makes heat, ask for how hot it gets: right-click it under *Solids* and pick **Report its
-highest temperature**, and that comes first. Each report also has its latest value after its name in
-the tree. Click the numbers for the **Report values** table, whose *At the end of the run* column
+to trust that they have settled ("Settled: it moved by 0.5 % over the last fifth of the run"). A run
+that you stop early has to have stood still for its last 100 iterations to be called that, and so has
+a long one that ended by itself. For a part that makes heat, ask for how hot it gets: right-click it
+under *Solids* and pick **Report its highest temperature**. That comes first then, with how far it is
+over the flow that comes in and what that makes for each watt, as a heat sink's data sheet gives it,
+and the run goes on until it has settled. Each report also has its latest value after its name in the
+tree. Click the numbers for the **Report values** table, whose *At the end of the run* column
 says the same for every report. When the forces still changed at the end, the box says to run longer,
 with a button that goes on from there (**Run 200 more iterations**). After a Draft, **Run at Standard**
-runs the same case with cells half the size, and says what that costs. When you change the set-up
-after a run, the box says that its numbers are from before the change. When a run fails, the box says
+runs the same case with cells half the size, and says what that costs. When a run fails, the box says
 why, with a button for the change to try when there is one.
+
+**When the answer is not to be used.** A run can come to its end with a flow that is wrong somewhere,
+most often in cells that are too coarse or too thin for it round a sharp edge. The solver finds that
+out where the flow holds far more energy than what drives it, which no steady flow can. The box then
+says **Do not use this answer** in red under the numbers, however still they stand, and the advice says
+where in the flow it is. The way out is a finer fidelity, or finer cells there. Other runs are not
+compared with such a run, and a parameter study leaves its values out.
+
+**Beside the run before it.** After the next run the box also says how far each number is from the last
+one, and what you changed in between ("Speed 10 → 20 m/s"), so that you see what the change did. When
+you change the set-up after a run, the box says what is different now, and whether an earlier run had
+just that set-up.
+
+**Which of two designs is better.** Run both at **Final** before you pick one; the box says so where a run
+is beside another design's. Larger cells can turn two designs round. In a wind tunnel a simple car has a fifth
+less drag with a slant of 12.5° at its back than with one of 25°. At Standard it has 6 % more here, and at
+Final 11 % less ([the Ahmed body](../validation/fv-ahmed-body/README.md)).
+
+**How far the mesh decides it.** A Draft and a Standard run of the same set-up differ only in their
+cells, so what the answer moved by between them says how far a finer mesh may still move it. The box
+says that after the second fidelity ("A finer mesh may still move it by about 4 %"), and more surely
+after the third. With three of them the case can reach *Verified* on the
+[validity ladder](#best-practice-and-the-validity-ladder). The order does not matter: when an earlier
+run had finer cells, the box says what that one gave.
 
 **Run after a run.** After a run you stopped, **Run** goes on where it stopped. After one that ended by
 itself Studio asks what you want: the same case at the next fidelity, more iterations, or to start
-over.
+over. In a case you open again **Run** starts afresh, and **Continue** on the **Solve** tab goes on
+from where the last run left off, as a run of its own.
+
+### The runs side by side
+
+**Results > Runs** is a table of the case's runs, the newest first: what each of them answered, how far
+that is from the run before it, and what was changed since. Click one to see more of it:
+
+* **Show its flow** puts the flow it ended with in the scenes, until you close it or run again.
+* **Use its set-up** gives the case the part, the physics, the mesh and the solver settings of that run.
+  Your scenes, plots and reports stay, and Undo brings back what you had.
+* **Compare the others with it** measures every run against this one, to hold several versions of a part
+  against the first.
+* **Open its folder** opens its files.
+
+**Copy** takes the table to a spreadsheet. The runs of a case go with it when it is saved, and stay
+with it when its file is renamed or its folder is moved or copied. Agents have `results_list`, and
+`version_restore` with `run 3`.
+
+### A parameter study
+
+**Study > Parameter study** runs the case for several values of one thing or more: the speed, where
+the wind comes from, the angle of attack of a wing section, the angle or the size of a part, a
+boundary's number, a cell size, a fidelity, or several files of the same part. Pick what to vary and
+type the values: `5, 10, 20`, or `10..30 step 5` for one every 5 from 10 to 30 (`0..30 / 4` is four of
+them, evenly apart). They are in the unit that stands beside them, the one you
+[prefer](#preferred-units); `5, 10, 20 kn` gives another. The tab says how many runs that makes, how
+many of them the case has already, and what the rest take, before any of them starts.
+
+When a run is done its answer is in the table and on the chart, and the lowest and the highest value
+are named. A study that turns the part or changes its size shows the force first, since each run then
+divides its coefficient by another area. A study of several designs of a part finds the best of them
+[at Final](#a-run-from-start-to-answer). A value with a star still changed when its run ended, so it is
+not final: **Run it twice as long** under the table makes those runs again with twice the iterations
+and keeps the others. Each run of a study is one of the case's own: it is in the **Runs** tab with the
+others, with its flow and its set-up a click away, and **Stop** leaves what there is, to go on with
+later. **Write a report…** puts the table and the charts on a page that opens in any browser.
+
+![The Study tab after a house was tried with the wind from five directions: what to vary and the values, the chart of the drag force, and the table of all the answers](images/studio-study-dark.png)
+
+### Ready-made starts
+
+A new case begins with one of these. Each asks for a few physical values and sets up the rest: the
+domain, the boundaries, the models, the grid, what ends the run, the reports and a picture. All of it
+can be changed afterwards.
+
+| Start | You give | The answer |
+|---|---|---|
+| **Wind tunnel** | the part, the speed, the fluid, and whether it stands on the ground | the drag and the other forces |
+| **Flow inside a part** | the part, the speed at the inlet, the fluid | the pressure drop ([Internal flow](models/internal-flow.md)) |
+| **Wind on a building** | the building, the wind, where it comes from, the terrain | the forces, the moment that tips it over, the highest pressure and the strongest suction on its walls |
+| **Wind comfort round buildings** | the buildings, from a map or a model, the terrain, a file of measured wind | how often it blows too hard for people on foot ([Wind comfort](models/wind-comfort.md)) |
+| **Cooling a hot part** | the part, its material, the heat it makes, the speed and the temperature of the air or water | how hot the part gets |
+
+#### Wind on a building
+
+For a building, a group of buildings, a mast or anything else that stands on the ground, drawn with its
+height along Z. An STL file larger than 1000 units is taken to be in millimetres, else in metres.
+
+* **Wind speed** is the wind 10 m above the ground where the building stands. A weather station and a
+  building code give the wind over open land. At the same height it is about three quarters of that in
+  a suburb and about half in a town centre.
+* **Wind from** is where the wind comes from, with north along the drawing's +Y and east along its +X.
+  The building is turned so that the wind runs along +X, the way of the tunnel. *Wind from* on the
+  inlet of the finished case turns it again for another direction, with everything that stands beside
+  it, and makes the room around it fit.
+* **Terrain** is the land the wind comes in over, from the open sea to a town centre. The rougher it is,
+  the slower the wind near the ground ([the roughness lengths](models/wind-comfort.md#the-tunnel-round-the-buildings)).
+
+The case gets the ground as a rough wall under the building, a wind at the inlet that follows the
+logarithmic law of that ground, and the room that the guidelines ask for: 5 building heights before
+the building, to its sides and over it, and 15 behind it (COST Action 732, Franke et al. 2007), with
+more to the sides where the building would fill over 3 % of the wind's way.
+
+The run gives the mean wind and what it does. **Gusts are not in it**: the wind load of a design code
+has them on top, and this does not replace that. The cells near the ground are also too large for the
+wind that people feel at walking height. That is what the start *Wind comfort round buildings* is for,
+also with the buildings of a map file.
+
+**The worst wind is often not the one onto the widest wall**, so try several directions: **Study >
+Parameter study** starts with *Wind from* the four sides of the building. Type others in degrees or by
+name (`north, north-east`), or `0..315 step 45` for every 45°. Each direction is a run of its own, and under
+the chart stands which of them gives the lowest and the highest value of the force, the moment or the
+pressure you look at. Trees, screens and [mesh zones](#meshes-for-the-finite-volume-solver) turn with
+the building.
+
+#### Cooling a hot part
+
+For a part that makes heat in a stream of air or water: a heat sink with its chip, a motor, a lamp.
+An STL file larger than 3 units is taken to be in millimetres, else in metres.
+The part conducts its heat to its surface, and the flow carries it away
+([Conjugate heat transfer](models/conjugate-heat-transfer.md)). The answer is the highest temperature
+of the part, and a steady run goes on until that has settled, also when the drag did so long before.
+How closely it has settled is a share of how far the temperature has gone from the one the air came
+with, so a part 30 °C above the air is within 0.3 °C at Draft.
+
+* The heat is spread evenly over the part. When a chip sits on a heat sink, import both, give the chip
+  its heat under *Solids*, and add the heat sink there as a solid without any.
+* Air that rises because it is warm is left out, and so is the heat that the part radiates. Both count
+  where the air is almost still, and both would make the part a little cooler than the answer.
 
 ### The simulation tree
 
@@ -147,13 +275,13 @@ you can do with it:
 | **Materials** | New material, or *Add from library…* (right-click the folder: a search over about twenty fluids with their temperature and source, the built-in materials and your own; *Save to library* on a material keeps it for later cases, in `materials.json` in your config folder). Its panel sets the density and viscosity (or a non-Newtonian law); with heat in the physics, a *Method* per property (constant, Sutherland's law, polynomial in T, table in T) makes it follow the temperature. The wind tunnel's fluid is its physics' material: change it and both solvers, the Reynolds number and the report follow |
 | **Physics** | New physics. Its panel picks the material (one fluid, or a liquid and a gas with a free surface) and the models: steady or transient, turbulence, gravity and initial conditions (a uniform velocity, *From the inlets*, *Expressions of x, y, z* or calm water, with an initial pressure and turbulence; see [Initial conditions](#initial-conditions); a region's panel gives it a start of its own). A lattice Boltzmann run takes the material and the start of the flow from here; its own settings (collision model, cells) are on the lattice mesh and the solver |
 | **Regions** | Right-click Regions > **New region** (the first region's physics, an automatic domain, its six sides one no-slip wall boundary, *Domain sides*, to change or split), or **Assign parts to a region…**. Right-click a part under Geometry > Parts > **Assign to region…**: tick the parts, pick an existing region or name a new one, and get one boundary for each surface (named after the part and the surface) or one for all; the surfaces leave the boundaries they were in and keep their conditions (else they are no-slip walls), in one undo step. The solvers run the first region only, so far. A region's panel picks the physics, lists its parts and sets the domain: the free length from the parts towards each side (−X, +X, −Y, +Y, −Z, +Z) in part lengths (the largest size of the parts' box; a length typed, `3 m`, is converted to them) or metres, and *Ground at the part's lowest point* (the wind tunnel of New case offers it too: tick it for a car or a building that stands on the ground, leave it off for a ball or a wing that floats in the tunnel; the panel says so when the floor is far from the part). Until you set it the domain is automatic: the finite-volume mesh takes 2 part lengths towards −X, 6 towards +X and 2 to the other sides, the lattice Boltzmann tunnel 2 frontal sizes towards −X, 5 towards +X and 1.5 to the other sides. *Ground* on an automatic domain moves only its floor to the part: the other sides stay each solver's own. A domain you set is both solvers'. **Where the fluid is** set to *Inside the parts* leaves the box and puts the fluid in the hollows of the parts instead (a pipe, a valve, a tank): their openings get lids, one becomes the inlet and the others outlets, and the panel lists them with the volume, wall area and hydraulic diameter of the fluid. See [Internal flow](models/internal-flow.md) |
-| **Boundaries** (under Regions) | New boundary of any type. On a boundary: **Type** (wall, slip wall, velocity inlet, pressure outlet, symmetry plane, …; a type the region's physics cannot use is greyed out, with the reason; the boundary keeps its name and surfaces and starts from values that suit: those it had when it last was that type, else for an inlet the speed and direction of another inlet of the region, the physics' initial velocity or the tunnel's speed, coming in through the sides it covers; the status bar says where they came from), **Split by surface** (one boundary per side of the tunnel or part surface, each with the same settings, to set them one by one), **Combine with** another boundary, **Copy conditions to…** the boundaries you tick in its dialog (they get its type and values, heat and roughness too, and keep their names and surfaces; one undo step), rename, duplicate, delete. Its panel sets its values (an inlet's velocity, an outlet's pressure, heat) and the surfaces it covers. An inlet's *Velocity given as* is its speed and direction (buttons +X to −Z, or the angle of attack about Y and the yaw angle about Z, which write the direction), its X, Y and Z components, or its speed normal to the boundary, into the domain at each face; the 3D view shows the sides of the tunnel it covers. Other inlet types: **Mass flow inlet** (kg/s) and **Volume flow inlet** (m³/s), one uniform velocity from the flow rate and the inlet's area, normal to the boundary or along a direction you give; **Total-pressure inlet** (total pressure, gauge, with an optional direction and total temperature), where the flow takes the speed the pressure drives. A velocity inlet can also take its velocity **Profile from file** (a CSV with a header row `x,y,z,u,v,w`; nearest point or inverse distance; a missing or malformed file is an error in the case check), or a **Profile from a table** of the case (Tools > Tables: a file table, or an extracted one, so an outlet's velocities can be mapped onto an inlet): you pick its X, Y and Z columns and the three velocity columns (`boundary_profile {region, name, profile: {table: {name, x, y, z, value: [u, v, w]}, method}}`). A velocity inlet's panel has a **Profile from table** row (shown when the case has a table) with the table and its X, Y, Z and velocity X, Y, Z columns. A temperature wall's temperature (`boundary_temperature_profile`, one value column) and a velocity inlet's turbulence (`boundary_turbulence_profile`: the intensity, or k and omega or epsilon) take a profile from a table the same way; each face takes the value of the nearest point or the inverse-distance mean of the four nearest. A table or column that is missing, or a table without rows, is refused with the reason. The flow-rate and total-pressure inlets run in the finite-volume solvers (the density-based solver takes the total-pressure inlet only), not in the lattice Boltzmann solver. A pressure outlet also has **Backflow** (*Normal* lets in flow that comes back, as the plain outlet does; *Prevent* closes the faces where the flow would come in, for a wake or recirculation that reaches a short tunnel's outlet) and an optional **Target mass flow** (kg/s, for an outlet that shares the inflow with others: its pressure is adjusted every iteration until the flow reaches the target, and the run log gives the adjusted pressure and the faces the flow comes back in through). A **Flow-split outlet** (outflow) has no pressure: it takes its **Flow split**, a fraction of everything that comes in, with zero-gradient velocity; the splits of several outflows must add up to 1, and an outflow is not mixed with a pressure outlet (the case check warns, as STAR-CCM+ and Fluent do). Flow-split outlets run in the finite-volume solver; the density-based solver treats them as an outflow, the lattice Boltzmann solver does not have them. Both solvers run the boundaries as they are set up; the tunnel's speed is its inlet's. A part's surface or a side of the domain that no boundary takes is a no-slip wall in both solvers: the case check names such sides (−X to +Z) with a fix that adds them to the boundary of the region's other walls, or else makes them slip walls |
+| **Boundaries** (under Regions) | New boundary of any type. On a boundary: **Type** (wall, slip wall, velocity inlet, pressure outlet, symmetry plane, …; a type the region's physics cannot use is greyed out, with the reason; the boundary keeps its name and surfaces and starts from values that suit: those it had when it last was that type, else for an inlet the speed and direction of another inlet of the region, the physics' initial velocity or the tunnel's speed, coming in through the sides it covers; the status bar says where they came from), **Split by surface** (one boundary per side of the tunnel or part surface, each with the same settings, to set them one by one), **Combine with** another boundary, **Copy conditions to…** the boundaries you tick in its dialog (they get its type and values, heat and roughness too, and keep their names and surfaces; one undo step), rename, duplicate, delete. Its panel sets its values (an inlet's velocity, an outlet's pressure, heat) and the surfaces it covers. An inlet's *Velocity given as* is its speed and direction (buttons +X to −Z, or the angle of attack about Y and the yaw angle about Z, which write the direction; on a 2D mesh the angle of attack is about Z, from +X towards +Y), its X, Y and Z components, or its speed normal to the boundary, into the domain at each face; the 3D view shows the sides of the tunnel it covers. The sides of a wind tunnel are walls, which turn a flow that comes in at an angle back along them: the case check warns, with a button that turns the part instead. Other inlet types: **Mass flow inlet** (kg/s) and **Volume flow inlet** (m³/s), one uniform velocity from the flow rate and the inlet's area, normal to the boundary or along a direction you give; **Total-pressure inlet** (total pressure, gauge, with an optional total temperature), where the flow takes the speed the pressure drives and comes in square to the inlet's faces. A velocity inlet can also take its velocity **Profile from file** (a CSV with a header row `x,y,z,u,v,w`; nearest point or inverse distance; a missing or malformed file is an error in the case check), or a **Profile from a table** of the case (Tools > Tables: a file table, or an extracted one, so an outlet's velocities can be mapped onto an inlet): you pick its X, Y and Z columns and the three velocity columns (`boundary_profile {region, name, profile: {table: {name, x, y, z, value: [u, v, w]}, method}}`). A velocity inlet's panel has a **Profile from table** row (shown when the case has a table) with the table and its X, Y, Z and velocity X, Y, Z columns. A temperature wall's temperature (`boundary_temperature_profile`, one value column) and a velocity inlet's turbulence (`boundary_turbulence_profile`: the intensity, or k and omega or epsilon) take a profile from a table the same way; each face takes the value of the nearest point or the inverse-distance mean of the four nearest. A table or column that is missing, or a table without rows, is refused with the reason. The flow-rate and total-pressure inlets run in the finite-volume solvers (the density-based solver takes the total-pressure inlet only), not in the lattice Boltzmann solver. A pressure outlet also has **Backflow** (*Normal* lets in flow that comes back, as the plain outlet does; *Prevent* closes the faces where the flow would come in, for a wake or recirculation that reaches a short tunnel's outlet: they are walls that the flow slides along until the pressure inside is above the outlet's) and an optional **Target mass flow** (kg/s, for an outlet that shares the inflow with others: its pressure is adjusted every iteration until the flow reaches the target, and the run log gives the adjusted pressure and the faces the flow comes back in through). A **Flow-split outlet** (outflow) has no pressure: it takes its **Flow split**, a fraction of everything that comes in, with zero-gradient velocity; the splits of several outflows must add up to 1, and an outflow is not mixed with a pressure outlet (the case check warns, as STAR-CCM+ and Fluent do). Flow-split outlets run in the finite-volume solver; the density-based solver treats them as an outflow, the lattice Boltzmann solver does not have them. With a free surface a velocity inlet has an **Inlet water level**, water below it and air above ([A stream with a free surface](#a-stream-with-a-free-surface)). Both solvers run the boundaries as they are set up; the tunnel's speed is its inlet's. A part's surface or a side of the domain that no boundary takes is a no-slip wall in both solvers: the case check names such sides (−X to +Z) with a fix that adds them to the boundary of the region's other walls, or else makes them slip walls |
 | **Moving walls and moving ground** | A no-slip wall's panel has **Wall moves**: *Fixed* (the default), *Slides* (a belt, the lid of a cavity, a moving ground: a velocity X, Y and Z in m/s), *Rotates about an axis* (a rate in rpm, the axis origin and direction; a shaft or a rotating cylinder, see [Rotating zones and turning walls](models/rotating-frames.md)) or *Rotates with a rotating zone*. Only the part of a sliding velocity along the wall counts: on each face the part through the wall is dropped, so the wall is no inlet. The fluid sticks to the wall and is dragged with it; the wall treatment reads the velocity relative to the wall. For a **moving ground**, split *Tunnel sides* per surface and press **Moving ground at the free-stream speed** on the −Z face: it becomes a no-slip wall that slides at the inlet's velocity (the road under a car; a ground at rest grows a boundary layer a road does not have). `boundary.motion` sets it for agents. Both the finite-volume solvers (the density-based one slides flat walls; it does not turn them yet) and the lattice Boltzmann solver do it. A wall that rotates with a zone needs the finite volumes: a lattice has no such zones, and the case check says so, with a fix. A **slip wall** is not a mirror: for the flow both give no flow through and no shear, but for heat and passive scalars a slip wall is a wall (adiabatic without a condition, and it takes a temperature, a flux or a scalar value) while a symmetry plane is a mirror that nothing crosses (a heat condition on it is ignored, and the check says so). |
-| **Meshes** | New lattice (LBM), or for the finite-volume solver an automated mesh, a block mesh or an imported Gmsh/OpenFOAM mesh. Each mesh shows its cells after its name ("· 1.24 M cells", in grey "about 1.2 M cells" before it is generated) and a warning sign when its generated mesh is out of date (hover: what changed). On a mesh: use it for the solver, **Generate mesh**, **Clear generated mesh**, show it in a new scene, export it for ParaView or OpenFOAM; on an automated mesh, **New surface control** (its **Surface controls** folder lists them). The **Mesh** menu has the same for the selected mesh (or the solver's) |
+| **Meshes** | New lattice (LBM), or for the finite-volume solver an automated mesh, a block mesh (an empty box, without the parts) or an imported Gmsh/OpenFOAM mesh. Each mesh shows its cells after its name ("· 1.24 M cells", in grey "about 1.2 M cells" before it is generated) and a warning sign when its generated mesh is out of date (hover: what changed). On a mesh: use it for the solver, **Generate mesh**, **Clear generated mesh**, show it in a new scene, export it for ParaView or OpenFOAM; on an automated mesh, **New surface control** (its **Surface controls** folder lists them). The **Mesh** menu has the same for the selected mesh (or the solver's) |
 | **Solvers** | Switch solver (LBM TRT, LBM cumulant, finite-volume RANS steady or transient, finite-volume density based for supersonic flow), pick its mesh, run on GPU or CPU |
-| **Stopping criteria** | Physical time, flow-throughs, maximum steps, wall-clock time, "report converged" (the report varies less than a tolerance over a window), a report below or above a value, its standard deviation over its last samples, its relative change from sample to sample (as STAR-CCM+'s Minimum, Maximum and Standard Deviation criteria and Fluent's convergence conditions, each checked from an iteration or time on; a report's right-click menu adds them on that report, under *More stopping criteria*), or residuals below a limit. Each can be switched off (the folder's menu has *Enable all* and *Disable all*), and combined with *or* (any one stops the run) or *and* (all together); while a case runs the tree ticks (✓) each criterion it meets. Steady finite-volume runs count iterations: they get *Residual limit* (every residual below 1e-5) and *Maximum steps* (2000) when you pick the solver, do not use physical-time or flow-through criteria (the tree shows them as *not used*), and stop after 2000 iterations when nothing limits them. *Stop when converged* judges a steady run's report over iterations (by default within 0.2 % over 100 iterations, from iteration 200) and a report of a run in time over half a flow-through, from the end of the first one; its panel says what the window counts, and the case check warns when the window holds fewer than 10 samples (a finite-volume run samples every iteration or time step). Finite-volume runs in time get *Maximum inner iterations* (20) and *Inner residuals below* (1e-5): each time step is iterated until its residuals are below the limit or it has taken the maximum, then the run goes on to the next one. They end time steps, not the run; without an inner residual limit every time step takes the maximum |
+| **Stopping criteria** | Physical time, flow-throughs, maximum steps, wall-clock time, "report converged" (the report varies less than a tolerance over a window; a steady run that is to stop on the drag waits until the lift and the side force stand still too), a report below or above a value, its standard deviation over its last samples, its relative change from sample to sample (as STAR-CCM+'s Minimum, Maximum and Standard Deviation criteria and Fluent's convergence conditions, each checked from an iteration or time on; a report's right-click menu adds them on that report, under *More stopping criteria*), or residuals below a limit. Each can be switched off (the folder's menu has *Enable all* and *Disable all*), and combined with *or* (any one stops the run) or *and* (all together); while a case runs the tree ticks (✓) each criterion it meets. Steady finite-volume runs count iterations: they get *Residual limit* (every residual below 1e-5) and *Maximum steps* (2000) when you pick the solver, do not use physical-time or flow-through criteria (the tree shows them as *not used*), and stop after 2000 iterations when nothing limits them. *Stop when converged* judges a steady run's report over iterations (by default within 0.2 % over 100 iterations, from iteration 200) and a report of a run in time over half a flow-through, from the end of the first one; its panel says what the window counts, and the case check warns when the window holds fewer than 10 samples (a finite-volume run samples every iteration or time step). Finite-volume runs in time get *Maximum inner iterations* (20) and *Inner residuals below* (1e-5): each time step is iterated until its residuals are below the limit or it has taken the maximum, then the run goes on to the next one. They end time steps, not the run; without an inner residual limit every time step takes the maximum |
 | **Reports** | Force or force coefficient along any direction, moment or moment coefficient about any axis, point probes, the frontal area of the part along X, Y or Z (from the geometry, no run needed), **Surface statistic** (the area average, mass flow average, integral, minimum, maximum, standard deviation or uniformity index of a field, or the mass flow, volume flow or area, over the boundaries and derived parts you tick; mass flows are positive out of the fluid, so an inlet's is negative, and through a plane along its normal) and **Pressure drop** (the total or static pressure averaged over the inlets, or boundaries you pick, minus that over the outlets, by mass flow or by area). Surface statistics and pressure drops need the finite-volume solver, which computes them at every sample from its values on the boundary faces; a run keeps them in `reports.csv`. A **Statistic** report (right-click a report > **Create statistic**, or New report > Statistic) is the mean, standard deviation, minimum, maximum, RMS or sum of another report's values over a window of samples (all of them, the last N samples, the last T seconds, or from a step or a time on): at every sample the statistic of the window that ends there, so it plots as a running mean beside the report and can stop a run. **Average over** in any report's panel makes its own values a running mean over such a window (Fluent: Average Over). An **Expression** report works a value out at every sample from other reports and the parameters, `${Lift force} / ${Drag force}` or `${Pressure drop} / (0.5 * rho * U_inf^2)` (the parameters' language, with the sample's `Time` and `Step`); its unit follows from what it uses, and its box completes report and parameter names with Tab. A force or moment report is on the whole part, or on named surfaces you tick in its panel (both solvers). A report added or changed after a finite-volume run has its value at once, from the flow the run ended with. One added or changed while a run goes is sampled from the run's next sample on (its curves start there; its panel says "starts at the next sample" until then), and so is one added after a lattice run, when that goes on; what the running solver cannot take as it goes (a force on named surfaces in a lattice run that started without any) says "takes effect when the run restarts or resumes". A report follows the derived part and the field function it is taken on: move a plane, and the report has the flow through it where it is now, without its values from where it was. Undo brings those back. A coefficient's panel shows the reference area it divides by and where it comes from, and sets the reference area, length, speed and density. Every report has a **Display unit** (kN, kN m, bar, km/h, cm², …): its values are shown, plotted and exported in it, and kept in SI. On the folder: **Show values** (or double-click it) opens the Report values tab. On a report: **Show value** (prints "Drag force = 12.31 N (run 3, step 4000)" to the Output panel), make a monitor plot of it, stop when it has converged, add it to a plot. **Probe** reports take any field (built-in, derived or a field function) at a point or on a point derived part, any number of them; New report > Point probe > **Probe set from file…** makes one per row of an x, y, z file. A **Volume** report is the volume or mass average or integral, the minimum, maximum, volume or mass of a field over the cells of regions and box, sphere, cylinder or threshold derived parts. A force or moment report's **Part of the force** is the total, the pressure's share or the wall shear's, **Centre of pressure** gives where on a plane (X, Y or Z) the force acts, and **Per surface** adds a value for each surface under the report ("Drag force: Hull/Deck"). **System** reports record the number of cells, the time of a step, the elapsed time, the memory and the million cell updates per second. These are computed by the finite-volume solver (the lattice solver gives the total force and the system reports) |
-| **Plots** | Monitor plots of any set of reports, against time or step (a steady run's against the iteration: it has no time). A report in another unit than the first (a coefficient beside a force) gets a second axis. The plot's panel sets its title, its axes (title, log scale, locked range, reversed, number format; a sliding window on the horizontal one) and each series' line (axis, colour, width, dashed, markers, shown). The residual plot has one curve per equation the solver solves: continuity and X/Y/Z momentum, and on the finite-volume solver pressure, the turbulence model's variables (`k`, `omega`, `epsilon`, `nu_tilde`, `intermittency`), energy and passive scalars; it draws a steady run's residual limits as dashed lines. Its *Normalisation* (STAR-CCM+'s Normalization of a residual monitor, Fluent's Normalize) is *Solver* (the default: as the solver scales each residual, the finite-volume solver by the size of the equation's terms, the lattice Boltzmann solver by its largest of the first 5 measurements), *First 5 iterations* (each divided by its largest value over the run's first 5 iterations, so every curve starts at about 1) or *Off* (as the solver measures them: the lattice Boltzmann solver's root-mean-square change per step; the finite-volume solver's are scaled already). A steady run's *Residual limit* reads the residuals as the case's residual plot (the first, if there are several) shows them, also while it runs, and so does the iteration table: the numbers you see are the numbers that stop the run. *Inner residuals below* reads them as the solver scales them. A click on a name in a plot's legend hides or shows its curve; with five curves or more the legend is a list beside the plot, and a curve you hide leaves the axis. A plot's vertical axis fits the curves without the first tenth of the run (the start-up, whose first iterations are far from the rest); drag or zoom the plot to see them, and a double-click gives the automatic axis back. An **XY plot** (right-click a line probe > **Plot along line**, or New plot > XY plot; STAR-CCM+: XY Plot, Fluent: Solution XY Plot) draws fields on line probes, section planes and other derived surfaces, and boundaries, against the distance along the line or X, Y or Z: a series for each field on each part, points on a surface being its vertices in order along the axis (a surface plotted against distance is plotted against X). Its panel ticks the parts, the fields and the horizontal axis, and the saved steps of the run to draw a series each (none: the flow as it is, or in a case opened again its latest saved fields). A **Histogram** plot (New plot > Histogram) sorts a field's values into bins and draws them as steps: the cells of regions and box, sphere, cylinder or threshold derived parts (count or volume), or the faces of boundaries and surfaces (count, area or mass flow); its panel sets the field, the parts, the bins, the range, the weighting and Cumulative, and it reads the flow as it is or a saved step of a run. A plot of reports has **Sample every** (every Nth sample or so many seconds), **Start at**, **Show running mean** (each report's mean over a window as a dashed line in its colour) and **Show each surface**; a long run's curves keep about 2000 points, the lowest and highest of each stretch. The residual plot's panel ticks the **Equations** it draws |
+| **Plots** | Monitor plots of any set of reports, against time or step (a steady run's against the iteration: it has no time). A report in another unit than the first (a coefficient beside a force) gets a second axis. The plot's panel sets its title, its axes (title, log scale, locked range, reversed, number format; a sliding window on the horizontal one) and each series' line (axis, colour, width, dashed, markers, shown). The residual plot has one curve per equation the solver solves: continuity and X/Y/Z momentum, and on the finite-volume solver pressure, the turbulence model's variables (`k`, `omega`, `epsilon`, `nu_tilde`, `intermittency`), energy and passive scalars; it draws a steady run's residual limits as dashed lines. Its *Normalisation* (STAR-CCM+'s Normalization of a residual monitor, Fluent's Normalize) is *Solver* (the default: as the solver scales each residual, the finite-volume solver by the size of the equation's terms, the lattice Boltzmann solver by its largest of the first 5 measurements), *First 5 iterations* (each divided by its largest value over the run's first 5 iterations, so every curve starts at about 1) or *Off* (as the solver measures them: the lattice Boltzmann solver's root-mean-square change per step; the finite-volume solver's are scaled already). A steady run's *Residual limit* reads the residuals as the case's residual plot (the first, if there are several) shows them, also while it runs, and so does the iteration table: the numbers you see are the numbers that stop the run. *Inner residuals below* reads them as the solver scales them. A click on a name in a plot's legend hides or shows its curve; with five curves or more the legend is a list beside the plot, and a curve you hide leaves the axis. There are ten colours, so an eleventh curve has the colour of the first and is dashed. A plot's vertical axis fits the curves without the first tenth of the run (the start-up, whose first iterations are far from the rest); drag or zoom the plot to see them, and a double-click gives the automatic axis back. An **XY plot** (right-click a line probe > **Plot along line**, or New plot > XY plot; STAR-CCM+: XY Plot, Fluent: Solution XY Plot) draws fields on line probes, section planes and other derived surfaces, and boundaries, against the distance along the line or X, Y or Z: a series for each field on each part, points on a surface being its vertices in order along the axis (a surface plotted against distance is plotted against X). Its panel ticks the parts, the fields and the horizontal axis, and the saved steps of the run to draw a series each (none: the flow as it is, or in a case opened again its latest saved fields). A **Histogram** plot (New plot > Histogram) sorts a field's values into bins and draws them as steps: the cells of regions and box, sphere, cylinder or threshold derived parts (count or volume), or the faces of boundaries and surfaces (count, area or mass flow); its panel sets the field, the parts, the bins, the range, the weighting and Cumulative, and it reads the flow as it is or a saved step of a run. A plot of reports has **Sample every** (every Nth sample or so many seconds), **Start at**, **Show running mean** (each report's mean over a window as a dashed line in its colour) and **Show each surface**; a long run's curves keep about 2000 points, the lowest and highest of each stretch. The residual plot's panel ticks the **Equations** it draws |
 | **Frames** | Named coordinate systems, Cartesian (*New Cartesian frame*) or cylindrical (*New cylindrical frame*: radius, angle from X and height about its Z axis; vectors as radial, tangential and axial components). A frame's panel sets its kind, what it moves with, its origin and its X and Z axes. A velocity inlet's **Direction in frame** and a wind tunnel part's placement can name a frame (Lab, the global axes, is the default): the run uses the directions turned into global X, Y and Z (for a cylindrical frame at its X axis, where the angle is 0), and renaming a frame renames it where it is used. Field pickers offer the components of each vector field in each frame |
 | **Field functions** | Fields made from others by an expression, such as `mag($Velocity) / 20`: New, Open editor (Tools > Field functions), Copy expression, Import and Export field functions (TOML files, to take them to another case). A function's panel sets its expression and unit, says what it gives and lists what uses it (**Used by**: scenes, derived parts, other functions); one in use cannot be deleted |
 | **Scenes** | Geometry, velocity on the horizontal or vertical mid-plane, a mesh, and field scenes: sections, part surfaces, isosurfaces, streamlines, vector arrows, threshold cells and probes, coloured by any field of the solution (solver fields, derived fields such as vorticity, Q-criterion and pressure coefficient, or field functions you write under Tools > Field functions). **Derived parts** (planes, spheres, boxes, cylinders, STL surfaces, isosurfaces, thresholds, line and point probes) are made once in the tree and used by any scene: scalars and arrows on them, streamlines seeded from them, and constrained streamlines along walls (an oil-film picture) or along a derived part; a line probe plots any field along it. A **3D model** from an OBJ or STL file can be drawn over any field scene for show (Add… > 3D model from a file): it keeps its own colours and takes no part in the simulation. They show live while a case runs and the last saved fields when a case opens. Built-in derived fields also include the total pressure coefficient, the skin friction coefficient (the wall shear stress over ½ ρ U², in the cells next to the walls), the distance of each cell from the X, Y or Z axis and the step number |
@@ -288,7 +416,8 @@ safer choice for turbulent flow.
 
 A transient finite-volume run picks its time step from its mesh unless you set one (physics >
 **Time step**): Courant number 1 on the cell smallest along the flow at the fastest inflow, so
-that the flow crosses at most about one cell per step; an LES or DES uses its own rule (Courant
+that the flow crosses at most about one cell per step (the thin cells along walls do not count,
+since the flow goes along them); an LES or DES uses its own rule (Courant
 number ½ or 1 on its smallest resolved cell), a sliding mesh turns its fastest rotor 1° a time
 step (an LES or DES takes the shorter of that and its own); with far-field noise it is no longer
 than 20 time steps a period of the noise's highest frequency of interest. The value the run used shows in the
@@ -296,10 +425,13 @@ physics panel, marked *Auto*, and hovering it (or `value.explain`) gives the cel
 and the Courant number (or the frequency) it came from. **Time stepping** is *Fixed* (the same step all through) or *Adaptive
 (Courant)*: after each step the time step is scaled so that the largest Courant number comes to
 its target (2) and the mean one to its own (0.5), growing at most 1.2 times a step, within a
-smallest and largest time step you may set. A free surface steps adaptively by itself. While a
+smallest and largest time step you may set (the thin cells along walls do not count here either).
+A free surface steps adaptively by itself. While a
 run goes, `run.status` gives the time step, the largest and mean Courant number (a free surface also the one at the surface, `interface_courant`) and the inner
-iterations of the latest step. The Courant number is also a saved field of a run in time and
-two reports, *Maximum Courant number* and *Mean Courant number*, which a stopping criterion may
+iterations of the latest step. `courant_away_from_walls`, which the status bar shows, is the largest
+of the cells that limit the time step; in the thin cells along walls it is often in the hundreds, and
+does no harm there. The Courant number is also a saved field of a run in time and
+two reports, *Maximum Courant number* and *Mean Courant number* of all cells, which a stopping criterion may
 watch. Before a run starts, the pre-run check warns when a fixed time step gives a Courant number
 above 5 (1 for LES and DES) and offers *Adaptive (Courant)*, and says when the mesh is out of date
 and will be made first. When every time step runs out of inner iterations with its
@@ -440,8 +572,11 @@ shows an example (`1 m/s = 3.6 km/h`). Without a choice every box and report is 
 its author's units; otherwise the units are yours and Studio keeps them for next time. Right-click
 any number box > **Show speeds in** (lengths, forces, …) changes one kind. A bare number typed in
 a box is in the unit shown; a number with a unit of its own (`36 km/h`) is always what it says. A
-report's own **Display unit** wins over the preferred one. Only what you see changes: values are
-stored, journaled and sent to agents in SI. Agents use `units.get` (the units in force, an example
+report's own **Display unit** wins over the preferred one. A temperature in °C or °F counts from the
+zero of that unit, and how far one has moved is told in steps of it. The colour bar of a picture and
+the value under the pointer follow too; a displayer's **Display unit** gives it one of its own. Only what you
+see changes: values are stored and journaled in SI, and agents get reports in the unit that is shown,
+with its name. Agents use `units.get` (the units in force, an example
 and the choices for each kind) and `units.set` (`{"preset": "US"}`, or `{"quantity": "speed",
 "unit": "km/h"}`, with `"scope": "case"` for the case's own units); a preference is no undo step and
 has no journal entry. (STAR-CCM+: Tools > Units; Fluent: Set Units.)
@@ -701,14 +836,14 @@ cargo run --release -p fluidcraft-api --example santa_case -- --out santa
 ```
 
 This writes `santa/santa.fluidcraft.toml` with the geometry beside it (`rudolph.stl`, his nose a
-surface of its own, and `sleigh.stl`). Open the case in Studio and press **Run**: about 380 000
-cells at Mach 3.5 and −10 °C. The run stops when its residuals are below 1e-5, after about 1 300
-iterations (about 5 minutes on four cores; the case allows 2000). `--base` sets the automated
-mesh's base size, 0.5 m by default, and `--mach` the speed. The mesh has a refinement zone,
-*Nose*: a ball of 8 mm cells around the nose, which the 3 cm cells on the surfaces would cross only
-three or four times. The scenes *Mach number*, *Temperature* and *Schlieren* show the plane
+surface of its own, and `sleigh.stl`). Open the case in Studio and press **Run**: about 360 000
+cells at Mach 3.5 and −10 °C. The run stops when its residuals are below 1e-5, after about 1 400
+iterations (about 8 minutes on four cores; the case allows 2000). `--base` sets the automated
+mesh's base size, 0.4 m by default, and `--mach` the speed. The mesh has a refinement zone,
+*Nose*: a ball of 8 mm cells around the nose, which the 2.5 cm cells on the surfaces would cross only
+four or five times. The scenes *Mach number*, *Temperature* and *Schlieren* show the plane
 through the team, and *Rudolph's nose* his surface temperature. Under **Derived parts**, *Nose
-tip* reads the temperature where the air stops (pick the field *Temperature in C*): about 608 °C
+tip* reads the temperature where the air stops (pick the field *Temperature in C*): about 603 °C
 on this mesh, close to the 635 °C of air brought fully to rest and past the 525 °C at which things
 start to glow red; *Line into the nose* plots it along the axis through the bow shock.
 
@@ -860,17 +995,18 @@ size and blockage, far sides that reflect shock waves, inlet turbulence, cells a
 sea and free-surface mesh of a drop, the time step and run length, convergence criteria, and after
 a run the residual drop, whether the forces settled (a force about zero is judged against the
 largest force of its kind), the wall y+ and whether a grid study gives the numerical uncertainty.
-The checks of a run stay while you go on with it (new stopping criteria, `run.more`); when the
-setup changes afterwards they go, and the next step says to run the case again. Each piece of
-advice says why it matters and where it comes from, and offers a fix where there is one. The
-advisor is rule-based and runs locally, with no AI service.
+The checks of a run stay while you go on with it (new stopping criteria, `run.more`), and when you
+open the case again; when the setup changes afterwards they go, and the next step says to run the
+case again. Each piece of advice says why it matters and where it comes from, and offers a fix where
+there is one. The advisor is rule-based and runs locally, with no AI service.
 
 Advice never blocks a run. When you deviate on purpose, accept the deviation with your reason;
 it is kept in the case file (`[[accepted]]`) and shown as accepted; only advice that is firing can
 be accepted, at the node it fires at. The **validity ladder**
 in the box above the tree shows where the case stands: *Cannot run*, *Against best
 practice*, *Ready to run* (*Rough answer* once a Draft has run), *Valid simulation* (the run
-converged and its checks pass) and *Verified* (a grid study gives the uncertainty). Open it with
+converged and its checks pass) and *Verified* (runs on three meshes, such as Draft, Standard and Final,
+give the numerical uncertainty). Open it with
 Tools > Best practice…; agents
 use `advice.list`, `advice.rules`, `advice.accept` and `advice.revoke`. The rules live in
 `advisor/` (fluidcraft-advisor).
@@ -1222,7 +1358,8 @@ shows whole.
 
 **Views** above the scene keeps how it is seen as a *named view* of the case, which any scene
 can take. Right-click the scene for **Copy view** and **Paste view**; **Link views** makes the
-open scenes turn together. A **colour bar** can lie along X or Y and be placed by fractions of
+open scenes turn together. A **colour bar** is read in the [preferred unit](#preferred-units), or in
+the displayer's own **Display unit** (°C, km/h). It can lie along X or Y and be placed by fractions of
 the picture, with its own number format; a **custom colour map** is read from a CSV file.
 
 **Save picture…** asks for the size, the text scale and a transparent background, and **Copy
@@ -1323,12 +1460,13 @@ them, from its own folder.
 
 #### When a run or a job ends
 
-When a run or a background job (Tools > Jobs) finishes or fails, a notice comes up in the corner
-of the window with **Open results** (the case's plots; for a job, its saved states) and **Show
-log** (what the run wrote; for a job, the job queue with why it ended). When Studio is not the
-window in front, its taskbar button asks for attention too, so a long run that ends while you
-work in another program is not missed. A run you stop yourself, or a job you cancel, gives no
-notice, and a run's notice goes when the next run starts.
+When a run, a study or a background job (Tools > Jobs) finishes or fails, a notice comes up in the
+corner of the window with what it found and **Open results** (the case's plots; for a study, its
+table; for a job, its saved states). **Show log** has what a run wrote, and for a job the job queue
+with why it ended. When Studio is not the window in front, its taskbar button asks for attention
+too, so a long run or a study that ends while you work in another program is not missed. A run or a
+study you stop yourself, or a job you cancel, gives no notice, and the notice of a run or a study
+goes when the next one starts.
 
 Each row of **Tools > Jobs** has **Show log** (the job's output in a window: its notes, the
 iteration table and how it ended, kept as the job runs), **Run again** (the same case and
@@ -1416,10 +1554,11 @@ each plot the same way (a plot's `in_report`): reports, residuals, XY plots and 
 `report.html` with `run`, `step`, `scenes`, `title` and `lang`, and set a scene's `in_report`
 (or a plot's) with `object.set`.
 
-The page opens with how far to trust the run, and why: *Rough answer* (a Draft or a coarse mesh, a
-run that was stopped, or a value that has not settled) or *Not verified* (every value has settled,
-but one case alone does not tell how far they are from the truth). A line under it counts the errors
-and warnings, which stand at the end of the page. Then come the values, first the one Studio answers
+The page opens with how far to trust the run, and why: *Not to be used* (the flow it ended with is
+wrong somewhere), *Rough answer* (a Draft or a coarse mesh, a run that was stopped, or a value that has
+not settled) or *Not verified* (every value has settled, but one case alone does not tell how far they
+are from the truth). A line under it counts the errors and warnings, which stand at the end of the
+page. Then come the values, first the one Studio answers
 the run with, each with whether it has settled in the words of the Report values table, and right
 after them the pictures. A report with *a value for each surface* has a row for each under its own.
 The page shows your home folder as `~`, as it is made to be passed on.
@@ -1584,12 +1723,12 @@ commands FluidCraft Studio uses, so an agent can do what a person can do:
 | `run_start`, `run_status`, `run_stop` | runs go on in the background until the stopping criteria are met; `run_status {wait_s, until_end}` waits |
 | `run_log` | the run's output as the Output window shows it: its notes, how it ended and the iteration table (a row of residuals about once a second); `since` gives only what is new |
 | `run_initialize`, `run_more`, `run_step`, `run_clear` | Initialize the solution without running it; Run and Step on the solution of a run that has ended: go on until the stopping criteria are met (or at most `steps` more), or run `n` steps whatever they say; clear the solution (its fields, or only the history the plots show) |
-| `report_get {run?}`, `report_history {max_points?, run?}` | the Report values table (every report's latest value, mean, minimum and maximum over the last quarter, unit, samples, source and reference values; also before a run), and every report's history. A report added after a finite-volume run has its value at once (`made_after`: the flow the run ended with) |
+| `report_get {run?}`, `report_history {max_points?, run?}` | the Report values table (every report's latest value, mean, minimum and maximum over the last quarter, unit, samples, source and reference values; also before a run), and every report's history. A report added after a finite-volume run has its value at once (`made_after`: the flow the run ended with), in a case opened again from the fields the run saved. Where those cannot give one (a force on a surface), `pending` says so |
 | `report_compute {names?, run?, step?}`, `report_export {path, run?}` | compute reports on request, from the session's run, a stored run or an earlier step, with a line per report in words ("Drag force = 12.31 N (run 3, step 4000)"); frontal areas need no run. `report_export` writes the Report values table as CSV |
 | `plot_add {type, name?, parts?, x?, fields?, steps?, reports?}`, `plot_data {name, run?, max_points?}` | add a plot: `xy`, an XY plot of `fields` (names, or `{"name": "Velocity", "component": "x"}`) on `parts` (line probes, derived surfaces, boundaries) against `x` (`distance`, `x`, `y`, `z`), from the flow or the saved `steps` of the run; or `monitor`, a plot of `reports`. `plot_data` gives a plot's points, series by series with their units (an XY plot's also with the steps it read and what it could not draw) |
 | `plot_render {name, width?, height?, run?}`, `plot_export {name, path, format?, width?, height?, run?}` | a plot as a PNG picture (1200 × 600 unless sized), with its axis titles, series, number of points and latest values; `plot_export` writes its data as CSV (units in the headings) or a PNG or SVG picture, by the file's extension or `format`. With `run`, from a stored run |
 | `units_get`, `units_set {preset?, quantity?, unit?, scope?, reset?}` | the preferred units (a unit per kind of quantity, with an example and the choices) and choosing them: a preset ("SI", "SI (mm, km/h, °C, kN)", "US (ft, kn, °F, lbf, psi)") or `quantity` "speed" with `unit` "km/h"; `scope` "case" saves them in the case. A preference: no undo step, no journal entry; values stay SI |
-| `scene_render {scene?, plane?, width?, height?, run?, step?, highlight?}` | a field scene's picture (or the velocity magnitude on a mid plane) as a PNG image; `highlight` draws boundaries, parts, regions, derived parts or physics zones in the pick colour, as Studio shows what is selected |
+| `scene_render {scene?, plane?, width?, height?, run?, step?, highlight?}` | a field scene's picture (or the velocity magnitude on a mid plane) as a PNG image, and what each of its colour bars spans (`colour_scales`, in the field's own unit; `bar_in` is there when the picture's numbers are in another); `highlight` draws boundaries, parts, regions, derived parts or physics zones in the pick colour, as Studio shows what is selected |
 | `scene_add_displayer {scene, parts, color_by?, name?}` | Show in scene: one surfaces displayer of boundaries, parts, derived parts or physics zones (by name or tree path, such as `"regions/Fluid/Hull"` or `"regions/Fluid/zones/Fan"`) or surfaces (`"Hull/*"`) added to a field scene, coloured like its first displayer unless `color_by` says how |
 | `scene_pick {scene, x_px, y_px, width?, height?, run?, step?}` | what a field scene's picture shows at a pixel: the point (m), the boundary, part or displayer, and the value of the field there, also in words ("Pressure: −312.4 Pa at X 1.204, Y 0.000, Z 0.315 m (Hull/deck)"), as Studio's hover probe reads it |
 | `report_html {path?, run?, step?, scenes?, title?, lang?}` | the HTML report of the case and a run (the session's own, or `run`), with the scenes whose `in_report` is on drawn from the run's saved fields at `step` (its latest by default) |
@@ -1727,6 +1866,28 @@ first makes the starting velocity divergence free, whichever start it is. Agents
 `physics.set {name, initial}`, `initial.set {physics, initial, pressure, turbulence,
 turbulence_from_inlet}`, `region.initial {region, initial}`.
 
+### A stream with a free surface
+
+A towing tank, a river round a pier or a hull held in a current has water that comes in at one end
+and leaves at the other, with air above it:
+
+* The run starts from *Calm water* at the height where the water stands.
+* The velocity inlet has an **Inlet water level** (m against gravity): water comes in below it and air
+  above it, both at the inlet's speed. Left empty (*Whole inlet*), water comes in over the whole
+  height, as from a pipe.
+* The far end is a *Calm sea* at the same level. It has the pressure of still water outside, so the
+  stream passes through it and the water stays. A pressure outlet has the same pressure from top to
+  bottom, and the water that stands against it runs out: that suits an edge the water falls over, or
+  the open air at the top.
+
+Such a run starts with the stream in it. Wave damping zones hold the water level and let the stream
+pass. The check before the run warns when water comes in above the calm water, when an outlet drains
+it and when a run starts without any water, each with a one-click fix: the way to make a towing tank
+of a wind tunnel whose physics gets a free surface. On an imported mesh, whose surfaces only the
+solver knows the shape of, the run itself says so when it starts. Agents: `boundary.water_level
+{region, name, level}` (`null` for the whole inlet), `boundary.set` with `{"type": "calm_sea",
+"level": 0.0, "pressure": 0.0}`.
+
 A lattice Boltzmann tunnel run starts from one of three initial fields (Studio: *Physics → Fluid
 → Initial conditions*, offered when the lattice Boltzmann solver runs; command line: `--init`;
 case file: `[tunnel.init]`). Where the inlet has a wind profile, the free-stream start has it
@@ -1827,11 +1988,11 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 | Row | Automatic | Yours to set |
 |---|---|---|
 | Mesher | Trimmed (hexahedra) | **Polyhedra**, **Tetrahedra** or **Advancing layers** (sharp edges) |
-| Base size | a quarter of the part's length | in metres; every other size follows it |
-| Surface cell size | the base size halved four times (6.25 %) | in mm, or **% of base**, which follows the base size |
-| Curvature refinement | off | points per circle, 4 to 200 (36 is common) |
-| Gap refinement | off | cells across a narrow gap, 1 to 50 (2 or more is usual) |
-| Minimum surface size | an eighth of the surface cell size | in mm or % of base: the finest cell the two refinements make |
+| Base size | a fifth of the part's length | in metres; every other size follows it. The largest cells come out that large or a little smaller, to fill the domain a whole number of times |
+| Surface cell size | the base size halved four times (6.25 %), and more on a [thin part](#parts-that-are-thin-for-their-length) | in mm, or **% of base**, which follows the base size |
+| Curvature refinement | off; 12 on a thin part | points per circle, 4 to 200 (36 is common), or 0 for off |
+| Gap refinement | off; 8 inside the parts | cells across a narrow gap, 1 to 50 (2 or more is usual), or 0 for off |
+| Minimum surface size | an eighth of the surface cell size; a quarter where a thin part gets finer cells by itself | in mm or % of base: the finest cell the two refinements make |
 | Wake refinement | on: finer cells behind the parts | **Off** for none |
 | Wake direction | the flow direction, along the axis nearest to it (+X in a wind tunnel) | +X, −X, +Y, −Y, +Z or −Z |
 | Wake length | 2 part lengths past the parts | in part lengths, up to 100 |
@@ -1843,6 +2004,55 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 | First layer thickness | from the y+ and a flat plate's skin friction | in mm; the y+ follows |
 | Prism layer ratio (stretching) | what fills the total thickness (1.05 to 1.5) | 1 to 2; the layer count follows |
 | Prism layer total thickness | up to 0.45 of the surface cell | in mm or % of base; the ratio, else the first layer, follows |
+
+### Parts that are thin for their length
+
+The sizes follow the part's length, so few cells would lie across a part that is thin for it: one through a wing 6 m
+long and 1 m wide, where a car has ten. The mesh then hardly has the nose the air turns round, and the lift and the drag
+are wrong, however well the run settles. FluidCraft looks at the parts' mean thickness, twice their volume over their
+surface, and where it is little for their length
+
+* halves the surface cells more than four times, until two or three lie across the mean thickness at Standard. It stops
+  where the parts would get more cells than a cube as long as they are;
+* gives them finer cells where they curve, as at the nose of a wing (12 points per circle).
+
+That wing at 8.2° in a wind of 47 m/s gets 1470 N of drag on 86 000 cells that go by its length, and the run settles. A
+wind tunnel gave 260 N, and 4950 N of lift. On the 362 000 cells that Standard gives it, it gets 300 and 5370 N. The drag
+of a wing asks for more cells still: run it at Final too, and the numbers under the run say
+[how far the mesh decides it](#a-run-from-start-to-answer).
+
+Where too few cells lie across all the same, at Draft, with a size of your own or on a large thin plate, the advice says
+so before you run and offers the size it needs.
+
+A plate or a blade that is thinner than a cell is still whole in the mesh. A layer of cells goes out for it, and the walls
+on either side of that layer are drawn onto its two sides. What is thin both ways, as a mast or a wire is, is left out
+where the cells are about twice as large as it is thick. The mesh says where that is and which cell size puts it in, and
+refuses a part that would be gone altogether. The polyhedral and tetrahedral meshers and the lattice leave thin plates
+out too, and say so. The advancing layer mesher keeps them.
+
+### The room around a part
+
+An inlet lets the air in at the same speed all over, also right before a part, where the air would have slowed down. The
+sides leave less room to go past it. Both raise the drag of a blunt part when they are close: with 2 part lengths to the
+inlet and to the sides, a cube on the ground had 37 % too much and a disc across the wind 18 %. An automated mesh
+therefore gives each part the room its front asks for, so that a blunt part has at most 6 % too much. In part lengths:
+
+| Part | To the inlet (−X) | To the sides |
+|---|---|---|
+| A wing along the wind | 2 | 2 |
+| A car on the road, 4 × 1.8 × 1.4 m | 2.9 | 2 |
+| A disc across the wind | 6 | 3.1 |
+| A cube in the air | 5.5 | 3.1 |
+| A cube on the ground | 8 | 4.3 |
+
+The outlet is 6 part lengths behind every part, and the **Domain** rows of the region show the lengths. A part on the
+ground needs more room than one in the air, since the air goes round it on three sides instead of four. When you set the
+domain yourself, the advice says how much too high the drag of a blunt part comes out in it, and offers the room it
+needs. A streamlined part, as a wing or a sports car, is held up much less.
+
+The lattice Boltzmann solver's own tunnel is narrower, because its cells are all of one size at first: 2 frontal sizes to
+the inlet and 1.5 to the sides. A cube in the air had 30 % more drag in it than in the room of the table, and the advice
+says so there too. A larger domain costs few cells when only those round the part are fine (**Local refinement**).
 
 **Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral, Tetrahedral and Advancing
 Layer meshers). The first three start from the same octree of cubes, refined by the same sizes. **Trimmed** (the
@@ -1915,10 +2125,12 @@ ridge of the wall and not a chamfer, and slides the other wall points along the 
 wall faces are even. Where a stack would fold, or leave a cell beside it above 70°
 non-orthogonality (a sharp edge, a thin part, a skewed wall cell), the stack is made thinner at
 those wall faces, down to a 128th of its height, so the faces round them keep their layers. A wall
-face that still fails with the thinnest stack goes without layers, and its neighbours' stacks end
-at it. On a part like the Rudolph demo that is about one wall face in a hundred: the knife-sharp
-wedges where two parts meet or overlap, and the faces where the part's surface is dirty. The mesh's
-warnings say how many wall faces have no layers and on how many the stack is under half the planned
+face that still fails with the thinnest stack, or whose stack leans just as much when it is thinner,
+goes without layers, and its neighbours' stacks end at it. On a part like the Rudolph demo that is
+about one wall face in a hundred: the knife-sharp wedges where two parts meet or overlap, and the
+faces where the part's surface is dirty. After a dozen tries or more the mesh keeps the best of them,
+though a few cells beside the layers are above 70° there, 85° at most. The mesh's warnings say so,
+and how many wall faces have no layers and on how many the stack is under half the planned
 thickness. A smaller surface size gives more even wall faces, and a cleaner part (no overlapping or
 intersecting pieces, no slivers or sharp wedges) gives fewer bare ones.
 
@@ -2026,11 +2238,11 @@ does the same for agents, making the mesh when it is not generated.
 
 **Playing the solution history.** A run saves its fields now and then (Solver, Save fields) and
 when it ends. Over every field scene and velocity plane a **time bar** shows the saved states of
-the run: **|<**, **<**, **Play** / **Pause**, **>** and **>|** step and play, the slider goes to
+the run, when there are several: **|<**, **<**, **Play** / **Pause**, **>** and **>|** step and play, the slider goes to
 any state, **Loop** starts again after the last, and the speed is in states per second. All field
 scenes follow the same state, and its step and time are the drawing's (the picture's title shows
-them; a steady run has iterations and no time). **Live** closes the state and shows the run's own fields again; it is the same state File >
-Saved states… opens, read-only, and changes nothing in the case. `scene.show_state {state}` (a
+them; a steady run has iterations and no time). **Close** (**Live** while the run goes) closes the state and shows the run's own fields again; it is the same state File >
+Saved states… opens, read-only, and changes nothing in the case. The bar says which run the state is of. Without one open, the scenes show the case's own newest run, also when a parameter study has made others after it. `scene.show_state {state}` (a
 number, or first, last, next, previous; or `step`) does it for agents. **Tools > Export animation…**
 (`scene.animate {scene, from, to, every, fps, width, height, path}`) draws a scene at the saved
 steps you pick and writes numbered pictures `frame_0001.png`, … into a folder and, when ffmpeg is
@@ -2086,8 +2298,14 @@ boundary, and the panel shows **Add boundary** next to it.
 **NACA airfoil, 2D** (right-click Meshes > New mesh, or Ctrl+K `naca`; `mesh.airfoil` for agents)
 makes such a mesh around a NACA four-digit section and gives it to the solver, with the flow at the
 Reynolds number and angle of attack you ask for. **Points around** is how fine it is: 240 points
-round the section make about 74 000 cells, twice as many about 266 000. The drag of a thin section
-needs a fine mesh; [Tutorial 2](tutorials/02-wing-section-2d.md) shows by how much.
+round the section make about 74 000 cells, twice as many about 266 000. They lie closest at the nose,
+where the wall turns fastest, and at the trailing edge. The drag of a thin section still depends on how
+many there are; [Tutorial 2](tutorials/02-wing-section-2d.md) shows by how much.
+
+**Another angle of attack needs no new mesh.** Type it at the inlet (**Angle of attack**): the flow
+turns, the section and its mesh stay, and the drag and the lift turn with the flow. Right-click the
+number and pick **Try several values…** for a [parameter study](#a-parameter-study) of it: the lift and
+the drag over the angle, every run on the same mesh.
 
 **The boundaries follow the mesh.** The wind tunnel's boundaries are on the sides of the domain
 FluidCraft makes, which an imported mesh does not have. While the solver runs on an imported mesh
@@ -2104,8 +2322,9 @@ unless you name others.
 
 **On a 2D mesh the flow is in X and Y**, and the reports of a new case turn with it: *Drag force*
 and *Drag coefficient* are along the flow that comes in, *Lift force* and *Lift coefficient* square
-to it (along Y when the flow comes in along X), and *Side force*, out of the plane, is zero. On a
-mesh in space the lift is along Z again. A report you gave another direction stays as it is.
+to it (along Y when the flow comes in along X), also after you turn the flow, and *Side force*, out
+of the plane, is zero. On a mesh in space the lift is along Z again. A report you gave another
+direction stays as it is.
 
 A mesh imported from a file holds the geometry itself, so a finite-volume case on one runs
 without a part: Run and Jobs > Run this case in the background need a part only when the

@@ -29,6 +29,9 @@ pub struct ScalarField {
     pub old: Option<Vec<f64>>,
     /// Cell values two time levels back, for BDF2.
     pub old_old: Option<Vec<f64>>,
+    /// Boundary faces with a zero normal gradient whatever their patch has, by boundary face (empty where there are
+    /// none): the faces of an outlet that are closed to what would flow back in, for the pressure.
+    pub shut: Vec<bool>,
 }
 
 impl ScalarField {
@@ -52,6 +55,7 @@ impl ScalarField {
             bcs,
             old: None,
             old_old: None,
+            shut: Vec::new(),
         }
     }
 
@@ -101,7 +105,8 @@ impl ScalarField {
         }
     }
 
-    /// Bring the boundary values of non-fixed patches up to date with the cell values.
+    /// Bring the boundary values of non-fixed patches (and of the faces that are [`ScalarField::shut`]) up to date with
+    /// the cell values.
     /// With a cell gradient the extrapolation to the face is second-order accurate.
     pub fn update_boundary(&mut self, m: &FvMesh, grad: Option<&[V3]>) {
         let ni = m.n_internal();
@@ -109,10 +114,11 @@ impl ScalarField {
         let sf = m.mesh.face_areas();
         for (k, p) in m.mesh.patches().iter().enumerate() {
             let bc = &self.bcs[k];
-            if *bc == Bc::Fixed {
+            let given = *bc == Bc::Fixed;
+            if given && self.shut.is_empty() {
                 continue;
             }
-            for f in p.faces() {
+            for f in p.faces().filter(|f| !given || self.shut[f - ni]) {
                 let c = own[f];
                 let n = scale(sf[f], 1.0 / norm(sf[f]));
                 let d = m.delta[f];
@@ -143,6 +149,10 @@ impl ScalarField {
 
     /// The condition that applies to boundary face `f`.
     pub fn bc_of(&self, m: &FvMesh, f: usize) -> &Bc {
-        &self.bcs[m.face_patch[f - m.n_internal()]]
+        let b = f - m.n_internal();
+        if self.shut.get(b) == Some(&true) {
+            return &Bc::ZeroGradient;
+        }
+        &self.bcs[m.face_patch[b]]
     }
 }

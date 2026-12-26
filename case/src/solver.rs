@@ -57,6 +57,37 @@ pub struct CourantSpot {
     /// A free surface: the largest Courant number among the cells at the surface and where.
     pub interface: Option<f64>,
     pub interface_at: Option<[f64; 3]>,
+    /// The same of the cells that limit a time step, where the solver tells them from the thin ones along
+    /// walls ([`Solver::limiting_courant`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiting: Option<LimitingCourant>,
+}
+
+/// The Courant numbers of the cells that limit a time step: those away from walls. The thin cells along a wall have
+/// high ones in every run with wall layers, and the flow goes along them.
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct LimitingCourant {
+    pub largest: f64,
+    pub mean: f64,
+    /// The centre of the cell with the largest one.
+    pub at: Option<[f64; 3]>,
+    /// Share of these cells (0-1) above 1.
+    pub above_one: f64,
+}
+
+/// Where a steady flow holds the most energy, when that is more than it can hold: its solution is
+/// wrong there, whatever its residuals and its reports say ([`Solver::energy_spot`]).
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct EnergySpot {
+    /// The cell centre where it holds the most, m, and its speed there, m/s.
+    pub at: [f64; 3],
+    pub speed: f64,
+    /// How far that is above all that comes in, over the energy that drives the flow.
+    pub times: f64,
+    /// How many cells hold more than they can.
+    pub cells: usize,
 }
 
 impl CourantSpot {
@@ -68,7 +99,7 @@ impl CourantSpot {
         let n = co.iter().filter(|v| v.is_finite()).count().max(1);
         let above = co.iter().filter(|v| v.is_finite() && **v > 1.0).count();
         let iface = at_interface.and_then(|m| best(&|c| m.get(c).copied().unwrap_or(false)));
-        Some(CourantSpot { flow, flow_at, above_one: above as f64 / n as f64, interface: iface.map(|i| i.0), interface_at: iface.and_then(|i| i.1) })
+        Some(CourantSpot { flow, flow_at, above_one: above as f64 / n as f64, interface: iface.map(|i| i.0), interface_at: iface.and_then(|i| i.1), limiting: None })
     }
 }
 
@@ -189,14 +220,24 @@ pub trait Solver: Checkpointable {
         None
     }
     /// The largest and the mean flow Courant number of the cells (outflow over volume) for a
-    /// time step of `dt` on the current flow, when the solver tells them: what adaptive time
-    /// steps follow and the run status shows.
+    /// time step of `dt` on the current flow, when the solver tells them: what the run status and
+    /// the reports show.
     fn courant(&self, _dt: f64) -> Option<(f64, f64)> {
+        None
+    }
+    /// The Courant numbers of the cells that limit a time step, which adaptive time steps follow, when the
+    /// solver tells them from the thin cells along walls (else all cells limit it).
+    fn limiting_courant(&self, _dt: f64) -> Option<LimitingCourant> {
         None
     }
     /// Where the Courant number of the current flow is largest for a time step of `dt` (runs in
     /// time with a solver that can tell).
     fn courant_spot(&self, _dt: f64) -> Option<CourantSpot> {
+        None
+    }
+    /// Where the current flow holds more energy than it can, when it does (steady runs with a solver
+    /// that can tell): the solution is wrong there.
+    fn energy_spot(&self) -> Option<EnergySpot> {
         None
     }
     /// The residuals below which the outer (inner) iterations of a time step end, for solvers

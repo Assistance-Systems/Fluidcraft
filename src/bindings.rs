@@ -275,6 +275,17 @@ impl Case {
                     }
                     changed.push(format!("{} {}", b.node, b.field));
                 }
+                // a side of a region's domain with a length of its own makes all six yours, as where
+                // one is set: an automatic domain goes by its rule, whatever lengths it has
+                if b.field.starts_with("domain.") {
+                    let Ok((root, automatic)) = target(self, &mut roots, &b.node, "domain.automatic") else { continue };
+                    if *automatic == json!(true) {
+                        *automatic = json!(false);
+                        if !dirty.contains(&root) {
+                            dirty.push(root);
+                        }
+                    }
+                }
             }
             for r in dirty {
                 if let Some(j) = roots.remove(&r) {
@@ -524,6 +535,29 @@ mod tests {
         // a file edited by hand: the numbers follow at once
         let edited = text.replace("expression = \"25 m/s\"", "expression = \"30 m/s\"");
         assert_eq!(Case::from_toml(&edited).unwrap().tunnel.speed, 30.0);
+    }
+
+    /// One side of the domain that follows a parameter makes all six lengths yours: an automatic
+    /// domain is sized by the solver's rule, whatever lengths it has.
+    #[test]
+    fn a_bound_side_of_the_domain_counts() {
+        let mut c = Case::default();
+        let domain = |c: &Case| c.setup.regions.get(0).unwrap().domain.clone();
+        let rule = domain(&c);
+        assert!(rule.automatic);
+        c.parameters.add(Parameter::new("Behind", "6"));
+        bind(&mut c, "regions/Tunnel", "domain.x_max", "${Behind}");
+        // also where it is the length it had: the rule may be another one for another solver
+        c.apply_bindings();
+        assert!(!domain(&c).automatic && domain(&c).sides() == rule.sides(), "{:?}", domain(&c));
+        c.parameters = Default::default();
+        c.parameters.add(Parameter::new("Behind", "9"));
+        c.apply_bindings();
+        assert_eq!((domain(&c).x_max, domain(&c).x_min), (9.0, rule.x_min));
+        // the other sides handed back to the rule leave the bound one as it is
+        c.setup.regions.0[0].domain = rule;
+        c.apply_bindings();
+        assert_eq!((domain(&c).x_max, domain(&c).automatic), (9.0, false));
     }
 
     #[test]

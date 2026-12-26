@@ -5,6 +5,7 @@
 #![allow(dead_code)]
 
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
+use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
 use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::PatchKind;
@@ -69,6 +70,16 @@ impl Stack {
         m
     }
 
+    /// [`Stack::mesh`] with a ridge on the floor, `height` m high, from 1 to 2 m behind the inlet: the wall
+    /// folds at its top and at its two feet, between two stacks each time.
+    pub fn over_a_ridge(self, height: f64) -> FvMesh {
+        let mut m = self.mesh();
+        let ridge = |x: f64| height * (1.0 - 2.0 * (x - 1.5).abs()).max(0.0);
+        let points = m.mesh.points().iter().map(|&[x, y, z]| [x, y + ridge(x) * (1.0 - y / SIZE[1]), z]).collect();
+        m.set_points(points);
+        m
+    }
+
     /// Laminar flow through the channel at a Reynolds number of 100 (mean velocity 1 m/s), started as
     /// the program starts a steady run.
     pub fn channel(self) -> Simple {
@@ -79,9 +90,31 @@ impl Stack {
             ("roof", FlowBc::Wall([0.0; 3])),
         ];
         let mut s = Simple::new(self.mesh(), &bcs, Settings { nu: 0.01, alpha_u: 0.6, ..Settings::default() }).unwrap();
-        s.settings.fresh_boundary = !s.m.lopsided.is_empty();
         s.set_velocity(|_| [1.0, 0.0, 0.0]);
         s.potential_start();
+        s
+    }
+
+    /// A wind of 10 m/s over a ridge of 0.25 m ([`Stack::over_a_ridge`]), under a roof that goes with it,
+    /// started as the program starts a steady run. The air comes in with eddies as large as those over
+    /// open country for a house: an eddy viscosity of 0.4 m²/s.
+    pub fn in_the_wind(self, model: Model) -> Simple {
+        let wind = [10.0, 0.0, 0.0];
+        let bcs = [("inlet", FlowBc::inlet(move |_| wind)), ("outlet", FlowBc::Outlet(0.0)), ("floor", FlowBc::Wall([0.0; 3])), ("roof", FlowBc::Wall(wind))];
+        let mut s = Simple::new(self.over_a_ridge(0.25), &bcs, Settings { nu: 1.5e-5, alpha_u: 0.6, ..Settings::default() }).unwrap();
+        s.enable_turbulence(model, WallTreatment::AllYPlus, Inflow { k: 1.0, omega: 2.5 }, &[]).unwrap();
+        s.set_velocity(|_| wind);
+        s.potential_start();
+        s
+    }
+
+    /// The channel closed by walls all round, its air full of noise of up to 2 mm/s (the same every time: a
+    /// number made of the cell's place), with the relaxation of a run in time.
+    pub fn noisy_box(self) -> Simple {
+        let walls = ["inlet", "outlet", "floor", "roof"].map(|p| (p, FlowBc::Wall([0.0; 3])));
+        let mut s = Simple::new(self.mesh(), &walls, Settings { nu: 1.5e-5, alpha_u: 0.9, ..Settings::default() }).unwrap();
+        let noise = |a: f64| 2e-3 * (a.sin() * 43_758.545_3).fract();
+        s.set_velocity(|[x, y, _]| [noise(91.7 * x + 47.3 * y), noise(47.3 * x - 91.7 * y), 0.0]);
         s
     }
 }

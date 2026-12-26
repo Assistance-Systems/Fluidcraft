@@ -8,7 +8,7 @@
 //! Studio keeps those for its next sessions ([`speeds`], [`use_speeds`]).
 
 use crate::mesh::MeshStatus;
-use fluidcraft::case::{applicable, limits_run, step_limit, Basis, Case, Logic, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
+use fluidcraft::case::{applicable, limits_run, Basis, Case, Logic, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
 use fluidcraft::preflight::{duration, gpu_info, level_of, set_level, GpuInfo, Level};
 use fluidcraft_case::free_surface_turbulence::damping_applies;
 use fluidcraft_case::numerics::{FvNumerics, RunDevice};
@@ -145,9 +145,9 @@ fn rough(n: usize) -> String {
 /// lattice solver, and while the mesh's cells are not known (no part yet, or a mesh file that has
 /// not been read).
 pub fn estimate(case: &Case, status: &MeshStatus, size: Option<[f64; 3]>) -> Option<FvEstimate> {
-    let level = level_of(case).and_then(|l| status.levels.iter().find(|x| x.level == l));
-    let (cells, exact) = match level.filter(|l| status.planned_cells != Some(l.cells)) {
-        // another fidelity was picked since `status` was worked out
+    // another fidelity was picked since `status` was worked out
+    let picked = level_of(case).filter(|l| status.level != Some(*l)).and_then(|l| status.levels.iter().find(|x| x.level == l));
+    let (cells, exact) = match picked {
         Some(l) => (l.cells, false),
         None => match status.cells.filter(|_| status.up_to_date).or(status.in_memory) {
             Some(n) => (n, true),
@@ -193,11 +193,10 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
     let speed = speed(Kind::of(case, on_gpu), card.as_ref().ok(), threads);
     let seconds_per_step = speed.map(|(rate, _)| cells as f64 / rate);
     let list = applicable(&case.stopping, kind);
+    let limit = limits(case, size).into_iter().map(|(_, n)| n).min();
     let steps = match kind {
-        RunKind::Steady => {
-            Some(step_limit(&list, 1.0, f64::INFINITY).unwrap_or(if limits_run(&list, kind) { usize::MAX } else { STEADY_ITERATION_CAP })).filter(|n| *n < usize::MAX)
-        }
-        _ => time_steps(case, &list, size),
+        RunKind::Steady => Some(limit.unwrap_or(if limits_run(&list, kind) { usize::MAX } else { STEADY_ITERATION_CAP })).filter(|n| *n < usize::MAX),
+        _ => limit,
     };
     let wall =
         list.iter().filter(|c| c.enabled && c.logic == Logic::Or).filter_map(|c| if let StopKind::WallTime { seconds } = c.kind { Some(seconds) } else { None }).reduce(f64::min);
@@ -222,7 +221,7 @@ fn estimate_for(case: &Case, cells: usize, cells_exact: bool, size: Option<[f64;
         steps,
         seconds,
         seconds_at_least,
-        sooner: sooner(&list),
+        sooner: sooner(case, &list),
     })
 }
 
@@ -240,23 +239,28 @@ fn threads_for(case: &Case, cells: usize) -> usize {
     }
 }
 
-/// The time steps of a run in time, when they are known before it starts: its time step is yours,
-/// or the one the latest run picked, and stays the same all through.
-fn time_steps(case: &Case, list: &ObjectList<StopCriterion>, size: Option<[f64; 3]>) -> Option<usize> {
-    let p = case.setup.regions.get(0).and_then(|r| case.setup.physics.by_name(&r.physics))?;
-    let by_count = || {
-        let steps = list.iter().filter(|c| matches!(c.kind, StopKind::Steps { .. })).cloned().collect();
-        step_limit(&steps, 1.0, f64::INFINITY)
+/// The limits among the stopping criteria of `case`, its part `size` across, that end a run by
+/// themselves: the name of each with the step it ends the run at, where that is known before the run
+/// starts. A limit on the time of a finite-volume run is known in steps when its time step is yours, or
+/// the one the latest run picked, and stays the same all through.
+pub(crate) fn limits(case: &Case, size: Option<[f64; 3]>) -> Vec<(String, usize)> {
+    let kind = case.solver.method.run_kind();
+    let one_step = || {
+        let p = case.setup.regions.get(0).and_then(|r| case.setup.physics.by_name(&r.physics))?;
+        (!p.time_step_varies() && p.time_step.value.is_finite() && p.time_step.value > 0.0).then_some(())
     };
-    let dt = p.time_step.value;
-    if p.time_step_varies() || !dt.is_finite() || dt <= 0.0 {
-        return by_count();
-    }
-    match size {
+    let clock = match kind {
+        RunKind::Steady => None,
         // (one flow-through as the run counts it: at the speed of its inflow)
-        Some(size) => crate::run::timing(case, Some(size)).and_then(|(_, pass)| step_limit(list, dt, pass)),
-        None => by_count(),
-    }
+        RunKind::Transient => one_step().and_then(|_| crate::run::timing(case, size)),
+        RunKind::Lattice => crate::run::timing(case, size),
+    };
+    let at = |c: &StopCriterion| match (&c.kind, clock) {
+        (StopKind::Steps { steps }, _) => Some(*steps),
+        (_, Some((dt, pass))) => c.step_limit(dt, pass),
+        _ => None,
+    };
+    applicable(&case.stopping, kind).iter().filter(|c| c.enabled && c.logic == Logic::Or).filter_map(|c| Some((c.name.clone(), at(c)?))).collect()
 }
 
 /// The first iteration at which a report that has settled can end a steady run: its criterion waits
@@ -275,16 +279,18 @@ fn earliest(list: &ObjectList<StopCriterion>) -> Option<f64> {
 /// Whether something else than a limit can end the runs of `case`, so that its limit is the most
 /// they take.
 pub fn ends_sooner(case: &Case) -> bool {
-    !sooner(&applicable(&case.stopping, case.solver.method.run_kind())).is_empty()
+    !sooner(case, &applicable(&case.stopping, case.solver.method.run_kind())).is_empty()
 }
 
-/// What ends a run before its limit, in words.
-fn sooner(list: &ObjectList<StopCriterion>) -> Vec<String> {
+/// What ends a run of `case` before its limit, in words, from the criteria `list` that it checks.
+fn sooner(case: &Case, list: &ObjectList<StopCriterion>) -> Vec<String> {
     let percent = |v: f64| format!("{} %", (v * 100.0 * 1e6).round() / 1e6);
     let when = |k: &StopKind| match k {
         StopKind::Asymptotic { report, window, tolerance, relative, basis, .. } => {
-            let within = if *relative { percent(*tolerance) } else { format!("{tolerance}") };
-            format!("\"{report}\" stays within {within} over {window} {}", if *basis == Basis::Iterations { "iterations" } else { "s" })
+            let steady = *basis == Basis::Iterations;
+            let rest = if steady && *relative { case.rest_within(report, *tolerance) } else { String::new() };
+            let within = if *relative { percent(*tolerance) + case.share_of(report) } else { format!("{tolerance}") };
+            format!("\"{report}\" stays within {within}{rest} over {window} {}", if steady { "iterations" } else { "s" })
         }
         StopKind::Residual { equations, below } if equations.is_empty() => format!("every residual is below {below:e}"),
         StopKind::Residual { equations, below } => format!("the residuals of {} are below {below:e}", equations.join(", ")),
@@ -591,7 +597,11 @@ mod tests {
         let d = estimate_for(&c, 100_000, false, None, none).unwrap();
         assert_eq!(d.steps, Some(500));
         assert!((d.seconds.unwrap() * 4.0 - e.seconds.unwrap()).abs() < 1e-6 * e.seconds.unwrap());
-        assert!(d.sooner.contains(&"\"Drag coefficient\" stays within 1 % over 100 iterations".to_string()), "{:?}", d.sooner);
+        assert!(
+            d.sooner.contains(&"\"Drag coefficient\" stays within 1 % and the rest of the force within 4 % (2 % while it keeps rising or falling) over 100 iterations".to_string()),
+            "{:?}",
+            d.sooner
+        );
         // its criterion looks at the drag from iteration 200: the shortest the run can be
         assert_eq!(d.seconds_at_least, d.seconds_per_step.map(|s| 200.0 * s));
         assert!(e.seconds_at_least.is_none(), "the residuals alone tell nothing about the time: {e:?}");
@@ -703,7 +713,7 @@ mod tests {
         use crate::mesh::LevelCells;
         let mut c = case(Turbulence::KOmegaSst);
         let levels = Level::ALL.into_iter().zip([10_000, 40_000, 160_000]).map(|(level, cells)| LevelCells { level, cells }).collect();
-        let mut st = MeshStatus { planned_cells: Some(40_000), levels, ..Default::default() };
+        let mut st = MeshStatus { planned_cells: Some(40_000), level: Some(Level::Standard), levels, ..Default::default() };
         let cells = |c: &Case, st: &MeshStatus| estimate(c, st, None).map(|e| (e.cells, e.cells_exact)).unwrap();
         assert_eq!(cells(&c, &st), (40_000, false));
         // the mesh a run made of these sizes is still in memory, or it was generated: its own count

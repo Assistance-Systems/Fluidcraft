@@ -41,6 +41,27 @@ fn num(v: &Value) -> f64 {
     v["value"].as_f64().unwrap_or_else(|| panic!("no value in {v}"))
 }
 
+/// The first cell at the walls is that of the fluid the physics has, also when it is one of the library that the case
+/// has no copy of.
+#[test]
+fn the_wall_layers_are_those_of_a_fluid_from_the_library() {
+    let dir = temp("mesh-library-fluid");
+    let mut s = ball(&dir);
+    // a y⁺ of your own: the automatic one goes from 1 to wall functions in water, which twelve layers cannot resolve
+    set(&mut s, "y_plus", json!(1.0));
+    let air = num(&value(&mut s, "first_layer"));
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "phases": {"type": "single", "material": "Water"}})).unwrap();
+    assert!(s.case.setup.materials.by_name("Water").is_none(), "the case has no copy of its own");
+    let water = fluidcraft_case::setup::material("Water").unwrap();
+    let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
+    assert_eq!(plan["flow"]["nu"], water.nu(), "{}", plan["flow"]);
+    let library = num(&value(&mut s, "first_layer"));
+    assert!(library < 0.1 * air, "water is 15 times as thin as air: {library} m, {air} m in air");
+    execute(&mut s, "material.set", json!({"material": {"name": "Water", "density": water.density, "viscosity": water.viscosity}})).unwrap();
+    assert_eq!(num(&value(&mut s, "first_layer")), library, "the case's own copy of the same water");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn an_automated_mesh_has_its_sizes_as_values() {
     let dir = temp("mesh-values");
@@ -54,20 +75,20 @@ fn an_automated_mesh_has_its_sizes_as_values() {
     assert!(rows.iter().all(|r| r["auto"] == true && r["source"]["kind"] == "auto"), "{list}");
     let changed = execute(&mut s, "value.list", json!({"changed_only": true})).unwrap().json;
     assert!(!changed.to_string().contains("meshes/"), "{changed}");
-    // a quarter of the 1 m ball; the surface cells a sixteenth of that
-    assert_eq!(num(&value(&mut s, "base_size")), 0.25);
+    // a fifth of the 1 m ball; the surface cells a sixteenth of that
+    assert_eq!(num(&value(&mut s, "base_size")), 0.2);
     let surface = value(&mut s, "surface cell size");
-    assert_eq!((num(&surface), &surface["percent_of_base"]), (0.015625, &json!(6.25)), "{surface}");
+    assert_eq!((num(&surface), &surface["percent_of_base"]), (0.0125, &json!(6.25)), "{surface}");
     assert!(surface["explain"].as_str().unwrap().contains("the base size halved four times"), "{surface}");
 
     // a share of the base size follows it; metres stay
     let r = set(&mut s, "surface_size", json!("5 %"));
     assert_eq!((&r["auto"], &r["relative"]), (&json!(false), &json!(true)), "{r}");
-    assert!((num(&r) - 0.0125).abs() < 1e-12 && r["explain"].as_str().unwrap().contains("5 % of the base size (0.250 m)"), "{r}");
+    assert!((num(&r) - 0.01).abs() < 1e-12 && r["explain"].as_str().unwrap().contains("5 % of the base size (0.200 m)"), "{r}");
     set(&mut s, "wake_size", json!("30 mm"));
-    let r = set(&mut s, "base_size", json!("0.2 m"));
+    let r = set(&mut s, "base_size", json!("0.25 m"));
     assert_eq!(r["notes"][0], "the surface cell size you set as a share of the base size follows it", "{r}");
-    assert!((num(&value(&mut s, "surface_size")) - 0.01).abs() < 1e-12);
+    assert!((num(&value(&mut s, "surface_size")) - 0.0125).abs() < 1e-12);
     assert!((num(&value(&mut s, "wake_size")) - 0.03).abs() < 1e-12);
 
     // your stretching: the layer count follows it
@@ -124,7 +145,7 @@ fn an_automated_mesh_has_its_sizes_as_values() {
 
     // handed back, each follows its rule again
     let r = execute(&mut s, "value.reset", json!({"node": NODE, "field": "surface_size"})).unwrap().json;
-    assert!(r["auto"] == true && (num(&r) - 0.2 / 16.0).abs() < 1e-12, "{r}");
+    assert!(r["auto"] == true && (num(&r) - 0.25 / 16.0).abs() < 1e-12, "{r}");
     for f in ["base_size", "wake_size", "first_layer", "total_thickness"] {
         execute(&mut s, "value.reset", json!({"node": NODE, "field": f})).unwrap();
     }
@@ -159,6 +180,62 @@ fn a_size_you_change_marks_the_generated_mesh_out_of_date() {
     assert_eq!(why, [format!("cell size on {surface} changed: 31.25 mm → 20.00 mm"), format!("prism layers on {surface} changed: as the mesh → none")], "{st}");
     execute(&mut s, "mesh.control.delete", json!({"name": "Surface control 1"})).unwrap();
     assert_eq!(execute(&mut s, "mesh.status", json!({})).unwrap().json["up_to_date"], true);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Every setting of an automated mesh is a part of what it was made from: change one, and the mesh is out of date, says
+/// which it was, and is up to date again when it is taken back. Until 2026-12-25 the curvature and gap refinement were
+/// left out, so a mesh made without them was taken for one made with them.
+#[test]
+fn a_mesh_is_out_of_date_whichever_setting_was_changed() {
+    let dir = temp("mesh-values-each");
+    let mut s = ball(&dir);
+    set(&mut s, "base_size", json!(0.5));
+    set(&mut s, "prism_layers", json!(2));
+    execute(&mut s, "mesh.make", json!({})).unwrap();
+    let state = |s: &mut Session| -> (bool, String) {
+        let st = execute(s, "mesh.status", json!({})).unwrap().json;
+        (st["up_to_date"] == true, st["why"].to_string())
+    };
+    // what each is changed to, and what is told of it
+    let changes = [
+        ("mesher", json!("polyhedra"), "mesher changed: Trimmed (hexahedra) → Polyhedra"),
+        ("adaptive_quality", json!("on"), "adaptive mesh quality changed: off → on"),
+        ("base_size", json!(0.4), "base size changed: 0.500 m → 0.400 m"),
+        ("surface_size", json!("2 cm"), "surface cell size changed: 31.25 mm → 20.00 mm"),
+        ("curvature", json!(36), "curvature refinement changed: off → 36 points per circle"),
+        ("proximity", json!(2), "gap refinement changed: off → 2 cells per gap"),
+        ("min_surface_size", json!("1 cm"), "minimum surface size changed: automatic → 10.00 mm"),
+        ("wake", json!("off"), "wake refinement changed: automatic → off"),
+        ("wake_direction", json!("-z"), "wake refinement changed"),
+        ("wake_length", json!(3), "wake refinement changed"),
+        ("wake_spread", json!(10), "wake refinement changed"),
+        ("wake_size", json!("20 cm"), "wake cell size changed: 0.125 m → 0.200 m"),
+        ("growth", json!(1.5), "growth rate changed: 1.2 → 1.5"),
+        ("prism_layers", json!(3), "prism layers changed: 2 → 3"),
+        ("y_plus", json!(300), "first layer thickness changed"),
+        ("first_layer", json!("2 mm"), "first layer thickness changed"),
+        ("prism_ratio", json!(1.9), "prism layer ratio changed"),
+        ("total_thickness", json!("3 mm"), "first layer thickness changed: "),
+    ];
+    assert_eq!(changes.each_ref().map(|c| c.0), fluidcraft_api::values::MESH_FIELDS, "every setting is tried");
+    for (field, value, told) in changes {
+        // the finest size there is belongs to the two refinements, and does nothing without them
+        let refined = field == "min_surface_size";
+        if refined {
+            set(&mut s, field, value.clone());
+            assert!(state(&mut s).0, "{field} without a refinement: {:?}", state(&mut s));
+            execute(&mut s, "case.undo", json!({})).unwrap();
+            set(&mut s, "curvature", json!(36));
+        }
+        set(&mut s, field, value);
+        let (same, why) = state(&mut s);
+        assert!(!same && why.contains(told), "{field}: {why}");
+        for _ in 0..1 + usize::from(refined) {
+            execute(&mut s, "case.undo", json!({})).unwrap();
+        }
+        assert!(state(&mut s).0, "{field} taken back: {:?}", state(&mut s));
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -362,7 +439,7 @@ fn surface_controls_give_some_surfaces_their_own_cells() {
     let mut s = ball(&dir);
     let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
     let ball_surface = plan["surfaces"][0]["surface"].as_str().unwrap_or_else(|| panic!("{plan}")).to_string();
-    assert_eq!(plan["surfaces"][0]["cell_size"], json!(0.015625), "{plan}");
+    assert_eq!(plan["surfaces"][0]["cell_size"], json!(0.0125), "{plan}");
 
     // the ball's surface: coarser cells and no prism layers
     let r = execute(&mut s, "mesh.control.add", json!({"surfaces": [ball_surface], "size": "2 cm", "prism_layers": "off"})).unwrap().json;
@@ -390,7 +467,8 @@ fn surface_controls_give_some_surfaces_their_own_cells() {
     assert_eq!((&r["control"]["name"], &r["control"]["size"], &r["control"]["covers"]), (&json!("Tip"), &json!({"percent_of_base": 5.0}), &json!([ball_surface])), "{r}");
     // the later control counts for the size; the layers stay off from the first
     let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
-    assert_eq!((&plan["surfaces"][0]["cell_size"], &plan["surfaces"][0]["prism_layers"]), (&json!(0.0125), &json!(false)), "{plan}");
+    let surface = &plan["surfaces"][0];
+    assert!((surface["cell_size"].as_f64().unwrap() - 0.01).abs() < 1e-12 && surface["prism_layers"] == false, "{plan}");
     assert_eq!(plan["surfaces"][0]["controls"], json!(["Tip", "Surface control 1"]), "{plan}");
     let r = execute(&mut s, "mesh.control.set", json!({"name": "Tip", "size": "same"})).unwrap().json;
     assert!(r["control"].get("size").is_none_or(Value::is_null) && r["control"]["cell_size_text"].as_str().unwrap().contains("surface cell size"), "{r}");

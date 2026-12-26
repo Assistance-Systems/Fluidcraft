@@ -44,7 +44,7 @@ impl Row {
         Row { path, unit, read, closure }
     }
 
-    /// The size it makes, in metres, as words; or what is known instead.
+    /// The size it makes, in words; or what is known instead.
     fn size_text(&self) -> String {
         self.size_in(self.unit)
     }
@@ -54,10 +54,17 @@ impl Row {
         match (&self.read, unit) {
             (Ok((Some(s), _)), u) => {
                 let k = u.map_or(1.0, LengthUnit::metres);
-                format!("{} × {} × {} m", crate::quantity::sig6(s[0] * k), crate::quantity::sig6(s[1] * k), crate::quantity::sig6(s[2] * k))
+                crate::quantity::sides(s.map(|v| v * k))
             }
             (Ok((None, _)), _) => "read by SolidCraft on import".into(),
             (Err(e), _) => e.clone(),
+        }
+    }
+
+    /// Take an STL file to be in metres when it is no more than `metres` of its units large, else in mm.
+    pub fn guess_beyond(&mut self, metres: f64) {
+        if let (Some(unit), Ok((Some(s), _))) = (self.unit.as_mut(), &self.read) {
+            *unit = LengthUnit::guess_beyond(s.iter().copied().fold(0.0, f64::max), metres);
         }
     }
 
@@ -121,7 +128,7 @@ impl ImportDialog {
         // a case of the setup tree, not made of parts, takes one STL file
         let one_file = crate::setuptree::is_setup_case(case) && case.tunnel.parts.is_empty();
         let (mut run, mut cancel) = (None, false);
-        let m = crate::modal::new("import parts dialog").show(ctx, |ui| {
+        let m = crate::modal::new(ctx, "import parts dialog").show(ctx, |ui| {
             ui.set_width(560.0);
             ui.label(RichText::new(if self.rows.len() == 1 { "Import a part" } else { "Import parts" }).size(18.0).strong());
             ui.add_space(4.0);

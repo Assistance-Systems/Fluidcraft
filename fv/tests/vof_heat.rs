@@ -229,7 +229,10 @@ fn hash(values: &[&[f64]]) -> u64 {
 
 /// The hash of `vof_unchanged.rs`: the plain free-surface channel after 30 steps, on the reference
 /// machine's floating point (see `golden/mod.rs`).
-const GOLDEN: u64 = 0xf4554c5fe509cd21;
+/// Taken again on 2026-12-25 (it was 0xf4554c5fe509cd21), when the free-surface solver learnt to
+/// handle slanted cells and thick liquids: this run has neither, and every field is the same within
+/// 3·10⁻¹⁴ of itself.
+const GOLDEN: u64 = 0xe71c80bb03016fb1;
 
 /// The plain free-surface channel of `vof_unchanged.rs` after 30 steps, with `energy` as the physics'
 /// heat (None: without heat), and the hash of its flow.

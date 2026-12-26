@@ -31,5 +31,6 @@ pub(super) fn wind_facts(case: &Case, part: Option<[f64; 3]>, frontal: f64) -> O
             draft: level_of(case) == Some(Level::Draft),
         })
     });
-    Some(WindFacts { region: r.name.clone(), starts_from_it: matches!(start_of(&case.setup, r), Some(Initial::FromInlets)), gusts: wind.gusts.is_some(), study })
+    let starts_from_it = matches!(start_of(&case.setup, r), Some(Initial::FromInlets));
+    Some(WindFacts { region: r.name.clone(), starts_from_it, gusts: wind.gusts.is_some(), study, for_people: fluidcraft::wind_site::for_people(case) })
 }

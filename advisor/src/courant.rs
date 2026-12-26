@@ -88,6 +88,11 @@ pub struct CourantRunFacts {
     pub flow_at: Option<[f64; 3]>,
     pub interface_at: Option<[f64; 3]>,
     pub above_one: Option<f64>,
+    /// The flow Courant numbers here are those of the cells that limit a time step. The thin cells along
+    /// walls are left out: they have Courant numbers in the hundreds at the time step FluidCraft
+    /// chooses, and the flow goes along them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away_from_walls: bool,
     /// The time step of the last step, s.
     pub last_dt: Option<f64>,
     /// Sub-steps of the volume fraction (None: 1): the interface limit applies to each.
@@ -108,7 +113,7 @@ impl CourantRunFacts {
 }
 
 /// `x` with three significant digits, in plain words.
-fn short(x: f64) -> String {
+pub(crate) fn short(x: f64) -> String {
     if x == 0.0 || !x.is_finite() {
         return format!("{x}");
     }
@@ -120,7 +125,7 @@ fn short(x: f64) -> String {
     if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t }
 }
 
-fn place(at: Option<[f64; 3]>) -> String {
+pub(crate) fn place(at: Option<[f64; 3]>) -> String {
     at.map_or(String::new(), |p| format!(" near [{}, {}, {}] m", short(p[0]), short(p[1]), short(p[2])))
 }
 
@@ -200,7 +205,8 @@ fn after(f: &Facts, v: &mut Vec<Issue>) {
     let mut what = vec![];
     if high_flow(flow) {
         what.push(format!(
-            "the Courant number reached {}{}{}",
+            "the Courant number{} reached {}{}{}",
+            if c.away_from_walls { " away from walls" } else { "" },
             short(flow),
             place(c.flow_at),
             c.above_one.filter(|a| *a > 0.0).map_or(String::new(), |a| format!(", with {:.0} % of the cells above 1 at the end", 100.0 * a))

@@ -69,7 +69,7 @@ impl TwoPhase {
         if let (Some(mut p), Some(b)) = (previous, before_previous) {
             let a = self.face_flux(&p.u);
             p.flux = follow(&p.flux, &b, &a);
-            self.project_flux(&mut p.flux);
+            self.projection(super::Found::new()).apply(self, &mut p.flux);
             self.previous = Some(p);
         }
         self.correct_flux();

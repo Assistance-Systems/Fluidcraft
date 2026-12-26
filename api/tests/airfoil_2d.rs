@@ -143,6 +143,84 @@ fn a_section_made_again_leaves_the_file_as_it_is() {
     assert_eq!(cells(&mut first), made["airfoil"]["cells"]);
 }
 
+/// Two sections of one saved case, such as for two angles of attack, each have a file of their own. Until
+/// 2026-12-25 the second was written over the first, whose mesh then had the cells and the inlet of the second.
+#[test]
+fn two_sections_of_one_case_keep_their_own_meshes() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-two-sections-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let case = dir.join("polar.fluidcraft.toml");
+    let mut s = Session::default();
+    execute(&mut s, "case.save", json!({"path": case})).unwrap();
+    let mut make =
+        |alpha: f64, points: usize| execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "alpha_deg": alpha, "points_around": points, "radius_chords": 10})).unwrap().json;
+    let (level, climbing) = (make(0.0, 40), make(8.0, 44));
+    assert_eq!((&level["mesh"], &climbing["mesh"]), (&json!("NACA 0012"), &json!("NACA 0012 2")));
+    assert_ne!(level["airfoil"]["file"], climbing["airfoil"]["file"]);
+    assert_ne!(level["cells"], climbing["cells"]);
+    execute(&mut s, "case.save", json!({})).unwrap();
+    // read again from their files
+    let mut s = Session::default();
+    execute(&mut s, "case.open", json!({"path": case})).unwrap();
+    for r in [&level, &climbing] {
+        let read = execute(&mut s, "mesh.generate", json!({"mesh": r["mesh"]})).unwrap().json;
+        assert_eq!((&read["cells"], &read["surfaces"]), (&r["cells"], &r["patches"]), "{}", r["mesh"]);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A section made before the case has a file lies in the temporary folder, which is emptied now and then. It
+/// goes along when the case is saved, and what was run on it is still the case's own answer.
+#[test]
+fn a_section_goes_with_its_case_when_that_is_saved() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-section-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("copy")).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "case.set", json!({"out": dir.join("out")})).unwrap();
+    let made = execute(&mut s, "mesh.airfoil", json!({"naca": "0015", "points_around": 40, "radius_chords": 10})).unwrap().json;
+    let temporary = std::path::PathBuf::from(made["airfoil"]["file"].as_str().unwrap());
+    let name = temporary.file_name().unwrap();
+    execute(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 3}})).unwrap();
+    let run = |s: &mut Session| {
+        execute(s, "run.start", json!({})).unwrap();
+        let st = execute(s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
+        assert_eq!(st["state"], "finished", "{st}");
+        st
+    };
+    run(&mut s);
+
+    let case = dir.join("section.fluidcraft.toml");
+    let saved = execute(&mut s, "case.save", json!({"path": case})).unwrap().json;
+    assert_eq!(saved.get("notes"), None, "{saved}");
+    let file = |folder: &std::path::Path| folder.join("meshes").join(name);
+    assert_eq!(std::fs::read(file(&dir)).unwrap(), std::fs::read(&temporary).unwrap());
+    let text = std::fs::read_to_string(&case).unwrap();
+    assert!(text.contains(&format!("\"meshes/{}\"", name.to_str().unwrap())), "the case reads it from its own folder: {text}");
+    // its cells are known still, the solution in memory goes on, and nothing was changed for the run that comes now
+    assert_eq!(execute(&mut s, "run.preflight", json!({})).unwrap().json["estimate"]["cells"], made["cells"]);
+    assert_eq!(s.solution_outdated(), None);
+    execute(&mut s, "run.step", json!({"n": 1})).unwrap();
+    assert_eq!(execute(&mut s, "run.status", json!({"wait_s": 60, "until_end": true})).unwrap().json["step"], 4);
+    let st = run(&mut s);
+    assert_eq!((&st["before"]["compared_with_run"], &st["before"]["changed"]), (&json!(1), &json!([])), "{}", st["before"]);
+
+    // a copy has one of its own, and the case keeps to its file
+    let copy = dir.join("copy/section.fluidcraft.toml");
+    execute(&mut s, "case.save", json!({"path": copy, "copy": true})).unwrap();
+    std::fs::remove_file(&temporary).unwrap();
+    std::fs::remove_file(file(&dir)).unwrap();
+    let mut other = Session::default();
+    execute(&mut other, "case.open", json!({"path": copy})).unwrap();
+    assert_eq!(execute(&mut other, "mesh.generate", json!({})).unwrap().json["cells"], made["cells"]);
+    // a folder that does not exist is not made on the way
+    let nowhere = dir.join("nowhere");
+    assert!(execute(&mut other, "case.save", json!({"path": nowhere.join("section.fluidcraft.toml")})).is_err());
+    assert!(!nowhere.exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn an_imported_2d_mesh_runs_without_a_part_and_each_surface_has_its_boundary() {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/reference-cases/fv-cylinder-2d1/dfg_h010.msh");

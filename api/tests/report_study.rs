@@ -77,7 +77,8 @@ fn plan_and_run_a_study() {
     assert_eq!(one["count"], 4, "{one}");
 
     let speed = json!([{"key": "speed", "values": [1.0, 3.0]}]);
-    execute(&mut s, "study.start", json!({"parameters": speed, "name": "Speed sweep"})).unwrap();
+    // load cases, of which the one with the largest force governs the design
+    execute(&mut s, "study.start", json!({"parameters": speed, "name": "Speed sweep", "worst": {"Drag force": "max"}})).unwrap();
     // a run cannot start while the study has the solver
     assert!(execute(&mut s, "run.start", json!({})).is_err());
     let mut st = json!(null);
@@ -93,6 +94,8 @@ fn plan_and_run_a_study() {
     let env = &st["envelope"]["goals"];
     let drag = env.as_array().unwrap().iter().find(|g| g["goal"] == "Drag force").unwrap();
     assert_eq!(drag["worst_variant"], "V02", "{st}");
+    // the speed leaves the part's area as it is, so the coefficient the run settles on goes first
+    assert_eq!(st["goals"], json!(["Drag coefficient", "Drag force"]), "{st}");
     // every variant's goals come from its own stored run
     let runs: Vec<u64> = st["outcomes"].as_array().unwrap().iter().map(|o| o["run"].as_u64().expect("stored run")).collect();
     assert_eq!(runs.len(), 2);

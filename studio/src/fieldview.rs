@@ -608,17 +608,17 @@ impl FieldViews {
         self.loading = None;
     }
 
-    /// Read the latest saved fields in the output folder `output` (the last fields of the latest
-    /// run that saved some) on a thread of their own, as STAR-CCM+ shows the solution kept in a
-    /// case it opens. They show once read, unless a run has started or the case changed by then.
-    pub fn load_saved(&mut self, output: std::path::PathBuf) {
+    /// Read the latest saved fields of the case's `runs` in the output folder `output` (the last
+    /// fields of the first of them that saved some) on a thread of their own, as STAR-CCM+ shows the
+    /// solution kept in a case it opens. They show once read, unless a run has started or the case
+    /// changed by then.
+    pub fn load_saved(&mut self, output: std::path::PathBuf, runs: Vec<(u32, std::path::PathBuf)>) {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::Builder::new()
             .name("saved fields".into())
             .spawn(move || {
-                let runs = fluidcraft_case::results::list(&output);
-                if let Some(f) = runs.iter().rev().find_map(|(run, _)| guard::attempt(|| fluidcraft_api::fields::load(&output, *run, None)).ok()) {
+                if let Some(f) = runs.iter().find_map(|(run, _)| guard::attempt(|| fluidcraft_api::fields::load(&output, *run, None)).ok()) {
                     if let (Ok(()), Some(ctx)) = (tx.send(Arc::new(f)), ctx) {
                         ctx.request_repaint();
                     }
@@ -718,15 +718,23 @@ impl FieldViews {
         }
     }
 
-    /// The scene `name` in `ui`: the 3D view, its notes, and the mouse to turn it.
+    /// What the colour bars of scene `name` span as it is drawn: their titles, the lowest and the
+    /// highest value.
+    pub fn ranges(&self, name: &str) -> Vec<(String, f64, f64)> {
+        let d = self.views.get(name).and_then(|v| v.drawing.as_ref());
+        d.map_or_else(Vec::new, |d| d.scales.iter().map(|s| (s.title.clone(), s.min, s.max)).collect())
+    }
+
     /// How the 3D view of scene `name` looks now, as a custom view (with a graphics card, once
     /// the scene has been opened).
     pub fn current_view(&self, name: &str) -> Option<fluidcraft_case::scene::View> {
         self.views.get(name).and_then(|v| v.gpu.as_ref()).map(|(r, _)| r.camera().as_view())
     }
 
-    /// What the pins' menus ask for comes back as commands.
-    pub fn ui(&mut self, ui: &mut egui::Ui, case: &fluidcraft::case::Case, name: &str, scene: &FieldScene, running: bool) -> Vec<Command> {
+    /// The scene `name` in `ui`: the 3D view, its notes, and the mouse to turn it. What the pins' menus
+    /// ask for comes back as commands. `running`: the case's run goes; `saved`: the fields are those of
+    /// a saved state that is open.
+    pub fn ui(&mut self, ui: &mut egui::Ui, case: &fluidcraft::case::Case, name: &str, scene: &FieldScene, running: bool, saved: bool) -> Vec<Command> {
         let mut out = vec![];
         // before any run: the mesh, with its cells' volume and quality as fields
         let before_run = match (&self.fields, &self.mesh) {
@@ -759,7 +767,10 @@ impl FieldViews {
             Some((k, l, s)) => (s.clone(), Some(l.clone()), k.clone()),
             None => (vec![], None, String::new()),
         };
-        let key = format!("{}|{:?}|{:?}|{}|{:?}|{}|{}", set.revision, scene_drawn, functions, Arc::as_ptr(&geometry) as usize, parts, Arc::as_ptr(&meshes) as usize, extras_key);
+        // (the colour bars are read in the preferred units)
+        let units = fluidcraft_case::units::changes();
+        let key =
+            format!("{}|{:?}|{:?}|{}|{:?}|{}|{}|{units}", set.revision, scene_drawn, functions, Arc::as_ptr(&geometry) as usize, parts, Arc::as_ptr(&meshes) as usize, extras_key);
         let (link_on, saved_views) = (self.link_views, case.views.iter().map(|v| (v.name.clone(), v.camera)).collect::<Vec<_>>());
         let highlight = self.highlight.clone();
         let ctx = ui.ctx().clone();
@@ -786,7 +797,11 @@ impl FieldViews {
             if before_run.is_some() {
                 ui.weak(format!("Before a run: the cells of the mesh \"{}\", with their Cell volume, Non-orthogonality, Skewness, Volume change and Aspect ratio to colour by or threshold", case.solver.mesh));
             } else {
-                let live = if running { "live" } else { "last fields of the run" };
+                let live = match (saved, running) {
+                    (true, _) => "saved state",
+                    (false, true) => "live",
+                    (false, false) => "end of the run",
+                };
                 let when = if set.steady { format!("Iteration {}", set.step) } else { format!("Step {}, {}", set.step, time_text(set.time)) };
                 ui.weak(format!("{when}  ({live})"));
             }
@@ -981,7 +996,7 @@ mod tests {
             Displayer::new("Grey", Shape::Surfaces { names: vec![] }, ColorBy::default()),
         ];
         let scene = FieldScene { displayers, ..FieldScene::default() };
-        let on = |i: Option<usize>| Reading { point: [0.0; 3], surface: None, displayer: i, field: None, value: f64::NAN };
+        let on = |i: Option<usize>| Reading { point: [0.0; 3], surface: None, displayer: i, field: None, shown: None, value: f64::NAN };
         assert_eq!(probe_quantity(&scene, &on(Some(0))), Some(ProbeQuantity::Pressure));
         assert_eq!(probe_quantity(&scene, &on(Some(1))), Some(ProbeQuantity::VelocityY));
         assert_eq!(probe_quantity(&scene, &on(Some(2))), Some(ProbeQuantity::Speed));

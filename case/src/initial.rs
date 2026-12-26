@@ -89,18 +89,16 @@ pub fn start_of<'a>(s: &'a Setup, r: &'a Region) -> Option<&'a Initial> {
 }
 
 /// Problems with how region `r` starts: its own expressions that do not read (a physics' are
-/// checked with the physics), a start from the inlets of a region without one.
+/// checked with the physics), a start from the inlets of a region without one, and calm water
+/// where there is no free surface.
 pub fn issues(s: &Setup, r: &Region, node: &NodePath) -> Vec<Issue> {
     let mut v = vec![];
     let Some(start) = start_of(s, r) else { return v };
     let own = r.initial.is_some();
     // the command that changes the start where it is set: the region's own, or its physics'
-    let at_rest = Initial::Uniform { velocity: [0.0; 3] };
-    let (at, command, params) = if own {
-        (node.clone(), "region.initial", json!({"region": r.name, "initial": at_rest}))
-    } else {
-        (NodePath::new(&["physics", &r.physics]), "physics.set", json!({"name": r.physics, "initial": at_rest}))
-    };
+    let (at, change) = if own { (node.clone(), "region.initial") } else { (NodePath::new(&["physics", &r.physics]), "physics.set") };
+    let to = |i: Initial| if own { json!({"region": r.name, "initial": i}) } else { json!({"name": r.physics, "initial": i}) };
+    let at_rest = to(Initial::Uniform { velocity: [0.0; 3] });
     match start {
         Initial::Field { velocity } if own => {
             if let Err(e) = StartField::new(velocity) {
@@ -111,8 +109,17 @@ pub fn issues(s: &Setup, r: &Region, node: &NodePath) -> Vec<Issue> {
             v.push(
                 Issue::warning(at, format!("the flow starts from the inlets, and region \"{}\" has none: it starts at rest", r.name))
                     .rule("initial.no_inlet")
-                    .fix("Start at rest", command, params),
+                    .fix("Start at rest", change, at_rest),
             );
+        }
+        // (the Eulerian model stops at it, `eulerian.calm_water`)
+        Initial::CalmWater { .. } if s.physics.by_name(&r.physics).is_some_and(|c| !c.free_surface() && c.eulerian.is_none()) => {
+            let i = Issue::warning(at, format!("the start of region \"{}\" is calm water, and physics \"{}\" has no free surface: the level is ignored", r.name, r.physics))
+                .rule("physics.calm_water_single");
+            v.push(match from_inlets(r) {
+                Some(_) => i.fix("Start from the inlets", change, to(Initial::FromInlets)),
+                None => i.fix("Start at rest", change, at_rest),
+            });
         }
         _ => {}
     }
@@ -175,6 +182,35 @@ mod tests {
         assert!(s.apply(start(bad.clone())).unwrap_err().contains("is a length"));
         s.physics.0[0].initial = bad;
         assert!(s.issues().iter().any(|i| i.rule == "initial.field" && i.is_error()));
+    }
+
+    /// Calm water needs a free surface: one fluid is told so, and its fix gives it a start it has.
+    #[test]
+    fn calm_water_without_a_free_surface_is_said_where_the_start_is_set() {
+        let said = |s: &Setup| s.issues().into_iter().find(|i| i.rule == "physics.calm_water_single");
+        let calm = Initial::CalmWater { level: 0.5 };
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 12.0, material("Water").unwrap());
+        assert!(said(&s).is_none());
+        // the region's own start hides its physics'
+        s.physics.0[0].initial = calm.clone();
+        s.regions.0[0].initial = Some(Initial::FromInlets);
+        assert!(said(&s).is_none(), "{:?}", said(&s));
+        for own in [false, true] {
+            s.regions.0[0].initial = own.then(|| calm.clone());
+            let i = said(&s).expect("no free surface");
+            assert_eq!(i.node.0, if own { "regions/Tunnel" } else { "physics/Fluid" });
+            let fix = i.fix.unwrap();
+            assert_eq!(fix.label, "Start from the inlets");
+            let mut j = fix.params.clone();
+            j["command"] = json!(fix.command);
+            s.apply(serde_json::from_value(j).unwrap()).unwrap();
+            assert!(said(&s).is_none());
+            assert_eq!(start_of(&s, &s.regions.0[0]), Some(&Initial::FromInlets));
+        }
+        // without an inlet to start from: at rest
+        s.regions.0[0].initial = Some(calm);
+        s.regions.0[0].boundaries.0.retain(|b| !matches!(b.kind, BoundaryKind::Inlet { .. }));
+        assert_eq!(said(&s).unwrap().fix.unwrap().label, "Start at rest");
     }
 
     #[test]

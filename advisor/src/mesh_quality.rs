@@ -123,7 +123,7 @@ mod tests {
     fn findings(source: FvSource, q: MeshQualityFacts) -> Vec<Issue> {
         let f = Facts {
             solver: SolverKind::Fv,
-            fv_mesh: Some(FvMesh { mesh: "Body".into(), source, automated_alternative: None, layers: None }),
+            fv_mesh: Some(FvMesh { mesh: "Body".into(), source, automated_alternative: None, layers: None, thin: None }),
             mesh_quality: Some(q),
             ..Default::default()
         };

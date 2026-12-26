@@ -1,6 +1,6 @@
 # Bubble size evolution along a vertical air-water pipe (`eulerian-pipe-bubble-size-evolution`)
 
-**Status: not validated.** No published number could be read from an open source (searched 2026-12-17: the papers of Lucas et al. 2005 and Prasser et al. 2007 give the Sauter diameter against distance in figures only, and no open table of them was found), so the case has no benchmark leg and nothing is compared with the experiment. The quick run is a conservation test of the population balance: the gas volume stays to round-off while the Sauter mean diameter grows from 3.07 mm to 5.43 mm in the closed box (re-run 2026-12-17).
+**Status: not validated.** No published number could be read from an open source (searched 2026-12-17: the papers of Lucas et al. 2005 and Prasser et al. 2007 give the Sauter diameter against distance in figures only, and no open table of them was found), so the case has no benchmark leg and nothing is compared with the experiment. The quick run is a conservation test of the population balance: the gas volume stays to round-off while the Sauter mean diameter grows from 3.07 mm to 6.08 mm in the closed box (re-run 2026-12-25).
 
 
 ## Purpose
@@ -38,7 +38,7 @@ chosen flow rates are to be digitised from the papers' figures and tables.
 None against the experiment. The quick run is a smoke test (`coalescence_alone_keeps_the_gas_volume_and_grows_the_bubbles`):
 a closed box at a held dissipation rate of 0.1 m2/s3 with 3 mm bubbles at a gas fraction of 0.05:
 the gas volume stays what it was to round-off and the Sauter mean diameter grows from 3.07 mm to
-5.43 mm. It does not compare with the experiment.
+6.08 mm. It does not compare with the experiment.
 
 ## Tolerances
 None yet (status not-validated). Target in tolerances.toml.

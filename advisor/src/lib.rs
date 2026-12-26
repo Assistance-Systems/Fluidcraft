@@ -90,6 +90,7 @@ pub use pressure_solver::{ForcedSolver, PressureSolverFacts, AMG_SMALL_CELLS, DI
 pub use properties::PropertyFacts;
 pub use rotation::{RotationFacts, RotorFacts, RotorSurface};
 pub use load_parts::LoadPartFacts;
+pub use rules::SWINGS_BESIDE_THE_ANSWER;
 pub use roughness::{FirstCells, GroundWall, HullWall, RoughWall, RoughnessFacts, WindOverGround};
 pub use solar::SolarFacts;
 pub use spray::{breakup_time_scale, DropletFacts, ErosionRunFacts, SprayFacts, IMPACTS_PER_FACE};
@@ -325,7 +326,7 @@ pub enum Stage {
     ReadyToRun,
     /// The run finished, converged, and its checks (y+, settled forces) pass.
     Valid,
-    /// Valid, and a grid study gives the numerical uncertainty of the results.
+    /// Valid, and runs on three meshes give the numerical uncertainty of the results.
     Verified,
 }
 
@@ -349,7 +350,7 @@ impl Stage {
             Stage::AgainstBestPractice => "the case runs, but the result may not be trustworthy where it goes against best practice",
             Stage::ReadyToRun => "the setup follows best practice; the run will show whether the result does too",
             Stage::Valid => "the run converged and its checks pass: the result is a valid simulation of this setup",
-            Stage::Verified => "valid, and a grid study gives the numerical uncertainty of the results",
+            Stage::Verified => "valid, and runs on three meshes give the numerical uncertainty of the results",
         }
     }
 }
@@ -414,7 +415,7 @@ pub fn verdict(issues: &[Issue], run: Option<&RunFacts>, study: &StudyFacts) -> 
     } else if ran.is_some_and(|r| r.draft) {
         (Stage::ReadyToRun, "run at Standard for a result to use".to_string())
     } else if !study.uncertainty {
-        (Stage::Valid, "for numbers to hand over, run a grid study (three grids, each about 1.4× finer) to get their numerical uncertainty".to_string())
+        (Stage::Valid, format!("for numbers to hand over, {}", study.next()))
     } else {
         (Stage::Verified, "done: report the results with their uncertainty and the accepted deviations".to_string())
     };

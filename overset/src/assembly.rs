@@ -510,34 +510,38 @@ impl Assembly {
         let x = m.cell_centres();
         let two_d = is_2d(m);
         let mut fill = Vec::new();
-        for (&r, f) in receptors.iter().zip(&found) {
-            let hole = kinds[r] == CellKind::Hole;
-            if hole && f.is_none_or(|(_, _, chained)| chained) {
-                continue; // inside a solid, or only near fringes: leave it
-            }
-            match f {
-                None => {
+        // inside a solid, or only near fringes: leave it
+        let left = |r: usize, f: &Option<(usize, usize, bool)>| kinds[r] == CellKind::Hole && f.is_none_or(|(_, _, chained)| chained);
+        let donors: Vec<Option<DonorStencil>> = receptors
+            .par_iter()
+            .zip(&found)
+            .with_min_len(8)
+            .map(|(&r, f)| {
+                let (component, d, chained) = f.filter(|_| !left(r, f))?;
+                let mut ring1: Vec<usize> = neighbours(m, d).filter(|&k| kinds[k] == CellKind::Active).collect();
+                ring1.sort_unstable();
+                ring1.dedup();
+                let mut ring2: Vec<usize> =
+                    ring1.iter().flat_map(|&k| neighbours(m, k)).filter(|&k| kinds[k] == CellKind::Active && k != d && ring1.binary_search(&k).is_err()).collect();
+                ring2.sort_unstable();
+                ring2.dedup();
+                Some(DonorStencil { receptor: r, donors: weights(x, x[r], d, [&ring1, &ring2], self.settings.interpolation, two_d), component, chained })
+            })
+            .collect();
+        let without: Vec<bool> = receptors.iter().zip(&found).map(|(&r, f)| f.is_none() && !left(r, f)).collect();
+        for ((&r, st), without) in receptors.iter().zip(donors).zip(without) {
+            match st {
+                None if without => {
                     kinds[r] = CellKind::Orphan;
                     bad += 1;
                 }
-                Some((j, d, chained)) => {
-                    if *chained && !hole {
+                None => {}
+                Some(st) if kinds[r] == CellKind::Hole => fill.push(st),
+                Some(st) => {
+                    if st.chained {
                         bad += 1;
                     }
-                    let mut ring1: Vec<usize> = neighbours(m, *d).filter(|&k| kinds[k] == CellKind::Active).collect();
-                    ring1.sort_unstable();
-                    ring1.dedup();
-                    let mut ring2: Vec<usize> =
-                        ring1.iter().flat_map(|&k| neighbours(m, k)).filter(|&k| kinds[k] == CellKind::Active && k != *d && ring1.binary_search(&k).is_err()).collect();
-                    ring2.sort_unstable();
-                    ring2.dedup();
-                    let donors = weights(x, x[r], *d, [&ring1, &ring2], self.settings.interpolation, two_d);
-                    let st = DonorStencil { receptor: r, donors, component: *j, chained: *chained };
-                    if hole {
-                        fill.push(st);
-                    } else {
-                        stencils.push(st);
-                    }
+                    stencils.push(st);
                 }
             }
         }

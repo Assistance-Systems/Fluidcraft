@@ -562,3 +562,57 @@ fn wall_correction_respects_2d_thickness() {
     assert_eq!(m.patch("frontAndBack").unwrap().len, 2 * m.n_cells());
     assert!(check(&m).ok());
 }
+
+/// The corners of a box round the origin, turned about X and then about Z (degrees), and the way back.
+fn turned(about_x: f64, about_z: f64) -> (impl Fn(V3) -> V3, impl Fn(V3) -> V3) {
+    let ((s, c), (t, u)) = (about_x.to_radians().sin_cos(), about_z.to_radians().sin_cos());
+    let out = move |p: V3| {
+        let q = [p[0], c * p[1] - s * p[2], s * p[1] + c * p[2]];
+        [u * q[0] - t * q[1], t * q[0] + u * q[1], q[2]]
+    };
+    let back = move |p: V3| {
+        let q = [u * p[0] + t * p[1], u * p[1] - t * p[0], p[2]];
+        [q[0], c * q[1] + s * q[2], c * q[2] - s * q[1]]
+    };
+    (out, back)
+}
+
+/// A box of `half` lengths round the origin as triangles, each corner put where `at` says.
+fn box_at(half: V3, at: impl Fn(V3) -> V3) -> Vec<[V3; 3]> {
+    let corner = |i: usize| at([0, 1, 2].map(|a| if i >> a & 1 == 1 { half[a] } else { -half[a] }));
+    [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
+        .iter()
+        .flat_map(|f| [[f[0], f[1], f[2]], [f[0], f[2], f[3]]])
+        .map(|t| t.map(corner))
+        .collect()
+}
+
+/// A plate thinner than its cells has no holes, however it is turned: the solid is between no two cells that share a
+/// face, so nothing flows through it. By the centres of the cells alone half of this one was missing.
+#[test]
+fn a_plate_thinner_than_its_cells_has_no_holes() {
+    let half = [0.6, 0.45, 0.02];
+    for (about_x, about_z) in [(0.0, 0.0), (20.0, 0.0), (45.0, 0.0), (30.0, 25.0), (55.0, 40.0)] {
+        let (out, back) = turned(about_x, about_z);
+        let mut s = OctreeSpec::new([-1.03; 3], [0.97; 3], 0.4);
+        s.surfaces.push(Surface { name: "plate".into(), triangles: box_at(half, &out), size: Some(0.1), remove_inside: true });
+        let m = fluidcraft_mesh::octree::generate_wall_resolved(&s, &Progress::NONE).unwrap().0.mesh;
+        let centres = m.cell_centres();
+        // the line from `a` to `b` goes in at one of the plate's two broad sides and out at the other
+        let crosses = |a: V3, b: V3| {
+            let (p, q) = (back(a), back(b));
+            [-half[2], half[2]].iter().all(|z| {
+                let t = (z - p[2]) / (q[2] - p[2]);
+                (0.0..=1.0).contains(&t) && (0..2).all(|k| (p[k] + t * (q[k] - p[k])).abs() < half[k])
+            })
+        };
+        let through = (0..m.n_internal_faces()).filter(|&f| crosses(centres[m.owner()[f]], centres[m.neighbour()[f]])).count();
+        assert_eq!(through, 0, "turned {about_x} and {about_z}: a way through");
+        // the walls go all round it: seen from the front there are two of them, as large as the plate within a cell of its rim
+        let front = out([0.0, 0.0, 1.0]);
+        let faces = m.patch("plate").unwrap().faces();
+        let seen: f64 = faces.map(|f| 0.5 * (0..3).map(|k| m.face_areas()[f][k] * front[k]).sum::<f64>().abs()).sum();
+        assert!((0.85..1.35).contains(&(seen / (4.0 * half[0] * half[1]))), "turned {about_x} and {about_z}: {seen}");
+        assert!(check(&m).ok());
+    }
+}

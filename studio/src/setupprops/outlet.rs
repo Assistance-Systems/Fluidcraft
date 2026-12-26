@@ -29,7 +29,7 @@ pub(super) fn boundary_edit(region: &str, name: &str, key: &str, new: Value) -> 
 pub(super) fn backflow_help(b: Backflow) -> &'static str {
     match b {
         Backflow::Normal => "Flow that comes back in is let in, with the velocity of the cell next to the face. The plain pressure outlet.",
-        Backflow::Prevent => "Faces where the flow would come in are closed, like a wall, for that iteration. Use it when a wake or recirculation reaches the outlet (a short tunnel, a hull near the end) and the run struggles; better still, move the outlet away.",
+        Backflow::Prevent => "Faces where the flow would come in are closed: walls that it slides along until the pressure inside is higher than the outlet's. Use it when a wake or recirculation reaches the outlet (a short tunnel, a hull near the end) and the run struggles; better still, move the outlet away.",
     }
 }
 
@@ -50,7 +50,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, "target_mass_flow", "Target mass flow", b.target_mass_flow, "kg/s", Dim::MASS_FLOW, 90.0, "the pressure decides") {
                 self.change("target_mass_flow", json!(v));
             }
-            ui.weak("kg/s");
             if b.target_mass_flow.is_some() && ui.small_button("No target").on_hover_text("The pressure above decides the flow again").clicked() {
                 self.change("target_mass_flow", Value::Null);
             }

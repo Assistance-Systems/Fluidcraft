@@ -92,21 +92,9 @@ pub(super) fn phase_change_facts(
                 axes.iter().map(|a| a.1).reduce(f64::min),
             )
         }
-        (
-            Some(MeshKind::Polyhedral {
-                source: PolySource::Automated { base_size, .. },
-            }),
-            Some(s),
-        ) => {
-            // the automated mesher's automatic base size is a quarter of the part's largest size
-            let base = if *base_size > 0.0 {
-                *base_size
-            } else {
-                0.25 * part.map_or(0.0, |s| s[0].max(s[1]).max(s[2]))
-            };
-            (base > 0.0)
-                .then(|| (base, s.iter().copied().fold(f64::INFINITY, f64::min) / base))
-                .unzip()
+        (Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, controls, .. } }), Some(s)) => {
+            let base = if *base_size > 0.0 { *base_size } else { controls.level.base_size(part.map_or(0.0, |s| s[0].max(s[1]).max(s[2]))) };
+            (base > 0.0).then(|| (base, s.iter().copied().fold(f64::INFINITY, f64::min) / base)).unzip()
         }
         _ => (None, None),
     };

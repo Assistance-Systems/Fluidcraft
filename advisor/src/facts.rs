@@ -711,6 +711,12 @@ pub struct Lattice {
     pub upstream: f64,
     pub downstream: f64,
     pub sides: f64,
+    /// That tunnel's cross-section across the flow, m² (0 when it is not known).
+    #[serde(default)]
+    pub cross_section: f64,
+    /// The body stands on its floor.
+    #[serde(default)]
+    pub on_ground: bool,
     /// The Reynolds number, when the grid cannot resolve it: the lattice then switches
     /// Smagorinsky LES on to stay stable and the forces are indicative only (the condition that
     /// `case.get` shows as `derived.les`, from `fluidcraft::preflight::Estimate`).
@@ -723,7 +729,7 @@ pub struct Lattice {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FvSource {
-    /// A structured block of hexahedra with no refinement or prism layers at the body.
+    /// A structured block of hexahedra: the box round the body, without the body.
     Block,
     /// A mesh file made elsewhere.
     File,
@@ -744,6 +750,23 @@ pub struct FvMesh {
     /// The prism layers an automated mesh will put on the walls (None for other meshes).
     #[serde(default)]
     pub layers: Option<PlannedLayers>,
+    /// Set where the cells of an automated mesh are too large for parts that are thin for their length.
+    #[serde(default)]
+    pub thin: Option<ThinParts>,
+}
+
+/// Parts that are thin for their length, with too few surface cells across.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ThinParts {
+    /// Their mean thickness, m: twice their volume over their surface.
+    pub thickness: f64,
+    /// How many surface cells lie across it.
+    pub across: f64,
+    /// The surface cell size that gives two or three, m.
+    pub needs: f64,
+    /// The mesh is a Draft's, whose next step has cells half as large.
+    pub draft: bool,
 }
 
 /// The prism layers an automated mesh plans at the walls, as its controls ask.
@@ -776,8 +799,11 @@ pub struct DomainFacts {
     pub z_max: f64,
     /// The body length these are in, m.
     pub body: f64,
-    /// Domain cross-section across the flow, m² (for the blockage ratio).
+    /// Domain cross-section across the flow, m² (for how much of the flow's way the body fills).
     pub cross_section: f64,
+    /// The body's box along X, the flow's way, Y and Z, m.
+    #[serde(default)]
+    pub size: [f64; 3],
 }
 
 /// A sea region's mesh plan.
@@ -836,14 +862,42 @@ pub struct StoppingFacts {
     pub suggest: Option<(String, serde_json::Value)>,
 }
 
-/// The parameter study.
+/// What is known of how far the result hangs on the mesh: from a study that varies the grid, or
+/// from runs of the case that differ only in how fine their cells are.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct StudyFacts {
-    /// Grids in a study that varies only the grid (0: none).
+    /// The meshes of the study (0: none; 1: only that of the result).
     pub grids: usize,
-    /// A finished grid study gave the numerical uncertainty of the results.
+    /// Three meshes gave the numerical uncertainty of the result, and it is small enough for a number
+    /// to hand over.
     pub uncertainty: bool,
+    /// How far a finer mesh may still move the main number ("12 %"), where the meshes tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<String>,
+    /// The fidelities the case has not run at yet with this set-up, where it has a fidelity to pick.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+}
+
+impl StudyFacts {
+    /// What to do to learn the numerical uncertainty of a result that has none.
+    pub fn next(&self) -> String {
+        const WHY: &str = "three meshes tell how far the result hangs on the mesh";
+        match (&self.left[..], self.grids) {
+            ([one], _) => format!("run it at {one} too, with nothing else changed: {WHY}"),
+            ([a, b], _) => format!("run it at {a} and at {b} too, with nothing else changed: {WHY}"),
+            (_, 3..) => {
+                let open = self
+                    .moves
+                    .as_ref()
+                    .map_or_else(|| "the three meshes do not come closer to each other yet".to_string(), |by| format!("a finer mesh may still move the result by {by}"));
+                format!("{open}: give the mesh a smaller base size and run it again")
+            }
+            (_, 2) => format!("run it on a third mesh, with cells about 1.4 times smaller or larger: {WHY}"),
+            _ => format!("run it on two more meshes, each with cells about 1.4 times smaller, with nothing else changed: {WHY}"),
+        }
+    }
 }
 
 /// The latest run of the setup as it is now.
@@ -893,6 +947,55 @@ pub struct RunFacts {
     /// A finite-volume run in time: how its Courant number went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub courant: Option<crate::CourantRunFacts>,
+    /// Where the flow it ended with holds more energy than it can: its answer is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_spot: Option<fluidcraft_case::solver::EnergySpot>,
+}
+
+/// How many iterations the answer of a steady run has to stand still for, as the stopping criterion
+/// that FluidCraft puts on it asks.
+pub const STANDS_STILL: usize = 100;
+
+/// How a run came to its end, which decides the stretch that says whether its values have settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// A run in time, however it ended: its last fifth.
+    InTime,
+    /// A steady run that you ended, or its number of iterations, or the clock: its last fifth, but at
+    /// least [`STANDS_STILL`] iterations, or the second half of a run of fewer than twice that (how it
+    /// starts says nothing about how it ends). In a short run a value can move by under 1 % in the last
+    /// fifth and be far from where it ends: the drag of a wing section stopped after 60 iterations is
+    /// 28 % off.
+    Cut,
+    /// A steady run that a criterion on its solution ended: its last [`STANDS_STILL`] iterations, or
+    /// its last fifth where that is less. It ended as soon as the answer had stood still for that long,
+    /// so the last fifth of a long run has the end of its way there too, and would never let it have
+    /// settled. A value that has only slowed down is still judged over the last fifth: one that would
+    /// move by more than 1 % through another fifth of the run, at the pace it has.
+    AtRest,
+}
+
+/// What `n` values of a run that `ended` so say of whether they have settled, `over` being what they
+/// do over the last so many of them. None with fewer than 10 of them in the last fifth.
+fn judged(n: usize, ended: Ended, over: impl Fn(usize) -> Option<Settling>) -> Option<Settling> {
+    let fifth = n / 5;
+    if fifth < 10 {
+        return None;
+    }
+    let last = |n: usize| over(n).map(|s| Settling { over: (n != fifth).then_some(n), ..s });
+    match ended {
+        Ended::Cut => last(fifth.max(STANDS_STILL.min(n / 2))),
+        Ended::AtRest if fifth > STANDS_STILL => {
+            let rest = last(STANDS_STILL)?;
+            let through_a_fifth = rest.drift * fifth as f64 / STANDS_STILL as f64;
+            if through_a_fifth <= 0.01 {
+                Some(rest)
+            } else {
+                last(fifth)
+            }
+        }
+        Ended::InTime | Ended::AtRest => last(fifth),
+    }
 }
 
 /// How much a report still moves at the end of a run.
@@ -902,8 +1005,8 @@ pub struct Settling {
     pub report: String,
     /// Mean over the last window.
     pub mean: f64,
-    /// (max − min) / |mean| over the last fifth of the run (of the `scale`'s |mean| instead,
-    /// when there is one).
+    /// (max − min) / |mean| over the last window (of the `scale`'s |mean| instead, when there is
+    /// one).
     pub spread: f64,
     /// The slope over the last window, as the change it makes over the window relative to
     /// |mean| (still drifting when large; of the `scale`'s |mean| instead, when there is one).
@@ -926,6 +1029,41 @@ pub struct Settling {
     /// report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<f64>,
+    /// How many of the last iterations it is judged over, where that is not the last fifth of the
+    /// run ([`Ended`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<usize>,
+    /// For the force on the whole part in a steady run: the axis (0 to 2) along which the rest of that
+    /// force is still on its way to another value, and how far it goes there, as a share of the whole
+    /// force ([`rest_on_its_way`]). The flow is not at rest then, however still this force stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<(usize, f64)>,
+}
+
+/// The lift and the side force may move by this share of the whole force while the drag is called
+/// settled: 4 times the 1 % that it may move itself, as the stopping criterion of a run has it.
+pub const REST_STANDS: f64 = 0.04;
+
+/// The axis (0 to 2) along which the force on the whole part is still on its way to another value at the
+/// end of a steady run that `ended` so, by more than [`REST_STANDS`] of the whole force, and how far it
+/// goes there. `force` has it at each step. None where it stands still, or swings about one value.
+pub fn rest_on_its_way(force: &[(f64, [f64; 3])], ended: Ended) -> Option<(usize, f64)> {
+    if ended == Ended::InTime {
+        return None;
+    }
+    let last = &force[force.len() - force.len().min(STANDS_STILL)..];
+    let mean = |i: usize| last.iter().map(|f| f.1[i]).sum::<f64>() / last.len() as f64;
+    let size = (0..3).map(|i| mean(i).powi(2)).sum::<f64>().sqrt();
+    let along = |i: usize| {
+        let values: Vec<(f64, f64)> = force.iter().map(|(at, f)| (*at, f[i])).collect();
+        let s = judged(values.len(), ended, |last| {
+            let s = Settling::over_last(last, "", &values, None)?;
+            let by = s.mean.abs() / size;
+            Some(Settling { spread: s.spread * by, drift: s.drift * by, ..s })
+        })?;
+        (s.spread.is_finite() && s.spread > REST_STANDS && !s.swings()).then_some((i, s.spread))
+    };
+    (0..3).filter_map(along).max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// What a report's value does at the end of a run ([`Settling::trend`]).
@@ -945,9 +1083,16 @@ pub enum Trend {
 /// judged against the load (see [`Settling::of_scaled`]).
 pub const ABOUT_ZERO_SHARE: f64 = 0.02;
 
-/// The least a temperature's movement is a share of, K ([`Settling::of_temperature`]): moving by
-/// less than a hundredth of it, 0.02 K, it has settled wherever it is.
+/// The least a temperature's movement is a share of, K ([`temperature_change`]): moving by less than
+/// a hundredth of it, 0.02 K, it has settled wherever it is.
 pub const LEAST_CHANGE: f64 = 2.0;
+
+/// What the movement of a temperature about `at` is a share of, K, in a flow that starts at `start`:
+/// how far it has gone from there (it counts from absolute zero, which says nothing), or
+/// [`LEAST_CHANGE`] when that is more, so that one that hardly changes settles too.
+pub fn temperature_change(at: f64, start: f64) -> f64 {
+    (at - start).abs().max(LEAST_CHANGE)
+}
 
 /// Wall y+ of the first cells.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -981,15 +1126,28 @@ impl YPlus {
 }
 
 impl Settling {
-    /// It swings by more than 5 % about a mean that hardly drifts: in a steady run, the sign of a
-    /// flow that never settles into one state.
+    /// It goes to and fro about a mean that hardly drifts, by however little. A run cut short before it
+    /// had [`STANDS_STILL`] iterations to be judged over cannot tell: how it starts looks like that too.
+    pub fn sways(&self) -> bool {
+        self.over.is_none_or(|n| n >= STANDS_STILL) && self.drift < 0.5 * self.spread
+    }
+
+    /// It sways by more than 5 %: in a steady run, the sign of a flow that never settles into one state.
     pub fn swings(&self) -> bool {
-        self.spread > 0.05 && self.drift < 0.5 * self.spread
+        self.spread > 0.05 && self.sways()
     }
 
     /// Where the value stands: a converged `steady` run ends flat, a run in time may swing as
-    /// long as its mean stays.
+    /// long as its mean stays. A force has not settled while the rest of it is on its way.
     pub fn trend(&self, steady: bool) -> Trend {
+        match self.own_trend(steady) {
+            Trend::Settled if self.rest.is_some() => Trend::Changing,
+            own => own,
+        }
+    }
+
+    /// [`Settling::trend`] of the value alone, whatever the rest of the force does.
+    pub fn own_trend(&self, steady: bool) -> Trend {
         if self.spread <= 0.01 && self.drift <= 0.01 {
             Trend::Settled
         } else if if steady { self.swings() } else { self.drift <= 0.02 } {
@@ -999,10 +1157,10 @@ impl Settling {
         }
     }
 
-    /// How a report's values `(time or step, value)` settle over the last fifth of the run.
-    /// None with fewer than 10 values in that window or a zero mean.
-    pub fn of(report: &str, values: &[(f64, f64)]) -> Option<Settling> {
-        Settling::of_scaled(report, values, None)
+    /// How a report's values `(time or step, value)` settle at the end of a run that `ended` so. None
+    /// with fewer than 10 values in the last fifth or a zero mean.
+    pub fn of(report: &str, values: &[(f64, f64)], ended: Ended) -> Option<Settling> {
+        Settling::of_scaled(report, values, ended, None)
     }
 
     /// [`Settling::of`] for a force or moment, given the case's largest load of its kind (the
@@ -1010,12 +1168,13 @@ impl Settling {
     /// [`ABOUT_ZERO_SHARE`] of that load is about zero (the lift of a symmetric body: noise
     /// around nothing, which never settles against its own mean), so its spread and drift are
     /// taken against the load.
-    pub fn of_scaled(report: &str, values: &[(f64, f64)], load: Option<(&str, f64)>) -> Option<Settling> {
-        let n = values.len();
-        let w = &values[n - n / 5..];
-        if w.len() < 10 {
-            return None;
-        }
+    pub fn of_scaled(report: &str, values: &[(f64, f64)], ended: Ended, load: Option<(&str, f64)>) -> Option<Settling> {
+        judged(values.len(), ended, |last| Settling::over_last(last, report, values, load))
+    }
+
+    /// What `values` do over the `last` of them.
+    fn over_last(last: usize, report: &str, values: &[(f64, f64)], load: Option<(&str, f64)>) -> Option<Settling> {
+        let w = &values[values.len() - last..];
         let m = w.len() as f64;
         let mean = w.iter().map(|v| v.1).sum::<f64>() / m;
         if mean.abs() < 1e-30 {
@@ -1037,17 +1196,27 @@ impl Settling {
             scale: load.map(|(r, l)| (r.to_string(), l)),
             of_largest: None,
             change: None,
+            over: None,
+            rest: None,
         })
     }
 
     /// [`Settling::of`] for a temperature (K) in a flow that starts at `start`: its spread and drift
-    /// are relative to how far it has gone from there, or to [`LEAST_CHANGE`] when that is more, so
-    /// that a temperature that hardly changes settles too.
-    pub fn of_temperature(report: &str, values: &[(f64, f64)], start: f64) -> Option<Settling> {
-        let s = Settling::of(report, values)?;
-        let change = (s.mean - start).abs().max(LEAST_CHANGE);
-        let by = s.mean.abs() / change;
-        Some(Settling { spread: s.spread * by, drift: s.drift * by, change: Some(change), ..s })
+    /// are relative to how far it has gone from there ([`temperature_change`]).
+    pub fn of_temperature(report: &str, values: &[(f64, f64)], ended: Ended, start: f64) -> Option<Settling> {
+        judged(values.len(), ended, |last| {
+            let s = Settling::over_last(last, report, values, None)?;
+            let change = temperature_change(s.mean, start);
+            let by = s.mean.abs() / change;
+            Some(Settling { spread: s.spread * by, drift: s.drift * by, change: Some(change), ..s })
+        })
+    }
+
+    /// What the rest of the force does while this one stands still, in words: "the force along Z moved by
+    /// 7.1 % of the whole force".
+    pub fn rest_in_words(&self) -> Option<String> {
+        let (axis, moves) = self.rest?;
+        Some(format!("the force along {} moved by {:.1} % of the whole force", ["X", "Y", "Z"][axis], 100.0 * moves))
     }
 
     /// A movement of `share` (its spread or drift) in words: "3.6 %", for a temperature "0.93 K".
@@ -1056,13 +1225,23 @@ impl Settling {
     }
 }
 
+/// What a value is judged over at the end of a run, in words, `over` being [`Settling::over`].
+pub fn judged_over(over: Option<usize>) -> String {
+    over.map_or_else(|| "the last fifth of the run".into(), |n| format!("the last {n} iterations"))
+}
+
 /// A step in temperature in words: "0.93 K", "3.1 K", "31 K".
 pub fn kelvin(step: f64) -> String {
+    degrees(step, "K")
+}
+
+/// A step of `step` `unit`s (K, °C, °F) in words: "0.93 °C", "3.1 °F".
+pub fn degrees(step: f64, unit: &str) -> String {
     match step.abs() {
-        k if k < 0.01 => "less than 0.01 K".into(),
-        k if k < 1.0 => format!("{k:.2} K"),
-        k if k < 10.0 => format!("{k:.1} K"),
-        k => format!("{k:.0} K"),
+        d if d < 0.01 => format!("less than 0.01 {unit}"),
+        d if d < 1.0 => format!("{d:.2} {unit}"),
+        d if d < 10.0 => format!("{d:.1} {unit}"),
+        d => format!("{d:.0} {unit}"),
     }
 }
 

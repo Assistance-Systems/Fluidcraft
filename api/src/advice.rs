@@ -3,6 +3,7 @@
 //! case, the part and the latest run ([`facts`]), and the session's full issue list with the
 //! advice merged in and accepted deviations applied ([`Session::issues`]).
 
+use crate::report_table::End;
 use crate::run::RunState;
 use crate::session::Session;
 use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, PolySource, RunKind, SolverMethod, StopCriterion, StopKind};
@@ -12,6 +13,7 @@ use fluidcraft_advisor::AcousticFacts;
 use fluidcraft_case::regime::Passage;
 use fluidcraft_case::setup::{BoundaryKind, Phases};
 use serde_json::json;
+use std::path::Path;
 
 mod blades;
 mod eulerian;
@@ -23,6 +25,7 @@ mod mixture;
 mod porous;
 mod reactions;
 mod roughness;
+mod thin;
 pub(crate) mod settling;
 mod vegetation;
 mod wind_site;
@@ -109,6 +112,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         (SolverKind::Lbm, Some(size)) => Some(fluidcraft::preflight::estimate(&c.tunnel_opts(), &c.stopping, size, c.gpu())),
         _ => None,
     };
+    // the lattice's own tunnel round the part
+    let own = part.map(|s| (fluidcraft::tunnel::extents(s, c.tunnel_opts().domain.as_ref().filter(|d| d.automatic)), s));
     let lattice = match mesh.map(|m| (&m.name, &m.kind)) {
         Some((name, MeshKind::Lattice { cells })) if solver == SolverKind::Lbm => Some(Lattice {
             mesh: name.clone(),
@@ -116,6 +121,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             upstream: LBM_TUNNEL.0,
             downstream: LBM_TUNNEL.1,
             sides: LBM_TUNNEL.2,
+            cross_section: own.map_or(0.0, |(e, s)| (s[1] + e[1][0] + e[1][1]) * (s[2] + e[2][0] + e[2][1])),
+            on_ground: own.is_some_and(|(e, _)| e[2][0] == 0.0),
             les_at_reynolds: estimate.as_ref().filter(|e| e.under_resolved).map(|e| e.reynolds),
         }),
         _ => None,
@@ -132,6 +139,10 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             automated_alternative: automated,
             layers: match source {
                 PolySource::Automated { controls, .. } => Some(planned_layers(controls, flow.as_ref(), passage.as_ref())),
+                _ => None,
+            },
+            thin: match source {
+                PolySource::Automated { base_size, controls, .. } => thin::parts(&c, *base_size, controls),
                 _ => None,
             },
         }),
@@ -155,6 +166,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
                 z_max: e[2][1] / l,
                 body: l,
                 cross_section: (s[1] + e[1][0] + e[1][1]) * (s[2] + e[2][0] + e[2][1]),
+                size: s,
             })
         }
         _ => None,
@@ -176,7 +188,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         .filter_map(|s| s.kind.report().map(str::to_string))
         .collect();
     // the drag coefficient (or the first coefficient, else the first force) to watch
-    let pick = c.headline_report().or_else(|| c.reports.get(0));
+    let pick = c.headline_report().or_else(|| c.reports.iter().find(|r| c.has_its_sides(r)));
     let suggest = pick.map(|r| {
         // the advice is for steady runs, which count iterations: the shared default
         let kind = converged_default(&r.name, RunKind::Steady, None);
@@ -330,8 +342,9 @@ fn courant_plan(c: &Case, p: &fluidcraft_case::setup::Continuum, region: Option<
     let planned = match c.active_mesh().map(|m| &m.kind) {
         Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, controls, .. } }) if *base_size > 0.0 => {
             // inside the parts the cells are of one size from wall to wall, and there is no wake
-            let (surface, wake) = if c.fluid_inside() { (1.0, 1.0) } else { (1.0 / 16.0, 0.25) };
-            let surface = controls.surface_size.map_or(base_size * surface, |l| l.metres(*base_size));
+            let wake = if c.fluid_inside() { 1.0 } else { 0.25 };
+            let surface = controls.surface_size.map(|l| l.metres(*base_size));
+            let surface = surface.unwrap_or_else(|| if c.fluid_inside() { *base_size } else { thin::surface_size(c, *base_size) });
             let wake = controls.wake_size.filter(|_| !c.fluid_inside()).map_or(base_size * wake, |l| l.metres(*base_size));
             Some(zones.iter().map(|z| z.size).fold(surface.min(wake), f64::min))
         }
@@ -1047,7 +1060,7 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
         _ => None,
     };
     let only_part = (s.parts.len() == 1).then(|| s.parts.get(0).map(|p| p.name.clone())).flatten();
-    let temperatures = c.reports.iter().any(|r| r.unit() == "K");
+    let temperatures = c.reports.iter().any(|r| fluidcraft::reports::gives_temperatures(&c.reports.0, r));
     s.solids
         .iter()
         .map(|x| {
@@ -1162,12 +1175,11 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             _ => None,
         }
     };
-    let reports = s.case.reports_with_parameters();
+    let case = s.case_of_run();
+    let reports = case.reports_with_parameters();
     let draft = fluidcraft::preflight::level_of(&s.case) == Some(fluidcraft::preflight::Level::Draft);
-    let start_up = match r.spec.fv.as_ref().map(|f| f.case.solver.method.run_kind()) {
-        Some(RunKind::Steady) => START_UP.0,
-        _ => START_UP.1,
-    };
+    let run_kind = crate::report_table::kind_of(&r.spec);
+    let start_up = if run_kind == RunKind::Steady { START_UP.0 } else { START_UP.1 };
     // (a steady run has no flow-through time)
     let crossing = s.timing().map(|(_, pass)| pass).filter(|_| fluidcraft::preflight::flow_throughs_of(&s.case.stopping).is_some());
     // a finite-volume run in time without a free surface whose time steps end at an inner
@@ -1186,7 +1198,8 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         let crossed = crossing.is_none_or(|pass| p.samples.last().is_some_and(|x| x.time >= pass));
         let failed = (p.state == RunState::Failed).then(|| p.error.clone().unwrap_or_else(|| "unknown error".into()));
         let mut residual_drop: Option<(String, f64)> = None;
-        if let Some(last) = p.residuals.last() {
+        // (one that goes on from a restart file has only the end of their fall)
+        if let Some(last) = p.residuals.last().filter(|_| r.spec.resume.is_none()) {
             for r in &last.values {
                 let max = p.residuals.iter().flat_map(|x| x.values.iter()).filter(|x| x.field == r.field).map(|x| x.value).fold(0.0, f64::max);
                 if max > 0.0 && r.value > 0.0 {
@@ -1201,7 +1214,8 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             Some(ctx) => {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
-                settling::settling(&reports.0, &values, ctx.start)
+                let ended = End::of(run_kind, &s.case.stopping, p.reason.as_deref()).ended;
+                settling::of_its_own(&case, settling::settling_of(&reports.0, &p.samples, &values, ended, ctx.start))
             }
             None => vec![],
         };
@@ -1232,17 +1246,19 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         };
         let inner_at_max = (inner_limit && p.inner_at_max.1 > 0).then_some(p.inner_at_max);
         // the Courant number of a run in time: the largest any step had, the last step's and where
-        // it was largest at the end
+        // it was largest at the end, of the cells that limit a time step
         let courant = p.status.filter(|s| !steady && s.courant_max.is_some()).map(|s| {
             let spot = p.courant_spot.as_ref();
+            let limiting = spot.and_then(|x| x.limiting);
             fluidcraft_advisor::CourantRunFacts {
                 max_flow: p.courant_peak.0,
-                last_flow: s.courant_max.unwrap_or(0.0),
+                last_flow: s.limiting_courant().unwrap_or(0.0),
                 max_interface: (p.courant_peak.1 > 0.0).then_some(p.courant_peak.1),
                 last_interface: s.interface_courant,
-                flow_at: spot.and_then(|x| x.flow_at),
+                flow_at: limiting.map_or(spot.and_then(|x| x.flow_at), |l| l.at),
+                away_from_walls: s.courant_away_from_walls.is_some(),
                 interface_at: spot.and_then(|x| x.interface_at),
-                above_one: spot.map(|x| x.above_one),
+                above_one: limiting.map(|l| l.above_one).or(spot.map(|x| x.above_one)),
                 last_dt: s.time_step,
                 alpha_substeps: free_surface_substeps,
             }
@@ -1262,6 +1278,7 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             unyielded_share,
             inner_at_max,
             courant,
+            energy_spot: p.energy_spot.clone().filter(|_| finished),
         })
     })
 }
@@ -1295,11 +1312,21 @@ fn rheology_shares(f: &crate::fields::FieldSet, nn: &fluidcraft_case::rheology::
     (Some((at_lo as f64 / n, at_hi as f64 / n)), tau_y.map(|_| below as f64 / n))
 }
 
-/// The session's parameter study, as far as the advisor cares: grids and uncertainty.
+/// How far the result hangs on the mesh, as far as the advisor cares: from the runs of the case that
+/// differ only in how fine their cells are ([`crate::meshstudy`]), or from a parameter study that
+/// varies the grid.
 pub fn study_facts(s: &Session) -> StudyFacts {
-    let grids = s.case.study.variables.iter().find(|v| v.target == "cells").map_or(0, |v| v.values.len());
-    let uncertainty = s.study.as_ref().is_some_and(|h| h.progress(crate::study::grid_uncertainty).is_ok_and(|v| !v.is_empty()));
-    StudyFacts { grids, uncertainty }
+    let varied = crate::study::grid_uncertainty(s).unwrap_or_default();
+    if varied.iter().any(|e| e.u.is_some()) {
+        return StudyFacts { grids: 3, uncertainty: true, ..StudyFacts::default() };
+    }
+    let own = s.own_mesh_study();
+    StudyFacts {
+        grids: own.as_ref().map_or(1, |m| m.grids.len()),
+        uncertainty: own.as_ref().is_some_and(|m| m.verifies()),
+        moves: own.as_ref().and_then(|m| crate::meshstudy::move_of(m.main()?)),
+        left: crate::meshstudy::left(s, own.as_deref()).into_iter().map(String::from).collect(),
+    }
 }
 
 /// Stored checks only. Avoid building a mesh or reading its cells for advice.
@@ -1357,7 +1384,7 @@ impl Session {
         let part = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         let changes = self.run_changes();
         let current = changes.as_ref().is_some_and(|c| c.is_empty());
-        let run = if current { self.cached_run_facts() } else { None };
+        let run = if current { self.cached_run_facts() } else { self.stored_run_facts() };
         let mut f = facts(&self.case, part, run, study_facts(self));
         if f.fv_mesh.is_some() {
             f.mesh_quality = measured_mesh_quality(self, mesh_current);
@@ -1387,11 +1414,11 @@ impl Session {
         }
         // the erosion map of the latest run of this setup: impacts per face, near-wall cells
         if let Some(sp) = f.spray.as_mut().filter(|s| s.model.erosion.is_some() && current) {
-            sp.erosion_run = crate::particles::erosion_run_facts(&self.output_dir());
+            sp.erosion_run = self.newest_run().and_then(|r| crate::particles::erosion_run_facts(&r.1));
         }
         // the DEM of the latest run of this setup: overlaps, spheres at walls, cells per sphere
         if let Some(d) = f.dem.as_mut().filter(|_| current) {
-            d.run = crate::particles::dem_run_facts(&self.output_dir());
+            d.run = self.newest_run().and_then(|r| crate::particles::dem_run_facts(&r.1));
         }
         // the age of air at the end of the latest run of this setup
         if let Some(x) = f.ventilation.as_mut().filter(|_| current) {
@@ -1414,7 +1441,7 @@ impl Session {
         }
         // the cells at the far-field noise's sources, from the record of the latest run of this setup
         if let Some(a) = f.acoustics.as_mut().filter(|a| a.max_frequency.is_some() && current) {
-            a.cells = crate::acoustics::record_cells(&self.output_dir());
+            a.cells = self.newest_run().map(|r| crate::acoustics::record_cells(&r.1)).unwrap_or_default();
         }
         // what the latest run of this setup said about its rotors' angles of attack
         if current {
@@ -1534,22 +1561,66 @@ impl Session {
     }
 
     fn cached_run_facts(&self) -> Option<RunFacts> {
-        let seq = self.run.as_ref()?.progress(|p| p.seq);
-        let key = (self.run_id, seq);
-        let mut cache = crate::guard::lock(&self.run_facts_cache);
-        if let Some((k, f)) = cache.as_ref() {
-            if *k == key {
-                return f.clone();
+        let (seq, ended) = self.run.as_ref()?.progress(|p| (p.seq, !p.state.active()));
+        let facts = || {
+            let f = run_facts(self);
+            if let (true, Some(f), Some(dir)) = (ended, &f, &self.run_dir) {
+                keep_facts(dir, f);
             }
+            f
+        };
+        self.facts_once((self.run_id, seq, self.case_no, u64::MAX), facts)
+    }
+
+    /// Keep what the checks go by of the session's run beside its results once it has ended, so that
+    /// the case is judged by it when it is opened again.
+    pub(crate) fn keep_run_facts(&self) {
+        if self.run_is_current() && !self.running() {
+            self.cached_run_facts();
         }
-        let f = run_facts(self);
+    }
+
+    /// What the checks go by of the stored run whose answer a case opened again shows, as long as
+    /// nothing but when the run stops was changed since. (A run that went on after it had ended and
+    /// was cut short has those of its first end.) Whether its answer has settled is judged again, from
+    /// the values it stored: so the advice says the same as the values beside it, whatever version of
+    /// the program the run was made with.
+    fn stored_run_facts(&self) -> Option<RunFacts> {
+        let kept = || {
+            let run = crate::runs::shown(self).filter(|r| r.manifest.finished_ms.is_some() && r.checks_hold(self))?;
+            let t = std::fs::read_to_string(run.folder.join(FACTS)).ok()?;
+            let f: RunFacts = serde_json::from_str(&t).ok()?;
+            let settled = settling::of_its_own(&run.case, run.rows.iter().filter_map(|r| r.settling.clone()).collect());
+            (!f.stopped_early).then_some(RunFacts { settled, energy_spot: run.manifest.energy_spot.clone(), ..f })
+        };
+        self.facts_once(self.shown_key().filter(|_| self.reads_stored_run())?, kept)
+    }
+
+    /// `facts`, worked out once for each `key`: Studio asks for them in every frame.
+    fn facts_once(&self, key: crate::runs::ShownKey, facts: impl FnOnce() -> Option<RunFacts>) -> Option<RunFacts> {
+        let mut cache = crate::guard::lock(&self.run_facts_cache);
+        if let Some((_, f)) = cache.as_ref().filter(|(k, _)| *k == key) {
+            return f.clone();
+        }
+        let f = facts();
         *cache = Some((key, f.clone()));
         f
     }
 }
 
+/// In a run's folder: what the checks go by of it ([`RunFacts`]).
+const FACTS: &str = "checks.json";
+
+/// Write `f` to the folder `dir` of its run. (Without the file the case is judged by its set-up alone when it is
+/// opened again, which is no reason to stop.)
+fn keep_facts(dir: &Path, f: &RunFacts) {
+    if let Ok(t) = serde_json::to_string_pretty(f) {
+        let _ = std::fs::write(dir.join(FACTS), t);
+    }
+}
+
 /// A 2D case's thickness and chord, and the Reynolds number on the chord.
-fn two_d_facts(c: &Case) -> Option<fluidcraft_advisor::TwoDFacts> {
+pub(crate) fn two_d_facts(c: &Case) -> Option<fluidcraft_advisor::TwoDFacts> {
     use fluidcraft::case::ReportKind as K;
     let t = c.two_d()?;
     let ctx = crate::fv::context(c, None);
@@ -1563,10 +1634,14 @@ fn two_d_facts(c: &Case) -> Option<fluidcraft_advisor::TwoDFacts> {
     Some(fluidcraft_advisor::TwoDFacts { thickness: t.thickness, chord: t.chord, chord_used, reynolds })
 }
 
-/// The pressure solver the user forced, with the cells of the mesh (none while it is automatic).
+/// The pressure solver the user forced, with the cells of the mesh (none while it is automatic, and none for a
+/// solver without a pressure equation).
 fn pressure_solver_facts(c: &Case) -> Option<fluidcraft_advisor::PressureSolverFacts> {
     use fluidcraft::linear_solver::LinearSolver;
     use fluidcraft_advisor::ForcedSolver;
+    if c.linear_solver_refused().is_some() {
+        return None;
+    }
     let forced = match c.solver.linear_solver {
         LinearSolver::Auto => return None,
         LinearSolver::Dic => ForcedSolver::Dic,

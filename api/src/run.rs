@@ -235,24 +235,41 @@ pub(crate) fn close(w: &mut RunWriter, state: &str, reason: String, sink: &dyn F
 }
 
 impl Rec {
-    fn sample(&mut self, case: &mut TunnelCase, x: &Sample, reports: &ObjectList<Report>, sink: &dyn Fn(RunEvent)) {
+    /// The step up to which the run may go on without looking back here: the one whose flow is saved
+    /// or drawn next by the count of the steps or their time. (What goes by the clock takes the flow as
+    /// it is then.) Before a restart file, what is queued comes in: the file has the sample under way.
+    fn hold(&self, case: &TunnelCase) -> usize {
+        if case.in_flight() > 0 && self.autosave.due(case.step as u64) {
+            return case.step;
+        }
+        let step = case.collected_steps() as u64;
+        let time = step as f64 * case.dt;
+        let next = [self.saves.due_in(step, time, case.dt), self.pictures.as_ref().and_then(|p| p.due_in(step, time, case.dt)), self.autosave.due_in(step)];
+        next.into_iter().flatten().min().map_or(usize::MAX, |n| step.saturating_add(n) as usize)
+    }
+
+    fn sample(&mut self, x: &Sample, reports: &ObjectList<Report>, sink: &dyn Fn(RunEvent)) {
         let mut row = vec![x.force[0], x.force[1], x.force[2], x.cd, x.moment[0], x.moment[1], x.moment[2]];
         row.extend(self.started.0.iter().map(|p| x.probe(p.key())));
         row.extend(self.started.1.iter().map(|l| x.load(l.key())));
         let r = self.w.sample(x.step as u64, x.time, &row);
         written(&mut self.w, "samples.csv", r, sink);
         // the system reports, and what was made since the run started
-        crate::surface_reports::write_values(&mut self.w, reports, &self.started, x, sink);
+        crate::surface_reports::write_values(&mut self.w, reports, &self.started, None, x, sink);
+    }
+
+    /// Save and draw what is due now that the results up to `step` (at time `time`) are in.
+    fn state(&mut self, case: &mut TunnelCase, step: usize, time: f64, sink: &dyn Fn(RunEvent)) {
         // one snapshot of the fields for a saved state and the pictures due at this step
-        let save_now = self.saves.due(x.step as u64, x.time);
-        let draw_now = self.pictures.as_ref().is_some_and(|p| p.due(x.step as u64, x.time));
+        let save_now = self.saves.due(step as u64, time);
+        let draw_now = self.pictures.as_ref().is_some_and(|p| p.due(step as u64, time));
         if save_now || draw_now {
             let set = Arc::new(lbm_snapshot(case, self.nu));
             if save_now {
                 // fields only: the whole lattice state of a large grid is gigabytes, and the
                 // restart files are there to continue from
                 self.save(case, Some(&*set), false, sink);
-                self.saves.saved(x.step as u64, x.time);
+                self.saves.saved(step as u64, time);
             }
             if let Some(p) = self.pictures.as_mut().filter(|_| draw_now) {
                 p.take(set, sink);
@@ -261,7 +278,7 @@ impl Rec {
         if let Some(p) = self.pictures.as_mut() {
             p.collect(&mut self.w, sink);
         }
-        if self.autosave.due(case.step as u64) {
+        if case.in_flight() == 0 && self.autosave.due(case.step as u64) {
             self.restart(case, sink);
         }
     }
@@ -318,7 +335,7 @@ fn diverged_fix() -> fluidcraft_case::issue::Fix {
     fluidcraft_case::issue::Fix {
         label: "Switch to the finite-volume solver".into(),
         command: "solver.set".into(),
-        params: serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}),
+        params: serde_json::json!({"method": {"method": "fv_rans", "time": "steady"}}),
     }
 }
 
@@ -415,6 +432,14 @@ impl Requests {
         }
     }
 
+    /// The run is about to say that it has ended. A stop that came on its way there, such as while
+    /// it wrote its files, has nothing left to stop, and the solution stays; one that comes after
+    /// lets the run go.
+    pub(crate) fn forget_stops(&mut self) {
+        self.stop_asked();
+        self.kept.retain(|r| !matches!(r, RunRequest::Stop));
+    }
+
     /// Stop the run, as if it had been asked to.
     pub(crate) fn stop(&mut self) {
         self.kept.push_back(RunRequest::Stop);
@@ -434,8 +459,16 @@ pub enum RunEvent {
     /// made and the solver set up on it.
     Meshing(Arc<Job>),
     /// A case is set up and starts running. `precursor` marks the simplified run that
-    /// initialises the full case; a second `Ready` follows when the full case starts.
-    Ready { summary: String, device: String, total: Option<usize>, ctx: ReportContext, precursor: bool },
+    /// initialises the full case; a second `Ready` follows when the full case starts. `from` is
+    /// the step it starts at: 0, or the step of the restart file it goes on from.
+    Ready {
+        summary: String,
+        device: String,
+        total: Option<usize>,
+        ctx: ReportContext,
+        precursor: bool,
+        from: usize,
+    },
     /// The sample is boxed: with its probe and surface-load slots it is much larger than the
     /// other events. `status`: how a finite-volume run goes (the lattice gives its speed in
     /// MLUPS instead).
@@ -445,6 +478,11 @@ pub enum RunEvent {
     /// values of the reports made or changed after the run, or all of them when a report is taken
     /// on something that has changed.
     Reports(Vec<Sample>),
+    /// A lattice run is at `step`, on the way to its next sample.
+    Steps {
+        step: usize,
+        mlups: f64,
+    },
     /// The time step a finite-volume run in time picked for itself, with its rule and inputs:
     /// the session keeps it as the physics' automatic time step, so `value.explain` tells it.
     TimeStep(fluidcraft_case::Resolved<f64>),
@@ -475,6 +513,9 @@ pub enum RunEvent {
     Note(String),
     /// Where the Courant number was largest at the end of a stretch of a run in time.
     CourantSpot(fluidcraft_case::solver::CourantSpot),
+    /// Where the flow at the end of a stretch of a steady run holds more energy than it can, when it
+    /// does.
+    EnergySpot(Option<fluidcraft_case::solver::EnergySpot>),
     /// Every zone and field, for the scenes ([`RunSpec::live_fields`]): when a scene is due and
     /// once at the end of the run.
     Fields(Arc<FieldSet>),
@@ -496,6 +537,10 @@ pub struct StepStatus {
     pub courant_max: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub courant_mean: Option<f64>,
+    /// The largest among the cells that limit a time step, where the solver tells them from the thin cells
+    /// along walls, which the flow goes along.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub courant_away_from_walls: Option<f64>,
     /// The largest Courant number among the cells at the free surface (VOF runs in time).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interface_courant: Option<f64>,
@@ -506,7 +551,7 @@ pub struct StepStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_inner_iterations: Option<usize>,
     /// The memory the run's process holds (resident), bytes, where the system tells it
-    /// ([`process_memory`]).
+    /// ([`fluidcraft_mesh::memory::held`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_bytes: Option<u64>,
 }
@@ -516,58 +561,11 @@ impl StepStatus {
     pub fn steady(&self) -> bool {
         self.time_step.is_none()
     }
-}
 
-/// The memory this process holds in RAM (its resident set, or working set on Windows), bytes:
-/// what a run costs the machine, as STAR-CCM+'s memory report and Fluent's system resource
-/// usage tell it. `None` where FluidCraft cannot read it (other systems than Linux and
-/// Windows).
-pub fn process_memory() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let kb = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().trim_end_matches("kB").trim();
-        kb.parse::<u64>().ok().map(|k| k * 1024)
+    /// The largest Courant number of the cells that limit a time step: all of them where the solver does not tell them apart.
+    pub fn limiting_courant(&self) -> Option<f64> {
+        self.courant_away_from_walls.or(self.courant_max)
     }
-    #[cfg(windows)]
-    {
-        windows_working_set()
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        None
-    }
-}
-
-/// The working set of this process on Windows (K32GetProcessMemoryInfo of kernel32), bytes.
-#[cfg(windows)]
-fn windows_working_set() -> Option<u64> {
-    /// PROCESS_MEMORY_COUNTERS of the Win32 API (psapi.h).
-    #[repr(C)]
-    #[derive(Default)]
-    #[allow(dead_code)]
-    struct Counters {
-        cb: u32,
-        page_fault_count: u32,
-        peak_working_set_size: usize,
-        working_set_size: usize,
-        quota_peak_paged_pool_usage: usize,
-        quota_paged_pool_usage: usize,
-        quota_peak_non_paged_pool_usage: usize,
-        quota_non_paged_pool_usage: usize,
-        pagefile_usage: usize,
-        peak_pagefile_usage: usize,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> *mut std::ffi::c_void;
-        fn K32GetProcessMemoryInfo(process: *mut std::ffi::c_void, counters: *mut Counters, cb: u32) -> i32;
-    }
-    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
-    // SAFETY: GetCurrentProcess gives a pseudo handle that needs no closing, and `c` is a
-    // PROCESS_MEMORY_COUNTERS of the size passed
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    (ok != 0).then_some(c.working_set_size as u64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
@@ -596,6 +594,30 @@ fn threads_of(spec: &RunSpec) -> Option<(Option<usize>, usize)> {
     Some((job.case.solver.numerics.threads.map(|n| n.max(1)), CORES_LEFT_FREE.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
+/// The threads of this process's runs that may still be at work.
+static THREADS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(vec![]);
+
+/// How long a program that ends waits for its runs ([`wait_for_runs`]).
+pub const LAST_STEP: Duration = Duration::from_secs(10);
+
+/// Wait until every run of this process has ended and given its memory back, at most `limit`; false when one still goes on then.
+/// A run whose [`RunHandle`] is gone stops after the step it is in. The last thing a program does before it ends: a graphics
+/// driver is taken away while the program ends, and a run that gives the card its memory back at that moment crashes it. The
+/// folder of a run that was under way says how it ended, too.
+pub fn wait_for_runs(limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    let threads = std::mem::take(&mut *lock(&THREADS));
+    while threads.iter().any(|t| !t.is_finished()) {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // (a run keeps a fault of its own to itself, see [`spawn`])
+    threads.into_iter().for_each(|t| drop(t.join()));
+    true
+}
+
 /// Start a run on a new thread. `sink` gets every event, on the solver's threads. A fault of the
 /// program in the run ends the run, which has failed then, and nothing else.
 pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + Sync + 'static) -> Sender<RunRequest> {
@@ -603,7 +625,7 @@ pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + Sync + 'static) -> 
     // a finite-volume run works in a pool of its own, of the CPU threads it is set to use (and
     // does not take the cores of the rest of the program)
     let threads = threads_of(&spec);
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("solver".into())
         .spawn(move || {
             let folder = spec.record.as_ref().and_then(|r| lock(&r.writer).as_ref().map(|w| w.dir.clone()));
@@ -619,6 +641,9 @@ pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + Sync + 'static) -> 
             }
         })
         .expect("spawn solver thread");
+    let mut all = lock(&THREADS);
+    all.retain(|t| !t.is_finished());
+    all.push(thread);
     tx
 }
 
@@ -760,9 +785,14 @@ impl Throughput {
     }
 }
 
-/// The samples a run of a known length has at least, however fast the computer is. By the clock alone a
-/// short run on a fast graphics card would be a handful of chunks: too few to tell whether its
-/// reports have settled, which takes 10 samples in the last fifth of the run.
+/// The samples a lattice run takes while the flow crosses the tunnel once. They come at the same
+/// steps on every computer, whatever its speed: how a case is averaged and when it has settled depend
+/// on them.
+const SAMPLES_PER_PASS: f64 = 200.0;
+
+/// The samples a run of a known length has at least. A run much shorter than one crossing would be a
+/// handful otherwise: too few to tell whether its reports have settled, which takes 10 samples in the
+/// last fifth of the run.
 const SAMPLES_OF_A_RUN: usize = 100;
 
 /// As [`SAMPLES_OF_A_RUN`] in a run that measures the mean wind, which gusts and lulls are part of: 200 looks at it
@@ -770,17 +800,20 @@ const SAMPLES_OF_A_RUN: usize = 100;
 const SAMPLES_OF_A_WIND: usize = 400;
 
 /// Keeps two chunks queued on the solver, so the GPU always has the next one while the CPU
-/// handles the last one's forces and pictures.
+/// handles the last one's forces and pictures. The chunks follow the speed of the computer; the
+/// samples they add up to do not ([`SAMPLES_PER_PASS`]).
 struct Pump {
     chunk: usize,
-    /// The fewest chunks a run is split into.
-    samples: usize,
     schedule: Schedule,
     scale: usize,
     /// steps per second, for MLUPS, the chunk length and the run-time estimate of later runs
     rate: Throughput,
-    /// the step the last reported chunk ended at
-    reported: Option<usize>,
+    /// the step no chunk may go past yet ([`Rec::hold`])
+    hold: usize,
+    /// the sample under way: its means as far as it has come
+    part: Option<Sample>,
+    /// the speed at the last chunk, million cell updates a second
+    mlups: f64,
     norm: Normaliser,
     /// how the case's residual plot scales the residuals: the iteration table prints them so
     read: Normalisation,
@@ -792,6 +825,14 @@ struct Pump {
     /// the system reports of the run (cell count, step time, …), given a value at every sample
     system: ObjectList<Report>,
     began: Instant,
+}
+
+/// What a chunk brought ([`Pump::next`]): the step and time it ended at, and the sample when it was
+/// the last of one.
+struct Got {
+    step: usize,
+    time: f64,
+    sample: Option<Sample>,
 }
 
 /// Live field snapshots of a lattice run: the scenes that time them and the last one sent.
@@ -963,15 +1004,17 @@ impl Normaliser {
 
 impl Pump {
     /// `fields`: the kinematic viscosity, when live fields are wanted.
-    fn new(case: &TunnelCase, scenes: &ObjectList<Scene>, live: bool, fields: Option<f64>) -> Pump {
+    fn new(case: &mut TunnelCase, scenes: &ObjectList<Scene>, live: bool, fields: Option<f64>) -> Pump {
+        Pump::set_samples(case, SAMPLES_OF_A_RUN);
         let fields = fields.map(|nu| LiveFields { scenes: scenes.clone(), sent: Sent::now(case.step, case.step as f64 * case.dt), nu });
         Pump {
             chunk: 10,
-            samples: SAMPLES_OF_A_RUN,
             schedule: Schedule::new(scenes, live, case.step),
             scale: picture_scale(case),
             rate: Throughput::default(),
-            reported: None,
+            hold: usize::MAX,
+            part: None,
+            mlups: 0.0,
             norm: Normaliser::default(),
             read: Normalisation::Solver,
             regrids: 0,
@@ -980,6 +1023,12 @@ impl Pump {
             system: ObjectList::default(),
             began: Instant::now(),
         }
+    }
+
+    /// How many steps each sample of `case` is over: a run of a known length has `least` of them at least.
+    fn set_samples(case: &mut TunnelCase, least: usize) {
+        let steps = (case.pass_time() / case.dt / SAMPLES_PER_PASS).min(case.total_steps as f64 / least as f64);
+        case.sample_every((steps.round() as usize).max(1));
     }
 
     /// The reports of the run changed: its system reports are those of `reports`.
@@ -995,26 +1044,26 @@ impl Pump {
         }
     }
 
-    /// Queue chunks (unless `drain`), then wait for the oldest and report it.
-    fn next(&mut self, case: &mut TunnelCase, sink: &dyn Fn(RunEvent), drain: bool) -> Option<Sample> {
+    /// Queue chunks (unless `drain`), then wait for the oldest and report what it brought. `None`
+    /// when none was in flight.
+    fn next(&mut self, case: &mut TunnelCase, sink: &dyn Fn(RunEvent), drain: bool) -> Option<Got> {
         if !drain {
             self.rate.start(Instant::now());
             while case.in_flight() < 2 && !case.done() {
-                let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk)).min((case.total_steps / self.samples).max(1));
-                // a fan or a propeller looks at the flow again there
-                let k = k.min(case.longest_chunk());
-                let end = (case.step + k).min(case.total_steps);
+                // a fan or a propeller looks at the flow again after so many steps
+                let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk)).min(case.longest_chunk());
+                let end = (case.step + k).min(case.total_steps).min(case.sample_end(case.step + 1)).min(self.hold);
+                if end <= case.step || !case.ready() {
+                    break;
+                }
                 let planes = self.schedule.due(end, case.dt);
-                case.submit(k, planes);
+                case.submit(end - case.step, planes);
             }
         }
         let before = case.collected_steps();
         let (sample, pics, res) = case.collect(self.scale)?;
-        // the steps since the last chunk reported: a regrid collects the next chunk early, so the
-        // case's count can already be past this one
-        let last = *self.reported.get_or_insert(before);
-        self.reported = Some(sample.step.max(last));
-        let per_s = self.rate.add(Instant::now(), sample.step.saturating_sub(last));
+        let (step, time) = (sample.step, sample.time);
+        let per_s = self.rate.add(Instant::now(), step.saturating_sub(before));
         let mlups = case.cell_updates_per_step() as f64 * per_s / 1e6;
         // keep each chunk near 100 ms so requests are answered quickly and plots fill smoothly,
         // growing at most twofold at a time
@@ -1042,8 +1091,22 @@ impl Pump {
             sink(RunEvent::Note(line));
         }
         self.regrids = case.regrids.len();
-        let mut sample = sample;
+        self.part = Some(sample);
+        self.mlups = mlups;
+        let sample = if case.sample_ends(step) { self.sample(case, sink) } else { None };
+        if sample.is_none() {
+            sink(RunEvent::Steps { step, mlups });
+        }
+        Some(Got { step, time, sample })
+    }
+
+    /// Report the sample under way as it is, if there is one: at its end, and where the run ends in
+    /// the middle of it.
+    fn sample(&mut self, case: &TunnelCase, sink: &dyn Fn(RunEvent)) -> Option<Sample> {
+        let mut sample = self.part.take()?;
+        let mlups = self.mlups;
         if !self.system.is_empty() {
+            let per_s = mlups * 1e6 / case.cell_updates_per_step() as f64;
             let (per_step, elapsed) = (if per_s > 0.0 { 1.0 / per_s } else { f64::NAN }, self.began.elapsed().as_secs_f64());
             sample.surface_stats.extend(crate::surface_reports::system_values(&self.system, |q| {
                 use fluidcraft::reports::SystemQuantity as Q;
@@ -1051,7 +1114,7 @@ impl Pump {
                     Q::CellCount => case.cell_updates_per_step() as f64,
                     Q::StepTime => per_step,
                     Q::ElapsedTime => elapsed,
-                    Q::Memory => process_memory().map_or(f64::NAN, |m| m as f64),
+                    Q::Memory => fluidcraft_mesh::memory::held().map_or(f64::NAN, |m| m as f64),
                     Q::Mlups => mlups,
                 }
             }));
@@ -1149,7 +1212,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         Some(mut pre) => {
             let ctx = pre.report_context();
             let device = device_name(&pre, &fallback);
-            sink(RunEvent::Ready { summary: pre.summary(), device, total: Some(pre.total_steps), ctx, precursor: true });
+            sink(RunEvent::Ready { summary: pre.summary(), device, total: Some(pre.total_steps), ctx, precursor: true, from: 0 });
             if drive_precursor(&mut pre, &opts, &mut rx, sink, live_slices, &scenes, live_nu) {
                 sink(slice(&mut pre));
                 if live_fields {
@@ -1158,6 +1221,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                 if let Some(r) = rec.as_mut() {
                     close(&mut r.w, "stopped", "stopped by the user while initialising".into(), sink);
                 }
+                rx.forget_stops();
                 sink(RunEvent::Finished { stopped: true, reason: "stopped by the user".into() });
                 return idle_initialising(&mut pre, &opts, &mut rx, sink);
             }
@@ -1217,7 +1281,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     let end = |budget: Budget, from: usize, stopping: &ObjectList<StopCriterion>| budget.end(from, if budget.criteria() { step_limit(stopping, dt, pass) } else { None });
     let limit = end(budget, from, &stopping);
     case.total_steps = limit.unwrap_or(UNBOUNDED);
-    sink(RunEvent::Ready { summary: case.summary(), device: device_name(&case, &fallback), total: limit, ctx: rctx, precursor: false });
+    sink(RunEvent::Ready { summary: case.summary(), device: device_name(&case, &fallback), total: limit, ctx: rctx, precursor: false, from });
     if let Some(r) = rec.as_mut() {
         r.w.manifest.summary = case.summary();
         r.w.manifest.device = device_name(&case, &fallback);
@@ -1225,7 +1289,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         written(&mut r.w, "run.json", m, sink);
     }
 
-    let mut pump = Pump::new(&case, &scenes, live_slices, live_nu);
+    let mut pump = Pump::new(&mut case, &scenes, live_slices, live_nu);
     pump.set_reports(&reports);
     pump.read = normalisation;
     // a run continued from a restart file goes on with its earlier run's scales
@@ -1241,6 +1305,8 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     let mut met: Vec<String> = vec![];
     loop {
         let started = Instant::now();
+        // the criterion that ends the run, once one is met
+        let mut ending: Option<String> = None;
         let (stopped, reason) = 'run: loop {
             loop {
                 match rx.try_recv() {
@@ -1252,7 +1318,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                             let changed = r != reports;
                             (stopping, reports) = (applicable(&s, RunKind::Lattice), r);
                             if let Some(r) = rec.as_mut().filter(|_| changed) {
-                                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples, sink);
+                                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, None, &samples, sink);
                             }
                             pump.set_reports(&reports);
                             case.set_probes(fluidcraft::case::probe_specs(&reports));
@@ -1262,9 +1328,11 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                                 sink(RunEvent::Note("reports on named surfaces added while a run is going get their values from the next run".into()));
                             }
                             case.set_surface_reports(specs);
-                            let limit = end(budget, from, &stopping);
-                            case.total_steps = limit.unwrap_or(UNBOUNDED);
-                            sink(RunEvent::Limit(limit));
+                            if ending.is_none() {
+                                let limit = end(budget, from, &stopping);
+                                case.total_steps = limit.unwrap_or(UNBOUNDED);
+                                sink(RunEvent::Limit(limit));
+                            }
                         }
                         Some(RunRequest::Scenes(s)) => {
                             scenes = s;
@@ -1276,14 +1344,14 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                         Some(RunRequest::Normalisation(n)) => pump.read = n,
                         Some(RunRequest::MeasureWind(points)) => {
                             case.measure_wind(points);
-                            pump.samples = SAMPLES_OF_A_WIND;
+                            Pump::set_samples(&mut case, SAMPLES_OF_A_WIND);
                         }
                         _ => {}
                     },
                 }
             }
-            // criteria are checked on each chunk's result, so changed ones take effect right away
-            if let Some(last) = samples.last().filter(|_| budget.criteria()) {
+            // criteria are checked before each chunk, so changed ones take effect right away
+            if let Some(last) = samples.last().filter(|_| budget.criteria() && ending.is_none()) {
                 let wall = wall + started.elapsed().as_secs_f64();
                 let p = StopProgress { step: last.step, time: last.time, wall, dt, dt_varies: false, pass_time: pass, samples: &samples, reports: &reports, ctx: rctx, residuals: &[] };
                 let now = fluidcraft::case::met_now(&stopping, &p);
@@ -1292,39 +1360,42 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                     met = now;
                 }
                 if let Some(r) = should_stop(&stopping, &p) {
-                    break (false, r);
+                    // some of the next sample is under way, more of it on a fast computer than on a
+                    // slow one: the run ends with that sample, at the same step on both
+                    case.total_steps = case.total_steps.min(case.sample_end(case.step));
+                    ending = Some(r);
                 }
             }
             if case.done() && case.in_flight() == 0 {
+                // the last sample as far as it has come, so the criterion that set the limit is seen to be met
+                if let Some(s) = pump.sample(&case, sink) {
+                    let got = Got { step: s.step, time: s.time, sample: Some(s) };
+                    if !keep(got, &mut pump, &mut case, &mut samples, &mut rec, &reports, sink) {
+                        return;
+                    }
+                    continue;
+                }
                 let own = budget.end(from, None).is_some_and(|e| case.step >= e);
-                break (false, if own { budget.reason("step") } else { "step limit".into() });
+                break (false, ending.unwrap_or_else(|| if own { budget.reason("step") } else { "step limit".into() }));
             }
-            if let Some(s) = pump.next(&mut case, sink, false) {
-                if s.diverged() {
-                    {
-                    sink(RunEvent::Fix(diverged_fix()));
-                    return fail(&mut rec, sink, diverged(&s));
-                }
-                }
-                samples.push(s.clone());
-                if let Some(r) = rec.as_mut() {
-                    r.sample(&mut case, &s, &reports, sink);
-                    r.residuals(pump.residuals.take(), sink);
+            pump.hold = rec.as_ref().map_or(usize::MAX, |r| r.hold(&case));
+            if let Some(got) = pump.next(&mut case, sink, false) {
+                if !keep(got, &mut pump, &mut case, &mut samples, &mut rec, &reports, sink) {
+                    return;
                 }
             }
         };
-        // the chunk still queued finishes; report it so the samples match the final field
-        while let Some(s) = pump.next(&mut case, sink, true) {
-            if s.diverged() {
-                {
-                    sink(RunEvent::Fix(diverged_fix()));
-                    return fail(&mut rec, sink, diverged(&s));
-                }
+        // what is still queued finishes, and the sample under way is reported as far as it has
+        // come, so the samples match the final field
+        while let Some(got) = pump.next(&mut case, sink, true) {
+            if !keep(got, &mut pump, &mut case, &mut samples, &mut rec, &reports, sink) {
+                return;
             }
-            samples.push(s.clone());
-            if let Some(r) = rec.as_mut() {
-                r.sample(&mut case, &s, &reports, sink);
-                r.residuals(pump.residuals.take(), sink);
+        }
+        if let Some(s) = pump.sample(&case, sink) {
+            let got = Got { step: s.step, time: s.time, sample: Some(s) };
+            if !keep(got, &mut pump, &mut case, &mut samples, &mut rec, &reports, sink) {
+                return;
             }
         }
         wall += started.elapsed().as_secs_f64();
@@ -1359,6 +1430,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             }
             close(&mut r.w, if stopped { "stopped" } else { "finished" }, reason.clone(), sink);
         }
+        rx.forget_stops();
         sink(RunEvent::Finished { stopped, reason });
         // the solution stays for pictures and exports, and to go on with; a criterion that is met
         // already keeps it where it is
@@ -1367,7 +1439,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             let changed = re != reports;
             (stopping, reports, scenes, pump.read) = (applicable(&st, RunKind::Lattice), re, sc, no);
             if let Some(r) = rec.as_mut().filter(|_| changed) {
-                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, &samples, sink);
+                crate::surface_reports::rewrite_values(&mut r.w, &reports, &r.started, None, &samples, sink);
             }
             pump.set_reports(&reports);
             case.set_probes(fluidcraft::case::probe_specs(&reports));
@@ -1394,6 +1466,28 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         sink(RunEvent::Continued { total: limit });
         let _ = reply.send(Ok(limit));
     }
+}
+
+/// Keep what a chunk of the full run brought: the sample, with its row and residuals in the run's
+/// folder, and what is due to be saved there. False when the lattice has blown up: the run has
+/// failed then.
+fn keep(got: Got, pump: &mut Pump, case: &mut TunnelCase, samples: &mut Vec<Sample>, rec: &mut Option<Rec>, reports: &ObjectList<Report>, sink: &dyn Fn(RunEvent)) -> bool {
+    if let Some(s) = got.sample {
+        if s.diverged() {
+            sink(RunEvent::Fix(diverged_fix()));
+            fail(rec, sink, diverged(&s));
+            return false;
+        }
+        if let Some(r) = rec.as_mut() {
+            r.sample(&s, reports, sink);
+            r.residuals(pump.residuals.take(), sink);
+        }
+        samples.push(s);
+    }
+    if let Some(r) = rec.as_mut() {
+        r.state(case, got.step, got.time, sink);
+    }
+    true
 }
 
 /// The run's result folder is written to again: a run that had ended goes on.
@@ -1461,6 +1555,7 @@ fn drive_precursor(
     };
     while pump.next(case, sink, true).is_some() {}
     rx.kept.extend(later);
+    pump.sample(case, sink);
     stopped
 }
 
@@ -1507,8 +1602,8 @@ pub struct Progress {
     /// Step limit of the current phase, when the criteria give one.
     pub total_steps: Option<usize>,
     pub step: usize,
-    /// The step the current stretch of the run started at: 0, or the step a run that had
-    /// ended went on from ([`RunEvent::Continued`]).
+    /// The step the current stretch of the run started at: 0, or the step it went on from, of a
+    /// run that had ended ([`RunEvent::Continued`]) or of a restart file.
     pub first_step: usize,
     pub mlups: f64,
     /// How a finite-volume run goes, at its latest sample.
@@ -1520,6 +1615,8 @@ pub struct Progress {
     pub courant_peak: (f64, f64),
     /// Where the Courant number was largest at the end of the latest stretch.
     pub courant_spot: Option<fluidcraft_case::solver::CourantSpot>,
+    /// Where the flow at the end of the latest stretch is wrong: it holds more energy there than it can.
+    pub energy_spot: Option<fluidcraft_case::solver::EnergySpot>,
     /// The time step the run picked for itself ([`RunEvent::TimeStep`]).
     pub time_step: Option<fluidcraft_case::Resolved<f64>>,
     pub ctx: Option<ReportContext>,
@@ -1625,6 +1722,7 @@ impl RunHandle {
                 inner_at_max: (0, 0),
                 courant_peak: (0.0, 0.0),
                 courant_spot: None,
+                energy_spot: None,
                 time_step: None,
                 ctx: None,
                 samples: vec![],
@@ -1643,7 +1741,9 @@ impl RunHandle {
         let sh = shared.clone();
         let sink: EventTap = Arc::new(move |e| {
             let e = match e {
-                RunEvent::Ready { summary, device, total, ctx, precursor } => RunEvent::Ready { summary, device, total, ctx: ReportContext { statics, ..ctx }, precursor },
+                RunEvent::Ready { summary, device, total, ctx, precursor, from } => {
+                    RunEvent::Ready { summary, device, total, ctx: ReportContext { statics, ..ctx }, precursor, from }
+                }
                 e => e,
             };
             {
@@ -1653,19 +1753,20 @@ impl RunHandle {
                 p.elapsed_s = p.started.elapsed().as_secs_f64();
                 match e {
                     RunEvent::Meshing(job) => p.meshing = Some(job.clone()),
-                    RunEvent::Ready { summary, device, total, ctx, precursor } => {
+                    RunEvent::Ready { summary, device, total, ctx, precursor, from } => {
                         p.meshing = None;
                         p.state = if *precursor { RunState::Initialising } else { RunState::Running };
                         p.summary = summary.clone();
                         p.device = device.clone();
                         p.total_steps = *total;
-                        p.step = 0;
-                        p.first_step = 0;
+                        p.step = *from;
+                        p.first_step = *from;
                         p.mlups = 0.0;
                         p.status = None;
                         p.inner_at_max = (0, 0);
                         p.courant_peak = (0.0, 0.0);
                         p.courant_spot = None;
+                        p.energy_spot = None;
                         p.started = Instant::now();
                         p.elapsed_s = 0.0;
                         if !precursor {
@@ -1678,7 +1779,10 @@ impl RunHandle {
                         p.status = *status;
                         if p.state == RunState::Running {
                             if let Some(st) = status {
-                                p.courant_peak = (p.courant_peak.0.max(st.courant_max.filter(|c| c.is_finite()).unwrap_or(0.0)), p.courant_peak.1.max(st.interface_courant.unwrap_or(0.0)));
+                                p.courant_peak = (
+                                    p.courant_peak.0.max(st.limiting_courant().filter(|c| c.is_finite()).unwrap_or(0.0)),
+                                    p.courant_peak.1.max(st.interface_courant.unwrap_or(0.0)),
+                                );
                             }
                             p.samples.push((**sample).clone());
                             if let Some((n, max)) = status.and_then(|s| s.inner_iterations.zip(s.max_inner_iterations)) {
@@ -1690,6 +1794,7 @@ impl RunHandle {
                         take_reports(&mut p.samples, changed.clone());
                         p.reports_taken += 1;
                     }
+                    RunEvent::Steps { step, mlups } => (p.step, p.mlups) = (*step, *mlups),
                     RunEvent::TimeStep(r) => p.time_step = Some(r.clone()),
                     RunEvent::Residuals(row) => {
                         if p.state == RunState::Running {
@@ -1732,6 +1837,7 @@ impl RunHandle {
                     RunEvent::Fields(f) => p.fields = Some(f.clone()),
                     RunEvent::Wind(w) => p.wind = Some(w.clone()),
                     RunEvent::CourantSpot(c) => p.courant_spot = Some(c.clone()),
+                    RunEvent::EnergySpot(e) => p.energy_spot = e.clone(),
                     RunEvent::Slice { .. } | RunEvent::Exported(_) => {}
                 }
             }
@@ -1873,6 +1979,10 @@ impl RunWatch {
         lock(&self.0 .0).state.active()
     }
 
+    pub fn progress<T>(&self, f: impl FnOnce(&Progress) -> T) -> T {
+        f(&lock(&self.0 .0))
+    }
+
     /// Wait until the run has a new event after `seen` (a `seq`) or has ended, at most
     /// `timeout`.
     pub fn wait_change(&self, timeout: Duration, seen: u64) {
@@ -1921,6 +2031,11 @@ mod tests {
         assert!(q.stop_asked() && q.stop_asked());
         assert!(matches!(q.try_recv(), Ok(RunRequest::Normalisation(_))));
         assert!(q.stop_asked() && matches!(q.try_recv(), Ok(RunRequest::Stop)) && !q.stop_asked());
+        // one that came while the run was on its way to its end is forgotten, and nothing else is
+        tx.send(RunRequest::Stop).unwrap();
+        tx.send(RunRequest::Normalisation(Normalisation::Off)).unwrap();
+        q.forget_stops();
+        assert!(!q.stop_asked() && matches!(q.try_recv(), Ok(RunRequest::Normalisation(_))));
         // an owner that has let the run go wants no mesh either
         drop(tx);
         assert!(q.stop_asked() && matches!(q.try_recv(), Err(TryRecvError::Disconnected)));

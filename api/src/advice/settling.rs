@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! How the reports of a run settle, for the advisor's `bp.convergence.settled`: each report's
-//! spread and drift over the last fifth of the run. A force or moment whose mean is about zero
+//! spread and drift at the end of the run ([`Ended`]). A force or moment whose mean is about zero
 //! (the lift of a symmetric body, a mean of 1e-6 N beside a drag of 1e-4 N) never settles
 //! against its own mean, so it is judged against the largest force or moment of its kind in the
 //! case ([`Settling::of_scaled`]); every other report keeps its own mean, and so does a force or
@@ -10,8 +10,9 @@
 //! ([`Settling::of_largest`]). A temperature counts from absolute zero, so it is judged against how
 //! far it has gone from the one the flow starts at ([`Settling::of_temperature`]).
 
-use fluidcraft::case::{Report, ReportKind};
-use fluidcraft_advisor::Settling;
+use fluidcraft::case::{Case, Report, ReportKind};
+use fluidcraft::tunnel::Sample;
+use fluidcraft_advisor::{rest_on_its_way, Ended, Settling};
 
 /// The kinds of load whose reports share a scale: a force is compared with the case's largest
 /// force, a coefficient with its largest coefficient of that kind.
@@ -41,15 +42,15 @@ fn load_of(r: &Report) -> Option<Load> {
 /// How each report settles; `values` holds the series `(time or step, value)` of each of
 /// `reports`, in their order, and `start` is the temperature the flow starts at, K. A report with
 /// too few values or a mean of zero has no entry, nor has one of the run itself (its elapsed time
-/// grows to the end).
-pub(crate) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>], start: Option<f64>) -> Vec<Settling> {
+/// grows to the end). `ended`: how the run they are of did ([`crate::report_table::End`]).
+pub(crate) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>], ended: Ended, start: Option<f64>) -> Vec<Settling> {
     let own: Vec<Option<Settling>> = reports
         .iter()
         .zip(values)
-        .map(|(r, v)| match start.filter(|_| r.unit() == "K") {
+        .map(|(r, v)| match start.filter(|_| fluidcraft::reports::gives_temperatures(reports, r)) {
             _ if r.of_the_run() => None,
-            Some(t) => Settling::of_temperature(&r.name, v, t),
-            None => Settling::of(&r.name, v),
+            Some(t) => Settling::of_temperature(&r.name, v, ended, t),
+            None => Settling::of(&r.name, v, ended),
         })
         .collect();
     // the largest |mean| of each kind of load, with the report that has it
@@ -67,7 +68,7 @@ pub(crate) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>], start: Op
         .zip(&own)
         .filter_map(|((r, v), s)| match load_of(r).and_then(&largest) {
             Some(load) => {
-                let mut s = Settling::of_scaled(&r.name, v, Some(load))?;
+                let mut s = Settling::of_scaled(&r.name, v, ended, Some(load))?;
                 let share = s.mean.abs() / load.1;
                 s.of_largest = (s.scale.is_none() && share < 1.0 && !is_drag(r)).then_some(share);
                 Some(s)
@@ -75,6 +76,22 @@ pub(crate) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>], start: Op
             None => s.clone(),
         })
         .collect()
+}
+
+/// [`settling`] of the reports of a run with these `samples`. The force on the whole part has settled in a
+/// steady run when the rest of it stands still too ([`Settling::rest`]).
+pub(crate) fn settling_of(reports: &[Report], samples: &[Sample], values: &[Vec<(f64, f64)>], ended: Ended, start: Option<f64>) -> Vec<Settling> {
+    let force: Vec<(f64, [f64; 3])> = samples.iter().map(|s| (s.time, s.force)).collect();
+    let rest = rest_on_its_way(&force, ended);
+    let whole = |s: &Settling| reports.iter().any(|r| r.name == s.report && r.is_whole_force());
+    settling(reports, values, ended, start).into_iter().map(|s| Settling { rest: rest.filter(|_| whole(&s)), ..s }).collect()
+}
+
+/// Those of `settled` that are of the reports of `case` itself, which the advice goes by. What one
+/// surface of a breakdown carries ([`Case::with_breakdowns`], "Drag force: Part/Mirror") says nothing
+/// of whether the total has settled; the table of values tells how each of them stands.
+pub(crate) fn of_its_own(case: &Case, settled: Vec<Settling>) -> Vec<Settling> {
+    settled.into_iter().filter(|s| case.reports.find(&s.report).is_some()).collect()
 }
 
 /// A load along the flow: small beside the lift of a wing, it is still what the wing was run for.
@@ -110,9 +127,9 @@ mod tests {
         // a mean of 1e-6: against its own mean that is 40 %, against the drag a third of a percent
         let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), Report::force("Lift force", [0.0, 0.0, 1.0])];
         let values = [series(100, 1e-4, 1e-7, 0.0), series(100, 1e-6, 4e-7, 0.0)];
-        let own = Settling::of("Lift force", &values[1]).unwrap();
+        let own = Settling::of("Lift force", &values[1], Ended::InTime).unwrap();
         assert!(own.spread > 0.2, "against its own mean the lift looks unsettled: {own:?}");
-        let s = settling(&reports, &values, None);
+        let s = settling(&reports, &values, Ended::InTime, None);
         assert_eq!(s.len(), 2);
         assert!(s[0].scale.is_none(), "the drag is the largest load: {:?}", s[0]);
         let lift = &s[1];
@@ -124,10 +141,21 @@ mod tests {
     }
 
     #[test]
+    fn what_one_surface_carries_does_not_hold_the_result_back() {
+        // the drag of a car is flat, and one of its mirrors still moves by a quarter of the little it has
+        let case = Case { reports: [Report::force("Drag force", [1.0, 0.0, 0.0])].into_iter().collect(), ..Case::default() };
+        let mut mirror = Report::force("Drag force: Part/Mirror", [1.0, 0.0, 0.0]);
+        mirror.surfaces = vec!["Part/Mirror".into()];
+        let s = settling(&[case.reports.0[0].clone(), mirror], &[series(100, 758.0, 0.5, 0.0), series(100, 2.0, 0.01, 0.025)], Ended::AtRest, None);
+        assert_eq!(settled_warnings(true, s.clone()), vec!["reports/Drag force: Part/Mirror".to_string()]);
+        assert!(settled_warnings(true, of_its_own(&case, s)).is_empty());
+    }
+
+    #[test]
     fn the_time_a_run_takes_has_nothing_to_settle() {
         let elapsed = Report::new("Elapsed time", ReportKind::System { quantity: fluidcraft::reports::SystemQuantity::ElapsedTime });
         let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), elapsed];
-        let s = settling(&reports, &[series(100, 1e-4, 1e-7, 0.0), series(100, 0.0, 0.0, 0.25)], None);
+        let s = settling(&reports, &[series(100, 1e-4, 1e-7, 0.0), series(100, 0.0, 0.0, 0.25)], Ended::InTime, None);
         assert_eq!(s.iter().map(|s| s.report.as_str()).collect::<Vec<_>>(), ["Drag force"]);
         assert!(settled_warnings(true, s).is_empty(), "nobody is told to run longer until the clock stops");
     }
@@ -137,7 +165,7 @@ mod tests {
         let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), Report::force("Lift force", [0.0, 0.0, 1.0])];
         // a ramp of 5e-7 a step, about 7 % over the last fifth of the run, with the lift as quiet as before
         let values = [series(100, 1e-4, 1e-7, 1e-4 * 0.1 / 20.0), series(100, 1e-6, 4e-7, 0.0)];
-        let s = settling(&reports, &values, None);
+        let s = settling(&reports, &values, Ended::InTime, None);
         assert!(s[0].drift > 0.05 && s[0].scale.is_none(), "{:?}", s[0]);
         assert_eq!(settled_warnings(false, s.clone()), vec!["reports/Drag force".to_string()]);
         assert_eq!(settled_warnings(true, s), vec!["reports/Drag force".to_string()]);
@@ -149,7 +177,7 @@ mod tests {
         // itself is a tenth, not the hundredth it is of the lift
         let reports = [Report::force("Lift force", [0.0, 0.0, 1.0]), Report::force("Drag force", [1.0, 0.0, 0.0])];
         let values = [series(100, 100.0, 0.01, 0.0), series(100, 3.0, 0.01, 0.03)];
-        let s = settling(&reports, &values, None);
+        let s = settling(&reports, &values, Ended::InTime, None);
         assert!(s[1].scale.is_none() && s[1].drift > 0.05, "{:?}", s[1]);
         assert!(s[1].of_largest.is_none(), "the drag counts, however large the lift is: {:?}", s[1]);
         assert_eq!(settled_warnings(true, s), vec!["reports/Drag force".to_string()]);
@@ -160,7 +188,7 @@ mod tests {
         // a bracket at 10 m/s: the drag is flat, and the side force, a twentieth of it, still moves
         // by 4 % of itself, which is 0.2 % of the drag
         let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), Report::force("Side force", [0.0, 1.0, 0.0])];
-        let run = |slope: f64| settling(&reports, &[series(100, 0.336, 1e-4, 0.0), series(100, 0.0154, 1e-6, slope)], None);
+        let run = |slope: f64| settling(&reports, &[series(100, 0.336, 1e-4, 0.0), series(100, 0.0154, 1e-6, slope)], Ended::InTime, None);
         let s = run(0.0154 * 0.04 / 20.0);
         assert!(s[0].of_largest.is_none() && s[1].scale.is_none() && s[1].drift > 0.03, "{s:?}");
         assert!((s[1].of_largest.unwrap() - 0.0154 / 0.336).abs() < 0.01, "{:?}", s[1]);
@@ -178,7 +206,7 @@ mod tests {
             Report::new("Probe", ReportKind::Probe { at: [0.0; 3], quantity: Default::default(), field: None, at_part: None, field_unit: String::new() }),
         ];
         let values = [series(100, 0.5, 1e-4, 0.0), series(100, 1e-4, 5e-5, 0.0), series(100, 1e-3, 5e-4, 0.0), series(100, 1e-6, 4e-7, 0.0)];
-        let s = settling(&reports, &values, None);
+        let s = settling(&reports, &values, Ended::InTime, None);
         // the lift coefficient against the drag coefficient; the lift force is the only force, so
         // it is its own scale; the probe is no force, however small
         assert_eq!(s[1].scale.as_ref().map(|(r, _)| r.as_str()), Some("Drag coefficient"));
@@ -194,7 +222,7 @@ mod tests {
             let all = [(force("Drag force", [1.0, 0.0, 0.0]), series(100, 1e-4, 1e-7, 0.0)), (force("Side force", [0.0, 1.0, 0.0]), nan.clone()), (force("Lift force", [0.0, 0.0, 1.0]), series(100, 1e-6, 4e-7, 0.0))];
             let reports: Vec<Report> = order.iter().map(|&i| all[i].0.clone()).collect();
             let values: Vec<Vec<(f64, f64)>> = order.iter().map(|&i| all[i].1.clone()).collect();
-            let s = settling(&reports, &values, None);
+            let s = settling(&reports, &values, Ended::InTime, None);
             let lift = s.iter().find(|x| x.report == "Lift force").unwrap();
             assert_eq!(lift.scale.as_ref().map(|(r, _)| r.as_str()), Some("Drag force"), "{order:?}: {lift:?}");
         }
@@ -204,11 +232,11 @@ mod tests {
     fn the_sign_of_the_mean_does_not_matter_and_the_edge_is_two_percent_of_the_load() {
         let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), Report::force("Lift force", [0.0, 0.0, 1.0])];
         // a lift of -1e-6 is as much about zero as one of +1e-6; the drag may point either way
-        let s = settling(&reports, &[series(100, -1e-4, 1e-7, 0.0), series(100, -1e-6, 4e-7, 0.0)], None);
+        let s = settling(&reports, &[series(100, -1e-4, 1e-7, 0.0), series(100, -1e-6, 4e-7, 0.0)], Ended::InTime, None);
         assert_eq!(s[1].scale.as_ref().map(|(r, _)| r.as_str()), Some("Drag force"), "{:?}", s[1]);
         // just under 2 % of the load: about zero; just over: a number of its own
-        let under = settling(&reports, &[series(100, 1e-4, 1e-8, 0.0), series(100, 1.9e-6, 1e-8, 0.0)], None);
-        let over = settling(&reports, &[series(100, 1e-4, 1e-8, 0.0), series(100, 2.1e-6, 1e-8, 0.0)], None);
+        let under = settling(&reports, &[series(100, 1e-4, 1e-8, 0.0), series(100, 1.9e-6, 1e-8, 0.0)], Ended::InTime, None);
+        let over = settling(&reports, &[series(100, 1e-4, 1e-8, 0.0), series(100, 2.1e-6, 1e-8, 0.0)], Ended::InTime, None);
         assert!(under[1].scale.is_some() && over[1].scale.is_none(), "{:?} {:?}", under[1], over[1]);
     }
 
@@ -222,13 +250,13 @@ mod tests {
         pressure.part = fluidcraft::reports::ForcePart::Pressure;
         let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), hull, pressure];
         let values = [series(100, 1e-4, 1e-7, 0.0), series(100, 1e-6, 4e-7, 0.0), series(100, 1e-6, 4e-7, 0.0)];
-        let s = settling(&reports, &values, None);
+        let s = settling(&reports, &values, Ended::InTime, None);
         assert!(s[1].scale.is_none() && s[1].spread > 0.2, "{:?}", s[1]);
         assert!(s[2].scale.is_none() && s[2].spread > 0.2, "{:?}", s[2]);
         // and a restricted force does not become the scale of the whole part's
         let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), reports[1].clone()];
         let big_hull = [series(100, 1e-6, 4e-7, 0.0), series(100, 1e-4, 1e-7, 0.0)];
-        let s = settling(&reports, &big_hull, None);
+        let s = settling(&reports, &big_hull, Ended::InTime, None);
         assert!(s[0].scale.is_none(), "{:?}", s[0]);
     }
 }

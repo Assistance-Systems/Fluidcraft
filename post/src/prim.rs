@@ -3,7 +3,9 @@
 //! scale (or one colour) per vertex. A renderer needs nothing else: it looks the scale position
 //! up in the scale's colour map ([`crate::colormap::lut`]) and bands it when the scale has levels.
 
+use crate::colormap;
 use fluidcraft_case::scene::Colormap;
+use fluidcraft_case::units::ShownAs;
 
 /// Triangles, e.g. a section plane, a part surface or an isosurface.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -47,7 +49,10 @@ pub enum Primitive {
 pub struct Scale {
     /// e.g. "Velocity: x".
     pub title: String,
+    /// The unit of the values, and of `min` and `max`.
     pub unit: String,
+    /// The unit they are read in on the picture, when that is another.
+    pub shown: Option<ShownAs>,
     pub map: Colormap,
     pub min: f64,
     pub max: f64,
@@ -68,6 +73,24 @@ pub struct Scale {
 }
 
 impl Scale {
+    /// About `target` round numbers along the bar, in the unit it is read in: where each lies (a value
+    /// of the scale) and how it is written.
+    pub fn numbers(&self, target: usize) -> Vec<(f64, String)> {
+        let own = |v: f64| self.shown.as_ref().map_or(v, |s| s.si(v));
+        let read = |v: f64| self.shown.as_ref().map_or(v, |s| s.of(v));
+        colormap::ticks(read(self.min), read(self.max), target, self.log).into_iter().map(|v| (own(v), colormap::label_in(&self.format, v))).collect()
+    }
+
+    /// What stands over the bar: "Velocity: x (m/s)".
+    pub fn heading(&self) -> String {
+        let unit = self.shown.as_ref().map_or(&self.unit, |s| &s.unit).trim();
+        if unit.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{} ({unit})", self.title)
+        }
+    }
+
     /// Position of `v` on this scale, 0..1, clamped; NaN for NaN (and for v < 0 on a log scale).
     /// Zero on a log scale lies below any minimum, so it takes the scale's start, as other values
     /// below the range do: a schlieren picture's still air shows in the lightest shade.
@@ -194,6 +217,24 @@ impl Drawing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bar_is_numbered_in_the_unit_it_is_read_in() {
+        use fluidcraft_case::units::in_unit;
+        let written = |s: &Scale| s.numbers(5).into_iter().map(|n| n.1).collect::<Vec<_>>();
+        let kelvin = Scale { title: "Temperature".into(), unit: "K".into(), min: 293.15, max: 333.15, ..Default::default() };
+        assert_eq!((kelvin.heading().as_str(), written(&kelvin)), ("Temperature (K)", ["300", "310", "320", "330"].map(String::from).to_vec()));
+        let warm = Scale { shown: in_unit("K", true, "°C").ok(), ..kelvin };
+        assert_eq!((warm.heading().as_str(), written(&warm)), ("Temperature (°C)", ["20", "30", "40", "50", "60"].map(String::from).to_vec()));
+        // each number stands where its value is
+        let places: Vec<f32> = warm.numbers(5).iter().map(|n| warm.position(n.0)).collect();
+        assert!(places.iter().zip([0.0, 0.25, 0.5, 0.75, 1.0]).all(|(a, b)| (a - b).abs() < 1e-6), "{places:?}");
+        // a log scale counts factors of ten in its unit too
+        let slow =
+            Scale { title: "Velocity".into(), unit: "m/s".into(), shown: in_unit("m/s", false, "km/h").ok(), min: 1.0 / 3.6, max: 100.0 / 3.6, log: true, ..Default::default() };
+        assert_eq!(written(&slow), ["1", "2", "5", "10", "20", "50", "100"].map(String::from).to_vec());
+        assert_eq!(Scale { title: "Pressure coefficient".into(), ..Default::default() }.heading(), "Pressure coefficient");
+    }
 
     #[test]
     fn scale_positions() {

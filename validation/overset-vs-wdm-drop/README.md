@@ -20,26 +20,28 @@ fluid at rest) gives each mesh its own short spike in air.
 
 | Cells around | Peak F_y | RMS difference / peak | Speed / V0 | Position / fall |
 |---|---|---|---|---|
-| 32 (overset 4576, whole domain 864 cells) | −0.45 % | 3.90 % | 2.17 % | 0.84 % |
-| 64 (overset 6673, whole domain 2176 cells) | **+8.2 %** | **5.38 %** | 1.75 % | 0.60 % |
+| 32 (overset 4576, whole domain 864 cells) | −5.2 % | 1.63 % | 0.23 % | 0.15 % |
+| 48 (overset 5268, whole domain 1488 cells) | +2.6 % | 1.03 % | 0.14 % | 0.06 % |
+| 64 (overset 6673, whole domain 2176 cells) | +0.2 % | 1.36 % | 0.27 % | 0.04 % |
 
-The tolerances are a peak within 6 %, an RMS difference within 4 %, speed within 2.5 % of V0 and
-position within 1 % of the fall. 32 around, the test, meets all four. 64 around misses the peak
-and the RMS difference: just after contact, at 10.5 ms, the overset force spikes to 176 N/m,
-where the whole-domain force peaks at 162 N/m. With first-order time steps (Euler) 64 around
-gives +4.8 % and 2.46 %, as before the second-order steps (BDF2) became the default; why the
-overset run agrees less with BDF2 is not found yet. The slamming force is noisy in both runs, so
-the peak is the weakest measure. The speed, the force's integral, agrees within 2.2 % of V0.
+The tolerances are a peak within 6 %, an RMS difference within 2.5 %, speed within 0.5 % of V0 and
+position within 0.3 % of the fall. All three meshes meet them. The slamming force is noisy in both
+runs, so the peak is the weakest measure.
+
+Up to 0.13.0 the two runs were further apart: 3.9 % in RMS, 2.2 % in speed and 0.8 % in position with 32
+cells around, and with 64 a peak 8 % too high. The force on a body whose speed changes was wrong on
+overset meshes, and by both ways of motion it jumped when the time step changed its length. See
+VALIDATION.md, "Moving overset body with a free surface", and the test `overset/tests/body_force.rs`.
 
 The preflight warns that only 2.2 cells lie between the hand-overs at the waterline (2.8 cells
-at 64 around), where 4 are wanted. A finer background did not bring the two runs closer.
+at 64 around), where 4 are wanted.
 
 The 64-cell histories are in `results/overset_cylinder_drop.csv`.
 
-This case found a bug that made a cell moving vertically through the surface carry a stale
+This case also found a bug that made a cell moving vertically through the surface carry a stale
 pressure into the hand-over. It is described in VALIDATION.md, "Free fall into water".
 
 How to run:
 
-    cargo test --release -p fluidcraft-overset --test drop -- --nocapture             # 32 around, ~30 s
-    cargo run --release -p fluidcraft-overset --example cylinder_drop -- 64 0.1 > drop64.csv   # ~2 min
+    cargo test --release -p fluidcraft-overset --test drop -- --nocapture             # 32 around, ~1 min
+    cargo run --release -p fluidcraft-overset --example cylinder_drop -- 64 0.1 > drop64.csv   # ~3 min

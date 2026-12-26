@@ -211,15 +211,11 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
 }
 
 /// What a solver without rotating zones leaves at rest: the lattice Boltzmann method (fix: the finite-volume method), which
-/// slides a wall and turns it about an axis of its own, and the density-based solver, which only slides one.
+/// slides a wall and turns it about an axis of its own, and the density-based solver, whose zones alone are told here: it
+/// slides a wall, and the case check says where one would turn (`boundary.motion_not_run`).
 fn not_turned(lbm: bool, rot: &RotationFacts, v: &mut Vec<Issue>) {
     let rotors = rot.zones.as_slice();
-    let stands = |m: &WallMotion| match m {
-        WallMotion::Slides { .. } => false,
-        WallMotion::Rotating { .. } => !lbm,
-        WallMotion::WithZone { .. } => true,
-    };
-    let walls: Vec<_> = rot.moving_walls.iter().filter(|(_, _, m)| stands(m)).collect();
+    let walls: Vec<_> = rot.moving_walls.iter().filter(|(_, _, m)| lbm && matches!(m, WallMotion::WithZone { .. })).collect();
     let mut what: Vec<String> = rotors.iter().map(|z| format!("zone \"{}\"", z.zone.name)).collect();
     what.extend(walls.iter().map(|(_, b, _)| format!("wall \"{b}\"")));
     let node = match (rotors.first(), walls.first()) {
@@ -231,7 +227,7 @@ fn not_turned(lbm: bool, rot: &RotationFacts, v: &mut Vec<Issue>) {
     let i = Issue::warning(node, format!("{solver}: it leaves {} at rest; the pressure-based finite-volume solver turns them", what.join(" and ")))
         .rule("bp.physics.rotation_solver");
     v.push(if lbm {
-        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}))
+        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}}))
     } else {
         i.hint("run the rotor single-phase on the pressure-based finite-volume solver, or leave the rotation out")
     });
@@ -790,7 +786,7 @@ mod tests {
         // steady, with the torque swinging by 20 % at the end
         let s = tank(cylinder(), rotor(json!({})), with_zone(), "steady");
         let mut f = facts(&s);
-        let swing = Settling { report: "Torque".into(), mean: 2.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None };
+        let swing = Settling { report: "Torque".into(), mean: 2.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None, over: None, rest: None };
         f.run = Some(RunFacts { finished: true, steady: true, steps: 1000, settled: vec![swing], ..Default::default() });
         let v = mine(&f);
         assert_eq!((v[0].rule.as_str(), v[0].severity), ("bp.physics.frozen_rotor_unsteady", Severity::Warning));
@@ -891,7 +887,7 @@ mod tests {
     fn a_sliding_mesh_needs_a_mesh_with_a_seam_and_is_best_started_from_a_frozen_rotor() {
         // the automated mesh is made in one piece: use the frozen rotor, or import a mesh
         let (_, mut f) = sliding(None);
-        f.fv_mesh = Some(crate::FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None });
+        f.fv_mesh = Some(crate::FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None, thin: None });
         let v = mine(&f);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!((v[0].rule.as_str(), v[0].severity), ("bp.mesh.sliding_interface", Severity::Warning));
@@ -947,7 +943,7 @@ mod tests {
         for motion in [&wheel, &ground] {
             assert!(mine(&alone(motion.clone(), SolverKind::Lbm)).is_empty());
         }
-        // the density-based solver neither, with a hint to the pressure-based one
+        // the density-based solver turns no zones, with a hint to the pressure-based one (of a wall that turns the case check says so)
         let mut f = facts(&s);
         f.stream = Some(crate::StreamFacts {
             physics: "Flow".into(),
@@ -962,7 +958,10 @@ mod tests {
         });
         let v = mine(&f);
         assert_eq!(v.len(), 1, "{v:?}");
-        assert!(v[0].message.starts_with("the density-based solver turns nothing: it leaves zone \"Rotor\" and wall \"Blades\" at rest") && v[0].fix.is_none(), "{v:?}");
+        assert!(v[0].message.starts_with("the density-based solver turns nothing: it leaves zone \"Rotor\" at rest; ") && v[0].fix.is_none(), "{v:?}");
+        // a wall alone: the solver slides it, or the case check says that it does not turn it
+        f.rotation.as_mut().unwrap().zones.clear();
+        assert!(mine(&f).is_empty(), "{:?}", mine(&f));
         // the free-surface solver turns zones and walls
         let mut f = facts(&s);
         f.physics.as_mut().unwrap().free_surface = true;

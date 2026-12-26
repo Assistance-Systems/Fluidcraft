@@ -157,6 +157,7 @@ pub fn groups(tab: Tab, plots: &[String]) -> Vec<Group> {
                 .map(|n| p(n.trim_end_matches(" monitor"), Icon::Plot, "Show this plot", Pal::Select(crate::tree::NodeId::obj(fluidcraft::case::Kind::Monitor, n))))
                 .collect();
             shown.push(p("Values", Icon::Table, "Every report's latest value, mean, minimum and maximum", Pal::ReportValues));
+            shown.push(p("Runs", Icon::Compare, "What each run answered, and what was changed from one to the next", Pal::Runs));
             v.push(group("Plots", shown));
             v.push(group(
                 "Share",
@@ -174,7 +175,7 @@ pub fn groups(tab: Tab, plots: &[String]) -> Vec<Group> {
             group(
                 "Study",
                 vec![
-                    p("Parameter study", Icon::Sliders, "Vary inputs from a table", Pal::Study),
+                    p("Parameter study", Icon::Sliders, "Try several speeds, angles, sizes or files: a run for each", Pal::Study),
                     p("Wind comfort", Icon::Streamlines, "How often it blows too hard for people on foot round the buildings", Pal::WindComfort),
                     p("New parameter", Icon::Function, "A named value that numbers follow", Pal::NewParameter),
                 ],

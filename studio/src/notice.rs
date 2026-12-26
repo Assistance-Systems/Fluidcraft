@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Notices when a run or a background job ends: a note in the corner of the window with Open
-//! results and Show log, and the taskbar button asks for attention when Studio is not the window
-//! in front, so a run that finishes while you work in another program is not missed. A run you
-//! stop yourself, or a job you cancel, gives no notice. View state only: nothing here changes
-//! the case.
+//! Notices when a run, a study or a background job ends: a note in the corner of the window with
+//! Open results and Show log, and the taskbar button asks for attention when Studio is not the
+//! window in front, so a run that finishes while you work in another program is not missed. A run or
+//! a study you stop yourself, or a job you cancel, gives no notice. View state only: nothing here
+//! changes the case.
 
 use eframe::egui::{self, RichText};
 use fluidcraft_api::jobs::Job;
@@ -23,6 +23,10 @@ pub enum Source {
     Run { log_from: usize },
     /// A background job, with the folder of its results.
     Job { id: String, run_dir: Option<PathBuf> },
+    /// The case's parameter study.
+    Study,
+    /// The case's study of the wind comfort.
+    WindComfort,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,15 +64,20 @@ impl Notices {
         self.forget_runs();
     }
 
+    /// A study of the case began: the notices before it go, as with a run.
+    pub fn study_began(&mut self) {
+        self.forget_runs();
+    }
+
     /// A case was opened or made: the notices of Studio's own runs are about the case before,
     /// so they go.
     pub fn case_changed(&mut self) {
         self.forget_runs();
     }
 
-    /// Take the notices of Studio's own runs away (a background job goes on with its own).
+    /// Take the notices of the case's own runs and studies away (a background job goes on with its own).
     fn forget_runs(&mut self) {
-        self.list.retain(|n| !matches!(n.source, Source::Run { .. }));
+        self.list.retain(|n| matches!(n.source, Source::Job { .. }));
     }
 
     /// Studio's run ended by itself: finished (`why` is the stopping criterion that ended it) or
@@ -139,14 +148,18 @@ impl Notices {
                             let results = match &n.source {
                                 Source::Run { .. } => !n.failed,
                                 Source::Job { run_dir, .. } => run_dir.is_some(),
+                                // (its table says of each run how it went)
+                                Source::Study | Source::WindComfort => true,
                             };
                             if results && ui.button("Open results").on_hover_text(results_tip(&n.source)).clicked() {
                                 act = Some(Act::Results(n.source.clone()));
                                 close = Some(i);
                             }
-                            if ui.button("Show log").on_hover_text(log_tip(&n.source)).clicked() {
-                                act = Some(Act::Log(n.source.clone()));
-                                close = Some(i);
+                            if let Some(tip) = log_tip(&n.source) {
+                                if ui.button("Show log").on_hover_text(tip).clicked() {
+                                    act = Some(Act::Log(n.source.clone()));
+                                    close = Some(i);
+                                }
                             }
                         });
                     });
@@ -191,13 +204,17 @@ fn results_tip(s: &Source) -> &'static str {
     match s {
         Source::Run { .. } => "Show the case's plots",
         Source::Job { .. } => "Open the job's saved states (File > Saved states…)",
+        Source::Study => "Show what each run of the study answered",
+        Source::WindComfort => "Show how the wind is round the buildings",
     }
 }
 
-fn log_tip(s: &Source) -> &'static str {
+/// What Show log shows; none for a study, whose runs have a log each.
+fn log_tip(s: &Source) -> Option<&'static str> {
     match s {
-        Source::Run { .. } => "What the run wrote to the output window",
-        Source::Job { .. } => "The job queue: each job's state and why it ended (Tools > Jobs)",
+        Source::Run { .. } => Some("What the run wrote to the output window"),
+        Source::Job { .. } => Some("The job queue: each job's state and why it ended (Tools > Jobs)"),
+        Source::Study | Source::WindComfort => None,
     }
 }
 
@@ -322,5 +339,11 @@ mod tests {
         assert_eq!(n.list().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Job \"case c\" failed"], "only the job's");
         n.run_ended(&ctx, false, "report converged");
         assert_eq!(n.list()[1].source, Source::Run { log_from: 7 });
+        // so does a study, and its own goes with the next run
+        n.study_began();
+        n.push(&ctx, Notice { title: "Study of Inlet speed finished".into(), detail: String::new(), failed: false, source: Source::Study });
+        assert_eq!(n.list().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Job \"case c\" failed", "Study of Inlet speed finished"]);
+        n.run_began(9);
+        assert_eq!(n.list().len(), 1);
     }
 }

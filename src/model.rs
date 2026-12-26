@@ -8,8 +8,8 @@
 //! them, and nothing else is made again.
 
 use crate::case::{
-    automatic_criteria, converged_default, limits_run, Basis, Case, Kind, MeshKind, MeshSpec, MeshSurface, Monitor, Normalisation, PolySource, RansModel, Report, ReportKind, RunKind,
-    SolverMethod, SolverSpec, StopCriterion, StopKind, TimeScheme,
+    automatic_criteria, converged_default, limits_run, Basis, Case, Kind, MeshKind, MeshSpec, MeshSurface, Monitor, Normalisation, PolySource, RansModel, Report, ReportKind,
+    RunKind, SolverMethod, SolverSpec, StopCriterion, StopKind, TimeScheme,
 };
 use crate::solver::Face;
 use crate::tunnel::{TunnelFaces, TunnelOpts};
@@ -19,6 +19,7 @@ use fluidcraft_case::setup::templates::{self, Lifeboat};
 use fluidcraft_case::rotation::WallMotion;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Domain, Initial, InletGiven, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
 use fluidcraft_case::units::Quantity;
+use fluidcraft_case::wind::Land;
 use serde::{Deserialize, Serialize};
 
 /// What a case has from the mesh it runs on, as it was before that mesh changed
@@ -33,7 +34,7 @@ pub struct MeshBefore {
 }
 
 /// `names` in a sentence: "a", "b" and "c".
-fn listed(names: &[String]) -> String {
+pub(crate) fn listed(names: &[String]) -> String {
     match names.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => names.concat(),
@@ -47,11 +48,17 @@ pub fn main_inlet(r: &Region) -> Option<&Boundary> {
 
 /// A remembered value that is not part of what it is kept in: two cases equal but for it are
 /// equal.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Memo(pub Option<f64>);
+#[derive(Clone, Copy, Debug)]
+pub struct Memo<T>(pub Option<T>);
 
-impl PartialEq for Memo {
-    fn eq(&self, _: &Memo) -> bool {
+impl<T> Default for Memo<T> {
+    fn default() -> Memo<T> {
+        Memo(None)
+    }
+}
+
+impl<T> PartialEq for Memo<T> {
+    fn eq(&self, _: &Memo<T>) -> bool {
         true
     }
 }
@@ -59,7 +66,7 @@ impl PartialEq for Memo {
 /// The speed and the unit direction of an inlet (+X when it has none): the direction given, or
 /// with the flow normal to the boundary the normal into the tunnel of the face it is on
 /// ([`Boundary::inflow_direction`]).
-fn inlet_velocity(b: &Boundary) -> Option<(f64, [f64; 3])> {
+pub(crate) fn inlet_velocity(b: &Boundary) -> Option<(f64, [f64; 3])> {
     match b.kind {
         BoundaryKind::Inlet { speed, .. } => Some((speed, b.inflow_direction().unwrap_or([1.0, 0.0, 0.0]))),
         _ => None,
@@ -123,7 +130,15 @@ pub fn template_list() -> Vec<(&'static str, &'static str)> {
     vec![
         ("wind_tunnel", "A part in a wind or water tunnel: forces, drag and lift at a steady speed. Inputs: part file, unit, speed, fluid."),
         ("internal_flow", "The flow through a pipe, a duct, a valve or a tank, and the pressure drop it takes. Inputs: part file, unit, speed at the inlet, fluid."),
-        ("wind_comfort", "The wind round buildings, and how often it blows too hard for people on foot there (NEN 8100, Lawson). Inputs: the buildings (a map file or a model), the land round them, the wind of the place."),
+        (
+            "wind_on_building",
+            "The wind on a building, a mast or anything else that stands on the ground: the force on it, the pressure on its walls and the wind around it. Inputs: part file, unit, wind speed, where the wind comes from, terrain.",
+        ),
+        ("wind_comfort", "The wind round buildings, and how often it blows too hard for people on foot there (NEN 8100, Lawson). Inputs: the buildings (a map file or a model), the terrain, the wind of the place."),
+        (
+            "hot_part",
+            "A part that makes heat, cooled by the air or water that flows past it: how hot it gets. Inputs: part file, unit, material, heat, speed, temperature, fluid.",
+        ),
         (
             "free_fall_lifeboat",
             "A free-fall lifeboat dropped from its rail into calm water: free surface, gravity and a body free to move. Inputs: hull file, mass, CG, inertia, drop height, rail exit speed and angle.",
@@ -142,6 +157,12 @@ pub enum TemplateInputs {
     /// The flow inside a part: a pipe, a duct, a valve or a tank. Every opening of the part gets a
     /// lid; the first from low to high x is the inlet, the others are outlets.
     InternalFlow(InternalFlow),
+    /// The wind on a building: a wind that grows with the height over ground as rough as the terrain
+    /// is, and room around the building for it. The building is turned so that the wind runs along +X.
+    WindOnBuilding(WindOnBuilding),
+    /// A part that makes heat in a stream of air or water: the part conducts it, the flow takes it
+    /// away, and the run goes on until the part's highest temperature has settled.
+    HotPart(HotPart),
     /// The wind round buildings, and how often it blows too hard for people on foot there. The
     /// tunnel is made ready for them, and the wind is run from every direction.
     WindComfort(WindRoundBuildings),
@@ -162,7 +183,7 @@ pub struct WindRoundBuildings {
     /// The land round them, which the wind comes in over: `sea`, `open`, `farmland`, `suburb`
     /// (when left out) or `city`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub land: Option<fluidcraft_case::wind::Land>,
+    pub land: Option<Land>,
     /// How fine the cells are where people walk, and how long each direction runs: `draft` (a first
     /// look, when left out), `standard` or `final`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +244,108 @@ impl InternalFlow {
             fluid: Some(self.fluid.clone().unwrap_or_else(|| Self::FLUID.into())),
             ground: None,
         }
+    }
+}
+
+/// The inputs of the template for the wind on a building.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WindOnBuilding {
+    /// The building as it stands, its height along Z: an STL file, or a 3MF or STEP file, which
+    /// carries its own unit (a STEP file is read by SolidCraft, when that is installed). Its lowest
+    /// point is on the ground.
+    pub part: std::path::PathBuf,
+    /// Factor from an STL file's units to metres (0.001 for millimetres); when left out, a building
+    /// larger than 1000 units is taken to be in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// Wind speed 10 m above the ground where the building stands, m/s ([`WindOnBuilding::SPEED`]
+    /// when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Where the wind comes from, degrees clockwise from north, with north along the drawing's +Y:
+    /// 0 is the north, 90 the east (+X), 180 the south and 270 the west ([`WindOnBuilding::WEST`],
+    /// when left out), whose wind runs along the drawing's +X.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind_from: Option<f64>,
+    /// The land the wind comes in over: `sea`, `open`, `farmland` (when left out), `suburb` or `city`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<Land>,
+}
+
+impl WindOnBuilding {
+    /// The wind 10 m above the ground when it is left out, m/s: a fresh breeze.
+    pub const SPEED: f64 = 10.0;
+    /// A wind from the west, degrees: along the drawing's +X.
+    pub const WEST: f64 = 270.0;
+    /// The largest size, in the file's units, of a building in metres: a larger one is taken to be in
+    /// millimetres (no building is a kilometre high; a shed in millimetres is larger than 1000).
+    pub const LARGEST: f64 = 1000.0;
+    /// The land around the building when it is left out.
+    pub const LAND: Land = Land::Farmland;
+
+    /// The tunnel the case starts as, before it has the building and the ground.
+    pub fn tunnel(&self) -> WindTunnel {
+        WindTunnel { speed: Some(self.speed.unwrap_or(Self::SPEED)), ..WindTunnel::default() }
+    }
+
+    /// The room around a building of `size` (m along X, the wind's way, Y and Z), in part lengths:
+    /// 5 heights before it, to its sides and over it and 15 behind it (COST Action 732, Franke et al.
+    /// 2007), and at least the room any part on the ground gets ([`fluidcraft_case::room::needed`]).
+    /// Each is rounded up to a tenth.
+    pub fn domain(size: [f64; 3]) -> fluidcraft_case::setup::Domain {
+        let l = fluidcraft_case::setup::part_length(size);
+        let size = size.map(|s| s / l);
+        let near = (5.0 * size[2]).max(2.0);
+        let sides = fluidcraft_case::room::needed(size, [near, (15.0 * size[2]).max(6.0), near, near, 0.0, near]);
+        fluidcraft_case::setup::Domain::part_lengths(fluidcraft_case::room::in_tenths(sides))
+    }
+}
+
+/// The inputs of the template for a part that makes heat.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct HotPart {
+    /// The part that makes the heat: an STL file, or a 3MF or STEP file, which carries its own unit
+    /// (a STEP file is read by SolidCraft, when that is installed).
+    pub part: std::path::PathBuf,
+    /// Factor from an STL file's units to metres (0.001 for millimetres); when left out, a part
+    /// larger than 3 units is taken to be in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// What the part is made of, a solid of the library: "Aluminium" (when left out), "Copper",
+    /// "Steel", "Stainless steel", "Concrete", "Glass" or "PVC".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    /// The heat the part makes, W, spread evenly over its volume ([`HotPart::HEAT`] when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat: Option<f64>,
+    /// How fast the air or water comes, m/s ([`HotPart::SPEED`] when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// Its temperature before it meets the part, K (293.15 K, 20 °C, when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// The fluid, a material of the library: "Air" (when left out), "Water" or "Sea water".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fluid: Option<String>,
+}
+
+impl HotPart {
+    /// The heat (W) and the speed (m/s) when they are left out: a small heat sink in a light draught.
+    pub const HEAT: f64 = 10.0;
+    pub const SPEED: f64 = 2.0;
+    /// The temperature the fluid comes with when it is left out, K: 20 °C.
+    pub const TEMPERATURE: f64 = 293.15;
+    pub const MATERIAL: &'static str = "Aluminium";
+    /// The largest size, in the file's units, of a part in metres: a larger one is taken to be in
+    /// millimetres. Many a heat sink is less than 20 mm wide, and few parts that make heat are larger
+    /// than 3 m.
+    pub const LARGEST: f64 = 3.0;
+
+    /// The tunnel the case starts as, before it has the part and its heat.
+    pub fn tunnel(&self) -> WindTunnel {
+        WindTunnel { speed: Some(self.speed.unwrap_or(Self::SPEED)), fluid: self.fluid.clone(), ..WindTunnel::default() }
     }
 }
 
@@ -821,8 +944,8 @@ impl Case {
     }
 
     /// The domain of region `r` as its panel shows it: an automatic domain in the lengths the
-    /// solver that runs takes, the lattice Boltzmann tunnel's own (in part lengths of parts whose
-    /// box is `size`, m) or the finite-volume mesh's.
+    /// solver that runs takes around parts whose box is `size` (m), the lattice Boltzmann tunnel's
+    /// own or the finite-volume mesh's.
     pub fn shown_domain(&self, r: &fluidcraft_case::setup::Region, size: Option<[f64; 3]>) -> fluidcraft_case::setup::Domain {
         use fluidcraft_case::setup::{part_length, Domain};
         match size.filter(|s| part_length(*s) > 0.0) {
@@ -831,7 +954,8 @@ impl Case {
                 let l = part_length(s);
                 Domain { automatic: true, ..Domain::part_lengths([e[0][0], e[0][1], e[1][0], e[1][1], e[2][0], e[2][1]].map(|v| v / l)) }
             }
-            _ => r.domain.clone(),
+            Some(s) => r.domain.around(s),
+            None => r.domain.clone(),
         }
     }
 
@@ -1089,8 +1213,7 @@ impl Case {
         if self.two_d().is_none() {
             return [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
         }
-        let inlets = self.setup.regions.get(0).into_iter().flat_map(|r| r.boundaries.iter()).filter(|b| b.kind.lets_flow_in() && self.on_mesh(b));
-        let flow = inlets.filter_map(|b| b.inflow_direction()).find(|d| d[2] == 0.0).unwrap_or([1.0, 0.0, 0.0]);
+        let flow = self.flows_in().map(|(_, d)| d).find(|d| d[2] == 0.0).unwrap_or([1.0, 0.0, 0.0]);
         [flow, [0.0 - flow[1], flow[0], 0.0], [0.0, 0.0, 1.0]]
     }
 
@@ -1109,21 +1232,7 @@ impl Case {
         if (was.run, self.solver.method.run_kind()) == (RunKind::Steady, RunKind::Steady) {
             crate::preflight::length_follows_the_mesh(self, was.level);
         }
-        let now = self.standard_directions();
-        let was = was.directions;
-        for r in &mut self.reports.0 {
-            let role = match r.name.as_str() {
-                "Drag force" | "Drag coefficient" => 0,
-                "Lift force" | "Lift coefficient" => 1,
-                "Side force" | "Side force coefficient" => 2,
-                _ => continue,
-            };
-            if let ReportKind::Force { direction } | ReportKind::ForceCoefficient { direction, .. } = &mut r.kind {
-                if *direction == was[role] {
-                    *direction = now[role];
-                }
-            }
-        }
+        self.turn_reports(was.directions, self.standard_directions());
     }
 
     /// Imported mesh `i` is about to go: the boundaries on its surfaces alone go with it, as a run
@@ -1165,32 +1274,7 @@ impl Case {
     /// mesh.
     pub fn followed_the_mesh(&self, before: &Case) -> Vec<String> {
         let mut said = self.boundaries_moved(&before.setup);
-        let direction = |r: &Report| match r.kind {
-            ReportKind::Force { direction } | ReportKind::ForceCoefficient { direction, .. } => Some(direction),
-            _ => None,
-        };
-        let mut turned: Vec<(String, Vec<String>)> = vec![];
-        for r in self.reports.iter() {
-            let (Some(now), Some(was)) = (direction(r), before.reports.by_name(&r.name).and_then(direction)) else { continue };
-            if now == was {
-                continue;
-            }
-            let along = match now {
-                [1.0, 0.0, 0.0] => "X".to_string(),
-                [0.0, 1.0, 0.0] => "Y".to_string(),
-                [0.0, 0.0, 1.0] => "Z".to_string(),
-                d => format!("({})", d.map(|x| ((x * 1e3).round() / 1e3).to_string()).join(", ")),
-            };
-            let name = format!("\"{}\"", r.name);
-            match turned.iter_mut().find(|(a, _)| *a == along) {
-                Some((_, names)) => names.push(name),
-                None => turned.push((along, vec![name])),
-            }
-        }
-        for (along, names) in turned {
-            let flat = if along == "Z" && self.two_d().is_some() { ", which a 2D flow has none of" } else { "" };
-            said.push(format!("{} {} along {along} now{flat}", listed(&names), if names.len() == 1 { "is" } else { "are" }));
-        }
+        said.extend(self.reports_turned(before));
         let length = |c: &Case| (c.solver.method.run_kind() == RunKind::Steady).then(|| crate::preflight::steady_length(c)).flatten();
         if let (Some(now), Some(was)) = (length(self), length(before)) {
             if now != was {
@@ -1198,6 +1282,37 @@ impl Case {
             }
         }
         said
+    }
+
+    /// The force reports that have another direction than in `before`, in words: "Drag force" is along the flow now.
+    pub fn reports_turned(&self, before: &Case) -> Vec<String> {
+        let direction = |r: &Report| match r.kind {
+            ReportKind::Force { direction } | ReportKind::ForceCoefficient { direction, .. } => Some(direction),
+            _ => None,
+        };
+        let [flow, lift, _] = self.standard_directions();
+        let mut turned: Vec<(String, Vec<String>)> = vec![];
+        for r in self.reports.iter() {
+            let (Some(now), Some(was)) = (direction(r), before.reports.by_name(&r.name).and_then(direction)) else { continue };
+            if now == was {
+                continue;
+            }
+            let how = match now {
+                [1.0, 0.0, 0.0] => "along X now".to_string(),
+                [0.0, 1.0, 0.0] => "along Y now".to_string(),
+                [0.0, 0.0, 1.0] if self.two_d().is_some() => "along Z now, which a 2D flow has none of".to_string(),
+                [0.0, 0.0, 1.0] => "along Z now".to_string(),
+                d if d == flow => "along the flow now".to_string(),
+                d if d == lift => "square to the flow now".to_string(),
+                d => format!("along ({}) now", d.map(|x| ((x * 1e3).round() / 1e3).to_string()).join(", ")),
+            };
+            let name = format!("\"{}\"", r.name);
+            match turned.iter_mut().find(|(a, _)| *a == how) {
+                Some((_, names)) => names.push(name),
+                None => turned.push((how, vec![name])),
+            }
+        }
+        turned.iter().map(|(how, names)| format!("{} {} {how}", listed(names), if names.len() == 1 { "is" } else { "are" })).collect()
     }
 
     fn boundaries_moved(&self, before: &Setup) -> Vec<String> {
@@ -1239,7 +1354,25 @@ impl Case {
         self.tunnel_follows_material();
         let c = self.follow_the_tunnel(always);
         self.inlet_synced = Memo(self.main_inlet_speed());
+        self.criterion_follows_the_answer();
+        self.reports_follow_the_flow();
         c
+    }
+
+    /// What a run is mostly made for changes with the setup: how hot a part gets, once it makes heat
+    /// and a report says so ([`Case::headline_report`]). The criterion that the fidelity gave a
+    /// steady run then goes on to it, as the run would stop on the drag long before the part is
+    /// warm. One you made or changed stays.
+    fn criterion_follows_the_answer(&mut self) {
+        let now = self.headline_report().map(|r| r.name.clone());
+        let was = std::mem::replace(&mut self.answer_synced, Memo(now.clone())).0;
+        let (Some(was), Some(now)) = (was, now) else { return };
+        let Some(level) = crate::preflight::steady_level(self).filter(|_| was != now) else { return };
+        let Some(i) = self.stopping.iter().position(|c| c.kind.report() == Some(&was) && crate::preflight::made_by(level, c)) else { return };
+        self.stopping.remove(i);
+        if !self.stopping.iter().any(|c| c.kind.report() == Some(&now)) {
+            crate::preflight::watch_the_answer(self, level);
+        }
     }
 
     fn follow_the_tunnel(&mut self, always: bool) -> Vec<String> {
@@ -1484,6 +1617,8 @@ impl Case {
     pub fn from_template(t: &TemplateInputs) -> Case {
         match t {
             TemplateInputs::InternalFlow(i) => Case::from_template(&TemplateInputs::WindTunnel(i.tunnel())),
+            TemplateInputs::WindOnBuilding(b) => Case::from_template(&TemplateInputs::WindTunnel(b.tunnel())),
+            TemplateInputs::HotPart(h) => Case::from_template(&TemplateInputs::WindTunnel(h.tunnel())),
             TemplateInputs::WindComfort(w) => Case::from_template(&TemplateInputs::WindTunnel(w.tunnel())),
             TemplateInputs::WindTunnel(w) => {
                 let mut o = TunnelOpts::default();
@@ -2394,7 +2529,7 @@ source = { type = "sphere", radius = 0.05 }
         assert_eq!(read.tunnel.out, copy.join("results"));
         assert_eq!(read.tunnel.stl, elsewhere.join("part.stl"));
         let MeshKind::Polyhedral { source: PolySource::File { path, .. } } = &read.meshes.by_name("Channel").unwrap().kind else { panic!("a mesh file") };
-        assert_eq!(*path, copy.join("meshes").join("channel.msh"));
+        assert_eq!(path.as_os_str(), copy.join("meshes").join("channel.msh").as_os_str(), "with this system's separators, not the case file's");
         let profile = read.setup.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().profile.clone().unwrap();
         assert_eq!(profile.file, copy.join("inlet.csv"));
         assert!(profile.problem().is_none(), "the profile is read from the copy: {:?}", profile.problem());
@@ -2406,6 +2541,13 @@ source = { type = "sphere", radius = 0.05 }
         assert_eq!(*path, copy.join("hull.stl"));
         let Structure::Modal(ModalSpec { file: Some(path), .. }) = &read.setup.fsi.get(0).unwrap().structure else { panic!("a modal structure") };
         assert_eq!(*path, copy.join("modes.json"));
+
+        // a run has the case with the paths of its time: moved with the folder it is the case as it opens there
+        let mut then = c.clone();
+        then.template_inputs.stl = dir.join("hull.stl");
+        then.move_with(&read, &dir, &copy);
+        assert_eq!(then.to_toml().unwrap(), read.to_toml().unwrap());
+        assert_eq!((then.template_inputs.stl, then.tunnel.stl), (copy.join("hull.stl"), elsewhere.join("part.stl")));
         let _ = std::fs::remove_dir_all(&root);
     }
 

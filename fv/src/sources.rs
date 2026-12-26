@@ -16,9 +16,11 @@
 //! side (`su · V`). Both are computed once per outer iteration, from the velocities at its
 //! start.
 //!
-//! The pressure–velocity coupling (SIMPLEC) takes `1/a` from the x-momentum diagonal for all
-//! components, so give all components of a cell the same `sp` where you can: an anisotropic
-//! resistance can put its smallest coefficient in `sp` and the rest, explicitly, in `su`.
+//! The pressure–velocity coupling (SIMPLEC) takes one `1/a` for all components, from the largest
+//! of their diagonals, and what a component has less of goes to the right-hand side with its
+//! latest velocity. The solution is the same, but it takes more iterations. So give all components
+//! of a cell the same `sp` where you can: an anisotropic resistance can put its smallest
+//! coefficient in `sp` and the rest, explicitly, in `su`.
 //!
 //! A rotating reference frame (MRF) also changes the flux that carries momentum and scalars
 //! (the flux relative to the frame); [`MomentumSource::frame_flux`] gives the frame's own flux
@@ -27,6 +29,7 @@
 
 use crate::field::ScalarField;
 use crate::{FvMesh, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::setup::ZoneShape;
 
 /// What a source can read about the flow when it is evaluated.
@@ -56,6 +59,16 @@ pub trait MomentumSource: Send + Sync {
     /// Add this source's force on velocity component `i` (0 = x) to `su` (explicit, m/s²) and
     /// `sp` (implicit, ≥ 0, 1/s), one entry per cell. Only touch the cells the source covers.
     fn add(&self, ctx: &SourceContext, i: usize, su: &mut [f64], sp: &mut [f64]);
+
+    /// Write what the next [`MomentumSource::prepare`] goes on from besides the flow (the thrust a propeller disk gave
+    /// last, the gradient a periodic channel is driven with) for a restart file, under names that start with `key`.
+    /// Nothing by default.
+    fn save(&self, _w: &mut Writer, _key: &str) {}
+
+    /// Read what [`MomentumSource::save`] wrote (a file without it leaves the source as it was built).
+    fn load(&mut self, _r: &Reader, _key: &str) -> Result<(), CheckpointError> {
+        Ok(())
+    }
 
     /// The volume flux of a moving reference frame through every face (Ω × r · S, positive out
     /// of the owner), zero on faces outside the frame; `None` for sources that move no frame.

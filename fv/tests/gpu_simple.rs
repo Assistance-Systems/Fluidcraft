@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "common/crushed.rs"]
 mod crushed;
+#[path = "common/folded.rs"]
+mod folded;
 
 fn device() -> Option<Arc<GpuContext>> {
     match gpu::context() {
@@ -451,9 +453,19 @@ fn crushed_layers_on_a_wall_are_the_cpus() {
                 Precision::F32 => 1e-3,
             };
             let stack = crushed::Stack { layer: Some(layer), lean, bump: 0.2, pushed };
-            assert!(!stack.mesh().lopsided.is_empty());
+            assert!(!stack.mesh().lopsided.is_empty() && !stack.mesh().crushed().cells.is_empty());
             compare(&format!("channel with layers of {layer} m leaning {lean}, core pushed {pushed}"), &ctx, &|| stack.channel(), p, 15);
         }
+    }
+}
+
+/// One folded cell of a mesh from another program: the diffusion across its faces keeps a positive distance on
+/// the device too, where the flow ran away without it.
+#[test]
+fn a_folded_cell_is_the_cpus() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        compare("a folded cell", &ctx, &|| folded::channel(folded::FOLDS[1]), p, 20);
     }
 }
 

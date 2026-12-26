@@ -213,7 +213,12 @@ fn boundaries(s: &mut Session, src: &Case, out: &mut Vec<Entry>) {
 }
 
 fn solver(s: &mut Session, src: &Case, out: &mut Vec<Entry>) {
-    let Ok(method) = serde_json::to_value(&src.solver.method) else { return };
+    let Ok(mut method) = serde_json::to_value(&src.solver.method) else { return };
+    // a turbulence model that FluidCraft picked for that case is no pick of yours in this one
+    let picked = |p: &fluidcraft_case::setup::Continuum| p.turbulence_choice.as_ref().map_or(p.turbulence != fluidcraft_case::setup::Turbulence::KOmegaSst, |c| c.locked);
+    if let (Some(m), false) = (method.as_object_mut(), src.setup.physics.iter().any(picked)) {
+        m.remove("turbulence");
+    }
     let step = if s.case.solver.method == src.solver.method { vec![] } else { vec![("solver.set".to_string(), json!({"method": method}))] };
     out.push(match attempt(s, step) {
         Ok(()) => entry("solver", "Solver", "replace", "Solver", String::new()),

@@ -46,7 +46,7 @@
 
 use crate::amg;
 pub use crate::amg::{AmgSettings, Cycle, Smoother};
-use crate::matrix::LduMatrix;
+use crate::matrix::{LduMatrix, NOTHING};
 use crate::FvMesh;
 use std::cell::{Cell, RefCell};
 
@@ -416,7 +416,12 @@ fn pcg_core(
             each(&mut p, |i, v| *v = z[i] + beta * *v);
         }
         a.mul(m, &p, &mut q);
-        let alpha = rho / dotv(&p, &q);
+        let pq = dotv(&p, &q);
+        // what is left is too small to square, as in BiCGStab
+        if rho.abs() < 1e-300 || pq.abs() < 1e-300 {
+            break;
+        }
+        let alpha = rho / pq;
         each(x, |i, v| *v += alpha * p[i]);
         each(r, |i, v| *v -= alpha * q[i]);
         rho_old = rho;
@@ -505,7 +510,7 @@ pub fn bicgstab_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, ext
         sys.mul(x, &mut ax);
         let mut axbar = vec![0.0; n];
         sys.mul(&vec![mean; n], &mut axbar);
-        ax.iter().zip(&axbar).zip(&a.source).map(|((p, q), b)| (p - q).abs() + (b - q).abs()).sum::<f64>() + 1e-300
+        ax.iter().zip(&axbar).zip(&a.source).map(|((p, q), b)| (p - q).abs() + (b - q).abs()).sum::<f64>() + NOTHING
     };
     let mut r = {
         let mut ax = vec![0.0; n];
@@ -534,13 +539,89 @@ pub fn bicgstab_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, ext
     info
 }
 
+/// Solve a symmetric system `a x = source` in which the `held` cells have no equation of their own but follow the
+/// others, as the interpolated cells of an overset case follow their donors: the meshes are solved as one. Held
+/// at the values they had, the way [`pcg`] takes the frozen matrix, they let the meshes know of each other once a
+/// solve, and it takes a dozen solves or more before a pressure that one mesh makes is felt in the other.
+///
+/// `follow` gives the held cells of a change of `x` what the rest of the change makes of them; it is linear. The
+/// held cells of `x` fit the others on entry and still do at the end. `alone` is `a` with the held cells frozen:
+/// BiCGStab has its preconditioner from it, the one [`pcg`] would take, and the residual is measured against it.
+/// In 64 bits also with [`Arith::Mixed`].
+pub fn joined(a: &LduMatrix, alone: &LduMatrix, m: &FvMesh, x: &mut [f64], held: &[bool], follow: &dyn Fn(&mut [f64]), c: &Controls) -> SolveInfo {
+    let norm = alone.norm_factor(m, x);
+    let clear = |v: &mut [f64]| v.iter_mut().zip(held).filter(|(_, h)| **h).for_each(|(v, _)| *v = 0.0);
+    let residual = |x: &[f64]| {
+        let mut r = a.residual(m, x);
+        clear(&mut r);
+        r
+    };
+    let mut r = residual(x);
+    let r0 = l1(&r) / norm;
+    let mut info = SolveInfo { iterations: 0, initial_residual: r0, final_residual: r0, converged: done(c, r0, r0) };
+    if info.converged || hopeless(r0) {
+        return info;
+    }
+    let mut go = |precond: &mut dyn FnMut(&[f64], &mut [f64])| {
+        // from the start again where the recurrence breaks down or drifts off
+        for _ in 0..3 {
+            let mut apply = |p: &[f64], y: &mut [f64], v: &mut [f64]| {
+                precond(p, y);
+                clear(y);
+                follow(y);
+                a.mul(m, y, v);
+                clear(v);
+            };
+            bicgstab_core(x, &mut r, norm, c, &mut info, &mut apply);
+            r = residual(x);
+            info.final_residual = l1(&r) / norm;
+            info.converged = done(c, r0, info.final_residual);
+            if info.converged || hopeless(info.final_residual) || info.iterations >= c.max_iter {
+                break;
+            }
+        }
+    };
+    let s = amg_settings();
+    let amg = match sym_solver() {
+        SymSolver::Amg => true,
+        SymSolver::Dic => false,
+        _ => held.len() >= s.auto_min_cells,
+    };
+    if amg {
+        let mut h = amg::take();
+        let suits = h.update(alone, m, &s) && h.prepare64(alone);
+        if suits {
+            let mut ws = h.ws64();
+            go(&mut |r, z| h.apply64(&mut ws, r, z));
+        }
+        amg::note(|t| if suits { t.solves += 1 } else { t.fallbacks += 1 });
+        amg::give(h);
+        if suits {
+            return info;
+        }
+    }
+    let blocks = m.block_faces();
+    let rd = ilu_diag(alone, m, blocks);
+    go(&mut |r, z| ilu_apply(alone, m, blocks, &rd, r, z));
+    info
+}
+
 /// BiCGStab in 64 bits from `x` with residual `r`, counting on from `info.iterations`.
 fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo) {
     let (a, m) = (sys.a, sys.m);
-    let n = x.len();
-    let r0 = info.initial_residual;
     let blocks = m.block_faces();
     let rd = ilu_diag(a, m, blocks);
+    bicgstab_core(x, r, norm, c, info, &mut |p, y, v| {
+        ilu_apply(a, m, blocks, &rd, p, y);
+        sys.mul(y, v);
+    });
+}
+
+/// The iterations of BiCGStab: `apply(p, y, v)` gives `y` = M⁻¹ p and `v` = A y.
+#[allow(clippy::type_complexity)]
+fn bicgstab_core(x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo, apply: &mut dyn FnMut(&[f64], &mut [f64], &mut [f64])) {
+    let n = x.len();
+    let r0 = info.initial_residual;
     let rhat = r.to_vec();
     let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
     let mut v = vec![0.0; n];
@@ -560,9 +641,12 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
             let (r, v) = (&*r, &v);
             each(&mut p, |i, pi| *pi = r[i] + beta * (*pi - omega * v[i]));
         }
-        ilu_apply(a, m, blocks, &rd, &p, &mut y);
-        sys.mul(&y, &mut v);
-        alpha = rho / dotv(&rhat, &v);
+        apply(&p, &mut y, &mut v);
+        let rv = dotv(&rhat, &v);
+        if rv.abs() < 1e-300 {
+            break;
+        }
+        alpha = rho / rv;
         {
             let (r, v) = (&*r, &v);
             each(&mut s, |i, si| *si = r[i] - alpha * v[i]);
@@ -575,9 +659,11 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
             info.converged = true;
             break;
         }
-        ilu_apply(a, m, blocks, &rd, &s, &mut zz);
-        sys.mul(&zz, &mut t);
-        omega = dotv(&t, &s) / dotv(&t, &t);
+        apply(&s, &mut zz, &mut t);
+        // what is left in `s` may be too small to square: the step is its first half only then, and the last one
+        let tt = dotv(&t, &t);
+        let last = tt < 1e-300;
+        omega = if last { 0.0 } else { dotv(&t, &s) / tt };
         each(x, |i, xi| *xi += alpha * y[i] + omega * zz[i]);
         each(r, |i, ri| *ri = s[i] - omega * t[i]);
         info.final_residual = l1(r) / norm;
@@ -585,7 +671,7 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
             info.converged = true;
             break;
         }
-        if hopeless(info.final_residual) {
+        if last || hopeless(info.final_residual) {
             break;
         }
     }
@@ -1280,6 +1366,52 @@ fn refine_in(
         Krylov::BiCgStab => {
             let mut op = Op { mat, extra: sys.extra, x64, y64 };
             bicgstab_mixed(&mut op, &mut out, [r32, d, w0, w1, w2, w3, w4, w5, w6], info, stats)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft_mesh::block::BlockMesh;
+
+    /// Square cells that each hang on to nought a little and on to their neighbours, with no source: the answer is nought.
+    fn squares(n: [usize; 2]) -> (FvMesh, LduMatrix, Vec<f64>) {
+        let m = FvMesh::new(BlockMesh::new_2d(n[0], n[1], [0.0, 0.0], [1.0, 1.0], 0.1).build().unwrap());
+        let mut a = LduMatrix::zeros(&m);
+        a.diag.fill(4.1);
+        a.upper.iter_mut().chain(a.lower.iter_mut()).for_each(|v| *v = -1.0);
+        let x = (0..m.n_cells()).map(|i| 1.0 + (i as f64).sin()).collect();
+        (m, a, x)
+    }
+
+    /// What is left of a system may be so small that its square is nought. It is solved then, whichever way it goes.
+    #[test]
+    fn a_system_too_small_to_square_is_solved() {
+        let (m, a, start) = squares([8, 8]);
+        for size in [1e-120, 1e-150, 1e-160, 1e-200, 1e-300] {
+            for tolerance in [1e-12, 0.0] {
+                let c = Controls { tolerance, rel_tol: 0.0, max_iter: 100 };
+                for solver in [pcg, bicgstab] {
+                    let mut x: Vec<f64> = start.iter().map(|v| size * v).collect();
+                    let info = solver(&a, &m, &mut x, &c);
+                    assert!(x.iter().all(|v| v.abs() <= 2.0 * size) && info.final_residual.is_finite(), "{size:e}, {tolerance:e}: {x:?}, {info:?}");
+                    assert!(info.converged || tolerance == 0.0, "{size:e}: {info:?}");
+                }
+            }
+        }
+    }
+
+    /// The pressure of an even flow is what rounding made of it, and every solve goes on from what the one before it left.
+    #[test]
+    fn what_a_solve_leaves_is_solved_again_and_again() {
+        let (m, a, start) = squares([8, 8]);
+        for solver in [pcg, bicgstab] {
+            let mut x: Vec<f64> = start.iter().map(|v| 1e-16 * v).collect();
+            for solve in 1..=60 {
+                solver(&a, &m, &mut x, &Controls { tolerance: 1e-8, rel_tol: 0.0, max_iter: 100 });
+                assert!(x.iter().all(|v| v.abs() < 1e-15), "solve {solve}: {x:?}");
+            }
         }
     }
 }

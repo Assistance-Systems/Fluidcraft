@@ -130,6 +130,8 @@ pub struct FaceWear {
     pub angle: f64,
 }
 
+crate::restart::stored!(FaceWear { impacts, eroded, mass, speed, angle });
+
 impl FaceWear {
     pub fn add(&mut self, eroded: f64, mass: f64, speed: f64, angle_deg: f64) {
         self.impacts += 1;

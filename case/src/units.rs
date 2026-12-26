@@ -434,6 +434,11 @@ fn absolute(unit: &str) -> Option<(f64, f64)> {
     }
 }
 
+/// Where the zero of `unit` is, in SI units: 273.15 K for °C, 0 for any but a temperature's.
+pub fn zero_of(unit: &str) -> f64 {
+    absolute(unit).map_or(0.0, |(_, zero)| zero)
+}
+
 /// `v` given in `unit` as an SI value: "°C" and "°F" on their own are temperatures with their
 /// offset (20 °C is 293.15 K).
 pub fn to_si(v: f64, unit: &str) -> Result<f64, String> {
@@ -449,6 +454,80 @@ pub fn from_si(si: f64, unit: &str) -> Result<f64, String> {
         Some((f, zero)) => Ok((si - zero) / f),
         None => Ok(si / parse_unit(unit)?.0),
     }
+}
+
+/// How values are shown: those of a report, or the numbers along a colour bar. They are held in a unit of
+/// their own, which is the SI one for most and % or g/m³ for some fields.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownAs {
+    pub unit: String,
+    /// How many of their own unit one `unit` is (1000 for kN of N), and where its zero is (273.15 K for °C).
+    size: f64,
+    zero: f64,
+}
+
+impl ShownAs {
+    /// Values as they are, in their own `unit`.
+    pub fn own(unit: &str) -> ShownAs {
+        ShownAs { unit: unit.to_string(), size: 1.0, zero: 0.0 }
+    }
+
+    /// Whether the unit's zero is another than their own unit's: twice as many °C is not twice as hot.
+    pub fn is_shifted(&self) -> bool {
+        self.zero != 0.0
+    }
+
+    /// A value in its own unit as it is shown.
+    pub fn of(&self, own: f64) -> f64 {
+        (own - self.zero) / self.size
+    }
+
+    /// In its own unit, a value that is shown.
+    pub fn si(&self, shown: f64) -> f64 {
+        shown * self.size + self.zero
+    }
+}
+
+/// Values held in `own` as shown in `unit`, or why that cannot show them ([`display_factor`]).
+/// A `temperature` ([`crate::scene::FieldRef::is_temperature`]) in °C or °F counts from the zero of that
+/// unit; a difference of two does not, so what may be one stays in kelvin.
+pub fn in_unit(own: &str, temperature: bool, unit: &str) -> Result<ShownAs, String> {
+    let size = display_factor(own, unit)?;
+    let shown = |size, zero| Ok(ShownAs { unit: unit.to_string(), size, zero });
+    match (zero_of(unit), zero_of(own)) {
+        (0.0, 0.0) => shown(size, 0.0),
+        // (a field function of yours that says it is in °C is)
+        _ if own == unit => shown(1.0, 0.0),
+        (zero, _) if temperature => shown(size, zero),
+        _ => Err(format!("\"{unit}\" has one number for a temperature and another for a difference of temperatures, and which of the two its values are cannot be told")),
+    }
+}
+
+/// How many of the unit `own` that values are held in ("N") one `unit` is ("kN": 1000), or why it does
+/// not fit: a unit this module does not know, or one of another kind ("m/s" for a force). Not all are
+/// held in an SI unit: 12 in a field in % are 12 %, not 1200.
+pub fn display_factor(own: &str, unit: &str) -> Result<f64, String> {
+    let (held, want) = parse_unit(own)?;
+    let (f, dim) = parse_unit(unit)?;
+    if dim != want {
+        let own = if own.is_empty() { String::new() } else { format!(", in {own}") };
+        return Err(format!("\"{unit}\" is {}, but its values are {}{own}", dim.describe(), want.describe()));
+    }
+    let f = f / held;
+    if !(f.is_finite() && f > 0.0) {
+        return Err(format!("\"{unit}\" cannot show values"));
+    }
+    Ok(f)
+}
+
+/// Units to show values whose SI unit is `si_unit` in, for a picker; the SI unit first.
+pub fn display_units(si_unit: &str) -> Vec<&'static str> {
+    const UNITS: [&str; 26] = [
+        "N", "kN", "MN", "N m", "kN m", "MN m", "Pa", "kPa", "MPa", "bar", "m/s", "km/h", "kn", "mph", "m²", "cm²", "mm²", "kg/s", "kg/h", "m³/s", "m³/h", "L/s", "L/min", "K",
+        "°C", "°F",
+    ];
+    let Ok((_, want)) = parse_unit(si_unit) else { return vec![] };
+    UNITS.into_iter().filter(|u| parse_unit(u).is_ok_and(|(f, d)| d == want && f > 0.0)).collect()
 }
 
 /// A number as typed: a point or a comma as the decimal mark ("2.5", "2,5"), with an exponent
@@ -566,7 +645,9 @@ impl fmt::Display for Quantity {
 
 // ---------------------------------------------------------------- preferred units
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
 
 /// A kind of quantity a person picks a unit for: "speed" is shown in m/s, km/h, kn, mph or ft/s.
@@ -697,6 +778,13 @@ impl Preferred {
 
 static USER: RwLock<Preferred> = RwLock::new(Preferred { by_quantity: BTreeMap::new() });
 static CASE: RwLock<Option<Preferred>> = RwLock::new(None);
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+/// How many times the preferred units have changed since the program started: what was worked out
+/// to be shown before the last of them is in the units of then.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::Relaxed)
+}
 
 fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     l.read().unwrap_or_else(|e| e.into_inner())
@@ -713,7 +801,11 @@ pub fn user() -> Preferred {
 
 /// Set the person's own preferred units.
 pub fn set_user(p: Preferred) {
-    *write(&USER) = p;
+    let mut now = write(&USER);
+    if *now != p {
+        *now = p;
+        CHANGES.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// The open case's own preferred units, if it has them.
@@ -727,28 +819,54 @@ pub fn set_case_override(p: Option<Preferred>) {
     if *now != p {
         drop(now);
         *write(&CASE) = p;
+        CHANGES.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+thread_local! {
+    /// The units in force on this thread alone ([`preferring`]).
+    static HERE: RefCell<Option<Preferred>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with `p` as the units in force on this thread, whatever the person and the case chose:
+/// for the tests, which run side by side in one program.
+#[doc(hidden)]
+pub fn preferring<R>(p: Preferred, f: impl FnOnce() -> R) -> R {
+    struct Back(Option<Preferred>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            HERE.set(self.0.take());
+        }
+    }
+    let _back = Back(HERE.replace(Some(p)));
+    f()
+}
+
+/// What `with` finds in the units in force: the open case's own when it has them, else the
+/// person's.
+fn in_force<R>(with: impl Fn(&Preferred) -> R) -> R {
+    if let Some(r) = HERE.with_borrow(|h| h.as_ref().map(&with)) {
+        return r;
+    }
+    match &*read(&CASE) {
+        Some(p) => with(p),
+        None => with(&read(&USER)),
     }
 }
 
 /// The units in force: the open case's own when it has them, else the person's.
 pub fn active() -> Preferred {
-    case_override().unwrap_or_else(user)
+    in_force(Preferred::clone)
 }
 
 /// The unit in force for values of dimension `d`, if the person or the case chose one.
 pub fn preferred_for(d: Dim) -> Option<&'static str> {
-    match &*read(&CASE) {
-        Some(p) => p.unit_for(d),
-        None => read(&USER).unit_for(d),
-    }
+    in_force(|p| p.unit_for(d))
 }
 
 /// `declared` as shown with the units in force.
 pub fn shown_in(declared: &str) -> &str {
-    match &*read(&CASE) {
-        Some(p) => p.shown_in(declared),
-        None => read(&USER).shown_in(declared),
-    }
+    in_force(|p| p.shown_in(declared))
 }
 
 #[cfg(test)]
@@ -785,6 +903,26 @@ mod tests {
         assert!(close(Quantity::parse_as("0.5%", Dim::NONE).unwrap(), 0.005));
         assert!(Quantity::parse("fast").is_err());
         assert!(Quantity::parse("3 furlongs").is_err());
+    }
+
+    /// A field that is not held in an SI unit is shown as it is in its own unit, and the right size in another.
+    #[test]
+    fn values_held_in_another_unit_than_the_si_one_are_shown_as_they_are() {
+        for (own, unit, held, shown) in [
+            ("%", "%", 12.0, 12.0),
+            ("%", "", 12.0, 0.12),
+            ("", "%", 0.12, 12.0),
+            ("g/m³", "g/m³", 1.86, 1.86),
+            ("g/m³", "kg/m³", 2.0, 0.002),
+            ("mg/m³", "g/m³", 1500.0, 1.5),
+            ("°", "°", 45.0, 45.0),
+            ("°", "rad", 180.0, std::f64::consts::PI),
+            ("N", "kN", 1500.0, 1.5),
+        ] {
+            let s = in_unit(own, false, unit).unwrap();
+            assert!(close(s.of(held), shown) && close(s.si(shown), held), "{held} {own}: {} {unit}", s.of(held));
+        }
+        assert_eq!(in_unit("%", false, "%"), Ok(ShownAs::own("%")));
     }
 
     /// Every unit Studio shows can be typed back.
@@ -870,6 +1008,8 @@ mod tests {
         assert_eq!(Dim::MOLAR_MASS.si_unit(), "kg/mol");
         assert!(close(to_si(20.0, "°C").unwrap(), 293.15) && close(from_si(293.15, "°F").unwrap(), 68.0));
         assert!(close(to_si(3.0, "mm").unwrap(), 3e-3) && close(from_si(1.0, "km/h").unwrap(), 3.6));
+        // the zero is what lies between the two, and only a temperature has one of its own
+        assert!(close(zero_of("°C"), 273.15) && close(zero_of("°F"), to_si(0.0, "°F").unwrap()) && zero_of("K") == 0.0 && zero_of("mm") == 0.0);
     }
 
     #[test]
@@ -929,6 +1069,10 @@ mod tests {
         assert!((from_si(1.0, "ft").unwrap() - 3.280839895).abs() < 1e-8);
         assert!((from_si(293.15, "°F").unwrap() - 68.0).abs() < 1e-9);
         assert!((from_si(1e5, "psi").unwrap() - 14.5037738).abs() < 1e-6);
+        // a thread may have units of its own; the others keep theirs, and so does it afterwards
+        let here = preferring(us, || (shown_in("m/s").to_string(), preferred_for(Dim::LENGTH), std::thread::spawn(|| shown_in("m/s").to_string()).join().unwrap()));
+        assert_eq!(here, ("kn".to_string(), Some("ft"), "m/s".to_string()));
+        assert_eq!((shown_in("m/s"), active()), ("m/s", Preferred::default()));
     }
 
     #[test]

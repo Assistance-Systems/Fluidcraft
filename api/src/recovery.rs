@@ -47,6 +47,9 @@ pub struct RecoveryInfo {
     /// The last change before the autosave, e.g. "boundary.set".
     pub last_change: String,
     pub fluidcraft_version: String,
+    /// The folders of the runs the case has made since it was made or opened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<PathBuf>,
 }
 
 /// A session's autosave: its folder, its id and the case it last wrote.
@@ -55,6 +58,8 @@ pub struct Autosave {
     pub dir: PathBuf,
     pub id: String,
     last: Option<Case>,
+    /// The runs it last wrote.
+    last_runs: Vec<PathBuf>,
     last_try_ms: u64,
     /// The newest write failed, and that was said ([`Autosave::told`]).
     failing: bool,
@@ -63,7 +68,7 @@ pub struct Autosave {
 impl Autosave {
     pub fn new(dir: PathBuf) -> Autosave {
         let id = format!("{}-{}", std::process::id(), now_ms());
-        Autosave { dir, id, last: None, last_try_ms: 0, failing: false }
+        Autosave { dir, id, last: None, last_runs: vec![], last_try_ms: 0, failing: false }
     }
 
     fn case_file(&self) -> PathBuf {
@@ -71,9 +76,9 @@ impl Autosave {
     }
 
     /// Write the case (when it differs from what was last written).
-    pub fn write(&mut self, case: &Case, case_path: Option<&Path>, last_change: &str) -> std::io::Result<bool> {
+    pub fn write(&mut self, case: &Case, case_path: Option<&Path>, runs: Vec<PathBuf>, last_change: &str) -> std::io::Result<bool> {
         self.last_try_ms = now_ms();
-        if self.last.as_ref() == Some(case) {
+        if self.last.as_ref() == Some(case) && self.last_runs == runs {
             return Ok(false);
         }
         std::fs::create_dir_all(&self.dir)?;
@@ -85,9 +90,10 @@ impl Autosave {
             saved_at_ms: now_ms(),
             last_change: last_change.to_string(),
             fluidcraft_version: env!("CARGO_PKG_VERSION").to_string(),
+            runs: runs.clone(),
         };
         atomic_write(&info_file(&self.dir, &self.id), serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes())?;
-        self.last = Some(case.clone());
+        (self.last, self.last_runs) = (Some(case.clone()), runs);
         Ok(true)
     }
 

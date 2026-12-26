@@ -65,7 +65,9 @@ fn a_chip_on_a_board_cools_through_both() {
     // thermal paste, 0.1 mm of 1 W/(m·K)
     run(&mut s, "solid.contact", json!({"solids": ["Chip", "Board"], "contact": {"type": "layer", "thickness": 1e-4, "conductivity": 1.0}}));
     let mesh = format!("meshes/{}", s.case.solver.mesh);
-    for (field, value) in [("base_size", json!("16 mm")), ("surface_size", json!("2 mm")), ("prism_layers", json!(0))] {
+    // (thin layers at the walls: cells of 2 mm there are as thick as the boundary layer, and without
+    // the layers they hold the heat back to 50 K)
+    for (field, value) in [("base_size", json!("16 mm")), ("surface_size", json!("2 mm")), ("prism_layers", json!(3))] {
         run(&mut s, "value.set", json!({"node": mesh, "field": field, "value": value}));
     }
     run(&mut s, "stopping.add", json!({"criterion": {"name": "Enough", "type": "steps", "steps": 60}}));

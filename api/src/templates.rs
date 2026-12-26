@@ -8,15 +8,117 @@
 //!
 //! Values (`default`, the `value` of a choice) are in SI units. `unit` is the unit to show and
 //! type a value in; a front end converts with `fluidcraft_case::units` (a ramp angle is stored
-//! in radians and shown in degrees).
+//! in radians and shown in degrees, a temperature in kelvin and shown in °C).
+//!
+//! A template that sets up more than the flow around its part has a module of its own, which makes
+//! the case of the commands that anyone can give ([`make`]): [`building`] and [`hot_part`].
 
+mod building;
+mod hot_part;
+
+use crate::commands::{bad, find_file, parts_add, ApiError, PartsAdd, PlacementIn};
+use crate::session::Session;
+use fluidcraft::case::Case;
+use fluidcraft::model::{HotPart, TemplateInputs, WindOnBuilding};
+use fluidcraft::parts::{file_has_unit, LengthUnit, PartSource, Pivot};
 use serde_json::{json, Map, Value};
+use std::path::Path;
+
+/// What sets up the case of one template, and gives its notes.
+type SetUp<'a> = Box<dyn Fn(&mut Session) -> Result<Vec<String>, ApiError> + 'a>;
+
+/// Set up the case of a template that has a module of its own, the whole of it or nothing: when a
+/// step fails, the session has the case and the run it had. Its notes; None for the other templates.
+pub(crate) fn make(s: &mut Session, inputs: &TemplateInputs) -> Option<Result<Vec<String>, ApiError>> {
+    let set_up: SetUp = match inputs {
+        TemplateInputs::WindOnBuilding(b) => Box::new(move |s| building::set_up(s, b)),
+        TemplateInputs::HotPart(h) => Box::new(move |s| hot_part::set_up(s, h)),
+        _ => return None,
+    };
+    let (before, run) = (s.snapshot(""), s.run.take());
+    (s.case, s.case_path, s.part) = (Case::from_template(inputs), None, None);
+    let made = set_up(s);
+    match &made {
+        Ok(_) => {
+            s.another_case();
+            s.versions.clear();
+        }
+        Err(_) => {
+            s.restore(before);
+            s.run = run;
+        }
+    }
+    Some(made)
+}
+
+/// Import `file` as the part of the case, turned by `turn` degrees about the vertical axis. `scale`
+/// is the metres of an STL file's unit; without it, a part larger than `largest` units is taken to be
+/// in millimetres. The part's name, and a note when its unit was taken from its size.
+fn import(s: &mut Session, file: &Path, scale: Option<f64>, largest: f64, turn: f64) -> Result<(String, Option<String>), ApiError> {
+    let file = find_file(s, file)?;
+    let mut note = None;
+    let unit = match scale {
+        _ if file_has_unit(&file) => LengthUnit::default(),
+        Some(m) => LengthUnit::of_metres(m).ok_or_else(|| {
+            let units: Vec<String> = LengthUnit::ALL.iter().map(|u| format!("{} ({})", u.metres(), u.label())).collect();
+            bad(format!("scale is the length of the file's unit in metres, one of {}, not {m}", units.join(", ")))
+        })?,
+        None => {
+            let tris = fluidcraft::stl::read_stl(&file).map_err(|e| bad(format!("{}: {e}", file.display())))?;
+            let (lo, hi) = fluidcraft::geometry::TriMesh::new(tris).aabb();
+            let unit = LengthUnit::guess_beyond((0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max), largest);
+            let name = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
+            note = Some(format!("the unit of {name} is taken to be {}", unit.label()));
+            unit
+        }
+    };
+    let placement = PlacementIn { translate: [0.0; 3], rotate: [0.0, 0.0, turn], scale: 1.0, pivot: Pivot::Centre, frame: None };
+    let r = parts_add(s, PartsAdd { name: None, source: PartSource::Discrete { file, unit, solid: None }, placement: Some(placement) })?;
+    let name = r.json["added"]["name"].as_str().unwrap_or_default().to_string();
+    Ok((name, note))
+}
+
+/// The box around the part, m: its lowest and its highest corner.
+fn part_box(s: &Session) -> Result<([f64; 3], [f64; 3]), ApiError> {
+    s.part_box().filter(|(lo, hi)| (0..3).all(|a| hi[a] > lo[a])).ok_or_else(|| bad("the part has no volume: it is flat, or its file is empty"))
+}
+
+/// Run command `id` as a step of a template.
+fn step(s: &mut Session, id: &str, params: Value) -> Result<Value, ApiError> {
+    crate::commands::run_inside(s, id, params).map(|o| o.json)
+}
+
+/// The name of the case's region.
+fn region(s: &Session) -> Result<String, ApiError> {
+    s.case.setup.regions.get(0).map(|r| r.name.clone()).ok_or_else(|| bad("the case has no region"))
+}
+
+/// A scene of `part` coloured by `field`, seen from the front, from a side and from above. The
+/// colours span what the part itself has, so its hottest spot stands out also where the air is far
+/// colder. Its colour bar is read in `unit`, or without one in the preferred unit.
+fn picture(s: &mut Session, part: &str, field: &str, map: &str, unit: Option<&str>) -> Result<(), ApiError> {
+    let (lo, hi) = part_box(s)?;
+    let l = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f64::max);
+    let middle = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
+    let eye = [middle[0] - 2.0 * l, middle[1] - 2.0 * l, middle[2] + 1.2 * l];
+    let (surfaces, _) = crate::scenes::shown_surfaces(&s.case, &[format!("geometry/{part}")]).map_err(bad)?;
+    let scene = json!({
+        "name": format!("{field} on {part}"), "type": "field", "outline": false,
+        "view": {"type": "custom", "eye": eye, "target": middle, "up": [0.0, 0.0, 1.0]},
+        "displayers": [{
+            "name": part, "shape": {"type": "surfaces", "names": surfaces},
+            "color": {"type": "field", "field": {"name": field}, "scale": {"map": map, "unit": unit.unwrap_or_default(), "range": {"type": "visible"}}}
+        }]
+    });
+    step(s, "scene.add", json!({ "scene": scene })).map(|_| ())
+}
 
 /// One form per template, in the order of `list` (id, description):
 /// `{template, title, purpose, description, inputs: [{name, label, kind, unit, default,
-/// required, help, choices?, empty?, files?}]}`. `kind` is `file`, `number`, `vector` (three
-/// numbers), `choice`, `bool` or `text`; `empty` says what leaving an optional input empty means,
-/// `files` which file types a `file` may be (their extensions).
+/// required, help, choices?, empty?, files?, metres_up_to?}]}`. `kind` is `file`, `number`,
+/// `vector` (three numbers), `choice`, `bool` or `text`; `empty` says what leaving an optional input
+/// empty means, `files` which file types a `file` may be (their extensions), and `metres_up_to` the
+/// largest size of an STL file that is taken to be in metres when its unit is guessed.
 pub fn forms(list: &[(&str, &str)], schema: &Value) -> Vec<Value> {
     list.iter()
         .map(|(id, what)| {
@@ -31,7 +133,9 @@ pub fn title(id: &str) -> String {
     match id {
         "wind_tunnel" => fluidcraft_case::setup::templates::WIND_TUNNEL.into(),
         "internal_flow" => "Flow inside a part".into(),
+        "wind_on_building" => "Wind on a building".into(),
         "wind_comfort" => "Wind comfort round buildings".into(),
+        "hot_part" => "Cooling a hot part".into(),
         "free_fall_lifeboat" => fluidcraft_case::setup::templates::FREE_FALL_LIFEBOAT.into(),
         _ => sentence(id),
     }
@@ -142,6 +246,8 @@ fn order(template: &str) -> &'static [&'static str] {
     match template {
         "wind_tunnel" => &["part", "scale", "speed", "fluid", "ground"],
         "internal_flow" => &["part", "scale", "speed", "fluid"],
+        "wind_on_building" => &["part", "scale", "speed", "wind_from", "land"],
+        "hot_part" => &["part", "scale", "material", "heat", "fluid", "speed", "temperature"],
         "wind_comfort" => &["buildings", "scale", "land", "level", "weather"],
         "free_fall_lifeboat" => &["hull", "scale", "hull_length", "mass", "cg", "inertia", "drop_height", "ramp_angle", "slide_length", "water"],
         _ => &[],
@@ -185,6 +291,51 @@ fn look(template: &str, name: &str) -> Value {
             let choices = ["Water", "Sea water", "Air"].map(|m| json!({"label": m, "value": m}));
             json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": fluidcraft::model::InternalFlow::FLUID, "help": "A material of the library: its density and viscosity are those of the flow."})
         }
+        ("wind_on_building", "part") => json!({
+            "label": "Part",
+            "kind": "file",
+            "files": ["stl", "3mf", "step", "stp"],
+            "help": "The building, or the group of buildings, as it stands: its height along Z, and closed underneath. Its lowest point is on the ground."
+        }),
+        ("wind_on_building" | "hot_part", "scale") => {
+            let largest = if template == "hot_part" { HotPart::LARGEST } else { WindOnBuilding::LARGEST };
+            json!({"label": "Units", "kind": "choice", "choices": units(true), "default": null, "metres_up_to": largest})
+        }
+        ("wind_on_building", "speed") => json!({
+            "label": "Wind speed",
+            "unit": "m/s",
+            "default": WindOnBuilding::SPEED,
+            "help": "10 m above the ground where the building stands. A weather station gives the wind over open land: in a suburb it is about three quarters of that, in a town centre about half."
+        }),
+        ("wind_on_building", "wind_from") => {
+            let choices: Vec<Value> = crate::site::COMPASS.iter().enumerate().map(|(i, c)| json!({"label": sentence(c), "value": 45.0 * i as f64})).collect();
+            json!({
+                "label": "Wind from",
+                "kind": "choice",
+                "choices": choices,
+                "default": WindOnBuilding::WEST,
+                "help": "Where the wind comes from, with north along the drawing's +Y and east along its +X. The building is turned so that the wind runs along +X, the way of the tunnel."
+            })
+        }
+        ("hot_part", "part") => json!({
+            "label": "Part",
+            "kind": "file",
+            "files": ["stl", "3mf", "step", "stp"],
+            "help": "The part that makes the heat, such as a heat sink with its chip, a motor or a lamp, in the way the flow meets it: the flow runs along +X."
+        }),
+        ("hot_part", "material") => {
+            let choices: Vec<Value> = fluidcraft_case::solid::library().iter().map(|m| json!({"label": m.name, "value": m.name})).collect();
+            json!({"label": "Material", "kind": "choice", "choices": choices, "default": HotPart::MATERIAL, "help": "What the part is made of: how well it conducts the heat to its surface."})
+        }
+        ("hot_part", "heat") => json!({"label": "Heat", "unit": "W", "default": HotPart::HEAT, "help": "The heat the part makes, spread evenly over its volume."}),
+        ("hot_part", "fluid") => {
+            let choices = ["Air", "Water", "Sea water"].map(|m| json!({"label": m, "value": m}));
+            json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": "Air", "help": "What flows past the part and carries the heat away."})
+        }
+        ("hot_part", "speed") => json!({"label": "Velocity", "unit": "m/s", "default": HotPart::SPEED, "help": "How fast the air or water comes, before it meets the part."}),
+        ("hot_part", "temperature") => {
+            json!({"label": "Temperature", "unit": "°C", "default": HotPart::TEMPERATURE, "help": "The temperature of the air or water before it meets the part."})
+        }
         ("wind_tunnel", "ground") => json!({
             "label": "Ground at the part's lowest point",
             "kind": "bool",
@@ -198,10 +349,11 @@ fn look(template: &str, name: &str) -> Value {
             "help": "The buildings at full size, those round the place too. A map: an OpenStreetMap reply from the Overpass API (out geom), or GeoJSON. Or a model of them with z up and y to the north; Wind comfort can say another way later."
         }),
         ("wind_comfort", "scale") => json!({"label": "Units", "kind": "choice", "choices": units(false), "default": 1.0, "help": "The length unit an STL file was written in. The other files carry their own."}),
-        ("wind_comfort", "land") => {
+        ("wind_on_building" | "wind_comfort", "land") => {
             use fluidcraft_case::wind::Land;
             let choices = Land::ALL.map(|l| json!({"label": l.label(), "value": l}));
-            json!({"label": "Land round them", "kind": "choice", "choices": choices, "default": Land::default(), "help": "What the wind comes in over before it reaches the buildings: the rougher the land, the slower the wind near the ground."})
+            let usual = if template == "wind_on_building" { WindOnBuilding::LAND } else { Land::default() };
+            json!({"label": "Terrain", "kind": "choice", "choices": choices, "default": usual, "help": "What the wind comes in over before it reaches the buildings: the rougher the land, the slower the wind near the ground."})
         }
         ("wind_comfort", "level") => {
             use fluidcraft::preflight::Level;
@@ -269,6 +421,17 @@ mod tests {
         let of: Vec<[&Value; 3]> = pipe["inputs"].as_array().unwrap().iter().map(|i| ["name", "required", "default"].map(|k| &i[k])).collect();
         assert_eq!(of[0][..2], [&json!("part"), &json!(true)]);
         assert_eq!(of[1..], [[&json!("scale"), &json!(false), &Value::Null], [&json!("speed"), &json!(false), &json!(1.0)], [&json!("fluid"), &json!(false), &json!("Water")]]);
+        // the wind on a building: where it comes from and how rough the land is are picked in words
+        let of = |id: &str| f.iter().find(|t| t["template"] == id).unwrap();
+        let get = |t: &Value, n: &str| t["inputs"].as_array().unwrap().iter().find(|i| i["name"] == n).unwrap().clone();
+        let picked = |i: &Value| i["choices"].as_array().unwrap().iter().find(|c| c["value"] == i["default"]).unwrap()["label"].clone();
+        let house = of("wind_on_building");
+        assert_eq!((picked(&get(house, "wind_from")), picked(&get(house, "land"))), (json!("West"), json!("Farmland, scattered houses")));
+        assert_eq!((get(house, "part")["required"].as_bool(), get(house, "scale")["metres_up_to"].as_f64()), (Some(true), Some(1000.0)));
+        // a hot part: a solid of the library, and a temperature typed in °C
+        let sink = of("hot_part");
+        assert_eq!((picked(&get(sink, "material")), get(sink, "scale")["metres_up_to"].as_f64()), (json!("Aluminium"), Some(3.0)));
+        assert_eq!((&get(sink, "temperature")["unit"], &get(sink, "temperature")["default"], &get(sink, "heat")["unit"]), (&json!("°C"), &json!(293.15), &json!("W")));
         // the wind round buildings needs only them: in metres, in a suburb
         let town = f.iter().find(|t| t["template"] == "wind_comfort").unwrap();
         let of: Vec<[&Value; 3]> = town["inputs"].as_array().unwrap().iter().map(|i| ["name", "required", "default"].map(|k| &i[k])).collect();

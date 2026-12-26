@@ -391,8 +391,10 @@ fn the_turbulence_model_follows_the_flow_regime() {
     // switching to the finite-volume solver leaves the model to FluidCraft: a 1 m ball at
     // 10 m/s in air (Re 6.8e5, 1 % inflow turbulence) has laminar boundary layers to about its
     // equator, so the transition model
-    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})).unwrap();
+    let r = execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})).unwrap().json;
     assert_eq!(model(&s), Turbulence::KOmegaSstGamma);
+    // the reply names the model the run gets
+    assert_eq!(r["touched"]["name"].as_str(), Some(s.case.solver.method.describe().as_str()), "{r}");
     assert!(matches!(s.case.solver.method, SolverMethod::FvRans { turbulence: RansModel::KOmegaSstGamma, .. }), "{:?}", s.case.solver.method);
     let r = explain(&mut s);
     assert_eq!((r["auto"].as_bool(), r["locked"].as_bool()), (Some(true), Some(false)), "{r}");
@@ -418,6 +420,34 @@ fn the_turbulence_model_follows_the_flow_regime() {
     // the transition model resolves the laminar layer: no wall functions with it
     execute(&mut s, "physics.set", json!({"name": "Fluid", "turbulence": "k_omega_sst_gamma", "wall_treatment": "wall_functions"})).unwrap();
     assert_eq!(s.case.setup.physics.get(0).unwrap().wall_treatment, fluidcraft_case::setup::WallTreatment::AllYPlus);
+}
+
+/// A turbulence model that `solver.set` names is the one the run gets, whatever the flow, also in a new case that comes
+/// from the lattice solver. It got the transition model, and the reply said k-ω SST. A model the command leaves out is
+/// the one the case has.
+#[test]
+fn a_turbulence_model_the_solver_command_names_is_the_one_the_run_gets() {
+    use fluidcraft_case::setup::Turbulence;
+    let d = tmp("named-model");
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": ball(&d, 0.5)})).unwrap();
+    let model = |s: &Session| s.case.setup.physics.get(0).unwrap().turbulence;
+    let set = |s: &mut Session, method: Value| execute(s, "solver.set", json!({ "method": method })).unwrap().json["touched"]["name"].as_str().unwrap().to_string();
+    let name = set(&mut s, json!({"method": "fv_rans", "turbulence": "k_omega_sst"}));
+    assert_eq!((model(&s), name.as_str()), (Turbulence::KOmegaSst, "Finite volume RANS, steady, k-ω SST"));
+    let r = execute(&mut s, "value.explain", json!({"node": "physics/Fluid", "field": "turbulence_choice"})).unwrap().json;
+    assert_eq!(r["locked"], true, "{r}");
+    execute(&mut s, "case.set", json!({"speed": 0.01})).unwrap();
+    assert_eq!(model(&s), Turbulence::KOmegaSst);
+    // in time, without a word on the model: it stays, and so does one that FluidCraft picks
+    set(&mut s, json!({"method": "fv_rans", "turbulence": "spalart_allmaras"}));
+    let name = set(&mut s, json!({"method": "fv_rans", "time": "transient"}));
+    assert_eq!((model(&s), name.contains("transient")), (Turbulence::SpalartAllmaras, true), "{name}");
+    execute(&mut s, "value.reset", json!({"node": "physics/Fluid", "field": "turbulence_choice"})).unwrap();
+    assert_eq!(model(&s), Turbulence::Laminar);
+    set(&mut s, json!({"method": "fv_rans", "time": "steady"}));
+    execute(&mut s, "case.set", json!({"speed": 300.0})).unwrap();
+    assert_eq!(model(&s), Turbulence::KOmegaSst);
 }
 
 /// A length scale you set gives the inflow's turbulence, also after a new speed made the

@@ -28,7 +28,7 @@
 //! hydrostatic pressure of the reference state. Valid while β ΔT ≪ 1 (about 0.1 or below).
 
 use crate::field::{Bc, ScalarField};
-use crate::ops::{self, Convection};
+use crate::ops;
 use crate::simple::Simple;
 use crate::solve;
 use crate::turbulence::TurbBc;
@@ -436,8 +436,7 @@ impl Simple {
             if let Some((h, _)) = s.robin[k] {
                 // the wall layer (D_w over the half cell) and the outside (h) in series
                 for f in patch.faces() {
-                    let dw = if self.kinds[k] == TurbBc::Wall { self.wall_diffusivity(i, f - ni) } else { d };
-                    let dw = self.gas_conduction(i, f, dw);
+                    let dw = self.boundary_diffusivity(i, f);
                     let dn = self.face_normal_distance(f);
                     g[f] = dn / (dn / dw.max(1e-300) + 1.0 / h);
                 }
@@ -461,7 +460,7 @@ impl Simple {
                 (mu_f, c.prandtl)
             });
             for (f, gf) in g.iter_mut().enumerate() {
-                if f >= ni && (s.flux_in[m.face_patch[f - ni]].is_some() || s.robin[m.face_patch[f - ni]].is_some()) {
+                if self.whole_at_boundary(i, f) {
                     continue;
                 }
                 let r = vd.faces[f];
@@ -501,13 +500,66 @@ impl Simple {
         }
     }
 
-    /// Effective diffusivity of the wall flux through boundary face `b` of a wall: the
-    /// molecular one where the sublayer is resolved, u_τ d / φ+ from Kader's law otherwise.
-    pub(crate) fn wall_diffusivity(&self, i: usize, b: usize) -> f64 {
+    /// Whether the diffusivity of scalar `i` on face `f` has the gas's density in it already: a wall's
+    /// ([`Simple::wall_diffusivity`]), and a face that gives the flux itself or lies in series with
+    /// the surroundings.
+    pub(crate) fn whole_at_boundary(&self, i: usize, f: usize) -> bool {
+        let ni = self.m.n_internal();
+        f >= ni && {
+            let (s, k) = (&self.scalars[i], self.m.face_patch[f - ni]);
+            s.flux_in[k].is_some() || s.robin[k].is_some() || self.kinds[k] == TurbBc::Wall
+        }
+    }
+
+    /// The molecular part of the diffusivity of scalar `i` on boundary face `b`, and the molecular
+    /// viscosity there, both over ρ_ref as the equations have them: k/(ρ_ref c_p) of the
+    /// temperature, ρ D/ρ_ref of a mass fraction, and μ/ρ_ref. Their ratio is the Prandtl or
+    /// Schmidt number of the fluid at the face.
+    fn boundary_laminar(&self, i: usize, b: usize) -> (f64, f64) {
+        // a viscosity that follows the shear
+        let nu = self.laminar_viscosity.as_ref().map_or(self.settings.nu, |v| v.nu_face[self.m.n_internal() + b]);
+        let (own, nu) = self.properties.as_deref().map_or((None, nu), |p| p.at_boundary(self, i, b, nu));
+        self.laminar_part(i, own, nu, |d| (d.boundary[b], d.mu_boundary[b]))
+    }
+
+    /// The same in cell `c`, whose viscosity is `nu` where it does not follow the temperature.
+    fn cell_laminar(&self, i: usize, c: usize, nu: f64) -> (f64, f64) {
+        let (own, nu) = self.properties.as_deref().map_or((None, nu), |p| p.in_cell(i, c, nu));
+        self.laminar_part(i, own, nu, |d| (d.cells[c], d.mu[c]))
+    }
+
+    /// The molecular part of the diffusivity of scalar `i` and the viscosity, over ρ_ref, from `own`,
+    /// a diffusivity that follows the temperature, from the viscosity `nu` of a constant density and
+    /// from the gas's density and viscosity where it varies.
+    fn laminar_part(&self, i: usize, own: Option<f64>, nu: f64, gas: impl Fn(&crate::density::VariableDensity) -> (f64, f64)) -> (f64, f64) {
         let s = &self.scalars[i];
-        // the wall's own diffusivity and viscosity when they follow the temperature
-        let own = self.properties.as_deref().and_then(|p| p.wall_laminar(self, i, b));
-        let d = own.map_or(s.spec.diffusivity, |o| o.0);
+        let d = own.unwrap_or(s.spec.diffusivity);
+        let Some(vd) = &self.density else { return (d, nu) };
+        let (r, mu) = gas(vd);
+        let d = match (s.spec.kind, vd.compressible) {
+            (ScalarKind::Passive, _) => r * d,
+            // a compressible gas conducts with its viscosity's law of the temperature: k = μ c_p/Pr
+            (ScalarKind::Temperature, Some(c)) if own.is_none() => mu / c.prandtl,
+            (ScalarKind::Temperature, _) => d,
+        };
+        (d, mu)
+    }
+
+    /// Effective diffusivity of the wall flux through boundary face `b` of a wall, over ρ_ref as
+    /// the scalar's equation has it: the molecular one where the sublayer is resolved, ρ_w u_τ d /
+    /// (ρ_ref φ+) from Kader's law otherwise.
+    ///
+    /// The equation, the reported fluxes and the walls that give a heat flux or exchange heat with
+    /// their surroundings all take the wall's conduction from here, so that the heat a report has is
+    /// the heat the equation has.
+    ///
+    /// Where the fluid changes between the wall and the cell, φ+ is the one of y+ and of the Prandtl
+    /// number at the mean of the two, as the correlations of heat transfer take a fluid at its film
+    /// temperature (Kays & Crawford, *Convective Heat and Mass Transfer*): the difference in
+    /// temperature lies across the sublayer, and the Prandtl number of water at 80 °C is a third of
+    /// that at 20 °C.
+    pub(crate) fn wall_diffusivity(&self, i: usize, b: usize) -> f64 {
+        let (d, nu) = self.boundary_laminar(i, b);
         let Some(t) = &self.turbulence else { return d };
         let w = &t.wall;
         let Some(j) = w.position(b) else { return d };
@@ -515,26 +567,36 @@ impl Simple {
         if (w.treatment == crate::turbulence::WallTreatment::LowYPlus && !w.is_rough(j)) || d <= 0.0 {
             return d;
         }
-        let nu = own.map_or(self.settings.nu, |o| o.1);
-        let pr = nu / d;
         let (yp, ut, dist) = (w.y_plus[j], w.u_tau[j], w.faces[j].d);
         if yp <= 0.0 {
             return d;
         }
-        let tp = kader_t_plus(yp, pr);
+        let varies = self.density.is_some() || self.properties.is_some() || self.laminar_viscosity.is_some();
+        let (law, tp) = if varies {
+            // ρ_w u_τ d/ρ_ref is (μ_w/ρ_ref) y+, with y+ of the wall's own fluid. In the sublayer, where
+            // φ+ = Pr y+, what follows is the conduction itself, whatever the density and the viscosity
+            // (with the reference viscosity in the Prandtl number a wall in a gas twice as hot as the
+            // wind conducted half as much again, and one in cold oil four times as much)
+            let (dc, nc) = self.cell_laminar(i, w.faces[j].cell, nu);
+            let (df, nf) = (0.5 * (d + dc), 0.5 * (nu + nc));
+            (nu * yp, kader_t_plus(yp * nu / nf, nf / df))
+        } else {
+            (ut * dist, kader_t_plus(yp, nu / d))
+        };
         if tp <= 0.0 {
             return d;
         }
-        (ut * dist / tp).max(d)
+        (law / tp).max(d)
     }
 
-    /// The diffusivity `dw` of boundary face `f` for the temperature of a compressible gas: its conduction at the face's own
-    /// viscosity, μ_w/(ρ_ref Pr), with the turbulent part of `dw` scaled by the density there; `dw` itself for anything else.
-    fn gas_conduction(&self, i: usize, f: usize, dw: f64) -> f64 {
-        let s = &self.scalars[i];
-        match self.density.as_ref().filter(|d| d.compressible.is_some() && s.spec.kind == ScalarKind::Temperature) {
-            Some(vd) => vd.mu_boundary[f - self.m.n_internal()] / vd.compressible.map_or(1.0, |c| c.prandtl) + vd.faces[f] * (dw - s.spec.diffusivity),
-            None => dw,
+    /// The diffusivity of the flux of scalar `i` through boundary face `f` over ρ_ref: a wall's
+    /// ([`Simple::wall_diffusivity`]), the molecular one elsewhere.
+    pub(crate) fn boundary_diffusivity(&self, i: usize, f: usize) -> f64 {
+        let b = f - self.m.n_internal();
+        if self.kinds[self.m.face_patch[b]] == TurbBc::Wall {
+            self.wall_diffusivity(i, b)
+        } else {
+            self.boundary_laminar(i, b).0
         }
     }
 
@@ -554,13 +616,7 @@ impl Simple {
             let Some(q) = self.scalars[i].flux_in[k].or(robin.map(|_| 0.0)) else { continue };
             for f in patch.faces() {
                 let q = q + self.scalars[i].flux_at.as_ref().map_or(0.0, |at| at[f - ni]);
-                let dw = if self.kinds[k] == TurbBc::Wall {
-                    self.wall_diffusivity(i, f - ni)
-                } else {
-                    self.scalars[i].spec.diffusivity
-                };
-                let dw = self.phase_change_wall(i, f, dw);
-                let dw = self.gas_conduction(i, f, dw);
+                let dw = self.phase_change_wall(i, f, self.boundary_diffusivity(i, f));
                 given.push((f, q, dw.max(1e-300), robin));
             }
         }
@@ -607,8 +663,7 @@ impl Simple {
             let s = &self.scalars[i];
             let g = grad::least_squares(m, &s.field);
             let gl = grad::cell_limited(m, &s.field, &g);
-            let mut a = ops::convection(m, flux, &s.field, Convection::LimitedLinear, Some(&gl));
-            a.add(&ops::laplacian(m, &gamma, &s.field, Some(&g)));
+            let mut a = ops::transport_bounded(m, flux, &gamma, &s.field, &g, &gl, self.transient.is_none());
             let scheme = |t: &crate::simple::Transient| if s.first_order_time { ops::TimeScheme::Euler } else { t.scheme };
             if let Some(t) = &self.transient {
                 match &self.motion {
@@ -690,8 +745,8 @@ impl Simple {
     }
 
     /// Flux of scalar `i` into the fluid through every face of the wall patches in `patches`,
-    /// per unit area (kinematic: q/(ρ c_p) for temperature), as (face, flux). Positive when the
-    /// wall heats (or feeds) the fluid.
+    /// per unit area and over the (reference) density, as its equation has it: q/(ρ_ref c_p) for
+    /// temperature. As (face, flux), positive when the wall heats (or feeds) the fluid.
     pub fn scalar_wall_flux(&self, i: usize, patches: &[&str]) -> Vec<(usize, f64)> {
         let m = &self.m;
         let ni = m.n_internal();
@@ -711,8 +766,7 @@ impl Simple {
                 }
                 if let Some((h, amb)) = s.robin[k] {
                     let dn = self.face_normal_distance(f);
-                    let dw = if self.kinds[k] == TurbBc::Wall { self.wall_diffusivity(i, f - ni) } else { s.spec.diffusivity };
-                    let dw = self.gas_conduction(i, f, dw);
+                    let dw = self.boundary_diffusivity(i, f);
                     let c = own[f];
                     let a = norm(sf[f]);
                     let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
@@ -726,13 +780,7 @@ impl Simple {
                     out.push((f, 0.0));
                     continue;
                 }
-                let dw = if self.kinds[k] == TurbBc::Wall {
-                    self.wall_diffusivity(i, f - ni)
-                } else {
-                    s.spec.diffusivity
-                };
-                let dw = self.phase_change_wall(i, f, dw);
-                let dw = self.gas_conduction(i, f, dw);
+                let dw = self.phase_change_wall(i, f, self.boundary_diffusivity(i, f));
                 let c = own[f];
                 let a = norm(sf[f]);
                 let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];

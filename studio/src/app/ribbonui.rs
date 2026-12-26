@@ -58,7 +58,7 @@ impl Now {
             return "A refined lattice cannot be continued from a restart file yet (its runs save none, and the files of earlier runs are for another grid): Run starts a new run".into();
         }
         match self.restart {
-            Some((run, step)) => format!("Continue run {run} from its restart file at step {step}: after a crash, or to run it longer (raise the stopping criteria first). The continuation is a new run."),
+            Some((run, step)) => format!("Continue run {run} from its restart file at step {step}: after a crash, or to run it for longer. The continuation is a new run."),
             None => "No restart file yet: runs save one as Autosave (Solver) says, and when they end".into(),
         }
     }
@@ -73,7 +73,7 @@ impl Studio {
     pub(super) fn ribbon(&mut self, ui: &mut egui::Ui, solution: crate::solution::State) {
         let busy = self.running();
         if !busy && self.restart_hint.0.elapsed().as_secs_f64() > 3.0 {
-            self.restart_hint = (std::time::Instant::now(), fluidcraft_api::session::newest_restart(&self.session.output_dir()));
+            self.restart_hint = (std::time::Instant::now(), self.session.newest_restart());
         }
         let now = Now {
             solution,
@@ -223,7 +223,7 @@ impl Studio {
     fn saved_state_note(&mut self, ui: &mut egui::Ui) {
         if let Some(o) = &self.session.opened {
             ui.separator();
-            let text = format!("Showing saved state: {}", o.state.moment());
+            let text = format!("Showing saved state: {}", o.state.of_run());
             let tip = format!("{} (read-only), from {}. Click to close it and show the run's own fields.", o.state.describe(), o.state.file.display());
             if ui.button(RichText::new(text).color(crate::preflight::warning_text(ui))).on_hover_text(tip).clicked() {
                 self.session.opened = None;
@@ -259,7 +259,7 @@ impl Studio {
                 }
             }
             Act::FieldFunctions => self.field_functions.open = true,
-            Act::Continue => self.resume(restart.map(|r| r.0)),
+            Act::Continue => self.resume(restart.map_or(crate::solution::Kept::InMemory, |r| crate::solution::Kept::OfRun(r.0)), None),
             Act::Animation => {
                 let scene = match &self.selected {
                     NodeId::Obj(Kind::Scene, n) => Some(n.clone()),
@@ -583,7 +583,7 @@ mod tests {
         studio.ribbon_tab = Some(Tab::Solve);
         window(&mut studio);
         let drawn = window(&mut studio);
-        assert!(drawn.contains_key("Showing saved state: iteration 5"), "{:?}", drawn.keys());
+        assert!(drawn.contains_key("Showing saved state: run 1, iteration 5"), "{:?}", drawn.keys());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -617,7 +617,7 @@ mod tests {
     #[test]
     fn a_run_greys_what_would_change_the_set_up() {
         use crate::palette::Act as Pal;
-        let solution = crate::solution::State { running: true, live: false, outdated: None, step: 3, what: "step", blocker: None, step_size: 1, run: 1 };
+        let solution = crate::solution::State { running: true, live: false, outdated: None, step: 3, what: "step", blocker: None, step_size: 1, run: 1, kept: Default::default() };
         let now = Now { solution, restart: None, can_mesh: true, has_run: true, has_physics: true, refined: false };
         for a in [Act::Palette(Pal::ImportPart), Act::Palette(Pal::GenerateMesh), Act::Palette(Pal::Step), Act::Palette(Pal::ClearSolution), Act::CheckMesh, Act::Continue] {
             assert!(now.why(&a).is_some(), "{a:?}");

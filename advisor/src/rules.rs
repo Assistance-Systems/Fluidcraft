@@ -6,11 +6,10 @@
 use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind, Trend};
 use fluidcraft_case::regime::{gas_mach, recommend_turbulence, Regime, INCOMPRESSIBLE_BELOW_MACH, LAMINAR_BELOW_RE, SHOCKS_FROM_MACH, TURBULENT_BELOW_SHARE};
 use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
-use fluidcraft_case::{Issue, NodePath, Severity};
+use fluidcraft_case::{room, Issue, NodePath, Severity};
 use serde_json::json;
 
 const ERCOFTAC: &str = "ERCOFTAC Best Practice Guidelines for industrial CFD (Casey & Wintergerste, 2000)";
-const COST732: &str = "COST Action 732, Best practice guideline for CFD of flows in the urban environment (Franke et al., 2007)";
 const SRS_PRACTICE: &str = "Menter (2015), Best practice: scale-resolving simulations in ANSYS CFD, version 2.0 (time step and Courant number in the LES region)";
 
 pub const CATALOG: &[RuleInfo] = &[
@@ -389,7 +388,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.roughness_solver",
         category: Category::Physics,
         title: "Rough walls on a solver that has none",
-        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
+        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver, the free-surface solver and the two-fluid (Eulerian) solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
@@ -486,9 +485,9 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.domain.blockage",
         category: Category::Domain,
-        title: "Blockage ratio",
-        why: "The body's frontal area should be at most about 3 % of the domain's cross-section; more speeds the flow up around it and raises the drag.",
-        source: COST732,
+        title: "Room around a blunt body",
+        why: "The air slows down before a blunt body and makes way for it. An inlet and sides close to the body hold the air at full speed there, which raises the drag: by 37 % for a cube on the ground with the inlet and the sides 2 of its lengths away, by 6 % at 5 and by 3 % at 8.",
+        source: "FluidCraft's runs of a cube and a disc in 13 rooms (k-ω SST); Maskell, ARC R&M 3400 (1965)",
     },
     RuleInfo {
         id: "bp.domain.sea_size",
@@ -556,9 +555,16 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.mesh.block_for_body",
         category: Category::Mesh,
-        title: "Mesh without refinement at the body",
-        why: "A uniform block mesh has neither refinement nor prism layers at the body, so the boundary layer is not resolved and wall y+ is in the hundreds. In inviscid flow it smears the shock waves and the flow close to the body over its coarse cells.",
-        source: ERCOFTAC,
+        title: "Mesh without the part",
+        why: "A block mesh is the box round the part, cut into blocks. The part itself is not cut out of it: the flow goes straight through where it stands, and its drag, its lift and the pressure on it are zero. Such a mesh is for a duct, a tank or an empty tunnel, and to try a setup in seconds.",
+        source: "How FluidCraft makes its block mesh (fluidcraft::model::poly_mesh)",
+    },
+    RuleInfo {
+        id: "bp.mesh.thin_part",
+        category: Category::Mesh,
+        title: "Few cells across a thin part",
+        why: "The automatic cell sizes follow the parts' length. On a part that is thin for it, such as a long wing, few cells then lie across, and the mesh hardly has the nose the flow turns round: the lift comes out too small and the drag too large, however well the run settles. FluidCraft halves the surface cells on such parts until two or three lie across their mean thickness, but not past the number a cube as long as the parts would get, and a size you set stays yours.",
+        source: "FluidCraft: a NACA 0012 wing 6 m long and 1 m wide at 8.2° against NACA Report 460 (Jacobs, Ward & Pinkerton, 1933). With one cell across it had 43 % of the measured lift and six times the drag; with two, and finer ones at its nose, 96 % and 1.7 times",
     },
     RuleInfo {
         id: "bp.mesh.invalid_geometry",
@@ -675,7 +681,7 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.convergence.criterion",
         category: Category::Convergence,
-        title: "Convergence criterion on a force",
+        title: "Convergence criterion on a report",
         why: "Residuals alone do not say that the result has settled; best practice is to watch the quantities you report and stop when they no longer change.",
         source: ERCOFTAC,
     },
@@ -683,15 +689,22 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.convergence.residuals",
         category: Category::Convergence,
         title: "Residual drop of a steady run",
-        why: "A steady run is converged when its residuals have fallen by at least three orders of magnitude and the reported forces no longer change.",
+        why: "A steady run is converged when its residuals have fallen by at least three orders of magnitude and the reported values no longer change.",
         source: ERCOFTAC,
     },
     RuleInfo {
         id: "bp.convergence.settled",
         category: Category::Convergence,
-        title: "Forces settled at the end of the run",
-        why: "A force still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
+        title: "Reports settled at the end of the run",
+        why: "A force or a temperature still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
         source: ERCOFTAC,
+    },
+    RuleInfo {
+        id: "bp.convergence.energy",
+        category: Category::Convergence,
+        title: "More energy in a steady flow than what drives it",
+        why: "Friction only takes energy from a steady flow on its way, and nothing in it adds any. Cells that hold far more than what comes in are too coarse or too thin for the flow there: the solution is wrong, however low its residuals are and however still its reports stand.",
+        source: "The maximum principle of the total pressure of a steady flow (Gilbarg and Weinberger 1974, Russ. Math. Surv. 29, 109–123)",
     },
     RuleInfo {
         id: "bp.convergence.run_outdated",
@@ -1837,8 +1850,8 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.verification.grid_study",
         category: Category::Verification,
-        title: "Numerical uncertainty from a grid study",
-        why: "One grid gives one answer; three systematically refined grids (each about 1.4× finer) give the numerical uncertainty, which numbers to hand over should carry.",
+        title: "Numerical uncertainty from three meshes",
+        why: "One mesh gives one answer. Three meshes that differ only in how fine they are show how far the answer still moves as the cells shrink, and that is the numerical uncertainty, which numbers to hand over should carry. Runs of a case at Draft, Standard and Final are three such meshes; FluidCraft works the uncertainty out from them by itself (the Grid Convergence Index).",
         source: "ITTC 7.5-03-01-01, Uncertainty analysis in CFD verification and validation; Celik et al. (2008), J. Fluids Eng. 130; Eça & Hoekstra (2014), J. Comput. Phys. 262",
     },
     RuleInfo {
@@ -1992,7 +2005,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.vof_viscous_damping.wave",
         category: Category::Physics,
         title: "Waves with a low wave Reynolds number, without the full viscous stress at the interface",
-        why: "A small gravity wave on a viscous liquid loses its amplitude at the rate 2νk² (k the wavenumber, ν the liquid's kinematic viscosity), and almost all of it is work of the viscous stress at the interface: the wave Reynolds number ω/(νk²) is the ratio of the wave's frequency to that rate (over 4π, so 1000 is a loss of 1.3 % of the amplitude in each period). The momentum equation of a free-surface run takes the viscous force as the Laplacian ∇·(μ∇u), which is the whole force inside each fluid but at the interface, where μ jumps, leaves out the transposed part ∇·(μ(∇u)ᵀ): half of the normal viscous stress and the rest of the tangential stress. Without it a wave on a viscous liquid decays at about half its rate (the standing wave of validation case vof-standing-wave-viscous-decay: 37 % too slowly at 32 cells per wavelength; 2 % with it). Water waves at the scale of ships and sea have wave Reynolds numbers of 10⁵ and more and need none of this; oils, glycerol, melts and ripples of a few centimetres do. The full viscous stress is explicit, costs three velocity gradients per iteration, and runs on the CPU only.",
+        why: "A small gravity wave on a viscous liquid loses its amplitude at the rate 2νk² (k the wavenumber, ν the liquid's kinematic viscosity), and almost all of it is work of the viscous stress at the interface: the wave Reynolds number ω/(νk²) is the ratio of the wave's frequency to that rate (over 4π, so 1000 is a loss of 1.3 % of the amplitude in each period). The momentum equation of a free-surface run takes the viscous force as the Laplacian ∇·(μ∇u), which is the whole force inside each fluid but at the interface, where μ jumps, leaves out the transposed part ∇·(μ(∇u)ᵀ): half of the normal viscous stress and the rest of the tangential stress. Without it a wave on a viscous liquid decays at about half its rate (the standing wave of validation case vof-standing-wave-viscous-decay: 36 % too slowly at 32 cells per wavelength; 2 % with it). Water waves at the scale of ships and sea have wave Reynolds numbers of 10⁵ and more and need none of this; oils, glycerol, melts and ripples of a few centimetres do. The full viscous stress is explicit, costs three velocity gradients per iteration, and runs on the CPU only.",
         source: "Lamb (1932), Hydrodynamics, 6th ed., Cambridge University Press, arts. 348–349 (damping of waves by viscosity, the rate 2νk², the normal stress at the free surface); Landau & Lifshitz (1987), Fluid Mechanics, 2nd ed., Pergamon, §15 (the stress tensor) and §25 (damping of gravity waves, γ = 2νk²); Batchelor (1967), An Introduction to Fluid Dynamics, Cambridge University Press, §3.3 (the stress in a Newtonian fluid); Prosperetti (1976), Phys. Fluids 19, 195 and (1981) 24, 1217 (the viscous wave as an initial-value problem); FluidCraft fv/tests/vof_standing_wave_decay.rs",
     },
 ];
@@ -2079,9 +2092,11 @@ fn acoustics(f: &Facts, v: &mut Vec<Issue>) {
     let node = NodePath::from("acoustics");
     if f.solver == SolverKind::Lbm {
         v.push(
-            Issue::warning(node, "far-field noise is recorded by finite-volume runs only: this lattice Boltzmann run leaves it without a record")
-                .rule("bp.acoustics.solver")
-                .fix("Use the finite-volume method, transient", "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}})),
+            Issue::warning(node, "far-field noise is recorded by finite-volume runs only: this lattice Boltzmann run leaves it without a record").rule("bp.acoustics.solver").fix(
+                "Use the finite-volume method, transient",
+                "solver.set",
+                json!({"method": {"method": "fv_rans", "time": "transient"}}),
+            ),
         );
         return;
     }
@@ -2409,15 +2424,9 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
     }
     if let Some(r) = &f.run {
         if r.steady && r.finished && p.time == Time::Steady {
-            if let Some(s) = r.settled.iter().find(|s| s.swings() && !hardly_counts(f, s)) {
-                // a force about zero swings against the case's largest load, not its own mean
-                let by = match (&s.scale, s.change) {
-                    (Some((load, _)), _) => format!("{:.0} % of \"{load}\"", 100.0 * s.spread),
-                    (None, Some(_)) => s.moves_by(s.spread),
-                    (None, None) => format!("{:.0} %", 100.0 * s.spread),
-                };
+            if let Some(s) = r.settled.iter().find(|s| s.swings() && !hardly_counts(f, s) && !beside_the_answer(f, r, s)) {
                 v.push(
-                    Issue::warning(node, format!("{} keeps swinging by {by} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report))
+                    Issue::warning(node, format!("{} keeps swinging by {} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report, swings_by(s)))
                         .rule("bp.physics.unsteady_flow")
                         .fix("Make the run transient", "physics.set", json!({"name": p.name, "time": "transient"}))
                         .hint("then average the forces over several swings"),
@@ -2567,26 +2576,26 @@ fn domain(f: &Facts, v: &mut Vec<Issue>) {
                     .fix("Enlarge the domain", "region.set", json!({"name": d.region, "domain": domain_json(fixed)})),
             );
         }
-        if d.cross_section > 0.0 {
-            let b = flow.frontal_area / d.cross_section;
-            if b > 0.03 {
-                let i = if b > 0.05 { Issue::warning(node, blockage_text(b)) } else { Issue::info(node, blockage_text(b)) };
-                let grow = (b / 0.03).sqrt();
-                let wider = |s: f64| ((s + 0.5) * grow - 0.5).max(s);
-                let fixed = [d.x_min, d.x_max, wider(d.y_min), wider(d.y_max), if grounded { 0.0 } else { wider(d.z_min) }, wider(d.z_max)];
-                v.push(i.rule("bp.domain.blockage").fix("Widen the domain to 3 % blockage", "region.set", json!({"name": d.region, "domain": domain_json(fixed)})));
+        if d.cross_section > 0.0 && d.body > 0.0 {
+            let share = room::too_high(flow.frontal_area, grounded, d.x_min * d.body + 0.5 * d.size[0], d.cross_section);
+            if share > ROOM_NOTED {
+                let text = room_text(share, format!("{:.1} body lengths", d.x_min), flow.frontal_area / d.cross_section);
+                let i = if share > ROOM_WARNS { Issue::warning(node, text) } else { Issue::info(node, text) };
+                let fixed = room::in_tenths(room::needed(d.size.map(|s| s / d.body), have));
+                v.push(i.rule("bp.domain.blockage").fix("Give the body the room it needs", "region.set", json!({"name": d.region, "domain": domain_json(fixed)})));
             }
         }
     }
-    // the lattice's own tunnel; a domain you set is checked above
+    // the lattice's own tunnel; a domain you set is checked above. It is narrow because its cells are all of
+    // one size unless you ask for finer ones round the body, so this is a tip and no warning
     if let (Some(l), Some(flow), None) = (&f.lattice, &f.flow, &f.domain) {
-        let w = flow.frontal * (1.0 + 2.0 * l.sides);
-        if w > 0.0 {
-            let b = flow.frontal_area / (w * w);
-            if b > 0.03 {
+        if l.cross_section > 0.0 {
+            let share = room::too_high(flow.frontal_area, l.on_ground, l.upstream * flow.frontal + 0.5 * flow.length, l.cross_section);
+            if share > ROOM_NOTED {
                 v.push(
-                    Issue::info(NodePath::new(&["meshes", &l.mesh]), format!("{}; expect drag a few per cent high", blockage_text(b)))
-                        .rule("bp.domain.blockage"),
+                    Issue::info(NodePath::new(&["meshes", &l.mesh]), room_text(share, format!("{:.1} frontal sizes", l.upstream), flow.frontal_area / l.cross_section))
+                        .rule("bp.domain.blockage")
+                        .hint("a larger domain in the region's panel brings it down; with finer cells round the body only (local refinement) that costs few cells"),
                 );
             }
         }
@@ -2822,6 +2831,21 @@ fn multiphase(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
+/// A room that raises a blunt body's drag by more than this share is told of, and by more than
+/// [`ROOM_WARNS`] warned about. The room an automatic domain has raises it by at most 6 %.
+const ROOM_NOTED: f64 = 0.08;
+const ROOM_WARNS: f64 = 0.15;
+
+/// What a room does that raises a blunt body's drag by `share`: the inlet is `before` the body, which
+/// fills `filled` of the flow's way.
+fn room_text(share: f64, before: String, filled: f64) -> String {
+    format!(
+        "the domain is small around the body: the inlet is {before} before it, and it fills {:.1} % of the flow's way. The drag of a blunt body comes out about {:.0} % too high, that of a streamlined one much less",
+        100.0 * filled,
+        100.0 * share
+    )
+}
+
 pub(crate) fn blockage_text(b: f64) -> String {
     format!("the body blocks {:.1} % of the domain's cross-section (best practice: at most 3 %), which speeds the flow up around it", 100.0 * b)
 }
@@ -2973,7 +2997,7 @@ fn heat(f: &Facts, v: &mut Vec<Issue>) {
             v.push(
                 Issue::warning(enode, format!("the lattice Boltzmann method ignores {}: it computes the flow alone, so the run leaves {them} out", what.join(" and ")))
                     .rule("bp.heat.ignored_by_lbm")
-                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
             );
         }
         return;
@@ -3179,7 +3203,7 @@ fn periodic(f: &Facts, v: &mut Vec<Issue>) {
         let i = Issue::warning(node.clone(), format!("region \"{}\" has {what}, which the {solver} does not join: the run leaves them out or stops. The pressure-based finite-volume solver joins them", j.region))
             .rule("bp.physics.periodic_solver");
         v.push(match f.solver {
-            SolverKind::Lbm => i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+            SolverKind::Lbm => i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
             SolverKind::Fv => i,
         });
     }
@@ -3361,7 +3385,7 @@ fn species(f: &Facts, v: &mut Vec<Issue>) {
             v.push(
                 Issue::warning(node, "the lattice Boltzmann method ignores the gases and the density model: it computes the flow of one fluid alone")
                     .rule("bp.species.ignored_by_lbm")
-                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})),
+                    .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
             );
         }
         return;
@@ -3493,22 +3517,37 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         if l.cells_across < 16 {
             v.push(fix(Issue::warning(node, format!("{} cells across the body is too coarse for forces: drag can be off by 5–10 %", l.cells_across))));
         } else if l.cells_across < 32 {
-            v.push(fix(Issue::info(node, format!("{} cells across the body gives trends; use 32 or more for numbers", l.cells_across))));
+            v.push(fix(Issue::info(node, format!("{} cells across the body gives a rough answer; use 32 or more for numbers", l.cells_across))));
         }
     }
     if let Some(m) = &f.fv_mesh {
         if m.source == FvSource::Block && f.flow.is_some() {
-            // inviscid flow has no boundary layer, but its shocks need fine cells all the same
-            let text = if f.physics.as_ref().is_some_and(|p| p.turbulence == Turbulence::Inviscid) {
-                "a block mesh has no refinement at the body: the shock waves and the flow close to it are smeared over its coarse cells"
-            } else {
-                "a block mesh has no refinement or prism layers at the body: the boundary layer is not resolved"
-            };
+            let text = "a block mesh is the empty box round the part, which is not in it: the flow goes straight through where the part stands, and the forces on it are zero";
             let i = Issue::warning(NodePath::new(&["meshes", &m.mesh]), text).rule("bp.mesh.block_for_body");
             v.push(match &m.automated_alternative {
                 Some(a) => i.fix(format!("Use mesh \"{a}\""), "solver.use_mesh", json!({"mesh": a})),
                 None => i.hint("add an automated mesh (Meshes > New > Automated mesh) and let the solver use it"),
             });
+        }
+        if let Some(t) = &m.thin {
+            let node = NodePath::new(&["meshes", &m.mesh]);
+            let what = format!("the parts are thin for their length, {} on average, and only {:.1} surface cells lie across", metres(t.thickness), t.across);
+            v.push(
+                match t.draft {
+                    true => Issue::info(node, format!("{what} at Draft: the lift comes out too small and the drag far too large")).fix(
+                        "Use the Standard level, with cells half as large",
+                        "case.level",
+                        json!({"level": "standard"}),
+                    ),
+                    false => {
+                        let set = json!({"node": node.0, "field": "surface_size", "value": t.needs});
+                        let text =
+                            format!("{what}: the lift comes out too small and the drag too large, however well the run settles. Two or three across take more cells and time");
+                        Issue::warning(node, text).fix(format!("Make the surface cells {}", metres(t.needs)), "value.set", set)
+                    }
+                }
+                .rule("bp.mesh.thin_part"),
+            );
         }
     }
     let (Some(r), Some(p)) = (&f.run, &f.physics) else { return };
@@ -3786,10 +3825,44 @@ fn hardly_counts(f: &Facts, s: &crate::Settling) -> bool {
     !wanted && s.of_largest.is_some_and(|share| share * s.spread.max(s.drift) < 0.01)
 }
 
+/// A load across the flow that swings by less than this share of the case's largest load, from its
+/// lowest to its highest, leaves an answer that has settled as it is. What the swing adds to the drag
+/// is the same to either side, so it grows with the square of the swing: a cylinder at a Reynolds
+/// number of 100 swings by nearly half its drag and has a quarter more of it than in the same flow
+/// kept steady (1.33 beside 1.058, Fornberg, J. Fluid Mech. 98, 1980). A fifth stands for about 5 %.
+pub const SWINGS_BESIDE_THE_ANSWER: f64 = 0.2;
+
+/// Whether the answer of the steady run `r` stands although `s` swings to its end: all that the
+/// stopping criteria watch has settled, `s` is a load that none of them watches, and it swings by
+/// little beside the largest one.
+fn beside_the_answer(f: &Facts, r: &crate::RunFacts, s: &crate::Settling) -> bool {
+    let of_load = if s.scale.is_some() { Some(s.spread) } else { s.of_largest.map(|share| share * s.spread) };
+    let watched = |x: &crate::Settling| f.stopping.watched.contains(&x.report);
+    let swings = s.own_trend(true) != Trend::Settled && s.sways();
+    swings && !watched(s) && of_load.is_some_and(|x| x < SWINGS_BESIDE_THE_ANSWER) && answer(f, r).is_some()
+}
+
+/// What the stopping criteria watch, when all of it has settled in the steady run `r`.
+fn answer(f: &Facts, r: &crate::RunFacts) -> Option<String> {
+    let watched: Vec<&crate::Settling> = r.settled.iter().filter(|s| f.stopping.watched.contains(&s.report)).collect();
+    let names: Vec<String> = watched.iter().map(|s| s.report.clone()).collect();
+    (!watched.is_empty() && watched.iter().all(|s| s.trend(true) == Trend::Settled)).then(|| crate::properties::join(&names))
+}
+
+/// How much `s` swings, in words: a force about zero against the case's largest load, not its own mean.
+fn swings_by(s: &crate::Settling) -> String {
+    match (&s.scale, s.change) {
+        (Some((load, _)), _) => format!("{:.0} % of \"{load}\"", 100.0 * s.spread),
+        (None, Some(_)) => s.moves_by(s.spread),
+        (None, None) => format!("{:.0} %", 100.0 * s.spread),
+    }
+}
+
 fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     let steady_fv = f.solver == SolverKind::Fv && f.physics.as_ref().is_some_and(|p| p.time == Time::Steady && !p.free_surface);
     if steady_fv && f.stopping.watched.is_empty() {
-        let i = Issue::info("stopping", "no stopping criterion watches a force: the run stops at its residual limit or maximum steps whether or not the forces have settled").rule("bp.convergence.criterion");
+        let i = Issue::info("stopping", "no stopping criterion watches the answer: the run stops at its residual limit or maximum steps whether or not the answer has settled")
+            .rule("bp.convergence.criterion");
         v.push(match &f.stopping.suggest {
             Some((report, params)) => i.fix(format!("Stop when \"{report}\" settles"), "stopping.add", params.clone()),
             None => i,
@@ -3822,14 +3895,30 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     if !r.finished {
         return;
     }
+    // the solver itself found that its solution cannot be: that comes before how still it stands
+    if let Some(e) = &r.energy_spot {
+        let like = if e.cells > 1 { format!(" ({} cells like it)", e.cells) } else { String::new() };
+        let (near, speed) = (crate::courant::place(Some(e.at)), crate::courant::short(e.speed));
+        let text = format!(
+            "the flow is wrong{near}: it moves at {speed} m/s there and holds {:.0} times more energy than what drives it{like}. No steady flow gains energy on its way, so the answer cannot be used",
+            e.times
+        );
+        v.push(Issue::warning("solvers/solver", text).rule("bp.convergence.energy").hint(if r.draft {
+            "run at Standard: its cells are half the size"
+        } else {
+            "make the cells finer there (a refinement box), or run at a finer fidelity. If the answer still moves, let the run go on first"
+        }));
+    }
     let unsteady = v.iter().any(|i| i.rule == "bp.physics.unsteady_flow");
-    let settled = r.settled.iter().all(|s| (s.spread < 0.01 && s.drift < 0.01) || hardly_counts(f, s)) && !r.settled.is_empty();
+    let beside = |s: &crate::Settling| r.steady && beside_the_answer(f, r, s);
+    let settled = r.settled.iter().all(|s| s.trend(r.steady) == Trend::Settled || hardly_counts(f, s) || beside(s)) && !r.settled.is_empty();
     if r.steady {
         if let Some((eq, orders)) = &r.residual_drop {
             if *orders < 3.0 && !unsteady {
                 let text = format!("the {eq} residual fell only {orders:.1} orders of magnitude (best practice: at least 3)");
                 v.push(if settled {
-                    Issue::info("plots", format!("{text}, but the forces are flat")).rule("bp.convergence.residuals")
+                    let flat = if r.settled.iter().any(beside) { "the answer has settled" } else { "the forces are flat" };
+                    Issue::info("plots", format!("{text}, but {flat}")).rule("bp.convergence.residuals")
                 } else if r.draft {
                     // more iterations on its coarse mesh make no result to use: Standard does
                     Issue::info("plots", format!("{text}: a Draft stops as soon as its answer has roughly settled")).rule("bp.convergence.residuals")
@@ -3842,8 +3931,22 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     if unsteady {
         return;
     }
+    // the drag stands still, but the rest of the force does not: told once, unless a report of its own tells it
+    let load = |s: &crate::Settling| s.scale.is_some() || s.of_largest.is_some();
+    let mut told = r.settled.iter().any(|s| load(s) && s.own_trend(true) == Trend::Changing && !hardly_counts(f, s));
     for s in &r.settled {
         let node = NodePath::new(&["reports", &s.report]);
+        if let Some(rest) = s.rest_in_words().filter(|_| s.own_trend(r.steady) == Trend::Settled) {
+            if !std::mem::replace(&mut told, true) {
+                let text = format!("{} stands still, but {rest} over {}: the flow is still on its way, and may take it along", s.report, crate::judged_over(s.over));
+                v.push(if r.draft {
+                    Issue::info(node, text).rule("bp.convergence.settled").hint("a Draft is a quick look: run at Standard for a result to use")
+                } else {
+                    Issue::warning(node, text).rule("bp.convergence.settled").hint("run more iterations, until the whole force stands still")
+                });
+            }
+            continue;
+        }
         // a mean about zero is judged against the case's largest load: say so, and by what
         let of = match &s.scale {
             Some((load, size)) => format!(" (its mean {} is about zero beside \"{load}\", {}, so the share is of that)", short(s.mean), short(*size)),
@@ -3857,14 +3960,21 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
                     x if x < 0.1 => "less than 0.1 %".to_string(),
                     x => format!("only {x:.1} %"),
                 };
-                let text = format!("{} still moves by {moves:.1} % over the last fifth of the run, but that is {of_load} of the case's largest load", s.report);
+                let text = format!("{} still moves by {moves:.1} % over {}, but that is {of_load} of the case's largest load", s.report, crate::judged_over(s.over));
                 v.push(Issue::info(node, text).rule("bp.convergence.settled"));
             }
+        } else if beside(s) {
+            let of_what = answer(f, r).unwrap_or_default();
+            v.push(
+                Issue::info(node, format!("{} keeps swinging by {} at the end of the steady run, but the answer has settled ({of_what})", s.report, swings_by(s)))
+                    .rule("bp.convergence.settled")
+                    .hint("if you need this load too, make the run transient and average it over several swings"),
+            );
         } else if r.steady && trend != Trend::Settled {
             // a temperature is judged by how far it has gone, not by its value
             let flat = s.change.map_or("1 %".to_string(), |c| format!("{}, 1 % of how far it has gone", crate::kelvin(0.01 * c)));
-            let text =
-                format!("{}{of} still moves by {} over the last fifth of the run; a converged steady run ends flat (within {flat})", s.report, s.moves_by(s.spread.max(s.drift)));
+            let (moves, over) = (s.moves_by(s.spread.max(s.drift)), crate::judged_over(s.over));
+            let text = format!("{}{of} still moves by {moves} over {over}; a converged steady run ends flat (within {flat})", s.report);
             v.push(if r.draft {
                 Issue::info(node, text).rule("bp.convergence.settled").hint("a Draft is a quick look: run at Standard for a result to use")
             } else {
@@ -3901,12 +4011,12 @@ fn verification(f: &Facts, v: &mut Vec<Issue>) {
     if !r.finished || r.failed.is_some() || f.study.uncertainty {
         return;
     }
-    let text = if f.study.grids > 0 && f.study.grids < 3 {
-        format!("the grid study has {} grids; the numerical uncertainty needs at least 3", f.study.grids)
-    } else {
-        "the result has no numerical uncertainty yet: for numbers to hand over, run it on three grids, each about 1.4× finer".to_string()
-    };
-    v.push(Issue::info("study", text).rule("bp.verification.grid_study").hint("Tools > Parameter study, varying the grid (cells); report.html then shows the uncertainty"));
+    let text = format!("the result has no numerical uncertainty yet: for numbers to hand over, {}", f.study.next());
+    v.push(
+        Issue::info("study", text)
+            .rule("bp.verification.grid_study")
+            .hint("the box above the tree, uncertainty.estimate and report.html then say how far a finer mesh may still move the result"),
+    );
 }
 
 pub(crate) fn sci(x: f64) -> String {

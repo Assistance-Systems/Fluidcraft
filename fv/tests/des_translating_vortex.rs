@@ -22,6 +22,8 @@
 //! 0.851, bounded central 0.713; at 10 m/s hybrid 0.075 before and 0.425 after, plain central 0.852,
 //! bounded central 0.114. What stays below plain central is the upwind part of the blend, which is the
 //! blend's own doing (it takes 20 % of the weight here, and linear upwind damps with the speed too).
+//! Since the coupling of pressure and velocity takes less from the eddies (`Simple::old_share`): at rest hybrid 0.798,
+//! plain central 0.850, bounded central 0.714; at 10 m/s hybrid 0.462, plain central 0.855, bounded central 0.179.
 #![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::periodic::PeriodicPair;
