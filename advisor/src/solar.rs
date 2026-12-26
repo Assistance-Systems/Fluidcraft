@@ -45,9 +45,12 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let node = NodePath::new(&["physics", &x.physics, "solar"]);
     if f.solver == SolverKind::Lbm {
         v.push(
-            Issue::warning(node, "the lattice Boltzmann method leaves the solar load out: the finite-volume method traces the sun over the walls and puts its heat into the energy equation")
-                .rule("bp.solar.ignored_by_lbm")
-                .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
+            Issue::warning(
+                node,
+                "the lattice Boltzmann method leaves the solar load out: the finite-volume method traces the sun over the walls and puts its heat into the energy equation",
+            )
+            .rule("bp.solar.ignored_by_lbm")
+            .fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}})),
         );
         return;
     }

@@ -480,13 +480,7 @@ struct Try {
     limit: Vec<f64>,
 }
 
-fn add_layers_impl(
-    mesh: &PolyMesh,
-    spec: &LayerSpec,
-    progress: &Progress,
-    growth: Growth,
-    left: &mut usize,
-) -> Result<(PolyMesh, LayerReport), MeshError> {
+fn add_layers_impl(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress, growth: Growth, left: &mut usize) -> Result<(PolyMesh, LayerReport), MeshError> {
     let preserve_first = growth != Growth::Standard;
     let dbg = std::env::var("FC_DBG_LEAN").is_ok();
     let unpinched = unpinch(mesh, &spec.patches)?;

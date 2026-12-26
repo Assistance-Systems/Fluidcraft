@@ -150,21 +150,8 @@ mod tests {
     fn facts(t: Turbulence, w: WallTreatment, free_surface: bool, layers: PlannedLayers) -> Facts {
         Facts {
             solver: SolverKind::Fv,
-            physics: Some(Physics {
-                name: "Fluid".into(),
-                time: Time::Steady,
-                turbulence: t,
-                wall_treatment: w,
-                free_surface,
-                moving_body: false,
-            }),
-            fv_mesh: Some(FvMesh {
-                mesh: "Automated mesh".into(),
-                source: FvSource::Automated,
-                automated_alternative: None,
-                layers: Some(layers),
-                thin: None,
-            }),
+            physics: Some(Physics { name: "Fluid".into(), time: Time::Steady, turbulence: t, wall_treatment: w, free_surface, moving_body: false }),
+            fv_mesh: Some(FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: Some(layers), thin: None }),
             ..Default::default()
         }
     }

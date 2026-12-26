@@ -339,15 +339,13 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, pris
         (None, Some(t)) if t.halved_more > 0 => Resolved::auto(
             t.surface_size(b),
             "automesh.surface_thin",
-            format!("the base size halved {} times, where a part that is not as thin for its length has it halved four times", ["five", "six", "seven", "eight"].get(t.halved_more as usize - 1).map_or_else(|| (4 + t.halved_more).to_string(), |w| w.to_string())),
+            format!(
+                "the base size halved {} times, where a part that is not as thin for its length has it halved four times",
+                ["five", "six", "seven", "eight"].get(t.halved_more as usize - 1).map_or_else(|| (4 + t.halved_more).to_string(), |w| w.to_string())
+            ),
             vec![Input::new("base size", m(b)), mean_thickness(t)],
         ),
-        (None, _) => Resolved::auto(
-            b / 16.0,
-            "automesh.surface",
-            "the base size halved four times",
-            vec![Input::new("base size", m(b))],
-        ),
+        (None, _) => Resolved::auto(b / 16.0, "automesh.surface", "the base size halved four times", vec![Input::new("base size", m(b))]),
     };
     let curvature = match (controls.curvature, &thin) {
         (Some(v), _) => Resolved::user((v > 0.0).then_some(v)),
@@ -764,7 +762,11 @@ impl MeshPlan {
         let area = |tris: &[[V3; 3]]| tris.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum::<f64>();
         let sizes: Vec<(f64, f64)> = self.parts.iter().zip(&self.surfaces).map(|((_, t), s)| (area(t), s.size)).collect();
         let all: f64 = sizes.iter().map(|(a, _)| a).sum();
-        if all > 0.0 { sizes.iter().map(|(a, h)| a * h).sum::<f64>() / all } else { self.surface_size.value }
+        if all > 0.0 {
+            sizes.iter().map(|(a, h)| a * h).sum::<f64>() / all
+        } else {
+            self.surface_size.value
+        }
     }
 
     /// The box around the parts, m.

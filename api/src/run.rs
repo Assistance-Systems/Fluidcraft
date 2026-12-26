@@ -461,7 +461,14 @@ pub enum RunEvent {
     /// A case is set up and starts running. `precursor` marks the simplified run that
     /// initialises the full case; a second `Ready` follows when the full case starts. `from` is
     /// the step it starts at: 0, or the step of the restart file it goes on from.
-    Ready { summary: String, device: String, total: Option<usize>, ctx: ReportContext, precursor: bool, from: usize },
+    Ready {
+        summary: String,
+        device: String,
+        total: Option<usize>,
+        ctx: ReportContext,
+        precursor: bool,
+        from: usize,
+    },
     /// The sample is boxed: with its probe and surface-load slots it is much larger than the
     /// other events. `status`: how a finite-volume run goes (the lattice gives its speed in
     /// MLUPS instead).
@@ -1734,7 +1741,9 @@ impl RunHandle {
         let sh = shared.clone();
         let sink: EventTap = Arc::new(move |e| {
             let e = match e {
-                RunEvent::Ready { summary, device, total, ctx, precursor, from } => RunEvent::Ready { summary, device, total, ctx: ReportContext { statics, ..ctx }, precursor, from },
+                RunEvent::Ready { summary, device, total, ctx, precursor, from } => {
+                    RunEvent::Ready { summary, device, total, ctx: ReportContext { statics, ..ctx }, precursor, from }
+                }
                 e => e,
             };
             {

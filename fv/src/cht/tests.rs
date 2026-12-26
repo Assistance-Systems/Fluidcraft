@@ -550,5 +550,8 @@ fn a_fin_is_in_the_solids_mesh_or_the_run_says_that_it_is_not() {
     let (volume, notes) = mesh(None);
     assert!((volume / whole - 1.0).abs() < 1e-9 && notes.len() == 1, "{volume} of {whole} m3, {notes:?}");
     let (volume, notes) = mesh(Some(0.004));
-    assert!(volume < 0.9 * whole && notes.iter().any(|n| n.starts_with("solid Sink: 2") && n.contains("% of the solid's surface has no cells behind it")), "{volume} of {whole} m3, {notes:?}");
+    assert!(
+        volume < 0.9 * whole && notes.iter().any(|n| n.starts_with("solid Sink: 2") && n.contains("% of the solid's surface has no cells behind it")),
+        "{volume} of {whole} m3, {notes:?}"
+    );
 }

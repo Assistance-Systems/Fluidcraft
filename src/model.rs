@@ -8,8 +8,8 @@
 //! them, and nothing else is made again.
 
 use crate::case::{
-    automatic_criteria, converged_default, limits_run, Basis, Case, Kind, MeshKind, MeshSpec, MeshSurface, Monitor, Normalisation, PolySource, RansModel, Report, ReportKind, RunKind,
-    SolverMethod, SolverSpec, StopCriterion, StopKind, TimeScheme,
+    automatic_criteria, converged_default, limits_run, Basis, Case, Kind, MeshKind, MeshSpec, MeshSurface, Monitor, Normalisation, PolySource, RansModel, Report, ReportKind,
+    RunKind, SolverMethod, SolverSpec, StopCriterion, StopKind, TimeScheme,
 };
 use crate::solver::Face;
 use crate::tunnel::{TunnelFaces, TunnelOpts};

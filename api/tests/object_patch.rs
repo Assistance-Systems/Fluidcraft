@@ -174,7 +174,11 @@ fn with_all_set() -> Case {
     });
     ok(&mut s, "monitor.add", json!({ "monitor": plot }));
     ok(&mut s, "monitor.add", json!({"monitor": {"name": "Residuals too", "reports": [], "residuals": true, "equations": ["p"]}}));
-    ok(&mut s, "mesh.add", json!({"mesh": {"name": "Second", "type": "polyhedral", "source": "automated", "base_size": 0.1, "controls": {"level": "final", "no_prism_layers": true, "curvature": 24.0}}}));
+    ok(
+        &mut s,
+        "mesh.add",
+        json!({"mesh": {"name": "Second", "type": "polyhedral", "source": "automated", "base_size": 0.1, "controls": {"level": "final", "no_prism_layers": true, "curvature": 24.0}}}),
+    );
     let first = s.case.meshes.get(0).unwrap().name.clone();
     let update = json!({"every": 5.0, "unit": "steps"});
     ok(&mut s, "scene.add", json!({"scene": {"name": "Meshes", "type": "mesh", "mesh": first, "also": ["Second"], "update": update, "in_report": false, "group": "Views"}}));
@@ -273,7 +277,11 @@ fn null_is_the_default_of_a_setting() {
     ok(&mut s, "object.patch", json!({"kind": "scene", "name": "Meshes", "changes": [{"path": "/mesh", "value": "Second"}, {"path": "/also", "value": null}]}));
     assert_eq!(also(&s), ("Second".to_string(), vec![]));
     // a box and a number that may be missing
-    let r = ok(&mut s, "object.patch", json!({"kind": "report", "name": "Coefficient", "changes": [{"path": "/per_surface", "value": null}, {"path": "/reference_speed", "value": null}]}));
+    let r = ok(
+        &mut s,
+        "object.patch",
+        json!({"kind": "report", "name": "Coefficient", "changes": [{"path": "/per_surface", "value": null}, {"path": "/reference_speed", "value": null}]}),
+    );
     assert!(r["object"].get("per_surface").is_none() && r["object"].get("reference_speed").is_none(), "{r}");
     // what an object must have has no default, and a misspelt name is one with null too
     let before = s.case.clone();

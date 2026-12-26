@@ -7,7 +7,18 @@ fn fv(turbulence: Turbulence, speed: f64) -> Facts {
         solver: SolverKind::Fv,
         flow: Some(Flow { speed, nu: 1.5e-5, length: 1.0, frontal: 1.0, frontal_area: 1.0 }),
         physics: Some(Physics { name: "Fluid".into(), time: Time::Steady, turbulence, wall_treatment: WallTreatment::AllYPlus, free_surface: false, moving_body: false }),
-        domain: Some(DomainFacts { region: "Tunnel".into(), x_min: 6.0, x_max: 6.0, y_min: 3.5, y_max: 3.5, z_min: 3.5, z_max: 3.5, body: 1.0, cross_section: 64.0, size: [1.0; 3] }),
+        domain: Some(DomainFacts {
+            region: "Tunnel".into(),
+            x_min: 6.0,
+            x_max: 6.0,
+            y_min: 3.5,
+            y_max: 3.5,
+            z_min: 3.5,
+            z_max: 3.5,
+            body: 1.0,
+            cross_section: 64.0,
+            size: [1.0; 3],
+        }),
         stopping: StoppingFacts { watched: vec!["Drag coefficient".into()], suggest: None },
         ..Default::default()
     }
@@ -155,11 +166,13 @@ fn a_force_has_not_settled_while_the_rest_of_it_is_on_its_way() {
 
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
     f.stopping.watched = vec!["Drag coefficient".into()];
-    let still = |report: &str| Settling { report: report.into(), mean: 0.43, spread: 0.004, drift: 0.003, scale: None, of_largest: None, change: None, over: Some(100), rest: Some(falls) };
+    let still =
+        |report: &str| Settling { report: report.into(), mean: 0.43, spread: 0.004, drift: 0.003, scale: None, of_largest: None, change: None, over: Some(100), rest: Some(falls) };
     let run = |settled: Vec<Settling>| Some(RunFacts { finished: true, steady: true, steps: 330, residual_drop: Some(("p".into(), 3.4)), settled, ..Default::default() });
     let told = |f: &Facts| advise(f).into_iter().filter(|i| i.rule == "bp.convergence.settled").map(|i| i.message).collect::<Vec<_>>();
     f.run = run(vec![still("Drag coefficient"), still("Drag force")]);
-    let said = "Drag coefficient stands still, but the force along Z moved by 7.5 % of the whole force over the last 100 iterations: the flow is still on its way, and may take it along";
+    let said =
+        "Drag coefficient stands still, but the force along Z moved by 7.5 % of the whole force over the last 100 iterations: the flow is still on its way, and may take it along";
     assert_eq!(told(&f), [said]);
     let lift = Settling { report: "Lift force".into(), mean: 8.5, spread: 0.117, drift: 0.117, of_largest: Some(0.85), rest: None, ..still("") };
     f.run = run(vec![still("Drag force"), lift]);
@@ -256,7 +269,17 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
     f.stopping.watched = vec!["Drag coefficient".into()];
     let drag = Settling { report: "Drag coefficient".into(), mean: 1.14, spread: 0.0046, drift: 0.004, scale: None, of_largest: None, change: None, over: None, rest: None };
-    let side = |moves: f64| Settling { report: "Side force".into(), mean: 0.0154, spread: moves, drift: moves, scale: None, of_largest: Some(0.046), change: None, over: None, rest: None };
+    let side = |moves: f64| Settling {
+        report: "Side force".into(),
+        mean: 0.0154,
+        spread: moves,
+        drift: moves,
+        scale: None,
+        of_largest: Some(0.046),
+        change: None,
+        over: None,
+        rest: None,
+    };
     let run =
         |side: Settling| RunFacts { finished: true, steady: true, steps: 360, residual_drop: Some(("Uy".into(), 2.1)), settled: vec![drag.clone(), side], ..Default::default() };
     f.run = Some(run(side(0.042)));
@@ -298,7 +321,17 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
         rest: None,
     };
     let drag = Settling { report: "Drag force".into(), mean: 1.4e-3, spread: 0.009, drift: 0.004, scale: None, of_largest: None, change: None, over: None, rest: None };
-    let lift = |swings: f64| Settling { report: "Lift force".into(), mean: -4.7e-4, spread: swings, drift: 0.02, scale: None, of_largest: Some(0.34), change: None, over: None, rest: None };
+    let lift = |swings: f64| Settling {
+        report: "Lift force".into(),
+        mean: -4.7e-4,
+        spread: swings,
+        drift: 0.02,
+        scale: None,
+        of_largest: Some(0.34),
+        change: None,
+        over: None,
+        rest: None,
+    };
     let run = |warm: Settling, lift: Settling| {
         Some(RunFacts { finished: true, steady: true, steps: 313, residual_drop: Some(("Uz".into(), 1.9)), settled: vec![warm, drag.clone(), lift], ..Default::default() })
     };
@@ -340,8 +373,9 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
 
 #[test]
 fn where_a_report_stands_at_the_end_of_a_run() {
-    let at =
-        |spread: f64, drift: f64, steady: bool| Settling { report: "Drag".into(), mean: 1.0, spread, drift, scale: None, of_largest: None, change: None, over: None, rest: None }.trend(steady);
+    let at = |spread: f64, drift: f64, steady: bool| {
+        Settling { report: "Drag".into(), mean: 1.0, spread, drift, scale: None, of_largest: None, change: None, over: None, rest: None }.trend(steady)
+    };
     assert_eq!((at(0.004, 0.002, true), at(0.004, 0.002, false)), (Trend::Settled, Trend::Settled));
     // a steady run that moves more is on its way, or swings and never settles
     assert_eq!((at(0.03, 0.03, true), at(0.03, 0.001, true), at(0.3, 0.05, true)), (Trend::Changing, Trend::Changing, Trend::Swings));
@@ -568,8 +602,13 @@ fn a_sea_mesh_run_is_not_told_to_make_a_first_prism_layer_thinner() {
 #[test]
 fn a_mesh_without_prism_layers_is_told_once() {
     let mut f = fv(Turbulence::KOmegaSst, 10.0);
-    let mesh =
-        |none: bool| FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: Some(PlannedLayers { none, ..Default::default() }), thin: None };
+    let mesh = |none: bool| FvMesh {
+        mesh: "Automated mesh".into(),
+        source: FvSource::Automated,
+        automated_alternative: None,
+        layers: Some(PlannedLayers { none, ..Default::default() }),
+        thin: None,
+    };
     f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&[32.0, 900.0, 911.0, 7700.0], WallTreatment::AllYPlus.y_plus_range()), ..Default::default() });
     f.fv_mesh = Some(mesh(false));
     let wall = |f: &Facts| advise(f).into_iter().filter(|i| i.rule == "bp.mesh.wall_y_plus" || i.rule == "bp.mesh.prism_layers").collect::<Vec<_>>();
@@ -2821,7 +2860,18 @@ fn buildings() -> Facts {
     let mut f = fv(Turbulence::KOmegaSst, 5.0);
     f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study: Some(study), for_people: true });
     // a town 300 m long, with less than two of its lengths in front
-    f.domain = Some(DomainFacts { region: "Town".into(), x_min: 0.33, x_max: 1.0, y_min: 0.33, y_max: 0.33, z_min: 0.0, z_max: 0.33, body: 300.0, cross_section: 50.0, size: [300.0, 200.0, 20.0] });
+    f.domain = Some(DomainFacts {
+        region: "Town".into(),
+        x_min: 0.33,
+        x_max: 1.0,
+        y_min: 0.33,
+        y_max: 0.33,
+        z_min: 0.0,
+        z_max: 0.33,
+        body: 300.0,
+        cross_section: 50.0,
+        size: [300.0, 200.0, 20.0],
+    });
     f
 }
 

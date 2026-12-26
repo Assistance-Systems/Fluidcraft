@@ -220,7 +220,9 @@ fn edit_commands() -> Vec<CommandSpec> {
             }
             // a turbulence model the command names is your pick; without one the solver's stays
             let model = v.pointer("/method/turbulence").is_some_and(|t| !t.is_null());
-            if let (Edit::SetSolver { method: SolverMethod::FvRans { turbulence, .. } }, SolverMethod::FvRans { turbulence: now, .. }, false) = (&mut e, &s.case.solver.method, model) {
+            if let (Edit::SetSolver { method: SolverMethod::FvRans { turbulence, .. } }, SolverMethod::FvRans { turbulence: now, .. }, false) =
+                (&mut e, &s.case.solver.method, model)
+            {
                 *turbulence = *now;
             }
             // the inlets and the standard reports follow the mesh, which is said

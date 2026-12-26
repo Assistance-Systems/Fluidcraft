@@ -2092,9 +2092,11 @@ fn acoustics(f: &Facts, v: &mut Vec<Issue>) {
     let node = NodePath::from("acoustics");
     if f.solver == SolverKind::Lbm {
         v.push(
-            Issue::warning(node, "far-field noise is recorded by finite-volume runs only: this lattice Boltzmann run leaves it without a record")
-                .rule("bp.acoustics.solver")
-                .fix("Use the finite-volume method, transient", "solver.set", json!({"method": {"method": "fv_rans", "time": "transient"}})),
+            Issue::warning(node, "far-field noise is recorded by finite-volume runs only: this lattice Boltzmann run leaves it without a record").rule("bp.acoustics.solver").fix(
+                "Use the finite-volume method, transient",
+                "solver.set",
+                json!({"method": {"method": "fv_rans", "time": "transient"}}),
+            ),
         );
         return;
     }
@@ -3530,16 +3532,22 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         if let Some(t) = &m.thin {
             let node = NodePath::new(&["meshes", &m.mesh]);
             let what = format!("the parts are thin for their length, {} on average, and only {:.1} surface cells lie across", metres(t.thickness), t.across);
-            v.push(match t.draft {
-                true => Issue::info(node, format!("{what} at Draft: the lift comes out too small and the drag far too large"))
-                    .fix("Use the Standard level, with cells half as large", "case.level", json!({"level": "standard"})),
-                false => {
-                    let set = json!({"node": node.0, "field": "surface_size", "value": t.needs});
-                    let text = format!("{what}: the lift comes out too small and the drag too large, however well the run settles. Two or three across take more cells and time");
-                    Issue::warning(node, text).fix(format!("Make the surface cells {}", metres(t.needs)), "value.set", set)
+            v.push(
+                match t.draft {
+                    true => Issue::info(node, format!("{what} at Draft: the lift comes out too small and the drag far too large")).fix(
+                        "Use the Standard level, with cells half as large",
+                        "case.level",
+                        json!({"level": "standard"}),
+                    ),
+                    false => {
+                        let set = json!({"node": node.0, "field": "surface_size", "value": t.needs});
+                        let text =
+                            format!("{what}: the lift comes out too small and the drag too large, however well the run settles. Two or three across take more cells and time");
+                        Issue::warning(node, text).fix(format!("Make the surface cells {}", metres(t.needs)), "value.set", set)
+                    }
                 }
-            }
-            .rule("bp.mesh.thin_part"));
+                .rule("bp.mesh.thin_part"),
+            );
         }
     }
     let (Some(r), Some(p)) = (&f.run, &f.physics) else { return };
