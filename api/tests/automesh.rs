@@ -92,6 +92,44 @@ fn the_automated_mesh_is_planned_and_checked() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// The walls of a rotor go through the fluid as fast as its tips and the stream together, and its wall layers go by that.
+/// By the stream alone those of a propeller came out several times too thick.
+#[test]
+fn the_wall_layers_of_a_rotor_go_by_how_fast_its_tips_go() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-rotor-walls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    // a ball on an arm: it reaches 0.5 m from the axis
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.4, 0.0, 0.0], 0.1, 3)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 30.0, "out": dir.join("out")})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})).unwrap();
+    let planned = |s: &mut Session| {
+        let plan = execute(s, "mesh.plan", json!({})).unwrap().json;
+        (plan["flow"]["speed"].as_f64().unwrap(), size(&plan, "first_layer")["value"].as_f64().unwrap())
+    };
+    let (stream, still) = planned(&mut s);
+    assert_eq!(stream, 30.0);
+
+    // 100 radians a second about the z axis: 50 m/s at the tip
+    let rotor = |centre: [f64; 3]| {
+        let shape = json!({"type": "cylinder", "centre": centre, "axis": [0.0, 0.0, 1.0], "radius": 0.7, "length": 0.4});
+        json!({"region": "Tunnel", "zone": {"name": "Rotor", "shape": shape, "model": {"type": "rotating", "rpm": 3000.0 / std::f64::consts::PI}}})
+    };
+    execute(&mut s, "zone.add", rotor([0.0; 3])).unwrap();
+    let (tips, turning) = planned(&mut s);
+    assert!((tips - 50f64.hypot(30.0)).abs() < 0.3, "{tips} m/s");
+    assert!(turning < 0.6 * still, "{turning} m against {still} m");
+
+    // a zone that turns beside the part has no blades
+    execute(&mut s, "setup.delete", json!({"kind": "zone", "region": "Tunnel", "name": "Rotor"})).unwrap();
+    execute(&mut s, "zone.add", rotor([3.0, 0.0, 0.0])).unwrap();
+    assert_eq!(planned(&mut s), (stream, still));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn refinement_zones_are_planned_checked_and_saved() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-zones-{}", std::process::id()));

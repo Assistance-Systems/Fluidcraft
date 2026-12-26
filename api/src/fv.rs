@@ -831,7 +831,10 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         Initial::Uniform { velocity } => Some(velocity.iter().map(|v| v * v).sum::<f64>().sqrt()),
         _ => None,
     });
-    let speed = inlet.or(initial).filter(|s| *s > 0.0).unwrap_or(1.0);
+    let stream = inlet.or(initial).filter(|s| *s > 0.0);
+    // the walls of a rotor go through the fluid as fast as its tips and the stream together
+    let tips = tip_speed(&case, region);
+    let speed = if tips > 0.0 { tips.hypot(stream.unwrap_or(0.0)) } else { stream.unwrap_or(1.0) };
     let material = phys.map(|p| match &p.phases {
         Phases::Single { material } => material.clone(),
         Phases::FreeSurface { liquid, .. } => liquid.clone(),
@@ -860,7 +863,7 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     if let Some(made) = case.inside() {
         let made = made?;
         let fluid = crate::inside::fluid(&case, region, &made);
-        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0);
+        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0.max(tips));
         return fluidcraft_fv::auto_mesh::inside::plan(&fluid, base_size, prism_layers, &controls, Flow { speed, ..flow }).map(settled);
     }
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
@@ -901,6 +904,33 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         return plan(&faces, &region.domain, base_size, prism_layers, flow);
     }
     plan(&[(name, tris)], &region.domain, base_size, prism_layers, flow)
+}
+
+/// How fast the tips of the rotors in region `r` go, m/s: the rate of a rotating zone times the farthest that the parts
+/// reach from its axis inside it, for the fastest of them. 0 without a rotor.
+fn tip_speed(case: &Case, r: &fluidcraft_case::setup::Region) -> f64 {
+    use fluidcraft_case::zones::ZoneModel;
+    let rotors: Vec<_> = r
+        .zones
+        .iter()
+        .filter_map(|z| match &z.model {
+            ZoneModel::Rotating(m) if m.rpm.is_finite() && m.rpm != 0.0 => Some((&z.shape, m.omega().abs(), m.axis_of(&z.shape)?)),
+            _ => None,
+        })
+        .collect();
+    if rotors.is_empty() {
+        return 0.0;
+    }
+    let Some(part) = crate::session::case_part_geometry(case) else { return 0.0 };
+    let tips = |(shape, rate, (o, a)): &(&fluidcraft_case::setup::ZoneShape, f64, ([f64; 3], [f64; 3]))| {
+        let from_the_axis = |p: &[f64; 3]| {
+            let d = [0, 1, 2].map(|k| p[k] - o[k]);
+            let along: f64 = (0..3).map(|k| d[k] * a[k]).sum();
+            (d.iter().map(|x| x * x).sum::<f64>() - along * along).max(0.0).sqrt()
+        };
+        rate * part.tris.iter().flatten().filter(|p| shape.contains(**p)).map(from_the_axis).fold(0.0, f64::max)
+    };
+    rotors.iter().map(tips).fold(0.0, f64::max)
 }
 
 /// The sea mesh of the first region when its boat moves on overset meshes
