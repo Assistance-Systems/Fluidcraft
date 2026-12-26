@@ -1888,10 +1888,13 @@ mesh with the same sizes, and a run costs more per cell. Good to know:
   eighth, and the layers take a third of the way to that wall. The layer on the wall keeps its
   thickness as long as there is room for it, and those above it grow more slowly. The warnings say so
   when many are thin.
+* At the bottom of a groove of less than about 40° there is no room for layers. They come down to nothing
+  there, as evenly as the walls close in.
 * A nose or an edge line that turns by more than 60° within one cell gets smaller cells too, down to a
   quarter.
 * A face narrower than an eighth of a cell between two sharp edges, such as a small chamfer or the blunt
-  trailing edge of a wing, becomes one edge. To keep it, ask for smaller cells there.
+  trailing edge of a wing, becomes one edge, and two corners closer than 3 % of a cell become one corner.
+  To keep them, ask for smaller cells there.
 * On a round part the corners of the wall lie on the part itself, so its volume and its
   curvature are closer to the real ones than the triangles alone would give.
 * A surface with holes, or parts that touch only along a line or at a point, cannot be meshed this way.

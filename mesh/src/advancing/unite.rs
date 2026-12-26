@@ -619,7 +619,7 @@ fn strips(x: &[V3], size: &[f64], tris: &[Tri]) -> Pick {
 /// turn there would be a corner.
 fn steps(x: &[V3], size: &[f64], tris: &[Tri]) -> Pick {
     /// The length, in cells.
-    const STEP: f64 = 0.02;
+    const STEP: f64 = 0.03;
     let at = |p: u32| x[p as usize];
     let normal: Vec<V3> = tris.iter().map(|t| unit(normal_of(t.0.map(at)))).collect();
     let mut on: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
@@ -642,12 +642,23 @@ fn steps(x: &[V3], size: &[f64], tris: &[Tri]) -> Pick {
     for (i, t) in tris.iter().enumerate() {
         t.0.iter().filter(|p| ends.contains(p)).for_each(|&p| round.entry(p).or_default().push(i));
     }
-    // the line goes on past `b`, and no triangle there turns over with `b` at `a`
+    // the faces at `p` that `q` is not on look along the way from `q`: outwards (1), back (-1) or both ways
+    let looks = |p: u32, q: u32| {
+        let e = unit(sub(at(p), at(q)));
+        let to = round[&p].iter().filter(|&&i| !tris[i].0.contains(&q)).map(|&i| dot(normal[i], e));
+        to.fold([false; 2], |s, d| [s[0] || d > 0.5, s[1] || d < -0.5])
+    };
+    // no triangle turns over with `b` at `a` where the line goes on past `b`. At a corner of more lines the
+    // faces stay as they are, and the way between the two is not through a sheet or across a slit
     let may = |a: u32, b: u32| {
-        lines[&b] == 2
+        let corner = lines[&b] > 2;
+        let least = if corner { 0.98 } else { 0.5 };
+        let (u, v) = (looks(a, b), looks(b, a));
+        lines[&b] >= 2
+            && !(corner && (u[0] && v[0] || u[1] && v[1]))
             && round[&b].iter().filter(|&&i| !tris[i].0.contains(&a)).all(|&i| {
                 let n = normal_of(tris[i].0.map(|p| at(if p == b { a } else { p })));
-                dot(n, normal[i]) > 0.5 * norm(n)
+                dot(n, normal[i]) > least * norm(n)
             })
     };
     let short = short.into_iter().filter_map(|(l, a, b)| if may(a, b) { Some((l, a, b)) } else { may(b, a).then_some((l, b, a)) }).collect();
@@ -822,6 +833,15 @@ mod tests {
         assert_eq!(without_strips(kept.clone()).tris.len(), kept.tris.len());
         let sheet = bar(&[[0.0, 0.0], [1.0, 0.0], [1.0, 0.002], [0.0, 0.002]], 0.1);
         assert!((volume(&without_strips(sheet)).abs() - 0.004).abs() < 1e-9);
+    }
+
+    #[test]
+    fn two_corners_far_nearer_than_a_cell_become_one() {
+        // a block whose corner is cut off 2 mm along each edge, and one with room for cells on the cut
+        let cut = |d: f64| bar(&[[0.0, 0.0], [1.0, 0.0], [1.0, 0.5 - d], [1.0 - d, 0.5], [0.0, 0.5]], 0.1);
+        let s = without_strips(cut(0.002));
+        assert!(closed(&s) && shortest(&s) > 0.4, "{}", shortest(&s));
+        assert_eq!(without_strips(cut(0.02)).tris.len(), cut(0.02).tris.len());
     }
 
     #[test]

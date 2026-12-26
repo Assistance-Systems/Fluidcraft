@@ -121,10 +121,12 @@ struct Marks {
     volume: f64,
     /// The least a cell may have of its neighbour's volume. Less where the layers are pressed together.
     change: f64,
+    /// How many faces may be more than 70 degrees off orthogonal, none of them more than 110.
+    slanted: usize,
 }
 
 /// A part whose edges and corners have room round them.
-const OPEN: Marks = Marks { first: 0.999, volume: 0.0, change: 0.004 };
+const OPEN: Marks = Marks { first: 0.999, volume: 0.0, change: 0.004, slanted: 0 };
 
 /// What holds for every part here; `solid` is the volume the flow does not get.
 fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
@@ -136,7 +138,8 @@ fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
     let whole: f64 = walls.iter().filter(|&&f| (m.cell_volumes()[m.owner()[f]] / area(f) / first() - 1.0).abs() < 0.1).map(|&f| area(f)).sum();
     let share = whole / walls.iter().map(|&f| area(f)).sum::<f64>();
     println!("{name}: {} cells, {} wall faces, worst {:.1} degrees, {} over 70, first layer {share:.4}, {r:?}", q.n_cells, walls.len(), q.max_non_orthogonality, off.len());
-    assert!(q.ok() && q.max_non_orthogonality < 70.0, "{name}: {} faces over 70 degrees, the worst {:.3?}", off.len(), &off[..off.len().min(8)]);
+    let most = if marks.slanted > 0 { 110.0 } else { 70.0 };
+    assert!(q.ok() && off.len() <= marks.slanted && q.max_non_orthogonality < most, "{name}: {} faces over 70 degrees, the worst {:.3?}", off.len(), &off[..off.len().min(8)]);
     assert!(share >= marks.first, "{name}: the first layer is right on {share} of the wall");
     // a stack on every wall face with all its layers, thick enough at the top for the core above it
     assert_eq!(r.prism_cells, LAYERS * walls.len(), "{name}: {r:?}");
@@ -193,6 +196,9 @@ fn hard_corners_get_their_layers_too() {
     // a block with a groove along it, of three blocks that run into each other
     let groove = |w: f64| [block([0.0; 3], [1.0, 0.4, 0.2]), block([0.0, 0.0, 0.1], [0.5 - 0.5 * w, 0.4, 0.5]), block([0.5 + 0.5 * w, 0.0, 0.1], [1.0, 0.4, 0.5])].to_vec();
     let grooved = |w: f64| 0.4 * (0.5 - 0.3 * w);
+    // a block with a sharp groove of 23 degrees along it. Layers have no room at the bottom, and a few
+    // cells are slanted where it ends at the sides of the block
+    let sharp_groove = prism(&[[0.5, 0.1], [0.4, 0.6], [0.0, 0.6], [0.0, 0.0], [1.0, 0.0], [1.0, 0.6], [0.6, 0.6]], 0.5);
     // three blocks in a corner of a fourth: edges that go out and edges that go in meet in one point
     let corner = vec![block([0.0; 3], [0.5; 3]), block([0.4, 0.4, 0.0], [1.0, 1.0, 0.5]), block([0.0, 0.1, 0.4], [0.5, 0.5, 1.0])];
     let cornered = 0.125 + 0.18 - 0.005 + 0.12 - 0.02;
@@ -205,6 +211,7 @@ fn hard_corners_get_their_layers_too() {
         ("a cone of 20 degrees", vec![cone.clone()], volume(&cone), Marks { first: 0.97, volume: 0.06, ..OPEN }),
         ("a groove two cells wide", groove(2.0 * H), grooved(2.0 * H), OPEN),
         ("a groove half a cell wide", groove(0.5 * H), grooved(0.5 * H), Marks { first: 0.85, change: 0.0015, ..OPEN }),
+        ("a groove of 23 degrees", vec![sharp_groove], 0.5 * (0.6 - 0.05), Marks { first: 0.95, change: 0.0002, slanted: 40, ..OPEN }),
         ("blocks round a corner", corner, cornered, OPEN),
         ("a block close to the side of another", wheel, 0.2 * 0.17 + 0.3 * 0.04 * 0.08, Marks { first: 0.9, ..OPEN }),
         ("a roof on a house", vec![house, roof], 0.7 * 0.35 + 0.7 * 0.2 / 2.0, Marks { first: 0.997, ..OPEN }),

@@ -11,7 +11,8 @@
 //!
 //! **Height.** The whole stack, less where there is no room: another wall or a side of the
 //! domain ahead, a hollow narrower than the stack, a triangle that would turn over. Heights change
-//! gently from point to point. A stack that is thinned keeps all its layers.
+//! gently from point to point. A stack that is thinned keeps all its layers. In a narrow groove they
+//! come down to nothing at its bottom: a stack there would go out along the walls, not away from them.
 
 use super::delaunay::side;
 use super::fan::is_strip;
@@ -29,6 +30,15 @@ pub const MITRE: f64 = 2.0;
 /// The share of the way to a wall ahead a stack may take: two facing walls leave a third between
 /// them to the core.
 const AHEAD: f64 = 0.33;
+
+/// A point is at the bottom of a groove when its way out takes it less than this many heights off a wall
+/// it is on: where two walls meet at under 41°, for ways held to [`MITRE`].
+const GROOVE: f64 = 0.7;
+
+/// The core between the first points beside the bottom of a groove and the other wall is at least this
+/// wide, in cells, or the stacks there are down to [`LEAST`] of the way to that wall.
+const CORE: f64 = 0.5;
+const LEAST: f64 = 0.15;
 
 /// The most the height changes along the surface, for each length along it.
 const SLOPE: f64 = 0.4;
@@ -184,19 +194,23 @@ pub fn aim(m: &SurfaceMesh, lo: V3, hi: V3, layered: impl Fn(u32) -> bool) -> Fr
 pub fn grow(m: &SurfaceMesh, fronts: &mut Fronts, lo: V3, hi: V3, total: f64) {
     let n = m.x.len();
     let Fronts { dir, share, reach } = fronts;
-    give_way(m, dir);
+    use rayon::prelude::*;
+    // the points at the bottom of a groove, by how far they get off the walls they are on
+    let rise = |p: u32| m.of[p as usize].iter().filter(|&&t| !is_strip(m, t)).map(|&t| dot(dir[p as usize], unit(normal_of(m.tri(t))))).fold(1.0, f64::min);
+    let groove: Vec<bool> = (0..n as u32).into_par_iter().map(|p| norm(dir[p as usize]) > 0.0 && rise(p) < GROOVE).collect();
+    let beside: Vec<bool> = (0..n as u32).into_par_iter().map(|p| m.round(p).into_iter().any(|q| groove[q as usize])).collect();
+    give_way(m, dir, &groove);
     let live: Vec<u32> = m.live().collect();
     // the triangles of a fan have no area on the part, and those beside it are in the same place
     let solid: Vec<u32> = live.iter().copied().filter(|&t| !is_strip(m, t)).collect();
     let bvh = Bvh::new(solid.iter().map(|&t| Aabb::of_points(m.tri(t).iter())).collect());
-    use rayon::prelude::*;
     *share = (0..n)
         .into_par_iter()
         .map(|i| {
             let mut s = share[i];
             let (x, d) = (m.x[i], scale(dir[i], total));
-            if s == 0.0 {
-                return s;
+            if s == 0.0 || groove[i] {
+                return 0.0;
             }
             for a in 0..3 {
                 if d[a] != 0.0 && x[a] != lo[a] && x[a] != hi[a] {
@@ -208,7 +222,8 @@ pub fn grow(m: &SurfaceMesh, fronts: &mut Fronts, lo: V3, hi: V3, total: f64) {
                 let t = m.tri(solid[k]);
                 if !t.contains(&x) {
                     if let Some(at) = ray(x, d, t) {
-                        s = s.min(AHEAD * at);
+                        let left = 0.5 * (at - CORE * m.h[i] / norm(d));
+                        s = s.min(if beside[i] { left.clamp(LEAST * at, AHEAD * at) } else { AHEAD * at });
                     }
                 }
             });
@@ -356,8 +371,9 @@ pub fn crossing(m: &SurfaceMesh, x: &[V3], live: &[u32]) -> Vec<u32> {
 /// Points beside an inward edge move along the surface out of the way of the edge's own points, which
 /// come at them by the whole height of the stack: the triangles there would shrink to a third or
 /// less. Each point takes over a share of what its neighbours push it by, so that the squeeze is
-/// spread over a few rows; how far it moves off the surface stays the same.
-fn give_way(m: &SurfaceMesh, dir: &mut [V3]) {
+/// spread over a few rows; how far it moves off the surface stays the same. The bottom of a `groove`
+/// stays where it is and pushes nothing.
+fn give_way(m: &SurfaceMesh, dir: &mut [V3], groove: &[bool]) {
     const PASS_ON: f64 = 0.6;
     let base = dir.to_vec();
     let free: Vec<u32> = (0..m.x.len() as u32).filter(|&p| matches!(m.hold[p as usize], Hold::Region(_)) && !m.of[p as usize].is_empty() && norm(base[p as usize]) > 0.0).collect();
@@ -398,7 +414,7 @@ fn give_way(m: &SurfaceMesh, dir: &mut [V3]) {
             let p = p as usize;
             let n = unit(base[p]);
             let mut push = [0.0; 3];
-            for &q in round {
+            for &q in round.iter().filter(|&&q| !groove[q as usize]) {
                 let d = old[q as usize];
                 let along = sub(d, scale(n, dot(d, n)));
                 let to = unit(sub(m.x[p], m.x[q as usize]));
