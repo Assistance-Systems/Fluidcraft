@@ -155,7 +155,7 @@ fn a_turbulent_pipe_along_the_mesh_has_the_friction_of_a_smooth_pipe() {
 /// The turbulent pipe askew again on cells 0.7 times as large as the mesh picks itself. The correlation is
 /// good to about 5 %.
 #[test]
-#[ignore = "hours: 600 000 cells"]
+#[ignore = "about an hour on four threads: 500 000 cells"]
 fn a_turbulent_pipe_askew_on_finer_cells() {
     check("turbulent-askew-x0.7", Pipe { re: 1e5, model: "k_omega_sst", long: 20.0, tilt: 25.0, cells: 0.7, iterations: 600 }, petukhov(1e5), 0.05);
 }

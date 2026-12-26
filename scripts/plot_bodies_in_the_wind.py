@@ -157,12 +157,28 @@ def section():
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), dpi=150)
     ax = axes[0]
     ax.scatter(f(ref, "angle_deg"), f(ref, "lift"), s=26, color=TEXT, zorder=5, label="Measured (Ladson 1988)")
-    ax.plot(f(runs, "angle_deg"), f(runs, "lift"), color=BLUE, lw=2, marker="o", ms=6, label="FluidCraft")
+    # 240 points around the section is what the program picks; a run with more of them is there to compare
+    kinds = [(p, [r for r in runs if r["points"] == p], c) for p, c in (("480", LIGHT), ("240", BLUE))]
+    kinds = [(f"FluidCraft, {p} points", rows, c) for p, rows, c in kinds if rows]
+    for name, rows, color in kinds:
+        ax.plot(f(rows, "angle_deg"), f(rows, "lift"), color=color, lw=2, marker="o", ms=6, label=name)
+        for r in rows:
+            low, high = float(r["lift_low"]), float(r["lift_high"])
+            if high - low > 0.05:
+                ax.errorbar(float(r["angle_deg"]), float(r["lift"]), [[float(r["lift"]) - low], [high - float(r["lift"])]], color=color, lw=1.5, capsize=4)
+                ax.annotate("does not settle: the bar\nis what the lift swings\nbetween at the end", (float(r["angle_deg"]) + 0.3, low), fontsize=8.5, color=TEXT, va="top")
     style(ax, "Lift", "Angle of attack [°]", "Lift coefficient")
     ax.legend(frameon=False, fontsize=8.5, labelcolor=TEXT)
     ax = axes[1]
     ax.scatter(f(ref, "lift"), f(ref, "drag"), s=26, color=TEXT, zorder=5, label="Measured (Ladson 1988)")
-    ax.plot(f(runs, "lift"), f(runs, "drag"), color=BLUE, lw=2, marker="o", ms=6, label="FluidCraft")
+    # a stalled section has several times the drag of the others and would press them flat
+    near = lambda r: float(r["drag"]) < 0.03
+    for name, rows, color in kinds:
+        ax.plot(f(filter(near, rows), "lift"), f(filter(near, rows), "drag"), color=color, lw=2, marker="o", ms=6, label=name)
+    ax.set_ylim(0, 0.03)
+    off = [f"{r['points']} points, {float(r['angle_deg']):g}°: lift {float(r['lift']):.2f}, drag {float(r['drag']):.3f}" for r in runs if not near(r)]
+    if off:
+        ax.text(0.03, 0.95, "FluidCraft, outside the figure:\n" + "\n".join(off), transform=ax.transAxes, va="top", fontsize=8.5, color=TEXT)
     style(ax, "Drag", "Lift coefficient", "Drag coefficient")
     fig.tight_layout()
     fig.savefig(out / "naca0012.png")

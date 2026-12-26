@@ -34,11 +34,19 @@ filter = "the_ahmed_body_with_a_slant_of_35_degrees"
 ignored = true
 
 [[harness.run]]
-grid = "half-size-cells"
+grid = "half-size-cells-25"
 tier = "full"
 package = "fluidcraft-api"
 test = "bodies_in_the_wind"
-filter = "the_ahmed_body_with_half_the_base_size"
+filter = "the_ahmed_body_with_half_the_base_size_and_a_slant_of_25_degrees"
+ignored = true
+
+[[harness.run]]
+grid = "half-size-cells-35"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_ahmed_body_with_half_the_base_size_and_a_slant_of_35_degrees"
 ignored = true
 
 [setup]

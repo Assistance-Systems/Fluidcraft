@@ -54,7 +54,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * A part with a sharp edge that points into the wind at a slant, such as a cone or the corner of a roof, can
   lose its flow within some tens of iterations ("the flow diverged"). The wall layers have no room
   round the edge and are squeezed to a small part of their height, and the solver cannot carry the
-  steep change across them. A lower *Momentum under-relaxation* does not help.@@NOLAYERS
+  steep change across them. A lower *Momentum under-relaxation* does not help. Taking the *Prism layers*
+  away does: a cone that was lost after 39 iterations then ran for 900, with 22 % too much drag.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
@@ -147,3 +148,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
   and the lift follows from that. Look at the lift and at the flow over the slant, not only at the drag, and
   compare two meshes. [The Ahmed body](../validation/fv-ahmed-body/README.md) shows both slants.
 * A wing with a long span (6 chords was tried) can diverge on the sizes the automated mesh picks by itself.
+* The mesh the program makes for a wing section is a quick one. Up to an angle of 10° the lift of a NACA 0012 is
+  within 4.3 % of the measured one, but the drag is up to 25 % off, and the section stalls at 12° where it
+  should at 17°. With *Points around* set to 480 it does not stall at 12°, and each iteration takes about three times as long.
+  [The case](../validation/fv-naca0012-lift/README.md) has the curve.
+* The suction on a flat roof comes out far too weak in a steady run: by 42 % on the
+  [6 m cube at Silsoe](../validation/fv-silsoe-cube/README.md) with k-ω SST, and finer cells do not help. Do not
+  size a roof by it.

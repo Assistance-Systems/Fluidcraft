@@ -4,9 +4,9 @@ title = "Solar loads: the sun's position against the published worked examples (
 
 [harness]
 solver = "fv"
-# the quick run checks the worked examples published with the algorithms; the planned
-# comparison over a year of hours (README) is not done yet
-status = "not-validated"
+# against the worked examples published with the algorithms; the planned comparison over a year
+# of hours (README) is not done yet
+status = "verified"
 work_package = "PHYS solar loads"
 tests = "The sun's position of a solar load (the Astronomical Almanac's algorithm, Michalsky 1988): zenith, azimuth and declination for NREL's Solar Position Algorithm example, apparent right ascension and declination for Meeus's Example 25.a, within 0.01 deg"
 doc = ""

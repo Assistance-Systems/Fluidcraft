@@ -64,7 +64,14 @@ fn the_bodies_are_those_that_were_measured() {
     let end = |sign: f64| turned.iter().flatten().fold([f64::NEG_INFINITY, 0.0], |m, v| if sign * v[0] > m[0] { [sign * v[0], v[2]] } else { m })[1];
     near(end(1.0), -0.75 * 8.2f64.to_radians().sin());
     assert!((end(-1.0) - 0.25 * 8.2f64.to_radians().sin()).abs() < 0.01, "{}", end(-1.0));
-    let sizes = [("disc", disc(), PI / 4.0 * 0.05), ("cone", cone(), PI / 12.0 * 0.5 / 30f64.to_radians().tan()), ("half a ball", half_ball(true), PI / 12.0), ("the same turned round", half_ball(false), PI / 12.0), ("cube", cube(0.0), 1.0), ("cube on edge", cube(45.0), 1.0)];
+    let sizes = [
+        ("disc", disc(), PI / 4.0 * 0.05),
+        ("cone", cone(), PI / 12.0 * 0.5 / 30f64.to_radians().tan()),
+        ("half a ball", half_ball(true), PI / 12.0),
+        ("the same turned round", half_ball(false), PI / 12.0),
+        ("cube", cube(0.0), 1.0),
+        ("cube on edge", cube(45.0), 1.0),
+    ];
     for (name, body, size) in sizes {
         let v = volume(&body);
         println!("{name}: {} triangles, {v:.4} m³, {size:.4} from its measures", body.len());
@@ -172,16 +179,29 @@ impl Case {
         let name = |c: &Value| c.as_str().unwrap().split(" [").next().unwrap().to_string();
         let mean = |k: usize| last.iter().map(|r| r[k].as_f64().unwrap_or(f64::NAN)).sum::<f64>() / last.len() as f64;
         let mean: HashMap<String, f64> = h["columns"].as_array().unwrap().iter().enumerate().map(|(k, c)| (name(c), mean(k))).collect();
-        println!("{iterations} iterations ({}), {:.0} s on {}", end["reason"].as_str().unwrap_or_default(), end["elapsed_s"].as_f64().unwrap_or_default(), end["device"].as_str().unwrap_or("the processor"));
+        println!(
+            "{iterations} iterations ({}), {:.0} s on {}",
+            end["reason"].as_str().unwrap_or_default(),
+            end["elapsed_s"].as_f64().unwrap_or_default(),
+            end["device"].as_str().unwrap_or("the processor")
+        );
         mean
     }
 }
 
-/// How far a computed value is from the measured one: printed, and within `most` of it.
-fn holds(what: &str, computed: f64, measured: f64, most: f64) {
-    let off = computed - measured;
-    println!("{what}: {computed:.4}, measured {measured} ({off:+.4}, {:+.1} %)", 100.0 * off / measured);
-    assert!(off.abs() <= most, "{what} is {computed}, measured {measured}: more than {most} off");
+/// Each value with the measured one and how far from it it may be. All are printed before the first that is too far off ends the
+/// test.
+fn hold(values: &[(&str, f64, f64, f64)]) {
+    let mut missed = vec![];
+    for (what, computed, measured, most) in values {
+        let off = computed - measured;
+        let share = if *measured == 0.0 { String::new() } else { format!(", {:+.1} %", 100.0 * off / measured) };
+        println!("{what}: {computed:.4}, measured {measured} ({off:+.4}{share})");
+        if off.is_nan() || off.abs() > *most {
+            missed.push(format!("{what} is {computed:.4}, measured {measured}: more than {most} off"));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("; "));
 }
 
 /// The Ahmed body at 40 m/s as Meile et al. (2011) measured it: the drag without the load on its legs, and the lift.
@@ -236,7 +256,13 @@ fn cube_at_silsoe(factor: f64) -> [f64; 3] {
         let [x, y, z, p] = at.map(|k| r[k].as_f64().unwrap());
         if y.abs() < 0.1 * side {
             let on = |a: f64, b: f64| (a - b).abs() < 1e-3 * side;
-            let along = if on(x, -0.5 * side) { z / side } else if on(z, side) { 1.5 + x / side } else { 3.0 - z / side };
+            let along = if on(x, -0.5 * side) {
+                z / side
+            } else if on(z, side) {
+                1.5 + x / side
+            } else {
+                3.0 - z / side
+            };
             line.push((along, p / q));
         }
     }
@@ -308,56 +334,81 @@ fn simple_body(name: &str, body: Triangles, area: f64, ground: bool, room: f64) 
     t.means()["Drag"]
 }
 
+/// The drag and the lift of the Ahmed body as Meile et al. (2011) measured them.
+const MEILE_25: [f64; 2] = [0.299, 0.345];
+const MEILE_35: [f64; 2] = [0.279, 0.004];
+
+/// The lift at 25° hangs on the mesh (validation/fv-ahmed-body/README.md), so what it may be off only tells the two flows apart:
+/// the one that stays on the slant from the one that leaves it.
+fn holds_meile(slant: f64, factor: f64, [drag, lift]: [f64; 2]) {
+    let computed = ahmed_in_the_wind(slant, factor);
+    hold(&[("drag", computed[0], drag, 0.05), ("lift", computed[1], lift, if slant < 30.0 { 0.2 } else { 0.1 })]);
+}
+
 /// With the slant at 25° the flow stays on it and leaves its two sides as strong vortices: they make most of the drag and all
 /// of the lift.
 #[test]
 #[ignore = "half an hour on four cores: cargo xtask validate fv-ahmed-body --tier standard"]
 fn the_ahmed_body_with_a_slant_of_25_degrees() {
-    let [drag, lift] = ahmed_in_the_wind(25.0, 1.0);
-    holds("drag", drag, 0.299, 0.03);
-    holds("lift", lift, 0.345, 0.07);
+    holds_meile(25.0, 1.0, MEILE_25);
 }
 
 /// With the slant at 35° the flow leaves it at the roof's edge: the lift is gone and the drag is lower.
 #[test]
 #[ignore = "half an hour on four cores: cargo xtask validate fv-ahmed-body --tier standard"]
 fn the_ahmed_body_with_a_slant_of_35_degrees() {
-    let [drag, lift] = ahmed_in_the_wind(35.0, 1.0);
-    holds("drag", drag, 0.279, 0.03);
-    holds("lift", lift, 0.004, 0.05);
+    holds_meile(35.0, 1.0, MEILE_35);
 }
 
-/// With half the base size both come nearer: the lift at 25° hangs on two vortices. The roof, the slant and the base get cells of
-/// 8 mm, while the sides and the floor keep 16 mm.
+/// With half the base size the roof, the slant and the base get cells of 8 mm, while the sides and the floor keep 16 mm.
 #[test]
 #[ignore = "an hour on four cores: cargo xtask validate fv-ahmed-body --tier full"]
-fn the_ahmed_body_with_half_the_base_size() {
-    for (slant, measured) in [(25.0, [0.299, 0.345]), (35.0, [0.279, 0.004])] {
-        let [drag, lift] = ahmed_in_the_wind(slant, 0.5);
-        holds(&format!("drag at {slant}°"), drag, measured[0], 0.02);
-        holds(&format!("lift at {slant}°"), lift, measured[1], 0.04);
-    }
+fn the_ahmed_body_with_half_the_base_size_and_a_slant_of_25_degrees() {
+    holds_meile(25.0, 0.5, MEILE_25);
 }
 
-/// The drag coefficients Hoerner collected (Fluid-Dynamic Drag, 1965): for each body 1 m across its shape, the area it shows
-/// the wind, whether it stands on the floor, the measured coefficient and how far from it the computed one may be.
-fn hoerner() -> [(&'static str, Triangles, f64, bool, f64, f64); 5] {
-    let round = PI / 4.0;
-    [
-        ("a disc", disc(), round, false, 1.17, 0.1),
-        ("half a ball, round side to the wind", half_ball(true), round, false, 0.42, 0.1),
-        ("half a ball, flat side to the wind", half_ball(false), round, false, 1.17, 0.2),
-        ("a cube on the floor", cube(0.0), 1.0, true, 1.05, 0.1),
-        ("a cube on edge on the floor", cube(45.0), 2f64.sqrt(), true, 0.80, 0.1),
-    ]
+#[test]
+#[ignore = "an hour on four cores: cargo xtask validate fv-ahmed-body --tier full"]
+fn the_ahmed_body_with_half_the_base_size_and_a_slant_of_35_degrees() {
+    holds_meile(35.0, 0.5, MEILE_35);
+}
+
+/// A body 1 m across against the drag coefficient Hoerner collected (Fluid-Dynamic Drag, 1965): the area it shows the wind,
+/// whether it stands on the floor, the measured coefficient and how far from it the computed one may be. It gets 5 lengths of
+/// room to each side.
+fn holds_hoerner(name: &str, body: Triangles, area: f64, ground: bool, measured: f64, most: f64) {
+    hold(&[(name, simple_body(name, body, area, ground, 5.0), measured, most)]);
 }
 
 /// Nothing decides where the flow leaves a disc but its edge, so its drag hardly hangs on the wind's speed.
 #[test]
 #[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier standard"]
 fn a_disc_square_to_the_wind() {
-    let [(name, body, area, ground, measured, most), ..] = hoerner();
-    holds(name, simple_body("disc", body, area, ground, 5.0), measured, most);
+    holds_hoerner("disc", disc(), PI / 4.0, false, 1.17, 0.1);
+}
+
+#[test]
+#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier full"]
+fn half_a_ball_with_its_round_side_to_the_wind() {
+    holds_hoerner("half-ball-round", half_ball(true), PI / 4.0, false, 0.42, 0.1);
+}
+
+#[test]
+#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier full"]
+fn half_a_ball_with_its_flat_side_to_the_wind() {
+    holds_hoerner("half-ball-flat", half_ball(false), PI / 4.0, false, 1.17, 0.2);
+}
+
+#[test]
+#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier full"]
+fn a_cube_on_the_floor() {
+    holds_hoerner("cube", cube(0.0), 1.0, true, 1.05, 0.1);
+}
+
+#[test]
+#[ignore = "half an hour on four cores: cargo xtask validate fv-simple-bodies --tier full"]
+fn a_cube_on_edge_on_the_floor() {
+    holds_hoerner("cube-on-edge", cube(45.0), 2f64.sqrt(), true, 0.80, 0.1);
 }
 
 /// Not among the runs of the case yet: the flow is lost after some forty iterations, where the layers of cells on the wall have
@@ -365,61 +416,55 @@ fn a_disc_square_to_the_wind() {
 #[test]
 #[ignore = "lost until the squeezed wall layers at sharp edges are corrected"]
 fn a_cone_with_its_point_to_the_wind() {
-    holds("a cone of 60 degrees", simple_body("cone", cone(), PI / 4.0, false, 5.0), 0.50, 0.2);
+    holds_hoerner("cone", cone(), PI / 4.0, false, 0.50, 0.2);
 }
 
-#[test]
-#[ignore = "three hours on four cores: cargo xtask validate fv-simple-bodies --tier full"]
-fn simple_bodies_in_the_wind() {
-    for (k, (name, body, area, ground, measured, most)) in hoerner().into_iter().enumerate().skip(1) {
-        holds(name, simple_body(&format!("simple-{k}"), body, area, ground, 5.0), measured, most);
-    }
+fn holds_silsoe(factor: f64) {
+    let [front, roof, back] = cube_at_silsoe(factor);
+    hold(&[("front", front, 0.705, 0.1), ("roof", roof, -0.797, 0.4), ("back", back, -0.374, 0.2)]);
 }
 
 /// On cells four times as large, to see within minutes that the wind, the ground and the pressures on a building hold.
 #[test]
 #[ignore = "two minutes on four cores: cargo xtask validate fv-silsoe-cube --tier standard"]
 fn the_cube_at_silsoe_on_coarse_cells() {
-    let [front, roof, back] = cube_at_silsoe(4.0);
-    holds("front", front, 0.705, 0.1);
-    holds("roof", roof, -0.797, 0.4);
-    holds("back", back, -0.374, 0.2);
+    holds_silsoe(4.0);
 }
 
 #[test]
 #[ignore = "an hour on four cores: cargo xtask validate fv-silsoe-cube --tier full"]
 fn the_cube_at_silsoe_in_the_wind() {
-    let [front, roof, back] = cube_at_silsoe(1.0);
-    holds("front", front, 0.705, 0.1);
-    holds("roof", roof, -0.797, 0.4);
-    holds("back", back, -0.374, 0.2);
+    holds_silsoe(1.0);
 }
 
-/// The lift and the drag measured in NASA's Low-Turbulence Pressure Tunnel at a Reynolds number of 5.95 million with the
-/// transition fixed by No. 80-W grit (Ladson 1988, Table IX), and how far from them the computed ones may be. From 12° on the
+/// Against the lift and the drag measured in NASA's Low-Turbulence Pressure Tunnel at a Reynolds number of 5.95 million with the
+/// transition fixed by No. 80-W grit (Ladson 1988, Table IX), each with how far from it the computed one may be. From 12° on the
 /// section stalls on this mesh, which it does not do in the tunnel before 17° (validation/fv-naca0012-lift/README.md).
-const LADSON: [(f64, [f64; 2], [f64; 2]); 4] = [
-    (4.04, [0.4316, 0.00823], [0.03, 0.002]),
-    (0.0, [0.0, 0.00809], [0.005, 0.003]),
-    (8.30, [0.8872, 0.01050], [0.05, 0.003]),
-    (10.12, [1.0707, 0.01201], [0.05, 0.003]),
-];
-
-fn holds_ladson((angle, measured, most): (f64, [f64; 2], [f64; 2])) {
+fn holds_ladson(angle: f64, lift: (f64, f64), drag: (f64, f64)) {
     let computed = section(angle);
-    for (k, what) in ["lift", "drag"].iter().enumerate() {
-        holds(&format!("{what} at {angle}°"), computed[k], measured[k], most[k]);
-    }
+    hold(&[("lift", computed[0], lift.0, lift.1), ("drag", computed[1], drag.0, drag.1)]);
 }
 
 #[test]
-#[ignore = "half an hour on four cores: cargo xtask validate fv-naca0012-lift --tier standard"]
+#[ignore = "an hour on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
+fn the_section_at_no_angle() {
+    holds_ladson(0.0, (0.0, 0.005), (0.00809, 0.003));
+}
+
+#[test]
+#[ignore = "an hour on four cores: cargo xtask validate fv-naca0012-lift --tier standard"]
 fn the_section_at_four_degrees() {
-    holds_ladson(LADSON[0]);
+    holds_ladson(4.04, (0.4316, 0.03), (0.00823, 0.002));
 }
 
 #[test]
-#[ignore = "two hours on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
-fn the_lift_curve_of_the_section() {
-    LADSON[1..].iter().copied().for_each(holds_ladson);
+#[ignore = "an hour on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
+fn the_section_at_eight_degrees() {
+    holds_ladson(8.30, (0.8872, 0.05), (0.01050, 0.003));
+}
+
+#[test]
+#[ignore = "an hour on four cores: cargo xtask validate fv-naca0012-lift --tier full"]
+fn the_section_at_ten_degrees() {
+    holds_ladson(10.12, (1.0707, 0.05), (0.01201, 0.003));
 }

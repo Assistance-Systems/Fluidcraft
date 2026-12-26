@@ -4,7 +4,7 @@ title = "Pipe flow meshed inside an imported pipe"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "validated"
 work_package = "VAL-INT-01"
 tests = "The fluid inside a part: lids on a pipe's openings, the automated mesh of its bore along and askew to the axes, and the friction of laminar and turbulent pipe flow"
 doc = ""

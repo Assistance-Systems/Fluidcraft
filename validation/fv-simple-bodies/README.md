@@ -62,10 +62,11 @@ round side and 0.2 with its flat side to the wind. They hold with 5 lengths of r
 * Steady runs. The wakes of these bodies swing in the wind, and a steady run has one wake that stands still.
 * The tunnel's floor has no friction, as the template makes it. The two cubes were measured on a floor with a thin boundary layer.
 * Hoerner's values come from several tunnels, at Reynolds numbers of 10⁴ to 10⁶. This case has 2.1 million.
-* A cone of 60° with its point to the wind was to be the sixth body. Its flow is lost after some forty iterations, and the lower
-  *Momentum under-relaxation* that the program then asks for does not help. The wall layers have no room at the cone's sharp edge
-  and are squeezed to a small part of their height. The test is there (`a_cone_with_its_point_to_the_wind`, measured drag 0.50) and
-  goes into the case when the layers there are corrected.
+* A cone of 60° with its point to the wind was to be the sixth body. With 5 lengths of room its flow is lost after some forty
+  iterations, and the lower *Momentum under-relaxation* that the program then asks for does not help. The wall layers have no room at
+  the cone's sharp edge and are squeezed to a small part of their height. Without wall layers it runs, with a drag of 0.61 where 0.50
+  was measured, and with 2 lengths of room it runs too, to a drag of 0.64. The test is there (`a_cone_with_its_point_to_the_wind`) and goes into
+  the case when the layers at the edge are corrected.
 * The flat side of half a ball and the roof of the cube on edge get cells of 33 mm where 16 mm is asked for
   ([known limits](../../docs/known-limits.md)).
 

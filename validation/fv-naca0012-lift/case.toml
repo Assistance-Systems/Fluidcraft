@@ -6,7 +6,7 @@ title = "Lift curve and drag of the section NACA 0012 (Ladson 1988)"
 solver = "fv"
 status = "partial"
 work_package = "VAL-04"
-tests = "A wing section in 2D as tutorial 2 makes it: the program's own mesh with its first cells at y+ 1, k-omega SST, steady; lift and drag from 0 degrees to near the stall at a Reynolds number of 6 million"
+tests = "A wing section in 2D as tutorial 2 makes it: the program's own mesh with its first cells at y+ 1, k-omega SST, steady; lift and drag from 0 to 10 degrees at a Reynolds number of 6 million"
 doc = ""
 runner = "cargo-test"
 
@@ -26,11 +26,27 @@ filter = "the_section_at_four_degrees"
 ignored = true
 
 [[harness.run]]
-grid = "curve"
+grid = "0-degrees"
 tier = "full"
 package = "fluidcraft-api"
 test = "bodies_in_the_wind"
-filter = "the_lift_curve_of_the_section"
+filter = "the_section_at_no_angle"
+ignored = true
+
+[[harness.run]]
+grid = "8-degrees"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_section_at_eight_degrees"
+ignored = true
+
+[[harness.run]]
+grid = "10-degrees"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "the_section_at_ten_degrees"
 ignored = true
 
 [setup]

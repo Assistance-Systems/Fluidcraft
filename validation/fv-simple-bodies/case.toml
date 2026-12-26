@@ -26,11 +26,35 @@ filter = "a_disc_square_to_the_wind"
 ignored = true
 
 [[harness.run]]
-grid = "bodies"
+grid = "half-ball-round"
 tier = "full"
 package = "fluidcraft-api"
 test = "bodies_in_the_wind"
-filter = "simple_bodies_in_the_wind"
+filter = "half_a_ball_with_its_round_side_to_the_wind"
+ignored = true
+
+[[harness.run]]
+grid = "half-ball-flat"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "half_a_ball_with_its_flat_side_to_the_wind"
+ignored = true
+
+[[harness.run]]
+grid = "cube"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "a_cube_on_the_floor"
+ignored = true
+
+[[harness.run]]
+grid = "cube-on-edge"
+tier = "full"
+package = "fluidcraft-api"
+test = "bodies_in_the_wind"
+filter = "a_cube_on_edge_on_the_floor"
 ignored = true
 
 [setup]

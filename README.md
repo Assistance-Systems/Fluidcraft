@@ -110,9 +110,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 239 cases. Of these, 72 are
-verified against exact or manufactured solutions, 19 are validated against published data,
-32 are partial matches and 116 await validation or miss their targets.
+**What has been checked.** The [catalogue](validation/README.md) lists 239 cases. Of these, 76 are
+verified against exact or manufactured solutions, 21 are validated against published data,
+32 are partial matches and 110 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -174,10 +174,10 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Turbulent flat plate (NASA TMR), four turbulence models | FV RANS | C_f within 3.4 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer (k-ω SST within 1.5 %); up to 8 % off in the buffer layer (y⁺ 3–10) | k-ω SST validated, three models partial |
 | Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 1.6–2.2 % past the experiment (NASA's CFL3D with the same model: 4.5 %), 0.15–0.18 H short of CFL3D's; C_f within 4 % of CFL3D | Partial |
 | Transition, ERCOFTAC T3A | FV RANS, γ model | Transition ends at Re_x 2.6e5 (measured 2.7e5) but starts 13 % late; the low-turbulence T3A− misses | Partial |
-| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | Drag −1.4 % and +1.9 % on the mesh the program picks by itself. Lift 15 % low at 25°, 3 % with half the base size, and right at 35°; on the finest mesh the flow stays on the 35° slant, which it should not | Partial |
-| Simple shapes in the wind (Hoerner): disc, half balls, cubes | FV RANS, SST, automated mesh | @@BODIES | Partial |
-| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | @@SILSOE | Partial |
-| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | @@SECTION | Partial |
+| Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | In 0.13.0: drag −1.4 % and +1.9 % on the mesh the program picks by itself. Lift 15 % low at 25°, 3 % with half the base size, and right at 35°; on the finest mesh the flow stays on the 35° slant, which it should not | Partial |
+| Simple shapes in the wind (Hoerner): disc, half balls, cubes | FV RANS, SST, automated mesh | Drag +2 to +7 % with 5 lengths of room; −23 % for a half ball with its round side first | Partial |
+| Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | Front +7 %; the suction on the roof 42 % too weak and on the back 34 % | Partial |
+| Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | Lift within 4.3 % up to 10°, drag −9 to +25 %; the section stalls at 12°, five degrees too early | Partial |
 | Natural convection, Ra 10³–10⁶ (de Vahl Davis) | FV, energy | Mean Nusselt number within 0.4 % on the finest grids (the suite reruns Ra 10³–10⁵) | Validated |
 | Turbulent heat transfer: heated plate (Kays & Crawford), heated channel (Gnielinski, Dean) | FV RANS, energy | Stanton number +3 to +7 % (resolved) and +1 to +3 % (wall function) up to the correlation's range, Nusselt number within 6 % of Gnielinski, friction factor −1 to +8.5 % of Dean; the references are textbook correlations, good to about 5–10 % | Validated |
 | Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
