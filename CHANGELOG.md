@@ -141,7 +141,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   diffuse into one another, the periodic channel, the sliding mesh, the mesh interface, the mixing plane, a
   stirred reactor, the temperature of a flame, the properties of air, the age of the air in a room, sand
   that settles, wind over land, where the sun stands, what a flat roof takes from it, the friction in a pipe, and a
-  propeller disk in open water.
+  propeller disk in open flow.
 
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the

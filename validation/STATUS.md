@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**239 cases: 226 up to date, 9 stale, 4 never run.**
+**239 cases: 239 up to date, 0 stale, 0 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -19,7 +19,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | acoustics-tandem-cylinders | acoustics-tandem-cylinders | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:23:49 | d646085+ | desktop |
 | dem-angle-of-repose | dem-angle-of-repose | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:23:49 | d646085+ | desktop |
 | dem-chung-ooi-benchmarks | dem-chung-ooi-benchmarks | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 02:23:48 | d646085+ | desktop |
-| dem-fluidised-bed | dem-fluidised-bed | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| dem-fluidised-bed | dem-fluidised-bed | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 05:36:02 | 1dad119+ | desktop |
 | dem-hopper-discharge | dem-hopper-discharge | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 05:15:52 | d646085+ | desktop |
 | droplet-breakup-regimes | droplet-breakup-regimes | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:23:49 | d646085+ | desktop |
 | droplet-evaporation-single | droplet-evaporation-single | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:23:49 | d646085+ | desktop |
@@ -58,7 +58,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fsi-wall-ramm-cantilever | fsi-wall-ramm-cantilever | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:04 | d646085+ | desktop |
 | fv-abl-homogeneity | abl-homogeneity | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:22:55 | 1dad119+ | desktop |
 | fv-adiabatic-flame-methane | adiabatic-flame-methane | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:04 | d646085+ | desktop |
-| fv-ahmed-body | ahmed-body | finite volume | partial | never run |  |  |  |  |  |  |
+| fv-ahmed-body | ahmed-body | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 06:39:05 | 1dad119+ | desktop |
 | fv-backstep | backstep | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 04:43:18 | d646085+ | desktop |
 | fv-bingham-channel | bingham-channel | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:25 | d646085+ | desktop |
 | fv-blade-nrel-5mw | blade-nrel-5mw | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:07 | d646085+ | desktop |
@@ -79,7 +79,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-ddes-backstep | ddes-backstep | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:25 | d646085+ | desktop |
 | fv-des-channel-retau395 | des-channel-retau395 | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 02:32:14 | d646085+ | desktop |
 | fv-disk-channel | disk-channel | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:27 | d646085+ | desktop |
-| fv-disk-momentum-theory | disk-momentum-theory | finite volume | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 02:24:28 | d646085+ | desktop |
+| fv-disk-momentum-theory | disk-momentum-theory | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 06:07:46 | 1dad119+ | desktop |
 | fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:29 | d646085+ | desktop |
 | fv-earsm-square-duct | earsm-square-duct | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:36 | d646085+ | desktop |
 | fv-fire-heskestad-flame-height | fire-heskestad-flame-height | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:24:37 | d646085+ | desktop |
@@ -119,14 +119,14 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-mixture-slurry-pipe | mixture-slurry-pipe | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:33:30 | d646085+ | desktop |
 | fv-mms | mms | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 02:35:52 | d646085+ | desktop |
 | fv-mrf-solid-body | mrf-solid-body | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 02:35:53 | d646085+ | desktop |
-| fv-naca0012-lift | naca0012-lift | finite volume | partial | never run |  |  |  |  |  |  |
+| fv-naca0012-lift | naca0012-lift | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 06:49:47 | 1dad119+ | desktop |
 | fv-net-cage-wake | net-cage-wake | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:35:55 | d646085+ | desktop |
 | fv-net-panel-angle | net-panel-angle | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:35:56 | d646085+ | desktop |
 | fv-nlf0416-gamma-retheta | nlf0416-gamma-retheta | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:35:57 | d646085+ | desktop |
 | fv-packed-bed-ergun | packed-bed-ergun | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:35:58 | d646085+ | desktop |
 | fv-periodic-hill | periodic-hill | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:35:59 | d646085+ | desktop |
 | fv-periodic-poiseuille | periodic-poiseuille | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 04:43:19 | d646085+ | desktop |
-| fv-pipe-inside-part | pipe-inside-part | finite volume | validated | STALE | PASS | quick + GPU | 0.13.0 | 2026-12-25 17:17:40 | a853d3c6 | vm |
+| fv-pipe-inside-part | pipe-inside-part | finite volume | validated | up to date | PASS | full | 0.13.0 | 2026-12-26 06:40:05 | 1dad119+ | desktop |
 | fv-poiseuille | poiseuille | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 05:21:01 | 1dad119+ | desktop |
 | fv-porous-channel | porous-channel | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 02:36:13 | d646085+ | desktop |
 | fv-porous-plate | porous-plate | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:36:14 | d646085+ | desktop |
@@ -147,8 +147,8 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-sandia-flame-d | sandia-flame-d | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:36:44 | d646085+ | desktop |
 | fv-sas-square-cylinder | square-cylinder-re22000 | finite volume, SAS | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:36:44 | d646085+ | desktop |
 | fv-shear-thinning-expansion | shear-thinning-expansion | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:36:46 | d646085+ | desktop |
-| fv-silsoe-cube | silsoe-cube | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-simple-bodies | simple-bodies | finite volume | partial | never run |  |  |  |  |  |  |
+| fv-silsoe-cube | silsoe-cube | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 05:31:59 | 1dad119+ | desktop |
+| fv-simple-bodies | simple-bodies | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 06:59:20 | 1dad119+ | desktop |
 | fv-sliding-couette | sliding-couette | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 02:38:19 | d646085+ | desktop |
 | fv-species-binary-diffusion | species-binary-diffusion | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 02:38:40 | d646085+ | desktop |
 | fv-species-helium-plume | species-helium-plume | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:39:00 | d646085+ | desktop |
@@ -166,23 +166,23 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:39:50 | d646085+ | desktop |
 | fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:39:51 | d646085+ | desktop |
 | fv-ventilation-tracer-decay | ventilation-tracer-decay | finite volume | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 04:45:02 | d646085+ | desktop |
-| fv-wind-tower | wind-tower | finite volume | partial | STALE | PASS | standard | 0.13.0 | 2026-12-25 17:30:01 | 2cc50ec3 | vm |
+| fv-wind-tower | wind-tower | finite volume | partial | up to date | PASS | full | 0.13.0 | 2026-12-26 05:59:01 | 1dad119+ | desktop |
 | kcs-hull-roughness | kcs-hull-roughness | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:39:53 | d646085+ | desktop |
 | kcs-resistance | kcs-resistance | finite volume, free surface (VOF) | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 03:04:25 | d646085+ | desktop |
 | kcs-self-propulsion-body-force | kcs-self-propulsion-body-force | finite volume, free surface (VOF) | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:42:50 | d646085+ | desktop |
 | kcs-waves | kcs-waves | finite volume, free surface (VOF) | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 03:00:27 | d646085+ | desktop |
-| lbm-cylinder-2d1 | cylinder-2d1 | lattice Boltzmann | validated | STALE | FAIL | full | 0.13.0 | 2026-12-26 04:14:14 | d646085+ | desktop |
-| lbm-cylinder-2d2 | cylinder-2d2 | lattice Boltzmann | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| lbm-cylinder-2d1 | cylinder-2d1 | lattice Boltzmann | validated | up to date | PASS | full | 0.13.0 | 2026-12-26 05:51:40 | 1dad119+ | desktop |
+| lbm-cylinder-2d2 | cylinder-2d2 | lattice Boltzmann | validated | up to date | PASS | full | 0.13.0 | 2026-12-26 05:40:25 | 1dad119+ | desktop |
 | lbm-double-precision | double-precision | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:21:08 | 1dad119+ | desktop |
 | lbm-dynamic-refinement | dynamic-refinement | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:22:15 | 1dad119+ | desktop |
 | lbm-gpu-parity | gpu-parity | lattice Boltzmann | verified | up to date | PASS | quick + GPU | 0.13.0 | 2026-12-26 05:19:58 | 1dad119e+ | vm |
 | lbm-moving-walls | moving-walls | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:21:25 | 1dad119+ | desktop |
 | lbm-poiseuille | poiseuille | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:21:41 | 1dad119+ | desktop |
 | lbm-refinement | refinement | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:22:44 | 1dad119+ | desktop |
-| lbm-sphere-re100 | sphere-re100 | lattice Boltzmann | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
-| lbm-square-cylinder-re22000 | square-cylinder-re22000 | lattice Boltzmann | not validated | STALE | known gap | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| lbm-sphere-re100 | sphere-re100 | lattice Boltzmann | validated | up to date | PASS | full | 0.13.0 | 2026-12-26 06:02:56 | 1dad119+ | desktop |
+| lbm-square-cylinder-re22000 | square-cylinder-re22000 | lattice Boltzmann | not validated | up to date | known gap | full | 0.13.0 | 2026-12-26 05:47:14 | 1dad119+ | desktop |
 | lbm-surface-forces | surface-forces | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:21:49 | 1dad119+ | desktop |
-| lbm-wind-over-land | wind-over-land | lattice Boltzmann | verified | STALE | PASS | quick + GPU | 0.13.0 | 2026-12-25 17:17:40 | a853d3c6 | vm |
+| lbm-wind-over-land | wind-over-land | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:45:50 | 1dad119+ | desktop |
 | lbm-zones-disks | zones-disks | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:22:27 | 1dad119+ | desktop |
 | lbm-zones-media | zones-media | lattice Boltzmann | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 05:22:32 | 1dad119+ | desktop |
 | mooring-dynamic-deepcwind-decay | mooring-dynamic-deepcwind-decay | finite volume | not validated | up to date | PASS | full | 0.13.0 | 2026-12-26 02:49:46 | d646085+ | desktop |
@@ -260,9 +260,9 @@ The same physical problem validated with different solvers, models or set-ups. W
 | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, sst | fv-gas-flat-plate-sst | up to date | PASS | 0.13.0 |
 | compressible-flat-plate-boundary-layer | finite volume, density-based Navier-Stokes | ns-flat-plate-mach2 | up to date | PASS | 0.13.0 |
 | cylinder-2d1 | finite volume | fv-cylinder-2d1 | up to date | PASS | 0.13.0 |
-| cylinder-2d1 | lattice Boltzmann | lbm-cylinder-2d1 | STALE | FAIL | 0.13.0 |
+| cylinder-2d1 | lattice Boltzmann | lbm-cylinder-2d1 | up to date | PASS | 0.13.0 |
 | cylinder-2d2 | finite volume | fv-cylinder-2d2 | up to date | PASS | 0.13.0 |
-| cylinder-2d2 | lattice Boltzmann | lbm-cylinder-2d2 | STALE | PASS | 0.12.0 |
+| cylinder-2d2 | lattice Boltzmann | lbm-cylinder-2d2 | up to date | PASS | 0.13.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model earsm | fv-flat-plate-earsm | up to date | PASS | 0.13.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model ebke | fv-flat-plate-ebke | up to date | PASS | 0.13.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model kw | fv-flat-plate-kw | up to date | PASS | 0.13.0 |
@@ -277,4 +277,4 @@ The same physical problem validated with different solvers, models or set-ups. W
 | sod-shock-tube | finite volume, density-based Euler (shock-tube) | euler-sod-shock-tube | up to date | PASS | 0.13.0 |
 | sod-shock-tube | finite volume, density-based Euler (transient-case) | euler-sod-transient-case | up to date | PASS | 0.13.0 |
 | square-cylinder-re22000 | finite volume, SAS | fv-sas-square-cylinder | up to date | PASS | 0.13.0 |
-| square-cylinder-re22000 | lattice Boltzmann | lbm-square-cylinder-re22000 | STALE | known gap | 0.12.0 |
+| square-cylinder-re22000 | lattice Boltzmann | lbm-square-cylinder-re22000 | up to date | known gap | 0.13.0 |
