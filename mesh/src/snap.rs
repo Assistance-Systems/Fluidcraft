@@ -119,27 +119,31 @@ impl Nearest {
 
     /// Is there a sharp edge or corner of the surface within `r` of `p`: two triangles there
     /// whose normals differ by more than `max_angle` degrees, or an edge to another surface?
-    fn is_feature(&self, p: V3, r: f64, max_angle: f64) -> bool {
-        if self.features.nearest(p, r, 0.0).is_some() {
-            return true;
-        }
+    ///
+    /// Beside the edge where a thin part runs out, its other side is within `r` as well. That makes no edge of a point
+    /// of this side (`wall` and `way` as in [`Nearest::find_near`]): only one on the edge itself has to stay.
+    fn is_feature(&self, p: V3, r: f64, max_angle: f64, wall: V3, way: f64) -> bool {
         let q = Aabb {
             lo: [p[0] - r, p[1] - r, p[2] - r],
             hi: [p[0] + r, p[1] + r, p[2] + r],
         };
         let mut normals: Vec<V3> = Vec::new();
+        let mut thin = false;
         self.bvh.query_box(&q, |i| {
             let t = &self.tris[i];
             if norm(sub(closest_on_triangle(p, t), p)) <= r {
                 let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
                 let l = norm(n);
-                if l > 0.0 {
+                if way * dot(n, wall) < -0.5 * l * norm(wall) {
+                    thin = true;
+                } else if l > 0.0 {
                     normals.push(scale(n, 1.0 / l));
                 }
             }
         });
         let cos = max_angle.to_radians().cos();
-        normals.iter().any(|a| normals.iter().any(|b| dot(*a, *b) < cos))
+        let near = if thin { 0.01 * r } else { r };
+        self.features.nearest(p, near, 0.0).is_some() || normals.iter().any(|a| normals.iter().any(|b| dot(*a, *b) < cos))
     }
 
     /// The nearest surface point within `r` of `p`.
@@ -236,7 +240,8 @@ fn first_met(nears: &[Nearest], from: V3, d: V3) -> f64 {
 ///
 /// Returns for each point of the wall which way the triangles of its own side face: the way the wall's area does (1),
 /// against it (-1), or not known (0). They are the ones met first on the way from the cells at the wall into the part.
-/// The later searches for a place on the surface keep to that side.
+/// Where those ways lead past the edge at which the part runs out, some to one side of it and some to the other, it is
+/// what the points beside it have. The later searches for a place on the surface keep to that side.
 #[allow(clippy::too_many_arguments)]
 fn own_side(mesh: &PolyMesh, names: &[&str], wall: &Wall, held: &Held, nears: &[Nearest], patch_of: &mut [usize], reach: &[f64], target: &mut [Option<V3>]) -> Vec<f64> {
     let x = mesh.points();
@@ -257,20 +262,29 @@ fn own_side(mesh: &PolyMesh, names: &[&str], wall: &Wall, held: &Held, nears: &[
             }
         }
     }
+    let most = |sum: f64| if sum == 0.0 { 0.0 } else { sum.signum() };
+    let met: Vec<f64> = (0..x.len())
+        .into_par_iter()
+        .with_min_len(1024)
+        .map(|p| {
+            // into the part, along the ground for the foot of a wall
+            let into = held.along(p, wall.area[p]);
+            let into = scale(into, reach[p] / norm(into).max(1e-300));
+            most(cells[p].iter().map(|&c| first_met(nears, mesh.cell_centres()[c], into)).sum())
+        })
+        .collect();
     let of = |p: usize| -> (f64, Option<V3>, usize) {
+        let way = if met[p] == 0.0 { most(wall.nbrs[p].iter().map(|&q| met[q]).sum()) } else { met[p] };
         let k = patch_of[p];
         let (Some(near), area) = (nears.get(k), wall.area[p]) else { return (0.0, target[p], k) };
-        // into the part, along the ground for the foot of a wall
-        let into = held.along(p, area);
-        let into = scale(into, reach[p] / norm(into).max(1e-300));
-        let sum: f64 = cells[p].iter().map(|&c| first_met(nears, mesh.cell_centres()[c], into)).sum();
-        let way = if sum == 0.0 { 0.0 } else { sum.signum() };
         let Some(t) = target[p] else { return (way, None, k) };
         // the nearest place of this side, where the point's is on the other one
         let off = |q: V3| norm(sub(q, x[p]));
         let next = near.find_near(x[p], reach[p], area, way);
-        if next.is_some_and(|q| off(q) <= off(t) + 1e-9 * reach[p]) {
-            return (way, Some(t), k);
+        if let Some(q) = next.filter(|&q| off(q) <= off(t) + 1e-9 * reach[p]) {
+            // (midway between the two sides that can be as near)
+            let here = near.find_near(t, 1e-9 * reach[p], area, way).is_some();
+            return (way, Some(if here { t } else { q }), k);
         }
         let own = |t: &[V3; 3]| {
             let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
@@ -648,7 +662,7 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
             continue;
         }
         let h = 0.5 * r.reach[p];
-        if !r.nears[r.patch_of[p]].is_feature(mesh.points()[p], 0.1 * h, FEATURE_ANGLE) {
+        if !r.nears[r.patch_of[p]].is_feature(mesh.points()[p], 0.1 * h, FEATURE_ANGLE, normal[p], r.way[p]) {
             movable.push(p);
         }
     }

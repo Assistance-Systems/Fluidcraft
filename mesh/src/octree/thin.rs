@@ -68,7 +68,8 @@ pub(super) fn close(
                 .filter_map(|(n, _)| {
                     let j = index[&n];
                     let at = between(from, centre(&n)).filter(|_| kept[j])?;
-                    Some(if at < 0.5 { Gap { off: at, nearest: i, other: j } } else { Gap { off: 1.0 - at, nearest: j, other: i } })
+                    // (the same one of the two all along a part that lies midway between them)
+                    Some(if at < 0.5 - 1e-6 { Gap { off: at, nearest: i, other: j } } else { Gap { off: 1.0 - at, nearest: j, other: i } })
                 })
                 .collect()
         };

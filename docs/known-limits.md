@@ -54,7 +54,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
   puts it in. A plate or a blade as thin is in the automated mesh of trimmed hexahedra, with both its
   sides. The lattice and the other meshers leave it out as well, and say so.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
-  the layers are removed from those wall faces, up to a quarter of the wall faces by default.
+  the layers are removed from those wall faces, up to a quarter of the wall faces by default. On a
+  wing with square tips that is up to four faces, where its tail meets the tips.
   Inviscid flow gets no prism layers, since it has no boundary layer.
 * The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
   default) make their prism layers the way STAR-CCM+ does: the part's surface is inflated by the

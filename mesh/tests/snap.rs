@@ -518,3 +518,79 @@ fn a_plate_thinner_than_its_cells_keeps_both_its_sides() {
         }
     }
 }
+
+/// Where a part runs out thin, like the tail of a wing, the last wall faces of its two sides are about as long as each
+/// other, and each lies on its own side. The steps the mesh starts from end at other places on the two sides, and the
+/// strip left over on one of them stayed as it was: a tenth as long as the face it met. The wall layers there leaned by
+/// 80° however thin they were, so a row of faces along the whole tail went without. The part that lies midway between
+/// two rows of cells had one row or the other left out, as rounding would have it, and a notch where it changed.
+///
+/// A few faces in the corners at the tips have to go without layers still. The search thinned the stacks there six times
+/// first, for nothing, and left them thin: nearly half of the wall had squeezed layers.
+#[test]
+fn the_two_sides_of_a_thin_tail_end_in_faces_of_the_same_length() {
+    use fluidcraft_mesh::layers::{add_layers, LayerSpec};
+    let size = 0.05;
+    let mut wrong = Vec::new();
+    for (thick, lean, off) in [(0.16f64, 0.0f64, 0.0), (0.16, 0.0, 0.013), (0.16, 4.0, 0.0), (0.16, 4.0, 0.021), (0.24, 8.0, 0.007), (0.24, 13.0, 0.034), (0.3, 20.0, 0.018)] {
+        let (s, c) = lean.to_radians().sin_cos();
+        let to = |x: f64, y: f64| [c * x + s * y + off, -s * x + c * y + 0.4 * off];
+        let tris = prism(&[to(-0.6, -0.5 * thick), to(0.6, 0.0), to(-0.6, 0.5 * thick)], -0.4, 0.4);
+        let mut spec = OctreeSpec::new([-1.6; 3], [1.6; 3], 0.2);
+        spec.surfaces.push(Surface { name: "tail".into(), triangles: tris.clone(), size: Some(size), remove_inside: true });
+        let mut m = generate_wall_resolved(&spec, &Progress::NONE).unwrap().0.mesh;
+        if let Some(sides) = part_sides(&m, &["tail".to_string()]).unwrap() {
+            m = sides;
+        }
+        snap_relaxed(&mut m, &[("tail", &tris)], 3, 60, &Progress::NONE).unwrap();
+        let m = merge_wall_faces(&m, &["tail"]).unwrap().0;
+        // The part's own direction from its thick end to its tail, and across it. Four cells at each of its tips are left
+        // out: the tail ends in corners there.
+        let along = |p: V3| c * (p[0] - off) - s * (p[1] - 0.4 * off);
+        let across = |p: V3| s * (p[0] - off) + c * (p[1] - 0.4 * off);
+        let mut on_edge: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
+        let (mut stray, mut wall) = (0, 0);
+        for f in m.patch("tail").unwrap().faces() {
+            let pts = m.face(f);
+            for (i, &a) in pts.iter().enumerate() {
+                let b = pts[(i + 1) % pts.len()];
+                on_edge.entry((a.min(b), a.max(b))).or_default().push(f);
+            }
+            let middle = m.face_centres()[f];
+            if middle[2].abs() < 0.2 && along(middle) > -0.5 {
+                // its points are on the side its middle is on
+                let side = |p: V3| across(p).abs() - 0.5 * thick * (0.6 - along(p)) / 1.2;
+                let own = pts.iter().all(|&p| side(m.points()[p]).abs() < 0.1 * size && across(m.points()[p]) * across(middle) > -1e-9);
+                (stray, wall) = (stray + usize::from(!own), wall + 1);
+            }
+        }
+        let long = |f: usize| {
+            let at = m.face(f).iter().map(|&p| along(m.points()[p]));
+            at.clone().fold(f64::MIN, f64::max) - at.fold(f64::MAX, f64::min)
+        };
+        let mut worst = 1.0f64;
+        let mut met = 0;
+        for ((a, b), faces) in &on_edge {
+            let mid = [0, 1, 2].map(|k| 0.5 * (m.points()[*a][k] + m.points()[*b][k]));
+            if mid[2].abs() < 0.2 && along(mid) > 0.59 && faces.len() == 2 && across(m.face_centres()[faces[0]]) * across(m.face_centres()[faces[1]]) < 0.0 {
+                let (f, g) = (long(faces[0]), long(faces[1]));
+                (worst, met) = (worst.max(f / g).max(g / f), met + 1);
+            }
+        }
+        let layers = LayerSpec { max_non_orthogonality: 70.0, ..LayerSpec::new(vec!["tail".into()], 8, 1e-3, 1.3) };
+        let (l, rep) = add_layers(&m, &layers).unwrap();
+        // a face without layers has kept its points
+        let bare = l.patch("tail").unwrap().faces().filter(|&f| {
+            let x = l.face_centres()[f];
+            x[2].abs() < 0.2 && along(x) > 0.4 && l.face(f).iter().all(|&p| p < m.n_points())
+        });
+        let bare = bare.count();
+        let (missing, thin, all) = (rep.unlayered_faces, rep.thin_faces, m.patch("tail").unwrap().len);
+        println!("{thick} thick, leaning {lean}, off by {off}: {met} edges at the tail, faces up to {worst:.2} times as long as the one they meet, {stray} of {wall} faces on both sides, {bare} there without layers and {missing} in all, {thin} of {all} with squeezed ones");
+        assert_eq!(met, 8, "edges at the tail");
+        if worst >= 2.0 || stray > 0 || bare > 0 || 6 * thin > all || rep.past_limit.is_some() {
+            wrong.push((thick, lean, off));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
