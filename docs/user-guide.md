@@ -1987,6 +1987,26 @@ cells still: run it at Final too, and the numbers under the run say [how far the
 Where too few cells lie across all the same, at Draft, with a size of your own or on a large thin plate, the advice says
 so before you run and offers the size it needs.
 
+### The room around a part
+
+An inlet lets the air in at the same speed all over, also right before a part, where the air would have slowed down. The
+sides leave less room to go past it. Both raise the drag of a blunt part when they are close: with 2 part lengths to the
+inlet and to the sides, a cube on the ground had 37 % too much and a disc across the wind 18 %. An automated mesh
+therefore gives each part the room its front asks for, so that a blunt part has at most 6 % too much. In part lengths:
+
+| Part | To the inlet (−X) | To the sides |
+|---|---|---|
+| A wing along the wind | 2 | 2 |
+| A car on the road, 4 × 1.8 × 1.4 m | 2.9 | 2 |
+| A disc across the wind | 6 | 3.1 |
+| A cube in the air | 5.5 | 3.1 |
+| A cube on the ground | 8 | 4.3 |
+
+The outlet is 6 part lengths behind every part, and the **Domain** rows of the region show the lengths. A part on the
+ground needs more room than one in the air, since the air goes round it on three sides instead of four. When you set the
+domain yourself, the advice says how much too high the drag of a blunt part comes out in it, and offers the room it
+needs. A streamlined part, as a wing or a sports car, is held up much less.
+
 **Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral and Tetrahedral meshers).
 All three start from the same octree of cubes, refined by the same sizes. **Trimmed** (the
 default) makes hexahedra: the fastest per cell.

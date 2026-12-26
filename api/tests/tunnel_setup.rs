@@ -339,9 +339,10 @@ fn a_part_on_the_ground_has_the_floor_at_its_lowest_point() {
     assert!(rows.iter().filter(|r| r["field"] != "domain.z_min").all(|r| r["auto"] == true && r["explain"].as_str().unwrap().contains("automatic")), "{rows:?}");
     // the lattice Boltzmann tunnel keeps its 2, 5 and 1.5 frontal sizes (2 m) but for the floor
     assert_eq!(fluidcraft::tunnel::extents([4.0, 1.0, 2.0], s.case.tunnel_opts().domain.as_ref()), [[4.0, 10.0], [3.0, 3.0], [0.0, 3.0]]);
-    // and the finite-volume solver its own 2 and 6 part lengths (4 m) and 2 to the sides, with the floor at the part
+    // and the finite-volume solver its own 6 part lengths (4 m) behind it and 2 to the sides, with the floor at the
+    // part, and an inlet as far out as its front of 2 m² asks for on the ground: 12 m before the middle of the part
     ok(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
-    assert_eq!(domain(&s).metres([4.0, 1.0, 2.0]), [[8.0, 24.0], [8.0, 8.0], [0.0, 8.0]]);
+    assert_eq!(domain(&s).metres([4.0, 1.0, 2.0]), [[10.0, 24.0], [8.0, 8.0], [0.0, 8.0]]);
     // the floor survives saving and opening the case
     let again = fluidcraft::case::Case::from_toml(&s.case.to_toml().unwrap()).unwrap();
     assert_eq!(again.setup.regions.get(0).unwrap().domain, Domain::automatic_on_ground());

@@ -291,28 +291,16 @@ impl WindOnBuilding {
 
     /// The room around a building of `size` (m along X, the wind's way, Y and Z), in part lengths:
     /// 5 heights before it, to its sides and over it and 15 behind it (COST Action 732, Franke et al.
-    /// 2007), and at least the 2, 1.5 and 5 part lengths any body needs. The sides and the roof get
-    /// more where the building would fill over 3 % of the wind's way. Each is rounded up to a tenth.
+    /// 2007), and at least the room any part on the ground gets ([`fluidcraft_case::room::needed`]).
+    /// Each is rounded up to a tenth.
     pub fn domain(size: [f64; 3]) -> fluidcraft_case::setup::Domain {
         let l = fluidcraft_case::setup::part_length(size);
-        let [_, w, h] = size.map(|s| s / l);
-        let (mut side, mut above) = ((5.0 * h).max(1.5), (5.0 * h).max(1.5));
-        let filled = w * h / ((w + 2.0 * side) * (h + above));
-        if filled > MOST_FILLED {
-            // both grow by the same length: (w + 2 (side + g)) (h + above + g) = w h / 0.03
-            let (a, b) = (w + 2.0 * side, h + above);
-            let (p, q) = (a + 2.0 * b, a * b - w * h / MOST_FILLED);
-            let g = ((p * p - 8.0 * q).sqrt() - p) / 4.0;
-            (side, above) = (side + g, above + g);
-        }
-        // (the same digits for the same building, however it was turned to stand as it does)
-        let tenths = |v: f64| (v * 10.0 - 1e-6).ceil() / 10.0;
-        fluidcraft_case::setup::Domain::part_lengths([(5.0 * h).max(2.0), (15.0 * h).max(5.0), side, side, 0.0, above].map(tenths))
+        let size = size.map(|s| s / l);
+        let near = (5.0 * size[2]).max(2.0);
+        let sides = fluidcraft_case::room::needed(size, [near, (15.0 * size[2]).max(6.0), near, near, 0.0, near]);
+        fluidcraft_case::setup::Domain::part_lengths(fluidcraft_case::room::in_tenths(sides))
     }
 }
-
-/// The most of the flow's way a body should fill (COST Action 732, Franke et al. 2007).
-const MOST_FILLED: f64 = 0.03;
 
 /// The inputs of the template for a part that makes heat.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -956,8 +944,8 @@ impl Case {
     }
 
     /// The domain of region `r` as its panel shows it: an automatic domain in the lengths the
-    /// solver that runs takes, the lattice Boltzmann tunnel's own (in part lengths of parts whose
-    /// box is `size`, m) or the finite-volume mesh's.
+    /// solver that runs takes around parts whose box is `size` (m), the lattice Boltzmann tunnel's
+    /// own or the finite-volume mesh's.
     pub fn shown_domain(&self, r: &fluidcraft_case::setup::Region, size: Option<[f64; 3]>) -> fluidcraft_case::setup::Domain {
         use fluidcraft_case::setup::{part_length, Domain};
         match size.filter(|s| part_length(*s) > 0.0) {
@@ -966,7 +954,8 @@ impl Case {
                 let l = part_length(s);
                 Domain { automatic: true, ..Domain::part_lengths([e[0][0], e[0][1], e[1][0], e[1][1], e[2][0], e[2][1]].map(|v| v / l)) }
             }
-            _ => r.domain.clone(),
+            Some(s) => r.domain.around(s),
+            None => r.domain.clone(),
         }
     }
 

@@ -793,8 +793,11 @@ pub struct DomainFacts {
     pub z_max: f64,
     /// The body length these are in, m.
     pub body: f64,
-    /// Domain cross-section across the flow, m² (for the blockage ratio).
+    /// Domain cross-section across the flow, m² (for how much of the flow's way the body fills).
     pub cross_section: f64,
+    /// The body's box along X, the flow's way, Y and Z, m.
+    #[serde(default)]
+    pub size: [f64; 3],
 }
 
 /// A sea region's mesh plan.

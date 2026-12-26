@@ -162,6 +162,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
                 z_max: e[2][1] / l,
                 body: l,
                 cross_section: (s[1] + e[1][0] + e[1][1]) * (s[2] + e[2][0] + e[2][1]),
+                size: s,
             })
         }
         _ => None,

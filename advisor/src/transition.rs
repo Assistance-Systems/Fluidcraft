@@ -164,6 +164,7 @@ mod tests {
                 z_max: 2.0,
                 body: 1.0,
                 cross_section: 36.0,
+                size: [1.0, 0.5, 0.5],
             }),
             inlet: Some(InletFacts {
                 region: "Tunnel".into(),

@@ -6,11 +6,10 @@
 use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind, Trend};
 use fluidcraft_case::regime::{gas_mach, recommend_turbulence, Regime, INCOMPRESSIBLE_BELOW_MACH, LAMINAR_BELOW_RE, SHOCKS_FROM_MACH, TURBULENT_BELOW_SHARE};
 use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
-use fluidcraft_case::{Issue, NodePath, Severity};
+use fluidcraft_case::{room, Issue, NodePath, Severity};
 use serde_json::json;
 
 const ERCOFTAC: &str = "ERCOFTAC Best Practice Guidelines for industrial CFD (Casey & Wintergerste, 2000)";
-const COST732: &str = "COST Action 732, Best practice guideline for CFD of flows in the urban environment (Franke et al., 2007)";
 const SRS_PRACTICE: &str = "Menter (2015), Best practice: scale-resolving simulations in ANSYS CFD, version 2.0 (time step and Courant number in the LES region)";
 
 pub const CATALOG: &[RuleInfo] = &[
@@ -486,9 +485,9 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.domain.blockage",
         category: Category::Domain,
-        title: "Blockage ratio",
-        why: "The body's frontal area should be at most about 3 % of the domain's cross-section; more speeds the flow up around it and raises the drag.",
-        source: COST732,
+        title: "Room around a blunt body",
+        why: "The air slows down before a blunt body and makes way for it. An inlet and sides close to the body hold the air at full speed there, which raises the drag: by 37 % for a cube on the ground with the inlet and the sides 2 of its lengths away, by 6 % at 5 and by 3 % at 8.",
+        source: "FluidCraft's runs of a cube and a disc in 13 rooms (k-ω SST); Maskell, ARC R&M 3400 (1965)",
     },
     RuleInfo {
         id: "bp.domain.sea_size",
@@ -2575,14 +2574,13 @@ fn domain(f: &Facts, v: &mut Vec<Issue>) {
                     .fix("Enlarge the domain", "region.set", json!({"name": d.region, "domain": domain_json(fixed)})),
             );
         }
-        if d.cross_section > 0.0 {
-            let b = flow.frontal_area / d.cross_section;
-            if b > 0.03 {
-                let i = if b > 0.05 { Issue::warning(node, blockage_text(b)) } else { Issue::info(node, blockage_text(b)) };
-                let grow = (b / 0.03).sqrt();
-                let wider = |s: f64| ((s + 0.5) * grow - 0.5).max(s);
-                let fixed = [d.x_min, d.x_max, wider(d.y_min), wider(d.y_max), if grounded { 0.0 } else { wider(d.z_min) }, wider(d.z_max)];
-                v.push(i.rule("bp.domain.blockage").fix("Widen the domain to 3 % blockage", "region.set", json!({"name": d.region, "domain": domain_json(fixed)})));
+        if d.cross_section > 0.0 && d.body > 0.0 {
+            let share = room::too_high(flow.frontal_area, grounded, d.x_min * d.body + 0.5 * d.size[0], d.cross_section);
+            if share > ROOM_NOTED {
+                let text = room_text(share, format!("{:.1} body lengths", d.x_min), flow.frontal_area / d.cross_section);
+                let i = if share > ROOM_WARNS { Issue::warning(node, text) } else { Issue::info(node, text) };
+                let fixed = room::in_tenths(room::needed(d.size.map(|s| s / d.body), have));
+                v.push(i.rule("bp.domain.blockage").fix("Give the body the room it needs", "region.set", json!({"name": d.region, "domain": domain_json(fixed)})));
             }
         }
     }
@@ -2828,6 +2826,21 @@ fn multiphase(f: &Facts, v: &mut Vec<Issue>) {
             }
         }
     }
+}
+
+/// A room that raises a blunt body's drag by more than this share is told of, and by more than
+/// [`ROOM_WARNS`] warned about. The room an automatic domain has raises it by at most 6 %.
+const ROOM_NOTED: f64 = 0.08;
+const ROOM_WARNS: f64 = 0.15;
+
+/// What a room does that raises a blunt body's drag by `share`: the inlet is `before` the body, which
+/// fills `filled` of the flow's way.
+fn room_text(share: f64, before: String, filled: f64) -> String {
+    format!(
+        "the domain is small around the body: the inlet is {before} before it, and it fills {:.1} % of the flow's way. The drag of a blunt body comes out about {:.0} % too high, that of a streamlined one much less",
+        100.0 * filled,
+        100.0 * share
+    )
 }
 
 pub(crate) fn blockage_text(b: f64) -> String {

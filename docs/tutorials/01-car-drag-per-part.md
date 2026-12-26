@@ -74,11 +74,12 @@ each surface, and offers a button **Use the finite-volume solver**.
 
 ## 4. The tunnel, the road and the wheels
 
-1. **Regions > Tunnel.** The domain is sized from the car: 2 part lengths towards −X, 6 towards
-   +X and 2 to each side. **Ground at the part's lowest point** should be ticked: you ticked it
-   in step 1, and if you did not, tick it now. Without it the floor of the tunnel is two car
-   lengths below the car, and a moving road there does nothing for the wheels; the panel says
-   so when the floor is far from the car.
+1. **Regions > Tunnel.** The domain is sized from the car: 6 part lengths behind it (+X), 2 to
+   each side and a little more before it (−X), since an inlet close to a car raises its drag.
+   **Ground at the part's lowest point** should be ticked: you ticked it in step 1, and if you did
+   not, tick it now. Without it the floor of the tunnel is two car lengths below the car, and a
+   moving road there does nothing for the wheels; the panel says so when the floor is far from
+   the car.
 2. **The road moves with the wind.** Right-click **Tunnel sides** in the tree and pick **Split by
    surface (4)**: you get Tunnel sides −Y, +Y, −Z and +Z. Select **Tunnel sides −Z** (the floor)
    and press **Moving ground at the free-stream speed**. The side becomes a wall that slides at

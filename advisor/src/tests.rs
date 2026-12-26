@@ -7,7 +7,7 @@ fn fv(turbulence: Turbulence, speed: f64) -> Facts {
         solver: SolverKind::Fv,
         flow: Some(Flow { speed, nu: 1.5e-5, length: 1.0, frontal: 1.0, frontal_area: 1.0 }),
         physics: Some(Physics { name: "Fluid".into(), time: Time::Steady, turbulence, wall_treatment: WallTreatment::AllYPlus, free_surface: false, moving_body: false }),
-        domain: Some(DomainFacts { region: "Tunnel".into(), x_min: 2.0, x_max: 6.0, y_min: 2.0, y_max: 2.0, z_min: 2.0, z_max: 2.0, body: 1.0, cross_section: 36.0 }),
+        domain: Some(DomainFacts { region: "Tunnel".into(), x_min: 6.0, x_max: 6.0, y_min: 3.5, y_max: 3.5, z_min: 3.5, z_max: 3.5, body: 1.0, cross_section: 64.0, size: [1.0; 3] }),
         stopping: StoppingFacts { watched: vec!["Drag coefficient".into()], suggest: None },
         ..Default::default()
     }
@@ -78,20 +78,34 @@ fn small_domain_and_blockage_get_fixes_that_meet_the_rule() {
     let fix = i.fix.unwrap();
     assert_eq!(fix.command, "region.set");
     let d = &fix.params["domain"];
-    assert_eq!((d["x_min"].as_f64(), d["x_max"].as_f64(), d["y_min"].as_f64(), d["z_max"].as_f64()), (Some(2.0), Some(5.0), Some(2.0), Some(2.0)));
+    assert_eq!((d["x_min"].as_f64(), d["x_max"].as_f64(), d["y_min"].as_f64(), d["z_max"].as_f64()), (Some(2.0), Some(5.0), Some(3.5), Some(3.5)));
     assert_eq!((d["unit"].as_str(), d["automatic"].as_bool()), (Some("part_lengths"), Some(false)));
     // the fix is a domain region.set takes
     let _: fluidcraft_case::setup::Domain = serde_json::from_value(d.clone()).unwrap();
-    // 1 m² in a 3×3 m section: 11 % blockage
-    let mut f = fv(Turbulence::KOmegaSst, 10.0);
-    f.domain.as_mut().unwrap().cross_section = 9.0;
-    let i = advise(&f).into_iter().find(|i| i.rule == "bp.domain.blockage").unwrap();
+    // a cube with 2 of its lengths before it, to its sides, under it and over it: what every wind tunnel had once
+    let room = |x: f64, sides: f64, ground: bool| {
+        let mut f = fv(Turbulence::KOmegaSst, 10.0);
+        let d = f.domain.as_mut().unwrap();
+        (d.x_min, d.y_min, d.y_max, d.z_min, d.z_max) = (x, sides, sides, if ground { 0.0 } else { sides }, sides);
+        d.cross_section = (1.0 + 2.0 * sides) * (1.0 + sides + d.z_min);
+        advise(&f).into_iter().find(|i| i.rule == "bp.domain.blockage")
+    };
+    let i = room(2.0, 2.0, false).unwrap();
     assert_eq!(i.severity, Severity::Warning);
+    assert!(i.message.contains("the inlet is 2.0 body lengths before it, and it fills 4.0 % of the flow's way") && i.message.contains("about 20 % too high"), "{}", i.message);
+    // the fix is the room it needs, and no advice is left with it
     let p = &i.fix.unwrap().params["domain"];
-    // widened by √(0.111/0.03) about the body: (2 + 0.5) · 1.92 − 0.5
-    let w = p["y_min"].as_f64().unwrap();
-    assert!((w - (2.5 * (1.0f64 / 9.0 / 0.03).sqrt() - 0.5)).abs() < 1e-9, "{w}");
-    assert_eq!((p["y_max"].as_f64(), p["x_min"].as_f64()), (Some(w), Some(2.0)));
+    let side = |k: &str| p[k].as_f64().unwrap();
+    assert_eq!([side("x_min"), side("x_max"), side("y_min"), side("y_max"), side("z_min"), side("z_max")], [5.5, 6.0, 3.1, 3.1, 3.1, 3.1]);
+    assert!(room(5.5, 3.1, false).is_none());
+    // on the ground the air sees twice as much of it
+    let i = room(2.0, 2.0, true).unwrap();
+    assert!(i.message.contains("6.7 %") && i.message.contains("about 37 % too high"), "{}", i.message);
+    assert_eq!(i.fix.unwrap().params["domain"]["z_min"], 0.0);
+    // more to the sides alone does not do: the inlet is as close
+    assert_eq!(room(2.0, 8.0, true).unwrap().severity, Severity::Warning);
+    // a little small: told, not warned about
+    assert_eq!(room(5.0, 3.0, true).unwrap().severity, Severity::Info);
 }
 
 #[test]
@@ -2770,7 +2784,7 @@ fn buildings() -> Facts {
     let mut f = fv(Turbulence::KOmegaSst, 5.0);
     f.wind = Some(WindFacts { region: "Town".into(), starts_from_it: true, gusts: false, study: Some(study) });
     // a town 300 m long, with less than two of its lengths in front
-    f.domain = Some(DomainFacts { region: "Town".into(), x_min: 0.33, x_max: 1.0, y_min: 0.33, y_max: 0.33, z_min: 0.0, z_max: 0.33, body: 300.0, cross_section: 50.0 });
+    f.domain = Some(DomainFacts { region: "Town".into(), x_min: 0.33, x_max: 1.0, y_min: 0.33, y_max: 0.33, z_min: 0.0, z_max: 0.33, body: 300.0, cross_section: 50.0, size: [300.0, 200.0, 20.0] });
     f
 }
 

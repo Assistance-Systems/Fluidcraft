@@ -2713,7 +2713,7 @@ impl Panel<'_> {
         let own = if lattice_region(self.c, &r.name) {
             "the lattice Boltzmann tunnel's own: 2 frontal sizes towards −X, 5 towards +X, 1.5 towards ±Y and ±Z"
         } else {
-            "the finite-volume mesh's own: 2 part lengths towards −X, 6 towards +X, 2 towards ±Y and ±Z"
+            "the finite-volume mesh's own: 6 part lengths towards +X, and 2 to the other sides, or as much more as a blunt part needs for them to raise its drag by at most 6 %"
         };
         self.check(ui, "domain.automatic", "Automatic domain", d.automatic, None);
         if d.automatic {

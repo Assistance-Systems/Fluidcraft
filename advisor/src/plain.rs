@@ -160,7 +160,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.physics.ebke_rough_wall", "This model assumes a smooth wall. With rough walls the result may be off."),
     ("bp.boundary.ebke_free_stream", "With almost no turbulence in the stream, this model may keep the surface smooth far too long. Check the inlet turbulence."),
     ("bp.domain.size", "The box around the body is too small. Its walls push on the flow and change the result. Make it larger."),
-    ("bp.domain.blockage", "The body fills too much of the box, which speeds up the flow around it. Use a larger box."),
+    ("bp.domain.blockage", "The box is too small around the body, which raises its drag. Use a larger box."),
     ("bp.domain.sea_size", "The sea around the drop is too small. Waves will bounce off the sides. Make it 100 to 150 m."),
     ("bp.mesh.free_surface_band", "The fine cells around the water surface are too thin or too coarse. The splash and waves will be smeared."),
     ("bp.mesh.hull_cells", "The cells at the hull are too coarse. Peak pressures will be under-predicted."),

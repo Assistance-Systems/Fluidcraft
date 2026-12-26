@@ -61,7 +61,7 @@ fn a_building_stands_on_the_ground_in_a_wind_from_where_it_blows() {
     let r = s.case.setup.regions.get(0).unwrap();
     assert_eq!(r.domain, WindOnBuilding::domain(across));
     let [long, wide, high] = [0, 1, 2].map(|a| r.domain.metres(across)[a].iter().sum::<f64>() + across[a]);
-    assert!(close(long, 172.8) && close(wide, 89.6) && close(high, 48.8), "{long} x {wide} x {high} m");
+    assert!(close(long, 194.4) && close(wide, 89.6) && close(high, 48.8), "{long} x {wide} x {high} m");
     let on = |surface: &str| r.boundaries.iter().find(|b| b.surfaces.iter().any(|x| x == surface)).unwrap_or_else(|| panic!("nothing on {surface}"));
     assert_eq!(on("domain/z-").name, "Ground");
     let BoundaryKind::Wall { slip, .. } = &on("domain/z-").kind else { panic!("the ground is a wall") };
@@ -172,8 +172,8 @@ fn a_tall_building_is_in_metres_and_a_small_one_drawn_in_millimetres_is_not() {
 
 #[test]
 fn the_room_around_a_building_follows_its_height_and_how_wide_it_is() {
-    // in heights where that asks for more, else in the part lengths any body needs; and never so
-    // narrow that the building fills over 3 % of the wind's way
+    // in heights where that asks for more, else as any part on the ground has it: never so narrow
+    // or so short that a blunt building's drag comes out over 6 % too high
     for of in [[12.0, 8.0, 8.0], [40.0, 10.0, 4.0], [10.0, 80.0, 25.0], [20.0, 20.0, 100.0], [10.0, 200.0, 8.0]] {
         let l = fluidcraft_case::setup::part_length(of);
         let lengths = WindOnBuilding::domain(of).sides();
@@ -184,8 +184,10 @@ fn the_room_around_a_building_follows_its_height_and_how_wide_it_is() {
         assert!(before >= 5.0 * high - 1e-9 && behind >= 15.0 * high - 1e-9 && above >= 5.0 * high - 1e-9 && left >= 5.0 * high - 1e-9, "{of:?}: {lengths:?}");
         assert_eq!((left, under), (right, 0.0));
         let filled = wide * high / ((wide + left + right) * (high + above));
-        assert!(filled <= 0.03 + 1e-9, "{of:?} fills {filled}");
-        assert!(before >= 2.0 * l - 1e-9 && behind >= 5.0 * l - 1e-9);
+        assert!(filled <= 0.02 + 1e-9, "{of:?} fills {filled}");
+        let held_up = fluidcraft_case::room::too_high(wide * high, true, before + 0.5 * of[0], wide * high / filled);
+        assert!(held_up < 0.06, "{of:?} has {held_up} more drag in {lengths:?}");
+        assert!(before >= 2.0 * l - 1e-9 && behind >= 6.0 * l - 1e-9 && left == above, "{of:?}: {lengths:?}");
     }
 }
 

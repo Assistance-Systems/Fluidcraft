@@ -111,6 +111,7 @@ pub mod resolved;
 pub mod rheology;
 pub mod restart;
 pub mod rotation;
+pub mod room;
 pub mod roughness;
 pub mod results;
 pub mod reynolds_stress;
