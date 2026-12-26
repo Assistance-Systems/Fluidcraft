@@ -16,6 +16,12 @@
 //! removed ones. There the surface crosses the line from cell to cell about square, where a stud
 //! or a hole is grazed, and they stay as they are.
 //!
+//! Around bodies in a stream a stud is a cell in a notch of the steps: beside the edge of a thin,
+//! twisted blade, in a shallow hollow. All its corners are on the wall, and where four of its sides
+//! are, one wall face takes the place of all four and leaves a cell of three faces, no body at all.
+//! They are dropped as well. Holes are not filled there: a removed cell with fluid on two sides is
+//! nearly always the rim of a blade or a fin about a cell thick, and the blade would lose it.
+//!
 //! **Corners inside out.** Where two surfaces meet at an edge of the fluid (a pipe's wall and its
 //! inlet), the removed cell just past the edge can have one kept cell beside it that is cut off by
 //! the wall and one behind it that is cut off by the inlet, although both lie inside both. The
@@ -53,7 +59,7 @@ impl Crossing {
 
 /// What lies across one side of a cell.
 struct Side {
-    /// More than half of it is cells that are kept.
+    /// More than half of it is cells that are kept, or it is a side of the box around bodies.
     open: bool,
     /// The largest cell across it, none at the side of the box.
     next: Option<Leaf>,
@@ -65,6 +71,8 @@ struct Steps<'a, F> {
     leaves: &'a [Leaf],
     index: HashMap<Leaf, usize>,
     axes: usize,
+    /// The fluid lies around bodies: studs are all there is to change.
+    around: bool,
     cut: F,
 }
 
@@ -81,6 +89,12 @@ impl<F: Fn(V3, V3) -> Option<Crossing> + Sync> Steps<'_, F> {
         (0..self.axes).map(|a| self.length(c, a)).fold(f64::INFINITY, f64::min)
     }
 
+    /// The cells across the sides of cell `i`.
+    fn beside(&self, i: usize) -> Vec<usize> {
+        let across = |axis, plus| self.tree.across_whole(self.lat, &self.leaves[i], axis, plus);
+        (0..self.axes).flat_map(|a| [(a, false), (a, true)]).flat_map(|(a, plus)| across(a, plus)).map(|(n, _)| self.index[&n]).collect()
+    }
+
     fn sides(&self, kept: &[bool], c: &Leaf) -> Vec<[Side; 2]> {
         let side = |axis: usize, plus: bool| {
             let across = self.tree.across_whole(self.lat, c, axis, plus);
@@ -88,7 +102,8 @@ impl<F: Fn(V3, V3) -> Option<Crossing> + Sync> Steps<'_, F> {
             let whole: f64 = across.iter().map(|(_, r)| area(r)).sum();
             let there: f64 = across.iter().filter(|(n, _)| kept[self.index[n]]).map(|(_, r)| area(r)).sum();
             let next = across.iter().max_by(|a, b| area(&a.1).total_cmp(&area(&b.1)).then(b.0.i.cmp(&a.0.i)));
-            Side { open: there > 0.5 * whole, next: next.map(|(n, _)| *n) }
+            // around bodies the side of the box is no wall of theirs, not even the ground they stand on
+            Side { open: there > 0.5 * whole || (self.around && across.is_empty()), next: next.map(|(n, _)| *n) }
         };
         (0..self.axes).map(|a| [side(a, false), side(a, true)]).collect()
     }
@@ -164,23 +179,42 @@ impl<F: Fn(V3, V3) -> Option<Crossing> + Sync> Steps<'_, F> {
 
     /// The change cell `i` asks for: which cell changes over, and how far from the surface it is.
     fn change(&self, kept: &[bool], changed: &[bool], i: usize) -> Option<(f64, usize)> {
+        if self.around && !kept[i] {
+            return None;
+        }
         let stud = if changed[i] { None } else { self.stud(kept, i).map(|d| (d, i)) };
         stud.or_else(|| if kept[i] { None } else { self.corner(kept, changed, i) })
     }
 }
 
-/// Drop and fill cells of `kept` until the stepped wall has no studs, holes or corners inside out.
-/// `cut` gives the first surface on the line between two points. Returns the cells changed.
-pub(super) fn level(lat: &Lattice, tree: &Tree, leaves: &[Leaf], kept: &mut [bool], two_d: bool, cut: impl Fn(V3, V3) -> Option<Crossing> + Sync, progress: &Progress) -> Result<HashSet<Leaf>, MeshError> {
+/// Drop and fill cells of `kept` until the stepped wall has no studs, holes or corners inside out,
+/// or only drop its studs where the fluid lies `around` bodies. `cut` gives the first surface on
+/// the line between two points. Returns the cells changed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn level(
+    lat: &Lattice,
+    tree: &Tree,
+    leaves: &[Leaf],
+    kept: &mut [bool],
+    two_d: bool,
+    around: bool,
+    cut: impl Fn(V3, V3) -> Option<Crossing> + Sync,
+    progress: &Progress,
+) -> Result<HashSet<Leaf>, MeshError> {
     use rayon::prelude::*;
     let index = leaves.iter().enumerate().map(|(i, &c)| (c, i)).collect();
-    let steps = Steps { lat, tree, leaves, index, axes: if two_d { 2 } else { 3 }, cut };
+    let steps = Steps { lat, tree, leaves, index, axes: if two_d { 2 } else { 3 }, around, cut };
     let mut changed = vec![false; leaves.len()];
     for _ in 0..ROUNDS {
         progress.check()?;
         let mut asks: Vec<(f64, usize)> = {
             let kept: &[bool] = kept;
-            (0..leaves.len()).into_par_iter().filter_map(|i| steps.change(kept, &changed, i).map(|(d, _)| (d, i))).collect()
+            // (a stud is beside a removed cell, and around bodies those are few)
+            let mut at: Vec<usize> =
+                if around { (0..leaves.len()).into_par_iter().filter(|&i| !kept[i]).flat_map_iter(|i| steps.beside(i)).collect() } else { (0..leaves.len()).collect() };
+            at.par_sort_unstable();
+            at.dedup();
+            at.into_par_iter().filter_map(|i| steps.change(kept, &changed, i).map(|(d, _)| (d, i))).collect()
         };
         if asks.is_empty() {
             break;
@@ -352,6 +386,38 @@ mod tests {
         skin[7].rise = true;
         tidy_rims(&points, &mut skin, |_, k, _| if k == 1 { 0.5 } else { 0.0 });
         assert_eq!(skin.iter().map(|s| s.on).collect::<Vec<_>>(), out.concat());
+    }
+
+    /// Levels five by five by five unit cells, of which those that `fluid` names are kept, with a
+    /// surface of this `normal` halfway between any two (none: square to the line between them).
+    /// Returns the cells dropped and those filled.
+    fn levelled(around: bool, normal: Option<V3>, fluid: impl Fn([u64; 3]) -> bool) -> (Vec<[u64; 3]>, Vec<[u64; 3]>) {
+        let lat = Lattice { min: [0.0; 3], n0: [5; 3], h0: [1.0; 3], max_level: [L as u8; 3] };
+        let mut tree = Tree { leaves: HashSet::new(), levels: HashSet::new() };
+        let leaves: Vec<Leaf> = (0..125).map(|k| Leaf { l: [0; 3], i: [k % 5, k / 5 % 5, k / 25] }).collect();
+        leaves.iter().for_each(|&c| tree.insert(c));
+        let before: Vec<bool> = leaves.iter().map(|c| fluid(c.i)).collect();
+        let mut kept = before.clone();
+        let cut = |from: V3, to: V3| Some(Crossing { surface: 0, at: scale(add(from, to), 0.5), normal: normal.unwrap_or(sub(to, from)) });
+        let changed = level(&lat, &tree, &leaves, &mut kept, false, around, cut, &Progress::NONE).unwrap();
+        let which = |to: bool| leaves.iter().zip(before.iter().zip(&kept)).filter(|(_, (a, b))| a != b && **b == to).map(|(c, _)| c.i).collect::<Vec<_>>();
+        assert_eq!(changed.len(), which(false).len() + which(true).len());
+        (which(false), which(true))
+    }
+
+    #[test]
+    fn around_bodies_studs_go_and_the_rims_of_blades_stay() {
+        // steps along x and z up to the sides of the box, and one cell of fluid in a notch of them
+        let slope = Some([0.5f64.sqrt(), 0.0, 0.5f64.sqrt()]);
+        let notch = |[x, y, z]: [u64; 3]| x + z > 4 || [x, y, z] == [2, 2, 2];
+        assert_eq!(levelled(true, slope, notch), (vec![[2, 2, 2]], vec![]));
+        // the same cells where the surface stands across the notch: a slot, as it is drawn
+        assert_eq!(levelled(true, None, notch), (vec![], vec![]));
+        // a blade one cell thick along the diagonal, which ends in the middle: filling its rim would
+        // take a row of it with every round
+        let blade = |[x, y, z]: [u64; 3]| x + z != 4 || y > 2;
+        assert_eq!(levelled(true, slope, blade), (vec![], vec![]));
+        assert!(levelled(false, slope, blade).1.contains(&[2, 2, 2]));
     }
 
     #[test]

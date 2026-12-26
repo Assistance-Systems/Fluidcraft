@@ -1,8 +1,10 @@
 //! Snapping an octree mesh's stepped wall onto the true surface.
 
 use fluidcraft_mesh::geom::{norm, sub};
+use fluidcraft_mesh::merge::merge_wall_faces;
 use fluidcraft_mesh::octree::{generate, OctreeSpec, RefinementBox, Surface};
-use fluidcraft_mesh::snap::{closest_on_triangle, snap};
+use fluidcraft_mesh::progress::Progress;
+use fluidcraft_mesh::snap::{closest_on_triangle, snap, snap_relaxed};
 use fluidcraft_mesh::V3;
 
 /// A UV sphere of radius `r`, outward-facing.
@@ -395,4 +397,50 @@ fn the_steps_of_a_flat_mesh_move_apart_in_its_plane() {
     assert!(rep.snapped > 100, "{rep:?}");
     assert!(m.points().iter().zip(&before).all(|(a, b)| (a[2] - b[2]).abs() < 1e-12));
     assert!(m.points() != before);
+}
+
+/// A plate 1 m wide and a quarter thick, turned `lean` radians about the y axis, its top through
+/// `mid` and in the top a round hollow of radius `r` about it, `deep` there.
+fn hollowed(mid: V3, lean: f64, r: f64, deep: f64) -> Vec<[V3; 3]> {
+    const N: usize = 80;
+    let turned = |x: f64, y: f64, d: f64| [mid[0] + x * lean.cos() + d * lean.sin(), mid[1] + y, mid[2] + d * lean.cos() - x * lean.sin()];
+    let at = |k: usize| k as f64 / N as f64 - 0.5;
+    let top = |i: usize, j: usize| turned(at(i), at(j), -deep * (1.0 - (at(i).powi(2) + at(j).powi(2)) / (r * r)).max(0.0));
+    let foot = |i: usize, j: usize| turned(at(i), at(j), -0.25);
+    let mut t = Vec::new();
+    for i in 0..N {
+        for j in 0..N {
+            let (a, b, c, d) = ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1));
+            for q in [[a, b, c], [a, c, d]] {
+                t.push(q.map(|(i, j)| top(i, j)));
+                t.push([q[0], q[2], q[1]].map(|(i, j)| foot(i, j)));
+            }
+        }
+        for ((i, j), (k, l)) in [((i, 0), (i + 1, 0)), ((i + 1, N), (i, N)), ((0, i + 1), (0, i)), ((N, i), (N, i + 1))] {
+            t.extend([[top(i, j), foot(i, j), foot(k, l)], [top(i, j), foot(k, l), top(k, l)]]);
+        }
+    }
+    t
+}
+
+/// A cell of the stepped mesh in a notch no wider than itself has wall on opposite sides, so all its
+/// corners go onto the surface and it ends as a flake on the wall. Along the edges of a propeller's
+/// blades some had one wall face for four sides and three faces in all, and its run was lost there
+/// within three iterations.
+#[test]
+fn a_cell_in_a_notch_of_the_steps_is_not_squashed_onto_the_wall() {
+    let h = 0.0625;
+    for z in [0.1, 0.2, 0.3] {
+        let mid = [0.5 * h, 0.5 * h, z * h];
+        let tris = hollowed(mid, std::f64::consts::FRAC_PI_4, 1.7 * h, 0.7 * h);
+        let mut spec = OctreeSpec::new([-1.0; 3], [1.0; 3], 0.25);
+        spec.surfaces.push(Surface { name: "plate".into(), triangles: tris.clone(), size: Some(h), remove_inside: true });
+        let mut m = generate(&spec).unwrap().mesh;
+        snap_relaxed(&mut m, &[("plate", &tris)], 3, 60, &Progress::NONE).unwrap();
+        let (m, _) = merge_wall_faces(&m, &["plate"]).unwrap();
+        let round = |f: &usize| norm(sub(m.face_centres()[*f], mid)) < 5.0 * h;
+        let height = |f: usize| m.cell_volumes()[m.owner()[f]] / norm(m.face_areas()[f]) / h;
+        let least = m.patch("plate").unwrap().faces().filter(round).map(height).fold(f64::INFINITY, f64::min);
+        assert!(least > 0.3, "the hollow at z = {z} cells: a wall cell {least:.3} of its size high");
+    }
 }

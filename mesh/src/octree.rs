@@ -1027,7 +1027,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         }
     };
     // the cells dropped and filled to make the stepped surface fit to be snapped
-    let changed: HashSet<Leaf> = if volumes.is_empty() {
+    let changed: HashSet<Leaf> = if diagonal {
         HashSet::new()
     } else {
         let cut = |from: V3, to: V3| {
@@ -1037,7 +1037,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
             Some(level::Crossing { surface: *surface, at: add(from, scale(d, at)), normal: scale(n, 1.0 / norm(n).max(1e-300)) })
         };
-        level::level(&lat, &tree, &leaves, &mut kept, spec.two_d, cut, progress)?
+        level::level(&lat, &tree, &leaves, &mut kept, spec.two_d, volumes.is_empty(), cut, progress)?
     };
     let mut id: HashMap<Leaf, usize> = {
         let mut k = 0;
