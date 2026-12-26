@@ -248,7 +248,9 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
     // to 147 m/s from one cell to the next, and the run never came to rest. So every thin cell goes by
     // the one rule, and from there its centre goes over into the other one little by little. Its volume
     // stays the triangles' all that way: neighbours that both have it that way add up to the volume of
-    // the two together, whatever moves between them.
+    // the two together, whatever moves between them. Where a thin cell meets a thick one at a warped face
+    // the two are off by what lies between that face's triangles and its plane: some millionths of the
+    // room round a part, all of them together.
     //
     // Each direction goes by itself. At the edge of a propeller's blade the cells are 23 mm long,
     // 0.13 mm wide and 0.02 to 0.1 mm thick: thin along the blade, all of them, but only the lowest ones

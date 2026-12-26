@@ -155,11 +155,15 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     let base = p.base_size.value.max(1e-12);
     let grid = OctreeSpec::new(p.min, p.max, base);
     let buffer = fluidcraft_fv::sea_mesh::buffer_layers(p.growth.value) as f64;
+    // the advancing layer mesher lays even triangles of the size asked for, and cubes a little larger
+    let own_wall = p.controls.mesher == fluidcraft::case::Mesher::AdvancingLayers;
+    let longer = if own_wall { fluidcraft_mesh::advancing::longer(p.min, p.max, base) } else { 1.0 };
     let mut sources: Vec<Source> = vec![];
     let mut prisms = 0.0;
     for (i, (_, tris)) in p.parts.iter().enumerate().filter(|(_, part)| !part.1.is_empty()) {
         let own = p.surfaces.get(i);
-        let size = own.map_or(p.surface_size.value, |o| o.size);
+        let asked = own.map_or(p.surface_size.value, |o| o.size);
+        let size = longer * asked;
         let (mut lo, mut hi, mut area, mut seen) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0.0, [0.0; 3]);
         for t in tris {
             let edge = |k: usize| -> V3 { [0, 1, 2].map(|a| t[k][a] - t[0][a]) };
@@ -175,7 +179,9 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
         if own.is_none_or(|o| o.layers) && sides > 0.0 {
             let h = grid.cell_size(size);
             let faces: f64 = (0..3).map(|a| seen[a] / (h[(a + 1) % 3] * h[(a + 2) % 3])).sum::<f64>() * area / sides;
-            prisms += WALL_FACES * faces * p.prism_layers.value as f64;
+            // a point of an even mesh of triangles has 0.87 of a square cell to itself
+            let walls = if own_wall { 1.15 * area / asked.powi(2) } else { WALL_FACES * faces };
+            prisms += walls * p.prism_layers.value as f64;
         }
         // the surfaces of one size are one body, or stand close
         match sources.iter_mut().find(|s| s.size == size) {
@@ -188,8 +194,8 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
             None => sources.push(Source { size, lo, hi, inside: 0.0, sides }),
         }
     }
-    sources.extend(p.wake_boxes().into_iter().map(|(lo, hi)| Source::filled(p.wake_size.value, (lo, hi), volume([0, 1, 2].map(|a| hi[a] - lo[a])))));
-    sources.extend(p.all_zones().map(|z| Source::filled(z.size, z.bounds(), z.volume())));
+    sources.extend(p.wake_boxes().into_iter().map(|(lo, hi)| Source::filled(longer * p.wake_size.value, (lo, hi), volume([0, 1, 2].map(|a| hi[a] - lo[a])))));
+    sources.extend(p.all_zones().map(|z| Source::filled(longer * z.size, z.bounds(), z.volume())));
     let whole = volume([0, 1, 2].map(|a| p.max[a] - p.min[a]));
     // from the finest size up, each takes what lies outside the sizes before it
     let (mut cubes, mut finer) = (0.0, 0.0);
@@ -214,6 +220,7 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     // corner (2.3 to a cube, as measured); the prism layers add a few per cent more, not counted
     match p.controls.mesher {
         fluidcraft::case::Mesher::Trimmed => (cubes + prisms).round() as usize,
+        fluidcraft::case::Mesher::AdvancingLayers => (cells_per_cube(p.controls.mesher) * cubes + prisms).round() as usize,
         mesher => (cells_per_cube(mesher) * cubes).round() as usize,
     }
 }
