@@ -247,6 +247,13 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   as high in a plane mesh 1 m deep, as those of other programs often are, and in iteration 3 through triangles 32 times as long as high. Quads
   and triangles side by side, uneven quads and flat tetrahedra did the same. Now only a cell with a second wide face over its first counts as one
   of a layer. The noise dies out on cells of every shape up to 32 times as long as high.
+- **A slice of a machine gives what the whole machine gives.** In a slice of a fan or a stirrer whose two sides are a rotational periodic pair,
+  the cells at one side take the velocity, its slopes and the stresses of the cells at the other, turned by the angle between them. Some were not
+  turned. Beside the pair of a small test ring the shear on the walls was then 1.8 % off, the velocity through a frozen rotor 2.3 % and its
+  pressure 6.7 %, how fast sand sinks through water 12 %, the viscosity of a liquid that thins 3.7 %, the curvature correction of
+  Spalart–Allmaras 49 %, and the coefficient of the dynamic subgrid model four times its largest value. Slice and ring agree to seven digits now,
+  with every turbulence model but the Reynolds stress model, which the check warns of. Radiation between surfaces and along directions, films and
+  particles do not follow such a pair rightly yet.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more

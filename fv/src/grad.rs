@@ -572,8 +572,13 @@ pub fn barth_jespersen(m: &FvMesh, phi: &ScalarField, g: &[V3]) -> Vec<V3> {
 const LEVEL: f64 = 1e-9;
 
 /// The [`barth_jespersen`] limited gradient of one cell, from its gradient `g`.
-#[allow(clippy::needless_range_loop)]
 pub(crate) fn barth_jespersen_at(m: &FvMesh, phi: &ScalarField, g: V3, c: usize) -> V3 {
+    barth_jespersen_among(m, phi, g, c, |_, o| phi.cells[o])
+}
+
+/// [`barth_jespersen_at`] with `across(f, o)` for the value of cell `o` on the other side of face `f`.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn barth_jespersen_among(m: &FvMesh, phi: &ScalarField, g: V3, c: usize, across: impl Fn(usize, usize) -> f64) -> V3 {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let (fc, cc) = (m.mesh.face_centres(), m.mesh.cell_centres());
     let v = &phi.cells;
@@ -581,11 +586,7 @@ pub(crate) fn barth_jespersen_at(m: &FvMesh, phi: &ScalarField, g: V3, c: usize)
     let faces = m.mesh.cell_faces(c);
     let (mut lo, mut hi) = (v[c], v[c]);
     for &f in faces {
-        let x = if f < ni {
-            v[if own[f] == c { nb[f] } else { own[f] }]
-        } else {
-            phi.boundary[f - ni]
-        };
+        let x = if f < ni { across(f, if own[f] == c { nb[f] } else { own[f] }) } else { phi.boundary[f - ni] };
         if x.is_finite() {
             lo = lo.min(x);
             hi = hi.max(x);

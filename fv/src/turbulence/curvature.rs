@@ -341,10 +341,14 @@ impl Curvature {
         let mut rate = vec![[0.0; 6]; n];
         for f in 0..m.n_internal() {
             let (p, q, w, fl) = (own[f], nb[f], m.weight[f], flux[f]);
+            // each cell takes the other's tensor in its own frame, which is another one across a rotational period
+            let (sp, sq) = match m.rotation(f) {
+                None => (strain[p], strain[q]),
+                Some(_) => (sym(&m.tensor_from_owner(f, full(&strain[p]))), sym(&m.tensor_from_neighbour(f, full(&strain[q])))),
+            };
             for k in 0..6 {
-                let face = w * strain[p][k] + (1.0 - w) * strain[q][k];
-                rate[p][k] += fl * (face - strain[p][k]);
-                rate[q][k] -= fl * (face - strain[q][k]);
+                rate[p][k] += fl * (w * strain[p][k] + (1.0 - w) * sq[k] - strain[p][k]);
+                rate[q][k] -= fl * (w * sp[k] + (1.0 - w) * strain[q][k] - strain[q][k]);
             }
         }
         let vol = m.mesh.cell_volumes();

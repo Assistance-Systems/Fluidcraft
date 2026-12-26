@@ -119,7 +119,8 @@ fn quads_and_triangles(long: f64) -> PolyMesh {
         faces
     };
     let cells: Vec<Vec<Vec<usize>>> = rings.iter().map(cell).collect();
-    let sides = [("in", PatchKind::Patch), ("out", PatchKind::Patch), ("low", PatchKind::Symmetry), ("high", PatchKind::Symmetry), ("front", PatchKind::Empty), ("back", PatchKind::Empty)];
+    let sides =
+        [("in", PatchKind::Patch), ("out", PatchKind::Patch), ("low", PatchKind::Symmetry), ("high", PatchKind::Symmetry), ("front", PatchKind::Empty), ("back", PatchKind::Empty)];
     let sides = sides.map(|(name, kind)| PatchSpec::new(name, kind));
     build(points, &cells, &sides, |_, p| {
         let all = |k: usize, v: f64| p.iter().all(|q| (q[k] - v).abs() < 1e-9);

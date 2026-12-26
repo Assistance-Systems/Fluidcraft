@@ -389,7 +389,7 @@ impl Properties {
         field.cells.iter_mut().zip(&self.mu).for_each(|(v, mu)| *v = mu / self.rho_ref);
         field.boundary.copy_from_slice(&self.nu_face[ni..]);
         let gnu = grad::least_squares(m, &field);
-        let gu: Vec<Vec<crate::V3>> = (0..3).map(|j| grad::least_squares(m, &flow.u[j])).collect();
+        let gu = crate::periodic::velocity_gradients(m, &flow.u);
         for (i, t) in self.transpose.iter_mut().enumerate() {
             t.par_iter_mut().with_min_len(crate::par::MIN_LEN).enumerate().for_each(|(c, t)| *t = (0..3).map(|j| gu[j][c][i] * gnu[c][j]).sum());
         }

@@ -314,6 +314,41 @@ pub fn test_filter(m: &FvMesh, v: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// [`test_filter`] of the `K` components of a vector or a tensor; `turned(f, o, v)` gives `v` of cell `o` as the cell on
+/// the other side of face `f` sees it (`v` itself, but across a rotational period).
+fn test_filter_turned<const K: usize>(m: &FvMesh, v: &[[f64; K]], turned: impl Fn(usize, usize, [f64; K]) -> [f64; K] + Sync) -> Vec<[f64; K]> {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let vol = m.mesh.cell_volumes();
+    let ni = m.n_internal();
+    (0..m.n_cells())
+        .into_par_iter()
+        .map(|c| {
+            let (mut s, mut w) = (v[c].map(|x| vol[c] * x), vol[c]);
+            for &f in m.mesh.cell_faces(c) {
+                if f < ni {
+                    let o = if own[f] == c { nb[f] } else { own[f] };
+                    for (s, x) in s.iter_mut().zip(turned(f, o, v[o])) {
+                        *s += vol[o] * x;
+                    }
+                    w += vol[o];
+                }
+            }
+            s.map(|s| s / w)
+        })
+        .collect()
+}
+
+/// The six components (xx, yy, zz, xy, xz, yz) `s` of a symmetric tensor in cell `o`, as the cell on the other side of face
+/// `f` sees them.
+fn turned6(m: &FvMesh, f: usize, o: usize, s: [f64; 6]) -> [f64; 6] {
+    if m.rotation(f).is_none() {
+        return s;
+    }
+    let full = [[s[0], s[3], s[4]], [s[3], s[1], s[5]], [s[4], s[5], s[2]]];
+    let t = if m.mesh.owner()[f] == o { m.tensor_from_owner(f, full) } else { m.tensor_from_neighbour(f, full) };
+    [t[0][0], t[1][1], t[2][2], t[0][1], t[0][2], t[1][2]]
+}
+
 /// The traceless strain-rate tensor of a velocity gradient, as its six components
 /// (xx, yy, zz, xy, xz, yz).
 fn strain6(g: &Gradient) -> [f64; 6] {
@@ -346,23 +381,14 @@ pub fn dynamic_coefficient(
     let s: Vec<[f64; 6]> = (0..n).map(|c| strain6(&gradient_of(grad_u, c))).collect();
     let mag: Vec<f64> = s.iter().map(|t| (2.0 * contract6(t, t)).sqrt()).collect();
     let pairs = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
-    let uh: Vec<Vec<f64>> = (0..3).map(|i| test_filter(m, &u[i].cells)).collect();
-    let mut l = vec![[0.0; 6]; n];
-    let mut sh = vec![[0.0; 6]; n];
-    let mut msh = vec![[0.0; 6]; n];
-    for (k, &(i, j)) in pairs.iter().enumerate() {
-        let uu: Vec<f64> = (0..n).map(|c| u[i].cells[c] * u[j].cells[c]).collect();
-        let uuh = test_filter(m, &uu);
-        let sk: Vec<f64> = s.iter().map(|t| t[k]).collect();
-        let skh = test_filter(m, &sk);
-        let msk: Vec<f64> = (0..n).map(|c| mag[c] * s[c][k]).collect();
-        let mskh = test_filter(m, &msk);
-        for c in 0..n {
-            l[c][k] = uuh[c] - uh[i][c] * uh[j][c];
-            sh[c][k] = skh[c];
-            msh[c][k] = mskh[c];
-        }
-    }
+    let own = m.mesh.owner();
+    let v: Vec<V3> = (0..n).map(|c| [u[0].cells[c], u[1].cells[c], u[2].cells[c]]).collect();
+    let uh = test_filter_turned(m, &v, |f, o, v| if own[f] == o { m.from_owner(f, v) } else { m.from_neighbour(f, v) });
+    let six = |t: &[[f64; 6]]| test_filter_turned(m, t, |f, o, t| turned6(m, f, o, t));
+    let uuh = six(&v.iter().map(|v| pairs.map(|(i, j)| v[i] * v[j])).collect::<Vec<_>>());
+    let sh = six(&s);
+    let msh = six(&s.iter().zip(&mag).map(|(s, mag)| s.map(|s| mag * s)).collect::<Vec<_>>());
+    let l: Vec<[f64; 6]> = uuh.iter().zip(&uh).map(|(uu, u)| std::array::from_fn(|k| uu[k] - u[pairs[k].0] * u[pairs[k].1])).collect();
     let a2 = TEST_FILTER_RATIO * TEST_FILTER_RATIO;
     let mut num = vec![0.0; n];
     let mut den = vec![0.0; n];
