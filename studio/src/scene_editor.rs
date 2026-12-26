@@ -105,7 +105,7 @@ impl SceneEditor {
                     f.background = own.then_some([1.0, 1.0, 1.0]);
                 }
                 if let Some(c) = &mut f.background {
-                    ui.color_edit_button_rgb(c);
+                    colour_button(ui, c);
                     for (name, rgb) in [("white", [1.0, 1.0, 1.0]), ("black", [0.0, 0.0, 0.0]), ("grey", [0.32, 0.34, 0.38])] {
                         if ui.small_button(name).clicked() {
                             *c = rgb;
@@ -1367,6 +1367,15 @@ fn fixed_range(cx: &Context, f: &FieldRef, scale: &ColorScaleSpec, shown: &Shown
     RangeSpec::Fixed { min: shown.si((lo / step + 1e-6).floor() * step), max: shown.si((hi / step - 1e-6).ceil() * step) }
 }
 
+/// The button of a colour. egui takes a colour through hue and saturation and back each time it
+/// draws one, which moves the last digit of some, so only what is picked is written.
+fn colour_button(ui: &mut egui::Ui, rgb: &mut [f32; 3]) {
+    let mut c = *rgb;
+    if ui.color_edit_button_rgb(&mut c).changed() {
+        *rgb = c;
+    }
+}
+
 fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
     field(ui, "Colour by");
     crate::app::in_row(ui, |ui| {
@@ -1382,7 +1391,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
     match c {
         ColorBy::Solid { rgb } => {
             field(ui, "Colour");
-            ui.color_edit_button_rgb(rgb);
+            colour_button(ui, rgb);
             ui.end_row();
         }
         ColorBy::Field { field: f, scale } => {
@@ -1566,7 +1575,7 @@ fn displayer_ui(ui: &mut egui::Ui, d: &mut Displayer, cx: &Context) {
                 d.color = ColorBy::default();
             }
             if let ColorBy::Solid { rgb } = &mut d.color {
-                ui.color_edit_button_rgb(rgb);
+                colour_button(ui, rgb);
             }
             ui.end_row();
         } else {
@@ -1894,6 +1903,38 @@ mod tests {
                 let past = crate::app::past_the_edge(|ui| editor.ui(ui, "Scene", &mut f, &cx, Some(View::Iso)));
                 assert!(past.is_empty(), "{name}: {} things are cut off:\n{}", past.len(), past.join("\n"));
             }
+        }
+    }
+
+    #[test]
+    fn looking_at_a_scene_changes_nothing_in_it() {
+        // (the colours of the example of a house behind trees: a scene that was only opened had
+        // moved the last digit of one, and the case had something to save and to undo)
+        let cx = Context {
+            catalog: &[],
+            surfaces: &[],
+            parts: &[],
+            centre: [0.0; 3],
+            size: 4.2,
+            speed: 30.0,
+            domain: Some(([-10.5; 3], [30.25; 3])),
+            ranges: &[],
+            reports: &[],
+            symmetry: &[],
+            inlets_inside: None,
+        };
+        let mut f = FieldScene { background: Some([0.32, 0.34, 0.38]), ..Default::default() };
+        for rgb in [[0.8, 0.76, 0.68], [0.1, 0.45, 0.16], [0.62, 0.13, 0.94]] {
+            f.add_displayer(Displayer::new("Wall", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb }));
+        }
+        f.add_displayer(Displayer::new("Sleigh", Shape::Model { path: "sleigh.stl".into(), placement: Default::default() }, ColorBy::Solid { rgb: [0.7, 0.11, 0.09] }));
+        f.annotations.push(Annotation::new("The wind 5 m above the ground"));
+        let before = f.clone();
+        for i in 0..f.displayers.len() {
+            let mut editor = SceneEditor::default();
+            editor.choose("Scene", i);
+            crate::app::past_the_edge(|ui| editor.ui(ui, "Scene", &mut f, &cx, Some(View::Iso)));
+            assert_eq!(f, before, "drawing the panel of {}", before.displayers[i].name);
         }
     }
 
