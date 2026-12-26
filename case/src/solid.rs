@@ -376,7 +376,8 @@ pub struct Solid {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside: Option<SolidBc>,
     /// Cell size of the solid's conduction mesh, m; None: automatic (twice the fluid mesh's
-    /// cell on the part, and at least four cells across the part).
+    /// cell on the part, at least four cells across the part, and less across its fins and other
+    /// thin places).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_size: Option<f64>,
     #[serde(default)]

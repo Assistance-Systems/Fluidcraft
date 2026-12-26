@@ -514,3 +514,41 @@ fn two_bodies_brought_together_meet_at_the_temperature_of_their_effusivities() {
     let (lost, gained) = (rho_cp * 400.0 * l * 1e-4 - content(0), content(1) - rho_cp * 300.0 * l * 1e-4);
     assert!((lost / crossed - 1.0).abs() < 1e-6 && (gained / crossed - 1.0).abs() < 1e-6, "{lost} J, {gained} J, {crossed} J");
 }
+
+/// A plate with one fin, thinner than the cells that would do for the plate: the mesh for the heat inside has the fin,
+/// and where cells of your own are too large for it the run says so.
+#[test]
+fn a_fin_is_in_the_solids_mesh_or_the_run_says_that_it_is_not() {
+    let (l, across, tops) = (0.03, [0.0, 0.01425, 0.01575, 0.03], [0.003, 0.015, 0.003]);
+    let mut tris: Vec<[V3; 3]> = vec![];
+    let mut quad = |a: V3, b: V3, c: V3, d: V3| tris.extend([[a, b, c], [a, c, d]]);
+    for (side, top) in across.windows(2).zip(tops) {
+        let (a, b) = (side[0], side[1]);
+        quad([0.0, a, 0.0], [0.0, b, 0.0], [l, b, 0.0], [l, a, 0.0]);
+        quad([0.0, a, top], [l, a, top], [l, b, top], [0.0, b, top]);
+        for (c, d) in [(0.0, 0.003), (0.003, top)].into_iter().filter(|(c, d)| d > c) {
+            quad([0.0, a, c], [0.0, a, d], [0.0, b, d], [0.0, b, c]);
+            quad([l, a, c], [l, b, c], [l, b, d], [l, a, d]);
+        }
+    }
+    for (y, c, d) in [(across[0], 0.0, 0.003), (across[1], 0.003, 0.015)] {
+        quad([0.0, y, c], [l, y, c], [l, y, d], [0.0, y, d]);
+    }
+    for (y, c, d) in [(across[2], 0.003, 0.015), (across[3], 0.0, 0.003)] {
+        quad([0.0, y, c], [0.0, y, d], [l, y, d], [l, y, c]);
+    }
+    let fluid = BlockMesh::new([1; 3], [-0.1; 3], [0.1; 3]).build().unwrap();
+    let mesh = |size: Option<f64>| {
+        let mut setup = fluidcraft_case::setup::Setup::default();
+        let sink = fluidcraft_case::solid::Solid::part("Sink", "Sink", "Aluminium");
+        setup.solids.add(fluidcraft_case::solid::Solid { cell_size: size, ..sink });
+        let (meshes, notes) = case::mesh_solids(&setup, case::SolidMeshes::Surfaces(vec![("Sink/surface".into(), tris.clone())]), &fluid).unwrap();
+        assert!(meshes.len() == 1 && meshes[0].0 == "Sink");
+        (meshes[0].1.volume(), notes)
+    };
+    let whole = 0.03 * 0.03 * 0.003 + 0.03 * 0.0015 * 0.012;
+    let (volume, notes) = mesh(None);
+    assert!((volume / whole - 1.0).abs() < 1e-9 && notes.len() == 1, "{volume} of {whole} m3, {notes:?}");
+    let (volume, notes) = mesh(Some(0.004));
+    assert!(volume < 0.9 * whole && notes.iter().any(|n| n.starts_with("solid Sink: 2") && n.contains("% of the solid's surface has no cells behind it")), "{volume} of {whole} m3, {notes:?}");
+}

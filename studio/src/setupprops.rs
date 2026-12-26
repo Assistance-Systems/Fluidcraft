@@ -3598,7 +3598,8 @@ impl Panel<'_> {
             let hint = format!("{} (the physics')", show_in(physics, "°C"));
             me.optional_num(ui, "initial_temperature", "Starting temperature", x.initial_temperature, "°C", Dim::TEMPERATURE, &hint, "Start at the physics' temperature");
             if matches!(x.shape, SolidShape::Part { .. }) {
-                me.optional_num(ui, "cell_size", "Conduction cell size", x.cell_size, "mm", Dim::LENGTH, "automatic", "Let FluidCraft choose: twice the fluid's cells on the part, four across it");
+                let hint = "Let FluidCraft choose: twice the fluid's cells on the part, four across it, and small enough for its fins";
+                me.optional_num(ui, "cell_size", "Conduction cell size", x.cell_size, "mm", Dim::LENGTH, "automatic", hint);
             }
         });
         match &x.shape {

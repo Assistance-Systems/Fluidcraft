@@ -35,6 +35,13 @@ equation switched on (*Physics > Heat and scalars*).
 Each solid has a material, a heat source (none, W/m³ or a total in W), a starting temperature
 (the physics' unless given) and, for a part, a conduction cell size (automatic unless given).
 
+The automatic size is twice the fluid's cells on the part and at most a quarter of its thinnest
+side. Where the part itself is thinner than that, its cells are made less across it, so that a fin
+of a heat sink or a bent sheet keeps two layers of them, or one where two would be too many (a solid
+has room for about 400 000 cells). With a size of your own that is too large for its thin places
+those are left out, and lead no heat: the run's notes then say how much of the surface has no cells
+behind it, and where.
+
 ## Solids that touch
 
 Make two parts that lie against each other solids, and heat crosses from the one to the other
