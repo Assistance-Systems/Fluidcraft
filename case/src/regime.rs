@@ -27,6 +27,11 @@
 //! brings it forward) and roughness, and takes the turbulence of the inlet for that at the
 //! body; a run with the transition model finds the real transition lines.
 //!
+//! The flow inside the parts (a pipe, a duct, a valve) goes by the Reynolds number of its mean
+//! speed and the hydraulic diameter where it is fastest ([`Passage`], [`passage_turbulence`]):
+//! laminar below 2300, where a disturbance in a pipe dies out (White, Fluid Mechanics, chapter 6),
+//! turbulent above.
+//!
 //! It also gives the Mach number of a gas flow ([`gas_mach`]) and its range ([`MachRegime`]).
 //! The lattice Boltzmann solver and the pressure-based finite-volume solver with a constant
 //! density keep the density constant, which holds below Mach 0.3; the pressure-based solver
@@ -45,6 +50,16 @@ pub const TURBULENT_BELOW_SHARE: f64 = 0.05;
 
 /// Stable id of the rule, for `Resolved` values, issues and help pages.
 pub const RULE: &str = "physics.turbulence.regime";
+
+/// Stable id of the rule for the flow inside the parts ([`passage_turbulence`]).
+pub const PASSAGE_RULE: &str = "physics.turbulence.passage";
+
+/// Below this Reynolds number of the mean speed and the hydraulic diameter, the flow through a
+/// passage is laminar.
+pub const PASSAGE_LAMINAR_BELOW_RE: f64 = 2300.0;
+
+/// From this one on it is turbulent. Between the two it switches back and forth.
+pub const PASSAGE_TURBULENT_FROM_RE: f64 = 4000.0;
 
 /// What the boundary layers on a body do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +171,60 @@ pub fn auto_turbulence(re: f64, intensity: f64) -> Resolved<Turbulence> {
                 "laminar share of the body (estimate)",
                 format!("{} %", percent(r.laminar_share)),
             ),
+        ],
+    )
+}
+
+/// The flow through the passages inside the parts, where it is fastest.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Passage {
+    /// Mean speed there, m/s.
+    pub speed: f64,
+    /// Kinematic viscosity, m²/s.
+    pub nu: f64,
+    /// Hydraulic diameter there, m.
+    pub diameter: f64,
+}
+
+impl Passage {
+    /// Reynolds number of the mean speed and the hydraulic diameter.
+    pub fn re(&self) -> f64 {
+        if self.nu > 0.0 {
+            self.speed * self.diameter / self.nu
+        } else {
+            0.0
+        }
+    }
+}
+
+/// The automatic turbulence model for the flow inside the parts, as an explainable value (rule
+/// [`PASSAGE_RULE`]). `passage` is where that flow is fastest, `None` when nothing says how much of
+/// it comes in.
+pub fn passage_turbulence(passage: Option<Passage>) -> Resolved<Turbulence> {
+    let Some(p) = passage.filter(|p| p.re().is_finite() && p.re() > 0.0) else {
+        let why = "no opening says how fast the flow inside the parts is, so it counts as turbulent";
+        return Resolved::auto(Turbulence::KOmegaSst, PASSAGE_RULE, why, vec![]);
+    };
+    let re = p.re();
+    let (model, why) = if re < PASSAGE_LAMINAR_BELOW_RE {
+        (Turbulence::Laminar, format!("laminar flow: the Reynolds number of the passages, {}, is below {PASSAGE_LAMINAR_BELOW_RE}, where disturbances die out", sci(re)))
+    } else if re < PASSAGE_TURBULENT_FROM_RE {
+        (
+            Turbulence::KOmegaSst,
+            format!("between laminar and turbulent: the Reynolds number of the passages is {}, where a real flow switches between the two, and the turbulent one has the higher pressure drop", sci(re)),
+        )
+    } else {
+        (Turbulence::KOmegaSst, format!("turbulent flow: the Reynolds number of the passages is {}, above {PASSAGE_TURBULENT_FROM_RE}", sci(re)))
+    };
+    Resolved::auto(
+        model,
+        PASSAGE_RULE,
+        why,
+        vec![
+            Input::new("Reynolds number (hydraulic diameter)", sci(re)),
+            Input::new("mean speed where the flow is fastest", format!("{} m/s", round_sig(p.speed, 3))),
+            Input::new("hydraulic diameter there", format!("{} m", round_sig(p.diameter, 3))),
         ],
     )
 }

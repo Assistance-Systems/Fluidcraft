@@ -32,7 +32,12 @@ the ones that do not match the published data yet.
 * **Two solvers.** New cases use finite-volume RANS with an automated mesh. The finite-volume
   solver supports steady and transient RANS with k-ω SST, Spalart–Allmaras, realizable k-ε and
   Wilcox k-ω, plus γ transition, VOF free surface, energy and buoyancy. The lattice Boltzmann
-  solver runs on the GPU or CPU with TRT and cumulant collision and local refinement.
+  solver runs on the GPU or CPU with TRT and cumulant collision and local refinement, and takes
+  trees, filters, fans and propeller disks in the flow.
+* **Around your parts or inside them.** The automated mesh fills the space around a car or a
+  building, or the hollows of a pipe, a valve or a tank. Boundary values can be functions of
+  position and time, solids that touch pass heat to each other, and trees and hedges can stand
+  in the wind.
 * **Model validation.** LES and DES have partial validation. See [docs/models](docs/models/)
   and [VALIDATION.md](VALIDATION.md) for the status of these and other models, including Reynolds
   stress models, combustion, radiation, conjugate heat transfer, particles and fluid–structure
@@ -105,9 +110,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 226 cases. Of these, 51 are
+**What has been checked.** The [catalogue](validation/README.md) lists 232 cases. Of these, 56 are
 verified against exact or manufactured solutions, 19 are validated against published data,
-26 are partial matches and 130 await validation or miss their targets.
+26 are partial matches and 131 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -222,8 +227,9 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
    publisher for a signed Windows release is **ASSISTANCE SYSTEMS AS**.
 3. Start Studio and click the example **Wind past a ball** on the start page, then press **Run**:
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
-   walks through it in ten minutes. For your own part, choose **New case**, pick the **Wind tunnel**
-   template and give it an STL file.
+   walks through it in ten minutes. For your own part, choose **New case** and give it an STL, 3MF or
+   STEP file: **Wind tunnel** for the flow around it, **Flow inside a part** for a pipe, a duct, a
+   valve or a tank, **Wind comfort round buildings** for the wind in the streets of a map or a model.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 
@@ -250,8 +256,8 @@ so the numbers are indicative.
 | ![Vortices in the wake of the ball: a Q-criterion isosurface coloured by speed](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
 
 The start page has ready-to-run examples (supersonic flow around Santa and Rudolph, the wake of a
-ball, the tip vortices of a wing), each with its pictures already set up, and a new case starts from
-a template:
+ball, the tip vortices of a wing, water through a pipe bend, a house behind trees, a chip with a heat
+sink), each with its pictures already set up, and a new case starts from a template:
 
 ![Studio's start page](docs/images/studio-start-page-dark.png)
 

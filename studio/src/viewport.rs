@@ -116,7 +116,7 @@ impl Preview {
         p
     }
 
-    /// A refinement zone's shape: a box with its twelve edges, a sphere with its three circles
+    /// A refinement zone's shape: a box, also a turned one, with its twelve edges, a sphere with its three circles
     /// about X, Y and Z, a cylinder with its two end circles and four lines along its side, each
     /// with see-through faces.
     pub fn shape(shape: &ZoneShape) -> Preview {
@@ -130,6 +130,16 @@ impl Preview {
         let edges = |p: &mut Preview, pts: &[[f64; 3]]| p.lines.extend(pts.windows(2).map(|w| [w[0], w[1]]));
         match *shape {
             ZoneShape::Box { min, max } => return Preview::stack(&[(min, max)], 0),
+            ZoneShape::TurnedBox { centre, size, turn } => {
+                let half = size.map(|s| 0.5 * s);
+                p = Preview::stack(&[(half.map(|h| -h), half)], 0);
+                let place = |v: &mut [f64; 3]| {
+                    let d = fluidcraft_case::setup::turned_by(*v, turn);
+                    *v = [0, 1, 2].map(|a| centre[a] + d[a]);
+                };
+                p.tris.iter_mut().flatten().for_each(place);
+                p.lines.iter_mut().flatten().for_each(place);
+            }
             ZoneShape::Sphere { centre, radius } => {
                 let (nt, np) = (12, 24);
                 let at = |i: usize, j: usize| {

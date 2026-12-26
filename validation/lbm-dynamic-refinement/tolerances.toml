@@ -3,7 +3,7 @@
 grid = "n16"
 metric = "C_D difference, boxes following the flow against one uniform grid"
 max_abs_error_pct = 1.0
-note = "measured -0.11 % (threshold 0.05) and +0.08 % (threshold 0.1)"
+note = "measured -0.41 % (threshold 0.05) and -0.41 % (threshold 0.1)"
 [[check]]
 grid = "n16"
 metric = "uniform stream velocity error after a box moved"

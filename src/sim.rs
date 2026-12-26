@@ -3,7 +3,7 @@
 //! either backend.
 
 use crate::refine::Refined;
-use crate::solver::Solver;
+use crate::solver::{Load, Solver, ZoneLoad};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Run on the GPU (set from the `--gpu` command-line flag).
@@ -51,6 +51,8 @@ pub struct Chunk {
     /// Change of the flow over the chunk's last step, measured about every
     /// [`RESIDUAL_EVERY`] steps.
     pub residual: Option<crate::solver::Residuals>,
+    /// What each zone does to the flow after the chunk's last step ([`Refined::zone_loads`]). Empty without zones.
+    pub zones: Vec<ZoneLoad>,
 }
 
 /// Steps between residual measurements: each costs about one step, so measuring at most
@@ -211,7 +213,20 @@ impl Sim {
             self.since_res = 0;
             self.cpu.levels[0].solver.residuals()
         });
-        self.done.push_back(Chunk { force: sum, torque: tsum, surf, steps: k, picked, residual });
+        self.done.push_back(Chunk { force: sum, torque: tsum, surf, steps: k, picked, residual, zones: self.cpu.zone_loads() });
+    }
+
+    /// How hard each zone's disk pushes from the next steps submitted on ([`Refined::set_disk_loads`]).
+    pub fn set_disk_loads(&mut self, loads: &[Load]) {
+        self.cpu.set_disk_loads(loads);
+        #[cfg(feature = "gpu")]
+        if let Some(g) = &self.gpu_levels {
+            g.set_laws(&self.cpu);
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(g) = &self.gpu {
+            g.set_laws(&self.cpu.levels[0].solver);
+        }
     }
 
     /// As [`Sim::submit`] on a refined grid, also bringing the populations of `picks[l]`
@@ -242,7 +257,7 @@ impl Sim {
                     }
                 }
             }
-            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, picked: first, residual: c.residual });
+            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, picked: first, residual: c.residual, zones: c.zones });
         }
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
@@ -251,7 +266,7 @@ impl Sim {
             if let Some((cells, pops)) = &c.picked {
                 crate::gpu::scatter(&mut self.cpu.levels[0].solver, cells, pops);
             }
-            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, picked: c.picked, residual: c.residual });
+            return Some(Chunk { force: c.force, torque: c.torque, surf: c.surf, steps: c.steps, picked: c.picked, residual: c.residual, zones: c.zones });
         }
         self.done.pop_front()
     }

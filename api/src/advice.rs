@@ -9,6 +9,7 @@ use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, Poly
 use fluidcraft_advisor::{DomainFacts, Facts, Flow, FvMesh, FvSource, PlannedLayers, InletFacts, JoinFacts, Lattice, Physics, RheologyFacts, RunFacts, SeaFacts, SolidFacts, SolverKind, StaleRun, StoppingFacts, StreamFacts, StudyFacts, TimeFacts, WaveFacts, YPlus, ZoneFacts};
 use fluidcraft_advisor::{FsiFacts, FsiRecord};
 use fluidcraft_advisor::AcousticFacts;
+use fluidcraft_case::regime::Passage;
 use fluidcraft_case::setup::{BoundaryKind, Phases};
 use serde_json::json;
 
@@ -23,6 +24,8 @@ mod porous;
 mod reactions;
 mod roughness;
 pub(crate) mod settling;
+mod vegetation;
+mod wind_site;
 
 /// Free length of the lattice Boltzmann tunnel in frontal sizes towards −X, +X and the other
 /// sides, when it sizes its tunnel itself ([`fluidcraft::tunnel::extents`]).
@@ -38,6 +41,10 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. } => SolverKind::Fv,
     };
     let region = c.setup.regions.get(0);
+    // the fluid inside the parts flows through passages: there is no body in a stream and no box
+    // around it, and what a length is asked for takes the passages' hydraulic diameter
+    let inside = c.fluid_inside().then(|| crate::inside::passages_of(&c)).flatten();
+    let part = part.filter(|_| !c.fluid_inside());
     let phys = region.and_then(|r| c.setup.physics.by_name(&r.physics)).or(c.setup.physics.get(0));
     let inlet = region.and_then(|r| {
         r.boundaries.iter().find_map(|b| match b.kind {
@@ -57,7 +64,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
                 .unwrap_or(c.tunnel.nu);
             // a compressible region's speed is its free stream's
             let speed = region.and_then(|r| c.setup.free_stream(r)).map(|f| f.speed());
-            (speed.or(inlet.map(|i| i.2)).unwrap_or(c.tunnel.speed), nu)
+            let passage = inside.and_then(|p| p.fastest).map(|f| f.0);
+            (passage.or(speed).or(inlet.map(|i| i.2)).unwrap_or(c.tunnel.speed), nu)
         }
     };
     let sea = region.and_then(|r| r.sea_mesh.as_ref().map(|m| SeaFacts { region: r.name.clone(), mesh: m.clone() }));
@@ -69,7 +77,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             Phases::FreeSurface { .. } => None,
         })
         .filter(|m| m.non_newtonian.is_some())
-        .map(|m| RheologyFacts { material: m, speed, length: part.map(|s| s[0]).filter(|l| l.is_finite() && *l > 0.0) });
+        .map(|m| RheologyFacts { material: m, speed, length: part.map(|s| s[0]).or(inside.map(|p| p.fastest.map_or(p.diameter, |f| f.1))).filter(|l| l.is_finite() && *l > 0.0) });
     let nu = match rheology.as_ref().and_then(|r| Some((r.metzner_reed()?.0, r.material.density))) {
         Some((mu, rho)) if solver == SolverKind::Fv && rho > 0.0 => mu / rho,
         _ => nu,
@@ -85,6 +93,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         frontal: s[1].max(s[2]),
         frontal_area: projected.unwrap_or(s[1] * s[2]),
     });
+    let passage = inside.and_then(|p| p.fastest).filter(|_| nu > 0.0).map(|(speed, diameter)| Passage { speed, nu, diameter });
     let physics = phys.map(|p| Physics {
         name: p.name.clone(),
         time: p.time,
@@ -122,7 +131,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             },
             automated_alternative: automated,
             layers: match source {
-                PolySource::Automated { controls, .. } => Some(planned_layers(controls, flow.as_ref())),
+                PolySource::Automated { controls, .. } => Some(planned_layers(controls, flow.as_ref(), passage.as_ref())),
                 _ => None,
             },
         }),
@@ -200,7 +209,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             zones,
         })
     });
-    let heat = phys.filter(|p| p.energy.is_some() || !p.scalars.is_empty()).map(|p| heat_facts(&c.setup, p, region, flow.as_ref(), part, inlet_speed));
+    let heat = phys.filter(|p| p.energy.is_some() || !p.scalars.is_empty()).map(|p| heat_facts(&c.setup, p, region, flow.as_ref(), part.or(inside.map(|p| [p.diameter; 3])), inlet_speed));
     let scale_resolving = phys.filter(|_| solver == SolverKind::Fv).and_then(|p| scale_resolving_facts(&c, p, domain.as_ref(), part, inlet_speed));
     let solids = solid_facts(&c, phys, flow.as_ref(), part);
     // the structure coupled to the flow; a transient finite-volume run's time step is the
@@ -245,7 +254,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         fsi,
         acoustics: acoustic_facts(&c, phys, part),
         heat,
-        radiation: radiation_facts(&c, phys, region, part),
+        radiation: radiation_facts(&c, phys, region, part, inside),
         phase_change: phase_change::phase_change_facts(&c, phys, region, part),
         joins: joins_of(&c),
         particles,
@@ -264,6 +273,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         eulerian: phys.and_then(|p| eulerian::eulerian_facts(&c, p, part)),
         stream: stream_of(&c),
         porous: porous::porous_facts(&c, part),
+        vegetation: vegetation::vegetation_facts(&c, part),
+        wind: wind_site::wind_facts(&c, part, flow.as_ref().map_or(0.0, |f| f.frontal_area)),
         rotation: fluidcraft_advisor::RotationFacts::of(&c.setup).map(|r| r.ending(run_end(&c, phys))),
         roughness: fluidcraft_advisor::RoughnessFacts::of(&c.setup),
         load_parts: load_part_facts(&c),
@@ -278,6 +289,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         multiphase,
         solver,
         flow,
+        passage,
         physics,
         lattice,
         fv_mesh,
@@ -294,6 +306,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         study,
         run,
         solids,
+        touching: touching_solids(&c),
         mooring: crate::mooring::advice_facts(&c.setup, phys),
         evaporation,
         film: phys.and_then(|p| film::film_facts(&c, p)),
@@ -316,8 +329,10 @@ fn courant_plan(c: &Case, p: &fluidcraft_case::setup::Continuum, region: Option<
     let sea = region.and_then(|r| r.sea_mesh.as_ref());
     let planned = match c.active_mesh().map(|m| &m.kind) {
         Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, controls, .. } }) if *base_size > 0.0 => {
-            let surface = controls.surface_size.map_or(base_size / 16.0, |l| l.metres(*base_size));
-            let wake = controls.wake_size.map_or(base_size / 4.0, |l| l.metres(*base_size));
+            // inside the parts the cells are of one size from wall to wall, and there is no wake
+            let (surface, wake) = if c.fluid_inside() { (1.0, 1.0) } else { (1.0 / 16.0, 0.25) };
+            let surface = controls.surface_size.map_or(base_size * surface, |l| l.metres(*base_size));
+            let wake = controls.wake_size.filter(|_| !c.fluid_inside()).map_or(base_size * wake, |l| l.metres(*base_size));
             Some(zones.iter().map(|z| z.size).fold(surface.min(wake), f64::min))
         }
         _ => None,
@@ -485,7 +500,8 @@ fn acoustic_facts(c: &Case, phys: Option<&fluidcraft_case::setup::Continuum>, pa
 /// The propeller disks and fans of `region` (physics `phys`, flow coming in at `speed`), with
 /// the cell size the case's automated mesh gives each: its base size, halved down to the finest
 /// refinement zone that holds the disk's centre (the mesh's own, or a physics zone's "Refine the
-/// mesh here", the disk's included).
+/// mesh here", the disk's included). On a lattice, the spacing of its finest grid that holds the
+/// disk's centre, and only the disks that solver takes.
 fn disk_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>, phys: Option<&fluidcraft_case::setup::Continuum>, speed: f64) -> Vec<fluidcraft_advisor::DiskFacts> {
     use fluidcraft_case::setup::ZoneShape;
     use fluidcraft_case::zones::{DiskMode, ZoneModel};
@@ -501,8 +517,11 @@ fn disk_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>, phys: O
         MeshKind::Polyhedral { source: PolySource::Automated { base_size, zones, .. } } => Some((m.name.clone(), *base_size, zones.clone())),
         _ => None,
     });
+    let lattice = matches!(c.solver.method, SolverMethod::Lbm { .. });
     r.zones
         .iter()
+        // (the case check says it of a disk the lattice leaves out)
+        .filter(|z| !lattice || fluidcraft::zones::left_out(z).is_none())
         .filter_map(|z| {
             let ZoneShape::Cylinder { centre, radius, length, .. } = z.shape else { return None };
             let mut d = fluidcraft_advisor::DiskFacts { region: r.name.clone(), zone: z.name.clone(), radius, thickness: length, speed, density, ..Default::default() };
@@ -523,6 +542,10 @@ fn disk_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>, phys: O
                     d.hub = f.hub_radius;
                 }
                 _ => return None,
+            }
+            if lattice {
+                d.mesh = porous::cell_at(c, None, centre).map(|h| (c.solver.mesh.clone(), h));
+                return Some(d);
             }
             d.mesh = automated.as_ref().and_then(|(name, base, zones)| {
                 let own = r.zones.iter().filter(|p| p.shape.contains(centre)).filter_map(|p| p.refine.size(&p.model, *base));
@@ -779,7 +802,7 @@ fn species_facts(p: &fluidcraft_case::setup::Continuum, region: Option<&fluidcra
 /// weigh them against the surface (`fluidcraft_advisor::RotationFacts`).
 fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>) -> Vec<fluidcraft_advisor::SurfaceZoneFacts> {
     use fluidcraft_advisor::SurfaceZoneKind;
-    use fluidcraft_case::setup::{unit, Initial, ZoneShape};
+    use fluidcraft_case::setup::{unit, Initial};
     use fluidcraft_case::zones::ZoneModel;
     let Some(r) = region else { return vec![] };
     let Some(p) = c.setup.physics.by_name(&r.physics).filter(|p| p.free_surface()) else { return vec![] };
@@ -792,29 +815,22 @@ fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>)
     };
     let Some(level) = level else { return vec![] };
     let up = p.gravity.and_then(|g| unit(g.map(|x| -x))).unwrap_or([0.0, 0.0, 1.0]);
-    let dot = |a: [f64; 3]| a[0] * up[0] + a[1] * up[1] + a[2] * up[2];
     r.zones
         .iter()
         .filter_map(|z| {
             let kind = match z.model {
                 ZoneModel::Porous(_) => SurfaceZoneKind::Porous,
                 ZoneModel::Net(_) => SurfaceZoneKind::Net,
+                ZoneModel::Vegetation(_) => SurfaceZoneKind::Vegetation,
                 ZoneModel::ActuatorDisk(_) => SurfaceZoneKind::Disk,
                 ZoneModel::Fan(_) => SurfaceZoneKind::Fan,
                 // a rotating zone is the rotating-machinery rules'; an actuator line is refused in
                 // a free-surface run by the set-up check
                 ZoneModel::Rotating(_) | ZoneModel::ActuatorLine(_) => return None,
             };
-            // the shape's centre along the upward direction and its half height there
-            let (centre, half) = match z.shape {
-                ZoneShape::Sphere { centre, radius } => (dot(centre), radius),
-                ZoneShape::Box { min, max } => (0.5 * (dot(min) + dot(max)), (0..3).map(|k| 0.5 * (max[k] - min[k]).abs() * up[k].abs()).sum()),
-                ZoneShape::Cylinder { centre, axis, radius, length } => {
-                    let a = dot(unit(axis).unwrap_or([1.0, 0.0, 0.0]));
-                    (dot(centre), 0.5 * length * a.abs() + radius * (1.0 - a * a).max(0.0).sqrt())
-                }
-            };
-            Some(fluidcraft_advisor::SurfaceZoneFacts { region: r.name.clone(), zone: z.name.clone(), kind, bottom: centre - half, top: centre + half, level })
+            // where the shape begins and ends along the upward direction
+            let (bottom, top) = z.shape.extent(up);
+            Some(fluidcraft_advisor::SurfaceZoneFacts { region: r.name.clone(), zone: z.name.clone(), kind, bottom, top, level })
         })
         .collect()
 }
@@ -945,6 +961,7 @@ fn radiation_facts(
     p: Option<&fluidcraft_case::setup::Continuum>,
     region: Option<&fluidcraft_case::setup::Region>,
     part: Option<[f64; 3]>,
+    inside: Option<crate::inside::Passages>,
 ) -> Option<fluidcraft_advisor::RadiationFacts> {
     use fluidcraft_case::setup::ThermalBc;
     let p = p?;
@@ -968,7 +985,8 @@ fn radiation_facts(
         }
         _ => None,
     };
-    let beam_length = size.map(|[x, y, z]| fluidcraft_case::radiation::mean_beam_length(x * y * z, 2.0 * (x * y + y * z + z * x)));
+    let room = size.map(|[x, y, z]| (x * y * z, 2.0 * (x * y + y * z + z * x))).or(inside.filter(|p| p.walls > 0.0).map(|p| (p.volume, p.walls)));
+    let beam_length = room.map(|(volume, walls)| fluidcraft_case::radiation::mean_beam_length(volume, walls));
     let cells_across = match mesh {
         Some(MeshKind::Polyhedral { source: PolySource::Block { cells } }) => cells.iter().filter(|n| **n > 1).min().map(|n| *n as f64),
         Some(MeshKind::Polyhedral { source: PolySource::Automated { base_size, .. } }) if *base_size > 0.0 => {
@@ -1054,6 +1072,35 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
             }
         })
         .collect()
+}
+
+/// The pairs of solid parts without a contact of their own whose boxes meet: they may touch (what
+/// does is found from the surfaces when the run starts).
+fn touching_solids(c: &Case) -> Vec<[String; 2]> {
+    let parts: Vec<(&str, &str)> = c.setup.solids.iter().filter_map(|s| Some((s.name.as_str(), s.part_name()?))).collect();
+    if parts.len() < 2 || !matches!(c.solver.method, SolverMethod::FvRans { .. }) {
+        return vec![];
+    }
+    let Some(g) = crate::session::case_part_geometry(c) else { return vec![] };
+    let of = |part: &str| {
+        let own: Vec<bool> = g.groups.iter().map(|n| n.strip_prefix(part).is_some_and(|r| r.starts_with('/'))).collect();
+        let points = g.tris.iter().zip(&g.tri_group).filter(|(_, k)| own.get(**k as usize) == Some(&true)).flat_map(|(t, _)| t);
+        points.fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|a| lo[a].min(p[a])), [0, 1, 2].map(|a| hi[a].max(p[a]))))
+    };
+    let boxes: Vec<([f64; 3], [f64; 3])> = parts.iter().map(|(_, part)| of(part)).collect();
+    let mut v = vec![];
+    for (i, (a, _)) in parts.iter().enumerate() {
+        for (j, (b, _)) in parts.iter().enumerate().skip(i + 1) {
+            let ((lo_a, hi_a), (lo_b, hi_b)) = (boxes[i], boxes[j]);
+            // (round-off in the parts' files, and gaps no mesh can see)
+            let room = 1e-3 * (0..3).map(|k| (hi_a[k] - lo_a[k]).min(hi_b[k] - lo_b[k])).fold(f64::INFINITY, f64::min);
+            let meet = room.is_finite() && (0..3).all(|k| lo_a[k] <= hi_b[k] + room && lo_b[k] <= hi_a[k] + room);
+            if meet && fluidcraft_case::solid::joint(&c.setup, a, b).is_none() {
+                v.push([a.to_string(), b.to_string()]);
+            }
+        }
+    }
+    v
 }
 
 /// The run facts of the session's latest run (None without one).
@@ -1418,7 +1465,7 @@ impl Session {
     }
 
     /// An error when the lattice's refinement boxes cannot be laid out around the part, such as
-    /// for a part standing on the floor: the run would refuse to start with the same words.
+    /// for one that reaches to an inlet: the run would refuse to start with the same words.
     fn refinement_issue(&self) -> Option<CaseIssue> {
         let part = self.part.as_ref()?;
         let o = self.case.tunnel_opts();
@@ -1529,13 +1576,16 @@ fn pressure_solver_facts(c: &Case) -> Option<fluidcraft_advisor::PressureSolverF
 }
 
 /// The prism layers an automated mesh's controls ask for, with the y+ of a first layer you set
-/// (a thickness turned into y+ as the mesher does, with a flat plate's skin friction at the
-/// body length).
-fn planned_layers(c: &fluidcraft_case::setup::AutoMeshControls, flow: Option<&Flow>) -> PlannedLayers {
-    use fluidcraft_fv::auto_mesh::{wall_distance, Flow as MeshFlow};
+/// (a thickness turned into y+ as the mesher does: with a flat plate's skin friction at the
+/// body length, or a pipe's in a passage).
+fn planned_layers(c: &fluidcraft_case::setup::AutoMeshControls, flow: Option<&Flow>, passage: Option<&Passage>) -> PlannedLayers {
+    use fluidcraft_fv::auto_mesh::{inside, wall_distance, Flow as MeshFlow};
+    let of = |speed, nu| MeshFlow { speed, nu, y_plus: 1.0, resolve_wall: false, inviscid: false };
     let of_first = |t: f64| {
-        let f = flow?;
-        let one = wall_distance(MeshFlow { speed: f.speed, nu: f.nu, y_plus: 1.0, resolve_wall: false, inviscid: false }, f.body(), 1.0);
+        let one = match (passage, flow) {
+            (Some(p), _) => inside::wall_distance(of(p.speed, p.nu), p.diameter, 1.0),
+            (None, f) => wall_distance(of(f?.speed, f?.nu), f?.body(), 1.0),
+        };
         (one > 0.0 && t > 0.0).then(|| t / one)
     };
     let (y_plus, set_by) = match (c.first_layer, c.y_plus) {

@@ -2,7 +2,8 @@
 //! Physics zones in free-surface runs (`fluidcraft_fv::vof::zones`), built from the case like
 //! single-phase ones: a porous slab in a channel of water takes the pressure drop of the
 //! single-phase test (fv/tests/porous.rs), and in a channel half full of air the mixture's own
-//! law; a propeller disk under the free surface puts exactly its thrust into the momentum
+//! law; reeds take their drag from the water and the air and make turbulence;
+//! a propeller disk under the free surface puts exactly its thrust into the momentum
 //! equation, and one across the surface pushes only the water and says so; rotating frames are
 //! refused with what to do instead.
 
@@ -134,6 +135,53 @@ fn a_porous_slab_across_the_free_surface_takes_each_fluid_s_share() {
     let water = figure(&notes, "Filter", "volume in Water");
     let air = figure(&notes, "Filter", "volume in Air");
     assert!((water - 50.0).abs() < 5.0 && (water + air - 100.0).abs() < 0.2, "{notes:?}");
+}
+
+#[test]
+fn reeds_in_the_water_hold_it_back_and_make_turbulence() {
+    // full of water: C_d a = 0.2 · 1.5 = 0.3 1/m on 5·10⁻³ m³ at 1 m/s, 1000 · 0.3 · 0.005 = 1.5 N
+    let reeds = |turbulence: &str| {
+        json!([{"name": "Reeds", "shape": {"type": "box", "min": [0.25, -1, -1], "max": [0.75, 1, 1]},
+                "model": {"type": "vegetation", "leaf_area_density": 1.5, "drag": 0.2, "turbulence": {"constants": turbulence}}}])
+    };
+    let run = |level: f64, turbulence: &str, model: &str, slip: bool, steps: usize| {
+        let mut setup = channel_setup(level, reeds(turbulence));
+        setup.physics.get_mut(0).unwrap().turbulence = serde_json::from_value(json!(model)).unwrap();
+        setup.regions.get_mut(0).unwrap().boundaries.get_mut(2).unwrap().kind = serde_json::from_value(json!({"type": "wall", "slip": slip})).unwrap();
+        let (mut run, _) = free_surface_run(&setup, "Channel", channel()).unwrap();
+        for _ in 0..steps {
+            run.solver.step(2e-3);
+        }
+        run
+    };
+    let wet = run(1.0, "katul2004", "laminar", true, 20);
+    let notes = wet.report_lines();
+    assert!((figure(&notes, "Reeds", "force x") - 1.5).abs() < 0.01, "{notes:?}");
+    assert!((figure(&notes, "Reeds", "mean speed among the leaves") - 1.0).abs() < 0.01, "{notes:?}");
+    // the turbulence model takes the plants' terms here too (it needs a wall that is not smooth)
+    let (made, bare) = (run(1.0, "katul2004", "k_omega_sst", false, 50), run(1.0, "drag_only", "k_omega_sst", false, 50));
+    let k = |r: &fluidcraft_fv::vof::run::FreeSurfaceRun| {
+        let model = &r.solver.turbulence.as_ref().unwrap().model;
+        mean_over(&r.solver.m, model.k().unwrap(), 0.5, 0.75, |_| true)
+    };
+    println!("reeds in water: {notes:?}; k among them {:.4} m²/s², {:.2e} with the drag alone", k(&made), k(&bare));
+    assert!(k(&made) > 5.0 * k(&bare), "{} against {}", k(&made), k(&bare));
+    assert!(made.warnings().iter().all(|w| !w.contains("vegetation")), "{:?}", made.warnings());
+    // half in the air: each fluid takes the law with its own density
+    let shore = run(0.05, "katul2004", "laminar", true, 5);
+    let s = &shore.solver;
+    let (rho_w, rho_a) = (1000.0, s.settings.phases.rho_air);
+    let (vol, cc) = (s.m.mesh.cell_volumes(), s.m.mesh.cell_centres());
+    let expected: f64 = (0..s.m.n_cells())
+        .filter(|&c| cc[c][0] > 0.25 && cc[c][0] < 0.75)
+        .map(|c| {
+            let u = [0, 1, 2].map(|i| s.u[i].cells[c]);
+            let b = s.alpha.cells[c].clamp(0.0, 1.0);
+            vol[c] * (b * rho_w + (1.0 - b) * rho_a) * 0.3 * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() * u[0]
+        })
+        .sum();
+    let reported = figure(&shore.report_lines(), "Reeds", "force x");
+    assert!((reported - expected).abs() < 2e-3 * expected.abs(), "{reported} against {expected}");
 }
 
 /// A tank 2 m × 1 m × 1 m (20 × 10 × 10 cells), water up to 0.7 m, slip walls and an open

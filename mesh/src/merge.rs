@@ -16,6 +16,8 @@ use std::collections::HashMap;
 /// Largest angle (degrees) between a merged face's normal and the normal of any face it
 /// replaces.
 pub const MAX_FOLD_DEG: f64 = 45.0;
+/// For [`merge_faces`]: however the faces are turned.
+pub const ANY_FOLD: f64 = 180.0;
 
 /// What merging did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -73,8 +75,15 @@ fn outline(faces: &[&[usize]]) -> Option<Vec<usize>> {
 /// polygon, where they cover a simple polygon together, the points inside it belong to no other
 /// face, and the merged face is less tilted than the worst of them. Returns the new mesh (the
 /// same mesh when nothing merges; points left inside merged faces stay, unused).
-#[allow(clippy::needless_range_loop)]
 pub fn merge_wall_faces(mesh: &PolyMesh, patches: &[&str]) -> Result<(PolyMesh, MergeReport), MeshError> {
+    merge_faces(mesh, patches, MAX_FOLD_DEG, |_, _, _| true)
+}
+
+/// [`merge_wall_faces`] with the largest fold (degrees; [`ANY_FOLD`] on a flat patch, where a face
+/// turned over the others by snapping goes with the merging), where `may(cell, faces, centre)`
+/// agrees that the `faces` of `cell` become one with its centre there.
+#[allow(clippy::needless_range_loop)]
+pub fn merge_faces(mesh: &PolyMesh, patches: &[&str], max_fold: f64, mut may: impl FnMut(usize, &[usize], V3) -> bool) -> Result<(PolyMesh, MergeReport), MeshError> {
     let ni = mesh.n_internal_faces();
     let own = mesh.owner();
     let (fc, fa, cc) = (mesh.face_centres(), mesh.face_areas(), mesh.cell_centres());
@@ -132,11 +141,15 @@ pub fn merge_wall_faces(mesh: &PolyMesh, patches: &[&str]) -> Result<(PolyMesh, 
             }
             // only faces that lie in one smooth stretch of the wall: across a sharp edge (a
             // transom, a keel) the outline folds over the edge and leaves a degenerate cell
-            let cos_max = MAX_FOLD_DEG.to_radians().cos();
-            if group
+            let cos_max = max_fold.to_radians().cos();
+            if max_fold < ANY_FOLD
+                && group
                 .iter()
                 .any(|&f| dot(fa[f], area) < cos_max * norm(fa[f]) * norm(area))
             {
+                continue;
+            }
+            if !may(c, &group, centre) {
                 continue;
             }
             report.cells += 1;
@@ -190,7 +203,47 @@ pub fn merge_wall_faces(mesh: &PolyMesh, patches: &[&str]) -> Result<(PolyMesh, 
 
 #[cfg(test)]
 mod tests {
-    use super::outline;
+    use super::*;
+    use crate::PatchKind;
+
+    #[test]
+    fn faces_become_one_where_they_may() {
+        // a box whose top is two faces side by side
+        let points: Vec<V3> = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]].iter().flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 1.0]]).chain([[1.0, 0.0, 1.0], [1.0, 1.0, 1.0]]).collect();
+        let cell = vec![vec![0, 2, 4, 6], vec![0, 2, 3, 8, 1], vec![2, 4, 5, 3], vec![4, 6, 7, 9, 5], vec![6, 0, 1, 7], vec![1, 8, 9, 7], vec![8, 3, 5, 9]];
+        let specs = [PatchSpec::new("sides", PatchKind::Wall), PatchSpec::new("top", PatchKind::Patch)];
+        let box_ = build(points, &[cell], &specs, |_, x| usize::from(x.iter().all(|p| p[2] == 1.0))).unwrap();
+        assert_eq!(box_.patch("top").unwrap().len, 2);
+        let mut asked = vec![];
+        let (same, report) = merge_faces(&box_, &["top"], ANY_FOLD, |c, faces, _| {
+            asked.push((c, faces.len()));
+            false
+        })
+        .unwrap();
+        assert_eq!((same.n_faces(), report.cells, asked), (7, 0, vec![(0, 2)]));
+        let (one, report) = merge_faces(&box_, &["top"], MAX_FOLD_DEG, |_, _, centre| centre == [1.0, 0.5, 1.0]).unwrap();
+        assert_eq!((one.patch("top").unwrap().len, one.face(one.n_faces() - 1).len(), report), (1, 6, MergeReport { cells: 1, faces: 2 }));
+        assert!((one.cell_volumes()[0] - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_face_turned_over_the_others_goes_on_a_flat_patch() {
+        // the corner of a cube cut off to a plane: three faces around point 6, which snapping has
+        // moved past the edge between 4 and 5, so that the face of those two is turned over
+        let points: Vec<V3> = vec![[0.0, 0.0, 1.0], [2.0, 0.0, 0.0], [3.0, 1.5, 0.0], [2.0, 3.0, 0.0], [0.0, 3.0, 0.0], [-1.0, 1.5, 0.0], [-1.5, 2.8, 0.0], [0.0, 0.0, 0.0]];
+        let top = [vec![7, 1, 2, 6], vec![2, 3, 4, 6], vec![4, 5, 7, 6]];
+        let rim = [7, 1, 2, 3, 4, 5];
+        let sides = (0..6).map(|k| vec![rim[k], rim[(k + 1) % 6], 0]);
+        let cells = [top.iter().cloned().chain(sides).collect::<Vec<_>>()];
+        let specs = [PatchSpec::new("sides", PatchKind::Wall), PatchSpec::new("flat", PatchKind::Patch)];
+        let m = build(points, &cells, &specs, |_, x| usize::from(x.iter().all(|p| p[2] == 0.0))).unwrap();
+        let down = |m: &PolyMesh| m.patch("flat").unwrap().faces().filter(|&f| m.face_areas()[f][2] < 0.0).count();
+        assert_eq!((m.patch("flat").unwrap().len, down(&m)), (3, 2), "one of the three is turned over");
+        assert_eq!(merge_wall_faces(&m, &["flat"]).unwrap().1.cells, 0);
+        let (one, report) = merge_faces(&m, &["flat"], ANY_FOLD, |_, _, _| true).unwrap();
+        assert_eq!((report.cells, one.patch("flat").unwrap().len, down(&one)), (1, 1, 1));
+        assert!((one.cell_volumes()[0] - m.cell_volumes()[0]).abs() < 1e-12);
+    }
 
     #[test]
     fn the_outline_of_three_quads_round_a_corner() {

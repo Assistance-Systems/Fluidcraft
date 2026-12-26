@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Exact: a filter of thickness L takes L (D U + E U^2) of the pressure over the density; the tests take U behind it.
+filter,pressure_drop_over_density,1.95e-3,,,"exact: L = 6, D = 0.002, E = 0.09, U = 0.05 (lattice units)"
+# Exact: Brinkman's equation between walls H apart (Brinkman 1949, Appl. Sci. Res. A 1, 27-34).
+brinkman,speed_in_the_middle,0.83693,,,"exact: 1 - 1/cosh(H/(2 sqrt K)) of g K/nu, with H2/K = 25"
+# Exact: nu u'' = E u^2, and (C_s D)^2 (|u'| u')' = E u^2 as in Inoue (1963), J. Meteorol. Soc. Japan 41, 317-326.
+plants,decay_rate_with_eddy_viscosity,0.10125,,,"exact: (E / (2 C_s^2))^(1/3) per cell, with E = 6e-5 and C_s = 0.17"
+# Exact: the medium's own law in the duct.
+tunnel_filter,pressure_drop,9.492,,,"exact: 0.113 m (rho nu 15000 U + 0.5 rho 20 U^2), Pa"

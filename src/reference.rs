@@ -161,6 +161,8 @@ pub struct PartGeometry {
     pub hi: V3,
     /// Projected areas worked out so far, by direction and surface patterns.
     areas: Mutex<Vec<Area>>,
+    /// How far surfaces reach from an axis, worked out so far.
+    reaches: Mutex<Vec<(String, V3, V3, f64)>>,
 }
 
 /// A projected area worked out: direction, surface patterns, area (None: no surface matched).
@@ -169,7 +171,7 @@ type Area = (V3, Vec<String>, Option<f64>);
 impl PartGeometry {
     pub fn new(s: crate::parts::Surface) -> PartGeometry {
         let (lo, hi) = bounds(&s.tris);
-        PartGeometry { tris: s.tris, tri_group: s.tri_group, groups: s.groups, lo, hi, areas: Mutex::new(vec![]) }
+        PartGeometry { tris: s.tris, tri_group: s.tri_group, groups: s.groups, lo, hi, areas: Mutex::new(vec![]), reaches: Mutex::new(vec![]) }
     }
 
     /// Projected area along `normal` of the surfaces `patterns` match (`*` for any run of
@@ -189,6 +191,21 @@ impl PartGeometry {
             l.push((normal, patterns.to_vec(), a));
         }
         a
+    }
+
+    /// How far the surface `surface` reaches from the axis through `about` along the unit vector `axis`, m; 0 when the part
+    /// has no such surface.
+    pub(crate) fn reach(&self, surface: &str, about: V3, axis: V3) -> f64 {
+        let known = self.reaches.lock().ok().and_then(|l| l.iter().find(|(s, p, a, _)| s == surface && *p == about && *a == axis).map(|e| e.3));
+        known.unwrap_or_else(|| {
+            let on = |g: &u32| self.groups.get(*g as usize).is_some_and(|n| n == surface);
+            let corners = self.tris.iter().zip(&self.tri_group).filter(|(_, g)| on(g)).flat_map(|(t, _)| t);
+            let far = corners.map(|x| crate::moving::from_axis(*x, about, axis)).fold(0.0, f64::max);
+            if let Ok(mut l) = self.reaches.lock() {
+                l.push((surface.to_string(), about, axis, far));
+            }
+            far
+        })
     }
 
     /// The reference values of the whole part: frontal area along X and reference length.

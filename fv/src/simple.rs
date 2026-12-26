@@ -258,9 +258,12 @@ pub struct Simple {
     pub outlets: OutletControls,
     /// The equations left unsolved ([`Freeze`]); none by default.
     pub freeze: Freeze,
-    /// Inlet velocities and scalar wall values that follow time (a case table: Given as, Table
-    /// (time)); empty unless the case gives some. Each time step sets them for its end time.
+    /// Boundary values that follow time (a case table: Given as, Table (time); a function of the
+    /// time); empty unless the case gives some. Each time step sets them for its end time.
     timed: TimedValues,
+    /// The total pressure over the density at each boundary face, where it is not the same all over a
+    /// patch of `total_pressure` ([`Simple::set_pressure`]); empty otherwise.
+    total_pressure_at: Vec<f64>,
 }
 
 /// A velocity at the faces of a patch as a function of time and the face centre.
@@ -268,11 +271,20 @@ type TimedVelocity = Arc<dyn Fn(f64, V3) -> V3 + Send + Sync>;
 /// A scalar's value at the faces of a patch as a function of time and the face centre.
 type TimedScalar = Arc<dyn Fn(f64, V3) -> f64 + Send + Sync>;
 
-/// The boundary values that follow time ([`Simple::follow_time`], [`Simple::follow_time_scalar`]).
+/// The boundary values that follow time ([`Simple::follow_time`], [`Simple::follow_time_scalar`],
+/// [`Simple::follow_time_flux`], [`Simple::follow_time_pressure`]).
 #[derive(Clone, Default)]
 struct TimedValues {
     velocities: Vec<(usize, TimedVelocity)>,
     scalars: Vec<(usize, usize, TimedScalar)>,
+    fluxes: Vec<(usize, usize, TimedScalar)>,
+    pressures: Vec<(usize, TimedScalar)>,
+}
+
+impl TimedValues {
+    fn is_empty(&self) -> bool {
+        self.velocities.is_empty() && self.scalars.is_empty() && self.fluxes.is_empty() && self.pressures.is_empty()
+    }
 }
 
 /// Book-keeping of a moving mesh (ALE form): the convective flux is the flow flux minus the
@@ -466,6 +478,7 @@ impl Simple {
             outlets,
             freeze: Freeze::default(),
             timed: TimedValues::default(),
+            total_pressure_at: Vec::new(),
         };
         s.update_flux_from_u();
         Ok(s)
@@ -520,9 +533,10 @@ impl Simple {
         no(!self.outlets.targets.is_empty(), "an outlet with a target flow");
         no(!self.scalars.is_empty() && !gas, "transported scalars");
         no(self.buoyancy.is_some(), "buoyancy");
-        for src in self.sources.iter().filter(|s| s.uniform_force().is_none()) {
-            no(true, &format!("the momentum source {} (the device has the fixed pressure gradient of a periodic channel only)", src.name()));
-        }
+        // one reason for all of them: a street has a source for each of its trees
+        let sources: Vec<&str> = self.sources.iter().filter(|s| s.uniform_force().is_none()).map(|s| s.name()).collect();
+        let many = if sources.len() > 1 { "s" } else { "" };
+        no(!sources.is_empty(), &format!("the momentum source{many} {} (the device has the fixed pressure gradient of a periodic channel only)", sources.join(", ")));
         if let Some(c) = self.m.mesh.coupled() {
             no(c.faces().iter().any(|f| !f.derived), "non-conformal mesh interfaces (only periodic pairs are on the device)");
             no(c.rotates(), "a rotational periodic pair (only translational pairs are on the device)");
@@ -544,7 +558,7 @@ impl Simple {
         no(self.frame_flux.is_some(), "a rotating frame");
         no(self.wall_spin.is_some(), "spinning walls");
         no(self.freeze.flow || self.freeze.turbulence || self.freeze.energy, "frozen equations");
-        no(!self.timed.velocities.is_empty() || !self.timed.scalars.is_empty(), "boundary values that follow time");
+        no(!self.timed.is_empty(), "boundary values that follow time");
         if gas {
             v.extend(self.gas_gpu_blockers());
         }
@@ -596,23 +610,29 @@ impl Simple {
             no(sc.flux_in.iter().any(|f| f.is_some()), "a given heat flux on the gas's temperature (values and zero gradients are on the device)");
             no(sc.robin.iter().any(|f| f.is_some()), "a convective heat transfer condition on the gas's temperature");
             no(sc.backflow.iter().any(|f| f.is_some()), "a backflow temperature on an outlet");
-            no(sc.cell_source.is_some() || sc.linear_source.is_some() || sc.solved_elsewhere || sc.first_order_time, "a temperature source set from outside, or a temperature that steps in time by Euler's formula");
+            no(sc.cell_source.is_some() || sc.zone_source.is_some() || sc.linear_source.is_some() || sc.solved_elsewhere || sc.first_order_time, "a temperature source set from outside, or a temperature that steps in time by Euler's formula");
         }
         v
+    }
+
+    /// The dynamic pressure over the density, ½|u|², of the flow into the domain at boundary face `f`.
+    fn dynamic_inflow(&self, f: usize) -> f64 {
+        let (ni, sf) = (self.m.n_internal(), self.m.mesh.face_areas());
+        let u = [0, 1, 2].map(|i| self.u[i].boundary[f - ni]);
+        // it counts for flow into the domain only: where it flows back out the face sees the
+        // total pressure as its static pressure
+        let into = -(u[0] * sf[f][0] + u[1] * sf[f][1] + u[2] * sf[f][2]);
+        if into > 0.0 { 0.5 * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) } else { 0.0 }
     }
 
     /// The face pressure of every total-pressure inlet from the velocity at its faces:
     /// p = p0 − ½|u|², under-relaxed.
     fn update_total_pressure(&mut self) {
         let ni = self.m.n_internal();
-        let sf = self.m.mesh.face_areas();
         for &(k, p0) in &self.total_pressure {
             for f in self.m.mesh.patches()[k].faces() {
-                let u = [0, 1, 2].map(|i| self.u[i].boundary[f - ni]);
-                // the dynamic pressure counts for flow into the domain only: where it flows
-                // back out the face sees the total pressure as its static pressure
-                let into = -(u[0] * sf[f][0] + u[1] * sf[f][1] + u[2] * sf[f][2]);
-                let q = if into > 0.0 { 0.5 * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]) } else { 0.0 };
+                let p0 = self.total_pressure_at.get(f - ni).copied().unwrap_or(p0);
+                let q = self.dynamic_inflow(f);
                 let old = self.p.boundary[f - ni];
                 self.p.boundary[f - ni] = old + TOTAL_PRESSURE_RELAX * (p0 - q - old);
             }
@@ -1558,10 +1578,59 @@ impl Simple {
         Ok(())
     }
 
+    /// Let the flux of scalar `i` into the fluid at the faces of patch `patch` (a given flux there,
+    /// [`crate::scalar::ScalarBc::FluxProfile`]) follow time: each time step sets it to `f(t, x)`.
+    pub fn follow_time_flux(&mut self, i: usize, patch: &str, f: impl Fn(f64, V3) -> f64 + Send + Sync + 'static) -> Result<(), String> {
+        let k = self.m.mesh.patches().iter().position(|p| p.name == patch).ok_or_else(|| format!("no patch {patch}"))?;
+        if self.scalars.get(i).is_none_or(|s| s.flux_at.is_none()) {
+            return Err(format!("no scalar {i} with a flux given face by face on patch {patch}"));
+        }
+        self.timed.fluxes.push((i, k, Arc::new(f)));
+        Ok(())
+    }
+
+    /// The kinematic pressure (over the density) at each face of outlet patch `patch`, or the total
+    /// pressure at each face of a total-pressure one: `f(x)` at the face centre, in place of the one
+    /// number the patch was built with.
+    pub fn set_pressure(&mut self, patch: &str, f: impl Fn(V3) -> f64) -> Result<(), String> {
+        let k = self.m.mesh.patches().iter().position(|p| p.name == patch).ok_or_else(|| format!("no patch {patch}"))?;
+        if self.p.bcs[k] != Bc::Fixed {
+            return Err(format!("patch {patch} has no given pressure"));
+        }
+        let (ni, faces) = (self.m.n_internal(), self.m.mesh.patches()[k].faces());
+        let at: Vec<f64> = faces.clone().map(|fi| f(self.m.mesh.face_centres()[fi])).collect();
+        let total = self.total_pressure.iter().any(|t| t.0 == k);
+        if total && self.total_pressure_at.is_empty() {
+            self.total_pressure_at = vec![0.0; self.p.boundary.len()];
+            for &(k, p0) in &self.total_pressure {
+                self.m.mesh.patches()[k].faces().for_each(|fi| self.total_pressure_at[fi - ni] = p0);
+            }
+        }
+        for (fi, v) in faces.zip(at) {
+            if total {
+                // the static pressure at the face is what the speed there leaves of it
+                self.total_pressure_at[fi - ni] = v;
+                self.p.boundary[fi - ni] = v - self.dynamic_inflow(fi);
+            } else {
+                self.p.boundary[fi - ni] = v;
+            }
+        }
+        Ok(())
+    }
+
+    /// Let the pressure of an outlet or the total pressure of an inlet ([`Simple::set_pressure`])
+    /// follow time: each time step sets it to `f(t, x)`.
+    pub fn follow_time_pressure(&mut self, patch: &str, f: impl Fn(f64, V3) -> f64 + Send + Sync + 'static) -> Result<(), String> {
+        self.set_pressure(patch, |x| f(0.0, x))?;
+        let k = self.m.mesh.patches().iter().position(|p| p.name == patch).ok_or_else(|| format!("no patch {patch}"))?;
+        self.timed.pressures.push((k, Arc::new(f)));
+        Ok(())
+    }
+
     /// The boundary values that follow time, for time `t`: the velocity and its face flux at the
-    /// inlets, the fixed scalar values at the walls.
+    /// inlets, the pressure at the outlets, the values and fluxes of the scalars at the walls.
     fn set_timed(&mut self, t: f64) {
-        if self.timed.velocities.is_empty() && self.timed.scalars.is_empty() {
+        if self.timed.is_empty() {
             return;
         }
         let (ni, patches) = (self.m.n_internal(), self.m.mesh.patches().to_vec());
@@ -1579,6 +1648,17 @@ impl Simple {
             for fi in patches[k].faces() {
                 self.scalars[i].field.boundary[fi - ni] = f(t, fc[fi]);
             }
+        }
+        for (i, k, f) in self.timed.fluxes.clone() {
+            if let Some(at) = self.scalars[i].flux_at.as_mut() {
+                for fi in patches[k].faces() {
+                    at[fi - ni] = f(t, fc[fi]);
+                }
+            }
+        }
+        for (k, f) in self.timed.pressures.clone() {
+            // (it had a pressure when it was told to follow time)
+            let _ = self.set_pressure(&patches[k].name, |x| f(t, x));
         }
     }
 

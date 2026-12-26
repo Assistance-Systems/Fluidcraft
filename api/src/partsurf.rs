@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Part surface operations and feature curves (STAR-CCM+: Geometry > Parts > part > Surfaces:
-//! Rename, Split by Angle, Split Non-Contiguous, Combine; feature curves). Each operation is
+//! Rename, Split by Angle, Split Non-Contiguous, Combine, Fill Holes; feature curves). Each operation is
 //! kept on the part ([`fluidcraft::surfaceops::SurfaceOp`]) and replayed whenever the part is
 //! made, so a re-import of its file keeps them. What names the surfaces (boundaries, bodies,
 //! reports, panels, noise sources, mesh surface controls, scenes) follows.
@@ -33,6 +33,12 @@ pub fn commands() -> Vec<CommandSpec> {
             false,
             "Combine surfaces of a part into one named `into` (STAR-CCM+: Surfaces > Combine). Boundaries, bodies and reports that named any of them name the combined surface. Kept on the part and replayed after a re-import.",
             combine,
+        ),
+        cmd(
+            "part.surface.close_openings",
+            false,
+            "Put a flat lid on each opening of a part, for a flow inside it (STAR-CCM+: Fill Holes and Extract Volume): the ends of a pipe, the ports of a valve or a tank. An opening is a hole in a flat face (the end of a pipe, the face of a flange) or the free edge of a sheet; bolt holes and other small ones are left. Each lid is a surface of the part, \"Opening 1\", \"Opening 2\" (or `name` 1, `name` 2), from low x to high x, then y, then z, and part.surface.rename names it. With the fluid inside the parts (region.set, domain {\"fluid\": \"inside\"}, which closes the openings itself) the lids become the case's inlet and outlets; the flow around the part sees a closed body. `remove` true takes the lids off. Kept on the part and replayed after every re-import of its file.",
+            close_openings,
         ),
         cmd(
             "part.surface.preview",
@@ -105,6 +111,19 @@ pub struct Combine {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct CloseOpenings {
+    /// The part's name, as parts.list gives it.
+    pub part: String,
+    /// What the lids are called, each with its number after it (`Opening` when left out).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Take the lids off again.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FeatureAngle {
     pub part: String,
     /// Degrees, between 1 and 179.
@@ -157,8 +176,9 @@ fn find(s: &Session, name: &str) -> Result<(Vec<Part>, usize, Option<Kept>), Api
     Ok((parts, 0, Some((format!("the case's STL part {} is a part of its own now, \"{name}\"", stl.display()), kept, was))))
 }
 
+/// The part's surfaces as its operations make them, with the inside of one whose openings are closed.
 fn made(p: &Part) -> Result<fluidcraft::parts::Surface, ApiError> {
-    p.surface(Path::new(".")).map_err(bad)
+    p.whole(Path::new(".")).map_err(bad)
 }
 
 /// The one surface of the case's STL part under both of its names, when they differ: the one its
@@ -354,6 +374,59 @@ fn combine(s: &mut Session, p: Combine) -> Result<Output, ApiError> {
     let mut out = run(s, &p.part, SurfaceOp::Combine { surfaces, into: p.into }, move |_, _| from.iter().map(|f| (f.clone(), vec![into.clone()])).collect())?;
     out.json["node"] = json!(format!("geometry/parts/{part}/surfaces/{name}"));
     Ok(out)
+}
+
+fn close_openings(s: &mut Session, p: CloseOpenings) -> Result<Output, ApiError> {
+    if p.remove {
+        if p.name.is_some() {
+            return Err(bad("give a name for the lids or remove, not both"));
+        }
+        return open_again(s, &p.part);
+    }
+    let name = p.name.unwrap_or_else(|| SurfaceOp::OPENING.into());
+    let mut out = run(s, &p.part, SurfaceOp::CloseOpenings { name }, |_, _| vec![])?;
+    let part = s.case.tunnel.parts.iter().find(|x| x.name == p.part).cloned();
+    let made = part.map_or_else(|| Err("the part is gone".to_string()), |x| fluidcraft::inside::inside(std::slice::from_ref(&x), Path::new("."))).map_err(bad)?;
+    let head = format!("{}/", p.part);
+    let lids = made.openings();
+    out.json["openings"] = lids
+        .iter()
+        .map(|o| json!({"surface": o.name.strip_prefix(&head).unwrap_or(&o.name), "centre_m": o.centre, "normal_out": o.normal, "area_m2": o.area, "hydraulic_diameter_m": o.diameter}))
+        .collect();
+    out.json["volume_m3"] = json!(made.volume);
+    if lids.is_empty() {
+        out.json["note"] = json!("its hollow has no opening: it is closed all round");
+    }
+    if !s.case.fluid_inside() {
+        out.json["next"] = json!("region.set with domain {\"fluid\": \"inside\"} puts the fluid inside the parts; the lids then are its inlet and outlets");
+    }
+    Ok(out)
+}
+
+/// Take the lids off part `name`, with the operations on it after them that make no sense without.
+fn open_again(s: &mut Session, name: &str) -> Result<Output, ApiError> {
+    let (mut parts, i, _) = find(s, name)?;
+    let ops = std::mem::take(&mut parts[i].surface_ops);
+    let Some(k) = ops.iter().position(|o| matches!(o, SurfaceOp::CloseOpenings { .. })) else {
+        return Err(bad(format!("part \"{name}\" has no lids to take off")));
+    };
+    let head = format!("{name}/");
+    let lids: Vec<String> = Part { surface_ops: ops.clone(), ..parts[i].clone() }.whole(Path::new(".")).map_err(bad)?.openings();
+    parts[i].surface_ops = ops[..k].to_vec();
+    let mut left = made(&parts[i])?;
+    parts[i].surface_ops.extend(ops[k + 1..].iter().filter(|o| o.apply(&head, &mut left).is_ok()).cloned());
+    crate::commands::set_parts_pub(s, parts)?;
+    // the case's own inlet and outlet follow the openings; what you made on them is told
+    s.case.sync_setup();
+    let names = |l: &[String]| l.iter().any(|x| lids.contains(x) && !left.groups.contains(x));
+    let mut on: Vec<String> = s.case.reports.iter().filter(|r| names(&r.surfaces)).map(|r| format!("report \"{}\"", r.name)).collect();
+    on.extend(s.case.setup.regions.iter().flat_map(|r| r.boundaries.iter()).filter(|b| names(&b.surfaces)).map(|b| format!("boundary \"{}\"", b.name)));
+    let mut out = json!({"part": name, "removed": lids.iter().map(|l| l.strip_prefix(&head).unwrap_or(l)).collect::<Vec<_>>(), "node": format!("geometry/parts/{name}"),
+        "surfaces": left.groups.iter().map(|x| x.strip_prefix(&head).unwrap_or(x)).collect::<Vec<_>>()});
+    if !on.is_empty() {
+        out["warning"] = json!(format!("{} still name{} a lid that is gone: change or delete {}", on.join(", "), if on.len() == 1 { "s" } else { "" }, if on.len() == 1 { "it" } else { "them" }));
+    }
+    Ok(out.into())
 }
 
 fn preview(s: &mut Session, p: Split) -> Result<Output, ApiError> {

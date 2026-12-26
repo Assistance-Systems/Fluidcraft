@@ -31,7 +31,7 @@ All in `tests/precision.rs`, measured 2026-11-29. On the CPU:
 The channel's error against the parabola is the velocity inlet and pressure outlet, not
 round-off, so both precisions give it. Sphere at Re = 100 in the wind tunnel with dynamic
 refinement (`examples/tunnel_refine_check 16 2 2 2`, `DYN=vorticity WAKE=0`, with and without
-`DOUBLE=1`): C_D = 1.2751 in both precisions, 33 s single and 35 s double on 4 CPU cores.
+`DOUBLE=1`): C_D = 1.2741 in both precisions, measured 2026-12-25.
 
 On the GPU (`gpu::` tests, a GPU with 64-bit floats in shaders; here lavapipe), double
 precision gives the CPU's double precision flow to double round-off, where single precision
@@ -39,9 +39,10 @@ on the GPU is 6e-7 off:
 
 | Check | GPU double against CPU double |
 |---|---|
-| Channel, TRT, 300 steps | 5.2e-16 of u_max |
-| Channel, cumulant, 300 steps | 1.2e-14 of u_max |
-| Sphere in two refinement levels, two regrids, 70 steps, every level | 1.1e-15 to 1.5e-15 of U |
+| Channel, TRT, 300 steps | 6.9e-16 of u_max |
+| Channel, cumulant, 300 steps | 2.7e-14 of u_max |
+| Sphere in two refinement levels, two regrids, 70 steps, every level, TRT | 1.3e-15 to 2.1e-15 of U |
+| The same with cumulants | 7.4e-15 to 8.5e-15 of U |
 
 ## Cost
 Double precision needs 8 instead of 4 bytes per population, so 312 instead of 160 bytes per

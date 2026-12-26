@@ -11,6 +11,15 @@
 //! intersection used for conservative interpolation between non-matching grids (Farrell &
 //! Maddison 2011, Comput. Methods Appl. Mech. Engrg. 200, 89–100).
 //!
+//! The two sides of an interface face each other: the normals of both point out of their own mesh.
+//! [`Overlap::facing`] never pairs faces whose normals point the same way, which keeps the far side
+//! of a thin wall (a pipe's outside, on the same surface of the part as its bore) from taking the
+//! heat of the near one.
+//!
+//! Where a solid touches several things at once (the fluid on one part of a surface, another solid
+//! on the rest, nothing on what stands on the floor), [`shares`] hands every sample of its faces to
+//! the nearest of them that it lies in front of, and tells how much of each face is left over.
+//!
 //! The two sampled estimates are then balanced by iterative proportional fitting (alternately
 //! scaling each face's pairs on one side and on the other, Deming & Stephan 1940, Ann. Math.
 //! Statist. 11, 427–444) so that every face is covered by just its own area wherever the two
@@ -21,10 +30,9 @@
 //! ([`Overlap::spread`] does the same for any per-face amount).
 
 use crate::V3;
-use fluidcraft_mesh::geom::{add, cross, norm, scale, sub};
+use fluidcraft_mesh::geom::{add, cross, dot, norm, scale, sub};
 use fluidcraft_mesh::search::{Aabb, Bvh};
 use fluidcraft_mesh::snap::closest_on_triangle;
-use std::collections::HashMap;
 
 /// A boundary face as its corner points (in order).
 pub type Polygon = Vec<V3>;
@@ -62,6 +70,16 @@ fn tri_area(t: &[V3; 3]) -> f64 {
     0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))
 }
 
+/// Faces whose unit normals have a larger product than this look the same way: they lie on the two
+/// sides of a wall, not on the two sides of one surface.
+const SAME_WAY: f64 = 0.5;
+
+/// The unit normal of a polygon.
+fn normal(p: &[V3]) -> V3 {
+    let n = fan(p).1.iter().fold([0.0; 3], |s, t| add(s, cross(sub(t[1], t[0]), sub(t[2], t[0]))));
+    scale(n, 1.0 / norm(n).max(1e-300))
+}
+
 /// Area of a polygon (the sum of its fan triangles).
 pub fn polygon_area(p: &[V3]) -> f64 {
     fan(p).1.iter().map(tri_area).sum()
@@ -81,15 +99,34 @@ fn samples(t: &[V3; 3], level: u32, out: &mut Vec<(V3, f64)>) {
     }
 }
 
-/// Nearest-face search over one side's faces.
-struct Nearest<'a> {
-    tris: Vec<([V3; 3], usize)>,
-    bvh: Bvh,
-    _faces: &'a [Polygon],
+/// Which faces a sample may be handed to.
+#[derive(Clone, Copy, Debug)]
+pub struct Reach {
+    /// How far away the face may be, m.
+    pub far: f64,
+    /// A face that lies farther to the side of the sample than in front of it is the rim of a
+    /// surface that ends beside the sample, and no pair, unless it is this close to the side, m.
+    pub aside: f64,
+    /// The largest product of the unit normals of the two faces.
+    pub normals: f64,
 }
 
-impl<'a> Nearest<'a> {
-    fn new(faces: &'a [Polygon]) -> Nearest<'a> {
+/// One side of an interface: its faces, ready to be searched.
+pub struct Side {
+    faces: Vec<Polygon>,
+    /// Area of each face, m².
+    pub areas: Vec<f64>,
+    normals: Vec<V3>,
+    /// The square root of the median face area, m.
+    pub size: f64,
+    tris: Vec<([V3; 3], usize)>,
+    bvh: Bvh,
+    bounds: Aabb,
+}
+
+impl Side {
+    pub fn new(faces: Vec<Polygon>) -> Side {
+        let areas: Vec<f64> = faces.iter().map(|p| polygon_area(p)).collect();
         let tris: Vec<([V3; 3], usize)> = faces
             .iter()
             .enumerate()
@@ -100,31 +137,52 @@ impl<'a> Nearest<'a> {
                 .map(|(t, _)| Aabb::of_points(t.iter()))
                 .collect(),
         );
-        Nearest {
+        Side {
+            size: typical_size(&areas),
+            normals: faces.iter().map(|p| normal(p)).collect(),
+            bounds: Aabb::of_points(faces.iter().flatten()),
+            areas,
+            faces,
             tris,
             bvh,
-            _faces: faces,
         }
     }
 
-    /// The face nearest to `p` within `reach`, if any.
-    fn find(&self, p: V3, start: f64, reach: f64) -> Option<usize> {
-        let mut r = start.min(reach);
+    /// Whether some faces of the two sides may be within `far` of each other (their boxes are).
+    pub fn near(&self, o: &Side, far: f64) -> bool {
+        let b = self.bounds.inflate(far);
+        (0..3).all(|k| b.lo[k] <= o.bounds.hi[k] && b.hi[k] >= o.bounds.lo[k])
+    }
+
+    /// The face nearest to `p`, a point of a face with unit normal `n`, and its distance, among
+    /// those within `reach`, if any. The search starts within `start` of the point.
+    fn nearest(&self, p: V3, n: V3, start: f64, reach: &Reach) -> Option<(usize, f64)> {
+        let mut r = start.min(reach.far);
         loop {
             let mut best = (f64::INFINITY, usize::MAX);
             self.bvh.query_box(&Aabb { lo: p, hi: p }.inflate(r), |k| {
-                let d = norm(sub(closest_on_triangle(p, &self.tris[k].0), p));
+                if dot(n, self.normals[self.tris[k].1]) > reach.normals {
+                    return;
+                }
+                let v = sub(closest_on_triangle(p, &self.tris[k].0), p);
+                let d = norm(v);
                 if d < best.0 {
+                    if reach.aside.is_finite() {
+                        let front = dot(v, n);
+                        if norm(sub(v, scale(n, front))) > reach.aside.max(front.abs()) {
+                            return;
+                        }
+                    }
                     best = (d, self.tris[k].1);
                 }
             });
             if best.0 <= r {
-                return Some(best.1);
+                return Some((best.1, best.0));
             }
-            if r >= reach {
+            if r >= reach.far {
                 return None;
             }
-            r = (2.0 * r).min(reach);
+            r = (2.0 * r).min(reach.far);
         }
     }
 }
@@ -139,30 +197,65 @@ fn typical_size(areas: &[f64]) -> f64 {
     a[a.len() / 2].sqrt()
 }
 
-/// Sample every face of `from` and give each sample's area to the nearest face of `to`.
-/// Returns the areas by (face of `from`, face of `to`) and the unmatched area.
-fn one_way(
-    from: &[Polygon],
-    to: &Nearest,
-    level: u32,
-    start: f64,
-    reach: f64,
-) -> (HashMap<(usize, usize), f64>, f64) {
+/// Areas shared by pairs of faces: (face of one side, face of the other, m²), each pair once, in
+/// the order of the first side's faces.
+pub type Shared = Vec<(usize, usize, f64)>;
+
+/// What the samples of one side's faces found on the other sides.
+pub struct Shares {
+    /// For each of the other sides the area each face of this one shares with each of its faces.
+    pub with: Vec<Shared>,
+    /// The mean distance to each of the other sides over the area shared with it, m.
+    pub apart: Vec<f64>,
+    /// The area of each face that found nothing, m².
+    pub bare: Vec<f64>,
+}
+
+/// How finely faces of size `own` are sampled against faces of size `other`: the fan triangles are
+/// split into 4^level.
+fn level(own: f64, other: f64) -> u32 {
+    ((own / other.max(1e-300)).log2().ceil().max(0.0) as u32 + 1).min(4)
+}
+
+/// Sample the faces `range` of `from` and give each sample's area to the nearest face of the
+/// `others`, each within its own reach. `finer` splits the faces that many times more than faces
+/// that cover each other need: for faces that the rim of another side cuts through.
+pub fn shares(from: &Side, range: std::ops::Range<usize>, others: &[(&Side, Reach)], finer: u32) -> Shares {
     use rayon::prelude::*;
-    let per_face: Vec<(Vec<(usize, f64)>, f64)> = from
-        .par_iter()
-        .map(|p| {
+    let finest = others.iter().map(|(o, _)| o.size).fold(f64::INFINITY, f64::min);
+    let level = (level(from.size, finest) + finer).min(4);
+    // (other side, its face, area, area times distance)
+    type Got = Vec<(usize, usize, f64, f64)>;
+    let per_face: Vec<(Got, f64)> = range
+        .clone()
+        .into_par_iter()
+        .map(|i| {
             let mut s = vec![];
-            for t in fan(p).1 {
+            for t in fan(&from.faces[i]).1 {
                 samples(&t, level, &mut s);
             }
-            let mut got: Vec<(usize, f64)> = vec![];
+            let n = from.normals[i];
+            let mut got: Got = vec![];
             let mut lost = 0.0;
             for (x, a) in s {
-                match to.find(x, start, reach) {
-                    Some(j) => match got.iter_mut().find(|(k, _)| *k == j) {
-                        Some(e) => e.1 += a,
-                        None => got.push((j, a)),
+                let mut best: Option<(usize, usize, f64)> = None;
+                for (k, (o, reach)) in others.iter().enumerate() {
+                    // (nothing farther away than what is found already)
+                    let far = best.map_or(reach.far, |b| b.2.min(reach.far));
+                    let start = 0.25 * o.size.max(1e-12);
+                    if let Some((j, d)) = o.nearest(x, n, start, &Reach { far, ..*reach }) {
+                        if best.is_none_or(|b| d < b.2) {
+                            best = Some((k, j, d));
+                        }
+                    }
+                }
+                match best {
+                    Some((k, j, d)) => match got.iter_mut().find(|e| e.0 == k && e.1 == j) {
+                        Some(e) => {
+                            e.2 += a;
+                            e.3 += a * d;
+                        }
+                        None => got.push((k, j, a, a * d)),
                     },
                     None => lost += a,
                 }
@@ -170,15 +263,22 @@ fn one_way(
             (got, lost)
         })
         .collect();
-    let mut m = HashMap::new();
-    let mut lost = 0.0;
-    for (i, (got, l)) in per_face.into_iter().enumerate() {
-        lost += l;
-        for (j, a) in got {
-            *m.entry((i, j)).or_insert(0.0) += a;
+    let mut with = vec![Shared::new(); others.len()];
+    let mut sums = vec![(0.0, 0.0); others.len()];
+    let mut bare = vec![0.0; from.faces.len()];
+    for (i, (got, lost)) in range.zip(per_face) {
+        bare[i] = lost;
+        for (k, j, a, ad) in got {
+            with[k].push((i, j, a));
+            sums[k].0 += a;
+            sums[k].1 += ad;
         }
     }
-    (m, lost)
+    Shares {
+        with,
+        apart: sums.into_iter().map(|(a, ad)| ad / a.max(1e-300)).collect(),
+        bare,
+    }
 }
 
 /// Scale the overlap areas so that the pairs of each face of A add up to `want_a` and those
@@ -221,50 +321,82 @@ impl Overlap {
     /// The overlap of faces `a` and `b` lying on one surface. Faces farther apart than `gap`
     /// (m) plus their size never pair.
     pub fn build(a: &[Polygon], b: &[Polygon], gap: f64) -> Overlap {
-        let area_a: Vec<f64> = a.iter().map(|p| polygon_area(p)).collect();
-        let area_b: Vec<f64> = b.iter().map(|p| polygon_area(p)).collect();
-        if a.is_empty() || b.is_empty() {
+        Overlap::of(a, b, gap, false)
+    }
+
+    /// The same for faces of two meshes that meet: those whose normals point the same way (out of
+    /// their own mesh) lie on the two sides of a wall and are no pair, however close.
+    pub fn facing(a: &[Polygon], b: &[Polygon], gap: f64) -> Overlap {
+        Overlap::of(a, b, gap, true)
+    }
+
+    fn of(a: &[Polygon], b: &[Polygon], gap: f64, facing: bool) -> Overlap {
+        let (a, b) = (Side::new(a.to_vec()), Side::new(b.to_vec()));
+        if a.faces.is_empty() || b.faces.is_empty() {
             let total = |v: &[f64]| if v.is_empty() { 0.0 } else { 1.0 };
             return Overlap {
                 pairs: vec![],
-                unmatched_a: total(&area_a),
-                unmatched_b: total(&area_b),
-                area_a,
-                area_b,
+                unmatched_a: total(&a.areas),
+                unmatched_b: total(&b.areas),
+                area_a: a.areas,
+                area_b: b.areas,
             };
         }
-        let (ha, hb) = (typical_size(&area_a), typical_size(&area_b));
-        let level = |own: f64, other: f64| {
-            ((own / other.max(1e-300)).log2().ceil().max(0.0) as u32 + 1).min(4)
+        let reach = Reach {
+            far: gap.max(0.0) + 2.0 * (a.size + b.size),
+            aside: f64::INFINITY,
+            normals: if facing { SAME_WAY } else { f64::INFINITY },
         };
-        let reach = gap.max(0.0) + 2.0 * (ha + hb);
-        let (na, nb) = (Nearest::new(a), Nearest::new(b));
-        let (ab, lost_a) = one_way(a, &nb, level(ha, hb), 0.25 * hb.max(1e-12), reach);
-        let (ba, lost_b) = one_way(b, &na, level(hb, ha), 0.25 * ha.max(1e-12), reach);
+        let ab = shares(&a, 0..a.faces.len(), &[(&b, reach)], 0);
+        let ba = shares(&b, 0..b.faces.len(), &[(&a, reach)], 0);
+        let lost = |s: &Shares, areas: &[f64]| s.bare.iter().sum::<f64>() / areas.iter().sum::<f64>().max(1e-300);
+        let (unmatched_a, unmatched_b) = (lost(&ab, &a.areas), lost(&ba, &b.areas));
+        let mut o = Overlap::of_shares(&ab.with[0], &ba.with[0], a.areas, b.areas);
+        (o.unmatched_a, o.unmatched_b) = (unmatched_a, unmatched_b);
+        o
+    }
+
+    /// The overlap of two sides from what the samples of either found on the other: `ab` by
+    /// (face of A, face of B), `ba` by (face of B, face of A), with the areas of the faces.
+    ///
+    /// A face whose own samples found nothing on the other side has no area to be covered there.
+    /// Where samples of the other side all ended on such faces (the rim of a rough mesh), those
+    /// faces take what was given to them, so nothing that found a partner is left without one.
+    pub fn of_shares(ab: &Shared, ba: &Shared, area_a: Vec<f64>, area_b: Vec<f64>) -> Overlap {
         // the area of each face that found a face on the other side
-        let (mut want_a, mut want_b) = (vec![0.0; a.len()], vec![0.0; b.len()]);
-        for (&(i, _), x) in &ab {
-            want_a[i] += x;
+        let found = |s: &Shared, n: usize| {
+            let mut v = vec![0.0; n];
+            for &(i, _, x) in s {
+                v[i] += x;
+            }
+            v
+        };
+        let (mut want_a, mut want_b) = (found(ab, area_a.len()), found(ba, area_b.len()));
+        for (given, wants, own) in [(ab, &mut want_b, area_a.len()), (ba, &mut want_a, area_b.len())] {
+            let mut met = vec![false; own];
+            for &(i, j, _) in given {
+                met[i] |= wants[j] > 0.0;
+            }
+            for &(_, j, x) in given.iter().filter(|p| !met[p.0]) {
+                wants[j] += x;
+            }
         }
-        for (&(j, _), x) in &ba {
-            want_b[j] += x;
-        }
-        let mut sum: HashMap<(usize, usize), f64> = HashMap::new();
-        for ((i, j), x) in ab {
-            *sum.entry((i, j)).or_insert(0.0) += 0.5 * x;
-        }
-        for ((j, i), x) in ba {
-            *sum.entry((i, j)).or_insert(0.0) += 0.5 * x;
-        }
-        let mut pairs: Vec<(usize, usize, f64)> =
-            sum.into_iter().map(|((i, j), x)| (i, j, x)).collect();
+        // the mean of the two estimates
+        let mut pairs: Shared = ab.iter().map(|&(i, j, x)| (i, j, 0.5 * x)).collect();
+        pairs.extend(ba.iter().map(|&(j, i, x)| (i, j, 0.5 * x)));
         pairs.sort_by_key(|p| (p.0, p.1));
+        pairs.dedup_by(|next, kept| {
+            let same = (next.0, next.1) == (kept.0, kept.1);
+            if same {
+                kept.2 += next.2;
+            }
+            same
+        });
         balance(&mut pairs, &want_a, &want_b);
-        let total = |v: &[f64]| v.iter().sum::<f64>().max(1e-300);
         Overlap {
             pairs,
-            unmatched_a: lost_a / total(&area_a),
-            unmatched_b: lost_b / total(&area_b),
+            unmatched_a: 0.0,
+            unmatched_b: 0.0,
             area_a,
             area_b,
         }
@@ -383,6 +515,21 @@ mod tests {
         // and back
         let back = Overlap::build(&b, &a, 1e-9).spread(&on_b).0;
         assert!((back.iter().sum::<f64>() - sa).abs() < 1e-13 * sa.abs());
+    }
+
+    #[test]
+    fn the_far_side_of_a_thin_wall_is_no_pair() {
+        // a plate 1 mm thick between z = −1 mm and 0, its faces 0.1 m wide, against a fluid above it
+        let turned = |z: f64| grid(10, 10, (0.0, 1.0), (0.0, 1.0)).into_iter().map(move |p| p.into_iter().rev().map(|x| [x[0], x[1], z]).collect::<Polygon>());
+        let fluid: Vec<Polygon> = turned(0.0).collect();
+        let near = grid(8, 8, (0.0, 1.0), (0.0, 1.0));
+        let plate: Vec<Polygon> = near.iter().cloned().chain(turned(-1e-3)).collect();
+        let o = Overlap::facing(&fluid, &plate, 0.0);
+        assert!(o.pairs.iter().all(|p| p.1 < near.len()), "a face of the far side takes heat");
+        assert!(o.unmatched_a == 0.0 && (o.unmatched_b - 0.5).abs() < 1e-12, "{} {}", o.unmatched_a, o.unmatched_b);
+        assert!((o.pairs.iter().map(|p| p.2).sum::<f64>() - 1.0).abs() < 1e-12);
+        // without looking at which way they face, the far side would take some of it
+        assert!(Overlap::build(&fluid, &plate, 0.0).unmatched_b < 0.1);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! range, resistances that look like the wrong units, and very resistive zones in steady runs.
 //! The catalog entries are in `rules.rs` (`bp.porous.*`).
 
-use crate::Facts;
+use crate::{Facts, SolverKind};
 use fluidcraft_case::porous::{ScreenModel, TWINE_RE_RANGE};
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
@@ -72,7 +72,8 @@ fn short(x: f64) -> String {
 
 /// Every porous and net finding.
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
-    let steady = f.physics.as_ref().is_some_and(|p| p.time == fluidcraft_case::setup::Time::Steady);
+    // (the lattice always runs in time)
+    let steady = f.solver != SolverKind::Lbm && f.physics.as_ref().is_some_and(|p| p.time == fluidcraft_case::setup::Time::Steady);
     for p in &f.porous {
         if let Some(solver) = &p.ignored_by {
             let what = if p.net { "net" } else { "porous zone" };
@@ -80,7 +81,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                 Issue::warning(
                     node(p),
                     format!(
-                        "{what} \"{}\" has no effect in this run: {solver} does not include porous zones and nets yet; they act in runs of the pressure-based finite-volume solver, single-phase or free-surface",
+                        "{what} \"{}\" has no effect in this run: {solver} does not include {what}s yet; they act in runs of the pressure-based finite-volume solver, single-phase or free-surface",
                         p.zone
                     ),
                 )

@@ -71,6 +71,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Schlichting & Gersten, Boundary-Layer Theory",
     },
     RuleInfo {
+        id: "bp.physics.passage_regime",
+        category: Category::Physics,
+        title: "Laminar or turbulent flow in a passage",
+        why: "The flow in a pipe or duct is laminar below a Reynolds number (mean speed times hydraulic diameter over the kinematic viscosity) of about 2300, and turbulent from about 4000. A laminar run of a turbulent flow loses far too little pressure: at Re 10⁵ in a smooth pipe the friction factor is 0.018, where the laminar 64/Re gives 0.0006. A turbulence model in a laminar flow adds friction and mixing that are not there. Between the two the flow switches back and forth.",
+        source: "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, ch. 8; Moody (1944), Trans. ASME 66",
+    },
+    RuleInfo {
         id: "bp.physics.transitional",
         category: Category::Physics,
         title: "Much of the boundary layer is likely laminar",
@@ -242,7 +249,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.rotation_solver",
         category: Category::Physics,
         title: "Rotating parts on a solver that does not turn them",
-        why: "Only FluidCraft's pressure-based finite-volume solver turns rotating zones and walls, in single-phase runs. The lattice Boltzmann method and the density-based solver leave them at rest, so a rotor there stands still and drives no flow. The free-surface solver leaves turning walls at rest and refuses rotating zones; a propeller under the free surface can be a propeller disk instead.",
+        why: "Only FluidCraft's pressure-based finite-volume solver has rotating zones, in single-phase runs and with a free surface. The lattice Boltzmann method turns a wall about an axis of its own, such as a wheel, and the density-based solver slides walls and turns none. A rotor in a zone stands still in both and drives no flow.",
         source: "FluidCraft (set-up check)",
     },
     RuleInfo {
@@ -263,7 +270,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.disk.cells",
         category: Category::Mesh,
         title: "Cells in a propeller disk or fan",
-        why: "A disk's force acts on the cells inside it. With fewer than 10 cells along its radius the load across the radius and the slipstream's contraction are smeared, and with fewer than 3 through its thickness its pressure jump sits in one or two cell layers, where the velocities wiggle next to it. A refinement zone around the disk gives it its own cells.",
+        why: "A disk's force acts on the cells inside it. With fewer than 10 cells along its radius the load across the radius and the slipstream's contraction are smeared, and with fewer than 3 through its thickness its pressure jump sits in one or two cell layers, where the velocities wiggle next to it. A refinement zone around the disk gives it its own cells. The cells of a lattice share the disk's volume, so there its thickness is of no consequence; they follow from the part and the refinement boxes around it.",
         source: "ITTC 7.5-03-03-01 (2024), Practical guidelines for ship self-propulsion CFD, §2.1.2 (at least 10 cells along the propeller's radius, 10 through its axial extent)",
     },
     RuleInfo {
@@ -382,8 +389,15 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.roughness_solver",
         category: Category::Physics,
         title: "Rough walls on a solver that has none",
-        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile.",
+        why: "Only FluidCraft's pressure-based finite-volume solver (one fluid, RANS or DES) takes a wall's roughness: its turbulence models shift their law of the wall by it. The lattice Boltzmann method, the density-based solver and the free-surface solver take rough walls as smooth, so their friction comes out too low. Under a steady wind the lattice method takes no friction off a rough ground at all, so that the wind keeps its profile. Where gusts come in with the wind, they bring down what the ground takes, and it takes the friction of the land.",
         source: "FluidCraft (set-up check)",
+    },
+    RuleInfo {
+        id: "bp.physics.gusts_solver",
+        category: Category::Physics,
+        title: "Gusts on a solver that models them",
+        why: "A wind over land is turbulent. The lattice Boltzmann solver follows the gusts one by one as they are carried through the domain, so it needs them at the inlet. The finite-volume solver has all of them in its turbulence model: the wind profile gives it the turbulent energy and the dissipation of the land upstream, and gusts at the inlet would count them twice.",
+        source: "Richards & Hoxey (1993), Appropriate boundary conditions for computational wind engineering models using the k-ε turbulence model, J. Wind Eng. Ind. Aerodyn. 46–47, 145–153; FluidCraft (set-up check)",
     },
     RuleInfo {
         id: "bp.physics.roughness_low_y_plus",
@@ -977,8 +991,8 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.porous.solver",
         category: Category::Physics,
         title: "A porous zone or net the solver does not include",
-        why: "Porous zones and nets are momentum sources of the pressure-based finite-volume solver, in single-phase runs and in free-surface (VOF) runs, where each fluid in a cell takes its own share. The lattice Boltzmann tunnel and the density-based solver do not include them yet, so in their runs the zone has no effect.",
-        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/solver.rs and, for free-surface runs, fv/src/vof/zones.rs; the other solvers do not read them)",
+        why: "Porous zones and nets are momentum sources of the pressure-based finite-volume solver, in single-phase runs and in free-surface (VOF) runs, where each fluid in a cell takes its own share. The lattice Boltzmann tunnel has porous zones, but not nets, and the density-based solver has neither, so in their runs such a zone has no effect.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/solver.rs and, for free-surface runs, fv/src/vof/zones.rs, and the lattice's are in src/zones.rs)",
     },
     RuleInfo {
         id: "bp.porous.cells_across",
@@ -1014,6 +1028,83 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "A very resistive porous zone in a steady run",
         why: "Where a porous zone takes a large pressure drop (many dynamic pressures), the flow has to find its way through and around it while the pressure across it builds up from the initial field. A solver that keeps the resistance as an explicit source loses diagonal dominance and converges slowly; FluidCraft keeps it implicit, so the run stays stable, but check that the zone's pressure drop has settled, and start from a run with a lower resistance if it has not.",
         source: "Ansys Fluent User's Guide (solution strategies for porous media: the resistance as a momentum source, a good initial guess of the pressure drop)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.solver",
+        category: Category::Physics,
+        title: "Trees the solver leaves out",
+        why: "Trees, hedges and other vegetation act on the wind through sources in the momentum, turbulence and energy equations of the pressure-based finite-volume solver, in single-phase runs and in free-surface runs, and through a force in the lattice Boltzmann tunnel. The density-based solver does not have them, so in its runs the wind blows through the zone as if nothing stood there.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/vegetation.rs, the lattice's are in src/zones.rs; the density-based solver does not read them)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.room",
+        category: Category::Domain,
+        title: "Trees close to the inlet, a side or the top",
+        why: "Most of the wind that meets a tree or a shelter belt turns aside and passes it. An inlet close in front holds the wind straight, and sides or a top close by squeeze it, so more of it blows through the leaves than would in the open. A shelter belt in front of a house took 21 % more force with two heights to the inlet, the sides and the top, 12 % with three, 7 % with four and 4 % with five, and the house behind it felt 36, 17, 9 and 5 % more drag. A wind tunnel sizes itself for the parts in it, not for the trees around them: there it was 40 %. The advice asks for four times the plants' size (their height, or their width across the wind when that is less), and its fix gives five.",
+        source: "COST Action 732 (Franke et al., 2007): five heights before, beside and above a building; FluidCraft numerics, measured on a shelter belt and a tree (docs/models/vegetation.md)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.cells_across",
+        category: Category::Mesh,
+        title: "Too few cells across a crown",
+        why: "The mesh does not follow the crowns: each cell takes the leaves of the part it covers, so a tree keeps its leaf area on any mesh. The wind that turns past the crown and closes behind it still needs cells to do it in. With four cells across a round crown its drag lies within a few per cent of a much finer mesh's for an open crown, and within about a tenth for a dense one; with two cells it can miss by a quarter.",
+        source: "FluidCraft numerics, measured on a cylinder of leaves in a uniform wind (docs/models/vegetation.md)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.turbulence",
+        category: Category::Physics,
+        title: "Trees with a turbulence model that takes only their drag",
+        why: "The wakes of leaves and branches turn the work of the wind into turbulence, and the large eddies break up on them. That turbulence mixes the wind back into the lee of a tree and carries fumes out of a street. The k-ε and k-ω models have terms for it. Spalart–Allmaras carries no turbulence energy to add it to, and the Reynolds stress and elliptic-blending models would need terms of their own, so with them the plants only hold the wind back. A large-eddy or detached-eddy simulation makes the crowns' eddies itself.",
+        source: "Green (1992), PHOENICS J. Comput. Fluid Dyn. Appl. 5, 294–312; Katul, Mahrt, Poggi & Sanz (2004), One- and two-equation models for canopy turbulence, Boundary-Layer Meteorol. 113, 81–109",
+    },
+    RuleInfo {
+        id: "bp.vegetation.leaf_area",
+        category: Category::Physics,
+        title: "More leaves than trees carry",
+        why: "The leaf area index, the one-sided area of the leaves over each square metre of ground, is about 2 to 10 in forests and crops. The leaf area density is that index over the height of the crown, so a density that fits a small street tree, about 1 m²/m³, gives a tall one several times too many leaves, and the wind goes round it as round a wall.",
+        source: "Katul, Mahrt, Poggi & Sanz (2004), Boundary-Layer Meteorol. 113, 81–109 (eight canopies with leaf area indices of 2 to 10); Majumdar et al. (2024), The drag length is key to quantifying tree canopy drag, arXiv:2411.01570",
+    },
+    RuleInfo {
+        id: "bp.vegetation.drag",
+        category: Category::Physics,
+        title: "A drag coefficient of the leaves given with the ½",
+        why: "Studies of plants in the wind write the drag per volume as ρ C_d a u², without the ½ of other drag coefficients, and find C_d from 0.1 to 0.3. A coefficient taken from a text that writes ½ ρ C_d a u² is twice as large and doubles the drag here.",
+        source: "Majumdar et al. (2024), The drag length is key to quantifying tree canopy drag, arXiv:2411.01570 (Table A.2: 0.13 to 0.2 in forests)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.cooling",
+        category: Category::Physics,
+        title: "Trees that cool more than the sun heats",
+        why: "Leaves cool the air by turning water into vapour, with heat from the sun and from the air. On a clear summer day the sun gives about 1000 W to each square metre of ground at noon, so a crown that takes more than that from the air over each square metre has a cooling set too high. The setting is per cubic metre of the zone: simulations of street trees take 250 to 350 W/m³ over crowns a few metres high.",
+        source: "Gromke et al. (2015), CFD analysis of transpirational cooling by vegetation, Build. Environ. 83, 11–26",
+    },
+    RuleInfo {
+        id: "bp.convergence.wind_start",
+        category: Category::Convergence,
+        title: "A run under a wind that starts the same at every height",
+        why: "The wind over land is slow near the ground. A run that starts with one speed everywhere has too much of it there, and only the friction of the ground takes it out, a little in each iteration: 300 m into open land the wind at a person's height was a third too strong after 60 iterations and 9 % after 150, and it took some 400 to come down to the inlet's. A run that starts from the wind of the inlet has it from the first iteration.",
+        source: "FluidCraft numerics, measured on 300 m of open land (docs/models/wind-comfort.md); Blocken, Stathopoulos & Carmeliet (2007), Atmos. Environ. 41(2), 238–252 (the wind of the inlet must reach the buildings unchanged)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.room",
+        category: Category::Domain,
+        title: "Room round the buildings",
+        why: "An inlet, sides or a top close to the buildings squeeze the wind past them, and it blows harder in the streets than it would in the open. The guidelines ask for five heights of the tallest building in front, to the sides and above, ten to fifteen behind, and buildings that fill at most 3 % of the tunnel's cross-section.",
+        source: "Tominaga et al. (2008), AIJ guidelines for practical applications of CFD to pedestrian wind environment around buildings, J. Wind Eng. Ind. Aerodyn. 96, 1749–1761; COST Action 732 (Franke et al., 2007)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.cells",
+        category: Category::Mesh,
+        title: "Cells where people walk",
+        why: "The wind changes fast close to the ground. In the first cell it is the law of the wall that says how strong it is, not the flow round the buildings, so the height the wind is judged at (1.5 to 1.75 m) should be in the third cell above the ground or higher.",
+        source: "Tominaga et al. (2008), J. Wind Eng. Ind. Aerodyn. 96, 1749–1761 (evaluation height in the third grid cell or higher)",
+    },
+    RuleInfo {
+        id: "bp.wind_comfort.lattice",
+        category: Category::Physics,
+        title: "Wind comfort in a wind without gusts",
+        why: "Over land the ground slows the wind down, and gusts bring faster air to the ground just as quickly: the two keep each other in balance, and the gusts fill the wake behind a building. The finite volumes have the gusts in their turbulence model. The lattice Boltzmann solver follows them one by one, so they have to come in with the wind. Without them the ground takes no friction off the wind on the lattice, since the wind would only get weaker on its way to the buildings: near the ground it blows too hard in the open, and the calm behind a building reaches too far.",
+        source: "Tominaga et al. (2008), AIJ guidelines for practical applications of CFD to pedestrian wind environment around buildings, J. Wind Eng. Ind. Aerodyn. 96, 1749–1761 (large eddy simulation, turbulence at the inflow); FluidCraft (src/gusts.rs)",
     },
     RuleInfo {
         id: "bp.phase_change.time_step",
@@ -1091,6 +1182,13 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "Solid properties outside the range of real solids",
         why: "Solids have densities of about 10 (foams) to 23 000 kg/m³, specific heats of about 100 to 5000 J/(kg·K) and conductivities of about 0.01 (aerogels, insulation) to 2500 W/(m·K) (diamond). A value outside these is most likely in another unit: g/cm³, kJ/(kg·K) or W/(mm·K).",
         source: "Incropera & DeWitt, Appendix A (Tables A.1–A.3, thermophysical properties of solids)",
+    },
+    RuleInfo {
+        id: "bp.cht.perfect_contact",
+        category: Category::Physics,
+        title: "Parts that touch without a contact resistance",
+        why: "Two parts that are pressed together touch only at the tips of their roughness, with air, paste or glue in between, and heat needs a step in the temperature to cross: most measured joints have a thermal resistance of 5e-6 to 5e-4 m²·K/W, 0.5 to 50 K at 10 W/cm². Solids that touch pass heat as if they were one piece until they are given a contact, which is right for parts that are soldered, welded or cast together and too cool for the rest.",
+        source: "Çengel, Heat Transfer: A Practical Approach, §3-2 (the range of measured contact resistances); Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, §3.1.4",
     },
     RuleInfo {
         id: "bp.particles.volume_fraction",
@@ -1904,6 +2002,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     let mut v = vec![];
     compressibility(f, &mut v);
     physics(f, &mut v);
+    crate::passage::rules(f, &mut v);
     rheology(f, &mut v);
     crate::rotation::rules(f, &mut v);
     crate::roughness::rules(f, &mut v);
@@ -1931,6 +2030,8 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::properties::rules(f, &mut v);
     periodic(f, &mut v);
     crate::porous::rules(f, &mut v);
+    crate::vegetation::rules(f, &mut v);
+    crate::wind_site::rules(f, &mut v);
     crate::phase_change::rules(f, &mut v);
     cht(f, &mut v);
     particles(f, &mut v);
@@ -2117,7 +2218,7 @@ fn physics_node(name: &str) -> NodePath {
     NodePath::new(&["physics", name])
 }
 
-fn set_turbulence(name: &str, t: Turbulence) -> serde_json::Value {
+pub(crate) fn set_turbulence(name: &str, t: Turbulence) -> serde_json::Value {
     json!({"name": name, "turbulence": t.id()})
 }
 
@@ -2441,6 +2542,10 @@ fn domain_json(sides: [f64; 6]) -> serde_json::Value {
 }
 
 fn domain(f: &Facts, v: &mut Vec<Issue>) {
+    // buildings need room by how tall they are, not by how far the town reaches: `wind_site` has that
+    if f.wind_study() {
+        return;
+    }
     if let (Some(d), Some(flow)) = (&f.domain, &f.flow) {
         let node = NodePath::new(&["regions", &d.region]);
         let have = [d.x_min, d.x_max, d.y_min, d.y_max, d.z_min, d.z_max];
@@ -2717,7 +2822,7 @@ fn multiphase(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
-fn blockage_text(b: f64) -> String {
+pub(crate) fn blockage_text(b: f64) -> String {
     format!("the body blocks {:.1} % of the domain's cross-section (best practice: at most 3 %), which speeds the flow up around it", 100.0 * b)
 }
 
@@ -3156,6 +3261,25 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                 );
             }
         }
+    }
+    // parts that touch and pass heat as if they were one piece
+    if let Some(first) = f.touching.first() {
+        let pair = |[a, b]: &[String; 2]| format!("\"{a}\" and \"{b}\"");
+        let named: Vec<String> = f.touching.iter().take(3).map(pair).collect();
+        let more = match f.touching.len().saturating_sub(named.len()) {
+            0 => String::new(),
+            n => format!(" (and {n} more pair{})", if n == 1 { "" } else { "s" }),
+        };
+        let i = Issue::info(
+            NodePath::new(&["solids", &first[0]]),
+            format!("solids {}{more} have no contact of their own: where they touch, heat crosses as if they were one piece, with no step in the temperature. That is right for parts that are soldered, welded or cast together; pressed or glued parts are hotter behind the joint", named.join(", ")),
+        )
+        .rule("bp.cht.perfect_contact")
+        .hint("Give the two a contact (solid.contact, or Contact with other solids in the solid's panel): a resistance, 5e-6 to 5e-4 m²·K/W for most joints, or a layer of paste or glue by its thickness and conductivity.");
+        v.push(match &f.touching[..] {
+            [one] => i.fix("They are one piece", "solid.contact", json!({"solids": one, "contact": {"type": "perfect"}})),
+            _ => i,
+        });
     }
     let coupled: Vec<&SolidFacts> = f.solids.iter().filter(|s| s.coupled).collect();
     let Some(p) = &f.physics else { return };
@@ -3785,7 +3909,7 @@ fn verification(f: &Facts, v: &mut Vec<Issue>) {
     v.push(Issue::info("study", text).rule("bp.verification.grid_study").hint("Tools > Parameter study, varying the grid (cells); report.html then shows the uncertainty"));
 }
 
-fn sci(x: f64) -> String {
+pub(crate) fn sci(x: f64) -> String {
     if x >= 1e4 {
         let e = x.log10().floor();
         format!("{:.1}·10^{}", x / 10f64.powf(e), e as i32)
@@ -3794,7 +3918,7 @@ fn sci(x: f64) -> String {
     }
 }
 
-fn short(x: f64) -> String {
+pub(crate) fn short(x: f64) -> String {
     if x >= 0.1 {
         format!("{x:.2}")
     } else {

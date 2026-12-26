@@ -11,9 +11,10 @@
 
 use crate::fields::{fields_due, save_post, Sent, Snapshots};
 use crate::run::{written, Budget, More, Normaliser, Requests, ResidualRow, RunEvent, RunRequest, StepStatus};
+use crate::wind_points::{has_energy, FvWind};
 use fluidcraft::case::PolySource;
 use fluidcraft::case::{
-    applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
+    applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, Logic, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
     MAX_INNER_ITERATIONS, STEADY_ITERATION_CAP,
 };
 use fluidcraft::tunnel::Sample;
@@ -24,6 +25,7 @@ use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::{BodyMeshMotion, BodyMotion, Continuum, Initial, Setup, TimeStepping, Turbulence, WallTreatment};
 use fluidcraft_case::setup::{Phases, Time};
 use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver, SolverError};
+use fluidcraft_fv::cht::case::SolidMeshes;
 use fluidcraft_fv::compressible::solver::GasSolver;
 use fluidcraft_fv::compressible::FluxScheme;
 use fluidcraft_fv::solver::FvSolver;
@@ -293,8 +295,9 @@ pub(crate) fn run_live(
     // binds to the boundary that names it
     fluidcraft::parts::forget_failed_surface_names();
     case.sync_setup_parts();
-    // the tables boundaries follow (Given as: Table, profiles from tables), read from the case's tables
-    if let Err(e) = case.bake_tables() {
+    // the tables boundaries follow (Given as: Table, profiles from tables), read from the case's tables,
+    // and the functions, read with its parameters
+    if let Err(e) = case.bake_tables().and_then(|_| case.read_functions()) {
         return fail(&mut rec, e);
     }
     // Single precision for the finite-volume solver is mixed precision: the linear solves of
@@ -383,11 +386,17 @@ pub(crate) fn run_live(
     let mut notes = made.warnings.clone();
     let mut sea_reference = None;
     // the parts' own surfaces, which the insides of conducting solid parts are meshed from
-    let mut part_surfaces = None;
+    let mut solid_meshes = SolidMeshes::FromFluidMesh;
     match &*recipe {
         crate::mesh::Recipe::Auto(plan) => {
             notes.extend(plan_y_plus_note(plan.y_plus.value, phys));
-            part_surfaces = Some(plan.parts.clone());
+            if !case.setup.solids.is_empty() {
+                solid_meshes = match crate::inside::materials(&case) {
+                    None => SolidMeshes::Surfaces(plan.parts.clone()),
+                    Some(Ok(walls)) => SolidMeshes::Walls(walls),
+                    Some(Err(e)) => return fail(&mut rec, e),
+                };
+            }
         }
         crate::mesh::Recipe::Sea { reference, .. } => sea_reference = Some(*reference),
         _ => {}
@@ -482,6 +491,8 @@ pub(crate) fn run_live(
         // the structure on the coupled walls; mode files are taken from the case file's folder
         // when it was read
         fluidcraft_fsi::setup::build(&case.setup, &region, mesh, std::path::Path::new(".")).map(|mut s| {
+            // what the functions the boundaries' values follow come to
+            s.fv.function_notes().iter().for_each(|n| sink(RunEvent::Note(n.clone())));
             // the liquid film on the walls: the droplets join it, a steady run settles it at the end
             film = s.fv.film().cloned();
             if let (Some(p), Some(f)) = (particles.as_mut(), film.clone()) {
@@ -505,13 +516,10 @@ pub(crate) fn run_live(
             Box::new(s) as Box<dyn Solver>
         })
     } else {
-        use fluidcraft_fv::cht::case::SolidMeshes;
-        let solids = match part_surfaces {
-            Some(p) if !case.setup.solids.is_empty() => SolidMeshes::Surfaces(p),
-            _ => SolidMeshes::FromFluidMesh,
-        };
-        FvSolver::with_solids(&case.setup, &region, mesh, solids).map(|mut s| {
+        FvSolver::with_solids(&case.setup, &region, mesh, solid_meshes).map(|mut s| {
             notes.extend(s.solid_notes().iter().cloned());
+            // what the functions the boundaries' values follow come to
+            s.function_notes().iter().for_each(|n| sink(RunEvent::Note(n.clone())));
             // the GPU: yours, or by the numerics' automatic rule. What keeps a case on the CPU is said in the device
             // the run starts with ("CPU (GPU not used: why)"), and the case runs on the CPU as it always did.
             if case.solver.numerics.wants_gpu(cells) {
@@ -796,16 +804,15 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     let along = case.setup.free_stream(region).map(|f| f.velocity).or_else(|| fluidcraft::model::main_inlet(region).and_then(|b| b.inflow_direction()));
     // the user's zones with cells of their own size, the physics zones' and the other settings
     // go into whichever plan the parts make
-    let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| {
-        plan_with(faces, domain, base, layers, &controls, flow).map(|mut p| {
-            p.zones = zones.clone();
-            p.refine_physics_zones(&physics);
-            if let Some(d) = along {
-                p.flow_along(d);
-            }
-            p
-        })
+    let settled = |mut p: fluidcraft_fv::auto_mesh::MeshPlan| {
+        p.zones = zones.clone();
+        p.refine_physics_zones(&physics);
+        if let Some(d) = along {
+            p.flow_along(d);
+        }
+        p
     };
+    let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| plan_with(faces, domain, base, layers, &controls, flow).map(settled);
     let phys = case.setup.physics.by_name(&region.physics);
     let inlet = case.setup.inflow_speed(region);
     let initial = phys.and_then(|p| match p.initial {
@@ -837,12 +844,16 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         // the density-based solver's inviscid flow has no boundary layer: no prism layers
         inviscid: phys.is_some_and(|p| p.turbulence == fluidcraft_case::setup::Turbulence::Inviscid),
     };
+    // the fluid inside the parts: its walls and openings instead of a box around them
+    if let Some(made) = case.inside() {
+        let made = made?;
+        let fluid = crate::inside::fluid(&case, region, &made);
+        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0);
+        return fluidcraft_fv::auto_mesh::inside::plan(&fluid, base_size, prism_layers, &controls, Flow { speed, ..flow }).map(settled);
+    }
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
     // "Sting/Side"), which the setup names in the parts' wall, so a report can take one part
     // or some of its surfaces
-    if let Some(why) = fluidcraft::parts::unmeshable(&case.tunnel.parts) {
-        return Err(why);
-    }
     if !case.tunnel.parts.is_empty() {
         let s = fluidcraft::parts::surface(&case.tunnel.parts, std::path::Path::new("."))?;
         let mut faces: Vec<(String, Vec<[[f64; 3]; 3]>)> = vec![];
@@ -1225,6 +1236,8 @@ fn run_solver(
     let mut met: Vec<String> = vec![];
     // the time step of the latest step, for where the Courant number is largest at the end
     let mut last_dt = 0.0;
+    // the points the mean wind is measured at, when the run is asked to
+    let mut wind: Option<FvWind> = None;
     // the run goes in stretches: until its stopping criteria (or a Step's steps) end it, then it
     // keeps its solution and waits; More takes it on from where it is
     loop {
@@ -1247,7 +1260,7 @@ fn run_solver(
                                 crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
                             }
                             total = limit(budget, from, &stopping);
-                            sink(RunEvent::Limit(total));
+                            sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
                             sink(RunEvent::Reports(if changed { samples.clone() } else { vec![] }));
                         }
                         Some(RunRequest::ReportsOn(now)) => on = now.in_run(case),
@@ -1261,10 +1274,15 @@ fn run_solver(
                         }
                         Some(RunRequest::Numerics(n)) => take_numerics(solver.as_mut(), &mut numerics, n, case, steps, sink),
                         Some(RunRequest::Normalisation(n)) => read = n,
+                        Some(RunRequest::MeasureWind(points)) => {
+                            wind = Some(FvWind::new(points, !transient, has_energy(solver.fields()), total, steps, solver.time()));
+                            sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
+                        }
                         _ => {}
                     },
                 }
             }
+            let (mut ends, mut out_of_time) = (None, false);
             if let Some(last) = samples.last().filter(|_| budget.criteria()) {
                 // the latest residuals as the residual plot shows them, for a steady run's
                 // residual limit
@@ -1277,22 +1295,31 @@ fn run_solver(
                     sink(RunEvent::Met(now.clone()));
                     met = now;
                 }
-                if let Some(r) = should_stop(&stopping, &p) {
-                    break (false, r);
+                ends = should_stop(&stopping, &p);
+                out_of_time = stopping.iter().any(|c| c.enabled && c.logic == Logic::Or && matches!(c.kind, StopKind::WallTime { .. }) && c.met(&p));
+            }
+            if ends.is_none() && total.is_some_and(|t| steps >= t) {
+                let own = budget.end(from, None).is_some_and(|e| steps >= e);
+                ends = Some(if own {
+                    budget.reason(if transient { "time step" } else { "iteration" })
+                } else if capped(&stopping) {
+                    format!("safety limit of {STEADY_ITERATION_CAP} iterations (no stopping criterion limits the run)")
+                } else {
+                    "step limit".into()
+                });
+            }
+            // a steady run that measures the wind goes on until its mean holds still, but not past a limit on the time
+            if let Some(w) = wind.as_mut().filter(|_| budget.criteria() && !out_of_time) {
+                let before = w.ended();
+                if let Some(why) = before.clone().or(ends.take()) {
+                    ends = w.over(steps, why);
+                    if before.is_none() && ends.is_none() {
+                        sink(RunEvent::Limit(w.end(total)));
+                    }
                 }
             }
-            if total.is_some_and(|t| steps >= t) {
-                let own = budget.end(from, None).is_some_and(|e| steps >= e);
-                break (
-                    false,
-                    if own {
-                        budget.reason(if transient { "time step" } else { "iteration" })
-                    } else if capped(&stopping) {
-                        format!("safety limit of {STEADY_ITERATION_CAP} iterations (no stopping criterion limits the run)")
-                    } else {
-                        "step limit".into()
-                    },
-                );
+            if let Some(why) = ends {
+                break (false, why);
             }
             // one step (a steady run's iteration) at a time, each sampled: the plots and the
             // stopping criteria see every one
@@ -1392,6 +1419,9 @@ fn run_solver(
                 surface_stats,
             };
             samples.push(sample.clone());
+            if let Some(w) = wind.as_mut() {
+                w.follow(&mut snaps, solver.fields(), steps, solver.time(), false);
+            }
             if let Some((w, save)) = rec.as_mut() {
                 let mut row = vec![force[0], force[1], force[2], sample.cd, moment[0], moment[1], moment[2]];
                 row.extend(columns.0.iter().map(|p| sample.probe(p.key())));
@@ -1474,6 +1504,11 @@ fn run_solver(
         if let Some(f) = film.as_ref().filter(|_| !transient && steps > from) {
             f.lock().settle();
         }
+        if let Some(w) = wind.as_mut() {
+            w.follow(&mut snaps, solver.fields(), steps, solver.time(), true);
+            w.rest();
+            w.mean().into_iter().for_each(|m| sink(RunEvent::Wind(Arc::new(m))));
+        }
         // the final fields, for the scenes, the solution history and the advisor's checks of the
         // finished run (the wall y+ and the like), with a window or without one (an agent's
         // headless session has no live scenes, and its advice after the run needs them too)
@@ -1503,9 +1538,6 @@ fn run_solver(
         }
         // what the physics zones report: pressure drops, net drag and lift, rotor torque and power
         for n in solver.report_lines().into_iter().filter(|_| stepped) {
-            sink(RunEvent::Note(n));
-        }
-        for n in solid_heat_notes(solver.as_ref(), &case.setup).into_iter().filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
         if let Some(st) = rec.as_ref().and_then(|(w, _)| fluidcraft_fsi::flow::read_record(&w.dir.join("fsi.csv"))) {
@@ -1610,9 +1642,15 @@ fn run_solver(
         (budget, from) = (next, steps);
         total = limit(budget, from, &stopping);
         crate::run::reopen(rec.as_mut().map(|(w, _)| w), sink);
-        sink(RunEvent::Continued { total });
-        let _ = reply.send(Ok(total));
+        let end = with_the_wind(total, budget, wind.as_ref());
+        sink(RunEvent::Continued { total: end });
+        let _ = reply.send(Ok(end));
     }
+}
+
+/// The step a run ends at, at the latest, when its criteria end it at `total`: what the mean wind takes comes after.
+fn with_the_wind(total: Option<usize>, budget: Budget, wind: Option<&FvWind>) -> Option<usize> {
+    wind.filter(|_| budget.criteria()).map_or(total, |w| w.end(total))
 }
 
 /// Numerics changed while the run goes (or waits): the solver takes them from its next step
@@ -1789,35 +1827,6 @@ fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, wall
     } else {
         format!("{what}: fits the wall-resolved k-ω SST")
     })
-}
-
-/// The heat each conducting solid gives the fluid through the surfaces they share (W, negative
-/// when the fluid heats it), with what it makes and its mean temperature, as lines for the
-/// output window. Empty without solids.
-pub fn solid_heat_notes(solver: &dyn Solver, setup: &Setup) -> Vec<String> {
-    let mut v = vec![];
-    for s in setup.solids.iter() {
-        let mut specs: Vec<ReportSpec> = s
-            .interface_surfaces(setup)
-            .into_iter()
-            .map(|f| ReportSpec { id: format!("q {f}"), quantity: ReportQuantity::SurfaceAverage { field: "Heat flow".into(), surface: f, component: 0 } })
-            .collect();
-        specs.push(ReportSpec { id: "mean".into(), quantity: ReportQuantity::VolumeAverage { field: "Temperature".into(), zone: Some(s.name.clone()), component: 0 } });
-        let got = solver.sample(&specs);
-        let q: f64 = got.iter().filter(|x| x.id.starts_with("q ")).map(|x| x.value).sum();
-        let mut line = format!("Solid {}: {q:.4} W into the fluid", s.name);
-        if let Some(h) = s.heat_source.filter(|h| h.value() != 0.0) {
-            match h {
-                fluidcraft_case::solid::HeatSource::Total { value } => line.push_str(&format!(" (it makes {value:.4} W)")),
-                fluidcraft_case::solid::HeatSource::PerVolume { value } => line.push_str(&format!(" (it makes {value:.4e} W/m³)")),
-            }
-        }
-        if let Some(t) = got.iter().find(|x| x.id == "mean") {
-            line.push_str(&format!(", mean temperature {:.2} K", t.value));
-        }
-        v.push(line);
-    }
-    v
 }
 
 /// A line when the run ended with a temperature nothing can have: below absolute zero, or no number at all. The flow can look sound all

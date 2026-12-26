@@ -13,6 +13,14 @@
 //! `Name` when it is one word. A unit is read only right after a number, and its parts are
 //! joined without spaces (`m/s`, `kg/m3`, `N·m`): `2 m / t` divides by a parameter `t`, while
 //! `2 m/t` is metres per tonne. `${t}` is always the parameter.
+//!
+//! Conditions, as in the field functions of the results: `c ? a : b` is `a` where `c` is true and
+//! `b` where it is not, `< <= > >= == !=` compare two values of the same kind (or one with 0), and
+//! `&& || !` join comparisons. A condition is a plain number, 1 or 0; any number but 0 is true.
+//!
+//! The same language writes the functions of the position and the time that a boundary's values can
+//! follow ([`crate::function`]): [`parse_in`] reads the variables' names, and [`Expr::fast`] makes
+//! plain arithmetic of the expression for the solver.
 
 use crate::objects::named;
 use crate::units::{parse_unit, superscript, to_si, Dim, Quantity};
@@ -20,6 +28,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fmt;
+
+mod fast;
+pub use fast::Fast;
 
 /// A named value ("Global parameter"), e.g. `U_inf = 12 m/s`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,8 +203,14 @@ enum Node {
     Num { q: Quantity, unit: bool },
     Const(f64),
     Ref { name: String, style: Style },
+    /// One of the variables the expression was read with ([`parse_in`]), by its place among them.
+    Var(usize),
     Neg(Box<Expr>),
+    Not(Box<Expr>),
+    /// `+ - * / ^`, the comparisons `< ≤ > ≥ = ≠`, `&` (and) and `|` (or).
     Bin { op: char, at: (usize, usize), l: Box<Expr>, r: Box<Expr> },
+    /// The condition, the value where it is true and the one where it is not.
+    Choice { of: Box<[Expr; 3]>, at: (usize, usize) },
     Call { name: &'static str, args: Vec<Expr> },
 }
 
@@ -214,10 +231,12 @@ enum Tok {
     End,
 }
 
-struct Parser {
+struct Parser<'a> {
     s: Vec<char>,
     pos: usize,
     depth: usize,
+    /// Words that are variables here, never parameters or units ([`parse_in`]).
+    variables: &'a [&'a str],
 }
 
 /// Unit spellings that are not units here, with the one to write.
@@ -263,7 +282,7 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("l", "L"),
 ];
 
-impl Parser {
+impl Parser<'_> {
     fn ws(&self, mut i: usize) -> usize {
         while self.s.get(i).is_some_and(|c| c.is_whitespace()) {
             i += 1;
@@ -299,7 +318,20 @@ impl Parser {
             '÷' => '/',
             '*' if s.get(i + 1) == Some(&'*') => return Ok((Tok::Op('^'), i + 2)),
             '*' => '*',
-            '=' => return Err(err("an expression has no \"=\"", "write only the value, e.g. 0.5 * ${U_inf}", i, i + 1)),
+            // a comparison or a condition's sign of two characters is one operator
+            '<' | '>' | '=' | '!' if s.get(i + 1) == Some(&'=') => {
+                let op = match c {
+                    '<' => '≤',
+                    '>' => '≥',
+                    '=' => '=',
+                    _ => '≠',
+                };
+                return Ok((Tok::Op(op), i + 2));
+            }
+            '&' | '|' if s.get(i + 1) == Some(&c) => return Ok((Tok::Op(c), i + 2)),
+            '&' | '|' => return Err(err(format!("unexpected \"{c}\""), "write && for and, || for or", i, i + 1)),
+            '<' | '>' | '≤' | '≥' | '≠' | '!' | '?' | ':' => c,
+            '=' => return Err(err("an expression has no \"=\"", "write only the value, e.g. 0.5 * ${U_inf}; == compares two values", i, i + 1)),
             '{' | '}' => return Err(err(format!("unexpected \"{c}\""), "write a parameter as ${Name}", i, i + 1)),
             _ => return Err(err(format!("unexpected \"{c}\""), "use numbers with units, + - * / ^, ( ), functions such as sqrt(x) and parameters as ${Name}", i, i + 1)),
         };
@@ -374,7 +406,58 @@ impl Parser {
         Ok((t, i, e))
     }
 
+    /// The whole of an expression: a sum, or a choice between two.
     fn expr(&mut self) -> Result<Expr, ExprError> {
+        let c = self.either()?;
+        let (Tok::Op('?'), a, b) = self.peek()? else { return Ok(c) };
+        self.pos = b;
+        let yes = self.expr()?;
+        match self.peek()? {
+            (Tok::Op(':'), _, e) => self.pos = e,
+            (_, x, y) => return Err(err("a choice without its \":\"", "write condition ? value : other value, e.g. ${U} > 10 m/s ? 2 : 1", x, y.max(x + 1))),
+        }
+        let no = self.expr()?;
+        Ok(Expr { start: c.start, end: no.end, node: Node::Choice { of: Box::new([c, yes, no]), at: (a, b) } })
+    }
+
+    fn either(&mut self) -> Result<Expr, ExprError> {
+        self.joined('|', Self::both)
+    }
+
+    fn both(&mut self) -> Result<Expr, ExprError> {
+        self.joined('&', |p| p.compared(&['=', '≠'], |p| p.compared(&['<', '≤', '>', '≥'], Self::sum)))
+    }
+
+    /// Conditions joined by `op`, each read by `next`.
+    fn joined(&mut self, op: char, next: impl Fn(&mut Self) -> Result<Expr, ExprError>) -> Result<Expr, ExprError> {
+        let mut l = next(self)?;
+        while let (Tok::Op(o), a, b) = self.peek()? {
+            if o != op {
+                break;
+            }
+            self.pos = b;
+            let r = next(self)?;
+            l = bin(op, (a, b), l, r);
+        }
+        Ok(l)
+    }
+
+    /// Two values compared by one of `ops`, each read by `next`; or one value alone.
+    fn compared(&mut self, ops: &[char], next: impl Fn(&mut Self) -> Result<Expr, ExprError>) -> Result<Expr, ExprError> {
+        let l = next(self)?;
+        let (Tok::Op(op), a, b) = self.peek()? else { return Ok(l) };
+        if !ops.contains(&op) {
+            return Ok(l);
+        }
+        self.pos = b;
+        let r = next(self)?;
+        match self.peek()? {
+            (Tok::Op(o), x, y) if ops.contains(&o) => Err(err("a comparison takes two values", "join two comparisons with &&, e.g. 1 m < z && z < 2 m", x, y)),
+            _ => Ok(bin(op, (a, b), l, r)),
+        }
+    }
+
+    fn sum(&mut self) -> Result<Expr, ExprError> {
         let mut l = self.term()?;
         loop {
             match self.peek()? {
@@ -423,6 +506,11 @@ impl Parser {
                 let x = self.unary()?;
                 Ok(Expr { start: a, end: x.end, node: Node::Neg(Box::new(x)) })
             }
+            (Tok::Op('!'), a, b) => {
+                self.pos = b;
+                let x = self.unary()?;
+                Ok(Expr { start: a, end: x.end, node: Node::Not(Box::new(x)) })
+            }
             (Tok::Op('+'), _, b) => {
                 self.pos = b;
                 self.unary()
@@ -461,6 +549,7 @@ impl Parser {
                     return self.call(w, a, b, open);
                 }
                 let node = match w.as_str() {
+                    v if self.variables.contains(&v) => Node::Var(self.variables.iter().position(|x| *x == v).unwrap_or_default()),
                     "pi" | "π" => Node::Const(std::f64::consts::PI),
                     "e" => Node::Const(std::f64::consts::E),
                     f if FUNCTIONS.contains(&f) || f == "log" => return Err(err(format!("{f} is a function"), format!("write {f}(x)"), a, b)),
@@ -625,8 +714,8 @@ impl Parser {
             }
             _ => {}
         }
-        // a word that goes on (U_inf, m2x) is a name, not a unit
-        if s.get(j).is_some_and(|c| c.is_alphanumeric() || *c == '_') {
+        // a word that goes on (U_inf, m2x) is a name, not a unit, and so is a variable (t is no tonne)
+        if s.get(j).is_some_and(|c| c.is_alphanumeric() || *c == '_') || self.variables.contains(&t.as_str()) {
             return None;
         }
         Some((t, j))
@@ -644,13 +733,20 @@ fn combine(a: Dim, b: Dim, k: i32) -> Option<Dim> {
 
 /// Parse an expression.
 pub fn parse(text: &str) -> Result<Expr, ExprError> {
+    parse_in(text, &[])
+}
+
+/// Parse an expression in which the words `variables` stand for values that change (the position,
+/// the time): bare, they are never a parameter or a unit. `${x}` is the parameter all the same.
+pub fn parse_in(text: &str, variables: &[&str]) -> Result<Expr, ExprError> {
     if text.trim().is_empty() {
         return Err(err("there is no value", "write a number with its unit, e.g. 12 m/s, or an expression such as 0.5 * ${U_inf}", 0, 0));
     }
-    let mut p = Parser { s: text.chars().collect(), pos: 0, depth: 0 };
+    let mut p = Parser { s: text.chars().collect(), pos: 0, depth: 0, variables };
     let e = p.expr()?;
     match p.peek()? {
         (Tok::End, _, _) => Ok(e),
+        (Tok::Op(':'), a, b) => Err(err("a \":\" without its \"?\"", "write condition ? value : other value", a, b)),
         (Tok::Op(')'), a, b) => Err(err("a \")\" without its \"(\"", "remove it, or add \"(\" where the group starts", a, b)),
         (Tok::Op(','), a, b) => Err(err("a comma outside a function", "write decimals with a point (2.5), and commas only between a function's values: max(1, 2)", a, b)),
         (_, a, b) => Err(err(format!("unexpected \"{}\"", p.text(a, b)), "", a, b)),
@@ -666,29 +762,70 @@ impl Expr {
     fn refs(&self, out: &mut Vec<(String, usize, usize, Style)>) {
         match &self.node {
             Node::Ref { name, style } => out.push((name.clone(), self.start, self.end, *style)),
-            Node::Neg(x) => x.refs(out),
+            Node::Neg(x) | Node::Not(x) => x.refs(out),
             Node::Bin { l, r, .. } => {
                 l.refs(out);
                 r.refs(out);
             }
+            Node::Choice { of, .. } => of.iter().for_each(|a| a.refs(out)),
             Node::Call { args, .. } => args.iter().for_each(|a| a.refs(out)),
-            Node::Num { .. } | Node::Const(_) => {}
+            Node::Num { .. } | Node::Const(_) | Node::Var(_) => {}
         }
     }
 
     /// The value, with `lookup` giving each parameter's (or why it has none: message, hint).
     pub fn eval(&self, lookup: Lookup) -> Result<Quantity, ExprError> {
+        self.eval_in(lookup, &[])
+    }
+
+    /// The value with the variables' `values` ([`parse_in`]). A value that is not known (NaN) is
+    /// carried along with its kind: what comes of it is not known either, but for its units, which
+    /// are checked all the way.
+    pub fn eval_in(&self, lookup: Lookup, values: &[Quantity]) -> Result<Quantity, ExprError> {
+        self.work_out(true, lookup, values)
+    }
+
+    /// [`Expr::eval_in`] of a part whose value `counts`. One that does not (what a condition leaves
+    /// out) may have none, as 1 / x where x is 0: that is NaN then, and only its kind matters.
+    fn work_out(&self, counts: bool, lookup: Lookup, values: &[Quantity]) -> Result<Quantity, ExprError> {
         let here = |m: String, h: String| err(m, h, self.start, self.end);
         let q = match &self.node {
             Node::Num { q, .. } => *q,
             Node::Const(v) => Quantity { si: *v, dim: Dim::NONE },
             Node::Ref { name, .. } => lookup(name).map_err(|(m, h)| here(m, h))?,
+            Node::Var(i) => *values.get(*i).ok_or_else(|| here("it has no value here".into(), String::new()))?,
             Node::Neg(x) => {
-                let v = x.eval(lookup)?;
+                let v = x.work_out(counts, lookup, values)?;
                 Quantity { si: -v.si, dim: v.dim }
             }
+            Node::Not(x) => truth(x.condition(counts, lookup, values)?.map(|t| !t)),
+            Node::Choice { of, at } => {
+                let [c, yes, no] = &**of;
+                let c = c.condition(counts, lookup, values)?;
+                let (a, b) = (yes.work_out(counts && c != Some(false), lookup, values)?, no.work_out(counts && c != Some(true), lookup, values)?);
+                if a.dim != b.dim {
+                    return Err(err(format!("a choice between {} and {}", describe_dim(a.dim), describe_dim(b.dim)), mismatch_hint(a, b), at.0, at.1));
+                }
+                Quantity { si: c.map_or(f64::NAN, |c| if c { a.si } else { b.si }), dim: a.dim }
+            }
+            Node::Bin { op: op @ ('&' | '|'), l, r, .. } => {
+                // what decides alone leaves the other without a say
+                let decides = *op == '|';
+                let a = l.condition(counts, lookup, values)?;
+                let b = r.condition(counts && a != Some(decides), lookup, values)?;
+                truth(if a == Some(decides) || b == Some(decides) { Some(decides) } else { a.and(b) })
+            }
+            Node::Bin { op: op @ ('<' | '≤' | '>' | '≥' | '=' | '≠'), at, l, r } => {
+                let (x, y) = (l.work_out(counts, lookup, values)?, r.work_out(counts, lookup, values)?);
+                // 0 is the same in every unit
+                let nothing = |e: &Expr| matches!(e.node, Node::Num { q, unit: false } if q.si == 0.0);
+                if x.dim != y.dim && !nothing(l) && !nothing(r) {
+                    return Err(err(format!("cannot compare {} with {}", describe_dim(x.dim), describe_dim(y.dim)), mismatch_hint(x, y), at.0, at.1));
+                }
+                truth((!x.si.is_nan() && !y.si.is_nan()).then(|| compare(*op, x.si, y.si)))
+            }
             Node::Bin { op, at, l, r } => {
-                let (x, y) = (l.eval(lookup)?, r.eval(lookup)?);
+                let (x, y) = (l.work_out(counts, lookup, values)?, r.work_out(counts, lookup, values)?);
                 let at_op = |m: String, h: String| err(m, h, at.0, at.1);
                 match op {
                     '+' | '-' => {
@@ -704,20 +841,54 @@ impl Expr {
                     }
                     '*' => Quantity { si: x.si * y.si, dim: combine(x.dim, y.dim, 1).ok_or_else(|| at_op("the units grow too high powers".into(), String::new()))? },
                     '/' => {
-                        if y.si == 0.0 {
+                        if counts && y.si == 0.0 {
                             return Err(err("division by zero", "the value after / is 0", r.start, r.end));
                         }
                         Quantity { si: x.si / y.si, dim: combine(x.dim, y.dim, -1).ok_or_else(|| at_op("the units grow too high powers".into(), String::new()))? }
                     }
-                    _ => power(x, y, &at_op)?,
+                    _ => power(x, y, counts, &at_op)?,
                 }
             }
-            Node::Call { name, args } => call(name, args, lookup, self)?,
+            Node::Call { name, args } => call(name, args, counts, lookup, values, self)?,
         };
-        if !q.si.is_finite() {
+        // (numbers that are known and count never give NaN: what would is refused above)
+        if q.si.is_infinite() {
+            if !counts {
+                return Ok(Quantity { si: f64::NAN, dim: q.dim });
+            }
             return Err(here("the result is not a finite number".into(), "look for a huge power or a division by a tiny value".into()));
         }
         Ok(q)
+    }
+
+    /// Whether a condition holds; None when that is not known.
+    fn condition(&self, counts: bool, lookup: Lookup, values: &[Quantity]) -> Result<Option<bool>, ExprError> {
+        let q = self.work_out(counts, lookup, values)?;
+        if q.dim != Dim::NONE {
+            return Err(err(format!("a condition is a comparison, not {}", describe_dim(q.dim)), "compare it with a value, e.g. z > 2 m", self.start, self.end));
+        }
+        Ok(holds(q.si))
+    }
+}
+
+/// A condition as a number: 1 where it holds, 0 where it does not, NaN where that is not known.
+fn truth(c: Option<bool>) -> Quantity {
+    Quantity { si: c.map_or(f64::NAN, |c| if c { 1.0 } else { 0.0 }), dim: Dim::NONE }
+}
+
+/// The condition a number stands for: any but 0 holds, NaN is not known.
+fn holds(x: f64) -> Option<bool> {
+    (!x.is_nan()).then_some(x != 0.0)
+}
+
+fn compare(op: char, x: f64, y: f64) -> bool {
+    match op {
+        '<' => x < y,
+        '≤' => x <= y,
+        '>' => x > y,
+        '≥' => x >= y,
+        '=' => x == y,
+        _ => x != y,
     }
 }
 
@@ -734,27 +905,29 @@ fn mismatch_hint(x: Quantity, y: Quantity) -> String {
     }
 }
 
-fn power(x: Quantity, y: Quantity, at: &dyn Fn(String, String) -> ExprError) -> Result<Quantity, ExprError> {
+fn power(x: Quantity, y: Quantity, counts: bool, at: &dyn Fn(String, String) -> ExprError) -> Result<Quantity, ExprError> {
     if y.dim != Dim::NONE {
         return Err(at(format!("a power must be a plain number, not {}", describe_dim(y.dim)), String::new()));
     }
     if x.dim == Dim::NONE {
-        if x.si < 0.0 && y.si.fract() != 0.0 {
+        if counts && x.si < 0.0 && y.si.fract() != 0.0 {
             return Err(at(format!("a negative number ({}) to the power {} is not defined", show(x.si), show(y.si)), String::new()));
         }
         return Ok(Quantity { si: x.si.powf(y.si), dim: Dim::NONE });
     }
     let n = y.si.round();
-    if (y.si - n).abs() > 1e-9 || n.abs() > 64.0 {
-        return Err(at(format!("{} can only be raised to a whole power, not {}", describe_dim(x.dim), show(y.si)), "use sqrt(x) for a square root".into()));
+    if y.si.is_nan() || (y.si - n).abs() > 1e-9 || n.abs() > 64.0 {
+        // a power that changes from place to place, or is no whole number, needs a ratio
+        let to = if y.si.is_nan() { "one that changes".to_string() } else { show(y.si) };
+        return Err(at(format!("{} can only be raised to a whole power, not {to}", describe_dim(x.dim)), format!("divide it by a value of its kind first, e.g. (z / 10 {})^0.16; sqrt(x) is the square root", unit_of(x.dim))));
     }
     let n = n as i32;
     let d = Dim::NONE.times(x.dim, n).ok_or_else(|| at("the units grow too high powers".into(), String::new()))?;
     Ok(Quantity { si: x.si.powi(n), dim: d })
 }
 
-fn call(name: &str, args: &[Expr], lookup: Lookup, whole: &Expr) -> Result<Quantity, ExprError> {
-    let v: Vec<Quantity> = args.iter().map(|a| a.eval(lookup)).collect::<Result<_, _>>()?;
+fn call(name: &str, args: &[Expr], counts: bool, lookup: Lookup, values: &[Quantity], whole: &Expr) -> Result<Quantity, ExprError> {
+    let v: Vec<Quantity> = args.iter().map(|a| a.work_out(counts, lookup, values)).collect::<Result<_, _>>()?;
     let at = |i: usize, m: String, h: &str| err(m, h, args[i].start, args[i].end);
     let plain = |si: f64| Quantity { si, dim: Dim::NONE };
     let angle = |si: f64| Quantity { si, dim: Dim::ANGLE };
@@ -786,7 +959,7 @@ fn call(name: &str, args: &[Expr], lookup: Lookup, whole: &Expr) -> Result<Quant
         }
         "asin" | "acos" => {
             let x = need_plain(0)?;
-            if !(-1.0..=1.0).contains(&x) {
+            if counts && !x.is_nan() && !(-1.0..=1.0).contains(&x) {
                 return Err(at(0, format!("{name} needs a value from -1 to 1, not {}", show(x)), ""));
             }
             angle(if name == "asin" { x.asin() } else { x.acos() })
@@ -797,7 +970,7 @@ fn call(name: &str, args: &[Expr], lookup: Lookup, whole: &Expr) -> Result<Quant
             angle(v[0].si.atan2(v[1].si))
         }
         "sqrt" => {
-            if v[0].si < 0.0 {
+            if counts && v[0].si < 0.0 {
                 return Err(at(0, format!("the square root of a negative number ({})", show(v[0].si)), ""));
             }
             if v[0].dim.0.iter().any(|e| e % 2 != 0) {
@@ -809,7 +982,7 @@ fn call(name: &str, args: &[Expr], lookup: Lookup, whole: &Expr) -> Result<Quant
         "exp" => plain(need_plain(0)?.exp()),
         "ln" | "log10" => {
             let x = need_plain(0)?;
-            if x <= 0.0 {
+            if counts && x <= 0.0 {
                 return Err(at(0, format!("{name} needs a value above 0, not {}", show(x)), ""));
             }
             plain(if name == "ln" { x.ln() } else { x.log10() })
@@ -822,25 +995,25 @@ fn call(name: &str, args: &[Expr], lookup: Lookup, whole: &Expr) -> Result<Quant
             for i in 1..v.len() {
                 same(i)?;
             }
-            let pick = |a: f64, b: f64| if name == "min" { a.min(b) } else { a.max(b) };
+            let pick = |a: f64, b: f64| if a.is_nan() || b.is_nan() { f64::NAN } else if name == "min" { a.min(b) } else { a.max(b) };
             Quantity { si: v.iter().map(|q| q.si).reduce(pick).unwrap_or(0.0), dim: v[0].dim }
         }
-        "pow" => power(v[0], v[1], &|m, h| err(m, h, whole.start, whole.end))?,
+        "pow" => power(v[0], v[1], counts, &|m, h| err(m, h, whole.start, whole.end))?,
         _ => unreachable!("every function is evaluated"),
     })
 }
 
 // ---------------------------------------------------------------- references
 
-/// Every reference in `text` with where it is and how it is written; best effort when the
-/// expression does not parse.
-fn refs_at(text: &str) -> Vec<(String, usize, usize, Style)> {
-    if let Ok(e) = parse(text) {
+/// Every reference in `text`, in which `variables` are no parameters, with where it is and how it is
+/// written; best effort when the expression does not parse.
+fn refs_at(text: &str, variables: &[&str]) -> Vec<(String, usize, usize, Style)> {
+    if let Ok(e) = parse_in(text, variables) {
         let mut v = vec![];
         e.refs(&mut v);
         return v;
     }
-    let p = Parser { s: text.chars().collect(), pos: 0, depth: 0 };
+    let p = Parser { s: text.chars().collect(), pos: 0, depth: 0, variables };
     let (mut i, mut after_num, mut out) = (0, false, vec![]);
     while i < p.s.len() {
         if p.s[i].is_whitespace() {
@@ -854,7 +1027,7 @@ fn refs_at(text: &str) -> Vec<(String, usize, usize, Style)> {
             }
             Ok((Tok::Word(w), e)) => {
                 let call = p.s.get(p.ws(e)) == Some(&'(');
-                if !after_num && !call && !is_reserved(&w) {
+                if !after_num && !call && !is_reserved(&w) && !variables.contains(&w.as_str()) {
                     out.push((w, i, e, Style::Bare));
                 }
                 (after_num, i) = (false, e);
@@ -870,8 +1043,13 @@ fn refs_at(text: &str) -> Vec<(String, usize, usize, Style)> {
 
 /// The parameters an expression uses, each once, in order.
 pub fn references(text: &str) -> Vec<String> {
+    references_in(text, &[])
+}
+
+/// [`references`] of an expression read with `variables` ([`parse_in`]).
+pub fn references_in(text: &str, variables: &[&str]) -> Vec<String> {
     let mut v: Vec<String> = vec![];
-    for (n, ..) in refs_at(text) {
+    for (n, ..) in refs_at(text, variables) {
         if !v.contains(&n) {
             v.push(n);
         }
@@ -882,20 +1060,26 @@ pub fn references(text: &str) -> Vec<String> {
 /// Every name an expression uses with where it is written (characters `start..end`), in order:
 /// for placing a problem with one of them (an expression report's unknown report).
 pub fn reference_spans(text: &str) -> Vec<(String, usize, usize)> {
-    refs_at(text).into_iter().map(|(n, a, b, _)| (n, a, b)).collect()
+    refs_at(text, &[]).into_iter().map(|(n, a, b, _)| (n, a, b)).collect()
 }
 
 /// `text` with its references to parameter `old` naming `new` instead, written as they were
 /// (`${…}`, `$…` or bare) where `new` allows it.
 pub fn rename_reference(text: &str, old: &str, new: &str) -> String {
+    rename_reference_in(text, old, new, &[])
+}
+
+/// [`rename_reference`] in an expression read with `variables` ([`parse_in`]): a new name that is
+/// one of them is written `${…}`.
+pub fn rename_reference_in(text: &str, old: &str, new: &str, variables: &[&str]) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    for (_, a, b, style) in refs_at(text).into_iter().filter(|r| r.0 == old) {
+    for (_, a, b, style) in refs_at(text, variables).into_iter().filter(|r| r.0 == old) {
         out.extend(&chars[last..a]);
         out.push_str(&match style {
             Style::Dollar if is_word(new) => format!("${new}"),
-            Style::Bare if is_word(new) && !is_reserved(new) => new.to_string(),
+            Style::Bare if is_word(new) && !is_reserved(new) && !variables.contains(&new) => new.to_string(),
             _ => reference(new),
         });
         last = b;
@@ -1052,7 +1236,7 @@ impl<'a> Walk<'a> {
         if !self.out.contains_key(name) {
             let p = self.params.iter().find(|p| p.name == name).expect("a parameter");
             let r = match &self.parsed[name] {
-                Ok(e) => check(&p.expression, e, self.params.iter().map(|p| p.name.as_str()), &|n| self.out.get(n).cloned()),
+                Ok(e) => check(&p.expression, e, self.params.iter().map(|p| p.name.as_str()), &|n| self.out.get(n).cloned(), &[]),
                 Err(e) => Err(ParamError::invalid(e.clone())),
             };
             self.out.insert(name.to_string(), r);
@@ -1063,7 +1247,7 @@ impl<'a> Walk<'a> {
 
 /// The value of parsed expression `e` (the text `text`), with `value` giving each parameter's
 /// (`None`: no such parameter) and `names` all of them, for suggestions.
-fn check<'a>(text: &str, e: &Expr, names: impl Iterator<Item = &'a str> + Clone, value: &dyn Fn(&str) -> Option<Result<Quantity, ParamError>>) -> Result<Quantity, ParamError> {
+fn check<'a>(text: &str, e: &Expr, names: impl Iterator<Item = &'a str> + Clone, value: &dyn Fn(&str) -> Option<Result<Quantity, ParamError>>, variables: &[(&str, Quantity)]) -> Result<Quantity, ParamError> {
     let mut refs = vec![];
     e.refs(&mut refs);
     for (r, a, b, _) in &refs {
@@ -1071,6 +1255,7 @@ fn check<'a>(text: &str, e: &Expr, names: impl Iterator<Item = &'a str> + Clone,
             let near = closest(r, names.clone());
             let all: Vec<&str> = names.clone().collect();
             let hint = match near {
+                _ if !variables.is_empty() && all.is_empty() => format!("a function takes {}, and the case's parameters as ${{Name}}", variables.iter().map(|v| v.0).collect::<Vec<_>>().join(", ")),
                 Some(n) => format!("did you mean {}?", reference(n)),
                 None if all.is_empty() => "add it as a parameter first".to_string(),
                 None => format!("add it as a parameter first; the parameters are {}", all.join(", ")),
@@ -1097,11 +1282,12 @@ fn check<'a>(text: &str, e: &Expr, names: impl Iterator<Item = &'a str> + Clone,
             });
         }
     }
-    e.eval(&|n| match value(n) {
+    let known: Vec<Quantity> = variables.iter().map(|v| v.1).collect();
+    let lookup = |n: &str| match value(n) {
         Some(Ok(q)) => Ok(q),
         _ => Err((format!("{} has no value", reference(n)), String::new())),
-    })
-    .map_err(ParamError::invalid)
+    };
+    e.eval_in(&lookup, &known).map_err(ParamError::invalid)
 }
 
 impl Values {
@@ -1128,7 +1314,17 @@ impl Values {
     /// The value of an expression over these parameters (a binding's, or text being typed).
     pub fn eval(&self, text: &str) -> Result<Quantity, ParamError> {
         let e = parse(text).map_err(ParamError::invalid)?;
-        check(text, &e, self.names(), &|n| self.values.get(n).cloned())
+        check(text, &e, self.names(), &|n| self.values.get(n).cloned(), &[])
+    }
+
+    /// An expression over these parameters and `variables`, each a name and a value (NaN: it changes),
+    /// as arithmetic on the variables' values in SI units, with the kind of what it gives.
+    pub fn function(&self, text: &str, variables: &[(&str, Quantity)]) -> Result<(Fast, Quantity), ParamError> {
+        let names: Vec<&str> = variables.iter().map(|v| v.0).collect();
+        let e = parse_in(text, &names).map_err(ParamError::invalid)?;
+        let q = check(text, &e, self.names(), &|n| self.values.get(n).cloned(), variables)?;
+        let known: Vec<f64> = variables.iter().map(|v| v.1.si).collect();
+        Ok((e.fast(&|n| self.values.get(n).and_then(|v| v.as_ref().ok()).map_or(f64::NAN, |q| q.si), &known), q))
     }
 }
 
@@ -1383,6 +1579,9 @@ pub fn field_dim(node: &str, field: &str) -> Option<Dim> {
             | "length_scale"
             | "reference_length",
         ) => Dim::LENGTH,
+        // plants in the wind: leaf area per volume of crown, and heat taken per volume
+        ("regions", "leaf_area_density") => Dim::PER_LENGTH,
+        ("regions", "cooling") => Dim::POWER_DENSITY,
         // cavitation: absolute pressures and the reference speed
         (_, "vapour_pressure" | "reference_pressure") => Dim::PRESSURE,
         (_, "reference_speed") => Dim::VELOCITY,
@@ -1608,5 +1807,60 @@ mod tests {
         assert_eq!(field_dim("stopping/Physical time", "seconds"), Some(Dim::TIME));
         assert!(fits(val("3 m"), Some(Dim::VELOCITY)).unwrap_err().contains("a length (m)"));
         assert!(fits(val("3"), Some(Dim::VELOCITY)).is_ok(), "a plain number is SI");
+    }
+
+    #[test]
+    fn conditions_choose_between_values() {
+        assert!(close(val("2 > 1 ? 10 : 20").si, 10.0));
+        assert!(close(val("1 > 2 ? 10 : 2 > 1 ? 20 : 30").si, 20.0), "the other value may be a choice again");
+        assert!(close(val("1 < 2 && 2 <= 2 || 1 / 0 > 1").si, 1.0), "what decides alone leaves the rest");
+        assert!(close(val("1 + 1 == 2").si, 1.0) && close(val("3 != 3").si, 0.0) && close(val("!(3 ≠ 3)").si, 1.0));
+        assert!(close(val("!0 + 1").si, 2.0), "! binds as tightly as a minus");
+        assert_eq!(val("5 > 3 ? 2 m/s : 7 km/h").dim, Dim::VELOCITY);
+        assert!(close(val("0 == 0 ? 0 : 1 / 0").si, 0.0), "the value not chosen may have none");
+        assert!(close(val("0 > 1 ? ln(0) + sqrt(-1) + asin(2) / 1 rad + (-1)^0.5 : 3").si, 3.0));
+        assert!(close(val("0 > 1 ? (2 > 1 ? 1 / 0 : 1) : 3").si, 3.0), "nor any choice within it");
+        assert!(fails("0 < 1 ? 1 / 0 : 2").message.contains("division by zero"));
+        assert_eq!(val("0 > 1 ? (2 m)^2 : 3 m2").dim, val("1 m2").dim, "a power's kind goes by its value");
+        assert!(close(val("3 m > 0 ? 1 : 2").si, 1.0), "0 is the same in every unit");
+        assert!(fails("3 m > 2").hint.contains("2 m"));
+        assert!(fails("3 m > 2 s").message.contains("compare a length (m) with a time (s)"));
+        assert!(fails("1 > 0 ? 2 m : 3").message.contains("a choice between"));
+        assert!(fails("0 > 1 ? 2 m : 3").message.contains("a choice between"), "the kinds are checked of both");
+        assert!(fails("3 m ? 1 : 2").message.contains("a condition is a comparison"));
+        assert!(fails("0 > 1 && 3 m").message.contains("a condition is a comparison"));
+        assert!(fails("1 < 2 < 3").hint.contains("&&"));
+        assert!(fails("1 > 0 ? 2").message.contains(":") && fails("1 : 2").message.contains("?"));
+        assert!(fails("1 & 2").hint.contains("&&") && fails("2 = 2").hint.contains("=="));
+        assert_eq!(references("${a} > b ? c : $d"), vec!["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn functions_of_variables_are_checked_once_and_worked_out_fast() {
+        let v = Values::of(&[Parameter::new("U", "12 m/s"), Parameter::new("H", "10 m"), Parameter::new("t", "3 m")]);
+        let unknown = |dim: Dim| Quantity { si: f64::NAN, dim };
+        let vars = [("z", unknown(Dim::LENGTH)), ("t", unknown(Dim::TIME))];
+        let at = |text: &str, z: f64, t: f64| v.function(text, &vars).unwrap_or_else(|e| panic!("{text}: {e}")).0.at(&[z, t]);
+        let (f, q) = v.function("U * (z / H)^0.16", &vars).unwrap();
+        assert!(q.dim == Dim::VELOCITY && q.si.is_nan(), "{q:?}");
+        assert!(close(f.at(&[20.0, 0.0]), 12.0 * 2f64.powf(0.16)) && f.uses(0) && !f.uses(1));
+        assert!(close(at("U * (1 + 0.5 * sin(2 * pi * 0.25 Hz * t))", 0.0, 1.0), 18.0), "t is the time, not a tonne");
+        assert!(close(at("${t} * 2", 0.0, 9.0), 6.0), "the parameter of the same name");
+        assert!(close(at("t < 2 s ? U * t / 2 s : U", 0.0, 0.5), 3.0) && close(at("t < 2 s ? U * t / 2 s : U", 0.0, 5.0), 12.0));
+        assert!(close(at("z > 0 && z < H ? min(U, 5 m/s) : 0 * U", 4.0, 0.0), 5.0) && close(at("z > 0 && z < H ? U : 0 * U", 14.0, 0.0), 0.0));
+        assert!(at("U * sqrt(z / H)", -1.0, 0.0).is_nan(), "no number there");
+        assert!(at("max(U * sqrt(z / H), U)", -1.0, 0.0).is_nan(), "and none hidden by another");
+        assert!(close(at("max(z, 2 m)^2 / 1 m2 + 2^-1", 3.0, 0.0), 9.5) && close(at("atan2(z, 1 m) + (ln(e) - abs(-1)) * 1 rad", 1.0, 0.0), std::f64::consts::FRAC_PI_4));
+        // what a condition on the parameters alone leaves out is gone
+        assert!(!v.function("U > 5 m/s ? U : U * t / 1 s", &vars).unwrap().0.uses(1));
+        assert!(!v.function("t > 2 s || U > 5 m/s ? U : U * z / H", &vars).unwrap().0.uses(1), "one side is enough");
+        let fails = |text: &str| v.function(text, &vars).unwrap_err();
+        assert!(fails("U * z^0.16").hint.contains("(z / 10 m)^0.16"), "{}", fails("U * z^0.16"));
+        assert!(fails("U + z").message.contains("a speed (m/s)") && fails("U * (z / H)^t").message.contains("plain number"));
+        assert!(fails("5 t").message.contains("\"t\" is not a unit"), "{}", fails("5 t"));
+        assert_eq!(fails("Uu * z").problem, Problem::Unknown);
+        assert!(v.function("1 / max(z, 0 m)", &vars).is_ok(), "a value not known is no division by zero");
+        assert_eq!(references_in("U * z / ${t} + t", &["z", "t"]), vec!["U", "t"]);
+        assert_eq!(rename_reference_in("U * z + ${t}", "U", "z", &["z", "t"]), "${z} * z + ${t}", "a name that is a variable keeps its brackets");
     }
 }

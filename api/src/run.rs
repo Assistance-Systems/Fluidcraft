@@ -9,6 +9,7 @@
 
 use fluidcraft::case::{applicable, reports_for_run, should_stop, step_limit, Normalisation, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, SceneKind, SceneUpdate, Statics, StopCriterion};
 pub use fluidcraft_case::Residual;
+use fluidcraft::mean_wind::WindMean;
 use fluidcraft::output::{write_vtk, Image};
 use fluidcraft::tunnel::{read_part_whole, read_surface, Planes, Sample, TunnelCase, TunnelOpts};
 use serde::{Deserialize, Serialize};
@@ -31,11 +32,14 @@ pub fn timing(case: &fluidcraft::case::Case, size: Option<[f64; 3]>) -> Option<(
     let size = size?;
     match case.solver.method.run_kind() {
         RunKind::Lattice => {
-            let (dims, dx) = fluidcraft::tunnel::layout(size, case.lattice_cells()?, case.tunnel_domain().as_ref());
+            case.lattice_cells()?;
+            let o = case.tunnel_opts();
+            // (with finer boxes, the steps a run counts are those of the largest cells)
+            let g = fluidcraft::tunnel::grids_of(size, &o)[0];
             let speed = case.tunnel.speed;
             // a wind profile over a tall domain lowers the lattice speed, and the step with it
-            let u_lat = fluidcraft::tunnel::lattice_speed(&case.tunnel_opts(), size);
-            Some((dx * u_lat / speed, dims[0] as f64 * dx / speed))
+            let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
+            Some((g.dx * u_lat / speed, g.nx as f64 * g.dx / speed))
         }
         RunKind::Transient => {
             let region = case.setup.regions.get(0)?;
@@ -358,6 +362,9 @@ pub enum RunRequest {
     /// How the case's residual plot scales the residuals now: a steady run's Residual limit
     /// reads them so from its next iteration, and the iteration table prints them so.
     Normalisation(Normalisation),
+    /// Measure the mean wind at these points (m) from now on, over the last half of the run
+    /// ([`crate::wind_points`]); it comes as [`RunEvent::Wind`] when the run ends.
+    MeasureWind(Arc<Vec<[f64; 3]>>),
 }
 
 /// What reports are taken on besides the setup, as the case has it now: it may change while a run
@@ -471,6 +478,8 @@ pub enum RunEvent {
     /// Every zone and field, for the scenes ([`RunSpec::live_fields`]): when a scene is due and
     /// once at the end of the run.
     Fields(Arc<FieldSet>),
+    /// The mean wind at the points of [`RunRequest::MeasureWind`], at the end of the run.
+    Wind(Arc<WindMean>),
 }
 
 /// How a finite-volume run goes at a sample, for `run.status` and Studio's status bar.
@@ -756,10 +765,16 @@ impl Throughput {
 /// reports have settled, which takes 10 samples in the last fifth of the run.
 const SAMPLES_OF_A_RUN: usize = 100;
 
+/// As [`SAMPLES_OF_A_RUN`] in a run that measures the mean wind, which gusts and lulls are part of: 200 looks at it
+/// in the half that counts.
+const SAMPLES_OF_A_WIND: usize = 400;
+
 /// Keeps two chunks queued on the solver, so the GPU always has the next one while the CPU
 /// handles the last one's forces and pictures.
 struct Pump {
     chunk: usize,
+    /// The fewest chunks a run is split into.
+    samples: usize,
     schedule: Schedule,
     scale: usize,
     /// steps per second, for MLUPS, the chunk length and the run-time estimate of later runs
@@ -952,6 +967,7 @@ impl Pump {
         let fields = fields.map(|nu| LiveFields { scenes: scenes.clone(), sent: Sent::now(case.step, case.step as f64 * case.dt), nu });
         Pump {
             chunk: 10,
+            samples: SAMPLES_OF_A_RUN,
             schedule: Schedule::new(scenes, live, case.step),
             scale: picture_scale(case),
             rate: Throughput::default(),
@@ -984,7 +1000,9 @@ impl Pump {
         if !drain {
             self.rate.start(Instant::now());
             while case.in_flight() < 2 && !case.done() {
-                let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk)).min((case.total_steps / SAMPLES_OF_A_RUN).max(1));
+                let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk)).min((case.total_steps / self.samples).max(1));
+                // a fan or a propeller looks at the flow again there
+                let k = k.min(case.longest_chunk());
                 let end = (case.step + k).min(case.total_steps);
                 let planes = self.schedule.due(end, case.dt);
                 case.submit(k, planes);
@@ -1191,6 +1209,8 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
         }
     }
     let rctx = case.report_context();
+    // what the run found out about its zones and has said
+    let mut zones_said: Vec<String> = vec![];
     // how far this stretch of the run goes: until the criteria say so, or a few steps (Step)
     let mut budget = budget;
     let mut from = case.step;
@@ -1254,6 +1274,10 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
                             }
                         }
                         Some(RunRequest::Normalisation(n)) => pump.read = n,
+                        Some(RunRequest::MeasureWind(points)) => {
+                            case.measure_wind(points);
+                            pump.samples = SAMPLES_OF_A_WIND;
+                        }
                         _ => {}
                     },
                 }
@@ -1304,8 +1328,19 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             }
         }
         wall += started.elapsed().as_secs_f64();
+        // what the physics zones did: pressure drops, thrust and torque, a fan beyond its curve
+        for n in case.zones().lines() {
+            sink(RunEvent::Note(n));
+        }
+        for n in case.zones().warnings().into_iter().filter(|w| !zones_said.contains(w)).collect::<Vec<_>>() {
+            zones_said.push(n.clone());
+            sink(RunEvent::Note(n));
+        }
         if live_slices {
             sink(slice(&mut case));
+        }
+        if let Some(w) = case.mean_wind(crate::wind_points::LAST) {
+            sink(RunEvent::Wind(Arc::new(w)));
         }
         // the final fields, for the scenes, the solution history and the advisor's checks of the
         // finished run, with a window or without one (an agent's headless session has no live
@@ -1404,6 +1439,8 @@ fn drive_precursor(
     live_nu: Option<f64>,
 ) -> bool {
     let mut pump = Pump::new(case, scenes, live_slices, live_nu);
+    // the full run's to answer
+    let mut later = vec![];
     let stopped = 'run: loop {
         loop {
             match rx.try_recv() {
@@ -1412,6 +1449,7 @@ fn drive_precursor(
                 Ok(r) => match answer(case, opts, r, sink) {
                     Some(RunRequest::Stop) => break 'run true,
                     Some(RunRequest::Scenes(s)) => pump.set_scenes(&s, live_slices, case.step),
+                    Some(r @ RunRequest::MeasureWind(_)) => later.push(r),
                     _ => {}
                 },
             }
@@ -1422,6 +1460,7 @@ fn drive_precursor(
         pump.next(case, sink, false);
     };
     while pump.next(case, sink, true).is_some() {}
+    rx.kept.extend(later);
     stopped
 }
 
@@ -1497,6 +1536,8 @@ pub struct Progress {
     pub notes: Vec<String>,
     /// The latest live snapshot of every zone and field ([`RunEvent::Fields`]).
     pub fields: Option<Arc<FieldSet>>,
+    /// The mean wind at the points the run was asked to measure it at ([`RunEvent::Wind`]).
+    pub wind: Option<Arc<WindMean>>,
     /// How many times a finite-volume run was given the case's reports, and how many times it has
     /// taken them ([`RunEvent::Reports`]).
     pub reports_given: usize,
@@ -1593,6 +1634,7 @@ impl RunHandle {
                 seq: 0,
                 notes: vec![],
                 fields: None,
+                wind: None,
                 reports_given: 0,
                 reports_taken: 0,
             }),
@@ -1688,6 +1730,7 @@ impl RunHandle {
                         p.log.push(n.clone());
                     }
                     RunEvent::Fields(f) => p.fields = Some(f.clone()),
+                    RunEvent::Wind(w) => p.wind = Some(w.clone()),
                     RunEvent::CourantSpot(c) => p.courant_spot = Some(c.clone()),
                     RunEvent::Slice { .. } | RunEvent::Exported(_) => {}
                 }

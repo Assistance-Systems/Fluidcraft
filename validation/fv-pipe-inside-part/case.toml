@@ -1,0 +1,40 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-pipe-inside-part"
+title = "Pipe flow meshed inside an imported pipe"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-INT-01"
+tests = "The fluid inside a part: lids on a pipe's openings, the automated mesh of its bore along and askew to the axes, and the friction of laminar and turbulent pipe flow"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "laminar"
+tier = "quick"
+package = "fluidcraft-api"
+test = "internal_flow"
+filter = "a_laminar_pipe_has_the_friction_of_hagen_and_poiseuille"
+
+[[harness.run]]
+grid = "turbulent-askew"
+tier = "standard"
+package = "fluidcraft-api"
+test = "internal_flow"
+filter = "a_turbulent_pipe_askew_has_the_friction_of_a_smooth_pipe"
+ignored = true
+
+[[harness.run]]
+grid = "turbulent-straight"
+tier = "full"
+package = "fluidcraft-api"
+test = "internal_flow"
+filter = "a_turbulent_pipe_along_the_mesh_has_the_friction_of_a_smooth_pipe"
+ignored = true
+
+[setup]
+geometry = "a straight pipe with a bore of 0.1 m (a polygon of 96 sides) in a wall 0.01 m thick, imported as an STL file; 6 diameters long (laminar) and 20 (turbulent); along +X, or turned 25 degrees towards +Y and 10 degrees towards +Z"
+fluid = "density 1 kg/m3, viscosity from the Reynolds number"
+conditions = "steady, 1 m/s normal to the inlet, 0 Pa at the outlet, no slip on the bore"
+measured = "Darcy's friction factor from the pressure gradient over the last 40 % of the pipe but for half a diameter"

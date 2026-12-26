@@ -3,7 +3,7 @@
 grid = "n8"
 metric = "C_D difference refined against uniform"
 max_abs_error_pct = 1.0
-note = "measured -0.52 % at n8 and +0.12 % at n16"
+note = "measured +0.21 % at n8 and +0.31 % at n16"
 [[check]]
 grid = "n8"
 metric = "uniform stream velocity error"
