@@ -8644,8 +8644,8 @@ fn reference_rows(
     ui.end_row();
 }
 
-/// The unit the values of `of` are shown in (a report's display unit, a colour bar's unit): their SI
-/// unit `si`, a unit of the same kind picked from a list, or one typed in (checked when it is let go:
+/// The unit the values of `of` are shown in (a report's display unit, a colour bar's unit): their own,
+/// `si`, a unit of the same kind picked from a list, or one typed in (checked when it is let go:
 /// "kN m" is taken, "m/s" is refused on a force, and so is a unit FluidCraft does not know).
 /// `temperature`: whether the values are temperatures, which can be shown in °C, and not differences
 /// of them.
@@ -8657,8 +8657,11 @@ pub(crate) fn display_unit_row(ui: &mut egui::Ui, of: &str, unit: &mut Option<St
         "none (a plain number)".to_string()
     } else if preferred != si {
         format!("{preferred} (preferred)")
-    } else {
+    } else if fluidcraft_case::units::parse_unit(si).is_ok_and(|(size, _)| size == 1.0) {
         format!("{si} (SI)")
+    } else {
+        // (a field in % or g/m³ is held in that)
+        si.to_string()
     };
     let id = egui::Id::unique(("other display unit", of));
     let (mut text, mut problem) = ui.data_mut(|d| d.get_temp::<(String, String)>(id)).unwrap_or_default();

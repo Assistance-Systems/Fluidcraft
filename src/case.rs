@@ -5728,6 +5728,17 @@ mod tests {
             let v = shown(&Report { display_unit: Some(unit.into()), ..r }, si);
             assert!(v.0 == unit && (v.1 - there).abs() < 1e-9 * there, "{v:?}");
         }
+        // a field in % or g/m³ holds its values in that: they are shown as they are, whether you pick a unit or not
+        let of = |field: &str, unit: &str, asked: Option<&str>| {
+            let field = Some(fluidcraft_case::scene::FieldRef::new(field));
+            let kind = ReportKind::Probe { at: [0.0; 3], quantity: ProbeQuantity::Speed, field, at_part: None, field_unit: unit.into() };
+            Report { display_unit: asked.map(str::to_string), ..Report::new("p", kind) }
+        };
+        for asked in [None, Some("%")] {
+            assert_eq!(shown(&of("Relative humidity", "%", asked), 45.0), ("%".to_string(), 45.0));
+        }
+        assert_eq!(shown(&of("Smoke density", "mg/m³", None), 1860.0), ("mg/m³".to_string(), 1860.0));
+        assert_eq!(shown(&of("Smoke density", "mg/m³", Some("g/m³")), 1500.0), ("g/m³".to_string(), 1.5));
         assert_eq!(display_units("N"), ["N", "kN", "MN"]);
         assert_eq!(display_units("m/s"), ["m/s", "km/h", "kn", "mph"]);
         assert_eq!(display_units("K"), ["K", "°C", "°F"]);
