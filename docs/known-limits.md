@@ -172,11 +172,18 @@ have to find them by trial. Each one is checked against the code or the docs of 
   Do not base safety or design-approval decisions on FluidCraft results.
 * On a car with a slanted tail of about 25° to 35°, small things decide whether the flow stays on the slant,
   and the lift follows from that. Look at the lift and at the flow over the slant, not only at the drag, and
-  compare two meshes. [The Ahmed body](../validation/fv-ahmed-body/README.md) shows both slants.
-* The mesh the program makes for a wing section is a quick one. Up to an angle of 10° the lift of a NACA 0012 is
-  within 4.3 % of the measured one, but the drag is up to 25 % off, and the section stalls at 12° where it
-  should at 17°. With *Points around* set to 480 it does not stall at 12°, and each iteration takes about three times as long.
+  compare two meshes. At 25° the Standard mesh gives 30 % too little lift and 11 % too little drag.
+  To find out which of two shapes has the lower drag, use *Final*: on Standard a slant of 12.5° has more drag
+  than one of 25°, and in the wind tunnel it has a fifth less.
+  [The Ahmed body](../validation/fv-ahmed-body/README.md) has the numbers.
+* The mesh the program makes for a wing section is a quick one. Its lift is within 3 % up to 15°, and its drag is
+  too high: by 5 % at no angle, 12 % at 8° and 40 % at 15°. More points hardly help. With the wind at an
+  angle a circle further out does, which the command `mesh.airfoil` can make (`radius_chords`).
   [The case](../validation/fv-naca0012-lift/README.md) has the curve.
-* The suction on a flat roof comes out far too weak in a steady run: by 42 % on the
+* A long wing gets 5 % to 10 % too much lift on the Standard mesh, and too much drag: 13 % at 8° and
+  31 % at 4°. *Final*, with cells half the size, is 5 % over and 1 % under, and *Draft* 53 % over at 8°.
+  From about 12° the flow may let go too early. [The case](../validation/fv-rectangular-wing/README.md) has
+  the numbers.
+* The suction on a flat roof comes out far too weak in a steady run: by 41 % on the
   [6 m cube at Silsoe](../validation/fv-silsoe-cube/README.md) with k-ω SST, and finer cells do not help. Do not
   size a roof by it.

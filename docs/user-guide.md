@@ -2011,7 +2011,7 @@ surface, and where it is little for their length
 * gives them finer cells where they curve, as at the nose of a wing (12 points per circle).
 
 That wing at 8.2° in a wind of 47 m/s got 2130 N of lift and 1470 N of drag at Standard without it, where a wind tunnel
-gave 5010 and 250 N. With it, it gets 5570 and 330 N, on 436 000 cells instead of 91 000. The drag of a wing asks for more
+gave 4950 and 260 N. With it, it gets 5370 and 300 N, on 362 000 cells instead of 91 000. The drag of a wing asks for more
 cells still: run it at Final too, and the numbers under the run say [how far the mesh decides it](#a-run-from-start-to-answer).
 
 Where too few cells lie across all the same, at Draft, with a size of your own or on a large thin plate, the advice says

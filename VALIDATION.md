@@ -78,13 +78,18 @@ air follows the slant down and lifts the tail. At 35° it lets go at the edge of
 [Meile and others](https://www.akademiabaru.com/doc/CFDLV3_N1_P32_39.pdf) measured almost no
 lift: a coefficient of 0.004, against 0.345 at 25°.
 
-We put both in the wind tunnel template and left the mesh as the program made it. The drag
-coefficients were 0.295 and 0.284, 1.4% below and 1.9% above the measured ones. The lift
+We put both in the wind tunnel template of version 0.13.0 and left the mesh as the program made it.
+The drag coefficients were 0.295 and 0.284, 1.4% below and 1.9% above the measured ones. The lift
 coefficients were 0.292 and 0.025. With half the base size they were 0.334 and 0.002.
 
 Then we made the cells smaller still. At 25° the lift came within 0.4%. At 35° the air stayed
 on the slant and gave a lift of 0.324, while the drag was only 2.9% high. The drag alone would
 have let the wrong flow pass.
+
+The program has changed since, and so has the mesh it makes. Now the air stays on the slant at 25° and lets go at 35°
+on all three meshes. At 25° the program's own mesh gives 11% too little drag and 30% too little lift, and cells half
+the size 3% and 19%. The template's ground has no friction, and the one in the wind tunnel stood still.
+With such a ground and the smaller cells they are 3% and 6% low.
 [Meshes, parts of the drag and how long to run](validation/fv-ahmed-body/README.md)
 
 ## Reading the results
@@ -2693,73 +2698,97 @@ mesh's y⁺ 30 fallback at higher speeds, and a finer wake.
 
 ### Bodies in the wind on the automated mesh
 
-Four cases set up the way a new user does it: a [car](validation/fv-ahmed-body/README.md) (`fv-ahmed-body`),
-[simple shapes](validation/fv-simple-bodies/README.md) (`fv-simple-bodies`), a
-[building](validation/fv-silsoe-cube/README.md) (`fv-silsoe-cube`) and a
-[wing section](validation/fv-naca0012-lift/README.md) (`fv-naca0012-lift`). The first three go into the wind tunnel template, the wind gets a speed,
-and the run starts. The section gets the mesh the program makes for it. Cell sizes, wall layers and numerics are the program's
-own. Only the turbulence model is picked by hand: k-ω SST, as tutorial 1 has it, where the template itself adds a model for
-transition. All runs are steady, and the numbers are means over the last quarter of the iterations with version 0.13.0.
-`python3 scripts/plot_bodies_in_the_wind.py` draws the figures from `results/bodies-in-the-wind/*.csv`.
+Five cases set up the way a new user does it: a [car](validation/fv-ahmed-body/README.md) (`fv-ahmed-body`), [simple
+shapes](validation/fv-simple-bodies/README.md) (`fv-simple-bodies`), a [building](validation/fv-silsoe-cube/README.md)
+(`fv-silsoe-cube`), a [long wing](validation/fv-rectangular-wing/README.md) (`fv-rectangular-wing`) and a [wing
+section](validation/fv-naca0012-lift/README.md) (`fv-naca0012-lift`). The first four go into the wind tunnel template, the wind
+gets a speed, and the run starts. The section gets the mesh the program makes for it. Cell sizes, wall layers, room and numerics
+are the program's own (the building has 15 heights of room behind it). Only the turbulence model is picked by hand: k-ω SST, as
+tutorial 1 has it, where the template itself adds a model for transition. All runs are steady, and the numbers are means over the
+last quarter of the iterations with the code after 0.13.0 (26 December 2026). `python3 scripts/plot_bodies_in_the_wind.py` draws
+the figures from `results/bodies-in-the-wind/*.csv`.
 
 | Case | Mesh | Quantity | Computed | Measured | Difference |
 |---|---|---|---|---|---|
-| Ahmed body, slant 25° | Standard, 229 000 cells | Drag without the legs | 0.295 | 0.299 | −1.4 % |
-| | | Lift | 0.292 | 0.345 | −15 % |
-| Ahmed body, slant 35° | Standard, 228 000 cells | Drag without the legs | 0.284 | 0.279 | +1.9 % |
-| | | Lift | 0.025 | 0.004 | +0.021 |
-| Disc, 5 lengths of room | Standard, 250 000 cells | Drag | 1.198 | 1.17 | +2.4 % |
-| Cube on the floor, 5 lengths of room | Standard, 325 000 cells | Drag | 1.126 | 1.05 | +7.3 % |
-| Cube on edge on the floor, 5 lengths of room | Standard, 175 000 cells | Drag | 0.839 | 0.80 | +4.9 % |
-| Half ball, flat side first, 5 lengths of room | Standard, 207 000 cells | Drag | 1.204 | 1.17 | +2.9 % |
-| Half ball, round side first, 5 lengths of room | Standard, 207 000 cells | Drag | 0.324 | 0.42 | −23 % |
-| 6 m cube at Silsoe | Standard, 424 000 cells | Mean pressure coefficient on the front | 0.758 | 0.705 | +0.053 |
-| | | On the roof | −0.465 | −0.797 | +0.332 |
-| | | On the back | −0.248 | −0.374 | +0.126 |
-| NACA 0012 in 2D, 4.04° | 73 746 cells | Lift | 0.450 | 0.432 | +4.3 % |
-| | | Drag | 0.0097 | 0.0082 | +18 % |
-| NACA 0012 in 2D, 10.12° | 73 746 cells | Lift | 1.080 | 1.071 | +0.9 % |
-| | | Drag | 0.0134 | 0.0120 | +12 % |
-| NACA 0012 in 2D, 12.12° | 73 746 cells | Lift, swings from 0.70 to 1.03 | 0.88 | 1.261 | −30 % |
+| Ahmed body, slant 25° | Standard, 139 674 cells | Drag without the legs | 0.265 | 0.299 | −11 % |
+| | | Lift | 0.243 | 0.345 | −30 % |
+| Ahmed body, slant 35° | Standard, 138 588 cells | Drag without the legs | 0.286 | 0.279 | +2.5 % |
+| | | Lift | 0.038 | 0.004 | +0.034 |
+| Disc | Standard, 254 580 cells | Drag | 1.184 | 1.17 | +1.2 % |
+| Half ball, flat side first | Standard, 298 805 cells | Drag | 1.210 | 1.17 | +3.5 % |
+| Cube on the floor | Standard, 519 639 cells | Drag | 1.114 | 1.05 | +6.1 % |
+| Cube on edge on the floor | Standard, 280 343 cells | Drag | 0.847 | 0.80 | +5.8 % |
+| Cone of 60°, point first | Standard, 296 524 cells | Drag | 0.596 | 0.50 | +19 % |
+| Half ball, round side first | Standard, 299 086 cells | Drag | 0.307 | 0.42 | −27 % |
+| 6 m cube at Silsoe | Standard, 637 871 cells | Mean pressure coefficient on the front | 0.761 | 0.705 | +0.056 |
+| | | On the roof | −0.472 | −0.797 | +0.325 |
+| | | On the back | −0.247 | −0.374 | +0.127 |
+| Wing with a span of 6 chords, 8.28° | Standard, 363 756 cells | Lift | 0.661 | 0.610 | +8.4 % |
+| | | Drag | 0.0361 | 0.0319 | +13 % |
+| NACA 0012 in 2D, 4.04° | 73 746 cells | Lift | 0.443 | 0.432 | +2.6 % |
+| | | Drag | 0.0091 | 0.0082 | +11 % |
+| NACA 0012 in 2D, 10.12° | 73 746 cells | Lift | 1.071 | 1.071 | +0.0 % |
+| | | Drag | 0.0140 | 0.0120 | +17 % |
+| NACA 0012 in 2D, 15.26° | 73 746 cells | Lift | 1.480 | 1.513 | −2.2 % |
 
-**The Ahmed body.** The drag is within 4 % of the wind tunnel at both slants and on three meshes. The lift at 25° hangs on
-the two vortices along the sides of the slant and comes nearer on the two finer meshes: −15 %, −3 % and +0.4 %. At 35° the
-flow should leave the slant. It does on the Standard mesh and with half the base size. On the finest mesh it stays, and gives a
-lift of 0.324 with a drag that looks right.
+**The Ahmed body.** The flow is the right one at both slants: it stays on the slant at 25° and gives lift, and it leaves the slant
+at 35°. The drag comes out 11 % too low and 3 % too high, and the lift at 25° is a third too low. The template's ground has no
+friction, as a road under a car that drives, and in the wind tunnel it stood still. With a ground that stands still the drag at
+25° is 5 % too low and the lift 17 %. With cells half the size, over the template's ground, the drag at 25° is 3 % and the lift
+19 % too low. With both, a ground that stands still and cells half the size, they are 3 % and 6 % too low, and at 35° the drag is
+within 1 %. The turbulence model matters as much: realizable k-ε has 14 % too much lift at 25°, and keeps the flow on the slant at
+35° too, where it should leave. A slant of 12.5° should have the lowest drag. There it is 23 % too high on the Standard mesh and
+12 % with cells half the size.
 
 ![Ahmed body](results/bodies-in-the-wind/ahmed.png)
 
-**Simple shapes.** Where a sharp edge decides where the flow leaves the body, the drag is 2 to 7 % too high. Half a ball with its
-round side first is 23 % under the measurement. In the run the layer of air along it is turbulent from the nose on, at a Reynolds number
-of 2.1 million; the measurements are from 10⁴ to 10⁶.
+**Simple shapes.** Where a sharp edge decides where the flow leaves the body, the drag is 1 to 6 % too high for the disc, the
+cubes and the half ball with its flat side first, and 19 % for the cone. A part of it comes from the room round the body. Half a
+ball with its round side first is 27 % under the measurement, which is from another kind of flow: below the critical Reynolds
+number, where the air along the wall is laminar and lets go early.
 
 ![Simple shapes](results/bodies-in-the-wind/simple_bodies.png)
 
-**A building.** The pressure on the front comes out 7 % too high, and the suction is too weak on the roof by 42 % and on the back by
-34 %. Finer cells do not mend it. With RNG k-ε on the same mesh the roof is 36 % off. Do not take the suction on a roof from a steady
-run for a design load.
+**A building.** The pressure on the front comes out 8 % too high, and the suction is too weak on the roof by 41 % and on the back
+by 34 %. Finer cells do not mend it. With RNG k-ε on the same mesh the roof is 35 % off. Do not take the suction on a roof from a
+steady run for a design load.
 
 ![Silsoe cube](results/bodies-in-the-wind/silsoe.png)
 
-**The section NACA 0012.** Up to 10° the lift is within 4.3 %. At 12.12° the section stalls, which it does not do in the tunnel
-before 17°, nor in NASA's codes with the same model. It lets go at the nose first, where the faces of the mesh are 0.4 to 0.9 % of
-the chord long and the nose has a radius of 1.6 %. With twice as many points around the section it does not stall there, and the lift
-is 1.26. The drag is 12 to 25 % too high at 0°, 4° and 10°: 240 points are too few for the drag of the pressure.
+**A long wing.** The lift is 10 % too high at 4.11°, 8 % at 8.28° and 5 % at 12.36°, and the drag 31 %, 13 % and 13 %. At the
+small angles the excess comes from the wall: the cells along the sharp tail are too large, and the friction is too high. With
+cells of 9.4 mm along the tail the drag at 4.11° is 22 % too high. With cells half the size all over (the level *Final*, 1.0
+million cells) the lift is 1 % too high at 4.11° and 4 % at 8.28°, and the drag 1 % too low and 5 % too high.
+
+![Rectangular wing](results/bodies-in-the-wind/wing.png)
+
+**The section NACA 0012.** The lift is within 3 % of the measured up to 15°. Version 0.13.0 let the flow go at 12°, five degrees
+too early; the same 240 points now lie closer where the nose is round. The drag is too high, by 11 % at 4.04°, 17 % at 10.12° and
+40 % at 15.26°, and a part of that is the model's. Another part is the outer circle, 100 chords away: at 500 chords the drag at
+10.12° is 11 % too high.
 
 ![NACA 0012](results/bodies-in-the-wind/naca0012.png)
 
 What this says to someone who sets up a case:
 
-* **Give the body room.** The template puts the sides of the tunnel 2 lengths of the body away. That is right for a car, which
-  fills little of the tunnel, and too close for a blunt body: the drag of the cube comes out 37 % too high there, and that of the
-  disc 15 %. With 5 lengths they are 7 % and 2 % too high.
-* **Wait for the lift as well as the drag.** At 35° the lift of the Ahmed body falls from 0.5 to 0 between iterations 200 and
-  430. A run that ends before that has the wrong flow.
-* **A finer mesh is not always nearer.** It is for the lift at 25° and not for the flow at 35°.
-* **Do not look for the largest lift on the program's own mesh for a section.** It stalls five degrees too early there. Make the
-  mesh with 480 *Points around* above 10°.
-* **A long wing does not run on the mesh the template gives it.** A wing with a span of 6 chords at 8.2° diverges within
-  15 iterations, in 0.13.0 and with the mesher that came after it. It has no case yet.
+* **The room round the body is right by itself now.** Up to version 0.13.0 the template put the sides of the tunnel 2 lengths of
+  the body away. That is enough for a car, which fills little of the tunnel, and too close for a blunt body: it gives the cube
+  39 % and the disc 11 % too much drag. The template now gives a blunt body more, and they are 6 % and 1 % too high.
+* **Wait for the lift as well as the drag.** Over a ground that stands still the lift of the Ahmed body at 35° falls from 0.56 to
+  0.02 between iterations 100 and 350, and at 25° it creeps from 0.39 at iteration 150 to 0.29 at 600. A run that ends early has
+  the wrong flow.
+* **Set the ground as it is.** The template's ground has no friction, much like a road under a car that drives. To compare with a
+  wind tunnel whose floor stands still, set the boundary *Tunnel sides −Z* to *Wall*: at 25° it moves the lift by 0.05.
+* **Do not trust the lift of a slanted tail from one mesh or one turbulence model.** At 25° k-ω SST gives 0.288 and realizable k-ε
+  0.393 on the same mesh, and at 35° only SST has the right flow.
+* **Use *Final* to find out which of two shapes has the lower drag.** In the wind tunnel the Ahmed body has a fifth less drag with
+  a slant of 12.5° than with one of 25°. On the Standard mesh it has 7 % more, and with cells half the size, as *Final* has them,
+  11 % less.
+* **Run a wing at *Final*.** The drag at 8.28° is 53 % too high on *Draft*, 13 % on Standard and 5 % with cells half the size, as
+  *Final* has them, and at 4.11° 31 % on Standard, and 1 % too low with cells half the size. Smaller cells along the sharp tail
+  alone, from a *Refinement zone*, are not enough: they take the Standard mesh from 31 % to 22 %.
+* **Take the lift of a wing section from the mesh the program makes, and its drag with care.** The lift is within 3 % up to 15°,
+  and the drag 5 % to 40 % too high.
 
 ### Runs in time over thin wall layers, crushed layers and folded cells
 
