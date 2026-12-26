@@ -32,22 +32,22 @@ Neither quantity is the neighbouring cell volume ratio.
 | Cells | 59,476 | 61,612 | 61,612 |
 | Wall columns, all nine layers | 2,648 | 2,792 | 2,792 |
 | Prisms | 23,832 | 25,128 | 25,128 |
-| Minimum first normal height in mm | 0.39834 | 0.60874 | 0.60874 |
+| Minimum first normal height in mm | 0.53693 | 0.60874 | 0.60874 |
 | Builder estimate of terminal ratio | 0.04556 | 0.10355 | same input |
-| Measured minimum terminal ratio | 0.02955 | 0.08334 | 0.11594 |
-| Columns below 0.2 | 1,248 | 1,320 | 649 |
+| Measured minimum terminal ratio | 0.03822 | 0.08334 | 0.11681 |
+| Columns below 0.2 | 1,152 | 1,296 | 719 |
 | Worst wall face ID | 197592 | 203942 | 203159 |
-| Minimum neighbour volume ratio | 0.006222 | 0.023953 | 0.023953 |
+| Minimum neighbour volume ratio | 0.007827 | 0.023964 | 0.023964 |
 | Smaller cells at or below 0.01 | 72 | 0 | 0 |
-| Peak internal non-orthogonality in degrees | 54.97 | 54.28 | 54.28 |
-| Peak skewness | 0.4988 | 0.49204 | 0.49204 |
+| Peak internal non-orthogonality in degrees | 54.29 | 53.60 | 53.60 |
+| Peak skewness | 0.49905 | 0.48999 | 0.49000 |
 | Invalid cells, internal faces or boundary faces | 0 | 0 | 0 |
 
 IDs are zero-based and specific to that mesh. At the worst adaptive cap
 the measurements were 2.9311 / 35.1696 mm. After grading the worst cap
-was elsewhere, at 3.0589 / 26.3837 mm. The absolute number of thin
+was elsewhere, at 3.0589 / 26.1874 mm. The absolute number of thin
 transitions rose between the standard and adaptive meshes as the number
-of columns changed. The proportions were 47.1%, 47.3% and 23.2%.
+of columns changed. The proportions were 43.5%, 46.4% and 25.8%.
 
 The API and Studio feed the measured minimum into the existing
 `last_layer` check and the `bp.mesh.layer_transition` recommendation.

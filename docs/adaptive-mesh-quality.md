@@ -115,31 +115,31 @@ the first candidate with a smoothing limit of 45.
 | Uncovered wall faces | 0 | 0 |
 | Invalid cells / internal faces / boundary faces | 0 / 0 / 0 | 0 / 0 / 0 |
 | Smaller cells at ratio ≤ 0.01 | 72 | 0 |
-| Minimum volume ratio | 0.00622244 | 0.02395307 |
-| Largest volume jump | 160.7 to 1 | 41.7 to 1 |
-| Maximum / mean internal angle | 54.968° / 4.914° | 54.280° / 4.741° |
-| Maximum boundary angle | 16.296° | 0.675° |
-| Maximum skewness | 0.498779 | 0.492042 |
-| Maximum aspect ratio | 140.74 | 105.36 |
+| Minimum volume ratio | 0.00782671 | 0.02396383 |
+| Largest volume jump | 127.8 to 1 | 41.7 to 1 |
+| Maximum / mean internal angle | 54.292° / 4.918° | 53.605° / 4.755° |
+| Maximum boundary angle | 8.767° | 8.690° |
+| Maximum skewness | 0.499049 | 0.489992 |
+| Maximum aspect ratio | 125.88 | 103.52 |
 | Maximum reported snap gap | 0.25450 mm | 0.25450 mm |
-| Compressed stack points | 1,824 | 1,632 |
-| Normal first height range | 0.39834–0.60920 mm | 0.60874–0.60926 mm |
+| Compressed stack points | 1,488 | 1,488 |
+| Normal first height range | 0.53693–0.60920 mm | 0.60874–0.60926 mm |
 | Builder estimate of last layer to core height | 0.04556 | 0.10355 |
-| Minimum measured after core displacement | 0.02955 | 0.08334 |
+| Minimum measured after core displacement | 0.03822 | 0.08334 |
 
 | Adaptive checkpoint | Cells | Minimum volume ratio | Jump cells |
 | --- | ---: | ---: | ---: |
 | Octree | 36,484 | 0.125000 | 0 |
 | Snap | 36,484 | 0.025445 | 0 |
 | Merge | 36,484 | 0.026515 | 0 |
-| Layers | 61,612 | 0.023953 | 0 |
+| Layers | 61,612 | 0.023964 | 0 |
 
 The first height target along each extrusion edge was 0.609668 mm with
 growth 1.224015. The test projects the line from the wall face centre to
 the opposite cap centre onto the wall normal. On the **same refined wall**
-with uniform compression the minimum was 0.40158 mm. An earlier bounded
+with uniform compression the minimum was 0.54066 mm. An earlier bounded
 blend achieved 0.44949 mm. The final backwards calculation raised the
-height on 1,896 faces relative to uniform compression. None lost height
+height on 1,800 faces relative to uniform compression. None lost height
 beyond the test tolerance. The test compares every wall vertex and the
 volume bits of every core and outermost prism cell against that control.
 
