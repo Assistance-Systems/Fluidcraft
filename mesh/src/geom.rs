@@ -256,6 +256,10 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
     // 0.2 mm apart along the blade and 0.04 mm across it. The gradient that is fitted through such
     // neighbours takes what changes across the layers for a slope along the blade, and coarse grids round a
     // propeller and a wind turbine were lost after some 60 iterations.
+    //
+    // A tetrahedron or a pyramid that comes to a point over its widest face is no layer, however thin it
+    // is, and the middle of its faces lies far from its centre. The wedges where a layer ends are
+    // of the same two shapes and belong to it ([`layered`]).
     let mut exact3 = vol3;
     let mut moment = ctr;
     if faces.iter().any(|&f| src.own_points(f, c) && src.warped(f)) {
@@ -288,7 +292,8 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
         let (short, ways) = lengths(faces.iter().map(|&f| src.seen(f, c).1));
         // how thin along each way: 1 up to THIN_CELL, 0 from twice that; across the cell itself as along the
         // shorter of the other two, so that a layer has all of its centre in the middle of its faces
-        let mut thin = short.map(|x| (2.0 - x / THIN_CELL).clamp(0.0, 1.0));
+        let layer = layered(src, c, faces);
+        let mut thin = short.map(|x| layer * (2.0 - x / THIN_CELL).clamp(0.0, 1.0));
         thin[0] = thin[1];
         if thin[2] > 0.0 {
             let (mid, widest) = middle(src, c, faces);
@@ -314,6 +319,31 @@ pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usiz
         (scale(ctr, 1.0 / vol3), vol3 / 3.0)
     } else {
         (est, 0.0)
+    }
+}
+
+/// How much of a layer the cell `c` is, from 0 to 1. A layer has two wide faces, one over the other. A tetrahedron or a
+/// pyramid comes to a point: all of its faces but one meet there, and three or four of them share what lies over the
+/// widest. But where a layer of triangles ends, and one or two edges of its last prism have no length left, the wedge
+/// comes to a point too, with one face over the whole of its widest. That is what it is taken by.
+fn layered<S: CellSource>(src: &S, c: usize, faces: &[usize]) -> f64 {
+    let point = |q: &usize| faces.iter().filter(|&&f| !src.face_points(f).contains(q)).take(2).count() < 2;
+    if !faces.iter().take(2).flat_map(|&f| src.face_points(f)).any(point) {
+        return 1.0;
+    }
+    let widest = faces.iter().map(|&f| src.seen(f, c).1).fold([0.0; 3], |a, s| if dot(s, s) > dot(a, a) { s } else { a });
+    let (mut most, mut all) = (0.0f64, 0.0);
+    for &f in faces {
+        let over = -dot(src.seen(f, c).1, widest);
+        if over > 0.0 {
+            most = most.max(over);
+            all += over;
+        }
+    }
+    if all > 0.0 {
+        (10.0 * most / all - 8.0).clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -633,6 +663,72 @@ mod tests {
         for (k, i) in [0, 2, 1].into_iter().enumerate() {
             assert!((short[k] - 0.5 / sizes[i]).abs() < 1e-12, "{short:?}");
             assert!((dot(found[k], ways[i]).abs() - 1.0).abs() < 1e-12, "{found:?}");
+        }
+    }
+
+    /// Flat tetrahedra and pyramids and long tetrahedra have their centre where the volume has it, whatever way they lean: a
+    /// quarter of the way from the middle of the base to the top. (A long pyramid is a strip that gets narrower,
+    /// with one side over the other.)
+    #[test]
+    fn a_thin_cell_that_comes_to_a_point_keeps_its_centroid() {
+        let base = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.8, 0.0], [0.0, 0.8, 0.0]];
+        for top in [[0.4, 0.3, 0.02], [2.5, 0.9, 0.05], [0.5, 0.4, 12.0], [9.0, 0.0, 9.0]] {
+            for n in if top[2] < 1.0 { vec![3, 4] } else { vec![3] } {
+                let middle = scale(base[..n].iter().fold([0.0; 3], |a, &p| add(a, p)), 1.0 / n as f64);
+                let right = add(scale(middle, 0.75), scale(top, 0.25));
+                let mut pts = base[..n].to_vec();
+                pts.push(top);
+                let mut cell = vec![(0..n).rev().collect::<Vec<usize>>()];
+                cell.extend((0..n).map(|i| vec![i, (i + 1) % n, n]));
+                // as it is, and with a point in the middle of each edge at the base, as where smaller cells lie beside it
+                for halved in [false, true] {
+                    if halved {
+                        pts.extend((0..n).map(|i| scale(add(pts[i], pts[(i + 1) % n]), 0.5)).collect::<Vec<V3>>());
+                        cell = vec![(0..n).rev().flat_map(|i| [n + 1 + i, i]).collect()];
+                        cell.extend((0..n).map(|i| vec![i, n + 1 + i, (i + 1) % n, n]));
+                    }
+                    let m = build(pts.clone(), &[cell.clone()], &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap();
+                    let off = norm(sub(m.cell_centres()[0], right));
+                    assert!(off < 1e-9, "{n} corners under {top:?}: the centre is {off:.3e} m off");
+                    let area = if n == 3 { 0.4 } else { 0.8 };
+                    assert!((m.cell_volumes()[0] / (area * top[2] / 3.0) - 1.0).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    /// Where a layer of triangles ends, one or two edges of its last prism have no length left, and the wedge has the shape of a
+    /// pyramid or a tetrahedron. It is a part of the layer: its centre is between its two wide faces, under that
+    /// of the prism on top of it.
+    #[test]
+    fn the_wedge_where_a_layer_ends_has_its_centre_between_its_wide_faces() {
+        let (t, base) = (0.02, [(0.0, 0.0), (1.0, 0.0), (0.2, 0.9)]);
+        for left in [1, 2] {
+            // the corners at the wall, those over the wedge (its first `left` edges have a length) and those over the prism
+            let mut pts: Vec<V3> = base.iter().map(|&(x, y)| [x, y, 0.0]).collect();
+            pts.extend(base[..left].iter().map(|&(x, y)| [x, y, t]));
+            pts.extend(base.iter().enumerate().map(|(i, &(x, y))| [x, y, if i < left { 2.0 * t } else { t }]));
+            let (over, top) = ([3, if left == 2 { 4 } else { 1 }, 2], [3 + left, 4 + left, 5 + left]);
+            let mut wedge = vec![vec![0, 2, 1], over.to_vec()];
+            let mut prism = vec![vec![over[0], over[2], over[1]], top.to_vec()];
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                let mut side = vec![i, j, over[j], over[i]];
+                side.dedup();
+                if side.len() > 2 && side[0] == *side.last().unwrap() {
+                    side.pop();
+                }
+                if side.len() > 2 {
+                    wedge.push(side);
+                }
+                prism.push(vec![over[i], over[j], top[j], top[i]]);
+            }
+            assert_eq!(wedge.len(), 3 + left);
+            let m = build(pts, &[wedge, prism], &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap();
+            let (a, b) = (m.cell_centres()[0], m.cell_centres()[1]);
+            let height = t * left as f64 / 6.0;
+            assert!(norm(sub(a, [0.4, 0.3, height])) < 0.02 * t, "{left} edges left: the wedge has its centre in {a:?}");
+            assert!((0..2).all(|i| (a[i] - b[i]).abs() < 0.02 * t), "{left} edges left: {a:?} under {b:?}");
         }
     }
 

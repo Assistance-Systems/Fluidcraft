@@ -2720,9 +2720,22 @@ stays between the two cells.
 The centres of thin cells have one rule since 2026-12-26 (`mesh/src/geom.rs`), and each direction of a
 cell goes by itself. Along a side ten times as long as the cell is thick the centre is in the middle of the
 cell's faces, and from there to a side five times as long it goes over to the centre of the volume little by
-little. Before, two thin neighbours could have one each, and a false step in pressure stood between them.
-Drag moves by −3 % on a car and by less than 0.1 % on a wing, and a nozzle that never came to rest does
-(`fv/tests/compressible_case.rs`). The cells at the edge of a propeller's blade are strips on a coarse mesh,
+little. A tetrahedron or a pyramid keeps the centre of its volume, unless it is the wedge that ends a layer,
+with one face over the whole of another. Before, two thin neighbours could go by one rule each, and a false
+step in pressure stood between them. A nozzle that never came to rest does now
+(`fv/tests/compressible_case.rs`). The drag moves on automated meshes with wall layers (k-ω SST, 30 m/s, at
+rest after the iterations given):
+
+| Part | Cell centres up to 0.13.0 | Now |
+|---|---|---|
+| A car, 200 iterations | 0.645 | 0.626 |
+| A wing, 300 | 0.2517 | 0.2518 |
+| A ball of 1 m, 900 (190 911 cells) | 0.151 | 0.190 |
+
+The flow lets go of a ball where the wall layer runs out of speed, so its drag is the one that hangs on the
+layer the most. Which of the two is nearer to a finer mesh has not been tried.
+
+The cells at the edge of a propeller's blade are strips on a coarse mesh,
 18 to 23 mm long, 0.04 to 0.13 mm wide and 0.02 to 0.1 mm thick. A ship's propeller and a wind turbine with
 such cells settle at a thrust coefficient of 0.139 (0.141 before) and a power coefficient of 0.394 (0.394).
 
