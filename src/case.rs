@@ -5738,7 +5738,8 @@ mod tests {
             assert_eq!(shown(&of("Relative humidity", "%", asked), 45.0), ("%".to_string(), 45.0));
         }
         assert_eq!(shown(&of("Smoke density", "mg/m³", None), 1860.0), ("mg/m³".to_string(), 1860.0));
-        assert_eq!(shown(&of("Smoke density", "mg/m³", Some("g/m³")), 1500.0), ("g/m³".to_string(), 1.5));
+        let (unit, value) = shown(&of("Smoke density", "mg/m³", Some("g/m³")), 1500.0);
+        assert!(unit == "g/m³" && (value - 1.5).abs() < 1e-12, "{value} {unit}");
         assert_eq!(display_units("N"), ["N", "kN", "MN"]);
         assert_eq!(display_units("m/s"), ["m/s", "km/h", "kn", "mph"]);
         assert_eq!(display_units("K"), ["K", "°C", "°F"]);
