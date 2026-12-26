@@ -64,9 +64,9 @@ Of what is pushed the walls take 0.98 to 1.02, and the law gives 0.97 to 1.02 fo
 | the layers over them | 3.8 % | 7 % |
 | across the stream, in one layer | 1.1 % | 3 % |
 
-The graphics card (software Vulkan, lavapipe) against the processor, for the ball over the floor on one, two and three levels of
-cells: in single precision the velocities are within 1.1·10⁻⁵ of the stream and the forces within 1.7·10⁻⁵ of the largest one, in
-double precision within 6.5·10⁻⁶ and 1.4·10⁻⁶.
+The graphics card (software Vulkan, lavapipe) against the processor, for a ball over a floor with two blocks on it, on one, two and
+three levels of cells: in single precision the velocities are within 1.2·10⁻⁵ of the stream and the forces within 2.0·10⁻⁵ of the
+largest one, in double precision within 7.7·10⁻⁶ and 6.6·10⁻⁷.
 
 ## Tolerances
 In `tolerances.toml`; the tests assert them.
