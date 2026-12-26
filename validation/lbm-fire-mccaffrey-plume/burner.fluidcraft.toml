@@ -1,0 +1,561 @@
+fluidcraft_case = 2
+
+[tunnel]
+scale = 1.0
+speed = 0.1
+nu = 0.000015085099664736484
+rho = 1.2040972472143983
+cells = 8
+flow_throughs = 1.052632
+out = "results"
+collision = "cumulant"
+
+[tunnel.init]
+mode = "freestream"
+
+[tunnel.init.precursor]
+collision = "trt"
+coarsen = 2
+max_reynolds = 500.0
+flow_throughs = 1.0
+
+[[tunnel.parts]]
+name = "Burner"
+
+[tunnel.parts.source]
+type = "box"
+size = [0.3, 0.3, 0.15]
+
+[tunnel.parts.placement]
+translate = [0.0, 0.0, 0.0]
+rotate = [0.0, 0.0, 0.0]
+scale = 1.0
+pivot = "centre"
+
+[solver]
+mesh = "Lattice"
+method = "lbm"
+collision = "cumulant"
+gpu = true
+criteria_shown = true
+
+[solver.collision_choice]
+value = "cumulant"
+locked = true
+
+[solver.collision_choice.source]
+kind = "user"
+
+[solver.precision]
+value = "single"
+locked = false
+
+[solver.precision.source]
+kind = "auto"
+rule = "solver.precision.lbm"
+formula = "single precision for the lattice Boltzmann solver: it stores each population as its difference from the rest state, which keeps round-off far below the grid's own error, and 32-bit numbers halve the memory and nearly double the speed"
+inputs = []
+
+[[meshes]]
+name = "Lattice"
+type = "lattice"
+cells = 8
+
+[[stopping]]
+name = "Flow-throughs"
+enabled = true
+logic = "or"
+type = "flow_throughs"
+passes = 1.052632
+
+[[reports]]
+name = "Temperature 1.0 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 1.075]
+quantity = "speed"
+field_unit = "K"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Temperature"
+component = "magnitude"
+
+[[reports]]
+name = "Rise 1.0 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 1.075]
+quantity = "speed"
+field_unit = "m/s"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Velocity"
+component = "z"
+
+[[reports]]
+name = "Temperature 1.4 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 1.475]
+quantity = "speed"
+field_unit = "K"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Temperature"
+component = "magnitude"
+
+[[reports]]
+name = "Rise 1.4 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 1.475]
+quantity = "speed"
+field_unit = "m/s"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Velocity"
+component = "z"
+
+[[reports]]
+name = "Temperature 1.8 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 1.875]
+quantity = "speed"
+field_unit = "K"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Temperature"
+component = "magnitude"
+
+[[reports]]
+name = "Rise 1.8 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 1.875]
+quantity = "speed"
+field_unit = "m/s"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Velocity"
+component = "z"
+
+[[reports]]
+name = "Temperature 2.2 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 2.275]
+quantity = "speed"
+field_unit = "K"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Temperature"
+component = "magnitude"
+
+[[reports]]
+name = "Rise 2.2 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 2.275]
+quantity = "speed"
+field_unit = "m/s"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Velocity"
+component = "z"
+
+[[reports]]
+name = "Temperature 2.6 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 2.675]
+quantity = "speed"
+field_unit = "K"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Temperature"
+component = "magnitude"
+
+[[reports]]
+name = "Rise 2.6 m over the burner"
+type = "probe"
+at = [0.0, 0.0, 2.675]
+quantity = "speed"
+field_unit = "m/s"
+
+[reports.average_over]
+last_time = 15.0
+
+[reports.field]
+name = "Velocity"
+component = "z"
+
+[[monitors]]
+name = "Temperature over the burner"
+reports = ["Temperature 1.0 m over the burner", "Temperature 1.4 m over the burner", "Temperature 1.8 m over the burner", "Temperature 2.2 m over the burner", "Temperature 2.6 m over the burner"]
+x_axis = "time"
+
+[[monitors]]
+name = "Rise over the burner"
+reports = ["Rise 1.0 m over the burner", "Rise 1.4 m over the burner", "Rise 1.8 m over the burner", "Rise 2.2 m over the burner", "Rise 2.6 m over the burner"]
+x_axis = "time"
+
+[[scenes]]
+name = "Geometry"
+type = "geometry"
+
+[[scenes]]
+name = "Mesh"
+type = "mesh"
+mesh = "Lattice"
+
+[[scenes]]
+name = "Velocity, Z section"
+type = "velocity_horizontal"
+
+[[scenes]]
+name = "Velocity, Y section"
+type = "velocity_vertical"
+
+[setup]
+bodies = []
+panels = []
+frames = []
+
+[[setup.materials]]
+name = "Air"
+density = 1.225
+viscosity = 0.00001789
+
+[setup.materials.thermal]
+specific_heat = 1005.0
+conductivity = 0.0253
+expansion = 0.00347041471455839
+
+[setup.materials.sutherland]
+temperature = 288.15
+constant = 110.4
+
+[setup.materials.provenance]
+kind = "template"
+template = "Wind tunnel"
+
+[[setup.parts]]
+name = "Burner"
+file = ""
+scale = 1.0
+surfaces = ["XMin", "XMax", "YMin", "YMax", "ZMin", "ZMax"]
+
+[setup.parts.provenance]
+kind = "template"
+template = "Wind tunnel"
+
+[[setup.physics]]
+name = "Fluid"
+time = "transient"
+turbulence = "les"
+wall_treatment = "all_y_plus"
+gravity = [0.0, 0.0, -9.80665]
+initial_pressure = 0.0
+
+[setup.physics.phases]
+type = "single"
+material = "Air"
+
+[setup.physics.initial]
+type = "uniform"
+velocity = [0.1, 0.0, 0.0]
+
+[setup.physics.start]
+value = "uniform_velocity"
+locked = false
+
+[setup.physics.start.source]
+kind = "auto"
+rule = "init.start"
+formula = "a run in time starts from the starting velocity as it is: its first time steps develop the flow around the parts"
+inputs = []
+
+[setup.physics.time_step]
+value = 0.0
+locked = false
+
+[setup.physics.time_step.source]
+kind = "auto"
+rule = "dt.auto"
+formula = "chosen by the run from its mesh: Courant number 1 on the cell smallest along the flow at the inflow speed (a free surface: its Courant limits, 0.5 in the flow and 0.25 at the surface), and with far-field noise 20 time steps a period of its highest frequency or shorter"
+inputs = []
+
+[setup.physics.time_stepping]
+locked = false
+
+[setup.physics.time_stepping.value]
+type = "fixed"
+
+[setup.physics.time_stepping.source]
+kind = "auto"
+rule = "dt.stepping"
+formula = "one time step all through; choose adaptive to let it follow the Courant number"
+inputs = []
+
+[setup.physics.energy]
+initial_temperature = 293.15
+buoyancy = false
+turbulent_prandtl = 0.85
+
+[setup.physics.reference_pressure]
+value = 101325.0
+locked = false
+
+[setup.physics.reference_pressure.source]
+kind = "auto"
+rule = "reference.pressure"
+formula = "the standard atmosphere at sea level (ISO 2533); the pressures you enter and read are gauge pressures, relative to it, and an ideal gas adds it to get the absolute pressure"
+inputs = []
+
+[setup.physics.density]
+type = "ideal_gas"
+reference_pressure = 101325.0
+
+[[setup.physics.fires]]
+name = "Burner"
+
+[setup.physics.fires.shape]
+type = "burner"
+boundary = "Part surface ZMax"
+
+[setup.physics.fires.hrr]
+type = "constant"
+hrr = 57500.0
+
+[setup.physics.fires.fuel]
+preset = "methane"
+
+[setup.physics.fires.fuel.formula]
+locked = false
+
+[setup.physics.fires.fuel.formula.value]
+c = 1.0
+h = 4.0
+o = 0.0
+n = 0.0
+
+[setup.physics.fires.fuel.formula.source]
+kind = "auto"
+rule = "fire.fuel"
+formula = "the formula of Methane (gas burner) (ΔH_c: Drysdale, An Introduction to Fire Dynamics, Table 1.13; soot and CO taken as nil (a clean gas burner))"
+
+[[setup.physics.fires.fuel.formula.source.inputs]]
+name = "fuel"
+value = "Methane (gas burner)"
+
+[setup.physics.fires.fuel.heat_of_combustion]
+value = 50000000.0
+locked = false
+
+[setup.physics.fires.fuel.heat_of_combustion.source]
+kind = "auto"
+rule = "fire.fuel"
+formula = "the effective heat of combustion of Methane (gas burner) (ΔH_c: Drysdale, An Introduction to Fire Dynamics, Table 1.13; soot and CO taken as nil (a clean gas burner))"
+
+[[setup.physics.fires.fuel.heat_of_combustion.source.inputs]]
+name = "fuel"
+value = "Methane (gas burner)"
+
+[setup.physics.fires.fuel.soot_yield]
+value = 0.0
+locked = false
+
+[setup.physics.fires.fuel.soot_yield.source]
+kind = "auto"
+rule = "fire.fuel"
+formula = "the soot yield of Methane (gas burner) (ΔH_c: Drysdale, An Introduction to Fire Dynamics, Table 1.13; soot and CO taken as nil (a clean gas burner))"
+
+[[setup.physics.fires.fuel.soot_yield.source.inputs]]
+name = "fuel"
+value = "Methane (gas burner)"
+
+[setup.physics.fires.fuel.co_yield]
+value = 0.0
+locked = false
+
+[setup.physics.fires.fuel.co_yield.source]
+kind = "auto"
+rule = "fire.fuel"
+formula = "the CO yield of Methane (gas burner) (ΔH_c: Drysdale, An Introduction to Fire Dynamics, Table 1.13; soot and CO taken as nil (a clean gas burner))"
+
+[[setup.physics.fires.fuel.co_yield.source.inputs]]
+name = "fuel"
+value = "Methane (gas burner)"
+
+[setup.physics.fires.radiative_fraction]
+value = 0.26
+locked = true
+
+[setup.physics.fires.radiative_fraction.source]
+kind = "user"
+
+[setup.physics.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions]]
+name = "Tunnel"
+physics = "Fluid"
+
+[setup.regions.domain]
+x_min = 0.8
+x_max = 0.8
+y_min = 0.8
+y_max = 0.8
+z_min = 0.075
+z_max = 3.2
+unit = "metres"
+automatic = false
+
+[[setup.regions.boundaries]]
+name = "Inlet"
+surfaces = ["domain/x-"]
+type = "outlet"
+pressure = 0.0
+
+[[setup.regions.boundaries.earlier]]
+type = "inlet"
+speed = 0.1
+direction = [1.0, 0.0, 0.0]
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Outlet"
+surfaces = ["domain/x+"]
+type = "outlet"
+pressure = 0.0
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Tunnel sides −Y"
+surfaces = ["domain/y-"]
+type = "outlet"
+pressure = 0.0
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Tunnel sides +Y"
+surfaces = ["domain/y+"]
+type = "outlet"
+pressure = 0.0
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Tunnel sides −Z"
+surfaces = ["domain/z-"]
+type = "wall"
+slip = false
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Tunnel sides +Z"
+surfaces = ["domain/z+"]
+type = "outlet"
+pressure = 0.0
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Part surface XMin"
+surfaces = ["Burner/XMin"]
+type = "wall"
+slip = false
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Part surface XMax"
+surfaces = ["Burner/XMax"]
+type = "wall"
+slip = false
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Part surface YMin"
+surfaces = ["Burner/YMin"]
+type = "wall"
+slip = false
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Part surface YMax"
+surfaces = ["Burner/YMax"]
+type = "wall"
+slip = false
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Part surface ZMin"
+surfaces = ["Burner/ZMin"]
+type = "wall"
+slip = false
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[[setup.regions.boundaries]]
+name = "Part surface ZMax"
+surfaces = ["Burner/ZMax"]
+type = "wall"
+slip = false
+
+[setup.regions.boundaries.provenance]
+kind = "user_modified"
+template = "Wind tunnel"
+
+[setup.regions.provenance]
+kind = "user_modified"
+template = "Wind tunnel"

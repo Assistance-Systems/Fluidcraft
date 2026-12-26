@@ -1,0 +1,41 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-fire-mccaffrey-plume"
+title = "The plume over a gas burner in still air, on a lattice (McCaffrey 1979)"
+
+[harness]
+solver = "lbm"
+status = "partial"
+work_package = "PHYS-LATTICE-GAS"
+tests = "Hot gas that rises over a fire and draws in cold air, in the lattice Boltzmann solver: how warm the middle of the plume is and how fast it rises at five heights over a burner of 57.5 kW, against what was measured in 1979"
+doc = "docs/models/lattice-gas.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "reference"
+tier = "quick"
+package = "fluidcraft"
+test = "plume_over_burner"
+filter = "the_case_is_the_burner_that_was_measured"
+
+[[harness.run]]
+grid = "3.75-cm-cells"
+tier = "full"
+package = "fluidcraft"
+test = "plume_over_burner"
+filter = "plume_over_a_burner_as_it_was_measured"
+ignored = true
+
+[[harness.run]]
+grid = "2.5-cm-cells"
+tier = "full"
+package = "fluidcraft"
+test = "plume_over_burner"
+filter = "the_same_on_finer_cells"
+ignored = true
+
+[setup]
+geometry = "a burner of 0.30 m by 0.30 m, 0.15 m high, on a floor, with 0.8 m of air to each side and 3.2 m over it, open all round"
+fire = "57.5 kW of methane, burner fire, constant power; 26 % of the heat leaves as radiation"
+models = "large-eddy simulation (shear-improved Smagorinsky) with the cumulant collision; an ideal gas that is as quick as it is light"
+mesh = "cells of 3.75 cm, D*/dx of 8.2: 0.25 million; and of 2.5 cm, D*/dx of 12.2: 0.85 million"
+measured = "how much warmer than the air the middle of the plume is, and how fast it rises, 1.0 to 2.6 m over the burner, as a mean over fifteen seconds"

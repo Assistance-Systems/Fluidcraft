@@ -1,0 +1,10 @@
+# Runs as `cargo test --release -p fluidcraft --test plume_over_burner`, the fire itself with `-- --ignored`; the test asserts its own
+# tolerances (tests/plume_over_burner.rs). No [[check]] tables: the harness reads the test's exit status.
+[of_the_measured]
+warmer = [0.7, 1.9]    # the middle of the plume over the air, at the five heights 1.0 to 2.6 m over the burner, cells of 3.75 cm
+rises = [0.8, 1.5]
+[of_the_measured_on_finer_cells]
+warmer = [0.7, 1.9]    # cells of 2.5 cm
+rises = [0.8, 1.5]
+[lines_through_the_measured]
+quick = 0.005          # reference.csv against McCaffrey's lines
