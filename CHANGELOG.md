@@ -348,6 +348,10 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **`fluidcraft-mcp` ends without a crash while a run is on the graphics card.** Under WSL it went down as its client left, since the graphics driver
   was gone before the run had given the card its memory back. It waits for the run's last step now, and so does Studio when its window is closed.
   The answers were right, but the run's folder did not say how the run had ended.
+- **Two programs that save the same file at the same moment no longer get in each other's way.** That can be two windows, or an agent beside
+  Studio. A file is written beside its place and then moved there, and both wrote into the same one: the second got "No such file or directory",
+  and for a moment half a file could stand there. It went for cases, tables, restart files, jobs and your own material library. And of two
+  materials saved to the library at once, one could be lost. The second program waits for the first one there now.
 
 ## [0.13.0] – 2026-12-25
 
