@@ -3517,7 +3517,7 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         if l.cells_across < 16 {
             v.push(fix(Issue::warning(node, format!("{} cells across the body is too coarse for forces: drag can be off by 5–10 %", l.cells_across))));
         } else if l.cells_across < 32 {
-            v.push(fix(Issue::info(node, format!("{} cells across the body gives trends; use 32 or more for numbers", l.cells_across))));
+            v.push(fix(Issue::info(node, format!("{} cells across the body gives a rough answer; use 32 or more for numbers", l.cells_across))));
         }
     }
     if let Some(m) = &f.fv_mesh {

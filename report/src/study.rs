@@ -409,6 +409,8 @@ pub struct StudyReport {
     /// Which end of a goal is the bad one. A study that says so is of load cases: its page names
     /// the variant that governs the design. Without any it shows the lowest and the highest value.
     pub senses: BTreeMap<String, Worst>,
+    /// Its variants are designs of a part, on cells too large to tell which of them is best. The page says what tells it.
+    pub unsure_which_is_best: bool,
     pub stamp: crate::model::Stamp,
 }
 
@@ -464,6 +466,9 @@ pub fn render(s: &StudyReport) -> String {
             o += &format!("<tr><td>{}</td>{}{}</tr>", esc(&e.goal), cell(a), cell(b));
         }
         o += "</table></div>";
+    }
+    if s.unsure_which_is_best && !env.goals.is_empty() {
+        o += &format!("<p>{}</p>", t(lang, "to_pick_one"));
     }
 
     let goal_names: Vec<String> = env.goals.iter().map(|e| e.goal.clone()).collect();
@@ -608,6 +613,10 @@ mod tests {
         // one that has not settled is marked, and the run is named
         assert!(h.contains("0.3000*") && h.contains("run 4"), "{h}");
         assert!(!h.contains("Governing variant"), "nothing says which end is the bad one");
+        // designs on cells too large to tell the best of them
+        assert!(!h.contains("run the study at Final"));
+        let designs = StudyReport { unsure_which_is_best: true, ..study.clone() };
+        assert!(render(&designs).contains("run the study at Final") && render(&StudyReport { lang: Lang::Nb, ..designs }).contains("Kjør studien på Final"));
         let mut study = StudyReport { senses: [("Cd".to_string(), Worst::Max)].into(), ..study };
         let h = render(&study);
         assert!(h.contains("Governing variant") && h.contains("Worst") && !h.contains("Lowest"), "{h}");

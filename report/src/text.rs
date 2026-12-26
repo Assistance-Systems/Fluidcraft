@@ -77,6 +77,10 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "lowest_highest" => ("Lowest and highest", "Lavest og høyest"),
         "lowest" => ("Lowest", "Lavest"),
         "highest" => ("Highest", "Høyest"),
+        "to_pick_one" => (
+            "To be sure which of them is best, run the study at Final: larger cells can turn two designs round.",
+            "Kjør studien på Final for å være sikker på hvilken som er best. Med større celler kan to utforminger bytte plass.",
+        ),
         "run_no" => ("run", "kjøring"),
         "still_changing" => (
             "The value was still on its way to another one when the run ended: let it run longer before you rely on it.",

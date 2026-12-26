@@ -6196,6 +6196,7 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
         "units": pr.units,
         "outcomes": told,
         "envelope": fluidcraft_report::study::envelope(&pr.outcomes, &pr.spec.senses),
+        "to_pick_one": pr.to_pick_one,
         "next": next,
     })
     .into())
@@ -6243,6 +6244,7 @@ fn study_report(s: &mut Session, p: StudyReportParams) -> Result<Output, ApiErro
         first: pr.first,
         units: pr.units,
         senses: pr.spec.senses,
+        unsure_which_is_best: pr.to_pick_one.is_some(),
         stamp: fluidcraft_report::Stamp::new(env!("CARGO_PKG_VERSION"), &case_text, None),
     });
     let path = to_write(s, p.path, "study.html");

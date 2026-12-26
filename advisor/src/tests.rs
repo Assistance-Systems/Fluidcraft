@@ -2642,7 +2642,7 @@ fn a_run_of_an_earlier_setup_says_so_in_the_next_step() {
 #[test]
 fn only_firing_advice_can_be_accepted_and_a_typo_is_told_what_it_could_be() {
     let found = vec![
-        Issue::info("meshes/Lattice", "24 cells across the body gives trends").rule("bp.mesh.lattice_resolution"),
+        Issue::info("meshes/Lattice", "24 cells across the body gives a rough answer").rule("bp.mesh.lattice_resolution"),
         Issue::warning("reports/Drag force", "still drifts").rule("bp.convergence.settled"),
         Issue::warning("reports/Lift force", "still drifts").rule("bp.convergence.settled"),
         Issue::error("geometry", "no part").rule("geometry.none"),

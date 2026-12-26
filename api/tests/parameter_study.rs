@@ -303,6 +303,31 @@ fn a_study_makes_ordinary_runs_of_the_case() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A study of several designs of a part on cells larger than Final's says what tells the best of them: such cells can
+/// turn two designs round. One of the speed has none to pick.
+#[test]
+fn a_study_of_designs_says_what_tells_the_best() {
+    let dir = tmp("designs");
+    let files = [0.4, 0.5].map(|x| {
+        let file = dir.join(format!("plate-{x}.stl"));
+        write_box(&file, [x, 2.0, 2.0]);
+        file
+    });
+    let mut s = session(&dir);
+    ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": files[0], "speed": 1.0, "scale": 1.0}}));
+    let mut told = |level: &str, key: &str, values: Value| {
+        ok(&mut s, "case.level", json!({ "level": level }));
+        ok(&mut s, "study.start", json!({"parameters": [{"key": key, "values": values}]}));
+        let st = ok(&mut s, "study.status", json!({}));
+        ok(&mut s, "study.stop", json!({}));
+        st["to_pick_one"].clone()
+    };
+    let at_draft = told("draft", "Part/file", json!(files));
+    assert!(at_draft.as_str().is_some_and(|t| t.contains("at Final")), "{at_draft}");
+    assert_eq!((told("final", "Part/file", json!(files)), told("draft", "speed", json!([1.0, 2.0]))), (Value::Null, Value::Null));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// How long is left follows how fast the runs go: the one that runs tells until one is done.
 #[test]
 fn the_time_left_follows_the_runs() {
