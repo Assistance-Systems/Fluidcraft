@@ -185,6 +185,11 @@ pub fn generate(skins: &[Skin], spec: &OctreeSpec, stack: &Stack, progress: &Pro
         progress.check()?;
     }
     lower(&mut made, (lo, hi));
+    // no flow runs on a cell that is inside out
+    let inside_out = made.mesh.cell_volumes().iter().filter(|&&v| v <= 0.0).count();
+    if inside_out > 0 {
+        return Err(MeshError::Topology(format!("{inside_out} cells would be inside out")));
+    }
     // on a surface with layers
     let layered = |t: u32| skins[patch(m.region[t as usize]) as usize].layers;
     let used: Vec<f64> = (0..m.x.len()).filter(|&p| !m.of[p].is_empty() && m.of[p].iter().all(|&t| layered(t))).map(|p| fronts.share[p]).collect();

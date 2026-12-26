@@ -37,6 +37,10 @@ const ROOT_FIRST: f64 = 0.3;
 /// The least a cell of a layer at a corner has of the volume of one on the wall.
 const NARROW: f64 = 0.1;
 
+/// The most the layers above the first are pressed together, of their height, where the wall comes out to
+/// the round part it stands for.
+const GIVES: f64 = 0.25;
+
 fn key(a: u32, b: u32) -> Edge {
     (a.min(b), a.max(b))
 }
@@ -375,6 +379,8 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
     let mut base: HashMap<usize, usize> = HashMap::new();
     let mut ground: HashMap<Vec<[u64; 3]>, usize> = HashMap::new();
     let mut held: Vec<usize> = vec![];
+    // where the only layer ends
+    let mut single: Vec<usize> = vec![];
     let mut standing: Vec<[usize; 3]> = vec![];
     let mut roots: BTreeMap<Vec<usize>, Root> = BTreeMap::new();
     let off = if n > 0 { off_the_part(m, part, lo, hi) } else { HashMap::new() };
@@ -395,7 +401,6 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
                     if let Some(&i) = lower.get(&k) {
                         return i;
                     }
-                    let first = pts.x.len();
                     let at = |q: u32, k: usize| { let p = core.wall[q as usize] as usize; add(m.x[p], scale(fronts.reach[p], levels[p][k])) };
                     let of: Vec<u32> = match k {
                         Node::Point(a) => vec![a],
@@ -417,9 +422,18 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
                     places.dedup();
                     let up = off.get(&places).copied().unwrap_or([0.0; 3]);
                     let level = &levels[core.wall[of[0] as usize] as usize];
-                    for s in 0..n {
-                        let x = pts.mean(&of.iter().map(|&q| at(q, s)).collect::<Vec<V3>>());
-                        let share = if s < 2 { 1.0 } else { (1.0 - level[s]) / (1.0 - level[1]) };
+                    let x: Vec<V3> = (0..=n).map(|s| pts.mean(&of.iter().map(|&q| at(q, s)).collect::<Vec<V3>>())).collect();
+                    // the layers above it give way as far as they can, and the core for the rest
+                    let room = GIVES * (1.0 - level[1]) * norm(sub(x[n], x[0]));
+                    let rest = if tall(&k) { (1.0 - room / norm(up).max(1e-300)).max(0.0) } else { 0.0 };
+                    let top = pts.get(k, core);
+                    pts.x[top] = add(pts.x[top], scale(up, rest));
+                    if n == 1 {
+                        single.push(top);
+                    }
+                    let first = pts.x.len();
+                    for (s, &x) in x[..n].iter().enumerate() {
+                        let share = if s < 2 { 1.0 } else { rest + (1.0 - rest) * (1.0 - level[s]) / (1.0 - level[1]) };
                         pts.x.push(add(x, scale(up, share)));
                     }
                     lower.insert(k, first);
@@ -519,8 +533,9 @@ pub fn cells(m: &SurfaceMesh, fronts: &Fronts, core: &Core, stack: Option<&super
         match *k { Node::Point(a) => s(&[a]), Node::Edge(a, b) => s(&[a, b]), Node::Face(f) => s(&f), Node::Square(f) => s(&f) }
     };
     held.extend(lower.iter().flat_map(|(k, &i)| if share(k) >= WHOLE { i..i + n } else if share(k) >= kept { i..i + n.min(2) } else { i..i + 1 }));
+    held.extend(&single);
     let still = |p: Vec<usize>| p.into_iter().map(|p| new[p]).filter(|&p| p != usize::MAX).collect::<Vec<usize>>();
-    let low = still(lower.iter().flat_map(|(k, &i)| if share(k) >= kept { i..i + n.min(2) } else { i..i + 1 }).collect());
+    let low = still(lower.iter().flat_map(|(k, &i)| if share(k) >= kept { i..i + n.min(2) } else { i..i + 1 }).chain(single).collect());
     let (held, base) = (still(held), still(lower.into_values().collect()));
     Ok(Made { mesh, walls, prisms: standing.len() * n, stacks: standing, held, low, base })
 }
@@ -584,7 +599,8 @@ fn gather(cells: &mut [Faces], roots: impl Iterator<Item = Root>, x: &[V3]) -> V
             (inner(*k).len() > 1 && size(&faces, x).1).then_some((*k, faces))
         };
         let (from, mut root) = (1..=one).rev().find_map(|k| whole(&k)).unwrap_or((0, vec![]));
-        let mut left: Vec<(Vec<usize>, Vec<Faces>)> = stacks.iter().map(|s| (s[from..].to_vec(), s[from..].iter().map(|&c| cells[c].clone()).collect())).collect();
+        // what stands above it: nothing where it takes all the layers
+        let mut left: Vec<(Vec<usize>, Vec<Faces>)> = stacks.iter().filter(|s| s.len() > from).map(|s| (s[from..].to_vec(), s[from..].iter().map(|&c| cells[c].clone()).collect())).collect();
         inner(from).iter().skip(1).for_each(|&c| gone[c] = true);
         // the narrow stacks, the narrowest first, each to the one it has the largest side with
         let share = |s: &[Faces]| s.iter().zip(&least[from..]).map(|(f, l)| size(f, x).0 / l).fold(f64::INFINITY, f64::min);
@@ -893,6 +909,14 @@ mod tests {
         assert_eq!(cells[0].len(), 10);
         assert_eq!(size(&cells[0], &x), (1.0, true));
         assert_eq!((shared(&cells[0], &cells[1]).len(), shared(&cells[0], &cells[3]).len()), (1, 1));
+    }
+
+    #[test]
+    fn a_fan_of_one_layer_can_be_one_cell_with_nothing_above_it() {
+        let (x, mut cells) = columns([1.0, 0.1], [0.5, 0.5]);
+        let root = Root { one: 1, stacks: vec![vec![0], vec![2]], least: vec![0.1] };
+        assert_eq!(gather(&mut cells, [root].into_iter(), &x), [false, false, true, false]);
+        assert!((size(&cells[0], &x).0 - 0.55).abs() < 1e-12);
     }
 
     #[test]

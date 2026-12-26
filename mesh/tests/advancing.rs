@@ -55,6 +55,10 @@ const RATIO: f64 = 1.3;
 /// The parts `t` (each a surface of its own) in a box two lengths wide on every side, on the ground
 /// when `ground`.
 fn mesh(parts: &[Tris], ground: bool) -> Result<(PolyMesh, LayerReport), MeshError> {
+    mesh_with(parts, ground, Stack { layers: LAYERS, first: first(), ratio: RATIO })
+}
+
+fn mesh_with(parts: &[Tris], ground: bool, stack: Stack) -> Result<(PolyMesh, LayerReport), MeshError> {
     let b = Aabb::of_points(parts.iter().flatten().flatten());
     let mut spec = OctreeSpec::new(b.lo.map(|v| v - 2.0), b.hi.map(|v| v + 2.0), 16.0 * H);
     if ground {
@@ -66,7 +70,7 @@ fn mesh(parts: &[Tris], ground: bool) -> Result<(PolyMesh, LayerReport), MeshErr
         spec.surfaces.push(Surface { name: name.clone(), triangles: t.clone(), size: Some(H), remove_inside: true });
         skins.push(Skin { name, sizes: vec![H; t.len()], triangles: t.clone(), layers: true });
     }
-    generate(&skins, &spec, &Stack { layers: LAYERS, first: first(), ratio: RATIO }, &Progress::NONE)
+    generate(&skins, &spec, &stack, &Progress::NONE)
 }
 
 /// The thickness of the layer on the wall.
@@ -113,6 +117,12 @@ fn off_orthogonal(m: &PolyMesh, f: usize) -> f64 {
     (dot(d, a) / norm(d) / norm(a)).acos().to_degrees()
 }
 
+/// The volume of the box the mesh fills round the part.
+fn room(m: &PolyMesh) -> f64 {
+    let b = Aabb::of_points(m.points().iter());
+    (0..3).map(|a| b.hi[a] - b.lo[a]).product()
+}
+
 /// What a mesh is measured by here.
 struct Marks {
     /// The share of the wall whose first layer has the thickness asked for, within a tenth.
@@ -148,8 +158,7 @@ fn good(name: &str, m: &PolyMesh, r: &LayerReport, solid: f64, marks: &Marks) {
     assert!(above.columns == walls.len() && above.below_target * 20 <= above.columns, "{name}: {above:?}");
     // no needles where a fan starts from an edge or a corner
     assert!(q.min_volume_change > marks.change, "{name}: a cell has {} of its neighbour's volume", q.min_volume_change);
-    let room = m.points().iter().fold([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]], |b, p| [[0, 1, 2].map(|a| b[0][a].min(p[a])), [0, 1, 2].map(|a| b[1][a].max(p[a]))]);
-    let all: f64 = (0..3).map(|a| room[1][a] - room[0][a]).product();
+    let all = room(m);
     assert!((all - m.volume() - solid).abs() < 1e-6 * all + marks.volume * solid, "{name}: {} and {solid}", all - m.volume());
 }
 
@@ -269,5 +278,29 @@ fn no_point_leaves_the_domain_whatever_the_rounding() {
         let (m, r) = mesh(std::slice::from_ref(&t), true).unwrap();
         good("a house turned a little", &m, &r, volume(&t), &OPEN);
         assert!(m.points().iter().all(|p| p[2] >= 0.0), "{k}");
+    }
+}
+
+#[test]
+fn layers_far_thinner_than_a_cell_are_whole_on_round_parts_too() {
+    // the round part comes out of the triangles by more than the layers are high
+    let ring = |z: f64, r: f64| (0..96).map(move |i| { let a = i as f64 * std::f64::consts::TAU / 96.0; [r * a.cos(), r * a.sin(), z] }).collect::<Vec<V3>>();
+    let (a, b) = (ring(0.0, 0.2), ring(0.5, 0.2));
+    let rod: Tris = (0..96).flat_map(|i| { let j = (i + 1) % 96; [[a[i], b[j], b[i]], [a[i], a[j], b[j]], [[0.0; 3], a[j], a[i]], [[0.0, 0.0, 0.5], b[i], b[j]]] }).collect();
+    for part in [rod, prism(&[[0.0, 0.0], [0.6, 0.0], [0.0, 0.2]], 0.5)] {
+        for layers in [1, 4] {
+            let first = 0.02 * H / layers as f64;
+            let (m, r) = mesh_with(&[askew(part.clone())], false, Stack { layers, first, ratio: 1.0 }).unwrap();
+            let q = quality::check(&m);
+            let walls: Vec<usize> = m.patches().iter().filter(|p| p.name.starts_with("Part")).flat_map(|p| p.faces()).collect();
+            let area = |f: usize| norm(m.face_areas()[f]);
+            let whole: f64 = walls.iter().filter(|&&f| (m.cell_volumes()[m.owner()[f]] / area(f) / first - 1.0).abs() < 0.1).map(|&f| area(f)).sum();
+            let share = whole / walls.iter().map(|&f| area(f)).sum::<f64>();
+            println!("{layers} thin layers: {} cells, worst {:.1} degrees, first layer {share:.4}", q.n_cells, q.max_non_orthogonality);
+            assert!(q.ok() && q.max_non_orthogonality < 70.0, "{q:?}");
+            assert!(share > 0.98, "{share}");
+            assert_eq!(r.prism_cells, layers * walls.len(), "{r:?}");
+            assert!((room(&m) - m.volume() - volume(&part)).abs() < 0.005 * volume(&part), "{}", room(&m) - m.volume());
+        }
     }
 }
