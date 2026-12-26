@@ -45,11 +45,16 @@ format or the command layer. The Windows package carries the newest version's no
 - **The air along a wall no longer jumps where the wall layers get thinner or thicker.** The centre of a thin cell was worked out in two ways, and
   where two neighbours got one each a false step in pressure came between them: in a nozzle the speed along the wall went from 130 to 147 m/s
   from one cell to the next, and the run never came to rest. All thin cells follow one rule now. Drag moves a little on automated meshes with
-  wall layers: a car 3 % lower, a wing 0.2 %.
+  wall layers: a car 3 % lower, a wing the same.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more
   than the flow round it has.
+- **A run in time takes the time step that the flow asks for.** On the default mesh of a part it went by the thinnest cell at the wall, though the
+  flow goes along those cells and not through them: a wing in 10 m/s got steps of 0.35 µs, some 3000 times shorter than it needs. It gets 1.1 ms
+  now, and is just as steady. Single cells much smaller than those round them no longer count either. Adaptive time steps, the Courant number in
+  Studio's status bar, the warning about a time step of your own and the advice after a run go by the same cells. And where the flow comes in
+  along Y or Z, the length of the cells that way counts, also in a run that starts at rest.
 - **Forces settle faster in runs in time.** The drag of a wing that starts at once in 10 m/s was −376 to −41 N in the first eleven steps, since the
   flow through the cells' faces lost a part of itself in every step, however short. It swings between 83 and −29 N there now, and has settled
   at 16 N after 40 steps. And where wall layers are crushed to some micrometres a little noise in a closed room grew until the run was lost. It
@@ -70,6 +75,18 @@ format or the command layer. The Windows package carries the newest version's no
   chooses them itself, it went from 76 to 435 N/m and then to −117 N/m where 73 N/m is right.
 - **Walls that are not part of a moving body stand still.** When the whole mesh went with a body through a water surface, the floor and the sides
   of the tank went too and drew the water along, at up to half a metre a second, and a wedge that should float kept sinking.
+- **A launched boat starts with its mesh where the launch leaves it.** On an imported mesh, on blocks and on a sea mesh drawn along the level boat,
+  the whole mesh turned 58° bow down within the first time step, through a sea at rest and at a Courant number of 23 to 70. It stands there from the
+  start now. A drop on the sea mesh as it comes, drawn for the launch, is as before.
+- **A wind tunnel that gets a free surface says when it fills with water or runs dry.** It was "ready to run", though the run started with air
+  everywhere, the inlet let water in over its whole height and the outlet let it run out. The check before the run says each of them now, with a
+  change that makes the tunnel a towing tank. For that a velocity inlet has a **water level** (`boundary.water_level`): water below it, air above,
+  and the run starts with the stream in it.
+- **Wave damping lets a stream pass.** The zone at an open side brought the water to rest, also where a stream ran through it, and the water piled up
+  in front: in a tank with a current of 2 m/s there was 18 % more of it after 20 s. The zone keeps the stream's speed now, and the amount of water
+  stays the same.
+- **A free-surface run says what its solver finds wrong on the mesh.** A water level above or below a whole open side, sides that waves come back from
+  and damping zones of too few cells were found when a run was set up and told to nobody. They are notes of the run now.
 - **Thick liquids with a free surface flow at the right speed.** At the time steps a run chooses itself most of the friction in a liquid like
   honey came too late: the front of a block 100 mm long that is let go had moved 25 mm after 0.15 s, where 55 mm is right. It moves 55 mm now,
   and the pressure on the floor is right too. Waves on such a liquid kept a frequency up to 23 % too low on fine meshes, now 1 % off. Water
@@ -82,6 +99,47 @@ format or the command layer. The Windows package carries the newest version's no
 - **Slow and thick flow beside a symmetry plane or a slip wall is right.** The friction of a flow towards such a plane was given to the flow
   along it too, so the speed across the stream was 17 times further off than now at a Reynolds number of 20, and 38 times at 1. Fast flow
   hardly changes.
+- **Dust, sand and bubbles in a mixture move at the right speed.** The fluid's speed jumped where the amount of particles did. In a straight tube at
+  1 m/s it came out at 0.1 to 1.9 m/s with 0.1 % sand in air, the run was lost with 20 %, and sand in water gave 2 to 15 % off. It is within 0.3 %
+  now. With short time steps bubbles in water went up to 128 m/s where 0.13 m/s is right, sand that falls in air up to 148 m/s, and up to 60 % of
+  the sand was gone. All of it stays now, and steps of 1 and of 20 ms give nearly the same answer. A cloud of fine dust 22 times as heavy as air
+  began to fall at 57 to 842 m/s. It is within 5 % of theory now.
+- **What bubbles displace leaves a closed tank at the water's surface.** All of it left through a single cell in a corner of the floor, at 0.19 m/s
+  in a tank that is aerated. That corner is at rest now.
+- **Dust that turbulence holds up is spread as it should be.** With 0.1 % dust in the air of a room there was three times too much at the top and
+  half of what is right at the floor. Both are within 8 % of the exact solution now.
+- **A closed outlet is a wall.** An outlet that prevents backflow let nothing in, but the pressure outside went on pushing the fluid behind it away.
+  Hot air that should stand still under the closed top of a chimney moved at 25 m/s, and air in a channel with 2.4 Pa outside a closed opening was
+  lost. So was a gas in time, once the pressure outside was about 0.3 bar above that inside. The closed faces have the pressure of the fluid behind
+  them now, and open when it is stronger than the one outside: a tube that is filled with air opens after 67.5 ms, in theory 67.2 ms. A run whose
+  only outlet closed, because the flow began the wrong way, is no longer lost either.
+- **What comes in is as warm as its inlet says.** The density-based solver let gas in through an inlet or a total-pressure inlet at the temperature
+  of the physics: 300 K at Mach 2.02 where the case says 400 K, which is Mach 1.75. And the temperature given with a total pressure was not used by
+  the other solvers.
+- **The wall layers of an automated mesh fit water and other liquids of the library.** Unless the case had its own copy of the liquid, the layers
+  were made for air, about ten times too thick in water. A structure that bends or stands on springs stopped the run in such a liquid. Both use the
+  liquid's own values now.
+- **What a run leaves out is said before it starts.** About 50 settings did nothing in one solver or another, and nothing said so: a wind profile,
+  the heat of a wall or the drag of a zone in a solver that has none of them, the turbulence of an inlet in a large eddy simulation, a free body
+  where the solver holds it still. Others stopped the run after the check had said "ready to run". The check names each now, with a change that
+  takes it away or moves the case to a solver that has it. A test tries 150 settings in 15 kinds of runs: each has to change the answer or be named.
+- **Suggested changes no longer undo each other.** Seven pairs of them went in circles: for an ideal gas with cavitation one took the heat away and
+  the next put it back, since such a gas needs it. And for a dye or a fire beside bubbles the change on offer took the bubbles away.
+- **A block mesh says that the part is not in it.** It is an empty box, so a car in it had a drag of zero, and the advice only said that the mesh is
+  coarse.
+- **A surface that the mesh does not have is named before the run.** Structures, periodic sides, couplings between meshes, thin walls and sources of
+  particles on such a surface stopped the run after "ready to run", a boat fell through the water, and a sound source was silent.
+- **Named surfaces of an imported mesh can carry bodies, structures, thin walls, periodic sides, couplings, sound sources and pasted boundaries.**
+  They were refused, or missing from the lists in Studio, though the solvers find them.
+- **One fluid that starts from calm water starts at rest.** The run stopped, since calm water needs a free surface. The check says so now, with a
+  change to the start.
+- **A flame or a cloud that crosses a cell within one time step no longer pushes the gas there.** The pressure of a flame moves by up to 0.3 %.
+- **A lattice run that ends at a limit of yours names it.** Where the limit was met between two samples it said "step limit" instead.
+- **An even flow through an empty channel no longer stops with "the flow diverged".** Where there is nothing left to correct, the pressure solver
+  divided nought by nought. It took an even flow on even cells to get there: 2 of 102 channels, one in its fourth time step.
+- **`fluidcraft-mcp` ends without a crash while a run is on the graphics card.** Under WSL it went down as its client left, since the graphics driver
+  was gone before the run had given the card its memory back. It waits for the run's last step now, and so does Studio when its window is closed.
+  The answers were right, but the run's folder did not say how the run had ended.
 
 ## [0.13.0] – 2026-12-25
 

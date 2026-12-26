@@ -527,6 +527,23 @@ not settle before.) A vortex between slip walls that only friction slows down ha
 surface and 0.3697 with two fluids (0.331 before), whichever way it lies. Exact is 0.3679, and 0.3690 is right on these 16 × 16 cells.
 The tests are in `fv/tests/symmetry_planes.rs`.
 
+### Outlets that let nothing back in
+
+An outlet that prevents backflow closes the faces the fluid would come in through. Up to 0.13.0 a closed face let nothing pass and still had the
+pressure outside, which pushed the fluid in the cell behind it away. It is a wall now that the flow slides along, with the pressure of the fluid
+behind it, and it opens when that is stronger than the one outside. Tests: `fv/tests/closed_outlets.rs`.
+
+| | Right | Up to 0.13.0 | Now |
+|---|---|---|---|
+| A channel with an opening in its roof and 2.4 Pa outside it, Re 20 | a slip wall there | lost | 3e-4 m/s from the flow along a slip wall in the mean |
+| Air of 600 K in a chimney of 1 m, 5.0 m²/s² outside its top (its draught is 4.9) | at rest | 25 m/s | below 1e-6 m/s |
+| The same with 4.8 m²/s² | it flows | | it flows |
+| A gas at rest in time, 0.6 bar more outside than inside | at rest | lost | 1e-8 m/s |
+| Air blown at 5 m/s into a tube of 1 m until its outlet opens against 0.6 bar | after 67.2 ms | lost in the first step | after 67.5 ms, at most 9.1 m/s |
+
+In the cell at the corner where the roof ends and the opening begins, the closed outlet and the slip wall are 0.06, 0.05 and 0.04 m/s apart with
+80, 160 and 320 cells along the channel: a closed face takes the pressure of the cell behind it, a slip wall one that follows the slope there.
+
 ### k-ω SST: zero-pressure-gradient flat plate
 
 The NASA Turbulence Modeling Resource (TMR) flat plate at Re = 5 million per unit length,
@@ -1822,21 +1839,20 @@ rest in a 1 m tank, 20 × 20 cells, 50 steps of 0.01 s.
 
 | Mesh | Surface | Largest velocity after 0.5 s |
 |---|---|---|
-| quadrilaterals | on a cell face / inside a cell row | 5e-8 / 3e-9 m/s |
-| polygons | on a cell face / inside a cell row | 8e-6 / 1e-9 m/s |
-| quadrilaterals, points moved 5 % at random | inside a cell row | 3e-2 m/s |
-| quadrilaterals, points moved 10 % at random | inside a cell row | 7e-2 m/s |
+| quadrilaterals | on a cell face / inside a cell row | 1e-7 / 3e-9 m/s |
+| polygons | on a cell face / inside a cell row | 3e-8 / 4e-8 m/s |
+| quadrilaterals, points moved 5 % at random | inside a cell row / on a row of faces, which is then uneven | 3e-3 / 1.3e-2 m/s |
+| quadrilaterals, points moved 10 % at random | inside a cell row / on a row of faces | 1.4e-3 / 1.0e-2 m/s |
 
-The water volume is constant to 1e-15, and the pressure is hydrostatic to within 0.06 % of
+The water volume is constant to 2e-15, and the pressure is hydrostatic to within 0.09 % of
 ρ g h outside the cells the surface cuts.
 
-**Known limitation (distorted cells at the surface):** when the points are moved at random, the
-cell-averaged density of a perfectly flat surface is no longer a function of height alone, so
-the surface is in effect wrinkled by the point displacement and sloshes with that amplitude
-(velocities of order δ√(gk); with the surface exactly on a wrinkled face row it reaches
-0.7–0.9 m/s). This is a property of the mesh, not of the time step, and it is the reason the
-octree mesher makes a regular, layered refinement band at the free surface (WP-MSH-07, below).
-There is no preflight rule yet that warns when the cells in the surface band are irregular.
+**Distorted cells at the surface:** when the points are moved at random, how much water a cell
+holds under a perfectly flat surface is no longer a function of its height alone. What is left of
+that is the centimetre per second in the table. Up to 0.13.0 it was 3 to 7 cm/s inside a row of
+cells and 0.7 to 0.9 m/s on an uneven row of faces, since a slanted face had the wrong force along
+itself (see "Cells that slant" below). The octree mesher makes a regular, layered refinement band
+at the free surface all the same (WP-MSH-07, below).
 
 ### Dam break, Martin & Moyce (1952)
 
@@ -2676,8 +2692,8 @@ had false forces for some tens of steps. There were three causes, and a fourth i
 
 | Parts on the default automated mesh | Up to 0.13.0 | Now |
 |---|---|---|
-| Laminar, 10 m/s, steps of 1 ms: a car, a wing, a cube | lost in the first step | at most 22.7, 16.7 and 25.3 m/s, steady |
-| A ball | at most 25 m/s | at most 15.5 m/s |
+| Laminar, 10 m/s, steps of 1 ms: a car, a wing, a cube | lost in the first step | at most 26.0, 16.7 and 29.6 m/s in the first two steps, and 18.2, 15.2 and 20.3 m/s after 38, 40 and 13 |
+| A ball | at most 25 m/s | at most 15.7 m/s |
 | A plate turned by 20° in 1 m/s, laminar and with detached eddies | lost in the first steps | at most 2.5 m/s |
 | The same plate under a water surface | lost in step 22 | runs on, C_D 0.70 after 80 steps |
 | Drag of the wing at 10 m/s in its own steps of 0.35 µs, k-ω SST | −376 to −41 N in steps 3 to 11 | 83 to −29 N there |
@@ -2701,11 +2717,14 @@ Steady runs keep their answers: the laminar ball at Re 100 has C_D 1.1599 before
 Re 1000 0.13948 and 0.13953. A run with k-ω SST was not lost before, as its momentum takes a scheme that
 stays between the two cells.
 
-The centres of thin cells have one rule since the same date (`mesh/src/geom.rs`): a cell thinner than a
-tenth of its width has its centre in the middle of its faces, and from there to a fifth of its width the
-centre goes over to that of its volume little by little. Before, two thin neighbours could have one each,
-and a false step in pressure stood between them. Drag moves by −3 % on a car, −0.2 % on a wing and
-+0.1 % on a ball, and a nozzle that never came to rest does (`fv/tests/compressible_case.rs`).
+The centres of thin cells have one rule since 2026-12-26 (`mesh/src/geom.rs`), and each direction of a
+cell goes by itself. Along a side ten times as long as the cell is thick the centre is in the middle of the
+cell's faces, and from there to a side five times as long it goes over to the centre of the volume little by
+little. Before, two thin neighbours could have one each, and a false step in pressure stood between them.
+Drag moves by −3 % on a car and by less than 0.1 % on a wing, and a nozzle that never came to rest does
+(`fv/tests/compressible_case.rs`). The cells at the edge of a propeller's blade are strips on a coarse mesh,
+18 to 23 mm long, 0.04 to 0.13 mm wide and 0.02 to 0.1 mm thick. A ship's propeller and a wind turbine with
+such cells settle at a thrust coefficient of 0.139 (0.141 before) and a power coefficient of 0.394 (0.394).
 
 Source: S. Majumdar, "Role of underrelaxation in momentum interpolation for calculation of flow with
 nonstaggered grids", Numer. Heat Transfer 13, 1988, 125–132.
@@ -2877,6 +2896,36 @@ short to leave out friction: a check of the time stepping, not a measurement.
 What is left of the lag (up to 2 mm) is the volume fractions, which move with the velocities of the step before. Water, air and other thin
 fluids are solved without the extra solve. The device does not have it: it takes shorter steps in thick liquids
 (`a_thick_liquid_takes_short_steps_on_the_device`, 2e-14 from the processor after 40 steps of 1.6 ms).
+
+### Mixture model: clouds, dust held up by turbulence, and what bubbles displace
+
+The mixture model has one flow for two fluids, and one of them drifts through the other. Up to 0.13.0 the flow was solved for the mass that
+passes the faces, with one density for the flow and another for the particles that came with it, so its speed was wrong wherever the amount of
+particles changes. And the slip of the particles answered its own effect on the flow, more strongly the shorter the time step. The flow is now
+solved for the volume, since both fluids keep theirs, and a particle takes its own time to get up to speed (`fv/src/mixture/mod.rs`).
+Processor, 64-bit numbers; the tests are in `fv/tests/mixture.rs`. The sand has 2650 kg/m³, and the clouds are in a closed box of 1 m.
+
+| | Right | Up to 0.13.0 | Now |
+|---|---|---|---|
+| A cloud with 0.1 % sand comes into a straight tube of air at 1 m/s: the speed at its edge | 1 m/s | 0.1 to 1.9 m/s | 1 m/s to 1e-6 |
+| The same with 20 % sand | 1 m/s | lost | 1 m/s to 1e-6 |
+| The same with sand in water | 1 m/s | 2 to 15 % off | 1 m/s to 1e-6 |
+| The same with k-ω SST | 1 m/s | | 0.99998 to 1.0027 m/s |
+| A round cloud of very fine dust, 22.6 times as heavy as air, let go: how fast it falls after 0.04 s, 32 and 64 cells | 0.359 m/s (potential flow) | up, down, and air at 58 to 842 m/s | 0.343 and 0.349 m/s |
+| 433 times as heavy | 0.391 m/s | lost in the first steps | 0.387 and 0.389 m/s |
+| 3.2 times | 0.204 m/s | 0.178 and 0.186 m/s | 0.183 and 0.189 m/s |
+| Fine dust that turbulence holds up in a room, 0.1 % in the mean: the share at the floor and at the top | 2.93e-3 and 1.78e-4 | 1.46e-3 and 5.85e-4 | 2.85e-3 and 1.91e-4 |
+| Sand in water, 10 % in the mean | 0.185 and 0.0354 | 0.171 and 0.0413 | 0.185 and 0.0360 |
+| Air blown into a closed tank at its floor: the water that leaves through the cell in the corner, of all that is displaced | none | all of it for ten steps, at 0.19 m/s | none (it leaves at the surface) |
+
+The largest speed of the fluid 0.1 s after a cloud is let go, m/s, with time steps of 20, 10, 2 and 1 ms on 32 × 32 cells:
+
+| Cloud | Up to 0.13.0 | Now |
+|---|---|---|
+| 20 % bubbles in water | 0.133, 0.135, 20.2, 44.5 | 0.131, 0.132, 0.128, 0.128 |
+| 1 % sand in air | 1.97, 2.97, 90, 72, and up to 60 % of the sand gone | 1.03, 1.08, 1.02, 1.01, all of it there |
+| 20 % sand in air | lost in the first steps | 1.52, 1.63, 1.38, 1.34 |
+| 20 % sand in water | 0.229, 0.228, 0.219, 0.219 | 0.239, 0.241, 0.233, 0.233 |
 
 ### Local viscosity in the turbulence models and the property laws
 
@@ -3374,7 +3423,7 @@ since.
 | Ventilation and comfort | `fv-ventilation-displacement-office` | Yuan, Chen, Glicksman, Hu & Yang (1999), ASHRAE Transactions 105(1) | Temperature, velocity and contaminant profiles in a displacement-ventilated office | Not validated yet: data to be digitised |
 | Mixing plane | `fv-mixing-plane-annulus` | Exact (Denton 1992, ASME J. Turbomach. 114) | Swirling flow passed unchanged, every band's mass kept, mixing loss | Not validated yet (exact tests pass: band mass to 1e-13) |
 | Mixing plane | `fv-utrc-turbine-stage` | Dring, Joslyn & Blair (1987), NASA CR-179469 (UTRC rotating rig) | Midspan pressure coefficients of a 1½-stage turbine | Not validated yet: data to be transcribed |
-| Mixture (drift-flux) | `fv-mixture-batch-settling` | Exact: Kynch (1952) with Richardson & Zaki (1954) hindered settling | Height of the suspension's top against time, solids conserved, bed at the packing limit | Not validated yet (fast test: 0.07333 m against 0.07336 m) |
+| Mixture (drift-flux) | `fv-mixture-batch-settling` | Exact: Kynch (1952) with Richardson & Zaki (1954) hindered settling | Height of the suspension's top against time, solids conserved, bed at the packing limit | Not validated yet (fast test: 0.07332 m against 0.07336 m) |
 | Mixture (drift-flux) | `fv-mixture-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and gas fraction of round bubble plumes | Not validated yet: data to be digitised |
 | Mixture (drift-flux) | `fv-mixture-bubble-column` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | Time-averaged velocity and gas fraction profiles in a square bubble column | Not validated yet: data to be digitised |
 | Mixture (drift-flux) | `fv-mixture-slurry-pipe` | Kaushal et al. (2005), Int. J. Multiphase Flow 31 | Concentration profile and pressure drop of a glass-bead slurry in a horizontal pipe | Not validated yet: data to be digitised |
