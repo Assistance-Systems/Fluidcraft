@@ -578,7 +578,7 @@ fn map(ui: &mut egui::Ui, k: &Known, g: &Ground, picture: &TextureHandle) {
     let m = &k.plan.map;
     let [nx, ny] = m.count.map(|n| n as f32);
     // the key stands beside it
-    let side = (ui.available_width() - 270.0).clamp(220.0, 440.0);
+    let side = (ui.available_width() - 280.0).clamp(220.0, 440.0);
     let cell = (side / nx).min(side / ny);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(nx * cell, ny * cell), egui::Sense::hover());
     let p = ui.painter_at(rect);

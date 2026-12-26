@@ -23,7 +23,7 @@ pub use planned::estimate_cells;
 use crate::automesh::{length, QualityRow};
 use crate::meshjob::{self, Job};
 use fluidcraft::case::{Case, MeshCheck, MeshKind, MeshState, PolySource};
-use fluidcraft::preflight::Level;
+use fluidcraft::preflight::{level_of, set_level, Level};
 use fluidcraft_case::motion::RigidBodyState;
 use fluidcraft_fv::auto_mesh::{MeshPlan, QualitySummary};
 use fluidcraft_mesh::layers::LayerReport;
@@ -973,6 +973,9 @@ pub struct MeshStatus {
     /// Empty for other meshes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<LevelCells>,
+    /// The fidelity the case had when this was worked out ([`level_of`]): that of `cells` and `planned_cells`.
+    #[serde(skip)]
+    pub level: Option<Level>,
     /// The most cells the mesher makes (automated and sea meshes): above it meshing stops, and
     /// what that means for this mesh ([`cell_limit_text`]).
     pub cell_limit: Option<usize>,
@@ -1009,6 +1012,18 @@ fn level_cells(p: MeshPlan) -> Vec<LevelCells> {
         out.push(LevelCells { level, cells: estimate_cells(&plan) });
     }
     out
+}
+
+/// [`level_cells`] of the case whose mesh has its cells from the buildings ([`fluidcraft::wind_site`]): they follow
+/// the buildings at each fidelity, not the length of the part.
+fn level_cells_round_buildings(case: &Case, part_box: Option<PartBox>) -> Vec<LevelCells> {
+    let cells = |level: Level| {
+        let mut c = case.clone();
+        set_level(&mut c, level).ok()?;
+        let cells = recipe(&c, &c.solver.mesh, part_box).ok()?.planned_cells()?.0;
+        Some(LevelCells { level, cells })
+    };
+    Level::ALL.into_iter().filter_map(cells).collect()
 }
 
 /// What the mesher's cell limit means for a mesh planned with about `planned` cells: "the mesher
@@ -1055,7 +1070,14 @@ fn lattice_cells(case: &Case, cells: usize, part_box: Option<PartBox>) -> Option
 /// (m) saves reading the part.
 pub fn status(case: &Case, case_file: Option<&Path>, part_box: Option<PartBox>, name: &str) -> Result<MeshStatus, String> {
     let m = case.meshes.by_name(name).ok_or_else(|| format!("there is no mesh \"{name}\""))?;
-    let mut s = MeshStatus { mesh: name.to_string(), kind: m.kind.describe().into(), solver: case.solver.mesh == name, generated: m.generated.is_some(), ..Default::default() };
+    let mut s = MeshStatus {
+        mesh: name.to_string(),
+        kind: m.kind.describe().into(),
+        solver: case.solver.mesh == name,
+        generated: m.generated.is_some(),
+        level: level_of(case),
+        ..Default::default()
+    };
     if let Some(st) = &m.generated {
         s.cells = Some(st.cells);
         s.faces = Some(st.faces);
@@ -1109,7 +1131,7 @@ pub fn status(case: &Case, case_file: Option<&Path>, part_box: Option<PartBox>, 
         },
     }
     if let Recipe::Auto(p) = r {
-        s.levels = level_cells(*p);
+        s.levels = if s.solver && fluidcraft::wind_site::sized(case) { level_cells_round_buildings(case, part_box) } else { level_cells(*p) };
     }
     Ok(s)
 }
@@ -1136,6 +1158,33 @@ pub fn stale_issue(st: &MeshStatus) -> Option<fluidcraft::case::CaseIssue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cells told for a fidelity are those its mesh is planned with when it is picked. In a study of the wind round
+    /// buildings they go by the buildings: by the length of this street Draft had more cells than Final.
+    #[test]
+    fn a_fidelity_tells_the_cells_that_picking_it_gives() {
+        use serde_json::json;
+        let mut s = crate::Session::default();
+        let run = |s: &mut crate::Session, id: &str, p: serde_json::Value| drop(crate::execute(s, id, p).unwrap_or_else(|e| panic!("{id}: {e}")));
+        for (name, y) in [("North side", 14.0), ("South side", -14.0)] {
+            run(&mut s, "parts.add", json!({"name": name, "source": {"type": "box", "size": [90.0, 12.0, 10.0]}, "placement": {"translate": [0.0, y, 5.0]}}));
+        }
+        run(&mut s, "wind_comfort.prepare", json!({"land": "farmland", "level": "draft"}));
+        let look = |s: &crate::Session| status(&s.case, None, None, &s.case.solver.mesh).unwrap();
+        let told = look(&s).levels;
+        assert_eq!(told.len(), 3);
+        assert!(told.windows(2).all(|w| w[0].cells < w[1].cells), "{told:?}");
+        for l in [told[1], told[2], told[0]] {
+            let before = look(&s);
+            run(&mut s, "case.level", json!({"level": l.level}));
+            let now = look(&s);
+            assert_eq!((now.planned_cells, &now.levels), (Some(l.cells), &told));
+            // what a run costs, as the fidelity is picked and when the mesh has been looked at again
+            for st in [&before, &now] {
+                assert_eq!(crate::cost::estimate(&s.case, st, None).unwrap().cells, l.cells);
+            }
+        }
+    }
 
     #[test]
     fn inputs_say_what_changed() {

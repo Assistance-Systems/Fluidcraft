@@ -268,7 +268,7 @@ pub fn prepare(case: &mut Case, wish: &Wish) -> Result<Site, String> {
 }
 
 /// Whether the mesh of `case` has the cells [`prepare`] gives it: they follow the buildings, and the fidelity.
-pub(crate) fn sized(case: &Case) -> bool {
+pub fn sized(case: &Case) -> bool {
     case.wind_comfort.is_some()
         && match case.active_mesh().map(|m| &m.kind) {
             // more than any fidelity gives across a part

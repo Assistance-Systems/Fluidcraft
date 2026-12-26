@@ -145,9 +145,9 @@ fn rough(n: usize) -> String {
 /// lattice solver, and while the mesh's cells are not known (no part yet, or a mesh file that has
 /// not been read).
 pub fn estimate(case: &Case, status: &MeshStatus, size: Option<[f64; 3]>) -> Option<FvEstimate> {
-    let level = level_of(case).and_then(|l| status.levels.iter().find(|x| x.level == l));
-    let (cells, exact) = match level.filter(|l| status.planned_cells != Some(l.cells)) {
-        // another fidelity was picked since `status` was worked out
+    // another fidelity was picked since `status` was worked out
+    let picked = level_of(case).filter(|l| status.level != Some(*l)).and_then(|l| status.levels.iter().find(|x| x.level == l));
+    let (cells, exact) = match picked {
         Some(l) => (l.cells, false),
         None => match status.cells.filter(|_| status.up_to_date).or(status.in_memory) {
             Some(n) => (n, true),
@@ -713,7 +713,7 @@ mod tests {
         use crate::mesh::LevelCells;
         let mut c = case(Turbulence::KOmegaSst);
         let levels = Level::ALL.into_iter().zip([10_000, 40_000, 160_000]).map(|(level, cells)| LevelCells { level, cells }).collect();
-        let mut st = MeshStatus { planned_cells: Some(40_000), levels, ..Default::default() };
+        let mut st = MeshStatus { planned_cells: Some(40_000), level: Some(Level::Standard), levels, ..Default::default() };
         let cells = |c: &Case, st: &MeshStatus| estimate(c, st, None).map(|e| (e.cells, e.cells_exact)).unwrap();
         assert_eq!(cells(&c, &st), (40_000, false));
         // the mesh a run made of these sizes is still in memory, or it was generated: its own count
