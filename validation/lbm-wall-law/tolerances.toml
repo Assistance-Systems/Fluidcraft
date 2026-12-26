@@ -1,0 +1,54 @@
+# runner = "cargo-test": the tests in tests/wall_law.rs assert these themselves.
+[[check]]
+grid = "even-streams"
+metric = "speed anywhere in an even stream along walls at a slant after 200 steps, against the stream's"
+max_abs_error_pct = 6.0
+note = "the friction slows down the cells beside the wall by up to about 5 %"
+[[check]]
+grid = "even-streams"
+metric = "friction velocity of an even stream along flat walls, against the law"
+max_abs_error_pct = 2.0
+[[check]]
+grid = "even-streams"
+metric = "friction velocity of an even stream along rough flat walls (sand of 0.1 and 0.5 cells, land with z0 of 0.05 and 0.3 cells), against the law"
+max_abs_error_pct = 2.0
+[[check]]
+grid = "even-streams"
+metric = "speed in an even stream over a floor with one and two boxes of finer cells on it, against the stream's: the cells beside the floor"
+max_abs_error_pct = 15.0
+note = "7 % in the layers over them, and 3 % across the stream"
+[[check]]
+grid = "gpu"
+metric = "graphics card against processor: the forces, over the largest"
+max_abs = 5e-5
+[[check]]
+grid = "gpu"
+metric = "graphics card against processor: the velocities, over the stream's"
+max_abs = 5e-5
+note = "and four times as far as the processor's single and double precision are from each other, which grows in the slow air behind the boxes"
+[[check]]
+grid = "channel-8-cells"
+metric = "mean speed over u_tau between flat walls"
+max_abs_error_pct = 6.0
+note = "walls that hold the fluid have to be more than 15 % off, or the case tells nothing"
+[[check]]
+grid = "slanted-channel-8-cells"
+metric = "mean speed over u_tau between walls that rise one cell on two"
+max_abs_error_pct = 6.0
+[[check]]
+grid = "pipe-12-cells"
+metric = "mean speed over u_tau in a round pipe"
+max_abs_error_pct = 6.0
+[[check]]
+grid = "rough-pipe-12-cells"
+metric = "mean speed over u_tau in a round pipe with sand on its wall"
+max_abs_error_pct = 6.0
+note = "a smooth wall would give 24.4 where 14.98 is right"
+[[check]]
+grid = "all"
+metric = "what the walls take of what is pushed, against what the law gives for the speed two cells out"
+max_abs_error_pct = 6.0
+[[check]]
+grid = "all"
+metric = "mean density at the end: no fluid gets through the walls"
+max_abs_error_pct = 0.1

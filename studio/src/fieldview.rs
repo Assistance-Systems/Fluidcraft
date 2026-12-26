@@ -694,7 +694,7 @@ impl FieldViews {
 
     /// The part's triangles for lattice zones, read once per part.
     pub fn part_geometry(&mut self, case: &fluidcraft::case::Case) -> Arc<Vec<Geometry>> {
-        let key = format!("{:?}|{}|{:?}", case.tunnel.stl, case.tunnel.scale, case.tunnel.parts);
+        let key = format!("{:?}|{}|{:?}", case.tunnel.stl, case.tunnel.scale, case.parts_in_lab());
         match &self.geometry {
             Some((k, g)) if *k == key => g.clone(),
             _ => {

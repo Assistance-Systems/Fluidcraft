@@ -1,5 +1,5 @@
-//! Local coordinate systems (SET-26, FF-05): cylindrical frames, directions written in a frame,
-//! and the frame lists the pickers and expressions read, all through the command layer.
+//! Local coordinate systems (SET-26, FF-05): cylindrical frames, directions written in a frame, parts
+//! placed in one, and the frame lists the pickers and expressions read, all through the command layer.
 
 use fluidcraft_api::nodeactions::{actions, Role, State};
 use fluidcraft_api::{execute, Session};
@@ -85,4 +85,63 @@ fn the_functions_the_scenes_read_carry_the_frames() {
     let f = fluidcraft_api::scenes::functions(&s.case);
     let (_, frames) = fluidcraft_post::expr::split_frames(&f);
     assert!(frames.iter().any(|x| x.name == "Prop" && x.kind == FrameKind::Cylindrical), "{frames:?}");
+}
+
+/// A part placed in a frame stands where the frame puts it before the run too: in the size of the case's part, which the
+/// lattice and what it costs are worked out from, in what the scenes draw and in the box a mesh is made from. It follows
+/// the frame when that is moved.
+#[test]
+fn a_part_in_a_frame_is_measured_drawn_and_meshed_where_the_frame_puts_it() {
+    let mut s = Session::default();
+    let part = |name: &str, translate: [f64; 3], frame: Option<&str>| json!({"name": name, "source": {"type": "box", "size": [1, 1, 1]}, "placement": {"translate": translate, "frame": frame}});
+    let site = |x: f64| json!({"frame": {"name": "Site", "origin": [x, 0, 0], "x": [0, 1, 0], "z": [0, 0, 1]}});
+    // the frame first: a case with only a frame in it still takes parts
+    ok(&mut s, "frame.add", site(5.0));
+    ok(&mut s, "parts.add", part("First", [0.0; 3], None));
+    let e = execute(&mut s, "parts.add", part("Second", [3.0, 0.0, 0.0], Some("Nowhere"))).unwrap_err().to_string();
+    assert!(e.contains("no frame named"), "{e}");
+    ok(&mut s, "parts.add", part("Second", [3.0, 0.0, 0.0], Some("Site")));
+
+    // the same case with the second part placed in the lab
+    let mut lab = Session::default();
+    ok(&mut lab, "parts.add", part("First", [0.0; 3], None));
+    ok(&mut lab, "parts.add", part("Second", [5.0, 3.0, 0.0], None));
+
+    let extents = |s: &Session| {
+        let drawn = fluidcraft_api::scenes::part_geometry(&s.case);
+        let points = drawn.iter().flat_map(|g| g.triangles.iter().flatten().map(|p| p.map(f64::from)));
+        points.fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|a| lo[a].min(p[a])), [0, 1, 2].map(|a| hi[a].max(p[a]))))
+    };
+    let same = |s: &Session, lab: &Session, size: [f64; 3]| {
+        assert!(near(s.part.as_ref().unwrap().size, size), "{:?} against {size:?}", s.part.as_ref().unwrap().size);
+        let (a, b) = (s.estimate().unwrap(), lab.estimate().unwrap());
+        assert_eq!((a.dims, a.cells, a.memory), (b.dims, b.cells, b.memory));
+        let boxes = |s: &Session| [("drawn", extents(s)), ("meshed", fluidcraft_api::mesh::part_box_of(&s.case).unwrap()), ("measured", s.part_box().unwrap())];
+        for ((what, a), (_, b)) in boxes(s).into_iter().zip(boxes(lab)) {
+            assert!(near(a.0, b.0) && near(a.1, b.1), "{what}: {a:?} against {b:?}");
+        }
+    };
+    same(&s, &lab, [6.0, 4.0, 1.0]);
+
+    // the frame moved, and undone
+    ok(&mut s, "frame.set", site(7.0));
+    ok(&mut lab, "part.set", json!({"name": "Second", "placement": {"translate": [7, 3, 0]}}));
+    same(&s, &lab, [8.0, 4.0, 1.0]);
+    ok(&mut s, "case.undo", json!({}));
+    ok(&mut lab, "case.undo", json!({}));
+    same(&s, &lab, [6.0, 4.0, 1.0]);
+
+    // the mesh of a finite-volume run is planned round the same place
+    let auto = json!({"name": "Auto", "type": "polyhedral", "source": "automated", "base_size": 0.0, "prism_layers": 3});
+    let plan = |s: &mut Session| {
+        ok(s, "mesh.add", json!({"mesh": auto}));
+        ok(s, "mesh.plan", json!({"mesh": "Auto"}))
+    };
+    assert_eq!(plan(&mut s), plan(&mut lab));
+
+    // a turn about the frame's x axis is one about the y axis of the lab, in the size the parts commands tell too
+    let plate = json!({"name": "Second", "source": {"type": "box", "size": [2, 1, 0.5]}, "placement": {"rotate": [90, 0, 0], "frame": "Site"}});
+    let r = ok(&mut s, "parts.set", plate);
+    let told: Vec<f64> = r["part"]["size_m"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(near([told[0], told[1], told[2]], [0.5, 1.0, 2.0]), "{r}");
 }

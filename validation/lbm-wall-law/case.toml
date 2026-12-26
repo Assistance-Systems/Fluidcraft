@@ -1,0 +1,66 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-wall-law"
+title = "The law of the wall in the lattice Boltzmann solver: turbulent channels and a pipe on cells far larger than the layer beside the wall"
+
+[harness]
+solver = "lbm"
+status = "validated"
+work_package = "PHYS-LATTICE-WALL-LAW"
+tests = "The friction that the lattice's walls take where its cells are too large to see the layer beside them: turbulent flow between flat walls, between walls at a slant to the cells, in a round pipe and in one with sand on its wall against a direct simulation and measurements, streams along walls at a slant, finer cells on a wall, and the graphics card against the processor"
+doc = "docs/models/lattice-wall-law.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "even-streams"
+tier = "quick"
+package = "fluidcraft"
+test = "wall_law"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "wall_law"
+filter = "the_graphics_card_lets_them_slide_as_the_processor_does"
+
+[[harness.run]]
+grid = "channel-8-cells"
+tier = "standard"
+package = "fluidcraft"
+test = "wall_law"
+filter = "a_turbulent_channel_has_the_friction_it_should"
+ignored = true
+
+[[harness.run]]
+grid = "slanted-channel-8-cells"
+tier = "full"
+package = "fluidcraft"
+test = "wall_law"
+filter = "walls_at_a_slant_take_what_flat_ones_do"
+ignored = true
+
+[[harness.run]]
+grid = "pipe-12-cells"
+tier = "full"
+package = "fluidcraft"
+test = "wall_law"
+filter = "a_turbulent_pipe_has_the_friction_it_should"
+ignored = true
+
+[[harness.run]]
+grid = "rough-pipe-12-cells"
+tier = "full"
+package = "fluidcraft"
+test = "wall_law"
+filter = "a_pipe_with_sand_on_its_wall_takes_what_was_measured"
+ignored = true
+
+[setup]
+channel = "two flat walls, 8 cells from the middle, 32 x 16 cells along and across; the cells are 250 times as large as the layer in which the fluid sticks to the wall"
+slant = "two walls that rise one cell on two, 8 cells from the middle, 32 cells along"
+pipe = "a round pipe with a radius of 12 cells, 60 cells long, its middle anywhere between the cells"
+sand = "the same pipe with grains of sand on its wall a sixtieth of its radius high: a fifth of a cell, and 167 times nu/u_tau"
+push = "an even force that holds the friction Reynolds number at 1995 (channels), 2000 (pipe, 10^5 of the pipe's own) and 10 000 (pipe with sand)"
+models = "large-eddy simulation (Smagorinsky, C_s 0.14) with both collisions, in single precision; the walls take the friction of Reichardt's law for the speed two cells out, shifted by Nikuradse's roughness function where they are rough"
+start = "eddies three times as strong and as large as those of the flow, which make their own within 8 times h/u_tau; the means are over the next 10"

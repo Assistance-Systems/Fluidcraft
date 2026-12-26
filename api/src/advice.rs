@@ -124,6 +124,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             cross_section: own.map_or(0.0, |(e, s)| (s[1] + e[1][0] + e[1][1]) * (s[2] + e[2][0] + e[2][1])),
             on_ground: own.is_some_and(|(e, _)| e[2][0] == 0.0),
             les_at_reynolds: estimate.as_ref().filter(|e| e.under_resolved).map(|e| e.reynolds),
+            wall_law: estimate.as_ref().is_some_and(|e| e.wall_law),
         }),
         _ => None,
     };

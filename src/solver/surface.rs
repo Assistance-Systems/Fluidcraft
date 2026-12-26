@@ -11,6 +11,7 @@
 //! [`Shape::surface_names`]: crate::geometry::Shape::surface_names
 //! [`Solver::new`]: super::Solver::new
 
+use super::mirrors::Mirrors;
 use super::{is_solid, resolve, Face, Obstacle, BODY, VEL};
 use crate::geometry::Grid;
 use crate::lattice::{Lat, QMAX};
@@ -48,6 +49,24 @@ pub struct SurfLinks {
     pub unassigned: usize,
 }
 
+/// The link of the fluid cell `cell` at `p` that the population `i` comes in through from a wall, as the step treats it: the
+/// same neighbours and the same choice of second population as `update` in kernel.rs. The wall is at the share `q` of the way.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn wall_link(dims: [usize; 3], faces: &[[Face; 2]; 3], lat: &Lat, flags: &[u8], mirror: &[[u8; QMAX]; 8], cell: usize, p: [usize; 3], i: usize, q: f32) -> SurfLink {
+    let d = lat.opp[i];
+    let (other, k2) = if q < 0.5 {
+        let (nb2, m2) = resolve(dims, faces, p, lat.c[i], 1);
+        if is_solid(flags[nb2]) || flags[nb2] == VEL {
+            (cell as u32, NO_SECOND)
+        } else {
+            (nb2 as u32, mirror[m2][d])
+        }
+    } else {
+        (cell as u32, i as u8)
+    };
+    SurfLink { cell: cell as u32, other, group: 0, q, d: d as u8, k2 }
+}
+
 impl SurfLinks {
     /// Rows a load table has: one per name and one for links on no named surface, or none without links.
     pub fn groups(&self) -> usize {
@@ -66,7 +85,7 @@ impl SurfLinks {
     /// surface of the cell's first placed link to the same obstacle; failing that, and for measured
     /// obstacles without names, it goes to the row after the last name.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn build(g: &Grid, faces: &[[Face; 2]; 3], lat: &Lat, flags: &[u8], owner: &[u16], bnd: &[u32], qs: &[[f32; QMAX]], mirror: &[[u8; QMAX]; 8], obstacles: &[Obstacle]) -> SurfLinks {
+    pub(super) fn build(g: &Grid, faces: &[[Face; 2]; 3], lat: &Lat, flags: &[u8], owner: &[u16], bnd: &[u32], qs: &[[f32; QMAX]], mirror: &[[u8; QMAX]; 8], obstacles: &[Obstacle], mirrors: &Mirrors) -> SurfLinks {
         let mut names: Vec<String> = vec![];
         // per obstacle: the row of its first surface
         let mut base: Vec<Option<u32>> = vec![];
@@ -94,21 +113,11 @@ impl SurfLinks {
                         continue;
                     }
                     let d = lat.opp[i];
-                    let q = qs[bnd[cell] as usize][d];
-                    let (other, k2) = if q < 0.5 {
-                        let (nb2, m2) = resolve(dims, faces, p, lat.c[i], 1);
-                        if is_solid(flags[nb2]) || flags[nb2] == VEL {
-                            (cell as u32, NO_SECOND)
-                        } else {
-                            (nb2 as u32, mirror[m2][d])
-                        }
-                    } else {
-                        (cell as u32, i as u8)
-                    };
+                    let l = wall_link(dims, faces, lat, flags, mirror, cell, p, i, qs[bnd[cell] as usize][d]);
                     let b = [a[0] + lat.c[d][0] as f64 * g.dx, a[1] + lat.c[d][1] as f64 * g.dx, a[2] + lat.c[d][2] as f64 * g.dx];
                     let ob = owner[nb];
-                    let group = base.get(ob as usize).copied().flatten().and_then(|first| obstacles[ob as usize].shape.hit_surface(a, b).map(|s| first + s)).unwrap_or(none);
-                    v.push((SurfLink { cell: cell as u32, other, group, q, d: d as u8, k2 }, ob));
+                    let group = base.get(ob as usize).copied().flatten().and_then(|first| mirrors.hit_surface(&*obstacles[ob as usize].shape, a, b).map(|s| first + s)).unwrap_or(none);
+                    v.push((SurfLink { group, ..l }, ob));
                 }
                 for j in 0..v.len() {
                     let (l, ob) = v[j];
