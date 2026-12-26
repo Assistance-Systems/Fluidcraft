@@ -1472,7 +1472,8 @@ pub enum BoundaryKind {
         #[serde(default, skip_serializing_if = "InletGiven::is_default")]
         given: InletGiven,
     },
-    /// Flow leaves at a given pressure ("Pressure outlet"); hydrostatic with a free surface.
+    /// Flow leaves at a given pressure ("Pressure outlet"), the same from top to bottom: with a free
+    /// surface water that stands against it runs out (a calm sea holds it).
     Outlet { pressure: f64 },
     /// A solid surface. `slip` walls have no friction (far tunnel sides, sea bottom).
     Wall {
@@ -2033,6 +2034,11 @@ pub struct Boundary {
     /// See [`crate::surface_tension`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_angle: Option<f64>,
+    /// How high the liquid stands that comes in through a velocity inlet of a free-surface run, m
+    /// against gravity: liquid below, gas above, both at the inlet's speed, as at the inflow end of a
+    /// towing tank (None: liquid over the whole inlet). See [`crate::water_level`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_level: Option<f64>,
     /// What the boundary does with the phases of the Eulerian model: what comes in of each
     /// dispersed phase, or degassing (None: inlets bring the starting fractions, walls let none
     /// through). See [`crate::eulerian::PhaseBc`].
@@ -2085,6 +2091,7 @@ impl Boundary {
         if !matches!(self.kind, BoundaryKind::Inlet { .. }) {
             self.wind = None;
             self.profile = None;
+            self.water_level = None;
         }
         // a speed that follows a table stays with an inlet whose speed is not given as another
         // number; a number of your own replaces the table
@@ -2179,6 +2186,7 @@ impl Boundary {
             earlier: vec![],
             dispersed: None,
             contact_angle: None,
+            water_level: None,
             eulerian: None,
             backflow: crate::outlet::Backflow::Normal,
             target_mass_flow: None,
@@ -3062,7 +3070,8 @@ pub enum SeaPose {
     /// start, the first mesh update is the identity, and the mesh turns with the boat from there.
     #[default]
     HandOff,
-    /// As the hull geometry is drawn (`StartPose::reference`).
+    /// As the hull geometry is drawn (`StartPose::reference`): the cells lie along the level boat, and
+    /// are turned with it to where the launch leaves it before the run starts.
     Drawn,
 }
 
@@ -4335,6 +4344,7 @@ impl Setup {
                     json!({"name": c.name, "gravity": STANDARD_GRAVITY}),
                 ));
             }
+            v.extend(crate::water_level::order_issue(self, c, &node));
             if c.time == Time::Steady && (c.free_surface() || moving || c.turbulence.is_scale_resolving()) {
                 v.push(Issue::error(node.clone(), "this physics needs a transient run (free surface, moving body, LES, DES or SAS)").rule("physics.needs_transient").fix(
                     "Make the run transient",
@@ -4455,6 +4465,7 @@ impl Setup {
             v.extend(crate::mixing::issues(self, r, &node));
             v.extend(crate::initial::issues(self, r, &node));
             v.extend(crate::surface_tension::region_issues(self, r, &node));
+            v.extend(crate::water_level::region_issues(self, r, &node));
             v.extend(crate::outlet::region_issues(r, &node));
             v.extend(crate::zones::free_surface_issues(r, self.physics.by_name(&r.physics).is_some_and(|c| c.free_surface()), &node));
             let mut used = std::collections::HashSet::new();
@@ -4607,9 +4618,16 @@ impl Setup {
                         );
                     }
                 }
-                if b.damping.is_some() && !matches!(b.kind, BoundaryKind::CalmSea { .. } | BoundaryKind::Outlet { .. } | BoundaryKind::WaveInlet) {
+                let open = matches!(b.kind, BoundaryKind::CalmSea { .. } | BoundaryKind::Outlet { .. } | BoundaryKind::WaveInlet);
+                let surface = phys.is_none_or(Continuum::free_surface);
+                if b.damping.is_some() && !(open && surface) {
+                    let why = if surface {
+                        "which only acts next to calm-sea, outlet and wave inlet boundaries".to_string()
+                    } else {
+                        format!("and physics \"{}\" has no free surface for waves to run on", r.physics)
+                    };
                     v.push(
-                        Issue::warning(bn.clone(), format!("boundary \"{}\" has wave damping, which only acts next to calm-sea, outlet and wave inlet boundaries", b.name))
+                        Issue::warning(bn.clone(), format!("boundary \"{}\" has wave damping, {why}", b.name))
                             .rule("boundary.damping_unused")
                             .fix("Remove the damping", "boundary.set", serde_json::json!({"region": r.name, "name": b.name, "damping": false})),
                     );
@@ -5175,6 +5193,12 @@ pub enum SetupEdit {
     /// surface tension on the region's physics.
     #[serde(rename = "boundary.contact_angle")]
     SetContactAngle { region: String, name: String, angle: Option<f64> },
+    /// Set how high the water stands that comes in through a velocity inlet of a free-surface run, m
+    /// against gravity: water below the level, air above, both at the inlet's speed, as at the inflow
+    /// end of a towing tank; None: water over the whole inlet. The far end is then a calm sea at the
+    /// same level (boundary.type calm_sea), which holds the water back.
+    #[serde(rename = "boundary.water_level")]
+    SetWaterLevel { region: String, name: String, level: Option<f64> },
     /// Write an inlet's direction in a frame (`frame` names one of the case's frames: a cylindrical
     /// frame reads the direction as radial, tangential and axial components; None: the lab, the
     /// global axes). The direction keeps its three numbers; they now mean the frame's axes.
@@ -5749,6 +5773,7 @@ impl SetupEdit {
             SetupEdit::SetSurfaceTension { .. } => "surface_tension.set",
             SetupEdit::SetEvaporation { .. } => "evaporation.set",
             SetupEdit::SetContactAngle { .. } => "boundary.contact_angle",
+            SetupEdit::SetWaterLevel { .. } => "boundary.water_level",
             SetupEdit::SetDirectionFrame { .. } => "boundary.direction_frame",
             SetupEdit::SetQcr { .. } => "qcr.set",
             SetupEdit::SetKatoLaunder { .. } => "kato_launder.set",
@@ -6145,6 +6170,19 @@ impl Setup {
                     return Err(format!("boundary \"{name}\" is not a wall: only walls take a contact angle"));
                 }
                 b.contact_angle = angle;
+                b.provenance.touch();
+                NodePath::new(&["regions", &region, &name])
+            }
+            SetupEdit::SetWaterLevel { region, name, level } => {
+                if level.is_some_and(|l| !l.is_finite()) {
+                    return Err("the water level is a height in metres, against gravity".into());
+                }
+                let r = find(&mut self.regions, &region, "region")?;
+                let b = find(&mut r.boundaries, &name, "boundary")?;
+                if level.is_some() && !matches!(b.kind, BoundaryKind::Inlet { .. }) {
+                    return Err(format!("boundary \"{name}\" is not a velocity inlet: only those let water in up to a level (a calm sea has a level of its own)"));
+                }
+                b.water_level = level;
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
             }
@@ -6820,6 +6858,7 @@ impl Setup {
                     // the mixture model's dispersed phase, and a wall's contact angle with the free surface
                     b.dispersed = src.dispersed;
                     b.contact_angle = src.contact_angle;
+                    b.water_level = src.water_level;
                     b.backflow = src.backflow;
                     b.target_mass_flow = src.target_mass_flow;
                     b.direction_frame = src.direction_frame.clone();
@@ -7282,6 +7321,7 @@ pub mod templates {
             earlier: vec![],
             dispersed: None,
             contact_angle: None,
+            water_level: None,
             eulerian: None,
             backflow: crate::outlet::Backflow::Normal,
             target_mass_flow: None,
@@ -7428,6 +7468,7 @@ pub mod templates {
             earlier: vec![],
             dispersed: None,
             contact_angle: None,
+            water_level: None,
             eulerian: None,
             backflow: crate::outlet::Backflow::Normal,
             target_mass_flow: None,

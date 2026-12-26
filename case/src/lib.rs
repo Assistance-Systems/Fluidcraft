@@ -125,6 +125,7 @@ pub mod thermal;
 pub mod turbulence_options;
 pub mod units;
 pub mod ventilation;
+pub mod water_level;
 pub mod profile;
 pub mod given;
 pub mod wind;

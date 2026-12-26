@@ -83,8 +83,8 @@ fn panels_cover_the_hull(folder: &Path) {
 }
 
 /// Run `case` for its stopping criteria, recording into `rec` when given; the run's summary
-/// and the number of samples.
-fn run_briefly(case: &fluidcraft::case::Case, rec: Option<RunWriter>) -> (String, usize) {
+/// and the largest Courant number of every sample.
+fn run_briefly(case: &fluidcraft::case::Case, rec: Option<RunWriter>) -> (String, Vec<f64>) {
     let events = RefCell::new(Vec::new());
     let (tx, rx) = std::sync::mpsc::channel();
     run(
@@ -101,12 +101,12 @@ fn run_briefly(case: &fluidcraft::case::Case, rec: Option<RunWriter>) -> (String
         rx,
     );
     let mut summary = None;
-    let mut samples = 0;
+    let mut samples = Vec::new();
     for e in events.into_inner() {
         match e {
             RunEvent::Error(m) => panic!("run failed: {m}"),
             RunEvent::Ready { summary: s, .. } => summary = Some(s),
-            RunEvent::Sample { .. } => samples += 1,
+            RunEvent::Sample { sample, .. } => samples.push(sample.courant[0]),
             _ => {}
         }
     }
@@ -134,10 +134,31 @@ fn whole_domain_drop_meshes_the_sea_with_the_hull_and_runs_on_it() {
     assert!(summary.contains(&format!("{} cells", mesh.n_cells())), "{summary}");
     // the hull is a no-slip wall in this mesh: the physics' k-ω SST runs, as the run's name says
     assert!(summary.split(';').next().unwrap().contains("k-ω SST") && !summary.contains("warning: k-ω SST"), "{summary}");
-    assert_eq!(samples, 2);
+    assert_eq!(samples.len(), 2);
     // the hull panels, laid out at the hand-off pose
     panels_cover_the_hull(&folder);
     assert_eq!(read_panels(&folder).unwrap().times.len(), 2);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A sea plan can have its cells drawn along the level boat (pose "drawn") instead of along the water at the hand-off. The mesh that goes
+/// with the boat, all of it or the hull zone alone, still starts where the launch leaves the boat, its bow far down: it used to turn there
+/// within the first time step, at a Courant number of 70 and 23.
+#[test]
+fn a_mesh_drawn_along_the_level_boat_starts_with_the_boat_too() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-sea-drawn-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for motion in ["whole_domain", "overset"] {
+        let mut s = sea_session(&dir, motion);
+        execute(&mut s, "value.set", json!({"node": "regions/Sea/sea_mesh", "field": "pose", "value": "drawn"})).unwrap();
+        s.case.stopping = [StopCriterion::new(StopKind::Steps { steps: 2 })].into_iter().collect();
+        let w = run_folder(&dir.join(motion));
+        let folder = w.dir.clone();
+        let (summary, courant) = run_briefly(&s.case, Some(w));
+        println!("{motion}: {summary}: Courant numbers {courant:?}");
+        assert!(courant.len() == 2 && courant.iter().all(|c| *c < 1.0), "{motion}: Courant numbers {courant:?}");
+        panels_cover_the_hull(&folder);
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

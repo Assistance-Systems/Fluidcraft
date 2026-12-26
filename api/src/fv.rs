@@ -21,7 +21,7 @@ use fluidcraft_case::checkpoint::Writer;
 use fluidcraft_case::motion::MotionModel;
 use fluidcraft_case::results::{FieldSaves, RunWriter, SaveFieldsSettings};
 use fluidcraft_case::field::FieldSource;
-use fluidcraft_case::setup::{BodyMeshMotion, BodyMotion, Continuum, Initial, Setup, TimeStepping, Turbulence, WallTreatment};
+use fluidcraft_case::setup::{BodyMeshMotion, BodyMotion, BoundaryKind, Continuum, Initial, Region, Setup, TimeStepping, Turbulence, WallTreatment};
 use fluidcraft_case::setup::{Phases, Time};
 use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver, SolverError};
 use fluidcraft_fv::compressible::solver::GasSolver;
@@ -365,6 +365,23 @@ pub fn run_live(
             Err(e) => return fail(&mut rec, format!("particles: {e}")),
         }
     };
+    // The free body of a free-surface run, with the pose its mesh is made in (round the boat as its geometry is drawn, or as the sea's
+    // plan has it) and the pose it starts in, where a launch leaves it.
+    let mut start = None;
+    if free_surface && !eulerian {
+        let level = phys.and_then(|p| match p.initial {
+            Initial::CalmWater { level } => Some(level),
+            _ => None,
+        });
+        match free_body(&case.setup, phys.and_then(|p| p.gravity), level.unwrap_or(0.0), hull_surface(&case).as_ref()) {
+            Some(Ok((b, sp))) => {
+                body = Some(b);
+                start = Some((sea_reference.unwrap_or(sp.reference), sp.state));
+            }
+            Some(Err(e)) => return fail(&mut rec, e),
+            None => {}
+        }
+    }
     let mut film: Option<fluidcraft_fv::film::FilmLink> = None;
     let built: Result<Box<dyn Solver>, SolverError> = if eulerian && !density_based {
         fluidcraft_fv::eulerian::case::eulerian_run(&case.setup, &region, mesh).map(|(r, n)| {
@@ -374,27 +391,14 @@ pub fn run_live(
     } else if eulerian {
         Err(SolverError::new("the Eulerian multiphase model runs on the pressure-based solver: switch the solver to it (solver.set), or the Eulerian model off"))
     } else if free_surface {
-        match fluidcraft_fv::vof::case::free_surface_run(&case.setup, &region, mesh) {
+        let built = match &start {
+            Some((drawn, start)) => fluidcraft_fv::vof::case::free_surface_run_started(&case.setup, &region, mesh, drawn, start),
+            None => fluidcraft_fv::vof::case::free_surface_run(&case.setup, &region, mesh),
+        };
+        match built {
             Ok((mut r, names)) => {
-                // a turbulence model the physics has and the run goes without (no no-slip wall)
-                notes.extend(names.turbulence_note);
                 free_surface_limits(phys, &mut r);
-                if let Some(m) = r.motion.as_mut() {
-                    let level = phys.and_then(|p| match p.initial {
-                        Initial::CalmWater { level } => Some(level),
-                        _ => None,
-                    });
-                    match free_body(&case.setup, phys.and_then(|p| p.gravity), level.unwrap_or(0.0), hull_surface(&case).as_ref()) {
-                        Some(Ok((b, sp))) => {
-                            // the pose the mesh was drawn in (a sea mesh in the hand-off pose starts
-                            // there, so the first update is the identity)
-                            m.reference = sea_reference.unwrap_or(sp.reference);
-                            body = Some(b);
-                        }
-                        Some(Err(e)) => return fail(&mut rec, e),
-                        None => {}
-                    }
-                }
+                notes.extend(free_surface_notes(&case, &r, &names));
                 // the GPU: yours, or by the numerics' automatic rule; what keeps the case on the CPU (a body that moves the
                 // mesh, wave inlets, heat, …) is said in the device the run starts with
                 if case.solver.numerics.wants_gpu(cells) {
@@ -653,6 +657,24 @@ pub fn free_surface_limits(phys: Option<&Continuum>, r: &mut fluidcraft_fv::vof:
     }
 }
 
+/// What a free-surface run says when it starts: a turbulence model that the physics has and the run goes without (no no-slip wall), and
+/// what its solver sees on the mesh it got that no check before the run has said: levels outside an open side, open sides that waves come
+/// back from, damping zones of too few cells.
+pub fn free_surface_notes(case: &Case, r: &fluidcraft_fv::vof::run::FreeSurfaceRun, names: &fluidcraft_fv::vof::case::CaseNames) -> Vec<String> {
+    let said: Vec<_> = case.setup.issues().into_iter().map(|i| (i.rule, i.node)).collect();
+    // in waves the check before a run asks for zones that take them in, and only waves suffer from uneven cells
+    let known = |i: &fluidcraft_case::Issue| match i.rule.as_str() {
+        "vof.outlet.no_damping" => names.waves.is_some(),
+        "vof.mesh.surface_band" => names.waves.is_none(),
+        // a start without water is meant, or said, unless it is calm water below the whole mesh
+        "vof.water.none" => names.calm_level.is_none(),
+        "vof.phases.density_order" => said.iter().any(|(rule, _)| rule == "physics.phases_order"),
+        _ => said.iter().any(|(rule, node)| *rule == i.rule && *node == i.node),
+    };
+    let seen = fluidcraft_fv::vof::case::check(r, names).into_iter().filter(|i| !known(i));
+    names.turbulence_note.iter().cloned().chain(seen.map(|i| i.hint.map_or(i.message.clone(), |h| format!("{} {h}", i.message)))).collect()
+}
+
 /// Mesh and build an overset lifeboat drop (`body_mesh_motion = overset`): the sea and the
 /// hull zone from the sea plan, the hull zone following the free body.
 /// Also returns the preflight warnings of the overset assembly, for the run summary.
@@ -660,8 +682,7 @@ pub fn overset_drop(case: &Case, region: &str, sea: &fluidcraft_case::setup::Sea
     let (meshes, b, sp) = overset_meshes(case, sea, gravity, level)?;
     let mut notes = meshes.warnings.clone();
     let (r, names) = crate::overset_sea::run(&case.setup, region, meshes, &sp).map_err(explain)?;
-    // a turbulence model the physics has and the overset run goes without
-    notes.extend(names.turbulence_note);
+    notes.extend(free_surface_notes(case, &r, &names));
     Ok((r, b, notes))
 }
 
@@ -1975,6 +1996,56 @@ mod tests {
         p.turbulence = Turbulence::KOmegaSst;
         p.wall_treatment = w;
         case
+    }
+
+    /// A mesh from a file has sides with names of their own, so only the run sees which of them the water crosses, and
+    /// whether a level lies outside the mesh. It says so in its notes, once for each side.
+    #[test]
+    fn a_free_surface_run_says_what_only_its_mesh_shows() {
+        use fluidcraft_mesh::{block::BlockMesh, PatchKind};
+        let mesh = || {
+            let sides = [
+                ("upstream", PatchKind::Patch),
+                ("downstream", PatchKind::Patch),
+                ("walls", PatchKind::Wall),
+                ("walls", PatchKind::Wall),
+                ("bottom", PatchKind::Wall),
+                ("sky", PatchKind::Patch),
+            ];
+            sides.iter().enumerate().fold(BlockMesh::new([8, 2, 10], [0.0; 3], [4.0, 0.5, 1.0]), |b, (k, (name, kind))| b.side(k, name, *kind)).build().unwrap()
+        };
+        let mut case = Case::default();
+        case.setup = serde_json::from_value(serde_json::json!({
+            "physics": [{"name": "Sea", "phases": {"type": "free_surface", "liquid": "Water", "gas": "Air", "compressible_gas": false}, "time": "transient", "turbulence": "laminar",
+                         "gravity": [0.0, 0.0, -9.80665], "initial": {"type": "calm_water", "level": 0.4}}],
+            "regions": [{"name": "Tank", "physics": "Sea", "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0}, "boundaries": [
+                {"name": "In", "surfaces": ["upstream"], "type": "inlet", "speed": 1.0, "direction": [1.0, 0.0, 0.0]},
+                {"name": "Out", "surfaces": ["downstream"], "type": "outlet", "pressure": 0.0},
+                {"name": "Walls", "surfaces": ["walls", "bottom"], "type": "wall", "slip": true},
+                {"name": "Sky", "surfaces": ["sky"], "type": "outlet", "pressure": 0.0}]}],
+        }))
+        .unwrap();
+        case.setup.mesh_surfaces = ["upstream", "downstream", "walls", "bottom", "sky"].map(String::from).to_vec();
+        let notes = |case: &Case| {
+            let (run, names) = fluidcraft_fv::vof::case::free_surface_run(&case.setup, "Tank", mesh()).unwrap_or_else(|e| panic!("{}", explain(e)));
+            free_surface_notes(case, &run, &names)
+        };
+        let n = notes(&case);
+        assert!(
+            n.len() == 2
+                && n[0].starts_with("Water comes in over the whole height of inlet 'upstream'")
+                && n[1].starts_with("The calm water at 0.4 m runs out through 'downstream'"),
+            "{n:#?}"
+        );
+        let edit = |case: &mut Case, j: serde_json::Value| case.setup.apply(serde_json::from_value(j).unwrap()).unwrap();
+        edit(&mut case, serde_json::json!({"command": "boundary.water_level", "region": "Tank", "name": "In", "level": 0.4}));
+        edit(&mut case, serde_json::json!({"command": "boundary.set", "region": "Tank", "name": "Out", "kind": {"type": "calm_sea", "level": 0.4, "pressure": 0.0}}));
+        // a stream of water and air: what is left is what a ship in it would make
+        let n = notes(&case);
+        assert!(n.len() == 1 && n[0].starts_with("Waves reflect from the open side 'downstream'") && n[0].contains("Add a damping zone"), "{n:#?}");
+        edit(&mut case, serde_json::json!({"command": "physics.set", "name": "Sea", "initial": {"type": "calm_water", "level": 1.2}}));
+        let n = notes(&case);
+        assert!(n.iter().any(|n| n.contains("covers the whole mesh, whose top is at 1.000 m")), "{n:#?}");
     }
 
     /// Faces of a coarse sea mesh's hull (y+ in the thousands, some NaN where the gas is) and the

@@ -717,6 +717,19 @@ impl TwoPhase {
         self.frame_acceleration = a;
     }
 
+    /// The inlets that let liquid in up to a level, by patch ([`FreeSurfaceBc::InletLevel`]).
+    pub(super) fn inlet_levels(&self) -> &[(usize, f64)] {
+        &self.inlet_levels
+    }
+
+    /// The patches that let liquid in over their whole height ([`FreeSurfaceBc::Inlet`]).
+    pub(super) fn whole_inlets(&self) -> impl Iterator<Item = usize> + '_ {
+        let ni = self.m.n_internal();
+        let levelled = |k: &usize| self.inlet_levels.iter().any(|(l, _)| l == k) || self.wave_inlets.iter().any(|(w, _)| w == k);
+        let liquid = move |k: &usize| self.m.mesh.patches()[*k].faces().any(|f| self.alpha.boundary[f - ni] > 0.5);
+        (0..self.turb_kinds.len()).filter(|k| matches!(self.turb_kinds[*k], TurbBc::Inlet(_))).filter(move |k| !levelled(k)).filter(liquid)
+    }
+
     /// The velocity the damping zones relax the flow to ([`TwoPhase::set_damping_target`]).
     pub fn damping_target(&self) -> V3 {
         self.damping_target
@@ -1118,6 +1131,18 @@ impl TwoPhase {
             r.relative(&mut rel);
         }
         rel
+    }
+
+    /// Put the mesh somewhere else before the run, as if it had been built there: with `at` for every point
+    /// as built. The fluid does not feel it, unlike [`TwoPhase::move_mesh`]. The slip walls keep the axis that
+    /// they had where the mesh was built, as they do when the mesh turns during a run.
+    pub fn place(&mut self, at: &fluidcraft_case::Transform) {
+        let points: Vec<V3> = self.reference.iter().map(|p| at.apply(*p)).collect();
+        let up = height_axis(self.settings.gravity);
+        self.top = points.iter().map(|&x| dot(x, up)).fold(f64::NEG_INFINITY, f64::max);
+        self.reference.clone_from(&points);
+        self.m.set_points(points);
+        self.refresh_gravity_heights();
     }
 
     /// Move the mesh to `points` over the time step `dt` that follows (arbitrary

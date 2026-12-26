@@ -6,7 +6,7 @@
 
 use fluidcraft_case::motion::RigidBodyState;
 use fluidcraft_case::setup::{SeaMesh, SeaPose, Setup};
-use fluidcraft_fv::sea_mesh::{background, hull_for_sea, hull_zone};
+use fluidcraft_fv::sea_mesh::{background, hull_for_sea, hull_in_pose, hull_zone, mesh_in_pose};
 use fluidcraft_fv::vof::case::{free_surface_run_overset, CaseNames, OversetParts};
 use fluidcraft_fv::vof::run::FreeSurfaceRun;
 use fluidcraft_mesh::octree::generate;
@@ -22,7 +22,7 @@ pub struct OversetSea {
     pub motion: MovingOverset,
     /// Hand-over patches of the hull zone.
     pub patches: Vec<String>,
-    /// Pose of the boat at which the hull zone was meshed.
+    /// Pose of the boat in which the hull zone stands: the start of the run.
     pub reference: RigidBodyState,
     /// Preflight warnings of the assembly (errors stop the build).
     pub warnings: Vec<String>,
@@ -44,28 +44,29 @@ fn hand_over_names(mesh: &PolyMesh) -> Result<(PolyMesh, Vec<String>), String> {
 }
 
 /// Mesh the sea and the hull zone for `hull` (triangles in metres, as drawn: CG at the body's
-/// `cg`), place the hull zone in the pose the plan draws it in, and assemble. `hull_name` is the
+/// `cg`) and assemble them with the boat where it starts: the sea is refined round it there, and
+/// the hull zone, meshed in the pose the plan draws it in, is put there. `hull_name` is the
 /// hull's surface name (its wall boundary lists it); `level` the calm-water level.
 pub fn mesh(sea: &SeaMesh, hull: &[[V3; 3]], hull_name: &str, start: &StartPose, level: f64) -> Result<OversetSea, String> {
-    let hull = hull_for_sea(sea, hull, &start.reference, &start.state);
-    let reference = match sea.pose.value {
+    let drawn = match sea.pose.value {
         SeaPose::HandOff => start.state,
         SeaPose::Drawn => start.reference,
     };
-    let bg = generate(&background(sea, &hull)).map_err(|e| format!("meshing the sea: {e}"))?;
-    let hz = generate(&hull_zone(sea, &hull, hull_name)).map_err(|e| format!("meshing the hull zone: {e}"))?;
+    let bg = generate(&background(sea, &hull_in_pose(hull, &start.reference, &start.state))).map_err(|e| format!("meshing the sea: {e}"))?;
+    let hz = generate(&hull_zone(sea, &hull_for_sea(sea, hull, &start.reference, &start.state), hull_name)).map_err(|e| format!("meshing the hull zone: {e}"))?;
 
-    let (hz, patches) = hand_over_names(&hz.mesh)?;
+    let (mut hz, patches) = hand_over_names(&hz.mesh)?;
+    mesh_in_pose(&mut hz, &drawn, &start.state);
     let refs: Vec<&str> = patches.iter().map(String::as_str).collect();
     let composite = Composite::new(vec![Component::background("Sea", bg.mesh), Component::body("Hull zone", hz, &refs, &[hull_name])]).map_err(|e| e.to_string())?;
     let settings = Settings { free_surface: Some(FreeSurfaceBand::from_sea_mesh(sea, level)), ..Default::default() };
-    let motion = MovingOverset::new(composite, settings).with_body(1, 0, reference);
+    let motion = MovingOverset::new(composite, settings).with_body(1, 0, start.state);
     let (errors, warnings): (Vec<_>, Vec<_>) = motion.assembly.issues.iter().partition(|f| f.severity == Severity::Error);
     if let Some(e) = errors.first() {
         return Err(format!("overset: {} {}", e.message, e.fix));
     }
     let warnings = warnings.iter().map(|f| format!("overset: {} {}", f.message, f.fix)).collect();
-    Ok(OversetSea { motion, patches, reference, warnings })
+    Ok(OversetSea { motion, patches, reference: start.state, warnings })
 }
 
 /// The free-surface run on the overset meshes; the hull zone follows body 0 from `start`. The
