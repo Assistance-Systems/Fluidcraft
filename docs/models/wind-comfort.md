@@ -178,6 +178,12 @@ stand round the buildings, in one or two [boxes inside each other](lattice-refin
 in all: 20 million cells at Standard, 6 at Draft and 45 at Final. For a quarter 130 m across with a tower of 45 m that is
 0.67 m where people walk at Standard, and four times as much far away.
 
+A mean over few gusts has luck in it. In [the wind tunnel below](#how-good-it-is) the mean at a typical place swung by
+18 % from one pass of the wind to the next. Over four passes it is then about 9 % off by luck alone, and over ten 6 %.
+The wind passes three times unless you say otherwise. A tunnel round a real quarter is longer, so more gusts go by in a
+pass. The page of the study tells how far the two halves of the mean are apart at most. Where that is too much, let the
+wind pass more times: `case.set {"flow_throughs": 10}` gives a mean over five passes.
+
 The two solvers read the wind in different ways. The lattice gives the mean of the speed, as an anemometer on the spot
 does. A steady finite-volume run gives the speed of the mean wind. Where the wind blows along a street they are the same.
 Behind a tall building, where it comes from all sides in turn, the anemometer reads more: round the tower
@@ -209,10 +215,11 @@ the two are close, 0.72 and 0.68.
   [the validation case](../../validation/fv-wind-tower/README.md).
 * **Round the same tower on the lattice, with the gusts of the wind**, the run has the mean of the speed, as an
   anemometer does. In a wake that is far higher than the speed of the mean above: 0.53 behind the tower, where the
-  table has 0.32. With 8 cells along a cube it is 12 % too weak over all the points: 6 % in front of the tower, 15 %
-  beside it and 17 % behind it. 75 % of the points are within 25 % and 99 % within a factor of two, and the swings of the
-  wind are 15 % too small. That takes the [law of the wall](lattice-wall-law.md) on the ground and the buildings, which
-  buildings of full size have by themselves. See [the validation case](../../validation/lbm-wind-tower/README.md).
+  table has 0.32. With 8 cells along a cube and the [law of the wall](lattice-wall-law.md), which buildings of full size
+  have by themselves, it is 5 % too weak in front of the tower, a quarter beside it and a third behind it. 95 % of the
+  points are within a factor of two and 47 % within 25 %, and the swings of the wind are 22 % too small. So for the mean
+  wind the finite volumes are the better choice on cells of this size. See
+  [the validation case](../../validation/lbm-wind-tower/README.md).
 
 A study therefore tells windy places from calm ones and one design from another better than it tells the exact class
 of a place near the edge between two.

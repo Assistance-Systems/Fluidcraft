@@ -16,7 +16,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let Some((l, re)) = f.lattice.as_ref().and_then(|l| Some((l, l.les_at_reynolds?))) else { return };
     let (known, more) = if l.wall_law {
         // validation/lbm-wall-law and validation/lbm-ahmed; the sphere is in docs/models/lattice-wall-law.md
-        ("on, and its walls take the friction of the law of the wall (in FluidCraft's validation that friction is right within 10 % between walls and in pipes, and a car-like body on 32 cells had a drag coefficient of 0.29 against 0.30 measured, and a lift coefficient of 0.20 against 0.35)",
+        ("on, and its walls take the friction of the law of the wall (in FluidCraft's validation that friction is right within 10 % between walls and in pipes, and a car-like body on 32 cells had a drag coefficient of 0.27 against 0.30 measured, and a lift coefficient of 0.20 against 0.35)",
         "let it see more of the eddies behind it, and where the flow leaves a round body: on 16 it stays on too long (a sphere at Re 10^6 had a drag coefficient of 0.05 against 0.1 to 0.2 measured)")
     } else {
         // VALIDATION.md, Known limitations: a sphere at Re 1000 on 16 cells per diameter, against

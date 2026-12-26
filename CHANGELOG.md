@@ -114,10 +114,11 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   lattice cannot resolve the flow and the Reynolds number is 500 000 or more, and **Wall treatment** in the physics decides
   it otherwise. The mean speed between two walls is within 4 % on eight cells from the wall to the middle, where it was
   21 to 28 % off, also when the walls lie at a slant to the cells, and in a pipe within 3 % (`lbm-wall-law`). The Ahmed body,
-  a simplified car, has a drag coefficient of 0.285 on 32 cells, where 0.30 is measured and 0.72 came out before. In the
-  streets round a tower among low blocks the mean wind is within 25 % of the measured one at 75 % of 105 places, where it
-  was at 61 % (`lbm-wind-tower`). At a sharp edge the stream leaves the part along the side that it came by. On the processor
-  and the graphics card, with finer cells round the part and on walls that move. See
+  a simplified car, has a drag coefficient of 0.27 on 32 cells, where 0.30 is measured and 0.72 came out before. In the
+  streets round a tower among low blocks the wind swings three quarters as much as was measured, where it swung half as much;
+  its mean is still a quarter too weak beside the tower and a third behind it (`lbm-wind-tower`). At a sharp edge the stream
+  leaves the part along the side that it came by. On the processor and the graphics card, with finer cells round the part and
+  on walls that move. See
   [The law of the wall](docs/models/lattice-wall-law.md).
 - **Rough walls in the lattice Boltzmann solver.** How rough a wall is was for the finite volumes only, but for the ground
   under a gusty wind. Now the lattice's walls feel it where they take the friction of the law of the wall: a painted hull, a

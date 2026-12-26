@@ -2336,13 +2336,13 @@ fn a_lattice_grid_that_cannot_resolve_the_reynolds_number_is_not_ready_to_run() 
     let all = advise(&law);
     let i = all.iter().find(|i| i.rule == "bp.mesh.lattice_under_resolved").expect("still flagged");
     assert_eq!(i.severity, Severity::Warning);
-    for want in ["Good for pictures and flow patterns", "32 cells across the body", "indicative, not validated", "law of the wall", "0.29 against 0.30 measured", "0.20 against 0.35"] {
+    for want in ["Good for pictures and flow patterns", "32 cells across the body", "indicative, not validated", "law of the wall", "0.27 against 0.30 measured", "0.20 against 0.35"] {
         assert!(i.message.contains(want), "{want} missing from {}", i.message);
     }
     assert!(!i.message.contains("0.75"), "{}", i.message);
     let hint = i.hint.as_deref().unwrap();
     assert!(hint.contains("case.level") && hint.contains("round body") && hint.contains("finite-volume RANS solver is validated"), "{hint}");
-    assert!(info.why.contains("law of the wall") && info.why.contains("0.29 against 0.30"), "{}", info.why);
+    assert!(info.why.contains("law of the wall") && info.why.contains("0.27 against 0.30"), "{}", info.why);
     assert_eq!(i.fix.as_ref().map(|f| f.command.as_str()), Some("solver.set"));
 }
 

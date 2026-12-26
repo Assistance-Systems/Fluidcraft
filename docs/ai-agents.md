@@ -262,7 +262,7 @@ number of 500 000 they are indicative only: in FluidCraft's validation a sphere 
 cells per diameter had a drag coefficient of 0.75 against about 0.44, so more cells (`case_level`)
 make the grid nearer the flow but not yet a number to rely on. From there on the walls take the
 friction of the law of the wall (`derived.wall_law`), and the forces are a first estimate: a
-car-like body had its drag within 5 % and its lift 43 % too low.
+car-like body had its drag 10 % and its lift 43 % too low.
 
 And the checks of a finished run (residuals, settled forces, wall y+) belong to the setup that made
 it: new stopping criteria, more flow-throughs and `run_more` keep them, a change of the physics,

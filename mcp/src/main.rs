@@ -168,7 +168,7 @@ drag within 2 % at 40 cells per diameter, sphere +3 % at 20), natural convection
 transfer on plates and in channels, shock pressures of the density-based solver (within 1 %). Partial:
 RANS (flat-plate skin friction within 5 %, but separated, transitional and buoyant flow miss parts of
 the measurements), and the lattice from Re 500 000 on, with the law of the wall (a car-like body on 32
-cells: drag within 5 %, lift 43 % too low). Weak: turbulent flow on the lattice below that (LES, on by
+cells: drag 10 % and lift 43 % too low). Weak: turbulent flow on the lattice below that (LES, on by
 itself) is qualitative only: a sphere at Re 1000 on 16 cells per diameter gives C_D about 0.75 against
 0.44. Not validated yet: ship resistance, moving bodies, LES and DES on the finite-volume solver, and
 the newer models (particles, radiation, porous and rotating zones, FSI).

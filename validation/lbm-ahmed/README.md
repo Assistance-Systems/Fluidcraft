@@ -32,19 +32,22 @@ Kind: experiment. The numbers are published ones, typed in.
 * The run starts from an even wind and goes two ways through the tunnel. The means are over the second.
 
 ## Results
-Measured 2026-12-25 on the processor. A slant of 25°:
+Measured 2026-12-26 on the processor. A slant of 25°:
 
 | | Measured | Law of the wall, 32 cells | Walls that hold the air, 32 cells |
 |---|---|---|---|
-| C_D | 0.299 (Meile), 0.285 (Ahmed) | **0.285** (−5 %) | 0.715 (+139 %) |
-| of it the nose | 0.020 | 0.085 | 0.552 |
-| the slant | 0.140 | 0.099 | 0.045 |
-| the base | 0.070 | 0.068 | 0.065 |
-| the friction on the rest | 0.055 | 0.033 | 0.052 |
-| C_L | 0.345 (Meile) | 0.197 (−43 %) | 0.303 (−12 %) |
+| C_D | 0.299 (Meile), 0.285 (Ahmed) | **0.268** (−10 %) | 0.715 (+139 %) |
+| of it the nose | 0.020 | 0.084 | 0.552 |
+| the slant | 0.140 | 0.094 | 0.045 |
+| the base | 0.070 | 0.059 | 0.065 |
+| the friction on the rest | 0.055 | 0.030 | 0.052 |
+| C_L | 0.345 (Meile) | 0.198 (−43 %) | 0.303 (−12 %) |
 
-The drag comes out right in part because errors cancel. The nose feels four times as much as was measured, and the slant and the
-friction on the sides, the roof and the underside feel too little.
+The drag comes out near the measured one in part because errors cancel. The nose feels four times as much as was measured, and
+the slant, the base and the friction on the sides, the roof and the underside feel too little.
+
+The means are over the time that the wind takes through the tunnel once, and the drag swings between 0.19 and 0.35 in it. The same
+run gave 0.285 before a change to the solver that touches a few cells only, so about 0.02 of the drag is luck.
 
 **A slant of 35°**, on the same cells with the law of the wall:
 

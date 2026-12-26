@@ -46,11 +46,11 @@ Measured 2026-12-25 on the processor. The mean speed over u_τ:
 |---|---|---|---|---|
 | Flat walls, 8 cells to the middle | 21.80 | 21.63 (−0.7 %) | 20.91 (−4.1 %) | TRT 17.15 (−21.3 %), cumulants 15.73 (−27.9 %) |
 | Walls that rise one cell on two, 8 cells | 21.80 | 21.88 (+0.4 %) | 21.61 (−0.8 %) | |
-| A round pipe, 12 cells to the middle | 20.61 | 20.28 (−1.6 %) | 20.10 (−2.4 %) | |
+| A round pipe, 12 cells to the middle | 20.61 | 20.31 (−1.5 %) | 20.16 (−2.2 %) | |
 | The pipe with sand on its wall | 14.98 | 14.57 (−2.7 %) | 14.34 (−4.3 %) | |
 
 A flow that is too slow at the friction it is given has too much friction at its own speed: 1.5 % and 8.7 % too much between
-flat walls with TRT and cumulants, where walls that hold the fluid have 62 % and 92 % too much, 3.3 % and 5.1 % in the pipe, and
+flat walls with TRT and cumulants, where walls that hold the fluid have 62 % and 92 % too much, 3.0 % and 4.5 % in the pipe, and
 5.6 % and 9.2 % in the one with sand.
 Of what is pushed the walls take 0.98 to 1.02, and the law gives 0.97 to 1.02 for the speed two cells out.
 

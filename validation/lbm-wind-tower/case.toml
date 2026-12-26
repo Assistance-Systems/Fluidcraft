@@ -38,6 +38,6 @@ ignored = true
 geometry = "nine cubes with sides H = 0.1 m, H apart, the middle one 3 H tall, in a domain 14 H wide and 8 H high"
 inlet = "the wind over ground with a roughness length of 0.0002 m, 3.1 m/s at the height H, with gusts of 22 % that are 3.4 H long there"
 ground = "a wall with the same roughness length, which takes from the wind what that land does"
-models = "large-eddy simulation (Smagorinsky) with the cumulant collision and the law of the wall on the ground and the cubes; the wind passes eight times, sixteen on a graphics card, and the numbers are over the last half"
+models = "large-eddy simulation (Smagorinsky) with the cumulant collision and the law of the wall on the ground and the cubes; the wind passes twenty times, and the numbers are over the last half"
 mesh = "cells of H/4, and of H/8 in a box on the ground round the cubes: 0.30 million; on a graphics card cells half as large: 2.4 million"
 measured = "the mean of the speed and its standard deviation at 105 points at z = 0.1 H, against validation/fv-wind-tower/points.csv"

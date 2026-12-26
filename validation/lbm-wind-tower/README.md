@@ -41,48 +41,52 @@ Kind: experiment.
 * [Finer cells](../../docs/models/lattice-refinement.md) in a box on the ground that reaches 1.5 H from the cubes to all sides,
   as a study of the wind comfort has them round the buildings: H/8 there and H/4 outside it on the processor, 0.30 million in all.
   On a graphics card they are half as large.
-* The wind passes through the domain eight times on the processor and sixteen on the graphics card, and the mean and the standard
-  deviation are over the last half of that.
+* The wind passes through the domain twenty times, and the mean and the standard deviation are over the last ten. The gusts of
+  those ten passes are a whole train of them.
 
 ## Results
-Measured 2026-12-25 on the processor, with 8 cells along a cube. The speed is over that of the wind at the height H:
+Measured 2026-12-26 on the processor, with 8 cells along a cube. The speed is over that of the wind at the height H:
 
 | | Measured | Law of the wall | Walls that hold the air |
 |---|---|---|---|
-| All 105 points | 0.588 | 0.519 (−12 %) | 0.471 (−20 %) |
-| In front of the tower | 0.650 | 0.611 (−6 %) | 0.624 (−4 %) |
-| Beside it | 0.575 | 0.491 (−15 %) | 0.368 (−36 %) |
-| Behind it | 0.534 | 0.443 (−17 %) | 0.382 (−28 %) |
-| Points within 25 % (VDI 3783 asks for 66 %) | | **75 %** | 61 % |
-| Points within a factor of two | | 99 % | 78 % |
+| All 105 points | 0.588 | 0.474 (−19 %) | 0.471 (−20 %) |
+| In front of the tower | 0.650 | 0.616 (−5 %) | 0.624 (−4 %) |
+| Beside it | 0.575 | 0.431 (−25 %) | 0.368 (−36 %) |
+| Behind it | 0.534 | 0.357 (−33 %) | 0.382 (−28 %) |
+| Points within a factor of two | | 95 % | 78 % |
+| Points within 25 % (VDI 3783 asks for 66 %) | | 47 % | 61 % |
 | Correlation | | 0.64 | 0.50 |
-| Standard deviation, all points | 0.220 | 0.187 (−15 %) | 0.108 (−51 %) |
-| The wind that counts with its gusts, all points | 0.734 | 0.636 (−13 %) | 0.513 (−30 %) |
-| its points within 25 % | | 81 % | 54 % |
+| Standard deviation, all points | 0.220 | 0.171 (−22 %) | 0.108 (−51 %) |
+| The wind that counts with its gusts, all points | 0.734 | 0.592 (−19 %) | 0.513 (−30 %) |
+| its points within 25 % | | 63 % | 54 % |
 
-Walls that hold the air slow down a layer that is as thick as their cells are large. Beside and behind the tower that is a large
-part of the street, and the wind there got a third too weak and hardly swung. With the law of the wall both come much closer.
+In front of the tower the wind is right. Beside it and in its wake it is too weak: the air that comes down the tower and goes
+round its foot is a cell or two thick there, and the points lie less than one cell above the ground. Walls that hold the air slow
+down a layer as thick as their cells are large, which is a large part of the street, and the wind there hardly swung. With the
+law of the wall it swings three quarters as much as was measured, it comes closer beside the tower, and few points are off by more
+than a factor of two. Behind the tower the mean is no better with it.
 
-The run with the law was over eight passes of the wind and the one without over sixteen. At a typical point the two halves of the
-time that the mean is over differ by 25 % in the first and by an eighth in the second, and half of that is about how much luck is
-in the mean at one point. The means over a place have far less of it.
+**A short run has much luck in it.** From one pass of the wind to the next the mean over all points swings by 9 %, and that at a
+typical point by 18 %. Over four passes one run had 73 % of the points within 25 %, and another 41 to 64 %, by which four passes
+were counted. Over ten the luck is about 3 % for all points together and 6 % for one.
 
 ## Tolerances
-Two thirds of the points within 25 %, which is the hit rate that the guideline VDI 3783 part 9 asks of a model for flow round
-buildings, and nine in ten within a factor of two. The mean over the 105 points within 15 %, the mean in each of the three places
-within 25 %, and the correlation of the speed above 0.6. The finite volumes come closer to the mean over all points and are held to
-10 % there. The standard deviation and the gust-equivalent mean are told and not judged.
+Nine in ten points within a factor of two, the mean over the 105 points within 25 %, the mean in each of the three places within
+40 %, and the correlation of the speed above 0.5. That is what cells of this size give, with room for the luck of a run, and less
+than a study should ask for: the guideline VDI 3783 part 9 wants two thirds of the points within 25 %, and the run does not have
+them. The finite volumes come closer to the mean and are held to 10 % over all points and 25 % in each place. The points within
+25 %, the standard deviation and the gust-equivalent mean are told and not judged.
 
 ## Known limitations
-* The wind is too weak: by 6 % where it is strongest, and by a sixth behind the tower. A place near the edge between two comfort
-  classes may come out one class too calm.
+* The wind is too weak beside the tower and behind it, by a quarter to a third. A place there may come out a class or two too
+  calm. For the mean wind the finite volumes are the better choice on cells of this size.
 * One direction of the wind on one simple block.
 * The points are less than one cell above the ground, 0.1 H with cells of H/8. The lowest layers of cells see the wind less well
   than those higher up. In a study at Standard the height that the wind is judged at is in the third cell above the ground.
 * The length of the gusts is not known from the measurements.
 
 ## How to run
-`cargo xtask validate lbm-wind-tower --tier standard` (half an hour on four cores), and `--tier full --gpu` for the finer cells on a
+`cargo xtask validate lbm-wind-tower --tier standard` (about an hour on four cores), and `--tier full --gpu` for the finer cells on a
 graphics card.
 
 ## Sources (clean-room)

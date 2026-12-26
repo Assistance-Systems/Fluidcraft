@@ -108,7 +108,7 @@ redraws the charts.
 | GPU backend | Same results as the CPU | CPU and GPU agree to single-precision round-off (about 1e-7) |
 | Square cylinder, Re = 22 000 (turbulent) | LES, vortex shedding | **Not validated yet.** The cumulant collision removes the grid-scale noise of TRT; on 10 cells per side C_D is −11 % and Strouhal +20 %, so the next step is a finer grid (see section 6) |
 | Law of the wall, lattice Boltzmann solver | Friction on cells far larger than the layer beside the wall: turbulent channel, slanted walls and pipe at a friction Reynolds number of 2000 | Mean speed within 4 % with flat walls and 1 % with slanted ones (Lee & Moser), and within 3 % in the pipe (McKeon et al.). Walls that hold the fluid are 21 to 28 % off |
-| Ahmed body, 25° slant, Re = 2.78·10⁶, lattice Boltzmann solver | A car-like body on 32 cells with the law of the wall | **Partial.** C_D 0.285 (measured 0.299), C_L 0.197 (measured 0.345) |
+| Ahmed body, 25° slant, Re = 2.78·10⁶, lattice Boltzmann solver | A car-like body on 32 cells with the law of the wall | **Partial.** C_D 0.268 (measured 0.299), C_L 0.198 (measured 0.345) |
 | Cumulant collision (D3Q27) | Same solver, collision for low viscosity | Cylinder Re = 20: C_D +2.1 % (10 cells), +0.37 % (20 cells). GPU and CPU agree to 3e-7 |
 | Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D +0.02 %, Δp −0.09 %, C_L −2.7 % (248 cylinder faces) |
 | Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
@@ -347,8 +347,8 @@ answer. There are 8 cells from the wall to the middle, and 12 in the pipe. The l
 | between walls that rise 1 cell on 2 | TRT | 21.88 | +0.4 % | −0.7 % | |
 | | cumulant | 21.61 | −0.8 % | +1.7 % | |
 | all eddies simulated (Lee & Moser 2015) | | 21.80 | | | |
-| in a round pipe | TRT | 20.28 | −1.6 % | +3.3 % | +89 % (8 cells to the middle) |
-| | cumulant | 20.10 | −2.4 % | +5.1 % | |
+| in a round pipe | TRT | 20.31 | −1.5 % | +3.0 % | +89 % (8 cells to the middle) |
+| | cumulant | 20.16 | −2.2 % | +4.5 % | |
 | measured (McKeon et al. 2005) | | 20.61 | | | |
 | in a rough pipe | TRT | 14.57 | −2.7 % | +5.6 % | |
 | | cumulant | 14.34 | −4.3 % | +9.2 % | |
@@ -358,12 +358,12 @@ answer. There are 8 cells from the wall to the middle, and 12 in the pipe. The l
 
 | | measured | law of the wall | walls that hold the air |
 |---|---|---|---|
-| C_D | 0.299 (Meile et al. 2011) | 0.285 | 0.715 |
-| of it nose, slant, base and friction | 0.020, 0.140, 0.070, 0.055 (Ahmed et al. 1984) | 0.085, 0.099, 0.068, 0.033 | 0.552, 0.045, 0.065, 0.052 |
-| C_L | 0.345 (Meile et al. 2011) | 0.197 | 0.303 |
+| C_D | 0.299 (Meile et al. 2011) | 0.268 | 0.715 |
+| of it nose, slant, base and friction | 0.020, 0.140, 0.070, 0.055 (Ahmed et al. 1984) | 0.084, 0.094, 0.059, 0.030 | 0.552, 0.045, 0.065, 0.052 |
+| C_L | 0.345 (Meile et al. 2011) | 0.198 | 0.303 |
 
-The drag is right in part because errors cancel. The nose feels too much, since the air loses some of its speed to the
-turbulence model on its way round the edges, and the slant and the friction on the long sides are too weak. The lift is 43 %
+The drag is near in part because errors cancel. The nose feels too much, since the air loses some of its speed to the
+turbulence model on its way round the edges, and the slant, the base and the friction on the long sides are too weak. The lift is 43 %
 too low: the vortices that pull at the slant are only a few cells wide.
 
 With a slant of 35° the run is wrong: C_D 0.323 where 0.279 is measured, and C_L 0.356 where 0.004 is. The air leaves the real
@@ -405,7 +405,7 @@ cloud machine without a GPU.
   diameter gives C_D ≈ 0.75, against about 0.44 from standard correlations. Treat high-Re numbers
   as qualitative. The cumulant collision (section 6b) removes the grid-scale noise, but its
   turbulent results are not validated yet either. With the law of the wall (section 6c) the
-  friction between walls and in pipes is right, and the drag of a car-like body is within 5 %, but the parts of that drag are
+  friction between walls and in pipes is right, and the drag of a car-like body is 10 % too low, but the parts of that drag are
   not right, and its lift is 43 % too low. The next validation target is the
   lift curve of the NACA 0012 airfoil.
 * **The boundaries reflect sound.** Velocity inlets and the pressure outlet reflect pressure
@@ -3108,7 +3108,7 @@ since.
 | Porous media and plants on the lattice | `lbm-zones-media` | Exact: a filter's own law; Brinkman's porous channel (1949), Appl. Sci. Res. A 1; the wind that dies out below the treetops as in Inoue (1963), J. Meteorol. Soc. Japan 41 | Pressure drop and force of filters on and off the cells and on two grids, velocity profiles, the graphics card against the processor | **Verified** (filter within 0.01 %, with the slightly compressible cumulant collision within 1 %; the porous channel second order, 0.02 % with 32 cells across; plants within 0.12 %; the card within 0.0001 % of the stream) |
 | Propeller disks and fans on the lattice | `lbm-zones-disks` | Momentum theory (Rankine 1865, Froude 1889; Glauert 1947), the disks' own curves, and the finite volumes with the same zones | Thrust, torque, speed at the disk, the point on open-water and fan curves; the same crown and fan in both solvers | **Verified** (thrust and torque as told, speed at the disk 2.4 % under momentum theory with 4 cells along the radius, fans within 0.5 % of their curves; both solvers' fan 2.6 % apart on coarse cells and 0.2 % on cells half as large) |
 | Wind comfort round buildings | `fv-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: a tower among low blocks in a wind tunnel | The mean wind at 105 places a tenth of a block's height above the ground | **Partial** (10 and 15 cells along a block: mean over the places −0.1 % and +7.9 %, in front of the tower +2 % and +7 %, beside it −11 % and −4 %, behind it +7 % and +21 %; 99 % of the places within a factor of two with both, 56 % and 55 % within 25 % where VDI 3783 part 9 asks for 66 %) |
-| Wind comfort round buildings on the lattice, with gusts | `lbm-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: the same tower | The mean of the speed and its standard deviation at the 105 places, as an anemometer has them | **Partial** (8 cells along a block, with the law of the wall: mean over the places −12 %, in front of the tower −6 %, beside it −15 %, behind it −17 %; 75 % of the places within 25 %, where VDI 3783 part 9 asks for 66 %, and 99 % within a factor of two; standard deviation −15 %. With walls that hold the air 61 % and 78 % of the places) |
+| Wind comfort round buildings on the lattice, with gusts | `lbm-wind-tower` | Tominaga & Shirzadi (2021), Data in Brief 39: the same tower | The mean of the speed and its standard deviation at the 105 places, as an anemometer has them | **Partial** (8 cells along a block, with the law of the wall: mean over the places −19 %, in front of the tower −5 %, beside it −25 %, behind it −33 %; 95 % of the places within a factor of two and 47 % within 25 %, where VDI 3783 part 9 asks for 66 %; standard deviation −22 %. With walls that hold the air −20 % over the places, 78 % of them within a factor of two, and the standard deviation −51 %) |
 | Porous zone (Darcy–Forchheimer) | `fv-porous-channel` | Exact plug flow, Δp = (μ/K u + ½ ρ C2 u²) L | Pressure drop and velocity through the zone | Not validated yet (the quick tier runs the channel) |
 | Porous zone from Ergun | `fv-packed-bed-ergun` | Ergun (1952), Chem. Eng. Prog. 48 | Pressure drop through a packed bed against speed | Not validated yet |
 | Net panel (screen model) | `fv-net-panel-angle` | Patursson et al. (2010), Ocean Eng. 37; Patursson (2008), PhD thesis, UNH | Drag and lift against the angle of attack | Not validated yet: reference to be digitised |
