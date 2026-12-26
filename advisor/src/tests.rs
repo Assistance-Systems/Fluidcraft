@@ -312,6 +312,12 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
     let i = of(&f, "bp.convergence.residuals").unwrap();
     assert!(i.severity == Severity::Info && i.message.ends_with("but the answer has settled"), "{}", i.message);
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
+    // one that sways by less than the flow of an unsteady run does leaves it standing too, but not one that keeps falling
+    for (drift, severity, says) in [(0.01, Severity::Info, "Lift force keeps swinging by 4 %"), (0.03, Severity::Warning, "Lift force still moves by 4.0 %")] {
+        f.run = run(warm(0.0034), Settling { drift, of_largest: Some(0.6), ..lift(0.04) });
+        let i = of(&f, "bp.convergence.settled").unwrap();
+        assert!(i.severity == severity && i.message.starts_with(says), "{i:?}");
+    }
     // a lift about zero swings by a share of the drag itself
     let about_zero = |swings: f64| Settling { scale: Some(("Drag force".into(), 1.4e-3)), of_largest: None, ..lift(swings) };
     f.run = run(warm(0.0034), about_zero(0.12));

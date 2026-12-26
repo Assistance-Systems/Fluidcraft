@@ -1878,6 +1878,19 @@ pub fn converged_default(report: &str, kind: RunKind, pass_time: Option<f64>) ->
 /// side force that sways a little in the wake holds nothing up.
 pub const REST_OF_THE_FORCE: f64 = 4.0;
 
+/// [`REST_OF_THE_FORCE`] for a lift or a side force that keeps rising or falling instead of swaying. The advice on a
+/// finished run counts such a load from 1 % of the largest one, so a run at Standard that ends by its criterion is not sent
+/// on by the advice: the lift of a car still fell by 1.7 % of the force when its drag had settled, and the box said "Settled"
+/// with "Run 200 more iterations" under it.
+pub const REST_ON_ITS_WAY: f64 = 2.0;
+
+/// What a criterion that lets the drag of a steady run move by `tolerance` lets the rest of the force move by, in words:
+/// "2 % (1 % while it keeps rising or falling)".
+pub fn rest_stands(tolerance: f64) -> String {
+    let percent = |times: f64| (times * tolerance * 1e6).round() / 1e4;
+    format!("{} % ({} % while it keeps rising or falling)", percent(REST_OF_THE_FORCE), percent(REST_ON_ITS_WAY))
+}
+
 /// How far the force on the parts goes over `samples` along the axis (0 to 2) it moves most along, as a share of its
 /// mean size there; none where there is no force.
 fn force_moves(samples: &[Sample]) -> Option<(usize, f64)> {
@@ -1885,6 +1898,22 @@ fn force_moves(samples: &[Sample]) -> Option<(usize, f64)> {
     let size = (0..3).map(|i| (along(i).sum::<f64>() / samples.len() as f64).powi(2)).sum::<f64>().sqrt();
     let moves = |i: usize| (along(i).fold(f64::NEG_INFINITY, f64::max) - along(i).fold(f64::INFINITY, f64::min)) / size;
     (0..3).map(|i| (i, moves(i))).filter(|m| m.1.is_finite()).max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Whether the force on the parts keeps rising or falling over `samples` along some axis, by more than `most` of what it is
+/// along the axis it is largest on: the straight line through them covers half of the way from its lowest to its highest,
+/// or more.
+fn on_its_way(samples: &[Sample], most: f64) -> bool {
+    let n = samples.len() as f64;
+    let mean = |i: usize| samples.iter().map(|s| s.force[i]).sum::<f64>() / n;
+    let largest = (0..3).map(|i| mean(i).abs()).fold(0.0, f64::max);
+    (0..3).any(|i| {
+        let (lo, hi) = samples.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| (a.min(s.force[i]), b.max(s.force[i])));
+        let about_the_middle: f64 = samples.iter().enumerate().map(|(k, s)| (k as f64 - 0.5 * (n - 1.0)) * s.force[i]).sum();
+        // the slope of the line of least squares, times the way from the first sample to the last
+        let line = 12.0 * about_the_middle.abs() / (n * (n + 1.0));
+        hi - lo > most * largest && line >= 0.5 * (hi - lo)
+    })
 }
 
 /// `v` rounded to two significant digits.
@@ -2250,7 +2279,12 @@ impl StopCriterion {
                 let tol = if *relative { tolerance * p.scale_of(r, mean) } else { *tolerance };
                 // the rest of the force stands still with it
                 let rest = || match r.is_whole_force() && *relative && *basis == Basis::Iterations {
-                    true => force_moves(&p.samples[start..]).is_none_or(|(_, moves)| moves <= REST_OF_THE_FORCE * tolerance),
+                    true => {
+                        // the last fifth of the run is what the advice on it goes by
+                        let (window, last_fifth) = (&p.samples[start..], &p.samples[p.samples.len() - p.samples.len() / 5..]);
+                        force_moves(window).is_none_or(|(_, moves)| moves <= REST_OF_THE_FORCE * tolerance)
+                            && ![window, last_fifth].into_iter().any(|samples| on_its_way(samples, REST_ON_ITS_WAY * tolerance))
+                    }
                     false => true,
                 };
                 // a report added while the run went has values only from then on: it settles
@@ -3017,10 +3051,10 @@ impl Case {
     }
 
     /// What a criterion on the report `name` of a steady run asks of the rest of the force, in words that follow the
-    /// share `tolerance` of its own ([`REST_OF_THE_FORCE`]): " and the rest of the force within 2 %", or nothing.
+    /// share `tolerance` of its own ([`rest_stands`]), or nothing.
     pub fn rest_within(&self, name: &str, tolerance: f64) -> String {
         match self.reports.by_name(name) {
-            Some(r) if r.is_whole_force() => format!(" and the rest of the force within {} %", (REST_OF_THE_FORCE * tolerance * 1e6).round() / 1e4),
+            Some(r) if r.is_whole_force() => format!(" and the rest of the force within {}", rest_stands(tolerance)),
             _ => String::new(),
         }
     }
@@ -6117,27 +6151,33 @@ mod tests {
     fn the_drag_has_settled_when_the_whole_force_has() {
         let c = Case::default();
         let ctx = ReportContext::new(1.0, 1.0, 2.0, 1.0);
-        // the lift falls to 4 N, by 63 % of what is left in 100 iterations, and the side force sways by 1 % of the force
-        let force = |k: usize| [10.0, 0.05 * (0.2 * k as f64).sin(), 4.0 + 6.0 * (-(k as f64) / 100.0).exp()];
-        let samples: Vec<Sample> = (1..=1000).map(|k| Sample { step: k, force: force(k), ..sample(k as f64, 10.0) }).collect();
-        let first = |report: &str, tolerance: f64, relative: bool, basis: Basis| {
+        // the lift falls to 4 N, by 63 % of what is left in `slow` iterations, and the side force sways by 1.7 % of the force
+        let force = |k: usize, slow: f64| [10.0, 0.09 * (0.2 * k as f64).sin(), 4.0 + 6.0 * (-(k as f64) / slow).exp()];
+        let first_of = |slow: f64, report: &str, tolerance: f64, relative: bool, basis: Basis| {
+            let samples: Vec<Sample> = (1..=2000).map(|k| Sample { step: k, force: force(k, slow), ..sample(k as f64, 10.0) }).collect();
             let kind = StopKind::Asymptotic { report: report.into(), window: 100.0, tolerance, relative, start: 200.0, basis };
-            (1..=1000).find(|n| {
+            (1..=2000).find(|n| {
                 let samples = &samples[..*n];
                 let p = Progress { step: *n, time: *n as f64, wall: 0.0, dt: 1.0, dt_varies: false, pass_time: 1.0, samples, reports: &c.reports, ctx, residuals: &[] };
                 StopCriterion::new(kind.clone()).met(&p)
             })
         };
-        let moves = |n: usize| (force(n - 100)[2] - force(n)[2]) / (100.0 + force(n)[2].powi(2)).sqrt();
+        let first = |report: &str, tolerance: f64, relative: bool, basis: Basis| first_of(100.0, report, tolerance, relative, basis);
+        // how far the lift falls over the last `over` iterations before `n`, as a share of the drag
+        let falls = |slow: f64, n: usize, over: usize| (force(n - over, slow)[2] - force(n, slow)[2]) / 10.0;
+        // a lift that keeps falling may move by half of what one that sways may
         let n = first("Drag force", 0.005, true, Basis::Iterations).unwrap();
-        assert!(moves(n) < 0.021 && moves(n - 5) > 0.02, "{n}: {}", moves(n));
+        assert!(falls(100.0, n, 100) <= 0.01 && falls(100.0, n - 2, 100) > 0.01, "{n}: {}", falls(100.0, n, 100));
         assert!(first("Drag coefficient", 0.01, true, Basis::Iterations).unwrap() < n, "a looser one is met before");
+        // and in a long run also over its last fifth, which is what the advice on it goes by
+        let n = first_of(400.0, "Drag force", 0.005, true, Basis::Iterations).unwrap();
+        assert!(n > 1500 && falls(400.0, n, 100) < 0.005 && falls(400.0, n, n / 5) < 0.0102, "{n}: {}", falls(400.0, n, n / 5));
         // an absolute variation is of that report alone, and so is a criterion on simulated time
         assert_eq!(first("Drag force", 0.05, false, Basis::Iterations), Some(200));
         assert_eq!(first("Drag force", 0.005, true, Basis::Time), Some(200));
         // and a criterion says what it waits for
         let within = |name: &str| c.rest_within(name, 0.005);
-        assert_eq!((within("Drag force").as_str(), within("Frontal area X").as_str()), (" and the rest of the force within 2 %", ""));
+        assert_eq!((within("Drag force").as_str(), within("Frontal area X").as_str()), (" and the rest of the force within 2 % (1 % while it keeps rising or falling)", ""));
     }
 
     /// 1 % of 324 K is 3.2 K, a tenth of what the part had warmed up by. A relative change of a

@@ -18,8 +18,8 @@ use fluidcraft_api::session::Part;
 use fluidcraft_api::Session;
 use eframe::egui::{self, Color32, RichText, TextureHandle, TextureOptions};
 use fluidcraft::case::{
-    Basis, Case, Edit, Kind, Logic, MeshKind, Normalisation, ObjectList, PolySource, Precision, Progress, RansModel, RefArea, ReferenceValues, Report, ReportContext, ReportKind,
-    RunKind, SceneKind, SolverMethod, StopCriterion, StopKind, TimeScheme, XAxis, REST_OF_THE_FORCE,
+    rest_stands, Basis, Case, Edit, Kind, Logic, MeshKind, Normalisation, ObjectList, PolySource, Precision, Progress, RansModel, RefArea, ReferenceValues, Report, ReportContext,
+    ReportKind, RunKind, SceneKind, SolverMethod, StopCriterion, StopKind, TimeScheme, XAxis,
 };
 use fluidcraft::geometry::Grid;
 use fluidcraft::solver::Collision;
@@ -4655,7 +4655,7 @@ impl Studio {
                     ui.end_row();
                     let row = field(ui, "Max. variation");
                     if steady && *relative && whole_force.contains(report) {
-                        row.on_hover_text(format!("the rest of the force on the part must stand still too, within {} % of the whole force: a drag can stand still for a while with the lift on its way", fmt_num((REST_OF_THE_FORCE * *tolerance * 1e6).round() / 1e4)));
+                        row.on_hover_text(format!("the rest of the force on the part must stand still too: within {}, as a share of the whole force. A drag can stand still for a while with the lift on its way", rest_stands(*tolerance)));
                     }
                     in_row(ui, |ui| {
                         // bound, the tolerance is a fraction (0.01 for 1 %)

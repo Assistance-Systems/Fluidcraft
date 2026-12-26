@@ -597,7 +597,11 @@ mod tests {
         let d = estimate_for(&c, 100_000, false, None, none).unwrap();
         assert_eq!(d.steps, Some(500));
         assert!((d.seconds.unwrap() * 4.0 - e.seconds.unwrap()).abs() < 1e-6 * e.seconds.unwrap());
-        assert!(d.sooner.contains(&"\"Drag coefficient\" stays within 1 % and the rest of the force within 4 % over 100 iterations".to_string()), "{:?}", d.sooner);
+        assert!(
+            d.sooner.contains(&"\"Drag coefficient\" stays within 1 % and the rest of the force within 4 % (2 % while it keeps rising or falling) over 100 iterations".to_string()),
+            "{:?}",
+            d.sooner
+        );
         // its criterion looks at the drag from iteration 200: the shortest the run can be
         assert_eq!(d.seconds_at_least, d.seconds_per_step.map(|s| 200.0 * s));
         assert!(e.seconds_at_least.is_none(), "the residuals alone tell nothing about the time: {e:?}");

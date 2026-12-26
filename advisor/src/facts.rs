@@ -1126,11 +1126,15 @@ impl YPlus {
 }
 
 impl Settling {
-    /// It swings by more than 5 % about a mean that hardly drifts: in a steady run, the sign of a
-    /// flow that never settles into one state. A run cut short before it had [`STANDS_STILL`]
-    /// iterations to be judged over cannot tell: how it starts looks like a swing too.
+    /// It goes to and fro about a mean that hardly drifts, by however little. A run cut short before it
+    /// had [`STANDS_STILL`] iterations to be judged over cannot tell: how it starts looks like that too.
+    pub fn sways(&self) -> bool {
+        self.over.is_none_or(|n| n >= STANDS_STILL) && self.drift < 0.5 * self.spread
+    }
+
+    /// It sways by more than 5 %: in a steady run, the sign of a flow that never settles into one state.
     pub fn swings(&self) -> bool {
-        self.over.is_none_or(|n| n >= STANDS_STILL) && self.spread > 0.05 && self.drift < 0.5 * self.spread
+        self.spread > 0.05 && self.sways()
     }
 
     /// Where the value stands: a converged `steady` run ends flat, a run in time may swing as

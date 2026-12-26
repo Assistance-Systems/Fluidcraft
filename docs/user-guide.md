@@ -98,6 +98,10 @@ the run found and how far it has settled.
 | **Standard** | a usable answer | a base size of a fifth of the part's length; within 0.5 % (the rest of the force 2 %), after 2000 at most | 32 cells across the part, 3 flow-throughs |
 | **Final** | numbers you hand over | cells half the Standard size; within 0.2 % (the rest of the force 0.8 %), after 2000 at most | 48 cells across the part, 4 flow-throughs |
 
+The rest of the force is the lift and the side force. They may sway by that much; while one of them
+keeps rising or falling, half as much is let through, so a run doesn't end with the lift still on its
+way.
+
 With the [fluid inside the parts](models/internal-flow.md) the Standard base size is a sixteenth of
 the fluid's hydraulic diameter, and the pressure drop takes the drag's place: a steady run stops when
 it has settled, and it is the answer in the box.

@@ -3830,7 +3830,8 @@ pub const SWINGS_BESIDE_THE_ANSWER: f64 = 0.2;
 fn beside_the_answer(f: &Facts, r: &crate::RunFacts, s: &crate::Settling) -> bool {
     let of_load = if s.scale.is_some() { Some(s.spread) } else { s.of_largest.map(|share| share * s.spread) };
     let watched = |x: &crate::Settling| f.stopping.watched.contains(&x.report);
-    s.swings() && !watched(s) && of_load.is_some_and(|x| x < SWINGS_BESIDE_THE_ANSWER) && answer(f, r).is_some()
+    let swings = s.own_trend(true) != Trend::Settled && s.sways();
+    swings && !watched(s) && of_load.is_some_and(|x| x < SWINGS_BESIDE_THE_ANSWER) && answer(f, r).is_some()
 }
 
 /// What the stopping criteria watch, when all of it has settled in the steady run `r`.
