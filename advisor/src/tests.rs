@@ -1633,7 +1633,10 @@ fn species_rules_speak_where_the_gases_need_them() {
     assert_eq!(i.fix.as_ref().unwrap().params["time"], "transient");
     f.species.as_mut().unwrap().releases[0].cell = Some(0.04);
     assert_eq!(species_rules(&f), ["bp.species.puff_steady"]);
-    // the lattice Boltzmann method always runs in time, and gives a light gas its lift but not its quickness
+    // the lattice Boltzmann method always runs in time, and lets a gas be as quick as it is light down to a quarter of the density
+    let mut f = gases(DensityModel::ideal_gas(), Some(9.81), 0.6);
+    f.solver = SolverKind::Lbm;
+    assert_eq!(species_rules(&f), Vec::<String>::new());
     let mut f = gases(DensityModel::ideal_gas(), Some(9.81), 0.14);
     f.solver = SolverKind::Lbm;
     f.species.as_mut().unwrap().transient = false;

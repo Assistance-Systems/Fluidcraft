@@ -23,6 +23,14 @@
 //! under it. The parts between two cells beside it are the parent's to do, and what it had for the link from A to B tells how much
 //! they are. Without them heat that goes evenly past a box would be too little along its sides, and be missed at its edges.
 //!
+//! # Light fluid at the edge
+//!
+//! Fluid that is lighter gets the push of its own inertia by the pressure round a cell at the end of a step, and the cells on both sides
+//! of the edge must go by what there is then. So a ghost gets that too, where the step puts it for the box's own cells
+//! (`Refined::write_ghosts`). And the cells of the parent beside the box, which got their push by what the parent's own step gave the
+//! cells under it, get the push for the difference when those have the mean of their children (`Solver::push_beside_box`). With one of
+//! the two left out the shortest sound, which turns at every step, grows at the edge until the run breaks.
+//!
 //! * M. J. Berger & P. Colella (1989), Local adaptive mesh refinement for shock hydrodynamics. *J. Comput. Phys.* 82, 64–84.
 
 use super::{Level, Refined};

@@ -4,7 +4,7 @@
 use fluidcraft::case::Precision;
 use fluidcraft::geometry::{Cuboid, Grid, HalfSpace, Shape, Sphere, TriMesh, V3};
 use fluidcraft::refine::{Refined, Region};
-use fluidcraft::solver::{everywhere, Amount, Behind, Carried, Collision, Face, Motion, Mouth, MovingSurface, MovingWalls, Obstacle, OfWall, Place, Setup, Solver, Source, FLUID};
+use fluidcraft::solver::{everywhere, Amount, Behind, Carried, Collision, Course, Face, Motion, Mouth, MovingSurface, MovingWalls, Obstacle, OfWall, Place, Setup, Solver, Source, FLUID};
 use std::sync::Arc;
 
 const COLLISIONS: [Collision; 2] = [Collision::Trt, Collision::Cumulant];
@@ -61,7 +61,7 @@ fn at(value: f64) -> Behind {
 
 /// A source that gives `gives` of the only thing there is, all the time.
 fn giving(at: Place, gives: f64) -> Source {
-    Source { at, during: [0.0, f64::INFINITY], fluid: 0.0, has: vec![], gives: vec![gives] }
+    Source { at, during: [0.0, f64::INFINITY], course: None, fluid: 0.0, has: vec![], gives: vec![gives] }
 }
 
 /// Whether a point is in a ball.
@@ -81,7 +81,12 @@ fn values(s: &Solver, k: usize) -> Vec<(V3, f64)> {
         let c = g.coords3(i);
         g.center(c[0], c[1], c[2])
     };
-    (0..g.n()).filter(|&i| s.flags[i] == FLUID).map(|i| (at(i), s.amount(k, i))).collect()
+    (0..g.n()).filter(|&i| s.flags[i] == FLUID).map(|i| (at(i), s.amount(k, i))).inspect(|(p, v)| assert!(v.is_finite(), "{v} at {p:?}")).collect()
+}
+
+/// How large `v` is, which what is no number is without end (`f64::max` passes that over).
+fn size(v: f64) -> f64 {
+    if v.is_finite() { v.abs() } else { f64::INFINITY }
 }
 
 /// The least and the most there is of thing `k` anywhere.
@@ -105,7 +110,7 @@ fn what_is_the_same_everywhere_stays_so() {
             let same = Carried { start: everywhere(0.7), outside: everywhere(0.7), still: 1e-4, ..Default::default() };
             let front = Carried { start: Arc::new(|p| f64::from(p[0] > 20.0)), outside: everywhere(1.0), range: [0.0, 1.0], still: 1e-4, ..Default::default() };
             // (fluid that is let out with as much in it, and fluid that is taken away)
-            let source = |c: V3, fluid: f64, has: Option<f64>| Source { at: ball(c, 2.0), during: [0.0, 200.0], fluid, has: vec![has; 2], gives: vec![] };
+            let source = |c: V3, fluid: f64, has: Option<f64>| Source { at: ball(c, 2.0), during: [0.0, 200.0], course: None, fluid, has: vec![has; 2], gives: vec![] };
             s.set_carried(vec![same, front], vec![source([25.0, 8.0, 12.0], 0.2, Some(0.7)), source([30.0, 16.0, 16.0], -0.1, None)], vec![]);
             (0..300).for_each(|_| s.step());
             assert!(s.whole_amount(0) > 0.0 && ends(&s, 0) == (0.7, 0.7), "{collision:?}, law {law}: {:?}", ends(&s, 0));
@@ -408,6 +413,153 @@ fn what_is_lighter_is_lifted() {
     assert!(u[0].abs() < 1e-15 && (u[1] / (100.0 * 0.2 * 1e-5) - 1.0).abs() < 1e-9 && (u[2] / (100.0 * 0.2 * 4e-5) - 1.0).abs() < 1e-9, "{u:?}");
 }
 
+/// How long a wave between a gas of the density 1 and one of the density `dens` on top of it takes from one time it is flat to the
+/// next, on as many cells as it is long, where the light gas has its own inertia (`own`) or that of the heavy one.
+fn half_a_swing(collision: Collision, dens: f64, own: bool) -> f64 {
+    let (n, g) = (32, 4e-4);
+    let (k, half) = (2.0 * std::f64::consts::PI / n as f64, 0.5 * n as f64);
+    let faces = [[Face::Periodic; 2], [Face::Periodic; 2], [Face::Symmetry; 2]];
+    let mut s = Solver::new(setup([n, 1, n], faces, 1e-3, collision, [0.0; 3], vec![]));
+    let start: Amount = Arc::new(move |p| (p[2] - half - 0.08 * half * (k * p[0]).cos() + 0.5).clamp(0.0, 1.0));
+    let light = 1.0 - dens;
+    s.set_carried(vec![Carried { still: 1e-5, start, range: [0.0, 1.0], lifts: [0.0, 0.0, light * g], lighter: if own { light } else { 0.0 }, ..Default::default() }], vec![], vec![]);
+    let high = |s: &Solver| values(s, 0).iter().map(|(p, v)| (1.0 - v) * (k * p[0]).cos()).sum::<f64>();
+    let (mut was, mut steps, mut flat) = (high(&s), 0.0, vec![]);
+    while flat.len() < 2 {
+        s.step();
+        steps += 1.0;
+        let now = high(&s);
+        if was.signum() != now.signum() {
+            flat.push(steps - now / (now - was));
+        }
+        was = now;
+    }
+    flat[1] - flat[0]
+}
+
+/// The lattice's own fluid is as heavy everywhere, and still a light gas gives way as its own weight says. A wave between two gases
+/// swings with the square of ω = g k (1 - ρ) / (1 + ρ) times the hyperbolic tangent of half the height of the room over the wave's
+/// length by 2 π, so it goes √(2 / (1 + ρ)) times as fast as where the light gas has the inertia of the heavy one.
+#[test]
+fn a_wave_between_two_gases_swings_by_the_weight_of_both() {
+    for collision in COLLISIONS {
+        for dens in [0.5, 0.25] {
+            let (faster, right) = (half_a_swing(collision, dens, false) / half_a_swing(collision, dens, true), (2.0f64 / (1.0 + dens)).sqrt());
+            println!("{collision:?}: a wave under a gas of the density {dens} swings {faster:.3} times as fast by its own inertia, right is {right:.3}");
+            assert!((faster / right - 1.0).abs() < 0.03, "{collision:?}: {faster}");
+        }
+    }
+}
+
+/// How fast a ball of a gas of the density `dens` in one of the density 1 starts to rise or sink, as a share of the acceleration of a
+/// fall, where it has its own inertia (`own`) or that of what is around it. A quarter of the ball in a corner of mirrors is the whole.
+fn starts(collision: Collision, dens: f64, own: bool) -> f64 {
+    let (n, r, g, light) = (18, 4.5, 1e-6, 1.0 - dens);
+    let mut s = Solver::new(setup([n, n, 2 * n], [[Face::Symmetry; 2]; 3], 1e-3, collision, [0.0; 3], vec![]));
+    let inside = in_ball([0.0, 0.0, n as f64], r);
+    // (each cell has the share of its 64 parts that are in the ball)
+    let start: Amount = Arc::new(move |p| (0..64).filter(|k| inside([p[0] - 0.375 + 0.25 * f64::from(k % 4), p[1] - 0.375 + 0.25 * f64::from(k / 4 % 4), p[2] - 0.375 + 0.25 * f64::from(k / 16)])).count() as f64 / 64.0);
+    s.set_carried(vec![Carried { start, range: [0.0, 1.0], lifts: [0.0, 0.0, light * g], lighter: if own { light } else { 0.0 }, ..Default::default() }], vec![], vec![]);
+    let speed = |s: &Solver| {
+        let of = (0..s.grid.n()).fold([0.0; 2], |sum, i| [sum[0] + s.amount(0, i) * s.moments64(i).1[2], sum[1] + s.amount(0, i)]);
+        of[0] / of[1]
+    };
+    // (the pressure has to find its way round the ball first)
+    (0..100).for_each(|_| s.step());
+    let first = speed(&s);
+    (0..200).for_each(|_| s.step());
+    (speed(&s) - first) / 200.0 / g
+}
+
+/// A ball that starts to rise takes half its size of the gas around it along, so it gets (1 - ρ) / (ρ + 1/2) times the acceleration
+/// of a fall, and (1 - ρ) / (1 + 1/2) with the inertia of that gas.
+#[test]
+fn a_ball_of_light_gas_starts_to_rise_by_its_own_weight() {
+    for collision in COLLISIONS {
+        for dens in [0.25, 0.5, 2.0] {
+            let (faster, right) = (starts(collision, dens, true) / starts(collision, dens, false), 1.5 / (dens + 0.5));
+            println!("{collision:?}: a ball of the density {dens} starts {faster:.3} times as fast by its own inertia, right is {right:.3}");
+            assert!((faster / right - 1.0).abs() < 0.06, "{collision:?}: {faster}");
+        }
+    }
+}
+
+/// Light gas on top of heavy gas in a closed room stays at rest, also in a thick fluid and where a box of finer cells ends in it: the
+/// slope of the pressure that holds up the one and the other is what the lattice's own fluid feels, and what light gas gets besides.
+#[test]
+fn light_gas_over_heavy_gas_stays_at_rest() {
+    let finer = [Region { lo: [4, 4, 3], hi: [12, 12, 10] }];
+    let light = 0.75;
+    for (collision, boxes) in COLLISIONS.into_iter().flat_map(|c| [(c, &finer[..0]), (c, &finer[..])]) {
+        let faces = [[Face::Periodic; 2], [Face::Wall, Face::Symmetry], [Face::Wall; 2]];
+        let mut r = Refined::new(setup([16; 3], faces, 0.1, collision, [0.0; 3], vec![]), boxes, || Box::new(|_| [0.0; 3])).unwrap();
+        let start: Amount = Arc::new(|p| (0.4 * (p[2] - 6.0)).clamp(0.0, 1.0));
+        r.set_carried(&[Carried { start, range: [0.0, 1.0], lifts: [0.0, 0.0, light * 1e-4], lighter: light, ..Default::default() }], &[], &[]);
+        (0..2000).for_each(|_| r.step());
+        // (the lift comes at the end of a step, so what is at rest has half of a step's when the step is over)
+        let speeds = r.levels.iter().enumerate().flat_map(|(l, level)| {
+            let s = &level.solver;
+            let half = 0.5 * light * 1e-4 / f64::from(1u32 << l);
+            (0..s.grid.n()).filter(|&i| s.flags[i] == FLUID).map(move |i| (s.moments64(i).1, half * s.amount(0, i))).map(|(u, half)| size(u[0]).max(size(u[1])).max(size(u[2] - half)))
+        });
+        let (most, fall) = (speeds.fold(0.0, f64::max), (2.0 * light * 1e-4 * 16.0f64).sqrt());
+        println!("{collision:?}, {} boxes: light gas at rest over heavy gas moves with {most:.1e}, and a fall of 16 cells would give {fall:.1e}", boxes.len());
+        assert!(most < 1e-3 * fall, "{collision:?}: {most}");
+    }
+}
+
+/// Unrest in light gas dies out where there is next to no friction, also where a box of finer cells ends in it. The push of light gas's own
+/// inertia goes by the pressure round a cell. If the cells on one side of the edge took another than those on the other side end up with, the
+/// shortest sound would grow there until the run breaks.
+#[test]
+fn unrest_in_light_gas_dies_out() {
+    let finer = [Region { lo: [4, 4, 3], hi: [12, 12, 10] }];
+    // speeds of up to 0.002 cells in a step along each axis, as if by chance
+    let unrest = |p: V3| std::array::from_fn(|k| 4e-3 * (((p[0] * 12.9898 + p[1] * 78.233 + p[2] * 37.719 + k as f64 * 11.17).sin() * 43758.5453).rem_euclid(1.0) - 0.5));
+    for boxes in [&finer[..0], &finer[..]] {
+        let mut r = Refined::new(setup([16; 3], [[Face::Periodic; 2]; 3], 1e-5, Collision::Cumulant, [0.0; 3], vec![]), boxes, || Box::new(|_| [0.0; 3])).unwrap();
+        r.set_equilibrium(|p| (1.0, unrest(p)));
+        r.set_carried(&[Carried { start: everywhere(1.0), outside: everywhere(1.0), range: [0.0, 1.0], lighter: 0.75, ..Default::default() }], &[], &[]);
+        let mut fastest = |steps: usize| {
+            (0..steps).for_each(|_| r.step());
+            let speeds = r.levels.iter().flat_map(|l| (0..l.solver.grid.n()).filter(|&i| l.solver.flags[i] == FLUID).map(|i| l.solver.moments64(i).1.iter().map(|v| v * v).sum::<f64>().sqrt()));
+            speeds.map(size).fold(0.0, f64::max)
+        };
+        let (was, is) = (fastest(200), fastest(1000));
+        println!("{} boxes: unrest in light gas goes from {was:.1e} to {is:.1e} in 1000 steps", boxes.len());
+        assert!(is < was, "{} boxes: from {was} to {is}", boxes.len());
+    }
+}
+
+/// The shortest sound that the cells can have is a speed along an axis that turns from each cell to the next and from each step to the next.
+/// Nothing shears in it and nothing goes through the links between the cells, so friction does not know of it, whatever the collision, and
+/// walls send it back whole. In light gas, whose own inertia could feed it, it is damped by itself.
+#[test]
+fn the_shortest_sound_dies_out_in_light_gas() {
+    for (collision, ends) in COLLISIONS.into_iter().flat_map(|c| [Face::Periodic, Face::Wall, Face::Symmetry].map(|f| (c, f))) {
+        for a in 0..3 {
+            let (mut dims, mut faces) = ([4; 3], [[Face::Periodic; 2]; 3]);
+            (dims[a], faces[a]) = (12, [ends; 2]);
+            let turns = move |p: V3| if p[a] as usize % 2 == 0 { 1.0 } else { -1.0 };
+            let left = |light: f64| {
+                let mut s = Solver::new(setup(dims, faces, 1e-2, collision, [0.0; 3], vec![]));
+                s.set_equilibrium(|p| (1.0, std::array::from_fn(|k| if k == a { 1e-3 * turns(p) } else { 0.0 })));
+                s.set_carried(vec![Carried { start: everywhere(1.0), outside: everywhere(1.0), range: [0.0, 1.0], lighter: light, ..Default::default() }], vec![], vec![]);
+                (0..100).for_each(|_| s.step());
+                let fluid: Vec<usize> = (0..s.grid.n()).filter(|&i| s.flags[i] == FLUID).collect();
+                let along = |&i: &usize| {
+                    let [x, y, z] = s.grid.coords3(i);
+                    s.moments64(i).1[a] * turns(s.grid.center(x, y, z))
+                };
+                fluid.iter().map(along).sum::<f64>() / fluid.len() as f64 / 1e-3
+            };
+            let (heavy, light) = (left(0.0), left(0.75));
+            println!("{collision:?}, {ends:?}, axis {a}: after 100 steps {heavy:.6} of the shortest sound is left, and {light:.6} in light gas");
+            assert!((heavy - 1.0).abs() < 1e-9 && size(light) < 0.01, "{collision:?}, {ends:?}, axis {a}: {heavy} and {light}");
+        }
+    }
+}
+
 /// How many times more heat a room full of air lets through from a warm wall to a cold one than air at rest there does, when the
 /// flow has come to rest: `n` cells between the two, the floor and the roof insulated. A cube has insulated walls on its two
 /// other sides too, and a square room goes on for ever there.
@@ -500,7 +652,7 @@ fn what_is_the_same_everywhere_stays_so_in_finer_boxes() {
         let mut r = boxes(collision, vec![solid(block([15.1, 8.0, 2.2], [17.1, 10.0, 4.2]))], &walls);
         let same = Carried { start: everywhere(0.7), outside: everywhere(0.7), still: 1e-4, lifts: [0.0, 0.0, 1e-5], level: 0.2, ..Default::default() };
         let front = Carried { start: Arc::new(|p| f64::from(p[0] > 14.0)), outside: everywhere(1.0), range: [0.0, 1.0], still: 1e-4, ..Default::default() };
-        let source = Source { at: ball([20.0, 10.0, 6.0], 2.0), during: [0.0, 1e9], fluid: 0.1, has: vec![Some(0.7); 2], gives: vec![] };
+        let source = Source { at: ball([20.0, 10.0, 6.0], 2.0), during: [0.0, 1e9], course: None, fluid: 0.1, has: vec![Some(0.7); 2], gives: vec![] };
         r.set_carried(&[same, front], &[source], &[vec![0.7; 2], vec![0.0; 2]]);
         let look = |r: &Refined, when: &str| {
             let ends = |k| r.levels.iter().map(|l| ends(&l.solver, k)).fold((f64::INFINITY, f64::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)));
@@ -595,6 +747,26 @@ fn a_zone_half_in_a_finer_box_takes_as_much_for_its_size() {
     assert!((took - 1.0).abs() < 1e-3, "{took}");
 }
 
+/// A source whose strength has a course in time lets out as much as the course has over each stretch of it, in large cells and where
+/// they are finer.
+#[test]
+fn a_source_follows_its_course() {
+    // (it grows as the square of time, and is at its most at the 100th step)
+    let grows: Course = Arc::new(|[from, to]| (to.powi(3) - from.powi(3)) / (3e4 * (to - from)));
+    let half_in = Region { lo: [6, 4, 4], hi: [13, 12, 12] };
+    for boxes in [&[][..], &[half_in]] {
+        let mut r = Refined::new(setup([16; 3], [[Face::Wall; 2]; 3], 0.05, Collision::Trt, [0.0; 3], vec![]), boxes, || Box::new(|_| [0.0; 3])).unwrap();
+        let source = Source { course: Some(grows.clone()), ..giving(ball([7.0, 8.0, 8.0], 2.5), 0.2) };
+        r.set_carried(&[Carried { still: 0.05, ..Default::default() }], &[source], &[]);
+        for (before, steps) in [(0, 30), (30, 100)] {
+            (before..steps).for_each(|_| r.step());
+            let had = r.whole_amount(0) / (0.2 * (steps as f64).powi(3) / 3e4);
+            println!("{} boxes: after {steps} steps there is {had:.5} of what the course has", boxes.len());
+            assert!((had - 1.0).abs() < if boxes.is_empty() { 1e-9 } else { 1e-3 }, "{had}");
+        }
+    }
+}
+
 /// What changes evenly from place to place goes with a stream past the sides, the edges and the corners of a finer box as if it
 /// were not there.
 #[test]
@@ -644,8 +816,9 @@ mod gpu {
     use fluidcraft::sim::Sim;
 
     /// A warm block on a floor that things go through, both with the law of the wall, in a stream that heat lifts: with a mouth that
-    /// blows and one that draws, a ball that lets out smoke with fluid of its own, and a wall that gives some.
-    fn everything(collision: Collision, precision: Precision, regions: &[Region]) -> Refined {
+    /// blows and one that draws, a ball that lets out more and more smoke with fluid of its own, and a wall that gives some. The heat
+    /// may take away some of the fluid's density.
+    fn everything(collision: Collision, precision: Precision, regions: &[Region], lighter: f64) -> Refined {
         let faces = [[Face::Velocity, Face::Pressure], [Face::Symmetry; 2], [Face::Wall, Face::Symmetry]];
         let u = [0.06, 0.0, 0.0];
         let on = Obstacle { shape: Box::new(block([11.3, 7.0, -2.0], [16.2, 12.4, 6.6])), measure: true };
@@ -654,9 +827,9 @@ mod gpu {
         let walls = MovingWalls { law: true, mouths: vec![mouth(5, 0.8), mouth(1, -0.6)], ..Default::default() };
         let mut all = Refined::with_moving_walls(base, regions, || Box::new(move |_| u), &walls).unwrap();
         let through = vec![(OfWall::Obstacle(0, Some(0)), at(1.0)), (OfWall::Side(2, 0), Behind { value: 0.5, resists: 20.0 })];
-        let heat = Carried { still: 1e-3, schmidt: 0.85, lifts: [0.0, 0.0, 2e-4], walls: through, ..Default::default() };
+        let heat = Carried { still: 1e-3, schmidt: 0.85, lifts: [0.0, 0.0, 2e-4], lighter, walls: through, ..Default::default() };
         let smoke = Carried { still: 2e-3, start: Arc::new(|p: V3| 0.1 + 0.05 * (0.4 * p[0]).sin() * (0.3 * p[2]).cos()), outside: everywhere(0.1), ..Default::default() };
-        let cloud = Source { fluid: 0.2, has: vec![None, Some(0.9)], gives: vec![0.05, 0.0], during: [12.5, 70.25], at: ball([24.0, 9.0, 5.0], 2.6) };
+        let cloud = Source { fluid: 0.2, has: vec![None, Some(0.9)], gives: vec![0.05, 0.0], during: [12.5, 70.25], course: Some(Arc::new(|[from, to]| 0.005 * (from + to))), at: ball([24.0, 9.0, 5.0], 2.6) };
         let from = Source { gives: vec![0.0, 2e-3], ..giving(Place::Wall(OfWall::Obstacle(0, Some(3))), 0.0) };
         all.set_carried(&[heat, smoke], &[cloud, from], &[vec![0.8, 0.3], vec![0.0, 0.0]]);
         all
@@ -666,9 +839,9 @@ mod gpu {
     fn apart(a: &mut Sim, b: &mut Sim, l: usize) -> (f64, [usize; 3], [f64; 2]) {
         let (a, b) = (&a.levels().levels[l].solver, &b.levels().levels[l].solver);
         let fluid = || (0..a.grid.n()).filter(|&i| a.flags[i] == FLUID);
-        let far = |i: usize| (0..3).map(|k| (a.moments64(i).1[k] - b.moments64(i).1[k]).abs() / 0.06).fold(0.0, f64::max);
+        let far = |i: usize| (0..3).map(|k| size(a.moments64(i).1[k] - b.moments64(i).1[k]) / 0.06).fold(0.0, f64::max);
         let (most, at) = fluid().map(|i| (far(i), i)).fold((0.0, 0), |m, v| if v.0 > m.0 { v } else { m });
-        (most, a.grid.coords3(at), [0, 1].map(|k| fluid().map(|i| (a.amount(k, i) - b.amount(k, i)).abs()).fold(0.0, f64::max)))
+        (most, a.grid.coords3(at), [0, 1].map(|k| fluid().map(|i| size(a.amount(k, i) - b.amount(k, i))).fold(0.0, f64::max)))
     }
 
     /// Rounding alone moves the slow air behind the block more and more from step to step, where the law of the wall answers to
@@ -680,8 +853,10 @@ mod gpu {
         let boxes = [Region { lo: [9, 4, 1], hi: [27, 16, 10] }, Region { lo: [2, 2, 1], hi: [28, 20, 15] }];
         for (collision, boxes) in COLLISIONS.into_iter().flat_map(|c| [&boxes[..0], &boxes[..1], &boxes].map(|b| (c, b))) {
             let both = [Precision::Single, Precision::Double];
+            // (each collision and each sort of boxes with warm air that has its own inertia and with some that has not)
+            let lighter = if (boxes.len() + usize::from(collision == Collision::Cumulant)) % 2 == 0 { 0.6 } else { 0.0 };
             let run = |precision, gpu| {
-                let mut sim = Sim::with_levels(everything(collision, precision, boxes), gpu).expect("a graphics card");
+                let mut sim = Sim::with_levels(everything(collision, precision, boxes, lighter), gpu).expect("a graphics card");
                 assert_eq!(sim.is_gpu(), gpu);
                 let early = [15, 40].map(|steps| sim.advance(steps));
                 if boxes.len() == 2 {
@@ -696,7 +871,7 @@ mod gpu {
             let [(single, _), (double, _)] = &mut cpu;
             let rounding: Vec<f64> = (0..=boxes.len()).map(|l| apart(single, double, l).0).collect();
             for (precision, (cpu, forces)) in both.into_iter().zip(&mut cpu).filter(|(p, _)| *p == Precision::Single || fluidcraft::preflight::gpu_has_f64()) {
-                let what = format!("{collision:?}, {precision:?}, {} levels", 1 + boxes.len());
+                let what = format!("{collision:?}, {precision:?}, {} levels, {lighter} lighter", 1 + boxes.len());
                 let (mut gpu, theirs) = run(precision, true);
                 for (a, b) in forces.iter().zip(&theirs) {
                     let (size, off) = (0..3).fold((0.0f64, 0.0f64), |(s, d), k| (s.max(a[k].abs()), d.max((a[k] - b[k]).abs())));

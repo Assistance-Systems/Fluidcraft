@@ -521,6 +521,12 @@ impl TunnelFaces {
         std::array::from_fn(|a| std::array::from_fn(|s| if self.kinds[a][s] == Face::Velocity && self.wind[a][s].is_some() { Face::Periodic } else { self.kinds[a][s] }))
     }
 
+    /// Whether the air stands still in the whole tunnel, but for what its parts and its zones do to it.
+    pub(crate) fn still(&self) -> bool {
+        let comes_in = |a: usize, s: usize| self.kinds[a][s] == Face::Velocity && self.velocity[a][s] != [0.0; 3];
+        self.free_stream == [0.0; 3] && !(0..3).any(|a| comes_in(a, 0) || comes_in(a, 1))
+    }
+
     /// What of the faces decides how the lattice looks: their kinds, and those a wind comes in
     /// through (no damping layer).
     pub fn mesh_shape(&self) -> MeshShape {
@@ -1219,7 +1225,7 @@ impl TunnelCase {
         // (nor does the fluid of the simplified run carry anything)
         if re_cap.is_none() && !carried.what.is_empty() {
             solver.set_carried(&carried.what, &carried.sources, &carried.comes);
-            warnings.extend(o.carries.placed(&carried.whose, &solver.sources_on())?);
+            warnings.extend(o.carries.placed(&carried.whose, &solver.sources_on(), dx)?);
         }
         let init_note = match seed {
             Some(mut pre) => {
@@ -1234,8 +1240,12 @@ impl TunnelCase {
                 )
             }
             None if re_cap.is_some() => format!("simplified run: laminar, Re capped at {re:.0} (full case Re = {re_full:.0}), starting from the free stream"),
-            None => match o.init.mode {
-                InitMode::Rest => "initialised at rest, inlet speed ramped up".into(),
+            None => match (o.carries.stirred(&faces, dx_fine), o.init.mode) {
+                (Some((speed, goes)), _) => {
+                    solver.set_equilibrium(|p| (1.0, goes(p).map(|v| v * to_lattice)));
+                    format!("initialised with still air that stirs at {speed:.2} m/s, so that what rises in it does not stay alike on all sides")
+                }
+                (None, InitMode::Rest) => "initialised at rest, inlet speed ramped up".into(),
                 _ => "initialised with the free-stream velocity everywhere".into(),
             },
         };

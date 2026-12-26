@@ -1021,7 +1021,7 @@ impl Pump {
         self.chunk = ((per_s * 0.1).round() as usize).clamp(1, (2 * self.chunk).max(10)).min(5000);
         // what this computer does, for the next run's time estimate (not while it warms up)
         if self.rate.settled() && !case.is_precursor {
-            fluidcraft::preflight::record_throughput(case.sim.is_gpu(), case.sim.setup().collision, case.carries().things.len(), mlups);
+            fluidcraft::preflight::record_throughput(case.sim.is_gpu(), case.sim.setup().collision, case.carries().weighs(), mlups);
         }
         if pics.xy.is_some() || pics.xz.is_some() {
             sink(RunEvent::Slice { xy: pics.xy, xz: pics.xz });

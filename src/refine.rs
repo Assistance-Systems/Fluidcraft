@@ -1194,14 +1194,21 @@ impl Refined {
 
     /// Write level `l`'s ghost layer at fraction `t` of its parent's step.
     fn fill_ghosts(&mut self, l: usize, t: f64) {
+        self.write_ghosts(l, t, false);
+        self.fill_carried(l, t);
+    }
+
+    /// Give the ghosts of level `l` the populations they have at fraction `t` of the parent's step: before the level's own step, or
+    /// `after` it, where the step puts those of its cells.
+    fn write_ghosts(&mut self, l: usize, t: f64, after: bool) {
         let Level { solver: s, ghosts, old, new, held: [held, held_new], .. } = &mut self.levels[l];
-        let Solver { src, lat, relax, zones, .. } = s;
-        src.set_cells(lat.q, ghosts.len(), |k| ghosts[k].cell, 256, |_| (), |_, k, out| {
+        let Solver { src, dst, lat, relax, zones, .. } = s;
+        let to = if after { dst } else { src };
+        to.set_cells(lat.q, ghosts.len(), |k| ghosts[k].cell, 256, |_| (), |_, k, out| {
             let held = held.get(k).map(|h| Held::lerp(h, &held_new[k], t));
             rebuild(lat, *relax, zones.at(ghosts[k].cell), &Macro::lerp(&old[k], &new[k], t), held.as_ref(), out);
             true
         });
-        self.fill_carried(l, t);
     }
 
     /// Overwrite the parent cells under level `l` from their children.
@@ -1260,6 +1267,10 @@ impl Refined {
             self.sample(l + 1, true);
             for sub in 0..2 {
                 self.fill_ghosts(l + 1, 0.5 * sub as f64);
+                if self.levels[l + 1].solver.cargo.weighs() {
+                    // (light gas goes by what is round a cell when its step is over)
+                    self.write_ghosts(l + 1, 0.5 * (sub + 1) as f64, true);
+                }
                 let (g, m, k) = self.advance(l + 1);
                 for a in 0..3 {
                     f[a] += g[a];
@@ -1270,6 +1281,9 @@ impl Refined {
             // ghosts at the end of the step, for pictures and the next sample
             self.fill_ghosts(l + 1, 1.0);
             self.restrict(l + 1);
+            if self.levels[l].solver.cargo.weighs() {
+                self.levels[l].solver.push_beside_box();
+            }
             self.settle_carried(l + 1);
         }
         (f, t, n)

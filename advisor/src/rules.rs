@@ -1487,9 +1487,9 @@ pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
         id: "bp.species.lattice_inertia",
         category: Category::Physics,
-        title: "A gas far lighter or heavier than the air, on the lattice Boltzmann method",
-        why: "The lattice's fluid has one density. A gas in it gets the whole lift or weight that its own density gives, and a jet of it the push and the reach of the real one, but the mixed gas is as slow to set in motion as air is. A gas half or twice as heavy as air therefore starts a little too slowly, or too fast, close to where it comes out. After a few openings' lengths it has so much air in it that this no longer counts. The finite-volume method with the density of an ideal gas has all of it.",
-        source: "Gray & Giorgini (1976), Int. J. Heat Mass Transfer 19 (the validity of the Boussinesq approximation); Thring & Newby (1953), Symp. (Int.) Combust. 4 (a jet of another density as one of the surroundings')",
+        title: "A gas far lighter than the air, on the lattice Boltzmann method",
+        why: "The lattice's own fluid has one density. A gas in it gets the whole lift or weight that its own density gives, and with the density of an ideal gas it is as quick as it is light, too: the same push gives gas of half the density twice the speed. That goes down to a quarter of the surroundings' density, because the step in time cannot follow a lighter gas. Pure helium (0.14 of the density of air) and hydrogen (0.07) are lighter, and start a little too slowly close to where they come out. After a few openings' lengths they have so much air in them that this no longer counts. The finite-volume method with the density of an ideal gas has all of it.",
+        source: "Thring & Newby (1953), Symp. (Int.) Combust. 4 (a jet of another density as one of the surroundings')",
     },
     RuleInfo {
         id: "bp.fire.resolution",
@@ -1516,7 +1516,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.fire.radiation",
         category: Category::Physics,
         title: "Radiation of a large fire",
-        why: "Flames give off 20 to 40 % of their heat as thermal radiation, and hot smoke radiates with T⁴. From a few hundred kilowatts on that is a large heat flow: it heats walls, floor and objects far from the flames and takes heat out of the smoke layer. Without a radiation model that carries it through the gas (P-1 or discrete ordinates), the fire's radiant part leaves the run, and the hot layer keeps heat it would radiate away.",
+        why: "Flames give off 20 to 40 % of their heat as thermal radiation, and hot smoke radiates with T⁴. From a few hundred kilowatts on that is a large heat flow: it heats walls, floor and objects far from the flames and takes heat out of the smoke layer. Without a radiation model that carries it through the gas (P-1 or discrete ordinates), the fire's radiant part leaves the run, and the hot layer keeps heat it would radiate away. So it is on the lattice Boltzmann method, which has no radiation: the finite-volume method has it.",
         source: "Drysdale, An Introduction to Fire Dynamics (3rd ed., Wiley, 2011), ch. 2 (radiation) and ch. 9 (the hot layer's radiation leading to flashover); Tewarson, Generation of heat and chemical compounds in fires, SFPE Handbook of Fire Protection Engineering (radiative fractions of flames)",
     },
     RuleInfo {
@@ -1532,13 +1532,6 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "An opening held off the surroundings' pressure",
         why: "The flow through a door or window of a fire room is driven by the hot gas's own buoyancy: smoke leaves at the top, air comes in at the bottom, with the neutral plane between. An opening to still air outside is at the surroundings' (hydrostatic) pressure; held at another pressure, it blows or sucks through the opening and moves the neutral plane and the smoke layer. Openings belong far enough outside the room that their fixed pressure does not pull on the flow at the door.",
         source: "Steckler, Quintiere & Rinkinen (1982), Flow induced by fire in a compartment, NBSIR 82-2520 (doorway flows and the neutral plane); McGrattan et al., Fire Dynamics Simulator User's Guide, NIST SP 1019 (open boundaries at ambient pressure, the domain extended beyond doors and windows)",
-    },
-    RuleInfo {
-        id: "bp.fire.ignored_by_lbm",
-        category: Category::Physics,
-        title: "Fires on the lattice Boltzmann method",
-        why: "FluidCraft's lattice Boltzmann method carries heat and gases, but nothing burns in it: it ignores fires. The finite-volume method has their heat, smoke and radiation.",
-        source: "FluidCraft (set-up check)",
     },
     RuleInfo {
         id: "bp.reactions.edm_needs_turbulence",
@@ -3378,11 +3371,10 @@ fn species(f: &Facts, v: &mut Vec<Issue>) {
             }
             _ => {}
         }
-        // (the lattice's fluid has one density: a gas gets its lift, and is as slow to set in motion as air)
-        if lattice && s.g.is_some() && !s.density.is_constant() && !(0.7..=1.4).contains(r) {
-            let how = if *r < 1.0 { "slowly" } else { "fast" };
+        // (the lattice lets an ideal gas be as quick as it is light, down to a quarter of the surroundings' density)
+        if lattice && s.g.is_some() && matches!(s.density, DensityModel::IdealGas { .. }) && *r < 0.25 {
             v.push(
-                Issue::info(dnode, format!("{what}. The lattice gives it all of its lift or weight, but it is as slow to set in motion as air: close to where it comes out it starts a little too {how}"))
+                Issue::info(dnode, format!("{what}. The lattice gives it all of its lift, but it is as slow to set in motion there as a gas of a quarter of that density: close to where it comes out it starts a little too slowly"))
                     .rule("bp.species.lattice_inertia"),
             );
         }

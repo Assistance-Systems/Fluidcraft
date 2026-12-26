@@ -27,18 +27,21 @@
 //!
 //! # Lift
 //!
-//! The lattice has one density. What is lighter or heavier than the surroundings gets the lift of that, g (ρ/ρ₀ − 1), and has
-//! the inertia of the surroundings.
+//! What is lighter or heavier than the surroundings gets the lift of that, g (ρ/ρ₀ − 1). With the density of an ideal gas it has
+//! its own inertia too: the same push gives light gas more speed, and the air that mixes into it slows it down by as much as it
+//! weighs. That is what makes the plume over a fire swell and shrink ([`Thing::lighter`]). With the Boussinesq model it has the
+//! inertia of the surroundings.
 //!
 //! # Fluid that comes out of a surface
 //!
 //! A surface of a part that is an inlet is a mouth: the end of a stack, an exhaust pipe, a vent. The lattice lets the fluid out
 //! straight from the surface. An outlet with a mass flow of its own draws that in.
 //!
-//! With the density of an ideal gas, what comes out may be much lighter than the surroundings, ρ_e, or heavier. The lattice
-//! lets it out with the speed u √(ρ_e/ρ₀) and with √(ρ₀/ρ_e) times as much of what it carries over what the surroundings
-//! have. Then the push of the jet is the real one's, and so are the heat, the gas and the lift that it brings, and it spreads as
-//! the real one does (Thring & Newby 1953). Only over the first few widths of the mouth the speed is not right.
+//! On the lattice a gas has no less inertia than a quarter of that of the surroundings ([`LIGHTEST`]). What comes out and is
+//! lighter still, of the density ρ_e, is let out with the speed u √(ρ_e/ρ_l) and with √(ρ_l/ρ_e) times as much of what it carries
+//! over what the surroundings have, where ρ_l is that quarter. Then the push of the jet is the real one's, and so are the heat, the
+//! gas and the lift that it brings, and it spreads as the real one does (Thring & Newby 1953). Only over the first few widths of
+//! the mouth the speed is not right.
 //!
 //! # How fast the lattice may run
 //!
@@ -49,16 +52,24 @@
 //!   789–796.
 //! * C. J. Chen & W. Rodi (1980), *Vertical Turbulent Buoyant Jets: A Review of Experimental Data*. Pergamon Press.
 
+mod fires;
+
+pub(crate) use fires::plume_reynolds;
+pub use fires::{Burns, InSmoke, Where};
+
 use crate::case::{Case, Precision};
-use crate::geometry::{dot, Grid, TriMesh, V3};
+use crate::geometry::{add, dot, Grid, TriMesh, V3};
 use crate::moving::side;
 use crate::reference::part_geometry;
+use crate::solver::carried::LIGHTEST;
 use crate::solver::{Behind, Carried, Face, OfWall, Place, Source};
 use crate::tunnel::{TunnelFaces, TunnelOpts, U_LAT, WIND_PEAK_LAT};
+use fluidcraft_case::fire::with_products;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, InletGiven, Material, ThermalBc, ZoneShape};
 use fluidcraft_case::species::{self as mix, DensityModel, GasProperties, Species};
 use fluidcraft_case::zones::{PhysicsZone, ZoneModel};
 use rayon::prelude::*;
+use std::f64::consts::TAU;
 use std::sync::Arc;
 
 /// What a run's fluid carries, and where that comes from and goes: in metres and seconds.
@@ -71,6 +82,9 @@ pub struct Carries {
     pub walls: Vec<Through>,
     pub mouths: Vec<Opens>,
     pub releases: Vec<Release>,
+    pub fires: Vec<Burns>,
+    /// Whether the gas that carries the others is air, so that it tells how much oxygen there is.
+    pub in_air: bool,
     pub leaves: Vec<Leaves>,
     /// The density of an ideal gas, that of the surroundings here, kg/m³. `None`: the fluid has one density.
     pub density: Option<f64>,
@@ -95,6 +109,8 @@ pub struct Thing {
     /// The acceleration of a fluid that has one of it more than `level`, m/s².
     pub lift: V3,
     pub level: f64,
+    /// How much of the density of the surroundings one of it more than `level` takes away. 0 where the fluid has one density.
+    pub lighter: f64,
     /// The least and the most of it that anything in the run has.
     pub range: [f64; 2],
 }
@@ -190,6 +206,7 @@ pub(crate) struct OnLattice {
 pub(crate) enum Whose {
     Wall(usize),
     Leaves,
+    Fire(usize),
     Zone(usize),
 }
 
@@ -275,6 +292,12 @@ impl<'a> Air<'a> {
         Ok(air)
     }
 
+    /// What it carries, without what its boundaries bring.
+    fn carries(&self) -> Carries {
+        let in_air = self.mixture.as_ref().is_some_and(|s| s.carrier_properties.is_none() && mix::library_gas(&s.carrier).is_some_and(|g| g.id == "air"));
+        Carries { things: self.things(), density: self.ideal.then_some(self.rho), in_air, ..Default::default() }
+    }
+
     /// How the temperature `t`, K, goes along.
     fn warmth(&self, t: f64) -> f64 {
         warmth(self.reference, self.ideal, t)
@@ -329,6 +352,7 @@ impl<'a> Air<'a> {
                 start: self.warmth(e.initial_temperature),
                 lift: lift(lighter),
                 level: 0.0,
+                lighter: if self.ideal { lighter } else { 0.0 },
                 range: [0.0; 2],
             });
         }
@@ -343,6 +367,7 @@ impl<'a> Air<'a> {
                     start: share * self.packed(self.starts_at()),
                     lift: if floats { lift((carrier.molar_mass - mass) / whole) } else { [0.0; 3] },
                     level: share,
+                    lighter: if self.ideal { (carrier.molar_mass - mass) / whole } else { 0.0 },
                     range: [0.0; 2],
                 });
             }
@@ -355,6 +380,7 @@ impl<'a> Air<'a> {
                 start: s.initial,
                 lift: lift(s.expansion.unwrap_or(0.0)),
                 level: s.initial,
+                lighter: 0.0,
                 range: [0.0; 2],
             });
         }
@@ -463,16 +489,19 @@ pub(crate) fn of(case: &Case, o: &mut TunnelOpts) -> Carries {
     let Some(region) = case.setup.regions.get(0).filter(|_| case.is_tunnel_region()) else { return none };
     let Some(physics) = case.setup.physics.by_name(&region.physics) else { return none };
     let opens = |b: &Boundary| opening(b) && b.surfaces.iter().any(|s| side(s).is_none());
-    if physics.energy.is_none() && physics.species.is_none() && physics.scalars.is_empty() && !region.boundaries.iter().any(opens) {
+    let nothing = physics.energy.is_none() && physics.species.is_none() && physics.scalars.is_empty() && physics.fires.is_empty();
+    if nothing && !region.boundaries.iter().any(opens) {
         return none;
     }
     let mut c = none;
-    let made = Air::of(physics, o.fluid.as_ref(), o.rho, o.nu).and_then(|air| {
+    let made = with_products(physics).and_then(|smoky| {
+        let air = Air::of(smoky.as_ref().unwrap_or(physics), o.fluid.as_ref(), o.rho, o.nu)?;
         (o.rho, o.nu) = (air.rho, air.nu);
         if let Some(m) = &mut o.fluid {
             (m.density, m.viscosity) = (air.rho, air.nu * air.rho);
         }
-        c.fill(case, o, &air, region.boundaries.iter())
+        let boundaries: Vec<&Boundary> = region.boundaries.iter().collect();
+        c.fill(case, o, &air, &boundaries)
     });
     c.wrong = made.err();
     c
@@ -481,21 +510,29 @@ pub(crate) fn of(case: &Case, o: &mut TunnelOpts) -> Carries {
 /// What a run with the physics `c`, whose fluid is `m`, carries, without its boundaries.
 pub(crate) fn in_physics(c: &Continuum, m: Option<&Material>) -> Carries {
     let (rho, nu) = m.map_or((1.0, 1.0), |m| (m.density, m.nu()));
-    Air::of(c, m, rho, nu).map(|air| Carries { things: air.things(), density: air.ideal.then_some(air.rho), ..Default::default() }).unwrap_or_default()
+    let carries = |smoky: Option<Continuum>| {
+        let air = Air::of(smoky.as_ref().unwrap_or(c), m, rho, nu)?;
+        let all = air.carries();
+        // (a fire that cannot burn stops the run)
+        let fires = air.burns(&all.things).unwrap_or_default();
+        Ok::<_, String>(Carries { fires, ..all })
+    };
+    with_products(c).and_then(carries).unwrap_or_default()
 }
 
 /// What each cell keeps of what the fluid of a run with the settings `o` carries, bytes: how much there is of each thing
-/// before a step and after it, and how fast the eddies spread it.
+/// before a step and after it, how fast the eddies spread it, and where that makes the fluid lighter or heavier, its speed and its
+/// pressure.
 pub(crate) fn bytes_per_cell(o: &TunnelOpts) -> usize {
     let value = if o.precision == Precision::Double { 8 } else { 4 };
     match o.carries.things.len() {
         0 => 0,
-        n => 2 * (n + 1) * value,
+        n => (2 * (n + 1) + if o.carries.things.iter().any(|t| t.lighter != 0.0) { 8 } else { 0 }) * value,
     }
 }
 
-/// About how many times as long a step takes with `things` in the fluid as without: measured on a processor, and on a
-/// graphics card what it reads and writes for them beside the flow.
+/// About how many times as long a step takes with `things` in the fluid ([`Carries::weighs`]) as without: measured on a
+/// processor, and on a graphics card what it reads and writes for them beside the flow.
 pub(crate) fn longer(things: usize, on_card: bool) -> f64 {
     match (things, on_card) {
         (0, _) => 1.0,
@@ -514,7 +551,7 @@ fn opening(b: &Boundary) -> bool {
 }
 
 impl Carries {
-    fn fill<'a>(&mut self, case: &Case, o: &TunnelOpts, air: &Air, boundaries: impl Iterator<Item = &'a Boundary>) -> Result<(), String> {
+    fn fill(&mut self, case: &Case, o: &TunnelOpts, air: &Air, boundaries: &[&Boundary]) -> Result<(), String> {
         let physics = air.physics;
         if physics.gravity.is_none() {
             if physics.energy.as_ref().is_some_and(|e| e.buoyancy) {
@@ -524,8 +561,7 @@ impl Carries {
                 return Err(format!("the buoyancy of scalar {} needs gravity: switch gravity on in the physics, or take its expansion coefficient away", s.name));
             }
         }
-        self.things = air.things();
-        self.density = air.ideal.then_some(air.rho);
+        *self = air.carries();
         let plain = case.plain_part();
         let lab = TunnelOpts { parts: case.parts_in_lab().into_owned(), ..o.clone() };
         // (a part that cannot be read stops the run)
@@ -533,7 +569,7 @@ impl Carries {
         let size = part.as_ref().map_or([0.0; 3], |p| std::array::from_fn(|a| p.hi[a] - p.lo[a]));
         let e = crate::tunnel::extents(size, o.domain.as_ref());
         let room: V3 = std::array::from_fn(|a| size[a] + e[a][0] + e[a][1]);
-        for b in boundaries {
+        for &b in boundaries {
             let brought = air.brought(b, &self.things);
             let opens = opening(b);
             if opens {
@@ -564,7 +600,7 @@ impl Carries {
         }
         self.release(air);
         self.cool(air, &o.zones);
-        Ok(())
+        self.burn(air, boundaries, part.as_deref())
     }
 
     /// Something in the run has `has` of each of the things.
@@ -628,8 +664,9 @@ impl Carries {
             BoundaryKind::VolumeFlowInlet { volume_flow_rate, .. } => volume_flow_rate,
             _ => -b.target_mass_flow.unwrap_or(0.0) / air.rho,
         };
-        // as much push, heat and gas as what comes out has, in a fluid with the density of the surroundings
-        let (slower, more) = if flow > 0.0 { (dense.sqrt(), 1.0 / dense.sqrt()) } else { (1.0, 1.0) };
+        // as much push, heat and gas as what comes out has, also where the lattice gives it more inertia
+        let part = (dense / dense.max(LIGHTEST)).sqrt();
+        let (slower, more) = if flow > 0.0 { (part, 1.0 / part) } else { (1.0, 1.0) };
         let has: Vec<f64> = self.things.iter().zip(&brought).map(|(t, v)| t.start + (v - t.start) * more).collect();
         let speed = flow * slower / area;
         let lifted = if flow > 0.0 { 2.0 * self.lift(has.iter().copied()) * area.sqrt() } else { 0.0 };
@@ -732,7 +769,7 @@ impl Carries {
                     How::Behind { value, lets } => walls.push((of, Behind { value, resists: dx / (lets * dt) })),
                     How::Gives(v) => {
                         let gives = (0..self.things.len()).map(|i| if i == k { v * dt / dx } else { 0.0 }).collect();
-                        on.lets_out(Whose::Wall(n), Source { at: Place::Wall(of), during: [0.0, f64::INFINITY], fluid: 0.0, has: vec![], gives });
+                        on.lets_out(Whose::Wall(n), Source { at: Place::Wall(of), during: [0.0, f64::INFINITY], course: None, fluid: 0.0, has: vec![], gives });
                     }
                 }
             }
@@ -744,19 +781,25 @@ impl Carries {
                 range: t.range,
                 lifts: t.lift.map(|g| g * dt * dt / dx),
                 level: t.level,
+                lighter: t.lighter,
                 walls,
             });
         }
         for l in &self.leaves {
             let shape = l.shape.clone();
             let gives = (0..self.things.len()).map(|i| if i == l.heat { -l.takes * dt } else { 0.0 }).collect();
-            on.lets_out(Whose::Leaves, Source { at: Place::Each(Arc::new(move |p| shape.contains(p))), during: [0.0, f64::INFINITY], fluid: 0.0, has: vec![], gives });
+            on.lets_out(Whose::Leaves, Source { at: Place::Each(Arc::new(move |p| shape.contains(p))), during: [0.0, f64::INFINITY], course: None, fluid: 0.0, has: vec![], gives });
+        }
+        for (n, b) in self.fires.iter().enumerate() {
+            let Some(at) = &b.at else { continue };
+            on.lets_out(Whose::Fire(n), b.source(at, dx, dt, levels));
         }
         for (n, r) in self.releases.iter().enumerate() {
             let shape = r.shape.clone();
             let source = Source {
                 at: Place::Volume(Arc::new(move |p| shape.contains(p))),
                 during: r.during.map(|t| t / dt),
+                course: None,
                 fluid: r.flow * dt / dx.powi(3),
                 has: r.has.clone(),
                 gives: vec![],
@@ -766,13 +809,15 @@ impl Carries {
         Ok(on)
     }
 
-    /// What to tell of the sources `whose` by the level of the lattice that each is on (`None`: no cell of the fluid is in it or
-    /// beside it). A zone that has no cell lets out nothing: an error.
-    pub(crate) fn placed(&self, whose: &[Whose], on: &[Option<usize>]) -> Result<Vec<String>, String> {
+    /// What to tell of the sources `whose` by the level of the lattice that each is on (the coarsest one; `None`: no cell of the fluid is
+    /// in it or beside it), where the first level has cells of `dx` m. A zone or a fire that has no cell lets out nothing: an error.
+    pub(crate) fn placed(&self, whose: &[Whose], on: &[Option<usize>], dx: f64) -> Result<Vec<String>, String> {
         let mut told = vec![];
         for (whose, on) in whose.iter().zip(on) {
             match (*whose, on) {
                 (Whose::Zone(k), None) => return Err(format!("release zone {} holds no cell of the lattice: make the zone larger, or the cells smaller", self.releases[k].name)),
+                (Whose::Fire(k), None) => return Err(format!("fire {} holds no cell of the lattice: make it larger, or the cells smaller", self.fires[k].fire.name)),
+                (Whose::Fire(k), Some(level)) => told.extend(self.fires[k].told(dx / f64::from(1u32 << level))),
                 (Whose::Wall(k), None) => told.push(format!("wall {} has no cell of the fluid beside it: nothing comes from it", self.walls[k].surface)),
                 _ => {}
             }
@@ -822,6 +867,7 @@ impl Carries {
         if self.density.is_some() {
             v.push((Shown::Density, "Density".into(), "kg/m³"));
         }
+        v.extend(self.smoke());
         v
     }
 
@@ -839,7 +885,8 @@ impl Carries {
     pub fn value(&self, shown: Shown, has: &[f64]) -> f64 {
         // (before a mouth there may be more on the lattice than comes out of it)
         let of = |k: usize| if has[k].is_nan() { has[k] } else { has[k].clamp(self.things[k].range[0], self.things[k].range[1]) };
-        let share = |k: usize| of(k) * spread(&self.things, of);
+        // (in the middle of a fire there may be less air than it says that it uses)
+        let share = |k: usize| (of(k) * spread(&self.things, of)).min(1.0);
         let burns = || -> Vec<(f64, [f64; 2])> {
             let gas = |(k, t): (usize, &Thing)| if let Is::Gas { properties, .. } = &t.is { properties.flammability.map(|limits| (share(k), limits)) } else { None };
             self.things.iter().enumerate().filter_map(gas).collect()
@@ -851,7 +898,7 @@ impl Carries {
                 _ => f64::NAN,
             },
             Shown::MassFraction(k) => match &self.things[k].is {
-                Is::Gas { properties, .. } => of(k) * properties.molar_mass / molar(&self.things, of).0,
+                Is::Gas { properties, .. } => (of(k) * properties.molar_mass / molar(&self.things, of).0).min(1.0),
                 _ => f64::NAN,
             },
             Shown::MoleFraction(k) => share(k),
@@ -861,7 +908,13 @@ impl Carries {
             Shown::OfLowerLimit => mix::fraction_of_lfl(&burns()),
             Shown::Flammable => f64::from(u8::from(mix::flammable(&burns()))),
             Shown::Density => self.density.unwrap_or(f64::NAN) * denser(&self.things, of),
+            Shown::Smoke(what) => self.of_smoke(what, of),
         }
+    }
+
+    /// As how many things a step takes its time for them all: light gas with an inertia of its own takes about as long as two more.
+    pub fn weighs(&self) -> usize {
+        self.things.len() + if self.things.iter().any(|t| t.lighter != 0.0) { 2 } else { 0 }
     }
 
     /// All of these fields in `cells` cells, where `amount` tells how much a cell has of a thing.
@@ -893,6 +946,8 @@ pub enum Shown {
     /// 1 where it can burn, and 0 elsewhere.
     Flammable,
     Density,
+    /// What there is in the smoke of the fires.
+    Smoke(InSmoke),
 }
 
 impl Thing {
@@ -916,6 +971,46 @@ pub(crate) fn lattice_speed(o: &TunnelOpts) -> f64 {
     }
 }
 
+/// How fast still air stirs at the start where something rises in it, as a share of how fast that rises: 0.02 m/s over a gas burner.
+const STIRS: f64 = 4e-3;
+
+/// How many waves it stirs in, and how many of the finest cells the shortest and the longest of them are long.
+const WAVES: usize = 16;
+const LONG: [f64; 2] = [4.0, 20.0];
+
+impl Carries {
+    /// How the air goes at the start of a run where a plume rises in still air: about how fast, m/s, and how fast at a place (m). `None`:
+    /// there is a wind, or nothing rises.
+    ///
+    /// The air of a room is never quite still. In a run where it is, the plume over a fire in the middle stays alike on all sides until the
+    /// rounding of the numbers has grown, which takes seconds and as many as the computer likes. A real plume swings and breaks up
+    /// at once. So the air has a few waves in it that draw nowhere together, the same ones in every run.
+    pub(crate) fn stirred(&self, faces: &TunnelFaces, cell: f64) -> Option<(f64, impl Fn(V3) -> V3 + Sync)> {
+        if self.peak <= 0.0 || !faces.still() || self.things.iter().all(|t| t.lift == [0.0; 3]) {
+            return None;
+        }
+        let speed = STIRS * self.peak;
+        let wave = |k: usize| {
+            // (parts of a whole that never come back to where they were, so that no two waves are alike)
+            let part = |step: f64| (k as f64 * step).fract();
+            let up = 1.0 - (2 * k + 1) as f64 / WAVES as f64;
+            let flat = (1.0 - up * up).sqrt();
+            let ((s, c), (t, r)) = ((TAU * part(0.618_033_988_75)).sin_cos(), (TAU * part(0.754_877_666_25)).sin_cos());
+            let across = add([-s, c, 0.0].map(|v| v * r), [-up * c, -up * s, flat].map(|v| v * t));
+            let long = cell * LONG[0] * (LONG[1] / LONG[0]).powf(part(0.569_840_291));
+            ([flat * c, flat * s, up].map(|v| v * TAU / long), across.map(|v| v * speed * (2.0 / WAVES as f64).sqrt()), TAU * part(0.414_213_562_37))
+        };
+        let waves: Vec<(V3, V3, f64)> = (0..WAVES).map(wave).collect();
+        let goes = move |p: V3| {
+            waves.iter().fold([0.0; 3], |u, (along, most, start)| {
+                let now = (dot(*along, p) + start).sin();
+                add(u, most.map(|v| v * now))
+            })
+        };
+        Some((speed, goes))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,21 +1021,21 @@ mod tests {
     use fluidcraft_case::thermal::{Energy, PassiveScalar, ScalarCondition};
 
     const SPEED: f64 = 5.0;
-    const T0: f64 = 288.15;
-    const TOP: &str = "Part surface Top";
+    pub(super) const T0: f64 = 288.15;
+    pub(super) const TOP: &str = "Part surface Top";
     const UP: V3 = [0.0, 0.0, 1.0];
 
-    fn physics(c: &mut Case) -> &mut Continuum {
+    pub(super) fn physics(c: &mut Case) -> &mut Continuum {
         let name = c.setup.regions.0[0].physics.clone();
         c.setup.physics.0.iter_mut().find(|p| p.name == name).unwrap()
     }
 
-    fn boundary<'a>(c: &'a mut Case, name: &str) -> &'a mut Boundary {
+    pub(super) fn boundary<'a>(c: &'a mut Case, name: &str) -> &'a mut Boundary {
         c.setup.regions.0[0].boundaries.0.iter_mut().find(|b| b.name == name).unwrap()
     }
 
     /// A stack 10 m high and 2 m wide in a wind of 5 m/s. Its top is a boundary of its own, of the kind `top`.
-    fn stack(top: BoundaryKind) -> Case {
+    pub(super) fn stack(top: BoundaryKind) -> Case {
         let mut c = Case::default();
         c.tunnel.speed = SPEED;
         c.tunnel.parts = vec![part("Stack", PartSource::Cylinder { radius: 1.0, length: 10.0, axis: Axis::Z })];
@@ -959,7 +1054,7 @@ mod tests {
         BoundaryKind::Inlet { speed, direction: UP, given: InletGiven::SpeedAndDirection }
     }
 
-    fn near(a: f64, b: f64, off: f64) -> bool {
+    pub(super) fn near(a: f64, b: f64, off: f64) -> bool {
         (a - b).abs() <= off * b.abs().max(1e-300)
     }
 
@@ -1003,6 +1098,28 @@ mod tests {
         assert_eq!(c.tunnel_opts().carries, Carries::default());
     }
 
+    /// Where a plume rises in still air, the air stirs a little at the start: about as much everywhere, without drawing together, and the same
+    /// in every run. In a wind it does not, nor where nothing rises.
+    #[test]
+    fn still_air_stirs_a_little_where_a_plume_rises() {
+        let still = TunnelFaces { kinds: [[Face::Pressure; 2]; 3], free_stream: [0.0; 3], ..TunnelFaces::legacy(SPEED) };
+        let heat = Thing { is: Is::Heat { reference: T0, ideal: false }, diffusivity: 2e-5, schmidt: 0.85, start: 0.0, lift: [0.0, 0.0, 0.03], level: 0.0, lighter: 0.0, range: [0.0, 100.0] };
+        let warm = Carries { things: vec![heat], peak: 5.0, ..Default::default() };
+        let ((speed, goes), (_, again)) = (warm.stirred(&still, 0.1).unwrap(), warm.stirred(&still, 0.1).unwrap());
+        assert!(near(speed, 0.02, 1e-12), "{speed}");
+        let places: Vec<V3> = (0..20_000).map(|k| [2f64.sqrt(), 3f64.sqrt(), 5f64.sqrt()].map(|s| 40.0 * (k as f64 * s).fract())).collect();
+        let mean = places.iter().map(|p| dot(goes(*p), goes(*p))).sum::<f64>() / places.len() as f64;
+        assert!(near(mean.sqrt(), speed, 0.05), "{}", mean.sqrt());
+        for p in &places[..200] {
+            let along = |a: usize, d: f64| goes(std::array::from_fn(|k| p[k] + if k == a { d } else { 0.0 }))[a];
+            let draws = (0..3).map(|a| (along(a, 1e-4) - along(a, -1e-4)) / 2e-4).sum::<f64>();
+            assert!(draws.abs() < 1e-4 * speed / 0.1 && goes(*p) == again(*p), "{p:?}: {draws}");
+        }
+        assert!(warm.stirred(&TunnelFaces::legacy(SPEED), 0.1).is_none());
+        let level = Carries { things: vec![Thing { lift: [0.0; 3], ..warm.things[0].clone() }], ..warm.clone() };
+        assert!(level.stirred(&still, 0.1).is_none());
+    }
+
     /// Each way to say how much comes out of a surface, or goes into it.
     #[test]
     fn a_surface_lets_out_what_its_boundary_says() {
@@ -1032,15 +1149,21 @@ mod tests {
         assert!(near(v, 4.0, 1e-9) && notes.len() == 1 && notes[0].contains("60°"), "{v} {notes:?}");
     }
 
-    /// What comes out hot of a stack is much lighter than the air. On the lattice, which has one density, it brings the same push,
-    /// heat, gas and lift.
+    /// What comes out hot of a stack is much lighter than the air. It comes with the speed that it has, and brings the push, the heat,
+    /// the gas and the lift of that. So it does where it is lighter than the lattice can have it, but then with another speed.
     #[test]
     fn a_hot_jet_has_the_push_the_heat_and_the_lift_of_the_real_one() {
+        for t in [600.0, 1500.0] {
+            jet_that_is_as_hot_as(t);
+        }
+    }
+
+    fn jet_that_is_as_hot_as(t: f64) {
         let mut c = stack(air(12.0));
         gases(&mut c, &["co2"]);
         physics(&mut c).energy = Some(Energy::at(T0));
         physics(&mut c).density = DensityModel::IdealGas { reference_pressure: 101_325.0 };
-        let (t, y) = (600.0, 0.15);
+        let y = 0.15;
         let top = boundary(&mut c, TOP);
         top.thermal = Some(ThermalBc::Temperature { value: t });
         top.species = vec![SpeciesCondition { gas: "co2".into(), mass_fraction: y }];
@@ -1056,7 +1179,8 @@ mod tests {
         let x = y / properties.molar_mass * mass;
         let dense = mass / carrier.molar_mass * T0 / t;
         // a push of ρ u², heat of ρ u c_p (T − T₀), gas of ρ u Y and lift of (ρ₀ − ρ) g u, all over ρ₀
-        assert!(near(m.speed.powi(2), dense * 144.0, 1e-9), "{m:?}");
+        assert!(near(dense.max(LIGHTEST) * m.speed.powi(2), dense * 144.0, 1e-9), "{m:?}");
+        assert!((dense < LIGHTEST) == (t > 1000.0) && (dense < LIGHTEST || near(m.speed, 12.0, 1e-9)), "{m:?}");
         let warmer = dense * 12.0 * (t - T0) * carrier.molar_mass / mass;
         assert!(near(m.speed * m.has[0], warmer, 1e-9) && *reference == T0, "{m:?}");
         assert!(near(m.speed * m.has[1] * properties.molar_mass / carrier.molar_mass, dense * 12.0 * y, 1e-9), "{m:?}");
@@ -1115,7 +1239,7 @@ mod tests {
         for (k, source) in on.sources.iter().enumerate() {
             let Place::Wall(OfWall::Obstacle(0, Some(s))) = source.at else { panic!("not on the part") };
             let levels: Vec<Option<usize>> = (0..4).map(|i| (i != k).then_some(0)).collect();
-            let told = o.carries.placed(&on.whose, &levels).unwrap();
+            let told = o.carries.placed(&on.whose, &levels, 0.6).unwrap();
             assert!(told.len() == 1 && told[0].contains(names[s as usize]), "{told:?} of {}", names[s as usize]);
         }
     }
@@ -1193,7 +1317,7 @@ mod tests {
         assert!(v.walls.is_empty() && v.notes.len() == 1 && v.notes[0].contains("mirror"), "{:?}", v.notes);
         // a zone that is nowhere
         let nowhere = Carries { releases: vec![Release { name: "Leak".into(), shape: ZoneShape::Sphere { centre: [0.0; 3], radius: 0.1 }, during: [0.0, 1.0], flow: 1.0, has: vec![] }], ..Default::default() };
-        assert!(nowhere.placed(&[Whose::Zone(0)], &[None]).unwrap_err().contains("Leak"));
-        assert_eq!(nowhere.placed(&[Whose::Zone(0)], &[Some(0)]), Ok(vec![]));
+        assert!(nowhere.placed(&[Whose::Zone(0)], &[None], 0.1).unwrap_err().contains("Leak"));
+        assert_eq!(nowhere.placed(&[Whose::Zone(0)], &[Some(0)], 0.1), Ok(vec![]));
     }
 }

@@ -22,8 +22,9 @@ themselves are in [Gas mixtures and variable density](species-and-variable-densi
 | Inlets and outlets on the part | yes | A stack, an exhaust pipe, a vent or an extract grille: see below |
 | Density | constant, Boussinesq, ideal gas, polynomial | As lift: see [below](#light-and-heavy-gases) |
 | Leaves that cool the air | yes | **Cooling by the leaves** of a [vegetation zone](vegetation.md), in a run with heat switched on |
+| Fires (`fire.set`) | yes | Their heat, less what goes away as radiation, and their smoke: see [below](#fires) |
 | Radiation | no | `bp.radiation.ignored_by_lbm` says so before the run |
-| Heat inside solids, reactions, fires, droplets | no | Use the finite volumes |
+| Heat inside solids, reactions, droplets | no | Use the finite volumes |
 
 ## An example
 
@@ -68,18 +69,57 @@ A jet needs about 12 cells across its mouth to have the right width from the sta
 
 ## Light and heavy gases
 
-The lattice's fluid has one density, that of the surroundings. What is lighter or heavier gets the lift or the weight that its
-own density gives, g(ρ/ρ₀ − 1), and has the inertia of the surroundings.
+The lattice's own fluid has one density, that of the surroundings. What is lighter or heavier gets the lift or the weight that its
+own density gives, g(ρ/ρ₀ − 1).
 
-* **With the Boussinesq model** that is all there is to it.
+* **With the Boussinesq model** that is all there is to it. The gas is as slow to set in motion as the surroundings.
 * **With an ideal gas** the density follows the temperature and the gases, however far it is from that of the surroundings.
   A warm cubic metre has less in it, so the lattice carries H = T₀(1 − T₀/T) for the temperature and Z = X T₀/T for a gas with the
   share X of the volume. The heat and the gas that are let out are then right, and so is their lift.
-* **A jet of another density** leaves its mouth with the speed u√(ρ_e/ρ₀), and has the push of the real one. It spreads as that does a
-  few widths from the mouth (Thring & Newby 1953).
+* **An ideal gas is also as quick as it is light.** The difference in pressure that sets cold air in motion gives a gas of half
+  its density twice the speed, and the gas hands on no more momentum to the air that mixes into it than it has itself. That is why the
+  smoke over a fire swells and shrinks a few times a second, and draws in air. A jet leaves its mouth with its real speed.
+* **Gas of less than a quarter of the density of the surroundings** is as quick as one of a quarter: flames of more than 900 °C, and helium
+  and hydrogen before air has mixed into them. It has all of its lift, and starts a little too slowly where it comes out
+  (`bp.species.lattice_inertia`). A jet of it leaves its mouth with less speed than the real one and more of the gas and the heat, so
+  that its push, its gas and its lift are right, and spreads as the real one a few widths from the mouth (Thring & Newby 1953).
 
-A gas that is half or twice as heavy as air starts a little too slowly, or too fast, close to where it comes out
-(`bp.species.lattice_inertia`). Where that matters, use the finite volumes.
+## Fires
+
+A [fire](fire.md) burns on the lattice as it does in the finite volumes: in a box, a cylinder or a ball, or over a surface of the
+part, at the rate that its curve has over time, and with the soot, the CO and the CO₂ of its fuel. A waste container that burns
+in the wind from the corner of a house:
+
+```json
+{"command": "fire.set", "physics": "Fluid", "fire": {"name": "Container",
+  "shape": {"type": "box", "min": [6, -1, 0], "max": [8, 1, 1.5]},
+  "hrr": {"type": "t_squared", "growth": "fast", "peak": 3e6}}}
+{"command": "report.add", "report": {"name": "Sight at the door", "type": "probe", "at": [2, 4, 1.7], "field": "Visibility"}}
+```
+
+The pictures and the reports have the same fields as those of the finite volumes: *Temperature*, *Visibility*, *Smoke density*,
+*CO concentration*, *O2 volume percent*. A run on the lattice is always in time. It shows where the smoke goes from the moment
+the fire starts, and how the gusts throw it about.
+
+* **Heat is volume.** A gas that is heated at the pressure of its surroundings grows by Q/(ρ₀c_pT₀) cubic metres in a second,
+  however hot it is already. The fire lets out that much in its cells, and it carries T₀ of heat and weighs nothing. The gas so
+  gets its heat to the last joule, and has the temperature, the density and the room that belong to it.
+* **Radiation goes away.** The share of the heat that a fire gives off as radiation, 35 % unless you say otherwise, leaves the
+  run and warms nothing. The radiation from a large fire can heat walls and people far from it: use the finite volumes with
+  radiation for that (`bp.fire.radiation`).
+* **Cells.** As for the finite volumes, 4 to 16 of them across D*, the fire's characteristic diameter: 6 to 24 cm for 1 MW. The
+  run says how many it has when there are fewer than four.
+* **Fires puff.** Hot gas is as quick as it is light ([above](#light-and-heavy-gases)), so the plume over a fire in still air
+  swells and shrinks by itself, about 1.5/√D times a second over a burner D metres wide, and mixes with the air by that.
+* **Still air is not quite still.** With no wind at all the plume in the middle of a run would stay alike on all sides until the
+  rounding of the numbers has grown, which takes seconds. A real one swings and breaks up at once. So the air stirs a little at the
+  start, at 0.4 % of the speed of the plume (2 cm/s over a small burner), in the same way in every run.
+* **The flames stand still.** The heat of a burner comes out in a volume that stands upright over it, in the wind too, where a
+  real flame leans over ([limitations](fire.md#limitations)).
+* **The fire's clock starts with the run**, when the wind has not yet found its way round the part. Let the fire start later with
+  a table or the start of its t-squared curve.
+
+The [dose](fire.md#fields) of a person who breathes the smoke is not on the lattice yet.
 
 ## How small the cells must be
 
@@ -128,13 +168,26 @@ carries goes with that: a finite volume whose faces are the links of the lattice
   fluid. In a run that carries something the cell gives or gets it back in the same step.) A wall held at a value gives what goes
   across the half cell beside it. Where the walls take the friction of the [law of the wall](lattice-wall-law.md), they give heat
   and gas by the law that goes with it (Kader 1981).
+* **The quickness of an ideal gas.** Gas of 1/r of the density of the surroundings gets r times the speed from the same push. The
+  lattice's own pressure gives it that once, so it gets r − 1 times the slope of the pressure besides, and r times its lift. The
+  slope is taken with the lattice's own weights, and the push goes into the flow of momentum with the speed that the gas has
+  half-way through it (Kupershtokh, Medvedev & Karpov 2009): without both, light gas is not stable. The cells on the two sides of the
+  edge of a finer box take the slope from the same pressure, which is the one that both end the step with. What a cell takes over from
+  its neighbours changes its speed by what that weighs, so the momentum stays. Sound goes √r times as fast in the light gas as in the
+  surroundings: at a quarter of the density 1.2 cells in a step, close to the most that a step can follow. That is why no gas on the
+  lattice is quicker than that.
+* **A filter for the shortest sound.** A speed that has the other sign in every next cell, and after every step, is one that the
+  lattice does not slow: it makes no stress, and walls send it back as it came. Where light gas streams together over a fire it grows
+  by 2 % a step. So a run with an ideal gas takes a part of it away in each step: 5 % of that sound, 0.1 % of a wave eight cells long
+  and nothing to speak of from what is longer (a selective filter, Ricot et al. 2009).
 
 The text at the top of `src/solver/carried.rs` has the equations.
 
 ## How fast it runs
 
 A step takes about four times as long with one gas, five with two and six with four, on the processor: every link of every
-cell carries each of them. The time that the preflight gives counts that in.
+cell carries each of them. Clean air is quicker, and gas in every cell slower. With an ideal gas, which is as quick as it is light,
+a step takes about as long as with two gases more. The time that the preflight gives counts that in.
 
 Nothing on the lattice may go faster than about a tenth of a cell in a step. A jet that is much faster than the wind, or the
 air that rises over a hot surface, therefore shortens the time step. FluidCraft takes the speed that the middle of a plume has as
@@ -143,10 +196,10 @@ that in too.
 
 ## What it leaves out
 
-* **Radiation** between walls and in a gas.
+* **Radiation** between walls, in a gas and from a fire.
 * **Heat inside solids.** A part's wall has the condition it is given.
-* **Reactions, fires and droplets.** The finite volumes have them.
-* **The inertia of a light or heavy gas**, as above.
+* **Reactions and droplets.** The finite volumes have them.
+* **Some of the quickness of gas that is very light**, as above.
 * A jet that is let out at a slant to its surface comes out straight.
 * Beside an inlet the first cell is carried to the first order, which smears a front that runs along it.
 
@@ -166,12 +219,21 @@ that in too.
 | What a source lets out in a stream, also half in a box of finer cells | 0.04 % |
 | A block that draws the stream in on one side and lets it out on the other | it feels no force, and nothing is lost |
 | A jet from a mouth in a wall: its flow and its push | +0.8 % and +2 % |
+| How fast a ball of an ideal gas starts to rise that has a quarter or half of the density of the surroundings, or to sink with twice that | +3 %, −1 % and +1 % |
+| How fast a wave swings between a gas and one over it with half or a quarter of its density | +0.8 % and +2.4 % |
+| Light gas at rest over heavy gas in a closed room, for 2000 steps | it moves with less than a thousandth of the speed of a fall |
+| Unrest in gas of a quarter of the density with next to no friction, also with a finer box in it, for 1000 steps | it dies out |
+| The shortest sound in light gas, between walls, mirrors and with no end | less than 1 % of it is left after 100 steps |
 
 On the graphics card the same flow comes out as on the processor, as near as rounding lets them.
 Two cases of the [catalogue](../../validation/README.md) hold it against others: [`lbm-heated-cavity`](../../validation/lbm-heated-cavity/README.md),
 the air between a warm and a cold wall, in a square room and in a cube, and
 [`lbm-prairie-grass`](../../validation/lbm-prairie-grass/README.md), a leak in the wind over flat land with its gusts.
 `api/tests/lattice_gas.rs` lets smoke out of a stack through the commands, and follows it in reports.
+
+The tests of a fire (`src/carried/fires.rs`) hold what it gives to a cubic metre of air against the gas law and against the finite
+volumes' own model of the smoke: the temperature, the volume, the soot, the CO, the CO₂ and the oxygen are the same to nine
+digits, whatever the course of the fire. `api/tests/lattice_fire.rs` burns a bin in the wind through the commands.
 
 ## References
 
@@ -181,8 +243,12 @@ the air between a warm and a cold wall, in a square room and in a cube, and
   Journal for Numerical Methods in Fluids 3, 249–264.
 * Kader, B. A. (1981), Temperature and concentration profiles in fully turbulent boundary layers, International Journal of Heat
   and Mass Transfer 24, 1541–1544.
+* Kupershtokh, A. L., Medvedev, D. A. & Karpov, D. I. (2009), On equations of state in a lattice Boltzmann method, Computers &
+  Mathematics with Applications 58(5), 965–974.
 * Leonard, B. P. (1991), The ULTIMATE conservative difference scheme applied to unsteady one-dimensional advection, Computer
   Methods in Applied Mechanics and Engineering 88, 17–74.
+* Ricot, D., Marié, S., Sagaut, P. & Bailly, C. (2009), Lattice Boltzmann method with selective viscosity filter, Journal of
+  Computational Physics 228(12), 4478–4490, [doi 10.1016/j.jcp.2009.03.030](https://doi.org/10.1016/j.jcp.2009.03.030).
 * Sweby, P. K. (1984), High resolution schemes using flux limiters for hyperbolic conservation laws, SIAM Journal on Numerical
   Analysis 21, 995–1011.
 * Thring, M. W. & Newby, M. P. (1953), Combustion length of enclosed turbulent jet flames, Symposium (International) on

@@ -5,7 +5,7 @@
 
 use super::{downloaded, entry, shader_source, storage, uploaded, wall_law, LawGpu, ZoneGpu};
 use crate::refine::Level;
-use crate::solver::carried::{Carried, Source, Toll, NONE, TRACE};
+use crate::solver::carried::{Carried, Source, Toll, LIGHTEST, NONE, SIEVE, TRACE};
 use crate::solver::{Pops, Solver};
 use std::collections::BTreeMap;
 use wgpu::util::DeviceExt;
@@ -72,9 +72,9 @@ fn zeros(n: usize, double: bool) -> Vec<u8> {
 
 /// The kernels for what the fluid of `cpu` carries.
 pub(super) fn source(cpu: &Solver, soa: bool) -> String {
-    let (things, sources, nu) = (cpu.cargo.what.len().max(1), cpu.cargo.sources.len(), cpu.nu as f32);
+    let (things, sources, nu, weighed) = (cpu.cargo.what.len().max(1), cpu.cargo.sources.len(), cpu.nu as f32, cpu.cargo.weighs());
     let own = format!(
-        "\nconst THINGS: u32 = {things}u;\nconst SOURCES: u32 = {sources}u;\nconst NU: f32 = {nu:?};\nconst TRACE: f32 = {TRACE:?};\nconst SHARE: u32 = {}u;\nconst FRICTION: u32 = {}u;\n\n",
+        "\nconst THINGS: u32 = {things}u;\nconst SOURCES: u32 = {sources}u;\nconst NU: f32 = {nu:?};\nconst TRACE: f32 = {TRACE:?};\nconst SHARE: u32 = {}u;\nconst FRICTION: u32 = {}u;\nconst WEIGHED: bool = {weighed};\nconst LIGHTEST: f32 = {LIGHTEST:?};\nconst SIEVE: f32 = {SIEVE:?};\n\n",
         wall_law::SHARE,
         wall_law::FRICTION
     );
@@ -133,13 +133,14 @@ impl CarriedGpu {
         let module = module(device, cpu, soa);
         let none = BufferUsages::empty();
         let cells = cpu.grid.n();
+        let weighed = cargo.weighs();
         let start = if cargo.what.is_empty() { zeros(cells, double) } else { uploaded(now, cells, n, soa) };
         let amounts = [0, 1].map(|_| storage(device, "what the fluid carries", &start, none));
-        let stirs = storage(device, "eddies", &zeros(2 * cells, double), none);
+        let stirs = storage(device, "eddies and speeds", &zeros(if weighed { 10 } else { 2 } * cells, double), none);
         // (a shader need not know what has no end)
         let ends = |w: &Carried| w.range.map(|v| v.clamp(-1e30, 1e30));
-        let rates = cargo.what.iter().flat_map(|w| [w.still, 1.0 / w.schmidt, w.level, w.lifts[0], w.lifts[1], w.lifts[2], ends(w)[0], ends(w)[1]]);
-        let things = storage(device, "things carried", &reals(rates.chain(std::iter::repeat_n(0.0, 8 * (n - cargo.what.len()))), double), none);
+        let rates = cargo.what.iter().flat_map(|w| [w.still, 1.0 / w.schmidt, w.level, w.lifts[0], w.lifts[1], w.lifts[2], ends(w)[0], ends(w)[1], w.lighter]);
+        let things = storage(device, "things carried", &reals(rates.chain(std::iter::repeat_n(0.0, 9 * (n - cargo.what.len()))), double), none);
         let on = vec![0.0; cargo.sources.len()];
         let on_for = storage(device, "sources on", bytemuck::cast_slice(&on), none);
 
@@ -196,6 +197,9 @@ impl CarriedGpu {
             }));
         }
         passes.push(Pass::new(device, &module, "stir", of.groups, |c| vec![entry(0, &of.params), entry(1, &of.f[c]), entry(3, &of.flags), entry(7, &of.nu_extra), entry(33, &stirs)]));
+        if weighed {
+            passes.push(Pass::new(device, &module, "weigh", of.groups, |c| vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(3, &of.flags), entry(33, &stirs)]));
+        }
         passes.push(Pass::new(device, &module, "carry", of.groups, |c| {
             let mut e = carries(&of, c, &things, &amounts, &stirs);
             e.extend([entry(2, &of.f[1 - c]), entry(32, &amounts[1 - c])]);
@@ -240,7 +244,11 @@ impl CarriedGpu {
                 e
             }));
         }
-        if cargo.what.iter().any(|w| w.lifts != [0.0; 3]) {
+        if weighed {
+            then.push(Pass::new(device, &module, "lift_weighed", of.groups, |c| {
+                vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(3, &of.flags), entry(30, &things), entry(32, &amounts[1 - c]), entry(33, &stirs)]
+            }));
+        } else if cargo.what.iter().any(|w| w.lifts != [0.0; 3]) {
             then.push(Pass::new(device, &module, "lift", of.groups, |c| vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(3, &of.flags), entry(30, &things), entry(32, &amounts[1 - c])]));
         }
         let tell = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -329,6 +337,8 @@ pub(crate) struct LevelsGpu {
     /// The parent's cells under the box, for each of the buffers that the box may have its populations in.
     sum_up: [Pass; 2],
     settle: [Pass; 2],
+    /// The push of light fluid beside the box, where what is carried makes the fluid lighter or heavier.
+    push: Option<[Pass; 2]>,
 }
 
 impl LevelsGpu {
@@ -383,9 +393,31 @@ impl LevelsGpu {
             }),
             Pass::new(device, m, "settle", over(n_places), |cur| vec![entry(0, &p.of.params), entry(44, &of_theirs[0]), entry(45, &tolls), entry(54, &pa[cur])]),
         ];
+        let push = level.solver.cargo.weighs().then(|| {
+            [
+                Pass::new(device, m, "weigh_beside", over(n_places), |cur| {
+                    let of = [entry(0, &p.of.params), entry(2, &p.of.f[cur]), entry(3, &p.of.flags)];
+                    of.into_iter().chain([entry(30, &p.things), entry(32, &pa[cur]), entry(33, &p.stirs), entry(44, &of_theirs[0])]).collect()
+                }),
+                Pass::new(device, m, "push_beside", over(n_places), |cur| {
+                    vec![entry(0, &p.of.params), entry(2, &p.of.f[cur]), entry(33, &p.stirs), entry(44, &of_theirs[0])]
+                }),
+            ]
+        });
         p.tolls[0] = theirs;
         c.tolls[1] = own;
-        LevelsGpu { look, fill, sum_up, settle }
+        LevelsGpu { look, fill, sum_up, settle, push }
+    }
+
+    /// Whether what is carried makes the fluid lighter or heavier.
+    pub fn weighs(&self) -> bool {
+        self.push.is_some()
+    }
+
+    /// The push of the light fluid in the parent's cells beside the box, in its buffer `cur`, once the cells under the box have what their
+    /// children say.
+    pub fn push(&self, pass: &mut wgpu::ComputePass, cur: usize) {
+        self.push.iter().flatten().for_each(|p| p.encode(pass, cur));
     }
 
     /// What the ghosts have after the state that the parent has in the buffer `cur`: at the start of its step, or at its `end`.

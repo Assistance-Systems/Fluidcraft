@@ -123,6 +123,38 @@ fn sum_up(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+// light fluid in the parent's cells beside the box got the push of its own inertia by what the parent's step gave the cells under the
+// box, and those have what their children say now: the push for the difference, `Solver::push_beside_box`. First how much it is
+@compute @workgroup_size(64)
+fn weigh_beside(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let k = number(gid);
+    if (k + 1u >= arrayLength(&places)) { return; }
+    let cell = places[k].x;
+    let p = place(cell);
+    var slope = vec3<real>(0.0);
+    for (var i = 1u; i < Q; i++) {
+        let there = resolve(p, i, 1).x;
+        if (flags[there] != FLUID) { continue; }
+        var more = -surplus(there);
+        for (var d = 0u; d < Q; d++) { more += dst[at(there, d)]; }
+        slope += WT[i] * more * direction(i);
+    }
+    let quick: real = 1.0 / max(1.0 - lifted(cell).w, real(LIGHTEST));
+    let b = -(quick - 1.0) * slope;
+    stirs[swung_at(cell)] = b.xy;
+    stirs[swung_at(cell) + 1u] = vec2<real>(b.z, 0.0);
+}
+
+// and they get it
+@compute @workgroup_size(64)
+fn push_beside(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let k = number(gid);
+    if (k + 1u >= arrayLength(&places)) { return; }
+    let cell = places[k].x;
+    let b = vec3<real>(stirs[swung_at(cell)], stirs[swung_at(cell) + 1u].x);
+    hasten(cell, b, speed(cell));
+}
+
 // what each of the parent's cells beside the box is to have more, for what went over the edge in the box's own steps in place of
 // what the parent had worked out for its step: that in `own` from now on, and what is left of it in `owed`
 @compute @workgroup_size(64)

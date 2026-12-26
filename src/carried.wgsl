@@ -3,13 +3,15 @@
 // each step. `src` holds the populations that streamed in it, and `dst` the ones it leaves.
 //
 // gpu/carried.rs puts lbm.wgsl before this, and: THINGS, how many things there are; SOURCES, how many sources let them out, whose
-// numbers come before those of the walls' mouths; NU, the viscosity; TRACE, how much of the range of a thing is a trace of it.
+// numbers come before those of the walls' mouths; NU, the viscosity; TRACE, how much of the range of a thing is a trace of it;
+// WEIGHED, whether anything makes the fluid lighter or heavier; LIGHTEST and SIEVE, those of carried.rs.
 
+const PRES: u32 = 4u;
 const GHOST: u32 = 5u;
 
 // how fast a thing spreads in a fluid at rest, one over its Schmidt number, how much of it lifts nothing, the acceleration that one
-// more of it gives, and the least and the most of it that there can be
-struct Thing { still: real, eddies: real, level: real, x: real, y: real, z: real, least: real, most: real }
+// more of it gives, the least and the most of it that there can be, and how much of the fluid's density one more of it takes away
+struct Thing { still: real, eddies: real, level: real, x: real, y: real, z: real, least: real, most: real, lighter: real }
 // a cell and its place in a list of what counts for it: from `first`, `count` of them
 struct Spot { cell: u32, thing: u32, first: u32, count: u32 }
 // what a cell has of a source or a mouth: which, and how much
@@ -28,7 +30,9 @@ struct Toll { had: real, theirs: real, own: real, owed: real }
 // how much there is of each thing in each cell, before the step and after it
 @group(0) @binding(31) var<storage, read> now: array<real>;
 @group(0) @binding(32) var<storage, read_write> next: array<real>;
-// the viscosity of the eddies in each cell, and the square of the speed there
+// the viscosity of the eddies in each cell, and the square of the speed there. Where the fluid is weighed, there are behind those of
+// all cells two for each with the speed after the step and how much more fluid there is then than at rest, and then two for each with
+// what its neighbours' weight does to that speed (`states` and `swung` in carry.rs)
 @group(0) @binding(33) var<storage, read_write> stirs: array<vec2<real>>;
 @group(0) @binding(34) var<storage, read> spots: array<Spot>;
 @group(0) @binding(35) var<storage, read> parts: array<Part>;
@@ -52,6 +56,23 @@ struct Toll { had: real, theirs: real, own: real, owed: real }
 fn has(cell: u32, s: u32) -> u32 {
     if (SOA) { return s * P.n + cell; }
     return cell * THINGS + s;
+}
+
+// where in `stirs` the state of a cell is, and what its neighbours do to that
+fn state_at(cell: u32) -> u32 {
+    return P.n + 2u * cell;
+}
+
+fn swung_at(cell: u32) -> u32 {
+    return 3u * P.n + 2u * cell;
+}
+
+fn speed(cell: u32) -> vec3<real> {
+    return vec3<real>(stirs[state_at(cell)], stirs[state_at(cell) + 1u].x);
+}
+
+fn surplus(cell: u32) -> real {
+    return stirs[state_at(cell) + 1u].y;
 }
 
 fn place(cell: u32) -> vec3<i32> {
@@ -153,6 +174,26 @@ fn stir(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
     stirs[idx] = vec2<real>(eddy, fast);
 }
 
+// how fast the fluid of each cell goes after the step, and how much more of it there is than at rest: `states` of `stirred`
+@compute @workgroup_size(256)
+fn weigh(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let idx = (wg.y * P.groups_x + wg.x) * 256u + li;
+    if (idx >= P.n) { return; }
+    var drho: real = 0.0;
+    var u = vec3<real>(0.0);
+    if (tells(idx)) {
+        // (a step leaves the cells at the edge of a finer box alone, and they have what they have after it since `write_ghosts`)
+        for (var i = 0u; i < Q; i++) {
+            let f = dst[at(idx, i)];
+            drho += f;
+            u += direction(i) * f;
+        }
+        if ((P.misc & 2u) == 0u) { u = u / (1.0 + drho); }
+    }
+    stirs[state_at(idx)] = u.xy;
+    stirs[state_at(idx) + 1u] = vec2<real>(u.z, drho);
+}
+
 // how much more the fluid has that goes to the next cell than the cell itself: `curve`, `held`, `ahead` and `by_wall` in carry.rs
 fn curve(before: real, on: real, beyond: real, way: real) -> real {
     let bends = 0.5 * ((1.0 + 0.5 * way) * (on - before) + (1.0 - 0.5 * way) * (beyond - on));
@@ -175,8 +216,10 @@ fn by_wall(before: real, on: real, beyond: real, way: real, up: real, s: u32) ->
     return held(curve(before, on, beyond, way), on, 2.0 * max(room, 0.0));
 }
 
-// what comes in a step into a cell along a link: how much fluid, what that has of each thing, and how much spreads besides
-struct Comes { fluid: real, has: array<real, THINGS>, spreads: array<real, THINGS> }
+// what comes in a step into a cell along a link: how much fluid, what that has of each thing, and how much spreads besides. And how
+// much less all that weighs than the lattice's own fluid, the cell it comes from, the axes that a mirror turns on the way, and
+// whether that cell has a speed
+struct Comes { fluid: real, has: array<real, THINGS>, spreads: array<real, THINGS>, lacks: real, nb: u32, turns: u32, goes: bool }
 
 // that of the link `i` into the cell `idx` at `p`: `along` in carry.rs
 fn along(idx: u32, p: vec3<i32>, i: u32) -> Comes {
@@ -212,6 +255,9 @@ fn along(idx: u32, p: vec3<i32>, i: u32) -> Comes {
     let eddy = 0.5 * (mine.x + theirs.x);
     let too_much = 0.25 * max(0.5 * (mine.y + theirs.y) - far_along * far_along, 0.0);
     c.fluid = comes;
+    c.nb = nb;
+    c.turns = there.y;
+    c.goes = true;
     for (var s = 0u; s < THINGS; s++) {
         let v = now[has(idx, s)];
         let t = now[has(nb, s)];
@@ -230,6 +276,7 @@ fn along(idx: u32, p: vec3<i32>, i: u32) -> Comes {
         c.has[s] = brings;
         let spreads: real = max(things[s].still + things[s].eddies * eddy - too_much, 0.0);
         c.spreads[s] = 6.0 * w * spreads * (t - v);
+        if (WEIGHED) { c.lacks += things[s].lighter * (comes * (brings - things[s].level) + 6.0 * w * (spreads + (real(NU) + eddy)) * (t - v)); }
     }
     return c;
 }
@@ -242,9 +289,18 @@ fn carry(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
     if (flags[idx] != FLUID) { return; }
     let p = place(idx);
     var gets: array<real, THINGS>;
+    // what comes would do this to the speed if all of it were as heavy as the lattice's own fluid, and that is so much too much
+    var all = vec3<real>(0.0);
+    var lacking = vec3<real>(0.0);
     for (var i = 1u; i < Q; i++) {
         let c = along(idx, p, i);
         for (var s = 0u; s < THINGS; s++) { gets[s] += c.fluid * (c.has[s] - now[has(idx, s)]) + c.spreads[s]; }
+        if (WEIGHED && c.goes) {
+            let turned = select(vec3<real>(1.0), vec3<real>(-1.0), (vec3<u32>(c.turns) & vec3<u32>(1u, 2u, 4u)) != vec3<u32>(0u));
+            let faster = 0.5 * (turned * speed(c.nb) - speed(idx));
+            all += c.fluid * faster;
+            lacking += c.lacks * faster;
+        }
     }
     let rho = after(idx);
     for (var s = 0u; s < THINGS; s++) {
@@ -252,6 +308,11 @@ fn carry(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
         // (less than a trace of it is none: carry.rs)
         let trace = real(TRACE) * min(things[s].most - things[s].least, 1.0);
         next[has(idx, s)] = select(left, 0.0, abs(left) < trace);
+    }
+    if (WEIGHED) {
+        let swung = lifted(idx).w * all - lacking;
+        stirs[swung_at(idx)] = swung.xy;
+        stirs[swung_at(idx) + 1u] = vec2<real>(swung.z, 0.0);
     }
 }
 
@@ -362,20 +423,132 @@ fn open(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+// the lift of what a cell has after the step, and how much of the fluid's density that takes away
+fn lifted(idx: u32) -> vec4<real> {
+    var b = vec4<real>(0.0);
+    for (var s = 0u; s < THINGS; s++) {
+        let t = things[s];
+        b += vec4<real>(t.x, t.y, t.z, t.lighter) * (next[has(idx, s)] - t.level);
+    }
+    return b;
+}
+
 // what the fluid carries lifts it (`lift`)
 @compute @workgroup_size(256)
 fn lift(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     let idx = (wg.y * P.groups_x + wg.x) * 256u + li;
     if (idx >= P.n) { return; }
     if (flags[idx] != FLUID) { return; }
-    var b = vec3<real>(0.0);
-    for (var s = 0u; s < THINGS; s++) {
-        let t = things[s];
-        b += vec3<real>(t.x, t.y, t.z) * (next[has(idx, s)] - t.level);
-    }
+    let b = lifted(idx).xyz;
     if (b.x == 0.0 && b.y == 0.0 && b.z == 0.0) { return; }
     let rho = after(idx);
     for (var i = 1u; i < Q; i++) { dst[at(idx, i)] += 3.0 * WT[i] * rho * dot(direction(i), b); }
+}
+
+// how much more fluid than the cell idx the one `there` has, on the way c from it, where the fluid has the lift b (`slope`)
+fn exceeds(idx: u32, there: vec2<u32>, c: vec3<real>, b: vec3<real>) -> real {
+    let kind = flags[there.x];
+    let weighs = 3.0 * c * b;
+    // (a wall hides the pressure, and a mirror shows this side: what the fluid weighs goes on behind both)
+    if (kind != FLUID && kind != PRES && kind != GHOST) { return weighs.x + weighs.y + weighs.z; }
+    var over = surplus(there.x) - surplus(idx);
+    if ((there.y & 1u) != 0u) { over += weighs.x; }
+    if ((there.y & 2u) != 0u) { over += weighs.y; }
+    if ((there.y & 4u) != 0u) { over += weighs.z; }
+    return over;
+}
+
+// the slope of the pressure in the cell idx at p
+fn slope_of(idx: u32, p: vec3<i32>, b: vec3<real>) -> vec3<real> {
+    var slope = vec3<real>(0.0);
+    for (var i = 1u; i < Q; i += 2u) {
+        let c = direction(i);
+        slope += WT[i] * (exceeds(idx, resolve(p, i, 1), c, b) - exceeds(idx, resolve(p, i, -1), -c, b)) * c;
+    }
+    return slope;
+}
+
+// the next cell along an axis from the place p, and whether it tells what it has (1), or a wall or a mirror is there that shows this
+// side (2), or nothing (0): `further` in carry.rs
+fn further(p: vec3<i32>, axis: u32, way: i32) -> vec2<u32> {
+    let n = vec3<i32>(i32(P.nx), i32(P.ny), i32(P.nz));
+    let w = wrap(p[axis] + way, n[axis], axis);
+    var q = p;
+    q[axis] = w.x;
+    let cell = u32(q.x + n.x * (q.y + n.y * q.z));
+    if (w.y != 0) { return vec2<u32>(cell, 2u); }
+    // (past any other side the last cell comes back)
+    if (w.x == p[axis] && (P.periodic & (1u << axis)) == 0u) { return vec2<u32>(cell, 0u); }
+    let kind = flags[cell];
+    if (solid(kind)) { return vec2<u32>(cell, 2u); }
+    return vec2<u32>(cell, u32(kind == FLUID || kind == PRES || kind == GHOST));
+}
+
+// the speeds along an axis of the next two cells on one side, and how many of them there are
+struct Side { near: real, far: real, count: u32 }
+
+fn on_the_side(idx: u32, p: vec3<i32>, axis: u32, way: i32) -> Side {
+    let one = further(p, axis, way);
+    if (one.y == 0u) { return Side(0.0, 0.0, 0u); }
+    if (one.y == 2u) {
+        // (behind it there is this cell, and then the one on the other side of this one)
+        let own = speed(idx)[axis];
+        let back = further(p, axis, -way);
+        if (back.y == 2u) { return Side(-own, own, 2u); }
+        if (back.y == 0u) { return Side(-own, 0.0, 1u); }
+        return Side(-own, -speed(back.x)[axis], 2u);
+    }
+    let near = speed(one.x)[axis];
+    let two = further(place(one.x), axis, way);
+    if (two.y == 2u) { return Side(near, -near, 2u); }
+    if (two.y == 0u) { return Side(near, 0.0, 1u); }
+    return Side(near, speed(two.x)[axis], 2u);
+}
+
+// how much of the speed in the cell idx at p turns from cell to cell (`turning`)
+fn turning(idx: u32, p: vec3<i32>) -> vec3<real> {
+    let own = speed(idx);
+    var turns = vec3<real>(0.0);
+    for (var a = 0u; a < 3u; a++) {
+        let l = on_the_side(idx, p, a, -1);
+        let r = on_the_side(idx, p, a, 1);
+        if (l.count == 2u && r.count == 2u) {
+            turns[a] = (6.0 * own[a] - 4.0 * (l.near + r.near) + (l.far + r.far)) / 16.0;
+        } else if (l.count == 1u && r.count == 2u) {
+            turns[a] = (3.0 * (own[a] - r.near) + (r.far - l.near)) / 8.0;
+        } else if (l.count == 2u && r.count == 1u) {
+            turns[a] = (3.0 * (own[a] - l.near) + (l.far - r.near)) / 8.0;
+        }
+    }
+    return turns;
+}
+
+// give the fluid of a cell, which goes with u, the acceleration b: `hasten` in carry.rs
+fn hasten(idx: u32, b: vec3<real>, u: vec3<real>) {
+    let rho = 1.0 + surplus(idx);
+    let goes = dot(u, b);
+    for (var i = 0u; i < Q; i++) {
+        let e = direction(i);
+        let along_it = dot(e, b);
+        dst[at(idx, i)] += 3.0 * WT[i] * rho * (along_it + 3.0 * dot(e, u) * along_it - goes);
+    }
+}
+
+// and where that is lighter or heavier than the lattice's own fluid: its lift, what its neighbours' weight does to it, and its own
+// inertia
+@compute @workgroup_size(256)
+fn lift_weighed(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let idx = (wg.y * P.groups_x + wg.x) * 256u + li;
+    if (idx >= P.n) { return; }
+    if (flags[idx] != FLUID) { return; }
+    let has_lift = lifted(idx);
+    let quick: real = 1.0 / max(1.0 - has_lift.w, real(LIGHTEST));
+    let o = swung_at(idx);
+    var b = quick * (has_lift.xyz + vec3<real>(stirs[o], stirs[o + 1u].x));
+    if (abs(has_lift.w) > 1e-4) { b -= (quick - 1.0) * slope_of(idx, place(idx), has_lift.xyz); }
+    b -= real(SIEVE) * turning(idx, place(idx));
+    // (light fluid gets so much in a step that what it does to the flow of momentum counts: the speed is that half-way)
+    hasten(idx, b, speed(idx) + 0.5 * b);
 }
 
 // what comes along the links of the place k: the sum over them, less what the cell of the parent had

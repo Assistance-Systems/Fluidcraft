@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Advice on fires ([`fluidcraft_case::fire`]): the mesh against the fire's characteristic
 //! diameter D*, heat and an ideal-gas density, gravity, radiation for large fires, a transient
-//! run for a fire that grows, and openings at the surroundings' pressure. The catalog entries
-//! are in `rules.rs` (`bp.fire.*`).
+//! run for a fire that grows, and openings at the surroundings' pressure. The lattice Boltzmann
+//! method runs fires in time and without their radiation. The catalog entries are in `rules.rs`
+//! (`bp.fire.*`).
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::species::DensityModel;
@@ -43,7 +44,7 @@ pub struct OneFire {
     /// The characteristic fire diameter D* at the peak, m.
     pub d_star: f64,
     /// The mesh's cell size at the fire, m, when the mesh plan says (an automated mesh with a
-    /// given base size).
+    /// given base size, a lattice).
     pub cell: Option<f64>,
 }
 
@@ -71,14 +72,7 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let node = NodePath::new(&["physics", &fs.physics, "fires"]);
-    if f.solver == SolverKind::Lbm {
-        v.push(Issue::warning(node, "the lattice Boltzmann method ignores the fires: it carries heat and gases, but nothing burns in it").rule("bp.fire.ignored_by_lbm").fix(
-            "Use the finite-volume method",
-            "solver.set",
-            json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}}),
-        ));
-        return;
-    }
+    let lattice = f.solver == SolverKind::Lbm;
     let pnode = NodePath::new(&["physics", &fs.physics]);
     if !fs.energy {
         v.push(Issue::warning(pnode.child("energy"), "the physics has fires but no heat: the fires' heat goes nowhere and the smoke does not rise").rule("bp.fire.heat").fix(
@@ -109,7 +103,25 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     }
     let carried = matches!(fs.radiation.as_deref(), Some("p1") | Some("discrete_ordinates"));
     if let Some(big) = fs.fires.iter().filter(|x| x.peak >= RADIATION_POWER).max_by(|a, b| a.peak.total_cmp(&b.peak)) {
-        if !carried {
+        // (radiation that is on, and that the lattice leaves out, has a finding of its own)
+        if lattice && fs.radiation.is_none() {
+            v.push(
+                Issue::info(
+                    pnode.child("energy"),
+                    format!(
+                        "fire \"{}\" peaks at {}: a third or so of that leaves it as radiation, and the lattice Boltzmann method does not follow it: walls and floor far from the flames get none of it, and the smoke does not cool by its own",
+                        big.name,
+                        fluidcraft_case::fire::power(big.peak)
+                    ),
+                )
+                .rule("bp.fire.radiation")
+                .fix(
+                    "Use the finite-volume method, which has radiation",
+                    "solver.set",
+                    json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}}),
+                ),
+            );
+        } else if !carried && !lattice {
             let how = match fs.radiation.as_deref() {
                 Some(_) => "surface-to-surface radiation has no gas to carry it",
                 None => "radiation is off",
@@ -138,12 +150,13 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                     Issue::warning(
                         fnode.clone(),
                         format!(
-                            "fire \"{}\": D* is {} m and the cells there {} m, so D*/δx is {}: the plume is under-resolved below {}; give the fire a refinement zone with cells of {} m or less",
+                            "fire \"{}\": D* is {} m and the cells there {} m, so D*/δx is {}: the plume is under-resolved below {}; give the fire {} cells of {} m or less",
                             x.name,
                             short(x.d_star),
                             short(dx),
                             short(n),
                             RESOLUTION.0,
+                            if lattice { "a lattice with" } else { "a refinement zone with" },
                             short(x.d_star / RESOLUTION.0)
                         ),
                     )
@@ -174,7 +187,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             );
         }
     }
-    for (name, p) in &fs.openings {
+    // (a tunnel of the lattice has sides of its own)
+    for (name, p) in fs.openings.iter().filter(|_| !lattice) {
         if p.abs() > 1e-9 {
             v.push(
                 Issue::warning(
@@ -236,8 +250,24 @@ mod tests {
         for i in advise(&bad) {
             assert!(crate::rule(&i.rule).is_some(), "{} is not in the catalog", i.rule);
         }
-        bad.solver = SolverKind::Lbm;
-        assert_eq!(fire_rules(&bad), vec!["bp.fire.ignored_by_lbm"]);
+    }
+
+    /// The lattice runs a fire in time as it is set, with heat, an ideal gas and gravity, and says that it leaves the radiation out.
+    #[test]
+    fn the_lattice_runs_a_fire_without_its_radiation() {
+        let mut f = room(1e6, true, Some(0.1));
+        f.solver = SolverKind::Lbm;
+        let fire = f.fire.as_mut().unwrap();
+        (fire.radiation, fire.openings[0].1) = (None, 50.0);
+        let found: Vec<Issue> = advise(&f).into_iter().filter(|i| i.rule.starts_with("bp.fire.")).collect();
+        assert_eq!(found.iter().map(|i| i.rule.as_str()).collect::<Vec<_>>(), ["bp.fire.radiation"]);
+        assert!(found[0].severity == fluidcraft_case::Severity::Info && found[0].message.contains("1 MW"), "{}", found[0].message);
+        let fire = f.fire.as_mut().unwrap();
+        (fire.energy, fire.density, fire.g, fire.fires[0].cell) = (false, DensityModel::Boussinesq, None, Some(0.5));
+        let wrong = fire_rules(&f);
+        assert!(["bp.fire.heat", "bp.fire.gravity", "bp.fire.resolution"].iter().all(|id| wrong.iter().any(|r| r == id)), "{wrong:?}");
+        // one that is no large heat flow
+        assert!(fire_rules(&Facts { solver: SolverKind::Lbm, ..room(1e5, false, Some(0.05)) }).is_empty());
     }
 
     #[test]

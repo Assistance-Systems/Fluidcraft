@@ -2,8 +2,7 @@
 
 # Fires: sources of heat and smoke
 
-FluidCraft's finite-volume solver can burn a fire the way fire-safety engineering designs with
-one: a source of heat and smoke whose heat release rate (HRR) you give, as a constant, a
+FluidCraft can burn a fire the way fire-safety engineering designs with one: a source of heat and smoke whose heat release rate (HRR) you give, as a constant, a
 t-squared growth curve or a table. Its heat warms the gas, its smoke (CO₂, water vapour, CO and
 soot) is carried by the flow, and the hot gas rises by its own buoyancy into a plume and a smoke
 layer under the ceiling. From the smoke the run shows the visibility, the CO concentration and the
@@ -13,6 +12,10 @@ There is no combustion chemistry: no flame model, mixture fraction or reaction r
 spread over surfaces, no extinction when the oxygen runs out, and the fire does not answer to its
 ventilation. The fire burns as given, as in the design fires of C/VM2, NFPA 92 or BS 7974, and
 the run says so where the air at the fire runs low on oxygen.
+
+Both solvers take the same fires. The finite volumes have all that is on this page. The lattice Boltzmann solver runs a fire in
+time, in a wind with gusts and among buildings, without radiation and without the dose: [Fires on the
+lattice](lattice-gas.md#fires) says what is different there.
 
 STAR-CCM+ users set such a fire up as a volumetric energy source and species mass sources (no
 reaction model); Fluent users as energy and species source terms in a cell zone; in FDS it is a
@@ -212,10 +215,9 @@ The advisor adds:
 | `bp.fire.resolution` | D*/δx below 4 (warning) or above 16 (note), with the mesh plan's cell size at the fire | NUREG-1824 / EPRI 1011999 (2007), vol. 7; FDS User's Guide (NIST SP 1019) |
 | `bp.fire.heat` | heat off, or a density that is not the ideal gas | Rehm & Baum (1978), J. Res. NBS 83(3); Gray & Giorgini (1976) |
 | `bp.fire.gravity` | gravity off | Heskestad, SFPE Handbook (fire plumes); Rehm & Baum (1978) |
-| `bp.fire.radiation` | a fire of 200 kW or more without P-1 or discrete-ordinates radiation | Drysdale (2011), ch. 2 and 9; Tewarson, SFPE Handbook |
+| `bp.fire.radiation` | a fire of 200 kW or more without P-1 or discrete-ordinates radiation (on the lattice, which has none, a note) | Drysdale (2011), ch. 2 and 9; Tewarson, SFPE Handbook |
 | `bp.fire.transient` | a fire that grows, in a steady run | NFPA 92 (2021); Karlsson & Quintiere (2000) |
 | `bp.fire.opening_pressure` | an opening held at a pressure other than the surroundings' | Steckler, Quintiere & Rinkinen (1982), NBSIR 82-2520; FDS User's Guide |
-| `bp.fire.ignored_by_lbm` | fires on the lattice Boltzmann method | set-up check |
 
 ## Good practice
 
@@ -241,6 +243,10 @@ The advisor adds:
 * No combustion: the flame is a volume of heat and smoke sources, its temperature follows from
   the heat put into its cells. Flame temperatures in the fire's own cells depend on the cells
   and are not those of a real flame; judge the plume above it and the smoke away from it.
+* The volume stands where you put it, and over a burner it stands upright, in the wind too. A real
+  flame of a metre or two leans far over when the wind blows a few metres a second, so its smoke
+  starts out lower and hotter than the run has it. Where that matters, beside a wall for instance,
+  give a burner a lower flame height, or put a box where the flames will lie.
 * No flame spread, no ignition of other objects, no extinction, no ventilation-limited burning,
   no suppression (sprinklers, water mist).
 * One lumped products gas per fire: the yields are fixed (those of a well-ventilated fire).
@@ -251,8 +257,9 @@ The advisor adds:
   irritants, no heat dose.
 * The smoke layer is that of the whole domain's horizontally averaged profile: in a large or
   divided domain judge it from probes at the places that matter.
-* Fires need the pressure-based finite-volume solver with one gas phase; the lattice Boltzmann
-  method, the density-based solver and free surfaces ignore or refuse them.
+* Fires need the pressure-based finite-volume solver with one gas phase, or the
+  [lattice Boltzmann solver](lattice-gas.md#fires); the density-based solver and free surfaces
+  refuse them.
 
 ## Tests and validation
 

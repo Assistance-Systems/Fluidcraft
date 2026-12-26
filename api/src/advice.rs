@@ -260,7 +260,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         joins: joins_of(&c),
         particles,
         species,
-        fire: fire::fire_facts(&c, phys, region, part),
+        fire: fire::fire_facts(&c, phys, region, part, estimate.as_ref()),
         reactions: reactions::reaction_facts(&c, phys, part),
         spray,
         dem,

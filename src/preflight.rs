@@ -421,8 +421,10 @@ impl NoInputs for Resolved<Collision> {
 /// Keep the solver's collision model and its explanation in step. A model that differs from
 /// the last automatic choice was picked by the user (in the solver panel, `solver.set` or
 /// `case.set`) and is locked; an unlocked one follows the Reynolds number of the part of
-/// `size` (metres; `None` while no part is loaded). Does nothing for other solvers.
+/// `size` (metres; `None` while no part is loaded), or of the gas over a fire where that is larger.
+/// Does nothing for other solvers.
 pub fn refresh_collision(case: &mut Case, size: Option<[f64; 3]>) {
+    let over_a_fire = if matches!(case.solver.method, SolverMethod::Lbm { .. }) { crate::carried::plume_reynolds(case) } else { None };
     let SolverMethod::Lbm { collision, .. } = &mut case.solver.method else { return };
     let choice = case.solver.collision_choice.get_or_insert_with(|| initial_collision(*collision));
     if *collision != choice.value {
@@ -435,7 +437,14 @@ pub fn refresh_collision(case: &mut Case, size: Option<[f64; 3]>) {
     if let Some(size) = size {
         let l = size[1].max(size[2]);
         if l > 0.0 && case.tunnel.nu > 0.0 {
-            *choice = auto_collision(case.tunnel.speed * l / case.tunnel.nu);
+            let wind = case.tunnel.speed * l / case.tunnel.nu;
+            *choice = auto_collision(wind);
+            if let Some(re) = over_a_fire.filter(|re| *re > wind) {
+                *choice = auto_collision(re);
+                if let Source::Auto { inputs, .. } = &mut choice.source {
+                    *inputs = vec![Input::new("Reynolds number of the gas over the fire", format!("{re:.3e}")).at("physics/fluid")];
+                }
+            }
             *collision = choice.value;
         }
     }
@@ -609,7 +618,7 @@ fn measured() -> &'static Mutex<HashMap<Pace, f64>> {
 }
 
 /// Remember the throughput a run measured (million lattice-cell updates per second) with `things` carried by its fluid (heat,
-/// gases and smoke), so later estimates on this computer use it.
+/// gases and smoke, counted as [`crate::carried::Carries::weighs`] does), so later estimates on this computer use it.
 pub fn record_throughput(gpu: bool, collision: Collision, things: usize, mlups: f64) {
     if mlups.is_finite() && mlups > 0.0 {
         let k = (if gpu { DeviceClass::Gpu } else { DeviceClass::Cpu }, collision, things);
@@ -701,8 +710,9 @@ impl GpuFit {
 pub struct Estimate {
     pub level: Option<Level>,
     pub cells_across: usize,
-    /// The cells along each axis, on the coarsest level.
+    /// The cells along each axis, on the coarsest level, and how large they are, m.
     pub dims: [usize; 3],
+    pub cell: f64,
     /// Levels of cells inside each other: 1 without refinement.
     pub levels: usize,
     /// The cells of all levels.
@@ -803,7 +813,7 @@ pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCrit
         (Some(Ok(g)), GpuFit::Fits { .. }) => Some(g),
         _ => None,
     };
-    let (mlups, measured) = throughput(gpu_used, o.collision, o.carries.things.len());
+    let (mlups, measured) = throughput(gpu_used, o.collision, o.carries.weighs());
     let device = match gpu_used {
         Some(g) => format!("GPU: {}", g.name),
         None => format!("CPU: {} threads", rayon::current_num_threads()),
@@ -830,6 +840,7 @@ pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCrit
         level: Level::of(o.cells, flow_throughs_of(stopping)),
         cells_across: o.cells,
         dims,
+        cell: dx,
         levels: grids.len(),
         cells,
         memory,
@@ -926,12 +937,15 @@ mod tests {
         assert!((e.seconds.unwrap() - e.cells as f64 * e.steps.unwrap() as f64 / 1e6).abs() < 1e-6);
         // what the fluid carries takes its time beside that, by rule until a run with as much of it was measured
         let is = crate::carried::Is::Scalar { name: "Smoke".into(), unit: "-".into() };
-        let smoke = crate::carried::Thing { is, diffusivity: 1e-5, schmidt: 0.7, start: 0.0, lift: [0.0; 3], level: 0.0, range: [0.0, 1.0] };
+        let smoke = crate::carried::Thing { is, diffusivity: 1e-5, schmidt: 0.7, start: 0.0, lift: [0.0; 3], level: 0.0, lighter: 0.0, range: [0.0, 1.0] };
         let with = |n: usize| {
             let o = TunnelOpts { carries: crate::carried::Carries { things: vec![smoke.clone(); n], ..Default::default() }, ..o.clone() };
             estimate_with(&o, &stops(1.0), [1.0; 3], None).seconds.unwrap() / e.seconds.unwrap()
         };
         assert!(with(1) > 2.0 && with(2) > with(1), "{} {}", with(1), with(2));
+        // (a gas that is as quick as it is light takes about as long as two more)
+        let light = crate::carried::Carries { things: vec![crate::carried::Thing { lighter: 0.5, ..smoke.clone() }], ..Default::default() };
+        assert_eq!((light.weighs(), crate::carried::Carries { things: vec![smoke.clone()], ..Default::default() }.weighs()), (3, 1));
         record_throughput(false, Collision::Cumulant, 2, 0.1);
         assert!((with(2) - 10.0).abs() < 1e-6 && with(1) < 10.0);
     }
@@ -1150,6 +1164,30 @@ mod tests {
         c.solver.collision_choice.as_mut().unwrap().locked = false;
         refresh_collision(&mut c, Some([0.1; 3]));
         assert_eq!(c.tunnel_opts().collision, Collision::Trt);
+    }
+
+    /// The gas over a fire goes fast also where the wind hardly blows.
+    #[test]
+    fn collision_follows_the_gas_over_a_fire() {
+        use fluidcraft_case::fire::{Fire, FireShape, HrrCurve};
+        let mut c = Case::default();
+        c.tunnel.speed = 0.05;
+        let chosen = |c: &mut Case| {
+            refresh_collision(c, Some([0.3; 3]));
+            (c.tunnel_opts().collision, explain_collision(c.solver.collision_choice.as_ref().unwrap()))
+        };
+        let (alone, why) = chosen(&mut c);
+        assert!(alone == Collision::Trt && !why.contains("fire"), "{why}");
+        let name = c.setup.physics.0[0].name.clone();
+        let mut burns = |power: f64| {
+            let shape = FireShape::Box { min: [0.0; 3], max: [0.3; 3] };
+            c.setup.apply(fluidcraft_case::setup::SetupEdit::SetFire { physics: name.clone(), fire: Fire::new("Burner", shape, HrrCurve::Constant { hrr: power }) }).unwrap();
+            chosen(&mut c)
+        };
+        // 57.5 kW has a D* of 0.31 m: 1.7 m/s over that length
+        let (over, why) = burns(57.5e3);
+        assert!(over == Collision::Cumulant && why.contains("over the fire"), "{why}");
+        assert_eq!(burns(10.0).0, Collision::Trt);
     }
 
     #[test]

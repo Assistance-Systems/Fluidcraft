@@ -775,7 +775,7 @@ of each, what they compare and how far they have come.
   smaller and smaller cells inside each other, down to the ground the part stands on.
 * [The law of the wall in the lattice Boltzmann solver](models/lattice-wall-law.md): the right friction on a
   car, a building or a ship where the cells are too large to see the layer of slow air on it.
-* [Smoke, gas and heat in the lattice Boltzmann solver](models/lattice-gas.md): exhaust, leaks, stacks and warm
+* [Smoke, gas, heat and fires in the lattice Boltzmann solver](models/lattice-gas.md): exhaust, leaks, stacks and warm
   walls followed in time through a wind, also with gusts.
 * [Cavitation](models/cavitation.md): a liquid boiling where its pressure falls below the vapour
   pressure (Schnerr–Sauer, Zwart, Kunz, Merkle) on the VOF solver, with the cavitation number.
@@ -858,8 +858,8 @@ and turbulence model from the Reynolds number and inlet turbulence, the Mach num
 Boltzmann solver and the pressure-based solver with a constant density are incompressible: a
 warning from Mach 0.3, with the pressure-based solver's ideal gas as the fix, and from Mach 0.7
 that shock waves are missing, also for the pressure-based gas; the density-based solver gets a
-warning below Mach 0.3), radiation,
-fires or reactions set up on the lattice Boltzmann method (which ignores them), wall treatment, domain
+warning below Mach 0.3), radiation
+or reactions set up on the lattice Boltzmann method (which ignores them), wall treatment, domain
 size and blockage, far sides that reflect shock waves, inlet turbulence, cells across the body
 (and a Reynolds number the lattice grid cannot resolve, where its forces are indicative only), the
 sea and free-surface mesh of a drop, the time step and run length, convergence criteria, and after

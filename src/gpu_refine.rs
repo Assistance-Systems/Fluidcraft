@@ -298,10 +298,14 @@ impl GpuRefined {
                 }
             }
             for sub in 0..2 {
-                let k = &self.links[l];
-                dispatch(enc, &k.ghost, &k.bg_ghost[self.levels[l + 1].cur][sub], k.n_ghost);
+                let (k, cur) = (&self.links[l], self.levels[l + 1].cur);
+                dispatch(enc, &k.ghost, &k.bg_ghost[cur][sub], k.n_ghost);
                 if let Some(c) = &k.carried {
-                    together(enc, |pass| c.fill(pass, self.levels[l + 1].cur, sub));
+                    together(enc, |pass| c.fill(pass, cur, sub));
+                    if c.weighs() {
+                        // (what is round a cell when its step is over, as in src/refine.rs)
+                        dispatch(enc, &k.ghost, &k.bg_ghost[1 - cur][sub + 1], k.n_ghost);
+                    }
                 }
                 self.encode_level(enc, l + 1);
             }
@@ -311,6 +315,7 @@ impl GpuRefined {
             dispatch(enc, &k.restrict, &k.bg_restrict[self.levels[l].cur], k.n_cover);
             if let Some(c) = &k.carried {
                 together(enc, |pass| {
+                    c.push(pass, self.levels[l].cur);
                     c.fill(pass, self.levels[l + 1].cur, 2);
                     c.end(pass, self.levels[l].cur, self.levels[l + 1].cur);
                 });

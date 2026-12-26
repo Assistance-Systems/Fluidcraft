@@ -138,6 +138,12 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   3.9 m was measured, with 9 to 39 % more gas than measured in the lower 10 m (`lbm-prairie-grass`). On the processor and the
   graphics card, and with finer cells round the part. A probe follows any of it while the run goes on. See
   [Smoke, gas and heat on the lattice](docs/models/lattice-gas.md).
+- **Fires in the lattice Boltzmann solver.** Where does the smoke go when a container burns behind the house, and how far can
+  one see at the door while the gusts throw it about? A fire that you set up as for the finite volumes, in a volume or over a
+  surface of the part, now burns on the lattice too, at the rate that its curve has over time. The run follows its heat, its
+  soot, its CO and CO₂ and what is left of the oxygen, and shows the temperature and the visibility. The share of the heat
+  that goes away as radiation leaves the run, and the advice says so for a large fire. See
+  [Fires on the lattice](docs/models/lattice-gas.md#fires).
 - **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on
   a wall was for the finite volumes only, and a lattice run with it was refused. Now the lattice slides a wall and turns
   one about its own axis, on the processor and on the graphics card, also where finer cells stand on it, and the forces

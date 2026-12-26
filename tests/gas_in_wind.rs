@@ -62,7 +62,7 @@ fn tunnel(f: &Field, collision: Collision, gpu: bool) -> TunnelCase {
     // the gas comes out of the four cells round the nozzle
     let layer = (NOZZLE / f.cell).floor() * f.cell;
     let shape = ZoneShape::Box { min: [f.from - f.cell, -f.cell, layer], max: [f.from + f.cell, f.cell, layer + f.cell] };
-    let gas = Thing { is: Is::Scalar { name: "SO2".into(), unit: "1".into() }, diffusivity: 1.5e-5, schmidt: 0.7, start: 0.0, lift: [0.0; 3], level: 0.0, range: [0.0, 1.0] };
+    let gas = Thing { is: Is::Scalar { name: "SO2".into(), unit: "1".into() }, diffusivity: 1.5e-5, schmidt: 0.7, start: 0.0, lift: [0.0; 3], level: 0.0, lighter: 0.0, range: [0.0, 1.0] };
     let nozzle = Release { name: "Nozzle".into(), shape, during: [0.0, f64::INFINITY], flow: LET_OUT, has: vec![Some(1.0)] };
     let carries = Carries { things: vec![gas], releases: vec![nozzle], ..Default::default() };
     let refinement = RefineOpts { mode: RefineMode::Off, ..Default::default() };

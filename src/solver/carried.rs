@@ -69,23 +69,76 @@
 //!
 //! # What it does to the fluid
 //!
-//! A gas that is lighter than the fluid, and heat, lift it (Boussinesq): it gets the force ρ b (C − C₀) at the end of the step.
+//! A gas that is lighter than the fluid, and heat, lift it: it gets the force ρ b at the end of the step, where b is the sum of b (C − C₀)
+//! over all that it carries. With that alone it keeps the inertia of the lattice's own fluid (Boussinesq).
+//!
+//! Something may also take away some of the fluid's density ([`Carried::lighter`]). Where the share 1/r of it is left, the fluid
+//! gets
+//!
+//!     Du/Dt = r (b − ∇p/ρ₀)     and the lattice gives its own fluid     Du/Dt = b − ∇p/ρ₀,
+//!
+//! so the force at the end of the step is
+//!
+//!     ρ (r (b + s) − (r − 1) ∇p/ρ₀).
+//!
+//! * ∇p is the slope of the pressure that the step has left, by the lattice's own weights and links. In light gas sound goes √r
+//!   times as fast, and by the six nearest cells alone, or by the pressure of the step before, it would grow from step to step.
+//! * s is for the momentum that the fluid takes along from cell to cell. The lattice lets all of it take along that of fluid of
+//!   the density ρ₀, and light gas has less:
+//!
+//!       s = Σ ½ (λ J − Λ) (u_n − u)
+//!
+//!   over the links from the neighbours n, where the cell lacks the share λ = 1 − 1/r of the density after the step, J is the fluid
+//!   that comes and Λ how much of that lacks. What spreads along the link, and the friction along it, count too. What a cell gets by
+//!   this its neighbour loses, so the momentum of the gas and of the air that mixes with it stays the same. The speeds u are those
+//!   after the fluid has gone on: friction by those before the step drives on any sound that turns at each step.
+//! * In light gas a step gives so much speed that the flow of momentum u F + F u of the force F counts too. The populations get
+//!
+//!       3 w ρ (c·F + 3 (c·u)(c·F) − u·F)
+//!
+//!   with the speed u half-way through the push, which is what the equilibrium changes by when the fluid gets that much faster
+//!   (the exact differences of Kupershtokh, Medvedev & Karpov 2009).
+//!
+//! * Nothing in the lattice slows a speed along an axis that has the other sign in every next cell along it, and after every step. It
+//!   makes no stress, and a wall midway between two cells sends it back as it came. Where light gas streams together, as over a burner,
+//!   this shortest of all sounds grows by 2 % in a step, until the speeds of neighbouring cells are several times that of the flames
+//!   apart. So the speed u along each axis gets
+//!
+//!       −κ (u₋₂ − 4 u₋₁ + 6 u₀ − 4 u₁ + u₂)/16
+//!
+//!   from its neighbours along the axis: κ = [`SIEVE`] of that sound in a step, and κ (π/m)⁴ of a wave that is m cells long (a
+//!   selective filter as that of Ricot, Marié, Sagaut & Bailly 2009).
+//!
+//! r is no more than 1/[`LIGHTEST`]: with that the light gas is as stable as the lattice's own fluid for both collisions, in streams of
+//! up to a fourth of a cell in a step, beside walls and over the edges of finer boxes (`refine/carried.rs`).
 //!
 //! * B. A. Kader (1981), Temperature and concentration profiles in fully turbulent boundary layers. *Int. J. Heat Mass
 //!   Transfer* 24, 1541–1544.
+//! * A. L. Kupershtokh, D. A. Medvedev & D. I. Karpov (2009), On equations of state in a lattice Boltzmann method. *Comput. Math.
+//!   Appl.* 58, 965–974.
 //! * P. D. Lax & B. Wendroff (1960), Systems of conservation laws. *Comm. Pure Appl. Math.* 13, 217–237.
 //! * B. P. Leonard (1991), The ULTIMATE conservative difference scheme applied to unsteady one-dimensional advection.
 //!   *Comput. Methods Appl. Mech. Engrg.* 88, 17–74.
+//! * D. Ricot, S. Marié, P. Sagaut & C. Bailly (2009), Lattice Boltzmann method with selective viscosity filter. *J. Comput. Phys.*
+//!   228, 4478–4490.
 //! * P. K. Sweby (1984), High resolution schemes using flux limiters for hyperbolic conservation laws. *SIAM J. Numer.
 //!   Anal.* 21, 995–1011.
 
 use super::mirrors::Mirrors;
 use super::{classify, is_solid, k32, k64, resolve, Face, Pops, Solver, FLUID, NO_OWNER, VEL};
 use crate::geometry::{dot, V3};
-use crate::lattice::Lattice;
+use crate::lattice::{Lattice, Q19, Q27};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// The least part of the lattice's density that the fluid may have as far as its inertia goes: at 4 K for each K of the
+/// surroundings. By the same push a lighter one would go so much faster that the step in time could not follow it.
+pub(crate) const LIGHTEST: f64 = 0.25;
+
+/// How much a step takes of a speed that turns from cell to cell, in fluid that has the inertia of its own density. (Over a burner
+/// 0.02 was a little too little.)
+pub(crate) const SIEVE: f64 = 0.05;
 
 /// An amount that differs from place to place (m).
 pub type Amount = Arc<dyn Fn(V3) -> f64 + Send + Sync>;
@@ -112,13 +165,16 @@ pub struct Carried {
     /// The acceleration it gives the fluid for each unit of it over `level`, cells a step².
     pub lifts: V3,
     pub level: f64,
+    /// How much of the fluid's density one of it over `level` takes away: a lighter fluid is easier to push. 0: the fluid keeps the
+    /// inertia it has.
+    pub lighter: f64,
     /// The walls that it goes through. Of several for a wall the last counts.
     pub walls: Vec<(OfWall, Behind)>,
 }
 
 impl Default for Carried {
     fn default() -> Self {
-        Carried { still: 0.0, schmidt: 0.7, start: everywhere(0.0), outside: everywhere(0.0), range: [f64::NEG_INFINITY, f64::INFINITY], lifts: [0.0; 3], level: 0.0, walls: vec![] }
+        Carried { still: 0.0, schmidt: 0.7, start: everywhere(0.0), outside: everywhere(0.0), range: [f64::NEG_INFINITY, f64::INFINITY], lifts: [0.0; 3], level: 0.0, lighter: 0.0, walls: vec![] }
     }
 }
 
@@ -150,6 +206,8 @@ pub struct Source {
     pub at: Place,
     /// The time that it begins and the one that it ends at, steps.
     pub during: [f64; 2],
+    /// How strong it is in between: as much of what is said of it, as a mean from one time to another. `None`: all of it.
+    pub course: Option<Course>,
     /// How much fluid it lets out in a step, in cells of it, which goes along with the fluid there. Less than nothing: it takes
     /// so much away.
     pub fluid: f64,
@@ -158,6 +216,9 @@ pub struct Source {
     /// How much of each thing it gives besides in a step. What raises the fluid of one cell by one is 1.
     pub gives: Vec<f64>,
 }
+
+/// How strong a source is from one time to another, steps.
+pub type Course = Arc<dyn Fn([f64; 2]) -> f64 + Send + Sync>;
 
 /// Where that is.
 #[derive(Clone)]
@@ -189,7 +250,8 @@ impl Source {
             // (what goes through a face of a cell in a step is as much of a cell on every grid)
             Place::Wall(_) => 1.0,
         };
-        Source { during: self.during.map(|t| t * by), fluid: self.fluid * more, gives: self.gives.iter().map(|v| v * more).collect(), ..self.clone() }
+        let course = self.course.clone().map(|c| -> Course { Arc::new(move |t| c(t.map(|t| t / by))) });
+        Source { during: self.during.map(|t| t * by), course, fluid: self.fluid * more, gives: self.gives.iter().map(|v| v * more).collect(), ..self.clone() }
     }
 
     /// Whether it shares out what it lets out in a volume.
@@ -197,10 +259,11 @@ impl Source {
         matches!(self.at, Place::Volume(_))
     }
 
-    /// How much of the step from the time `time` on it is on for.
+    /// How much of what is said of it for a step it does in the step from the time `time` on.
     pub(crate) fn on(&self, time: usize) -> f64 {
         let begins = time as f64;
-        (self.during[1].min(begins + 1.0) - self.during[0].max(begins)).max(0.0)
+        let [from, to] = [self.during[0].max(begins), self.during[1].min(begins + 1.0)];
+        if to > from { (to - from) * self.course.as_ref().map_or(1.0, |c| c([from, to])) } else { 0.0 }
     }
 }
 
@@ -212,6 +275,10 @@ pub(super) struct Rates {
     pub eddies: f64,
     /// [`Carried::range`].
     pub range: [f64; 2],
+    /// [`Carried::level`].
+    pub level: f64,
+    /// [`Carried::lighter`].
+    pub lighter: f64,
     /// Less than this of it is none.
     pub trace: f64,
 }
@@ -290,6 +357,10 @@ pub(crate) struct Cargo {
     pub next: Option<Pops>,
     /// The viscosity of the eddies in each cell, and the square of the speed there.
     stirs: Option<Pops>,
+    /// Where what the fluid carries makes it lighter, the speed of each cell after the step and how much more fluid than at rest it has,
+    /// and what its neighbours' weight does to that speed. Both are empty where nothing does.
+    states: Option<Pops>,
+    swung: Option<Pops>,
     /// The walls that each of `what` goes through.
     pub holds: Vec<Vec<Hold>>,
     /// Where each of `sources` lets out what it does.
@@ -302,6 +373,13 @@ pub(crate) struct Cargo {
     pub tolls: [Toll; 2],
     /// Take each cell by itself instead of those of a row side by side, which is slower and gives the same (for a test).
     pub one_by_one: bool,
+}
+
+impl Cargo {
+    /// Whether anything of it makes the fluid lighter or heavier, which then has an inertia of its own.
+    pub(crate) fn weighs(&self) -> bool {
+        self.what.iter().any(|w| w.lighter != 0.0)
+    }
 }
 
 /// The cells that get something of a source.
@@ -375,12 +453,15 @@ impl Solver {
         let of_sources = sources.iter().filter_map(|s| if let Place::Wall(of) = &s.at { Some(*of) } else { None });
         let walls: Vec<OfWall> = what.iter().flat_map(|w| w.walls.iter().map(|h| h.0)).chain(of_sources).collect();
         let links = if walls.is_empty() { vec![] } else { self.links_to(&walls) };
+        let weighed = if what.iter().any(|w| w.lighter != 0.0) { g.n() } else { 0 };
         self.cargo = Cargo {
             holds: what.iter().map(|w| self.holds(&w.walls, &links)).collect(),
             outlets: sources.iter().map(|s| self.outlet(&s.at, &links)).collect(),
             mouths,
             open: self.bcs.iter().flat_map(|bc| what.iter().map(|w| (w.outside)(middle(bc.idx)))).collect(),
             stirs: Some(Pops::zeros(self.precision(), 2 * g.n())),
+            states: Some(Pops::zeros(self.precision(), 4 * weighed)),
+            swung: Some(Pops::zeros(self.precision(), 3 * weighed)),
             next: Some(now.clone()),
             now: Some(now),
             what,
@@ -550,10 +631,19 @@ impl Solver {
             self.cargo = cargo;
             return;
         };
-        let rates: Vec<Rates> = cargo.what.iter().map(|w| Rates { still: w.still, eddies: 1.0 / w.schmidt, range: w.range, trace: TRACE * (w.range[1] - w.range[0]).min(1.0) }).collect();
+        let (Some(states), Some(swung)) = (cargo.states.as_mut(), cargo.swung.as_mut()) else { unreachable!("made with the rest") };
+        let rates = cargo.what.iter().map(|w| Rates {
+            still: w.still,
+            eddies: 1.0 / w.schmidt,
+            range: w.range,
+            level: w.level,
+            lighter: w.lighter,
+            trace: TRACE * (w.range[1] - w.range[0]).min(1.0),
+        });
+        let rates: Vec<Rates> = rates.collect();
         cargo.tolls[1].begin(now, n);
         macro_rules! run {
-            ($k:ident, $src:expr, $dst:expr, $now:expr, $next:expr, $stirs:expr) => {{
+            ($k:ident, $src:expr, $dst:expr, $now:expr, $next:expr, $stirs:expr, $states:expr, $swung:expr) => {{
                 let c = $k::Ctx {
                     grid: self.grid,
                     faces: self.faces,
@@ -571,15 +661,15 @@ impl Solver {
                     moment_ref: [0.0; 3],
                     zones: &self.zones,
                 };
-                $k::stirred::<L>(&c, $src, $stirs);
-                let x = $k::Carry { what: &rates, stirs: $stirs, side_by_side: !cargo.one_by_one };
-                $k::carry::<L>(&c, &x, $src, $dst, $now, $next);
+                $k::stirred::<L>(&c, $src, $dst, $stirs, $states);
+                let x = $k::Carry { what: &rates, stirs: $stirs, states: $states, nu: self.nu, side_by_side: !cargo.one_by_one };
+                $k::carry::<L>(&c, &x, $src, $dst, $now, $next, $swung);
                 cargo.tolls.iter_mut().filter(|t| !t.links.is_empty()).for_each(|t| $k::collect::<L>(&c, &x, $src, $now, t));
             }};
         }
-        match (&self.src, &self.dst, now, &mut *next, &mut *stirs) {
-            (Pops::Single(s), Pops::Single(d), Pops::Single(a), Pops::Single(b), Pops::Single(e)) => run!(k32, s, d, a, b, e),
-            (Pops::Double(s), Pops::Double(d), Pops::Double(a), Pops::Double(b), Pops::Double(e)) => run!(k64, s, d, a, b, e),
+        match (&self.src, &self.dst, now, &mut *next, &mut *stirs, &mut *states, &mut *swung) {
+            (Pops::Single(s), Pops::Single(d), Pops::Single(a), Pops::Single(b), Pops::Single(e), Pops::Single(u), Pops::Single(v)) => run!(k32, s, d, a, b, e, u, v),
+            (Pops::Double(s), Pops::Double(d), Pops::Double(a), Pops::Double(b), Pops::Double(e), Pops::Double(u), Pops::Double(v)) => run!(k64, s, d, a, b, e, u, v),
             _ => unreachable!("the populations and what the fluid carries share one precision"),
         }
         for ((source, out), on) in cargo.sources.iter().zip(&cargo.outlets).zip(&on).filter(|(_, on)| **on > 0.0) {
@@ -637,16 +727,39 @@ impl Solver {
             }
         }
         // and it lifts the fluid
-        let lifts: Vec<(V3, f64)> = cargo.what.iter().map(|w| (w.lifts, w.level)).collect();
-        if lifts.iter().any(|l| l.0 != [0.0; 3]) {
-            match (&mut self.dst, &*next) {
-                (Pops::Single(d), Pops::Single(c)) => k32::lift::<L>(&self.flags, &lifts, c, d),
-                (Pops::Double(d), Pops::Double(c)) => k64::lift::<L>(&self.flags, &lifts, c, d),
+        let lifts: Vec<(V3, f64, f64)> = cargo.what.iter().map(|w| (w.lifts, w.level, w.lighter)).collect();
+        if lifts.iter().any(|l| l.0 != [0.0; 3] || l.2 != 0.0) {
+            let (grid, faces, flags) = (self.grid, &self.faces, &self.flags[..]);
+            match (&mut self.dst, &*next, &*states, &*swung) {
+                (Pops::Single(d), Pops::Single(c), Pops::Single(s), Pops::Single(u)) => k32::lift::<L>(&k32::Round { grid, faces, flags }, &lifts, c, d, s, u),
+                (Pops::Double(d), Pops::Double(c), Pops::Double(s), Pops::Double(u)) => k64::lift::<L>(&k64::Round { grid, faces, flags }, &lifts, c, d, s, u),
                 _ => unreachable!("the populations and what the fluid carries share one precision"),
             }
         }
         std::mem::swap(&mut cargo.now, &mut cargo.next);
         self.cargo = cargo;
+    }
+
+    /// A box with finer cells in this grid has done its steps, and the cells under it have what their children say: give the light fluid
+    /// of the cells beside it the push for how much more or less that is than what this grid's own step gave them.
+    ///
+    /// The next step goes by what the cells have now. The push of light fluid's own inertia at the end of a step stands for a part of that
+    /// step, and by another pressure than that the shortest sound, which turns at every step, would grow at the edge of the box.
+    pub(crate) fn push_beside_box(&mut self) {
+        let Cargo { what, now: Some(now), states: Some(states), tolls, .. } = &self.cargo else { return };
+        let quick = |cell: usize| {
+            let thin: f64 = what.iter().enumerate().map(|(s, w)| w.lighter * (now.at(cell * what.len() + s) - w.level)).sum();
+            1.0 / (1.0 - thin).max(LIGHTEST)
+        };
+        let beside: Vec<(u32, f64)> = tolls[1].at.iter().map(|&cell| (cell, quick(cell as usize))).collect();
+        let (grid, faces, flags) = (self.grid, &self.faces, &self.flags[..]);
+        match (&mut self.src, states, self.lat.q) {
+            (Pops::Single(f), Pops::Single(s), Q19::Q) => k32::push_again::<Q19>(&k32::Round { grid, faces, flags }, &beside, f, s),
+            (Pops::Double(f), Pops::Double(s), Q19::Q) => k64::push_again::<Q19>(&k64::Round { grid, faces, flags }, &beside, f, s),
+            (Pops::Single(f), Pops::Single(s), _) => k32::push_again::<Q27>(&k32::Round { grid, faces, flags }, &beside, f, s),
+            (Pops::Double(f), Pops::Double(s), _) => k64::push_again::<Q27>(&k64::Round { grid, faces, flags }, &beside, f, s),
+            _ => unreachable!("the populations and what the fluid carries share one precision"),
+        }
     }
 
     /// What comes into a cell in a step through the wall `h` of something that spreads with `still` in a fluid at rest and with
@@ -709,7 +822,9 @@ mod tests {
                     precision,
                 });
                 let wave = |k: f64| -> Amount { std::sync::Arc::new(move |p: V3| (0.7 * p[0] + (1.0 + k) * p[1] - 0.4 * k * p[2]).sin()) };
-                let what = |k: usize| Carried { still: 1e-3 * k as f64, start: wave(k as f64), outside: everywhere(1.0), lifts: [0.0, 0.0, 1e-5], ..Default::default() };
+                // (one of three makes the fluid lighter, so that it has its own inertia)
+                let lighter = |k: usize| if k == 1 { 0.2 } else { 0.0 };
+                let what = |k: usize| Carried { still: 1e-3 * k as f64, start: wave(k as f64), outside: everywhere(1.0), lifts: [0.0, 0.0, 1e-5], lighter: lighter(k), ..Default::default() };
                 s.set_carried((0..n).map(what).collect(), vec![], vec![]);
                 s.cargo.one_by_one = one_by_one;
                 (0..40).for_each(|_| s.step());

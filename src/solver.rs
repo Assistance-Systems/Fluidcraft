@@ -139,7 +139,7 @@ mod k64 {
 }
 
 pub(crate) mod carried;
-pub use carried::{everywhere, Amount, Behind, Carried, OfWall, Place, Source};
+pub use carried::{everywhere, Amount, Behind, Carried, Course, OfWall, Place, Source};
 use carried::Cargo;
 pub(crate) mod gusts;
 mod inlet;
@@ -372,7 +372,7 @@ pub struct Solver {
     pub grid: Grid,
     pub faces: [[Face; 2]; 3],
     pub(crate) src: Pops,
-    dst: Pops,
+    pub(crate) dst: Pops,
     pub flags: Vec<u8>,
     pub(crate) bnd: Vec<u32>,
     pub(crate) qs: Vec<[f32; QMAX]>,

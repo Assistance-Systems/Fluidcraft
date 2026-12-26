@@ -373,7 +373,6 @@ impl Model {
                 "bp.fire.radiation",
                 "bp.fire.transient",
                 "bp.fire.opening_pressure",
-                "bp.fire.ignored_by_lbm",
             ],
             Model::Ventilation => &[
                 "ventilation.settings",
