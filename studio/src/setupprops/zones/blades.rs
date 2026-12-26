@@ -104,7 +104,7 @@ pub(super) fn model_edit(model: &Value, key: &str, new: &Value) -> Option<Value>
 
 impl Panel<'_> {
     /// A row with a number kept as typed (degrees stay degrees), `unit` shown after it.
-    fn plain_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, v: f64, unit: &str) {
+    pub(super) fn plain_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, v: f64, unit: &str) {
         crate::app::field(ui, label);
         crate::app::in_row(ui, |ui| {
             if let Some(x) = self.num_box(ui, key, label, Some(v), "", Dim::NONE, 90.0, "") {

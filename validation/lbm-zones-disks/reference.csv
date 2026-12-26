@@ -1,0 +1,13 @@
+case,metric,value,lo,hi,source
+# Momentum theory (Rankine 1865, Froude 1889; Glauert 1947): thrust coefficient 1 in a stream of 2 m/s of air of 1.2 kg/m3, a disk of radius 0.04 m.
+given,thrust,0.012064,,,"what the disk was told, N: 0.5 rho U^2 pi R^2"
+given,torque,1e-4,,,"what the disk was told, N m"
+given,speed_at_the_disk,2.4142,,,"exact in momentum theory: U (1 + sqrt 2) / 2, m/s"
+open_water,thrust,0.012064,,,"the curve at the free stream's advance ratio, N"
+fan,volume_flow,0.011043,,,"exact in momentum theory: the speed at the disk times the area outside a hub of 0.012 m, m3/s"
+fan,pressure_rise,2.4,,,"exact in momentum theory: 0.5 rho U^2, Pa; each fan's own is its curve's at the flow it moves"
+# Code to code: the finite volumes on cells of 0.005 m (Simple on a block mesh, laminar and steady).
+both,crown_force,0.0070002,,,"FluidCraft finite volumes, 96 x 46 x 46 cells, N"
+both,crown_mean_speed,1.2465,,,"as above, m/s"
+both,fan_volume_flow,0.011874,,,"as above, m3/s"
+both,fan_pressure_rise,2.4505,,,"as above, Pa"

@@ -1,0 +1,38 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-zones-disks"
+title = "Propeller disks and fans in the lattice Boltzmann wind tunnel (momentum theory, and both solvers)"
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "PHYS-LATTICE-ZONES"
+tests = "Propeller disks and fans as a push in the lattice Boltzmann wind tunnel: thrust and torque as told, the flow through a disk by momentum theory, open-water and fan curves that the run ends on, a run that goes on from a file, the graphics card against the processor, and the same crown and the same fan in the finite volumes"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "tunnel"
+tier = "quick"
+package = "fluidcraft"
+test = "tunnel_zones"
+
+[[harness.run]]
+grid = "both-solvers"
+tier = "quick"
+package = "fluidcraft-api"
+test = "zones_in_both_solvers"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "tunnel_zones"
+filter = "the_graphics_card_gives_the_same_figures"
+
+[setup]
+geometry = "a disk of radius 0.04 m and thickness 0.03 m across the stream, in a tunnel 0.48 m long and 0.32 m wide and high; both solvers: a sphere of radius 0.03 m, and the same disk, in a channel 0.23 m wide and high"
+fluid = "1.2 kg/m3, 1.5e-5 m2/s; both solvers: 1.5e-3 m2/s"
+conditions = "2 m/s; thrust coefficient 1; both solvers: leaves with C_d a = 32 1/m, and a fan with 7.2 Pa at no flow and none at 0.018 m3/s"
+mesh = "cells of 0.01 m: 4 along the radius"
+measured = "the figures a run reports of its zones, on average over its last quarter; the speed 0.055, 0.105 and 0.205 m behind the zone"

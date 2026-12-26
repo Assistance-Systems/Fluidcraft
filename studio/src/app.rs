@@ -21,8 +21,9 @@ use fluidcraft::case::{
     Basis, Case, Edit, Kind, Logic, MeshKind, Normalisation, ObjectList, PolySource, Precision, Progress, RansModel, RefArea, ReferenceValues, Report, ReportContext, ReportKind,
     RunKind, SceneKind, SolverMethod, StopCriterion, StopKind, TimeScheme, XAxis,
 };
+use fluidcraft::geometry::Grid;
 use fluidcraft::solver::Collision;
-use fluidcraft::tunnel::{bytes_per_cell, cells_in, layout, level_cells, level_grids, RefineMode, Sample};
+use fluidcraft::tunnel::{bytes_per_cell, grids_of, level_cells, level_grids, RefineMode, Sample, TunnelOpts};
 use fluidcraft::refine::Criterion;
 use fluidcraft_case::resolved::Resolved;
 use fluidcraft_case::setup::{Turbulence, WallTreatment};
@@ -284,6 +285,8 @@ pub struct Studio {
     import_parts: crate::importdialog::ImportDialog,
     /// The parameter-study window.
     study: crate::study::StudyWindow,
+    /// The Wind comfort window.
+    wind_comfort: crate::windcomfort::WindComfortWindow,
     /// The Render in Blender window.
     blender: crate::blender_window::BlenderWindow,
     /// The time bar over the field scenes (playback of the solution history) and Tools > Export animation.
@@ -413,11 +416,12 @@ struct SceneContext {
     domain: Option<([f64; 3], [f64; 3])>,
     reports: Vec<(String, String)>,
     symmetry: Vec<(fluidcraft_case::scene::MirrorAxis, bool)>,
+    inlets_inside: Option<Vec<String>>,
 }
 
 impl SceneContext {
     fn editor(&self) -> crate::scene_editor::Context<'_> {
-        crate::scene_editor::Context { catalog: &self.catalog, surfaces: &self.surfaces, parts: &self.parts, centre: self.centre, size: self.size, speed: self.speed, domain: self.domain, reports: &self.reports, symmetry: &self.symmetry }
+        crate::scene_editor::Context { catalog: &self.catalog, surfaces: &self.surfaces, parts: &self.parts, centre: self.centre, size: self.size, speed: self.speed, domain: self.domain, reports: &self.reports, symmetry: &self.symmetry, inlets_inside: self.inlets_inside.as_deref() }
     }
 }
 
@@ -533,6 +537,7 @@ impl Studio {
             setup_dialogs: Default::default(),
             import_parts: Default::default(),
             study: Default::default(),
+            wind_comfort: Default::default(),
             blender: Default::default(),
             timebar: Default::default(),
             ribbon_tab: None,
@@ -887,8 +892,8 @@ impl Studio {
 
     /// Log the notes a command's result has.
     fn notes(&mut self, r: &serde_json::Value) {
-        for n in r["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) {
-            self.info(n.to_string());
+        for n in r["notes"].as_array().into_iter().flatten().chain([&r["note"]]).filter_map(|n| n.as_str()) {
+            self.info(upper_first(n));
         }
     }
 
@@ -906,6 +911,7 @@ impl Studio {
         self.mesh_status = Default::default();
         self.answers = Default::default();
         self.mesh_job = None;
+        self.wind_comfort.another_case();
         self.field_views.reset_case();
         self.link_sync.reset();
         self.stored = Default::default();
@@ -1047,8 +1053,10 @@ impl Studio {
         }
         self.reset_case_views();
         self.ribbon_tab = Some(crate::ribbon::Tab::Geometry);
-        // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes
-        if !crate::setuptree::is_setup_case(&self.session.case) {
+        let round_buildings = self.session.case.wind_comfort.is_some();
+        // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes (that round
+        // buildings has the fidelity picked with its other inputs)
+        if !crate::setuptree::is_setup_case(&self.session.case) && !round_buildings {
             let _ = fluidcraft::preflight::set_level(&mut self.session.case, fluidcraft::preflight::Level::Draft);
             if empty {
                 self.session.mark_saved();
@@ -1061,6 +1069,11 @@ impl Studio {
         self.selected = crate::setuptree::first_input(&self.session.case, self.part.is_some());
         self.reveal = true;
         self.start_page = false;
+        // the rest of a study of the wind comfort is in its window: what was done to the tunnel, and the runs
+        if round_buildings {
+            self.wind_comfort.open = true;
+            self.wind_comfort.done("wind_comfort.prepare", &serde_json::json!({"did": r["notes"]}));
+        }
         self.info(if empty { "new empty case".to_string() } else { format!("new case from the template \"{title}\"; save it to keep it") });
     }
 
@@ -1097,6 +1110,7 @@ impl Studio {
                     }
                 }
                 self.after_agent();
+                self.notes(&r);
             }
             Err(e) => self.error(format!("{id}: {e}")),
         }
@@ -1745,6 +1759,8 @@ impl Studio {
                 FromWorker::Limit(total) => run.total = total,
                 // the advisor reads where the Courant number was largest from the session's run
                 FromWorker::CourantSpot(_) => {}
+                // the study of the wind comfort reads it from the runs of its own
+                FromWorker::Wind(_) => {}
                 FromWorker::Met(m) => run.met = m,
                 FromWorker::HistoryCleared => {
                     run.history_cleared = true;
@@ -2079,6 +2095,9 @@ impl Studio {
             ui.menu_button("Tools", |ui| {
                 if ui.button("Parameter study…").on_hover_text("Vary inputs from a table and run every variant; see the worst case per goal.").clicked() {
                     self.study.open = true;
+                }
+                if ui.button("Wind comfort…").on_hover_text("How often it blows too hard for people on foot round the buildings: the wind from every direction, by NEN 8100 or Lawson").clicked() {
+                    self.wind_comfort.open = true;
                 }
                 if ui.button("Jobs…").on_hover_text("Runs that go on in the background, also when Studio is closed").clicked() {
                     self.jobs.open = true;
@@ -2863,12 +2882,11 @@ impl Studio {
         }
     }
 
-    /// Grid size and spacing of a lattice with `cells` across the part, when a part is loaded,
+    /// The grids of a lattice with `cells` across the part, coarsest first, when a part is loaded,
     /// in the tunnel the run makes (the region's domain when you set one).
-    fn lattice(&self, cells: usize) -> Option<([usize; 3], f64)> {
-        let s = self.session.case.tunnel.scale;
-        let domain = self.session.case.tunnel_domain();
-        self.part_size.map(|sz| layout(sz.map(|v| v * s), cells, domain.as_ref()))
+    fn lattice(&self, cells: usize) -> Option<Vec<Grid>> {
+        let o = TunnelOpts { cells, ..self.session.case.tunnel_opts() };
+        self.part_size.map(|sz| grids_of(sz.map(|v| v * o.scale), &o))
     }
 
     /// Time step and flow-through time of the run as set up now, s: the lattice's, or a
@@ -3196,6 +3214,7 @@ impl Studio {
             Act::Level(l) => self.action(ctx, crate::preflight::Action::Level(l)),
             Act::Report => self.report_window.open_for(&self.session),
             Act::Study => self.study.open = true,
+            Act::WindComfort => self.wind_comfort.open = true,
             Act::Blender => self.blender.open = true,
             Act::DarkTheme => {
                 let dark = ctx.theme() == egui::Theme::Dark;
@@ -3565,7 +3584,7 @@ impl Studio {
             Some(MeshKey::Auto { .. }) => Some(self.automesh.plan(&key_text, &self.session.case, name)),
             _ => None,
         };
-        let precision = self.session.case.tunnel_opts().precision;
+        let opts = self.session.case.tunnel_opts();
         let generated = self.session.case.meshes.get(i).unwrap().generated.clone();
         let status = self.mesh_status.get(name).cloned();
         let mut value_changes: Vec<crate::automesh::Change> = vec![];
@@ -3593,12 +3612,12 @@ impl Studio {
                     field(ui, "Cells across part");
                     ui.add(egui::Slider::new(cells, 8..=256).logarithmic(true));
                     ui.end_row();
-                    if let Some((dims, dx)) = stats {
-                        let nc = cells_in(dims);
+                    if let Some(grids) = &stats {
+                        let (nc, dims) = (level_cells(grids).0, grids[0].dims());
                         field(ui, "Cell size");
-                        ui.label(format!("{dx:.3e} m"));
+                        ui.label(format!("{:.3e} m", grids[grids.len() - 1].dx));
                         ui.end_row();
-                        field(ui, "Grid");
+                        field(ui, if grids.len() > 1 { "Coarsest grid" } else { "Grid" });
                         ui.label(format!("{} × {} × {}", dims[0], dims[1], dims[2]));
                         ui.end_row();
                         field(ui, "Cells");
@@ -3608,7 +3627,7 @@ impl Studio {
                             SolverMethod::Lbm { collision, .. } => collision,
                             _ => Collision::Trt,
                         };
-                        let gb = nc as f64 * bytes_per_cell(col, precision) as f64 / 1e9;
+                        let gb = nc as f64 * bytes_per_cell(col, opts.precision) as f64 / 1e9;
                         field(ui, "Memory");
                         let c = if gb > 10.0 { Color32::from_rgb(210, 100, 40) } else { ui.visuals().text_color() };
                         ui.colored_label(c, format!("{gb:.2} GB"));
@@ -3634,6 +3653,10 @@ impl Studio {
                         ui.end_row();
                     }
                     if r.mode != RefineMode::Off {
+                        field(ui, "Room round the part");
+                        ui.add(egui::Slider::new(&mut r.margin, 0.05..=3.0).suffix(" part lengths"))
+                            .on_hover_text("how far the finest box reaches round the part, at least eight of its cells; each coarser box reaches twice as far");
+                        ui.end_row();
                         field(ui, "Wake length");
                         ui.add(egui::Slider::new(&mut r.wake, 0.0..=6.0).suffix(" part lengths along +X")).on_hover_text("how far the finest box reaches past the part along +X (the flow direction); each coarser box reaches twice as far");
                         ui.end_row();
@@ -3665,8 +3688,7 @@ impl Studio {
                                 .on_hover_text("most cells all levels may hold together; 0 = no limit. The threshold is raised when the flow asks for more");
                             ui.end_row();
                         }
-                        let mut o = self.session.case.tunnel.clone();
-                        o.cells = *cells;
+                        let o = TunnelOpts { cells: *cells, refinement: r.clone(), ..opts.clone() };
                         if let Some(sz) = self.part_size {
                             match level_grids(sz.map(|v| v * o.scale), &o) {
                                 Ok(g) => {
@@ -3867,13 +3889,23 @@ impl Studio {
     }
 
     /// What the 3D views draw see-through of the node picked in the tree, with the mesh it
-    /// belongs to, in metres: an automated mesh's wake refinement, or a refinement zone.
+    /// belongs to, in metres: an automated mesh's wake refinement, a refinement zone, or a
+    /// physics zone with the edges of the region's others (for the mesh scenes: the geometry
+    /// scene draws every zone itself).
     fn picked_preview(&self) -> Option<(String, crate::viewport::Preview)> {
         match &self.selected {
             NodeId::Obj(Kind::Mesh, m) | NodeId::MeshControl(m, _) => Some((m.clone(), self.automesh.preview(m)?)),
             NodeId::MeshZone(m, z) => {
                 let zone = crate::tree::zones_of(&self.session.case, m)?.iter().find(|x| &x.name == z)?;
                 Some((m.clone(), crate::viewport::Preview::shape(&zone.shape)))
+            }
+            NodeId::Setup(crate::setuptree::SetupNode::Zone(r, z)) => {
+                let zones = &self.session.case.setup.regions.by_name(r)?.zones;
+                let mut v = crate::viewport::Preview::shape(&zones.by_name(z)?.shape);
+                for other in zones.iter().filter(|o| o.name != *z) {
+                    v.lines.extend(crate::viewport::Preview::shape(&other.shape).lines);
+                }
+                Some((self.session.case.solver.mesh.clone(), v))
             }
             // a part's feature curves, and the picked surface see-through: for the Geometry view only
             NodeId::TunnelPart(p) => Some((String::new(), self.part_view(p, None)?)),
@@ -5311,7 +5343,7 @@ impl Studio {
         grid(ui, &mut |ui| {
             field(ui, "Field").on_hover_text("The field whose values are sorted into bins: any field of the solution, a derived field or a field function (STAR-CCM+: histogram plot, the scalar)");
             let before = h.field.clone();
-            let cx = crate::scene_editor::Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[] };
+            let cx = crate::scene_editor::Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
             crate::scene_editor::field_picker(ui, "histogram field", &mut h.field, &cx, false, true);
             state.1 |= h.field != before;
             ui.end_row();
@@ -5565,13 +5597,14 @@ impl Studio {
     /// domain, or of the part before there is a solution), which can then be edited.
     fn velocity_plane_to_field_scene(&mut self, i: usize) {
         let kind = self.session.case.scenes.get(i).unwrap().kind.clone();
-        let f = match self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&kind, set)) {
+        let inside = self.session.case.fluid_inside();
+        let f = match self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&kind, set, inside)) {
             Some(f) => f,
             None => {
                 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Displayer, FieldRef, FieldScene, RangeSpec, Shape, View};
                 let c = self.scene_context().centre;
                 let (normal, view, label) = if kind == SceneKind::VelocityVertical { ([0.0, 1.0, 0.0], View::Right, "Plane across Y") } else { ([0.0, 0.0, 1.0], View::Top, "Plane across Z") };
-                let part = Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] });
+                let part = fluidcraft_api::scenes::grey_part(inside);
                 let color = ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec { range: RangeSpec::Visible, ..ColorScaleSpec::default() } };
                 FieldScene { displayers: vec![part, Displayer::new(label, Shape::Section { origin: c, normal }, color)], view, outline: true, axes: true, ..Default::default() }
             }
@@ -5595,7 +5628,8 @@ impl Studio {
         let domain = set.as_deref().and_then(|s| s.bounds());
         let reports = case.reports.iter().map(|r| (r.name.clone(), r.shown_unit())).collect();
         let symmetry = fluidcraft_api::scenes::symmetry_sides(case);
-        SceneContext { catalog, surfaces, parts, centre, size, speed: case.tunnel.speed, domain, reports, symmetry }
+        let inlets_inside = fluidcraft_api::scenes::inlets_inside(case);
+        SceneContext { catalog, surfaces, parts, centre, size, speed: case.tunnel.speed, domain, reports, symmetry, inlets_inside }
     }
 
     /// A derived part placed around the part ("Derived parts > New"); a surface from a file
@@ -5736,7 +5770,9 @@ impl Studio {
 
     /// A field scene's editor: its displayers and every field the solution has to colour them by.
     fn field_scene_props(&mut self, ui: &mut egui::Ui, i: usize, name: &str) {
-        let c = self.scene_context();
+        let mut c = self.scene_context();
+        // a scene draws the physics zones by their names too
+        c.parts.extend(fluidcraft_api::scenes::zone_parts(&self.session.case).into_iter().map(|z| (z.name, crate::scene_editor::ZONE, true)));
         let cx = c.editor();
         let open = ui.button("Open the scene").clicked();
         self.scene_pictures(ui, i, name);
@@ -5795,8 +5831,9 @@ impl Studio {
                 match sc.kind.clone() {
                     SceneKind::Geometry => {
                         // the picked mesh's wake refinement or refinement zone, see-through, in
-                        // the part's units
-                        let preview = self.picked_preview().map(|(_, p)| p.scaled(self.session.case.tunnel.scale));
+                        // the part's units; a physics zone it highlights like a derived part
+                        let zone = matches!(self.selected, NodeId::Setup(crate::setuptree::SetupNode::Zone(..)));
+                        let preview = self.picked_preview().filter(|_| !zone).map(|(_, p)| p.scaled(self.session.case.tunnel.scale));
                         match (&mut self.part, &self.part_shown) {
                             // on the GPU when there is one, else painted on the CPU
                             (Some(v), Some(shown)) => {
@@ -5805,7 +5842,7 @@ impl Studio {
                                     Some(g) => self.geometry_pick(ui, g),
                                     None => {
                                         let picked: Vec<bool> = shown.names(&self.session.case).iter().map(|n| hl.takes(n)).collect();
-                                        v.ui(ui, true, hl.sides_only(), &picked, preview.as_ref());
+                                        v.ui(ui, !self.session.case.fluid_inside(), hl.sides_only(), &picked, preview.as_ref());
                                     }
                                 }
                             }
@@ -5840,7 +5877,7 @@ impl Studio {
                         // the plane as a field scene (part, axes, colour scale), from any solver's
                         // fields: a finite-volume run live or finished, a lattice run's last
                         // fields, or the solution saved with an opened case
-                        let plane = self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&k, set));
+                        let plane = self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&k, set, self.session.case.fluid_inside()));
                         match (tex.filter(|_| plane.is_none()), plane, &self.run) {
                             // a running lattice case: its quick live picture of the plane
                             (Some(t), _, _) => {
@@ -6791,7 +6828,7 @@ pub(crate) fn texts_on(wide: f32, mut page: impl FnMut(&mut egui::Ui)) -> Vec<(S
     });
     shapes
         .iter()
-        .filter_map(|s| match s {
+        .filter_map(|(_, s)| match s {
             egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
             _ => None,
         })
@@ -6808,7 +6845,7 @@ fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> 
     if over {
         v.push(format!("it is {wide:.0} wide"));
     }
-    v.extend(shapes.iter().filter_map(|s| match s {
+    v.extend(shapes.iter().filter_map(|(_, s)| match s {
         egui::Shape::Text(t) if t.galley.elided => Some(format!("cut short: {}", t.galley.text())),
         egui::Shape::Text(t) if past(t.pos.x + t.galley.rect.max.x) => Some(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
         egui::Shape::Rect(r) if past(r.rect.max.x) => Some(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
@@ -6819,19 +6856,19 @@ fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> 
     v
 }
 
-/// Each line of the texts drawn, with where it stands.
+/// Each line of the texts drawn, with where it is seen: a field shows as much of a long path as it has room for.
 #[cfg(test)]
-fn lines(shapes: &[egui::Shape]) -> Vec<(egui::Rect, String)> {
+fn lines(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<(egui::Rect, String)> {
     // (not the names of a plot's upright axes, which are turned)
-    let texts = shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = s { Some(t) } else { None }).filter(|t| t.angle == 0.0);
+    let texts = shapes.iter().filter_map(|(seen, s)| if let egui::Shape::Text(t) = s { Some((*seen, t)) } else { None }).filter(|(_, t)| t.angle == 0.0);
     // (in a row that goes on below, a text's lines start at the row's left, and its first at its place)
-    let rows = texts.flat_map(|t| t.galley.rows.iter().map(|r| (r.rect_without_leading_space().translate(t.pos.to_vec2()), r.text().trim().to_string())));
+    let rows = texts.flat_map(|(seen, t)| t.galley.rows.iter().map(move |r| (r.rect_without_leading_space().translate(t.pos.to_vec2()).intersect(seen), r.text().trim().to_string())));
     rows.filter(|(_, text)| !text.is_empty()).collect()
 }
 
 /// The units that are written twice: "0.2 m" with an "m" of its own right after it.
 #[cfg(test)]
-fn unit_twice(shapes: &[egui::Shape]) -> Vec<String> {
+fn unit_twice(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<String> {
     let lines = lines(shapes);
     let after = |a: &egui::Rect, b: &egui::Rect| (a.center().y - b.center().y).abs() < 4.0 && (0.0..24.0).contains(&(b.min.x - a.max.x));
     // (two numbers side by side are no units)
@@ -6842,7 +6879,7 @@ fn unit_twice(shapes: &[egui::Shape]) -> Vec<String> {
 
 /// The texts that are written over each other: a row whose last line lies behind the next row.
 #[cfg(test)]
-fn written_over(shapes: &[egui::Shape]) -> Vec<String> {
+fn written_over(shapes: &[(egui::Rect, egui::Shape)]) -> Vec<String> {
     // (the boxes of two lines right below each other touch)
     let lines: Vec<(egui::Rect, String)> = lines(shapes).into_iter().map(|(r, t)| (r.shrink(2.0), t)).filter(|(r, _)| r.is_positive()).collect();
     let mut v = vec![];
@@ -6852,13 +6889,14 @@ fn written_over(shapes: &[egui::Shape]) -> Vec<String> {
     v
 }
 
-/// The shapes `draw` draws in a high window `wide` points wide, and what it returns.
+/// The shapes `draw` draws in a high window `wide` points wide, each with the part of the window it is seen in, and
+/// what `draw` returns.
 #[cfg(test)]
-fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<egui::Shape>, f32) {
-    fn each(s: egui::Shape, all: &mut Vec<egui::Shape>) {
+fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<(egui::Rect, egui::Shape)>, f32) {
+    fn each(seen: egui::Rect, s: egui::Shape, all: &mut Vec<(egui::Rect, egui::Shape)>) {
         match s {
-            egui::Shape::Vec(v) => v.into_iter().for_each(|s| each(s, all)),
-            s => all.push(s),
+            egui::Shape::Vec(v) => v.into_iter().for_each(|s| each(seen, s, all)),
+            s => all.push((seen, s)),
         }
     }
     let ctx = egui::Context::default();
@@ -6868,7 +6906,7 @@ fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<egui::Sh
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide, 4000.0))), ..Default::default() };
         last = (vec![], 0.0);
         let out = ctx.run_ui(input, |ui| last.1 = draw(ui));
-        out.shapes.iter().for_each(|s| each(s.shape.clone(), &mut last.0));
+        out.shapes.iter().for_each(|s| each(s.clip_rect, s.shape.clone(), &mut last.0));
         out.drop_without_applying_deltas();
     }
     last
@@ -7046,6 +7084,27 @@ impl eframe::App for Studio {
                 self.info(line);
             } else {
                 self.error(line);
+            }
+        }
+        for asked in self.wind_comfort.show(&ctx, &self.session) {
+            match asked {
+                crate::windcomfort::Asked::Open(p) => self.open_path(p),
+                crate::windcomfort::Asked::Run(id, p) => match self.exec(id, p) {
+                    Ok(r) => {
+                        self.after_agent();
+                        self.notes(&r);
+                        self.wind_comfort.done(id, &r);
+                        // (whose data the buildings are)
+                        if let Some(c) = r["credit"].as_str() {
+                            self.info(c);
+                        }
+                        if let Some(p) = r["wrote"].as_str().filter(|_| id == "wind_comfort.report") {
+                            self.info(format!("wrote {p}"));
+                            open_in_browser(Path::new(p));
+                        }
+                    }
+                    Err(e) => self.error(format!("wind comfort: {e}")),
+                },
             }
         }
         let output = self.session.output_dir();

@@ -32,6 +32,8 @@
 //! * [`combustion`] – reactions in the gas mixture: rates (finite rate, eddy dissipation),
 //!   species and heat sources with the mixture's own specific heat, ignition zones
 //! * [`blade_element`] – propeller disks whose thrust and torque come from their blade sections
+//! * [`vegetation`] – trees, hedges and other plants: their drag on the wind, the turbulence they
+//!   make and break up, the heat they take from the air
 //! * [`actuator_line`] – rotors as lines of blade-element forces that turn every time step
 //! * [`phase_change`] – solidification and melting (enthalpy–porosity): latent heat and the
 //!   Carman–Kozeny sink of the mushy zone
@@ -70,6 +72,7 @@ pub mod density;
 pub mod eulerian;
 pub mod field;
 pub mod film;
+pub mod functions;
 pub mod fire;
 #[cfg(feature = "gpu")]
 pub mod gpu;
@@ -102,6 +105,7 @@ pub mod species;
 pub mod stats;
 pub mod turbulence;
 pub mod cores;
+pub mod vegetation;
 pub mod ventilation;
 pub mod viscosity;
 pub mod vof;
@@ -243,6 +247,18 @@ impl FvMesh {
         let poor = rough.iter().any(|&r| r);
         let lopsided = lopsided_faces(&weight);
         FvMesh { mesh, weight, delta, face_patch, rough, poor, lopsided, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
+    }
+
+    /// A mesh of `cells` cells of which only the addressing counts, for the matrix of several
+    /// meshes solved together ([`cht`]): internal face `f` couples cell `owner[f]` to the higher
+    /// cell `neighbour[f]`, in the order of the owners. It has no geometry.
+    pub(crate) fn addressing(cells: usize, mut owner: Vec<usize>, neighbour: Vec<usize>) -> Result<FvMesh, fluidcraft_mesh::MeshError> {
+        let ni = neighbour.len();
+        // (one boundary face, on the last cell, tells the mesh how many cells there are)
+        owner.push(cells.saturating_sub(1));
+        let end = fluidcraft_mesh::Patch { name: "end".into(), kind: PatchKind::Patch, start: ni, len: 1 };
+        let mesh = PolyMesh::new(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![vec![0, 1, 2]; ni + 1], owner, neighbour, vec![end])?;
+        Ok(FvMesh { mesh, weight: vec![], delta: vec![], face_patch: vec![0], rough: vec![], poor: false, lopsided: vec![], lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() })
     }
 
     /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow

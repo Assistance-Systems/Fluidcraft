@@ -1,0 +1,12 @@
+# Acceptance criteria. The runs are cargo tests that assert themselves (tests/tunnel_zones.rs, api/tests/zones_in_both_solvers.rs):
+#   tunnel:
+#     given: thrust, torque and power within 0.001 %; speed at the disk within 4 % of momentum theory
+#     (measured -1.8 %)
+#     open water: thrust within 5 % of the curve at the free stream's advance ratio (measured +2.9 % and
+#     -1.7 %); K_T and K_Q within 1 % of the curve where the run says it works
+#     fan: pressure rise within 0.5 % of its curve; flow within 5 % of momentum theory (measured -2.6 %)
+#     a saved run, and one whose steps are asked for in other lots: every number the same
+#   both-solvers, on cells of 0.01 m: the crown's force and mean speed within 1 % (measured 0.7 % and 0.3 %),
+#     the fan's flow within 3 % and its pressure rise within 6 % (2.7 % and 5.5 %), the speed behind them
+#     within 6.5 % and 4 % of the stream (5.7 % and 3.8 %)
+#   gpu: every figure within 0.002 %

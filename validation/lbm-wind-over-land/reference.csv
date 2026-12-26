@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# A wind over even land has the same mean at every place: the log law it came in with (exact for the set-up).
+wind-over-land,mean_over_the_log_law,1.0,,,"exact: horizontally homogeneous flow (Richards and Hoxey 1993, J. Wind Eng. Ind. Aerodyn. 46-47, 145-153)"
+# Its standard deviations and its stress near the ground, over the friction velocity and its square.
+wind-over-land,deviation_along,2.4,,,"H. A. Panofsky and J. A. Dutton, Atmospheric Turbulence, Wiley 1984"
+wind-over-land,deviation_across,1.9,,,"The same"
+wind-over-land,deviation_up_and_down,1.25,,,"The same"
+wind-over-land,stress,1.0,,,"exact: the stress is the same at every height near the ground"

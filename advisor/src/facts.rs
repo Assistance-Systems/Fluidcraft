@@ -26,6 +26,9 @@ pub struct Facts {
     pub solver: SolverKind,
     /// The free stream and the body (None until a part is loaded).
     pub flow: Option<Flow>,
+    /// The passages, when the fluid is inside the parts (`flow` and `domain` are then None).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passage: Option<fluidcraft_case::regime::Passage>,
     pub physics: Option<Physics>,
     /// The lattice Boltzmann grid, when that is the solver.
     pub lattice: Option<Lattice>,
@@ -70,12 +73,21 @@ pub struct Facts {
     /// The porous zones and nets of the region.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub porous: Vec<crate::PorousFacts>,
+    /// Trees and other vegetation of the region.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vegetation: Vec<crate::VegetationFacts>,
+    /// The wind over land or sea that comes into the region, and the case's study of the wind comfort in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wind: Option<crate::WindFacts>,
     /// Rotating zones (frozen rotor) and the walls that turn.
     #[serde(default)]
     pub rotation: Option<crate::RotationFacts>,
     /// Solids that conduct heat with the fluid (conjugate heat transfer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solids: Vec<SolidFacts>,
+    /// Pairs of solid parts that lie against each other and have no contact of their own, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub touching: Vec<[String; 2]>,
     /// A structure coupled to the flow (FSI).
     #[serde(default)]
     pub fsi: Option<FsiFacts>,
@@ -1070,7 +1082,8 @@ pub struct DiskFacts {
     pub hub: f64,
     pub thickness: f64,
     /// The automated mesh and the cell size it gives the disk: its base size, refined to the
-    /// finest refinement zone that holds the disk's centre, m. None for other meshes.
+    /// finest refinement zone that holds the disk's centre, m; or the lattice and the size of its
+    /// cells there. None for other meshes.
     pub mesh: Option<(String, f64)>,
     /// The speed the flow comes in at (the inlet's or the free stream's), m/s, and the fluid's
     /// density, kg/m³.

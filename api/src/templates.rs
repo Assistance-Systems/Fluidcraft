@@ -30,6 +30,8 @@ pub fn forms(list: &[(&str, &str)], schema: &Value) -> Vec<Value> {
 pub fn title(id: &str) -> String {
     match id {
         "wind_tunnel" => fluidcraft_case::setup::templates::WIND_TUNNEL.into(),
+        "internal_flow" => "Flow inside a part".into(),
+        "wind_comfort" => "Wind comfort round buildings".into(),
         "free_fall_lifeboat" => fluidcraft_case::setup::templates::FREE_FALL_LIFEBOAT.into(),
         _ => sentence(id),
     }
@@ -139,6 +141,8 @@ fn input(template: &str, name: &str, prop: &Value, required: bool) -> Value {
 fn order(template: &str) -> &'static [&'static str] {
     match template {
         "wind_tunnel" => &["part", "scale", "speed", "fluid", "ground"],
+        "internal_flow" => &["part", "scale", "speed", "fluid"],
+        "wind_comfort" => &["buildings", "scale", "land", "level", "weather"],
         "free_fall_lifeboat" => &["hull", "scale", "hull_length", "mass", "cg", "inertia", "drop_height", "ramp_angle", "slide_length", "water"],
         _ => &[],
     }
@@ -159,11 +163,27 @@ fn units(guess: bool) -> Value {
 fn look(template: &str, name: &str) -> Value {
     match (template, name) {
         ("wind_tunnel", "part") => json!({"label": "Part", "kind": "file", "files": ["stl", "3mf", "step", "stp"], "empty": "import the part later"}),
-        ("wind_tunnel", "scale") => json!({"label": "Units", "kind": "choice", "choices": units(true), "default": null}),
+        ("internal_flow", "part") => json!({
+            "label": "Part",
+            "kind": "file",
+            "files": ["stl", "3mf", "step", "stp"],
+            "help": "The pipe, duct, valve or tank as it is drawn, walls and all: each of its openings gets a lid. The fluid itself, as a closed part, will do too."
+        }),
+        ("wind_tunnel" | "internal_flow", "scale") => json!({"label": "Units", "kind": "choice", "choices": units(true), "default": null}),
         ("wind_tunnel", "speed") => json!({"label": "Velocity", "unit": "m/s", "default": 10.0}),
         ("wind_tunnel", "fluid") => {
             let choices = ["Air", "Water", "Sea water"].map(|m| json!({"label": m, "value": m}));
             json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": "Air", "help": "A material of the library: its density and viscosity are the tunnel's fluid."})
+        }
+        ("internal_flow", "speed") => json!({
+            "label": "Velocity",
+            "unit": "m/s",
+            "default": fluidcraft::model::InternalFlow::SPEED,
+            "help": "How fast the fluid comes in at the inlet: the first opening from low to high x. To make another opening the inlet, change its Type once the case is made."
+        }),
+        ("internal_flow", "fluid") => {
+            let choices = ["Water", "Sea water", "Air"].map(|m| json!({"label": m, "value": m}));
+            json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": fluidcraft::model::InternalFlow::FLUID, "help": "A material of the library: its density and viscosity are those of the flow."})
         }
         ("wind_tunnel", "ground") => json!({
             "label": "Ground at the part's lowest point",
@@ -171,6 +191,24 @@ fn look(template: &str, name: &str) -> Value {
             "default": false,
             "help": "On: the part stands on the ground (a car on the road, a building) and the floor of the tunnel touches its lowest point. Off: the part floats in the middle of the tunnel, as a ball or a wing does."
         }),
+        ("wind_comfort", "buildings") => json!({
+            "label": "Buildings",
+            "kind": "file",
+            "files": ["json", "geojson", "stl", "3mf", "step", "stp"],
+            "help": "The buildings at full size, those round the place too. A map: an OpenStreetMap reply from the Overpass API (out geom), or GeoJSON. Or a model of them with z up and y to the north; Wind comfort can say another way later."
+        }),
+        ("wind_comfort", "scale") => json!({"label": "Units", "kind": "choice", "choices": units(false), "default": 1.0, "help": "The length unit an STL file was written in. The other files carry their own."}),
+        ("wind_comfort", "land") => {
+            use fluidcraft_case::wind::Land;
+            let choices = Land::ALL.map(|l| json!({"label": l.label(), "value": l}));
+            json!({"label": "Land round them", "kind": "choice", "choices": choices, "default": Land::default(), "help": "What the wind comes in over before it reaches the buildings: the rougher the land, the slower the wind near the ground."})
+        }
+        ("wind_comfort", "level") => {
+            use fluidcraft::preflight::Level;
+            let choices = Level::ALL.map(|l| json!({"label": l.label(), "value": l}));
+            json!({"label": "Fidelity", "kind": "choice", "choices": choices, "default": Level::Draft, "help": "How fine the cells are where people walk, and how long each direction runs. Draft is a first look; the case can be made finer later."})
+        }
+        ("wind_comfort", "weather") => json!({"label": "Weather file", "kind": "file", "files": ["csv", "txt"], "empty": "read it later"}),
         ("free_fall_lifeboat", "hull") => {
             json!({"label": "Hull file", "kind": "file", "files": ["stl"], "help": "The hull geometry (an STL file), in the boat's own coordinates."})
         }
@@ -225,6 +263,17 @@ mod tests {
         assert_eq!(tunnel["inputs"].as_array().unwrap().len(), 5);
         let ground = tunnel["inputs"].as_array().unwrap().iter().find(|i| i["name"] == "ground").unwrap();
         assert_eq!((ground["kind"].as_str(), ground["default"].as_bool(), ground["required"].as_bool()), (Some("bool"), Some(false), Some(false)));
+        // the flow inside a part needs its part, and is water at walking speed unless told otherwise
+        let pipe = f.iter().find(|t| t["template"] == "internal_flow").unwrap();
+        assert_eq!(pipe["title"], "Flow inside a part");
+        let of: Vec<[&Value; 3]> = pipe["inputs"].as_array().unwrap().iter().map(|i| ["name", "required", "default"].map(|k| &i[k])).collect();
+        assert_eq!(of[0][..2], [&json!("part"), &json!(true)]);
+        assert_eq!(of[1..], [[&json!("scale"), &json!(false), &Value::Null], [&json!("speed"), &json!(false), &json!(1.0)], [&json!("fluid"), &json!(false), &json!("Water")]]);
+        // the wind round buildings needs only them: in metres, in a suburb
+        let town = f.iter().find(|t| t["template"] == "wind_comfort").unwrap();
+        let of: Vec<[&Value; 3]> = town["inputs"].as_array().unwrap().iter().map(|i| ["name", "required", "default"].map(|k| &i[k])).collect();
+        assert_eq!(of[0][..2], [&json!("buildings"), &json!(true)]);
+        assert_eq!(of[1..], [[&json!("scale"), &json!(false), &json!(1.0)], [&json!("land"), &json!(false), &json!("suburb")], [&json!("level"), &json!(false), &json!("draft")], [&json!("weather"), &json!(false), &Value::Null]]);
         // a file input says which files it takes
         let files = |t: &Value, name: &str| t["inputs"].as_array().unwrap().iter().find(|i| i["name"] == name).unwrap()["files"].clone();
         assert_eq!((files(tunnel, "part"), files(boat, "hull")), (json!(["stl", "3mf", "step", "stp"]), json!(["stl"])));

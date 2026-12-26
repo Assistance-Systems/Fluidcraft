@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Exact solutions, no tabulated data; the tests compute the errors themselves:
+#   a belt: u = U z / h, and the force on it per area mu U / h
+#   a cylinder that turns in another: u = A r + B / r, torque per length 4 pi mu omega r1^2 r2^2 / (r2^2 - r1^2)
+belt,velocity_error,0,,,"Exact: plane Couette flow (any fluid-mechanics textbook, e.g. White, Viscous Fluid Flow, 3rd ed., sec. 3-2)"
+cylinders,torque_ratio,1,,,"Exact: M. Couette (1890), Etudes sur le frottement des liquides, Ann. Chim. Phys. 21, 433-510"
+# The lid of a cavity: u/U_lid on the line through its middle; the table of fv-cavity-re100/reference.csv
+cavity,u_at_y=0.5000,-0.20581,,,"Ghia, Ghia & Shin (1982), J. Comput. Phys. 48, 387-411, Table I, Re = 100 (published table, typed in)"

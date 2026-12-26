@@ -40,9 +40,10 @@ pub fn commands() -> Vec<CommandSpec> {
 #[serde(untagged)]
 pub enum ShapeArg {
     /// The shape in full, in metres: {"type": "sphere", "centre": [x, y, z], "radius": r},
-    /// {"type": "box", "min": [x, y, z], "max": [x, y, z]} or {"type": "cylinder", "centre":
-    /// [x, y, z], "axis": [x, y, z], "radius": r, "length": l} (half the length on each side of
-    /// the centre).
+    /// {"type": "box", "min": [x, y, z], "max": [x, y, z]}, {"type": "turned_box", "centre":
+    /// [x, y, z], "size": [length, width, height], "turn": degrees from X towards Y} or
+    /// {"type": "cylinder", "centre": [x, y, z], "axis": [x, y, z], "radius": r, "length": l}
+    /// (half the length on each side of the centre).
     Shape(ZoneShape),
     /// Only its kind.
     Kind(ShapeKind),
@@ -55,6 +56,8 @@ pub enum ShapeKind {
     Sphere,
     Box,
     Cylinder,
+    /// A box turned about the vertical.
+    TurnedBox,
 }
 
 #[derive(Deserialize, JsonSchema, Default)]
@@ -121,26 +124,32 @@ pub fn zones_of<'a>(case: &'a mut Case, name: &str) -> Result<&'a mut Vec<MeshZo
 
 /// `shape` as a shape of `kind` in the same place, as large as the new shape allows: a ball
 /// round a box's or a cylinder's middle as wide as its widest side, the box round a ball or a
-/// cylinder, a cylinder along X as long and as wide as the old shape (Studio's shape buttons do
-/// the same).
+/// cylinder (a turned box starts along X), a cylinder along X as long and as wide as the old shape
+/// (Studio's shape buttons do the same).
 pub fn reshape(shape: &ZoneShape, kind: ShapeKind) -> ZoneShape {
     let (lo, hi) = shape.bounds();
     let centre = [0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a]));
     let half = (0..3).map(|a| 0.5 * (hi[a] - lo[a])).fold(0.0, f64::max);
     match (kind, shape) {
-        (ShapeKind::Sphere, ZoneShape::Sphere { .. }) | (ShapeKind::Box, ZoneShape::Box { .. }) | (ShapeKind::Cylinder, ZoneShape::Cylinder { .. }) => shape.clone(),
+        (ShapeKind::Sphere, ZoneShape::Sphere { .. })
+        | (ShapeKind::Box, ZoneShape::Box { .. })
+        | (ShapeKind::Cylinder, ZoneShape::Cylinder { .. })
+        | (ShapeKind::TurnedBox, ZoneShape::TurnedBox { .. }) => shape.clone(),
         (ShapeKind::Sphere, _) => ZoneShape::Sphere { centre, radius: half },
         (ShapeKind::Box, _) => ZoneShape::Box { min: lo, max: hi },
         (ShapeKind::Cylinder, _) => ZoneShape::Cylinder { centre, axis: [1.0, 0.0, 0.0], radius: half, length: half },
+        (ShapeKind::TurnedBox, _) => ZoneShape::TurnedBox { centre, size: [0, 1, 2].map(|a| hi[a] - lo[a]), turn: 0.0 },
     }
 }
 
-/// Where a new zone goes and its cells' size: the parts' centre, a radius of a fifth of their length,
-/// with the mesh's surface cell size; none before the mesh can be planned.
+/// Where a new zone goes and its cells' size: the parts' centre, a radius of a fifth of their length
+/// (as wide as the passages, when the fluid is inside them), with the mesh's surface cell size; none
+/// before the mesh can be planned.
 fn new_zone_place(case: &Case, mesh: &str) -> Result<([f64; 3], f64, f64), String> {
     let p = automated_case(case, Some(mesh)).and_then(|c| crate::fv::automated_plan(&c))?;
     let (lo, hi) = p.part_bounds();
-    Ok(([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])), 0.2 * p.body_length, p.surface_size.value))
+    let radius = if p.inside.is_some() { 0.5 } else { 0.2 } * p.body_length;
+    Ok(([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])), radius, p.surface_size.value))
 }
 
 /// A cell size inside a zone, m.
@@ -287,9 +296,18 @@ mod tests {
         assert_eq!(reshape(&ball, ShapeKind::Cylinder), ZoneShape::Cylinder { centre: [1.0, 2.0, 3.0], axis: [1.0, 0.0, 0.0], radius: 0.5, length: 0.5 });
         let slab = ZoneShape::Box { min: [0.0; 3], max: [4.0, 1.0, 2.0] };
         assert_eq!(reshape(&slab, ShapeKind::Sphere), ZoneShape::Sphere { centre: [2.0, 0.5, 1.0], radius: 2.0 });
+        // a turned box starts along X, and back again it is the box round it
+        let hedge = ZoneShape::TurnedBox { centre: [2.0, 0.5, 1.0], size: [4.0, 1.0, 2.0], turn: 0.0 };
+        assert_eq!(reshape(&slab, ShapeKind::TurnedBox), hedge);
+        let ZoneShape::TurnedBox { centre, size, .. } = hedge else { unreachable!() };
+        let slant = ZoneShape::TurnedBox { centre, size, turn: 90.0 };
+        assert_eq!(reshape(&slant, ShapeKind::TurnedBox), slant);
+        assert_eq!(reshape(&slant, ShapeKind::Box), ZoneShape::Box { min: [1.5, -1.5, 0.0], max: [2.5, 2.5, 2.0] });
         // the words a shape is given by
         let k: ShapeArg = serde_json::from_value(json!("cylinder")).unwrap();
         assert!(matches!(k, ShapeArg::Kind(ShapeKind::Cylinder)));
+        let k: ShapeArg = serde_json::from_value(json!("turned_box")).unwrap();
+        assert!(matches!(k, ShapeArg::Kind(ShapeKind::TurnedBox)));
         let s: ShapeArg = serde_json::from_value(json!({"type": "sphere", "centre": [0.0, 0.0, 0.0], "radius": 1.0})).unwrap();
         assert!(matches!(s, ShapeArg::Shape(ZoneShape::Sphere { .. })));
     }

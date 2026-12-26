@@ -145,7 +145,7 @@ impl XyPlots {
             ui.end_row();
             crate::app::field(ui, "Fields").on_hover_text("A series for each field on each part");
             ui.vertical(|ui| {
-                let cx = crate::scene_editor::Context { catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[] };
+                let cx = crate::scene_editor::Context { catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
                 let mut gone = None;
                 for (i, f) in x.fields.iter_mut().enumerate() {
                     ui.horizontal(|ui| {

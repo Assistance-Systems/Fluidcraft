@@ -1,6 +1,6 @@
 # Code-to-code: the same solver on one uniform grid with the fine spacing everywhere.
 # The refined run must give its drag; no published value is involved.
 case,metric,value,lo,hi,source
-n8,C_D_uniform,2.9114,,,"FluidCraft uniform grid dx = D/8, measured 2026-11-28"
-n16,C_D_uniform,2.9118,,,"FluidCraft uniform grid dx = D/16, measured 2026-11-28 (examples/refine_check)"
+n8,C_D_uniform,2.9265,,,"FluidCraft uniform grid dx = D/8, measured 2026-12-25"
+n16,C_D_uniform,2.9118,,,"FluidCraft uniform grid dx = D/16, measured 2026-12-25 (examples/refine_check)"
 stream,u_error,0.0,,,"exact: a uniform stream stays uniform"

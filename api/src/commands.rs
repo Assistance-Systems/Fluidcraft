@@ -271,6 +271,8 @@ fn setup_commands() -> Vec<CommandSpec> {
                 }
                 _ => None,
             };
+            // the fluid goes inside the parts, or back around them
+            let turned = crate::inside::before(s, &e)?;
             let d = s.case.setup.apply(e).map_err(bad)?;
             if let Some(f) = follow {
                 s.case.setup.apply(f).map_err(bad)?;
@@ -282,7 +284,12 @@ fn setup_commands() -> Vec<CommandSpec> {
             }
             s.case.sync_solver_from_physics();
             s.push_criteria();
-            Ok(json!({"node": d.node, "changes": d.changes, "issues": issues(s)}).into())
+            let mut out = json!({"node": d.node, "changes": d.changes});
+            if let Some(told) = turned {
+                crate::inside::after(s, told, &mut out);
+            }
+            out["issues"] = issues(s);
+            Ok(out.into())
         },
     );
     // a parameter that the command layer turns into the place and time zone of the sun
@@ -385,7 +392,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "geometry.import_buildings",
                 false,
-                "Make building solids from a map file and add them as a part (default name Buildings; a buildings part of that name takes the new file and settings). The file is an Overpass API reply with `out geom` or a GeoJSON FeatureCollection in longitude and latitude, fetched by you: nothing is downloaded. Heights come from `height`, else `building:levels`, else a default; courtyards are holes; building parts replace their outline. `wind_from` turns the model so the wind runs along +X. The reply says how many buildings, their extent, where the heights came from, what was left out and how far the model is turned. For the lattice Boltzmann solver. Credit OpenStreetMap on what you make from its data.",
+                "Make building solids from a map file and add them as a part (default name Buildings; a buildings part of that name takes the new file and settings). The file is an Overpass API reply with `out geom` or a GeoJSON FeatureCollection in longitude and latitude, fetched by you: nothing is downloaded. Heights come from `height`, else `building:levels`, else a default; courtyards are holes; building parts replace their outline. `wind_from` turns the model so the wind runs along +X. The reply says how many buildings, their extent, where the heights came from, what was left out and how far the model is turned. Both solvers run it, and wind_comfort.prepare makes the tunnel ready for it. Credit OpenStreetMap on what you make from its data.",
                 geometry_import_buildings,
             ),
             cmd(
@@ -691,13 +698,13 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "template.list",
                 true,
-                "The case templates (wind tunnel, free-fall lifeboat) with what they are for and their inputs as a form: for each input a label, the unit to show it in, a default (SI units) and a line of help.",
+                "The case templates (wind tunnel, flow inside a part, wind comfort round buildings, free-fall lifeboat) with what they are for and their inputs as a form: for each input a label, the unit to show it in, a default (SI units) and a line of help.",
                 template_list,
             ),
             cmd(
                 "template.apply",
                 false,
-                "Start a new case from a template with physical inputs only; FluidCraft picks the numerics. case.level sets the fidelity (run.preflight says what each one costs). A part can be an STL, 3MF or STEP file; when it cannot be read the case is made without it, and `part_not_read` says why. Stops any run. Undo brings the previous case back.",
+                "Start a new case from a template with physical inputs only; FluidCraft picks the numerics. wind_tunnel is the flow around a part, internal_flow the flow through a pipe, a duct, a valve or a tank: `notes` says which openings it found, region.inside shows which one is the inlet, and the answer is the pressure drop. wind_comfort is the wind round buildings, from a map or a model: the tunnel is made ready for them, `notes` says how, and wind_comfort.plan, .start and .results go on from there. case.level sets the fidelity (run.preflight says what each one costs). A part can be an STL, 3MF or STEP file; when it cannot be read the case is made without it, and `part_not_read` says why. Stops any run. Undo brings the previous case back.",
                 template_apply,
             ),
             cmd(
@@ -737,11 +744,13 @@ pub fn registry() -> &'static [CommandSpec] {
         v.extend(crate::acoustics::commands());
         v.extend(crate::meshzones::commands());
         v.extend(crate::partsurf::commands());
+        v.extend(crate::inside::commands());
         v.extend(crate::blades::commands());
         v.extend(crate::ventilation::commands());
         v.extend(crate::broadband::commands());
         v.extend(crate::solar::commands());
         v.extend(crate::mooring::commands());
+        v.extend(crate::wind_comfort::commands());
         v.extend([
             cmd(
                 "job.submit",
@@ -986,7 +995,7 @@ pub fn registry() -> &'static [CommandSpec] {
                 "Values of any field on a derived part from the run's live or saved fields: along a line probe (distance, position, value: data for a plot), at a point probe, or on a surface part (area, area-weighted mean, min, max).",
                 part_probe,
             ),
-            cmd("scene.render", true, "A picture of a field scene (its sections, surfaces, isosurfaces, streamlines and arrows, coloured by any field) from the run's live or saved fields, or of the velocity magnitude on a mid plane of the tunnel, as PNG. Before any run a field scene is drawn from the finite-volume solver's mesh (made now when it is not generated), whose fields are its cell volume and quality (Cell volume, Cell size, Non-orthogonality, Skewness, Volume change, Aspect ratio), so a threshold on them shows the bad cells; `before_run` says so. `highlight` shows boundaries, parts or derived parts in the pick colour, as Studio shows what is selected.", scene_render),
+            cmd("scene.render", true, "A picture of a field scene (its sections, surfaces, isosurfaces, streamlines and arrows, coloured by any field) from the run's live or saved fields, or of the velocity magnitude on a mid plane of the tunnel, as PNG. Before any run a field scene is drawn from the finite-volume solver's mesh (made now when it is not generated), whose fields are its cell volume and quality (Cell volume, Cell size, Non-orthogonality, Skewness, Volume change, Aspect ratio), so a threshold on them shows the bad cells; `before_run` says so. `highlight` shows boundaries, parts, derived parts or physics zones in the pick colour, as Studio shows what is selected.", scene_render),
             cmd(
                 "scene.pick",
                 true,
@@ -996,7 +1005,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "scene.add_displayer",
                 false,
-                "Show in scene: add a surfaces displayer to a field scene that shows boundaries, parts or derived parts, by name or tree path (\"regions/Fluid/Hull\", \"geometry/Hull\", \"derived_parts/Plane 1\"), or surfaces as the setup names them (\"Hull/*\", \"domain/x-\"): one displayer for all of them, named after them. It is coloured like the scene's first displayer, sharing its colour bar when both span the same values, unless color_by says how (by pressure in a scene without displayers). A boundary shows the surfaces it covers, as the finite-volume mesh names them; a lattice run draws the part whole, so there a boundary or part on it shows all of the part, and the sides of the domain cannot be shown. Studio's right-click > Show in scene does this, and its New scene adds a scene of its own with scene.add; node.actions gives both with their parameters. Scenes can change while a case runs.",
+                "Show in scene: add a surfaces displayer to a field scene that shows boundaries, parts, derived parts or physics zones (a tree's crown, a propeller disk), by name or tree path (\"regions/Fluid/Hull\", \"geometry/Hull\", \"derived_parts/Plane 1\", \"regions/Fluid/zones/Fan\"), or surfaces as the setup names them (\"Hull/*\", \"domain/x-\"): one displayer for all of them, named after them. It is coloured like the scene's first displayer, sharing its colour bar when both span the same values, unless color_by says how (by pressure in a scene without displayers). A boundary shows the surfaces it covers, as the finite-volume mesh names them; a lattice run draws the part whole, so there a boundary or part on it shows all of the part, and the sides of the domain cannot be shown. Studio's right-click > Show in scene does this, and its New scene adds a scene of its own with scene.add; node.actions gives both with their parameters. Scenes can change while a case runs.",
                 scene_add_displayer,
             ),
             cmd(
@@ -2014,7 +2023,9 @@ fn derived(s: &Session) -> Value {
     let Some(part) = &s.part else { return json!(null) };
     let o = s.case.tunnel_opts();
     let size = part.size.map(|v| v * o.scale);
-    let l = size[1].max(size[2]);
+    // around the parts the free stream meets the part; inside them the passages have their own speed and width
+    let passage = s.case.fluid_inside().then(|| crate::inside::passages_of(&s.case)).flatten();
+    let (speed, l) = passage.as_ref().map_or((o.speed, size[1].max(size[2])), |p| p.fastest.unwrap_or((0.0, p.diameter)));
     let fv = s.case.solver.method.is_fv();
     let lattice = if fv {
         None
@@ -2024,7 +2035,7 @@ fn derived(s: &Session) -> Value {
             Err(e) => return json!({ "error": e }),
         }
     };
-    let re = o.speed * l / o.nu;
+    let re = speed * l / o.nu;
     let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
     // the lattice Boltzmann solver and the pressure-based solver with a constant density keep the density constant: the Mach
@@ -2051,7 +2062,8 @@ fn derived(s: &Session) -> Value {
     let mut j = json!({
         "part_size_m": size,
         "reference_length_m": l,
-        "reynolds": re,
+        // no opening says how fast it flows: no number, rather than 0
+        "reynolds": (speed > 0.0 || passage.is_none()).then_some(re),
         "mach": mach,
         "mach_regime": mach.map(fluidcraft_case::regime::MachRegime::of),
         "mach_note": mach_note,
@@ -2399,6 +2411,19 @@ pub struct TemplateApply {
 
 fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError> {
     let mut inputs = p.inputs;
+    // the flow inside a part starts as that part in a tunnel; then the fluid goes inside it
+    let inside = matches!(inputs, TemplateInputs::InternalFlow(_));
+    if let TemplateInputs::InternalFlow(i) = &inputs {
+        inputs = TemplateInputs::WindTunnel(i.tunnel());
+    }
+    // so do the buildings of a study of the wind round them; then the tunnel is made ready for them
+    let buildings = match &inputs {
+        TemplateInputs::WindComfort(w) => Some(w.clone()),
+        _ => None,
+    };
+    if let Some(w) = &buildings {
+        inputs = TemplateInputs::WindTunnel(w.tunnel());
+    }
     // the lifeboat names its hull's unit; a tunnel part's unit may be guessed from its size
     let mut unit_given = true;
     // a 3MF or STEP file, which carries its own unit, is imported as a part of the case
@@ -2407,7 +2432,7 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
         within("scale", w.scale, 1e-9, 1e9)?;
         within("speed", w.speed, 1e-6, 1e4)?;
         if let Some(f) = w.fluid.as_deref().filter(|f| fluidcraft::model::WindTunnel::fluid_properties(f).is_none()) {
-            return Err(bad(format!("fluid \"{f}\" is not a tunnel fluid: give \"Air\", \"Water\" or \"Sea water\"")));
+            return Err(bad(format!("fluid \"{f}\" is not one of the template's: give \"Air\", \"Water\" or \"Sea water\"")));
         }
         unit_given = w.scale.is_some();
         if w.part.as_deref().is_some_and(fluidcraft::parts::file_has_unit) {
@@ -2439,6 +2464,22 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
         if let Err(e) = s.case.ground_parts() {
             notes.push(format!("the floor could not be put at the part: {e}"));
         }
+    }
+    if inside {
+        match (&not_read, s.case.setup.regions.get(0).map(|r| r.name.clone())) {
+            (None, Some(region)) => match run_inside(s, "region.set", json!({"name": region, "domain": {"fluid": "inside"}})) {
+                Ok(r) => {
+                    notes.extend(r.json["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+                    // it is a tunnel no longer
+                    crate::setupedit::rename_in_case(&mut s.case, fluidcraft_case::setup::SetupKind::Region, &region, None, "Fluid volume").map_err(bad)?;
+                }
+                Err(e) => notes.push(format!("the fluid could not be put inside the part: {e}")),
+            },
+            _ => notes.push("the fluid is still around the part: when the part is imported, region.set with domain {\"fluid\": \"inside\"} puts it inside".into()),
+        }
+    }
+    if let Some(w) = &buildings {
+        notes.extend(crate::wind_comfort::of_template(s, w, &mut not_read));
     }
     let mut r = whole_case(s);
     if let Some(e) = not_read {
@@ -2962,8 +3003,9 @@ pub struct CaseSet {
     /// part, in part lengths. `cells` stays across the part on the finest level. With
     /// `dynamic` the boxes follow the flow: `criterion` vorticity or velocity_gradient above
     /// `threshold` (0.005 to 1, default 0.05), checked every `interval` flow-throughs, at
-    /// most `max_cells_m` million cells (0: no limit). The boxes stay clear of the domain's sides, the
-    /// floor included: a part on the floor cannot be refined, and preflight says so.
+    /// most `max_cells_m` million cells (0: no limit). The boxes stand on a ground, a wall or a mirror with
+    /// the part and stay clear of the other sides of the domain: a part that reaches an inlet or an outlet
+    /// cannot be refined, and preflight says so.
     pub refinement: Option<RefineOpts>,
     /// Shortcut: grid cells across the part's largest frontal dimension (8 to 1024) of the
     /// solver's lattice mesh. Memory grows with the cube; check `derived.memory_gb`.
@@ -3041,6 +3083,9 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     if let Some(v) = p.refinement {
         if !(v.wake.is_finite() && (0.0..=20.0).contains(&v.wake)) || v.levels > 4 {
             return Err(bad("refinement: levels must be 0 to 4 and wake 0 to 20 part lengths"));
+        }
+        if !(v.margin.is_finite() && (0.0..=5.0).contains(&v.margin)) {
+            return Err(bad("refinement: margin must be 0 to 5 part lengths"));
         }
         if !(v.threshold.is_finite() && (0.005..=1.0).contains(&v.threshold)) || !(v.interval.is_finite() && (0.005..=10.0).contains(&v.interval)) || !(v.max_cells_m.is_finite() && v.max_cells_m >= 0.0) {
             return Err(bad("refinement: threshold must be 0.005 to 1, interval 0.005 to 10 flow-throughs and max_cells_m 0 or more"));
@@ -3312,6 +3357,7 @@ fn geometry_import_buildings(s: &mut Session, p: ImportBuildings) -> Result<Outp
     out["buildings"] = serde_json::to_value(&report).map_err(|e| io(e.to_string()))?;
     out["credit"] = json!(buildings::CREDIT);
     out["next"] = json!([
+        "wind_comfort.prepare makes the tunnel ready in one step: the ground, the wind over the land round them, room enough, and cells for the height of people. With wind_comfort.climate and wind_comfort.start it goes on to how often it blows too hard there. The steps below are for a tunnel of your own.",
         "Ground and open sky: boundary.split the boundary \"Tunnel sides\", then boundary.type its \u{2212}Z piece to \"wall\" and give it the wind's roughness length (boundary.roughness), so the wind keeps its profile; region.set the domain in metres with z_min 0.",
         "Atmospheric wind: boundary.wind on \"Inlet\" (reference_height 10, roughness_length for the terrain upwind); case.set speed is the wind speed at that height.",
         "case.set cells is the number of cells across the model's larger size in y or z, so the cell size is that size / cells.",
@@ -3519,6 +3565,22 @@ pub(crate) fn stl_part(name: &str, stl: &Path, scale: f64) -> fluidcraft::parts:
     // a scale that is no unit is one too: about the origin, as the file's coordinates are
     let placement = if unit.is_some() { Placement::centred() } else { Placement { scale, ..Placement::default() } };
     Part { name: name.into(), source: PartSource::Discrete { file: stl.to_path_buf(), unit: unit.unwrap_or(LengthUnit::M), solid: None }, placement, surface_ops: vec![], feature_angle: fluidcraft::parts::auto_feature_angle() }
+}
+
+/// Make the case's one STL part a part of its own, and say so; `None` when it has none.
+pub(crate) fn keep_stl_part(s: &mut Session) -> Result<Option<String>, ApiError> {
+    let stl = s.case.tunnel.stl.clone();
+    if !s.case.tunnel.parts.is_empty() || stl.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let kept = stl_part(&stl_part_name(s), &stl, s.case.tunnel.scale);
+    let was = s.case.setup.parts.by_name(&kept.name).map(|p| p.surfaces.clone());
+    set_parts(s, vec![kept.clone()])?;
+    let mut note = format!("the case's STL part {} is a part of its own now, \"{}\"", stl.display(), kept.name);
+    if let Some(r) = kept_surface_follows(s, &kept, was) {
+        note.push_str(&format!("; {r}"));
+    }
+    Ok(Some(note))
 }
 
 /// Make `parts` the case's parts and its geometry; when the geometry cannot be made, the
@@ -5098,8 +5160,8 @@ pub struct Render {
     /// The time step of those saved fields (results.fields lists them); the last saved when absent.
     pub step: Option<u64>,
     /// Highlight these in a field scene in the pick colour (pink, see-through, outlined), as
-    /// Studio shows what is selected in its tree: boundaries, parts, regions or derived parts by
-    /// name, or surfaces as the setup names them ("Hull/deck", "Hull/*", "domain/x-").
+    /// Studio shows what is selected in its tree: boundaries, parts, regions, derived parts or
+    /// physics zones by name, or surfaces as the setup names them ("Hull/deck", "Hull/*", "domain/x-").
     pub highlight: Option<Vec<String>>,
 }
 
@@ -5401,7 +5463,7 @@ fn scene_drawing(s: &mut Session, name: &str, run: Option<u32>, step: Option<u64
             }
             f
         }
-        (None, Some(k)) => crate::scenes::velocity_plane(&k, &set).ok_or_else(|| state("the fields have no extent to place the plane in"))?,
+        (None, Some(k)) => crate::scenes::velocity_plane(&k, &set, s.case.fluid_inside()).ok_or_else(|| state("the fields have no extent to place the plane in"))?,
         (None, None) => unreachable!("a field scene or a velocity plane"),
     };
     let functions = crate::scenes::functions(&s.case);
@@ -5481,9 +5543,9 @@ fn scene_pick(s: &mut Session, p: ScenePick) -> Result<Output, ApiError> {
 pub struct SceneAddDisplayer {
     /// The field scene, by name.
     pub scene: String,
-    /// What it shows, all in one displayer: boundaries, parts or derived parts by name or by tree
-    /// path ("regions/Fluid/Hull", "geometry/Hull", "geometry/parts/Wing", "derived_parts/Plane
-    /// 1"), or surfaces as the setup names them ("Hull/deck", "Hull/*", "domain/x-").
+    /// What it shows, all in one displayer: boundaries, parts, derived parts or physics zones by
+    /// name or by tree path ("regions/Fluid/Hull", "geometry/Hull", "geometry/parts/Wing",
+    /// "derived_parts/Plane 1", "regions/Fluid/zones/Fan"), or surfaces as the setup names them ("Hull/deck", "Hull/*", "domain/x-").
     pub parts: Vec<String>,
     /// How it is coloured: one colour or a field through a colour scale, as a displayer's `color`
     /// in scene.add. Default: like the scene's first displayer.
@@ -5811,6 +5873,9 @@ fn study_start(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
     }
     if s.study.as_ref().is_some_and(|x| x.running()) {
         return Err(state("a study is already running; stop it first (study.stop)"));
+    }
+    if s.wind_comfort.as_ref().is_some_and(|x| x.running()) {
+        return Err(state("a wind comfort study is running; wait for it or stop it (wind_comfort.stop)"));
     }
     if let Some(m) = s.missing_for_run() {
         return Err(state(m));

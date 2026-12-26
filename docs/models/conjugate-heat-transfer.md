@@ -5,12 +5,15 @@
 Heat often goes through a solid on its way to or from a flow: a heat sink between a chip and
 the air, a pipe wall between hot water and the room, a heated block in a wind tunnel. With
 conjugate heat transfer FluidCraft solves heat conduction inside such solids together with the
-flow's energy equation, and passes the heat across the surfaces they share.
+flow's energy equation, and passes the heat across the surfaces they share: between a solid and
+the fluid, and between two solids that touch, such as a chip and the heat sink on it, with the
+resistance of the joint between them.
 
 | FluidCraft | STAR-CCM+ | Fluent |
 |---|---|---|
 | Solid (the inside of a part) | Solid region with a solid continuum (Solid Energy) | Solid cell zone |
 | Fluid–solid interface (made for you) | Contact interface | Coupled wall (wall / wall-shadow pair) |
+| Contact between two solids (found for you) | Contact interface with a contact resistance | Coupled wall between two solid zones with a wall thickness |
 | Thin wall | Shell / thin solid | Shell conduction, wall thickness |
 | Heat source | Energy source | Source terms: energy |
 | Convection (outer condition) | Convection | Convection (heat transfer coefficient, free stream temperature) |
@@ -21,15 +24,52 @@ equation switched on (*Physics > Heat and scalars*).
 ## Two kinds of solid
 
 * **The inside of a part.** The part must be closed. FluidCraft meshes its inside for
-  conduction and couples every surface of the part that has no condition of its own to the
-  fluid around it. The other surfaces get a condition: a temperature, a heat flux into the
-  solid, convection to surroundings (h, T∞) or adiabatic.
+  conduction and couples every surface of the part that has no condition of its own to what
+  touches it: the fluid around it and other solid parts ([below](#solids-that-touch)). The other
+  surfaces get a condition: a temperature, a heat flux into the solid, convection to
+  surroundings (h, T∞) or adiabatic.
 * **A thin wall** on wall surfaces of the fluid, given by its thickness: a sheet-metal duct, a
   window, a tank wall. Heat goes *through* the wall, from the fluid to its outside condition,
   and the wall stores heat in time; it is not meshed and heat does not spread *along* it.
 
 Each solid has a material, a heat source (none, W/m³ or a total in W), a starting temperature
 (the physics' unless given) and, for a part, a conduction cell size (automatic unless given).
+
+## Solids that touch
+
+Make two parts that lie against each other solids, and heat crosses from the one to the other
+where they touch. FluidCraft finds where that is when the run starts, face by face, so one
+surface may touch several things: the top of a circuit board passes heat to the chip on it and
+to the air around the chip. Nothing has to be split or matched by hand, and the two meshes need
+not fit each other.
+
+What lies between the two parts decides how easily the heat crosses. Say it in the panel of
+either solid under **Contact with other solids**:
+
+| Contact | What it is | Thermal resistance R″ (m²·K/W) |
+|---|---|---|
+| **One piece** (without a choice of yours) | Soldered, welded, cast in one: no step in temperature | 0 |
+| **Contact resistance** | A dry or bolted joint, whose value you know | your value; most measured joints have 5·10⁻⁶ to 5·10⁻⁴ |
+| **Layer between them** | Thermal paste, a pad, glue or an air gap, given by its thickness t and conductivity k | t / k |
+| **No heat crosses** | They touch, and are insulated from each other | infinite |
+
+Two surfaces pressed together touch only at their highest points, with air in between, so a dry
+joint holds back the heat more than people expect: at 1 W/cm² a resistance of 10⁻⁴ m²·K/W is a
+step of 1 K, and at the 50 W/cm² of a processor 50 K. The resistance depends on the metals, how
+rough they are, how hard they are pressed together and what fills the gaps; take it from a data
+sheet or a table (Çengel, §3-2; Incropera & DeWitt, §3.1.4). A 0.1 mm layer of paste of
+3 W/(m·K) has 3.3·10⁻⁵ m²·K/W.
+
+Two surfaces count as touching when they face each other no more than a quarter of a cell apart,
+so parts drawn with a small gap, and two round parts whose polygons do not match, are found
+too. When the gap is large enough to matter the run's notes say how wide it is; give the
+contact a layer of air of that thickness (k = 0.026 W/(m·K)) if the gap is real.
+
+**Where nothing touches it.** What touches neither the fluid nor another solid is the solid's
+*outside*: the back of a board against the wall of a cabinet, the outer side of a pipe with the
+flow inside it. No heat crosses there unless you say otherwise: a temperature, a heat flux or
+convection to the surroundings, in the solid's panel under **Where nothing touches it**. A
+surface with a condition of its own keeps that, and passes no heat to what touches it.
 
 ## Materials
 
@@ -55,10 +95,11 @@ Properties are constant: they do not follow the temperature.
 
 **In Studio.** Right-click a part and pick *Conduct heat inside it*, or right-click *Solids*
 and pick *New solid* (the inside of a part, or a thin wall). The solid's panel sets the part
-or the wall's thickness and outside, the material and its values, the heat source, the
-starting temperature, the conduction cell size and, for each surface of the part, whether it
-passes heat to the fluid or has a condition of its own. Every change is a command, so it can
-be undone and an agent can make it too.
+or the wall's thickness, the condition on the outside, the material and its values, the heat
+source, the starting temperature, the conduction cell size, for each surface of the part
+whether it passes heat to what touches it or has a condition of its own, and the contact with
+each of the other solid parts. Every change is a command, so it can be undone and an agent can
+make it too.
 
 **With commands** (the API and the MCP server take the same):
 
@@ -68,13 +109,18 @@ be undone and an agent can make it too.
 {"command": "solid.heat_source", "name": "Chip", "heat_source": {"type": "total", "value": 5.0}}
 {"command": "solid.boundary", "name": "Chip", "surfaces": ["Chip/bottom"], "condition": {"type": "convection", "coefficient": 10, "ambient": 293.15}}
 {"command": "solid.boundary", "name": "Chip", "surfaces": ["Chip/bottom"], "condition": null}
+{"command": "solid.contact", "solids": ["Chip", "Heat sink"], "contact": {"type": "layer", "thickness": 1e-4, "conductivity": 3.0}}
+{"command": "solid.contact", "solids": ["Heat sink", "Case"], "contact": {"type": "resistance", "value": 1e-4}}
+{"command": "solid.outside", "name": "Case", "condition": {"type": "convection", "coefficient": 8, "ambient": 293.15}}
 {"command": "solid.add", "solid": {"name": "Duct wall", "shape": {"type": "thin_wall", "surfaces": ["Duct/walls"], "thickness": 0.002, "outside": {"type": "adiabatic"}}, "material": "Steel"}}
 {"command": "setup.rename", "kind": "solid", "name": "Chip", "new_name": "CPU"}
 ```
 
-`solid.set` replaces a whole solid; `setup.delete` with `"kind": "solid"` removes one. A
-built-in material needs no properties; `"condition": null` couples surfaces to the fluid again.
-Temperatures are in kelvin.
+`solid.set` replaces a whole solid; `setup.delete` with `"kind": "solid"` removes one, and its
+contacts with it. A built-in material needs no properties; `"condition": null` couples surfaces
+to what touches them again. A contact is `perfect`, `resistance` (`value`), `layer`
+(`thickness`, `conductivity`) or `insulated`, and `"contact": null` takes it away, which leaves
+the two as one piece. Temperatures are in kelvin.
 
 **In the case file** the solids are in `[setup]`:
 
@@ -86,17 +132,31 @@ shape = { type = "part", part = "Chip" }
 heat_source = { type = "total", value = 5.0 }    # W; or type = "per_volume", W/m³
 initial_temperature = 300.0                      # K; left out: the physics' start
 
-[[setup.solids.boundaries]]                      # a surface that does not touch the fluid
-surfaces = ["Chip/bottom"]
+[[setup.solids.boundaries]]                      # a surface with a condition of its own
+surfaces = ["Chip/pins"]
 type = "convection"
 coefficient = 10.0                               # W/(m²·K)
 ambient = 293.15                                 # K
+
+[[setup.solids]]
+name = "Case"
+material = "Aluminium"
+shape = { type = "part", part = "Case" }
+outside = { type = "convection", coefficient = 8.0, ambient = 293.15 }   # where nothing touches it
+
+[[setup.solid_contacts]]                         # without one, touching solids are one piece
+solids = ["Chip", "Case"]
+type = "layer"                                   # or perfect, resistance (value), insulated
+thickness = 1e-4                                 # m
+conductivity = 3.0                               # W/(m·K)
 ```
 
 The case check flags what keeps a solid from running: a part that does not exist, a surface
 the part does not have, a surface claimed by two solids, a solid on a moving body, a thin wall
 on no surface or with no thickness, properties of zero or less, a steady solid that touches
-the fluid nowhere and has no surface that lets heat out, and solids with the energy equation off
+the fluid nowhere and has no surface that lets heat out, a contact with a solid that does not
+exist (`solid.contact_unknown`), given twice (`solid.contact_twice`) or with a resistance,
+thickness or conductivity that cannot be (`solid.contact_value`), and solids with the energy equation off
 (`solid.needs_energy`), with a free surface (`solid.free_surface`), with the density-based
 solver (`solid.density_based`, fix: the pressure-based solver) or with the Eulerian multiphase
 model (`solid.eulerian`, fix: switch the model off). Each is an error, so the check reports it
@@ -143,6 +203,24 @@ thermal law of the wall (Kader 1981) on coarser meshes, so **the fluid keeps its
 the interface. This series conductance (Patankar 1980) makes a linear profile through two
 materials exact.
 
+**Solids that touch.** Every open face of a solid is cut into the same small triangles, and each
+goes to the nearest surface in front of it: the fluid's wall on that surface, or a surface of
+another solid that faces it no more than a quarter of a cell away. What finds neither is bare
+and gets the solid's outside condition. A pair of faces of two solids carries
+
+```text
+Q = U A (T_a − T_b),     1/U = 1/h_a + R″ + 1/h_b
+```
+
+the two half cells in series with the resistance R″ of the joint, so the step in temperature
+across it is q″ R″ and a linear profile on both sides is exact (Incropera & DeWitt, §3.1.4).
+Handing temperatures from one solid to the other and back would converge slowly, as each sees
+the other through a half cell and not through the whole of it. So the heat balances of all
+solids that touch are put into one symmetric matrix, with the pairs as further faces between
+the cells of the one and of the other, and solved together. A steady run whose solids make heat
+that cannot get out, through the fluid, a surface or the outside of any of them, is refused
+before it starts.
+
 **The coupling.** In every outer iteration the fluid is solved first, with the interface
 temperatures on its walls; then each solid, with the fluid as its convective surroundings
 (the conductance U and the fluid's wall cell temperature, implicit in the solid's own
@@ -171,15 +249,20 @@ other half of the wall, with the heat it stores (ρ c_p t per m²) and makes (q'
 * **The answer above the simulation tree** leads with the temperature of a solid that makes heat,
   when a report gives it. The temperature has settled when it moves by less than 1 % of how far
   it has gone from the one the flow starts at: 0.3 K for a chip that gets 30 K warmer.
-* **Run log:** each solid's residual ("solid Chip") converges with the flow's, and the run
-  ends with a line per solid: the heat it gives the fluid, what it makes and its mean
-  temperature.
+* **Run log:** each solid's residual ("solid Chip") converges with the flow's. The run's notes
+  say which solids touch and over which area, and the run ends with a line per solid (the heat
+  it gives the fluid and each of the solids it touches, what it makes, its mean and its hottest
+  temperature) and a line per contact (the temperature on either side and the step between
+  them).
 * **Restarts** carry the solids' temperatures (and their previous time levels) too.
 
 ## Best-practice advice
 
-The advisor checks five things about solids:
+The advisor checks six things about solids:
 
+* `bp.cht.perfect_contact`: two solids that lie against each other with no contact given pass
+  heat as if they were one piece. Fine for a solder joint; a dry or bolted joint, or one with
+  paste, is warmer on the side the heat comes from (Çengel, §3-2; Incropera & DeWitt, §3.1.4).
 * `bp.cht.biot`: a solid with a Biot number Bi = h L / k below 0.1 stays within a few per
   cent of one temperature (h from the flow over the body, L its volume over its surface):
   its conduction mesh is worth keeping only for the pattern inside it (Incropera & DeWitt,
@@ -201,8 +284,11 @@ The advisor checks five things about solids:
 * The pressure-based finite-volume solver only: not with a free surface, the density-based
   solver, the lattice Boltzmann method or overset meshes.
 * Solids stay where they are: not on bodies that move.
-* Two solids that touch exchange no heat; only fluid–solid surfaces are coupled.
-* Constant properties, a uniform heat source, no contact resistance at the interface.
+* Constant properties and a uniform heat source.
+* A contact resistance is one number for the whole of the surface two solids share, and does not
+  follow the temperature or the pressure on the joint. Between a solid and the fluid there is
+  none; a layer of paint or scale there is not modelled.
+* A thin wall passes heat to the fluid and its outside, not to other solids.
 * With thermal radiation on (*Physics > Heat and scalars > Radiation*), the surfaces a solid
   shares with the fluid radiate at the interface temperature, but the radiative heat they
   absorb or give off is not passed on into the solid yet: only the heat conducted from the
@@ -216,6 +302,10 @@ The advisor checks five things about solids:
 * `fv-cht-composite-wall`: a fluid layer, a solid and convection in series, exact (also the
   unit tests: exact interface temperature on faces that do not match, heat made in a solid
   crossing into the fluid to round-off, a thin wall's resistance in series).
+* `fv-cht-contact`: two parts with a layer of paste between them and a lagged pipe with a
+  contact resistance, against the exact resistances in series (also the unit tests: parts of
+  different sizes and meshes, a chip on a larger board, two bodies that share their heat in
+  time, to round-off).
 * `fv-cht-lumped-cooling`: a small block cools as exp(−t/τ), exact.
 * `fv-cht-luikov-plate`: Luikov's conjugate laminar plate; reference values still to be
   digitised.
@@ -224,6 +314,8 @@ The advisor checks five things about solids:
 
 ## References
 
+* Çengel, Y.A. (2003), *Heat Transfer: A Practical Approach*, 2nd ed., McGraw-Hill, §3-2 (contact
+  resistance).
 * Deming, W.E., Stephan, F.F. (1940), "On a least squares adjustment of a sampled frequency
   table when the expected marginal totals are known", *Annals of Mathematical Statistics* 11,
   427–444.

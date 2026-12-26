@@ -12,18 +12,22 @@
 //! is refined until its cells resolve it to the threshold. Each box also keeps the part with
 //! its margin (the `keep` boxes), and each box holds the next finer one with a margin.
 //!
+//! Along a floor the flow is sheared everywhere, by the boundary layer on it or as the wind over
+//! land is, and that says nothing of where the part disturbs it. So a cell counts for what it has
+//! more than half the cells of the coarsest level as far from the floor.
+//!
 //! Hysteresis keeps the grid from flapping: a box grows (with 15 % spare on each side) only
 //! when the flagged cells leave it, and shrinks only when it is more than 2.5 times the
 //! volume it needs. When the new boxes would hold more cells than the limit, the threshold is
 //! raised until they fit.
 //!
 //! A resized level keeps the populations of every cell it shared with its old box; new cells
-//! are filled from the parent like the ghost layer (trilinear density, velocity and strain,
-//! regularised populations).
+//! are filled from the parent like the ghost layer (density, velocity and strain between its
+//! cells, regularised populations).
 
-use super::{Field, Level, Macro, Refined, Region, GHOST};
+use super::{box_faces, child_grid, fits, haunt, nest, sides, snap, stands_on, wall_cells, Field, Level, Refined, Region, Sides, GHOST};
 use crate::geometry::Grid;
-use crate::solver::{is_solid, Face, Setup, Solver};
+use crate::solver::{is_solid, Setup, Solver};
 use rayon::prelude::*;
 
 /// What decides where the grid is refined while the flow runs.
@@ -104,25 +108,6 @@ fn volume(b: Bounds) -> f64 {
     (0..3).map(|k| (b.1[k] - b.0[k]).max(0.0)).product()
 }
 
-/// The box of cells of parent grid `p` that covers `b`, kept `edge` cells from its faces.
-fn snap(p: &Grid, b: Bounds, edge: usize) -> Region {
-    let d = p.dims();
-    let cell = |x: f64, a: usize| (x - (p.origin[a] - 0.5 * p.dx)) / p.dx;
-    let mut r = Region { lo: [0; 3], hi: [0; 3] };
-    for a in 0..3 {
-        r.lo[a] = ((cell(b.0[a], a) + 1e-6).floor().max(0.0) as usize).max(edge);
-        r.hi[a] = ((cell(b.1[a], a) - 1e-6).ceil().max(0.0) as usize).min(d[a].saturating_sub(edge));
-    }
-    r
-}
-
-/// The grid of the level that covers `r` of parent `p`.
-pub(crate) fn child_grid(p: &Grid, r: &Region) -> Grid {
-    let dx = p.dx / 2.0;
-    let origin = std::array::from_fn(|a| p.origin[a] + (r.lo[a] as f64 - 0.5) * p.dx + 0.5 * dx);
-    Grid::new(r.size().map(|n| 2 * n), origin, dx)
-}
-
 fn same_grid(a: &Grid, b: &Grid) -> bool {
     a.dims() == b.dims() && (0..3).all(|k| (a.origin[k] - b.origin[k]).abs() < 1e-6 * a.dx)
 }
@@ -148,7 +133,7 @@ impl Refined {
                 if is_solid(f) || f == GHOST {
                     return 0.0;
                 }
-                let du = field.grad_at(g.coords3(i));
+                let du = field.grad_at(g.coords3(i)).1;
                 let v = match criterion {
                     Criterion::Vorticity => {
                         let w = [du[2][1] - du[1][2], du[0][2] - du[2][0], du[1][0] - du[0][1]];
@@ -173,9 +158,9 @@ impl Refined {
         Ok(report)
     }
 
-    /// The first half of [`Refined::regrid`]: the new grids, `None` when nothing changes. It
-    /// reads only the levels that have a finer one (the finest level's state is not needed).
-    pub fn plan_regrid(&self, a: &Adapt) -> Result<(RegridReport, Option<Vec<Grid>>), String> {
+    /// The first half of [`Refined::regrid`]: the new box of every finer level, `None` when nothing
+    /// changes. It reads only the levels that have a finer one (the finest level's state is not needed).
+    pub fn plan_regrid(&self, a: &Adapt) -> Result<(RegridReport, Option<Vec<Region>>), String> {
         let n = self.levels.len();
         let before = self.cells().0;
         let mut report = RegridReport { changed: vec![false; n.saturating_sub(1)], cells_before: before, cells_after: before, threshold: a.threshold, capped: false };
@@ -186,21 +171,21 @@ impl Refined {
             return Err(format!("{} keep boxes for {} refinement levels", a.keep.len(), n - 1));
         }
         // criterion on every level that has a finer one
-        let ind: Vec<Vec<f32>> = (0..n - 1).map(|l| self.indicator(l, a.criterion, a.u_ref)).collect();
+        let ind = self.stirred(a);
         let cur: Vec<Grid> = self.levels.iter().map(|lv| lv.solver.grid).collect();
         let mut thr = a.threshold;
         let mut plan = None;
         for _ in 0..10 {
-            let grids = self.plan(a, &ind, &cur, thr)?;
+            let (regions, grids) = self.plan(a, &ind, &cur, thr)?;
             let cells: usize = grids.iter().map(|g| g.n()).sum();
             if a.max_cells == 0 || cells <= a.max_cells || grids.iter().zip(&cur).all(|(g, c)| same_grid(g, c)) {
-                plan = Some(grids);
+                plan = Some((regions, grids));
                 break;
             }
             thr *= 1.4;
         }
         report.threshold = thr;
-        let Some(grids) = plan else {
+        let Some((regions, grids)) = plan else {
             report.capped = true;
             return Ok((report, None));
         };
@@ -211,27 +196,22 @@ impl Refined {
             return Ok((report, None));
         }
         report.cells_after = grids.iter().map(|g| g.n()).sum();
-        Ok((report, Some(grids)))
+        Ok((report, Some(regions)))
     }
 
-    /// The second half of [`Refined::regrid`]: move the levels onto `grids` (from
+    /// The second half of [`Refined::regrid`]: move the levels to the boxes `regions` (from
     /// [`Refined::plan_regrid`]).
-    pub fn apply_regrid(&mut self, grids: &[Grid]) -> Result<(), String> {
+    pub fn apply_regrid(&mut self, regions: &[Region]) -> Result<(), String> {
         let n = self.levels.len();
-        assert_eq!(grids.len(), n);
-        let cur: Vec<Grid> = self.levels.iter().map(|lv| lv.solver.grid).collect();
+        assert_eq!(regions.len() + 1, n);
+        let base = &self.levels[0].solver;
+        let (grids, on) = nest(base.grid, &base.faces, regions)?;
         // rebuild top-down: each level's new cells come from its (already rebuilt) parent
         for l in 1..n {
-            let pg = grids[l - 1];
-            let g = grids[l];
-            let r = Region {
-                lo: std::array::from_fn(|k| ((g.origin[k] - 0.5 * g.dx - (pg.origin[k] - 0.5 * pg.dx)) / pg.dx).round() as usize),
-                hi: std::array::from_fn(|k| ((g.origin[k] - 0.5 * g.dx - (pg.origin[k] - 0.5 * pg.dx)) / pg.dx).round() as usize + g.dims()[k] / 2),
-            };
-            self.levels[l].region = Some(r);
-            if !same_grid(&g, &cur[l]) {
+            self.levels[l].region = Some(regions[l - 1]);
+            if !same_grid(&grids[l], &self.levels[l].solver.grid) {
                 let finest = l + 1 == n;
-                let lv = self.resized(l, g, finest)?;
+                let lv = self.resized(l, grids[l], on[l], finest)?;
                 self.levels[l] = lv;
             }
         }
@@ -242,17 +222,57 @@ impl Refined {
         Ok(())
     }
 
-    /// New grids of all levels (level 0 unchanged) for threshold `thr`.
-    fn plan(&self, a: &Adapt, ind: &[Vec<f32>], cur: &[Grid], thr: f64) -> Result<Vec<Grid>, String> {
+    /// The criterion on every level that has a finer one, over what the flow has of it all along
+    /// the closed sides of the domain (see the module text).
+    fn stirred(&self, a: &Adapt) -> Vec<Vec<f32>> {
+        let mut all: Vec<Vec<f32>> = (0..self.levels.len() - 1).map(|l| self.indicator(l, a.criterion, a.u_ref)).collect();
+        let base = &self.levels[0].solver;
+        let (g0, closed) = (base.grid, sides(&base.faces));
+        let calm: Vec<(usize, Vec<f32>)> = (0..3).filter(|&k| closed[k] != [None; 2]).map(|k| (k, medians(&g0, k, &all[0]))).collect();
+        if calm.is_empty() {
+            return all;
+        }
+        for (l, ind) in all.iter_mut().enumerate() {
+            let g = self.levels[l].solver.grid;
+            // across a smaller cell the same shear changes the flow less
+            let scale = 0.5f32.powi(l as i32);
+            ind.par_iter_mut().enumerate().for_each(|(i, v)| {
+                let c = g.coords3(i);
+                let mut most = 0f32;
+                for (k, planes) in &calm {
+                    let x = (g.origin[*k] + c[*k] as f64 * g.dx - g0.origin[*k]) / g0.dx;
+                    let (first, last) = (wall_cells(closed[*k][0]), planes.len() - 1 - wall_cells(closed[*k][1]));
+                    // closer to the side than the coarsest cells there is nothing to compare with
+                    if closed[*k][0].is_some() && x < first as f64 - 1e-6 || closed[*k][1].is_some() && x > last as f64 + 1e-6 {
+                        most = f32::INFINITY;
+                        break;
+                    }
+                    let i = (x.max(0.0) as usize).min(planes.len() - 2);
+                    let t = (x - i as f64) as f32;
+                    most = most.max(planes[i] + t * (planes[i + 1] - planes[i]));
+                }
+                *v = (*v - scale * most).max(0.0);
+            });
+        }
+        all
+    }
+
+    /// New boxes of the finer levels and the grids of all (level 0 unchanged) for threshold `thr`.
+    fn plan(&self, a: &Adapt, ind: &[Vec<f32>], cur: &[Grid], thr: f64) -> Result<(Vec<Region>, Vec<Grid>), String> {
         let n = cur.len();
         let g0 = cur[0];
         let dxs: Vec<f64> = (0..n).map(|l| g0.dx / (1u64 << l) as f64).collect();
         // where each level may reach: level 1 keeps `clear` coarse cells from the faces, each
-        // further level MARGIN parent cells inside its parent's reach
+        // further level MARGIN parent cells inside its parent's reach, and all go to closed sides
+        let closed = sides(&self.levels[0].solver.faces);
+        let inside = |b: Bounds, m: f64| {
+            let keep = |k: usize, s: usize| if closed[k][s].is_some() { 0.0 } else { m };
+            (std::array::from_fn(|k| b.0[k] + keep(k, 0)), std::array::from_fn(|k| b.1[k] - keep(k, 1)))
+        };
         let mut reach = vec![grid_bounds(&g0); n];
-        reach[1] = grow(reach[0], [-(a.clear as f64) * dxs[0]; 3]);
+        reach[1] = inside(reach[0], a.clear as f64 * dxs[0]);
         for l in 2..n {
-            reach[l] = grow(reach[l - 1], [-MARGIN * dxs[l - 1]; 3]);
+            reach[l] = inside(reach[l - 1], MARGIN * dxs[l - 1]);
         }
         // boxes, finest first: what the criterion and the part need, plus room for the box
         // inside, then hysteresis against the current box
@@ -260,7 +280,7 @@ impl Refined {
         for l in (1..n).rev() {
             let g = cur[l - 1];
             let mut t = a.keep[l - 1];
-            if let Some(f) = flagged(&g, &ind[l - 1], thr as f32) {
+            if let Some(f) = flagged(&g, &ind[l - 1], thr as f32, reach[l]) {
                 t = union(t, f);
             }
             if l + 1 < n {
@@ -278,73 +298,61 @@ impl Refined {
                 union(clip(grow(t, spare), reach[l]), t)
             };
         }
-        // snap top-down onto each new parent
-        let mut grids = vec![g0];
+        // snap top-down onto each new parent, which must hold its box with a margin
+        let (mut grids, mut on, mut regions) = (vec![g0], closed, vec![]);
         for l in 1..n {
-            let p = grids[l - 1];
+            let (p, d) = (grids[l - 1], grids[l - 1].dims());
             let edge = if l == 1 { a.clear } else { 2 };
-            let r = snap(&p, want[l], edge);
-            let d = p.dims();
-            for k in 0..3 {
-                if r.lo[k] < 2 || r.hi[k] + 2 > d[k] || r.hi[k] < r.lo[k] + 4 {
-                    return Err(format!("refinement level {l} does not fit inside level {} with a margin", l - 1));
-                }
+            let r = snap(&p, &on, grow(want[l], [-1e-6 * p.dx; 3]), edge);
+            if !fits(&r, d, &on) {
+                return Err(format!("refinement level {l} does not fit inside level {} with a margin", l - 1));
             }
-            grids.push(child_grid(&p, &r));
-        }
-        // each box must still hold the next one with two parent cells of margin and the part
-        for l in 1..n {
-            let b = grid_bounds(&grids[l]);
-            if !contains(b, a.keep[l - 1], 1e-9 * dxs[l]) {
+            on = stands_on(&r, d, &on);
+            grids.push(child_grid(&p, &r, &on));
+            regions.push(r);
+            if !contains(grid_bounds(&grids[l]), a.keep[l - 1], 1e-9 * dxs[l]) {
                 return Err(format!("refinement level {l} no longer covers the part"));
             }
-            if l + 1 < n && !contains(grow(b, [-2.0 * dxs[l]; 3]), grid_bounds(&grids[l + 1]), 1e-6 * dxs[l]) {
-                return Err(format!("refinement level {} does not fit inside level {l} with a margin", l + 1));
-            }
         }
-        Ok(grids)
+        Ok((regions, grids))
     }
 
-    /// Level `l` rebuilt over grid `g`: shared cells keep their populations, new ones are
-    /// filled from the parent (level `l − 1`, already on its new grid).
-    fn resized(&mut self, l: usize, g: Grid, finest: bool) -> Result<Level, String> {
+    /// Level `l` rebuilt over grid `g`, which stands on the sides `on` of the domain: shared cells
+    /// keep their populations, new ones are filled from the parent (level `l − 1`, already on its
+    /// new grid).
+    fn resized(&mut self, l: usize, g: Grid, on: Sides, finest: bool) -> Result<Level, String> {
         let r = self.levels[l].region.unwrap();
         let old = &mut self.levels[l].solver;
         let setup = Setup {
             grid: g,
             collision: old.collision,
-            faces: [[Face::Periodic; 2]; 3],
+            faces: box_faces(&on),
             nu: old.nu,
             smagorinsky: old.relax.les.then(|| old.relax.cs2.sqrt()),
             obstacles: if finest { std::mem::take(&mut old.obstacles) } else { vec![] },
             velocity: Box::new(|_| [0.0; 3]),
-            ramp_steps: 0,
+            ramp_steps: old.ramp_steps,
             incompressible: old.relax.inc,
             sponge: None,
             precision: old.precision(),
         };
-        let mut s = Solver::new(setup);
-        let d = g.dims();
-        for idx in 0..g.n() {
-            let c = g.coords3(idx);
-            if (0..3).any(|k| c[k] == 0 || c[k] + 1 == d[k]) {
-                if is_solid(s.flags[idx]) {
-                    self.levels[l].solver.obstacles = std::mem::take(&mut s.obstacles);
-                    return Err(format!("the part reaches the edge of refinement level {l}"));
-                }
-                s.flags[idx] = GHOST;
-            }
+        let mut s = Solver::with_moving_walls(setup, &old.walls);
+        if !haunt(&mut s, &on) {
+            self.levels[l].solver.obstacles = std::mem::take(&mut s.obstacles);
+            return Err(format!("the part reaches the edge of refinement level {l}"));
         }
         let old = &self.levels[l].solver;
         let parent = &self.levels[l - 1].solver;
         let pg = parent.grid;
         // the parent around the new box, for filling new cells
-        let field = Field::new(parent, r.lo.map(|v| v - 2), std::array::from_fn(|k| r.hi[k] + 2));
+        let field = Field::around(parent, &r);
         let og = old.grid;
         let od = og.dims();
         let off: [i64; 3] = std::array::from_fn(|k| ((g.origin[k] - og.origin[k]) / g.dx).round() as i64);
+        // the same zones on the new cells, their disks pushing as they do now
+        s.lay_zones(old.zones.zones.clone(), l as u32, old.zones.room, Some(old.zones.loads()));
         let (lat, relax, q) = (s.lat, s.relax, s.lat.q);
-        let flags = &s.flags;
+        let (flags, zones) = (&s.flags, &s.zones);
         s.src.fill_cells(q, |idx, cell| {
             let c = g.coords3(idx);
             let oc: [i64; 3] = std::array::from_fn(|k| c[k] as i64 + off[k]);
@@ -352,9 +360,10 @@ impl Refined {
                 let oi = og.idx(oc[0] as usize, oc[1] as usize, oc[2] as usize);
                 old.src.cell(oi, q, cell);
             } else if !is_solid(flags[idx]) {
-                // the child's time step is half the parent's
-                let m: Macro = field.interp(&pg, g.center(c[0], c[1], c[2]), 0.5);
-                super::rebuild_with(lat, relax, &m, cell);
+                // the child's cells and its time step are half the parent's, its viscosity twice
+                let (first, t) = super::around(&pg, &r, &on, g.center(c[0], c[1], c[2]));
+                let (m, held) = field.among(first, t, super::holding(lat, &relax).map(|h| h.rescaled(0.5)));
+                super::rebuild(lat, relax, zones.at(idx), &m.rescaled(0.5), held.map(|h| h.rescaled(0.5)).as_ref(), cell);
             }
         });
         s.sync_buffers();
@@ -362,18 +371,38 @@ impl Refined {
         s.force = old.force;
         s.torque = old.torque;
         s.moment_ref = old.moment_ref;
-        Ok(Level { solver: s, region: Some(r), ghosts: vec![], covered: vec![], old: vec![], new: vec![] })
+        Ok(Level { solver: s, region: Some(r), on, near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default() })
     }
 }
 
-/// Physical box around the cells of grid `g` whose indicator exceeds `thr`, one cell wider
-/// on each side; `None` when no cell does.
-fn flagged(g: &Grid, ind: &[f32], thr: f32) -> Option<Bounds> {
+/// The value that half the cells of `g` in each plane across the axis `k` are at or below.
+fn medians(g: &Grid, k: usize, of: &[f32]) -> Vec<f32> {
     let d = g.dims();
+    let mut planes = vec![Vec::with_capacity(g.n() / d[k]); d[k]];
+    for (i, v) in of.iter().enumerate() {
+        planes[g.coords3(i)[k]].push(*v);
+    }
+    planes
+        .into_iter()
+        .map(|mut p| {
+            let half = p.len() / 2;
+            *p.select_nth_unstable_by(half, f32::total_cmp).1
+        })
+        .collect()
+}
+
+/// Physical box around the cells of grid `g` within `reach` whose indicator exceeds `thr`, one
+/// cell wider on each side; `None` when no cell does. No box gets to what lies further out, so
+/// that draws none towards it.
+fn flagged(g: &Grid, ind: &[f32], thr: f32, reach: Bounds) -> Option<Bounds> {
+    let within = |c: [usize; 3]| {
+        let x = g.center(c[0], c[1], c[2]);
+        (0..3).all(|k| x[k] > reach.0[k] && x[k] < reach.1[k])
+    };
     let (lo, hi) = ind
         .par_iter()
         .enumerate()
-        .filter(|(_, &v)| v > thr)
+        .filter(|(i, &v)| v > thr && within(g.coords3(*i)))
         .map(|(i, _)| {
             let c = g.coords3(i);
             (c, c)
@@ -382,6 +411,5 @@ fn flagged(g: &Grid, ind: &[f32], thr: f32) -> Option<Bounds> {
     if lo[0] == usize::MAX {
         return None;
     }
-    let _ = d;
     Some((std::array::from_fn(|k| g.origin[k] + (lo[k] as f64 - 1.5) * g.dx), std::array::from_fn(|k| g.origin[k] + (hi[k] as f64 + 1.5) * g.dx)))
 }

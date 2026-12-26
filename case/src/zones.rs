@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Physics zones: volumes of a fluid region where extra physics acts on the flow, such as a
-//! porous medium, a propeller modelled as a disk of forces, or a rotating frame around a rotor
+//! porous medium, a propeller modelled as a disk of forces, a rotating frame around a rotor or
+//! the crown of a tree
 //! ("Cell zone conditions" in Fluent; a region's "Porous" physics, "Virtual disk" and "Motion:
 //! rotation / moving reference frame" in STAR-CCM+).
 //!
@@ -16,6 +17,11 @@
 use crate::provenance::Provenance;
 use crate::setup::ZoneShape;
 use serde::{Deserialize, Serialize};
+
+mod figures;
+mod surface;
+pub use figures::{advance_speed, operating_point, radial_shape, report_lines, settled_point, too_close, DiskOnMesh, Figure, OperatingPoint};
+pub use surface::SurfacePiece;
 
 /// A volume of a region with a physics model of its own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +66,10 @@ pub enum ZoneModel {
     /// drag in the flow it meets (the "actuator line model"; transient runs only;
     /// [`crate::blades::ActuatorLine`]).
     ActuatorLine(crate::blades::ActuatorLine),
+    /// Trees, hedges and other plants the wind blows through: their leaves slow the flow, make
+    /// turbulence and can cool the air (a "canopy" or "vegetation" model;
+    /// [`crate::vegetation::Vegetation`]).
+    Vegetation(crate::vegetation::Vegetation),
 }
 
 impl ZoneModel {
@@ -72,6 +82,7 @@ impl ZoneModel {
             ZoneModel::Net(_) => "net",
             ZoneModel::Fan(_) => "fan",
             ZoneModel::ActuatorLine(_) => "actuator_line",
+            ZoneModel::Vegetation(_) => "vegetation",
         }
     }
 
@@ -84,6 +95,7 @@ impl ZoneModel {
             ZoneModel::Net(_) => "Net or screen",
             ZoneModel::Fan(_) => "Fan",
             ZoneModel::ActuatorLine(_) => "Actuator line",
+            ZoneModel::Vegetation(_) => "Vegetation",
         }
     }
 
@@ -96,6 +108,7 @@ impl ZoneModel {
             ZoneModel::Net(n) => n.problem(),
             ZoneModel::Fan(f) => f.problem(),
             ZoneModel::ActuatorLine(l) => l.problem(),
+            ZoneModel::Vegetation(v) => v.problem(),
         }
     }
 }
@@ -611,6 +624,9 @@ pub const CELLS_ALONG_RADIUS: f64 = 10.0;
 pub const CELLS_THROUGH_THICKNESS: f64 = 3.0;
 /// A disk or fan with fewer cells than this has its force in a handful of cells.
 pub const FEW_CELLS: usize = 20;
+/// A disk or fan whose cells (outside the hub) fill less than this share of its cylinder is
+/// partly outside the fluid (in a hull or a wall, or larger than the duct it sits in).
+pub const LEAST_FILLED: f64 = 0.5;
 /// An inlet or outlet closer than this many diameters to a propeller disk: about 3 % of the
 /// disk's induced speed is left two diameters upstream, and the slipstream has 98.5 % of its
 /// final speed two diameters downstream (a uniformly loaded disk's vortex cylinder, on the axis).
@@ -777,6 +793,20 @@ impl Rotating {
 }
 
 impl PhysicsZone {
+    /// The zone with the case on a turntable: turned `degrees` about the vertical through the origin, x
+    /// towards y, with the directions its model has of its own (the layers of a porous medium, the axis
+    /// of a rotor).
+    pub fn turned(&self, degrees: f64) -> PhysicsZone {
+        let by = |v: [f64; 3]| crate::setup::turned_by(v, degrees);
+        let model = match self.model.clone() {
+            ZoneModel::Porous(p) => ZoneModel::Porous(Porous { direction_1: by(p.direction_1), direction_2: by(p.direction_2), ..p }),
+            ZoneModel::Rotating(r) => ZoneModel::Rotating(Rotating { origin: r.origin.map(by), axis: r.axis.map(by), ..r }),
+            // these follow the shape's axis, or have no direction
+            m @ (ZoneModel::ActuatorDisk(_) | ZoneModel::Net(_) | ZoneModel::Fan(_) | ZoneModel::ActuatorLine(_) | ZoneModel::Vegetation(_)) => m,
+        };
+        PhysicsZone { shape: self.shape.turned(degrees), model, ..self.clone() }
+    }
+
     /// What is wrong with the zone, if anything.
     pub fn problem(&self) -> Option<String> {
         if let Some(p) = self.shape.problem() {
@@ -811,7 +841,7 @@ impl PhysicsZone {
 
 /// Zones a free-surface (volume-of-fluid) run does not take, in region `r` (tree node `node`)
 /// whose physics has a free surface when `free_surface`: actuator lines. Porous zones, nets,
-/// propeller disks and fans act in free-surface runs (`fluidcraft_fv::vof::zones`), and so do
+/// vegetation, propeller disks and fans act in free-surface runs (`fluidcraft_fv::vof::zones`), and so do
 /// rotating zones, frozen rotors and sliding meshes alike (`fluidcraft_fv::vof::rotation`).
 pub fn free_surface_issues(r: &crate::setup::Region, free_surface: bool, node: &crate::issue::NodePath) -> Vec<crate::issue::Issue> {
     if !free_surface {
@@ -859,6 +889,27 @@ mod tests {
             refine: Default::default(),
             provenance: Provenance::User,
         }
+    }
+
+    #[test]
+    fn a_zone_turns_with_the_directions_of_its_own() {
+        let same = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-12);
+        // a disk's axis is its shape's
+        assert_eq!(disk().turned(90.0).shape, ZoneShape::Cylinder { centre: [0.0; 3], axis: [0.0, 1.0, 0.0], radius: 0.5, length: 0.05 });
+        assert_eq!(disk().turned(90.0).model, disk().model);
+        // the layers of a porous medium and the axis of a rotor are the model's own
+        let layers = ZoneModel::Porous(Porous { viscous: [1e6; 3], inertial: [10.0; 3], direction_1: [1.0, 0.0, 0.0], direction_2: [0.0, 0.0, 1.0], porosity: 0.5, fit: None });
+        let block = PhysicsZone { shape: ZoneShape::Box { min: [1.0, 0.0, 0.0], max: [2.0, 1.0, 1.0] }, model: layers, ..disk() };
+        let t = block.turned(30.0);
+        let ZoneModel::Porous(p) = &t.model else { panic!() };
+        assert!(same(p.direction_1, [0.75f64.sqrt(), 0.5, 0.0]) && same(p.direction_2, [0.0, 0.0, 1.0]), "{p:?}");
+        assert!(matches!(t.shape, ZoneShape::TurnedBox { turn, .. } if turn == 30.0));
+        let rotor = PhysicsZone { model: ZoneModel::Rotating(Rotating { rpm: 100.0, origin: Some([1.0, 0.0, 0.5]), axis: Some([1.0, 0.0, 0.0]), mode: Default::default() }), ..disk() };
+        let t = rotor.turned(-90.0);
+        let ZoneModel::Rotating(r) = &t.model else { panic!() };
+        assert!(same(r.origin.unwrap(), [0.0, -1.0, 0.5]) && same(r.axis.unwrap(), [0.0, -1.0, 0.0]), "{r:?}");
+        // the name and all else stay
+        assert_eq!((t.name, t.refine, t.provenance), (rotor.name, rotor.refine, rotor.provenance));
     }
 
     #[test]

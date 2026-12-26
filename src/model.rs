@@ -8,7 +8,7 @@
 //! them, and nothing else is made again.
 
 use crate::case::{
-    automatic_criteria, converged_default, limits_run, Basis, Case, MeshKind, MeshSpec, MeshSurface, Monitor, Normalisation, PolySource, RansModel, Report, ReportKind, RunKind,
+    automatic_criteria, converged_default, limits_run, Basis, Case, Kind, MeshKind, MeshSpec, MeshSurface, Monitor, Normalisation, PolySource, RansModel, Report, ReportKind, RunKind,
     SolverMethod, SolverSpec, StopCriterion, StopKind, TimeScheme,
 };
 use crate::solver::Face;
@@ -16,7 +16,8 @@ use crate::tunnel::{TunnelFaces, TunnelOpts};
 use fluidcraft_case::issue::NodePath;
 use fluidcraft_case::provenance::Provenance;
 use fluidcraft_case::setup::templates::{self, Lifeboat};
-use fluidcraft_case::setup::{Boundary, BoundaryKind, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
+use fluidcraft_case::rotation::WallMotion;
+use fluidcraft_case::setup::{Boundary, BoundaryKind, Domain, Initial, InletGiven, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
 use fluidcraft_case::units::Quantity;
 use serde::{Deserialize, Serialize};
 
@@ -102,8 +103,8 @@ pub fn lbm_boundary_problems(r: &Region) -> Vec<(String, String, bool)> {
         if matches!(b.kind, BoundaryKind::Outlet { .. }) && (!b.backflow.is_default() || b.target_mass_flow.is_some()) {
             v.push((b.name.clone(), format!("Outlet \"{}\": the lattice Boltzmann solver has no backflow setting or target mass flow; it runs as a plain pressure outlet", b.name), false));
         }
-        if let Some(m) = &b.motion {
-            v.push((b.name.clone(), format!("Boundary \"{}\" {}; the lattice Boltzmann solver does not have moving walls yet (use the finite-volume solver)", b.name, m.describe()), true));
+        if let Some(m @ WallMotion::WithZone { .. }) = &b.motion {
+            v.push((b.name.clone(), format!("Boundary \"{}\" {}; the lattice Boltzmann solver has no rotating zones (use the finite-volume solver)", b.name, m.describe()), true));
         }
     }
     v
@@ -121,6 +122,8 @@ pub(crate) fn frictionless_ground(r: &Region) -> Option<&Boundary> {
 pub fn template_list() -> Vec<(&'static str, &'static str)> {
     vec![
         ("wind_tunnel", "A part in a wind or water tunnel: forces, drag and lift at a steady speed. Inputs: part file, unit, speed, fluid."),
+        ("internal_flow", "The flow through a pipe, a duct, a valve or a tank, and the pressure drop it takes. Inputs: part file, unit, speed at the inlet, fluid."),
+        ("wind_comfort", "The wind round buildings, and how often it blows too hard for people on foot there (NEN 8100, Lawson). Inputs: the buildings (a map file or a model), the land round them, the wind of the place."),
         (
             "free_fall_lifeboat",
             "A free-fall lifeboat dropped from its rail into calm water: free surface, gravity and a body free to move. Inputs: hull file, mass, CG, inertia, drop height, rail exit speed and angle.",
@@ -136,7 +139,91 @@ pub enum TemplateInputs {
     /// A part in a wind or water tunnel. Inputs left out keep their defaults; change them
     /// later with case.set and geometry.import.
     WindTunnel(WindTunnel),
+    /// The flow inside a part: a pipe, a duct, a valve or a tank. Every opening of the part gets a
+    /// lid; the first from low to high x is the inlet, the others are outlets.
+    InternalFlow(InternalFlow),
+    /// The wind round buildings, and how often it blows too hard for people on foot there. The
+    /// tunnel is made ready for them, and the wind is run from every direction.
+    WindComfort(WindRoundBuildings),
     FreeFallLifeboat(Lifeboat),
+}
+
+/// The inputs of the template for the wind comfort round buildings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct WindRoundBuildings {
+    /// The buildings at full size: a map file (an OpenStreetMap reply from the Overpass API with
+    /// `out geom`, or GeoJSON), or a model of them, an STL, 3MF or STEP file with z up and y to
+    /// the north.
+    pub buildings: std::path::PathBuf,
+    /// Factor from an STL file's units to metres (metres when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// The land round them, which the wind comes in over: `sea`, `open`, `farmland`, `suburb`
+    /// (when left out) or `city`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<fluidcraft_case::wind::Land>,
+    /// How fine the cells are where people walk, and how long each direction runs: `draft` (a first
+    /// look, when left out), `standard` or `final`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<crate::preflight::Level>,
+    /// The wind of the place: a CSV file of measured hours with the wind's speed and the direction
+    /// it comes from, as seklima.met.no, KNMI and Open-Meteo give them. Read it later
+    /// (`wind_comfort.climate`) when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather: Option<std::path::PathBuf>,
+}
+
+impl WindRoundBuildings {
+    /// Whether the buildings are a map's, and not a model.
+    pub fn from_a_map(&self) -> bool {
+        crate::buildings::is_map(&self.buildings)
+    }
+
+    /// The buildings as a part on the ground of a tunnel: what the case is until the tunnel is made
+    /// ready for them. Those of a map come in after.
+    pub fn tunnel(&self) -> WindTunnel {
+        let model = !self.from_a_map();
+        WindTunnel { part: model.then(|| self.buildings.clone()), scale: model.then(|| self.scale.unwrap_or(1.0)), speed: None, fluid: None, ground: Some(true) }
+    }
+}
+
+/// The inputs of the template for the flow inside a part.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct InternalFlow {
+    /// The part the fluid is inside, drawn with its walls, or the fluid itself as a closed part: an
+    /// STL file, or a 3MF or STEP file, which carries its own unit (a STEP file is read by
+    /// SolidCraft, when that is installed).
+    pub part: std::path::PathBuf,
+    /// Factor from an STL file's units to metres (0.001 for millimetres); when left out, a part
+    /// larger than 20 units is taken to be in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// Speed at the inlet, m/s ([`InternalFlow::SPEED`] when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// The fluid, a material of the library: "Water" (when left out), "Sea water" or "Air".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fluid: Option<String>,
+}
+
+impl InternalFlow {
+    /// The speed (m/s) and the fluid of a pipe when they are left out.
+    pub const SPEED: f64 = 1.0;
+    pub const FLUID: &'static str = "Water";
+
+    /// The part, its speed and its fluid as a tunnel's: what the case is until the fluid goes
+    /// inside the part.
+    pub fn tunnel(&self) -> WindTunnel {
+        WindTunnel {
+            part: Some(self.part.clone()),
+            scale: self.scale,
+            speed: Some(self.speed.unwrap_or(Self::SPEED)),
+            fluid: Some(self.fluid.clone().unwrap_or_else(|| Self::FLUID.into())),
+            ground: None,
+        }
+    }
 }
 
 /// The inputs of the wind-tunnel template. Every one may be left out.
@@ -271,8 +358,11 @@ fn walls_take_the_parts(setup: &mut Setup, fresh: &Setup) {
         let Some(r) = setup.regions.find(&f.name) else { continue };
         let r = &mut setup.regions.0[r];
         // the template's wall for the parts, or else the first of the tunnel's boundaries on a part
-        let made_wall = f.boundaries.iter().find(|b| b.surfaces.iter().any(|s| made.contains(s)));
-        let on_part = |b: &Boundary| from_tunnel(&b.provenance) && b.surfaces.iter().any(|s| !DOMAIN_SURFACES.contains(&s.as_str()));
+        // (of its walls on a part, when the fluid is inside the parts and its openings are on them too)
+        let inside = f.domain.is_inside();
+        let wall_like = |b: &Boundary| !inside || matches!(b.kind, BoundaryKind::Wall { .. });
+        let made_wall = f.boundaries.iter().find(|b| wall_like(b) && b.surfaces.iter().any(|s| made.contains(s)));
+        let on_part = |b: &Boundary| from_tunnel(&b.provenance) && wall_like(b) && b.surfaces.iter().any(|s| !DOMAIN_SURFACES.contains(&s.as_str()));
         let wall = made_wall
             .and_then(|w| r.boundaries.find(&w.name))
             .filter(|&i| from_tunnel(&r.boundaries.0[i].provenance))
@@ -281,7 +371,18 @@ fn walls_take_the_parts(setup: &mut Setup, fresh: &Setup) {
             b.surfaces.retain(|s| known.contains(s.as_str()));
         }
         let taken: HashSet<&str> = r.boundaries.iter().flat_map(|b| b.surfaces.iter().map(String::as_str)).collect();
-        let free: Vec<String> = made.iter().filter(|s| !taken.contains(s.as_str())).cloned().collect();
+        let mut free: Vec<String> = made.iter().filter(|s| !taken.contains(s.as_str())).cloned().collect();
+        if inside {
+            // an opening goes to the inlet or the outlet that has it in the template, while that
+            // is still there
+            free.retain(|s| {
+                let has = f.boundaries.iter().find(|b| !matches!(b.kind, BoundaryKind::Wall { .. }) && b.surfaces.contains(s));
+                let Some(i) = has.and_then(|b| r.boundaries.find(&b.name)).filter(|&i| from_tunnel(&r.boundaries.0[i].provenance)) else { return true };
+                r.boundaries.0[i].surfaces.push(s.clone());
+                r.boundaries.0[i].provenance.touch();
+                false
+            });
+        }
         if free.is_empty() {
             continue;
         }
@@ -342,7 +443,188 @@ fn follow_start(setup: &mut Setup, old: &Setup, fresh: &Setup) {
 /// changed back, or different in a recovered or a saved copy of the case, it does not make the
 /// case differ from its saved self.
 pub(crate) fn template_inputs(o: &TunnelOpts) -> TunnelOpts {
-    TunnelOpts { stl: o.stl.clone(), scale: o.scale, speed: o.speed, nu: o.nu, rho: o.rho, parts: o.parts.clone(), fluid: Some(template_fluid(o)), ..TunnelOpts::default() }
+    let domain = is_inside(o).then(Domain::inside);
+    TunnelOpts { stl: o.stl.clone(), scale: o.scale, speed: o.speed, nu: o.nu, rho: o.rho, parts: o.parts.clone(), fluid: Some(template_fluid(o)), domain, ..TunnelOpts::default() }
+}
+
+/// Whether the fluid is inside the parts ([`Domain::inside`]).
+fn is_inside(o: &TunnelOpts) -> bool {
+    o.domain.as_ref().is_some_and(Domain::is_inside)
+}
+
+/// The surfaces of the parts that are no walls when the fluid is inside them, as `Part/Surface`.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Ways {
+    inlets: Vec<String>,
+    outlets: Vec<String>,
+    symmetry: Vec<String>,
+    /// Openings in boundaries of your own, where the parts cannot be made to find them.
+    elsewhere: Vec<String>,
+}
+
+/// Where the fluid inside `parts` comes in and goes out ([`crate::inside::Inside::openings`]). A
+/// surface whose name says what it is (as an imported mesh's, [`Boundary::for_mesh_surface`]) is
+/// that: a lid on an opening, and any surface of parts that are the fluid itself. Of the lids
+/// left, the first (from low x to high x, then y, then z) is the inlet when none is named one and
+/// the flow can leave through another, and the rest are outlets. While the parts cannot be made
+/// they stay as the case's own setup `now` has them.
+fn ways(parts: &[crate::parts::Part], now: Option<&Setup>) -> Ways {
+    let mut w = Ways::default();
+    let Ok(made) = made_inside(parts, now) else {
+        for b in now.and_then(|s| s.regions.get(0)).iter().flat_map(|r| r.boundaries.iter()) {
+            let list = match b.name.as_str() {
+                INLET => &mut w.inlets,
+                OUTLET => &mut w.outlets,
+                SYMMETRY => &mut w.symmetry,
+                _ if !from_tunnel(&b.provenance) => &mut w.elsewhere,
+                _ => continue,
+            };
+            list.extend(b.surfaces.iter().filter(|s| !DOMAIN_SURFACES.contains(&s.as_str())).cloned());
+        }
+        return w;
+    };
+    let mut names: Vec<String> = made.openings().into_iter().map(|o| o.name).collect();
+    if made.of_fluid {
+        for p in &made.pieces {
+            if !names.contains(&p.name) {
+                names.push(p.name.clone());
+            }
+        }
+    }
+    let mut left = vec![];
+    for n in names {
+        // the surface's own name: a part called "Inlet pipe" says nothing about its ends
+        let own = parts.iter().find_map(|p| n.strip_prefix(&p.name)?.strip_prefix('/')).unwrap_or(&n);
+        match Boundary::for_mesh_surface(own, "", 1.0).kind {
+            BoundaryKind::Inlet { .. } => w.inlets.push(n),
+            BoundaryKind::Outlet { .. } => w.outlets.push(n),
+            BoundaryKind::Symmetry => w.symmetry.push(n),
+            _ if !made.of_fluid => left.push(n),
+            _ => {}
+        }
+    }
+    if w.inlets.is_empty() && left.len() + w.outlets.len() > 1 && !left.is_empty() {
+        w.inlets.push(left.remove(0));
+    }
+    w.outlets.extend(left);
+    w
+}
+
+/// The fluid inside `parts`, those placed in a frame of `setup` where it puts them.
+fn made_inside(parts: &[crate::parts::Part], setup: Option<&Setup>) -> Result<std::sync::Arc<crate::inside::Inside>, String> {
+    let mut placed = parts.to_vec();
+    for p in placed.iter_mut() {
+        let (Some(name), Some(s)) = (p.placement.frame.as_deref(), setup) else { continue };
+        if let Some(f) = s.frame_named(Some(name))? {
+            p.placement = p.placement.in_lab(f).ok_or_else(|| format!("part \"{}\": frame \"{name}\" has axes that are zero or along each other", p.name))?;
+        }
+    }
+    crate::inside::inside(&placed, std::path::Path::new("."))
+}
+
+/// The reports and plots a case starts with, but for its residuals: [`Case::from_tunnel`]'s for the
+/// flow around its parts, and those of a flow inside them.
+fn starting_reports(inside: bool) -> (Vec<Report>, Vec<Monitor>) {
+    if !inside {
+        let c = Case::from_tunnel(TunnelOpts::default());
+        return (c.reports.0, c.monitors.0.into_iter().filter(|m| !m.residuals).collect());
+    }
+    let drop = ReportKind::PressureDrop { from: vec![], to: vec![], pressure: Default::default(), weighting: Default::default() };
+    (vec![Report::new("Pressure drop", drop)], vec![Monitor::of("Pressure drop monitor", &["Pressure drop"])])
+}
+
+const INLET: &str = "Inlet";
+const OUTLET: &str = "Outlet";
+const SYMMETRY: &str = "Symmetry";
+
+/// Make the wind tunnel's setup `s` the one of a fluid inside the parts: no box around them, an
+/// inlet and an outlet on their openings, and their other surfaces the wall. The flow starts at
+/// rest (a steady run then starts from potential flow, which follows the walls).
+fn inside_the_parts(s: &mut Setup, w: Ways) {
+    let Some(r) = s.regions.0.first_mut() else { return };
+    r.domain = Domain::inside();
+    let mut made = std::mem::take(&mut r.boundaries).0;
+    let mut take = |name: &str| made.iter().position(|b| b.name == name).map(|i| made.remove(i));
+    let (inlet, outlet) = (take(INLET), take(OUTLET));
+    let Some(mut wall) = made.into_iter().find(|b| b.surfaces.iter().any(|s| !DOMAIN_SURFACES.contains(&s.as_str()))) else { return };
+    wall.surfaces.retain(|s| ![&w.inlets, &w.outlets, &w.symmetry, &w.elsewhere].into_iter().any(|v| v.contains(s)));
+    let symmetry = Boundary { name: SYMMETRY.into(), kind: BoundaryKind::Symmetry, ..wall.clone() };
+    for (b, surfaces) in [(inlet, w.inlets), (outlet, w.outlets), (Some(symmetry), w.symmetry)] {
+        let Some(mut b) = b.filter(|_| !surfaces.is_empty()) else { continue };
+        if let BoundaryKind::Inlet { given, .. } = &mut b.kind {
+            *given = InletGiven::Normal;
+        }
+        b.surfaces = surfaces;
+        r.boundaries.add(b);
+    }
+    r.boundaries.add(wall);
+    for p in s.physics.0.iter_mut() {
+        p.initial = Initial::Uniform { velocity: [0.0; 3] };
+    }
+}
+
+/// The fluid went from around the parts to inside them, or back: what the tunnel's boundaries take
+/// and how its inlets flow is the template's, also of those you changed. Going inside, the sides of
+/// the box leave every boundary, and one with no surface left goes. Boundaries of your own keep the
+/// surfaces of the parts they have.
+fn turn(setup: &mut Setup, fresh: &Setup) {
+    let Some(f) = fresh.regions.get(0) else { return };
+    let Some(i) = setup.regions.find(&f.name) else { return };
+    let r = &mut setup.regions.0[i];
+    let side = |s: &String| DOMAIN_SURFACES.contains(&s.as_str());
+    let yours: Vec<String> = r.boundaries.iter().filter(|b| !from_tunnel(&b.provenance)).flat_map(|b| b.surfaces.iter().filter(|s| !side(s)).cloned()).collect();
+    if f.domain.is_inside() {
+        r.boundaries.0.retain_mut(|b| {
+            let had = b.surfaces.iter().any(side);
+            b.surfaces.retain(|s| !side(s));
+            !had || !b.surfaces.is_empty() || (from_tunnel(&b.provenance) && f.boundaries.by_name(&b.name).is_some())
+        });
+    }
+    for b in r.boundaries.0.iter_mut().filter(|b| from_tunnel(&b.provenance)) {
+        let Some(fb) = f.boundaries.by_name(&b.name) else { continue };
+        b.surfaces = fb.surfaces.iter().filter(|s| !yours.contains(s)).cloned().collect();
+        if let (BoundaryKind::Inlet { direction, given, .. }, BoundaryKind::Inlet { direction: d, given: g, .. }) = (&mut b.kind, &fb.kind) {
+            (*direction, *given) = (*d, *g);
+            // a wind over the ground, and a direction in a frame, belong to the box
+            (b.wind, b.direction_frame) = (None, None);
+        }
+    }
+}
+
+/// Give the template's region and physics in `s` the names they have in the case's setup `now`. The
+/// template's objects are found there by their names, so a tunnel called "Pipe" stopped following
+/// its parts: an opening that came with a new part was a wall.
+fn named_as(s: &mut Setup, now: &Setup) {
+    let Some(r) = now.regions.get(0).filter(|r| from_tunnel(&r.provenance)) else { return };
+    let (Some(region), Some(physics)) = (s.regions.0.first_mut(), s.physics.0.first_mut()) else { return };
+    region.name = r.name.clone();
+    // a physics renamed, and not another one that the region has now
+    if now.physics.find(&physics.name).is_none() {
+        physics.name = r.physics.clone();
+        region.physics = r.physics.clone();
+    }
+}
+
+/// The template makes other boundaries than before, because the openings of the parts came or went
+/// or the fluid changed side: those it makes now come, and those it no longer makes go, unless you
+/// changed them. One you deleted stays away, and a surface of a boundary of your own stays there.
+fn follow_boundaries(setup: &mut Setup, old: &Setup, fresh: &Setup) {
+    for f in fresh.regions.iter() {
+        let (Some(i), Some(o)) = (setup.regions.find(&f.name), old.regions.by_name(&f.name)) else { continue };
+        let r = &mut setup.regions.0[i];
+        r.boundaries.0.retain(|b| !b.provenance.rebuildable() || o.boundaries.by_name(&b.name).is_none() || f.boundaries.by_name(&b.name).is_some());
+        for (k, b) in f.boundaries.iter().enumerate() {
+            if o.boundaries.by_name(&b.name).is_some() || r.boundaries.by_name(&b.name).is_some() {
+                continue;
+            }
+            let mut b = b.clone();
+            b.surfaces.retain(|s| !r.boundaries.iter().any(|x| !x.provenance.rebuildable() && x.surfaces.contains(s)));
+            if !b.surfaces.is_empty() {
+                let k = k.min(r.boundaries.len());
+                r.boundaries.0.insert(k, b);
+            }
+        }
+    }
 }
 
 /// The fluid the template makes its material and physics from: the setup's material
@@ -379,8 +661,28 @@ pub fn tunnel_fluid(o: &TunnelOpts) -> Material {
 }
 
 impl Case {
-    /// The wind-tunnel template's setup for these settings.
+    /// The wind-tunnel template's setup for these settings. With the fluid inside the parts
+    /// ([`Domain::inside`]) it has no tunnel: the flow goes through the parts' openings.
     pub fn wind_tunnel_setup(o: &TunnelOpts) -> Setup {
+        Case::template_setup(o, None)
+    }
+
+    /// [`Case::wind_tunnel_setup`] for a case whose setup is `now`: while its parts cannot be made,
+    /// their openings are what they are there, and its region and physics have the names you gave
+    /// them there ([`named_as`]).
+    fn template_setup(o: &TunnelOpts, now: Option<&Setup>) -> Setup {
+        let mut s = Case::tunnel_setup(o);
+        if is_inside(o) {
+            inside_the_parts(&mut s, ways(&o.parts, now));
+        }
+        if let Some(now) = now {
+            named_as(&mut s, now);
+        }
+        s
+    }
+
+    /// The setup of a tunnel around the parts.
+    fn tunnel_setup(o: &TunnelOpts) -> Setup {
         let mut s = templates::wind_tunnel(o.stl.clone(), o.scale, o.speed, template_fluid(o));
         // a tunnel made of parts: each is a part of the setup, with its named surfaces, and all
         // of them start in the part's wall, so a report can take one part or some of its surfaces
@@ -414,16 +716,6 @@ impl Case {
         s
     }
 
-    /// [`Case::wind_tunnel_setup`] for these settings to compare this case's setup with: the tunnel
-    /// has the name you gave it, so that what is made of it finds it.
-    fn template_setup(&self, o: &TunnelOpts) -> Setup {
-        let mut s = Case::wind_tunnel_setup(o);
-        if let (Some(t), Some(yours)) = (s.regions.0.first_mut(), self.setup.regions.get(0).filter(|r| from_tunnel(&r.provenance))) {
-            t.name = yours.name.clone();
-        }
-        s
-    }
-
     /// Bring the setup in step with the tunnel settings after they changed. Returns conflicts:
     /// objects you changed that the template would now make differently, and values you locked
     /// that could not be kept.
@@ -450,6 +742,77 @@ impl Case {
     /// (also renamed or changed), so its outer faces are the tunnel's.
     pub fn is_tunnel_region(&self) -> bool {
         self.setup.regions.get(0).is_some_and(|r| from_tunnel(&r.provenance))
+    }
+
+    /// Whether the first region's fluid is inside the parts ([`Domain::inside`]), not in a box
+    /// around them.
+    pub fn fluid_inside(&self) -> bool {
+        self.setup.regions.get(0).is_some_and(|r| r.domain.is_inside())
+    }
+
+    /// The fluid inside the parts, when it is there ([`Case::fluid_inside`]), or why it cannot be
+    /// made.
+    pub fn inside(&self) -> Option<Result<std::sync::Arc<crate::inside::Inside>, String>> {
+        self.fluid_inside().then(|| made_inside(&self.tunnel.parts, Some(&self.setup)))
+    }
+
+    /// Bring the reports and plots a case starts with in step with where its fluid is: the forces
+    /// on the part for a flow around it, the pressure the flow loses on its way for one inside it.
+    /// Those of the other kind go while they are as the case started with them and nothing of yours
+    /// uses them. Returns what came and went, in words.
+    pub fn fit_reports(&mut self) -> Vec<String> {
+        let inside = self.fluid_inside();
+        let ((old, old_plots), (new, new_plots)) = (starting_reports(!inside), starting_reports(inside));
+        // the criterion that the fidelity gave a steady run watches one of them, and goes on to what
+        // the run is made for now
+        let level = crate::preflight::steady_level(self);
+        let watches = |c: &StopCriterion| {
+            let one_of_them = matches!(&c.kind, StopKind::Asymptotic { report, .. } if old.iter().any(|r| r.name == *report));
+            one_of_them && level.is_some_and(|l| crate::preflight::made_by(l, c))
+        };
+        let had = self.stopping.len();
+        self.stopping.0.retain(|c| !watches(c));
+        let watched = self.stopping.len() < had;
+        let mut gone = vec![];
+        for r in &old {
+            let Some(i) = self.reports.find(&r.name).filter(|&i| self.reports.0[i] == *r && !self.report_is_used(i, &old_plots)) else { continue };
+            self.reports.remove(i);
+            gone.push(r.name.clone());
+        }
+        let reports = &self.reports;
+        for m in self.monitors.0.iter_mut().filter(|m| old_plots.contains(m)) {
+            m.reports.retain(|r| reports.find(r).is_some());
+        }
+        self.monitors.0.retain(|m| !m.reports.is_empty() || !old_plots.iter().any(|o| Monitor { reports: vec![], ..o.clone() } == *m));
+        let mut came = vec![];
+        for (k, r) in new.into_iter().enumerate().filter(|(_, r)| self.reports.find(&r.name).is_none()).collect::<Vec<_>>() {
+            came.push(r.name.clone());
+            self.reports.0.insert(k.min(self.reports.len()), r);
+        }
+        for (k, m) in new_plots.into_iter().enumerate().filter(|(_, m)| self.monitors.find(&m.name).is_none()).collect::<Vec<_>>() {
+            self.monitors.0.insert(k.min(self.monitors.len()), m);
+        }
+        if let Some(l) = level.filter(|_| watched) {
+            crate::preflight::watch_the_answer(self, l);
+        }
+        let list = |n: &[String]| (if n.len() == 1 { "report " } else { "reports " }).to_string() + &n.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+        match (came.is_empty(), gone.is_empty()) {
+            (true, true) => vec![],
+            (false, true) => vec![format!("{} added", list(&came))],
+            (true, false) => vec![format!("{} removed", list(&gone))],
+            (false, false) => vec![format!("{} in place of {}", list(&came), list(&gone))],
+        }
+    }
+
+    /// Whether anything but the plots `plots` names report `i`: what follows it when it is renamed.
+    fn report_is_used(&self, i: usize, plots: &[Monitor]) -> bool {
+        let mut c = self.clone();
+        if c.rename(Kind::Report, i, "\u{2026}").is_err() {
+            return true;
+        }
+        let others = |c: &Case| c.reports.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, r)| r.clone()).collect::<Vec<_>>();
+        let plot = c.monitors.iter().zip(self.monitors.iter()).any(|(a, b)| a != b && !plots.contains(b));
+        plot || others(&c) != others(self) || c.stopping != self.stopping || c.bindings != self.bindings
     }
 
     /// True when the lattice Boltzmann solver runs region `name`: the wind tunnel's region.
@@ -479,6 +842,9 @@ impl Case {
     /// each part). A domain you have set keeps its lengths but the floor. Needs no part yet.
     pub fn ground_parts(&mut self) -> Result<(), String> {
         let r = self.setup.regions.get(0).ok_or("the case has no region")?;
+        if r.domain.is_inside() {
+            return Err("the fluid is inside the parts, which has no ground: put it around them first (region.set)".into());
+        }
         let domain = if r.domain.automatic { fluidcraft_case::setup::Domain::automatic_on_ground() } else { fluidcraft_case::setup::Domain { z_min: 0.0, ..r.domain.clone() } };
         let name = r.name.clone();
         self.setup.apply(fluidcraft_case::setup::SetupEdit::SetRegion { name, physics: None, domain: Some(domain) }).map(|_| ())
@@ -608,7 +974,10 @@ impl Case {
         };
         let free_stream = main.map_or([0.0; 3], |(_, d)| d.map(|x| x * speed));
         let free_wind = main_inlet(r).and_then(|b| b.wind);
-        let mut f = TunnelFaces { kinds: [[Face::Wall; 2]; 3], velocity: [[[0.0; 3]; 2]; 3], free_stream, wind: [[None; 2]; 3], free_wind };
+        // a wind without gusts has none of the turbulence that brings the ground what its friction takes, and would only
+        // slow down
+        let rough_ground = free_wind.filter(|w| w.gusts.is_some()).and(frictionless_ground(r)).and_then(|b| b.roughness).map(|h| h.length());
+        let mut f = TunnelFaces { kinds: [[Face::Wall; 2]; 3], velocity: [[[0.0; 3]; 2]; 3], free_stream, wind: [[None; 2]; 3], free_wind, rough_ground };
         for (i, surface) in DOMAIN_SURFACES.iter().enumerate() {
             let (a, side) = (i / 2, i % 2);
             let Some(b) = r.boundaries.iter().find(|b| b.surfaces.iter().any(|x| x == surface)) else { continue };
@@ -876,7 +1245,9 @@ impl Case {
     fn follow_the_tunnel(&mut self, always: bool) -> Vec<String> {
         let now = self.tunnel_opts();
         // what the template makes, besides the parts and the surfaces their wall takes
-        let same = |a: &TunnelOpts, b: &TunnelOpts| a.stl == b.stl && a.scale == b.scale && a.speed == b.speed && a.nu == b.nu && a.rho == b.rho && template_fluid(a) == template_fluid(b);
+        let same = |a: &TunnelOpts, b: &TunnelOpts| {
+            a.stl == b.stl && a.scale == b.scale && a.speed == b.speed && a.nu == b.nu && a.rho == b.rho && is_inside(a) == is_inside(b) && template_fluid(a) == template_fluid(b)
+        };
         if same(&now, &self.template_inputs) {
             if always || now.parts != self.template_inputs.parts {
                 self.follow_the_parts(&now);
@@ -885,23 +1256,28 @@ impl Case {
         }
         let (made_of_parts, was_parts) = (!now.parts.is_empty(), !self.template_inputs.parts.is_empty());
         let before = self.setup.surfaces();
-        let mut old = self.template_setup(&self.template_inputs);
-        let fresh = self.template_setup(&now);
+        let mut old = Case::template_setup(&self.template_inputs, Some(&self.setup));
+        let fresh = Case::template_setup(&now, Some(&self.setup));
         // From the one STL part to parts (also when a case is read: its parts are not in the
         // template's inputs then), `old` is the STL part's setup, not the one the setup was
         // made from: the parts' wall takes their surfaces below instead, and a wall you changed
         // is no conflict.
         let to_parts = made_of_parts && !was_parts;
+        let turned = is_inside(&now) != is_inside(&self.template_inputs);
+        if turned {
+            turn(&mut self.setup, &fresh);
+        }
         if !to_parts {
             follow_surfaces(&mut self.setup, &mut old, &fresh);
         }
+        follow_boundaries(&mut self.setup, &old, &fresh);
         follow_start(&mut self.setup, &old, &fresh);
         let mut c = self.setup.rebuild_from(&old, &fresh);
-        if to_parts {
+        if to_parts || turned {
             c.clear();
         }
         follow_template_parts(&mut self.setup, &old, &fresh, made_of_parts);
-        if (made_of_parts || was_parts) && self.setup.surfaces() != before {
+        if (made_of_parts || was_parts) && (turned || self.setup.surfaces() != before) {
             walls_take_the_parts(&mut self.setup, &fresh);
         }
         self.template_inputs = template_inputs(&now);
@@ -918,8 +1294,8 @@ impl Case {
     fn follow_the_parts(&mut self, now: &TunnelOpts) {
         let (made_of_parts, was_parts) = (!now.parts.is_empty(), !self.template_inputs.parts.is_empty());
         let before = self.setup.surfaces();
-        let mut old = self.template_setup(&self.template_inputs);
-        let fresh = self.template_setup(now);
+        let mut old = Case::template_setup(&self.template_inputs, Some(&self.setup));
+        let fresh = Case::template_setup(now, Some(&self.setup));
         // from the one STL part to parts (also when a case is read: its parts are not in the
         // template's inputs then), a wall you changed is not compared with the STL part's: the
         // parts' wall takes their surfaces below
@@ -927,6 +1303,7 @@ impl Case {
         if !to_parts {
             follow_surfaces(&mut self.setup, &mut old, &fresh);
         }
+        follow_boundaries(&mut self.setup, &old, &fresh);
         follow_template_parts(&mut self.setup, &old, &fresh, made_of_parts);
         // a part the template made, as it makes it now (the STL part, when the parts gave way)
         for f in fresh.parts.iter() {
@@ -1106,6 +1483,8 @@ impl Case {
     /// A new case from a template.
     pub fn from_template(t: &TemplateInputs) -> Case {
         match t {
+            TemplateInputs::InternalFlow(i) => Case::from_template(&TemplateInputs::WindTunnel(i.tunnel())),
+            TemplateInputs::WindComfort(w) => Case::from_template(&TemplateInputs::WindTunnel(w.tunnel())),
             TemplateInputs::WindTunnel(w) => {
                 let mut o = TunnelOpts::default();
                 if let Some(p) = &w.part {
@@ -1225,7 +1604,7 @@ pub fn poly_mesh(
 mod tests {
     use super::*;
     use crate::case::Edit;
-    use fluidcraft_case::setup::{BoundaryKind, Initial, SetupEdit};
+    use fluidcraft_case::setup::{BoundaryKind, SetupEdit};
 
     #[test]
     fn tunnel_settings_flow_into_the_setup() {
@@ -1304,7 +1683,7 @@ mod tests {
         };
         rough(&mut c, true);
         assert_eq!(c.tunnel_faces().kinds[2][0], Face::Wall, "without a wind it is a wall");
-        let wind = fluidcraft_case::wind::WindProfile { reference_height: 10.0, roughness_length: 1.0, ground: None };
+        let wind = fluidcraft_case::wind::WindProfile { reference_height: 10.0, roughness_length: 1.0, ground: None, gusts: None };
         c.setup.apply(SetupEdit::SetBoundaryWind { region: "Tunnel".into(), name: "Inlet".into(), wind: Some(wind) }).unwrap();
         assert_eq!(c.tunnel_faces().kinds[2][0], Face::Symmetry);
         // and the case does not say the roughness goes unused
@@ -1441,6 +1820,210 @@ mod tests {
         let inlet = serde_json::to_value(&c.setup.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().kind).unwrap();
         assert_eq!(inlet["speed"], 30.0);
         assert_eq!(serde_json::to_value(TemplateInputs::WindTunnel(WindTunnel::default())).unwrap(), serde_json::json!({"template": "wind_tunnel"}));
+    }
+
+    #[test]
+    fn the_flow_inside_a_part_starts_as_that_part_in_a_tunnel() {
+        let from = |j: serde_json::Value| serde_json::from_value::<TemplateInputs>(j).map(|t| Case::from_template(&t));
+        let tunnel = |c: &Case| (c.tunnel.stl.display().to_string(), c.tunnel.scale, c.tunnel.speed, c.tunnel_material().map(|m| m.name));
+        // left out they are a pipe's, not a car's
+        let c = from(serde_json::json!({"template": "internal_flow", "part": "pipe.stl"})).unwrap();
+        assert_eq!(tunnel(&c), ("pipe.stl".into(), 1.0, InternalFlow::SPEED, Some(InternalFlow::FLUID.into())));
+        let c = from(serde_json::json!({"template": "internal_flow", "part": "duct.stl", "scale": 0.001, "speed": 8.0, "fluid": "Air"})).unwrap();
+        assert_eq!(tunnel(&c), ("duct.stl".into(), 0.001, 8.0, Some("Air".into())));
+        // there is no inside without a part
+        assert!(from(serde_json::json!({"template": "internal_flow"})).unwrap_err().to_string().contains("part"));
+    }
+
+    /// A pipe in a file of its own, with lids on its ends.
+    fn closed_pipe(dir: &std::path::Path, name: &str, x: f64) -> crate::parts::Part {
+        use crate::inside::tests::{at, closed, pipe};
+        let mut p = at(closed(dir, name, &pipe(1.0, 0.06, 0.05)), x);
+        if let crate::parts::PartSource::Discrete { file, .. } = &mut p.source {
+            *file = dir.join(&*file);
+        }
+        p
+    }
+
+    fn put_fluid(c: &mut Case, domain: Domain) -> Vec<String> {
+        c.setup.apply(SetupEdit::SetRegion { name: "Tunnel".into(), physics: None, domain: Some(domain) }).unwrap();
+        c.sync_setup_parts()
+    }
+
+    /// The boundaries of the case's region with their surfaces.
+    fn boundaries(c: &Case) -> Vec<(&str, Vec<&str>)> {
+        c.setup.regions.get(0).unwrap().boundaries.iter().map(|b| (b.name.as_str(), b.surfaces.iter().map(String::as_str).collect())).collect()
+    }
+
+    #[test]
+    fn a_fluid_inside_the_parts_comes_in_and_goes_out_through_their_openings() {
+        let d = crate::inside::tests::folder("model_inside");
+        let mut c = Case::starting(TunnelOpts { speed: 2.0, parts: vec![closed_pipe(&d, "Pipe", 0.0)], ..TunnelOpts::default() });
+        c.sync_setup_parts();
+        let around = c.clone();
+        let sides = ["domain/y-", "domain/y+", "domain/z-", "domain/z+"].to_vec();
+        let all = ["Pipe/Surface", "Pipe/Opening 1", "Pipe/Opening 2"].to_vec();
+        assert_eq!(boundaries(&c), [("Inlet", vec!["domain/x-"]), ("Outlet", vec!["domain/x+"]), ("Tunnel sides", sides), ("Part surface", all)]);
+        assert!(put_fluid(&mut c, Domain::inside()).is_empty(), "no conflicts");
+        let made = [("Inlet", vec!["Pipe/Opening 1"]), ("Outlet", vec!["Pipe/Opening 2"]), ("Part surface", vec!["Pipe/Surface"])];
+        assert_eq!(boundaries(&c), made);
+        let r = c.setup.regions.get(0).unwrap();
+        assert!(matches!(r.boundaries.get(0).unwrap().kind, BoundaryKind::Inlet { speed: 2.0, given: InletGiven::Normal, .. }));
+        assert_eq!(c.setup.physics.get(0).unwrap().initial, Initial::Uniform { velocity: [0.0; 3] });
+        let i = c.issues();
+        assert!(i.iter().all(|i| !i.is_error()), "{i:?}");
+        assert_eq!(c.inside().unwrap().unwrap().openings().len(), 2);
+        // the speed is still the case's
+        c.tunnel.speed = 3.0;
+        c.sync_setup();
+        assert!(matches!(c.setup.regions.get(0).unwrap().boundaries.get(0).unwrap().kind, BoundaryKind::Inlet { speed: 3.0, given: InletGiven::Normal, .. }));
+        // a second pipe on the end of the first: the flow goes on through it
+        c.tunnel.parts.push(closed_pipe(&d, "Next", 1.0));
+        c.sync_setup_parts();
+        assert_eq!(boundaries(&c), [("Inlet", vec!["Pipe/Opening 1"]), ("Outlet", vec!["Next/Opening 2"]), ("Part surface", vec!["Pipe/Surface", "Pipe/Opening 2", "Next/Surface", "Next/Opening 1"])]);
+        // lids named after what they are
+        c.tunnel.parts.pop();
+        let rename = |from: &str, to: &str| crate::surfaceops::SurfaceOp::Rename { from: from.into(), to: to.into() };
+        c.tunnel.parts[0].surface_ops.extend([rename("Opening 1", "Outflow"), rename("Opening 2", "Inlet")]);
+        c.sync_setup_parts();
+        assert_eq!(boundaries(&c), [("Inlet", vec!["Pipe/Inlet"]), ("Outlet", vec!["Pipe/Outflow"]), ("Part surface", vec!["Pipe/Surface"])]);
+        // without its lids the pipe's material is the fluid, with nothing to flow through, and back
+        // around the parts everything is as it was
+        c.tunnel.parts[0].surface_ops.clear();
+        c.sync_setup_parts();
+        assert_eq!(boundaries(&c), [("Part surface", vec!["Pipe/Surface"])]);
+        (c.tunnel.parts, c.tunnel.speed) = (around.tunnel.parts.clone(), 2.0);
+        c.sync_setup_parts();
+        assert_eq!(boundaries(&c), made);
+        assert!(put_fluid(&mut c, Domain::automatic()).is_empty());
+        assert_eq!(boundaries(&c), boundaries(&around));
+        assert_eq!(c.setup.physics, around.setup.physics);
+        assert_eq!(c.setup.regions.get(0).unwrap().boundaries, around.setup.regions.get(0).unwrap().boundaries);
+    }
+
+    /// A region and a physics under names of your own follow the parts, the speed and the side the
+    /// fluid is on as they do under the template's.
+    #[test]
+    fn a_renamed_region_follows_its_parts() {
+        let d = crate::inside::tests::folder("model_inside_renamed");
+        let made = |renamed: bool| {
+            let mut c = Case::starting(TunnelOpts { speed: 2.0, parts: vec![closed_pipe(&d, "Pipe", 0.0)], ..TunnelOpts::default() });
+            c.sync_setup_parts();
+            if renamed {
+                for (from, r) in [("Tunnel", true), ("Fluid", false)] {
+                    let of = if r { &mut c.setup.regions.0[0].provenance } else { &mut c.setup.physics.0[0].provenance };
+                    of.touch();
+                    let name = format!("My {from}");
+                    match r {
+                        true => c.setup.regions.0[0].name = name,
+                        false => (c.setup.physics.0[0].name, c.setup.regions.0[0].physics) = (name.clone(), name),
+                    }
+                }
+            }
+            c
+        };
+        let (mut c, mut named) = (made(false), made(true));
+        let same = |c: &Case, named: &Case, when: &str| {
+            assert_eq!(boundaries(c), boundaries(named), "{when}");
+            assert_eq!(c.setup.physics.get(0).unwrap().initial, named.setup.physics.get(0).unwrap().initial, "{when}");
+            let r = named.setup.regions.get(0).unwrap();
+            assert_eq!((r.name.as_str(), r.physics.as_str(), named.setup.regions.len(), named.setup.physics.len()), ("My Tunnel", "My Fluid", 1, 1), "{when}");
+        };
+        for c in [&mut c, &mut named] {
+            c.tunnel.parts.push(closed_pipe(&d, "Next", 1.0));
+            assert_eq!(c.sync_setup_parts(), Vec::<String>::new());
+        }
+        assert_eq!(boundaries(&named).last().unwrap().1.len(), 6, "the wall has both parts");
+        same(&c, &named, "a part came");
+        for c in [&mut c, &mut named] {
+            let name = c.setup.regions.0[0].name.clone();
+            c.setup.apply(SetupEdit::SetRegion { name, physics: None, domain: Some(Domain::inside()) }).unwrap();
+            assert_eq!(c.sync_setup_parts(), Vec::<String>::new());
+        }
+        assert_eq!(boundaries(&named)[1], ("Outlet", vec!["Next/Opening 2"]));
+        same(&c, &named, "the fluid went inside");
+        for c in [&mut c, &mut named] {
+            c.tunnel.parts.pop();
+            c.set_free_stream_speed(3.0);
+            assert_eq!(c.sync_setup_parts(), Vec::<String>::new());
+        }
+        assert_eq!(boundaries(&named)[1], ("Outlet", vec!["Pipe/Opening 2"]));
+        same(&c, &named, "the part went and the speed changed");
+        // read back from its file it still does
+        let mut back = Case::from_toml(&named.to_toml().unwrap()).unwrap();
+        assert_eq!(back.sync_setup_parts(), Vec::<String>::new());
+        assert_eq!(boundaries(&back), boundaries(&named));
+    }
+
+    #[test]
+    fn what_you_set_stays_when_the_fluid_goes_inside_the_parts() {
+        let d = crate::inside::tests::folder("model_inside_kept");
+        let mut c = Case::starting(TunnelOpts { parts: vec![closed_pipe(&d, "Pipe", 0.0)], ..TunnelOpts::default() });
+        c.sync_setup_parts();
+        let set = |name: &str, kind: BoundaryKind| SetupEdit::SetBoundary { region: "Tunnel".into(), name: name.into(), kind: Some(kind), surfaces: None, damping: None };
+        // an inlet and an outlet with values of your own, the tunnel's sides split, and a boundary
+        // of your own on the ground
+        c.setup.apply(set("Inlet", BoundaryKind::inlet(7.0, [0.0, 1.0, 0.0]))).unwrap();
+        c.setup.apply(set("Outlet", BoundaryKind::Outlet { pressure: 50.0 })).unwrap();
+        c.setup.apply(SetupEdit::SplitBoundary { region: "Tunnel".into(), name: "Tunnel sides".into() }).unwrap();
+        let mut own = Boundary { name: "Vent".into(), surfaces: vec!["domain/z-".into()], ..Boundary::default_wall("Vent") };
+        c.setup.regions.0[0].boundaries.0.retain(|b| b.surfaces != ["domain/z-"]);
+        c.setup.regions.0[0].boundaries.add(own.clone());
+        c.sync_setup_parts();
+        assert!(put_fluid(&mut c, Domain::inside()).is_empty());
+        assert_eq!(boundaries(&c), [("Inlet", vec!["Pipe/Opening 1"]), ("Outlet", vec!["Pipe/Opening 2"]), ("Part surface", vec!["Pipe/Surface"])]);
+        let kinds: Vec<BoundaryKind> = c.setup.regions.get(0).unwrap().boundaries.iter().map(|b| b.kind.clone()).collect();
+        assert!(matches!(kinds[0], BoundaryKind::Inlet { speed: 7.0, given: InletGiven::Normal, .. }), "{kinds:?}");
+        assert_eq!(kinds[1], BoundaryKind::Outlet { pressure: 50.0 });
+        assert_eq!(c.tunnel.speed, 7.0, "the case's speed is its inlet's");
+        // an outlet you deleted for a boundary of your own stays away, also in the saved case
+        let i = c.setup.regions.get(0).unwrap().boundaries.find("Outlet").unwrap();
+        c.setup.regions.0[0].boundaries.remove(i);
+        own.surfaces = vec!["Pipe/Opening 2".into()];
+        own.kind = BoundaryKind::Outlet { pressure: 0.0 };
+        c.setup.regions.0[0].boundaries.add(own);
+        c.sync_setup_parts();
+        let kept = [("Inlet", vec!["Pipe/Opening 1"]), ("Part surface", vec!["Pipe/Surface"]), ("Vent", vec!["Pipe/Opening 2"])];
+        assert_eq!(boundaries(&c), kept);
+        let file = d.join("case.fluidcraft.toml");
+        c.save(&file).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("fluid = \"inside\"") && !text.contains("x_min"), "{text}");
+        let mut read = Case::load(&file).unwrap();
+        assert!(read.fluid_inside() && read.sync_setup_parts().is_empty());
+        assert_eq!(boundaries(&read), kept);
+        // a study plans with the parts it has not made: the openings stay as they are
+        crate::parts::planning(|| {
+            read.tunnel.parts[0].placement.translate[0] = 5.0;
+            read.tunnel.speed = 9.0;
+            read.sync_setup();
+        });
+        assert_eq!(boundaries(&read), kept);
+        assert_eq!(read.main_inlet_speed(), Some(9.0));
+    }
+
+    #[test]
+    fn the_surfaces_of_a_fluid_volume_say_what_they_are() {
+        use crate::parts::PartSource;
+        let mut duct = crate::inside::tests::part("Inlet duct", PartSource::Box { size: [2.0, 1.0, 1.0] });
+        let names = duct.surface_names(std::path::Path::new(".")).unwrap();
+        assert_eq!(names.len(), 6, "{names:?}");
+        let rename = |from: &String, to: &str| crate::surfaceops::SurfaceOp::Rename { from: from.clone(), to: to.into() };
+        let mut c = Case::starting(TunnelOpts::default());
+        assert!(put_fluid(&mut c, Domain::inside()).is_empty(), "before there is a part");
+        assert_eq!(boundaries(&c), [("Part surface", vec!["Part/surface"])]);
+        assert!(c.ground_parts().is_err());
+        c.tunnel.parts = vec![duct.clone()];
+        c.sync_setup_parts();
+        assert_eq!(boundaries(&c).len(), 1, "nothing says where the flow comes in: {:?}", boundaries(&c));
+        duct.surface_ops.extend([rename(&names[0], "Air in"), rename(&names[1], "Air out"), rename(&names[2], "Symmetry")]);
+        c.tunnel.parts = vec![duct];
+        c.sync_setup_parts();
+        let b = boundaries(&c);
+        assert_eq!(b[..3], [("Inlet", vec!["Inlet duct/Air in"]), ("Outlet", vec!["Inlet duct/Air out"]), ("Symmetry", vec!["Inlet duct/Symmetry"])]);
+        assert_eq!((b.len(), b[3].0, b[3].1.len()), (4, "Part surface", 3));
+        let i = c.issues();
+        assert!(i.iter().all(|i| !i.is_error()), "{i:?}");
     }
 
     #[test]

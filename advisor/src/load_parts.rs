@@ -29,7 +29,7 @@ pub struct LoadPartFacts {
 
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let Some(l) = &f.load_parts else { return };
-    if l.loads == 0 {
+    if l.loads == 0 || f.wind_study() {
         return;
     }
     let surfaces: usize = l.parts.iter().map(|p| p.1).sum();

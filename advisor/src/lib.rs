@@ -49,6 +49,7 @@ mod properties;
 mod reynolds_stress;
 mod rotation;
 mod load_parts;
+mod passage;
 mod roughness;
 mod rules;
 mod solar;
@@ -60,9 +61,11 @@ mod free_surface_scale;
 mod gas;
 mod turbulence_options;
 mod viscous_stress;
+mod vegetation;
 mod ventilation;
 mod vof;
 mod wall_layers;
+mod wind_site;
 
 pub use blade::BladeFacts;
 pub use broadband::BroadbandFacts;
@@ -95,8 +98,10 @@ pub use gas::GasFacts;
 pub use unvalidated::{Validation, FAMILIES as UNVALIDATED_FAMILIES};
 pub use turbulence_options::TurbulenceOptionFacts;
 pub use viscous_stress::ViscousStressFacts;
+pub use vegetation::{takes_the_terms, RoomFacts, VegetationFacts};
 pub use ventilation::VentilationFacts;
 pub use vof::{SurfaceTensionFacts, SurfaceZoneFacts, SurfaceZoneKind};
+pub use wind_site::{WindFacts, WindStudyFacts};
 
 /// What part of the simulation a rule looks at, in the order a user sets a case up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
