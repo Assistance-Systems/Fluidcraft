@@ -224,7 +224,7 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
 | macOS | Apple silicon or Intel (Metal); untested |
 | No GPU | It runs on the CPU, more slowly |
 | Memory, lattice Boltzmann | Studio's estimate is 160 bytes per cell (TRT, single precision; 224 with cumulant collision). By that estimate alone about 50 million cells fit in 8 GB of graphics memory and about 100 million in 16 GB (about 35 and 70 million with cumulant collision). Approximate: the system and display need memory too, and the driver limits one buffer, which typically caps a grid at a few tens of millions of cells. *Before you run* says whether a grid fits |
-| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 73 000 cells; large meshes and graphics cards are not measured systematically yet. *Before you run* says what a case needs |
+| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 1 million cells; graphics cards are not measured systematically yet. *Before you run* says what a case needs |
 
 **Windows**
 
