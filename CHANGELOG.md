@@ -274,6 +274,11 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   steady run stopped at a seam of coarse facets ("side A covers it 1.002 times; the two sides of an interface must cover the same surface"),
   while a sliding run took the same mesh. So the frozen rotor that a sliding run should start from could not be run. Both now cut the
   two sides against each other along the seam's own round surface.
+- **Two blade rows that meet at a mixing plane get the same flow when their blades are twisted.** A mixing plane divides the flow of a passage by
+  the part of the circle that the passage covers. Where the sides between the passages lean or bend with the blades, that part came out too
+  large, so the rotor of a turbine that NASA has published measurements of got 7 % more air than the row ahead of it, and the run said that
+  nothing was lost. Now the part is the angle between the two sides on circles about the axis, however they lean, and every row gets the same
+  flow. Passages with straight sides are as before.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more

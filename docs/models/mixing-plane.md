@@ -34,7 +34,9 @@ across (the pairing of the ANSYS Fluent 12.0 Theory Guide, section 2.3.2):
 
 * **Mass.** The downstream faces of a band take, together, the band's net flow through the
   upstream side, scaled by the ratio of the two sides' shares of the circumference when the
-  rows are sectors of different pitch. The through-flow speed is the same over the band and is
+  rows are sectors of different pitch. A side's share is the angle it covers on circles about the
+  axis, so it is the pitch also where the sides between the passages lean and bend with the blades
+  (up to 0.13.0 it came out too large there). The through-flow speed is the same over the band and is
   solved for so that the band's inflow is that flow exactly: mass is conserved across the plane
   at every iteration, to round-off, as through a mass-flow inlet.
 * **Flow direction and swirl.** The band's velocity along the plane (radial on a disc, axial on

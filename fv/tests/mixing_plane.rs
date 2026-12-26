@@ -25,7 +25,9 @@ const LEN: f64 = 0.5;
 const NAMES: [&str; 8] = ["inlet", "rotor_out", "stator_in", "outlet", "rotor_hub", "stator_hub", "casing", "sides"];
 
 /// One block of the annulus: `nt` cells round over `sector` radians from angle `t0` (a whole
-/// ring when `sector` is 2π), `nr` across from R1 to R2, `nz` along z.
+/// ring when `sector` is 2π), `nr` across from R1 to R2, `nz` along z. The casing is turned by `lean`
+/// (radians) against the hub, as the sides between twisted blades are, and every other corner on it lies
+/// the share `dent` of its radius further in, as on a casing of coarse facets.
 #[derive(Clone, Copy)]
 struct Block {
     nt: usize,
@@ -33,10 +35,12 @@ struct Block {
     nz: usize,
     t0: f64,
     sector: f64,
+    lean: f64,
+    dent: f64,
 }
 
 fn ring(nt: usize, nr: usize, t0: f64) -> Block {
-    Block { nt, nr, nz: 3, t0, sector: TAU }
+    Block { nt, nr, nz: 3, t0, sector: TAU, lean: 0.0, dent: 0.0 }
 }
 
 /// The two blocks, the upstream one from z = 0 to LEN and the downstream one from LEN to 2 LEN.
@@ -55,7 +59,9 @@ fn stage(blocks: [Block; 2]) -> PolyMesh {
         for z in 0..=b.nz {
             for j in 0..columns {
                 for i in 0..=b.nr {
-                    let (r, t) = (R1 + (R2 - R1) * i as f64 / b.nr as f64, b.t0 + b.sector * j as f64 / b.nt as f64);
+                    let share = i as f64 / b.nr as f64;
+                    let casing = if j % 2 == 1 { R2 * (1.0 - b.dent) } else { R2 };
+                    let (r, t) = (R1 + (casing - R1) * share, b.t0 + b.sector * j as f64 / b.nt as f64 + b.lean * share);
                     points.push([r * t.cos(), r * t.sin(), LEN * (k as f64 + z as f64 / b.nz as f64)]);
                 }
             }
@@ -242,19 +248,26 @@ fn every_band_keeps_its_mass_to_round_off_also_between_rows_of_different_pitch()
     }
     assert!(mp.summary(&flow, 1.0).imbalance < 1e-10);
     // one passage of five upstream, of seven downstream: the downstream band takes 5/7 of the
-    // upstream band's flow, and the same flow over the whole circumference
-    let pitch = |nt: usize, n: usize| Block { nt, nr: 3, nz: 2, t0: 0.3, sector: TAU / n as f64 };
-    let mut flow = flow_on(stage([pitch(8, 5), pitch(6, 7)]));
-    uneven(&mut flow);
-    let mut mp = plane(&flow, MixingAveraging::Mass);
-    assert!((mp.upstream.coverage - 0.2).abs() < 1e-12 && (mp.downstream.coverage - 1.0 / 7.0).abs() < 1e-12);
-    mp.update(&mut flow);
-    let (up, down) = band_sums(&flow, &mp);
-    for b in 0..mp.bands {
-        assert!((down[b] - up[b] * 5.0 / 7.0).abs() < 1e-12 * up[b], "band {b}: {} in, {} out", down[b], up[b]);
+    // upstream band's flow, and the same flow over the whole circumference; so it does when the
+    // passages' sides lean, one way upstream and the other downstream
+    for lean in [0.0, 0.4] {
+        let pitch = |nt: usize, n: usize, lean: f64| Block { nt, nr: 3, nz: 2, t0: 0.3, sector: TAU / n as f64, lean, dent: 0.0 };
+        let mut flow = flow_on(stage([pitch(8, 5, 0.5 * lean), pitch(6, 7, -lean)]));
+        uneven(&mut flow);
+        let mut mp = plane(&flow, MixingAveraging::Mass);
+        assert!((mp.upstream.coverage - 0.2).abs() < 1e-12 && (mp.downstream.coverage - 1.0 / 7.0).abs() < 1e-12, "{} and {}", mp.upstream.coverage, mp.downstream.coverage);
+        mp.update(&mut flow);
+        let (up, down) = band_sums(&flow, &mp);
+        for b in 0..mp.bands {
+            assert!((down[b] - up[b] * 5.0 / 7.0).abs() < 1e-12 * up[b], "band {b}: {} in, {} out", down[b], up[b]);
+        }
+        let s = mp.summary(&flow, 1.0);
+        assert!(s.imbalance < 1e-9 && (s.mass_flow[0] - 5.0 * up.iter().sum::<f64>()).abs() < 1e-12, "{s:?}");
     }
-    let s = mp.summary(&flow, 1.0);
-    assert!(s.imbalance < 1e-9 && (s.mass_flow[0] - 5.0 * up.iter().sum::<f64>()).abs() < 1e-12, "{s:?}");
+    // a whole ring is a whole ring, however uneven its casing is
+    let flow = flow_on(stage([Block { dent: 0.03, ..ring(24, 4, 0.0) }, ring(20, 4, 0.05)]));
+    let mp = plane(&flow, MixingAveraging::Mass);
+    assert_eq!((mp.upstream.coverage, mp.downstream.coverage), (1.0, 1.0));
 }
 
 #[test]
