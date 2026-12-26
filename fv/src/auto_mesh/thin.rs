@@ -3,8 +3,8 @@
 //!
 //! The automatic cell sizes are shares of the parts' length. On a part that is thin for it few cells lie across: one
 //! through a long wing, where a car has ten. The mesh then hardly has the nose the air turns round, and the lift and the
-//! drag that follow from it are wrong, however well the run settles. A wing 6 m long and 1 m wide at 8.2° got 2130 N of lift
-//! and 1470 N of drag, where a wind tunnel gave 5010 and 250 N. Two things make up for it:
+//! drag that follow from it are wrong, however well the run settles. A wing 6 m long and 1 m wide at 8.2° in a wind of
+//! 47 m/s gets 1470 N of drag on such cells, where a wind tunnel gave 260 N. Two things make up for it:
 //!
 //! * **The surface cells go by the thickness**, the mean one of the parts together (twice their volume over their surface,
 //!   [`Closed`]). The base size is halved more than four times, until two or three cells lie across it on the Standard
@@ -12,7 +12,7 @@
 //! * **The cells follow the curves of the surface** (curvature refinement), which are at a wing's nose: 12 points per
 //!   circle, down to a quarter of the surface cell size.
 //!
-//! With both the wing has 436 000 cells where it had 91 000, and gets 5570 N and 330 N.
+//! With both the wing has 362 000 cells where it had 86 000, and gets 300 N.
 
 use super::{MeshLevel, V3};
 use fluidcraft_mesh::shells::Closed;

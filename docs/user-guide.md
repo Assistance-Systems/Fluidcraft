@@ -2016,9 +2016,10 @@ surface, and where it is little for their length
   where the parts would get more cells than a cube as long as they are;
 * gives them finer cells where they curve, as at the nose of a wing (12 points per circle).
 
-That wing at 8.2° in a wind of 47 m/s got 2130 N of lift and 1470 N of drag at Standard without it, where a wind tunnel
-gave 4950 and 260 N. With it, it gets 5370 and 300 N, on 362 000 cells instead of 91 000. The drag of a wing asks for more
-cells still: run it at Final too, and the numbers under the run say [how far the mesh decides it](#a-run-from-start-to-answer).
+That wing at 8.2° in a wind of 47 m/s gets 1470 N of drag on 86 000 cells that go by its length, and the run settles. A
+wind tunnel gave 260 N, and 4950 N of lift. On the 362 000 cells that Standard gives it, it gets 300 and 5370 N. The drag
+of a wing asks for more cells still: run it at Final too, and the numbers under the run say
+[how far the mesh decides it](#a-run-from-start-to-answer).
 
 Where too few cells lie across all the same, at Draft, with a size of your own or on a large thin plate, the advice says
 so before you run and offers the size it needs.

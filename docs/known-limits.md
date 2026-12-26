@@ -37,7 +37,7 @@ have to find them by trial. Each one is checked against the code or the docs of 
   flat free edge in a sheet, to get its lid.
 * The automatic mesh has a thin blade whole, with both its sides, but its cells do not follow the
   blade: they are as long as they are wide, and there are few of them round the nose and the trailing edge.
-  The ship propeller P4119, from one STL at *Standard* (646 000 cells), gets 1 % more thrust and
+  The ship propeller P4119, from one STL at *Standard* (647 000 cells), gets 3 % less thrust and
   5 % more torque than was measured, and away from the design point nobody has compared it. On grids that
   follow the blades the torque is within 1 %. Import such a mesh for a propeller, a fan or a turbine
   where a few per cent count, or let an actuator disk or line stand in for the blades. [How fine it must
@@ -45,9 +45,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * The automatic mesher stops above 20 million cells. The mesh's cell estimate says when the plan
   comes near the limit; a larger base size keeps it under.
 * The cells and the time shown before a finite-volume run are estimates until the mesh is made. The
-  cells were within 30 % on the six parts they were measured on (Draft and Standard); refinement by
-  curvature or narrow gaps is not counted. The time follows the speed of the last such run on this
-  computer, and a rough figure before the first of them.
+  cells were within 25 % on the ten parts they were measured on (Draft and Standard), nearly always too
+  many, and 44 % too many on one with many small pieces. The time follows the speed of the last such run on
+  this computer, and a rough figure before the first of them.
 * A part, or a piece of one, that is thinner than the cells around it both ways (a mast, an aerial, a
   wire) is not in the mesh. The mesh and the lattice say so: a part that is gone altogether is
   refused, and a piece that is gone is a warning with the place, its thickness and the cell size that
