@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**240 cases: 17 up to date, 223 stale, 0 never run.**
+**243 cases: 17 up to date, 226 stale, 0 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -82,6 +82,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-disk-momentum-theory | disk-momentum-theory | finite volume | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 06:07:46 | 1dad119+ | desktop |
 | fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:24:29 | d646085+ | desktop |
 | fv-earsm-square-duct | earsm-square-duct | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:24:36 | d646085+ | desktop |
+| fv-fan-fan01 | fan-fan01 | finite volume | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 09:11:55 | 605c22c7+ | vm |
 | fv-fire-heskestad-flame-height | fire-heskestad-flame-height | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:24:37 | d646085+ | desktop |
 | fv-fire-mccaffrey-plume | fire-mccaffrey-plume | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:24:38 | d646085+ | desktop |
 | fv-fire-sandia-methane-pool | fire-sandia-methane-pool | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:24:39 | d646085+ | desktop |
@@ -133,13 +134,14 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-power-law-cavity | power-law-cavity | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:15 | d646085+ | desktop |
 | fv-power-law-channel | power-law-channel | finite volume | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:16 | d646085+ | desktop |
 | fv-premixed-flame-speed-methane | premixed-flame-speed-methane | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:18 | d646085+ | desktop |
+| fv-propeller-p4119 | propeller-p4119 | finite volume | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 09:11:54 | 605c22c7+ | vm |
 | fv-psr-one-step | psr-one-step | finite volume | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:19 | d646085+ | desktop |
 | fv-qcr-square-duct | qcr-square-duct | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:23 | d646085+ | desktop |
 | fv-radiation-cavity | radiation-cavity | finite volume | validated | STALE | PASS | full | 0.13.0 | 2026-12-26 04:45:01 | d646085+ | desktop |
 | fv-radiation-cube | radiation-cube | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:24 | d646085+ | desktop |
 | fv-radiation-slab | radiation-slab | finite volume | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:30 | d646085+ | desktop |
 | fv-rotating-channel | rotating-channel | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:32 | d646085+ | desktop |
-| fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:33 | d646085+ | desktop |
+| fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | validated | STALE | PASS | full | 0.13.0 | 2026-12-26 09:11:52 | 605c22c7+ | vm |
 | fv-rough-channel | rough-channel | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:34 | d646085+ | desktop |
 | fv-rough-flat-plate | rough-flat-plate | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:34 | d646085+ | desktop |
 | fv-rsm-naca0012 | rsm-naca0012 | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:36:35 | d646085+ | desktop |
@@ -155,11 +157,12 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-species-stefan-tube | species-stefan-tube | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:38:57 | d646085+ | desktop |
 | fv-species-thorney-island | species-thorney-island | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:38:59 | d646085+ | desktop |
 | fv-stefan-melting | stefan-melting | finite volume | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 02:39:00 | d646085+ | desktop |
-| fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:39:03 | d646085+ | desktop |
+| fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 09:11:53 | 605c22c7+ | vm |
 | fv-t3a-gamma-retheta | t3a-gamma-retheta | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:39:49 | d646085+ | desktop |
 | fv-t3b-gamma-retheta | t3b-gamma-retheta | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:39:30 | d646085+ | desktop |
 | fv-tin-melting-bertrand | tin-melting-bertrand | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:39:32 | d646085+ | desktop |
 | fv-transition-plate | transition-plate | finite volume | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 04:46:28 | d646085+ | desktop |
+| fv-turbine-ntnu-t1 | turbine-ntnu-t1 | finite volume | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 09:11:56 | 605c22c7+ | vm |
 | fv-u-bend | u-bend | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:39:36 | d646085+ | desktop |
 | fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | not validated | STALE | PASS | full | 0.13.0 | 2026-12-26 02:39:37 | d646085+ | desktop |
 | fv-vegetation-canopy | vegetation-canopy | finite volume | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 02:42:48 | d646085+ | desktop |
@@ -251,7 +254,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 03:26:29 | d646085+ | desktop |
 | waves-theory | theory | wave solver | verified | up to date | PASS | full | 0.13.0 | 2026-12-26 04:30:10 | d646085+ | desktop |
 
-## Phenomena checked by more than one case (7 of 225)
+## Phenomena checked by more than one case (7 of 228)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 

@@ -1,0 +1,12 @@
+case,metric,value,lo,hi,source
+# Open-water thrust and torque coefficients K_T = T / (rho n^2 D^4) and 10 K_Q = 10 Q / (rho n^2 D^5) of the propeller DTMB P4119, measured at the David Taylor Model Basin and typed in from papers that quote them.
+# At J = 0.833 there are two measurements: 0.150 and 0.285 at Re = V D / nu = 5.6e5, 0.146 and 0.280 at 7.7e5 (S. D. Jessup and others, 1984, and Jessup's thesis of 1989, both in table 3 of https://arxiv.org/pdf/2104.13363). The runs are at 7.7e5.
+# At the other advance ratios: S. Haimov and others (2007), as quoted in table 7 of https://alichamkha.net/wp-content/uploads/2023/03/817.pdf.
+J=0.5,K_T,0.285,,,"Haimov et al. (2007)"
+J=0.5,10K_Q,0.479,,,"Haimov et al. (2007)"
+J=0.833,K_T,0.146,0.146,0.150,"Jessup (1989), Re 7.7e5; 0.150 at Re 5.6e5"
+J=0.833,10K_Q,0.280,0.280,0.285,"Jessup (1989), Re 7.7e5; 0.285 at Re 5.6e5"
+J=0.889,K_T,0.130,,,"Haimov et al. (2007)"
+J=0.889,10K_Q,0.266,,,"Haimov et al. (2007)"
+J=1.1,K_T,0.0314,,,"Haimov et al. (2007)"
+J=1.1,10K_Q,0.105,,,"Haimov et al. (2007)"

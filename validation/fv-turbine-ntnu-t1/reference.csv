@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# J. Bartl and L. Saetran, "Blind test comparison of the performance and wake flow between two in-line wind turbines exposed to different turbulent inflow conditions", Wind Energ. Sci. 2, 55-76, 2017, https://doi.org/10.5194/wes-2-55-2017 (open access): turbine T1 at 11.5 m/s and 0.23 % turbulence in NTNU's wind tunnel. The paper gives the uncertainty as 3 % for the power and 2 % for the thrust coefficient.
+# The whole curve is in power-curve.csv.
+tsr=6,C_P,0.462,0.448,0.476,"table 3, measured"
+tsr=6,C_T,0.811,0.795,0.827,"table 3, measured"

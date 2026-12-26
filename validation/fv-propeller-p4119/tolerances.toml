@@ -1,0 +1,8 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test propeller_open_water`; the tests assert themselves
+# (fv/tests/propeller_open_water.rs). Thrust and torque coefficients against the measurements at the David Taylor Model Basin:
+#   quick:     J 0.833, 15 608 cells:               K_T < 8 %, K_Q < 15 %            (gives −3.9 and +4.5 %)
+#   standard:  J 0.5, 0.833, 0.889 and 1.1,
+#              74 324 cells:                        K_T and 10 K_Q < 0.03 off        (gives 0.014 and 0.019 at most)
+#              J 0.833, the curvature correction on:     K_T and 10 K_Q within 1 % of the run without (gives +0.2 and +0.1 %)
+#   full:      the same on 217 152 cells:           K_T and 10 K_Q < 0.03 off        (gives 0.013 and 0.020 at most)
+# The largest differences are at J 0.889, where the measured point lies above the line through its neighbours.
