@@ -108,12 +108,14 @@ have to find them by trial. Each one is checked against the code or the docs of 
   jet that draws air in there can spin the room up in a long run: behind the fan FAN-01 that moved
   the fan's pressure rise by 16 Pa after 2700 iterations, with its power as it was. Look at the
   pressure beside such a jet, and end the run when the forces have come to rest.
-* Between rotational periodic sides 0.13.0 does not turn two things with the velocity: the force
-  of a rotating zone, which lets a small false flow through those sides, and the strain rate in
-  the [curvature correction](models/curvature-correction.md), whose factor is wrong in the cells
-  beside them. The measured rotors that are run as sectors move by 1.3 % of the measurement or
-  less once both are turned ([VALIDATION.md](../VALIDATION.md#rotating-parts)). A whole rotor
-  without periodic sides has neither.
+* Between rotational periodic sides 0.13.0 does not turn everything that has a direction with the
+  velocity: among others not the force of a rotating zone, which lets a small false flow through
+  those sides, the limiter of the velocity's slopes, the shear on walls beside the sides, and the
+  strain rate in the [curvature correction](models/curvature-correction.md). The error goes down
+  with the cells. One blade's sector of a wind turbine gives 5 % more power than all three blades on
+  the same cells when it has 19 288 of them, and 0.5 % more when it has 69 648
+  ([VALIDATION.md](../VALIDATION.md#rotating-parts)). A whole rotor without periodic sides has none
+  of it.
 * The answer of a steady run at rest depends a little on the momentum relaxation in 0.13.0. The
   fan FAN-01 takes 350 W on 45 000 cells with the solver's own 0.6 and 339 W with 0.75, and 336
   and 332 W on 120 000. Keep the relaxation as it is when you compare runs.

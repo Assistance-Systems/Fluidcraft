@@ -3052,12 +3052,13 @@ with the solver of 0.13.0. Each has a coarse grid among the ordinary tests, and 
 The last column is the difference that is left after grid and model together. The sections below
 take the two apart where runs on several grids allow it.
 
-All but the disk carry a fault of 0.13.0: between rotational periodic sides it does not turn the
-force of a rotating zone with the velocity, so a small false flow goes through those sides
-([known limits](docs/known-limits.md)). The numbers here are as 0.13.0 gives them. With the force
-turned, at the design points on grids of 69 648 to 119 884 cells, the fan's rise goes up by 1 % and
-nothing else moves by more than 0.2 % of the measurement; on the coarse grids of the quick tests
-nothing moves by more than 1.3 %.
+The five carry a fault of 0.13.0: between rotational periodic sides it does not turn everything that
+has a direction with the velocity, the force of a rotating zone among others, so a small false flow
+goes through those sides ([known limits](docs/known-limits.md)). The numbers here are as 0.13.0 gives
+them. A trial version of the solver that turns all of it lifts the fan's rise at the design flow by
+2 % of the measurement and moves nothing else at the design points by more than 0.5 %, on grids of
+69 648 to 119 884 cells (6784 for the disk). On a coarser grid it can matter more, as for the
+[wind turbine](#rotating-parts-a-model-wind-turbine-with-its-blades-in-the-grid-ntnu-t1).
 
 ![Rotating parts, measured and computed](results/rotating.png)
 
@@ -3291,6 +3292,11 @@ Technology) gave 0.468 and 0.766, and an unsteady IDDES in STAR-CCM+ on 25 milli
 The power is the small difference between what lift and drag do to the torque, so it asks for more
 cells than the thrust. From 155 756 to 304 896 cells it moves by 0.6 % and the thrust not at all, so
 what is left there is not the grid's.
+
+On the coarsest grid 5 % of the power comes from what 0.13.0 does not turn between the periodic sides
+([known limits](docs/known-limits.md)): all three blades on the same cells, without such sides, give
+0.372 and 0.740 there. With 69 648 cells a blade they give 0.428 and 0.759, and the sector 0.5 and
+0.3 % more.
 
 Away from the design point the runs are −5 % in power and −9 % in thrust at the ratio 4.5, where the
 blades begin to stall, −5 % and −4 % at 8, and −26 % and −5 % at 10. There the curve falls so

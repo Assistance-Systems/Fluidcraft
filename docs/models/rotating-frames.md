@@ -403,9 +403,10 @@ blade is thinner than about one and a half of its surface cells
   for what turns. The measured fan up to its design flow and the stirred tank come nearer to the
   measurement with it, and the disk, the propeller and the wind turbine stay as they are
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)).
-* Between rotational periodic sides 0.13.0 turns neither the force of a rotating zone with the
-  velocity nor the strain rate in the curvature correction. On the measured rotors that moves
-  little: [known limits](../known-limits.md#solvers-and-packages).
+* Between rotational periodic sides 0.13.0 does not turn everything that has a direction with the
+  velocity, the force of a rotating zone among others. On grids as fine as those of the measured
+  rotors that moves little, but a coarse sector can be 5 % off:
+  [known limits](../known-limits.md#solvers-and-packages).
 * In 2D the axis must point out of the plane.
 * Turning walls must be no-slip walls; a slip wall has no friction to pass motion on.
 
