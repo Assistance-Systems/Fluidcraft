@@ -179,6 +179,7 @@ fn sea_with_waves_from_the_case() {
         scalars: vec![],
         wind: None,
         profile: None,
+        functions: vec![],
         tables: Default::default(),
         radiation: None,
         solar: None,

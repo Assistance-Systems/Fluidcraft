@@ -26,6 +26,10 @@ pub fn cell_volumes(mesh: &ZoneMesh) -> Vec<f64> {
 fn inside(shape: &PartShape, x: [f64; 3]) -> Option<bool> {
     Some(match shape {
         PartShape::Cuboid { min, max } => (0..3).all(|k| x[k] >= min[k] && x[k] <= max[k]),
+        PartShape::TurnedBox { centre, size, turn } => {
+            let d = crate::parts::turned_back(sub(x, *centre), *turn);
+            (0..3).all(|k| d[k].abs() <= 0.5 * size[k])
+        }
         PartShape::Sphere { centre, radius } => {
             let d = sub(x, *centre);
             dot(d, d) <= radius * radius
@@ -50,14 +54,21 @@ fn inside(shape: &PartShape, x: [f64; 3]) -> Option<bool> {
 
 /// Whether a derived part selects cells: a box, a sphere, a cylinder or a threshold.
 pub fn selects_cells(shape: &PartShape) -> bool {
-    matches!(shape, PartShape::Cuboid { .. } | PartShape::Sphere { .. } | PartShape::Cylinder { .. } | PartShape::Threshold { .. })
+    shape.is_solid() || matches!(shape, PartShape::Threshold { .. })
 }
 
 /// The cells of `set` that `regions` (zone names) and `parts` (derived parts that select cells)
 /// take in, each with its volume, density and the value of `field` (NaN where it has none or no
-/// field is given). `rho` is the density where the solution has no density field. An error when
-/// a name is neither a zone nor a derived part that selects cells.
-pub fn cells(set: &FieldSet, values: &dyn Values, regions: &[&str], parts: &[&DerivedPart], field: Option<&FieldRef>, rho: f64) -> Result<Vec<VolumeCell>, String> {
+/// field is given). `rho` gives the density of a zone (by its name) where the solution has no density
+/// field. An error when a name is neither a zone nor a derived part that selects cells.
+pub fn cells(
+    set: &FieldSet,
+    values: &dyn Values,
+    regions: &[&str],
+    parts: &[&DerivedPart],
+    field: Option<&FieldRef>,
+    rho: &dyn Fn(&str) -> f64,
+) -> Result<Vec<VolumeCell>, String> {
     let mut out = vec![];
     for (zi, zone) in set.zones.iter().enumerate() {
         let n = zone.n_cells();
@@ -96,6 +107,7 @@ pub fn cells(set: &FieldSet, values: &dyn Values, regions: &[&str], parts: &[&De
         let vol = cell_volumes(&zone.mesh);
         let density = values.scalar(zi, &FieldRef::new("Density")).ok().filter(|d| d.len() == n);
         let val = field.and_then(|f| values.scalar(zi, f).ok()).filter(|v| v.len() == n);
+        let rho = rho(&zone.name);
         for c in (0..n).filter(|c| chosen[*c]) {
             out.push((vol[c], density.as_ref().map_or(rho, |d| d[c]), val.as_ref().map_or(f64::NAN, |v| v[c])));
         }
@@ -115,25 +127,32 @@ mod tests {
         let set = lattice_set([10, 8, 6], [0.0; 3], 0.1, linear, |x| [x[0], 2.0, -x[2]]);
         let zone = set.zones[0].name.clone();
         let f = FieldRef::new("f");
-        let all = cells(&set, &set, &[&zone], &[], Some(&f), 1.2).unwrap();
+        let all = cells(&set, &set, &[&zone], &[], Some(&f), &|_| 1.2).unwrap();
         let v: f64 = all.iter().map(|c| c.0).sum();
         assert!((v - 0.48).abs() < 1e-12, "{v}");
         assert!(all.iter().all(|c| c.1 == 1.2 && c.2.is_finite()));
         // the left half, a box of 0.5 × 0.8 × 0.6 m
         let half = DerivedPart::new("Half", PartShape::Cuboid { min: [0.0, 0.0, 0.0], max: [0.5, 0.8, 0.6] });
-        let h = cells(&set, &set, &[], &[&half], Some(&f), 1.2).unwrap();
+        let h = cells(&set, &set, &[], &[&half], Some(&f), &|_| 1.2).unwrap();
         assert!((h.iter().map(|c| c.0).sum::<f64>() - 0.24).abs() < 1e-12);
         // a region together with a box inside it counts every cell once
-        let both = cells(&set, &set, &[&zone], &[&half], None, 1.2).unwrap();
+        let both = cells(&set, &set, &[&zone], &[&half], None, &|_| 1.2).unwrap();
         assert_eq!(both.len(), all.len());
         // a threshold on the field's own values
         let t = DerivedPart::new("Low", PartShape::Threshold { field: f.clone(), min: 0.0, max: 1.0, mode: ThresholdMode::Between });
-        let low = cells(&set, &set, &[], &[&t], Some(&f), 1.2).unwrap();
+        let low = cells(&set, &set, &[], &[&t], Some(&f), &|_| 1.2).unwrap();
         assert!(!low.is_empty() && low.len() < all.len());
         assert!(low.iter().all(|c| c.2 <= 1.0));
+        // the same half as a box turned a right angle, and one at a slant that holds about its own volume
+        let turned = |size: [f64; 3], turn: f64| DerivedPart::new("Turned", PartShape::TurnedBox { centre: [0.25, 0.4, 0.3], size, turn });
+        let t = cells(&set, &set, &[], &[&turned([0.8, 0.5, 0.6], 90.0)], None, &|_| 1.2).unwrap();
+        assert_eq!(t.len(), h.len());
+        let t = cells(&set, &set, &[], &[&turned([0.5, 0.3, 0.6], 40.0)], None, &|_| 1.2).unwrap();
+        let v: f64 = t.iter().map(|c| c.0).sum();
+        assert!((v / 0.09 - 1.0).abs() < 0.15, "{v}");
         // a ball around the middle holds some cells but not all
         let ball = DerivedPart::new("Ball", PartShape::Sphere { centre: [0.5, 0.4, 0.3], radius: 0.2 });
-        let b = cells(&set, &set, &[], &[&ball], None, 1.2).unwrap();
+        let b = cells(&set, &set, &[], &[&ball], None, &|_| 1.2).unwrap();
         assert!(b.len() > 10 && b.len() < all.len());
     }
 }

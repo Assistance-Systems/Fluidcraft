@@ -290,16 +290,16 @@ fn source_menu(r: &egui::Response, automatic: bool) -> Option<Typed> {
 /// may set (`automatic`: Some), and "Show speeds in" with the units of its kind (`dim`), which
 /// change the preferred units ([`crate::unitswindow`] runs the request as `units.set`). `unit` is
 /// the one it is shown in now.
-fn field_menu(r: &egui::Response, automatic: Option<bool>, dim: Dim, unit: &str, given: Option<(&Result<(), String>, &Result<(), String>)>) -> Option<Typed> {
+fn field_menu(r: &egui::Response, automatic: Option<bool>, dim: Dim, unit: &str, given: Option<(crate::given::Given, &crate::given::Ways)>) -> Option<Typed> {
     let kind = units::kind_of_dim(dim);
     if automatic.is_none() && kind.is_none() && given.is_none() {
         return None;
     }
     let mut out = None;
     r.context_menu(|ui| {
-        // how the number is given: a number, an expression or a table in time
-        if let Some((expression, table)) = given {
-            if let Some(g) = crate::given::menu(ui, crate::given::Given::Number, expression, table) {
+        // how the number is given: a number, an expression, a function or a table in time
+        if let Some((now, ways)) = given {
+            if let Some(g) = crate::given::menu(ui, now, ways) {
                 out = Some(Typed::Given(g));
                 ui.close();
             }
@@ -365,6 +365,8 @@ pub struct Num<'a> {
     automatic: Option<bool>,
     /// Whether the number can follow a table in time ("Given as" in its menu), or why not.
     table: Result<(), String>,
+    /// The same of a function of the position and the time, and whether it follows one now.
+    function: (Result<(), String>, bool),
 }
 
 impl<'a> Num<'a> {
@@ -374,7 +376,7 @@ impl<'a> Num<'a> {
         let dim = kind_of(unit, dim);
         // the unit the person prefers for this kind of quantity (Tools > Units), else the field's own
         let unit = units::preferred_for(dim).unwrap_or(unit);
-        Num { id, si, unit, dim, or: None, width: 80.0, fit: false, hint: "", range: Range::ANY, whole: false, drag: None, prefix: None, unit_label: true, values: None, automatic: None, table: Err(crate::given::NO_TABLE.to_string()) }
+        Num { id, si, unit, dim, or: None, width: 80.0, fit: false, hint: "", range: Range::ANY, whole: false, drag: None, prefix: None, unit_label: true, values: None, automatic: None, table: Err(crate::given::NO_TABLE.to_string()), function: (Err(crate::given::NO_FUNCTION.to_string()), false) }
     }
 
     pub fn width(mut self, w: f32) -> Self {
@@ -442,6 +444,13 @@ impl<'a> Num<'a> {
     /// right-click menu offers Table (time) or greys it with the reason.
     pub fn table(mut self, can: Result<(), String>) -> Self {
         self.table = can;
+        self
+    }
+
+    /// The number can follow a function of the position and the time (`Ok`), or `Err` says why not,
+    /// for the same menu; `now`: it follows one, which its own row shows.
+    pub fn function(mut self, can: Result<(), String>, now: bool) -> Self {
+        self.function = (can, now);
         self
     }
 
@@ -531,7 +540,21 @@ impl<'a> Num<'a> {
 
         // the prefix, which is the drag handle when there is no unit after the box
         let unit_after = self.unit_label && !self.unit.is_empty();
+        let as_wide_as = |ui: &egui::Ui, text: &str| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            // with the room a text box keeps on both sides of its text, and that of the cursor
+            ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, egui::Color32::PLACEHOLDER).size().x) + 2.0 * ui.spacing().button_padding.x + 2.0
+        };
+        let width = if self.fit {
+            as_wide_as(ui, &buf).max(self.width)
+        } else if shown.is_empty() && !self.hint.is_empty() {
+            // with no value, the whole of what the box says instead
+            as_wide_as(ui, self.hint).min(crate::app::room(ui)).max(self.width)
+        } else {
+            self.width
+        };
         if let Some(p) = self.prefix {
+            crate::app::keep_together(ui, width + 32.0);
             let handle = !unit_after && self.drag.is_some() && ui.is_enabled();
             let r = ui.add(egui::Label::new(RichText::new(p).weak()).sense(if handle { egui::Sense::drag() } else { egui::Sense::hover() }));
             let r = match axis_tip(p) {
@@ -543,13 +566,6 @@ impl<'a> Num<'a> {
                 editing |= r.dragged();
             }
         }
-        let width = if self.fit {
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let w = ui.fonts_mut(|f| f.layout_no_wrap(buf.clone(), font, egui::Color32::PLACEHOLDER).size().x);
-            (w + 10.0).max(self.width)
-        } else {
-            self.width
-        };
         let mut te = egui::TextEdit::singleline(&mut buf).id(id).desired_width(width).hint_text(self.hint);
         if red {
             te = te.text_color(crate::preflight::ERR);
@@ -557,7 +573,9 @@ impl<'a> Num<'a> {
         let r = ui.add(te);
         crate::defaultact::offer(ui, &r);
         let expression = if self.values.is_some() { Ok(()) } else { Err("this number cannot follow parameters: it has no ƒx button".to_string()) };
-        if let Some(asked) = field_menu(&r, self.automatic, self.dim, self.unit, Some((&expression, &self.table))) {
+        let ways = crate::given::Ways { expression, function: self.function.0.clone(), table: self.table.clone() };
+        let given = if self.function.1 { crate::given::Given::Function } else { crate::given::Given::Number };
+        if let Some(asked) = field_menu(&r, self.automatic, self.dim, self.unit, Some((given, &ways))) {
             out = Some(asked);
         }
         let r = match &now {
@@ -686,6 +704,9 @@ pub fn with_fx<'a>(ui: &mut egui::Ui, fx: Option<&'a Fx>, field: &str, unit: &st
     }
     // Given as > Expression: the expression box takes the number's place
     if let Some(Typed::Given(crate::given::Given::Expression)) = &o.typed {
+        if fx.function(field).1 {
+            out.push(crate::given::set_function(fx.node(), field, None));
+        }
         fx.open(ui, field, true);
         o.typed = None;
     }
@@ -828,6 +849,28 @@ mod tests {
         let keep = find(&at, "Keep this value");
         frame(true, press(keep, PointerButton::Primary, true));
         assert_eq!(frame(true, press(keep, PointerButton::Primary, false)).0, Some(Typed::Keep));
+    }
+
+    /// A box that fits its number shows the whole of it, and an empty one the whole of its hint.
+    #[test]
+    fn a_box_shows_the_whole_of_its_number_and_of_its_hint() {
+        for (si, hint, text) in [(Some(-12.3456), "", "-12.3456"), (None, "none: the speed above", "none: the speed above")] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                let n = Num::new(egui::Id::unique("n"), si, "m", Dim::LENGTH).width(48.0).hint(hint);
+                if si.is_some() { n.fit() } else { n }.show(ui);
+            });
+            fn whole(s: &egui::Shape, clip: egui::Rect, text: &str) -> bool {
+                match s {
+                    egui::Shape::Text(t) => t.galley.text() == text && !t.galley.elided && t.pos.x + t.galley.rect.max.x <= clip.max.x,
+                    egui::Shape::Vec(v) => v.iter().any(|s| whole(s, clip, text)),
+                    _ => false,
+                }
+            }
+            assert!(out.shapes.iter().any(|s| whole(&s.shape, s.clip_rect, text)), "\"{text}\" is cut off");
+            out.drop_without_applying_deltas();
+        }
     }
 
     #[test]

@@ -33,15 +33,39 @@ pub fn main_problem(issues: &[Issue]) -> Option<&Issue> {
     issues.iter().filter(open).find(|i| i.severity == Severity::Error).or_else(|| issues.iter().filter(open).find(|i| i.severity == Severity::Warning))
 }
 
-/// The text to show first for an issue: its rule's plain-words sentence, when it has one.
+/// The text to show first for an issue: its rule's plain-words sentence, when it has one, or the
+/// one for what the rule found here.
 pub fn plain_for(i: &Issue) -> Option<&'static str> {
-    plain(&i.rule)
+    BY_MESSAGE.iter().find(|(id, says, _)| *id == i.rule && i.message.contains(says)).map(|(_, _, t)| *t).or_else(|| plain(&i.rule))
 }
 
 /// Every rule in the catalog has plain words (checked by a test).
 pub fn missing_plain(rules: &[RuleInfo]) -> Vec<&'static str> {
     rules.iter().filter(|r| plain(r.id).is_none()).map(|r| r.id).collect()
 }
+
+/// The plain words of a rule that depend on what it found: the rule, what the message of an issue
+/// says then, and the text. The first that fits is taken.
+const BY_MESSAGE: &[(&str, &str, &str)] = &[
+    (
+        "bp.mesh.wall_y_plus",
+        "there is no first layer to change",
+        "The mesh has no thin layers of cells along the hull. Read pressure loads, motions and waves from this run, not friction.",
+    ),
+    ("bp.mesh.wall_y_plus", "the mesh has no prism layers", "The mesh has no thin layers of cells along the walls, so friction and flow separation are poorly captured."),
+    (
+        "bp.mesh.wall_y_plus",
+        "in the range the automatic wall treatment handles",
+        "The cells next to the wall are thick enough to blur what happens right at it. For friction or heat there, make the first prism layer thinner.",
+    ),
+    ("bp.mesh.wall_y_plus", "make the first prism layer thicker", "The cells next to the wall are too thin for wall functions. Make the first prism layer thicker, or use all y+."),
+    ("bp.mesh.wall_y_plus", "make the first prism layer thinner", "The cells next to the wall are too thick for the wall treatment. Make the first prism layer thinner."),
+    (
+        "bp.mesh.wall_y_plus",
+        "it needs the first cells at y+ about 1",
+        "The cells next to the wall are too thick for this solver, which has no wall functions. Make the first prism layer thinner.",
+    ),
+];
 
 const PLAIN: &[(&str, &str)] = &[
     ("bp.eulerian.single_size_bubbles", "In a crowded bubbly flow, bubbles merge and split, so their size changes along the way. The model assumes one fixed size. Use size classes (population balance)."),
@@ -66,6 +90,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.physics.constant_viscosity_compressible", "Fast air heats up a lot where it hits a wall, and hot air is stickier. A fixed stickiness gives wrong friction and heat. Let the stickiness change with temperature."),
     ("bp.physics.laminar_gas_flux", "The calculation method smears out the thin warm layer on the wall, so the heat flow into or out of the wall is wrong. Use the sharper method."),
     ("bp.physics.turbulence_at_low_re", "The flow is slow and smooth here, with no turbulence. A turbulence model adds swirl that doesn't exist. Switch to laminar."),
+    ("bp.physics.passage_regime", "Slow flow in a pipe is smooth, fast flow in it is turbulent (swirly), and the pressure it takes to push the fluid through is very different. The model doesn't match the flow you have. Switch it."),
     ("bp.physics.transitional", "Much of the surface stays smooth before it turns turbulent. The chosen model assumes turbulence everywhere and will give too much friction. A transition model finds where it turns."),
     ("bp.physics.transition_unneeded", "The flow turns turbulent almost at once, so the more expensive transition model gives the same answer slower. Plain SST is enough."),
     ("bp.physics.separation_model", "The flow lets go of the body here, and this turbulence model is weak at that. SST is the usual safe choice."),
@@ -109,6 +134,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.line.width", "The spreading width of the blade force doesn't suit the cells. Aim for about two cells."),
     ("bp.line.points", "Too few points along the blade, or points too far apart. The load will ripple. Add points."),
     ("bp.physics.roughness_solver", "Only the pressure-based finite-volume solver can handle rough walls. Here the roughness is ignored."),
+    ("bp.physics.gusts_solver", "This solver already has the gusts in its turbulence model, so the ones at the inlet do nothing here. Only the lattice solver uses them."),
     ("bp.physics.roughness_low_y_plus", "Rough walls work with any mesh fineness here. This is only a note: no action needed."),
     ("bp.physics.hull_roughness", "Model hulls are smooth, real ones are not. Add the standard roughness allowance when you scale results to full size."),
     ("bp.physics.curvature_correction", "The flow turns sharply or rotates here, and the model misses that. Switch on the curvature correction."),
@@ -199,6 +225,17 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.porous.screen_range", "This net is denser than the model was tested for. The drag may be over-predicted."),
     ("bp.porous.units", "The resistance numbers look like they are in the wrong units. Check them."),
     ("bp.porous.steady_convergence", "A very resistive porous zone makes steady runs slow to settle. Be patient or use a time-dependent run."),
+    ("bp.vegetation.solver", "The chosen solver leaves out trees and hedges, so the wind blows straight through them."),
+    ("bp.vegetation.room", "The trees stand too close to the edge of the box. The wind has no room to turn aside for them. Make the box larger."),
+    ("bp.vegetation.cells_across", "Too few cells across the tree. The wind behind it will be rough. Refine there."),
+    ("bp.vegetation.turbulence", "This turbulence model only lets the trees slow the wind. Pick k-ω SST to get the gusts they stir up too."),
+    ("bp.vegetation.leaf_area", "This tree has more leaves than real trees have. The wind will treat it almost as a wall."),
+    ("bp.vegetation.drag", "The leaves' drag number looks twice too big. Halve it if it came from a formula with ½."),
+    ("bp.vegetation.cooling", "These trees cool the air more than the sun can heat them. Check the cooling."),
+    ("bp.convergence.wind_start", "The run starts with too much wind near the ground. Start it from the wind of the inlet, and it is there from the first iteration."),
+    ("bp.wind_comfort.room", "The tunnel is too small for the buildings. Its sides squeeze the wind through the streets. Make it larger."),
+    ("bp.wind_comfort.cells", "The cells are too large where people walk to tell how the wind is there. Make them smaller."),
+    ("bp.wind_comfort.lattice", "This wind has no gusts, so it comes out too strong in the open and too calm behind buildings. Let gusts come in with it."),
     ("bp.phase_change.time_step", "The melt front moves more than a cell per step. Shorten the time step."),
     ("bp.phase_change.mesh", "Too few cells across the melting region. Refine the mesh."),
     ("bp.phase_change.mushy_constant", "The constant that stops flow in the solid is unusual. Check it."),
@@ -208,7 +245,9 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.cht.biot", "The solid conducts heat so well that it stays at one temperature. You could skip modelling its inside."),
     ("bp.cht.interface_wall_law", "Heat between fluid and solid comes from a shortcut. Use a finer wall mesh for accuracy."),
     ("bp.cht.time_scales", "A solid takes much longer to heat up than the flow takes to settle. Your run is too short to see it."),
+    ("bp.cht.temperature_report", "Nothing tells you how hot the solid gets. Add a report of its highest temperature."),
     ("bp.cht.material_values", "The solid's properties are outside the range of real solids. Check the numbers."),
+    ("bp.cht.perfect_contact", "Parts that touch are taken as one piece. If they are only pressed or glued together, give the joint a resistance."),
     ("bp.particles.volume_fraction", "The amount of particles doesn't match the coupling. If there are many, switch to two-way coupling."),
     ("bp.particles.time_step", "The time step is too long for the small particles. Shorten it."),
     ("bp.particles.few_parcels", "Too few particle samples to trust the shares. Use more."),

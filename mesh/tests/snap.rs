@@ -140,9 +140,9 @@ fn cuboid(lo: V3, hi: V3) -> Vec<[V3; 3]> {
 }
 
 /// Wall points that lie on one of the box's 12 edges, and the corners that have a point on them.
-fn on_edges(m: &fluidcraft_mesh::PolyMesh, patch: &str, lo: V3, hi: V3) -> (usize, usize) {
+fn on_edges(m: &fluidcraft_mesh::PolyMesh, patches: &[&str], lo: V3, hi: V3) -> (usize, usize) {
     let tol = 1e-9;
-    let mut pts: Vec<usize> = m.patch(patch).unwrap().faces().flat_map(|f| m.face(f).to_vec()).collect();
+    let mut pts: Vec<usize> = patches.iter().flat_map(|p| m.patch(p).unwrap().faces()).flat_map(|f| m.face(f).to_vec()).collect();
     pts.sort_unstable();
     pts.dedup();
     // a point is on an edge when two of its coordinates are on the box's faces
@@ -163,7 +163,7 @@ fn the_edges_and_corners_of_a_box_get_wall_points_on_them() {
     spec.surfaces.push(Surface { name: "box".into(), triangles: tris.clone(), size: Some(0.0625), remove_inside: true });
     let mut m = generate(&spec).unwrap().mesh;
     let rep = fluidcraft_mesh::snap::snap_features(&mut m, &[("box", &tris)], 3, 10, 40.0, &fluidcraft_mesh::progress::Progress::NONE).unwrap();
-    let (on, corners) = on_edges(&m, "box", lo, hi);
+    let (on, corners) = on_edges(&m, &["box"], lo, hi);
     let q = fluidcraft_mesh::quality::check(&m);
     println!("{rep:?}: {on} wall points on the 12 edges, {corners} of 8 corners\n{q}");
     assert!(q.ok() && q.n_negative_volumes == 0, "{q}");
@@ -190,7 +190,7 @@ fn a_box_gets_whole_wall_faces_and_all_its_edges_wherever_it_stands_on_the_grid(
         let mut m = generate(&spec).unwrap().mesh;
         let rep = fluidcraft_mesh::snap::snap_features(&mut m, &[("box", &tris)], 3, 10, 40.0, &fluidcraft_mesh::progress::Progress::NONE).unwrap();
         let q = fluidcraft_mesh::quality::check(&m);
-        let (on, corners) = on_edges(&m, "box", lo, hi);
+        let (on, corners) = on_edges(&m, &["box"], lo, hi);
         let smallest = m.patch("box").unwrap().faces().map(|f| norm(m.face_areas()[f])).fold(f64::INFINITY, f64::min);
         println!("{s:.4}: {rep:?}, {on} points on the edges, {corners} corners");
         println!("  smallest cell {:.3} and wall face {:.3} of a fine one", q.min_volume / fine.powi(3), smallest / fine.powi(2));
@@ -199,6 +199,85 @@ fn a_box_gets_whole_wall_faces_and_all_its_edges_wherever_it_stands_on_the_grid(
         assert!(rep.held_back <= 12 && rep.max_gap < 0.1 * h, "{s}: {rep:?}");
         assert!(q.min_volume > 0.15 * fine.powi(3) && smallest > 0.05 * fine.powi(2), "{s}: {:e} m3, {smallest:e} m2", q.min_volume);
         assert!(corners >= 7 && on >= 130, "{s}: {on} points on the edges, {corners} corners");
+    }
+}
+
+/// A house whose walls, roof and underside have names of their own gets the edges between them as well, and each its
+/// own faces: until 2026-12-24 only the edges inside a surface were followed, and the eaves of every building were cut
+/// off.
+#[test]
+fn a_house_with_named_walls_and_roof_keeps_its_edges() {
+    let (h, fine) = (0.125, 0.0625);
+    for i in 0..16 {
+        let s = h * i as f64 / 16.0;
+        // low, so that its corners alone are too short an edge to follow
+        let (lo, hi) = ([-0.53 + 0.3 * s, -0.75 + s, -2.0], [0.61 + 0.3 * s, 0.5 + s, -1.6 + 0.7 * s]);
+        let box_ = cuboid(lo, hi);
+        let house = [("House/Walls", &box_[4..]), ("House/Roofs", &box_[2..4]), ("House/Bottoms", &box_[..2])];
+        let mut spec = OctreeSpec::new([-2.0; 3], [2.0; 3], 0.5);
+        for (name, tris) in house {
+            spec.surfaces.push(Surface { name: name.into(), triangles: tris.to_vec(), size: Some(h), remove_inside: true });
+        }
+        spec.joined.push(vec![0, 1, 2]);
+        spec.boxes.push(RefinementBox { min: [0.05, -1.0, -2.0], max: [1.5, 1.0, -1.0], size: fine });
+        let mut m = generate(&spec).unwrap().mesh;
+        let rep = fluidcraft_mesh::snap::snap_features(&mut m, &house, 3, 10, 40.0, &fluidcraft_mesh::progress::Progress::NONE).unwrap();
+        let q = fluidcraft_mesh::quality::check(&m);
+        assert!(q.ok() && q.n_negative_volumes == 0 && q.max_non_orthogonality < 70.0, "{s}: {q}");
+        let size: Vec<f64> = (0..3).map(|k| hi[k] - lo[k]).collect();
+        let filled = 64.0 - m.volume();
+        let solid = size[0] * size[1] * size[2];
+        let area = |name: &str| m.patch(name).unwrap().faces().map(|f| norm(m.face_areas()[f])).sum::<f64>();
+        let (walls, roof) = (area("House/Walls") / (2.0 * (size[0] + size[1]) * size[2]), area("House/Roofs") / (size[0] * size[1]));
+        let (on, corners) = on_edges(&m, &["House/Walls", "House/Roofs"], lo, hi);
+        println!("{s:.4}: {rep:?}, {on} points on the edges, {corners} corners, volume {:.4}, walls {walls:.4}, roof {roof:.4} of the house's", filled / solid);
+        // twelve to 56 points and two corners before; what is left of the volume is at the foot of the walls, whose points
+        // stay on the lines of the mesh on the ground
+        assert!(on >= 65 && corners >= 3, "{s}: {on} points on the edges, {corners} corners");
+        assert!((filled / solid - 1.0).abs() < 5e-3, "{s}: {filled} of {solid} m3");
+        assert!((walls - 1.0).abs() < 0.01 && (roof - 1.0).abs() < 2e-3, "{s}: {walls} of the walls and {roof} of the roof");
+    }
+}
+
+/// A box made of six named sides, as FluidCraft's own is, has all its edges and corners, and each side its own faces, all
+/// of them and no others: the box in the mesh is the box itself.
+#[test]
+fn a_box_with_named_sides_is_that_box_in_the_mesh() {
+    let (h, fine) = (0.125, 0.0625);
+    for i in [1, 6, 11, 13] {
+        let s = h * i as f64 / 16.0;
+        let (lo, hi) = ([-0.53 + 0.3 * s, -0.5 + s, -0.5 + 0.6 * s], [0.61 + 0.3 * s, 0.5 + s, 0.5 + 0.6 * s]);
+        let box_ = cuboid(lo, hi);
+        let names = ["ZMin", "ZMax", "YMin", "YMax", "XMin", "XMax"];
+        let sides: Vec<(&str, &[[V3; 3]])> = names.into_iter().zip(box_.chunks(2)).collect();
+        let mesh = |of: &[(&str, &[[V3; 3]])]| {
+            let mut spec = OctreeSpec::new([-2.0; 3], [2.0; 3], 0.5);
+            for (name, tris) in of {
+                spec.surfaces.push(Surface { name: name.to_string(), triangles: tris.to_vec(), size: Some(h), remove_inside: true });
+            }
+            spec.joined.push((0..of.len()).collect());
+            spec.boxes.push(RefinementBox { min: [0.05, -1.0, -1.0], max: [1.5, 1.0, 1.0], size: fine });
+            let mut m = generate(&spec).unwrap().mesh;
+            let rep = fluidcraft_mesh::snap::snap_features(&mut m, of, 3, 10, 40.0, &fluidcraft_mesh::progress::Progress::NONE).unwrap();
+            let patches: Vec<&str> = of.iter().map(|s| s.0).collect();
+            let q = fluidcraft_mesh::quality::check(&m);
+            assert!(q.ok() && q.n_negative_volumes == 0, "{q}");
+            let areas: Vec<f64> = patches.iter().map(|p| m.patch(p).unwrap().faces().map(|f| norm(m.face_areas()[f])).sum()).collect();
+            let (on, corners) = on_edges(&m, &patches, lo, hi);
+            println!("{s:.4} in {} pieces: {rep:?}, volume {:.5}, {on} points on the edges, {corners} corners, areas {areas:.4?}", of.len(), 64.0 - m.volume());
+            assert!(on >= 125 && corners == 8, "{s}: {on} points on the edges, {corners} corners");
+            (m.n_cells(), 64.0 - m.volume(), areas)
+        };
+        let (one, six) = (mesh(&[("box", &box_)]), mesh(&sides));
+        let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+        let whole = size[0] * size[1] * size[2];
+        assert!(one.0 == six.0 && (six.1 / whole - 1.0).abs() < 1e-9, "{} and {} cells, {} of {whole} m3", one.0, six.0, six.1);
+        // (as one surface it lacks a little at its edges)
+        assert!((one.1 / whole - 1.0).abs() < 2e-3, "{} of {whole} m3", one.1);
+        for (k, area) in six.2.iter().enumerate() {
+            let side = whole / size[2 - k / 2];
+            assert!((area / side - 1.0).abs() < 1e-9, "{s}, {}: {area} of {side} m2", names[k]);
+        }
     }
 }
 

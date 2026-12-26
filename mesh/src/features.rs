@@ -1,14 +1,15 @@
 //! Sharp edges of a triangulated surface (feature lines), for putting wall points on them.
 //!
 //! An edge shared by exactly two triangles whose normals differ by more than the feature angle
-//! is a feature edge. Where a line ends, three or more meet, or one bends sharply there is a
-//! corner. Edges with one triangle (a hole) or three or more (parts that overlap or touch in a
-//! dirty STL) are not features: they say nothing about where the surface turns.
+//! is a feature edge, also where the two are of surfaces with names of their own (the sides of a
+//! box). Where a line ends, three or more meet, or one bends sharply there is a corner. Edges with
+//! one triangle (a hole) or three or more (parts that overlap or touch in a dirty STL) are not
+//! features: they say nothing about where the surface turns.
 
 use crate::geom::{add, cross, dot, norm, scale, sub};
 use crate::search::{Aabb, Bvh};
 use crate::V3;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The sharp edges of one surface.
 pub struct FeatureLines {
@@ -23,6 +24,29 @@ pub struct FeatureLines {
 
 /// A line that turns by more than this, degrees, at a vertex has a corner there.
 const CORNER_TURN: f64 = 30.0;
+
+/// Gives vertices that coincide to a billionth of the surface's size one number.
+struct Weld {
+    quantum: f64,
+    ids: HashMap<[i64; 3], usize>,
+    verts: Vec<V3>,
+}
+
+impl Weld {
+    fn new(diagonal: f64) -> Weld {
+        Weld { quantum: diagonal * 1e-9, ids: HashMap::new(), verts: Vec::new() }
+    }
+
+    fn id(&mut self, v: V3) -> usize {
+        let q = self.quantum;
+        let key = [(v[0] / q).round() as i64, (v[1] / q).round() as i64, (v[2] / q).round() as i64];
+        let verts = &mut self.verts;
+        *self.ids.entry(key).or_insert_with(|| {
+            verts.push(v);
+            verts.len() - 1
+        })
+    }
+}
 
 /// The point of segment `a`-`b` nearest to `p`.
 pub fn closest_on_segment(p: V3, a: V3, b: V3) -> V3 {
@@ -43,53 +67,119 @@ impl FeatureLines {
 
     /// The edges of `tris` where the surface turns by more than `angle_deg` degrees.
     pub fn new(tris: &[[V3; 3]], angle_deg: f64) -> FeatureLines {
-        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-        for v in tris.iter().flatten() {
-            for k in 0..3 {
-                lo[k] = lo[k].min(v[k]);
-                hi[k] = hi[k].max(v[k]);
-            }
-        }
-        let diagonal = norm(sub(hi, lo));
+        FeatureLines::of_surfaces(&[tris], angle_deg).pop().unwrap_or_else(FeatureLines::none)
+    }
+
+    /// The sharp edges of each of `surfaces`: those inside it, and those it shares with one other of them, as the
+    /// eaves of a building whose walls and roofs have names of their own. An edge between two of them belongs to
+    /// both. How long a chain is and where it has its corners goes by the edges of them all: the eaves and the
+    /// corners of a low house are one line.
+    pub fn of_surfaces(surfaces: &[&[[V3; 3]]], angle_deg: f64) -> Vec<FeatureLines> {
+        let all = Aabb::of_points(surfaces.iter().flat_map(|tris| tris.iter()).flatten());
+        let diagonal = norm(sub(all.hi, all.lo));
         if !(diagonal.is_finite() && diagonal > 0.0) || angle_deg <= 0.0 {
-            return FeatureLines::none();
+            return surfaces.iter().map(|_| FeatureLines::none()).collect();
         }
-        // vertices that coincide to a billionth of the surface's size are one vertex
-        let quantum = diagonal * 1e-9;
-        let mut ids: HashMap<[i64; 3], usize> = HashMap::new();
-        let mut verts: Vec<V3> = Vec::new();
-        let mut id_of = |v: V3| -> usize {
-            let key = [(v[0] / quantum).round() as i64, (v[1] / quantum).round() as i64, (v[2] / quantum).round() as i64];
-            *ids.entry(key).or_insert_with(|| {
-                verts.push(v);
-                verts.len() - 1
-            })
-        };
-        let mut edges: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-        let mut normals: Vec<V3> = Vec::with_capacity(tris.len());
-        for (i, t) in tris.iter().enumerate() {
-            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
-            let l = norm(n);
-            normals.push(if l > 0.0 { scale(n, 1.0 / l) } else { [0.0; 3] });
-            let v = [id_of(t[0]), id_of(t[1]), id_of(t[2])];
-            if l <= 0.0 || v[0] == v[1] || v[1] == v[2] || v[0] == v[2] {
-                continue;
-            }
-            for k in 0..3 {
-                let (a, b) = (v[k], v[(k + 1) % 3]);
-                edges.entry((a.min(b), a.max(b))).or_default().push(i);
+        let mut weld = Weld::new(diagonal);
+        // the triangles at each edge: the surface and the way each one looks
+        let mut edges: HashMap<(usize, usize), Vec<(usize, V3)>> = HashMap::new();
+        for (i, tris) in surfaces.iter().enumerate() {
+            for t in tris.iter() {
+                let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                let l = norm(n);
+                let v = [weld.id(t[0]), weld.id(t[1]), weld.id(t[2])];
+                if l <= 0.0 || v[0] == v[1] || v[1] == v[2] || v[0] == v[2] {
+                    continue;
+                }
+                for k in 0..3 {
+                    let (a, b) = (v[k], v[(k + 1) % 3]);
+                    edges.entry((a.min(b), a.max(b))).or_default().push((i, scale(n, 1.0 / l)));
+                }
             }
         }
         let cos_limit = angle_deg.to_radians().cos();
-        let mut feature: Vec<(usize, usize)> = edges
-            .iter()
-            .filter(|(_, ts)| ts.len() == 2 && dot(normals[ts[0]], normals[ts[1]]) < cos_limit)
-            .map(|(&e, _)| e)
-            .collect();
+        let turns = |two: [&(usize, V3); 2]| dot(two[0].1, two[1].1) < cos_limit;
+        let mut feature: Vec<((usize, usize), Vec<usize>)> = Vec::new();
+        for (e, at) in edges {
+            let mut of: Vec<usize> = Vec::new();
+            if let ([a, b], true) = (at.as_slice(), at.len() == 2 && at[0].0 != at[1].0) {
+                if turns([a, b]) {
+                    of.extend([a.0, b.0]);
+                }
+            } else {
+                // each surface by itself: another part may touch it here
+                let mut i: Vec<usize> = at.iter().map(|t| t.0).collect();
+                i.dedup();
+                of.extend(i.into_iter().filter(|i| matches!(at.iter().filter(|t| t.0 == *i).collect::<Vec<_>>().as_slice(), [a, b] if turns([a, b]))));
+            }
+            if !of.is_empty() {
+                feature.push((e, of));
+            }
+        }
         // the same surface gives the same lines whatever order the hash map walks in
         feature.sort_unstable();
+        let lines = FeatureLines::of_edges(&weld.verts, &feature.iter().map(|f| f.0).collect::<Vec<_>>());
+        if surfaces.len() == 1 {
+            return vec![lines];
+        }
+        let one = |i: usize| {
+            let on: Vec<usize> = (0..feature.len()).filter(|&k| feature[k].1.contains(&i)).collect();
+            let segs: Vec<[V3; 2]> = on.iter().map(|&k| lines.segs[k]).collect();
+            let ends: HashSet<[u64; 3]> = segs.iter().flatten().map(|v| v.map(f64::to_bits)).collect();
+            FeatureLines {
+                chain: on.iter().map(|&k| lines.chain[k]).collect(),
+                bvh: Bvh::new(segs.iter().map(|s| Aabb::of_points(s.iter())).collect()),
+                corners: lines.corners.iter().filter(|(c, _)| ends.contains(&c.map(f64::to_bits))).copied().collect(),
+                segs,
+            }
+        };
+        (0..surfaces.len()).map(one).collect()
+    }
+
+    /// The lines where two of `surfaces` meet, by the indices of the two (the lower one first):
+    /// the edges they share, such as the rim of an inlet or the edge between two named walls.
+    /// Surfaces that touch without sharing an edge (parts that overlap) have no line between them.
+    pub fn seams(surfaces: &[&[[V3; 3]]]) -> BTreeMap<(usize, usize), FeatureLines> {
+        let all = Aabb::of_points(surfaces.iter().flat_map(|tris| tris.iter()).flatten());
+        let diagonal = norm(sub(all.hi, all.lo));
+        if !(diagonal.is_finite() && diagonal > 0.0) {
+            return BTreeMap::new();
+        }
+        let mut weld = Weld::new(diagonal);
+        let mut edges: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for (i, tris) in surfaces.iter().enumerate() {
+            for t in tris.iter() {
+                let v = [weld.id(t[0]), weld.id(t[1]), weld.id(t[2])];
+                for k in 0..3 {
+                    let (a, b) = (v[k], v[(k + 1) % 3]);
+                    let on = edges.entry((a.min(b), a.max(b))).or_default();
+                    if a != b && !on.contains(&i) {
+                        on.push(i);
+                    }
+                }
+            }
+        }
+        let mut between: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+        for (e, on) in edges {
+            for (k, &i) in on.iter().enumerate() {
+                for &j in &on[k + 1..] {
+                    between.entry((i.min(j), i.max(j))).or_default().push(e);
+                }
+            }
+        }
+        between
+            .into_iter()
+            .map(|(pair, mut edges)| {
+                edges.sort_unstable();
+                (pair, FeatureLines::of_edges(&weld.verts, &edges))
+            })
+            .collect()
+    }
+
+    /// Lines from edges between `verts`: their chains and corners.
+    fn of_edges(verts: &[V3], feature: &[(usize, usize)]) -> FeatureLines {
         let mut adjacent: HashMap<usize, Vec<usize>> = HashMap::new();
-        for &(a, b) in &feature {
+        for &(a, b) in feature {
             adjacent.entry(a).or_default().push(b);
             adjacent.entry(b).or_default().push(a);
         }
@@ -102,12 +192,12 @@ impl FeatureLines {
             }
             v
         }
-        for &(a, b) in &feature {
+        for &(a, b) in feature {
             let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
             parent[ra] = rb;
         }
         let mut length: HashMap<usize, f64> = HashMap::new();
-        for &(a, b) in &feature {
+        for &(a, b) in feature {
             let r = root(&mut parent, a);
             *length.entry(r).or_insert(0.0) += norm(sub(verts[a], verts[b]));
         }
@@ -210,6 +300,30 @@ mod tests {
         assert!(f.nearest([0.5, 0.01, -0.02], 0.1, 13.0).is_none());
         // a limit above 90° finds nothing on a cube
         assert!(FeatureLines::new(&cube(), 95.0).is_empty());
+    }
+
+    /// A cube whose sides have names of their own has the edges of a cube: each side the four round it, the walls and
+    /// the lid of a house those they share.
+    #[test]
+    fn named_sides_share_the_edges_between_them() {
+        let cube = cube();
+        let sides: Vec<&[[V3; 3]]> = cube.chunks(2).collect();
+        for f in FeatureLines::of_surfaces(&sides, 40.0) {
+            assert_eq!((f.len(), f.corners.len()), (4, 4));
+            // one chain of twelve edges, not of the four round this side
+            assert!(f.chain.iter().chain(f.corners.iter().map(|c| &c.1)).all(|l| (l - 12.0).abs() < 1e-12), "{:?}", f.chain);
+        }
+        let house: [&[[V3; 3]]; 3] = [&cube[4..], &cube[2..4], &cube[..2]];
+        let count = |angle: f64| FeatureLines::of_surfaces(&house, angle).iter().map(|f| (f.len(), f.corners.len())).collect::<Vec<_>>();
+        assert_eq!(count(40.0), [(12, 8), (4, 4), (4, 4)]);
+        assert_eq!(count(95.0), [(0, 0); 3]);
+        // by itself the lid has only free edges
+        assert!(FeatureLines::new(house[1], 40.0).is_empty());
+
+        // another cube on top of it, with its own sides: every one keeps its edges, also where they lie on one another
+        let above: Vec<[V3; 3]> = cube.iter().map(|t| t.map(|v| [v[0], v[1], v[2] + 1.0])).collect();
+        let both = FeatureLines::of_surfaces(&[&cube, &above], 40.0);
+        assert!(both.iter().all(|f| (f.len(), f.corners.len()) == (12, 8)));
     }
 
     #[test]

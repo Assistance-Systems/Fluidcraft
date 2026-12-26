@@ -121,6 +121,10 @@ pub struct FvSolver {
     /// them noted.
     cht: Option<crate::cht::Cht>,
     solid_notes: Vec<String>,
+    /// Boundary values that follow a function ([`crate::functions`]): why one has no value any
+    /// more, and what each gives at the start.
+    functions: crate::functions::Trouble,
+    function_notes: Vec<String>,
     /// The gas mixture and variable density, if the physics has them ([`crate::species`]).
     gases: Option<crate::species::GasRun>,
     /// A rotating zone that turns as a sliding mesh ([`crate::interface::case`]).
@@ -237,13 +241,50 @@ struct Heat {
     units: Vec<(String, String)>,
 }
 
+/// A value or a flux that follows a function, as the scalar's condition at the start and, when it
+/// changes in time, for every time step after ([`Simple::follow_time_scalar`],
+/// [`Simple::follow_time_flux`]).
+struct ScalarFunction {
+    patch: String,
+    of: crate::functions::OnPatch,
+    /// What the case's value is divided by for the solver's (ρ c_p for a heat flux).
+    per: f64,
+    flux: bool,
+}
+
+impl ScalarFunction {
+    fn at(&self) -> impl Fn(f64, V3) -> f64 + Send + Sync + 'static {
+        let (of, per) = (self.of.clone(), self.per);
+        move |t, x| of.at(t, x) / per
+    }
+
+    fn condition(&self) -> crate::scalar::ScalarBc {
+        let f = self.at();
+        let at = std::sync::Arc::new(move |x| f(0.0, x));
+        if self.flux { crate::scalar::ScalarBc::FluxProfile(at) } else { crate::scalar::ScalarBc::Profile(at) }
+    }
+
+    /// Let scalar `i` of `flow` follow it in time, when it changes.
+    fn follow(self, flow: &mut Simple, i: usize) -> Result<(), String> {
+        if !self.of.in_time() {
+            return Ok(());
+        }
+        let f = self.at();
+        if self.flux { flow.follow_time_flux(i, &self.patch, f) } else { flow.follow_time_scalar(i, &self.patch, f) }
+    }
+}
+
 /// Switch on the energy equation, the passive scalars and buoyancy of physics `phys`, with
-/// the boundary conditions of `boundaries` (mesh patch, case boundary).
+/// the boundary conditions of `boundaries` (mesh patch, case boundary) of the region at `node`,
+/// whose values may follow `functions`.
+#[allow(clippy::too_many_arguments)]
 fn add_heat_and_scalars(
     flow: &mut Simple,
     phys: &fluidcraft_case::setup::Continuum,
     mat: &fluidcraft_case::setup::Material,
     boundaries: &[(String, fluidcraft_case::setup::Boundary)],
+    functions: &mut crate::functions::Functions,
+    node: &str,
     pnode: &str,
 ) -> Result<Heat, SolverError> {
     use crate::scalar::{Buoyancy, BuoyancyTerm, ScalarBc, ScalarSpec};
@@ -271,10 +312,27 @@ fn add_heat_and_scalars(
         spec.turbulent_number = e.turbulent_prandtl;
         // walls whose temperature follows a case table in time
         let mut timed: Vec<(String, fluidcraft_case::given::TimeTable)> = Vec::new();
+        let mut follow: Vec<ScalarFunction> = Vec::new();
         for (patch, b) in boundaries {
             // a symmetry plane is a mirror: no heat crosses it whatever is set (a slip wall is a
             // wall for heat: it takes a temperature or a flux, and is adiabatic without one)
             if matches!(b.kind, BoundaryKind::Symmetry) {
+                continue;
+            }
+            // a temperature or a heat flux from a function of the position and the time
+            let bnode = format!("{node}/boundaries/{}", b.name);
+            if let Some(of) = functions.on(&flow.m.mesh, patch, b, "thermal.value", &bnode)? {
+                let flux = matches!(b.thermal, Some(ThermalBc::HeatFlux { .. }));
+                if b.thermal.is_some_and(|t| t.outside_resistance(b.thin_wall).is_some()) {
+                    return Err(err(format!("boundary {}: a temperature behind a thin wall follows no function", b.name), &bnode, "take the thin wall off, or give the temperature as a number (boundary.function with expression null)"));
+                }
+                let least = of.range(&flow.m.mesh).0;
+                if !flux && least <= 0.0 {
+                    return Err(err(format!("boundary {}: its temperature function gives {least:.2} K somewhere at the start", b.name), &bnode, "temperatures are in kelvin and above zero: 20 °C is 293.15 K"));
+                }
+                let f = ScalarFunction { patch: patch.clone(), of, per: if flux { rho_cp } else { 1.0 }, flux };
+                spec = spec.bc(patch, f.condition());
+                follow.push(f);
                 continue;
             }
             // a convection, or a temperature behind a thin wall: the resistances in series
@@ -310,6 +368,9 @@ fn add_heat_and_scalars(
         for (patch, tt) in timed {
             flow.follow_time_scalar(i, &patch, move |t, _| tt.at(t).unwrap_or(0.0)).map_err(|e| err(e, pnode, "check the mesh patches"))?;
         }
+        for f in follow {
+            f.follow(flow, i).map_err(|e| err(e, pnode, "check the mesh patches"))?;
+        }
         heat.rho_cp = Some(rho_cp);
         if e.buoyancy {
             if phys.gravity.is_none() {
@@ -324,16 +385,27 @@ fn add_heat_and_scalars(
         if ps.fraction {
             spec.bounds = Some((0.0, 1.0));
         }
+        let mut follow: Vec<ScalarFunction> = Vec::new();
         for (patch, b) in boundaries {
             // (a mirror passes no scalar; a slip wall is a wall for scalars, as for heat)
             if matches!(b.kind, BoundaryKind::Symmetry) {
                 continue;
             }
             if let Some(c) = b.scalars.iter().find(|c| c.scalar == ps.name) {
+                let bnode = format!("{node}/boundaries/{}", b.name);
+                if let Some(of) = functions.on(&flow.m.mesh, patch, b, &fluidcraft_case::function::scalar_field(&c.scalar), &bnode)? {
+                    let f = ScalarFunction { patch: patch.clone(), of, per: 1.0, flux: c.flux };
+                    spec = spec.bc(patch, f.condition());
+                    follow.push(f);
+                    continue;
+                }
                 spec = spec.bc(patch, if c.flux { ScalarBc::Flux(c.value) } else { ScalarBc::Value(c.value) });
             }
         }
         let i = add(flow, spec)?;
+        for f in follow {
+            f.follow(flow, i).map_err(|e| err(e, pnode, "check the mesh patches"))?;
+        }
         heat.units.push((ps.name.clone(), ps.unit.clone()));
         if let Some(beta) = ps.expansion {
             if phys.gravity.is_none() {
@@ -350,15 +422,19 @@ fn add_heat_and_scalars(
 }
 
 /// Add the forces of region `reg`'s physics zones (porous media, propeller disks, rotating
-/// frames) to `flow` as momentum sources ([`crate::sources`]).
+/// frames, vegetation) to `flow` as momentum sources ([`crate::sources`]), with what vegetation
+/// does to the turbulence and the heat ([`crate::vegetation`]). `phys` is the region's physics.
 fn add_zones(
     flow: &mut Simple,
     reg: &fluidcraft_case::setup::Region,
     node: &str,
     mat: &fluidcraft_case::setup::Material,
+    phys: &fluidcraft_case::setup::Continuum,
 ) -> Result<(), SolverError> {
     use fluidcraft_case::zones::ZoneModel;
-    let _ = mat;
+    let mut leaves = Vec::new();
+    // the temperature the plants cool, if it is solved
+    let heat = flow.scalar_index("T").zip(mat.thermal.map(|th| mat.density * th.specific_heat));
     for z in reg.zones.iter() {
         let znode = format!("{node}/zones/{}", z.name);
         if let Some(p) = z.problem() {
@@ -366,6 +442,12 @@ fn add_zones(
         }
         // (a sliding zone's cells turn instead: crate::interface::case)
         if crate::interface::case::slides(z) {
+            continue;
+        }
+        // plants, which cells they fill in part take in part
+        if let ZoneModel::Vegetation(v) = &z.model {
+            let l = crate::vegetation::Leaves::from_zone(z, v, &flow.m, fluidcraft_case::vegetation::up(phys.gravity)).map_err(|e| err(e, &znode, "move the zone into the flow"))?;
+            leaves.push(if heat.is_some() { l } else { l.without_heat() });
             continue;
         }
         let cells = crate::sources::cells_in(&flow.m, &z.shape);
@@ -395,13 +477,25 @@ fn add_zones(
             ZoneModel::ActuatorLine(l) => crate::actuator_line::LineRotor::build(&z.name, &z.shape, l, &cells, &flow.m, Some(reg), mat.density)
                 .map(|s| Box::new(s) as Box<dyn crate::sources::MomentumSource>)
                 .map_err(|e| err(e.message, &znode, &e.hint)),
+            ZoneModel::Vegetation(_) => unreachable!("built above"),
         };
         flow.add_momentum_source(source?);
+    }
+    let only_drag = crate::vegetation::join_turbulence(flow.turbulence.as_mut(), leaves.iter().map(crate::vegetation::Leaves::canopy).collect());
+    for mut l in leaves {
+        if let Some(why) = only_drag.as_ref().filter(|_| l.canopy().makes_turbulence()) {
+            l.note(why);
+        }
+        if let Some((t, rho_cp)) = heat.filter(|_| l.cools()) {
+            let n = flow.m.n_cells();
+            l.cool(rho_cp, flow.scalars[t].zone_source.get_or_insert_with(|| vec![0.0; n]));
+        }
+        flow.add_momentum_source(Box::new(l));
     }
     Ok(())
 }
 
-fn err(message: impl Into<String>, node: &str, hint: &str) -> SolverError {
+pub(crate) fn err(message: impl Into<String>, node: &str, hint: &str) -> SolverError {
     SolverError {
         node: Some(NodePath(node.into())),
         hint: Some(hint.into()),
@@ -409,14 +503,19 @@ fn err(message: impl Into<String>, node: &str, hint: &str) -> SolverError {
     }
 }
 
+/// The temperature the fluid of physics `phys` starts at, K.
+fn start_temperature(phys: &fluidcraft_case::setup::Continuum) -> f64 {
+    phys.energy.as_ref().map_or(293.15, |e| e.initial_temperature)
+}
+
 /// The solids of `setup` coupled to the fluid's energy equation ([`crate::cht`]), meshed from
-/// `solids`, with what building them noted; none without solids. `initial` is the physics'
-/// starting temperature, K.
+/// `solids`, with what building them noted; none without solids. They start at the starting
+/// temperature of the physics `phys`.
 fn conjugate(
     setup: &Setup,
     flow: &mut Simple,
     heat: &Heat,
-    initial: f64,
+    phys: &fluidcraft_case::setup::Continuum,
     solids: crate::cht::case::SolidMeshes,
     overset: bool,
     pnode: &str,
@@ -441,7 +540,7 @@ fn conjugate(
     let (meshes, mut notes) = crate::cht::case::mesh_solids(setup, solids, &flow.m.mesh).map_err(|e| {
         err(e, "solids", "check that the solid's part is closed, or give the solid a smaller cell size")
     })?;
-    let (mut cht, more) = crate::cht::case::build(setup, flow, t, rho_cp, initial, meshes)
+    let (mut cht, more) = crate::cht::case::build(setup, flow, t, rho_cp, start_temperature(phys), phys.time == Time::Steady, meshes)
         .map_err(|e| err(e, "solids", "check the solid's surfaces and the walls they share with the fluid"))?;
     notes.extend(more);
     // each outer iteration takes the solids part of the way, as it does the fluid's equations
@@ -842,6 +941,23 @@ impl FvSolver {
         // a part's surface or a side of the domain that no boundary takes is a no-slip wall, as
         // the case check says
         let part_surfaces: Vec<String> = setup.surfaces();
+        // values that follow a function of the position and the time, and the walls an opening's
+        // edge is measured along
+        let sticks: std::collections::HashSet<String> = mesh
+            .patches()
+            .iter()
+            .map(|p| &p.name)
+            .filter(|n| match reg.boundaries.iter().find(|b| b.name == **n || b.surfaces.contains(n)) {
+                Some(b) => matches!(b.kind, BoundaryKind::Wall { slip: false }),
+                None => part_surfaces.contains(n),
+            })
+            .cloned()
+            .collect();
+        let sticks = |patch: &str| sticks.contains(patch);
+        let mut functions = crate::functions::Functions::new(&sticks);
+        let in_time = phys.time == Time::Transient;
+        // pressures that follow one: patch, function and the density it is divided by
+        let mut pressures: Vec<(String, crate::functions::OnPatch)> = Vec::new();
         for patch in mesh.patches() {
             if patch.kind == PatchKind::Empty {
                 continue;
@@ -899,7 +1015,15 @@ impl FvSolver {
                         }
                         None => None,
                     };
-                    let speed = &profile.as_ref().map_or(*speed, |(t, _)| t.mean_speed());
+                    // so does the mean of a function at the start, and the number it is of when that
+                    // is more (`sized`: the speed the turbulence and the time step go by)
+                    let function = functions.on(&mesh, &patch.name, b, "speed", &bnode)?;
+                    let sized = function.as_ref().map(|f| f.size(&mesh, *speed));
+                    let speed = &match (&function, &profile) {
+                        (Some(f), _) => f.mean(&mesh),
+                        (None, Some((t, _))) => t.mean_speed(),
+                        _ => *speed,
+                    };
                     // the way the flow comes in at each face: the direction given, or given
                     // normal to the boundary, the face's own normal into the domain (`e`: their
                     // mean, none on a closed surface)
@@ -923,8 +1047,19 @@ impl FvSolver {
                         inlet_direction.get_or_insert(e);
                         first_inlet.get_or_insert((e, *speed, patch.name.clone()));
                     }
-                    inlet_speed = inlet_speed.max(speed.abs());
-                    if let Some((table, method)) = profile {
+                    inlet_speed = inlet_speed.max(sized.unwrap_or(speed.abs()));
+                    if let (Some(f), Some(u)) = (function, sized) {
+                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(u, nu_in(u)));
+                        let (k, omega) = t.k_omega(u.max(1e-6), nu_in(u));
+                        inlet_nus.push((patch.name.clone(), nu_in(u)));
+                        inlet_turbulence.push((patch.name.clone(), crate::turbulence::Inflow { k, omega }));
+                        let changes = f.in_time() && in_time;
+                        let f: TimedVelocity = std::sync::Arc::new(move |time, x| along(x).map(|d| d * f.at(time, x)));
+                        if changes {
+                            timed_inlets.push((patch.name.clone(), f.clone()));
+                        }
+                        FlowBc::inlet(move |x| f(0.0, x))
+                    } else if let Some((table, method)) = profile {
                         let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(*speed, nu_in(*speed)));
                         let (k, omega) = t.k_omega(speed.abs().max(1e-6), nu_in(*speed));
                         inlet_nus.push((patch.name.clone(), nu_in(*speed)));
@@ -982,22 +1117,44 @@ impl FvSolver {
                     // the flow rate over the density and the area the direction sees: one
                     // uniform velocity along the direction, or normal to each face
                     let volume = if matches!(b.kind, BoundaryKind::MassFlowInlet { .. }) { q / rho } else { *q };
+                    // a flow rate that follows a function of the time: the speed there is for each
+                    // unit of it, and the flow it starts with
+                    let mass = matches!(b.kind, BoundaryKind::MassFlowInlet { .. });
+                    let function = functions.on(&mesh, &patch.name, b, if mass { "mass_flow_rate" } else { "volume_flow_rate" }, &bnode)?;
+                    let per_unit = match function.as_ref().map(|_| if mass { 1.0 / rho } else { 1.0 }) {
+                        Some(unit) => Some(flow_rate_inlet(&mesh, patch, *direction, unit, &b.name, &bnode)?.0),
+                        None => None,
+                    };
                     let (speed, e, along) = flow_rate_inlet(&mesh, patch, *direction, volume, &b.name, &bnode)?;
+                    let start = function.as_ref().zip(per_unit).map_or(speed, |(f, u)| u * f.mean(&mesh));
+                    let speed = function.as_ref().zip(per_unit).map_or(speed, |(f, u)| u * f.size(&mesh, *q));
                     if let Some(e) = e {
                         inlet_direction.get_or_insert(e);
-                        first_inlet.get_or_insert((e, speed, patch.name.clone()));
+                        first_inlet.get_or_insert((e, start, patch.name.clone()));
                     }
                     inlet_speed = inlet_speed.max(speed);
                     let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(speed, nu_in(speed)));
                     let (k, omega) = t.k_omega(speed.max(1e-6), nu_in(speed));
                     inlet_nus.push((patch.name.clone(), nu_in(speed)));
                     inlet_turbulence.push((patch.name.clone(), crate::turbulence::Inflow { k, omega }));
-                    FlowBc::inlet(move |x| along(x).map(|d| d * speed))
+                    if let Some((f, unit)) = function.zip(per_unit) {
+                        let changes = f.in_time() && in_time;
+                        let f: TimedVelocity = std::sync::Arc::new(move |time, x| along(x).map(|d| d * unit * f.at(time, x)));
+                        if changes {
+                            timed_inlets.push((patch.name.clone(), f.clone()));
+                        }
+                        FlowBc::inlet(move |x| f(0.0, x))
+                    } else {
+                        FlowBc::inlet(move |x| along(x).map(|d| d * speed))
+                    }
                 }
                 BoundaryKind::TotalPressureInlet { total_pressure, direction, .. } => {
                     // a speed to size the turbulence from and to start the run at: the Bernoulli
                     // speed of the pressure, into the domain (the direction given, else the
                     // faces' mean normal); the run settles to the speed the whole flow allows
+                    let function = functions.on(&mesh, &patch.name, b, "total_pressure", &bnode)?;
+                    let total_pressure = &function.as_ref().map_or(*total_pressure, |f| f.size(&mesh, *total_pressure));
+                    pressures.extend(function.map(|f| (patch.name.clone(), f)));
                     let est = (2.0 * total_pressure.abs() / rho).sqrt();
                     let e = direction.and_then(fluidcraft_case::setup::unit).or_else(|| inward_normals(&mesh, patch).1);
                     if let Some(e) = e.filter(|_| *total_pressure > 0.0) {
@@ -1010,7 +1167,18 @@ impl FvSolver {
                     inlet_turbulence.push((patch.name.clone(), crate::turbulence::Inflow { k, omega }));
                     FlowBc::TotalPressure(total_pressure / rho)
                 }
-                BoundaryKind::Outlet { pressure } => FlowBc::Outlet(pressure / rho),
+                BoundaryKind::Outlet { pressure } => {
+                    let function = functions.on(&mesh, &patch.name, b, "pressure", &bnode)?;
+                    if function.is_some() && b.target_mass_flow.is_some() {
+                        return Err(err(
+                            format!("outlet {}: its pressure follows a function, and a target mass flow would change it", b.name),
+                            &bnode,
+                            "take the function off (boundary.function with expression null), or the target (boundary.target_mass_flow null)",
+                        ));
+                    }
+                    pressures.extend(function.map(|f| (patch.name.clone(), f)));
+                    FlowBc::Outlet(pressure / rho)
+                }
                 BoundaryKind::Wall { slip: false } => {
                     wall_patches.push(patch.name.clone());
                     if (on_body && !overset_patches.is_empty()) || sliding.as_ref().is_some_and(|s| s.moves(&patch.name)) {
@@ -1067,6 +1235,11 @@ impl FvSolver {
         // speeds that follow a case table: each time step sets them for its end
         for (patch, f) in timed_inlets {
             flow.follow_time(&patch, move |t, x| f(t, x)).map_err(|e| err(e, &node, "check the mesh patches"))?;
+        }
+        // pressures that follow a function, of the position alone or of the time too
+        for (patch, f) in pressures {
+            let set = if f.in_time() && in_time { flow.follow_time_pressure(&patch, move |t, x| f.at(t, x) / rho) } else { flow.set_pressure(&patch, |x| f.at(0.0, x) / rho) };
+            set.map_err(|e| err(e, &node, "check the mesh patches"))?;
         }
         // what a pressure outlet does with backflow, and the mass flow it is adjusted to
         for (patch, b) in &patch_boundary {
@@ -1190,17 +1363,16 @@ impl FvSolver {
             });
         }
         // the walls a solid shares with the fluid hold the temperature the coupling sets
-        let start_temperature = phys.energy.as_ref().map_or(293.15, |e| e.initial_temperature);
-        crate::cht::case::fix_interface_walls(setup, start_temperature, &mut patch_boundary);
-        let heat = add_heat_and_scalars(&mut flow, phys, &mat, &patch_boundary, &pnode)?;
-        add_zones(&mut flow, reg, &node, &mat)?;
+        crate::cht::case::fix_interface_walls(setup, start_temperature(phys), &mut patch_boundary);
+        let heat = add_heat_and_scalars(&mut flow, phys, &mat, &patch_boundary, &mut functions, &node, &pnode)?;
+        add_zones(&mut flow, reg, &node, &mat, phys)?;
         crate::radiation::case::attach(&mut flow, phys, &mat, &patch_boundary, &pnode)?;
         crate::phase_change::case::attach(&mut flow, phys, &mat, !overset_patches.is_empty(), &pnode)?;
         let (cht, solid_notes) = conjugate(
             setup,
             &mut flow,
             &heat,
-            start_temperature,
+            phys,
             solids,
             !overset_patches.is_empty(),
             &pnode,
@@ -1392,6 +1564,8 @@ impl FvSolver {
             film,
             broadband,
             solar,
+            functions: functions.trouble,
+            function_notes: functions.notes,
             #[cfg(feature = "gpu")]
             gpu: GpuLink::default(),
         };
@@ -1430,6 +1604,11 @@ impl FvSolver {
     /// What building the solids noted: their meshes, faces that found no partner.
     pub fn solid_notes(&self) -> &[String] {
         &self.solid_notes
+    }
+
+    /// What the functions the boundaries' values follow give at the start.
+    pub fn function_notes(&self) -> &[String] {
+        &self.function_notes
     }
 
     /// The ventilation and comfort results, if the physics asks for them.
@@ -2261,6 +2440,9 @@ impl Solver for FvSolver {
                 }
             }
             self.flow.begin_step();
+            if let Some(why) = self.functions.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                return Err(err(why, &format!("regions/{}", self.region), "write a function that has a value all the time, e.g. max(1 - t / 1 s, 0) under a root (boundary.function)"));
+            }
             if let Some(c) = self.cht.as_mut() {
                 c.begin_step(dt, self.time_scheme);
             }
@@ -2676,6 +2858,8 @@ impl Solver for FvSolver {
         }
         // flow-split outlets, target flows and backflow at the outlets
         lines.extend(self.flow.outlet_lines(self.rho));
+        // the solids: where their heat goes and how hot they are
+        lines.extend(self.cht.iter().flat_map(|c| c.report_lines()));
         lines
     }
     fn body_loads(&self) -> Vec<BodyLoads> {

@@ -41,6 +41,7 @@ pub mod features;
 pub mod foam;
 pub mod geom;
 pub mod gmsh;
+pub mod hollow;
 pub mod iges;
 pub mod implicit;
 pub mod interface;
@@ -379,6 +380,19 @@ impl PolyMesh {
     pub fn patch(&self, name: &str) -> Option<&Patch> {
         self.patches.iter().find(|p| p.name == name)
     }
+    /// Say anew what each patch is: `of` gives its name and kind. Patches next to each other that
+    /// get the same name become one, of the first one's kind.
+    pub fn name_patches(&mut self, of: impl Fn(&Patch) -> (String, PatchKind)) {
+        let mut out: Vec<Patch> = Vec::with_capacity(self.patches.len());
+        for p in &self.patches {
+            let (name, kind) = of(p);
+            match out.last_mut().filter(|q| q.name == name) {
+                Some(q) => q.len += p.len,
+                None => out.push(Patch { name, kind, ..p.clone() }),
+            }
+        }
+        self.patches = out;
+    }
     /// The patch a boundary face belongs to, or `None` for an internal face.
     pub fn patch_of_face(&self, f: usize) -> Option<usize> {
         if f < self.n_internal_faces() {
@@ -436,6 +450,45 @@ impl PolyMesh {
             }
         }
         (lo, hi)
+    }
+
+    /// The box round the bodies in the flow: the walls that are inside the mesh, none of them on its
+    /// edge (a ground, the walls of a room) or half as long as it. A direction the mesh is thin in,
+    /// as a 2D mesh is, does not count. None without such a wall.
+    pub fn body_bounds(&self) -> Option<(V3, V3)> {
+        let (lo, hi) = self.bounds();
+        let size = [0, 1, 2].map(|k| hi[k] - lo[k]);
+        let longest = size.iter().copied().fold(0.0, f64::max);
+        let mut all: Option<(V3, V3)> = None;
+        for p in self.patches.iter().filter(|p| p.kind == PatchKind::Wall && p.len > 0) {
+            let (mut a, mut b) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for q in p.faces().flat_map(|f| self.face(f)).map(|&i| self.points[i]) {
+                for k in 0..3 {
+                    a[k] = a[k].min(q[k]);
+                    b[k] = b[k].max(q[k]);
+                }
+            }
+            let edge = 1e-6 * longest;
+            let inside = (0..3).all(|k| size[k] < 0.05 * longest || (a[k] > lo[k] + edge && b[k] < hi[k] - edge));
+            if inside && (0..3).all(|k| b[k] - a[k] < 0.5 * longest) {
+                all = Some(match all {
+                    Some((c, d)) => ([0, 1, 2].map(|k| c[k].min(a[k])), [0, 1, 2].map(|k| d[k].max(b[k]))),
+                    None => (a, b),
+                });
+            }
+        }
+        all
+    }
+
+    /// Where a picture of the mesh starts when its bodies are hardly to be seen in all of it, less
+    /// than a fiftieth of its length (a wing section in a domain 200 chords across): the box round
+    /// them with their own length on every side. None: a picture starts with the whole mesh.
+    pub fn first_look(&self) -> Option<(V3, V3)> {
+        let (lo, hi) = self.bounds();
+        let (a, b) = self.body_bounds()?;
+        let longest = |a: V3, b: V3| (0..3).map(|k| b[k] - a[k]).fold(0.0, f64::max);
+        let round = longest(a, b);
+        (round > 0.0 && longest(lo, hi) > 50.0 * round).then(|| ([0, 1, 2].map(|k| (a[k] - round).max(lo[k])), [0, 1, 2].map(|k| (b[k] + round).min(hi[k]))))
     }
 
     /// Number of cells with each face count, e.g. `[(4, n_tets), (6, n_hexes), …]`.

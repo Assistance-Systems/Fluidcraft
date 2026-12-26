@@ -615,9 +615,11 @@ impl Run<'_> {
                 );
             }
         }
-        if matches!(self.runner, DensityBased | Lattice) {
-            // nets, porous media and rotating zones have advice of their own (`bp.porous.solver`, `bp.physics.rotation_solver`)
-            for z in self.r.zones.iter().filter(|z| !matches!(z.model, ZoneModel::Porous(_) | ZoneModel::Net(_) | ZoneModel::Rotating(_))) {
+        if self.runner == DensityBased {
+            // nets, porous media, rotating zones and plants have advice of their own (`bp.porous.solver`, `bp.physics.rotation_solver`,
+            // `bp.vegetation.solver`)
+            let told = |m: &ZoneModel| matches!(m, ZoneModel::Porous(_) | ZoneModel::Net(_) | ZoneModel::Rotating(_) | ZoneModel::Vegetation(_));
+            for z in self.r.zones.iter().filter(|z| !told(&z.model)) {
                 let at = NodePath::new(&["regions", &self.r.name, "zones", &z.name]);
                 v.push(
                     warn(at, format!("zone \"{}\" ({}) has no effect in this run: {name} has no physics zones", z.name, z.model.label().to_lowercase()), "zone.left_out")
@@ -907,7 +909,7 @@ mod tests {
             (&[DensityBased], "species.left_out", Warning, vec![("species.set", of(json!({"species": {"components": [{"gas": "Methane", "initial": 0.1}]}})))]),
             (&[DensityBased], "physics.gravity_left_out", Warning, vec![("physics.set", json!({"name": "Fluid", "gravity": [0.0, 0.0, -9.81]}))]),
             (&[OneFluid, Lattice], "physics.gravity_no_effect", Info, vec![("physics.set", json!({"name": "Fluid", "gravity": [0.0, 0.0, -9.81]}))]),
-            (&[DensityBased, Lattice], "zone.left_out", Warning, vec![("zone.add", json!({"region": "Tunnel", "zone": disk}))]),
+            (&[DensityBased], "zone.left_out", Warning, vec![("zone.add", json!({"region": "Tunnel", "zone": disk}))]),
             (&[OneFluid], "boundary.turbulence_left_out", Warning, vec![les.clone(), ("boundary.turbulence_profile", on("Inlet", json!({"profile": gusts})))]),
             (&[OneFluid], "boundary.eddies_left_out", Warning, vec![les.clone(), ("scale_resolving.set", of(json!({"synthetic_inflow": true}))), ("boundary.wind", on("Inlet", json!({"wind": {}})))]),
             (&[OneFluid], "physics.start_left_out", Info, vec![les.clone(), ("initial.set", of(json!({"turbulence": {"intensity": 0.05, "viscosity_ratio": 10.0}})))]),

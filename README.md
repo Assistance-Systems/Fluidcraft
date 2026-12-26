@@ -32,7 +32,12 @@ the ones that do not match the published data yet.
 * **Two solvers.** New cases use finite-volume RANS with an automated mesh. The finite-volume
   solver supports steady and transient RANS with k-ω SST, Spalart–Allmaras, realizable k-ε and
   Wilcox k-ω, plus γ transition, VOF free surface, energy and buoyancy. The lattice Boltzmann
-  solver runs on the GPU or CPU with TRT and cumulant collision and local refinement.
+  solver runs on the GPU or CPU with TRT and cumulant collision and local refinement, and takes
+  trees, filters, fans and propeller disks in the flow.
+* **Around your parts or inside them.** The automated mesh fills the space around a car or a
+  building, or the hollows of a pipe, a valve or a tank. Boundary values can be functions of
+  position and time, solids that touch pass heat to each other, and trees and hedges can stand
+  in the wind.
 * **Model validation.** LES and DES have partial validation. See [docs/models](docs/models/)
   and [VALIDATION.md](VALIDATION.md) for the status of these and other models, including Reynolds
   stress models, combustion, radiation, conjugate heat transfer, particles and fluid–structure
@@ -79,26 +84,35 @@ several GPUs in one machine, and clusters. See [ROADMAP.md](ROADMAP.md).
 
 ## What's new in 0.13.0
 
-* **Available in Studio.** Switch between Model, Inspect and Focus. Open a mesh scene,
-  choose **Colour by → Volume change → Histogram and worst volume pair** and inspect
-  the two cells in 3D. The mesh report shows the spacing above the last prism layer.
-* **Experimental, off by default.** For a trimmed automated mesh, enable **Adaptive mesh
-  quality** and regenerate a copy of your case. Compare convergence, wall coverage and
-  drag or pressure drop with the original. [See the measured trade-offs](docs/adaptive-mesh-quality.md).
-* **Outside the standard workflow.** Core balancing and subdivision require explicit Rust
-  calls. Solver-guided prism changes and automatic pressure damping remain on a separate
-  research branch and are excluded from 0.13.0.
+* **Compressible air.** Set the physics' **Density** to *Ideal gas* and the finite-volume solver
+  runs air from Mach 0 to about 0.8, laminar or with k-ω SST
+  ([how it works](docs/models/compressible-pressure-based.md)). The density-based solver, for
+  shocks, now [runs k-ω SST](docs/models/compressible-sst.md) too.
+* **More on the GPU.** Compressible flow, Spalart–Allmaras, realizable k-ε and free-surface runs
+  with a fixed body can now use the graphics card. The output names the device and says why a
+  case stays on the CPU.
+* **Sturdier runs.** Cars, wings and buildings could diverge on the default automated mesh, the
+  turbulence equations could stop being solved without a warning, and the drag of a part on rough
+  ground could come out far too high. These are corrected, apart from the known issues in the
+  [release notes](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0).
+  **If you come from 0.12.0 or earlier, run finite-volume cases on automated meshes again.**
+* **Inspect the mesh in 3D.** Switch between **Model**, **Inspect** and **Focus**. In a mesh scene,
+  choose **Colour by → Volume change → Histogram and worst volume pair**, then **Inspect pair in 3D**.
+* **Windows installer.** It installs for your user only, without administrator rights. Studio says
+  when a newer version is out, and **Settings → Appearance → Updates** switches that off.
+* **Experimental, off by default:** [adaptive mesh quality](docs/adaptive-mesh-quality.md) for
+  trimmed automated meshes. Compare with the original mesh before you rely on it.
 
-See the [changelog](CHANGELOG.md) for CPU improvements, GPU support and the Windows installer.
+The [changelog](CHANGELOG.md) has the rest.
 
 ## Status
 
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 226 cases. Of these, 51 are
+**What has been checked.** The [catalogue](validation/README.md) lists 232 cases. Of these, 56 are
 verified against exact or manufactured solutions, 19 are validated against published data,
-26 are partial matches and 130 await validation or miss their targets.
+26 are partial matches and 131 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -116,11 +130,15 @@ and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much.
 Boltzmann solver and the pressure-based finite-volume solver with a constant density are
 incompressible: above about Mach 0.3 (100 m/s in air) their results leave out density changes
 and, from about Mach 0.7, shock waves, and the advisor warns. The pressure-based solver can let
-air compress (an ideal gas, with heat, up to about Mach 0.8, laminar or k-ω SST; not validated
-yet). For supersonic flow, the density-based solver treats air as an ideal gas
+air compress (an ideal gas, with heat, up to about Mach 0.8, laminar or k-ω SST; partly
+validated). For supersonic flow, the density-based solver treats air as an ideal gas
 and captures shock waves. It runs steady or in time, and is inviscid, laminar or turbulent: laminar runs give friction
 and wall heat flux, and k-ω SST (wall-resolved, the first cell at y+ of about 1, no wall functions) gives turbulent
-boundary layers. The turbulent supersonic cases are not validated yet.
+boundary layers. Turbulent supersonic flat plates at Mach 2 and 5 (NASA TMR) are validated; other
+turbulent supersonic flow is not. In 0.13.0, a turbulence model gives wrong heat and friction at
+walls much hotter or colder than an ideal gas, or than a fluid whose viscosity follows the
+temperature (see the
+[known issues](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0)).
 
 **Not for safety-critical work.** Do not base safety, design-approval or certification decisions
 on FluidCraft results. The free-fall drop is not validated, so take its slamming pressures as a
@@ -198,7 +216,7 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
 | macOS | Apple silicon or Intel (Metal); untested |
 | No GPU | It runs on the CPU, more slowly |
 | Memory, lattice Boltzmann | Studio's estimate is 160 bytes per cell (TRT, single precision; 224 with cumulant collision). By that estimate alone about 50 million cells fit in 8 GB of graphics memory and about 100 million in 16 GB (about 35 and 70 million with cumulant collision). Approximate: the system and display need memory too, and the driver limits one buffer, which typically caps a grid at a few tens of millions of cells. *Before you run* says whether a grid fits |
-| Memory, finite volume | Not measured systematically yet |
+| Memory, finite volume | Studio's estimate is 5 kB per cell: about 1.5 million cells in 8 GB. Measured on the CPU only, on meshes of 42 000 to 73 000 cells; large meshes and graphics cards are not measured systematically yet. *Before you run* says what a case needs |
 
 **Windows**
 
@@ -209,8 +227,9 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
    publisher for a signed Windows release is **ASSISTANCE SYSTEMS AS**.
 3. Start Studio and click the example **Wind past a ball** on the start page, then press **Run**:
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
-   walks through it in ten minutes. For your own part, choose **New case**, pick the **Wind tunnel**
-   template and give it an STL file.
+   walks through it in ten minutes. For your own part, choose **New case** and give it an STL, 3MF or
+   STEP file: **Wind tunnel** for the flow around it, **Flow inside a part** for a pipe, a duct, a
+   valve or a tank, **Wind comfort round buildings** for the wind in the streets of a map or a model.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 
@@ -225,26 +244,26 @@ Use Workspace to switch between Model, Inspect and Focus.
 
 ![The wing example in Studio's Model workspace with the part framed in the geometry view](docs/images/studio-workspace.png)
 
-The earlier dark-theme screenshots show the sphere example at Draft fidelity on four CPU cores,
+The dark-theme pictures show the example *Wind past a ball* at Draft fidelity on four CPU cores,
 so the numbers are indicative.
 
-![FluidCraft Studio running the sphere example, sped up](docs/images/sphere-run.gif)
+![From the start page to the wake of a ball in FluidCraft Studio, sped up](docs/images/sphere-run.gif)
 
-![The finished run in Studio: velocity on a plane through the wake, the results ribbon and the simulation tree](docs/images/studio-run-dark.png)
+![The finished run in Studio: the speed on a plane through the ball and its wake, the answer above the simulation tree, and the results ribbon](docs/images/studio-run-dark.png)
 
 | | |
 |---|---|
-| ![Vortices in the wake of the sphere: a Q-criterion isosurface coloured by velocity](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
+| ![Vortices in the wake of the ball: a Q-criterion isosurface coloured by speed](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
 
 The start page has ready-to-run examples (supersonic flow around Santa and Rudolph, the wake of a
-ball, the tip vortices of a wing), each with its pictures already set up, and a new case starts from
-a template:
+ball, the tip vortices of a wing, water through a pipe bend, a house behind trees, a chip with a heat
+sink), each with its pictures already set up, and a new case starts from a template:
 
 ![Studio's start page](docs/images/studio-start-page-dark.png)
 
 Before a run, Studio says what it will do and how long it should take, and checks the setup:
 
-![The Before you run dialog: grid size, memory, time, and the advisor's warning that the grid is coarse for this flow](docs/images/studio-before-you-run-dark.png)
+![The Before you run dialog: fidelity, grid, memory, device and time, and advice that forces from the quick lattice solver are indicative at this speed, with a button that switches to the finite-volume solver](docs/images/studio-before-you-run-dark.png)
 
 ## AI agents (MCP)
 
@@ -252,10 +271,11 @@ Before a run, Studio says what it will do and how long it should take, and check
 
 <p align="center"><sub>A recorded session, shortened. The tool calls and the advisor's answers are FluidCraft's own output; the agent's first and last lines were written by a script.</sub></p>
 
-When Studio is open, the agent drives that window. Here a script plays the agent over MCP, at the
-Draft fidelity on four CPU cores, sped up and cut before the run ends:
+When Studio is open, the agent drives that window. Here a script plays the agent over MCP. It
+imports a ball from an STL file, sets the speed, asks the advisor and what a run costs, runs the case
+at Draft fidelity and reads the drag. That took a minute on four CPU cores; the film is sped up:
 
-![An agent imports a ball, sets up the case and starts the run in Studio, with each command shown under Output, Agent](docs/images/agent-in-studio.gif)
+![An agent imports a ball, sets up the case, runs it in Studio and reads the drag, with each command shown under Output, Agent](docs/images/agent-in-studio.gif)
 
 `fluidcraft-mcp`, in every package, is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code or another MCP client to it

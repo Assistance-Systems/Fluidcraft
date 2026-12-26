@@ -26,7 +26,9 @@
 //! * adiabatic: nothing;
 //! * the fluid–solid interface: the same form as convection, with the conductance and the
 //!   temperature the coupling ([`super::Cht`]) sets each outer iteration from the fluid's
-//!   wall cells.
+//!   wall cells;
+//! * another solid that touches it: the same again, with the other solid's wall cells
+//!   ([`super::contact`]); and what touches nothing there has the solid's condition for the outside.
 //!
 //! The matrix stays symmetric, so the conjugate-gradient solver applies.
 #![allow(clippy::needless_range_loop)]
@@ -49,8 +51,8 @@ pub enum SolidBc {
     Convection { h: f64, ambient: f64 },
     /// No heat through it (and the default of patches without a condition).
     Adiabatic,
-    /// Exchanges heat with the fluid: the coupling sets each face's conductance and
-    /// temperature ([`SolidRegion::set_coupling`]).
+    /// Exchanges heat with the fluid and with the solids that touch it: the coupling sets each
+    /// face's conductance and temperature ([`SolidRegion::set_coupling`]).
     Interface,
 }
 
@@ -68,9 +70,18 @@ pub struct SolidRegion {
     pub source: f64,
     /// The condition of each patch.
     pub bcs: Vec<SolidBc>,
+    /// The condition of what touches neither the fluid nor another solid on the patches that
+    /// exchange heat (an interface counts as adiabatic).
+    pub outside: SolidBc,
     /// Interface conductance (W/K) and conductance × temperature (W) of each boundary face
     /// (index face − n_internal), set by the coupling; zero elsewhere.
     coupled: Vec<(f64, f64)>,
+    /// The same for the solids that touch each face ([`super::contact`]), which are solved for
+    /// together with this one.
+    contact: Vec<(f64, f64)>,
+    /// The part of `coupled` that belongs to the outside, and the area of each face it is for, m².
+    exposed: Vec<(f64, f64)>,
+    bare: Vec<f64>,
     /// Time step and scheme of a transient run.
     pub time: Option<(f64, TimeScheme)>,
     /// Initial residual of the last solve.
@@ -122,7 +133,11 @@ impl SolidRegion {
         let nb = m.mesh.n_faces() - ni;
         Ok(SolidRegion {
             name: name.into(),
+            outside: SolidBc::Adiabatic,
             coupled: vec![(0.0, 0.0); nb],
+            contact: vec![(0.0, 0.0); nb],
+            exposed: vec![(0.0, 0.0); nb],
+            bare: vec![0.0; nb],
             m,
             t,
             rho_cp,
@@ -139,7 +154,16 @@ impl SolidRegion {
         })
     }
 
-    /// Indices of the patches that exchange heat with the fluid.
+    /// Let the patches `names` exchange heat with whatever touches them.
+    pub fn open(&mut self, names: &[String]) {
+        for (k, p) in self.m.mesh.patches().iter().enumerate() {
+            if names.contains(&p.name) {
+                self.bcs[k] = SolidBc::Interface;
+            }
+        }
+    }
+
+    /// Indices of the patches that exchange heat with the fluid and the solids that touch them.
     pub fn interface_patches(&self) -> Vec<usize> {
         (0..self.bcs.len())
             .filter(|&k| self.bcs[k] == SolidBc::Interface)
@@ -170,21 +194,66 @@ impl SolidRegion {
     /// The temperature of boundary face `f`'s cell extrapolated to the point under the face
     /// centre (T_P + ∇T·t, with t the tangential part of the centre-to-face vector), K.
     pub fn wall_cell_temperature(&self, f: usize, g: &[V3]) -> f64 {
+        self.t.cells[self.m.mesh.owner()[f]] + self.shift(f, g)
+    }
+
+    /// The change of the temperature from the centre of boundary face `f`'s cell to the point
+    /// under the face centre, K.
+    pub(super) fn shift(&self, f: usize, g: &[V3]) -> f64 {
         let (_, _, tang) = self.wall_geometry(f);
-        let c = self.m.mesh.owner()[f];
-        self.t.cells[c] + dot(g[c], tang)
+        dot(g[self.m.mesh.owner()[f]], tang)
     }
 
     /// Set the interface conductance `c` (W/K) and conductance × temperature `ct` (W) of
-    /// boundary face `f`: the heat out of the solid through it is c T_wall cell − ct.
+    /// boundary face `f`: the heat out of the solid through it is c T_wall cell − ct. (What the
+    /// face passes on to the outside comes on top.)
     pub fn set_coupling(&mut self, f: usize, c: f64, ct: f64) {
-        let ni = self.m.n_internal();
-        self.coupled[f - ni] = (c, ct);
+        let b = f - self.m.n_internal();
+        let (e, et) = self.exposed[b];
+        self.coupled[b] = (e + c, et + ct);
     }
 
     /// Clear the interface conductances.
     pub fn clear_coupling(&mut self) {
-        self.coupled.iter_mut().for_each(|x| *x = (0.0, 0.0));
+        self.coupled.copy_from_slice(&self.exposed);
+    }
+
+    /// Give the area `bare` (m²) of each of the boundary faces `faces` the condition of the
+    /// outside ([`SolidRegion::outside`]): nothing else touches it.
+    pub(super) fn expose(&mut self, faces: &[usize], bare: &[f64]) {
+        let ni = self.m.n_internal();
+        for (&f, &area) in faces.iter().zip(bare) {
+            let wall = self.wall_conductance(f);
+            self.bare[f - ni] = area;
+            self.exposed[f - ni] = match self.outside {
+                SolidBc::Temperature(v) => (wall * area, wall * area * v),
+                SolidBc::Convection { h, ambient } => {
+                    let u = convection_conductance(h, wall) * area;
+                    (u, u * ambient)
+                }
+                SolidBc::HeatFlux(q) => (0.0, q * area),
+                SolidBc::Adiabatic | SolidBc::Interface => (0.0, 0.0),
+            };
+        }
+        self.clear_coupling();
+    }
+
+    /// The area that touches neither the fluid nor another solid, m².
+    pub fn bare_area(&self) -> f64 {
+        self.bare.iter().sum()
+    }
+
+    /// Forget what the solids that touch this one pass it.
+    pub(super) fn clear_contact(&mut self) {
+        self.contact.iter_mut().for_each(|x| *x = (0.0, 0.0));
+    }
+
+    /// Add the conductance `c` (W/K) to another solid through boundary face `f`, and that times
+    /// the other's temperature, `ct` (W).
+    pub(super) fn add_contact(&mut self, f: usize, c: f64, ct: f64) {
+        let e = &mut self.contact[f - self.m.n_internal()];
+        e.0 += c;
+        e.1 += ct;
     }
 
     /// Switch to time stepping with step `dt`; BDF2 assumes a constant step, so a new one drops
@@ -229,15 +298,15 @@ impl SolidRegion {
             }
             SolidBc::Adiabatic => 0.0,
             SolidBc::Interface => {
-                let (c, ct) = self.coupled[f - ni];
-                c * tp - ct
+                let ((c, ct), (cc, cct)) = (self.coupled[f - ni], self.contact[f - ni]);
+                (c + cc) * tp - (ct + cct)
             }
         }
     }
 
     /// Bring the boundary temperatures of non-fixed patches up to date: the wall cell's
     /// temperature less the heat out over the half cell's conductance.
-    fn update_boundary(&mut self, g: &[V3]) {
+    pub(super) fn update_boundary(&mut self, g: &[V3]) {
         let ni = self.m.n_internal();
         let mut v: Vec<(usize, f64)> = vec![];
         for (k, patch) in self.m.mesh.patches().iter().enumerate() {
@@ -256,8 +325,9 @@ impl SolidRegion {
         }
     }
 
-    /// The heat balance of every cell as a matrix, with the explicit parts from gradient `g`.
-    fn assemble(&self, g: &[V3]) -> LduMatrix {
+    /// The heat balance of every cell as a matrix, with the explicit parts from gradient `g`; the
+    /// solids that touch this one are left out.
+    pub(super) fn assemble(&self, g: &[V3]) -> LduMatrix {
         let m = &self.m;
         let gamma = self.face_k();
         let mut a = ops::laplacian(m, &gamma, &self.t, Some(g));
@@ -366,6 +436,26 @@ impl SolidRegion {
     /// Heat made in the solid, W.
     pub fn heat_generated(&self) -> f64 {
         self.source * self.m.mesh.volume()
+    }
+
+    /// Heat the solid is given through surfaces with a heat flux, W.
+    pub fn heat_given(&self) -> f64 {
+        let areas = self.m.mesh.face_areas();
+        let own: f64 = self.m.mesh.patches().iter().zip(&self.bcs).filter(|(p, _)| p.kind != PatchKind::Empty).map(|(p, bc)| match bc {
+            SolidBc::HeatFlux(q) => q * p.faces().map(|f| norm(areas[f])).sum::<f64>(),
+            _ => 0.0,
+        }).sum();
+        own + match self.outside {
+            SolidBc::HeatFlux(q) => q * self.bare_area(),
+            _ => 0.0,
+        }
+    }
+
+    /// The highest temperature in its cells and on its surfaces, K.
+    pub fn hottest(&self) -> f64 {
+        let ni = self.m.n_internal();
+        let walls = self.m.mesh.patches().iter().filter(|p| p.kind != PatchKind::Empty).flat_map(|p| p.faces()).map(|f| self.t.boundary[f - ni]);
+        self.t.cells.iter().copied().chain(walls).fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// Volume-averaged temperature, K.

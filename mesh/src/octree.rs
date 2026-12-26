@@ -22,10 +22,17 @@
 //! Boundary patches: the six domain sides are `domain/x-`, `domain/x+`, … (in 2D the z sides
 //! form one `frontAndBack` patch of kind `Empty`), and the body faces take the name of the
 //! nearest surface.
+//!
+//! **Flow inside a part.** With [`OctreeSpec::volumes`] the mesh fills closed volumes (the hollow
+//! of a pipe with a lid on each opening) instead of the box around the bodies. The box then only
+//! holds the lattice, and no patch is made of its sides: every boundary face takes the name of the
+//! surface that the line from its cell to the removed cell behind it crosses, so an inlet's disc
+//! and the pipe's wall meet along the disc's rim.
 
 #![allow(clippy::needless_range_loop)]
 
 mod diagonal;
+mod level;
 pub use diagonal::generate_diagonal;
 
 use crate::build::PatchSpec;
@@ -123,6 +130,38 @@ impl RefinementCylinder {
     }
 }
 
+/// Refine everything inside a box turned about the vertical to `size` (cubic cells): a row of trees
+/// along a street that runs at a slant. Cells are refined by their distance to the turned box
+/// itself, not to its bounding box, as for a [`RefinementCylinder`].
+#[derive(Clone, Debug)]
+pub struct RefinementTurnedBox {
+    pub centre: V3,
+    /// Its length, width and height, m.
+    pub extent: V3,
+    /// How far its length is turned from x towards y, degrees.
+    pub turn: f64,
+    pub size: f64,
+}
+
+impl RefinementTurnedBox {
+    /// A lower bound of the distance from the box `lo`..`hi` to the turned one: the widest gap
+    /// between the two seen along the axes and along the turned box's own sides. It is zero only
+    /// where they meet.
+    fn gap(&self, lo: V3, hi: V3) -> f64 {
+        let (s, c) = self.turn.to_radians().sin_cos();
+        let (u, v): (V3, V3) = ([c, s, 0.0], [-s, c, 0.0]);
+        let half = |e: V3| 0.5 * (self.extent[0] * dot(u, e).abs() + self.extent[1] * dot(v, e).abs() + self.extent[2] * e[2].abs());
+        let (mid, side) = (scale(add(lo, hi), 0.5), sub(hi, lo));
+        [u, v, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+            .into_iter()
+            .map(|e| {
+                let reach = 0.5 * (0..3).map(|a| side[a] * e[a].abs()).sum::<f64>();
+                dot(sub(mid, self.centre), e).abs() - half(e) - reach
+            })
+            .fold(0.0, f64::max)
+    }
+}
+
 /// A layer of regular cells around the still water level, coarsening above and below.
 #[derive(Clone, Debug)]
 pub struct FreeSurfaceBand {
@@ -148,10 +187,13 @@ pub struct OctreeSpec {
     pub max: V3,
     /// Root cell size. Root cells are as close to it as the domain allows.
     pub base_size: f64,
+    /// Root cells along each axis, instead of as many of `base_size` as come nearest.
+    pub root: Option<[usize; 3]>,
     pub surfaces: Vec<Surface>,
     pub boxes: Vec<RefinementBox>,
     pub spheres: Vec<RefinementSphere>,
     pub cylinders: Vec<RefinementCylinder>,
+    pub turned_boxes: Vec<RefinementTurnedBox>,
     pub band: Option<FreeSurfaceBand>,
     /// Outside the band's horizontal extent, coarsen the band only horizontally: the cells keep
     /// the band's vertical size (flat cells, fine in z and coarse in x and y) all the way to the
@@ -171,6 +213,19 @@ pub struct OctreeSpec {
     /// Surfaces (indices into `surfaces`) that close one solid only together: a part split
     /// into named faces, each its own patch. A body surface in no group closes a solid alone.
     pub joined: Vec<Vec<usize>>,
+    /// The volumes the mesh fills, each the surfaces (indices into `surfaces`) that close it
+    /// together: the walls of a pipe and the lids on its openings. Cells inside any of them are
+    /// kept, less those inside a solid (a surface with `remove_inside`). Empty: the whole box less
+    /// the solids, the flow around the parts.
+    pub volumes: Vec<Vec<usize>>,
+    /// Surfaces (indices into `surfaces`) that the flow crosses, such as the lids on a pipe's
+    /// openings: their patches are not walls. Of the volumes' cells only those joined to one of
+    /// these are kept, so a pocket that no flow reaches (a passage narrower than a cell cut it
+    /// off) is not left as a region without a pressure of its own. Used with `volumes`.
+    pub open: Vec<usize>,
+    /// The largest cell inside the volumes. The root cells can then be larger than any cell of
+    /// the mesh, and the space around a long bent pipe takes few of them.
+    pub fill: Option<f64>,
 }
 
 /// The most cells an octree mesh may have: above it meshing stops with an error.
@@ -182,10 +237,12 @@ impl OctreeSpec {
             min,
             max,
             base_size,
+            root: None,
             surfaces: vec![],
             boxes: vec![],
             spheres: vec![],
             cylinders: vec![],
+            turned_boxes: vec![],
             band: None,
             band_flat_outside: false,
             buffer_layers: 3,
@@ -193,7 +250,19 @@ impl OctreeSpec {
             max_cells: MAX_CELLS,
             cells_per_cube: 1.0,
             joined: vec![],
+            volumes: vec![],
+            open: vec![],
+            fill: None,
         }
+    }
+
+    /// The sizes along X, Y and Z of the cells made where cells of at most `h` are asked for: the
+    /// root cells, which fit the box a whole number of times along each axis, halved along each
+    /// until they are at most `h`. Root cells a little larger than the base size are halved once
+    /// more than the base size itself would be.
+    pub fn cell_size(&self, h: f64) -> V3 {
+        let grid = Lattice::new(self);
+        [0, 1, 2].map(|a| grid.size_for(a, h))
     }
 
     /// A free-fall water-entry setup for a body (a lifeboat): a domain of about 100 m across
@@ -257,6 +326,20 @@ pub(crate) fn solid_triangles(spec: &OctreeSpec) -> Vec<Vec<[V3; 3]>> {
         }
     }
     out
+}
+
+/// The volumes the mesh fills, each as the closed surface around it, wound outwards however its
+/// surfaces are.
+fn filled(spec: &OctreeSpec) -> Vec<SurfaceIndex> {
+    let plane = spec.two_d.then_some([0.0, 0.0, 1.0]);
+    let around = |g: &Vec<usize>| {
+        let mut tris: Vec<[V3; 3]> = g.iter().filter_map(|&k| spec.surfaces.get(k)).flat_map(|s| s.triangles.iter().copied()).collect();
+        if tris.iter().map(|t| dot(t[0], cross(t[1], t[2]))).sum::<f64>() < 0.0 {
+            tris.iter_mut().for_each(|t| t.swap(1, 2));
+        }
+        SurfaceIndex::from_triangles(tris, plane)
+    };
+    spec.volumes.iter().map(around).collect()
 }
 
 /// What was made.
@@ -355,7 +438,7 @@ impl Lattice {
         for a in 0..3 {
             let len = spec.max[a] - spec.min[a];
             if !(spec.two_d && a == 2) {
-                n0[a] = ((len / spec.base_size).round() as u64).max(1);
+                n0[a] = spec.root.map_or((len / spec.base_size).round() as u64, |n| n[a] as u64).max(1);
             }
             h0[a] = len / n0[a] as f64;
         }
@@ -527,6 +610,8 @@ fn reach(m: i32, h: f64, n: f64) -> f64 {
 struct Sources<'a> {
     spec: &'a OctreeSpec,
     surf: Vec<(f64, Bvh, &'a [[V3; 3]])>,
+    /// The volumes whose cells are at most [`OctreeSpec::fill`] (none without it).
+    filled: Vec<SurfaceIndex>,
 }
 
 impl Sources<'_> {
@@ -573,8 +658,10 @@ impl Sources<'_> {
                 *w = w.min(h);
             }
         }
-        for cy in &self.spec.cylinders {
-            let h = cy.size * 2f64.powi(doublings(cy.gap(lo, hi), cy.size, n));
+        let cylinders = self.spec.cylinders.iter().map(|c| (c.gap(lo, hi), c.size));
+        let turned = self.spec.turned_boxes.iter().map(|b| (b.gap(lo, hi), b.size));
+        for (d, size) in cylinders.chain(turned) {
+            let h = size * 2f64.powi(doublings(d, size, n));
             for w in &mut want {
                 *w = w.min(h);
             }
@@ -595,6 +682,13 @@ impl Sources<'_> {
                     }
                 });
                 axes[a] = hit;
+            }
+        }
+        if let Some(h) = self.spec.fill.filter(|_| !self.filled.is_empty()) {
+            let large = [0, 1, 2].map(|a| !axes[a] && size[a] > h * (1.0 + 1e-9));
+            // a cell the surfaces leave this large crosses none of them, so its centre speaks for it
+            if large.contains(&true) && self.filled.iter().any(|v| v.inside([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])))) {
+                (0..3).for_each(|a| axes[a] |= large[a]);
             }
         }
         for (a, ax) in axes.iter_mut().enumerate() {
@@ -638,6 +732,7 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
                 Some((h, bvh, s.triangles.as_slice()))
             })
             .collect(),
+        filled: if spec.fill.is_some() { filled(spec) } else { vec![] },
     };
 
     // refine
@@ -767,7 +862,11 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         .into_iter()
         .map(|t| SurfaceIndex::from_triangles(t, plane))
         .collect();
-    let bodies: Vec<&Surface> = spec.surfaces.iter().filter(|s| s.remove_inside).collect();
+    // the volumes the mesh fills (none: the box around the solids)
+    let volumes = filled(spec);
+    let bounds_the_fluid = |i: usize, s: &Surface| s.remove_inside || spec.volumes.iter().any(|g| g.contains(&i));
+    let bodies: Vec<&Surface> = spec.surfaces.iter().enumerate().filter(|(i, s)| bounds_the_fluid(*i, s)).map(|(_, s)| s).collect();
+    let open: Vec<bool> = spec.surfaces.iter().enumerate().filter(|(i, s)| bounds_the_fluid(*i, s)).map(|(i, _)| spec.open.contains(&i)).collect();
     let all_tris: Vec<([V3; 3], usize)> = bodies
         .iter()
         .enumerate()
@@ -793,6 +892,29 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             r *= 4.0;
         }
     };
+    // The surface that a face of the stepped wall stands for: the nearest of those within reach that face the way it
+    // does, and else the nearest, and whether it is that. The side of a cell just under the eaves is wall, however near
+    // the roof is.
+    let stands_for = |pts: &[V3]| -> (usize, bool) {
+        if bodies.len() <= 1 {
+            return (0, false);
+        }
+        let c = scale(pts.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / pts.len() as f64);
+        let r0 = pts.iter().map(|&p| norm(sub(p, c))).fold(0.0, f64::max).max(1e-12);
+        let area = (0..pts.len()).fold([0.0; 3], |s, i| add(s, cross(sub(pts[i], c), sub(pts[(i + 1) % pts.len()], c))));
+        let (r, mut best) = (1.5 * r0, (f64::INFINITY, 0));
+        body_bvh.query_box(&Aabb { lo: c, hi: c }.inflate(r), |t| {
+            let (t, k) = &all_tris[t];
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            if dot(n, area).abs() > 0.5 * norm(n) * norm(area) {
+                let d = point_triangle(c, t);
+                if d <= r && d < best.0 {
+                    best = (d, *k);
+                }
+            }
+        });
+        if best.0.is_finite() { (best.1, false) } else { (closest(c, r0), true) }
+    };
     let centre = |c: &Leaf| -> V3 { [0, 1, 2].map(|a| lat.coord(a, c.lo(a) + c.span(a) / 2)) };
     let classify = |tree: &Tree| {
         let mut leaves: Vec<Leaf> = tree.leaves.iter().copied().collect();
@@ -801,7 +923,10 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             use rayon::prelude::*;
             leaves
                 .par_iter()
-                .map(|c| !solids.iter().any(|s| s.inside(centre(c))))
+                .map(|c| {
+                    let x = centre(c);
+                    !solids.iter().any(|s| s.inside(x)) && (volumes.is_empty() || volumes.iter().any(|v| v.inside(x)))
+                })
                 .collect()
         };
         (leaves, kept)
@@ -867,7 +992,54 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
     } else {
         HashMap::new()
     };
-    let id: HashMap<Leaf, usize> = {
+    let area: Vec<f64> = bodies.iter().map(|s| s.triangles.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum()).collect();
+    // The first surface on the way from `from` along `d`: how far (0 to 1) and which triangle. Of
+    // surfaces that lie on each other (a pipe's lid against the face of the tank it ends at) a wall
+    // closes what the flow would cross, and the smaller of two openings is the one there is.
+    let first_hit = |from: V3, d: V3| -> Option<(f64, usize)> {
+        let mut hits: Vec<(f64, usize)> = Vec::new();
+        body_bvh.query_ray(from, d, 1.0, |t| hits.extend(segment_triangle(from, d, &all_tris[t].0).map(|at| (at, t))));
+        let first = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
+        let rank = |t: usize| {
+            let k = all_tris[t].1;
+            (open[k], if open[k] { area[k] } else { 0.0 }, k, t)
+        };
+        hits.into_iter().filter(|h| h.0 <= first + 1e-6).min_by(|a, b| rank(a.1).partial_cmp(&rank(b.1)).unwrap_or(std::cmp::Ordering::Equal))
+    };
+    // The surface nearest to `x`, and of surfaces as near as each other (past the edge where they
+    // meet they all are) the one that lies most across `axis`.
+    let facing = |x: V3, axis: usize, r0: f64| -> usize {
+        let mut r = r0;
+        loop {
+            let mut near: Vec<(f64, usize)> = Vec::new();
+            body_bvh.query_box(&Aabb { lo: x, hi: x }.inflate(r), |t| near.push((point_triangle(x, &all_tris[t].0), t)));
+            let least = near.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
+            if least <= r || r > 1e3 * r0 * (1 << 20) as f64 {
+                let across = |t: usize| {
+                    let t = &all_tris[t].0;
+                    let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                    n[axis].abs() / norm(n).max(1e-300)
+                };
+                let best = near.iter().filter(|h| h.0 <= least + 1e-3 * r0).max_by(|a, b| across(a.1).total_cmp(&across(b.1)).then(b.1.cmp(&a.1)));
+                return best.map_or(0, |h| all_tris[h.1].1);
+            }
+            r *= 4.0;
+        }
+    };
+    // the cells dropped and filled to make the stepped surface fit to be snapped
+    let changed: HashSet<Leaf> = if volumes.is_empty() {
+        HashSet::new()
+    } else {
+        let cut = |from: V3, to: V3| {
+            let d = sub(to, from);
+            let (at, t) = first_hit(from, d)?;
+            let (t, surface) = &all_tris[t];
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            Some(level::Crossing { surface: *surface, at: add(from, scale(d, at)), normal: scale(n, 1.0 / norm(n).max(1e-300)) })
+        };
+        level::level(&lat, &tree, &leaves, &mut kept, spec.two_d, cut, progress)?
+    };
+    let mut id: HashMap<Leaf, usize> = {
         let mut k = 0;
         let mut m = HashMap::new();
         for (c, keep) in leaves.iter().zip(&kept) {
@@ -879,7 +1051,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         m
     };
     if id.is_empty() {
-        return Err(MeshError::Topology("every cell is inside a body".into()));
+        return Err(MeshError::Topology(if volumes.is_empty() { "every cell is inside a body" } else { "no cell lies inside the fluid volume: smaller cells, or a volume that is closed" }.into()));
     }
 
     // faces: (axis, plane, rectangle) with the kept cells on either side
@@ -890,7 +1062,38 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         at: u64,
         r: [u64; 4],
         cells: Vec<usize>,
+        /// The surface a boundary face of a fluid volume was cut along (an index into the
+        /// bodies): the one the line from the cell to what lies behind the face crosses first.
+        cut: Option<usize>,
     }
+    let cut = |c: &Leaf, axis: usize, plus: bool, behind: Option<&Leaf>| -> Option<usize> {
+        if volumes.is_empty() {
+            return None;
+        }
+        let from = centre(c);
+        let to = match behind {
+            Some(n) => centre(n),
+            // the side of the box, which the volume reaches at most: a little past it
+            None => {
+                let mut x = from;
+                x[axis] += if plus { 0.75 } else { -0.75 } * lat.h0[axis] / 2f64.powi(c.l[axis] as i32);
+                x
+            }
+        };
+        let d = sub(to, from);
+        // the middle of the face the two share
+        let face = || {
+            let mut x = if behind.is_some_and(|n| n.span((axis + 1) % 3) < c.span((axis + 1) % 3)) { to } else { from };
+            x[axis] = lat.coord(axis, if plus { c.hi(axis) } else { c.lo(axis) });
+            x
+        };
+        // no surface lies between a cell and a stud dropped beside it, nor between the centre of a
+        // filled hole and what is behind it, and a line can slip through the crack between two
+        // triangles: the nearest surface
+        let levelled = changed.contains(c) || behind.is_some_and(|n| changed.contains(n));
+        let hit = if levelled { None } else { first_hit(from, d) };
+        Some(hit.map_or_else(|| facing(face(), axis, norm(d)), |h| all_tris[h.1].1))
+    };
     let mut faces = Vec::new();
     for c in &leaves {
         let me = id.get(c).copied();
@@ -904,6 +1107,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
                         at: 0,
                         r: full,
                         cells: vec![m],
+                        cut: cut(c, axis, false, None),
                     });
                 }
             }
@@ -914,21 +1118,61 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
                         at: c.hi(axis),
                         r: full,
                         cells: vec![m],
+                        cut: cut(c, axis, true, None),
                     });
                 }
                 continue;
             }
             for (n, r) in tree.across(&lat, c, axis, true) {
-                let cells: Vec<usize> = me.into_iter().chain(id.get(&n).copied()).collect();
+                let other = id.get(&n).copied();
+                let cells: Vec<usize> = me.into_iter().chain(other).collect();
                 if !cells.is_empty() {
                     faces.push(Face {
                         axis,
                         at: c.hi(axis),
                         r,
                         cells,
+                        cut: match (me, other) {
+                            (Some(_), None) => cut(c, axis, true, Some(&n)),
+                            (None, Some(_)) => cut(&n, axis, false, Some(c)),
+                            _ => None,
+                        },
                     });
                 }
             }
+        }
+    }
+    // of a fluid volume's cells, those the flow reaches
+    let mut warnings = band_warnings(spec);
+    if !volumes.is_empty() {
+        let links = faces.iter().filter(|f| f.cells.len() == 2).map(|f| (f.cells[0], f.cells[1]));
+        let mouths = faces.iter().filter(|f| f.cut.is_some_and(|k| open[k])).map(|f| f.cells[0]);
+        let mut size = vec![0.0; id.len()];
+        for (c, &i) in &id {
+            size[i] = [0, 1, 2].iter().map(|&a| lat.h0[a] / 2f64.powi(c.l[a] as i32)).product();
+        }
+        let (reached, pockets) = reached_by_the_flow(&size, links, mouths, open.iter().any(|&o| o))?;
+        let lost = reached.iter().filter(|r| !**r).count();
+        if lost > 0 {
+            let mut k = 0;
+            let new: Vec<usize> = reached
+                .iter()
+                .map(|&r| {
+                    k += usize::from(r);
+                    k.wrapping_sub(1)
+                })
+                .collect();
+            id.retain(|_, i| reached[*i]);
+            id.values_mut().for_each(|i| *i = new[*i]);
+            // both cells of an inner face are in one piece
+            faces.retain(|f| reached[f.cells[0]]);
+            for f in &mut faces {
+                f.cells.iter_mut().for_each(|c| *c = new[*c]);
+            }
+            warnings.push(format!(
+                "{lost} cells in {pockets} {} that the flow does not reach were left out: smaller cells there keep a passage open that is narrower than a cell",
+                if pockets == 1 { "pocket" } else { "pockets" }
+            ));
         }
     }
 
@@ -985,7 +1229,19 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             }
         }
     };
+    // the sides of the box bound the flow around the parts, not a volume inside them
+    let n_sides = if !volumes.is_empty() { 0 } else if spec.two_d { 4 } else { 6 };
+    let tol: V3 = [0, 1, 2].map(|a| 1e-9 * (spec.max[a] - spec.min[a]));
+    // the patch of the side of the box that a face is on
+    let side = |pts: &[V3]| -> Option<usize> {
+        let on = |a: usize, x: f64| pts.iter().all(|p| (p[a] - x).abs() < tol[a]);
+        let a = (0..3).filter(|&a| n_sides > 0 || spec.two_d && a == 2).find(|&a| on(a, spec.min[a]) || on(a, spec.max[a]))?;
+        Some(if spec.two_d && a == 2 { n_sides } else { 2 * a + usize::from(on(a, spec.max[a])) })
+    };
     let mut cells: Vec<Vec<Vec<usize>>> = vec![Vec::new(); id.len()];
+    // the faces of the stepped wall with the surface each stands for: the one a fluid volume was cut along there, and
+    // round parts with several surfaces the one it is laid on
+    let mut skin: Vec<level::Skin> = Vec::new();
     for f in &faces {
         let (b, cc) = ((f.axis + 1) % 3, (f.axis + 2) % 3);
         let [b0, b1, c0, c1] = f.r;
@@ -994,6 +1250,15 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         on_line(cc, corner(f, b1, c0), c0, c1, &mut poly);
         on_line(b, corner(f, b1, c1), b1, b0, &mut poly);
         on_line(cc, corner(f, b0, c1), c1, c0, &mut poly);
+        if let Some(k) = f.cut {
+            skin.push(level::Skin { points: poly.clone(), on: k, cell: f.cells[0], rise: false });
+        } else if volumes.is_empty() && bodies.len() > 1 && f.cells.len() == 1 {
+            let pts: Vec<V3> = poly.iter().map(|&p| points[p]).collect();
+            if side(&pts).is_none() {
+                let (on, rise) = stands_for(&pts);
+                skin.push(level::Skin { points: poly.clone(), on, cell: f.cells[0], rise });
+            }
+        }
         if diagonal && f.cells.iter().any(|c| cuts.contains_key(c)) {
             diagonal::partition(&cuts, &points, &mut cells, &f.cells, &poly)?;
             continue;
@@ -1006,6 +1271,22 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
     if diagonal {
         diagonal::close(&cuts, &mut cells, &mut points)?;
     }
+    level::tidy_rims(&points, &mut skin, |x, k, r| {
+        let mut least = f64::INFINITY;
+        body_bvh.query_box(&Aabb { lo: x, hi: x }.inflate(r), |t| {
+            if all_tris[t].1 == k {
+                least = least.min(point_triangle(x, &all_tris[t].0));
+            }
+        });
+        least
+    });
+    let laid_on: HashMap<Vec<usize>, usize> = skin
+        .into_iter()
+        .map(|mut s| {
+            s.points.sort_unstable();
+            (s.points, s.on)
+        })
+        .collect();
     // patches
     progress.check()?;
     progress.at(Stage::Refine, 0.95);
@@ -1018,7 +1299,6 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         "domain/z-",
         "domain/z+",
     ];
-    let n_sides = if spec.two_d { 4 } else { 6 };
     for s in &sides[..n_sides] {
         patches.push(PatchSpec::new(*s, PatchKind::Patch));
     }
@@ -1027,31 +1307,19 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
     }
     let first_body = patches.len();
 
-    for s in &bodies {
-        patches.push(PatchSpec::new(s.name.clone(), PatchKind::Wall));
+    for (s, &open) in bodies.iter().zip(&open) {
+        patches.push(PatchSpec::new(s.name.clone(), if open { PatchKind::Patch } else { PatchKind::Wall }));
     }
 
-    let tol: V3 = [0, 1, 2].map(|a| 1e-9 * (spec.max[a] - spec.min[a]));
-    let mesh = build(points, &cells, &patches, |_, pts| {
-        let c = scale(pts.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / pts.len() as f64);
-        for a in 0..3 {
-            let on_min = (c[a] - spec.min[a]).abs() < tol[a];
-            let on_max = (c[a] - spec.max[a]).abs() < tol[a];
-            if on_min || on_max {
-                // a body face can lie on the domain boundary only if the body reaches it
-                let all_on = pts
-                    .iter()
-                    .all(|p| (p[a] - if on_min { spec.min[a] } else { spec.max[a] }).abs() < tol[a]);
-                if all_on {
-                    if spec.two_d && a == 2 {
-                        return 4;
-                    }
-                    return 2 * a + usize::from(on_max);
-                }
+    let mesh = build(points, &cells, &patches, |ids, pts| {
+        if !laid_on.is_empty() {
+            let mut key = ids.to_vec();
+            key.sort_unstable();
+            if let Some(k) = laid_on.get(&key) {
+                return first_body + k;
             }
         }
-        let r0 = pts.iter().map(|&p| norm(sub(p, c))).fold(0.0, f64::max).max(1e-12);
-        first_body + closest(c, r0)
+        side(pts).unwrap_or_else(|| first_body + stands_for(pts).0)
     })?;
     if diagonal {
         diagonal::verify(&mesh, first_body, &all_tris, &body_bvh)?;
@@ -1069,8 +1337,70 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
     Ok((OctreeMesh {
         mesh,
         sizes,
-        warnings: band_warnings(spec),
+        warnings,
     }, if diagonal { cuts.len() } else { refined }))
+}
+
+/// Which cells of a fluid volume the flow reaches: those of the pieces with a cell at one of the
+/// `mouths` (cells next to an inlet, an outlet or another surface the flow crosses), or, in a
+/// volume without any (`has_mouths` false), those of the largest piece. `size` is each cell's
+/// volume and `links` the pairs of cells that share a face. Returns them with the number of pieces
+/// left out.
+fn reached_by_the_flow(size: &[f64], links: impl Iterator<Item = (usize, usize)>, mouths: impl Iterator<Item = usize>, has_mouths: bool) -> Result<(Vec<bool>, usize), MeshError> {
+    let mut parent: Vec<usize> = (0..size.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for (a, b) in links {
+        let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+        parent[ra.max(rb)] = ra.min(rb);
+    }
+    let piece: Vec<usize> = (0..size.len()).map(|c| root(&mut parent, c)).collect();
+    let mut on = vec![false; size.len()];
+    if has_mouths {
+        for c in mouths {
+            on[piece[c]] = true;
+        }
+        if !on.iter().any(|&o| o) {
+            return Err(MeshError::Topology("no cell of the fluid volume lies at an inlet or an outlet: smaller cells, or surfaces the flow crosses that bound the volume".into()));
+        }
+    } else {
+        let mut volume = vec![0.0; size.len()];
+        for (c, &r) in piece.iter().enumerate() {
+            volume[r] += size[c];
+        }
+        // the first of the largest, so the same volume gives the same mesh
+        if let Some(r) = (0..size.len()).max_by(|&a, &b| volume[a].total_cmp(&volume[b]).then(b.cmp(&a))) {
+            on[r] = true;
+        }
+    }
+    let pockets = piece.iter().enumerate().filter(|&(c, &r)| c == r && !on[r]).count();
+    Ok((piece.iter().map(|&r| on[r]).collect(), pockets))
+}
+
+/// Where the segment from `o` to `o + d` crosses triangle `t` (0 at `o`, 1 at its end), its edges
+/// included (Möller and Trumbore).
+fn segment_triangle(o: V3, d: V3, t: &[V3; 3]) -> Option<f64> {
+    let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
+    let p = cross(d, e2);
+    let det = dot(e1, p);
+    if det.abs() <= 1e-14 * norm(e1) * norm(e2) * norm(d) {
+        return None;
+    }
+    let s = sub(o, t[0]);
+    let u = dot(s, p) / det;
+    let q = cross(s, e1);
+    let v = dot(d, q) / det;
+    const E: f64 = 1e-9;
+    if u < -E || v < -E || u + v > 1.0 + E {
+        return None;
+    }
+    let at = dot(e2, q) / det;
+    (-E..=1.0 + E).contains(&at).then_some(at)
 }
 
 /// The leaves of the octree as a lattice of tetrahedra, before any surface cuts it.

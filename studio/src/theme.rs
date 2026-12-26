@@ -112,6 +112,8 @@ fn light() -> egui::Visuals {
     v.widgets.inactive.fg_stroke.color = text;
     v.widgets.inactive.weak_bg_fill = Color32::from_rgb(233, 238, 245);
     v.widgets.inactive.bg_fill = Color32::from_rgb(221, 228, 239);
+    // a field to type in is white on white: its edge is what shows that it is one
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(186, 197, 212));
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(220, 234, 252);
     v.widgets.hovered.bg_fill = v.widgets.hovered.weak_bg_fill;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, PRIMARY);

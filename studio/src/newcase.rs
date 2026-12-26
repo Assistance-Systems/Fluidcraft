@@ -4,8 +4,10 @@
 //! form with units and defaults; Create runs `template.apply` (or `case.new`) through the command
 //! layer, as an agent would.
 
+use crate::importdialog::Row;
 use crate::setupprops::{parse_in, show_in};
 use eframe::egui::{self, RichText};
+use fluidcraft::parts::{file_has_unit, LengthUnit};
 use fluidcraft_case::units::{parse_unit, Dim};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -37,6 +39,24 @@ pub struct Input {
     pub choices: Vec<(String, Value)>,
     /// What leaving it empty means, when it may be left empty.
     pub empty: Option<String>,
+    /// The file types a `file` may be, by extension.
+    pub files: Vec<String>,
+}
+
+impl Input {
+    /// Ask for the file, among those the input takes.
+    fn browse(&self) -> Option<std::path::PathBuf> {
+        // (file names are told apart by case on Linux)
+        let ext: Vec<String> = self.files.iter().flat_map(|e| [e.to_lowercase(), e.to_uppercase()]).collect();
+        let takes = |e: &str| self.files.iter().any(|f| f == e);
+        let named = match self.files.len() {
+            _ if takes("csv") => "Hours of wind",
+            _ if takes("geojson") => "Maps, STL, 3MF or STEP files",
+            0 | 1 => "STL files",
+            _ => "STL, 3MF or STEP files",
+        };
+        rfd::FileDialog::new().add_filter(named, &ext).pick_file()
+    }
 }
 
 /// The forms in a `template.list` result.
@@ -64,6 +84,7 @@ pub fn forms(list: &Value) -> Vec<Form> {
                     help: s(&i["help"]),
                     choices: i["choices"].as_array().into_iter().flatten().map(|c| (s(&c["label"]), c["value"].clone())).collect(),
                     empty: i["empty"].as_str().map(str::to_string),
+                    files: i["files"].as_array().into_iter().flatten().map(s).collect(),
                 })
                 .collect(),
         })
@@ -161,6 +182,8 @@ pub enum Create {
 /// A card to pick: title in bold and what it is for. Click it to pick it. The cards drawn in one
 /// row (one parent `ui`) all get the height of the tallest, so the row reads as a set.
 pub fn card(ui: &mut egui::Ui, title: &str, purpose: &str, selected: bool, width: f32) -> egui::Response {
+    // its size is known only once it is drawn: too late for the row to wrap by itself
+    crate::app::keep_together(ui, width + 22.0);
     let row = ui.scope_id().with("card height");
     let tallest = ui.data(|d| d.get_temp::<f32>(row)).unwrap_or(58.0);
     let v = ui.visuals();
@@ -188,6 +211,21 @@ pub fn card(ui: &mut egui::Ui, title: &str, purpose: &str, selected: bool, width
     r
 }
 
+/// What is known of the part file named in a form.
+enum Named {
+    Part(Row),
+    /// The buildings of a map file in words, or why they cannot be read.
+    Map(Result<String, String>),
+}
+
+/// The buildings of the map `file`, as an import takes them: how many, how much ground they cover and how tall.
+fn of_map(file: &Path) -> Result<String, String> {
+    let r = fluidcraft::buildings::read(file, &Default::default())?.report;
+    let [w, d] = [0, 1].map(|a| r.max_m[a] - r.min_m[a]);
+    let n = if r.buildings == 1 { "1 building".to_string() } else { format!("{} buildings", r.buildings) };
+    Ok(format!("{n} on {w:.0} × {d:.0} m, the tallest {:.0} m", r.tallest_m))
+}
+
 /// The New case dialog.
 #[derive(Default)]
 pub struct NewCaseDialog {
@@ -196,6 +234,8 @@ pub struct NewCaseDialog {
     /// The picked template (index in `forms`); `None` is the empty case.
     pick: Option<usize>,
     entries: Vec<Entry>,
+    /// The part file named in the form, by its text there, read for its size.
+    part: Option<(String, Named)>,
     error: Option<String>,
 }
 
@@ -214,14 +254,55 @@ impl NewCaseDialog {
     fn select(&mut self, pick: Option<usize>) {
         self.pick = pick;
         self.entries = pick.map(|k| self.forms[k].inputs.iter().map(entry).collect()).unwrap_or_default();
+        self.part = None;
         self.error = None;
+    }
+
+    /// Read the part file named in the form of template `k`, once for each file named.
+    fn read_part(&mut self, k: usize) {
+        let named = self.forms[k].inputs.iter().zip(&self.entries).find_map(|(i, e)| match e {
+            Entry::Text(t) if i.kind == "file" => Some(t.trim().to_string()),
+            _ => None,
+        });
+        let Some(t) = named.filter(|t| Path::new(t).is_file()) else {
+            self.part = None;
+            return;
+        };
+        if self.part.as_ref().is_none_or(|(read, _)| *read != t) {
+            let takes_maps = self.forms[k].inputs.iter().any(|i| i.files.iter().any(|f| f == "geojson"));
+            let read = if takes_maps && fluidcraft::buildings::is_map(Path::new(&t)) { Named::Map(of_map(Path::new(&t))) } else { Named::Part(Row::new(t.clone().into())) };
+            self.part = Some((t, read));
+            self.error = None;
+        }
+    }
+
+    /// The part's size with the unit `picked` (a scale; none: the guess), or why it cannot be read.
+    fn part_size(&self, picked: Option<f64>) -> Option<Result<String, String>> {
+        let row = match &self.part.as_ref()?.1 {
+            Named::Part(row) => row,
+            Named::Map(r) => return Some(r.clone()),
+        };
+        Some(match &row.read {
+            Err(e) => Err(e.clone()),
+            Ok(_) => {
+                let unit = picked.and_then(LengthUnit::of_metres).filter(|_| row.unit.is_some());
+                let size = row.size_in(unit.or(row.unit));
+                Ok(match row.unit.filter(|_| unit.is_none()) {
+                    Some(guess) => format!("{size}, taken to be in {}", guess.label()),
+                    None => size,
+                })
+            }
+        })
     }
 
     /// What Create makes now, or what is missing.
     fn create(&self) -> Result<Create, String> {
         match self.pick {
             None => Ok(Create::Empty),
-            Some(k) => inputs(&self.forms[k], &self.entries).map(Create::Template),
+            Some(k) => match &self.part {
+                Some((_, Named::Part(Row { read: Err(e), .. }) | Named::Map(Err(e)))) => Err(e.clone()),
+                _ => inputs(&self.forms[k], &self.entries).map(Create::Template),
+            },
         }
     }
 
@@ -238,7 +319,7 @@ impl NewCaseDialog {
             ui.weak("A template makes the geometry, physics, regions, bodies and meshes for that kind of case, with values you can change later.");
             ui.add_space(8.0);
             let mut pick = None;
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+            crate::app::cards(ui, |ui| {
                 for (k, f) in self.forms.iter().enumerate() {
                     if card(ui, &f.title, &f.purpose, self.pick == Some(k), 190.0).clicked() {
                         pick = Some(Some(k));
@@ -252,8 +333,11 @@ impl NewCaseDialog {
                 self.select(p);
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("Ships, free surface, compressible flow and more: open a reference case from the examples folder. Step-by-step lessons are under Help > Tutorials.").small().weak());
-            ui.label(RichText::new("External flow around a part is meshed automatically. Internal flow (pipes, valves) needs an imported volume mesh for now.").small().weak());
+            ui.label(
+                RichText::new("Ships, free surface, compressible flow and more: open a reference case from the examples folder. Step-by-step lessons are under Help > Tutorials.")
+                    .small()
+                    .weak(),
+            );
             ui.add_space(8.0);
             ui.separator();
             match self.pick {
@@ -288,7 +372,18 @@ impl NewCaseDialog {
 
     /// The inputs of template `k`.
     fn form(&mut self, ui: &mut egui::Ui, k: usize) {
+        self.read_part(k);
         let form = self.forms[k].clone();
+        // the unit picked for the file; one that carries its own has nothing to pick
+        let scale = form.inputs.iter().zip(&self.entries).find_map(|(i, e)| match e {
+            Entry::Choice(c) if i.name == "scale" => i.choices.get(*c).and_then(|c| c.1.as_f64()),
+            _ => None,
+        });
+        let carries_unit = self.part.as_ref().and_then(|(t, p)| match p {
+            Named::Map(_) => Some("metres (a map says where everything is)"),
+            Named::Part(_) => file_has_unit(Path::new(t)).then_some("the file's own (a 3MF or STEP file carries its unit)"),
+        });
+        let size = self.part_size(scale);
         ui.label(RichText::new(&form.title).strong());
         ui.add_space(2.0);
         egui::Grid::new(("new case form", &form.id)).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -310,7 +405,7 @@ impl NewCaseDialog {
                         };
                         ui.add(egui::TextEdit::singleline(t).desired_width(w).hint_text(hint));
                         if i.kind == "file" && ui.button("Browse…").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl", "STL"]).pick_file() {
+                            if let Some(p) = i.browse() {
                                 *t = p.display().to_string();
                             }
                         }
@@ -327,6 +422,9 @@ impl NewCaseDialog {
                         }
                         ui.weak(&i.unit);
                     }
+                    Entry::Choice(_) if i.name == "scale" && carries_unit.is_some() => {
+                        ui.weak(carries_unit.unwrap_or_default());
+                    }
                     Entry::Choice(c) => {
                         let shown = i.choices.get(*c).map(|x| x.0.clone()).unwrap_or_default();
                         egui::ComboBox::from_id_salt(("new case choice", &form.id, &i.name)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
@@ -340,6 +438,15 @@ impl NewCaseDialog {
                     }
                 });
                 ui.end_row();
+                // how large that makes the part: a wrong unit shows here, before the case is made
+                if let Some(size) = size.as_ref().filter(|_| i.name == "scale") {
+                    ui.label("Size");
+                    match size {
+                        Ok(s) => ui.label(s),
+                        Err(e) => ui.add(egui::Label::new(RichText::new(e).color(crate::preflight::error_text(ui))).wrap()),
+                    };
+                    ui.end_row();
+                }
             }
         });
     }
@@ -390,7 +497,7 @@ mod tests {
                 assert!(d.create().unwrap_err().contains("pick the file"), "{}", f.id);
             }
             for (i, e) in f.inputs.iter().zip(d.entries.iter_mut()) {
-                if i.kind == "file" {
+                if i.files.iter().any(|x| x == "stl") {
                     *e = Entry::Text(stl.display().to_string());
                 }
             }
@@ -413,6 +520,16 @@ mod tests {
                     assert!(!is_setup_case(&s.case));
                     assert_eq!(s.case.tunnel.speed, 10.0);
                 }
+                // (the box has no openings, so it is the fluid)
+                "internal_flow" => {
+                    assert!(!is_setup_case(&s.case) && s.case.fluid_inside());
+                    assert_eq!(s.case.tunnel.speed, 1.0);
+                }
+                // the tunnel is ready for the runs, at the fidelity the form shows
+                "wind_comfort" => {
+                    assert!(!is_setup_case(&s.case) && s.case.wind_comfort.is_some());
+                    assert_eq!(fluidcraft::preflight::level_of(&s.case), Some(fluidcraft::preflight::Level::Draft));
+                }
                 _ => {}
             }
         }
@@ -424,11 +541,87 @@ mod tests {
     }
 
     #[test]
+    fn the_part_says_how_large_it_is_before_the_case_is_made() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-newcase-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let forms = list();
+        let k = forms.iter().position(|f| f.id == "wind_tunnel").unwrap();
+        let mut d = NewCaseDialog::new(forms.clone());
+        d.open_at(Some(k));
+        d.read_part(k);
+        assert!(d.part_size(None).is_none() && d.create().is_ok(), "no part yet: imported later");
+        let part = forms[k].inputs.iter().position(|i| i.kind == "file").unwrap();
+        let name = |d: &mut NewCaseDialog, file: &Path| {
+            d.entries[part] = Entry::Text(file.display().to_string());
+            d.read_part(k);
+        };
+        // an STL file: the guess is told, and a unit picked shows what it makes
+        name(&mut d, &box_stl(&dir));
+        assert_eq!(d.part_size(None), Some(Ok("8 × 2 × 2 m, taken to be in m".into())));
+        assert_eq!(d.part_size(Some(0.001)), Some(Ok("0.008 × 0.002 × 0.002 m".into())));
+        // a 3MF file carries its unit, whatever is picked
+        let file = dir.join("ball.3mf");
+        let tris = vec![[[0.0; 3], [0.1, 0.0, 0.0], [0.0, 0.2, 0.0]], [[0.0; 3], [0.0, 0.2, 0.0], [0.0, 0.0, 0.3]]];
+        fluidcraft::threemf::write(&file, &[fluidcraft::threemf::Body { name: "Ball".into(), tris, ..Default::default() }]).unwrap();
+        name(&mut d, &file);
+        assert_eq!(d.part_size(Some(0.001)), Some(Ok("0.1 × 0.2 × 0.3 m".into())));
+        assert!(d.create().is_ok());
+        // a file that cannot be read says so here, and makes no case
+        let file = dir.join("box.obj");
+        std::fs::write(&file, "v 0 0 0\n").unwrap();
+        name(&mut d, &file);
+        let Some(Err(e)) = d.part_size(None) else { panic!("an OBJ file is not read") };
+        assert!(e.contains("STL, 3MF and STEP files"), "{e}");
+        assert_eq!(d.create(), Err(e));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A map says how many buildings it has and how large they are, and has no unit to pick.
+    #[test]
+    fn a_map_says_which_buildings_it_has() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-newcase-map-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 22 × 22 m each at 60° north, 56 m from one to the next
+        let building = |west: f64, height: f64| {
+            let (east, south, north) = (west + 0.0004, 60.0, 60.0002);
+            json!({"type": "Feature", "properties": {"building": "yes", "height": height}, "geometry": {"type": "Polygon", "coordinates": [[[west, south], [east, south], [east, north], [west, north], [west, south]]]}})
+        };
+        let map = |name: &str, features: Value| {
+            let f = dir.join(name);
+            std::fs::write(&f, json!({"type": "FeatureCollection", "features": features}).to_string()).unwrap();
+            f.display().to_string()
+        };
+        let forms = list();
+        let k = forms.iter().position(|f| f.id == "wind_comfort").unwrap();
+        let mut d = NewCaseDialog::new(forms.clone());
+        d.open_at(Some(k));
+        d.entries[0] = Entry::Text(map("town.geojson", json!([building(10.0, 18.0), building(10.001, 9.0)])));
+        d.read_part(k);
+        assert_eq!(d.part_size(Some(1.0)), Some(Ok("2 buildings on 78 × 22 m, the tallest 18 m".into())));
+        let past = crate::app::past_the_window(660.0, |ui| d.form(ui, k));
+        assert!(past.is_empty(), "{past:?}");
+        let texts = crate::app::texts_on(660.0, |ui| d.form(ui, k));
+        for t in ["Buildings", "Land round them", "Fidelity", "Weather file", "Size", "2 buildings on 78 × 22 m, the tallest 18 m"] {
+            assert!(texts.iter().any(|x| x.0 == t), "no {t:?}: {texts:?}");
+        }
+        let Ok(Create::Template(inputs)) = d.create() else { panic!("{:?}", d.create()) };
+        let mut s = fluidcraft_api::Session::default();
+        let r = fluidcraft_api::execute(&mut s, "template.apply", json!({ "inputs": inputs })).unwrap().json;
+        assert!(r["part_not_read"].is_null() && s.case.tunnel.parts.len() == 1 && s.case.wind_comfort.is_some(), "{r}");
+        // one without buildings makes no case
+        d.entries[0] = Entry::Text(map("sea.json", json!([])));
+        d.read_part(k);
+        let Some(Err(e)) = d.part_size(None) else { panic!("there is nothing in it") };
+        assert_eq!(d.create(), Err(e));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn the_lifeboat_template_is_not_offered() {
         let all = list();
         assert!(all.iter().any(|f| f.id == "free_fall_lifeboat"), "the template itself stays");
         let shown = offered(all);
-        assert!(shown.iter().any(|f| f.id == "wind_tunnel") && shown.iter().all(|f| f.id != "free_fall_lifeboat"));
+        assert_eq!(shown.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(), ["Wind tunnel", "Flow inside a part", "Wind comfort round buildings"]);
     }
 
     #[test]

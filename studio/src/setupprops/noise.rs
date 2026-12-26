@@ -133,7 +133,7 @@ impl Panel<'_> {
             };
             me.pick(ui, "method", "Acoustic method", cur, &options(&[("fwh", AcousticMethod::Fwh.label()), ("curle", AcousticMethod::Curle.label())]));
             crate::app::field(ui, "Highest frequency of interest");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = me.num_box(ui, "max_frequency", "Highest frequency of interest", a.max_frequency, "Hz", Dim::FREQUENCY, 90.0, "not set") {
                     me.change("max_frequency", json!(v));
                 }
@@ -362,6 +362,7 @@ mod tests {
     #[test]
     fn far_field_noise_panels_draw() {
         let s = noisy();
+        crate::setupprops::tests::nothing_is_cut_off(&s.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
         for (n, _) in outline(&s.case.setup) {

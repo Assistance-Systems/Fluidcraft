@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Physics zones in free-surface runs: porous media and nets, propeller disks and fans
+//! Physics zones in free-surface runs: porous media, nets and plants, propeller disks and fans
 //! ([`fluidcraft_case::zones`]) acting on the mixture of the volume-of-fluid solver
 //! ([`super::inter::TwoPhase`]), through the same momentum sources as the single-phase solver
 //! ([`crate::sources::MomentumSource`], [`crate::porous`], [`crate::actuator_disk`]).
@@ -12,7 +12,7 @@
 //! each fluid k (β = α and 1 − α with two fluids; the fractions of [`super::multi`] with more).
 //! There are two kinds of zone:
 //!
-//! * **A resistance law per unit mass** (porous media, nets). Each fluid in the cell takes the
+//! * **A resistance law per unit mass** (porous media, nets, vegetation). Each fluid in the cell takes the
 //!   law with its own density and viscosity, F = Σ_k β_k ρ_k f(u; ν_k), and the implicit parts
 //!   add up the same way, so the equation stays diagonally dominant. For a Darcy–Forchheimer
 //!   medium this is exactly the mixture's own law, F = −(μ_m D + ½ ρ_m C2 |u|) u with
@@ -84,6 +84,7 @@ pub enum ZoneKind {
     Net,
     Disk,
     Fan,
+    Vegetation,
 }
 
 impl ZoneKind {
@@ -93,6 +94,7 @@ impl ZoneKind {
             ZoneKind::Net => "net",
             ZoneKind::Disk => "propeller disk",
             ZoneKind::Fan => "fan",
+            ZoneKind::Vegetation => "vegetation",
         }
     }
 }
@@ -120,6 +122,9 @@ pub struct VofZones {
     stream: Option<(f64, V3)>,
     /// What building the zones found (a disk across the free surface).
     notes: Vec<String>,
+    /// The plants of the vegetation zones, by zone name, for the turbulence model
+    /// ([`VofZones::join_turbulence`]).
+    canopies: Vec<(String, std::sync::Arc<crate::vegetation::Canopy>)>,
 }
 
 fn err(message: impl Into<String>, node: &str, hint: &str) -> SolverError {
@@ -156,12 +161,21 @@ pub fn build(s: &TwoPhase, reg: &Region, fluids: Vec<ZoneFluid>, node: &str) -> 
     let m = &s.m;
     let fr = fractions(s);
     let liquid = fluids[0].clone();
-    let mut out = VofZones { zones: vec![], stream: crate::porous::free_stream(reg), notes: vec![], fluids };
+    let mut out = VofZones { zones: vec![], stream: crate::porous::free_stream(reg), notes: vec![], canopies: vec![], fluids };
     // frozen rotors and sliding meshes are super::rotation's
     for z in reg.zones.iter().filter(|z| !matches!(z.model, ZoneModel::Rotating(_))) {
         let znode = format!("{node}/zones/{}", z.name);
         if let Some(p) = z.problem() {
             return Err(err(p, &znode, "fix the zone's settings"));
+        }
+        // plants, which cells they fill in part take in part
+        if let ZoneModel::Vegetation(v) = &z.model {
+            let up = fluidcraft_case::vegetation::up(Some(s.settings.gravity));
+            let source = crate::vegetation::Leaves::from_zone(z, v, m, up).map_err(|e| err(e, &znode, "move the zone into the flow"))?.without_heat();
+            let canopy = source.canopy();
+            out.zones.push(VofZone { name: z.name.clone(), kind: ZoneKind::Vegetation, source: Box::new(source), works_in: None, cells: canopy.cells.clone() });
+            out.canopies.push((z.name.clone(), canopy));
+            continue;
         }
         let cells = crate::sources::cells_in(m, &z.shape);
         if cells.is_empty() {
@@ -196,7 +210,7 @@ pub fn build(s: &TwoPhase, reg: &Region, fluids: Vec<ZoneFluid>, node: &str) -> 
                     "delete the actuator line (setup.delete), or model the rotor as a propeller disk (a zone with the actuator_disk model, which can take the blade sections), which free-surface runs take",
                 ))
             }
-            ZoneModel::Rotating(_) => continue,
+            ZoneModel::Rotating(_) | ZoneModel::Vegetation(_) => continue,
         };
         if let Some(k) = works_in {
             let inside = share[k];
@@ -253,6 +267,15 @@ fn context<'a>(m: &'a FvMesh, u: &'a [ScalarField; 3], flux: &'a [f64], nu: f64,
 }
 
 impl VofZones {
+    /// Give turbulence model `t` the plants of the vegetation zones; a model that takes only
+    /// their drag says so in the notes.
+    pub fn join_turbulence(&mut self, t: Option<&mut crate::turbulence::Turbulence>) {
+        let why = crate::vegetation::join_turbulence(t, self.canopies.iter().map(|c| c.1.clone()).collect());
+        for (name, _) in self.canopies.iter().filter(|c| why.is_some() && c.1.makes_turbulence()) {
+            self.notes.push(format!("vegetation \"{name}\": {}", why.as_deref().unwrap_or_default()));
+        }
+    }
+
     /// The force per unit volume of zone `z` on the mixture with fractions `fr`: explicit part per
     /// component (N/m³) and implicit coefficient (kg/(m³·s)).
     fn applied(&self, z: &VofZone, m: &FvMesh, u: &[ScalarField; 3], flux: &[f64], fr: &[Vec<f64>], time: Option<(f64, f64)>) -> ([Vec<f64>; 3], Vec<f64>) {

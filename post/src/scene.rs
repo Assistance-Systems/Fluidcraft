@@ -180,7 +180,27 @@ pub fn draw_mirrored(scene: &FieldScene, set: &FieldSet, values: &dyn Values, ge
         b.d.origins.push(None);
     }
     b.d.fit_bounds();
+    b.d.focus = first_look(set, b.d.bounds);
     b.d
+}
+
+/// Where a view of a drawing that spans `drawn` starts, when the body of its mesh is hardly to be
+/// seen in it ([`Drawing::focus`]). None when little more than the body is drawn, or on several
+/// zones.
+fn first_look(set: &FieldSet, drawn: Option<([f32; 3], [f32; 3])>) -> Option<([f32; 3], [f32; 3])> {
+    let ([zone], Some((lo, hi))) = (set.zones.as_slice(), drawn) else { return None };
+    let ZoneMesh::Poly(m) = &zone.mesh else { return None };
+    let (a, b) = m.first_look()?;
+    let (mut c, mut d) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for i in 0..8 {
+        let p = zone.transform.apply([0, 1, 2].map(|k| if i >> k & 1 == 0 { a[k] } else { b[k] }));
+        for k in 0..3 {
+            c[k] = c[k].min(p[k] as f32);
+            d[k] = d[k].max(p[k] as f32);
+        }
+    }
+    let longest = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| b[k] - a[k]).fold(0.0, f32::max);
+    (longest(lo, hi) > 5.0 * longest(c, d)).then_some((c, d))
 }
 
 /// A derived part made and coloured by `field`, with the raw field values at its vertices (or
@@ -548,7 +568,7 @@ impl<'a> Builder<'a> {
                 }
                 Built::Surface(surface, edges.then_some(lines))
             }
-            PartShape::Sphere { .. } | PartShape::Cuboid { .. } | PartShape::Cylinder { .. } => {
+            PartShape::Sphere { .. } | PartShape::Cuboid { .. } | PartShape::TurnedBox { .. } | PartShape::Cylinder { .. } => {
                 let Some(level) = parts::signed_distance(&p.shape) else {
                     self.note(format!("\"{name}\" has no size: give it a radius or a length"));
                     return None;
@@ -1106,6 +1126,36 @@ mod tests {
         // a hidden bar still colours: the section keeps its values on the scale
         let Primitive::Triangles(t) = &d.primitives[0] else { panic!("not triangles") };
         assert_eq!((t.scale, t.values.len()), (Some(0), t.positions.len()));
+    }
+
+    /// The flow round a wing section in a domain 200 chords across: its picture starts at the wing,
+    /// where all of it is a disc in one colour. A picture of the wing alone shows what it draws.
+    #[test]
+    fn a_scene_starts_at_a_body_that_is_tiny_in_its_domain() {
+        use crate::data::{Field, FieldKind, Zone};
+        use fluidcraft_case::scene::View;
+        let mut spec = fluidcraft_mesh::airfoil::AirfoilSpec::new("0012", 1.0);
+        (spec.around, spec.radius) = (120, 100.0);
+        let mesh = fluidcraft_mesh::gmsh::parse(&fluidcraft_mesh::airfoil::generate(&spec).unwrap().msh, 0.01).unwrap();
+        let n = mesh.n_cells();
+        let zone = Zone {
+            name: "Air".into(),
+            mesh: ZoneMesh::Poly(Arc::new(mesh)),
+            transform: Transform::default(),
+            mask: Arc::new(vec![fluidcraft_case::field::CellType::Active; n]),
+            fields: vec![Field::new("Velocity", "m/s", FieldKind::Vector, vec![1.0; 3 * n])],
+        };
+        let set = FieldSet { zones: vec![zone], ..Default::default() };
+        let speed = || ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec::default() };
+        let d = draw(&FieldScene::with(Displayer::new("Flow", Shape::Section { origin: [0.5, 0.0, 0.005], normal: [0.0, 0.0, 1.0] }, speed())), &set, &set, &[]);
+        assert!(d.bounds.unwrap().1[0] > 90.0, "all of it is drawn: {:?}", d.bounds);
+        let (lo, hi) = d.focus.unwrap();
+        assert!((lo[0] + 1.0).abs() < 1e-5 && (hi[0] - 2.0).abs() < 1e-5 && hi[1] > 1.0 && hi[1] < 1.1, "{lo:?} {hi:?}");
+        let cam = crate::raster::view_camera(&d, &View::Top, &crate::raster::RenderOptions::default());
+        assert!((cam.target[0] - 0.5).abs() < 1e-4 && cam.eye[2] < 10.0, "{cam:?}");
+        let wing = Displayer::new("Wing", Shape::Surfaces { names: vec!["wall_airfoil".into()] }, speed());
+        let d = draw(&FieldScene { outline: false, ..FieldScene::with(wing) }, &set, &set, &[]);
+        assert!(d.bounds.unwrap().1[0] < 1.1 && d.focus.is_none(), "{:?} {:?}", d.bounds, d.focus);
     }
 
     #[test]

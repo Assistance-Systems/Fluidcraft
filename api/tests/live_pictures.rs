@@ -5,7 +5,7 @@
 use fluidcraft::case::{Basis, Case, ObjectList, SceneKind, SceneUpdate, StopCriterion, StopKind, UpdateUnit};
 use fluidcraft::tunnel::TunnelOpts;
 use fluidcraft_api::run::{spawn, RunEvent, RunSpec};
-use fluidcraft_case::setup::{Domain, DomainUnit};
+use fluidcraft_case::setup::Domain;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, PartialEq)]
@@ -98,7 +98,7 @@ fn a_busy_computer_gives_the_same_results() {
     let settled = StopKind::StandardDeviation { report: "Drag coefficient".into(), samples: 6, below: 1e6, relative: true, start: 0.0, basis: Basis::Time };
     let stopping: ObjectList<StopCriterion> = [StopCriterion::new(settled), StopCriterion::new(StopKind::Steps { steps: 1000 })].into_iter().collect();
     // a small tunnel, so that a tenth of a second is many samples
-    let small = Domain { x_min: 1.5, x_max: 2.5, y_min: 1.0, y_max: 1.0, z_min: 1.0, z_max: 1.0, unit: DomainUnit::PartLengths, automatic: false };
+    let small = Domain::part_lengths([1.5, 2.5, 1.0, 1.0, 1.0, 1.0]);
     let run = |busy: bool| {
         let spec = RunSpec {
             opts: TunnelOpts { domain: Some(small.clone()), ..case.tunnel_opts() },

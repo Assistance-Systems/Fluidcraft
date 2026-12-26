@@ -438,6 +438,13 @@ pub trait RansModel: Send + Sync {
     fn set_interface_source(&mut self, _source: Option<Vec<f64>>) -> bool {
         false
     }
+    /// Give the model the plants that make and break up its turbulence, from now on
+    /// ([`crate::vegetation`]). Returns whether the model has the terms for it (the standard,
+    /// RNG and realizable k-ε models, k-ω, k-ω SST without DES or SAS, and EARSM); the default
+    /// does not.
+    fn set_canopies(&mut self, _canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        false
+    }
     /// Take the case's settings of a scale-resolving model ([`ScaleResolvingSettings`]).
     /// Ignored by default.
     fn configure(&mut self, _settings: &ScaleResolvingSettings) {}

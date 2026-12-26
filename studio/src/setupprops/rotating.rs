@@ -178,7 +178,7 @@ impl Panel<'_> {
             None => text(ui, "Axis in use", RichText::new("none: give the zone an axis of its own, or make it a cylinder").color(crate::preflight::ERR)),
         }
         crate::app::field(ui, "");
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if !own && r.axis_of(&z.shape).is_some() && ui.button("Set the axis here").on_hover_text("Give the zone an axis of its own, starting from the one in use").clicked() {
                 self.change("rotor.axis_here", json!(true));
             }
@@ -232,7 +232,12 @@ impl Panel<'_> {
             return;
         }
         let zones = rotating_zones(reg);
-        let no_zone = zones.is_empty().then(|| "the region has no rotating zone: add a rotating frame around the rotor first".to_string());
+        let no_zone = match (super::lattice_region(self.c, region), zones.is_empty()) {
+            (true, _) => Some("the lattice Boltzmann solver has no rotating zones: choose the finite-volume solver for a rotor with blades"),
+            (false, true) => Some("the region has no rotating zone: add a rotating frame around the rotor first"),
+            _ => None,
+        }
+        .map(String::from);
         let options = [
             ("none", "Fixed", None),
             ("slides", "Slides (belt, lid, moving ground)", None),
@@ -279,14 +284,15 @@ impl Panel<'_> {
         crate::app::field(ui, "");
         match fluidcraft_case::rotation::free_stream_velocity(reg) {
             Some(v) => {
-                if ui.button("Moving ground at the free-stream speed").on_hover_text(tip).clicked() {
+                if ui.add(egui::Button::new("Moving ground at the free-stream speed").wrap()).on_hover_text(tip).clicked() {
                     for (id, payload) in moving_ground_commands(region, b, v) {
                         self.out.commands.push(Command::Exec(id.into(), payload));
                     }
                 }
             }
             None => {
-                ui.add_enabled(false, egui::Button::new("Moving ground at the free-stream speed")).on_disabled_hover_text("the region has no inlet with a direction to take the speed from");
+                ui.add_enabled(false, egui::Button::new("Moving ground at the free-stream speed").wrap())
+                    .on_disabled_hover_text("the region has no inlet with a direction to take the speed from");
             }
         }
         ui.end_row();

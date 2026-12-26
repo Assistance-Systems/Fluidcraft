@@ -46,8 +46,8 @@ impl Panel<'_> {
         }
         ui.end_row();
         crate::app::field(ui, "Target mass flow");
-        ui.horizontal(|ui| {
-            if let Some(v) = self.num_box(ui, "target_mass_flow", "Target mass flow", b.target_mass_flow, "kg/s", Dim::MASS_FLOW, 90.0, "none: the pressure decides") {
+        crate::app::in_row(ui, |ui| {
+            if let Some(v) = self.num_box(ui, "target_mass_flow", "Target mass flow", b.target_mass_flow, "kg/s", Dim::MASS_FLOW, 90.0, "the pressure decides") {
                 self.change("target_mass_flow", json!(v));
             }
             ui.weak("kg/s");

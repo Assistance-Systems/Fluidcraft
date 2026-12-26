@@ -5,8 +5,9 @@
 // `mod k64` with `type R = f64`, so single and double precision share one source and the
 // compiler sees concrete types (no generic float trait in the inner loops).
 
-use super::{chimera, chimera_inv, eq_state_f64, Bc, Relax, BODY, FLUID, IDX27, MAGIC, VEL, WALL};
+use super::{chimera, eq_state_f64, from_cumulants, Bc, Relax, BODY, FLUID, IDX27, MAGIC, VEL, WALL};
 use super::surface::{SurfLink, NO_SECOND};
+use super::zones::{Law, ZoneTable};
 use super::{is_solid, resolve, Face};
 use crate::geometry::Grid;
 use crate::lattice::{Lattice, QMAX, W27_64, W64};
@@ -108,11 +109,15 @@ pub(super) struct Ctx<'a> {
     pub(super) mirror: &'a [[u8; QMAX]; 8],
     pub(super) relax: Relax,
     pub(super) uv: &'a [[[f32; 3]; QMAX]],
+    /// Whether a wall moves (walls.rs).
+    pub(super) moving: bool,
     pub(super) nu_extra: &'a [f32],
     pub(super) ramp: f64,
     pub(super) bcs: &'a [Bc],
     /// The point moments are taken about, in cell indices of this grid (may be fractional).
     pub(super) moment_ref: [f64; 3],
+    /// What acts on the fluid, where something does.
+    pub(super) zones: &'a ZoneTable,
 }
 
 struct Kernel<'a> {
@@ -123,8 +128,10 @@ struct Kernel<'a> {
     mirror: &'a [[u8; QMAX]; 8],
     relax: Rx,
     uv: &'a [[[f32; 3]; QMAX]],
+    moving: bool,
     nu_extra: &'a [f32],
     ramp: R,
+    zones: &'a ZoneTable,
 }
 
 /// One time step from `src` into `dst`; returns the force on measured bodies and its moment
@@ -146,8 +153,10 @@ pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R]) -> ([f64; 3], 
         mirror: c.mirror,
         relax: Rx::of(&c.relax),
         uv: c.uv,
+        moving: c.moving,
         nu_extra: c.nu_extra,
         ramp: c.ramp as R,
+        zones: c.zones,
     };
     let flags = c.flags;
     let mr = c.moment_ref;
@@ -258,6 +267,16 @@ pub(super) fn moments(c: &[[i32; 3]], s: &[R], inc: bool) -> (f64, [f64; 3]) {
     eq_state_f64(rho as f64, j.map(|v| v as f64), inc)
 }
 
+/// What population `i` of cell `idx` gains as it bounces back half a cell away from a wall that moves with the velocity
+/// of that link.
+#[inline(always)]
+fn push<L: Lattice>(k: &Kernel, idx: usize, i: usize) -> R {
+    let u = k.uv[k.bnd[idx] as usize][i];
+    let c = L::C[i];
+    let cu = (c[0] as R * u[0] as R + c[1] as R * u[1] as R + c[2] as R * u[2] as R) * k.ramp;
+    6.0 * w::<L>(i) * cu
+}
+
 #[inline(always)]
 fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usize, out: &mut [R], force: &mut [f64; 3], nbr: F) {
     let (src, flags, mirror) = (k.src, k.flags, k.mirror);
@@ -272,11 +291,7 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
             // SAFETY: `nbr` always returns an in-range cell index and mirror entries are < Q
             g[i] = unsafe { *src.get_unchecked(nb * L::Q + *mirror.get_unchecked(mask).get_unchecked(i) as usize) };
         }
-        if L::Q == 27 {
-            collide_cumulant(&g, &local_relax(k, idx), out);
-        } else {
-            collide(&g, &local_relax(k, idx), out);
-        }
+        meet::<L>(k, idx, &g, out);
         return;
     }
     for i in 1..L::Q {
@@ -284,16 +299,13 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
         let fl = flags[nb];
         if fl == VEL {
             // velocity bounce-back: a wall moving with the prescribed velocity
-            let u = k.uv[k.bnd[idx] as usize][i];
-            let c = L::C[i];
-            let cu = (c[0] as R * u[0] as R + c[1] as R * u[1] as R + c[2] as R * u[2] as R) * k.ramp;
-            g[i] = src[base + L::OPP[i]] + 6.0 * w::<L>(i) * cu;
+            g[i] = src[base + L::OPP[i]] + push::<L>(k, idx, i);
         } else if fl == WALL || fl == BODY {
             // population i arrives from a wall: interpolated bounce-back (surface_m below and surface.wgsl repeat the expression)
             let d = L::OPP[i];
             let q = k.qs[k.bnd[idx] as usize][d] as R;
             let gd = src[base + d];
-            let v = if q < 0.5 {
+            let mut v = if q < 0.5 {
                 let (nb2, m2) = nbr(i, 1);
                 let f2 = flags[nb2];
                 if is_solid(f2) || f2 == VEL {
@@ -305,6 +317,10 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
                 let a = 0.5 / q;
                 a * gd + (1.0 - a) * src[base + i]
             };
+            if k.moving {
+                // the wall takes the fluid with it (walls.rs)
+                v += push::<L>(k, idx, i) * if q < 0.5 { 1.0 } else { 0.5 / q };
+            }
             g[i] = v;
             if fl == BODY {
                 // momentum exchange of the shifted populations, without the constant 2 w_d: that is the
@@ -319,10 +335,39 @@ fn update<L: Lattice, F: Fn(usize, i32) -> (usize, usize)>(k: &Kernel, idx: usiz
             g[i] = src[nb * L::Q + mirror[mask][i] as usize];
         }
     }
+    meet::<L>(k, idx, &g, out);
+}
+
+/// The collision of cell `idx`, and what acts on its fluid.
+#[inline(always)]
+fn meet<L: Lattice>(k: &Kernel, idx: usize, g: &[R; QMAX], out: &mut [R]) {
+    let r = local_relax(k, idx);
+    let law = k.zones.at(idx);
     if L::Q == 27 {
-        collide_cumulant(&g, &local_relax(k, idx), out);
+        collide_cumulant(g, &r, law, out);
     } else {
-        collide(&g, &local_relax(k, idx), out);
+        collide(g, &r, out);
+        if let Some(law) = law {
+            accelerate::<L>(g, r.inc, law, out);
+        }
+    }
+}
+
+/// Accelerate the fluid of a cell that came in as `g` and has collided into `out` by the force of
+/// `law`: the populations gain what the equilibrium gains from the velocity before to the one
+/// after (zones.rs).
+fn accelerate<L: Lattice>(g: &[R; QMAX], inc: bool, law: &Law, out: &mut [R]) {
+    let (rho, v) = moments(L::C, &g[..L::Q], inc);
+    let u = law.meet(v);
+    let f = law.force(u).map(|x| x as R);
+    let u = u.map(|x| x as R);
+    let rho = if inc { 1.0 } else { rho as R };
+    let uf = u[0] * f[0] + u[1] * f[1] + u[2] * f[2];
+    for i in 0..L::Q {
+        let c = L::C[i];
+        let cu = c[0] as R * u[0] + c[1] as R * u[1] + c[2] as R * u[2];
+        let cf = c[0] as R * f[0] + c[1] as R * f[1] + c[2] as R * f[2];
+        out[i] += w::<L>(i) * rho * (3.0 * cf + 9.0 * cu * cf - 3.0 * uf);
     }
 }
 
@@ -414,8 +459,11 @@ fn collide(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
 /// hydrodynamic ones, which is what keeps the scheme stable close to τ = 1/2. The transform runs
 /// in double precision in both storage precisions, so the shifted storage needs no special
 /// well-conditioned form.
+///
+/// Where something acts on the fluid (`law`), all of it is accelerated by the force after the
+/// collision: the central moments stay, about the velocity it then has (zones.rs).
 #[inline(always)]
-fn collide_cumulant(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
+fn collide_cumulant(g: &[R; QMAX], r: &Rx, law: Option<&Law>, out: &mut [R]) {
     let mut f = [[[0f64; 3]; 3]; 3];
     let (mut rho, mut j) = (0f64, [0f64; 3]);
     for a in 0..3 {
@@ -479,48 +527,11 @@ fn collide_cumulant(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
     let c101 = (1.0 - w1) * k[1][0][1];
     let c011 = (1.0 - w1) * k[0][1][1];
 
-    // post-collision central moments: order 2 from above; all cumulants of order ≥ 3 are zero,
-    // so third-order central moments vanish and the higher ones are products of order 2
-    let ir = 1.0 / rho;
-    let mut m = [[[0f64; 3]; 3]; 3];
-    m[0][0][0] = rho;
-    m[2][0][0] = c200;
-    m[0][2][0] = c020;
-    m[0][0][2] = c002;
-    m[1][1][0] = c110;
-    m[1][0][1] = c101;
-    m[0][1][1] = c011;
-    // fourth order
-    m[2][2][0] = (c200 * c020 + 2.0 * c110 * c110) * ir;
-    m[2][0][2] = (c200 * c002 + 2.0 * c101 * c101) * ir;
-    m[0][2][2] = (c020 * c002 + 2.0 * c011 * c011) * ir;
-    m[2][1][1] = (c200 * c011 + 2.0 * c110 * c101) * ir;
-    m[1][2][1] = (c020 * c101 + 2.0 * c110 * c011) * ir;
-    m[1][1][2] = (c002 * c110 + 2.0 * c101 * c011) * ir;
-    // fifth order: products of second and third order only, so zero
-    // sixth order
-    m[2][2][2] = (c200 * m[0][2][2] + c020 * m[2][0][2] + c002 * m[2][2][0] + 4.0 * (c110 * m[1][1][2] + c101 * m[1][2][1] + c011 * m[2][1][1])) * ir
-        - 2.0 * (c200 * c020 * c002 + 2.0 * (c200 * c011 * c011 + c020 * c101 * c101 + c002 * c110 * c110) + 8.0 * c110 * c101 * c011) * ir * ir;
-
-    // central moments → populations
-    for b in 0..3 {
-        for c in 0..3 {
-            let (fm, f0, fp) = chimera_inv(m[0][b][c], m[1][b][c], m[2][b][c], u[0]);
-            (m[0][b][c], m[1][b][c], m[2][b][c]) = (fm, f0, fp);
-        }
-    }
-    for a in 0..3 {
-        for c in 0..3 {
-            let (fm, f0, fp) = chimera_inv(m[a][0][c], m[a][1][c], m[a][2][c], u[1]);
-            (m[a][0][c], m[a][1][c], m[a][2][c]) = (fm, f0, fp);
-        }
-    }
-    for a in 0..3 {
-        for b in 0..3 {
-            let (fm, f0, fp) = chimera_inv(m[a][b][0], m[a][b][1], m[a][b][2], u[2]);
-            m[a][b] = [fm, f0, fp];
-        }
-    }
+    let u = match law {
+        None => u,
+        Some(law) => law.after(law.meet(u)),
+    };
+    let m = from_cumulants(rho, [c200, c020, c002, c110, c101, c011], u);
     for a in 0..3 {
         for b in 0..3 {
             for c in 0..3 {
@@ -532,8 +543,9 @@ fn collide_cumulant(g: &[R; QMAX], r: &Rx, out: &mut [R]) {
 }
 
 /// Gauge momentum exchange `gd + v` of one wall link, from the populations a step reads: the expression of
-/// `update`, summed here in double precision. Zero for a cell the step skips. `surface.wgsl` is the same
-/// expression on the GPU.
+/// `update`, summed here in double precision, without what the motion of the wall adds
+/// ([`super::Solver::wall_push`]). Zero for a cell the step skips. `surface.wgsl` is the same expression on the
+/// GPU.
 #[allow(clippy::unnecessary_cast)] // a cast in one of the two precisions
 pub(super) fn surface_m<L: Lattice>(src: &[R], flags: &[u8], l: &SurfLink) -> f64 {
     let cell = l.cell as usize;

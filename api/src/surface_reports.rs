@@ -13,14 +13,15 @@
 //! cylinders). The statistics themselves are [`fluidcraft::reports::SurfaceStat`].
 
 use crate::fields::Snapshots;
-use fluidcraft::case::{Case, LoadKind, ObjectList, Report, ReportKind, SurfaceLoadSpec};
+use fluidcraft::case::{Case, LoadKind, ObjectList, ProbeSpec, Report, ReportKind, SurfaceLoadSpec};
 use fluidcraft::reports::{FaceSample, ForcePart, SurfaceStat, VolumeStat};
+use fluidcraft::tunnel::Sample;
 use fluidcraft_case::solver::SurfaceLoad;
 use fluidcraft_case::field::{FieldSource, MeshView};
 use fluidcraft_case::scene::{Component, DerivedPart, FieldFunction, FieldRef, PartShape};
 use fluidcraft_post::scene::{part_values, Built, Geometry, Parts};
 use fluidcraft_post::{Evaluator, FieldKind, FieldSet, Values};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// What one distinct report computes.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +38,139 @@ enum What {
     Load { load: LoadKind, surfaces: Vec<String>, part: ForcePart },
     /// The centre of pressure of the force on those surfaces.
     Cop { direction: [f64; 3], plane: fluidcraft::reports::CopPlane, coordinate: fluidcraft::reports::CopAxis, surfaces: Vec<String>, part: ForcePart },
+}
+
+impl What {
+    /// The boundaries, derived parts and regions it is taken on.
+    fn on(&self) -> Vec<&String> {
+        match self {
+            What::Surface { parts, .. } | What::Volume { parts, .. } => parts.iter().collect(),
+            What::Drop { from, to, .. } => from.iter().chain(to).collect(),
+            What::Probe { part, .. } => part.iter().collect(),
+            What::Load { .. } | What::Cop { .. } => vec![],
+        }
+    }
+
+    /// The field it reads.
+    fn field(&self) -> Option<&FieldRef> {
+        match self {
+            What::Surface { statistic, field, .. } => statistic.uses_field().then_some(field),
+            What::Volume { statistic, field, .. } => statistic.uses_field().then_some(field),
+            What::Drop { field, .. } | What::Probe { field, .. } => Some(field),
+            What::Load { .. } | What::Cop { .. } => None,
+        }
+    }
+
+    /// A key for what it gives a value of, whatever the derived parts and field functions are
+    /// called: the shape of each part, and the expression of each function with what that reads.
+    fn content(&self, parts: &[DerivedPart], functions: &[FieldFunction]) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let field = |f: &FieldRef| format!("{:?}", FieldRef { name: definition(&f.name, functions, 0), ..f.clone() });
+        let part = |name: &String| parts.iter().find(|d| d.name == *name).map_or_else(|| name.clone(), |d| format!("{:?} {:?}", d.shape, d.field().map(field)));
+        let what = match self {
+            What::Surface { statistic, .. } => format!("surface {statistic:?}"),
+            What::Volume { statistic, .. } => format!("volume {statistic:?}"),
+            What::Drop { from, statistic, .. } => format!("drop {statistic:?} from {}", from.len()),
+            What::Probe { at, part, .. } => format!("probe {:?}", part.is_none().then_some(at)),
+            What::Load { .. } | What::Cop { .. } => format!("{self:?}"),
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (what, self.on().into_iter().map(part).collect::<Vec<_>>(), self.field().map(field)).hash(&mut h);
+        h.finish()
+    }
+}
+
+/// What the field `name` is: the expression of a field function and, in turn, what that reads; the
+/// name of one the solver gives.
+fn definition(name: &str, functions: &[FieldFunction], depth: usize) -> String {
+    let Some(f) = functions.iter().find(|f| f.name == name).filter(|_| depth < 8) else { return name.into() };
+    let read = functions.iter().filter(|g| fluidcraft_post::expr::reads(f, g));
+    read.fold(f.expression.clone(), |all, g| format!("{all}; {} = {}", g.name, definition(&g.name, functions, depth + 1)))
+}
+
+/// Where a run's sample keeps what the solver gives for a report, by the key it has there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Slot {
+    /// A point probe ([`Sample::probes`]).
+    Probe(u64),
+    /// A force or moment on named surfaces ([`Sample::loads`]).
+    Load(u64),
+    /// What the recorder or the run itself gives ([`Sample::surface_stats`]).
+    Recorded(u64),
+}
+
+impl Slot {
+    /// None for a report worked out from the force on the whole part, from the part's geometry or
+    /// from other reports.
+    pub fn of(r: &Report) -> Option<Slot> {
+        match &r.kind {
+            ReportKind::Probe { at, quantity, field: None, at_part: None, .. } => Some(Slot::Probe(ProbeSpec { at: *at, quantity: *quantity }.key())),
+            _ => r.surface_load().map(|l| Slot::Load(l.key())).or_else(|| r.solver_key().map(Slot::Recorded)),
+        }
+    }
+
+    pub fn key(self) -> u64 {
+        match self {
+            Slot::Probe(k) | Slot::Load(k) | Slot::Recorded(k) => k,
+        }
+    }
+
+    /// What `s` has there: NaN when the solver could give no value, None when it was not asked.
+    pub fn held(self, s: &Sample) -> Option<f64> {
+        let at = |v: &[(u64, f64)]| v.iter().find(|(k, _)| *k == self.key()).map(|(_, v)| *v);
+        match self {
+            Slot::Probe(_) => at(&s.probes).or_else(|| at(&s.surface_stats)),
+            Slot::Load(_) => at(&s.loads).or_else(|| at(&s.surface_stats)),
+            Slot::Recorded(_) => at(&s.surface_stats),
+        }
+    }
+
+    /// Give `s` the value `v` there, unless it has one. The slots of a stored run are those of the
+    /// reports it started with: a probe or a load that came later and finds none free goes with the
+    /// recorded values.
+    fn put(self, s: &mut Sample, v: f64) {
+        if self.held(s).is_some_and(f64::is_finite) {
+            return;
+        }
+        let slots: &mut [(u64, f64)] = match self {
+            Slot::Probe(_) => &mut s.probes,
+            Slot::Load(_) => &mut s.loads,
+            Slot::Recorded(_) => &mut [],
+        };
+        match slots.iter_mut().find(|(k, _)| [self.key(), 0].contains(k)) {
+            Some(slot) => *slot = (self.key(), v),
+            None => s.surface_stats.push((self.key(), v)),
+        }
+    }
+}
+
+/// Where a run's samples keep what the solver gives for each of `reports`: none too for a load on
+/// named surfaces past those a sample has room for.
+pub fn slots(reports: &ObjectList<Report>) -> Vec<Option<Slot>> {
+    let loads = fluidcraft::case::surface_load_specs(reports);
+    let has_room = |s: &Slot| !matches!(s, Slot::Load(k) if !loads.iter().any(|l| l.key() == *k));
+    normalised(reports).iter().map(|r| Slot::of(r).filter(has_room)).collect()
+}
+
+/// Give the values `samples` have under the key `from` the key `to` instead. Whether there were any.
+fn rekey(samples: &mut [Sample], from: u64, to: u64) -> bool {
+    let mut any = false;
+    for (k, _) in samples.iter_mut().flat_map(|s| s.surface_stats.iter_mut()).filter(|(k, _)| *k == from) {
+        (*k, any) = (to, true);
+    }
+    any
+}
+
+/// Give the values `samples` have under the key `from` the key `to` too. Whether there were any.
+fn share(samples: &mut [Sample], from: u64, to: u64) -> bool {
+    let mut any = false;
+    for s in samples {
+        if let Some(v) = Slot::Recorded(from).held(s) {
+            s.surface_stats.push((to, v));
+            any = true;
+        }
+    }
+    any
 }
 
 /// More probes than this make a run say so: each is read at every sample.
@@ -77,6 +211,12 @@ pub struct Recorder {
     functions: Vec<FieldFunction>,
     /// The fluid's density, kg/m³, where the solution has no density field.
     rho: f64,
+    /// The case's regions, by name.
+    regions: Vec<String>,
+    /// The solids that are meshed, each a zone of its own, with their density, kg/m³.
+    solids: Vec<(String, f64)>,
+    /// What the values the run's samples have under each report's key are of ([`What::content`]).
+    taken: BTreeMap<u64, u64>,
     /// Notes already given, so each is given once.
     said: HashSet<String>,
 }
@@ -84,6 +224,37 @@ pub struct Recorder {
 /// Whether `reports` has any report the recorder computes.
 pub fn any(reports: &ObjectList<Report>) -> bool {
     normalised(reports).iter().any(|r| r.solver_key().is_some() && !matches!(r.kind, ReportKind::System { .. }))
+}
+
+/// The names of the regions of `case`.
+fn regions(case: &Case) -> Vec<String> {
+    case.setup.regions.iter().map(|r| r.name.clone()).collect()
+}
+
+/// The triangles of the derived parts `parts` of `case` that are surfaces from files.
+fn meshes(case: &Case, parts: &[DerivedPart]) -> Vec<Geometry> {
+    if parts.iter().any(|p| matches!(p.shape, PartShape::Stl { .. })) {
+        crate::scenes::part_meshes(case)
+    } else {
+        vec![]
+    }
+}
+
+/// The solids of `case` that are meshed, with their density, kg/m³ (a thin wall has no cells).
+fn solids(case: &Case) -> Vec<(String, f64)> {
+    case.setup.solids.iter().filter(|s| s.part_name().is_some()).map(|s| (s.name.clone(), s.properties.value.density)).collect()
+}
+
+/// The zones of the solution `set` that are the region or solid `name` of the case: the one of its
+/// name. A case's only region is also all the zones that are no solids, for the solvers that call
+/// them something else (the free-surface solver "Fluid", a lattice its grid levels).
+fn zones_of<'a>(set: &'a FieldSet, regions: &[String], solids: &[(String, f64)], name: &str) -> Vec<&'a str> {
+    let all = || set.zones.iter().map(|z| z.name.as_str());
+    let own: Vec<&str> = all().filter(|z| *z == name).collect();
+    match own.is_empty() && matches!(regions, [only] if only == name) {
+        true => all().filter(|z| !solids.iter().any(|s| s.0 == *z)).collect(),
+        false => own,
+    }
 }
 
 /// The distinct statistics of `reports` (pressure drops with their sides resolved).
@@ -126,24 +297,50 @@ impl Recorder {
             return None;
         }
         let boundaries = case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect();
-        let parts = crate::scenes::derived_parts(case);
-        let meshes = if parts.iter().any(|p| matches!(p.shape, PartShape::Stl { .. })) { crate::scenes::part_meshes(case) } else { vec![] };
-        Some(Recorder { specs, boundaries, parts, meshes, functions: crate::scenes::functions(case), rho, said: HashSet::new() })
-    }
-
-    /// The reports changed while the run goes: compute those of `reports` from the next sample
-    /// on (the case's boundaries and derived parts stay those of the run).
-    pub fn refresh(&mut self, case: &Case, reports: &ObjectList<Report>) {
-        self.specs = specs(case, reports);
+        let (parts, functions) = (crate::scenes::derived_parts(case), crate::scenes::functions(case));
+        let taken = specs.iter().map(|s| (s.key, s.what.content(&parts, &functions))).collect();
+        Some(Recorder { specs, boundaries, meshes: meshes(case, &parts), parts, functions, rho, regions: regions(case), solids: solids(case), taken, said: HashSet::new() })
     }
 
     /// The recorder of a run (`now`, None while the run has no such reports) after its reports
-    /// changed to `reports`: from the next sample on, on `case`, the case as the run started.
-    pub fn follow(now: &mut Option<Recorder>, case: &Case, reports: &ObjectList<Report>, rho: f64) {
+    /// changed to `reports`, on `case`: the one the run started with, and the derived parts and
+    /// field functions of now ([`crate::run::ReportsOn`]). The values that the run's `samples` have
+    /// of a derived part from before it was moved, or of a field function from before it was
+    /// changed, are put aside, and are back when it is put back. Whether any sample has changed.
+    pub fn follow(now: &mut Option<Recorder>, case: &Case, reports: &ObjectList<Report>, rho: f64, samples: &mut [Sample]) -> bool {
         match now {
-            Some(r) => r.refresh(case, reports),
-            None => *now = Recorder::new(case, reports, rho),
+            Some(r) => r.take(case, reports, samples),
+            None => {
+                *now = Recorder::new(case, reports, rho);
+                false
+            }
         }
+    }
+
+    fn take(&mut self, case: &Case, reports: &ObjectList<Report>, samples: &mut [Sample]) -> bool {
+        let parts = crate::scenes::derived_parts(case);
+        if parts != self.parts {
+            self.meshes = meshes(case, &parts);
+            self.parts = parts;
+        }
+        self.functions = crate::scenes::functions(case);
+        self.specs = specs(case, reports);
+        let mut changed = false;
+        for s in &self.specs {
+            let of = s.what.content(&self.parts, &self.functions);
+            let was = self.taken.insert(s.key, of);
+            if was == Some(of) {
+                continue;
+            }
+            // values of something else wait under what they are of, which is no report's key
+            if let Some(was) = was {
+                changed |= rekey(samples, s.key, was);
+            }
+            // values of just this: those put aside, or another report's (a part that got a new name)
+            let same = self.taken.iter().find(|(k, x)| **x == of && **k != s.key).map(|(k, _)| *k);
+            changed |= rekey(samples, of, s.key) || same.is_some_and(|k| share(samples, k, s.key));
+        }
+        changed
     }
 
     /// Whether there is nothing to compute.
@@ -161,44 +358,54 @@ impl Recorder {
     pub fn sample(&mut self, src: &dyn FieldSource, snaps: &mut Snapshots, time: f64, step: u64, loads: &[SurfaceLoad]) -> (Vec<(u64, f64)>, Vec<String>) {
         let need = self.specs.iter().any(|s| self.needs_set(src, s));
         let set = need.then(|| snaps.take(src, time, step));
-        let (values, mut notes) = self.values(src, set.as_ref(), loads);
+        let (values, mut notes) = self.values(&self.specs, src, set.as_ref(), loads);
         let probes = self.specs.iter().filter(|s| matches!(s.what, What::Probe { .. })).count();
         if probes > PROBE_SOFT_LIMIT {
             notes.push(format!("this run reads {probes} probes at every sample, which slows it: a line probe or a sample grid (derived parts) reads many points at a time, and a report's sampling interval can be longer"));
         }
-        let fresh: Vec<String> = notes.into_iter().filter(|n| self.said.insert(n.clone())).collect();
-        (values, fresh)
+        (values, self.fresh(notes))
+    }
+
+    /// The values of the reports that are not among `known`, those a run has at its last sample,
+    /// from the solution it ended with: `src`, and its fields `set`. Notes and `loads` as
+    /// [`Recorder::sample`] has them.
+    pub fn complete(&mut self, known: &[(u64, f64)], src: &dyn FieldSource, set: &FieldSet, loads: &[SurfaceLoad]) -> (Vec<(u64, f64)>, Vec<String>) {
+        let new: Vec<Spec> = self.specs.iter().filter(|s| !known.iter().any(|(k, _)| *k == s.key)).cloned().collect();
+        let (values, notes) = self.values(&new, src, Some(set), loads);
+        (values, self.fresh(notes))
+    }
+
+    /// Those of `notes` that were not given yet.
+    fn fresh(&mut self, notes: Vec<String>) -> Vec<String> {
+        notes.into_iter().filter(|n| self.said.insert(n.clone())).collect()
     }
 
     /// Whether `s` needs the solution as a field set: a derived part, a probe or volume
     /// statistic, or a field the solver does not give.
     fn needs_set(&self, src: &dyn FieldSource, s: &Spec) -> bool {
-        let (parts, field, uses): (Vec<&String>, &FieldRef, bool) = match &s.what {
-            What::Surface { statistic, field, parts } => (parts.iter().collect(), field, statistic.uses_field()),
-            What::Drop { from, to, field, .. } => (from.iter().chain(to).collect(), field, true),
-            What::Probe { .. } | What::Volume { .. } => return true,
-            What::Load { .. } | What::Cop { .. } => return false,
-        };
+        if matches!(s.what, What::Probe { .. } | What::Volume { .. }) {
+            return true;
+        }
         let solver_field = |n: &str| src.names(0).iter().any(|f| f.name == n) || src.boundary_names(0).iter().any(|f| f.name == n);
-        let total_from_faces = field.name == "Total pressure" && solver_field("Pressure") && solver_field("Velocity");
-        parts.iter().any(|p| self.parts.iter().any(|d| d.name == **p)) || (uses && !solver_field(&field.name) && !total_from_faces)
+        let on_faces = |f: &FieldRef| solver_field(&f.name) || (f.name == "Total pressure" && solver_field("Pressure") && solver_field("Velocity"));
+        s.what.on().into_iter().any(|p| self.parts.iter().any(|d| d.name == *p)) || s.what.field().is_some_and(|f| !on_faces(f))
     }
 
-    fn values(&self, src: &dyn FieldSource, set: Option<&FieldSet>, loads: &[SurfaceLoad]) -> (Vec<(u64, f64)>, Vec<String>) {
+    /// The value of each of `specs`, and a note for each that has none.
+    fn values(&self, specs: &[Spec], src: &dyn FieldSource, set: Option<&FieldSet>, loads: &[SurfaceLoad]) -> (Vec<(u64, f64)>, Vec<String>) {
         let ev = set.map(|s| Evaluator::new(s, &self.functions));
         let sol = Solution { src, set, ev: ev.as_ref(), rho: self.rho, rec: self };
         // one sampler for each field the probes read
         let mut samplers: Vec<(FieldRef, Result<fluidcraft_post::interp::Sampler<1>, String>)> = vec![];
         if let (Some(set), Some(ev)) = (set, ev.as_ref()) {
-            for f in self.specs.iter().filter_map(|s| if let What::Probe { field, .. } = &s.what { Some(field) } else { None }) {
+            for f in specs.iter().filter_map(|s| if let What::Probe { field, .. } = &s.what { Some(field) } else { None }) {
                 if !samplers.iter().any(|(g, _)| g == f) {
                     samplers.push((f.clone(), fluidcraft_post::interp::Sampler::scalar(set, ev as &dyn Values, f)));
                 }
             }
         }
         let mut notes = vec![];
-        let values = self
-            .specs
+        let values = specs
             .iter()
             .map(|s| {
                 let v = match &s.what {
@@ -252,8 +459,9 @@ impl Recorder {
         let mut regions: Vec<&str> = vec![];
         let mut derived: Vec<&DerivedPart> = vec![];
         for p in parts {
-            if let Some(zone) = zone_of(set, &self.boundaries, p) {
-                regions.push(zone);
+            let zones = zones_of(set, &self.regions, &self.solids, p);
+            if !zones.is_empty() {
+                regions.extend(zones);
             } else if let Some(d) = self.parts.iter().find(|d| d.name == *p) {
                 if !fluidcraft_post::volume::selects_cells(&d.shape) {
                     return Err(format!("derived part \"{p}\" is a {}, which holds no cells: a box, sphere, cylinder or threshold does", d.shape.label().to_lowercase()));
@@ -261,23 +469,17 @@ impl Recorder {
                 derived.push(d);
             } else {
                 let zones: Vec<&str> = set.zones.iter().map(|z| z.name.as_str()).collect();
-                return Err(format!("no region or derived part is called \"{p}\" (the regions are {})", zones.join(", ")));
+                return Err(format!("no region, solid or derived part is called \"{p}\" (the solution has {})", zones.join(", ")));
             }
         }
-        let cells = fluidcraft_post::volume::cells(set, ev as &dyn Values, &regions, &derived, statistic.uses_field().then_some(field), self.rho)?;
+        // a solid has a density of its own, which the solution does not give
+        let rho = |zone: &str| self.solids.iter().find(|s| s.0 == zone).map_or(self.rho, |s| s.1);
+        let cells = fluidcraft_post::volume::cells(set, ev as &dyn Values, &regions, &derived, statistic.uses_field().then_some(field), &rho)?;
         if cells.is_empty() {
             return Err("its parts hold no cells".into());
         }
         Ok(statistic.of(&cells))
     }
-}
-
-/// The zone of `set` that is the region `name` of the case with these `boundaries` ([`Recorder`]):
-/// the one called that, or the only one there is. The solution of a free-surface run and a saved
-/// one call theirs "Fluid" whatever the region is called.
-fn zone_of<'a>(set: &'a FieldSet, boundaries: &[(String, String, Vec<String>)], name: &str) -> Option<&'a str> {
-    let only = || set.zones.first().filter(|_| set.zones.len() == 1 && boundaries.iter().any(|(r, ..)| r == name));
-    set.zones.iter().find(|z| z.name == name).or_else(only).map(|z| z.name.as_str())
 }
 
 /// The force (N) and its moment about the origin (N m) of the loads on the surfaces `patterns`
@@ -330,7 +532,7 @@ pub fn compute(case: &Case, set: &FieldSet) -> (Vec<(String, f64)>, Vec<String>)
     let reports = case.with_breakdowns(&case.reports);
     let Some(rec) = Recorder::new(case, &reports, rho) else { return (vec![], vec![]) };
     let src = crate::particles::SetSource(set);
-    let (values, notes) = rec.values(&src, Some(set), &[]);
+    let (values, notes) = rec.values(&rec.specs, &src, Some(set), &[]);
     let named = normalised(&reports).iter().filter_map(|r| r.solver_key().and_then(|k| values.iter().find(|(x, _)| *x == k)).map(|(_, v)| (r.name.clone(), *v))).collect();
     (named, notes)
 }
@@ -349,18 +551,17 @@ pub fn histogram_values(case: &Case, set: &FieldSet, h: &fluidcraft::reports::Hi
     let functions = crate::scenes::functions(case);
     let ev = Evaluator::new(set, &functions);
     let parts = crate::scenes::derived_parts(case);
-    let boundaries: Vec<(String, String, Vec<String>)> =
-        case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect();
-    let zone = |p: &str| zone_of(set, &boundaries, p);
-    // regions and cell-selecting derived parts take cells; anything else is a surface
-    let cell_part = |p: &String| zone(p).is_some() || parts.iter().any(|d| d.name == *p && fluidcraft_post::volume::selects_cells(&d.shape));
+    let (regions, solids) = (regions(case), solids(case));
+    let zones = |p: &str| zones_of(set, &regions, &solids, p);
+    // regions, solids and cell-selecting derived parts take cells; anything else is a surface
+    let cell_part = |p: &String| !zones(p).is_empty() || parts.iter().any(|d| d.name == *p && fluidcraft_post::volume::selects_cells(&d.shape));
     if h.parts.iter().all(cell_part) {
         if matches!(h.weighting, W::Area | W::MassFlow) {
             return Err(format!("the {} of a histogram is taken on boundaries and surfaces: pick some, or weight by count or volume", h.weighting.label().to_lowercase()));
         }
-        let regions: Vec<&str> = if h.parts.is_empty() { set.zones.iter().map(|z| z.name.as_str()).collect() } else { h.parts.iter().filter_map(|p| zone(p)).collect() };
-        let derived: Vec<&DerivedPart> = h.parts.iter().filter_map(|p| parts.iter().find(|d| d.name == *p && zone(&d.name).is_none())).collect();
-        let cells = fluidcraft_post::volume::cells(set, &ev as &dyn Values, &regions, &derived, Some(&h.field), rho)?;
+        let regions: Vec<&str> = if h.parts.is_empty() { set.zones.iter().map(|z| z.name.as_str()).collect() } else { h.parts.iter().flat_map(|p| zones(p)).collect() };
+        let derived: Vec<&DerivedPart> = h.parts.iter().filter_map(|p| parts.iter().find(|d| d.name == *p && zones(p).is_empty())).collect();
+        let cells = fluidcraft_post::volume::cells(set, &ev as &dyn Values, &regions, &derived, Some(&h.field), &|_| rho)?;
         let weight = |v: f64| if h.weighting == W::Volume { v } else { 1.0 };
         return Ok((cells.into_iter().map(|(v, _, x)| (x, weight(v))).collect(), vec![]));
     }
@@ -369,11 +570,14 @@ pub fn histogram_values(case: &Case, set: &FieldSet, h: &fluidcraft::reports::Hi
     }
     let rec = Recorder {
         specs: vec![],
-        boundaries,
+        boundaries: case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect(),
         parts: parts.clone(),
-        meshes: if parts.iter().any(|p| matches!(p.shape, PartShape::Stl { .. })) { crate::scenes::part_meshes(case) } else { vec![] },
+        meshes: meshes(case, &parts),
         functions: functions.clone(),
         rho,
+        taken: BTreeMap::new(),
+        regions: vec![],
+        solids: vec![],
         said: HashSet::new(),
     };
     let src = crate::particles::SetSource(set);
@@ -588,6 +792,10 @@ impl Solution<'_> {
                 let c = [0, 1, 2].map(|k| 0.5 * (min[k] + max[k]));
                 Box::new(move |x| Some(fluidcraft_post::geom::sub(x, c)))
             }
+            PartShape::TurnedBox { centre, .. } => {
+                let c = *centre;
+                Box::new(move |x| Some(fluidcraft_post::geom::sub(x, c)))
+            }
             PartShape::Cylinder { from, to, .. } => {
                 let (a, b) = (*from, *to);
                 Box::new(move |x| {
@@ -695,51 +903,83 @@ pub fn complete(case: &Case, r: &mut Report, set: Option<&FieldSet>) -> Result<(
     Ok(())
 }
 
-/// The columns of `reports.csv` for `reports`: one per distinct statistic, named after the first
-/// report that computes it, with its definition.
-fn columns(reports: &ObjectList<Report>) -> Vec<(u64, fluidcraft_case::results::Column, serde_json::Value)> {
-    let mut v: Vec<(u64, fluidcraft_case::results::Column, serde_json::Value)> = vec![];
+/// The point probes and the loads on named surfaces that a run's `samples.csv` has columns for:
+/// those it started with.
+pub type Started = (Vec<ProbeSpec>, Vec<SurfaceLoadSpec>);
+
+/// The columns of `reports.csv` for `reports`: one per distinct value the solver gives that has
+/// none in `samples.csv` ([`Started`]), named after the first report that reads it, with its
+/// definition.
+fn columns(reports: &ObjectList<Report>, started: &Started) -> Vec<(Slot, fluidcraft_case::results::Column, serde_json::Value)> {
+    let mut v: Vec<(Slot, fluidcraft_case::results::Column, serde_json::Value)> = vec![];
     for r in normalised(reports).iter() {
-        let Some(k) = r.solver_key() else { continue };
-        if !v.iter().any(|c| c.0 == k) {
+        let Some(slot) = Slot::of(r) else { continue };
+        let has_its_own = match slot {
+            Slot::Probe(k) => started.0.iter().any(|p| p.key() == k),
+            Slot::Load(k) => started.1.iter().any(|l| l.key() == k),
+            Slot::Recorded(_) => false,
+        };
+        if !has_its_own && !v.iter().any(|c| c.0 == slot) {
             // a coefficient's column holds the force or moment it divides
+            let raw = r.raw_load_key().is_some() || matches!(slot, Slot::Load(_));
             let unit = match r.load_kind_any() {
-                Some(LoadKind::Force { .. }) => "N".into(),
-                Some(LoadKind::Moment { .. }) => "N m".into(),
-                None => r.unit().into_owned(),
+                Some(LoadKind::Force { .. }) if raw => "N".into(),
+                Some(LoadKind::Moment { .. }) if raw => "N m".into(),
+                _ => r.unit().into_owned(),
             };
-            let unit = if r.raw_load_key().is_some() { unit } else { r.unit().into_owned() };
-            v.push((k, fluidcraft_case::results::Column { name: r.name.clone(), unit }, serde_json::to_value(r).unwrap_or_default()));
+            v.push((slot, fluidcraft_case::results::Column { name: r.name.clone(), unit }, serde_json::to_value(r).unwrap_or_default()));
         }
     }
     v
 }
 
-/// Keep the values of the surface statistics of `reports` at `sample` in the run folder
-/// (`reports.csv`); nothing when there are none. Like the run's other files, a failure does not
-/// stop the run.
-pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, sample: &fluidcraft::tunnel::Sample, sink: &dyn Fn(crate::run::RunEvent)) {
-    let cols = columns(reports);
+/// Where a sample keeps the value of the report defined by `def`, a column of `reports.csv`.
+fn slot_of(def: &serde_json::Value) -> Option<Slot> {
+    let r: Report = serde_json::from_value(def.clone()).ok()?;
+    normalised(&ObjectList(vec![r])).0.first().and_then(Slot::of)
+}
+
+/// Write the values a run keeps in its folder (`reports.csv`) again from all its `samples`, once
+/// its reports have changed to `reports`. A report that went keeps its column.
+pub fn rewrite_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, started: &Started, samples: &[Sample], sink: &dyn Fn(crate::run::RunEvent)) {
+    let mut cols = columns(reports, started);
+    for (c, def) in w.report_columns() {
+        if let Some(slot) = slot_of(def).filter(|slot| !cols.iter().any(|x| x.0 == *slot || x.1.name == c.name)) {
+            cols.push((slot, c.clone(), def.clone()));
+        }
+    }
     if cols.is_empty() {
         return;
     }
-    let values: Vec<f64> = cols.iter().map(|c| sample.surface_stat(c.0)).collect();
+    let rows = samples.iter().map(|s| (s.step as u64, s.time, cols.iter().map(|c| c.0.held(s).unwrap_or(f64::NAN)).collect())).collect();
+    let r = w.rewrite_report_values(cols.into_iter().map(|(_, c, d)| (c, d)).collect(), rows);
+    crate::run::written(w, "reports.csv", r, sink);
+}
+
+/// Keep the values the solver gives for `reports` at `sample` in the run folder (`reports.csv`),
+/// but those in `samples.csv`; nothing when there are none. Like the run's other files, a failure
+/// does not stop the run.
+pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, started: &Started, sample: &Sample, sink: &dyn Fn(crate::run::RunEvent)) {
+    let cols = columns(reports, started);
+    if cols.is_empty() {
+        return;
+    }
+    let values: Vec<f64> = cols.iter().map(|c| c.0.held(sample).unwrap_or(f64::NAN)).collect();
     let cols: Vec<(fluidcraft_case::results::Column, serde_json::Value)> = cols.into_iter().map(|(_, c, d)| (c, d)).collect();
     let r = w.report_values(sample.step as u64, sample.time, &cols, &values);
     crate::run::written(w, "reports.csv", r, sink);
 }
 
-/// Put the values of the surface statistics a run kept in its folder `dir` (`reports.csv`) on
-/// its samples, matched by step.
-pub fn read_into(dir: &std::path::Path, samples: &mut [fluidcraft::tunnel::Sample]) -> Result<(), String> {
+/// Put the values a run kept in its folder `dir` (`reports.csv`) on its samples, matched by step.
+pub fn read_into(dir: &std::path::Path, samples: &mut [Sample]) -> Result<(), String> {
     let (defs, _, rows) = fluidcraft_case::results::read_reports(dir).map_err(|e| format!("{}: {e}", dir.join("reports.csv").display()))?;
-    let keys: Vec<Option<u64>> = defs.into_iter().map(|d| serde_json::from_value::<Report>(d).ok().and_then(|r| normalised(&ObjectList(vec![r])).0.pop().and_then(|r| r.solver_key()))).collect();
+    let slots: Vec<Option<Slot>> = defs.iter().map(slot_of).collect();
     let at: std::collections::HashMap<usize, usize> = samples.iter().enumerate().map(|(i, s)| (s.step, i)).collect();
     for row in rows {
         let Some(&i) = row.first().and_then(|s| at.get(&(*s as usize))) else { continue };
-        for (k, v) in keys.iter().zip(row.iter().skip(2)) {
-            if let (Some(k), true) = (k, v.is_finite()) {
-                samples[i].surface_stats.push((*k, *v));
+        for (slot, v) in slots.iter().zip(row.iter().skip(2)) {
+            if let (Some(slot), true) = (slot, v.is_finite()) {
+                slot.put(&mut samples[i], *v);
             }
         }
     }

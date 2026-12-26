@@ -68,7 +68,7 @@ impl Panel<'_> {
     fn strength(&mut self, ui: &mut egui::Ui, c: &Continuum, cc: &CurvatureCorrection) {
         const LABEL: &str = "Curvature correction strength";
         crate::app::field(ui, LABEL);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.num_box(ui, "curvature_correction.scale", LABEL, Some(cc.scale.value), "", Dim::NONE, 80.0, "") {
                 self.change("curvature_correction.scale", json!(v));
             }

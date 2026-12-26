@@ -395,7 +395,7 @@ fn main() {
     if points > 0.0 {
         let floor = env_top("KCS_CURV_MIN", g.hull / 4.0);
         let parts = vec![("hull".to_string(), full.clone())];
-        let ask = fluidcraft_fv::surface_size::LocalAsk { points: Some(points), cells: None, coarse: g.hull, floor };
+        let ask = fluidcraft_fv::surface_size::LocalAsk { points: Some(points), cells: None, coarse: g.hull, floor, wound: false };
         let sizes = fluidcraft_fv::surface_size::local_sizes(&parts, &ask);
         for (size, tris) in fluidcraft_fv::surface_size::bins(&sizes[0], g.hull, floor) {
             println!("curvature refinement: {} triangles at {:.1} mm", tris.len(), size * 1e3);

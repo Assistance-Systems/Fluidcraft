@@ -1,0 +1,31 @@
+# runner = "cargo-test": the tests in tests/moving_walls.rs assert these themselves.
+[[check]]
+grid = "all"
+metric = "velocity error between a belt and a wall at rest, of the belt's speed"
+max_abs = 2e-5
+[[check]]
+grid = "all"
+metric = "force on a solid that slides, against the exact"
+max_abs_error_pct = 0.1
+[[check]]
+grid = "all"
+metric = "velocity error round a cylinder that turns in another, of its speed"
+max_abs = 0.01
+[[check]]
+grid = "all"
+metric = "torque on that cylinder, against the exact"
+max_abs_error_pct = 1.0
+[[check]]
+grid = "all"
+metric = "velocity in the cavity against Ghia et al., of the lid's speed"
+max_abs = 0.01
+note = "they give about 1 % for their own accuracy"
+[[check]]
+grid = "all"
+metric = "velocity error under a belt with boxes of finer cells on it, of its speed"
+max_abs = 1e-4
+[[check]]
+grid = "gpu"
+metric = "graphics card against processor: velocity of the stream's, and force"
+max_abs = 1e-4
+note = "1e-6 in double precision"

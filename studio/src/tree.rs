@@ -106,6 +106,18 @@ impl NodeId {
         matches!(self, NodeId::Obj(Kind::Monitor | Kind::Scene | Kind::Table, _) | NodeId::ReportValues | NodeId::Table(_))
     }
 
+    /// Whether its tab shows a run of `case` as it goes: the flow, or a plot or the values of its
+    /// reports.
+    pub fn shows_a_run(&self, case: &Case) -> bool {
+        match self {
+            NodeId::Obj(Kind::Scene, n) => {
+                case.scenes.by_name(n).is_some_and(|s| matches!(s.kind, SceneKind::Field(_) | SceneKind::VelocityHorizontal | SceneKind::VelocityVertical))
+            }
+            NodeId::Obj(Kind::Monitor, _) | NodeId::ReportValues => true,
+            _ => false,
+        }
+    }
+
     /// Whether the node still exists in `case`.
     pub fn exists(&self, case: &Case) -> bool {
         match self {
@@ -394,6 +406,16 @@ thread_local! {
 /// Tell the tree which stopping criteria the run meets now.
 pub fn set_met(names: Vec<String>) {
     MET.with(|c| *c.borrow_mut() = names);
+}
+
+thread_local! {
+    /// The value of each report that has one, by name, drawn after its name.
+    static VALUES: std::cell::RefCell<std::collections::HashMap<String, crate::answer::Value>> = std::cell::RefCell::new(Default::default());
+}
+
+/// Tell the tree the reports' values now.
+pub fn set_values(values: std::collections::HashMap<String, crate::answer::Value>) {
+    VALUES.with(|c| *c.borrow_mut() = values);
 }
 
 const X: [f64; 3] = [1.0, 0.0, 0.0];
@@ -844,7 +866,7 @@ fn asymptotic_item(ui: &mut egui::Ui, case: &Case, text: &str, report: &str, out
 const PRESSURE_FORCE_HINT: &str = "Only the force the pressure puts on the surfaces, along the walls' normals (STAR-CCM+: force report, pressure; Fluent: pressure force). Finite-volume runs; the lattice solver gives the total only";
 const SHEAR_FORCE_HINT: &str = "Only the force the flow's friction puts on the surfaces, along the walls (STAR-CCM+: force report, shear; Fluent: viscous force). Finite-volume runs; the lattice solver gives the total only";
 const PROBE_SET_HINT: &str = "The value of a field at a point over the run. Any field of the solution, a derived field or a field function works, a point can follow a point probe part, and a probe set takes the points of a CSV file (STAR-CCM+: point probe parts, monitors; Fluent: point surfaces, surface monitors)";
-const VOLUME_HINT: &str = "A statistic of a field over the cells of regions and derived parts: volume or mass average, integral, extremes, the volume or mass itself (STAR-CCM+: volume average, volume integral, mass average reports; Fluent: volume integrals). Finite-volume runs";
+const VOLUME_HINT: &str = "A statistic of a field over the cells of regions, solids and derived parts: volume or mass average, integral, extremes, the volume or mass itself (STAR-CCM+: volume average, volume integral, mass average reports; Fluent: volume integrals). Finite-volume runs";
 const COP_HINT: &str = "The point on a plane where the moment of a force vanishes: where it acts, from the force and its moment (STAR-CCM+: centre of pressure report; Fluent: center of pressure in the force report)";
 const SYSTEM_HINT: &str = "What the run reports about itself at every sample: its cell count, the time a step takes, the time elapsed, the memory it holds, the million cell updates per second. They plot like any report";
 
@@ -944,6 +966,10 @@ fn new_report_menu(ui: &mut egui::Ui, case: &Case, out: &mut Vec<Command>) {
             let name = if stat.uses_field() { format!("{} of {}", stat.label(), field.to_lowercase()) } else { stat.label().to_string() };
             let kind = ReportKind::Volume { statistic: stat, field: fluidcraft_case::scene::FieldRef::new(field), parts: regions.clone(), field_unit: String::new() };
             edit(ui, stat.label(), Edit::AddReport { report: Report::new(&name, kind) }, out);
+        }
+        for s in case.setup.solids.iter().filter(|s| s.part_name().is_some()) {
+            let report = Report::highest_temperature(&s.name);
+            edit(ui, &report.name.clone(), Edit::AddReport { report }, out);
         }
     })
     .response
@@ -1251,7 +1277,23 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
             crate::groupui::grouped(ui, case, st0, out0, "reports", &entries, &|n| NodeId::obj(Kind::Report, n), &mut |ui, st, out, name| {
                 let Some(r) = case.reports.by_name(name) else { return };
                 let node = NodeId::obj(Kind::Report, &r.name);
-                if let Some(resp) = leaf(ui, node.clone(), RichText::new(&r.name), st, out) {
+                // (one the filter hides takes no line)
+                let value = VALUES.with(|c| c.borrow().get(&r.name).cloned()).filter(|_| st.shows(&node));
+                let drawn = match value {
+                    Some(v) => {
+                        ui.horizontal(|ui| {
+                            let resp = leaf(ui, node.clone(), RichText::new(&r.name), st, out);
+                            // (its name being typed takes the room)
+                            if resp.is_some() {
+                                crate::answer::beside(ui, &v);
+                            }
+                            resp
+                        })
+                        .inner
+                    }
+                    None => leaf(ui, node.clone(), RichText::new(&r.name), st, out),
+                };
+                if let Some(resp) = drawn {
                     let (sta, o) = (state(st), &mut *out);
                     resp.context_menu(|ui| {
                         crate::nodeactions::menu(ui, case, &node, sta, o, &mut |ui, slot, out| match slot {
@@ -1501,8 +1543,10 @@ fn tunnel_folders(ui: &mut egui::Ui, case: &Case, cx: &mut Cx) {
                             r.context_menu(|ui| crate::nodeactions::menu(ui, case, &NodeId::Part, st, o, &mut |ui, slot, o| part_menus(ui, case, slot, o)));
                         }
                         part_surface_leaves(ui, case, cx.st, &mut cx.out, &NodeId::Part, &own);
+                    } else if let Some(m) = crate::setuptree::mesh_without_a_part(case) {
+                        ui.weak(format!("  (none needed: the case runs on the mesh \"{m}\")"));
                     } else {
-                        ui.weak("  (none: press Import part, or right-click Parts to import an STL or add a part)");
+                        ui.weak("  (none: press Import part, or right-click Parts to import or add one)");
                     }
                 },
                 |ui, slot, out| geometry_menu(ui, case, busy, slot, out),
@@ -1531,7 +1575,10 @@ pub(crate) fn geometry_menu(ui: &mut egui::Ui, case: &Case, busy: bool, slot: Sl
     match slot {
         Slot::Menu(_) => new_part_menu(ui, out),
         Slot::Extra if case.tunnel.parts.is_empty() => {
-            let r = ui.add_enabled(!busy, egui::Button::new("Import STL…")).on_hover_text("Read an STL file as the case's part").on_disabled_hover_text(crate::nodeactions::LOCKED);
+            let r = ui
+                .add_enabled(!busy, egui::Button::new("Import part…"))
+                .on_hover_text("Read STL, 3MF or STEP files as the case's parts, a unit each")
+                .on_disabled_hover_text(crate::nodeactions::LOCKED);
             if r.clicked() {
                 out.push(Command::ImportStl);
                 ui.close();
@@ -1654,6 +1701,27 @@ mod tests {
     use super::*;
     use fluidcraft::case::{RansModel, TimeScheme};
 
+    #[test]
+    fn a_picture_or_plot_of_the_run_stays_in_front_when_a_new_run_starts() {
+        let mut case = Case::default();
+        case.scenes.0.push(fluidcraft::case::Scene::new("Streamlines", SceneKind::Field(Default::default())));
+        let scene = |n: &str| NodeId::obj(Kind::Scene, n);
+        for n in [
+            scene("Streamlines"),
+            scene("Velocity, Z section"),
+            scene("Velocity, Y section"),
+            NodeId::obj(Kind::Monitor, &case.monitors.get(0).unwrap().name),
+            NodeId::ReportValues,
+        ] {
+            assert!(n.exists(&case) && n.shows_a_run(&case), "{n:?}");
+        }
+        // the geometry shows nothing of it, nor does a scene that is gone
+        let geometry = case.scenes.iter().find(|s| s.kind == SceneKind::Geometry).unwrap();
+        for n in [scene(&geometry.name), scene("Gone"), NodeId::Solver, NodeId::Part] {
+            assert!(!n.shows_a_run(&case), "{n:?}");
+        }
+    }
+
     /// The text the tree paints for `case`, as it shows on the second frame (the first lays out).
     fn painted(case: &Case) -> Vec<String> {
         painted_with(case, &Default::default())
@@ -1774,6 +1842,27 @@ mod tests {
         assert!(t.iter().any(|s| s == "Copy conditions to…"), "{t:?}");
     }
 
+    /// An imported mesh has none of the wind tunnel's sides, so the tunnel's boundaries are "not
+    /// used" while the solver runs on it, and its inlet is put aside. On a mesh of the tunnel it is
+    /// the other way round.
+    #[test]
+    fn a_boundary_the_mesh_does_not_have_is_not_used() {
+        let mut s = fluidcraft_api::Session::default();
+        fluidcraft_api::execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let has = |t: &[String], x: &str| t.iter().any(|s| s == x);
+        let t = painted(&s.case);
+        for x in ["inlet  (inlet)", "outlet  (outlet)", "wall_airfoil  (wall)", "Outlet  (not used)", "Tunnel sides  (not used)"] {
+            assert!(has(&t, x), "{x} not in {t:?}");
+        }
+        assert!(!t.iter().any(|x| x.starts_with("Inlet")), "{t:?}");
+        fluidcraft_api::execute(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant", "gpu": false}})).unwrap();
+        let t = painted(&s.case);
+        for x in ["Inlet  (inlet)", "Outlet  (outlet)", "outlet  (not used)", "wall_airfoil  (not used)"] {
+            assert!(has(&t, x), "{x} not in {t:?}");
+        }
+        assert!(!t.iter().any(|x| x.starts_with("inlet")), "{t:?}");
+    }
+
     /// A group is a sub-folder of its folder: drawn with its objects inside, before the objects of
     /// no group, with the menu of a folder; the objects' own paths stay as they are.
     #[test]
@@ -1883,6 +1972,19 @@ mod tests {
         badges.insert(lattice, Badge { cells: Some("1.24 M cells".into()), stale: Some("Out of date: base size changed".into()), ..Default::default() });
         let t = painted_with(&case, &badges);
         assert!(t.iter().any(|x| x == "· 1.24 M cells") && !t.iter().any(|x| x == "⚠"), "{t:?}");
+    }
+
+    /// A report shows its value after its name once there is one.
+    #[test]
+    fn a_report_shows_its_value_after_its_name() {
+        let case = Case::default();
+        assert!(!painted(&case).iter().any(|t| t.contains("12.31 N")));
+        let v = crate::answer::Value { text: "12.31 N".into(), tip: "From run 3 at iteration 300.".into(), unsettled: false };
+        set_values([("Drag force".to_string(), v)].into());
+        let t = painted(&case);
+        set_values(Default::default());
+        let name = t.iter().position(|x| x == "Drag force").expect("the report");
+        assert_eq!(t[name + 1], "· 12.31 N", "{t:?}");
     }
 
     /// The wind tunnel's tree lists its boundaries as the setup has them, with their types:

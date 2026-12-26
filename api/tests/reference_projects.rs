@@ -42,6 +42,9 @@ fn run_project(id: &str) {
     assert!(session.case.tunnel.out.starts_with(&copy), "output must stay beside the copied project");
     let check = execute(&mut session, "case.check", json!({})).unwrap().json;
     assert_eq!(check["can_run"], true, "{id}: {check}");
+    // what stands above Studio's tree when the project is opened: a case we ship has nothing to put right
+    let to_do: Vec<String> = session.issues().into_iter().filter(|i| i.severity != fluidcraft::case::Severity::Info).map(|i| i.message).collect();
+    assert!(to_do.is_empty(), "{id}: {to_do:?}");
     if id != "fv-cylinder-2d1" {
         assert!(!session.case.tables.0.is_empty(), "the comparison profile must be included");
     }

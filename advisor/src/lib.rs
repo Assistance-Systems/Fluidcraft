@@ -49,6 +49,7 @@ mod properties;
 mod reynolds_stress;
 mod rotation;
 mod load_parts;
+mod passage;
 mod roughness;
 mod rules;
 mod solar;
@@ -60,9 +61,11 @@ mod free_surface_scale;
 mod gas;
 mod turbulence_options;
 mod viscous_stress;
+mod vegetation;
 mod ventilation;
 mod vof;
 mod wall_layers;
+mod wind_site;
 
 pub use blade::BladeFacts;
 pub use broadband::BroadbandFacts;
@@ -95,8 +98,10 @@ pub use gas::GasFacts;
 pub use unvalidated::{Validation, FAMILIES as UNVALIDATED_FAMILIES};
 pub use turbulence_options::TurbulenceOptionFacts;
 pub use viscous_stress::ViscousStressFacts;
+pub use vegetation::{takes_the_terms, RoomFacts, VegetationFacts};
 pub use ventilation::VentilationFacts;
 pub use vof::{SurfaceTensionFacts, SurfaceZoneFacts, SurfaceZoneKind};
+pub use wind_site::{WindFacts, WindStudyFacts};
 
 /// What part of the simulation a rule looks at, in the order a user sets a case up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -367,7 +372,7 @@ pub struct CategoryStatus {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Verdict {
     pub stage: Stage,
-    /// The stage's name.
+    /// The stage's name ("Rough answer" for a Draft that has run, which is no more than ready).
     pub label: String,
     /// What the stage means.
     pub meaning: String,
@@ -398,12 +403,16 @@ pub fn verdict(issues: &[Issue], run: Option<&RunFacts>, study: &StudyFacts) -> 
     } else if ran.is_none() {
         let why = match run {
             Some(r) if r.failed.is_some() => "the last run failed; run again once the setup is fixed",
-            Some(r) if !r.finished => "the run is going; the run checks follow when it ends",
+            // (stopped before its first step it left nothing to go on with: the case is as before)
+            Some(r) if r.stopped_early && r.steps > 0 => "the run was stopped before its result had settled: Run goes on from there, and the run checks follow when it ends",
+            Some(r) if !r.finished && !r.stopped_early => "the run is going; the run checks follow when it ends",
             // the run is not the case's: its checks were not made
             _ if issues.iter().any(|i| i.rule == "bp.convergence.run_outdated") => "the case changed since the run: run it again to check the result",
             _ => "run the case; residuals, settled forces and wall y+ are checked when it ends",
         };
         (Stage::ReadyToRun, why.to_string())
+    } else if ran.is_some_and(|r| r.draft) {
+        (Stage::ReadyToRun, "run at Standard for a result to use".to_string())
     } else if !study.uncertainty {
         (Stage::Valid, "for numbers to hand over, run a grid study (three grids, each about 1.4× finer) to get their numerical uncertainty".to_string())
     } else {
@@ -421,7 +430,12 @@ pub fn verdict(issues: &[Issue], run: Option<&RunFacts>, study: &StudyFacts) -> 
             }
         })
         .collect();
-    Verdict { stage, label: stage.label().into(), meaning: stage.meaning().into(), next, open: open.len(), accepted, categories }
+    // (a Draft that has run is no more than ready, but the words say that it ran)
+    let (label, meaning) = match stage {
+        Stage::ReadyToRun if ran.is_some_and(|r| r.draft) => ("Rough answer", "the setup follows best practice, and its Draft run gave a rough answer on a coarse mesh"),
+        s => (s.label(), s.meaning()),
+    };
+    Verdict { stage, label: label.into(), meaning: meaning.into(), next, open: open.len(), accepted, categories }
 }
 
 #[cfg(test)]

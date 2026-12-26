@@ -4,6 +4,7 @@
 
 mod acoustics;
 mod advisor;
+mod answer;
 mod app;
 mod tableprops;
 mod automesh;
@@ -61,6 +62,7 @@ mod ribbon;
 mod ribbon_icons;
 mod scene_editor;
 mod importdialog;
+mod insideview;
 mod keys;
 mod selection;
 mod setupdialogs;
@@ -84,6 +86,7 @@ mod bugreport;
 mod updatecheck;
 mod viewport;
 mod views3d;
+mod windcomfort;
 mod worker;
 mod xyplot;
 mod xyz;

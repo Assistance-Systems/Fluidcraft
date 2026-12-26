@@ -396,7 +396,7 @@ impl Panel<'_> {
         let (key, label) = ("mixture.exponent", "   Richardson–Zaki exponent");
         let e = &m.exponent;
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(v) = self.num_box(ui, key, label, Some(e.value), "", Dim::NONE, 90.0, "") {
                 self.change(key, json!(v));
             }
@@ -423,7 +423,7 @@ impl Panel<'_> {
                 StartRegion::Box { .. } => ("box", "Start box"),
             };
             crate::app::field(ui, label);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if let Some(v) = self.num_box(ui, &k("fraction"), label, Some(st.fraction), "", Dim::NONE, 60.0, "") {
                     self.change(&k("fraction"), json!(v));
                 }
@@ -470,24 +470,9 @@ impl Panel<'_> {
             }
             InjectionPlace::Zone { shape } => {
                 self.pick(ui, &k("place"), "   Where", "zone", &places);
-                let shapes = options(&[("sphere", "Sphere"), ("box", "Box"), ("cylinder", "Cylinder")]);
+                let shapes = options(&super::zones::SHAPES);
                 self.pick(ui, &k("shape.type"), "   Shape", super::zones::shape_id(shape), &shapes);
-                match *shape {
-                    ZoneShape::Sphere { centre, radius } => {
-                        self.vec3(ui, &k("shape.centre"), "   Centre", centre, "m", Dim::LENGTH);
-                        self.num(ui, &k("shape.radius"), "   Radius", radius, "m", Dim::LENGTH);
-                    }
-                    ZoneShape::Box { min, max } => {
-                        self.vec3(ui, &k("shape.min"), "   From corner", min, "m", Dim::LENGTH);
-                        self.vec3(ui, &k("shape.max"), "   To corner", max, "m", Dim::LENGTH);
-                    }
-                    ZoneShape::Cylinder { centre, axis, radius, length } => {
-                        self.vec3(ui, &k("shape.centre"), "   Centre", centre, "m", Dim::LENGTH);
-                        self.vec3(ui, &k("shape.axis"), "   Axis direction", axis, "", Dim::NONE);
-                        self.num(ui, &k("shape.radius"), "   Radius", radius, "m", Dim::LENGTH);
-                        self.num(ui, &k("shape.length"), "   Length along the axis", length, "m", Dim::LENGTH);
-                    }
-                }
+                self.shape_rows(ui, &k("shape"), "   ", shape);
             }
         }
         let rates = options(&[("mass_flow", "Mass flow"), ("volume_flow", "Volume flow")]);
@@ -517,7 +502,7 @@ impl Panel<'_> {
                 };
                 let hint = format!("{} (the starting value)", m.initial);
                 crate::app::field(ui, label);
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if let Some(v) = self.num_box(ui, "dispersed.fraction", label, current, "", Dim::NONE, 90.0, &hint) {
                         self.change("dispersed.fraction", json!(v));
                     }
@@ -660,6 +645,7 @@ mod tests {
         m.injections.push(Injection { name: "Floor".into(), place: InjectionPlace::Boundary { boundary: wall.clone() }, rate: InjectionRate::MassFlow(1e-4), start: 2.0, duration: Some(5.0) });
         fluidcraft_api::execute(&mut session, "mixture.set", json!({"physics": p, "mixture": m})).unwrap();
         fluidcraft_api::execute(&mut session, "boundary.dispersed", json!({"region": region, "name": wall, "dispersed": {"type": "degassing"}})).unwrap();
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
         let ctx = egui::Context::default();
         let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
         let mut nodes = vec![SetupNode::Model(p.clone(), Model::Mixture), SetupNode::Model(p.clone(), Model::Phases), SetupNode::Physics(p.clone())];

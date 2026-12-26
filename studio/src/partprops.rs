@@ -121,7 +121,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
         PartSource::Parametric { .. } => "A SolidCraft design, rebuilt by SolidCraft with these parameter values (a few seconds when one changes).",
         PartSource::Discrete { file, .. } if is_step(file) => "A STEP file, read by SolidCraft: its shape stays as it is, but it can be moved, turned and scaled.",
         PartSource::Discrete { .. } => "A triangle file: its triangles stay as they are, but it can be moved, turned and scaled.",
-        PartSource::Buildings { .. } => "Buildings from a map file, in metres with the ground at z = 0. The lattice Boltzmann solver takes them.",
+        PartSource::Buildings { .. } => "Buildings from a map file, in metres with the ground at z = 0. Tools > Wind comfort… runs the wind round them from every direction.",
         PartSource::Box { .. } => "A box, centred on its position.",
         PartSource::Sphere { .. } => "A sphere about its position.",
         PartSource::Cylinder { .. } => "A cylinder along an axis, centred on its position.",
@@ -132,18 +132,17 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
         match (&mut d.source, &cur.source) {
             (PartSource::Box { .. }, PartSource::Box { size: was }) => {
                 row(ui, "Size");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     for a in 0..3 {
                         let e = number(ui, id(&format!("size.{a}")), was[a], "m", Dim::LENGTH, true, Some(SHOWN[a]), None, "", &mut out);
                         note(e, format!("size.{}", AXES[a]), &mut values, &mut editing);
                     }
-                    ui.weak("m");
                 });
                 ui.end_row();
             }
             (PartSource::Sphere { .. }, PartSource::Sphere { radius: was }) => {
                 row(ui, "Radius");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let e = number(ui, id("radius"), *was, "m", Dim::LENGTH, true, None, None, "", &mut out);
                     note(e, "radius".into(), &mut values, &mut editing);
                 });
@@ -151,19 +150,19 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
             }
             (PartSource::Cylinder { axis, .. }, PartSource::Cylinder { radius: r0, length: l0, axis: a0 }) => {
                 row(ui, "Radius");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let e = number(ui, id("radius"), *r0, "m", Dim::LENGTH, true, None, None, "", &mut out);
                     note(e, "radius".into(), &mut values, &mut editing);
                 });
                 ui.end_row();
                 row(ui, "Length");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let e = number(ui, id("length"), *l0, "m", Dim::LENGTH, true, None, None, "", &mut out);
                     note(e, "length".into(), &mut values, &mut editing);
                 });
                 ui.end_row();
                 row(ui, "Axis");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     for (a, t) in [(Axis::X, "X"), (Axis::Y, "Y"), (Axis::Z, "Z")] {
                         if ui.selectable_label(*axis == a, t).clicked() && a != *a0 {
                             new_source = Some(PartSource::Cylinder { radius: *r0, length: *l0, axis: a });
@@ -174,7 +173,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
             }
             (PartSource::Discrete { file, unit, solid }, PartSource::Discrete { .. }) => {
                 row(ui, "File");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let shown = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
                     ui.label(shown).on_hover_text(file.display().to_string());
                     if ui.small_button("Change…").on_hover_text("Pick another STL, 3MF or STEP file for this part").clicked() {
@@ -219,7 +218,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
             }
             (PartSource::Parametric { design, parameters, bodies }, PartSource::Parametric { parameters: was, .. }) => {
                 row(ui, "Design");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let shown = design.file_name().map_or_else(|| design.display().to_string(), |n| n.to_string_lossy().into_owned());
                     ui.label(shown).on_hover_text(design.display().to_string());
                     if ui.small_button("Change…").on_hover_text("Pick another SolidCraft design (.sc) for this part").clicked() {
@@ -235,7 +234,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
                 let mut drop = None;
                 for (k, expr) in parameters.iter_mut() {
                     row(ui, k);
-                    ui.horizontal(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         let e = text(ui, expr, 140.0);
                         editing |= e.0;
                         if e.1 && !expr.trim().is_empty() && was.get(k) != Some(expr) {
@@ -253,7 +252,7 @@ pub fn show(ui: &mut egui::Ui, case: &Case, name: &str, draft: &mut Draft, surfa
                     new_source = Some(PartSource::Parametric { design: design.clone(), parameters, bodies: bodies.clone() });
                 }
                 row(ui, "Set a parameter");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let (n, v) = &mut draft.new_param;
                     editing |= text(ui, n, 90.0).0;
                     ui.label("=");
@@ -329,7 +328,7 @@ fn placement(ui: &mut egui::Ui, name: &str, was: &Placement, fx: Option<&Fx>, fr
             row(ui, label);
             ui.vertical(|ui| {
                 for a in 0..3 {
-                    ui.horizontal(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         let e = number(ui, id(&format!("{key}.{a}")), v[a], unit, dim, false, Some(SHOWN[a]), fx, &format!("placement.{key}.{a}"), out);
                         note(e, format!("{key}.{}", AXES[a]), values, editing);
                     });
@@ -338,7 +337,7 @@ fn placement(ui: &mut egui::Ui, name: &str, was: &Placement, fx: Option<&Fx>, fr
             ui.end_row();
         }
         row(ui, "Scale");
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             let e = number(ui, id("scale"), was.scale, "", Dim::NONE, true, Some("×"), fx, "placement.scale", out);
             note(e, "scale".into(), values, editing);
         });
@@ -415,7 +414,7 @@ pub fn order_words(pivot: Pivot) -> &'static str {
 /// placement with the pivot picked; its numbers stay, so a part already turned or scaled moves.
 fn pivot_choice(ui: &mut egui::Ui, was: &Placement) -> Option<Placement> {
     let mut picked = None;
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         for (p, t, tip) in [
             (Pivot::Centre, "Part centre", "Turn and scale the part about the centre of its box, as its file or shape makes it: it turns in place. A part already turned or scaled moves when you change this"),
             (Pivot::Origin, "Origin", "Turn and scale the part about 0, 0, 0 of its file or shape: a part far from it swings round. A part already turned or scaled moves when you change this"),
@@ -432,7 +431,7 @@ fn pivot_choice(ui: &mut egui::Ui, was: &Placement) -> Option<Placement> {
 /// now picked: a part's STL file, an imported mesh. The unit clicked, when it is another.
 pub(crate) fn unit_buttons(ui: &mut egui::Ui, now: LengthUnit) -> Option<LengthUnit> {
     let mut picked = None;
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         for u in LengthUnit::ALL {
             if ui.selectable_label(now == u, u.label()).clicked() && now != u {
                 picked = Some(u);
@@ -446,7 +445,7 @@ pub(crate) fn unit_buttons(ui: &mut egui::Ui, now: LengthUnit) -> Option<LengthU
 /// (STAR-CCM+: Transform > Rotate). Returns the placement turned.
 fn quarter_turns(ui: &mut egui::Ui, was: &Placement) -> Option<Placement> {
     let mut turned = None;
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         for (a, t) in SHOWN.iter().enumerate() {
             let tip = format!("Turn the part 90° about {t} through its pivot, after the turns it has (right-handed: X towards Y, Y towards Z, Z towards X). The rotation numbers change to the turns that do it");
             if ui.small_button(format!("90° about {t}")).on_hover_text(tip).clicked() {
@@ -535,5 +534,25 @@ mod tests {
         for t in [order_words(Pivot::Centre), "Turn about", "Part centre", "Origin", "Rotate", "90° about X", "90° about Z"] {
             assert!(text.iter().any(|x| x == t), "{t}: {text:?}");
         }
+    }
+
+    /// Every row ends in sight in the browser as it is when Studio starts, also one that follows
+    /// a parameter.
+    #[test]
+    fn a_narrow_panel_shows_the_whole_of_every_row() {
+        let mut s = fluidcraft_api::Session::default();
+        let mut run = |id: &str, p: serde_json::Value| fluidcraft_api::execute(&mut s, id, p.clone()).unwrap_or_else(|e| panic!("{id} {p}: {}", e.message));
+        run("parts.add", json!({"name": "Plate", "source": {"type": "box", "size": [0.012345, 0.2, 0.2]}, "placement": {"translate": [-123.456, 0.0, 0.0]}}));
+        run("parts.add", json!({"name": "Ball", "source": {"type": "sphere", "radius": 0.5}}));
+        run("parts.add", json!({"name": "Rod", "source": {"type": "cylinder", "radius": 0.5, "length": 1.0, "axis": "z"}}));
+        run("parameter.add", json!({"name": "yaw", "value": "15 deg"}));
+        run("value.bind", json!({"node": "geometry/parts/Plate", "field": "placement.rotate.2", "expression": "${yaw}"}));
+        for part in ["Plate", "Ball", "Rod"] {
+            let mut draft = Draft::default();
+            let past = crate::app::past_the_edge(|ui| drop(show(ui, &s.case, part, &mut draft, &Surfaces::new())));
+            assert!(past.is_empty(), "{part}: {past:#?}");
+        }
+        let past = crate::app::past_the_edge(|ui| drop(file_part_placement(ui, "Part")));
+        assert!(past.is_empty(), "a file's part: {past:#?}");
     }
 }

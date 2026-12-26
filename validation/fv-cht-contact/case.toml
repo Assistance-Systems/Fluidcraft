@@ -1,0 +1,32 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-cht-contact"
+title = "Solids that touch: a contact resistance in series, flat and round (exact)"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "PHYS-CHT"
+tests = "Conjugate heat transfer between two solids that touch: a still fluid, two parts with a layer of paste between them and convection in series, and radial conduction through a lagged pipe with and without a contact resistance; heat flow and the step in temperature across the joint"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "flat"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "cht_contact"
+filter = "two_parts_with_paste_between_them_conduct_the_exact_heat"
+
+[[harness.run]]
+grid = "round"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "cht_contact"
+filter = "lagging_on_a_pipe_touches_it_all_the_way_round"
+
+[setup]
+geometry = "flat: a fluid gap 0.1 m, a chip 0.03 m and a sink 0.05 m thick behind each other, cross-section 0.06 m x 0.04 m; round: a pipe of 20 mm inner and 24 mm outer radius in a layer out to 30 mm, 20 mm long, drawn with 48 and 60 corners"
+fluid = "still fluid, k = 1 W/(m·K), held at 400 K at x = 0"
+solid = "flat: k = 5 and 20 W/(m·K), 0.2 mm of paste of 0.01 W/(m·K) between them, h = 50 W/(m²·K) to 290 K behind; round: k = 15 and 25 W/(m·K), the pipe held at 400 K inside, h = 2000 W/(m²·K) to 300 K outside, R'' = 3e-4 m²·K/W or none between them"
+mesh = "fluid 10 x 3 x 2 cells; every solid meshed from its own surface, so the shared faces do not match (round: 1 mm cells)"
+solver = "steady SIMPLE with the energy equation, touching solids solved as one system in every outer iteration, 600 and 10 iterations"

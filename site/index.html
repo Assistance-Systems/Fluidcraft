@@ -89,7 +89,7 @@
     </div>
     <figure></figure>
     <p>FluidCraft solved steady RANS with k–ω SST on a 28,014-cell O-grid. The 1 m wing section sits in a 14.6 m/s air stream. The plots use the exported mesh and fields at iteration 2,000.</p>
-    <p>The run hit its iteration limit. Drag varied by 0.66% over the last 100 iterations, above the 0.20% target. No grid study was performed.</p>
+    <p>The run hit its iteration limit with drag still varying by more than the 0.20% target. No grid study was performed.</p>
   </dialog>
 
   <dialog id="film" aria-labelledby="film-title">
@@ -107,8 +107,8 @@
       <summary>Read the video description</summary>
       <p><b>0:00</b> Streamlines trace the velocity field around a NACA 2412 wing section at 4° and a Reynolds number of one million.</p>
       <p><b>0:06</b> An example prompt summarises the commands an AI agent sent over MCP. The agent sets up the case, generates a 28,014-cell mesh and adds lift and drag monitors.</p>
-      <p><b>0:18</b> The advisor suggests a stopping criterion based on drag. Studio shows the forces changing during the run. The full CPU calculation stops at 2,000 iterations. Drag variation is 0.66%, above the 0.20% target.</p>
-      <p><b>0:36</b> Flow over a backward-facing step reattaches 6.45 step heights downstream. The experiment measured 6.26 ± 0.10, so the prediction falls outside that range.</p>
+      <p><b>0:18</b> The advisor suggests a stopping criterion based on drag. Studio shows the forces changing during the run. The full CPU calculation stops at 2,000 iterations. Drag variation over the last 100 is 0.36%, above the 0.20% target.</p>
+      <p><b>0:36</b> Flow over a backward-facing step reattaches 6.36 step heights downstream. The experiment measured 6.26 ± 0.10, so the prediction is at the upper edge of that range.</p>
       <p><b>0:44</b> Waves surround a fixed container ship. A dam break sends water around a block. Vortices coloured by speed show the wake of a Formula Student car.</p>
       <p><b>1:00</b> The wing section returns with an invitation to download FluidCraft, try a case and share feedback on GitHub.</p>
     </details>
@@ -122,11 +122,26 @@
     <div class="highlights">
       <article>
         <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M31 3C17 8 11 13 11 18s6 10 20 15"/><circle cx="24" cy="18" r="5.5"/>
+          <path d="M2 11h6M2 18h5M2 25h6"/>
+        </svg>
+        <h3>Compressible air</h3>
+        <p>Set the density to <em>Ideal gas</em> to run air from Mach 0 to about 0.8 with the finite-volume solver. The density-based solver for shocks now runs turbulent flow with k-ω SST. With a turbulence model, walls much hotter or colder than the air still give wrong heat and friction.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 36 36" aria-hidden="true">
           <rect x="7" y="7" width="22" height="22" rx="3"/><rect x="12" y="12" width="12" height="12" rx="1.5"/>
           <path d="M12 3v4m6-4v4m6-4v4M12 29v4m6-4v4m6-4v4M3 12h4m-4 6h4m-4 6h4m22-12h4m-4 6h4m-4 6h4"/>
         </svg>
-        <h3>More GPU options</h3>
-        <p>Eligible Spalart–Allmaras, realizable k-ε and fixed-body free-surface cases can now run on the GPU. Check the output to see which device ran your case.</p>
+        <h3>More on the GPU</h3>
+        <p>Compressible, Spalart–Allmaras, realizable k-ε and fixed-body free-surface cases can use the graphics card. The output says which device ran your case.</p>
+      </article>
+      <article>
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M18 3 31 8v9c0 8-5 13-13 16-8-3-13-8-13-16V8Z"/><path d="m11.5 18 4.5 4.5 9-9"/>
+        </svg>
+        <h3>Sturdier runs</h3>
+        <p>Faults that made cars, wings and buildings diverge on the default automated mesh are corrected, apart from the known issues in the release notes. Rerun finite-volume cases on automated meshes from 0.12.0 or earlier.</p>
       </article>
       <article>
         <svg viewBox="0 0 36 36" aria-hidden="true">
@@ -134,39 +149,49 @@
           <path d="m4 10 2 10 9 5 3-7-4-8Zm2 10-2 6m11-1 3 9m0-32-4 8 11 1 7-1m-7 1 2 10-9 13m9-13 5 5" stroke-width="1.35"/>
         </svg>
         <h3>Inspect the mesh in 3D</h3>
-        <p>Find the largest change in cell volume and inspect the two neighbours. Switch between Model, Inspect and Focus to see the mesh alongside its settings.</p>
-      </article>
-      <article>
-        <svg viewBox="0 0 36 36" aria-hidden="true">
-          <path d="M4 19C4 12 19 13 34 22 23 21 4 24 4 19Z"/>
-          <path d="M2 12C10 4 26 12 34 16M2 6C12 0 26 6 34 10M2 25C7 29 22 25 34 27M2 31C9 35 22 30 34 32" stroke-width="1.6"/>
-        </svg>
-        <h3>Experimental mesh option</h3>
-        <p>Adaptive mesh quality is off by default. Try it on a copy of a trimmed mesh and compare wall coverage, cell count and drag after regenerating.</p>
+        <p>Find the largest change in cell volume and see the two neighbouring cells on their own. Model and Inspect keep the settings beside the mesh. Focus hides the panels.</p>
       </article>
     </div>
+    <p class="small also">Also in 0.13.0: a Windows installer, a note in Studio when a newer version is out, and an adaptive mesh quality option (experimental, off by default).</p>
   </section>
 
   <section id="features">
     <div class="wrap">
-      <div class="workbench">
-        <div>
-          <h2>Inside FluidCraft Studio</h2>
-          <p class="lede">Start with a ball in a 10 m/s wind. Watch the wake develop, read the drag and see whether the grid is fine enough to trust the result.</p>
-          <a class="action" href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/00-first-run.md">Your first run in 10 minutes <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
-        </div>
-        <figure>
-          <a href="images/studio-vortices.png" aria-label="Open full-size screenshot of the sphere example in Studio">
-            <img class="shot" src="images/studio-vortices.png" alt="Studio shows vortices behind the sphere, coloured by speed. The advisor warns that the grid is too coarse for reliable forces." width="1400" height="860" loading="lazy">
+      <div class="section-heading">
+        <h2>See the flow</h2>
+        <a class="action" href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/00-first-run.md">Your first run in 10 minutes <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+      </div>
+      <p class="lede">These are results from FluidCraft 0.13.0. The first two pictures are rendered in Blender from the exported results, and the last one is Studio itself.</p>
+      <div class="views" role="group" aria-label="Choose a picture" hidden>
+        <button type="button" aria-controls="view-car" aria-pressed="true">Airflow</button>
+        <button type="button" aria-controls="view-rocket" aria-pressed="false">Supersonic</button>
+        <button type="button" aria-controls="view-studio" aria-pressed="false">In Studio</button>
+      </div>
+      <div class="gallery">
+        <figure id="view-car">
+          <a href="images/flow-car.webp" aria-label="Open the full-size picture of the car">
+            <img class="shot" src="images/flow-car.webp" alt="A dark sports car in thin glowing lines that follow the air around it, blue in the free stream and orange where the air speeds up over the roof." width="2000" height="1229" loading="lazy">
           </a>
-          <figcaption>At 16 cells across the ball, the vortices are visible but the forces are approximate.</figcaption>
+          <figcaption>A coupé at 120 km/h on a moving road, with turning wheels. FluidCraft solved it with finite volumes and k-ω SST on about 370,000 cells. The lines follow the air, and their colour shows its speed.</figcaption>
+        </figure>
+        <figure id="view-rocket" hidden>
+          <a href="images/flow-rocket.webp" aria-label="Open the full-size picture of the rocket">
+            <img class="shot" src="images/flow-rocket.webp" alt="A silver rocket with red bands, seen from the side. Thin blue shock waves spread from its nose and fins, and purple and red behind the fins mark heated air." width="2000" height="1229" loading="lazy">
+          </a>
+          <figcaption>A finned rocket at Mach 3, solved as inviscid flow with the density-based solver on about 1.7 million cells. The plane through it shows the shock waves from the nose and the fins, and warm colours mark where the air is heated.</figcaption>
+        </figure>
+        <figure id="view-studio" hidden>
+          <a href="images/studio-car.webp" aria-label="Open the full-size screenshot of Studio">
+            <img class="shot" src="images/studio-car.webp" alt="FluidCraft Studio with the car case open: the model tree on the left, and in the 3D view the car coloured by pressure, with streamlines coloured by air speed." width="1599" height="980" loading="lazy">
+          </a>
+          <figcaption>The same car in FluidCraft Studio: pressure on the body, and streamlines coloured by the speed of the air.</figcaption>
         </figure>
       </div>
       <dl class="features">
-        <div><dt>Finite-volume solver</dt><dd>Run steady or transient RANS, free surfaces (VOF), heat transfer and buoyancy. A separate density-based solver handles supersonic flow and shocks.</dd></div>
+        <div><dt>Finite-volume solver</dt><dd>Run steady or transient RANS, free surfaces (VOF), heat transfer and buoyancy, with air as an ideal gas up to about Mach 0.8. A separate density-based solver handles supersonic flow and shocks.</dd></div>
         <div><dt>Lattice Boltzmann solver</dt><dd>Study external flow without a separate meshing step. Refine the grid around the part and run on the CPU or a GPU through Vulkan, Metal or DirectX 12.</dd></div>
-        <div><dt>Geometry and meshing</dt><dd>Bring in STL, 3MF or STEP parts, build a block mesh or import a Gmsh or OpenFOAM mesh. In 2D, <a href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/02-wing-section-2d.md">try a NACA 0012 wing section</a>.</dd></div>
-        <div><dt>GPU support in Studio, scripts and MCP</dt><dd>Choose Auto, GPU or CPU. The default finite-volume GPU path needs 64-bit shader floats. Eligible cases include laminar, k-ω SST, Spalart–Allmaras, realizable k-ε and selected LES, DES and free-surface configurations. Studio explains why a run falls back to the CPU.</dd></div>
+        <div><dt>Geometry and meshing</dt><dd>Bring in STL or 3MF parts (STEP too, with SolidCraft installed), build a block mesh or import a Gmsh or OpenFOAM mesh. In 2D, <a href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/02-wing-section-2d.md">try a NACA 0012 wing section</a>.</dd></div>
+        <div><dt>GPU support in Studio, scripts and MCP</dt><dd>Choose Auto, GPU or CPU. The default finite-volume GPU path needs 64-bit shader floats. Eligible cases include laminar, k-ω SST, Spalart–Allmaras, realizable k-ε, compressible flow and selected LES, DES and free-surface configurations. Studio explains why a run falls back to the CPU.</dd></div>
         <div><dt>Studies and reports</dt><dd>Queue runs, vary parameters and <a href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/01-car-drag-per-part.md">measure drag on individual car parts</a>. Export HTML reports, CSV, EnSight and VTK for ParaView, or render the flow in Blender.</dd></div>
         <div><dt>Experimental models</dt><dd>LES and DES have partial validation. Check the <a href="https://github.com/Assistance-Systems/fluidcraft/tree/main/docs/models">model notes</a> for the limits of particle tracking, combustion, fluid–structure interaction and other experimental physics.</dd></div>
       </dl>
@@ -189,7 +214,8 @@
             <div class="chat-input"><span class="ph">Ask your agent to set up a simulation…</span><span>&#8593;</span></div>
           </div>
           <div class="studio" aria-hidden="true">
-            <div class="bar"><img src="favicon.svg" width="18" height="18" alt=""><b>FluidCraft Studio</b><span class="sname"></span></div>
+            <div class="bar"><img src="favicon.svg" width="18" height="18" alt=""><b>FluidCraft</b><span class="sname"></span><span class="go">&#9654; Run</span></div>
+            <ul class="ribbon"><li>Geometry</li><li>Mesh</li><li>Physics</li><li>Solve</li><li>Results</li></ul>
             <div class="main">
               <ul class="tree"></ul>
               <div class="view"></div>
@@ -207,7 +233,7 @@
         <ol class="steps">
           <li>
             <h3>Connect</h3>
-            <p>For Claude Code on Windows, adjust the path to your installation.</p>
+            <p>For Claude Code on Windows, adjust the path to your installation. The installer puts FluidCraft in <code>%LOCALAPPDATA%\Programs\FluidCraft</code>. This example has the portable ZIP unzipped to <code>C:\FluidCraft</code>.</p>
             <pre class="cmd">claude mcp add fluidcraft -- C:\FluidCraft\fluidcraft-mcp.exe</pre>
           </li>
           <li>
@@ -228,7 +254,7 @@
           <div class="r5" role="listitem"><b>Verified</b> a grid study gives the uncertainty</div>
         </div>
         <p class="small">The advisor's ladder. Every case sits on one step, with the next thing to do.</p>
-        <p>The advisor checks the case against more than 240 rules drawn from ITTC, ERCOFTAC, NASA and other published sources. Each rule explains the problem and gives a fix where possible. The checks run locally.</p>
+        <p>The advisor checks the case against more than 260 rules drawn from ITTC, ERCOFTAC, NASA and other published sources. Each rule explains the problem and gives a fix where possible. The checks run locally.</p>
         <p>Use the <a href="docs/ai-agents.html">AI agents guide</a> to connect Claude, Codex, Cursor or VS Code, and to see which commands the agent can run.</p>
       </details>
     </div>
@@ -238,7 +264,7 @@
     <div class="wrap">
       <div class="section-heading">
         <h2>Validation against published results</h2>
-        <a class="action" href="docs/validation/index.html#cases">Browse all 226 cases <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+        <a class="action" href="docs/validation/index.html#cases">Browse all 232 cases <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
       </div>
       <p class="lede">A simulation can get one force right and miss another on the same part. These four cases show what changed when we refined the mesh or changed the numerical method.</p>
       <div class="benchmarks">
@@ -319,10 +345,10 @@
       </div>
       <p class="bench-guide">Each status applies to the quantities tested in that case. The <a href="docs/validation/report.html#benchmark-stories">full validation report</a> gives the reference values, mesh sizes and limits of the comparisons.</p>
       <div class="numbers">
-          <div><a href="docs/validation/index.html?status=verified#cases"><b>51</b>Verified</a><span>Checked against exact or manufactured solutions</span></div>
+          <div><a href="docs/validation/index.html?status=verified#cases"><b>56</b>Verified</a><span>Checked against exact or manufactured solutions</span></div>
           <div><a href="docs/validation/index.html?status=validated#cases"><b>19</b>Validated</a><span>Meet the case tolerances against published data</span></div>
           <div><a href="docs/validation/index.html?status=partial#cases"><b>26</b>Partial</a><span>Some results agree, others need more work</span></div>
-          <div><a href="docs/validation/index.html?status=not+validated#cases"><b>130</b>Not yet validated</a><span>Awaiting tests or outside the target range</span></div>
+          <div><a href="docs/validation/index.html?status=not+validated#cases"><b>131</b>Not yet validated</a><span>Awaiting tests or outside the target range</span></div>
       </div>
       <details>
         <summary>Compare selected results with published data</summary>
@@ -337,8 +363,8 @@
               <tr><th scope="row"><a href="docs/validation/vof-dam-break.html">Dam break (Martin &amp; Moyce)</a></th><td>Finite volume, VOF</td><td>Water front within 4–5 % (time origin fitted, as in the paper)</td><td><span class="st ok">Validated</span></td></tr>
               <tr><th scope="row"><a href="docs/validation/vof-dam-break-scale-resolving.html">Dam break with turbulence models</a></th><td>VOF, DES, LES and SAS</td><td>Front position changed little with the model. The test mainly checks the coupling between solvers.</td><td><span class="st part">Partial</span></td></tr>
               <tr><th scope="row"><a href="docs/validation/fv-des-channel-retau395.html">Turbulent channel, Re<sub>τ</sub> = 395</a></th><td>Finite volume, DES</td><td>DDES predicted bulk speed within 1.8 % but resolved no eddies. IDDES resolved eddies and ran 10.1 % fast at t = 50.</td><td><span class="st part">Partial</span></td></tr>
-              <tr><th scope="row">Turbulent flat plate (NASA TMR)</th><td>RANS · <a href="docs/validation/fv-flat-plate-sst.html">SST</a>, <a href="docs/validation/fv-flat-plate-rke.html">realizable k-ε</a>, <a href="docs/validation/fv-flat-plate-kw.html">k-ω</a>, <a href="docs/validation/fv-flat-plate-sa.html">SA</a></td><td>Skin friction within 4.3 % of NASA's codes at y⁺ ≈ 1. Up to 8 % off in the buffer layer.</td><td><span class="st part">Partial</span></td></tr>
-              <tr><th scope="row"><a href="docs/validation/fv-backstep.html">Backward-facing step (NASA TMR)</a></th><td>Finite volume, SST</td><td>Reattachment 3 % past the experiment (NASA's CFL3D: 4.5 %)</td><td><span class="st part">Partial</span></td></tr>
+              <tr><th scope="row">Turbulent flat plate (NASA TMR)</th><td>RANS · <a href="docs/validation/fv-flat-plate-sst.html">SST</a>, <a href="docs/validation/fv-flat-plate-rke.html">realizable k-ε</a>, <a href="docs/validation/fv-flat-plate-kw.html">k-ω</a>, <a href="docs/validation/fv-flat-plate-sa.html">SA</a></td><td>Skin friction within 3.4 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer (k-ω SST within 1.5 %). Up to 8 % off in the buffer layer.</td><td><span class="st ok">SST validated</span> <span class="st part">Others partial</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/fv-backstep.html">Backward-facing step (NASA TMR)</a></th><td>Finite volume, SST</td><td>Reattachment 1.6–2.2 % past the experiment (NASA's CFL3D: 4.5 %)</td><td><span class="st part">Partial</span></td></tr>
               <tr><th scope="row"><a href="docs/validation/euler-cylinder-bow-shock.html">Bow shock on a cylinder at Mach 3 (Billig)</a></th><td>Density-based</td><td>Stand-off distance 7.5 % beyond the correlation</td><td><span class="st part">Partial</span></td></tr>
               <tr><th scope="row"><a href="docs/validation/vof-wedge-drop.html">Wedge drop test (Zhao, Faltinsen &amp; Aarsnes)</a></th><td>Finite volume, VOF, motion</td><td>Peak force about twice the measurement</td><td><span class="st part">Partial</span></td></tr>
               <tr><th scope="row"><a href="docs/validation/dem-hopper-discharge.html">Silo discharge (Beverloo)</a></th><td>DEM, 55,000 spheres</td><td>Beverloo's constants inside the published range; flow rates 7–19 % below the central curve</td><td><span class="st part">Partial</span></td></tr>
@@ -365,20 +391,20 @@
           <thead><tr><th scope="col"><span class="sr-only">Topic</span></th><th scope="col">FluidCraft</th><th scope="col">OpenFOAM</th><th scope="col">SimScale</th><th scope="col">Ansys Fluent</th><th scope="col">Simcenter STAR-CCM+</th></tr></thead>
           <tbody>
             <tr><th scope="row">Licence</th><td>Free, AGPL</td><td>Free, GPL</td><td>Cloud; free Community plan, paid plans</td><td>Commercial</td><td>Commercial</td></tr>
-            <tr><th scope="row">Runs on</th><td>Windows; Linux and macOS packages, less tested</td><td>Linux; Windows and macOS through WSL, Docker or a VM</td><td>A web browser</td><td>Windows, Linux</td><td>Windows, Linux</td></tr>
+            <tr><th scope="row">Runs on</th><td>Windows; Linux less tested; macOS untested</td><td>Linux; Windows and macOS through WSL, Docker or a VM</td><td>A web browser</td><td>Windows, Linux</td><td>Windows, Linux</td></tr>
             <tr><th scope="row">GPU</th><td>Lattice Boltzmann and eligible finite-volume cases (64-bit shader floats required for finite volume)</td><td>First GPU offload in openfoam.com v2606, on a development branch</td><td>Lattice Boltzmann, paid plans</td><td>Native multi-GPU solver</td><td>GPU-native solver</td></tr>
-            <tr><th scope="row">Physics</th><td>Laminar flow, heat transfer and VOF validated. Partial results for RANS, LES and DES</td><td>Wide range</td><td>Wide range</td><td>Wide range</td><td>Wide range</td></tr>
+            <tr><th scope="row">Physics</th><td>Laminar flow, heat transfer, VOF and k-ω SST on flat plates validated. Other RANS, LES and DES partial</td><td>Wide range</td><td>Wide range</td><td>Wide range</td><td>Wide range</td></tr>
             <tr><th scope="row">Moving bodies</th><td>6-DOF and overset in development, not validated</td><td>6-DOF; overset in openfoam.com</td><td>Not found in the public docs</td><td>6-DOF, overset</td><td>6-DOF, overset</td></tr>
             <tr><th scope="row">AI agents (MCP)</th><td>MCP server in every package, local</td><td>No official server found; community ones</td><td>Official MCP server</td><td>PyFluent-MCP (open source, by Ansys, alpha)</td><td>Native MCP servers (2612)</td></tr>
-            <tr><th scope="row">Best-practice checks</th><td>Over 240 open rules, with sources</td><td>checkMesh, y⁺, dry run</td><td>The agent checks the setup</td><td>Case Check</td><td>Mesh diagnostics; the agents advise</td></tr>
-            <tr><th scope="row">Validation you can rerun</th><td>220 cases in the source repository</td><td>Tutorials</td><td>Public projects to copy (sign-in)</td><td>Verification manual; files for customers</td><td>Verification suite for customers</td></tr>
+            <tr><th scope="row">Best-practice checks</th><td>Over 260 open rules, with sources</td><td>checkMesh, y⁺, dry run</td><td>The agent checks the setup</td><td>Case Check</td><td>Mesh diagnostics; the agents advise</td></tr>
+            <tr><th scope="row">Validation you can rerun</th><td>226 cases in the source repository</td><td>Tutorials</td><td>Public projects to copy (sign-in)</td><td>Verification manual; files for customers</td><td>Verification suite for customers</td></tr>
             <tr><th scope="row">Scale</th><td>One computer</td><td>Clusters (MPI)</td><td>Up to 192 cores, multi-GPU</td><td>Clusters, multi-GPU</td><td>Clusters, multi-GPU</td></tr>
           </tbody>
         </table>
       </div>
       <!-- COMPARE-END -->
       </details>
-      <p class="small">FluidCraft 0.12 compared with vendor documentation reviewed on 9–10 December 2026. <a href="docs/comparison.html">The full table, with sources</a>. Corrections are welcome as issues on GitHub. Names are trademarks of their owners; FluidCraft is not affiliated with them.</p>
+      <p class="small">FluidCraft 0.13.0 compared with vendor documentation reviewed on 9–10 December 2026. <a href="docs/comparison.html">The full table, with sources</a>. Corrections are welcome as issues on GitHub. Names are trademarks of their owners; FluidCraft is not affiliated with them.</p>
     </div>
   </section>
 
@@ -436,75 +462,90 @@
   var placeholder = input.textContent;
   var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var NS = "http://www.w3.org/2000/svg";
-  var TREE = ["Geometry", "Tunnel and fluid", "Advisor", "Mesh", "Run", "Report"];
+  var TREE = ["Geometry", "Physics", "Regions", "Mesh", "Solver", "Reports"];
+  var ribbon = root.querySelectorAll(".ribbon li");
 
   // Each scenario: the studio drawing (body, ground/water, flow bias) and the chat script.
   // s = studio stage reached by the step: geo, tun, adv, fix, mesh, run, res
+  // at = the tree item the advisor's warning is about
   var SC = [
-    { tab: "Drone wing", name: "wing.stl", ground: null,
-      body: '<path d="M196 152 C 220 126, 318 122, 372 150 C 316 160, 236 164, 196 152 Z" transform="rotate(-4 284 148)"/>',
-      box: [210, 120, 372, 160], lift: -1, wake: 1,
+    { tab: "Drone wing", name: "wing.stl", ground: null, at: 3,
+      body: '<path d="M196 152 C 220 126, 318 122, 372 150 C 316 160, 236 164, 196 152 Z" transform="rotate(4 284 148)"/>',
+      box: [210, 120, 372, 160], lift: 1, wake: 1,
       prompt: "This is the wing of our survey drone (wing.stl, 1.2 m span). What are lift and drag at 18 m/s and 4° angle of attack?",
       steps: [
-        ["tool", "geometry_import", '{"path": "wing.stl", "unit": "mm"}', "geo"],
-        ["tool", "case_set", '{"speed": 18, "angle_of_attack": 4, "fluid": "air"}', "tun"],
+        ["tool", "geometry_import", '{"files": [{"path": "wing.stl", "unit": "mm"}]}', "geo"],
+        ["tool", "case_set", '{"speed": 18, "fluid": "air"}', "tun"],
+        ["tool", "part_set", '{"name": "wing", "placement": {"rotate": [0, 4, 0]}}'],
         ["tool", "advice_list", "", "adv"],
-        ["warn", "Against best practice. The wing blocks 9 % of the tunnel cross-section; lift and drag read high above 5 %. Fix: tunnel.set {\"scale\": 2}", "Tunnel too tight: 9 % blockage"],
-        ["tool", "tunnel_set", '{"scale": 2}', "fix"],
-        ["good", "Ready to run. 48 cells along the chord, 3 flow-throughs", "Ready to run", "mesh"],
+        ["warn", "Against best practice. The quick lattice solver cannot resolve the turbulence at this speed, so its forces are only indicative. Fix: the finite-volume solver (solver.set).", "The quick solver's forces are only indicative."],
+        ["tool", "solver_set", '{"method": {"method": "fv_rans", "turbulence": "k_omega_sst", …}}', "fix"],
+        ["good", "Ready to run. The setup follows best practice.", "The setup follows best practice.", "mesh"],
         ["tool", "run_start", "", "run"],
         ["run", "finished, elapsed 6 min 12 s", "res"],
         ["tool", "report_get", ""],
         ["say", "At 18 m/s and 4° the wing gives a lift coefficient of 0.62 and a drag coefficient of 0.041: about 21.7 N of lift and 1.4 N of drag, a lift-to-drag ratio of 15. Next step: sweep the angle of attack from 0° to 12° as a parameter study."]
       ], res: [["Lift CL", "0.62"], ["Drag CD", "0.041"], ["L/D", "15"]] },
-    { tab: "Formula Student car", name: "fs_car.step", ground: "road",
+    { tab: "Formula Student car", name: "fs_car.stl", ground: "road", at: 2,
       body: '<path d="M190 176 L190 160 L214 153 L254 148 L274 130 L306 128 L320 148 L372 153 L388 176 Z"/><path d="M180 178 h30 v4 h-30z M366 150 h30 v4 h-30z" /><circle cx="216" cy="180" r="14"/><circle cx="362" cy="180" r="14"/>',
       box: [176, 124, 398, 196], lift: 0, wake: 1,
       prompt: "What are drag and lift coefficient on our Formula Student car at 20 m/s? The ground moves and the wheels turn.",
       steps: [
-        ["tool", "geometry_import", '{"path": "fs_car.step", "unit": "mm"}', "geo"],
-        ["tool", "case_set", '{"speed": 20, "moving_ground": true, "rotating_wheels": true}', "tun"],
+        ["tool", "geometry_import", '{"path": "fs_car.stl", "unit": "mm"}', "geo"],
+        ["tool", "case_set", '{"speed": 20}', "tun"],
+        ["tool", "boundary_split", '{"region": "Tunnel", "name": "Tunnel sides"}'],
+        ["tool", "boundary_set", '{"region": "Tunnel", "name": "Tunnel sides −Z", "kind": {"type": "wall"}}'],
+        ["tool", "boundary_motion", '{"region": "Tunnel", "name": "Tunnel sides −Z", "motion": {"type": "slides", …}}'],
+        ["tool", "boundary_split", '{"region": "Tunnel", "name": "Part surface"}'],
+        ["tool", "boundary_motion", '{"region": "Tunnel", "name": "Part surface front_wheels", "motion": {"type": "rotating", "rpm": 830, …}}'],
+        ["tool", "boundary_motion", '{"region": "Tunnel", "name": "Part surface rear_wheels", "motion": {"type": "rotating", "rpm": 830, …}}'],
         ["tool", "advice_list", "", "adv"],
-        ["warn", "Against best practice. The tunnel ends 2 car lengths behind the car; a wake that reaches the outlet gives a wrong drag. Fix: tunnel.set {\"downstream_lengths\": 6}", "Wake reaches the outlet"],
-        ["tool", "tunnel_set", '{"downstream_lengths": 6}', "fix"],
-        ["good", "Ready to run. Grid refined at the wings and the wheels, 3 flow-throughs", "Ready to run", "mesh"],
+        ["warn", "Cannot run. The quick lattice solver has no moving walls, so the ground and the wheels need the finite-volume solver (solver.set).", "The quick solver has no moving walls.", 1],
+        ["tool", "solver_set", '{"method": {"method": "fv_rans", "turbulence": "k_omega_sst", …}}', "fix"],
+        ["good", "Ready to run. The setup follows best practice.", "The setup follows best practice.", "mesh"],
         ["tool", "run_start", "", "run"],
         ["run", "finished, elapsed 41 min", "res"],
         ["tool", "report_get", ""],
         ["say", "Drag coefficient 1.12 and lift coefficient −2.9, so the car makes downforce: about 300 N of drag and 770 N of downforce at 20 m/s. Next step: compare with and without the rear wing."]
       ], res: [["Drag CD", "1.12"], ["Lift CL", "−2.9"], ["Downforce", "770 N"]] },
-    { tab: "Tower in wind", name: "tower.stl", ground: "ground",
-      body: '<path d="M262 40 h22 l4 156 h-30z"/><path d="M262 70 l22 24 M284 70 l-22 24 M262 100 l22 24 M284 100 l-22 24 M262 130 l22 24 M284 130 l-22 24 M262 160 l22 24 M284 160 l-22 24" stroke="#0d171d" stroke-width="1.4" fill="none"/>',
+    { tab: "Tower in wind", name: "tower.stl", ground: "ground", at: 2,
+      body: '<path d="M262 40 h22 l4 156 h-30z"/><path class="truss" d="M262 70 l22 24 M284 70 l-22 24 M262 100 l22 24 M284 100 l-22 24 M262 130 l22 24 M284 130 l-22 24 M262 160 l22 24 M284 160 l-22 24"/>',
       box: [250, 36, 300, 196], lift: 0, wake: 1,
       prompt: "How much aerodynamic drag does this 40 m tower get in a 25 m/s wind?",
       steps: [
         ["tool", "geometry_import", '{"path": "tower.stl", "unit": "m"}', "geo"],
         ["tool", "case_set", '{"speed": 25, "fluid": "air"}', "tun"],
+        ["tool", "solver_set", '{"method": {"method": "fv_rans", "turbulence": "k_omega_sst", …}}'],
+        ["tool", "region_set", '{"name": "Tunnel", "domain": {"z_min": 0, …}}'],
+        ["tool", "boundary_wind", '{"region": "Tunnel", "name": "Inlet", "wind": {"roughness_length": 0.1, "reference_height": 10}}'],
         ["tool", "advice_list", "", "adv"],
-        ["warn", "Against best practice. The wind is uniform, but real wind is slower near the ground and the tower sees that. Fix: case.set {\"wind_profile\": \"log\", \"roughness\": 0.1}", "Uniform wind: use a profile"],
-        ["tool", "case_set", '{"wind_profile": "log", "roughness": 0.1}', "fix"],
-        ["good", "Ready to run. Grid refined at the lattice members, 3 flow-throughs", "Ready to run", "mesh"],
+        ["warn", "Against best practice. The wind blows over ground without friction, so it changes on its way to the tower. Fix: give the ground the wind's roughness (boundary.roughness).", "The ground has no friction."],
+        ["tool", "boundary_split", '{"region": "Tunnel", "name": "Tunnel sides"}'],
+        ["tool", "boundary_set", '{"region": "Tunnel", "name": "Tunnel sides −Z", "kind": {"type": "wall"}}'],
+        ["tool", "boundary_roughness", '{"region": "Tunnel", "name": "Tunnel sides −Z", "roughness": {"type": "roughness_length", "length": 0.1}}', "fix"],
+        ["good", "Ready to run. The setup follows best practice.", "The setup follows best practice.", "mesh"],
         ["tool", "run_start", "", "run"],
         ["run", "finished, elapsed 18 min", "res"],
         ["tool", "report_get", ""],
-        ["say", "Total drag is about 13 kN, acting at 62 % of the height, so the overturning moment at the foot is about 320 kNm. Next step: repeat for 30 and 40 m/s to see how it grows."]
-      ], res: [["Drag", "13 kN"], ["Acts at", "62 % height"], ["Moment", "320 kNm"]] },
-    { tab: "Boat hull", name: "hull.stl", ground: "water",
-      body: '<path d="M186 146 L386 146 L368 184 Q 300 196 214 184 Z"/>',
-      box: [180, 140, 392, 196], lift: 0, wake: 0,
-      prompt: "What is the resistance of this hull at 2.0 m/s in calm water? It is free to sink and trim.",
+        ["say", "With 25 m/s at 10 m height, total drag is about 13 kN, acting at 57 % of the tower's height, so the overturning moment at the foot is about 300 kNm. Next step: repeat for 30 and 40 m/s to see how it grows."]
+      ], res: [["Drag", "13 kN"], ["Acts at", "57 % height"], ["Moment", "300 kNm"]] },
+    { tab: "Underwater drone", name: "auv.stl", ground: "sea", at: 1,
+      body: '<path d="M206 145 C 206 134, 222 130, 240 130 L 326 130 C 352 131, 372 139, 388 145 C 372 151, 352 159, 326 160 L 240 160 C 222 160, 206 156, 206 145 Z"/><path d="M356 134 L378 120 L382 141 Z M356 156 L378 170 L382 149 Z"/>',
+      box: [206, 120, 388, 170], lift: 0, wake: 1,
+      prompt: "How much drag does our underwater drone (auv.stl, 1.2 m long) have at 2 m/s? Run it laminar, it is quicker.",
       steps: [
-        ["tool", "geometry_import", '{"path": "hull.stl", "unit": "m"}', "geo"],
-        ["tool", "case_set", '{"speed": 2.0, "free_surface": true, "fluid": "water", "free_to_heave_pitch": true}', "tun"],
+        ["tool", "geometry_import", '{"path": "auv.stl", "unit": "m"}', "geo"],
+        ["tool", "case_set", '{"speed": 2.0, "fluid": "water"}', "tun"],
+        ["tool", "solver_set", '{"method": {"method": "fv_rans", "turbulence": "laminar", …}}'],
         ["tool", "advice_list", "", "adv"],
-        ["warn", "Against best practice. Only 8 cells across the wave this speed makes; the wave is smeared and the resistance reads low. Fix: mesh.set {\"surface_refinement\": \"fine\"}", "Free surface too coarse"],
-        ["tool", "mesh_set", '{"surface_refinement": "fine"}', "fix"],
-        ["good", "Ready to run. Fine and flat cells at the waterline, 3 flow-throughs", "Ready to run", "mesh"],
+        ["warn", "Against best practice. The physics is laminar, but the boundary layers turn turbulent after the first 27 % of the body. Fix: k-ω SST with a transition model (physics.set).", "Laminar physics, turbulent flow."],
+        ["tool", "physics_set", '{"name": "Fluid", "turbulence": "k_omega_sst_gamma"}', "fix"],
+        ["good", "Ready to run. The setup follows best practice.", "The setup follows best practice.", "mesh"],
         ["tool", "run_start", "", "run"],
-        ["run", "finished, elapsed 52 min", "res"],
+        ["run", "finished, elapsed 9 min", "res"],
         ["tool", "report_get", ""],
-        ["say", "Total resistance is 38 N, of which wave-making is about 23 %. The hull sank 4 mm and trimmed 0.3° by the stern. Next step: run 1.0 to 3.0 m/s as a parameter study for the resistance curve."]
-      ], res: [["Resistance", "38 N"], ["Wave part", "23 %"], ["Sinkage", "4 mm"]] }
+        ["say", "At 2 m/s the drone has about 9 N of drag, a drag coefficient of 0.14 on its frontal area, at a Reynolds number of 2.4 million. I used a transition model instead of the laminar run you asked for, which would have been wrong. Next step: 0.5 to 3 m/s as a parameter study."]
+      ], res: [["Drag", "9 N"], ["Drag CD", "0.14"], ["Re", "2.4 million"]] }
   ];
 
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
@@ -515,8 +556,7 @@
     var flow = "";
     var cy = (sc.box[1] + sc.box[3]) / 2, h = 70;
     for (var y0 = 50; y0 <= 220; y0 += 14) {
-      if (sc.ground === "water" && y0 > 146) continue;
-      if (y0 > 196 && sc.ground) continue;
+      if (y0 > 196 && (sc.ground === "road" || sc.ground === "ground")) continue;
       var d = "M30 " + y0, pts = "";
       for (var x = 30; x <= 530; x += 20) {
         var dist = y0 - cy, g = Math.exp(-Math.pow((x - 290) / 80, 2)), bump = Math.exp(-Math.abs(dist) / 38);
@@ -524,27 +564,30 @@
         if (Math.abs(dist) < 9 && g > .25) dy = (dist >= 0 ? 1 : -1) * 22;
         pts += " L" + x + " " + (y0 + dy).toFixed(1);
       }
-      var col = Math.abs(dist) < 40 ? "#f0c93a" : "#4cb8d6";
-      flow += '<path d="' + d + pts + '" stroke="' + col + '" stroke-width="1.3" fill="none" opacity=".75"/>';
+      flow += '<path class="' + (Math.abs(dist) < 40 ? "near" : "far") + '" d="' + d + pts + '"/>';
     }
     var ground = "";
-    if (sc.ground === "road") ground = '<rect x="20" y="194" width="520" height="30" fill="#1a2a33"/><path d="M20 194 H540" stroke="#7f97a3"/>';
-    if (sc.ground === "ground") ground = '<rect x="20" y="196" width="520" height="28" fill="#1a2a33"/><path d="M20 196 H540" stroke="#7f97a3"/>';
-    if (sc.ground === "water") ground = '<rect x="20" y="146" width="520" height="78" fill="#0d4a66" opacity=".55"/><path d="M20 146 Q 90 142 160 146 T 300 146 T 440 146 T 540 146" stroke="#6cc7dc" fill="none"/>';
-    var b = sc.box, wake = sc.wake ? '<ellipse cx="' + (b[2] + 50) + '" cy="' + ((b[1] + b[3]) / 2 + 4) + '" rx="70" ry="' + ((b[3] - b[1]) / 2 + 8) + '" fill="#1b5aa8" opacity=".55" filter="url(#bl)"/>' : '';
+    if (sc.ground === "road" || sc.ground === "ground") {
+      var gy = sc.ground === "road" ? 194 : 196;
+      ground = '<rect class="ground" x="20" y="' + gy + '" width="520" height="' + (224 - gy) + '"/><path class="edge" d="M20 ' + gy + ' H540"/>';
+    }
+    if (sc.ground === "sea") ground = '<rect class="water" x="20" y="30" width="520" height="194"/>';
+    var b = sc.box, wake = sc.wake ? '<ellipse class="wake" cx="' + (b[2] + 50) + '" cy="' + ((b[1] + b[3]) / 2 + 4) + '" rx="70" ry="' + ((b[3] - b[1]) / 2 + 8) + '" filter="url(#d-bl)"/>' : '';
     view.innerHTML =
       '<svg viewBox="0 0 560 250" role="presentation"><defs>' +
-      '<pattern id="g1" width="28" height="28" patternUnits="userSpaceOnUse"><path d="M28 0H0V28" fill="none" stroke="#35566a" stroke-width=".7"/></pattern>' +
-      '<pattern id="g2" width="7" height="7" patternUnits="userSpaceOnUse"><path d="M7 0H0V7" fill="none" stroke="#4cb8d6" stroke-width=".5"/></pattern>' +
-      '<filter id="bl"><feGaussianBlur stdDeviation="9"/></filter></defs>' +
-      '<rect x="0" y="0" width="560" height="250" fill="#0a1217"/>' + ground +
-      '<rect class="l" data-s="tun" x="20" y="30" width="520" height="194" fill="none" stroke="#7f97a3" stroke-dasharray="5 5"/>' +
-      '<g class="l" data-s="mesh"><rect x="20" y="30" width="520" height="194" fill="url(#g1)"/><rect x="' + (b[0] - 14) + '" y="' + (b[1] - 14) + '" width="' + (b[2] - b[0] + 28) + '" height="' + (b[3] - b[1] + 28) + '" fill="url(#g2)"/></g>' +
+      '<linearGradient id="d-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="sky"/><stop offset="1" class="floor"/></linearGradient>' +
+      '<pattern id="d-g1" width="28" height="28" patternUnits="userSpaceOnUse"><path class="cells" d="M28 0H0V28"/></pattern>' +
+      '<pattern id="d-g2" width="7" height="7" patternUnits="userSpaceOnUse"><path class="fine" d="M7 0H0V7"/></pattern>' +
+      '<filter id="d-bl"><feGaussianBlur stdDeviation="9"/></filter></defs>' +
+      '<rect width="560" height="250" fill="url(#d-bg)"/>' + ground +
+      '<rect class="l tunnel" data-s="tun" x="20" y="30" width="520" height="194"/>' +
+      '<g class="l" data-s="mesh"><rect x="20" y="30" width="520" height="194" fill="url(#d-g1)"/><rect x="' + (b[0] - 14) + '" y="' + (b[1] - 14) + '" width="' + (b[2] - b[0] + 28) + '" height="' + (b[3] - b[1] + 28) + '" fill="url(#d-g2)"/></g>' +
       '<g class="l" data-s="res">' + wake + '</g>' +
       '<g class="l flow" data-s="run">' + flow + '</g>' +
-      '<g class="l" data-s="geo" fill="#8fa5b0" stroke="#d6e3e8" stroke-width="1.2">' + sc.body + '</g>' +
-      '<g class="l" data-s="tun" fill="#7f97a3" font-size="10" font-family="ui-monospace,monospace"><text x="26" y="44">inlet</text><text x="534" y="44" text-anchor="end">outlet</text></g>' +
-      '</svg><div class="advice">The advisor checks the setup here</div><div class="readout"><div><span>Results</span><b>&nbsp;</b></div><div><span>appear when the run ends</span><b>&nbsp;</b></div></div>';
+      '<g class="l solid" data-s="geo">' + sc.body + '</g>' +
+      '<g class="l labels" data-s="tun"><text x="26" y="44">inlet</text><text x="534" y="44" text-anchor="end">outlet</text></g>' +
+      '</svg><div class="advice"></div><div class="readout"><div><span>Results</span><b>&nbsp;</b></div><div><span>appear when the run ends</span><b>&nbsp;</b></div></div>';
+    noAdvice();
   }
   var ORDER = { geo: 1, tun: 2, adv: 3, fix: 4, mesh: 5, run: 6, res: 7 };
   var cur = 0;
@@ -556,21 +599,32 @@
     // the mesh replaces the plain tunnel grid look; flow hides the grid a little
     var m = view.querySelector('[data-s="mesh"]'); if (m) m.style.opacity = n >= 6 ? .25 : "";
   }
-  function setTree(n, warn) {
+  function setTree(n, warnAt) {
     var idx = [1, 2, 3, 5, 6, 7], lis = tree.children;
     [].forEach.call(lis, function (li, i) {
       var need = idx[i], nextNeed = idx[i + 1] || 99;
-      li.className = n >= need ? (n < nextNeed && !(i === 5 && n >= 7) ? "now" : "done") : "";
-      if (i === 2 && n === 3 && warn) li.className = "now warn";
+      li.className = n >= need ? (n < nextNeed && !(i === 5 && n >= 7) && !(warnAt >= 0) ? "now" : "done") : "";
+      if (i === warnAt) li.className = "now warn";
     });
+    // the ribbon's tabs, with a green dot where a step is done
+    var done = [1, 5, 2, 7, 99], at = [-1, 0, 2, 2, 2, 1, 3, 4][n];
+    [].forEach.call(ribbon, function (li, i) { li.className = (n >= done[i] ? "done" : "") + (i === at ? " now" : ""); });
   }
   function stage(name, sc, warn) {
-    var n = ORDER[name]; if (n < cur) n = cur; cur = n; layers(n); setTree(n, warn);
+    var n = ORDER[name]; if (n < cur) n = cur; cur = n; layers(n); setTree(n, warn ? sc.at : -1);
     if (n >= 7) { prog.style.transition = "none"; prog.style.width = "100%"; }
   }
-  function log(cmd, args) { var d = el("div", "", "<b>agent</b> " + esc(cmd) + " " + esc(args || "")); out.appendChild(d); while (out.children.length > 3) out.removeChild(out.firstChild); }
-  function advice(txt, ok) { var a = view.querySelector(".advice"); a.textContent = txt; a.className = "advice on" + (ok ? " ok" : ""); }
-  function noAdvice() { var a = view.querySelector(".advice"); if (a) { a.className = "advice"; a.textContent = "The advisor checks the setup here"; } }
+  // Studio's Output panel names the command the tool runs: geometry_import is geometry.import.
+  function log(cmd, args) { var d = el("div", "", "<b>agent:</b> " + esc(cmd.replace(/_/g, ".")) + " " + esc(args || "")); out.appendChild(d); while (out.children.length > 3) out.removeChild(out.firstChild); }
+  // The advisor's answer and its step on the ladder.
+  var RUNGS = ["", "Cannot run", "Against best practice", "Ready to run", "Valid simulation", "Verified"];
+  function advice(txt, rung) {
+    var a = view.querySelector(".advice"), dots = "";
+    for (var i = 1; i <= 5; i++) dots += i <= rung ? '<i class="full"></i>' : "<i></i>";
+    a.innerHTML = "<span>" + esc(txt) + '</span><span class="rungs">' + dots + "<b>" + RUNGS[rung] + "</b></span>";
+    a.className = "advice" + (rung ? " on" + (rung > 2 ? " ok" : "") : "");
+  }
+  function noAdvice() { if (view.querySelector(".advice")) advice("The advisor checks the setup here", 0); }
   function readout(sc) { var r = view.querySelector(".readout"); r.innerHTML = sc.res.map(function (x) { return "<div><span>" + x[0] + "</span><b>" + x[1] + "</b></div>"; }).join(""); r.className = "readout on"; }
 
   // ---- player ----
@@ -580,7 +634,7 @@
   function reset(sc) {
     clear(); follow = true; cur = 0; chatBody.innerHTML = ""; out.innerHTML = ""; input.textContent = placeholder; input.classList.remove("typed", "caret");
     prog.style.transition = "none"; prog.style.width = "0";
-    drawView(sc); layers(0); setTree(0); sname.textContent = "· " + sc.name;
+    drawView(sc); layers(0); setTree(0); sname.textContent = sc.name;
   }
   function addMe(sc) { var m = el("div", "msg me"); m.appendChild(el("div", "bubble", esc(sc.prompt))); chatBody.appendChild(m); }
   function newReply() { var m = el("div", "msg"); m.appendChild(el("span", "avatar", "&#10022;")); var r = el("div", "reply"); m.appendChild(r); chatBody.appendChild(m); return r; }
@@ -601,9 +655,9 @@
       if (st[3]) { stage(st[3], sc); if (st[3] === "run" && !instant) { prog.style.transition = "width 2.6s linear"; prog.style.width = "92%"; } if (st[3] === "run") noAdvice(); }
     } else if (k === "warn" || k === "good") {
       node = el("div", "card " + (k === "warn" ? "warn" : "good"), '<span class="who">FluidCraft advisor</span>' + esc(st[1])); r.appendChild(node);
-      advice(st[2], k === "good"); if (k === "good") stage(st[3], sc); else { stage("adv", sc, true); }
+      advice(st[2], k === "good" ? 3 : st[3] || 2); if (k === "good") stage(st[3], sc); else { stage("adv", sc, true); }
     } else if (k === "run") {
-      node = el("div", "card", '<span class="who">Run</span>' + esc(st[1])); r.appendChild(node); stage(st[2], sc); noAdvice(); readout(sc);
+      node = el("div", "card", '<span class="who">Run</span>' + esc(st[1])); r.appendChild(node); stage(st[2], sc); advice("The run converged and passed its checks.", 4); readout(sc);
     } else if (k === "say") {
       node = el("div", "say", "<p></p>"); r.appendChild(node); node.firstChild.textContent = st[1];
     }

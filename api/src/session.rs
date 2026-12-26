@@ -4,6 +4,7 @@ use crate::journal::{History, Snapshot};
 use crate::run::{Budget, EventTap, RunEvent, RunHandle, RunRequest, RunSpec};
 use fluidcraft::case::{Case, Edit, Touched};
 use fluidcraft::geometry::TriMesh;
+use fluidcraft_case::regime::Passage;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -32,6 +33,8 @@ pub struct Session {
     pub run: Option<RunHandle>,
     /// A parameter study running in the background on copies of the case.
     pub study: Option<crate::study::StudyHandle>,
+    /// A wind comfort study that runs in the background on turned copies of the case, or has run.
+    pub wind_comfort: Option<crate::wind_comfort::StudyHandle>,
     notify: Arc<dyn Fn() + Send + Sync>,
     /// Gets every event of the runs this session starts, with the run's number (Studio's
     /// live view); runs then also send a velocity picture about once a second.
@@ -80,7 +83,7 @@ impl Session {
     /// `notify` is called from the solver thread whenever the run has news (Studio passes a
     /// repaint request).
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Session {
-        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default() };
+        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, wind_comfort: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default() };
         // start with the automatic values filled in, so undoing every command returns to this
         // state and a fresh session has no unsaved changes
         s.refresh_auto();
@@ -252,15 +255,31 @@ impl Session {
     }
 
     /// Send the case's stopping criteria and reports to a running case, how its residual plot
-    /// scales the residuals (which its Residual limit reads), and its numerics.
+    /// scales the residuals (which its Residual limit reads), and its numerics. A finite-volume run
+    /// that has ended gives the reports made or changed since their values from its solution
+    /// ([`Session::await_reports`] waits for them).
     pub fn push_criteria(&self) {
-        if let Some(r) = self.run.as_ref().filter(|r| r.progress(|p| p.state.active())) {
-            // expression reports with the parameters' values
-            r.request(RunRequest::Criteria(self.case.stopping.clone(), self.case.reports_with_parameters()));
-            r.request(RunRequest::Scenes(self.case.scenes.clone()));
-            r.request(RunRequest::Normalisation(self.case.residual_normalisation()));
+        if let Some(r) = self.run.as_ref() {
+            let active = r.progress(|p| p.state.active());
+            if active || r.can_go_on() {
+                r.request(RunRequest::ReportsOn(Box::new(crate::run::ReportsOn::of(&self.case))));
+                // expression reports with the parameters' values
+                r.request(RunRequest::Criteria(self.case.stopping.clone(), self.case.reports_with_parameters()));
+            }
+            if active {
+                r.request(RunRequest::Scenes(self.case.scenes.clone()));
+                r.request(RunRequest::Normalisation(self.case.residual_normalisation()));
+            }
         }
         self.push_numerics();
+    }
+
+    /// Before a command reads the values of the case's reports: wait until a run that has ended
+    /// has given those made or changed since theirs.
+    pub fn await_reports(&self) {
+        if let Some(r) = self.run.as_ref() {
+            r.await_reports();
+        }
     }
 
     /// Send the case's finite-volume numerics to its run, as STAR-CCM+ takes a changed
@@ -275,21 +294,31 @@ impl Session {
         let next = if self.case.solver.method.run_kind() == fluidcraft::case::RunKind::Transient { "time step" } else { "iteration" };
         if r.progress(|p| p.state.active()) {
             r.request(RunRequest::Numerics(self.case.solver.numerics.clone()));
-            Some(format!("run {} takes it from its next {next}", self.run_id))
+            Some(format!("run {} takes it from its next {next}", self.run_number()))
         } else if self.live_solution() && self.solution_outdated().is_none() {
-            Some(format!("run {} takes it from its first {next} when Run or Step goes on", self.run_id))
+            Some(format!("run {} takes it from its first {next} when Run or Step goes on", self.run_number()))
         } else {
             None
         }
     }
 
     /// Bring automatic values in step with the case: the collision model (from the part's
-    /// Reynolds number), the finite-volume turbulence model (from the flow regime) and the
-    /// precision (from the solver). Commands call it before and after they run.
+    /// Reynolds number), the finite-volume turbulence model (from the flow regime around the parts,
+    /// or in the passages inside them) and the precision (from the solver). Commands call it before
+    /// and after they run.
     pub fn refresh_auto(&mut self) {
         let size = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         fluidcraft::preflight::refresh_collision(&mut self.case, size);
-        fluidcraft::preflight::refresh_turbulence(&mut self.case, size);
+        match self.case.inside() {
+            None => fluidcraft::preflight::refresh_turbulence(&mut self.case, size),
+            Some(Ok(_)) => {
+                let nu = self.case.tunnel.nu;
+                let passage = crate::inside::passages_of(&self.case).and_then(|p| p.fastest).map(|(speed, diameter)| Passage { speed, nu, diameter });
+                fluidcraft::preflight::refresh_passage_turbulence(&mut self.case, passage);
+            }
+            // the parts say nothing now: the model stays
+            Some(Err(_)) => {}
+        }
         fluidcraft::preflight::refresh_precision(&mut self.case);
         // potential flow or uniform: the automatic start follows steady or transient
         self.case.setup.refresh_starts();
@@ -326,6 +355,35 @@ impl Session {
         }
         let o = self.case.tunnel_opts();
         Some(fluidcraft::preflight::estimate(&o, &self.case.stopping, part.size.map(|v| v * o.scale), self.case.gpu()))
+    }
+
+    /// What a finite-volume run of the case as set up now will cost ([`crate::cost`]): cells,
+    /// memory, device, time. `status` is where the solver's mesh stands ([`crate::mesh::status`]);
+    /// without one it is worked out here. `None` for the lattice solver, and while the cells of
+    /// the mesh are not known.
+    pub fn fv_estimate(&self, status: Option<&crate::mesh::MeshStatus>) -> Option<crate::cost::FvEstimate> {
+        self.with_solver_mesh(status, |st| crate::cost::estimate(&self.case, st, self.part_size()))
+    }
+
+    /// [`Session::fv_estimate`] at each fidelity; empty for a case that has none to pick.
+    pub fn fv_levels(&self, status: Option<&crate::mesh::MeshStatus>) -> Vec<(fluidcraft::preflight::Level, crate::cost::FvEstimate)> {
+        self.with_solver_mesh(status, |st| Some(crate::cost::levels(&self.case, st, self.part_size()))).unwrap_or_default()
+    }
+
+    /// The part's size as the case scales it, m.
+    fn part_size(&self) -> Option<[f64; 3]> {
+        self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale))
+    }
+
+    /// `f` of where the finite-volume solver's mesh stands.
+    fn with_solver_mesh<T>(&self, status: Option<&crate::mesh::MeshStatus>, f: impl Fn(&crate::mesh::MeshStatus) -> Option<T>) -> Option<T> {
+        if !self.case.solver.method.is_fv() {
+            return None;
+        }
+        match status {
+            Some(st) => f(st),
+            None => f(&crate::mesh::status(&self.case, self.case_path.as_deref(), self.part_box(), &self.case.solver.mesh).ok()?),
+        }
     }
 
     /// What a run of the case still needs before it can start, in words; `None` when nothing is
@@ -411,6 +469,9 @@ impl Session {
         if self.study.as_ref().is_some_and(|s| s.running()) {
             return Err("a parameter study is running; wait for it or stop it (study.stop)".into());
         }
+        if self.wind_comfort.as_ref().is_some_and(|s| s.running()) {
+            return Err("a wind comfort study is running; wait for it or stop it (wind_comfort.stop)".into());
+        }
         let fv = self.case.solver.method.is_fv();
         let from_file = mesh_from_file(&self.case);
         if let Some(m) = self.missing_for_run() {
@@ -461,6 +522,12 @@ impl Session {
 }
 
 impl Session {
+    /// What the latest run is called: its number in the output folder, as the folder, the list of
+    /// saved runs and the Report values table have it, else its number in this session.
+    pub fn run_number(&self) -> u64 {
+        self.run_dir.as_ref().and_then(|d| d.file_name()?.to_str()?.parse().ok()).unwrap_or(self.run_id)
+    }
+
     /// The latest run has ended with its solution still in memory, so Run and Step can go on
     /// with it ([`Session::continue_run`]).
     pub fn live_solution(&self) -> bool {
@@ -490,7 +557,7 @@ impl Session {
         if tunnel(then) != tunnel(now) {
             what.push("the part or the flow");
         }
-        (!what.is_empty()).then(|| format!("{} changed since run {} started", join_and(&what), self.run_id))
+        (!what.is_empty()).then(|| format!("{} changed since run {} started", join_and(&what), self.run_number()))
     }
 
     /// Go on with the latest run's solution, as far as `budget` says: Run (until the stopping
@@ -511,6 +578,8 @@ impl Session {
         }
         // the run's fields are what scenes show from now on
         self.opened = None;
+        // what its reports are taken on may have been changed outside the commands
+        self.push_criteria();
         let r = self.run.as_ref().expect("a live solution");
         r.more(budget, self.case.stopping.clone(), self.case.reports_with_parameters(), self.case.scenes.clone(), self.case.solver.numerics.clone(), self.case.residual_normalisation())
     }
@@ -575,6 +644,11 @@ impl Session {
             },
             _ => out.clone(),
         }
+    }
+
+    /// What to call when something that goes on in the background has news.
+    pub(crate) fn notifier(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.notify.clone()
     }
 
     /// Whether the case's plots, Report values and exports read its newest stored run: the case

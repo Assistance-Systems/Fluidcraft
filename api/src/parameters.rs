@@ -291,7 +291,10 @@ pub(crate) fn value_bind(s: &mut Session, p: ValueBind) -> Result<Output, ApiErr
     s.case.number_at(&node, &field).map_err(bad)?;
     let b = Binding { node: node.clone(), field: field.clone(), expression: p.expression.trim().to_string() };
     let values = s.case.parameter_values();
-    let q = s.case.check_binding(&values, &b).map_err(|e| bad(format!("{field} of {node} = {}: {e}", b.expression)))?;
+    let q = s.case.check_binding(&values, &b).map_err(|e| {
+        let function = crate::given::as_function(s, &node, &field, &b.expression).unwrap_or_default();
+        bad(format!("{field} of {node} = {}: {e}{function}", b.expression))
+    })?;
     match s.case.bindings.iter().position(|x| x.is_at(&node, &field)) {
         Some(i) => s.case.bindings[i] = b.clone(),
         None => s.case.bindings.push(b.clone()),
@@ -337,15 +340,17 @@ fn apply(s: &mut Session) -> Vec<String> {
     changed
 }
 
-/// After a command: numbers of objects the command deleted are unbound, and every bound number
-/// is written. `before` is the case before the command, for a command that is journaled. Returns
-/// notes on numbers the command changed that follow a parameter, and so were set back.
+/// After a command: numbers of objects the command deleted are unbound (not those of an inlet it
+/// put aside, which comes back), and every bound number is written. `before` is the case before the
+/// command, for a command that is journaled. Returns notes on numbers the command changed that
+/// follow a parameter, and so were set back.
 pub(crate) fn settle(s: &mut Session, before: Option<&Case>) -> Vec<String> {
     if s.case.bindings.is_empty() {
         return vec![];
     }
     if let Some(b) = before.filter(|b| b.bindings == s.case.bindings) {
-        let gone: Vec<String> = s.case.bindings.iter().filter(|x| b.binding_node_exists(&x.node) && !s.case.binding_node_exists(&x.node)).map(|x| x.node.clone()).collect();
+        let gone = |n: &str| b.binding_node_exists(n) && !s.case.binding_node_exists(n) && !s.case.is_put_aside(n);
+        let gone: Vec<String> = s.case.bindings.iter().filter(|x| gone(&x.node)).map(|x| x.node.clone()).collect();
         s.case.bindings.retain(|x| !gone.contains(&x.node));
     }
     let changed = apply(s);

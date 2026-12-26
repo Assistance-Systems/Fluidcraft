@@ -1599,7 +1599,10 @@ pub struct Render3d {
     bounds: Option<(V3, V3)>,
     /// Only the geometry view knows the bounds of the part without the wind tunnel.
     pub part_bounds: Option<(V3, V3)>,
-    /// Last automatic framing and its target (Fit or Part). A manual camera move cancels it.
+    /// Where a view starts when the body is hardly to be seen in the drawing ([`Drawing::focus`]).
+    focus: Option<(V3, V3)>,
+    /// Last automatic framing and its target (Fit, Part, or View when that starts at the body). A
+    /// manual camera move cancels it.
     fitted: Option<(Camera, Pending)>,
     camera: Camera,
     /// The view kept with Save view; R comes back to it.
@@ -1646,6 +1649,7 @@ impl Render3d {
             overlay: None,
             bounds: None,
             part_bounds: None,
+            focus: None,
             fitted: None,
             camera: Camera::default(),
             saved_view: None,
@@ -1680,6 +1684,7 @@ impl Render3d {
             return;
         }
         self.bounds = bounds_of(&d);
+        self.focus = d.focus;
         // Updating a preview can change the depth range without moving the camera.
         if let Some((lo, hi)) = self.bounds {
             let framed = self.fitted.filter(|(camera, _)| *camera == self.camera);
@@ -1720,10 +1725,16 @@ impl Render3d {
         self.pending = Pending::Fit;
     }
 
-    /// Look from `v` (a preset fits everything in), from the next frame on.
+    /// Look from `v` (a preset fits everything in, or the body when that is tiny), from the next
+    /// frame on.
     pub fn set_view(&mut self, v: &View) {
         self.view = *v;
         self.pending = Pending::View;
+    }
+
+    /// What Fit part frames: the part of the geometry view, or the body a view starts at.
+    fn part_box(&self) -> Option<(V3, V3)> {
+        self.part_bounds.or(self.focus)
     }
 
     /// Fit everything in, keeping the direction ("Fit", F, double-click).
@@ -1755,15 +1766,19 @@ impl Render3d {
         let free = (size[1] - self.bars_height(size[0])).max(0.5 * size[1]);
         let fitted = match self.pending {
             Pending::View => {
-                c.look(&self.view, lo, hi, size[0], free);
-                preset_direction(&self.view).is_some()
+                let preset = preset_direction(&self.view).is_some();
+                // a wing section in a domain 200 chords across: start at the wing (Fit shows all)
+                let (a, b) = self.focus.filter(|_| preset).unwrap_or((lo, hi));
+                c.look(&self.view, a, b, size[0], free);
+                c.enclose(lo, hi);
+                preset
             }
             Pending::Fit => {
                 c.fit(lo, hi, size[0], free);
                 true
             }
             Pending::Part | Pending::PartView => {
-                let (a, b) = self.part_bounds.unwrap_or((lo, hi));
+                let (a, b) = self.part_box().unwrap_or((lo, hi));
                 if self.pending == Pending::PartView {
                     c.look(&self.view, a, b, size[0], free);
                 } else {
@@ -1987,6 +2002,7 @@ impl Render3d {
             self.fitted = match self.pending {
                 Pending::Part | Pending::PartView => Some((self.camera, Pending::Part)),
                 Pending::View if preset_direction(&self.view).is_none() => None,
+                Pending::View if self.focus.is_some() => Some((self.camera, Pending::View)),
                 Pending::View | Pending::Fit => Some((self.camera, Pending::Fit)),
                 Pending::None => None,
             };
@@ -2045,7 +2061,7 @@ impl Render3d {
             if ui.button("Fit").on_hover_text(help("Fit")).clicked() {
                 self.fit();
             }
-            if self.part_bounds.is_some() && ui.button("Fit part").on_hover_text("Frame the part without changing the tunnel. F fits the entire view.").clicked() {
+            if self.part_box().is_some() && ui.button("Fit part").on_hover_text("Frame the part without changing the tunnel. F fits the entire view.").clicked() {
                 self.pending = Pending::Part;
             }
             if ui.button("Iso").on_hover_text(PRESETS[0].2).clicked() {
@@ -2160,11 +2176,6 @@ impl Render3d {
     fn overlay_shapes(&self, ctx: &egui::Context, rect: Rect, cam: &Camera, col: &Colors, show_axes: bool) -> Vec<Shape> {
         let mut out = vec![];
         if let Some(d) = &self.drawing {
-            for a in &d.annotations {
-                let at = pos2(rect.left() + a.x.clamp(0.0, 1.0) * rect.width(), rect.top() + a.y.clamp(0.0, 1.0) * rect.height());
-                let words = fluidcraft_post::live::expand(&a.text, d.live.as_ref());
-                out.push(ctx.fonts_mut(|f| Shape::text(f, at, Align2::CENTER_CENTER, &words, FontId::proportional(a.size.clamp(6.0, 96.0)), col.text)));
-            }
             for (k, n) in d.notes.iter().enumerate() {
                 let at = pos2(rect.left() + 8.0, rect.top() + 6.0 + 16.0 * k as f32);
                 out.push(ctx.fonts_mut(|f| Shape::text(f, at, Align2::LEFT_TOP, n, FontId::proportional(12.0), col.text)));
@@ -2180,12 +2191,36 @@ impl Render3d {
             let n = shown.len();
             let area = if n > 1 { Rect::from_min_max(pos2(rect.left() + self.axes_margin(), rect.top()), rect.max) } else { rect };
             let (cols, w) = bar_layout(n, area.width());
+            let mut taken: Vec<Rect> = vec![];
             for (i, s) in shown.into_iter().enumerate() {
                 let (row, c) = (i / cols, i % cols);
                 let in_row = cols.min(n - row * cols) as f32;
                 let left = area.center().x - 0.5 * (in_row * w + (in_row - 1.0) * BAR_GAP);
                 let centre = left + c as f32 * (w + BAR_GAP) + 0.5 * w;
-                colour_bar(ctx, &mut out, s, centre, w, rect.bottom() - 8.0 - row as f32 * BAR_SLOT, col);
+                taken.push(colour_bar(ctx, &mut out, s, centre, w, rect.bottom() - 8.0 - row as f32 * BAR_SLOT, col));
+            }
+            // each line of text where it says; one that would lie over the bars goes above them,
+            // and the next one above that when it is in its way
+            let mut texts: Vec<_> = d.annotations.iter().collect();
+            texts.sort_by(|a, b| a.y.total_cmp(&b.y));
+            for a in texts.into_iter().rev() {
+                let at = pos2(rect.left() + a.x.clamp(0.0, 1.0) * rect.width(), rect.top() + a.y.clamp(0.0, 1.0) * rect.height());
+                let words = fluidcraft_post::live::expand(&a.text, d.live.as_ref());
+                let g = ctx.fonts_mut(|f| f.layout_no_wrap(words, FontId::proportional(a.size.clamp(6.0, 96.0)), col.text));
+                let round = vec2(6.0, 2.0);
+                let said = Align2::CENTER_CENTER.anchor_size(at, g.size() + 2.0 * round);
+                let mut place = said;
+                while let Some(t) = taken.iter().find(|t| t.intersects(place)) {
+                    place = place.translate(vec2(0.0, t.top() - 2.0 - place.bottom()));
+                }
+                // (in a view too small for both it stays where it says)
+                if place != said && place.top() >= rect.top() {
+                    taken.push(place);
+                } else {
+                    place = said;
+                }
+                panel_behind(&mut out, place, col);
+                out.push(Shape::galley(place.min + round, g, col.text));
             }
         }
         if show_axes {
@@ -2238,10 +2273,19 @@ fn bar_layout(n: usize, width: f32) -> (usize, f32) {
     (cols, w)
 }
 
+/// A panel in the background colour, so that what is written on it reads over the scene. None in a
+/// picture without a background.
+fn panel_behind(out: &mut Vec<Shape>, place: Rect, col: &Colors) {
+    let [r, g, b, _] = col.background.to_srgba_unmultiplied();
+    if col.background.a() > 0 {
+        out.push(Shape::rect_filled(place, 4.0, Color32::from_rgba_unmultiplied(r, g, b, 200)));
+    }
+}
+
 /// A horizontal colour bar for `s`, `w` points wide about `centre` with its bottom at `bottom`:
 /// the gradient from the scale's lookup row (its bands when it has levels), round numbers below
-/// and "title (unit)" above.
-fn colour_bar(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, centre: f32, w: f32, bottom: f32, col: &Colors) {
+/// and "title (unit)" above. The place it takes, with all of that.
+fn colour_bar(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, centre: f32, w: f32, bottom: f32, col: &Colors) -> Rect {
     let x0 = centre - 0.5 * w;
     let bar = Rect::from_min_max(pos2(x0, bottom - 17.0 - 12.0), pos2(x0 + w, bottom - 17.0));
     let lut = colormap::lut(&s.map, LUT_SIZE);
@@ -2309,15 +2353,12 @@ fn colour_bar(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, centre: f32,
     let tg = ctx.fonts_mut(|fo| fo.layout_no_wrap(title, FontId::proportional(12.0), col.text));
     let top = bar.top() - 2.0 - tg.size().y;
     let title_at = pos2(centre - 0.5 * tg.size().x, top);
-    // a panel in the background colour behind it all, so that it reads over the scene
     let mut panel = Rect::from_min_max(pos2(bar.left(), top), pos2(bar.right(), bottom)).union(Rect::from_min_size(title_at, tg.size()));
     for (at, g) in ticks.iter().filter_map(|t| t.1.as_ref()) {
         panel = panel.union(Rect::from_min_size(*at, g.size()));
     }
-    let [r, g, b, _] = col.background.to_srgba_unmultiplied();
-    if col.background.a() > 0 {
-        out.push(Shape::rect_filled(panel.expand2(vec2(8.0, 3.0)), 4.0, Color32::from_rgba_unmultiplied(r, g, b, 200)));
-    }
+    let panel = panel.expand2(vec2(8.0, 3.0));
+    panel_behind(out, panel, col);
     out.push(Shape::mesh(mesh));
     out.push(Shape::rect_stroke(bar, 0.0, Stroke::new(1.0, col.weak), StrokeKind::Outside));
     for (x, label) in ticks {
@@ -2327,6 +2368,7 @@ fn colour_bar(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, centre: f32,
         }
     }
     out.push(Shape::galley(title_at, tg, col.text));
+    panel
 }
 
 /// A colour bar with a place of its own: `anchor` (its middle, as fractions of `rect`, from the first
@@ -2594,6 +2636,46 @@ mod tests {
             assert_eq!(full.target, [2.; 3]);
             assert!(full.scale(480.) < fitted.scale(480.));
         }
+    }
+
+    /// A wing section in a domain 200 chords across: its scenes start at the wing, Fit shows
+    /// everything, and Fit part comes back.
+    #[test]
+    fn a_view_starts_at_a_body_that_is_tiny_in_the_drawing() {
+        let (all, wing) = (([-100., -100., 0.], [100., 100., 0.01]), ([-1., -1., 0.], [2., 1., 0.01]));
+        let mut r = Render3d::new();
+        r.size = [900., 500.];
+        r.set_drawing(Arc::new(Drawing { bounds: Some(all), focus: Some(wing), ..Default::default() }));
+        r.set_view(&View::Top);
+        r.update_camera(false);
+        let start = r.camera;
+        assert_eq!(start.target, [0.5, 0., 0.005]);
+        assert!(start.scene_radius > 140., "the whole domain is in the depth range");
+        let across = start.project([2., 0., 0.], 900., 500.).unwrap()[0] - start.project([-1., 0., 0.], 900., 500.).unwrap()[0];
+        assert!(across > 300., "the box round the wing fills the view: {across}");
+        // a narrower window frames the same, and so does a drawing of newer fields
+        r.size = [400., 500.];
+        r.update_camera(true);
+        assert_eq!(r.camera.target, start.target);
+        r.set_drawing(Arc::new(Drawing { bounds: Some(all), focus: Some(wing), ..Default::default() }));
+        r.update_camera(false);
+        assert_eq!(r.camera.target, start.target);
+        r.fit();
+        r.update_camera(false);
+        assert_eq!(r.camera.target, [0., 0., 0.005]);
+        r.pending = Pending::Part;
+        r.update_camera(false);
+        assert_eq!(r.camera.target, start.target);
+        // a view of your own is taken as it is, as in a drawing without such a body
+        let mine = View::Custom { eye: [0., 0., 300.], target: [0., 0., 0.], up: [0., 1., 0.] };
+        let mut plain = Render3d::new();
+        plain.size = r.size;
+        plain.set_drawing(Arc::new(Drawing { bounds: Some(all), ..Default::default() }));
+        for x in [&mut r, &mut plain] {
+            x.set_view(&mine);
+            x.update_camera(false);
+        }
+        assert_eq!((r.camera, r.camera.target), (plain.camera, [0.; 3]));
     }
 
     #[test]
@@ -3239,6 +3321,37 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!((info.width, info.height, info.color_type), (240, 120, png::ColorType::Rgb));
         assert_eq!(&buf[..3], &[248, 248, 248]);
+    }
+
+    #[test]
+    fn a_line_of_text_goes_above_the_colour_bars() {
+        use fluidcraft_case::scene::Annotation;
+        let text = |words: &str, y: f32| Annotation { y, ..Annotation::new(words) };
+        let mut d = test_drawing();
+        d.annotations = vec![text("Time 2 s", 0.88), text("The wake", 0.94), text("At the top", 0.05)];
+        let mut r = Render3d::new();
+        r.set_drawing(Arc::new(d));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+        let ctx = egui::Context::default();
+        let mut shapes = vec![];
+        let out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| shapes = r.overlay_shapes(ui.ctx(), rect, &r.camera, &r.colors, false));
+        out.drop_without_applying_deltas();
+        let bar = shapes.iter().find_map(|s| if let Shape::Rect(b) = s { Some(b.rect) } else { None }).expect("the panel of the colour bar");
+        let place = |words: &str| {
+            let of = |s: &Shape| if let Shape::Text(t) = s { (t.galley.text() == words).then(|| t.galley.rect.translate(t.pos.to_vec2())) } else { None };
+            shapes.iter().find_map(of).unwrap_or_else(|| panic!("no \"{words}\""))
+        };
+        // both lay under the bar: they stand above it, in the order they had
+        assert!(place("The wake").bottom() < bar.top(), "{:?} above {bar:?}", place("The wake"));
+        assert!(place("Time 2 s").bottom() < place("The wake").top(), "{:?} above {:?}", place("Time 2 s"), place("The wake"));
+        assert!(place("Time 2 s").top() > 190.0, "no further than it takes: {:?}", place("Time 2 s"));
+        // a line that is clear of it stays where it says
+        assert!((place("At the top").center() - pos2(200.0, 15.0)).length() < 1.0);
+        // and each reads over the scene, whatever is behind it: a panel under it, drawn first
+        for words in ["Time 2 s", "The wake", "At the top"] {
+            let written = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == words)).unwrap();
+            assert!(matches!(&shapes[written - 1], Shape::Rect(b) if b.rect.contains_rect(place(words))), "{words}: {:?}", shapes[written - 1]);
+        }
     }
 
     #[test]

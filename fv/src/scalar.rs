@@ -52,6 +52,8 @@ pub enum ScalarBc {
     /// Given flux into the fluid per unit area (kinematic: q/(ρ c_p) for temperature), the
     /// same on every face. Zero is an adiabatic wall or an impermeable one.
     Flux(f64),
+    /// Given flux into the fluid as a function of the face centre.
+    FluxProfile(Arc<dyn Fn(V3) -> f64 + Send + Sync>),
     /// Convection to the surroundings: flux into the fluid h (φ_ambient − φ_wall), with `h`
     /// the transfer coefficient outside (kinematic: h/(ρ c_p) in m/s for temperature, series
     /// resistances already included) and `ambient` the value outside. The wall value is the
@@ -67,6 +69,7 @@ impl std::fmt::Debug for ScalarBc {
             ScalarBc::Value(v) => write!(f, "Value({v})"),
             ScalarBc::Profile(_) => f.write_str("Profile"),
             ScalarBc::Flux(q) => write!(f, "Flux({q})"),
+            ScalarBc::FluxProfile(_) => f.write_str("FluxProfile"),
             ScalarBc::Convection { h, ambient } => write!(f, "Convection({h}, {ambient})"),
             ScalarBc::ZeroGradient => f.write_str("ZeroGradient"),
         }
@@ -161,6 +164,9 @@ pub struct Transported {
     pub field: ScalarField,
     /// Flux into the fluid per unit area on `Flux` patches, by patch (None elsewhere).
     pub(crate) flux_in: Vec<Option<f64>>,
+    /// Flux into the fluid per unit area at each boundary face on top of its patch's `flux_in`, where
+    /// the flux varies over a patch or in time (`FluxProfile`); none otherwise.
+    pub(crate) flux_at: Option<Vec<f64>>,
     /// `(h, ambient)` on `Convection` patches, by patch (None elsewhere): the face value is
     /// the ambient one in the matrix, with the conductance of the wall layer and the outside
     /// in series, and the wall value is worked out after each solve.
@@ -173,6 +179,10 @@ pub struct Transported {
     /// A source per unit volume and time in every cell (kinematic, like the spec's), set from
     /// outside between iterations (a gas release that starts and stops); None: no such source.
     pub cell_source: Option<Vec<f64>>,
+    /// A source per unit volume and time in every cell (kinematic, like the spec's) that the
+    /// physics zones put in and that stays as it is: the heat plants take from the air
+    /// ([`crate::vegetation`]); None: no such source.
+    pub zone_source: Option<Vec<f64>>,
     /// A compressible gas's pressure work and viscous heating per unit volume and time (K/s for
     /// the temperature), set by the solver itself every outer iteration
     /// ([`Simple::set_energy_source`]); None: no such source.
@@ -279,6 +289,7 @@ impl Simple {
         let mut field = ScalarField::uniform(m, &spec.name, spec.initial, Bc::ZeroGradient);
         let ni = m.n_internal();
         let mut flux_in = vec![None; m.mesh.patches().len()];
+        let mut flux_at: Option<Vec<f64>> = None;
         let mut robin = vec![None; m.mesh.patches().len()];
         for (k, patch) in m.mesh.patches().iter().enumerate() {
             if field.bcs[k] == Bc::Empty {
@@ -307,6 +318,14 @@ impl Simple {
                     field.bcs[k] = Bc::Gradient(q);
                     flux_in[k] = Some(q);
                 }
+                ScalarBc::FluxProfile(g) => {
+                    field.bcs[k] = Bc::Gradient(0.0);
+                    flux_in[k] = Some(0.0);
+                    let at = flux_at.get_or_insert_with(|| vec![0.0; m.mesh.n_faces() - ni]);
+                    for f in patch.faces() {
+                        at[f - ni] = g(m.mesh.face_centres()[f]);
+                    }
+                }
                 ScalarBc::Convection { h, ambient } => {
                     if !(h > 0.0 && h.is_finite()) {
                         return Err(format!("scalar {}: convection on patch {} needs a transfer coefficient above zero", spec.name, patch.name));
@@ -325,10 +344,12 @@ impl Simple {
             spec,
             field,
             flux_in,
+            flux_at,
             robin,
             residual: 0.0,
             backflow,
             cell_source: None,
+            zone_source: None,
             work_source: None,
             solved_elsewhere: false,
             linear_source: None,
@@ -361,9 +382,14 @@ impl Simple {
     /// condition was: values set from outside between iterations (the liquid film's surface
     /// temperature on its walls, [`crate::film::case::to_gas`]).
     pub(crate) fn fix_scalar_patch(&mut self, i: usize, k: usize) {
+        let ni = self.m.n_internal();
+        let faces = self.m.mesh.patches()[k].faces();
         let s = &mut self.scalars[i];
         s.field.bcs[k] = Bc::Fixed;
         s.flux_in[k] = None;
+        if let Some(at) = s.flux_at.as_mut() {
+            faces.for_each(|f| at[f - ni] = 0.0);
+        }
     }
 
     /// Let the value `value` of scalar `i` flow back in through the faces of `patch` where the
@@ -589,6 +615,7 @@ impl Simple {
             let robin = self.scalars[i].robin[k];
             let Some(q) = self.scalars[i].flux_in[k].or(robin.map(|_| 0.0)) else { continue };
             for f in patch.faces() {
+                let q = q + self.scalars[i].flux_at.as_ref().map_or(0.0, |at| at[f - ni]);
                 let dw = self.phase_change_wall(i, f, self.boundary_diffusivity(i, f));
                 given.push((f, q, dw.max(1e-300), robin));
             }
@@ -670,7 +697,13 @@ impl Simple {
                 }
             }
             self.add_radiation_source(i, &mut a);
-            if let Some(cs) = &s.cell_source {
+            if let Some(at) = &s.flux_at {
+                let (ni, own, sf) = (m.n_internal(), m.mesh.owner(), m.mesh.face_areas());
+                for (b, q) in at.iter().enumerate().filter(|(_, q)| **q != 0.0) {
+                    a.source[own[ni + b]] += q * norm(sf[ni + b]);
+                }
+            }
+            for cs in s.cell_source.iter().chain(&s.zone_source) {
                 for c in 0..m.n_cells() {
                     a.source[c] += cs[c] * vol[c];
                 }
@@ -728,7 +761,7 @@ impl Simple {
             }
             for f in patch.faces() {
                 if let Some(q) = s.flux_in[k] {
-                    out.push((f, q));
+                    out.push((f, q + s.flux_at.as_ref().map_or(0.0, |at| at[f - ni])));
                     continue;
                 }
                 if let Some((h, amb)) = s.robin[k] {
@@ -776,7 +809,13 @@ impl Simple {
                 }
             }
         }
-        let diff = ops::laplacian_flux(m, &gamma, &ambient, None);
+        let mut diff = ops::laplacian_flux(m, &gamma, &ambient, None);
+        if let Some(at) = &s.flux_at {
+            let sf = m.mesh.face_areas();
+            for (b, q) in at.iter().enumerate() {
+                diff[ni + b] += q * norm(sf[ni + b]);
+            }
+        }
         let mut total = 0.0;
         for patch in m.mesh.patches().iter().filter(|p| patches.contains(&p.name.as_str())) {
             for f in patch.faces() {

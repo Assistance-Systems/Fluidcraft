@@ -161,8 +161,8 @@ that its force in the air is no surprise.
 ## Advice
 The best-practice advisor checks porous zones and nets (rule ids in brackets):
 
-- a zone in a run whose solver does not include it: the lattice Boltzmann tunnel or the
-  density-based solver (`bp.porous.solver`);
+- a zone in a run whose solver does not include it: a net in the lattice Boltzmann tunnel, either in
+  the density-based solver (`bp.porous.solver`);
 - in a free-surface run, a zone through the still water level: each fluid takes its own share
   (`bp.free_surface.zone_crossing`, a note);
 - fewer than three cells across a porous zone along the flow, or across a net layer
@@ -183,8 +183,9 @@ The best-practice advisor checks porous zones and nets (rule ids in brackets):
   (16 dynamic pressures per cell) the pressure drop comes out 6 % low, with 80 cells 1 % low.
   Refine the cells in the zone until each takes less than about two dynamic pressures.
 - Porous media and nets act in single-phase and free-surface (VOF) runs of the pressure-based
-  finite-volume solver; the lattice Boltzmann and density-based solvers do not include them yet
-  (the advisor warns).
+  finite-volume solver. Porous media act in the
+  [lattice Boltzmann solver](lattice-zones.md) too, nets do not yet, and the density-based solver
+  has neither (the advisor warns).
 - In a free-surface run the zone does not change how the free surface moves through it (no
   porosity in the volume fraction's transport): the water level inside a rock breakwater moves
   as in open water, held back only by the resistance.

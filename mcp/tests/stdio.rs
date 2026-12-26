@@ -495,22 +495,31 @@ fn tool_schema_gives_the_full_schema() {
 }
 
 /// The command layer deserialises the parameters, and an agent corrects a bad nested one from the
-/// message: it names the command, a missing field, the variants a wrong one could have been, and
-/// the value that was wrong. (A wrong value does not say which field it was in, and a field the
-/// command does not know is ignored.) The server ends the message with where the full schema is,
-/// and names the tag and values of a tagged enum when it can.
+/// message: it names the command, a missing field, a field the command does not have and the one
+/// it may have meant, the variants a wrong one could have been, and the value that was wrong. (A
+/// wrong value does not say which field it was in.) The server ends the message with where the
+/// full schema is, and names the tag and values of a tagged enum when it can.
 #[test]
 fn bad_nested_parameter_is_reported_for_the_agent_to_correct() {
     let (mut c, _) = headless_client();
-    let cases: [(&str, Value, &[&str]); 10] = [
+    let cases: [(&str, Value, &[&str]); 11] = [
         ("report_add", json!({"report": {"name": "Lift", "type": "force_coefficient", "direction": "up"}}), &["report.add:", "\"up\""]),
         ("report_add", json!({"report": {"name": "Lift", "type": "bogus"}}), &["report.add:", "unknown variant `bogus`", "`force_coefficient`"]),
         ("report_add", json!({"report": {"type": "force_coefficient", "direction": [0, 0, 1]}}), &["report.add:", "missing field `name`"]),
         ("physics_add", json!({"physics": {"name": "P"}}), &["physics.add:", "missing field"]),
         ("physics_add", json!({"physics": {"name": 5}}), &["physics.add:", "`5`"]),
         ("physics_add", json!({"physics": {"name": "P", "turbulence": "bogus"}}), &["physics.add:", "unknown variant `bogus`"]),
-        ("physics_add", json!({"phsyics": {"name": "P"}}), &["physics.add:", "missing field `physics`"]),
-        ("solver_set", json!({"method": "fv_density"}), &["solver.set:", "internally tagged enum SolverMethod", "SolverMethod is an object whose `method` is one of `lbm`, `fv_rans`, `fv_density`"]),
+        ("physics_add", json!({"phsyics": {"name": "P"}}), &["physics.add:", "unknown field `phsyics` (did you mean `physics`?)"]),
+        (
+            "report_add",
+            json!({"report": {"name": "Lift", "type": "force_coefficient", "directon": [0, 0, 1]}}),
+            &["report.add:", "unknown field `directon` in `report` (did you mean `direction`?)"],
+        ),
+        (
+            "solver_set",
+            json!({"method": "fv_density"}),
+            &["solver.set:", "internally tagged enum SolverMethod", "SolverMethod is an object whose `method` is one of `lbm`, `fv_rans`, `fv_density`"],
+        ),
         ("case_set", json!({"init": "freestream"}), &["case.set:", "expected struct InitOpts", "InitOpts is an object with the fields `mode`, `precursor`"]),
         ("report_add", json!({"report": {"name": "Lift", "direction": [0, 0, 1]}}), &["report.add:", "missing field `type`", "`report` is an object whose `type` is one of `force`, `force_coefficient`"]),
     ];

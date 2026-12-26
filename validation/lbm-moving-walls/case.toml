@@ -1,0 +1,31 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "lbm-moving-walls"
+title = "Walls that move in the lattice Boltzmann solver: a belt, a cylinder that turns, a cavity's lid"
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "PHYS-LATTICE-WALLS"
+tests = "Walls that slide and turn in the lattice Boltzmann solver, as the ground under a car and a wheel do: a belt over a floor and a cylinder that turns in another against exact solutions, with the force and the torque on them, the lid of a cavity at Re 100 against a table, finer cells on a wall that moves, and the graphics card against the processor"
+doc = "docs/models/rotating-frames.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "all"
+tier = "quick"
+package = "fluidcraft"
+test = "moving_walls"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "moving_walls"
+filter = "the_graphics_card_moves_them_as_the_processor_does"
+
+[setup]
+belt = "a wall that slides, 10 cells from one at rest; and two solids with their surfaces anywhere between the cells"
+cylinders = "radii of 8 and 17 cells, the inner one turns"
+cavity = "64 x 64 cells, Re = 100, the lid slides at 0.1 of a cell in a step"
+boxes = "two boxes of finer cells inside each other that stand on the wall that moves"

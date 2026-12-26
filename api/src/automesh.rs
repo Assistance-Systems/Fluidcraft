@@ -176,6 +176,13 @@ pub fn plan_rows(p: &MeshPlan) -> Vec<PlanRow> {
         row
     };
     let c = &p.controls;
+    // the fluid inside the parts has no wake, and one mesher so far
+    let around = p.inside.is_none();
+    let (mut mesher, mut adaptive) = (mesher_row(c), adaptive_quality_row(c));
+    if !around {
+        mesher.explain = "The inside of the parts is meshed with trimmed hexahedra only so far.".into();
+        adaptive.explain = "Extra wall refinement and quality checks for the flow around the parts: the mesh inside them has none.".into();
+    }
     let mut wake_size = share("wake_size", "Wake cell size", &p.wake_size, c.wake_size);
     if !p.wake.on.value {
         wake_size.explain = format!("{} The wake refinement is off, so it is not used.", wake_size.explain);
@@ -187,17 +194,19 @@ pub fn plan_rows(p: &MeshPlan) -> Vec<PlanRow> {
         row(field, label, r, on.unwrap_or(0.0), text)
     };
     let mut rows = vec![
-        mesher_row(c),
-        adaptive_quality_row(c),
+        mesher,
+        adaptive,
         len("base_size", "Base size", &p.base_size),
         share("surface_size", "Surface cell size", &p.surface_size, c.surface_size),
         local("curvature", "Curvature refinement", &p.curvature, "points per circle"),
         local("proximity", "Gap refinement", &p.proximity, "cells per gap"),
         share("min_surface_size", "Minimum surface size", &p.min_surface_size, c.min_surface_size),
     ];
-    rows.extend(wake_rows(p));
+    if around {
+        rows.extend(wake_rows(p));
+        rows.push(wake_size);
+    }
     rows.extend([
-        wake_size,
         ratio("growth", "Growth rate", &p.growth),
         row("prism_layers", "Prism layers", &p.prism_layers, p.prism_layers.value as f64, p.prism_layers.value.to_string()),
         ratio("y_plus", "Target y+", &p.y_plus),
@@ -454,12 +463,14 @@ pub fn automated_case(case: &Case, mesh: Option<&str>) -> Result<Case, String> {
         return Err("this case's automated mesh is made from its region's sea mesh plan (value.list lists its sizes)".into());
     }
     c.solver.mesh = name.to_string();
+    // the automated mesh's flow comes in at the tunnel's inlet, also while another mesh is used
+    c.inlets_follow_the_mesh();
     Ok(c)
 }
 
 /// The plan as JSON, for `mesh.plan`.
 pub fn plan_json(name: &str, p: &MeshPlan) -> Value {
-    json!({
+    let mut v = json!({
         "mesh": name,
         "sizes": plan_rows(p),
         "body_length": p.body_length,
@@ -476,7 +487,19 @@ pub fn plan_json(name: &str, p: &MeshPlan) -> Value {
         "cell_limit": fluidcraft_fv::auto_mesh::cell_limit(p.controls.mesher),
         "cell_limit_text": crate::mesh::cell_limit_text(Some(crate::mesh::estimate_cells(p)), fluidcraft_fv::auto_mesh::cell_limit(p.controls.mesher)),
         "change": format!("set any size with value.set on node \"meshes/{name}\" and the field of its row (\"0.4 m\", or \"5 %\" of the base size for the surface and wake cell sizes and the total thickness; prism_layers 0 makes none; adaptive_quality true enables extra wall refinement and quality checks for trimmed cells; wake \"off\" or \"on\", wake_direction \"+x\" … \"-z\", wake_length in part lengths, wake_spread in degrees), and hand it back with value.reset: what you leave automatic follows what you set. Give some surfaces a cell size of their own or no prism layers with mesh.control.add. Add refinement zones (a sphere, box or cylinder with a cell size, in metres) for finer cells where the flow needs them with mesh.zone.add, and change or delete them with mesh.zone.set and mesh.zone.delete. A physics zone refines its own shape by its model (physics_zones); its refine, set with zone.set, is \"auto\", \"off\" or {{\"size\": m}}"),
-    })
+    });
+    // the fluid inside the parts: its width instead of a body's length, no wake, and one mesher
+    if let (Some(w), Some(o)) = (&p.inside, v.as_object_mut()) {
+        for k in ["body_length", "wake_box", "wake"] {
+            o.remove(k);
+        }
+        let kinds = |b: fluidcraft_fv::auto_mesh::inside::Bound| p.named().into_iter().filter(|(i, _)| w.bounds[*i] == b).map(|(_, n)| n).collect::<Vec<_>>();
+        use fluidcraft_fv::auto_mesh::inside::Bound;
+        o.insert("hydraulic_diameter".into(), json!(p.body_length));
+        o.insert("inside".into(), json!({"volume_m3": w.volume, "walls": kinds(Bound::Wall), "slip_planes": kinds(Bound::Slip), "openings": kinds(Bound::Opening), "narrowest_opening_m": w.widths.iter().copied().filter(|d| *d > 0.0).reduce(f64::min)}));
+        o.insert("change".into(), json!(format!("the mesh fills the fluid inside the parts (region.set domain.fluid). Set any size with value.set on node \"meshes/{name}\" and the field of its row (\"4 mm\", or \"50 %\" of the base size for the surface cell size and the total thickness; prism_layers 0 makes none; proximity is the cells across a narrow passage), and hand it back with value.reset: what you leave automatic follows what you set. Give some surfaces a cell size of their own or no prism layers with mesh.control.add, and finer cells in a sphere, box or cylinder with mesh.zone.add")));
+    }
+    v
 }
 
 /// What each part surface gets, by the name the solver binds it by: its cell size, whether it
@@ -484,10 +507,9 @@ pub fn plan_json(name: &str, p: &MeshPlan) -> Value {
 pub fn surfaces_json(p: &MeshPlan) -> Value {
     let layered = p.prism_layers.value > 0;
     let rows: Vec<Value> = p
-        .parts
-        .iter()
-        .enumerate()
-        .map(|(i, (n, _))| {
+        .named()
+        .into_iter()
+        .map(|(i, n)| {
             let (size, layers, controls) = p.surfaces.get(i).map_or((p.surface_size.value, true, vec![]), |s| (s.size, s.layers, s.controls.clone()));
             json!({"surface": n, "cell_size": size, "cell_size_text": length(size), "prism_layers": layered && layers, "controls": controls})
         })
@@ -505,7 +527,7 @@ pub fn surface_controls_json(p: &MeshPlan) -> Value {
 pub fn control_json(c: &SurfaceControl, p: Option<&MeshPlan>) -> Value {
     let mut v = json!({"name": c.name, "surfaces": c.surfaces, "size": c.size, "prism_layers": c.prism_layers});
     if let Some(p) = p {
-        let covers: Vec<&str> = p.parts.iter().map(|(n, _)| n.as_str()).filter(|n| c.covers(n)).collect();
+        let covers: Vec<&str> = p.named().into_iter().map(|(_, n)| n).filter(|n| c.covers(n)).collect();
         v["covers"] = json!(covers);
         v["cell_size_text"] = json!(match c.size {
             Some(s) => length(s.metres(p.base_size.value)),
@@ -544,7 +566,7 @@ pub fn control_result(case: &Case, mesh: &str, name: Option<&str>) -> Value {
     match automated_case(case, Some(mesh)).and_then(|c| crate::fv::automated_plan(&c)) {
         Ok(p) => {
             r["surface_controls"] = surface_controls_json(&p);
-            r["surfaces"] = json!(p.parts.iter().map(|(n, _)| n).collect::<Vec<_>>());
+            r["surfaces"] = json!(p.named().into_iter().map(|(_, n)| n).collect::<Vec<_>>());
             r["warnings"] = json!(p.warnings().into_iter().filter(|w| w.starts_with("surface control")).collect::<Vec<_>>());
         }
         Err(e) => {
