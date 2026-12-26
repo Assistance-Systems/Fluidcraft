@@ -471,6 +471,30 @@ fn threads_of(spec: &RunSpec) -> Option<(Option<usize>, usize)> {
     Some((job.case.solver.numerics.threads.map(|n| n.max(1)), CORES_LEFT_FREE.load(std::sync::atomic::Ordering::Relaxed)))
 }
 
+/// The threads of this process's runs that may still be at work.
+static THREADS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(vec![]);
+
+/// How long a program that ends waits for its runs ([`wait_for_runs`]).
+pub const LAST_STEP: Duration = Duration::from_secs(10);
+
+/// Wait until every run of this process has ended and given its memory back, at most `limit`; false when one still goes on then.
+/// A run whose [`RunHandle`] is gone stops after the step it is in. The last thing a program does before it ends: a graphics
+/// driver is taken away while the program ends, and a run that gives the card its memory back at that moment crashes it. The
+/// folder of a run that was under way says how it ended, too.
+pub fn wait_for_runs(limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    let threads = std::mem::take(&mut *lock(&THREADS));
+    while threads.iter().any(|t| !t.is_finished()) {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // (a run keeps a fault of its own to itself, see [`spawn`])
+    threads.into_iter().for_each(|t| drop(t.join()));
+    true
+}
+
 /// Start a run on a new thread. `sink` gets every event, on the solver's threads. A fault of the
 /// program in the run ends the run, which has failed then, and nothing else.
 pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + Sync + 'static) -> Sender<RunRequest> {
@@ -478,7 +502,7 @@ pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + Sync + 'static) -> 
     // a finite-volume run works in a pool of its own, of the CPU threads it is set to use (and
     // does not take the cores of the rest of the program)
     let threads = threads_of(&spec);
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("solver".into())
         .spawn(move || {
             let folder = spec.record.as_ref().and_then(|r| lock(&r.writer).as_ref().map(|w| w.dir.clone()));
@@ -494,6 +518,9 @@ pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + Sync + 'static) -> 
             }
         })
         .expect("spawn solver thread");
+    let mut all = lock(&THREADS);
+    all.retain(|t| !t.is_finished());
+    all.push(thread);
     tx
 }
 
