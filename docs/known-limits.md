@@ -51,6 +51,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
   back of a cone, the flat side of a half ball and the roof of a cube on edge, and the sides and the
   floor of a car on a finer mesh. Look at the faces on the part before you compare two meshes. If
   one side has larger faces than the rest, change the *Base size* a little.
+* A part with a sharp edge that points into the wind at a slant, such as a cone or the corner of a roof, can
+  lose its flow within some tens of iterations ("the flow diverged"). The wall layers have no room
+  round the edge and are squeezed to a small part of their height, and the solver cannot carry the
+  steep change across them. A lower *Momentum under-relaxation* does not help.@@NOLAYERS
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.

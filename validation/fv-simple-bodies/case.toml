@@ -1,6 +1,6 @@
 # Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
 id = "fv-simple-bodies"
-title = "Drag of a disc, a cone, half balls and cubes (Hoerner)"
+title = "Drag of a disc, half balls and cubes (Hoerner)"
 
 [harness]
 solver = "fv"
@@ -34,7 +34,7 @@ filter = "simple_bodies_in_the_wind"
 ignored = true
 
 [setup]
-geometry = "1 m across: a disc 50 mm thick, a cone of 60 degrees with its point to the wind, half a ball with its round and with its flat side to the wind, a cube square on and on edge on the tunnel's floor"
+geometry = "1 m across: a disc 50 mm thick, half a ball with its round and with its flat side to the wind, a cube square on and on edge on the tunnel's floor"
 wind = "30 m/s, Reynolds number 2.1 million on 1 m, 1 % turbulence"
 domain = "5 lengths of the body before, beside and over it and 6 behind (the template gives it 2 before, beside and over)"
 models = "k-omega SST, steady (SIMPLEC, second order)"

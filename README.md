@@ -110,9 +110,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 240 cases. Of these, 71 are
+**What has been checked.** The [catalogue](validation/README.md) lists 239 cases. Of these, 72 are
 verified against exact or manufactured solutions, 19 are validated against published data,
-32 are partial matches and 118 await validation or miss their targets.
+32 are partial matches and 116 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -175,7 +175,7 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 1.6–2.2 % past the experiment (NASA's CFL3D with the same model: 4.5 %), 0.15–0.18 H short of CFL3D's; C_f within 4 % of CFL3D | Partial |
 | Transition, ERCOFTAC T3A | FV RANS, γ model | Transition ends at Re_x 2.6e5 (measured 2.7e5) but starts 13 % late; the low-turbulence T3A− misses | Partial |
 | Ahmed body (a simple car), slants of 25° and 35° | FV RANS, SST, automated mesh | Drag −1.4 % and +1.9 % on the mesh the program picks by itself. Lift 15 % low at 25°, 3 % with half the base size, and right at 35°; on the finest mesh the flow stays on the 35° slant, which it should not | Partial |
-| Simple shapes in the wind (Hoerner): disc, cone, half balls, cubes | FV RANS, SST, automated mesh | @@BODIES | Partial |
+| Simple shapes in the wind (Hoerner): disc, half balls, cubes | FV RANS, SST, automated mesh | @@BODIES | Partial |
 | Wind on the 6 m cube at Silsoe | FV RANS, SST, automated mesh | @@SILSOE | Partial |
 | Wing section NACA 0012, Re = 6 million (Ladson) | FV RANS, SST | @@SECTION | Partial |
 | Natural convection, Ra 10³–10⁶ (de Vahl Davis) | FV, energy | Mean Nusselt number within 0.4 % on the finest grids (the suite reruns Ra 10³–10⁵) | Validated |
