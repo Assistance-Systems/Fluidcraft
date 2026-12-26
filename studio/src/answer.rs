@@ -218,7 +218,8 @@ fn lines(stand: &Stand, said: Said) -> Vec<(Tone, String)> {
     // (the numbers of a wrong flow are drawn as those of a set-up that is no more: not to be used)
     let numbers = |tone| answer.map(|a| (if a.wrong { Tone::Old } else { tone }, String::new()));
     let over = answer.and_then(|a| a.over.as_ref()).map(|o| (Tone::Plain, format!("{o}.")));
-    let beside = answer.and(said.beside).map(|b| (Tone::Changed, format!("{}.", b.line(CHANGES))));
+    let pick = |b: &Beside| b.to_pick_one.map(|p| format!(" {p}.")).unwrap_or_default();
+    let beside = answer.and(said.beside).map(|b| (Tone::Changed, format!("{}.{}", b.line(CHANGES), pick(b))));
     let trust = answer.map(|a| {
         let tone = match a.trend {
             _ if a.wrong => Tone::Bad,
@@ -452,7 +453,7 @@ mod tests {
             b
         });
         let changed = changes::between(&a, &b, Default::default(), &[]);
-        let beside = |changed: &[Changed]| Beside { before: 8, changed: changed.to_vec(), goes_on: false, was: vec![] };
+        let beside = |changed: &[Changed]| Beside { before: 8, changed: changed.to_vec(), goes_on: false, was: vec![], to_pick_one: None };
         let settled = found(Some(Trend::Settled));
         let (one, none) = (beside(&changed), beside(&[]));
         let said = Said { answer: Some(&settled), beside: Some(&one), ..Said::default() };
@@ -461,6 +462,9 @@ mod tests {
         assert_eq!(lines(&Stand::Done, said).last().unwrap().1, format!("Changed since run 8: {speed}."));
         assert_eq!(lines(&Stand::Running, said).last().unwrap().1, format!("Changed since run 8: {speed}."));
         assert_eq!(lines(&Stand::Done, Said { beside: Some(&none), ..said }).last().unwrap().1, "Nothing was changed since run 8.");
+        // two designs on large cells: what tells them apart
+        let designs = Beside { to_pick_one: Some("Run both at Final"), ..one.clone() };
+        assert_eq!(lines(&Stand::Done, Said { beside: Some(&designs), ..said }).last().unwrap().1, format!("Changed since run 8: {speed}. Run both at Final."));
         // without an answer there is nothing to set beside another
         assert_eq!(lines(&Stand::Done, Said { answer: None, ..said }).len(), 1);
         // how far a finer mesh may move it stands with how far it has settled

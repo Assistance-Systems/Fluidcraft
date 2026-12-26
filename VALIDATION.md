@@ -2782,7 +2782,7 @@ What this says to someone who sets up a case:
 * **Do not trust the lift of a slanted tail from one mesh or one turbulence model.** At 25° k-ω SST gives 0.288 and realizable k-ε
   0.393 on the same mesh, and at 35° only SST has the right flow.
 * **Use *Final* to find out which of two shapes has the lower drag.** In the wind tunnel the Ahmed body has a fifth less drag with
-  a slant of 12.5° than with one of 25°. On the Standard mesh it has 7 % more, and with cells half the size, as *Final* has them,
+  a slant of 12.5° than with one of 25°. On the Standard mesh it has 6 % more, and with cells half the size, as *Final* has them,
   11 % less.
 * **Run a wing at *Final*.** The drag at 8.28° is 53 % too high on *Draft*, 13 % on Standard and 5 % with cells half the size, as
   *Final* has them, and at 4.11° 31 % on Standard, and 1 % too low with cells half the size. Smaller cells along the sharp tail

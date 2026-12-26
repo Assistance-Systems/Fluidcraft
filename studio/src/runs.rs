@@ -328,6 +328,9 @@ fn details(ui: &mut egui::Ui, l: &Line, mesh: Option<&MeshStudy>, is_base: bool)
                 ui.label(format!("  •  {}", c.text()));
             }
         }
+        if let Some(t) = b.to_pick_one {
+            ui.label(format!("{t}."));
+        }
     }
     asked
 }

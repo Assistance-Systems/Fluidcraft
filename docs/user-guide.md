@@ -94,9 +94,9 @@ the run found and how far it has settled.
 
 | Fidelity | For | Finite volume, automated mesh | Lattice Boltzmann |
 |---|---|---|---|
-| **Draft** | a rough answer in minutes: check the set-up and see trends | cells twice the Standard size; a steady run stops when the drag stays within 1 % over 100 iterations and the rest of the force within 4 %, after 500 at most | 16 cells across the part, 2 flow-throughs |
+| **Draft** | a rough answer in minutes, to check the set-up | cells twice the Standard size; a steady run stops when the drag stays within 1 % over 100 iterations and the rest of the force within 4 %, after 500 at most | 16 cells across the part, 2 flow-throughs |
 | **Standard** | a usable answer | a base size of a fifth of the part's length; within 0.5 % (the rest of the force 2 %), after 2000 at most | 32 cells across the part, 3 flow-throughs |
-| **Final** | numbers you hand over | cells half the Standard size; within 0.2 % (the rest of the force 0.8 %), after 2000 at most | 48 cells across the part, 4 flow-throughs |
+| **Final** | numbers you hand over, and which of two designs is better | cells half the Standard size; within 0.2 % (the rest of the force 0.8 %), after 2000 at most | 48 cells across the part, 4 flow-throughs |
 
 The rest of the force is the lift and the side force. They may sway by that much; while one of them
 keeps rising or falling, half as much is let through, so a run doesn't end with the lift still on its
@@ -149,6 +149,11 @@ one, and what you changed in between ("Speed 10 → 20 m/s"), so that you see wh
 you change the set-up after a run, the box says what is different now, and whether an earlier run had
 just that set-up.
 
+**Which of two designs is better.** Run both at **Final** before you pick one; the box says so where a run
+is beside another design's. Larger cells can turn two designs round. In a wind tunnel a simple car has a fifth
+less drag with a slant of 12.5° at its back than with one of 25°. At Standard it has 6 % more here, and at
+Final 11 % less ([the Ahmed body](../validation/fv-ahmed-body/README.md)).
+
 **How far the mesh decides it.** A Draft and a Standard run of the same set-up differ only in their
 cells, so what the answer moved by between them says how far a finer mesh may still move it. The box
 says that after the second fidelity ("A finer mesh may still move it by about 4 %"), and more surely
@@ -189,7 +194,8 @@ many of them the case has already, and what the rest take, before any of them st
 
 When a run is done its answer is in the table and on the chart, and the lowest and the highest value
 are named. A study that turns the part or changes its size shows the force first, since each run then
-divides its coefficient by another area. A value with a star still changed when its run ended, so it is
+divides its coefficient by another area. A study of several designs of a part finds the best of them
+[at Final](#a-run-from-start-to-answer). A value with a star still changed when its run ended, so it is
 not final: **Run it twice as long** under the table makes those runs again with twice the iterations
 and keeps the others. Each run of a study is one of the case's own: it is in the **Runs** tab with the
 others, with its flow and its set-up a click away, and **Stop** leaves what there is, to go on with

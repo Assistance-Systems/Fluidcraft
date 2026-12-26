@@ -785,7 +785,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "results.list",
                 true,
-                "The runs in the case's output folder, newest last: number, solver, how each ended, steps and time reached, and how many saved states (the solution history) each has. Each run of this case also has its fidelity and cells, its answer (as in run.status), and how it stands beside the run before it: `compared_with_run`, what was `changed` since that one in plain words (\"Speed 20 → 25 m/s\"; empty when nothing was) and what the answer `was` then, with how far this one is from it. A run a parameter study made has `variant`: what the study gave it in place of the case's own value. A run of another case that writes to the same folder has `of_case` instead. version.diff and version.restore take a run too (\"run 3\").",
+                "The runs in the case's output folder, newest last: number, solver, how each ended, steps and time reached, and how many saved states (the solution history) each has. Each run of this case also has its fidelity and cells, its answer (as in run.status), and how it stands beside the run before it: `compared_with_run`, what was `changed` since that one in plain words (\"Speed 20 → 25 m/s\"; empty when nothing was) and what the answer `was` then, with how far this one is from it. `to_pick_one` stands there when the part is another design and cells this large do not tell which of the two is better. A run a parameter study made has `variant`: what the study gave it in place of the case's own value. A run of another case that writes to the same folder has `of_case` instead. version.diff and version.restore take a run too (\"run 3\").",
                 results_list,
             ),
             cmd(
@@ -903,7 +903,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "case.level",
                 false,
-                "Set the fidelity level: draft (a rough answer in minutes), standard or final. Sets the grid and the run length together: for the lattice solver the cells across the part and the flow-throughs; for a finite-volume run the cell sizes of its automated mesh (the base size becomes automatic: twice the standard size for draft, half of it for final) and when a steady run stops (the drag coefficient stays within 1 %, 0.5 % or 0.2 % over 100 iterations, and the rest of the force within 4 times that share of the whole force, 2 times while it keeps rising or falling; a draft takes 500 iterations at most). A block mesh or an imported one has no level. run.preflight says what each level costs.",
+                "Set the fidelity level: draft (a rough answer in minutes), standard or final (also the one to tell which of two designs is better: larger cells can turn them round). Sets the grid and the run length together: for the lattice solver the cells across the part and the flow-throughs; for a finite-volume run the cell sizes of its automated mesh (the base size becomes automatic: twice the standard size for draft, half of it for final) and when a steady run stops (the drag coefficient stays within 1 %, 0.5 % or 0.2 % over 100 iterations, and the rest of the force within 4 times that share of the whole force, 2 times while it keeps rising or falling; a draft takes 500 iterations at most). A block mesh or an imported one has no level. run.preflight says what each level costs.",
                 case_level,
             ),
             cmd("run.start", false, "Start the simulation in the background. Returns at once; follow it with run.status. The run stops when the case's stopping criteria say so.", run_start),
@@ -1119,7 +1119,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "study.status",
                 true,
-                "Progress of the parameter study: the variant running, the time left, the results so far (each in the unit that `units` gives; still_changing names the values that had not settled), and for each goal the variants with the lowest and the highest value. The latest study is kept with the case's file and is there when the case is opened again. With wait_s, waits for the next variant to finish.",
+                "Progress of the parameter study: the variant running, the time left, the results so far (each in the unit that `units` gives; still_changing names the values that had not settled), and for each goal the variants with the lowest and the highest value. `to_pick_one` says what to do before one of several designs is picked, where the cells are too large to tell the best of them. The latest study is kept with the case's file and is there when the case is opened again. With wait_s, waits for the next variant to finish.",
                 study_status,
             ),
             cmd("study.stop", false, "Stop the parameter study after stopping the variant that is running. Results so far are kept.", study_stop),

@@ -884,6 +884,9 @@ pub struct StudyProgress {
     /// The goals the case is run for ([`crate::report_table::answer`]), the first of them first.
     #[serde(default)]
     pub first: Vec<String>,
+    /// What to do before one of its designs is picked, where cells this large do not tell which is best.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_pick_one: Option<String>,
     /// What each variant was expected to take before the study began, s.
     #[serde(skip)]
     pub expected: Vec<Option<(f64, f64)>>,
@@ -999,7 +1002,8 @@ impl StudyHandle {
         let units: BTreeMap<String, String> = base.case.reports.iter().map(|r| (r.name.clone(), r.unit().to_string())).collect();
         let before = finished(base);
         let expected = planned.iter().map(|x| if x.run.is_some() { Some((0.0, 0.0)) } else { x.cost.seconds }).collect();
-        let mut progress = StudyProgress { spec: spec.clone(), variants: variants.clone(), state: "running".into(), units, expected, ..Default::default() };
+        let to_pick_one = unsure_which_is_best(&base.case, &spec.parameters).then(|| PICK_ONE.to_string());
+        let mut progress = StudyProgress { spec: spec.clone(), variants: variants.clone(), state: "running".into(), units, expected, to_pick_one, ..Default::default() };
         for (v, x) in variants.iter().zip(planned).filter(|(_, x)| x.made) {
             if let Some(r) = before.iter().find(|r| Some(r.run) == x.run) {
                 let (out, first) = outcome(v, r, &spec.parameters, true);
@@ -1255,6 +1259,19 @@ fn force_first(first: Vec<String>, case: &Case, params: &[Parameter]) -> Vec<Str
     goals
 }
 
+/// What to do before one of the designs of a study is picked, as [`runs::Beside::to_pick_one`] has it for two runs.
+const PICK_ONE: &str = "To be sure which of them is best, run the study at Final";
+
+/// Whether a study of `params` holds several designs of a part against each other, on larger cells than Final's.
+fn unsure_which_is_best(case: &Case, params: &[Parameter]) -> bool {
+    let design = |p: &Parameter| match of(case, &p.key) {
+        Ok(Of::File(_)) => true,
+        Ok(Of::Value(_, var)) => matches!(var.split('.').next(), Some("param" | "size" | "radius" | "length")),
+        _ => false,
+    };
+    params.iter().any(design) && !params.iter().any(|p| p.key == FIDELITY) && runs::on_large_cells(case)
+}
+
 // -------------------------------------------------------------------------- kept with the case
 
 fn write(file: &Path, p: &StudyProgress) -> Result<(), String> {
@@ -1418,4 +1435,30 @@ pub fn grid_uncertainty(s: &Session) -> Result<Vec<Estimate>, String> {
             crate::meshstudy::judged(&s.case, fluidcraft_report::uncertainty::estimate(g, p.units.get(g).map_or("", |u| u.as_str()), &pts, None, 2.0))
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A study that holds designs of a part against each other asks for Final, where its cells are larger. One of the speed
+    /// or of how the part stands does not, nor one that tries the fidelities.
+    #[test]
+    fn designs_on_large_cells_ask_for_final() {
+        let mut s = Session::default();
+        execute(&mut s, "case.new", json!({})).unwrap();
+        execute(&mut s, "parts.add", json!({"name": "Plate", "source": {"type": "box", "size": [1.0, 0.1, 0.5]}})).unwrap();
+        let asks = |s: &Session, keys: &[&str]| {
+            let params: Vec<Parameter> = keys.iter().map(|k| Parameter { key: k.to_string(), label: String::new(), unit: String::new(), values: Values::List(vec![]) }).collect();
+            unsure_which_is_best(&s.case, &params)
+        };
+        for level in ["draft", "standard"] {
+            execute(&mut s, "case.level", json!({ "level": level })).unwrap();
+            assert!(asks(&s, &["Plate/size.x"]) && asks(&s, &["speed", "Plate/size.y"]), "{level}");
+            assert!(!asks(&s, &["speed"]) && !asks(&s, &["Plate/rotate.y"]) && !asks(&s, &["Plate/translate.z"]), "{level}");
+            assert!(!asks(&s, &["Plate/size.x", FIDELITY]), "{level}");
+        }
+        execute(&mut s, "case.level", json!({"level": "final"})).unwrap();
+        assert!(!asks(&s, &["Plate/size.x"]));
+    }
 }

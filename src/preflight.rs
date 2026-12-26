@@ -26,11 +26,11 @@ use std::sync::{Mutex, OnceLock};
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Level {
-    /// A rough answer in a few minutes: trends and set-up check.
+    /// A rough answer in a few minutes, to check the set-up.
     Draft,
     /// A usable answer: the grid most validation cases use.
     Standard,
-    /// A finer grid and a longer run, for numbers you hand over.
+    /// A finer grid and a longer run, for numbers you hand over and to tell which of two designs is better.
     Final,
 }
 
@@ -94,9 +94,9 @@ impl Level {
     /// What the level is for, in plain words.
     pub fn purpose(self) -> &'static str {
         match self {
-            Level::Draft => "a rough answer in minutes: check the set-up and see trends",
+            Level::Draft => "a rough answer in minutes, to check the set-up",
             Level::Standard => "a usable answer on a medium grid",
-            Level::Final => "a fine grid and a longer run, for numbers you hand over",
+            Level::Final => "a fine grid and a longer run, for numbers you hand over and to tell which of two designs is better",
         }
     }
 

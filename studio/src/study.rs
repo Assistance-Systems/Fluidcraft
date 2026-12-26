@@ -601,6 +601,9 @@ impl StudyTab {
         });
         if let Some(l) = lowest_and_highest(p, outcomes, &goal) {
             ui.label(l);
+            if let Some(t) = &p.to_pick_one {
+                ui.weak(format!("{t}."));
+            }
         }
         let unit = p.units.get(&goal).map(String::as_str).unwrap_or_default();
         if let Some(plot) = x.and_then(|x| chart(&p.spec.parameters, &p.variants, outcomes, &goal, unit, x)) {

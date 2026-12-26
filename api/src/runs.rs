@@ -5,11 +5,13 @@
 //! `run.status` and Studio (the box above the tree, the Runs tab) all take it from here.
 
 use crate::changes::{between, Bears, Changed, Shape};
+use crate::commands::stl_part;
 use crate::report::StoredRun;
 use crate::report_table::{answer, number, on_its_way, rows, Answer, End, Row, Trend};
 use crate::session::Session;
 use crate::states::{Listing, Meant};
 use fluidcraft::case::{Case, ObjectList, RunKind, StopCriterion, StopKind};
+use fluidcraft::parts::{Part, PartSource};
 use fluidcraft::preflight::level_of;
 use fluidcraft::reference::PartGeometry;
 use fluidcraft_case::results::{self, RunManifest};
@@ -82,7 +84,15 @@ pub struct Beside {
     pub goes_on: bool,
     /// What the answer was then.
     pub was: Vec<Was>,
+    /// What to do before one of two designs is picked, where cells this large do not tell which is better.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_pick_one: Option<&'static str>,
 }
+
+/// What to do before one of two designs is picked by runs on larger cells than Final's: such cells can turn them round.
+/// A car with a slant of 12.5° at its back has 6 % more drag than one with 25° at Standard, 11 % less at Final and a
+/// fifth less in the wind tunnel (validation/fv-ahmed-body).
+const PICK_ONE: &str = "To be sure which of the two is better, run both at Final";
 
 /// What a report's value was in an earlier run.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -417,10 +427,13 @@ impl CaseRun {
     pub fn beside(&self, then: &CaseRun) -> Beside {
         let found: Vec<String> = self.answer().into_iter().flat_map(|a| a.values).map(|f| f.report).collect();
         let names: Vec<&str> = found.iter().map(String::as_str).collect();
+        let shapes = shape_of(then.manifest.shape.as_deref(), self.manifest.shape.as_deref());
+        let unsure = another_design(&then.case, &self.case, shapes) && (on_large_cells(&then.case) || on_large_cells(&self.case));
         Beside {
             before: then.run,
-            changed: between(&then.case, &self.case, shape_of(then.manifest.shape.as_deref(), self.manifest.shape.as_deref()), &names),
+            changed: between(&then.case, &self.case, shapes, &names),
             goes_on: self.manifest.resumed_from.is_some(),
+            to_pick_one: (unsure && self.counts()).then_some(PICK_ONE),
             // (how far the values of a wrong flow are from another run's says nothing)
             was: if self.manifest.energy_spot.is_some() { vec![] } else { were(&self.rows, then, names.iter().copied()) },
         }
@@ -453,6 +466,34 @@ pub(crate) fn cells_said(summary: &str) -> Option<f64> {
     // ("..., 2.35 M cells in all" after the coarsest grid's, for a refined lattice)
     let millions = || summary.rsplit(" M cells").nth(1)?.rsplit([' ', '\n']).next()?.parse::<f64>().ok().map(|m| 1e6 * m);
     crate::fv::cells_of(summary).map(|n| n as f64).or_else(millions)
+}
+
+/// The case has larger cells than Final would give it.
+pub(crate) fn on_large_cells(case: &Case) -> bool {
+    level_of(case).is_some_and(|l| l.finer().is_some())
+}
+
+/// Whether the parts of two cases, whose digests say `shapes`, are two designs: not the same one moved, turned or read in
+/// another unit.
+fn another_design(a: &Case, b: &Case, shapes: Shape) -> bool {
+    let parts = |c: &Case| match c.tunnel.parts.is_empty() {
+        true => vec![stl_part("", &c.tunnel.stl, c.tunnel.scale)],
+        false => c.tunnel.parts.clone(),
+    };
+    let source = |p: &Part| {
+        let mut s = p.source.clone();
+        match &mut s {
+            PartSource::Discrete { unit, .. } => *unit = Default::default(),
+            PartSource::Buildings { wind_from, .. } => *wind_from = None,
+            _ => {}
+        }
+        s
+    };
+    let (a, b) = (parts(a), parts(b));
+    let alike = a.len() == b.len() && a.iter().zip(&b).all(|(p, q)| source(p) == source(q));
+    let stand_alike = a.iter().zip(&b).all(|(p, q)| p.placement == q.placement && p.source == q.source);
+    // (one that was changed in its file has the source and the place it had)
+    shapes == Shape::Another && (!alike || stand_alike)
 }
 
 /// What the digests of two parts say of their shapes.
@@ -663,6 +704,41 @@ mod tests {
         let kept = serde_json::to_string(&wrong.manifest).unwrap();
         assert_eq!(serde_json::from_str::<RunManifest>(&kept).unwrap(), wrong.manifest);
         assert!(!serde_json::to_string(&sound.manifest).unwrap().contains("energy_spot"));
+    }
+
+    /// Cells larger than Final's can turn round which of two designs is better. One design that was moved, turned or
+    /// read in another unit is one all the same.
+    #[test]
+    fn two_designs_on_large_cells_ask_for_final() {
+        use fluidcraft::preflight::{set_level, Level};
+        let of = |file: &str, level: Level, shape: &str| {
+            let mut r = ended(500, 300, |_| 10.0);
+            r.case.tunnel.stl = file.into();
+            set_level(&mut r.case, level).unwrap();
+            r.manifest.shape = Some(shape.into());
+            r
+        };
+        let (draft, last) = (Level::Draft, Level::Final);
+        let a = of("a.stl", draft, "a");
+        assert_eq!(of("b.stl", draft, "b").beside(&a).to_pick_one, Some(PICK_ONE));
+        assert_eq!(of("a.stl", Level::Standard, "b").beside(&a).to_pick_one, Some(PICK_ONE), "changed in its file");
+        assert_eq!(of("b.stl", last, "b").beside(&a).to_pick_one, Some(PICK_ONE), "one of them was a Draft");
+        assert_eq!(of("b.stl", last, "b").beside(&of("a.stl", last, "a")).to_pick_one, None);
+        assert_eq!(of("b.stl", draft, "a").beside(&a).to_pick_one, None, "the same part under another name");
+        // moved, turned or read in another unit
+        let mut turned = of("a.stl", draft, "turned");
+        turned.case.tunnel.parts = vec![stl_part("Part", &turned.case.tunnel.stl, turned.case.tunnel.scale)];
+        turned.case.tunnel.parts[0].placement.rotate[2] = 5.0;
+        let mut larger = of("a.stl", draft, "larger");
+        larger.case.tunnel.scale *= 1000.0;
+        for r in [&turned, &larger] {
+            assert!(!r.beside(&a).changed.is_empty() && r.beside(&a).to_pick_one.is_none(), "{:?}", r.beside(&a));
+        }
+        // there is nothing to pick by before the run is done, or in a flow that is wrong
+        let (mut going, mut wrong) = (of("b.stl", draft, "b"), of("b.stl", draft, "b"));
+        going.manifest.state = "running".into();
+        wrong.manifest.energy_spot = Some(EnergySpot { at: [0.0; 3], speed: 471.0, times: 246.0, cells: 12 });
+        assert_eq!((going.beside(&a).to_pick_one, wrong.beside(&a).to_pick_one), (None, None));
     }
 
     /// Another limit on its length makes another run only where the run would have ended elsewhere.
