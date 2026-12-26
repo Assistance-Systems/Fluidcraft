@@ -284,7 +284,8 @@ impl<'a> Local<'a> {
 
     fn apply(&mut self, p: usize, x: V3) {
         self.pts[p] = x;
-        self.renew(&row(&self.pf, p).to_vec(), &row(&self.pc, p).to_vec());
+        let (faces, cells) = (row(&self.pf, p).to_vec(), row(&self.pc, p).to_vec());
+        self.renew(&faces, &cells);
     }
 
     /// The faces and then the cells whose points have moved.
