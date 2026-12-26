@@ -86,8 +86,8 @@ pub struct WindComfortWindow {
 pub enum Asked {
     /// Run this command, and tell the window what came of it ([`WindComfortWindow::done`]).
     Run(&'static str, Value),
-    /// Open the case of one of the directions.
-    Open(PathBuf),
+    /// Show the flow of one of the directions: its case, and where the wind is from.
+    Wind(PathBuf, String),
 }
 
 /// The directions a study is usually run from.
@@ -443,8 +443,9 @@ impl WindComfortWindow {
             if let Some(k) = self.plan().filter(|k| k.flows().next().is_some()) {
                 egui::ComboBox::from_id_salt("wind_comfort_open").selected_text("Open the flow from…").width(160.0).show_ui(ui, |ui| {
                     for (from, case) in k.flows() {
-                        if ui.selectable_label(false, bearing(Lang::En, from)).clicked() {
-                            asked.push(Asked::Open(case.to_path_buf()));
+                        let from = bearing(Lang::En, from);
+                        if ui.selectable_label(false, &from).clicked() {
+                            asked.push(Asked::Wind(case.to_path_buf(), from));
                         }
                     }
                 });

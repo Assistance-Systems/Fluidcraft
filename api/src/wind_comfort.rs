@@ -13,7 +13,7 @@ use crate::guard::lock;
 use crate::mesh::Digest;
 use crate::run::{RunRequest, RunState};
 use crate::session::{Part, Session};
-use fluidcraft::case::{Case, ReportKind, SolverMethod, TimeScheme};
+use fluidcraft::case::{Case, ReportKind, SceneKind, SolverMethod, TimeScheme};
 use fluidcraft::reports::needs;
 use fluidcraft::wind_comfort::WindPlan;
 use fluidcraft_case::broadband::has_k_and_epsilon;
@@ -429,6 +429,11 @@ impl Job {
         let mut s = Session::default();
         s.case = self.plan.case(from);
         s.case.tunnel.out = PathBuf::from(&stem);
+        // (the first scene of the flow is the one a case that has been run is opened at)
+        let (scene, scenes) = (self.plan.scene(from), &mut s.case.scenes.0);
+        scenes.retain(|x| x.name != scene.name);
+        let at = scenes.iter().position(|x| x.kind != SceneKind::Geometry).unwrap_or(scenes.len());
+        scenes.insert(at, scene);
         let file = self.dir.join(format!("{stem}.fluidcraft.toml"));
         s.case.save(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         s.case_path = Some(file);

@@ -191,6 +191,10 @@ fn a_study_runs_every_direction_and_judges_the_ground_by_any_standard() {
     let mut from_east = Session::default();
     run(&mut from_east, "case.open", json!({"path": one}));
     assert!(run(&mut from_east, "results.list", json!({}))["runs"].as_array().is_some_and(|r| !r.is_empty()));
+    // which it is opened at where people walk, whatever pictures the study's case has
+    let pictures: Vec<&str> = from_east.case.scenes.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(pictures[..2], ["Geometry", "Wind where people walk"], "{pictures:?}");
+    assert_eq!(fluidcraft_api::scenes::live_scene(&from_east.case, None).unwrap().name, "Wind where people walk");
     // another wind at the inlet is another flow
     run(&mut again, "case.set", json!({"speed": 9.0}));
     assert_eq!(run(&mut again, "wind_comfort.status", json!({}))["plan"]["to_run"], json!([0.0, 90.0, 180.0, 270.0]));

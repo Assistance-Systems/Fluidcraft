@@ -3,9 +3,10 @@
 //! wind from each direction on the case turned on a [`Turntable`], measured at the same places on the ground, and
 //! what it is like to be there when the winds of all the directions are put together.
 
-use crate::case::Case;
+use crate::case::{Case, Scene, SceneKind};
 use crate::geometry::{Grid, Shape, V3};
 use crate::turntable::Turntable;
+use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Displayer, FieldRef, FieldScene, RangeSpec, Shape as Drawn, View};
 use fluidcraft_case::setup::turned_by;
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_case::wind_comfort::{at_bearing, bearings, gust_equivalent, round_up, GroundMap, PointWind, WindComfort, WindStandard};
@@ -135,6 +136,24 @@ impl WindPlan {
         c.study = Default::default();
         c.meshes.0.iter_mut().for_each(|m| m.generated = None);
         c
+    }
+
+    /// What the case of `bearing` shows of its flow first: the speed of the wind at the height it is judged at, seen
+    /// from above and the way round the map is, whichever way the case has been turned.
+    pub fn scene(&self, bearing: f64) -> Scene {
+        let (from, to) = (self.map.point(0), self.map.point(self.map.len() - 1));
+        let height = self.level(&self.settings).map_or(self.heights[0], |i| self.heights[i]);
+        let by = turn(bearing, self.y_axis);
+        let middle = turned_by([0.5 * (from[0] + to[0]), 0.5 * (from[1] + to[1]), self.ground + height], by);
+        let speed = ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec { range: RangeSpec::Visible, ..Default::default() } };
+        let displayers = vec![
+            Displayer::new("Buildings", Drawn::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] }),
+            Displayer::new("Where people walk", Drawn::Section { origin: middle, normal: [0.0, 0.0, 1.0] }, speed),
+        ];
+        // far enough away for all of the map
+        let away = 2.1 * (to[0] - from[0]).max(to[1] - from[1]);
+        let view = View::Custom { eye: [middle[0], middle[1], middle[2] + away], target: middle, up: turned_by([0.0, 1.0, 0.0], by) };
+        Scene::new("Wind where people walk", SceneKind::Field(FieldScene { displayers, view, outline: false, axes: true, ..Default::default() }))
     }
 
     /// Where the wind is measured in [`WindPlan::case`], m: the points of the map at the first height, then at the
@@ -427,6 +446,28 @@ mod tests {
         let y_axis = WindPlan::new(&c, &WindComfort { directions: 8, ..Default::default() }).unwrap().y_axis;
         assert!(near(y_axis.min(360.0 - y_axis), 0.0, 1e-9), "{y_axis}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_case_of_a_direction_shows_the_wind_where_people_walk_the_way_round_the_map_is() {
+        for y_axis in [None, Some(30.0)] {
+            let plan = WindPlan::new(&windy(town(), 200.0), &WindComfort { directions: 8, y_axis, ..Default::default() }).unwrap();
+            let (m, first) = (&plan.map, plan.level(&plan.settings).unwrap() * plan.map.len());
+            // the place in the middle of the map, and one ten rows further on
+            let (from, to) = (m.point(0), m.point(m.len() - 1));
+            let middle = m.nearest(0.5 * (from[0] + to[0]), 0.5 * (from[1] + to[1])).unwrap();
+            for b in &plan.bearings {
+                let SceneKind::Field(f) = plan.scene(*b).kind else { panic!("no field scene") };
+                let (Drawn::Section { origin, normal }, View::Custom { eye, target, up }) = (&f.displayers[1].shape, f.view) else { panic!("{f:?}") };
+                let places = plan.points(*b);
+                let (at, on) = (places[first + middle], places[first + middle + 10 * m.count[0]]);
+                assert!((*origin, *normal, eye[0], eye[1]) == (target, [0.0, 0.0, 1.0], target[0], target[1]) && target[2] == 1.75, "{b}: {f:?}");
+                assert!((target[0] - at[0]).hypot(target[1] - at[1]) < m.spacing, "{b}: {target:?} and {at:?}");
+                assert!((0..3).all(|k| near(on[k] - at[k], 10.0 * m.spacing * up[k], 1e-9)), "{b}: {up:?}, {at:?} to {on:?}");
+                // seen 30° wide, all of the map is in the picture
+                assert!((eye[2] - target[2]) * 15f64.to_radians().tan() > 0.5 * (to[0] - from[0]).max(to[1] - from[1]), "{b}: {eye:?}");
+            }
+        }
     }
 
     #[test]

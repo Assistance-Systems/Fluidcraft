@@ -295,6 +295,8 @@ pub struct Studio {
     wind_comfort_ran: bool,
     /// The Wind comfort window.
     wind_comfort: crate::windcomfort::WindComfortWindow,
+    /// The direction of a study that was opened last.
+    one_wind: Option<OneWind>,
     /// The Render in Blender window.
     blender: crate::blender_window::BlenderWindow,
     /// The time bar over the field scenes (playback of the solution history) and Tools > Export animation.
@@ -409,8 +411,21 @@ enum Pending {
     NewCase(Option<usize>),
     /// Open this case file (`None`: ask which).
     Open(Option<PathBuf>),
+    /// Show the flow of one direction of the case's study of the wind comfort: its case, and where the wind is from.
+    Wind(PathBuf, String),
+    /// Go from there to the study, whose case this is.
+    WindStudy(PathBuf),
     /// Make this case.
     Create(crate::newcase::Create),
+}
+
+/// One direction of a study of the wind comfort, opened as the case it was run as ([`Pending::Wind`]).
+struct OneWind {
+    case: PathBuf,
+    /// Where the wind is from, in words.
+    from: String,
+    /// The case of the study, if it is in a file.
+    study: Option<PathBuf>,
 }
 
 /// What field scenes are placed and coloured by, owned (see [`Studio::scene_context`]).
@@ -558,6 +573,7 @@ impl Studio {
             study_ran: None,
             wind_comfort_ran: false,
             wind_comfort: Default::default(),
+            one_wind: None,
             blender: Default::default(),
             timebar: Default::default(),
             ribbon_tab: None,
@@ -955,8 +971,18 @@ impl Studio {
         self.active = 0;
     }
 
-    /// Open a case file (`case.open`, as an agent would) and show it.
-    fn open_case(&mut self, p: &Path) {
+    /// Open a case file (`case.open`, as an agent would), show it, and list it with the recent cases. Whether it
+    /// could be opened.
+    fn open_case(&mut self, p: &Path) -> bool {
+        let shown = self.show_case(p);
+        if shown {
+            self.recent.push(p);
+        }
+        shown
+    }
+
+    /// [`Studio::open_case`] without the list.
+    fn show_case(&mut self, p: &Path) -> bool {
         // what the case now open shows is kept for its next visit
         self.remember_view();
         match self.exec("case.open", serde_json::json!({ "path": p })) {
@@ -970,13 +996,33 @@ impl Studio {
                 if self.tabs.is_empty() {
                     self.show_geometry();
                 }
-                self.recent.push(p);
                 self.start_page = false;
                 self.info(format!("opened case {}", p.display()));
                 self.show_kept_solution();
+                true
             }
-            Err(e) => self.error(e),
+            Err(e) => {
+                self.error(e);
+                false
+            }
         }
+    }
+
+    /// Show the flow of the wind `from` one side, as a study of the wind comfort has run it in `case`.
+    fn show_wind(&mut self, case: &Path, from: String) {
+        let study = self.session.case_path.clone();
+        if !self.show_case(case) {
+            return;
+        }
+        self.one_wind = self.session.case_path.clone().map(|case| OneWind { case, from, study });
+        // the window is about the study, and would lie over the flow
+        self.wind_comfort.open = false;
+        self.show_live_scene();
+    }
+
+    /// The direction of a study that the case open now is.
+    fn wind_shown(&self) -> Option<&OneWind> {
+        self.one_wind.as_ref().filter(|w| self.session.case_path.as_ref() == Some(&w.case))
     }
 
     /// The solution kept with the case just opened: its field scenes show the last saved fields,
@@ -1010,7 +1056,11 @@ impl Studio {
         match p {
             Pending::NewCase(pick) => self.newcase.open_at(pick),
             Pending::Create(c) => self.create_case(c),
-            Pending::Open(Some(path)) => self.open_case(&path),
+            Pending::Open(Some(path)) => {
+                self.open_case(&path);
+            }
+            Pending::Wind(case, from) => self.show_wind(&case, from),
+            Pending::WindStudy(path) => self.wind_comfort.open = self.open_case(&path),
             Pending::Open(None) => {
                 if let Some(path) = rfd::FileDialog::new().add_filter("FluidCraft case", &["toml"]).pick_file() {
                     self.open_case(&path);
@@ -6161,6 +6211,11 @@ impl Studio {
             self.error(format!("run {run} has no flow to show: {e}"));
             return;
         }
+        self.show_live_scene();
+    }
+
+    /// Open the scene that shows the flow of a run best.
+    fn show_live_scene(&mut self) {
         if let Some(sc) = fluidcraft_api::scenes::live_scene(&self.session.case, self.session.part.as_ref().map(|p| p.size)) {
             self.open_tab(NodeId::obj(Kind::Scene, &sc.name));
         }
@@ -7370,7 +7425,7 @@ impl eframe::App for Studio {
         self.watch_study(&ctx);
         for asked in self.wind_comfort.show(&ctx, &self.session) {
             match asked {
-                crate::windcomfort::Asked::Open(p) => self.open_path(p),
+                crate::windcomfort::Asked::Wind(p, from) => self.ask(Pending::Wind(p, from)),
                 crate::windcomfort::Asked::Run(id, p) => match self.exec(id, p) {
                     Ok(r) => {
                         self.after_agent();
@@ -7944,9 +7999,20 @@ impl Studio {
         let round_buildings = self.session.case.wind_comfort.is_some();
         let every_wind = round_buildings && self.wind_comfort.all_run(ui.ctx(), &self.session);
         let mut open_wind_comfort = false;
+        let mut back = None;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 4.0;
+            // one wind of a study: which, and the way back
+            if let Some(w) = self.wind_shown() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("The wind from {}", w.from))
+                        .on_hover_text("One direction of the study of the wind comfort, as a case of its own. The buildings are turned so that this wind blows along +X.");
+                    if w.study.is_some() && ui.button("Back to the study").on_hover_text("Open the case the study belongs to, with its map").clicked() {
+                        back = w.study.clone();
+                    }
+                });
+            }
             if let Some(t) = study {
                 let r = ui.add(egui::Label::new(RichText::new(t).color(crate::preflight::ok_text(ui))).sense(egui::Sense::click()));
                 open_study = r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click for the study: what has been run so far, and Stop").clicked();
@@ -8065,6 +8131,9 @@ impl Studio {
             }
         });
         let ctx = ui.ctx().clone();
+        if let Some(p) = back {
+            self.ask(Pending::WindStudy(p));
+        }
         if let Some(n) = open_scene {
             self.open_tab(NodeId::obj(Kind::Scene, &n));
         }
@@ -9128,6 +9197,51 @@ mod row_tests {
         studio.wind_comfort = crate::windcomfort::all_run(&studio.session, studio.session.output_dir(), |_| (0.5, 0.0));
         let run = says(&mut studio);
         assert_eq!((count(&run, "All directions run: see"), count(&run, "Wind comfort…"), count(&run, "Ready")), (1, 1, 0), "{run:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One wind of a study opens on the picture of it where people walk, says which wind it is, and leads back to the
+    /// study with its map.
+    #[test]
+    fn one_wind_of_a_study_leads_back_to_it() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-studio-one-wind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        let study = dir.join("house.fluidcraft.toml");
+        for (id, p) in [
+            ("parts.add", serde_json::json!({"name": "House", "source": {"type": "box", "size": [8.0, 8.0, 6.0]}, "placement": {"translate": [0.0, 0.0, 3.0]}})),
+            ("wind_comfort.prepare", serde_json::json!({"level": "draft"})),
+            ("wind_comfort.set", serde_json::json!({"directions": 4})),
+            ("case.save", serde_json::json!({"path": study})),
+        ] {
+            studio.exec(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        }
+        // the case of one direction, as the study writes it
+        let plan = fluidcraft_api::wind_comfort::Known::of(&studio.session.case, studio.session.output_dir().as_path()).unwrap().plan.clone();
+        let (one, mut case) = (dir.join("from_180.fluidcraft.toml"), plan.case(180.0));
+        case.scenes.0.insert(0, plan.scene(180.0));
+        case.save(&one).unwrap();
+        let says = |studio: &mut Studio| {
+            let ctx = egui::Context::default();
+            texts_on(330.0, |ui| drop(studio.tree_card(ui, &ctx, false)))
+                .into_iter()
+                .map(|t| t.0)
+                .filter(|t| t.contains("wind from") || t.contains("the study"))
+                .collect::<Vec<_>>()
+        };
+        let open = |studio: &Studio| (studio.session.case_path.clone().unwrap(), studio.wind_comfort.open);
+        studio.wind_comfort.open = true;
+        assert!(says(&mut studio).is_empty());
+        // one that is gone leaves everything as it was
+        studio.ask(Pending::Wind(dir.join("gone.fluidcraft.toml"), "90\u{b0} (E)".into()));
+        assert_eq!((open(&studio), says(&mut studio).len()), ((study.clone(), true), 0));
+        studio.ask(Pending::Wind(one.clone(), "180\u{b0} (S)".into()));
+        assert_eq!(open(&studio), (one.clone(), false));
+        assert_eq!(studio.tabs[studio.active], NodeId::obj(Kind::Scene, "Wind where people walk"));
+        assert_eq!(says(&mut studio), ["The wind from 180\u{b0} (S)", "Back to the study"]);
+        assert!(studio.recent.entries().iter().all(|e| e.path != one), "a direction is not among the recent cases");
+        studio.ask(Pending::WindStudy(study.clone()));
+        assert_eq!((open(&studio), says(&mut studio).len()), ((study, true), 0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
