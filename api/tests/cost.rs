@@ -208,6 +208,8 @@ fn the_cells_planned_are_about_the_cells_made_also_round_a_slender_part() {
     execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
     execute(&mut s, "case.set", json!({"speed": 5.0, "out": dir.join("out")})).unwrap();
     let mesh = format!("meshes/{}", s.case.solver.mesh);
+    // (left to itself a part this thin has them)
+    execute(&mut s, "value.set", json!({"node": mesh, "field": "curvature", "value": "off"})).unwrap();
     let mut without = 0.0;
     for base in [1.4, 1.6] {
         execute(&mut s, "value.set", json!({"node": mesh, "field": "base_size", "value": base})).unwrap();

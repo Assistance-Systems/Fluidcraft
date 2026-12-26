@@ -16,7 +16,7 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
-/// A steady case around a 1 m ball at 10 m/s on the automated mesh (base size 0.25 m).
+/// A steady case around a 1 m ball at 10 m/s on the automated mesh (base size 0.2 m).
 fn ball(dir: &Path) -> (Session, String) {
     let stl = dir.join("ball.stl");
     fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
@@ -50,12 +50,12 @@ fn a_propeller_disk_refines_the_automated_mesh_until_you_switch_it_off() {
     assert_eq!(plan["physics_zones"], json!([]), "{plan}");
     let cells = plan["planned_cells"].as_u64().unwrap();
 
-    // a propeller disk behind the ball, left automatic: an eighth of the 0.25 m base size
+    // a propeller disk behind the ball, left automatic: an eighth of the 0.2 m base size
     execute(&mut s, "zone.add", json!({"region": region, "zone": disk()})).unwrap();
     let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
     let l = &plan["physics_zones"][0];
     assert_eq!((&l["physics_zone"], &l["model"], &l["auto"], &l["text"]), (&json!("Prop"), &json!("Propeller disk"), &json!(true), &json!("from physics zone Prop")), "{plan}");
-    assert_eq!((&l["size"], &l["cell_size"], &l["cell_size_text"]), (&json!(0.03125), &json!(0.03125), &json!("31.25 mm")), "{plan}");
+    assert_eq!((&l["size"], &l["cell_size"], &l["cell_size_text"]), (&json!(0.025), &json!(0.025), &json!("25.00 mm")), "{plan}");
     assert!(l["why"].as_str().unwrap().starts_with("an eighth of the base size"), "{plan}");
     assert!(plan["planned_cells"].as_u64().unwrap() > cells, "{plan}");
     // the case keeps no word of it: automatic is the zone's default
@@ -69,7 +69,7 @@ fn a_propeller_disk_refines_the_automated_mesh_until_you_switch_it_off() {
     execute(&mut s, "zone.set", json!({"region": region, "zone": sized})).unwrap();
     let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
     let f = plan["physics_zones"].as_array().unwrap().iter().find(|z| z["physics_zone"] == "Filter").unwrap().clone();
-    assert_eq!((&f["auto"], &f["size"], &f["cell_size"]), (&json!(false), &json!(0.05), &json!(0.03125)), "{plan}");
+    assert_eq!((&f["auto"], &f["size"], &f["cell_size"]), (&json!(false), &json!(0.05), &json!(0.05)), "{plan}");
 
     // switched off, the disk refines nothing; undo brings its refinement back
     let mut off = disk();
