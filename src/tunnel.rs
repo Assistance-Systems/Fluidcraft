@@ -13,6 +13,7 @@ use crate::refine::{self, Refined, Region};
 use crate::sim::Sim;
 use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
+use fluidcraft_case::setup::WallTreatment;
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_mesh::memory::{self, Fit, Left};
 use rayon::prelude::*;
@@ -88,6 +89,13 @@ pub struct TunnelOpts {
     /// [`crate::case::Case::tunnel_opts`] fills them in for a lattice run).
     #[serde(skip)]
     pub moving: Vec<crate::moving::MovingWall>,
+    /// The walls that are rough, as `moving`. They are where they take the friction of the law of the wall.
+    #[serde(skip)]
+    pub rough: Vec<crate::moving::RoughWall>,
+    /// Whether the walls take their friction from the law of the wall ([`takes_law`]): the physics' wall treatment (a full
+    /// case's [`crate::case::Case::tunnel_opts`] fills it in).
+    #[serde(skip)]
+    pub wall_treatment: WallTreatment,
 }
 
 fn upwards() -> [f64; 3] {
@@ -255,6 +263,29 @@ impl Default for PrecursorOpts {
 const PRECURSOR_MIN_TAU: f64 = 0.51;
 /// Lattice inlet speed of every tunnel.
 pub const U_LAT: f64 = 0.05;
+/// The Reynolds number of a part, by its largest size across the wind, from which its walls take the friction of the law of
+/// the wall unless you say something else. That is the law of a layer that is turbulent all the way. On a smooth part at a
+/// lower Reynolds number much of the layer is laminar: it has less friction, and it leaves a round part sooner (a sphere has
+/// a drag coefficient of 0.4 to 0.5 up to 3e5, and near 0.1 beyond 4e5).
+pub const TURBULENT: f64 = 5e5;
+
+/// Whether a run whose finest cells have the relaxation time `tau` takes a turbulence model: they are too large for the
+/// smallest eddies of its flow.
+pub fn takes_les(tau: f64) -> bool {
+    tau < 0.51
+}
+
+/// Whether the walls of such a run at the Reynolds number `re` take the friction of the law of the wall, with the wall
+/// treatment `t` of its physics. (Where its cells are small enough to see the layer beside a wall, that wall holds the fluid
+/// all the same.)
+pub fn takes_law(t: WallTreatment, tau: f64, re: f64) -> bool {
+    takes_les(tau)
+        && match t {
+            WallTreatment::AllYPlus => re >= TURBULENT,
+            WallTreatment::LowYPlus => false,
+            WallTreatment::WallFunctions => true,
+        }
+}
 
 impl Default for TunnelOpts {
     fn default() -> Self {
@@ -279,6 +310,8 @@ impl Default for TunnelOpts {
             zones: Vec::new(),
             up: upwards(),
             moving: Vec::new(),
+            rough: Vec::new(),
+            wall_treatment: WallTreatment::default(),
         }
     }
 }
@@ -842,6 +875,8 @@ pub struct TunnelCase {
     pub dt: f64,
     pub tau: f64,
     pub les: bool,
+    /// The walls take the friction of the law of the wall.
+    pub wall_law: bool,
     /// Lattice inlet speed.
     pub u_lat: f64,
     pub total_steps: usize,
@@ -1068,11 +1103,12 @@ impl TunnelCase {
         let nu_lat = u * coarse as f64 / re;
         let tau = 3.0 * nu_lat * (1u64 << levels) as f64 + 0.5;
         // the precursor is laminar by definition; its Reynolds cap keeps τ ≥ 0.51
-        let les = re_cap.is_none() && tau < 0.51;
+        let les = re_cap.is_none() && takes_les(tau);
         // the outer faces as the setup's boundaries make them; the speed is the free stream's
         let faces = o.faces.clone().unwrap_or_else(|| TunnelFaces::legacy(o.speed));
         let to_lattice = if o.speed > 0.0 { u / o.speed } else { 0.0 };
-        let (walls, told) = crate::moving::on_lattice(o, &faces.kinds, &mesh, to_lattice);
+        let wall_law = les && takes_law(o.wall_treatment, tau, re);
+        let (walls, told) = crate::moving::on_lattice(o, &faces.kinds, &mesh, to_lattice, wall_law);
         let setup = Setup {
             collision: o.collision,
             grid,
@@ -1173,6 +1209,7 @@ impl TunnelCase {
             dt,
             tau,
             les,
+            wall_law,
             u_lat: u,
             total_steps: (o.flow_throughs * dims[0] as f64 / u) as usize,
             step: 0,
@@ -1702,7 +1739,11 @@ impl TunnelCase {
             self.cells() as f64 / 1e6,
             self.dx,
             self.tau,
-            if self.les { "  → under-resolved, Smagorinsky LES switched on (results are indicative only)" } else { "" },
+            match (self.les, self.wall_law) {
+                (true, true) => "  → under-resolved, Smagorinsky LES with the law of the wall switched on (results are indicative only)",
+                (true, false) => "  → under-resolved, Smagorinsky LES switched on (results are indicative only)",
+                _ => "",
+            },
         ) + &self.refinement_note()
     }
 
@@ -1824,6 +1865,16 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
     Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), ..Default::default() })
 }
 
+/// The part of the run `o`: by its surfaces ([`read_surface`]) where reports give forces on them (`loads`), or some of them move
+/// or are rough, and else as one piece ([`read_part_whole`]).
+pub fn read_for_run(o: &TunnelOpts, loads: bool, plain: Option<(&str, &[String])>) -> Result<crate::parts::Surface, String> {
+    if loads || !o.moving.is_empty() || !o.rough.is_empty() {
+        read_surface(o, plain)
+    } else {
+        read_part_whole(o)
+    }
+}
+
 pub fn collision_name(c: Collision) -> &'static str {
     match c {
         Collision::Trt => "TRT (D3Q19)",
@@ -1923,16 +1974,16 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     for w in lattice_limits(c) {
         eprintln!("warning: {w}");
     }
+    let c = &*c.in_lab();
     let o = &c.tunnel_opts();
     fs::create_dir_all(&o.out)?;
     // --gpu forces the GPU, and a GPU that cannot be used is then an error; a case saved with "run on GPU" uses
     // it when this build has one, and goes on on the CPU, with a warning, when it cannot be used
     let forced = crate::sim::USE_GPU.load(std::sync::atomic::Ordering::Relaxed);
     let want_gpu = forced || (c.gpu() && cfg!(feature = "gpu"));
-    // reports on named surfaces need the part's triangles in groups; without them the part is read as always
     let specs = crate::case::surface_load_specs(&c.reports);
     let plain = c.plain_part();
-    let part = if specs.is_empty() { read_part_whole(o) } else { read_surface(o, plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))) }.map_err(io::Error::other)?;
+    let part = read_for_run(o, !specs.is_empty(), plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))).map_err(io::Error::other)?;
     let restarts = RestartDir::new(o.out.join("restart"), c.solver.autosave().keep);
     let resumed = match resume {
         Some(asked) => Some(restart::resolve(asked, &restarts.dir).map_err(io::Error::other)?),
@@ -2182,6 +2233,29 @@ mod tests {
         c.setup.physics.0[0].energy = Some(fluidcraft_case::setup::Energy::at(293.15));
         let w = lattice_limits(&c);
         assert!(w.len() == 1 && w[0].contains("ignores"), "{w:?}");
+    }
+
+    /// Walls take the friction of the law of the wall where the cells are too large for the flow, from the Reynolds number at
+    /// which the layer beside them is turbulent, or as the wall treatment of the physics says; and a run tells which.
+    #[test]
+    fn the_wall_treatment_says_which_walls_take_the_law_of_the_wall() {
+        use WallTreatment::*;
+        let (coarse, fine) = (0.5001, 0.52);
+        for (t, slow, fast) in [(AllYPlus, false, true), (LowYPlus, false, false), (WallFunctions, true, true)] {
+            assert_eq!([takes_law(t, coarse, 1e4), takes_law(t, coarse, TURBULENT)], [slow, fast], "{t:?}");
+            assert!(!takes_law(t, fine, 1e7), "{t:?}: the cells see all of the flow");
+        }
+        let case = |nu: f64, wall_treatment| {
+            let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+            TunnelCase::new(ball, &TunnelOpts { cells: 8, speed: 1.0, nu, wall_treatment, ..TunnelOpts::default() }, false).unwrap()
+        };
+        for (nu, t, law) in [(1e-6, AllYPlus, true), (1e-5, AllYPlus, false), (1e-6, LowYPlus, false), (1e-5, WallFunctions, true)] {
+            let c = case(nu, t);
+            assert_eq!((c.les, c.wall_law, c.summary().contains("law of the wall")), (true, law, law), "{t:?}, nu {nu}: {}", c.summary());
+            assert_eq!(c.sim.setup().wall_speeds().is_empty(), !law, "{t:?}, nu {nu}");
+        }
+        let c = case(0.05, WallFunctions);
+        assert!(!c.les && !c.wall_law && !c.summary().contains("law"), "{}", c.summary());
     }
 
     /// What `with_cpu_fallback` did with an `attempt` that works on the devices in `works_on` and that fails on the GPU
@@ -3142,6 +3216,34 @@ mod tests {
         let (head, first) = (lines.next().unwrap(), lines.next().unwrap());
         let at = |n: &str| first[head.iter().position(|h| *h == n).unwrap()].parse::<f64>().unwrap();
         assert!(close(at("Mean drag"), at("Drag")), "{head:?} {first:?}");
+        let _ = fs::remove_dir_all(&out);
+    }
+
+    /// A run from the command line has a part that is placed in a frame where the frame puts it.
+    #[test]
+    fn a_part_in_a_frame_runs_where_the_frame_puts_it() {
+        use crate::parts::{Part, PartSource, Placement};
+        use fluidcraft_case::setup::Frame;
+        let out = std::env::temp_dir().join(format!("fluidcraft-part-in-a-frame-{}", std::process::id()));
+        let at = |name: &str, translate: [f64; 3], frame: Option<&str>| Part {
+            name: name.into(),
+            source: PartSource::Box { size: [1.0; 3] },
+            placement: Placement { translate, frame: frame.map(str::to_string), ..Default::default() },
+            surface_ops: vec![],
+            feature_angle: crate::parts::auto_feature_angle(),
+        };
+        let force = |second: Part| {
+            let o = TunnelOpts { parts: vec![at("First", [0.0; 3], None), second], cells: 6, flow_throughs: 0.02, out: out.clone(), ..Default::default() };
+            let mut c = crate::case::Case::from_tunnel(o);
+            if let crate::case::SolverMethod::Lbm { gpu, .. } = &mut c.solver.method {
+                *gpu = false;
+            }
+            c.setup.frames.0.push(Frame { name: "Site".into(), origin: [2.0, 0.0, 0.0], x: [0.0, 1.0, 0.0], ..Frame::lab() });
+            run_from(&c, None).unwrap().force
+        };
+        // the frame's x axis is the y axis of the tunnel
+        let (framed, lab) = (force(at("Second", [0.5, 0.0, 0.0], Some("Site"))), force(at("Second", [2.0, 0.5, 0.0], None)));
+        assert!(lab[0] > 0.0 && (0..3).all(|a| (framed[a] - lab[a]).abs() <= 1e-9 * lab[0]), "{framed:?} against {lab:?}");
         let _ = fs::remove_dir_all(&out);
     }
 }

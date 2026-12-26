@@ -83,6 +83,11 @@ fn write_state(case: &TunnelCase, w: &mut Writer) {
     w.u64("cells", case.cells() as u64);
     let b = st.populations().to_le_bytes();
     w.bytes("populations", &b);
+    // how fast the fluid goes along walls that take the friction of the law of the wall
+    let along = st.wall_speeds();
+    if !along.is_empty() {
+        w.f64s("wall_speeds", &along);
+    }
     // how hard its fans and propellers push, which follows the flow with a delay
     if !case.zones().is_empty() {
         w.f64s("zone_loads", &case.zones().state(case.step));
@@ -114,8 +119,13 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
     let b = r.bytes("populations")?;
     let n = case.sim.setup().populations().len();
     let f = Pops::from_le_bytes(&b, n).ok_or_else(|| CheckpointError::Mismatch("the saved state does not fit this lattice".into()))?;
+    let along = if r.has("wall_speeds") { Some(r.f64s("wall_speeds")?) } else { None };
     let mut err = None;
-    case.sim.replace_state(|s| err = s.set_populations(&f, t).err()).map_err(CheckpointError::Mismatch)?;
+    let put = |s: &mut crate::solver::Solver| {
+        err = s.set_populations(&f, t).err();
+        s.set_wall_speeds(along.as_deref());
+    };
+    case.sim.replace_state(put).map_err(CheckpointError::Mismatch)?;
     if let Some(e) = err {
         return Err(CheckpointError::Mismatch(e));
     }
@@ -321,8 +331,13 @@ mod tests {
     use crate::tunnel::{InitOpts, TunnelOpts};
 
     fn ball_case() -> TunnelCase {
+        ball_in(1e-3)
+    }
+
+    /// A ball in a fluid with the kinematic viscosity `nu`.
+    fn ball_in(nu: f64) -> TunnelCase {
         let tris = crate::stl::icosphere([0.0; 3], 0.05, 1);
-        let o = TunnelOpts { cells: 8, speed: 1.0, nu: 1e-3, rho: 1.0, init: InitOpts::default(), ..TunnelOpts::default() };
+        let o = TunnelOpts { cells: 8, speed: 1.0, nu, rho: 1.0, init: InitOpts::default(), ..TunnelOpts::default() };
         TunnelCase::new(crate::geometry::TriMesh::new(tris), &o, false).unwrap()
     }
 
@@ -402,5 +417,26 @@ mod tests {
         let mut w = Writer::new();
         w.object("lbm", &b);
         assert!(Reader::new(w.finish()).unwrap().object("lbm", &mut c).is_err());
+    }
+
+    /// At a Reynolds number of a million the walls take the friction of the law of the wall. How fast the fluid goes along them
+    /// is saved too: a run goes on as if it had not stopped, and one saved without it goes on from what the fluid does.
+    #[test]
+    fn a_restart_goes_on_with_the_law_of_the_wall() {
+        let mut a = ball_in(1e-7);
+        assert!(a.wall_law && !ball_in(1e-3).wall_law);
+        a.advance(20);
+        let saved = Reader::new(state_bytes(&mut a)).unwrap();
+        assert!(saved.has("wall_speeds"));
+        let mut b = ball_in(1e-7);
+        read_state(&mut b, &saved).unwrap();
+        let [there, here] = [&mut a, &mut b].map(|c| c.advance(10).force);
+        assert_eq!(there, here, "a restart continues exactly");
+        // without them
+        let mut c = ball_in(1e-7);
+        read_state(&mut c, &saved).unwrap();
+        c.sim.replace_state(|s| s.set_wall_speeds(None)).unwrap();
+        let other = c.advance(10).force;
+        assert!(other != here && (other[0] / here[0] - 1.0).abs() < 0.1, "{other:?} and {here:?}");
     }
 }

@@ -13,6 +13,9 @@ use std::collections::VecDeque;
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
 
+/// Storage buffers the coupling binds where sides of the domain take the friction of the law of the wall.
+const WITH_LAW: u32 = 11;
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct RefineParams {
@@ -144,18 +147,26 @@ impl GpuRefined {
         let soa = !aos;
         // a cell under a finer level, or in a finer level's rim, is counted on the other level
         let levels = cpu.levels.iter().enumerate().map(|(l, lv)| GpuSolver::on(&ctx, &lv.solver, soa, &|i| cpu.answers(l, lv.solver.grid.coords3(i)))).collect::<Result<Vec<_>, _>>()?;
+        // whether sides of the domain take the friction of the law of the wall
+        let law = cpu.levels.iter().any(|l| l.solver.sliding_sides().next().is_some());
+        if law && ctx.limits.max_storage_buffers_per_shader_stage < WITH_LAW {
+            return Err(format!(
+                "sides of the domain that are walls, on more than one grid level, need {WITH_LAW} storage buffers in a shader, the adapter allows {}: run on the CPU",
+                ctx.limits.max_storage_buffers_per_shader_stage
+            ));
+        }
         let module = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("refine.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(coupling_source(&cpu.levels[0].solver, soa).into()),
+            source: wgpu::ShaderSource::Wgsl(coupling_source(&cpu.levels[0].solver, soa, law).into()),
         });
         let mut links = vec![];
         for l in 1..cpu.levels.len() {
-            links.push(Self::link(&ctx.device, &module, &cpu.levels[l - 1].solver, &cpu.levels[l], &levels[l - 1], &levels[l]));
+            links.push(Self::link(&ctx.device, &module, &cpu.levels[l - 1].solver, &cpu.levels[l], &levels[l - 1], &levels[l], law));
         }
         Ok(GpuRefined { levels, links, pending: Default::default(), ready: Default::default(), next_slot: 0, since_res: RESIDUAL_EVERY, adapter_name: ctx.adapter_name.clone(), ctx })
     }
 
-    fn link(device: &wgpu::Device, module: &wgpu::ShaderModule, ps: &Solver, child: &crate::refine::Level, pg: &GpuSolver, cg: &GpuSolver) -> Link {
+    fn link(device: &wgpu::Device, module: &wgpu::ShaderModule, ps: &Solver, child: &crate::refine::Level, pg: &GpuSolver, cg: &GpuSolver, law: bool) -> Link {
         let cs = &child.solver;
         let pipe = |e: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -206,7 +217,9 @@ impl GpuRefined {
         let t_buf = [0.0f32, 0.5, 1.0].map(|t| uni("ghost time", bytemuck::cast_slice(&[t, 0.0, 0.0, 0.0])));
         let none = wgpu::BufferUsages::empty();
         let plist_buf = storage(device, "sampled parent cells", bytemuck::cast_slice(&plist), none);
-        let mac = [0, 1].map(|_| storage(device, "parent macro", &vec![0u8; (plist.len() + 1) * 16 * w], none));
+        // (SAID of refine.wgsl)
+        let said = if law { 19 } else { 16 };
+        let mac = [0, 1].map(|_| storage(device, "parent macro", &vec![0u8; (plist.len() + 1) * said * w], none));
         let ghosts_buf = storage(device, "ghosts", bytemuck::cast_slice(&gdata), none);
         let cmom = storage(device, "child moments", &vec![0u8; cs.grid.n() * 4 * w], none);
         let cover_buf = storage(device, "covered", bytemuck::cast_slice(&cover), none);
@@ -214,19 +227,25 @@ impl GpuRefined {
         // what acts on the parent's fluid and on the child's
         let acts_p: Vec<_> = pg.zones.iter().flat_map(|z| z.tables(12)).collect();
         let acts_c: Vec<_> = cg.zones.iter().flat_map(|z| z.tables(14)).collect();
+        // and what the walls beside them slide with
+        let (mut of_p, mut of_both) = (acts_p.clone(), acts_p);
+        if law {
+            of_p.extend([entry(19, &pg.bnd_buf), entry(20, &pg.uv_buf)]);
+            of_both.extend([entry(21, &cg.bnd_buf), entry(22, &cg.uv_buf)]);
+        }
         let bg = |label: &str, p: &wgpu::ComputePipeline, e: &[wgpu::BindGroupEntry], acts: &[wgpu::BindGroupEntry]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &p.get_bind_group_layout(0), entries: &[e, acts].concat() })
         };
         let bg_sample = [0usize, 1].map(|pc| {
-            [0usize, 1].map(|t| bg("sample", &sample, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(5, &plist_buf), entry(6, &mac[t]), entry(16, &motions), entry(17, &pg.clock)], &acts_p))
+            [0usize, 1].map(|t| bg("sample", &sample, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(5, &plist_buf), entry(6, &mac[t]), entry(16, &motions), entry(17, &pg.clock)], &of_p))
         });
         let bg_ghost = [0usize, 1].map(|cc| {
             [0usize, 1, 2].map(|t| bg("ghost", &ghost, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(6, &mac[0]), entry(7, &mac[1]), entry(8, &ghosts_buf), entry(11, &t_buf[t]), entry(16, &motions)], &acts_c))
         });
         let bg_moments = [0usize, 1].map(|cc| bg("moments", &moments, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(4, &cg.flags_buf), entry(9, &cmom)], &acts_c));
         let bg_restrict = [0usize, 1].map(|pc| {
-            let of_both = [entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(4, &cg.flags_buf), entry(9, &cmom), entry(10, &cover_buf), entry(16, &motions), entry(18, &cg.clock)];
-            bg("restrict", &restrict, &of_both, &acts_p)
+            let cells = [entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(4, &cg.flags_buf), entry(9, &cmom), entry(10, &cover_buf), entry(16, &motions), entry(18, &cg.clock)];
+            bg("restrict", &restrict, &cells, &of_both)
         });
         Link {
             sample,
@@ -357,17 +376,17 @@ impl GpuRefined {
         let _ = self.levels[0].device.poll(wgpu::PollType::Wait { submission_index: Some(p.index), timeout: None });
         p.force.recv().expect("map callback").expect("map failed");
         let fin = &self.levels[nl - 1];
-        let (f, t);
+        let (mut f, mut t);
         {
             let view = fin.staging[p.slot].slice(..).get_mapped_range().expect("mapped range");
             let v: &[f32] = bytemuck::cast_slice(&view);
             (f, t) = crate::gpu::force_sums(v, fin.n_groups as usize);
         }
         fin.staging[p.slot].unmap();
+        let mut surf = self.levels[nl - 1].read_surface(p.slot, &mut f, &mut t);
         // each coarse step's force is the mean over its finest-level steps
         let sub = (1u64 << (nl - 1)) as f64;
         let (f, t) = (f.map(|v| v / sub), t.map(|v| v / sub));
-        let mut surf = self.levels[nl - 1].read_surface(p.slot);
         for r in &mut surf {
             for v in r.iter_mut() {
                 *v /= sub;

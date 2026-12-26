@@ -323,6 +323,10 @@ impl Refined {
     fn resized(&mut self, l: usize, g: Grid, on: Sides, finest: bool) -> Result<Level, String> {
         let r = self.levels[l].region.unwrap();
         let old = &mut self.levels[l].solver;
+        // the flow in its cells comes further down, but the law of the wall takes the way that the stream meets sharp edges from
+        // the flow at the start
+        let stream = old.stream.clone();
+        let start = stream.clone();
         let setup = Setup {
             grid: g,
             collision: old.collision,
@@ -330,13 +334,15 @@ impl Refined {
             nu: old.nu,
             smagorinsky: old.relax.les.then(|| old.relax.cs2.sqrt()),
             obstacles: if finest { std::mem::take(&mut old.obstacles) } else { vec![] },
-            velocity: Box::new(|_| [0.0; 3]),
+            velocity: Box::new(move |x| start(x)),
             ramp_steps: old.ramp_steps,
             incompressible: old.relax.inc,
             sponge: None,
             precision: old.precision(),
         };
         let mut s = Solver::with_moving_walls(setup, &old.walls);
+        // (itself, or there would be one function round another for each time that the box has moved)
+        s.stream = stream;
         if !haunt(&mut s, &on) {
             self.levels[l].solver.obstacles = std::mem::take(&mut s.obstacles);
             return Err(format!("the part reaches the edge of refinement level {l}"));
@@ -367,6 +373,18 @@ impl Refined {
             }
         });
         s.sync_buffers();
+        let was = |i: usize| {
+            let c = g.coords3(i);
+            let oc: [i64; 3] = std::array::from_fn(|k| c[k] as i64 + off[k]);
+            (0..3).all(|k| oc[k] >= 0 && (oc[k] as usize) < od[k]).then(|| og.idx(oc[0] as usize, oc[1] as usize, oc[2] as usize))
+        };
+        let within = |i: usize| {
+            let [x, y, z] = g.coords3(i);
+            let p = g.center(x, y, z);
+            let [x, y, z] = std::array::from_fn(|k| ((p[k] - pg.origin[k]) / pg.dx).round() as usize);
+            pg.idx(x, y, z)
+        };
+        s.go_on_along_walls(old, was, parent, within);
         s.time = old.time;
         s.force = old.force;
         s.torque = old.torque;

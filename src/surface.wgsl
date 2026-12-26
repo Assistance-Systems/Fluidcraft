@@ -2,7 +2,8 @@
 // Forces per named surface: the gauge momentum exchange gd + v of every fluid -> body wall
 // link, the expression of the interpolated bounce-back in lbm.wgsl (and of update and surface_m
 // in solver/kernel.rs) without the constant 2 w_d term, Kahan-summed per link over a chunk. What the
-// motion of a wall adds is the same in every step, and gpu.rs adds it to the sums.
+// motion of a wall adds is `from_wall` where it changes from step to step (gpu/wall_law.rs puts that
+// before this); where it is the same in all of them, gpu.rs adds it to the sums.
 // gpu.rs dispatches it right after step_main, on the populations that step read, and prepends
 // `alias real = f32;` or `f64`.
 @group(0) @binding(0) var<storage, read> src: array<real>;
@@ -31,7 +32,7 @@ fn surface_links(@builtin(global_invocation_id) gid: vec3<u32>) {
             v = a * gd + (1.0 - a) * src[j2];
         }
     }
-    let y = f32(gd + v) - lacc[2u * k + 1u];
+    let y = f32(gd + v) + from_wall(k) - lacc[2u * k + 1u];
     let t = lacc[2u * k] + y;
     lacc[2u * k + 1u] = (t - lacc[2u * k]) - y;
     lacc[2u * k] = t;

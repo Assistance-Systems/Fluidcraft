@@ -6,7 +6,7 @@ use fluidcraft::case::Precision;
 use fluidcraft::geometry::{Grid, Shape, Sphere, TriMesh, V3};
 use fluidcraft::refine::{Adapt, Criterion, Refined, Region};
 use fluidcraft::sim::Sim;
-use fluidcraft::solver::{Collision, Face, Obstacle, Pops, Setup, Solver, BODY, FLUID};
+use fluidcraft::solver::{Collision, Face, MovingWalls, Obstacle, Pops, Setup, Solver, BODY, FLUID};
 
 const U: f64 = 0.05;
 /// `SurfLink::k2` of a link that bounces back without a second population.
@@ -99,6 +99,16 @@ fn setup(shape: Box<dyn Shape>, collision: Collision, precision: Precision, u: f
     }
 }
 
+/// The flow of [`setup`] round a sphere with two surfaces, or one so fast that its walls take the friction of the law of the
+/// wall.
+fn halves(collision: Collision, precision: Precision, law: bool) -> Solver {
+    let mut s = setup(Box::new(SplitSphere::new(C)), collision, precision, U);
+    if law {
+        (s.nu, s.smagorinsky) = (1e-6, Some(0.14));
+    }
+    Solver::with_moving_walls(s, &MovingWalls { law, ..Default::default() })
+}
+
 fn norm(a: [f64; 3]) -> f64 {
     (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt()
 }
@@ -158,8 +168,8 @@ fn link_tags_follow_the_faces() {
     }
 }
 
-fn surfaces_add_up(collision: Collision, precision: Precision) {
-    let mut s = Solver::new(setup(Box::new(SplitSphere::new(C)), collision, precision, U));
+fn surfaces_add_up(collision: Collision, precision: Precision, law: bool) {
+    let mut s = halves(collision, precision, law);
     let n_links = s.surface_links().len();
     assert!(n_links > 100, "{n_links} links");
     assert_eq!(s.unassigned_links(), 0);
@@ -186,12 +196,14 @@ fn surfaces_add_up(collision: Collision, precision: Precision) {
     let drag = s.force[0];
     assert!(drag > 0.0, "drag {drag}");
     println!(
-        "surface_loads {collision:?} {precision:?}: {n_links} links, drag {drag:.6e} = top {:.6e} + bottom {:.6e}, worst difference force {:.1e} (allowed {tol_f:.1e}), moment {:.1e} (allowed {tol_t:.1e})",
-        rows[0][0], rows[1][0], worst[0], worst[1]
+        "surface_loads {collision:?} {precision:?}{}: {n_links} links, drag {drag:.6e} = top {:.6e} + bottom {:.6e}, worst difference force {:.1e} (allowed {tol_f:.1e}), moment {:.1e} (allowed {tol_t:.1e})",
+        if law { ", law of the wall" } else { "" }, rows[0][0], rows[1][0], worst[0], worst[1]
     );
+    // with the law the drag is small, a difference between what pushes on the front and on the back
+    let halves = if law { 0.25..=0.75 } else { 0.35..=0.65 };
     for (r, name) in rows.iter().zip(s.surface_names()) {
         let share = r[0] / drag;
-        assert!((0.35..=0.65).contains(&share), "{collision:?} {precision:?}: {name} carries {share} of the drag");
+        assert!(halves.contains(&share), "{collision:?} {precision:?}: {name} carries {share} of the drag");
     }
 }
 
@@ -199,10 +211,12 @@ fn surfaces_add_up(collision: Collision, precision: Precision) {
 /// one link missing, doubled or interpolated differently shows as about 1e-4.
 #[test]
 fn surfaces_add_up_to_the_whole_force() {
-    surfaces_add_up(Collision::Trt, Precision::Single);
-    surfaces_add_up(Collision::Cumulant, Precision::Single);
-    surfaces_add_up(Collision::Trt, Precision::Double);
-    surfaces_add_up(Collision::Cumulant, Precision::Double);
+    for law in [false, true] {
+        surfaces_add_up(Collision::Trt, Precision::Single, law);
+        surfaces_add_up(Collision::Cumulant, Precision::Single, law);
+        surfaces_add_up(Collision::Trt, Precision::Double, law);
+        surfaces_add_up(Collision::Cumulant, Precision::Double, law);
+    }
 }
 
 /// Two solvers that differ only in whether the body names surfaces: the same populations, bit for bit, and
@@ -632,10 +646,10 @@ mod gpu {
     /// holds, so the oldest are read while later ones are queued, and each must come back with its own rows.
     const CHUNKS: [usize; 5] = [90, 40, 30, 25, 15];
 
-    fn match_cpu(collision: Collision, precision: Precision, soa: bool) {
-        let what = format!("{collision:?} {precision:?} {}", if soa { "SoA" } else { "AoS" });
+    fn match_cpu(collision: Collision, precision: Precision, soa: bool, law: bool) {
+        let what = format!("{collision:?} {precision:?} {}{}", if soa { "SoA" } else { "AoS" }, if law { ", law of the wall" } else { "" });
         // the CPU's rows, summed over the steps of each chunk
-        let mut cpu = Solver::new(setup(Box::new(SplitSphere::new(C)), collision, precision, U));
+        let mut cpu = halves(collision, precision, law);
         let n_links = cpu.surface_links().len();
         let mut want = vec![];
         for steps in CHUNKS {
@@ -650,7 +664,7 @@ mod gpu {
             }
             want.push(rows);
         }
-        let host = Solver::new(setup(Box::new(SplitSphere::new(C)), collision, precision, U));
+        let host = halves(collision, precision, law);
         let mut g = GpuSolver::with_layout(&host, soa).expect("GPU");
         for steps in CHUNKS {
             g.submit(steps);
@@ -705,8 +719,10 @@ mod gpu {
             return;
         };
         for soa in [true, false] {
-            match_cpu(Collision::Trt, Precision::Single, soa);
-            match_cpu(Collision::Cumulant, Precision::Single, soa);
+            for law in [false, true] {
+                match_cpu(Collision::Trt, Precision::Single, soa, law);
+                match_cpu(Collision::Cumulant, Precision::Single, soa, law);
+            }
         }
         let plain = Solver::new(setup(Box::new(Sphere { c: C, r: 0.5 }), Collision::Trt, Precision::Single, U));
         let mut g = GpuSolver::new(&plain).expect("GPU");
@@ -726,8 +742,10 @@ mod gpu {
             return;
         }
         for soa in [true, false] {
-            match_cpu(Collision::Trt, Precision::Double, soa);
-            match_cpu(Collision::Cumulant, Precision::Double, soa);
+            for law in [false, true] {
+                match_cpu(Collision::Trt, Precision::Double, soa, law);
+                match_cpu(Collision::Cumulant, Precision::Double, soa, law);
+            }
         }
     }
 

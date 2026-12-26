@@ -110,9 +110,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 242 cases. Of these, 77 are
-verified against exact or manufactured solutions, 22 are validated against published data,
-36 are partial matches and 107 await validation or miss their targets.
+**What has been checked.** The [catalogue](validation/README.md) lists 245 cases. Of these, 77 are
+verified against exact or manufactured solutions, 23 are validated against published data,
+38 are partial matches and 107 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -125,7 +125,8 @@ and turbulent heat transfer on plates and in channels are validated against publ
 benchmarks. The turbulence models are partly validated: on the flat plate they match NASA's
 results with the first cell at y⁺ ≈ 1 or in the log layer, but separated, transitional and
 buoyant turbulent flows still miss parts of the measurements. Turbulent lattice Boltzmann (LES)
-and ship resistance are not validated yet, and the free-fall drop only partly. The table below
+has the friction right between walls and in pipes, and the drag of a car-like body, but not its
+lift. Ship resistance is not validated yet, and the free-fall drop only partly. The table below
 and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much. The lattice
 Boltzmann solver and the pressure-based finite-volume solver with a constant density are
 incompressible: above about Mach 0.3 (100 m/s in air) their results leave out density changes

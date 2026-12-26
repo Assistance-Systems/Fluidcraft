@@ -2038,6 +2038,8 @@ fn derived(s: &Session) -> Value {
     let re = speed * l / o.nu;
     let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
+    use fluidcraft::tunnel::{takes_law, takes_les};
+    let wall_law = takes_law(o.wall_treatment, tau, re);
     // the lattice Boltzmann solver and the pressure-based solver with a constant density keep the density constant: the Mach
     // number says how far that holds (a case without an inlet, such as a drop, has no speed to
     // take it from); the density-based solver's free stream has a Mach number of its own, and so has the
@@ -2082,8 +2084,13 @@ fn derived(s: &Session) -> Value {
         "finest_cell_size_m": grids.last().map(|g| g.dx),
         "cell_updates_per_step": updates,
         "memory_gb": memory_of(cells, &o) as f64 / 1e9,
-        "les": tau < 0.51,
-        "les_note": if tau < 0.51 { "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on and results are indicative only" } else { "laminar and resolved" },
+        "les": takes_les(tau),
+        "wall_law": wall_law,
+        "les_note": match (takes_les(tau), wall_law) {
+            (true, true) => "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on, the walls take the friction of the law of the wall, and results are indicative only",
+            (true, false) => "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on and results are indicative only",
+            _ => "laminar and resolved",
+        },
         "flow_through_time_s": dims[0] as f64 * dx / o.speed,
         "time_step_s": dx * u_lat / o.speed,
     });
@@ -2382,7 +2389,7 @@ fn material_library_delete(_: &mut Session, p: MaterialLibraryDelete) -> Result<
 
 fn physics_choices(s: &mut Session, p: NameParam) -> Result<Output, ApiError> {
     let c = s.case.setup.physics.by_name(&p.name).ok_or_else(|| bad(format!("no physics named \"{}\"", p.name)))?;
-    Ok(json!({"physics": c, "choices": c.choices(s.case.setup.moving_bodies())}).into())
+    Ok(json!({"physics": c, "choices": s.case.physics_choices(c)}).into())
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -3347,7 +3354,7 @@ fn geometry_import_buildings(s: &mut Session, p: ImportBuildings) -> Result<Outp
                 return Err(bad(format!("there is already a part \"{name}\", which is no buildings part: give another name")));
             }
             parts[i].source = source;
-            let made = parts[i].surface(Path::new(".")).map_err(bad)?;
+            let made = surface_of(s, &parts[i]).map_err(bad)?;
             let part = parts[i].clone();
             set_parts(s, parts)?;
             json!({"replaced": part_json(&part, &Ok(made)), "parts": part_names(s), "node": format!("geometry/parts/{name}"), "derived": derived(s)})
@@ -3467,6 +3474,11 @@ pub struct PartName {
 
 /// A part as the parts commands show it, with what making it gave: its named surfaces and
 /// size, or why it cannot be made.
+/// The surface of part `p` of the case, where the part stands.
+fn surface_of(s: &Session, p: &fluidcraft::parts::Part) -> Result<fluidcraft::parts::Surface, String> {
+    p.in_lab(&s.case.setup)?.surface(Path::new("."))
+}
+
 fn part_json(p: &fluidcraft::parts::Part, made: &Result<fluidcraft::parts::Surface, String>) -> Value {
     let values: Vec<Value> = p.variables().into_iter().map(|(k, v)| json!({"target": format!("{}/{k}", p.name), "value": v, "unit": fluidcraft::parts::unit(&k)})).collect();
     let kind = serde_json::to_value(&p.source).ok().and_then(|v| v["type"].as_str().map(str::to_string));
@@ -3600,21 +3612,26 @@ fn set_parts(s: &mut Session, parts: Vec<fluidcraft::parts::Part>) -> Result<(),
     Ok(())
 }
 
+/// Whether the case's parts are the setup tree's. A tunnel made of parts keeps them also when objects of your own (a
+/// boundary on a part's surface) make it a case of that tree, and a frame may be there before the part it is for.
+fn has_setup_parts(s: &Session) -> bool {
+    let but_for_frames = fluidcraft_case::setup::Setup { frames: Default::default(), ..s.case.setup.clone() };
+    s.case.tunnel.parts.is_empty() && crate::setupedit::is_setup_case(&but_for_frames)
+}
+
 /// The parts commands edit a wind tunnel's parts; a case set up in the setup tree has setup
 /// parts instead.
 fn tunnel_case(s: &Session) -> Result<(), ApiError> {
-    // a tunnel made of parts keeps them also when objects of your own (a boundary on a part's
-    // surface) make it a case of the setup tree
-    if s.case.tunnel.parts.is_empty() && crate::setupedit::is_setup_case(&s.case.setup) {
+    if has_setup_parts(s) {
         return Err(bad("the parts commands edit a wind tunnel's parts ([[tunnel.parts]]); this case is set up in the setup tree, whose parts are setup parts (setup.get shows them)"));
     }
     Ok(())
 }
 
 fn parts_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
-    let parts: Vec<Value> = s.case.tunnel.parts.iter().map(|p| part_json(p, &p.surface(Path::new(".")))).collect();
+    let parts: Vec<Value> = s.case.tunnel.parts.iter().map(|p| part_json(p, &surface_of(s, p))).collect();
     let mut out = json!({"parts": parts});
-    if s.case.tunnel.parts.is_empty() && crate::setupedit::is_setup_case(&s.case.setup) {
+    if has_setup_parts(s) {
         out["note"] = json!("the case is set up in the setup tree: its parts are setup parts (setup.get shows them)");
     } else if s.case.tunnel.parts.is_empty() {
         out["note"] = json!(match s.case.tunnel.stl.as_os_str().is_empty() {
@@ -3651,7 +3668,7 @@ fn parts_add(s: &mut Session, p: PartsAdd) -> Result<Output, ApiError> {
         surface_ops: vec![],
         feature_angle: fluidcraft::parts::auto_feature_angle(),
     };
-    let made = part.surface(Path::new(".")).map_err(bad)?;
+    let made = surface_of(s, &part).map_err(bad)?;
     parts.push(part.clone());
     set_parts(s, parts)?;
     let mut out = json!({"added": part_json(&part, &Ok(made)), "parts": part_names(s), "node": format!("geometry/parts/{}", part.name), "derived": derived(s)});
@@ -3695,7 +3712,7 @@ fn parts_set(s: &mut Session, p: PartsSet) -> Result<Output, ApiError> {
     for (k, v) in &p.values {
         part.set(k, &v.to_string()).map_err(bad)?;
     }
-    let made = part.surface(Path::new(".")).map_err(bad)?;
+    let made = surface_of(s, &part).map_err(bad)?;
     let mut parts = s.case.tunnel.parts.clone();
     parts[i] = part.clone();
     set_parts(s, parts)?;
@@ -3733,7 +3750,7 @@ fn part_set(s: &mut Session, p: PartSet) -> Result<Output, ApiError> {
     };
     parts[i].placement = placement;
     parts[i].check().map_err(bad)?;
-    let made = parts[i].surface(Path::new(".")).map_err(bad)?;
+    let made = surface_of(s, &parts[i]).map_err(bad)?;
     let part = parts[i].clone();
     set_parts(s, parts)?;
     let mut out = json!({"part": part_json(&part, &Ok(made)), "node": format!("geometry/parts/{}", part.name), "derived": derived(s)});
@@ -4177,7 +4194,8 @@ fn run_preflight(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
                 r["device_note"] = json!(p);
             }
             if e.under_resolved {
-                r["accuracy_note"] = json!("The grid is coarse for this Reynolds number: a turbulence model (LES) is switched on and the result is indicative. A finer level gives a more reliable answer.");
+                let model = e.turbulence_model();
+                r["accuracy_note"] = json!(format!("The grid is coarse for this Reynolds number: {model} is switched on and the result is indicative. A finer level gives a more reliable answer."));
             }
         }
         // a mesh read from a file holds the geometry: a run on one needs no part

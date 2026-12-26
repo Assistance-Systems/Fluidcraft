@@ -21,7 +21,9 @@ metal, concrete, the ground under a wind. FluidCraft describes a rough wall by o
 | a commercial pipe or a paint, compared with the Moody chart or Colebrook's formula | Sand-grain height, gradual (Colebrook) |
 | the ground or sea under an atmospheric boundary layer | Roughness length z₀, the wind profile's own |
 
-Roughness needs a turbulence model (RANS or DES) on the pressure-based finite-volume solver.
+Roughness needs a turbulence model (RANS or DES) on the pressure-based finite-volume solver, or
+walls that take the friction of the law of the wall on the
+[lattice Boltzmann solver](#in-the-lattice-boltzmann-solver).
 
 ## How rough is rough
 
@@ -128,8 +130,7 @@ neither:
   cell after 200 m on 5 m cells.
 
 A **smooth no-slip** ground does slow the wind near the ground on the way (by about a quarter
-at 10 m after 500 m on 4 m cells), so give it a roughness or make it a slip wall. Other rough
-walls are smooth to this solver.
+at 10 m after 500 m on 4 m cells), so give it a roughness or make it a slip wall.
 
 z₀ and k_s describe the same fully rough ground: with FluidCraft's law ln(y/z₀)/κ =
 ln(y/k_s)/κ + 8.5, so **k_s = e^{8.5κ} z₀ ≈ 32.6 z₀** (≈ 30 z₀ with κ = 0.40, the textbook
@@ -137,6 +138,26 @@ rule). Codes whose wall functions read u⁺ = ln(E y⁺/(1 + C_s k_s⁺))/κ (Fl
 k_s = 9.793 z₀/C_s instead (Blocken et al. 2007), and a first cell centre above k_s; that
 is where their well-known conflict between a fine mesh near the ground and a large k_s comes
 from. FluidCraft takes z₀ itself and has neither restriction.
+
+## In the lattice Boltzmann solver
+
+The surfaces of parts and the walls of the domain feel their roughness where they take the
+friction of the [law of the wall](lattice-wall-law.md): from a Reynolds number of 500 000 on with
+the wall treatment *All y+* (the one a new case has), at any Reynolds number that the cells
+cannot resolve with *Wall functions*, and never with *Low y+*. Where they do not, the advisor
+says so and offers to switch, and the run tells it when it starts. The ground under a wind goes
+by the rules above instead.
+
+The law is the shifted one above on top of Reichardt's (1951) smooth law, with the same three
+kinds of wall. Its speed is taken 2 to 3 cells out from the wall, so the cells need not be
+larger than the roughness: hills with a z₀ of half a metre can have cells of two metres,
+although their sand grains would be 16 m high.
+
+A pipe with sand on its wall, a sixtieth of the radius high, is a
+[validation case](../../validation/lbm-wall-law/README.md) against Nikuradse's (1933)
+measurements: at the same push the mean speed is 1.5 % too low with the TRT collision and 4.1 %
+with the cumulants, so the friction is 3 and 9 % too high. Along a smooth wall the fluid would go
+63 % faster there.
 
 ## Ship hulls
 
@@ -206,7 +227,7 @@ roughness = { type = "roughness_length", length = 0.1 }
 | `boundary.roughness` | error | a sand-grain height, constant or roughness length that is not above zero |
 | `boundary.roughness_kind` | warning | roughness on a slip wall or on a boundary that is not a wall (fix: remove it) |
 | `boundary.roughness_unused` | warning | rough walls in a laminar physics or an LES, which ignore the roughness (fix on laminar: k-ω SST) |
-| `bp.physics.roughness_solver` | advice | rough walls on the lattice Boltzmann method, the density-based or the free-surface solver, which take them as smooth (fix on lattice Boltzmann: the finite-volume method); on lattice Boltzmann, [the ground under a wind](#the-ground-under-a-wind) without gusts is said to take no friction (fix: let [gusts](gusts.md) come in with the wind) |
+| `bp.physics.roughness_solver` | advice | rough walls on the density-based or the free-surface solver, which take them as smooth, and on the lattice where its walls hold the fluid (fix there: the friction of the law of the wall, or the finite-volume method); on the lattice, [the ground under a wind](#the-ground-under-a-wind) without gusts is said to take no friction (fix: let [gusts](gusts.md) come in with the wind) |
 | `bp.physics.gusts_solver` | advice | gusts in the wind of an inlet on the finite volumes, which have the swings of the wind in their turbulence model (fix: take the gusts off) |
 | `bp.physics.roughness_low_y_plus` | advice | rough walls with the low-y+ treatment: a tip that it works and that cells at y+ ≈ 1 are finer than needed there; with the transition model a warning, as it has no roughness-induced transition (fix: k-ω SST). Sources: Knopp et al. (2009); Aupoix & Spalart (2003); Wilcox (2006) |
 | `bp.mesh.roughness_first_cell` | advice (tip) | after a run, more than 10 % of the cells next to a sand-grain wall have their centre below k_s (fix on the ground under a wind: its roughness length). Sources: Blocken et al. (2007); Knopp et al. (2009) |
@@ -215,11 +236,11 @@ roughness = { type = "roughness_length", length = 0.1 }
 
 ## Limitations
 
-* Only the pressure-based finite-volume solver with a RANS model or DES takes roughness. The
-  lattice Boltzmann method, the density-based solver and the free-surface (VOF) solver take
-  rough walls as smooth (but for [the ground under a wind](#the-ground-under-a-wind) with gusts on
-  the lattice), and so do laminar runs and LES (their checks say so). Free-surface
-  ship runs therefore need the ITTC allowance added afterwards.
+* Only the pressure-based finite-volume solver with a RANS model or DES takes roughness, and the
+  lattice Boltzmann solver [where its walls take the friction of the law of the
+  wall](#in-the-lattice-boltzmann-solver). The density-based solver and the free-surface (VOF)
+  solver take rough walls as smooth, and so do laminar runs and LES on the finite volumes (their
+  checks say so). Free-surface ship runs therefore need the ITTC allowance added afterwards.
 * The transition model has no roughness-induced transition: rough walls get the turbulent
   rough law.
 * DES shields its boundary layers with the wall distance, not the shifted one.
@@ -237,6 +258,7 @@ roughness = { type = "roughness_length", length = 0.1 }
   5 % under a slip wall 200 m up, over smooth ground it does not); `cargo test -p fluidcraft-case roughness`;
   `cargo test -p fluidcraft-advisor roughness`; `cargo test -p fluidcraft-api --test
   roughness` (the command, the advisor's fixes and a run).
+* The lattice: `lbm-wall-law`, a pipe with sand on its wall against Nikuradse (1933).
 * Verified: `fv-abl-homogeneity` (Richards & Hoxey 1993; Blocken et al. 2007). The wind of land with a
   roughness length of 0.1 m arrives after a kilometre of such land with its speed within 0.8 %, its
   turbulent energy within 8.4 % (a peak in the first cells at the ground, lower on finer cells) and its

@@ -138,11 +138,14 @@ mod k64 {
 
 pub(crate) mod gusts;
 mod inlet;
+mod mirrors;
 pub use gusts::Gusts;
 pub(crate) mod surface;
 pub use surface::{SurfLink, SurfLinks};
 pub(crate) mod walls;
-pub use walls::{Motion, MovingSurface, MovingWalls};
+pub use walls::{Motion, MovingSurface, MovingWalls, RoughSurface};
+pub(crate) mod wall_law;
+use wall_law::WallLaw;
 pub(crate) mod zones;
 pub use zones::{Act, Action, Disk, ForceZone, Load, ZoneLoad};
 use zones::ZoneTable;
@@ -212,6 +215,17 @@ impl Pops {
         match self {
             Pops::Single(v) => v[cell * q..(cell + 1) * q].iter_mut().zip(val).for_each(|(o, x)| *o = *x as f32),
             Pops::Double(v) => v[cell * q..(cell + 1) * q].copy_from_slice(&val[..q]),
+        }
+    }
+
+    /// Give the fluid in `cell` the momentum `gets`.
+    fn push(&mut self, cell: usize, lat: &Lat, gets: V3) {
+        for d in 0..lat.q {
+            let by = 3.0 * lat.w64[d] * (0..3).map(|a| f64::from(lat.c[d][a]) * gets[a]).sum::<f64>();
+            match self {
+                Pops::Single(v) => v[cell * lat.q + d] += by as f32,
+                Pops::Double(v) => v[cell * lat.q + d] += by,
+            }
         }
     }
 
@@ -356,8 +370,10 @@ pub struct Solver {
     pub(crate) uv: Vec<[[f32; 3]; QMAX]>,
     /// the walls that move
     pub(crate) walls: MovingWalls,
-    /// whether any does
+    /// whether any does, or slides for the friction of the law of the wall
     pub(crate) moving: bool,
+    /// the cells beside the walls that take that friction (wall_law.rs)
+    pub(crate) law: WallLaw,
     /// extra viscosity per cell (sponge layer); empty when there is no sponge
     pub(crate) nu_extra: Vec<f32>,
     mirror: [[u8; QMAX]; 8],
@@ -378,6 +394,8 @@ pub struct Solver {
     /// The obstacles the flags were voxelised from, kept so a refinement level can be rebuilt
     /// over a different box.
     pub(crate) obstacles: Vec<Obstacle>,
+    /// The flow at the start, kept for the same: the law of the wall takes the way that the stream goes from it.
+    pub(crate) stream: std::sync::Arc<VelocityFn>,
     /// The wall links of the measured bodies that name their surfaces; empty when none does.
     pub(crate) surf: SurfLinks,
     /// See [`Solver::surface_loads`].
@@ -564,8 +582,11 @@ impl Solver {
 
         // 3. wall distances for every fluid→solid link, and velocities for those to velocity faces and walls that move
         let inlet = inlet::Inlet::of(&setup);
-        let moving = !walls.is_empty();
-        let links: Vec<(usize, [f32; QMAX], [[f32; 3]; QMAX])> = (0..n)
+        let moving = !walls.is_empty() || walls.law;
+        let mirror = lat.mirror_table();
+        let mirrors = mirrors::Mirrors::of(&g, &faces);
+        let around = wall_law::Around { grid: &g, faces: &faces, lat, flags: &flags, mirror: &mirror, mirrors: &mirrors, obstacles: &setup.obstacles, stream: &setup.velocity };
+        let links: Vec<_> = (0..n)
             .into_par_iter()
             .filter_map(|idx| {
                 if flags[idx] != FLUID {
@@ -596,30 +617,45 @@ impl Solver {
                     ];
                     let t = match owner[nb] {
                         NONE => 0.5,
-                        k => setup.obstacles[k as usize].shape.hit(a, b).unwrap_or(0.5),
+                        k => mirrors.hit(&*setup.obstacles[k as usize].shape, a, b).unwrap_or(0.5),
                     };
                     q[d] = (t as f32).clamp(1e-3, 1.0);
                     if moving {
                         met.push(walls::WallLink { i, from: a, to: b, t: q[d] as f64, nb: g.coords3(nb), owner: owner[nb] });
                     }
                 }
-                for (l, u) in met.iter().zip(walls::velocities(walls, &faces, dims, &setup.obstacles, &met)) {
-                    uv[l.i] = u.map(|v| v as f32);
+                let own = walls::velocities(walls, &faces, dims, &setup.obstacles, &mirrors, &met);
+                if setup.smagorinsky.is_some() {
+                    walls::settle_slots(lat, |i| is_solid(flags[resolve(dims, &faces, p, lat.c[i], 1).0]), &mut q);
                 }
-                any.then_some((idx, q, uv))
+                for (l, u) in met.iter_mut().zip(own) {
+                    uv[l.i] = u.map(|v| v as f32);
+                    l.t = q[lat.opp[l.i]] as f64;
+                }
+                // (beside a cell with the flag `WALL`)
+                let side = met.iter().any(|l| l.owner == NO_OWNER || !setup.obstacles[l.owner as usize].measure);
+                let rough = if walls.law { walls::roughness(walls, &faces, dims, &setup.obstacles, &mirrors, &met, |i| lat.w64[i]) } else { None };
+                let law = walls.law.then(|| around.cell(idx, p, &met, rough.as_ref())).flatten().map(|(cell, reads, links)| ((cell, reads), links, side));
+                any.then_some((idx, q, uv, law))
             })
             .collect();
         let mut bnd = vec![u32::MAX; n];
         let mut qs = Vec::with_capacity(links.len());
         let mut uvs = Vec::with_capacity(links.len());
-        for (idx, q, uv) in links {
+        let mut law = WallLaw::default();
+        for (idx, q, uv, beside) in links {
             bnd[idx] = qs.len() as u32;
+            if let Some((cell, links, side)) = beside {
+                let own: Vec<[f32; 3]> = links.iter().map(|l| uv[lat.opp[l.d as usize]]).collect();
+                law.push(cell, qs.len(), links, own.into_iter(), side);
+            }
             qs.push(q);
             uvs.push(uv);
         }
+        law.open(&g, &faces);
         // the same links once more, each on its named surface (none unless a measured obstacle names any)
-        let mirror = lat.mirror_table();
-        let surf = SurfLinks::build(&g, &faces, lat, &flags, &owner, &bnd, &qs, &mirror, &setup.obstacles);
+        let surf = SurfLinks::build(&g, &faces, lat, &flags, &owner, &bnd, &qs, &mirror, &setup.obstacles, &mirrors);
+        law.meet(&surf, lat);
 
         // 4. pressure-face cells and their interior partner (velocity faces need no cells of
         //    their own: they act through the links of the neighbouring fluid cells)
@@ -689,6 +725,7 @@ impl Solver {
             uv: uvs,
             walls: walls.clone(),
             moving,
+            law,
             nu_extra,
             mirror,
             lat,
@@ -701,6 +738,7 @@ impl Solver {
             torque: [0.0; 3],
             moment_ref: measured_centre(&setup.obstacles, &g),
             obstacles: setup.obstacles,
+            stream: std::sync::Arc::new(setup.velocity),
             surf,
             surf_loads: vec![],
             gusts: vec![],
@@ -769,10 +807,12 @@ impl Solver {
     /// Advance one time step.
     pub fn step(&mut self) {
         self.blow(self.time + 1);
+        self.slide(self.ramp_at(self.time + 1) as f64);
         match self.collision {
             Collision::Trt => self.step_impl::<Q19>(),
             Collision::Cumulant => self.step_impl::<Q27>(),
         }
+        self.give();
     }
 
     fn step_impl<L: Lattice>(&mut self) {
@@ -888,6 +928,19 @@ impl Solver {
         Ok(())
     }
 
+    /// How fast the fluid goes along the walls that take the friction of the law of the wall, for a run that goes on from
+    /// here: nothing where no wall does.
+    pub fn wall_speeds(&self) -> Vec<f64> {
+        self.law.speeds.iter().flatten().map(|v| f64::from(*v)).collect()
+    }
+
+    /// Go on with `speeds` as [`Solver::wall_speeds`] had them; without them, with those of the fluid beside the walls.
+    pub fn set_wall_speeds(&mut self, speeds: Option<&[f64]>) {
+        let had = speeds.filter(|s| s.len() == 3 * self.law.speeds.len()).unwrap_or(&[]);
+        self.law.speeds.fill([wall_law::UNSEEN; 3]);
+        self.law.speeds.iter_mut().zip(had.chunks_exact(3)).for_each(|(v, s)| *v = [0, 1, 2].map(|a| s[a] as f32));
+    }
+
     /// Change of the flow over the last step (after at least one step).
     pub fn residuals(&self) -> Residuals {
         let q = self.lat.q;
@@ -908,13 +961,18 @@ impl Solver {
     /// Density and velocity of a cell of `p`, computed in the storage precision.
     #[inline]
     fn moments_in(&self, p: &Pops, idx: usize) -> (f64, [f64; 3]) {
-        let q = self.lat.q;
-        let (rho, v) = match p {
-            Pops::Single(v) => k32::moments(self.lat.c, &v[idx * q..(idx + 1) * q], self.relax.inc),
-            Pops::Double(v) => k64::moments(self.lat.c, &v[idx * q..(idx + 1) * q], self.relax.inc),
-        };
+        let (rho, v) = self.moments_held(p, idx);
         // where something acts on the fluid the populations hold the velocity it leaves with
         (rho, self.zones.at(idx).map_or(v, |l| l.recover(v)))
+    }
+
+    /// Density and velocity that the populations of a fluid cell hold.
+    fn moments_held(&self, p: &Pops, idx: usize) -> (f64, [f64; 3]) {
+        let q = self.lat.q;
+        match p {
+            Pops::Single(v) => k32::moments(self.lat.c, &v[idx * q..(idx + 1) * q], self.relax.inc),
+            Pops::Double(v) => k64::moments(self.lat.c, &v[idx * q..(idx + 1) * q], self.relax.inc),
+        }
     }
 
     /// Density and velocity of a cell (lattice units).

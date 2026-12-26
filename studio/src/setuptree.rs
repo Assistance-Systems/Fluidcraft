@@ -1251,7 +1251,7 @@ fn part_box(case: &Case) -> Option<([f64; 3], [f64; 3])> {
         return None;
     }
     let plain = case.plain_part();
-    let g = fluidcraft::reference::part_geometry(&case.tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()?;
+    let g = fluidcraft::reference::part_geometry(&case.in_lab().tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()?;
     Some((g.lo, g.hi))
 }
 
@@ -1754,7 +1754,6 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
 fn no_zones(case: &Case) -> Option<&'static str> {
     use fluidcraft::case::SolverMethod as M;
     match case.solver.method {
-        M::Lbm { .. } => Some("The lattice Boltzmann solver leaves trees, fans, porous media and other physics zones out. Pick a finite-volume solver under Solvers first."),
         M::FvDensity { .. } => Some("The density-based solver leaves trees, fans, porous media and other physics zones out. Pick the pressure-based finite-volume solver under Solvers first."),
         _ => None,
     }
@@ -2423,6 +2422,20 @@ mod tests {
         let Some(Command::Exec(id, p)) = delete_command(&s.case.setup, &SetupNode::Fsi("Flag".into())) else { panic!() };
         fluidcraft_api::execute(&mut s, &id, p).unwrap();
         assert!(s.case.setup.fsi.find("Flag").is_none());
+    }
+
+    /// Trees, fans and porous media can be added wherever the solver takes them: in the finite volumes and on the lattice, whose
+    /// case check names those that it leaves out.
+    #[test]
+    fn zones_are_offered_where_the_solver_takes_them() {
+        use fluidcraft::case::SolverMethod as M;
+        let mut c = Case::default();
+        assert!(matches!(c.solver.method, M::Lbm { .. }));
+        assert_eq!(no_zones(&c), None);
+        c.solver.method = M::FvRans { time: Default::default(), turbulence: Default::default() };
+        assert_eq!(no_zones(&c), None);
+        c.solver.method = M::FvDensity { flux: Default::default(), time: Default::default() };
+        assert!(no_zones(&c).unwrap().contains("density-based"));
     }
 
     /// A wind tunnel's part can be coupled to a structure: the case then shows the setup tree,

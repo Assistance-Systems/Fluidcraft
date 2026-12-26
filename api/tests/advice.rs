@@ -805,6 +805,8 @@ fn the_default_lattice_case_is_a_tip_with_a_switch_to_the_finite_volume_solver()
     let i = find(&a, "bp.mesh.lattice_under_resolved").unwrap_or_else(|| panic!("the quick solver's forces are noted: {a}"));
     assert_eq!(i["severity"], "info", "{i}");
     assert!(i["message"].as_str().unwrap().starts_with("Good for pictures and flow patterns"), "{i}");
+    // at that Reynolds number the walls take the law of the wall, and the tip says what that gives
+    assert!(i["message"].as_str().unwrap().contains("law of the wall"), "{i}");
     assert_eq!(i["fix"]["label"], "Switch to the finite-volume solver", "{i}");
     assert_ne!(a["verdict"]["stage"], "against_best_practice", "{a}");
     assert!(find(&a, "bp.physics.unvalidated_models").is_none(), "{a}");
@@ -814,6 +816,37 @@ fn the_default_lattice_case_is_a_tip_with_a_switch_to_the_finite_volume_solver()
     let a = advice(&mut s);
     assert!(find(&a, "bp.mesh.lattice_under_resolved").is_none(), "{a}");
     assert!(find(&a, "bp.physics.unvalidated_models").is_none(), "{a}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On a lattice too coarse for the flow the walls take the law of the wall from the Reynolds number at which the layer
+/// beside them is turbulent, or as the physics' wall treatment says, and the case says which.
+#[test]
+fn the_wall_treatment_says_whether_the_walls_of_a_lattice_take_the_law_of_the_wall() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-law-{}", std::process::id()));
+    // a ball of 0.5 m radius in air: Reynolds number about 1.3e6 at 20 m/s and 1.3e5 at 2 m/s
+    let mut s = lattice_ball(&dir, 0.5, 20.0, 16);
+    let choice = |s: &mut Session, name: &str| {
+        let r = execute(s, "physics.choices", json!({"name": name})).unwrap().json;
+        let c = r["choices"].as_array().unwrap().iter().filter(|c| c["field"] == "wall_treatment").cloned().collect::<Vec<_>>();
+        assert!(c.len() == 3 && c.iter().all(|c| c["why_not"].is_null()), "all three can be picked: {c:?}");
+        r["physics"]["wall_treatment"].clone()
+    };
+    let name = s.case.setup.physics.0[0].name.clone();
+    choice(&mut s, &name);
+    for (treatment, fast, slow) in [("all_y_plus", true, false), ("low_y_plus", false, false), ("wall_functions", true, true)] {
+        execute(&mut s, "physics.set", json!({"name": name, "wall_treatment": treatment})).unwrap();
+        for (speed, takes) in [(20.0, fast), (2.0, slow)] {
+            let d = execute(&mut s, "case.set", json!({"speed": speed})).unwrap().json["derived"].clone();
+            assert_eq!((d["les"].as_bool(), d["wall_law"].as_bool()), (Some(true), Some(takes)), "{treatment} at {speed} m/s: {d}");
+            assert_eq!(d["les_note"].as_str().unwrap().contains("law of the wall"), takes, "{d}");
+            let cost = execute(&mut s, "run.preflight", json!({})).unwrap().json;
+            assert_eq!(cost.to_string().contains("law of the wall"), takes, "{treatment} at {speed} m/s: {cost}");
+        }
+    }
+    // where the cells see all of the flow the walls hold it, whatever is picked
+    let d = execute(&mut s, "case.set", json!({"speed": 2e-4})).unwrap().json["derived"].clone();
+    assert_eq!((d["les"].as_bool(), d["wall_law"].as_bool()), (Some(false), Some(false)), "{d}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

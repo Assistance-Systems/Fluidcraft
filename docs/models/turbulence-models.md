@@ -212,7 +212,8 @@ momentum equation) and costs little. STAR-CCM+: *Quadratic Constitutive Relation
 Select the physics or its *Turbulence* model node and pick the model in *Turbulence*; hover an
 entry of the list for what it is and its STAR-CCM+ and Fluent names. Under it:
 
-* *Wall treatment* for every RANS model, DES and SST-SAS.
+* *Wall treatment* for every RANS model, DES and SST-SAS, and in a lattice Boltzmann case, where it says
+  whether the walls take the friction of the [law of the wall](lattice-wall-law.md).
 * *Quadratic constitutive relation (QCR)* for Spalart–Allmaras and k-ω SST (also with the
   transition model, DES and SST-SAS); while it is on, *QCR variant* picks the form.
 * *Kato–Launder production* for the standard and RNG k-ε models.

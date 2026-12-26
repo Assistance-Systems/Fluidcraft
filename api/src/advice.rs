@@ -117,6 +117,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
             downstream: LBM_TUNNEL.1,
             sides: LBM_TUNNEL.2,
             les_at_reynolds: estimate.as_ref().filter(|e| e.under_resolved).map(|e| e.reynolds),
+            wall_law: estimate.as_ref().is_some_and(|e| e.wall_law),
         }),
         _ => None,
     };

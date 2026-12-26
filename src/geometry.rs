@@ -471,27 +471,29 @@ impl TriMesh {
         )
     }
 
-    /// The nearest triangle the segment `a → b` crosses; of several at the same distance, the first in the mesh.
+    /// The nearest triangle the segment `a → b` crosses, wherever it starts and however long it is; of several at the same
+    /// distance, the first in the mesh.
     fn nearest(&self, a: V3, b: V3) -> Option<usize> {
         let d = sub(b, a);
-        let best = |ids: &mut dyn Iterator<Item = usize>| {
-            let mut m: Option<(f64, usize)> = None;
-            for i in ids {
-                if let Some(t) = seg_tri(a, d, &self.tris[i]) {
-                    if m.is_none_or(|(bt, _)| t < bt) {
-                        m = Some((t, i));
-                    }
-                }
+        let mut best: Option<(f64, usize)> = None;
+        let mut look = |i: usize| {
+            if let Some(t) = seg_tri(a, d, &self.tris[i]).filter(|t| best.is_none_or(|(b, _)| *t < b)) {
+                best = Some((t, i));
             }
-            m.map(|(_, i)| i)
         };
         match self.buckets.get() {
             Some(bk) => {
-                let k = TriMesh::key(bk.origin, bk.dx, a);
-                bk.map.get(&k).and_then(|ids| best(&mut ids.iter().map(|&i| i as usize)))
+                // (a bucket has all that a link from the middle of its cell can meet, and no more: it takes the next ones too
+                // for a segment that is longer, or starts between the cells)
+                let pieces = (d.iter().fold(0.0, |m: f64, v| m.max(v.abs())) / bk.dx - 1e-6).ceil().max(1.0);
+                for k in 0..=pieces as usize {
+                    let at = along(a, b, k as f64 / pieces);
+                    bk.map.get(&TriMesh::key(bk.origin, bk.dx, at)).into_iter().flatten().for_each(|&i| look(i as usize));
+                }
             }
-            None => best(&mut (0..self.tris.len())),
+            None => (0..self.tris.len()).for_each(look),
         }
+        best.map(|(_, i)| i)
     }
 }
 
@@ -1108,6 +1110,33 @@ mod tests {
         assert!(plain.surface_names().is_empty());
         assert_eq!(plain.hit_surface([-3.0, 0.2, 0.1], [0.0; 3]), None);
         assert!(Sphere { c: [0.0; 3], r }.surface_names().is_empty());
+    }
+
+    /// The buckets for a grid change nothing of what a segment meets, wherever it starts and however long it is: right
+    /// between the cells too, on a box whose sides lie there but for a last digit.
+    #[test]
+    fn a_segment_from_anywhere_meets_the_same_with_buckets() {
+        let grid = Grid::new([20, 20, 20], [0.05; 3], 0.1);
+        for off in [0.0, 1e-16, -1e-16, 0.03] {
+            let corner = |k: usize| [0, 1, 2].map(|a| if k >> a & 1 == 0 { 0.6 + off } else { 1.4 - off });
+            let sides = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]];
+            let tris: Vec<[V3; 3]> = sides.iter().flat_map(|[a, b, c, d]| [[*a, *c, *b], [*a, *d, *c]]).map(|t| t.map(corner)).collect();
+            let (bare, mesh) = (TriMesh::new(tris.clone()), TriMesh::new(tris));
+            mesh.prepare(&grid);
+            let mut met = 0;
+            for i in 0..4000 {
+                // (steps of half a cell, so that many start and end right between two cells)
+                let half = |k: u32| (i as f64 * 0.618_034 * f64::from(k) + 0.1 * f64::from(k)).fract();
+                let a = [1, 2, 3].map(|k| 0.3 + 0.05 * (half(k) * 28.0).round());
+                let b = [0, 1, 2].map(|k| a[k] + 0.05 * (half(k as u32 + 4) * 12.0 - 6.0).round());
+                // (of two sides that it meets at their edge, either)
+                let after = |m: &TriMesh| m.nearest(a, b).and_then(|i| seg_tri(a, sub(b, a), &m.tris[i]));
+                let (t, has) = (after(&bare), after(&mesh));
+                assert!(t.is_some() == has.is_some() && t.zip(has).is_none_or(|(t, has)| (t - has).abs() < 1e-9), "{off:e}: from {a:?} to {b:?}: {has:?} and not {t:?}");
+                met += usize::from(t.is_some());
+            }
+            assert!(met > 200, "{met} of the segments meet the box");
+        }
     }
 
     #[test]
