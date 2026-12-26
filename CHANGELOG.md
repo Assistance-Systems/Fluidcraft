@@ -269,6 +269,10 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   Spalart–Allmaras 49 %, and the coefficient of the dynamic subgrid model four times its largest value. Slice and ring agree to seven digits now,
   with every turbulence model but the Reynolds stress model, which the check warns of. Radiation between surfaces and along directions, films and
   particles do not follow such a pair rightly yet.
+- **A frozen rotor takes the mesh that a sliding one takes.** When the rotor is meshed apart and joined to the rest with a mesh interface, a
+  steady run stopped at a seam of coarse facets ("side A covers it 1.002 times; the two sides of an interface must cover the same surface"),
+  while a sliding run took the same mesh. So the frozen rotor that a sliding run should start from could not be run. Both now cut the
+  two sides against each other along the seam's own round surface.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more
