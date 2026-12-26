@@ -1,2 +1,6 @@
 case,metric,value,lo,hi,source
-# Wu & Patterson (1989), Chem. Eng. Sci. 44(10), 2207–2221: laser-Doppler measurements of mean velocities and turbulence quantities in the impeller stream of a baffled tank stirred by a Rushton turbine. Transcribe the profiles (table or figure number, how digitised) into this file before the case is run; no values are entered yet.
+# K. Rutherford, S. M. S. Mahmoudi, K. C. Lee and M. Yianneskis, "The influence of Rushton impeller blade and disk thickness on the mixing characteristics of stirred vessels", Trans. IChemE 74(A), 369-378, 1996: measured torque in a tank of 294 mm, fitted as N_P = 6.405 - 55.673 t/D for 0.0082 < t/D < 0.034 in turbulent flow. Quoted by J. Gimbun, C. D. Rielly, Z. K. Nagy and J. J. Derksen, AIChE J. 58, 3224-3241, 2012 (https://sites.ualberta.ca/~jos/pbl/jolius_cproof.pdf), with 4.99 at Re = 29 000 for t/D = 0.0204, interpolated between the measurements.
+t/D=0.0082,N_P,5.948,,,"the fit"
+t/D=0.0204,N_P,5.269,4.99,5.269,"the fit; 4.99 interpolated between the measurements"
+t/D=0.0337,N_P,4.529,,,"the fit"
+# Not compared yet: H. Wu and G. K. Patterson (1989), Chem. Eng. Sci. 44(10), 2207-2221: laser-Doppler measurements of mean velocities and turbulence quantities in the impeller stream. Transcribe the profiles (table or figure number, how digitised) before the velocities are compared.

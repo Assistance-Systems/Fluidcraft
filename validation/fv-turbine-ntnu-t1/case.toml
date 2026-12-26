@@ -1,0 +1,50 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-turbine-ntnu-t1"
+title = "Model wind turbine with its blades in the grid (NTNU T1, Bartl and Sætran 2017)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-MRF"
+tests = "Rotating zone (frozen rotor) with a rotational periodic pair round one blade of a wind turbine in a wind tunnel: power and thrust coefficients against the tip speed ratio, k-ω SST"
+doc = "VALIDATION.md#rotating-parts-a-model-wind-turbine-with-its-blades-in-the-grid-ntnu-t1"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "blade-19288"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "wind_turbine_blades"
+filter = "a_coarse_turbine_gives_about_the_measured_power_and_thrust"
+
+[[harness.run]]
+grid = "blade-155756"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "wind_turbine_blades"
+filter = "the_power_curve"
+ignored = true
+
+[[harness.run]]
+grid = "blade-69648-curvature-correction"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "wind_turbine_blades"
+filter = "the_curvature_correction_leaves_the_design_point_as_it_is"
+ignored = true
+
+[[harness.run]]
+grid = "blade-304896"
+tier = "full"
+package = "fluidcraft-fv"
+test = "wind_turbine_blades"
+filter = "the_design_point_on_a_finer_grid"
+ignored = true
+
+[setup]
+geometry = "three blades of the NREL S826 section (14 % thick), D = 0.944 m; chord and twist of the Blind test 1 rotor, 25 mm further out; the pin at the root is left out and the first section goes on to a hub of 70 mm radius; the trailing edge is 0.3 % of the chord thick; no nacelle, no tower"
+flow = "air at 11.5 m/s with 0.23 % turbulence; tip speed ratio 4.5 to 10 (6 is the design point), tip chord Reynolds number about 1.2e5 at 6"
+domain = "one blade's sector of 120° between the hub, which runs through, and a cylinder of the tunnel's cross-section (2.71 m by 1.81 m), whose wall slides with the stream; 4 R in front of the rotor, 10 R behind it"
+zone = "a rotating zone that holds the whole sector (frozen rotor); blade and hub turn with it"
+turbulence = "k-ω SST without transition, first cells at y+ about 1"
+reports = "torque and thrust of the blades: C_P = Q ω / (½ ρ U³ π R²), C_T = T / (½ ρ U² π R²)"

@@ -349,6 +349,36 @@ Runs without a sliding zone take none of these paths and stay bit for bit as the
 | `bp.physics.sliding_start` | advice | a sliding mesh before any run of the setup: start it from a converged frozen-rotor run. Sources: ANSYS Fluent Theory Guide; Bakker et al. (1997) |
 | `bp.physics.frozen_rotor_free_surface`, `bp.physics.sliding_free_surface`, `bp.time.sliding_courant` | advice | rotating zones in free-surface runs: see [free-surface-rotation.md](free-surface-rotation.md) |
 
+## How fine a rotor's grid must be
+
+What the measured rotors ([VALIDATION.md, rotating parts](../../VALIDATION.md#rotating-parts))
+needed at their design points, with k-ω SST and the first cells at y+ about 1:
+
+| Rotor | Cells per blade | Off from the measurement |
+|---|---|---|
+| Ship propeller P4119: thrust, torque | 16 000 | 0, +8 % |
+| | 74 000 | −4, +1 % |
+| | 217 000 | −3, +0.4 % |
+| Wind turbine NTNU T1: power, thrust | 19 000 | −15, −6 % |
+| | 70 000 | −7, −6 % |
+| | 156 000 | 0, −3 % |
+| | 305 000 | +1, −3 % |
+| Axial fan FAN-01: pressure rise, power | 26 000 | +9, +4 % |
+| | 45 000 | +16, +5 % |
+| | 120 000 | +7, +1 % |
+| | 355 000 | +9, +1 % |
+
+The finer the grid, the longer it takes to come to rest: at its design flow the fan needs 500
+iterations on 26 000 cells, 800 on 45 000, 1150 on 120 000 and about 2000 on 355 000, and what it
+shows on the way there can be 10 % off. Away from the design flow it takes longer still: at 85 %
+of it the fan needs 2300 iterations on 120 000 cells.
+
+These grids follow the blade: 20 to 56 cells along each side of its section, close together at the
+nose and the trailing edge. The automatic mesh does not do that yet. Its cells are as long as they are
+wide, so it takes more of them: from one STL at *Standard* the propeller has 646 000 cells, 215 000
+for each blade, and gets 1 % more thrust and 5 % more torque than was measured
+([known limits](../known-limits.md#meshing)).
+
 ## Limitations
 
 * Only the pressure-based finite-volume solver has rotating zones, single-phase and with a
@@ -367,8 +397,16 @@ Runs without a sliding zone take none of these paths and stay bit for bit as the
   a frozen-rotor run continues the frozen run's step count.
 * The Coriolis force is explicit (with a stabilising diagonal), so steady runs at high rotation
   rates converge more slowly than a non-rotating case; under-relax velocity more if they swing.
-* The RANS models have no rotation or curvature correction, which matters in strongly swirling
-  flow (rotor–stator cavities, cyclones).
+  In a closed casing, compare the torque on the walls at rest with the rotor's: they are equal once
+  the liquid has come to rest, and the rotor's own torque can look settled long before that.
+* k-ω SST and Spalart–Allmaras feel that the flow turns only with the [curvature
+  correction](curvature-correction.md) on, which is off by default and which the advisor suggests
+  for what turns. The measured fan up to its design flow and the stirred tank come nearer to the
+  measurement with it, and the disk, the propeller and the wind turbine stay as they are
+  ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)).
+* One blade between rotational periodic sides gives what the whole rotor gives, except with the
+  Reynolds stress model, whose stresses are not turned there yet:
+  [known limits](../known-limits.md#solvers-and-packages).
 * In 2D the axis must point out of the plane.
 * Turning walls must be no-slip walls; a slip wall has no friction to pass motion on.
 
@@ -387,9 +425,15 @@ Runs without a sliding zone take none of these paths and stay bit for bit as the
 * Unit tests: `cargo test -p fluidcraft-fv --lib mrf` (the frame's force, its divergence-free
   flux, a frame in fluid at rest, a closed rotating box); `cargo test -p fluidcraft-advisor
   rotation`; `cargo test -p fluidcraft-case rotation`.
-* Not validated yet (set-ups and references recorded): `fv-rotating-disk-enclosed` (Daily and Nece
-  1960), `fv-stirred-tank-rushton` (Wu and Patterson 1989; frozen rotor and sliding mesh),
-  `fv-centrifugal-pump` (ERCOFTAC; Ubaldi et al. 1996; frozen rotor and sliding mesh).
+* Against measurements, with a frozen rotor or turning walls and k-ω SST
+  ([VALIDATION.md, rotating parts](../../VALIDATION.md#rotating-parts)): `fv-rotating-disk-enclosed`
+  (torque of a disk in a casing, Daily and Nece 1960), `fv-stirred-tank-rushton` (power of a Rushton
+  turbine, Rutherford et al. 1996), `fv-propeller-p4119` (thrust and torque of a ship propeller),
+  `fv-fan-fan01` (pressure rise, power and velocities of an axial fan) and `fv-turbine-ntnu-t1`
+  (power and thrust of a model wind turbine).
+* Not validated yet (set-ups and references recorded): the velocities, the sliding mesh and the
+  mixing plane in the stirred tank (Wu and Patterson 1989), and `fv-centrifugal-pump` (ERCOFTAC;
+  Ubaldi et al. 1996; frozen rotor and sliding mesh).
 * Mixing planes: `fv-mixing-plane-annulus` (exact) and `fv-utrc-turbine-stage` (Dring et al.
   1982, not validated yet); see [Mixing planes between blade rows](mixing-plane.md#validation).
 

@@ -1,17 +1,22 @@
 # Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
 id = "fv-stirred-tank-rushton"
-title = "Baffled stirred tank with a Rushton turbine (Wu and Patterson 1989)"
+title = "Baffled stirred tank with a Rushton turbine: power number (Rutherford et al. 1996)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "partial"
 work_package = "VAL-MRF"
-tests = "Frozen-rotor zone and sliding mesh around a Rushton turbine in a baffled tank: the impeller stream's mean velocities and turbulence, and the power number; the quick tier checks the rotating frame and the sliding mesh on circular Couette flow"
-doc = ""
+tests = "Frozen-rotor zone round a Rushton turbine in a baffled tank: the power number against the thickness of its blades, k-ω SST. The quick tier also checks the rotating frame and the sliding mesh on circular Couette flow. Not run yet: the impeller stream's velocities (Wu and Patterson 1989), the sliding mesh and the mixing plane in the tank"
+doc = "VALIDATION.md#rotating-parts-a-stirred-tank-rushton-turbine"
 runner = "cargo-test"
 
-# Not set up yet: the tank runs. Meanwhile the quick tier runs the rotating-frame check the
-# tank builds on.
+[[harness.run]]
+grid = "half-tank-coarse"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "stirred_tank"
+filter = "a_coarse_stirred_tank_takes_about_the_measured_power"
+
 [[harness.run]]
 grid = "couette-frame-32x8"
 tier = "quick"
@@ -19,7 +24,7 @@ package = "fluidcraft-fv"
 test = "rotating"
 filter = "a_rotating_frame_around_the_cylinder_gives_the_same_flow"
 
-# and the sliding mesh, set up from a case, that the sliding-mesh variant builds on
+# the sliding mesh, set up from a case, that the sliding-mesh variant builds on
 [[harness.run]]
 grid = "couette-sliding-4x96-4x80"
 tier = "quick"
@@ -27,12 +32,36 @@ package = "fluidcraft-fv"
 test = "sliding_case"
 filter = "couette_flow_stays_exact_while_the_rotor_zone_slides_and_its_torque_is_reported"
 
+[[harness.run]]
+grid = "half-tank-92000"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "stirred_tank"
+filter = "a_stirred_tank_takes_the_measured_power"
+ignored = true
+
+[[harness.run]]
+grid = "half-tank-92000-curvature-correction"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "stirred_tank"
+filter = "thin_blades_take_more_power_with_the_curvature_correction"
+ignored = true
+
+[[harness.run]]
+grid = "half-tank-390000"
+tier = "full"
+package = "fluidcraft-fv"
+test = "stirred_tank"
+filter = "the_power_falls_with_the_blades_thickness"
+ignored = true
+
 [setup]
-geometry = "flat-bottomed cylindrical tank with four baffles, a six-blade Rushton (disk) turbine on a central shaft; dimensions, liquid height, clearance and speed as in Wu & Patterson (1989)"
-fluid = "water"
-zones = "rotating zone (frozen rotor): a cylinder about the shaft around the turbine, its surface in the gap between blade tips and baffles; blades, disk and the shaft inside it turn with the zone"
-walls = "tank, bottom and baffles at rest; the shaft outside the zone turns on its own (wall motion 'rotating' at the impeller's rate); free surface as a slip wall or symmetry plane"
-turbulence = "k-ω SST (or realizable k-ε), wall functions"
-reports = "torque on the turbine (power number Np = P / (ρ N³ D⁵)); radial profiles of mean radial and tangential velocity and of k across the impeller stream"
+geometry = "flat-bottomed cylindrical tank of T = 294 mm, filled to T, with four baffles of T/10 and a six-blade Rushton turbine (D = T/3, blades D/4 by D/5 on a disk of 3D/4) at T/3 above the floor; thickness t of blades, disk and baffles 0.0082 to 0.0337 D; half of it, three blades and two baffles, between rotational periodic sides"
+fluid = "water at N D² / ν = 29 000 (181 rpm)"
+zones = "rotating zone (frozen rotor): a cylinder about the shaft, 90 mm high, its surface halfway between blade tips and baffles; blades, disk and the shaft inside it turn with the zone; every baffle 15° from the nearest blade"
+walls = "tank, bottom and baffles at rest; the shaft outside the zone turns on its own (wall motion 'rotating' at the impeller's rate); the free surface a symmetry plane"
+turbulence = "k-ω SST"
+reports = "torque on turbine and shaft, and on tank and baffles: N_P = 2π N M / (ρ N³ D⁵)"
 mixing_plane = "variant (sensitivity study): the turbine's surroundings meshed apart; the zone's cylinder between blade tips and baffles a mixing plane (axial bands, turbine side upstream, set by hand: a closed tank has no inlet), its end discs mixing planes with the tank side upstream; frozen rotor, steady; area averaging where bands turn back"
 sliding = "variant: the turbine's surroundings meshed apart (imported mesh), joined to the tank by a mesh interface on the zone's cylinder and end discs; rotor motion 'sliding_mesh', transient, automatic time step (1 degree per step); started from the converged frozen-rotor run (run.resume), at least 5 revolutions, then averages over whole revolutions"

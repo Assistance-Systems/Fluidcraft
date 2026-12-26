@@ -1,0 +1,8 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test ducted_fan`; the tests assert themselves (fv/tests/ducted_fan.rs).
+# Total-to-static pressure rise and shaft power against the measured characteristic:
+#   quick:     1.40 m³/s, 25 624 cells, 150 iterations:   rise < 30 %, power < 15 %   (gives +17 and +7.5 %)
+#   standard:  1.40 m³/s, 119 884 cells:                  rise < 12 %, power < 5 %    (gives +8 and +1.4 %)
+#              behind the blades, r/R 0.62 to 0.82:       axial velocity < 12 %, swirl < 1 m/s
+#              the same with the curvature correction:    rise < 5 %, power < 5 %    (gives +1.5 and −2.0 %)
+#   full:      1.19, 1.31, 1.49, 1.70 and 1.91 m³/s,
+#              119 884 cells:                             rise < 25 %, power < 10 %     (gives −19 to +23 % and +1 to +8 %)
