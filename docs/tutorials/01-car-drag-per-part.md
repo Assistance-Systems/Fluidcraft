@@ -140,8 +140,8 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
 
    The run stops when the drag coefficient has stayed within 1 % over 100 iterations (0.5 % at
    Standard, 0.2 % at Final), when every residual is below 1e-5, or after 500 iterations at Draft
-   and 2000 at Standard and Final. The test car at Standard settled after 377 iterations, which
-   took five minutes on four CPU threads.
+   and 2000 at Standard and Final. The lift has to have stopped rising or falling too. The test
+   car at Standard settled after 415 iterations, which took about six minutes on four CPU threads.
 2. When it ends, the box shows the drag coefficient and the force, and says whether they have
    settled. After a Draft, **Run at Standard** beside them runs the same case with cells half the
    size. That is the result to read on from here.
