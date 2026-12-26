@@ -519,6 +519,31 @@ fn a_plate_thinner_than_its_cells_keeps_both_its_sides() {
     }
 }
 
+/// A sheet thinner than its cells keeps its size. Its wall folds back round the rim, and nothing holds the points there
+/// that are not on a sharp edge: evened out with all their neighbours they were drawn in, round after round. The walls
+/// of these three then had 0.982, 0.931 and 0.954 of their area.
+#[test]
+fn the_rim_of_a_sheet_thinner_than_its_cells_is_not_drawn_in() {
+    let turned = |deg: f64| {
+        let (s, c) = deg.to_radians().sin_cos();
+        [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|[x, y]: [f64; 2]| [c * x - s * y + 0.6, s * x + c * y + 0.6]).to_vec()
+    };
+    let round = |r: f64| (0..72).map(|i| (5.0 * i as f64).to_radians().sin_cos()).map(|(s, c)| [0.621 + r * c, 0.637 + r * s]).collect::<Vec<_>>();
+    // what it is, its outline, how thick it is, and the part of its area the wall has at least
+    for (what, outline, thick, least) in [("a plate", turned(0.0), 0.003, 0.985), ("a plate, turned", turned(17.0), 0.001, 0.95), ("a round sheet", round(0.5), 0.001, 0.97)] {
+        let sheet = prism(&outline, 0.1, 0.1 + thick);
+        let mut spec = OctreeSpec::new([-2.0; 3], [3.0; 3], 0.5);
+        spec.surfaces.push(Surface { name: "sheet".into(), triangles: sheet.clone(), size: Some(0.0625), remove_inside: true });
+        let m = generate_wall_resolved(&spec, &Progress::NONE).unwrap().0.mesh;
+        let mut m = part_sides(&m, &["sheet".to_string()]).unwrap().unwrap_or(m);
+        snap_relaxed(&mut m, &[("sheet", &sheet)], 3, 60, &Progress::NONE).unwrap();
+        let wall: f64 = m.patch("sheet").unwrap().faces().map(|f| norm(m.face_areas()[f])).sum();
+        let true_area: f64 = sheet.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum();
+        println!("{what}, {} mm thick: {:.4} of its area", 1e3 * thick, wall / true_area);
+        assert!((least..1.01).contains(&(wall / true_area)), "{what}: {:.4} of its area", wall / true_area);
+    }
+}
+
 /// Where a part runs out thin, like the tail of a wing, the last wall faces of its two sides are about as long as each
 /// other, and each lies on its own side. The steps the mesh starts from end at other places on the two sides, and the
 /// strip left over on one of them stayed as it was: a tenth as long as the face it met. The wall layers there leaned by
