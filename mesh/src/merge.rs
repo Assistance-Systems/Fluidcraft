@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 /// replaces.
 pub const MAX_FOLD_DEG: f64 = 45.0;
 /// Where a wall turns by more than this, degrees, from one face to the next, the part between them runs out thin.
-const TAIL_FOLD_DEG: f64 = 120.0;
+pub(crate) const TAIL_FOLD_DEG: f64 = 120.0;
 /// For [`merge_faces`]: however the faces are turned.
 pub const ANY_FOLD: f64 = 180.0;
 
@@ -41,7 +41,7 @@ fn tilt(c: V3, centre: V3, area: V3) -> f64 {
 
 /// The single boundary loop of a set of faces (all oriented the same way), or `None` when
 /// their union is not one simple polygon.
-fn outline(faces: &[&[usize]]) -> Option<Vec<usize>> {
+pub(crate) fn outline(faces: &[&[usize]]) -> Option<Vec<usize>> {
     let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
     for f in faces {
         for k in 0..f.len() {
@@ -85,19 +85,26 @@ pub fn merge_wall_faces(mesh: &PolyMesh, patches: &[&str]) -> Result<(PolyMesh, 
     merge_faces(mesh, patches, MAX_FOLD_DEG, |_, faces, _| !faces.iter().any(|f| at_tail.contains(f)))
 }
 
-/// The faces of the `patches` with an edge over which the wall folds back on itself by more than [`TAIL_FOLD_DEG`].
+/// The faces of the `patches` at an edge where the part runs out thin.
 fn tail_faces(mesh: &PolyMesh, patches: &[&str]) -> HashSet<usize> {
-    let mut on_edge: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-    for f in mesh.patches().iter().filter(|p| patches.contains(&p.name.as_str())).flat_map(|p| p.faces()) {
+    let wall = mesh.patches().iter().filter(|p| patches.contains(&p.name.as_str())).flat_map(|p| p.faces());
+    tail_edges(mesh, wall).into_iter().flat_map(|(_, faces)| faces).collect()
+}
+
+/// The edges over which the wall made of these faces folds back on itself by more than [`TAIL_FOLD_DEG`]: the two points of
+/// each, and the two faces that meet there.
+pub(crate) fn tail_edges(mesh: &PolyMesh, wall: impl Iterator<Item = usize>) -> Vec<([usize; 2], [usize; 2])> {
+    let mut on_edge: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
+    for f in wall {
         let pts = mesh.face(f);
         for (i, &a) in pts.iter().enumerate() {
             let b = pts[(i + 1) % pts.len()];
-            on_edge.entry((a.min(b), a.max(b))).or_default().push(f);
+            on_edge.entry([a.min(b), a.max(b)]).or_default().push(f);
         }
     }
     let (fa, cos) = (mesh.face_areas(), TAIL_FOLD_DEG.to_radians().cos());
     let folds = |f: usize, g: usize| dot(fa[f], fa[g]) < cos * norm(fa[f]) * norm(fa[g]);
-    on_edge.values().filter(|fs| fs.len() == 2 && folds(fs[0], fs[1])).flatten().copied().collect()
+    on_edge.into_iter().filter_map(|(edge, fs)| if let [f, g] = fs[..] { folds(f, g).then_some((edge, [f, g])) } else { None }).collect()
 }
 
 /// [`merge_wall_faces`] with the largest fold (degrees; [`ANY_FOLD`] on a flat patch, where a face

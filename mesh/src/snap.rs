@@ -13,6 +13,7 @@
 
 use crate::features::{closest_on_segment, FeatureLines};
 use crate::geom::{add, cell_geometry_at, cross, dot, norm, polygon, scale, sub};
+use crate::merge::{tail_edges, TAIL_FOLD_DEG};
 use crate::progress::{Progress, Stage};
 use crate::search::{Aabb, Bvh};
 use crate::{MeshError, PolyMesh, V3};
@@ -144,6 +145,23 @@ impl Nearest {
         let cos = max_angle.to_radians().cos();
         let near = if thin { 0.01 * r } else { r };
         self.features.nearest(p, near, 0.0).is_some() || normals.iter().any(|a| normals.iter().any(|b| dot(*a, *b) < cos))
+    }
+
+    /// Does the part run out sharp by `p`: do its two sides meet in an edge within `r` of it?
+    fn ends_sharp(&self, p: V3, r: f64) -> bool {
+        let (tol, cos) = (1e-6 * r, TAIL_FOLD_DEG.to_radians().cos());
+        let folds_back = |c: V3| {
+            let mut normals: Vec<V3> = Vec::new();
+            self.bvh.query_box(&Aabb { lo: c.map(|v| v - tol), hi: c.map(|v| v + tol) }, |i| {
+                let t = &self.tris[i];
+                let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                if norm(n) > 0.0 && norm(sub(closest_on_triangle(c, t), c)) <= tol {
+                    normals.push(scale(n, 1.0 / norm(n)));
+                }
+            });
+            normals.iter().any(|a| normals.iter().any(|b| dot(*a, *b) < cos))
+        };
+        self.features.nearest_where(p, r, 0.0, folds_back).is_some()
     }
 
     /// The nearest surface point within `r` of `p`.
@@ -641,12 +659,25 @@ struct Relax<'a> {
 /// back onto the surface, points at sharp edges stay, the fluid points near the wall follow with
 /// a smoothed share of the move, and a move that spoils a cell is halved, or dropped.
 ///
+/// Round a thin part the wall folds back on itself at a rim, and the average of all its neighbours would draw a point
+/// of the rim in: a plate of 3 mm in cells of 60 lost 3 % of its area. So a point there that is not on a sharp edge
+/// goes by the two beside it on the rim, along it or outwards. Not at a sharp tail, whose few points off the edge go with
+/// the others: lined up with those on it, they gave strips of faces again where a wing stands askew in the mesh, and a
+/// whole row at its tail went without wall layers.
+///
 /// With [`Relax::retry`] the points the snap held back move too, and as a move ends on the
 /// surface, they reach it as soon as the even wall around them leaves them the room.
 fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize, progress: &Progress) -> Result<(), MeshError> {
     let np = mesh.n_points();
-    let Wall { nbrs: wall_nbrs, area: mut normal, .. } = Wall::new(mesh, r.patches, &r.snapped);
+    let Wall { faces, nbrs: wall_nbrs, area: mut normal, .. } = Wall::new(mesh, r.patches, &r.snapped);
     let mut movable: Vec<usize> = Vec::new();
+    // for each point of a rim those beside it there, and the ones that go by them with their other neighbours
+    let mut rim: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for ([a, b], _) in tail_edges(mesh, faces.into_iter()) {
+        rim.entry(a).or_default().push(b);
+        rim.entry(b).or_default().push(a);
+    }
+    let mut on_rim: Vec<(usize, Vec<usize>, Vec<usize>)> = Vec::new();
     let ready = |p: usize| r.retry || r.s[p] >= 0.999;
     for p in 0..np {
         // (the foot on the ground stays on the line where the surface meets it)
@@ -661,9 +692,15 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
         if r.on_seams.contains_key(&p) {
             continue;
         }
-        let h = 0.5 * r.reach[p];
-        if !r.nears[r.patch_of[p]].is_feature(mesh.points()[p], 0.1 * h, FEATURE_ANGLE, normal[p], r.way[p]) {
-            movable.push(p);
+        let (h, near, at) = (0.5 * r.reach[p], &r.nears[r.patch_of[p]], mesh.points()[p]);
+        if near.is_feature(at, 0.1 * h, FEATURE_ANGLE, normal[p], r.way[p]) {
+            continue;
+        }
+        match rim.get(&p).filter(|_| !near.ends_sharp(at, r.reach[p])) {
+            None => movable.push(p),
+            Some(beside) if beside.len() == 2 => on_rim.push((p, beside.clone(), wall_nbrs[p].iter().copied().filter(|q| !beside.contains(q)).collect())),
+            // where the rim ends or parts
+            Some(_) => {}
         }
     }
     // the points on the lines between surfaces slide along the lines
@@ -697,6 +734,13 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
         }).collect_into_vec(&mut scratch);
         for (&p, &d) in movable.iter().zip(&scratch) {
             delta[p] = d;
+        }
+        for (p, beside, others) in &on_rim {
+            let p = *p;
+            let to_middle = |of: &[usize]| scale(of.iter().fold([0.0; 3], |sum, &q| add(sum, sub(cur[q], cur[p]))), 1.0 / of.len() as f64);
+            let (along, inwards) = (scale(to_middle(beside), 0.5), to_middle(others));
+            let along = sub(along, scale(inwards, (dot(along, inwards) / dot(inwards, inwards)).max(0.0)));
+            delta[p] = r.nears[r.patch_of[p]].find(add(cur[p], along), r.reach[p]).map_or([0.0; 3], |q| sub(q, cur[p]));
         }
         for &(p, line, [a, b]) in &sliding {
             let trial = add(scale(cur[p], 0.5), scale(add(cur[a], cur[b]), 0.25));
