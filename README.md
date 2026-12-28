@@ -90,27 +90,30 @@ Boltzmann and a finite-volume solver in one simulation is an aim, not built yet.
 **Where it is going.** More physics and validation first, then broader finite-volume GPU support,
 several GPUs in one machine, and clusters. See [ROADMAP.md](ROADMAP.md).
 
-## What's new in 0.13.0
+## What's new in 0.14.0
 
-* **Compressible air.** Set the physics' **Density** to *Ideal gas* and the finite-volume solver
-  runs air from Mach 0 to about 0.8, laminar or with k-ω SST
-  ([how it works](docs/models/compressible-pressure-based.md)). The density-based solver, for
-  shocks, now [runs k-ω SST](docs/models/compressible-sst.md) too.
-* **More on the GPU.** Compressible flow, Spalart–Allmaras, realizable k-ε and free-surface runs
-  with a fixed body can now use the graphics card. The output names the device and says why a
-  case stays on the CPU.
-* **Sturdier runs.** Cars, wings and buildings could diverge on the default automated mesh, the
-  turbulence equations could stop being solved without a warning, and the drag of a part on rough
-  ground could come out far too high. These are corrected, apart from the known issues in the
-  [release notes](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0).
-  **If you come from 0.12.0 or earlier, run finite-volume cases on automated meshes again.**
-* **Inspect the mesh in 3D.** Switch between **Model**, **Inspect** and **Focus**. In a mesh scene,
-  choose **Colour by → Volume change → Histogram and worst volume pair**, then **Inspect pair in 3D**.
-* **Windows installer.** It installs for your user only, without administrator rights. Studio says
-  when a newer version is out, and **Settings → Appearance → Updates** switches that off.
-* **Experimental, off by default:** [adaptive mesh quality](docs/adaptive-mesh-quality.md) for
-  trimmed automated meshes. Compare with the original mesh before you rely on it.
+* **Fidelity and the cost before Run.** Draft, Standard and Final set the cell sizes of an
+  automated finite-volume mesh and when a steady run stops. Before you press Run, Studio shows the
+  cells, memory, time and device. After the run, the answer stands above the simulation tree: the
+  drag, the force and whether they have settled, with a button to run again at the next fidelity.
+* **The flow inside your parts.** Pipes, ducts, valves, manifolds and tanks: set a region's
+  "Where the fluid is" to "Inside the parts", or use the new **Flow inside a part** card, which makes
+  a case that is ready to run with the pressure drop as its answer.
+* **More physics in the lattice solver.** Trees, hedges and forests, wind comfort round buildings,
+  gusts, and walls that take the friction of the law of the wall, rough or moving (the road under a
+  car, its wheels, a belt). Boundary values can be functions of position and time, and solids that
+  touch pass heat to each other.
+* **Advancing layers**, a mesher for parts with sharp edges, as a fourth choice in the automated
+  mesh's *Mesher* row. It is new: compare a result such as drag with the standard mesh.
+* **Sturdier runs.** Runs that were lost, or gave wrong answers without a word, in cases ordinary
+  use meets are corrected (see the release notes). **If you come from 0.13.0 or earlier, run
+  finite-volume cases again, and lattice cases above a Reynolds number of 500 000.**
+* **More validation against measurements:** a car, simple shapes, a building, a wing section, and
+  parts that turn (a disk, a stirred tank, a propeller, a fan and a turbine).
+* **On Linux,** Studio names a missing keyboard library and the command that installs it, instead of
+  crashing at start.
 
+The [release notes](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.14.0) list every correction.
 The [changelog](CHANGELOG.md) has the rest.
 
 ## Status
