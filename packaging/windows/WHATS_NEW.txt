@@ -1,74 +1,66 @@
-FluidCraft 0.13.0  (25 December 2026)
+FluidCraft 0.14.0  (29 December 2026)
 ====================================
 
 Available in this alpha
 -----------------------
-- Switch between Model, Inspect and Focus in Studio. Resize the window or change
-  projection without losing the camera framing.
-- Find the largest volume jump in a mesh. Choose Colour by > Volume change >
-  Histogram and worst volume pair, then Inspect pair in 3D. Check the spacing
-  between the last prism layer and the cell above it in the mesh report.
-- The finite-volume solver does less CPU work per iteration. Imported Gmsh
-  meshes may have new cell IDs after reordering. Recheck any saved selections
-  that refer to cell numbers.
-- More cases can use the GPU, including eligible Spalart-Allmaras, realizable
-  k-epsilon and fixed-body free-surface runs. The run output explains when
-  the solver uses the CPU instead.
-- The lattice Boltzmann solver refuses grid refinement that would miss a low part
-  on the floor, such as imported buildings. Before, the run went on with no drag
-  and no warning. Rerun such cases from 0.12.0 or earlier.
-- Windows users can choose the per-user installer or the portable ZIP.
-  Configure update checks in Settings > Appearance > Updates.
+- Fidelity sizes finite-volume runs. Draft, Standard and Final set the cell sizes of
+  an automated mesh and when a steady run stops. A new wind tunnel starts at Draft.
+- Before you press Run, Studio shows what the run costs: cells, memory, time and
+  device. After it, the answer stands above the simulation tree: the drag, the force
+  and whether they have settled, with a button to run again at the next fidelity.
+- Advancing layers, a mesher for parts with sharp edges, as a fourth choice in the
+  automated mesh's "Mesher" row. Prism layers fan round every edge and cap every corner.
+- The flow inside your parts: pipes, ducts, valves, manifolds and tanks. Set a region's
+  "Where the fluid is" to "Inside the parts"; the new "Flow inside a part" card makes
+  a case that is ready to run, with the pressure drop as its answer.
+- Boundary values as functions of position and time, and conditions in expressions.
+- Heat between solids that touch, with the resistance of the joint.
+- Trees, hedges and forests, wind comfort round buildings, and gusts in the wind of the
+  lattice Boltzmann solver. Walls in that solver take the friction of the law of the wall
+  and can be rough or move (the road under a car, its wheels, a belt).
+- New cases take 3MF and STEP files as well as STL. A report added after a run has its
+  value at once. Three more examples on the start page.
+- Validation against measurements: a car, simple shapes, a building and a wing section,
+  and parts that turn (a disk, a stirred tank, a propeller, a fan and a turbine).
+  The validation ledger tells which cases are verified and which still need a run.
+
+Changed
+-------
+- Forces from a lattice run at a Reynolds number of 500 000 or more change, most of all
+  the drag of rough bodies, because the walls now take the friction of the law of the
+  wall. Rerun such cases from 0.13.0 or earlier.
+- The sides of a lattice tunnel lie where the domain has them, whatever the cells.
+- "Import STL..." is now called "Import part...".
 
 Corrected in this version
 -------------------------
-Rerun finite-volume cases on automated meshes from 0.12.0 or earlier.
-- Cars, wings, buildings and other parts with steps or sharp edges no longer
-  make the finite-volume solver diverge on the default automated mesh.
-- The turbulence equations could stop being solved after some tens of
-  iterations on automated meshes. The drag was up to 5 % off in the cases
-  checked, and the lift more.
-- Standard and RNG k-epsilon no longer blow up around a body. Both give a
-  little less friction on a flat plate than before (0.6 to 0.8 %).
-- A part that stands on the ground could get a drag far too high, or one that
-  means nothing, most of all on rough ground.
-- A free-fall lifeboat that drops into calm water meets a sea at rest. The sea
-  floor went with the boat and drew the water down, so the loads came out four
-  to nine times too small in the impact and three times too high after it. Run
-  such cases again.
-- A run whose turbulence cannot be solved stops with a message. With
-  Spalart-Allmaras on a car it went on without turbulence and gave an answer.
-- Parts that overlap are one solid, and a part too thin for the mesh is named.
-- A grid that does not fit in memory and a damaged mesh or STL file give a
-  message instead of closing the program. A failed save keeps the old case
-  file, and a run says so when its results could not be written.
-- A renamed wind tunnel follows its new speed, and porous media, fans and other
-  zones in it stay when you change its speed, fluid or part.
-- A run starts at the speed you set, also when you chose the fluid first.
-- A building in a wind profile gets k-omega SST when FluidCraft chooses the
-  model.
-- With a value for each surface on one report, the reports below it show their
-  own numbers in the HTML report, the CSV export and parameter studies.
-- A case file no longer names the folder it was made in when the part lies
-  beside it.
+Runs that were lost, or gave wrong answers without a word, in cases that ordinary use
+meets. Rerun finite-volume cases from 0.13.0 or earlier if they match one of these:
+- Laminar runs in time on the default mesh of a car, a wing, a cube or a slanted plate
+  no longer blow up in the first steps, and take the time step the flow asks for.
+- About 50 settings that a solver does not use are named before the run, with a change
+  that puts it right, instead of doing nothing or stopping after "ready to run".
+- Dust, sand and bubbles in a mixture, and thick liquids with a free surface, move at
+  the right speed. A closed outlet is a wall, and what comes in is as warm as its
+  inlet says. Heat and friction at very hot or cold walls are right.
+- Free-surface runs reckon with cells that slant. A body that gains or loses speed in
+  water feels the right force on overset meshes. A launched boat starts where the
+  launch leaves it.
+- A run that is stopped and resumed gives what it would have given without the stop.
+- Small eddies keep more of their energy in large eddy simulation.
+- A slice of a fan or a stirrer between rotational periodic sides gives what the whole
+  machine gives.
+- Two runs at once share the computer, and two programs that save the same file at the
+  same moment no longer get in each other's way.
+- On Linux, Studio names a missing keyboard library (libxkbcommon-x11) and the command
+  that installs it, instead of crashing at start.
 
-Experimental and off by default
--------------------------------
-Adaptive mesh quality is available for trimmed automated meshes. Save a copy of
-your case, enable the option and generate the mesh again. Compare wall coverage,
-cell count, convergence and a result such as drag at the same time step. Turn
-the option off and regenerate to return to the standard mesh.
+Known limits
+------------
+- The Windows package is tested on a real PC. The Linux and macOS packages are built
+  but have not been run on real machines by the author.
+- Advancing layers are new: compare a result such as drag with the standard mesh.
+- Not part of this release: smoke, gas, heat and fires in the lattice solver, and the
+  LES backward-step case.
 
-Core balancing and subdivision are experiments for Rust developers. They do
-not run automatically. The research branch's solver-guided prism changes and
-automatic pressure damping are outside this release.
-
-What the tests tell you
------------------------
-The adaptive sphere test removed all 72 cells at or below the neighbour volume
-ratio of 0.01. It also added 2,136 cells. Results depend on geometry. On the
-plate and wedge, some transitions still missed the spacing target.
-
-Check the validation pages in the bundled documentation for your flow and
-model. Agreement between CPU and GPU does not establish physical accuracy.
-FluidCraft remains an alpha. Do not use it for safety or certification decisions.
+The full list is in CHANGELOG.md.

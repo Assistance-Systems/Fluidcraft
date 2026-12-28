@@ -9,6 +9,8 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+## [0.14.0] – 2026-12-29
+
 From a part to an answer in fewer steps, on the finite-volume solver that Studio's new cases use.
 
 ### Added
