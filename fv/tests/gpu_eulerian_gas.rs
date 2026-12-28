@@ -1100,6 +1100,8 @@ fn ledger_errors(a: &TwoFluid, b: &TwoFluid) -> Errors {
 /// stopping rule on both sides for the purpose and are not in the tests). The late bounds are about 30 times
 /// the first set: a difference of the schemes would be of the size of the fields' own changes, orders above them, and the physics of the CPU's test is
 /// asserted on both final states at its own bounds. The gas's ledger and the diameters do not amplify and keep their tight bounds throughout.
+/// (The water's velocity, 1.4e-4 at the end since the cells' velocities are made of the net force on their faces: the difference in m/s is what it was, but the
+/// largest velocity it is measured against is 0.5 mm/s and no longer 20 mm/s, which was a false up and down from one cell to the next at the column's ends.)
 fn deep_column_bound(name: &str, k: usize) -> f64 {
     match name {
         "mass0" | "mass_in" | "mass_out" | "gas mass" => 1e-11,
@@ -1110,7 +1112,7 @@ fn deep_column_bound(name: &str, k: usize) -> f64 {
         "alpha" | "mass" | "compress" => 3e-7,
         "rho" => 1e-9,
         "p" | "p_used" => 2e-8,
-        "uc" => 1e-4,
+        "uc" => 4e-3,
         "ud" => 1e-5,
         "phi_c" => 1e-2,
         "phi_d" | "flux" => 1e-5,
@@ -1122,7 +1124,7 @@ fn deep_column_bound(name: &str, k: usize) -> f64 {
 
 /// The bound of the deep column's agreement with the CPU's in 32-bit numbers (the E-series' rule for a plume that meanders: the statistics hold to a part in a
 /// thousand and the pointwise fields to a few percent), a few times to ten times the measured numbers over the 158 steps (at the worst of the checks at steps 1,
-/// 2, 10, 30, 60, 100 and 158: the volume fraction 8.8e-6, the continuous phase's velocity 7.2e-4, the dispersed phase's 4.0e-5, the pressure 1.4e-4, the mixture's
+/// 2, 10, 30, 60, 100 and 158: the volume fraction 8.8e-6, the continuous phase's velocity 8.4e-3 (of a largest one of 0.5 mm/s, see [`deep_column_bound`]), the dispersed phase's 4.0e-5, the pressure 1.4e-4, the mixture's
 /// and the dispersed phase's flux 4.2e-5 and 3.8e-5, the continuous phase's flux 2.1e-2 (the water's flux nearly cancels along the column, so its relative
 /// difference is the largest), the gas's density 5.6e-7, mass 1.5e-5, dilatation 4.0e-4, compressibility 6.3e-6, the ledger 6.7e-6 of the gas mass and the
 /// diameters 1.4e-7; the sub-steps equal in all 158 steps and `max_dt` within 9.3e-6).
@@ -1133,7 +1135,7 @@ fn deep_column_bound_32(name: &str, _k: usize) -> f64 {
         "alpha" | "compress" => 1e-4,
         "mass" => 2e-4,
         "p_used" | "p" => 1e-3,
-        "uc" => 1e-2,
+        "uc" => 5e-2,
         "ud" | "phi_d" | "flux" => 1e-3,
         "phi_c" => 1e-1,
         "gd" => 1e-4,

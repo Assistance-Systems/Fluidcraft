@@ -158,12 +158,14 @@ pub(crate) fn set_qcr(c: &mut Continuum, on: Option<bool>, variant: Option<QcrVa
 }
 
 /// Why the run would go without an option of physics `c` that `applies` to some models, if it
-/// would: the free-surface or the density-based solver, or a model it is not made for.
+/// would: the free-surface or the two-fluid solver, a compressible gas, or a model it is not made for.
 fn unused(c: &Continuum, applies: fn(Turbulence) -> bool, made_for: &str) -> Option<String> {
     if c.free_surface() && !crate::free_surface_turbulence::takes(c.turbulence) {
         Some(format!("the free-surface (VOF) solver does not take {}", c.turbulence.label()))
+    } else if c.eulerian.is_some() {
+        Some("the two-fluid (Eulerian) solver does not apply it".to_string())
     } else if !c.equation_of_state.is_constant_density() {
-        Some("the density-based solver runs without a turbulence model".to_string())
+        Some("a run of a compressible gas does not apply it yet".to_string())
     } else if !applies(c.turbulence) {
         Some(format!(
             "it is made for {made_for}, and {} does not take it",

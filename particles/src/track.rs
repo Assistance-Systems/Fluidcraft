@@ -54,6 +54,8 @@ pub struct Place {
     pub edge: u32,
 }
 
+crate::restart::stored!(Place { cell, face, edge });
+
 /// How a move along a path ended.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Move {
@@ -309,6 +311,12 @@ impl Tracker {
                 Move::Lost
             }
         }
+    }
+
+    /// Is `p` a tetrahedron of this mesh?
+    pub(crate) fn has(&self, p: Place) -> bool {
+        let (c, f) = (p.cell as usize, p.face as usize);
+        c < self.mesh.n_cells() && self.mesh.cell_faces(c).contains(&f) && (p.edge as usize) < self.mesh.face(f).len()
     }
 
     /// Does the tetrahedron at `p` hold `x` (within [`INSIDE_TOL`])?

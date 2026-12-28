@@ -35,6 +35,7 @@ pub mod flow;
 pub mod impinge;
 pub mod inject;
 pub mod physics;
+mod restart;
 pub mod rng;
 pub mod track;
 

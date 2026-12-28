@@ -13,11 +13,13 @@ mod crushed;
 use crushed::{fastest, Stack, CELLS};
 use fluidcraft_case::species::{ideal_gas_density, library_gas};
 use fluidcraft_fv::density::{Gas, Law, Temperature, VariableDensity, ViscosityLaw};
+use fluidcraft_fv::ops::TimeScheme;
 use fluidcraft_fv::scalar::{ScalarBc, ScalarSpec};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
 use fluidcraft_fv::solve::Controls;
 use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
-use fluidcraft_fv::{grad, ops};
+use fluidcraft_fv::{grad, ops, FvMesh};
+use fluidcraft_mesh::block::{BlockMesh, CellShape};
 
 /// The flow after 200 iterations: the force on the floor, with the largest residual of the last one.
 fn settled(stack: Stack) -> ([f64; 3], f64) {
@@ -186,7 +188,7 @@ fn layered_air_over_a_crushed_stack_comes_to_rest() {
         let m = Stack { layer: Some(layer), lean: 0.0, bump: 0.0, pushed: 0.0 }.mesh();
         let walls = ["inlet", "outlet", "floor", "roof"].map(|p| (p, FlowBc::Wall([0.0; 3])));
         let nu = 0.01;
-        let mut s = Simple::new(m, &walls, Settings { nu, alpha_u: 0.7, fresh_boundary: true, ..Settings::default() }).unwrap();
+        let mut s = Simple::new(m, &walls, Settings { nu, alpha_u: 0.7, ..Settings::default() }).unwrap();
         let warmer_above = |x: [f64; 3]| 300.0 + 30.0 * x[1];
         let ends = [("floor", 300.0), ("roof", 330.0)];
         let t = ends.iter().fold(ScalarSpec::temperature(nu, 0.7, 300.0), |t, &(p, v)| t.bc(p, ScalarBc::Value(v)));
@@ -205,4 +207,96 @@ fn layered_air_over_a_crushed_stack_comes_to_rest() {
         println!("layers of {layer} m: {:.1e} m/s after the first iteration, {:.1e} m/s after the last", fast[0], fast[199]);
         assert!(fast[199] < 1e-9, "layers of {layer} m: {} m/s in air at rest", fast[199]);
     }
+}
+
+/// How badly a cell's pressure gradient answers its divergence, by which the surplus of the face fluxes lasts in a run
+/// in time (`Simple::old_share`): not at all where the mesh is even, by a known number where its cells grow, a little on other shapes,
+/// and by much where a crushed stack meets the core.
+#[test]
+fn the_gradient_answers_the_divergence_but_where_a_crushed_stack_meets_the_core() {
+    let least_middle_most = |m: &FvMesh| {
+        let mut x = m.mismatch().to_vec();
+        x.sort_by(f64::total_cmp);
+        [x[0], x[x.len() / 2], x[x.len() - 1]]
+    };
+    let block = |shape| BlockMesh::new([8; 3], [0.0; 3], [1.0; 3]).shape(shape);
+    let of = |b: BlockMesh| least_middle_most(&FvMesh::new(b.build().unwrap()));
+    assert!(of(block(CellShape::Hex))[2] < 1e-12);
+    for r in [1.2f64, 2.0] {
+        // seven steps from the first of eight cells to the last
+        let most = of(block(CellShape::Hex).grading([1.0, 1.0, r.powi(7)]))[2];
+        let exact = 0.5 * ((3.0 * (1.0 + r + 1.0 / r)).sqrt() - 3.0);
+        println!("cells growing by {r}: {most:.5}, exact {exact:.5}");
+        assert!((most - exact).abs() < 1e-3 * exact, "cells growing by {r}: {most}, exact {exact}");
+    }
+    for (shape, middle) in [(CellShape::Prism, 0.061), (CellShape::Tet, 0.186), (CellShape::Poly, 0.140)] {
+        let x = of(block(shape));
+        println!("{shape:?}: {x:.3?}");
+        assert!((x[1] - middle).abs() < 0.002 && x[2] < 0.2, "{shape:?}: {x:?}");
+    }
+    let stack = |layer, pushed| least_middle_most(&Stack { layer, lean: 1.0, bump: 0.2, pushed }.mesh());
+    assert!(stack(None, 0.0)[2] < 0.02 && stack(None, 0.3)[2] < 0.2);
+    for layer in [1e-2, 1e-3, 1e-5] {
+        let x = stack(Some(layer), 0.0);
+        println!("layers of {layer} m: {x:.3?}");
+        assert!(x[1] < 0.01 && x[2] > 0.5, "layers of {layer} m: {x:?}");
+    }
+}
+
+/// Noise in a closed box, in time: nothing feeds it, so it must not grow, however small or large the time step.
+/// With layers of 0.1 mm or thinner it did, by itself, and beyond every bound within a few steps. The force on a wing
+/// in 10 m/s changed sign from step to step in the same way: its layers are bent round the tip.
+///
+/// Three things fed it: the pressure gradient of a cell carried to a lopsided face by other shares than its velocity,
+/// the part of the velocity that the relaxation keeps carried without its flux, and walls whose pressure was one solve
+/// behind the cells beside them.
+#[test]
+fn noise_in_a_closed_box_does_not_grow() {
+    for (layer, lean, pushed) in [(1e-4, 0.0, 0.0), (1e-5, 0.0, 0.0), (1e-4, 1.0, 0.3), (1e-5, 1.0, 0.45)] {
+        for dt in [3e-7, 1e-5, 1e-3] {
+            let stack = Stack { layer: Some(layer), lean, bump: 0.2, pushed };
+            let mut s = stack.noisy_box();
+            s.start_transient(dt, TimeScheme::Bdf2);
+            let energy = |s: &Simple| (0..s.m.n_cells()).map(|c| s.m.mesh.cell_volumes()[c] * s.u.iter().map(|u| u.cells[c].powi(2)).sum::<f64>()).sum::<f64>();
+            // the first step makes of the noise a flow that closes in every cell
+            s.step(10, 1e-6);
+            let first = energy(&s);
+            let mut most = first;
+            for step in 2..=60 {
+                s.step(10, 1e-6);
+                most = energy(&s).max(most);
+                assert!(most <= 1.02 * first, "{stack:?}, steps of {dt} s: the energy of the noise is {:.3} times the first step's after {step}", most / first);
+            }
+            println!(
+                "{stack:?}, steps of {dt:.0e} s: the energy is at most {:.4} of the first step's and {:.4} at the end, the fastest cell has {:.1} mm/s",
+                most / first,
+                energy(&s) / first,
+                1e3 * fastest(&s)
+            );
+        }
+    }
+}
+
+/// A time step over such layers converges, however much it is relaxed, and to the same flow. (Not to the last digit: how
+/// strongly the pressure is smoothed over the faces goes by the relaxation in SIMPLEC, and noise shows that most.)
+#[test]
+fn a_time_step_over_crushed_layers_converges_whatever_the_relaxation() {
+    let after = |alpha_u: f64, most: usize| {
+        let mut s = Stack { layer: Some(1e-3), lean: 0.5, bump: 0.2, pushed: 0.2 }.noisy_box();
+        s.settings.alpha_u = alpha_u;
+        s.linear.momentum = Controls { tolerance: 1e-14, rel_tol: 0.0, max_iter: 1000 };
+        s.linear.pressure = Controls { tolerance: 1e-14, rel_tol: 0.0, max_iter: 10_000 };
+        s.start_transient(1e-3, TimeScheme::Bdf2);
+        for _ in 0..3 {
+            let r = s.step(most, 1e-11);
+            println!("relaxed by {alpha_u}: {} iterations, {:?}", r.outer_iterations, r.last);
+            assert!(r.last.below(s.dims, 1e-11), "relaxed by {alpha_u}: {:?} after {most} iterations", r.last);
+        }
+        s
+    };
+    let (a, b) = (after(0.9, 20), after(0.5, 50));
+    let speed = |s: &Simple| (0..s.m.n_cells()).map(|c| s.u.iter().map(|u| u.cells[c].powi(2)).sum::<f64>()).sum::<f64>().sqrt();
+    let change = (0..a.m.n_cells()).flat_map(|c| [0, 1].map(|i| (a.u[i].cells[c] - b.u[i].cells[c]).powi(2))).sum::<f64>().sqrt();
+    println!("the velocities differ by {:.2} %", 100.0 * change / speed(&a));
+    assert!(change < 0.02 * speed(&a), "the velocities differ by {:.2} %", 100.0 * change / speed(&a));
 }

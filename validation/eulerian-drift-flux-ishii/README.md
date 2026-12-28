@@ -1,6 +1,6 @@
 # Bubble column hold-up against the drift-flux correlation of Zuber, Findlay and Ishii (`eulerian-drift-flux-ishii`)
 
-**Status: partial.** A 2-D bubble column of 6 mm air bubbles holds up 7.0 % (j_g = 0.01 m/s) and 8.5 % (j_g = 0.02 m/s) less gas than the drift-flux relation of Zuber & Findlay (1965) with the bubbly-flow constants of Ishii (1977) gives (0.04079 against 0.04386 and 0.08137 against 0.08895; tolerance 12 %). With the lift and wall-lubrication forces switched off the column is one-dimensional and holds up the drag law's own balance to 0.08 % and the correlation to +1.0 %. Measured 2026-12-17, release build, about 10 s. Partial because the reference is a published correlation (a fit to many measurements), not tabulated measurements, because only two flow rates are run, and because the model's default lateral forces move the result 7 to 8.5 % off it; the tolerance is set to the measured error, not to the correlation's scatter (which was not available in an open source).
+**Status: partial.** A 2-D bubble column of 6 mm air bubbles holds up 7.4 % (j_g = 0.01 m/s) and 9.4 % (j_g = 0.02 m/s) less gas than the drift-flux relation of Zuber & Findlay (1965) with the bubbly-flow constants of Ishii (1977) gives (0.04061 against 0.04386 and 0.08063 against 0.08895; tolerance 12 %). With the lift and wall-lubrication forces switched off the column is one-dimensional and holds up the drag law's own balance to 0.23 % and the correlation to +1.1 %. Measured 2026-12-25, release build, 2 s. Partial because the reference is a published correlation (a fit to many measurements), not tabulated measurements, because only two flow rates are run, and because the model's default lateral forces move the result 7 to 9 % off it; the tolerance is set to the measured error, not to the correlation's scatter (which was not available in an open source).
 
 ## Purpose
 The benchmark leg for the Eulerian model's gas hold-up. The drift-flux relation is the
@@ -33,18 +33,18 @@ second drag law. `reference.csv` has the values from the closed form (computed, 
 ## Results
 | j_g (m/s) | Run | FluidCraft hold-up | Correlation | Error | Drag law's own 1-D balance |
 |---|---|---|---|---|---|
-| 0.01 | default forces | 0.04079 | 0.04386 | -7.0 % | 0.04426 (-7.8 %) |
-| 0.02 | default forces | 0.08137 | 0.08895 | -8.5 % | 0.09075 (-10.3 %) |
-| 0.01 | lateral forces off | 0.04429 | 0.04386 | +1.0 % | 0.04426 (+0.08 %) |
+| 0.01 | default forces | 0.04061 | 0.04386 | -7.4 % | 0.04426 (-8.2 %) |
+| 0.02 | default forces | 0.08063 | 0.08895 | -9.4 % | 0.09075 (-11.2 %) |
+| 0.01 | lateral forces off | 0.04436 | 0.04386 | +1.1 % | 0.04426 (+0.23 %) |
 
 The default run is not one-dimensional: the gas fraction across the width at j_g = 0.01 is
-0.026 / 0.046 / 0.049 / 0.042 in the half-column (wall to centre), the walls being emptier (the
+0.026 / 0.045 / 0.049 / 0.042 in the half-column (wall to centre), the walls being emptier (the
 Antal wall lubrication), and the liquid recirculates up where the gas is and down by the walls, which makes the gas rise
 faster than the 1-D relation says. The lateral profile is the model's own, not a result of the correlation (a uniform 2-D
-column has no C0 > 1 profile effect built in); the 7 to 8.5 % is the size of that effect here. Up the column the mean of each fifth of the height lies between 0.0399 and 0.0425 at j_g = 0.01 (a 6 % spread, the highest fifth is the top one).
+column has no C0 > 1 profile effect built in); the 7 to 9 % is the size of that effect here. Up the column the mean of each fifth of the height lies between 0.0395 and 0.0422 at j_g = 0.01 (a 7 % spread, the highest fifth is the top one).
 
 ## Tolerances
-In `tolerances.toml` with the reasons: hold-up within 12 % of the correlation (measured 8.5 %), within 15 % of the drag law's own balance (measured 10.3 %; the
+In `tolerances.toml` with the reasons: hold-up within 12 % of the correlation (measured 9.4 %), within 15 % of the drag law's own balance (measured 11.2 %; the
 existing column test allows the same 15 %), lateral forces off within 2 % of the own balance and 5 % of the correlation.
 The 12 % is set above the measured error (after measuring), not from the scatter of the data behind the correlation.
 

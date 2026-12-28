@@ -594,7 +594,7 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
                 if let Some(p) = outside.problem() {
                     v.push(Issue::error(node.clone(), format!("the outside of thin wall \"{}\": {p}", s.name)).rule("solid.boundary_value"));
                 }
-                let known = setup.surfaces();
+                let known = setup.named_surfaces();
                 for f in surfaces {
                     if !known.contains(f) {
                         v.push(Issue::error(node.clone(), format!("thin wall \"{}\": there is no surface \"{f}\"", s.name)).rule("solid.surface_unknown"));

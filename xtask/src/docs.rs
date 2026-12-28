@@ -203,10 +203,8 @@ impl Site {
             page.to_string()
         } else if p == "validation/README.md" || p == "validation" {
             "validation/index.html".to_string()
-        } else if let Some(id) = p
-            .strip_prefix("validation/")
-            .and_then(|r| r.strip_suffix("/mesh-study.csv"))
-            .filter(|id| !id.contains('/') && self.root.join(&repo_path).is_file())
+        } else if let Some(id) =
+            p.strip_prefix("validation/").and_then(|r| r.strip_suffix("/mesh-study.csv")).filter(|id| !id.contains('/') && self.root.join(&repo_path).is_file())
         {
             format!("validation/{id}-mesh-study.csv")
         } else if let Some(id) = p
@@ -369,11 +367,8 @@ cases also ship with Windows batch files under <code>validation\\</code>.</p>\n\
 <table id=\"case-results\">\n<thead><tr><th scope=\"col\">Case</th><th scope=\"col\">Solver</th><th scope=\"col\">What it tests</th><th scope=\"col\">Status</th><th scope=\"col\">Run from</th></tr></thead>\n<tbody>\n",
         );
         for c in cases {
-            let (availability, pkg) = if c.user.is_empty() {
-                ("source", "Source".to_string())
-            } else {
-                ("packaged", format!("Source or Windows package<br><code>validation\\{}</code>", esc(&c.id)))
-            };
+            let (availability, pkg) =
+                if c.user.is_empty() { ("source", "Source".to_string()) } else { ("packaged", format!("Source or Windows package<br><code>validation\\{}</code>", esc(&c.id))) };
             let _ = writeln!(
                 b,
                 "<tr data-status=\"{status}\" data-availability=\"{availability}\"><td><a href=\"{id}.html\">{t}</a><br><small><code>{id}</code></small></td><td>{s}</td><td>{tests}</td><td>{st}</td><td>{pkg}</td></tr>",

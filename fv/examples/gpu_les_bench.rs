@@ -561,6 +561,7 @@ fn main() {
             let d = gpu::stats().since(before);
             host = gpu::GpuStats {
                 submits: host.submits + d.submits,
+                packets: host.packets + d.packets,
                 readbacks: host.readbacks + d.readbacks,
                 passes: host.passes + d.passes,
                 dispatches: host.dispatches + d.dispatches,

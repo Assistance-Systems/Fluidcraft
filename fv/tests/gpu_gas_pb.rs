@@ -630,12 +630,40 @@ fn the_nozzle_with_a_boundary_layer_iterates_like_the_cpu() {
     }
 }
 
+/// In 32-bit numbers the device's temperature ends 0.01 to 0.03 K from the CPU's, whatever tolerance its solve is given (2e-6, 2e-5 and
+/// 2e-4 end alike): the conductances of layers a thousandth of the channel's height leave no more digits. The fields still agree to 1e-3,
+/// but over such layers those hundredths of a degree are up to 5 % of the temperature's residual. The residuals are therefore held against
+/// one iteration of the CPU from the device's own state, where the two agree to 0.2 %, and the fields against the CPU's own run.
 #[test]
 fn a_gas_over_crushed_layers_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };
-    for p in precisions(&ctx) {
-        compare_iterations("channel with crushed layers (Mach 0.3, Reynolds number 100)", &ctx, &crushed_channel, p, ALL, 0, 12);
+    let name = "channel with crushed layers (Mach 0.3, Reynolds number 100)";
+    if ctx.f64 {
+        compare_iterations(name, &ctx, &crushed_channel, Precision::F64, ALL, 0, 12);
     }
+    let p = Precision::F32;
+    let start = || {
+        let mut s = crushed_channel();
+        tight(&mut s, p);
+        s
+    };
+    let mut s = start();
+    let mut g = gpu_for(&ctx, &s, p);
+    let (mut worst, mut worst_res) = (Diff::default(), 0.0f64);
+    for it in 0..12 {
+        let when = format!("iteration {it}");
+        let mut there = start();
+        if it > 0 {
+            g.to_host(&mut there).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let from_there = cpu(|| there.iterate());
+        cpu(|| s.iterate());
+        worst_res = worst_res.max(same_residuals(name, &when, p, ALL, &from_there, &g.iterate()));
+        let d = field_diff(&s, &g, p);
+        same_fields(name, &when, p, 1.0, &d);
+        worst = worst.max(d);
+    }
+    println!("{name} {p:?}: residuals within {worst_res:.1e} of the CPU's from the same state, fields within {worst:?} of the CPU's run");
 }
 
 #[test]

@@ -355,7 +355,8 @@ pub fn issues(setup: &Setup, c: &Continuum) -> Vec<Issue> {
             json!({"physics": c.name, "waves": null}),
         ));
     }
-    if c.energy.is_some() {
+    // (an ideal gas needs its heat: `physics.ideal_gas` comes first)
+    if c.energy.is_some() && c.equation_of_state.is_constant_density() {
         v.push(Issue::error(node.clone(), "heat is not available with cavitation yet: the vapour pressure is that of the material's temperature").rule("cavitation.energy").fix(
             "Switch heat off",
             "energy.set",

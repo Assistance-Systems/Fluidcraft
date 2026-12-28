@@ -8,14 +8,14 @@ model = "vof-overset-moving"
 [[run]]
 name = "cylinder-drop"
 cylinder = { diameter = 0.1, density_ratio = 0.5, start_speed = 1.0, start_gap = "0.2 R above calm water" }
-body = { model = "SixDof", dofs = "heave only", coupling = "step_coupled, implicit, 10 iterations, 1e-7" }
+body = { model = "SixDof", dofs = "heave only", coupling = "step_coupled, implicit, up to 20 iterations, 1e-9 (as in a user's run)" }
 gravity = 9.81
 end_time = 0.1
 time = { max_courant = 0.4, max_interface_courant = 0.25, max_growth = 1.2 }
 overset = { body_ring_outer_radius = 0.2, background = "uniform square, half width 0.6, cells matching the ring's outer cells", free_surface_band = "2 R" }
 whole_domain = { ring_outer_radius = 0.6, motion = "MeshUpdate::Rigid translation" }
 ring = { wall_cell = "half the tangential cell", growth = 1.1 }
-cells_around = [32, 64]
+cells_around = [32, 48, 64]
 far_field = "hydrostatic outlet, calm level"
 compare_from = 0.005      # s; the start spike in air is excluded
 

@@ -710,11 +710,7 @@ impl VofHeat {
             .collect();
         for f in 0..m.n_internal() {
             let s = sf[f];
-            let ds = dot(m.delta[f], s);
-            if ds <= 0.0 {
-                continue;
-            }
-            let coef = dot(s, s) / ds;
+            let coef = dot(s, s) / crate::ops::diffusion_ds(m.delta[f], s);
             phig[f] -= ghf[f] * (rho_prime[nb[f]] - rho_prime[own[f]]) * coef * r_auf[f];
         }
     }

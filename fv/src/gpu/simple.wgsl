@@ -13,9 +13,20 @@ fn k_bsrc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
     oa[c] = ia[c] - vol[c] * ie[p.i0 * p.nc + c];
 }
 
-// The SIMPLEC coefficients from the first momentum matrix: h1 = -(sum of the off-diagonal entries
-// of the row), r_a = V / a_P, r_at = V / max(a_P - h1, 1e-30 a_P); oa r_at, ob r_a - r_at.
-// own, nbr, cst, cfc, vol; ia upper, ib lower, ic diag.
+// The largest and the smallest diagonal of the velocity components' momentum matrices: beside a symmetry plane or a slip
+// wall they differ, and the pressure equation has one coefficient for all components (`Simple::iterate`).
+// ia, ib, ic the diagonals (a 2D mesh's second one twice); oa the largest, ob the smallest. One thread per cell.
+@compute @workgroup_size(256)
+fn k_diag_span(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = max(max(ia[c], ib[c]), ic[c]);
+    ob[c] = min(min(ia[c], ib[c]), ic[c]);
+}
+
+// The SIMPLEC coefficients from the first momentum matrix and the components' diagonals: h1 = -(sum of the off-diagonal
+// entries of the row), r_a = V / most, r_at = V / max(least - h1, 1e-30 least); oa r_at, ob r_a - r_at.
+// own, nbr, cst, cfc, vol; ia upper, ib lower, ic the largest diagonal, id the smallest.
 @compute @workgroup_size(256)
 fn k_ratat(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -31,16 +42,16 @@ fn k_ratat(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
             }
         }
     }
-    let d = ic[c];
-    let r_a = vol[c] / d;
-    let r_at = vol[c] / max(d - h1, real(1e-30) * d);
+    let r_a = vol[c] / ic[c];
+    let r_at = vol[c] / max(id[c] - h1, real(1e-30) * id[c]);
     oa[c] = r_at;
     ob[c] = r_a - r_at;
 }
 
-// HbyA of one component: (source - sum of the off-diagonal entries times the new velocity) / a_P
-// - (r_a - r_at) gp.   own, nbr, cst, cfc; ia source, ib upper, ic lower, id diag, ie the new
-// velocity, ig r_a - r_at, ih gp (3 planes of nc), p.i0 the component; oa out.
+// HbyA of one component: (source - sum of the off-diagonal entries times the new velocity
+// + (most - a_P) times the new velocity) / most - (r_a - r_at) gp.   own, nbr, cst, cfc; ia source, ib upper, ic lower,
+// id diag, ie the new velocity, ig r_a - r_at, ih gp (3 planes of nc), ii the largest diagonal of the components,
+// p.i0 the component; oa out.
 @compute @workgroup_size(256)
 fn k_hbya(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -56,7 +67,7 @@ fn k_hbya(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
             }
         }
     }
-    oa[c] = h / id[c] - ig[c] * ih[p.i0 * p.nc + c];
+    oa[c] = (h + (ii[c] - id[c]) * ie[c]) / ii[c] - ig[c] * ih[p.i0 * p.nc + c];
 }
 
 // The boundary values of HbyA's field: those of the velocity, shifted by the change of the owner
@@ -203,9 +214,22 @@ fn k_red_fin(@builtin(local_invocation_id) l: vec3<u32>) {
 
 // ---- transient runs -------------------------------------------------------------------------------
 
-// The coefficient of the transient Rhie-Chow term in the cells, (V / a_P) / dt, from the diagonal of
-// the first momentum matrix (the time term and the relaxation in it); `Simple::iterate` interpolates
-// it to the faces. vol; ia diag; sc[0] dt; oa out. One thread per cell.
+// The diagonal the old time levels' part of HbyA is carried on the faces with (`Simple::old_share`): the largest of the momentum
+// matrices' diagonals, in which what flows and diffuses through the cell counts by one over the life of the fluxes' surplus.
+// vol; ia the largest diagonal (the time term and the relaxation in it), ib that life in every cell, ic the density ratio of a gas
+// (p.i0 = 1, else not read); sc[0] the relaxation, sc[1] c0/dt; oa out. One thread per cell.
+@compute @workgroup_size(256)
+fn k_old_diag(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var inertia = sc[1] * vol[c];
+    if (p.i0 == 1u) { inertia = inertia * ic[c]; }
+    let through = max(sc[0] * ia[c] - inertia, real(0));
+    oa[c] = (inertia + through / ib[c]) / sc[0];
+}
+
+// The coefficient of the transient Rhie-Chow term in the cells, V / a / dt, with the diagonal a of k_old_diag;
+// `Simple::iterate` interpolates it to the faces. vol; ia that diagonal; sc[0] dt; oa out. One thread per cell.
 @compute @workgroup_size(256)
 fn k_rdt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -224,22 +248,33 @@ fn k_rc_add(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     oa[f] = oa[f] + sc[0] * ia[f] * (ib[f] - ic[f]);
 }
 
-// The pressure's coefficient and the flux of HbyA on the lopsided inner faces (`pressure_coefficient`): the
-// resistances of the two cells' shares of the way one after the other, and the pressure gradient along it. own, nbr,
-// wt, sf; ia r_at, ie the pressure gradient HbyA was made with; oa r_at_f, ob the flux of HbyA. One thread per inner face.
+// What the latest fluxes have over the flux of the latest velocity on the inner faces, times the share c = sc[0] of
+// that velocity which the relaxation puts into HbyA (`Simple::iterate`: "relaxed"): oa = c (F - F(u)). ib the flux, ic the
+// flux of the velocity (gradient corrected, as HbyA's). One thread per inner face (p.n = n_internal).
+@compute @workgroup_size(256)
+fn k_relaxed(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    oa[f] = sc[0] * (ib[f] - ic[f]);
+}
+
+// oa += ia (one thread per item).
+@compute @workgroup_size(256)
+fn k_add(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    oa[i] = oa[i] + ia[i];
+}
+
+// The pressure's coefficient on the lopsided inner faces (`pressure_coefficient`): the resistances of the two cells'
+// shares of the way one after the other. own, nbr, wt; ia r_at; oa r_at_f. One thread per inner face.
 @compute @workgroup_size(256)
 fn k_lopsided(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     let w = wt[f];
     if (!lopsided(w)) { return; }
-    let po = own[f];
-    let q = nbr[f];
-    let v = real(1) - w;
-    let r = real(1) / (v / ia[po] + w / ia[q]);
-    let s = sf_at(f);
-    ob[f] = ob[f] + ((r * v - w * ia[po]) * dotv(gr_at(po), s) + (r * w - v * ia[q]) * dotv(gr_at(q), s));
-    oa[f] = r;
+    oa[f] = real(1) / ((real(1) - w) / ia[own[f]] + w / ia[nbr[f]]);
 }
 
 // The Courant number of every cell, 0.5 sum |F| dt / V over its faces in increasing face order

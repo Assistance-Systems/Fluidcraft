@@ -28,8 +28,8 @@ pub enum Fit {
 
 impl Left {
     /// What is left now, with what this program holds counted as left: a run that is started takes
-    /// the place of the one before it. `None` where the system does not tell (others than Linux and
-    /// Windows).
+    /// the place of the one before it. `None` where the system does not tell (others than Linux,
+    /// macOS and Windows).
     pub fn now() -> Option<Left> {
         let left = system()?;
         let own = held().unwrap_or(0);
@@ -61,8 +61,9 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// The memory this process holds in RAM (its resident set, or working set on Windows), bytes.
-/// `None` where it cannot be read (other systems than Linux and Windows).
+/// The memory this process holds in RAM (its resident set, or working set on Windows), bytes: what a
+/// run costs the machine, as STAR-CCM+'s memory report and Fluent's system resource usage tell it.
+/// `None` where it cannot be read (other systems than Linux, macOS and Windows).
 pub fn held() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
@@ -72,7 +73,11 @@ pub fn held() -> Option<u64> {
     {
         windows::working_set()
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::resident()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         None
     }
@@ -87,7 +92,11 @@ fn system() -> Option<Left> {
     {
         windows::left()
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::left()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         None
     }
@@ -169,6 +178,55 @@ mod windows {
     }
 }
 
+// libc would rather have the calls to the Mach kernel in a crate of their own
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+mod macos {
+    use super::Left;
+
+    unsafe extern "C" {
+        /// The size of the pages the system counts in (mach/vm_page_size.h). A program made for Intel
+        /// has pages of 4 kB on Apple silicon too, where the system's have 16.
+        static vm_kernel_page_size: libc::vm_size_t;
+    }
+
+    /// The resident set of this process.
+    pub fn resident() -> Option<u64> {
+        // SAFETY: the structure holds numbers only, and any number may be zero
+        let mut info: libc::mach_task_basic_info = unsafe { std::mem::zeroed() };
+        let mut n = libc::MACH_TASK_BASIC_INFO_COUNT;
+        // SAFETY: `info` is what the flavour asks for, and `n` its length in the unit of the call
+        let ok = unsafe { libc::task_info(libc::mach_task_self(), libc::MACH_TASK_BASIC_INFO, (&raw mut info).cast(), &mut n) };
+        (ok == libc::KERN_SUCCESS).then_some(info.resident_size)
+    }
+
+    /// The RAM that is free or only holds files, and what the swap files can grow by on top: macOS
+    /// makes them as it needs them, on the disk it starts from.
+    pub fn left() -> Option<Left> {
+        // each call for the host counts one more user of it, which nothing takes back
+        static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+        // SAFETY: takes nothing and always gives a port
+        let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
+        // SAFETY: the structure holds numbers only, and any number may be zero
+        let mut pages: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+        let mut n = libc::HOST_VM_INFO64_COUNT;
+        // SAFETY: `pages` is what the flavour asks for, and `n` its length in the unit of the call
+        let ok = unsafe { libc::host_statistics64(host, libc::HOST_VM_INFO64, (&raw mut pages).cast(), &mut n) };
+        if ok != libc::KERN_SUCCESS {
+            return None;
+        }
+        // what was read from files ahead of time counts as free too: once is enough
+        let count = pages.free_count.saturating_sub(pages.speculative_count) as u64 + pages.external_page_count as u64 + pages.purgeable_count as u64;
+        // SAFETY: the system sets it before the program starts and never changes it
+        let ram = count * unsafe { vm_kernel_page_size } as u64;
+        // SAFETY: the structure holds numbers and characters only, and any may be zero
+        let mut disk: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: the path ends with a zero, and `disk` is the structure the call fills
+        let ok = unsafe { libc::statfs(c"/".as_ptr(), &mut disk) };
+        (ok == 0).then(|| Left { ram, all: ram.saturating_add(disk.f_bavail.saturating_mul(disk.f_bsize as u64)) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,7 +252,7 @@ mod tests {
 
     /// Where the system tells, this process holds something, and what it holds counts as left.
     #[test]
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn this_computer_has_memory_left() {
         let (left, held) = (Left::now().unwrap(), held().unwrap());
         assert!(held > 1 << 20 && left.ram > held && left.all >= left.ram, "{left:?}, {held} held");

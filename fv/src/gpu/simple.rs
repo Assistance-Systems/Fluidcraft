@@ -6,13 +6,16 @@
 //! nothing but the convergence scalars of the linear solvers and the residuals:
 //!
 //! 1. the momentum predictor: for each velocity component the boundary values and gradients, the
-//!    convection (the scheme of the settings, with the cell-limited or Barth-Jespersen gradient),
+//!    convection (the scheme of the settings, with the gradient of [`grad::for_convection`](crate::grad::for_convection),
+//!    or the Barth-Jespersen limited one),
 //!    the diffusion with the non-orthogonal correction, implicit under-relaxation, the pressure
 //!    gradient in the source, and the solve by BiCGStab (Jacobi-preconditioned, on the device);
-//! 2. `HbyA` and the SIMPLEC coefficient `r_at = V / (a_P - Σ|a_nb|)` from the first component's
-//!    matrix, the new velocity's boundary values, and the face flux of `HbyA` with the gradient
+//! 2. `HbyA` with the largest diagonal of the components' matrices and the SIMPLEC coefficient
+//!    `r_at = V / (a_P - Σ|a_nb|)` with the smallest (beside a symmetry plane or a slip wall they
+//!    differ), the new velocity's boundary values, and the face flux of `HbyA` with the gradient
 //!    corrected interpolation (Rhie-Chow style: the face flux does not interpolate the pressure
-//!    gradient, so the pressure-velocity coupling has no checkerboard mode);
+//!    gradient, so the pressure-velocity coupling has no checkerboard mode), in time with what the
+//!    relaxation holds back of the flux;
 //! 3. the pressure equation `-∇·(r_at ∇p) = -∇·(HbyA flux)` assembled with the non-orthogonal
 //!    correctors, solved by CG with the aggregation multigrid cycle on the device
 //!    ([`DeviceMethod::PcgAmg`]: the structure from a host copy of the first matrix, the values
@@ -60,10 +63,14 @@
 //!   `begin_step` write the constants of the ops (the step, the coefficients, whether the old-old level
 //!   exists) with buffer writes, no pipeline or plan is made again;
 //! * the transient Rhie-Chow correction of the flux of HbyA: the old time levels' share of HbyA,
-//!   `(r_a/Δt)_f · c (F_old − F(u_old))` on the inner faces, with `F(u_old)` the flux of the old velocity with
+//!   `(r_old/Δt)_f · c (F_old − F(u_old))` on the inner faces, with `F(u_old)` the flux of the old velocity with
 //!   the same gradient-corrected face values and shifted boundary values as the flux of HbyA, is a few
 //!   steps (`rc_common` and `rc_level` in the code) after the flux of HbyA (a level is in the plan when the run has
-//!   it and its coefficient is not zero: Euler has one level, BDF2 two after its first step);
+//!   it and its coefficient is not zero: Euler has one level, BDF2 two after its first step). `r_old` is how much
+//!   of it a cell carries so (`Simple::old_share`), from the life of the fluxes' surplus in the cell, which goes by the mesh and
+//!   is uploaded once. The share of the
+//!   latest velocity that the relaxation puts into HbyA is carried in the same way, with the latest flux: what
+//!   that has over the flux of the velocity is made before the momentum solves (`relaxed`);
 //! * the largest Courant number of a step's report is a reduction on the device (a cell gather of `½ Σ|F| Δt/V`
 //!   and a two-pass maximum) in the last outer iteration's submission, read back with the
 //!   residual sums: a step costs the host no read-back of its own.
@@ -193,12 +200,18 @@ struct TimeState {
     ddt: Vec<(usize, Ddt)>,
     /// The ops that read the time step: the coefficient of the Rhie-Chow term and the Courant number.
     dt_ops: Vec<Op>,
-    /// The transient Rhie-Chow term: the face coefficient, then for each time level the flux of the old
-    /// velocity and its share of the flux of HbyA, with the op that carries the level's coefficient.
+    /// The transient Rhie-Chow term: the face coefficient (with the op of the diagonal it comes from, `k_old_diag`), then for each time
+    /// level the flux of the old velocity and its share of the flux of HbyA, with the op that carries the level's coefficient.
+    old_diag: Op,
     rc_common: Plan,
     rc_level: [(Plan, Op); 2],
     /// Which levels the term has now (a flux level the run has and a coefficient that is not zero).
     rc_active: [bool; 2],
+    /// The share of the latest velocity that the relaxation puts into HbyA, carried with the latest fluxes: what
+    /// they have over it, made before the momentum solves (with the op that carries the share), and
+    /// its addition to the flux of HbyA. Neither runs without relaxation.
+    relaxed: [Plan; 2],
+    relaxed_share: Op,
 }
 
 /// The velocity and pressure of a [`Simple`] case, iterated on the device.
@@ -293,12 +306,11 @@ fn view(f: &GpuField, cells: &GpuArray, boundary: &GpuArray) -> GpuField {
 }
 
 /// Append `r_at_f`, the pressure's coefficient on the faces: `r_at` interpolated, and at the lopsided
-/// faces of the mesh the one of both cells' shares of the way, which `flux_hbya` follows
-/// (`pressure_coefficient` of the CPU). `gp`: the pressure gradient HbyA was made with.
-fn pressure_coefficient(dev: &FvDevice, plan: &mut Plan, r_at: &GpuArray, gp: &GpuArray, flux_hbya: &GpuArray, r_at_f: &GpuArray) -> Result<(), String> {
+/// faces of the mesh the one of both cells' shares of the way (`pressure_coefficient` of the CPU).
+pub(super) fn pressure_coefficient(dev: &FvDevice, plan: &mut Plan, r_at: &GpuArray, r_at_f: &GpuArray) -> Result<(), String> {
     dev.interpolate(plan, r_at, r_at_f)?;
     if dev.geom.lopsided {
-        let op = dev.op("k_lopsided", &[Own, Nbr, Wt, Sf], &[(Ia, &r_at.buf), (Ie, &gp.buf), (Oa, &r_at_f.buf), (Ob, &flux_hbya.buf)], &[], &[], dev.n_internal())?;
+        let op = dev.op("k_lopsided", &[Own, Nbr, Wt], &[(Ia, &r_at.buf), (Oa, &r_at_f.buf)], &[], &[], dev.n_internal())?;
         plan.push(Step::Dispatch(op));
     }
     Ok(())
@@ -448,7 +460,7 @@ impl GpuSimple {
                 if lim == 1 {
                     dev.barth_jespersen(plan, &u[i], &gu, &gl)?;
                 } else {
-                    dev.cell_limited(plan, &u[i], &gu, &gl)?;
+                    dev.for_convection(plan, &u[i], &gu, st.convection, &gl)?;
                 }
                 if i >= dims {
                     continue;
@@ -491,16 +503,37 @@ impl GpuSimple {
 
         // 2. HbyA, the face flux of HbyA and its divergence
         let mut coefficients = Plan::new();
+        let (most, least) = dev.diagonal_span(&mut coefficients, &s.u, &a)?;
         {
             let plan = &mut coefficients;
-            step(plan, dev.op("k_ratat", &[Own, Nbr, Cst, Cfc, Vol], &[(Ia, &a[0].upper.buf), (Ib, &a[0].lower.buf), (Ic, &a[0].diag.buf), (Oa, &r_at.buf), (Ob, &rdiff.buf)], &[], &[], n))?;
+            step(
+                plan,
+                dev.op(
+                    "k_ratat",
+                    &[Own, Nbr, Cst, Cfc, Vol],
+                    &[(Ia, &a[0].upper.buf), (Ib, &a[0].lower.buf), (Ic, &most.buf), (Id, &least.buf), (Oa, &r_at.buf), (Ob, &rdiff.buf)],
+                    &[],
+                    &[],
+                    n,
+                ),
+            )?;
             for i in 0..dims {
                 step(
                     plan,
                     dev.op(
                         "k_hbya",
                         &[Own, Nbr, Cst, Cfc],
-                        &[(Ia, &a[i].source.buf), (Ib, &a[i].upper.buf), (Ic, &a[i].lower.buf), (Id, &a[i].diag.buf), (Ie, &u[i].cells.buf), (Ig, &rdiff.buf), (Ih, &gp.buf), (Oa, &hbya[i].buf)],
+                        &[
+                            (Ia, &a[i].source.buf),
+                            (Ib, &a[i].upper.buf),
+                            (Ic, &a[i].lower.buf),
+                            (Id, &a[i].diag.buf),
+                            (Ie, &u[i].cells.buf),
+                            (Ig, &rdiff.buf),
+                            (Ih, &gp.buf),
+                            (Ii, &most.buf),
+                            (Oa, &hbya[i].buf),
+                        ],
                         &[],
                         &[i as u32],
                         n,
@@ -540,9 +573,9 @@ impl GpuSimple {
         {
             let plan = &mut coefficients_tail;
             match gas.as_mut() {
-                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &gp, &r_at_f, &div_hbya)?,
+                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &r_at_f, &div_hbya)?,
                 None => {
-                    pressure_coefficient(&dev, plan, &r_at, &gp, &flux_hbya, &r_at_f)?;
+                    pressure_coefficient(&dev, plan, &r_at, &r_at_f)?;
                     dev.divergence(plan, &flux_hbya, &div_hbya)?;
                 }
             }
@@ -552,7 +585,7 @@ impl GpuSimple {
         // 2b. transient: the old time levels' share of HbyA, carried on the inner faces with the old
         // fluxes (Simple::iterate: "transient Rhie-Chow"): for every level the flux of the old velocity,
         // with HbyA's boundary shift and gradient-corrected face values, and
-        // flux_hbya += c (r_a / dt)_f (F_old - F(u_old))
+        // flux_hbya += c (r_old / dt)_f (F_old - F(u_old))
         let mut tr: Option<TimeState> = None;
         if let Some(t) = &s.transient {
             let flux_old = dev.face_scalar("flux-old")?;
@@ -566,8 +599,21 @@ impl GpuSimple {
             let coef_c = dev.cell_scalar("rhie-chow-coefficient")?;
             let coef_f = dev.face_scalar("rhie-chow-coefficient-face")?;
             let fu = dev.face_scalar("flux-of-old-velocity")?;
+            let life = dev.cell_scalar("life-of-the-surplus")?;
+            life.upload(&crate::simple::surplus_life(&s.m))?;
+            let diag = dev.cell_scalar("diagonal-of-the-old-share")?;
+            let ratio = gas.as_ref().map(|g| g.r.clone());
             let mut rc_common = Plan::new();
-            let rdt = dev.op("k_rdt", &[Vol], &[(Ia, &a[0].diag.buf), (Oa, &coef_c.buf)], &[t.dt], &[], n)?;
+            let old_diag = dev.op(
+                "k_old_diag",
+                &[Vol],
+                &[(Ia, &most.buf), (Ib, &life.buf), (Ic, &ratio.as_ref().unwrap_or(&life).buf), (Oa, &diag.buf)],
+                &[1.0, 1.0],
+                &[ratio.is_some() as u32],
+                n,
+            )?;
+            rc_common.push(Step::Dispatch(old_diag.clone()));
+            let rdt = dev.op("k_rdt", &[Vol], &[(Ia, &diag.buf), (Oa, &coef_c.buf)], &[t.dt], &[], n)?;
             rc_common.push(Step::Dispatch(rdt.clone()));
             dev.interpolate(&mut rc_common, &coef_c, &coef_f)?;
             let mut levels = Vec::new();
@@ -602,8 +648,31 @@ impl GpuSimple {
             }
             let l1 = levels.pop().unwrap();
             let l0 = levels.pop().unwrap();
+            // the share of the latest velocity that the relaxation puts into HbyA, carried with the latest fluxes
+            let kept = dev.face_scalar("flux-over-the-latest-velocity")?;
+            let (mut before, mut add) = (Plan::new(), Plan::new());
+            for i in 0..3 {
+                if i < dims {
+                    dev.grad_least_squares(&mut before, &u[i], &gtmp)?;
+                }
+                step(
+                    &mut before,
+                    dev.op(
+                        "k_flux_vf",
+                        &[Own, Nbr, Fpat, Wt, Cc, Fc, Fcn],
+                        &[(Ia, &u[i].cells.buf), (Ib, &u[i].boundary.buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv.buf)],
+                        &[],
+                        &[i as u32, (i >= dims) as u32],
+                        nf,
+                    ),
+                )?;
+            }
+            dev.flux_of_faces(&mut before, &fv, &fu)?;
+            let relaxed_share = dev.op("k_relaxed", &[], &[(Ib, &flux.buf), (Ic, &fu.buf), (Oa, &kept.buf)], &[1.0 - st.alpha_u], &[], dev.n_internal())?;
+            before.push(Step::Dispatch(relaxed_share.clone()));
+            step(&mut add, dev.op("k_add", &[], &[(Ia, &kept.buf), (Oa, &flux_hbya.buf)], &[], &[], dev.n_internal()))?;
             if let Some(g) = gas.as_mut() {
-                g.rc_levels(&dev, &a[0].diag, [&flux_old, &flux_old_old], &fu, &flux_hbya, t.dt)?;
+                g.rc_levels(&dev, &diag, [&flux_old, &flux_old_old], &fu, &flux_hbya, t.dt)?;
             }
             tr = Some(TimeState {
                 dt: t.dt,
@@ -615,9 +684,12 @@ impl GpuSimple {
                 flux_old_old,
                 ddt: ddts,
                 dt_ops: vec![rdt],
+                old_diag,
                 rc_common,
                 rc_level: [l0, l1],
                 rc_active: [false; 2],
+                relaxed: [before, add],
+                relaxed_share,
             });
         }
 
@@ -752,6 +824,10 @@ impl GpuSimple {
     pub fn set_relaxation(&mut self, alpha_u: f64, alpha_p: f64) {
         self.settings.alpha_u = alpha_u;
         self.settings.alpha_p = alpha_p;
+        if let Some(t) = &self.tr {
+            t.relaxed_share.set_scalars(&[1.0 - alpha_u]);
+        }
+        self.set_old_share();
         for op in &self.relax_ops {
             op.set_scalars(&[alpha_u]);
         }
@@ -965,10 +1041,19 @@ impl GpuSimple {
         self.tr.as_mut().ok_or_else(|| "the solver is not transient: make it from a case with Simple::start_transient".to_string())
     }
 
+    /// Write the constants of `k_old_diag`: the relaxation, and the coefficient of the time term.
+    fn set_old_share(&self) {
+        if let Some(t) = &self.tr {
+            let (c0, ..) = ddt_coefficients(t.scheme, self.u[0].has_old_old);
+            t.old_diag.set_scalars(&[self.settings.alpha_u, c0 / t.dt]);
+        }
+    }
+
     /// Write the constants that depend on the time step, the scheme and the old levels the fields have
     /// now into the ops: the time terms of the momentum (and turbulence) matrices, the Rhie-Chow term's
     /// coefficient and the levels it uses. Called wherever those change.
     fn set_time_terms(&mut self) {
+        self.set_old_share();
         let Some(t) = self.tr.as_mut() else { return };
         for (i, d) in &t.ddt {
             d.set(t.dt, t.scheme, 1.0, self.u[*i].has_old_old);
@@ -1108,8 +1193,19 @@ impl GpuSimple {
                     }
                 }
             }
+            if self.settings.alpha_u < 1.0 {
+                p.extend(&t.relaxed[1]);
+            }
         }
         p.extend(&self.coefficients_tail);
+        p
+    }
+
+    /// In a relaxed run in time what the fluxes have over the velocity the iteration starts from (before the assembly gives that
+    /// velocity new boundary values), and the assembly of the momentum matrices.
+    fn momentum_plan(&self) -> Plan {
+        let mut p = self.tr.as_ref().filter(|_| self.settings.alpha_u < 1.0).map_or_else(Plan::new, |t| t.relaxed[0].clone());
+        p.extend(&self.assemble[self.limit_convection as usize]);
         p
     }
 
@@ -1117,7 +1213,7 @@ impl GpuSimple {
     /// ([`FvDevice::time_steps`]; the matrix terms add to what they find: timing is not a result).
     pub fn plans(&self) -> Vec<(&'static str, Plan)> {
         let mut v = vec![
-            ("momentum matrices", self.assemble[self.limit_convection as usize].clone()),
+            ("momentum matrices", self.momentum_plan()),
             ("HbyA and flux", self.coefficients_plan()),
             ("pressure matrix", self.pressure_matrix.clone()),
             ("pressure flux", self.pressure_flux.clone()),
@@ -1223,7 +1319,7 @@ impl GpuSimple {
         let merged = !self.profile;
 
         // 1. momentum predictor
-        let mut plan = self.assemble[(self.limit_convection) as usize].clone();
+        let mut plan = self.momentum_plan();
         plan.extend(&self.save_u);
         if !merged {
             self.dev.run(&plan);

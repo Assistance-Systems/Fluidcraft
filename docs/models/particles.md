@@ -430,8 +430,9 @@ before.
 * The two-way coupling source is explicit (no implicit part) and carries momentum only; the
   particles' volume is not taken from the fluid.
 * The random walk is isotropic (k from a RANS model); no Basset history force.
-* The parcels of a transient run are not stored in restart files: a continued run starts
-  without the parcels in flight.
+* A continued run needs the particle model it was saved with. After a change of model (from parcels to
+  spheres that touch, or back), or with a restart file from before the files held the particles, it starts
+  without the ones that were in the flow, and says so.
 * A saved state opened with `results.open` (the states a run saves every so many steps) shows
   the flow's fields without the particles' tracks.
 * With a fluid–structure coupling the parcels are tracked on the mesh as built: the mesh

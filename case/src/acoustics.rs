@@ -582,7 +582,7 @@ pub fn issues(s: &Setup) -> Vec<Issue> {
     if a.spectrum.blocks == 0 || !(a.spectrum.skip.is_finite() && a.spectrum.skip >= 0.0) || !(a.start.is_finite() && a.start >= 0.0) {
         v.push(Issue::error(node.clone(), "the spectrum needs at least one block, and the start and the time left out zero or more").rule("acoustics.spectrum"));
     }
-    let surfaces = s.surfaces();
+    let surfaces = s.named_surfaces();
     let mut names: Vec<&str> = vec![];
     for src in &a.sources {
         let n = NodePath::new(&["acoustics", "sources", &src.name]);
@@ -598,7 +598,8 @@ pub fn issues(s: &Setup) -> Vec<Issue> {
                 let found = if let Some(part) = c.strip_suffix("/*") { s.parts.iter().any(|p| p.name == part) } else { surfaces.iter().any(|x| x == c) };
                 if !found {
                     v.push(
-                        Issue::error(n.clone(), format!("source surface \"{}\" names \"{c}\", which is not a surface of the parts", src.name)).rule("acoustics.surface_unknown"),
+                        Issue::error(n.clone(), format!("source surface \"{}\" names \"{c}\", which is not a surface of the parts or of an imported mesh", src.name))
+                            .rule("acoustics.surface_unknown"),
                     );
                 }
             }

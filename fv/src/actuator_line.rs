@@ -388,7 +388,7 @@ impl LineRotor {
         }
         let c = self.cells[j];
         let dx = sub(x, self.centres[j]);
-        Some((j, std::array::from_fn(|i| ctx.u[i].cells[c] + dot(crate::grad::least_squares_at(ctx.mesh, &ctx.u[i], c), dx))))
+        Some((j, std::array::from_fn(|i| ctx.u[i].cells[c] + dot(crate::periodic::gradient_at(ctx.mesh, ctx.u, i, c), dx))))
     }
 
     /// Take the step just finished (`s`) into the running average over the revolution, and

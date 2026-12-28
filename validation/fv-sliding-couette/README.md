@@ -106,12 +106,12 @@ Cells and time step halved together, L2 error of the velocity:
 
 | Run | Coarse | Middle | Fine | Orders |
 |---|---|---|---|---|
-| sliding rings, 0.3 rad (BDF2) | 1.92e-2 m/s | 5.17e-3 | 1.05e-3 | 1.89, 2.30 |
+| sliding rings, 0.3 rad (BDF2) | 1.85e-2 m/s | 4.91e-3 | 1.03e-3 | 1.91, 2.25 |
 | sector closed by the rotational pair | 2.31e-2 m/s | 5.32e-3 | 1.28e-3 | 2.12, 2.05 |
 
 Both fall at the second order. Under a sliding mesh the time step counts although the flow is
 steady, because the cells that turn carry the velocity's components through directions that change:
-with implicit Euler the error on the middle rings goes from 7.4e-3 to 4.7e-3 m/s as the step goes
+with implicit Euler the error on the middle rings goes from 7.4e-3 to 4.2e-3 m/s as the step goes
 from 0.1 to 0.0125 s.
 
 ## Tolerances

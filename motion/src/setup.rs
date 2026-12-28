@@ -84,10 +84,10 @@ pub struct StartPose {
     /// The body at the CFD start: CG position, orientation, velocity and angular velocity.
     /// Start the 6-DOF model from this.
     pub state: RigidBodyState,
-    /// The pose of the geometry as drawn (CG at `Body::cg`, no rotation). This is the
-    /// [`crate::WholeDomainMotion`] reference only for a mesh built around the drawn geometry;
-    /// a mesh built in the hand-off pose (`sea_mesh::hull_in_pose`) takes `state` as its
-    /// reference, so that the first mesh update is the identity.
+    /// The pose of the geometry as drawn (CG at `Body::cg`, no rotation). A mesh built around the
+    /// drawn geometry is put in the start pose before the run (`sea_mesh::mesh_in_pose`), as a mesh
+    /// built in the hand-off pose (`sea_mesh::hull_in_pose`) already is. Either takes `state` as its
+    /// [`crate::WholeDomainMotion`] reference, so that the first mesh update is the identity.
     pub reference: RigidBodyState,
     /// The launch calculation, when the body has a launch (events, trajectory, auto values).
     pub handoff: Option<HandOff>,

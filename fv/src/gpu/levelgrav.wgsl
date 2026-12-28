@@ -24,8 +24,9 @@
 //   ic    per cell, 4 planes of nc: the lowest and the highest height of the cell's points, the sum of the volumes
 //         of the tetrahedra (cell centre, face centre, two points of the face) that `cell_fraction_below` clips
 //         (`total`), and the cell volume
-//   ia    the phase fraction of the cells;  oa  the level of the cut cells
-//   sc    up (3 numbers), the tolerance of the water volume (relative) and of the bracket (relative to its span)
+//   ia    the phase fraction of the cells;  oa  the level of the cut cells;  ob  how much it counts (0 to 1)
+//   sc    up (3 numbers), the tolerance of the water volume (relative) and of the bracket (relative to its span),
+//         the share of air and of water that a column needs for its level to count in full (CLEARLY_CUT)
 //
 // There are no atomics and nothing depends on the scheduling.  The cut cells of a workgroup are gathered into its
 // first threads by a scan in shared memory (so a warp in which one cell in thirty is cut does not run 32 lanes
@@ -45,6 +46,8 @@ var<private> lg_hi: array<real, 32>;
 var<private> lg_vol: array<real, 32>;
 var<private> lg_ng: u32;
 var<private> lg_up: V;
+// how much the level of the cell in work counts
+var<private> lg_clear: real;
 
 // cut cells: 1e-10 < alpha < 1 - 1e-10
 fn lg_cut(a: real) -> bool { return a > real(1e-10) && a < real(1.0) - real(1e-10); }
@@ -165,11 +168,12 @@ fn lg_excess(l: real, water: real) -> real {
     return v;
 }
 
-// init::group_level for the group of cell c (the local level of a cut cell)
+// init::group_level for the group of cell c (the local level of a cut cell), and lg_clear, how much it counts (cut_level)
 fn lg_cell_level(c: u32) -> real {
     let k0 = own[c];
     lg_ng = own[c + 1u] - k0;
     var water = real(0);
+    var all = real(0);
     var lo = BIG;
     var hi = -BIG;
     for (var k = 0u; k < lg_ng; k = k + 1u) {
@@ -182,9 +186,13 @@ fn lg_cell_level(c: u32) -> real {
         lg_hi[k] = ic[p.nc + cell];
         lg_vol[k] = ic[3u * p.nc + cell];
         water = water + mult * (clamp(ia[cell], real(0), real(1)) * lg_vol[k]);
+        all = all + mult * lg_vol[k];
         lo = min(lo, lg_lo[k]);
         hi = max(hi, lg_hi[k]);
     }
+    let share = water / all;
+    let clear = min(min(share, real(1) - share) / sc[5], real(1));
+    lg_clear = clear * clear;
     let span = hi - lo;
     let tolv = sc[3];
     let tolr = sc[4];
@@ -215,8 +223,8 @@ fn lg_cell_level(c: u32) -> real {
     return real(0.5) * (lo + hi);
 }
 
-// The levels of the cut cells.  p.i0 the number of points.  ia alpha, ib points, ic the cell data, oa the levels
-// (written for the cut cells only); own, nbr, fpat as above, cst/cfc/cc/fc the mesh.
+// The levels of the cut cells.  p.i0 the number of points.  ia alpha, ib points, ic the cell data, oa the levels, ob how
+// much they count (both written for the cut cells only); own, nbr, fpat as above, cst/cfc/cc/fc the mesh.
 @compute @workgroup_size(256)
 fn k_lg_level(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let grp = wg.x + wg.y * nw.x;
@@ -241,6 +249,7 @@ fn k_lg_level(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id)
         lg_up = V(sc[0], sc[1], sc[2]);
         let c = base + lg_list[l.x];
         oa[c] = lg_cell_level(c);
+        ob[c] = lg_clear;
     }
 }
 
@@ -253,9 +262,14 @@ fn lg_potential(rho_c: real, h: real, l: real) -> real {
     return (rho_c - side) * g * h + (side - sc[5]) * g * l;
 }
 
+// Phi_n - Phi_o of a face for a level surface at height l
+fn lg_step(rho_o: real, rho_n: real, ho: real, hn: real, l: real) -> real { return lg_potential(rho_n, hn, l) - lg_potential(rho_o, ho, l); }
+
 // The gravity flux of every face (level_gravity_flux): zero on boundary faces, on faces between cells of equal
-// density of which the owner is not cut, and where there is no level; else (Phi_n - Phi_o) |S|^2/(d.S) rAUf.
-// ia the cells' density, ib alpha, ic the levels (of the cut cells), id rAUf; oa the flux.
+// density of which the owner is not cut, and where there is no level; else (Phi_n - Phi_o) |S|^2/(d.S) rAUf.  A
+// level counts by how clearly the column of its cell is cut; between two cells of mostly water, or of mostly air, the
+// rest is their force in that fluid, without a level.
+// ia the cells' density, ib alpha, ic the levels (of the cut cells), id rAUf, ie how much the levels count; oa the flux.
 @compute @workgroup_size(256)
 fn k_lg_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -266,25 +280,46 @@ fn k_lg_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let ao = ib[o];
     let an = ib[n];
     let cut_o = lg_cut(ao);
-    if (ia[o] == ia[n] && !cut_o) { oa[f] = real(0); return; }
-    var sum = real(0);
+    let cut_n = lg_cut(an);
+    let ro = ia[o];
+    let rn = ia[n];
+    if (ro == rn && !cut_o) { oa[f] = real(0); return; }
+    // the levels of the two and how much they count: nothing where a cell is not cut
+    var lo = real(0);
+    var ln = real(0);
+    var wo = real(0);
+    var wn = real(0);
     var k = real(0);
-    if (cut_o) { sum = sum + ic[o]; k = k + real(1); }
-    if (lg_cut(an)) { sum = sum + ic[n]; k = k + real(1); }
+    if (cut_o) { lo = ic[o]; wo = ie[o]; k = k + real(1); }
+    if (cut_n) { ln = ic[n]; wn = ie[n]; k = k + real(1); }
     let up = V(sc[0], sc[1], sc[2]);
     let ho = dotv(cc_at(o), up);
     let hn = dotv(cc_at(n), up);
-    var lev = real(0);
-    if (k > real(0)) {
-        lev = sum / k;
+    // the fluid that both cells are mostly made of
+    let wet = ao > real(0.5) && an > real(0.5);
+    let dry = ao < real(0.5) && an < real(0.5);
+    let clear = max(wo, wn);
+    var force = real(0);
+    if (clear >= real(1) || (clear > real(0) && !(wet || dry))) {
+        force = lg_step(ro, rn, ho, hn, (wo * lo + wn * ln) / (wo + wn));
+    } else if (wet || dry) {
+        if (k == real(0)) { oa[f] = real(0); return; }
+        var fluid = sc[5];
+        if (wet) { fluid = sc[4]; }
+        force = (rn - fluid) * sc[3] * hn - (ro - fluid) * sc[3] * ho;
+        if (clear > real(0)) {
+            force = force + clear * (lg_step(ro, rn, ho, hn, (wo * lo + wn * ln) / (wo + wn)) - force);
+        }
+    } else if (k > real(0)) {
+        force = lg_step(ro, rn, ho, hn, (lo + ln) / k);
     } else if ((ao - real(0.5)) * (an - real(0.5)) < real(0)) {
         let t = (real(0.5) - ao) / (an - ao);
-        lev = ho + t * (hn - ho);
+        force = lg_step(ro, rn, ho, hn, ho + t * (hn - ho));
     } else {
         oa[f] = real(0);
         return;
     }
     let s = sf_at(f);
-    let coef = dotv(s, s) / dotv(dl_at(f), s);
-    oa[f] = (lg_potential(ia[n], hn, lev) - lg_potential(ia[o], ho, lev)) * coef * id[f];
+    let coef = dotv(s, s) / diffusion_ds(dl_at(f), s);
+    oa[f] = force * coef * id[f];
 }

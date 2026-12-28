@@ -161,15 +161,19 @@ fn fingerprints(extra: &Value) -> Vec<u64> {
 /// fingerprints. SST takes the cell mean of its ω sources next to walls since 2026-12-19, so the three runs with it (k-ω SST, SST-γ and
 /// the DES run: the first, the second and the seventh) were taken again then (they were 0xcf9d_e8ca_c971_b8cb, 0x250d_f79f_354b_5aa5
 /// and 0x1ba9_85e2_f434_8ff8); the other five kept theirs.
+/// All eight were taken again on 2026-12-25, when a symmetry plane and a slip wall got a speed of exactly zero across them (they were
+/// 0x44e6_e7b7_f7af_9719, 0x6800_dded_4ba8_bad1, 0xd290_3ea1_b1bf_c33e, 0xcd99_0b7f_c88f_2802, 0x466a_4dfa_6799_7ed5,
+/// 0xd632_8a4c_870f_5a34, 0xc35d_d824_3e83_2b78 and 0xcce4_9834_e767_fdac). In the six steady runs only the speed across the channel
+/// moved by more than 4·10⁻⁵ of itself, and it was 2·10⁻⁶ m/s at most. The LES and the DES run had let 0.1 m/s through the planes.
 const BEFORE: [u64; 8] = [
-    0x44e6_e7b7_f7af_9719,
-    0x6800_dded_4ba8_bad1,
-    0xd290_3ea1_b1bf_c33e,
-    0xcd99_0b7f_c88f_2802,
-    0x466a_4dfa_6799_7ed5,
-    0xd632_8a4c_870f_5a34,
-    0xc35d_d824_3e83_2b78,
-    0xcce4_9834_e767_fdac,
+    0x6736_9749_93af_b5ff,
+    0x9e5a_d48d_a423_f7cf,
+    0xb09f_4f78_d98e_c5e4,
+    0x5066_83ca_db4b_8678,
+    0x4dd9_bc17_60e0_b8d3,
+    0x60d3_fd3f_9bea_c6fb,
+    0xd1de_3c2d_026e_f8b5,
+    0x6896_f4c4_5888_ac26,
 ];
 
 #[test]

@@ -25,6 +25,7 @@
 //! The solver couples to the assembly through [`fluidcraft_fv::CellConstraint`]: fringe and
 //! hole cells are frozen during each linear solve and refreshed by interpolation after each
 //! outer iteration (lagged coupling, the first of the two steps in the roadmap's WP-FV-09).
+//! The free-surface solver solves the pressure of all meshes as one, and only the velocities lag.
 //!
 //! The method follows the published descriptions of overset grid assembly: implicit hole
 //! cutting by cell priority and overlap depth (Lee & Baeder 2003; Nakahashi, Togashi & Sharov

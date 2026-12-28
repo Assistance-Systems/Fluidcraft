@@ -924,6 +924,7 @@ impl Checkpointable for EulerianRun {
             for (name, v) in t.model.state() {
                 w.f64s(&format!("turbulence.state.{name}"), v);
             }
+            t.save(w);
         }
     }
 
@@ -1009,6 +1010,7 @@ impl Checkpointable for EulerianRun {
                 }
             }
             t.refresh_wall(&s.m, &s.uc, nu);
+            t.load(r)?;
         }
         Ok(())
     }

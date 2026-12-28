@@ -72,8 +72,8 @@ fn lifeboat_sea(dir: &std::path::Path, turbulence: &str, p: &Params) -> Session 
     }
     let physics = s.case.setup.physics.0[0].name.clone();
     execute(&mut s, "physics.set", json!({"name": physics, "turbulence": turbulence})).unwrap();
-    // over the whole domain (the free-surface run's one zone is called Fluid)
-    let max = |field: &str, name: &str| json!({"name": name, "type": "volume", "statistic": "maximum", "field": field, "parts": ["Fluid"]});
+    // over the whole domain, by the region's name (the free-surface run calls its one zone Fluid)
+    let max = |field: &str, name: &str| json!({"name": name, "type": "volume", "statistic": "maximum", "field": field, "parts": ["Sea"]});
     execute(&mut s, "report.add", json!({"report": max("Velocity", "Max speed")})).unwrap();
     if turbulence != "laminar" {
         // the report pickers offer the eddy viscosity before the run exists

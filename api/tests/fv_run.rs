@@ -152,15 +152,11 @@ fn a_free_surface_sea_runs_through_the_commands() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// The advisor reads the wall y+ of a finished run from the cell field of that name. A free-surface
-/// run gave it on the wall faces only, so a ship case (a hull in a sea) got no y+ advice after its
-/// run. Here the template's sea floor is made a no-slip wall of a coarse block mesh: k-ω SST runs,
-/// and its wall y+ is in the run's fields, in the saved ones, and in the advice.
-#[test]
-fn a_free_surface_run_with_a_wall_gets_the_wall_y_plus_advice() {
-    let dir = std::env::temp_dir().join(format!("fluidcraft-vof-yplus-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+/// The free-fall lifeboat template on a coarse block mesh, for three steps, results in `dir`. The hull is not in that mesh, so the sea
+/// floor is made a no-slip wall: the template's k-ω SST needs one to measure the wall distance from.
+fn lifeboat_over_blocks(dir: &std::path::Path) -> Session {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
     let hull = dir.join("hull.stl");
     fluidcraft::stl::write_stl(&hull, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 1)).unwrap();
     let mut s = Session::default();
@@ -172,9 +168,87 @@ fn a_free_surface_run_with_a_wall_gets_the_wall_y_plus_advice() {
     execute(&mut s, "case.set", json!({"out": dir.join("out")})).unwrap();
     execute(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [6, 6, 6]}})).unwrap();
     execute(&mut s, "solver.use_mesh", json!({"mesh": "Block"})).unwrap();
-    // the model needs a no-slip wall to measure the wall distance from: the hull is not in this mesh
     execute(&mut s, "boundary.set", json!({"region": "Sea", "name": "Sea floor", "kind": {"type": "wall", "slip": false}})).unwrap();
     execute(&mut s, "stopping.add", json!({"criterion": {"name": "Three", "type": "steps", "steps": 3}})).unwrap();
+    s
+}
+
+/// The launch leaves the boat above the water with its bow 58° down. A mesh that is not made for that pose is drawn round the boat as its
+/// geometry is, level, and the run starts with that mesh turned with the boat. It used to start with the mesh as drawn: the first time
+/// step, 0.01 s, then turned the whole mesh by those 58° through a sea at rest, at a Courant number of 24.
+#[test]
+fn a_launched_boat_starts_with_its_mesh_where_the_launch_leaves_it() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-vof-launched-{}", std::process::id()));
+    let mut s = lifeboat_over_blocks(&dir);
+    execute(&mut s, "run.start", json!({})).unwrap();
+    let st = execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap().json;
+    assert_eq!(st["state"], "finished", "{st}");
+    let folder = execute(&mut s, "results.get", json!({})).unwrap().json["folder"].as_str().unwrap().to_string();
+    let (names, rows) = fluidcraft_case::results::read_samples(std::path::Path::new(&folder)).unwrap();
+    let k = names.iter().position(|n| n.starts_with("Maximum Courant number")).unwrap_or_else(|| panic!("{names:?}"));
+    let courant: Vec<f64> = rows.iter().map(|r| r[k]).collect();
+    let set = s.run.as_ref().unwrap().progress(|p| p.fields.clone()).expect("the session kept the run's fields");
+    let fastest = set.zones.iter().filter_map(|z| z.field("Velocity")).flat_map(|f| f.values.iter().copied()).filter(|v| v.is_finite()).fold(0.0f64, |m, v| m.max(v.abs()));
+    println!("Courant numbers {courant:?}, the sea's highest speed {fastest} m/s");
+    // the boat falls at 6.4 m/s and turns at 0.9 rad/s: the far ends of the mesh, 42 m off, pass the water at 40 m/s in cells 1.5 m high,
+    // which is a Courant number of 0.27
+    assert!(courant.len() == 3 && courant.iter().all(|c| *c < 0.3), "Courant numbers {courant:?}");
+    assert!(fastest < 0.5, "the sea is at rest: {fastest} m/s");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A wind tunnel whose physics gets a free surface was "ready to run", and filled with water: it starts with air alone,
+/// its inlet lets water in from top to bottom, and its outlet holds none back. The check says the three in turn, and with
+/// their fixes it is a towing tank: the water stands where it stood, and water and air pass at the tank's speed.
+#[test]
+fn a_wind_tunnel_becomes_a_towing_tank_through_the_commands() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-vof-tank-{}", std::process::id()));
+    let mut s = steady_ball(&dir);
+    s.tap = Some(std::sync::Arc::new(|_: u64, _: fluidcraft_api::run::RunEvent| {}));
+    let ok = |s: &mut Session, name: &str, args: serde_json::Value| execute(s, name, args.clone()).unwrap_or_else(|e| panic!("{name} {args}: {e:?}")).json;
+    ok(&mut s, "case.set", json!({"speed": 2.0}));
+    ok(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Tunnel sides", "kind": {"type": "wall", "slip": true}}));
+    ok(
+        &mut s,
+        "physics.set",
+        json!({"name": "Fluid", "time": "transient", "gravity": [0.0, 0.0, -9.80665], "phases": {"type": "free_surface", "liquid": "Water", "gas": "Air", "compressible_gas": false}}),
+    );
+    ok(&mut s, "stopping.enable", json!({"name": "Ten", "enabled": false}));
+    ok(&mut s, "stopping.add", json!({"criterion": {"name": "Hundred", "type": "steps", "steps": 100}}));
+    let ours = ["physics.starts_without_water", "boundary.inlet_water_everywhere", "boundary.outlet_drains"];
+    let mut said = vec![];
+    while let Some(i) = ok(&mut s, "run.preflight", json!({}))["issues"].as_array().unwrap().iter().find(|i| ours.contains(&i["rule"].as_str().unwrap_or(""))).cloned() {
+        ok(&mut s, i["fix"]["command"].as_str().unwrap(), i["fix"]["params"].clone());
+        said.push(i["rule"].as_str().unwrap().to_string());
+        assert!(said.len() <= 3, "{said:?}");
+    }
+    assert_eq!(said, ours);
+    assert_eq!(ok(&mut s, "run.preflight", json!({}))["can_run"], true);
+    ok(&mut s, "run.start", json!({}));
+    let st = ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    assert!(st["state"] == "finished" && st["step"] == 100, "{st}");
+    // what the run sees itself: a ship's waves would come back from the end of the tank
+    assert!(st["summary"].as_str().unwrap().contains("Waves reflect from the open side 'domain/x+'"), "{st}");
+    assert!(st["residuals"]["values"]["water volume error"].as_f64().unwrap() < 1e-12, "{st}");
+    let set = s.run.as_ref().unwrap().progress(|p| p.fields.clone()).expect("the session kept the run's fields");
+    let field = |name: &str| set.zones.iter().find_map(|z| z.field(name)).unwrap_or_else(|| panic!("no {name}")).values.to_vec();
+    let (u, water) = (field("Velocity"), field("Water fraction"));
+    let off = u.chunks(3).flat_map(|u| [u[0] - 2.0, u[1], u[2]]).fold(0.0f64, |a, v| a.max(v.abs()));
+    assert!(off < 1e-9, "water and air pass at 2 m/s: {off} m/s off");
+    // the calm water's surface is at 0 m, in the middle of the tank or between two layers of cells
+    assert!(water.contains(&0.0) && water.contains(&1.0), "{water:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The advisor reads the wall y+ of a finished run from the cell field of that name. A free-surface
+/// run gave it on the wall faces only, so a ship case (a hull in a sea) got no y+ advice after its
+/// run. Here the sea floor under the boat slides at 5 m/s (in a sea at rest a floor at rest has no
+/// y+): k-ω SST runs, and its wall y+ is in the run's fields, in the saved ones, and in the advice.
+#[test]
+fn a_free_surface_run_with_a_wall_gets_the_wall_y_plus_advice() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-vof-yplus-{}", std::process::id()));
+    let mut s = lifeboat_over_blocks(&dir);
+    execute(&mut s, "boundary.motion", json!({"region": "Sea", "name": "Sea floor", "motion": {"type": "slides", "velocity": [5.0, 0.0, 0.0]}})).unwrap();
     execute(&mut s, "run.start", json!({})).unwrap();
     let st = execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap().json;
     assert_eq!(st["state"], "finished", "{st}");
