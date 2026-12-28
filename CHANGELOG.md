@@ -253,6 +253,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A mesh you delete takes its boundaries with it.** They stayed on surfaces that nothing had, and the case could not run until you had deleted them one by one. The error about such a surface now has a button.
 - **A wing section opens on the wing.** The mesh and the pictures of a body that is tiny in its domain, such as a section in the middle of a circle 200 chords across, showed a disc of one colour. They start at the body; **Fit** shows it all, and **Fit part** goes back.
 - The tutorial on the wing section follows Studio as it is, with the numbers its run gives. It compared them with 0.00828, which is NASA's for a variant of the turbulence model; for the one that runs it is 0.0081.
+- On Linux, Studio no longer crashes at start when the keyboard library `libxkbcommon-x11` is
+  missing. It names the library and the command that installs it.
 
 ## [0.13.0] – 2026-12-25
 
