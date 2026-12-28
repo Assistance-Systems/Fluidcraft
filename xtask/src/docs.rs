@@ -35,10 +35,11 @@ const WORDMARK: &str = "assets/fluidcraft.svg";
 
 /// The guides written as one page each: (markdown file in the repository, page, title). Links to
 /// the markdown file from any other page go to its page.
-const PAGES: [(&str, &str, &str); 3] = [
+const PAGES: [(&str, &str, &str); 4] = [
     ("docs/user-guide.md", "user-guide.html", "User guide"),
     ("docs/ai-agents.md", "ai-agents.html", "AI agents (MCP)"),
     ("docs/comparison.md", "comparison.html", "How FluidCraft compares"),
+    ("docs/openfoam-benchmark.md", "openfoam-benchmark.html", "FluidCraft against OpenFOAM"),
 ];
 
 pub fn main(args: &[String]) -> Result<bool, String> {

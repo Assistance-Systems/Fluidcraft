@@ -20,6 +20,14 @@ the case, runs it and reads the result, while the advisor checks every step.
 
 </div>
 
+## Try it in five minutes
+
+1. Download the package for your system from the [latest release](https://github.com/Assistance-Systems/Fluidcraft/releases/latest) (Windows installer or ZIP, Linux AppImage, macOS build) and start `fluidcraft-studio`.
+2. On the start page click **Wind past a ball**, then press **Run**. The **Before you run** window says how many cells, how much memory and about how long it takes on your machine.
+3. Read the drag coefficient in the box above the tree and the advisor's verdict. Treat it as a first look on a coarse grid: compare it with a textbook value for a sphere at the same Reynolds number and expect a difference. The [first-run tutorial](docs/tutorials/00-first-run.md) walks through it.
+
+Windows is the most tested platform. Linux and macOS packages are built on every release but have had much less testing, so tell us what breaks: [open an issue](https://github.com/Assistance-Systems/fluidcraft/issues/new/choose).
+
 ## What it is
 
 FluidCraft is a computational fluid dynamics (CFD) program for engineers who want numbers you
@@ -311,6 +319,10 @@ far more validated physics, decades of industrial use, cluster scale and support
 and several now connect to AI agents over MCP too. FluidCraft is a young alpha; what it adds is
 that it is free and open, that the advisor's rules are open and cite their sources, and that
 anyone can rerun its validation from source.
+
+**Measured against OpenFOAM.** On three classic 2D cases (lid cavity, backward step, DFG cylinder) FluidCraft
+gives about the same answers as OpenFOAM, but is still 1.05 to 1.8 times slower on one core, and OpenFOAM
+scales better over several processes. Numbers and caveats: [docs/openfoam-benchmark.md](docs/openfoam-benchmark.md).
 
 ## Documentation
 
