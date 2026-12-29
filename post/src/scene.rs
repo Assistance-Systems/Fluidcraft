@@ -502,7 +502,7 @@ impl<'a> Builder<'a> {
                 let (mut surface, mut lines) = (Valued::<TriSurface>::default(), LineSet::default());
                 let offsets = repeat.offsets();
                 for d in &offsets {
-                    let s = section::section(self.set, crate::geom::add(*origin, crate::geom::scale(along, *d)), *normal, col, edges);
+                    let s = section::section_with(self.set, crate::geom::add(*origin, crate::geom::scale(along, *d)), *normal, col, edges, true);
                     surface.append(s.surface);
                     if edges {
                         append_lines(&mut lines, s.edges);
@@ -672,7 +672,7 @@ impl<'a> Builder<'a> {
                 }
             }
             Shape::Section { origin, normal } => {
-                let s = section::section(self.set, *origin, *normal, col, disp.edges);
+                let s = section::section_with(self.set, *origin, *normal, col, disp.edges, true);
                 if s.surface.triangles() == 0 {
                     self.note(format!("The section plane \"{name}\" misses the domain"));
                 }
