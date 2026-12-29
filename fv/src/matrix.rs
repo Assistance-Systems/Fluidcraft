@@ -9,6 +9,12 @@
 
 use crate::FvMesh;
 
+/// The size that a system is taken to have at least when its residual is measured ([`LduMatrix::norm_factor`]): one that is
+/// smaller by far counts as solved. What an even flow, or one at rest, still has to solve gets smaller with every solve, and
+/// below about 1e-155 its square is nought. The conjugate gradients then divided nought by nought, and a run stopped with
+/// "the flow diverged" (0.13.0: air at 0.5 m/s through an empty channel, in its eighth time step).
+pub const NOTHING: f64 = 1e-130;
+
 #[derive(Clone, Debug)]
 pub struct LduMatrix {
     pub diag: Vec<f64>,
@@ -77,7 +83,7 @@ impl LduMatrix {
     }
 
     /// Normalisation for residuals that makes them independent of the problem's scale:
-    /// Σ (|A x − A x̄| + |b − A x̄|), with x̄ the mean of x. The same idea as in common CFD codes.
+    /// Σ (|A x − A x̄| + |b − A x̄|), with x̄ the mean of x, and [`NOTHING`] more. The same idea as in common CFD codes.
     pub fn norm_factor(&self, m: &FvMesh, x: &[f64]) -> f64 {
         let n = x.len() as f64;
         let mean = x.iter().sum::<f64>() / n;
@@ -91,7 +97,7 @@ impl LduMatrix {
             .zip(&self.source)
             .map(|((a, ab), b)| (a - ab).abs() + (b - ab).abs())
             .sum::<f64>()
-            + 1e-300
+            + NOTHING
     }
 
     /// Implicit under-relaxation with factor `alpha` (0 < alpha ≤ 1): makes the matrix at least

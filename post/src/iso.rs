@@ -357,9 +357,7 @@ mod tests {
         let r = 0.3;
         let lat = lattice_set([20, 20, 20], [0.0; 3], 1.0 / 20.0, move |x: V3| norm(sub(x, c)), |_| [0.0; 3]);
         let mut s = isosurface(&lat, &per_zone(&lat), r, None);
-        let dev = |s: &Valued<TriSurface>| {
-            s.prim.positions.iter().map(|p| (norm(sub(p.map(|x| x as f64), c)) - r).abs()).fold(0.0, f64::max)
-        };
+        let dev = |s: &Valued<TriSurface>| s.prim.positions.iter().map(|p| (norm(sub(p.map(|x| x as f64), c)) - r).abs()).fold(0.0, f64::max);
         let (before, area0) = (dev(&s), s.area());
         smooth_geometry(&mut s, 5);
         let area1 = s.area();

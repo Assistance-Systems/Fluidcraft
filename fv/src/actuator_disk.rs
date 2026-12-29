@@ -100,6 +100,7 @@
 use crate::field::ScalarField;
 use crate::sources::{MomentumSource, SourceContext};
 use crate::{FvMesh, V3};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_case::setup::{unit, BoundaryKind, Region, ZoneShape};
 use fluidcraft_case::zones::{too_close, ActuatorDisk, DiskMode, DiskOnMesh, Distribution, Fan, Inflow};
 use fluidcraft_mesh::geom::{cross, dot, norm, scale, sub};
@@ -320,6 +321,20 @@ impl MomentumSource for PropellerDisk {
             None => advance_speed(v_disk, self.point.thrust, self.rho, self.cells.area()),
         };
         self.point = operating_point(&self.disk, 2.0 * self.cells.radius, self.rho, v_disk, v_a);
+    }
+
+    fn save(&self, w: &mut Writer, key: &str) {
+        w.f64s(&format!("{key}.disk"), &[self.point.thrust, self.point.torque]);
+    }
+
+    fn load(&mut self, r: &Reader, key: &str) -> Result<(), CheckpointError> {
+        let name = format!("{key}.disk");
+        if r.has(&name) {
+            if let [thrust, torque] = r.f64s(&name)?[..] {
+                (self.point.thrust, self.point.torque) = (thrust, torque);
+            }
+        }
+        Ok(())
     }
 
     fn add(&self, _ctx: &SourceContext, i: usize, su: &mut [f64], _sp: &mut [f64]) {

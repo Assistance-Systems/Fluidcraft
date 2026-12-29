@@ -80,10 +80,10 @@ fn hydrostatic_tank_stays_at_rest() {
                 if distort == 0.0 {
                     assert!(umax < 1e-5, "spurious currents {umax}");
                 } else {
-                    // Randomly displaced points: the cell-averaged density of a flat surface is not
-                    // a function of height alone, so the surface sloshes with an amplitude of the
-                    // point displacement (see VALIDATION.md). Only check it stays bounded.
-                    assert!(umax < 1.0, "spurious currents {umax}");
+                    // Randomly displaced points: how much water a cell holds under a flat surface is not a
+                    // function of its height alone, and a little of it moves (see VALIDATION.md): at most
+                    // 1.3 cm/s. Up to 0.13.0 it was 0.9 m/s, from a wrong force along slanted faces.
+                    assert!(umax < 0.03, "spurious currents {umax}");
                 }
                 assert!(dv < 1e-12, "water volume changed by {dv}");
                 if open_top {

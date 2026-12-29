@@ -273,9 +273,9 @@ pub fn couple(
 }
 
 /// The gas next to each film cell, for the film's heat: its temperature, its heat transfer
-/// coefficient h_g = ρ c_p D_w / d_n (D_w of the energy equation's wall treatment), the
-/// mass-transfer coefficient of the Chilton–Colburn analogy h_g/(ρ c_p Le^(2/3)) and its vapour
-/// density (its water vapour, or the fixed humidity).
+/// coefficient h_g = ρ_ref c_p D_w / d_n (D_w over ρ_ref, of the energy equation's wall treatment),
+/// the mass-transfer coefficient of the Chilton–Colburn analogy h_g/(ρ c_p Le^(2/3)), a velocity
+/// (ρ the gas's at the wall), and its vapour density (its water vapour, or the fixed humidity).
 fn gas_heat(run: &mut FilmRun, flow: &Simple) {
     let faces = run.mesh.faces.clone();
     let Some(th) = run.thermal.as_mut() else { return };
@@ -295,7 +295,8 @@ fn gas_heat(run: &mut FilmRun, flow: &Simple) {
         th.gas_t[c] = tg;
         th.htc[c] = cp.rho_cp * u;
         let lewis = cp.alpha / liquid.diffusivity_at(tg, cp.pressure).max(1e-300);
-        th.mass_transfer[c] = u / lewis.max(1e-12).powf(2.0 / 3.0);
+        let r = flow.density.as_ref().map_or(1.0, |d| d.boundary[f - ni]);
+        th.mass_transfer[c] = u / r / lewis.max(1e-12).powf(2.0 / 3.0);
         th.vapour[c] = match cp.vapour {
             Some(i) => flow.scalars[i].field.cells[o].clamp(0.0, 1.0) * cp.rho * flow.density.as_ref().map_or(1.0, |d| d.cells[o]),
             None => fh::vapour_density(cp.humidity * fh::liquid_vapour_pressure(&liquid, tg, 0.0), tg, liquid.molar_mass),

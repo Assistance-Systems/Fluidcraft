@@ -152,6 +152,8 @@ fn renames_follow_into_reports_scenes_studies_and_bindings() {
     let mut s = lifeboat();
     ok(&mut s, "report.add", json!({"report": {"name": "Hull drag", "type": "force", "direction": [1, 0, 0], "surfaces": ["Hull/*"]}}));
     ok(&mut s, "report.add", json!({"report": {"name": "Top force", "type": "force", "direction": [0, 0, 1], "surfaces": ["Top"]}}));
+    ok(&mut s, "report.add", json!({"report": {"name": "Top speed", "type": "volume", "statistic": "maximum", "field": "Velocity", "parts": ["Sea"]}}));
+    ok(&mut s, "plot.add", json!({"type": "histogram", "name": "Speeds", "field": "Velocity", "parts": ["Sea"], "bins": 8}));
     let scene = json!({"name": "On the hull", "type": "field", "displayers": [
         {"name": "Hull", "shape": {"type": "surfaces", "names": ["Hull/surface", "Top"]}, "color": {"type": "field", "field": {"name": "Pressure"}}}]});
     ok(&mut s, "scene.add", json!({"scene": scene}));
@@ -195,6 +197,14 @@ fn renames_follow_into_reports_scenes_studies_and_bindings() {
     ok(&mut s, "setup.rename", json!({"kind": "region", "name": "Sea", "new_name": "Ocean"}));
     assert_eq!(s.case.bindings[0].node, "regions/Ocean/Sky");
     assert_eq!(s.case.accepted[0].node.0, "regions/Ocean/Sky");
+    // and what is taken over the whole of it, which is no unknown part
+    assert_eq!(s.case.reports.by_name("Top speed").unwrap().parts(), ["Ocean"]);
+    assert_eq!(s.case.monitors.by_name("Speeds").unwrap().histogram.as_ref().unwrap().parts, ["Ocean"]);
+    let on_report = |s: &Session| s.case.issues().into_iter().filter(|i| i.node.0 == "reports/Top speed").map(|i| i.message).collect::<Vec<_>>();
+    assert!(on_report(&s).is_empty(), "{:?}", on_report(&s));
+    ok(&mut s, "object.patch", json!({"kind": "report", "name": "Top speed", "path": "/parts", "value": ["Sky"]}));
+    assert!(on_report(&s).concat().contains("no region, solid or derived part with a volume called \"Sky\""), "{:?}", on_report(&s));
+    ok(&mut s, "case.undo", json!({}));
 
     // each rename is one undo step
     ok(&mut s, "case.undo", json!({}));

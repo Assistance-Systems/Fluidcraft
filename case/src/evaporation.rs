@@ -420,7 +420,8 @@ pub fn set(c: &mut Continuum, evaporation: Option<Evaporation>) -> Vec<String> {
 /// [`Setup::issues`] for a free-surface physics with heat.
 pub fn free_surface_heat_issues(setup: &Setup, c: &Continuum, en: &NodePath) -> Vec<Issue> {
     let mut v = vec![];
-    let Some(e) = &c.energy else {
+    // (an ideal gas needs its heat: `physics.ideal_gas` comes first)
+    let Some(e) = c.energy.as_ref().filter(|_| c.equation_of_state.is_constant_density()) else {
         return v;
     };
     let off = || json!({"physics": c.name, "energy": null});

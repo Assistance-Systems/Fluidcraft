@@ -8,6 +8,9 @@
 //! after each outer iteration. That lags the interpolation by one outer iteration. A constraint
 //! may instead solve the system itself with the donor weights as implicit matrix rows
 //! ([`CellConstraint::solve`]), which removes the lag.
+//!
+//! The free-surface solver has no outer iterations to make up for the lag in: it finds the pressure of all meshes
+//! together ([`solve::joined`](crate::solve::joined)).
 
 use crate::solve::{Controls, SolveInfo};
 use crate::{FvMesh, LduMatrix, V3};
@@ -67,6 +70,16 @@ pub struct MeshMove {
     /// Cells whose values were meaningful at the start of the step (solved, interpolated or
     /// filled); the uncovered cells are filled from these.
     pub known: Vec<bool>,
+    /// The cells that go with a body and the body's state at the end of the step: their walls have its speed
+    /// there, not the mean over the step that the points give.
+    pub bodies: Vec<(std::ops::Range<usize>, fluidcraft_case::RigidBodyState)>,
+}
+
+impl MeshMove {
+    /// The speed at `x` on a face of `cell` at the end of the step, if the cell goes with a body.
+    pub fn speed(&self, cell: usize, x: V3) -> Option<V3> {
+        self.bodies.iter().find(|(cells, _)| cells.contains(&cell)).map(|(_, b)| b.point_velocity(x))
+    }
 }
 
 /// Moves part of the mesh with bodies and redoes the constraint (an overset body mesh). The

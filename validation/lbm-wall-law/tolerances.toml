@@ -45,10 +45,8 @@ metric = "mean speed over u_tau in a round pipe with sand on its wall"
 max_abs_error_pct = 6.0
 note = "a smooth wall would give 24.4 where 14.98 is right"
 [[check]]
-grid = "all"
 metric = "what the walls take of what is pushed, against what the law gives for the speed two cells out"
 max_abs_error_pct = 6.0
 [[check]]
-grid = "all"
 metric = "mean density at the end: no fluid gets through the walls"
 max_abs_error_pct = 0.1

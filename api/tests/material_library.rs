@@ -4,14 +4,25 @@
 use fluidcraft_api::{execute, registry, Session};
 use serde_json::json;
 
-fn own_library(tag: &str) {
+/// A library of this test's own, empty. Where it is, is a setting of the whole program, so that one
+/// test at a time has one: until what this returns is dropped.
+fn own_library(tag: &str) -> std::sync::MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let held = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("FLUIDCRAFT_MATERIAL_LIBRARY", std::env::temp_dir().join(format!("fluidcraft-matlib-{tag}-{}.json", std::process::id())));
+    remove_library();
+    held
+}
+
+fn remove_library() {
+    let file = fluidcraft_api::matlib::user_path();
+    let _ = std::fs::remove_file(file.with_extension("lock"));
+    let _ = std::fs::remove_file(file);
 }
 
 #[test]
 fn the_library_lists_searches_adds_saves_and_deletes() {
-    own_library("a");
-    let _ = std::fs::remove_file(fluidcraft_api::matlib::user_path());
+    let _own = own_library("a");
     for id in ["material.library.list", "material.library.add", "material.library.save", "material.library.delete"] {
         let c = registry().iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id}"));
         assert!(!c.summary.is_empty());
@@ -45,7 +56,34 @@ fn the_library_lists_searches_adds_saves_and_deletes() {
     execute(&mut s, "material.library.delete", json!({"name": "Brine"})).unwrap();
     assert!(execute(&mut s, "material.library.delete", json!({"name": "Brine"})).is_err());
     assert!(execute(&mut s, "material.library.delete", json!({"name": "Water 20 C"})).is_err());
-    let _ = std::fs::remove_file(fluidcraft_api::matlib::user_path());
+    remove_library();
+}
+
+/// Several windows, or agents beside Studio, save to the library and delete from it at the same
+/// moment: every save goes well, and every material that was saved and not deleted is there afterwards.
+#[test]
+fn materials_saved_at_once_are_all_kept() {
+    let _own = own_library("at-once");
+    let names: Vec<String> = (0..24).map(|i| format!("Oil no. {i}")).collect();
+    std::thread::scope(|t| {
+        for some in names.chunks(4) {
+            t.spawn(move || {
+                let mut s = Session::default();
+                for name in some {
+                    execute(&mut s, "material.add", json!({"material": {"name": name, "density": 900.0, "viscosity": 0.1}})).unwrap();
+                    execute(&mut s, "material.library.save", json!({"material": name})).unwrap();
+                }
+                execute(&mut s, "material.library.delete", json!({"name": some[0]})).unwrap();
+            });
+        }
+    });
+    let kept = execute(&mut Session::default(), "material.library.list", json!({"search": "oil no."})).unwrap().json;
+    let mut kept: Vec<String> = kept["materials"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().to_string()).collect();
+    let mut saved: Vec<String> = names.chunks(4).flat_map(|some| some[1..].to_vec()).collect();
+    kept.sort();
+    saved.sort();
+    assert_eq!(kept, saved);
+    remove_library();
 }
 
 #[test]

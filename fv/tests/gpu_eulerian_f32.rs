@@ -954,9 +954,14 @@ fn layers_of_gas_in_tall_cells_build_the_structure_again_and_the_run_agrees_with
             let e = state_errors(&host.solver, &cpu.solver);
             show(&format!("{name}, layers {pattern}"), &e);
             worst_err = worst_err.max(worst(&e));
+            // The gas's velocity where there is next to no gas (the edges of the bands) is a momentum divided by the smallest fraction, 1e-6, so
+            // that the stop of the pressure solves, 1e-12, shows there as 1e-8 of the velocities (2e-10 with the stop at 1e-14 on both sides).
+            for (n, v) in &e {
+                let bound = if matches!(*n, "ud" | "phi_c" | "phi_d") { 1e-7 } else { 1e-9 };
+                assert!(*v < bound, "{name}, layers {pattern}: {n} {v:e}");
+            }
         }
         println!("TABLE | structure builds per step | gas layers, {name} | F64 | the swarm's three steps, then three steps in each of three layered patterns: {seq:?} | fields {worst_err:.1e}");
-        assert!(worst_err < 1e-9, "{name}: {worst_err:e}");
         result.push((name, seq));
     }
     assert!(result[0].1[0] >= 1, "the first step builds the structure: {result:?}");
@@ -1091,7 +1096,9 @@ fn cost_of(ctx: &Arc<GpuContext>, prec: Precision, s: &Setup, steps: usize) -> (
 }
 
 /// The host's cost of a step (design R2, work package E5): the submissions and read-backs per step of the 8 x 32 column with an outlet, in both
-/// precisions, at most the 8 of the laminar step and the 9 of the turbulent one of the fourth work package (the dispatches at most its 784 and 924).
+/// precisions, at most the 8 of the laminar step and the 9 of the turbulent one of the fourth work package, and the dispatches at most 864 and 1016
+/// (784 and 924 before 2026-12-24: with the velocities of both phases from one mixed solve the correctors start further from the answer, 57 iterations a
+/// step where it was 50, so 803 and 956 dispatches in 64-bit numbers where it was 724 and 869).
 /// A step is a submission for the transport and two for each of the three pressure solves (the set-up of the multigrid solve and its iterations,
 /// the assembly in the first and the correction in the last), plus the turbulence's: 7 and 8 when every solve's first block of iterations is enough,
 /// which the number of iterations each corrector of the step needed the step before sizes. The first step (the projection of the starting fluxes and
@@ -1104,7 +1111,7 @@ fn a_step_costs_at_most_eight_submissions_laminar_and_nine_turbulent_in_both_pre
         if !ctx.supports(prec) {
             continue;
         }
-        for (name, s, submits, dispatches) in [("laminar", outlet_column(0.0), 8.0, 784.0), ("SST", turbulent_column(false), 9.0, 924.0)] {
+        for (name, s, submits, dispatches) in [("laminar", outlet_column(0.0), 8.0, 864.0), ("SST", turbulent_column(false), 9.0, 1016.0)] {
             let (sub, rb, disp, writes, first) = cost_of(&ctx, prec, &s, 8);
             println!("TABLE | cost of a step | {name} | {prec:?} | {sub:.2} submissions, {rb:.2} read-backs, {disp:.0} dispatches, {writes:.1} buffer writes; the first step {first} submissions");
             assert!(first <= 16.0, "{name}, {prec:?}: the first step costs {first} submissions");

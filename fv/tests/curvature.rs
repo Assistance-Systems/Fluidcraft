@@ -22,6 +22,7 @@ use fluidcraft_fv::turbulence::{Inflow, Model, TurbBc, Turbulence, WallTreatment
 use fluidcraft_fv::{FvMesh, ScalarField, V3};
 use fluidcraft_mesh::block::{hex_faces, BlockMesh};
 use fluidcraft_mesh::build::{build, PatchSpec};
+use fluidcraft_mesh::periodic::{couple, PeriodicKind, PeriodicSpec};
 use fluidcraft_mesh::{PatchKind, PolyMesh};
 use serde_json::{json, Value};
 use std::f64::consts::PI;
@@ -197,6 +198,91 @@ fn couette_flow_has_the_factor_of_the_exact_solution_in_any_frame() {
                 "{form:?}, raised {raised}: largest error {rest_error} of f_rotation − 1"
             );
             assert!(turning_error < 0.02, "{form:?}, raised {raised}: largest error {turning_error} of f_rotation − 1 seen from the frame");
+        }
+    }
+}
+
+/// The first `n` of the `nt` cells round of [`annulus`], their two sides joined as a rotational
+/// periodic pair; cell i + n j is cell i + nt j of the whole ring.
+fn sector(n: usize, nt: usize, nr: usize) -> PolyMesh {
+    let pid = |i: usize, j: usize, k: usize| i + (n + 1) * (j + (nr + 1) * k);
+    let mut pts = vec![];
+    for z in [0.0, DEPTH] {
+        for j in 0..=nr {
+            let r = R1 + (R2 - R1) * j as f64 / nr as f64;
+            for i in 0..=n {
+                let t = 2.0 * PI * i as f64 / nt as f64;
+                pts.push([r * t.cos(), r * t.sin(), z]);
+            }
+        }
+    }
+    let mut cells = vec![];
+    for j in 0..nr {
+        for i in 0..n {
+            cells.push(hex_faces(&[
+                pid(i, j, 0),
+                pid(i + 1, j, 0),
+                pid(i + 1, j + 1, 0),
+                pid(i, j + 1, 0),
+                pid(i, j, 1),
+                pid(i + 1, j, 1),
+                pid(i + 1, j + 1, 1),
+                pid(i, j + 1, 1),
+            ]));
+        }
+    }
+    let specs = [
+        PatchSpec::new("inner", PatchKind::Wall),
+        PatchSpec::new("outer", PatchKind::Wall),
+        PatchSpec::new("frontAndBack", PatchKind::Empty),
+        PatchSpec::new("first", PatchKind::Patch),
+        PatchSpec::new("last", PatchKind::Patch),
+    ];
+    let end = 2.0 * PI * n as f64 / nt as f64;
+    let mesh = build(pts, &cells, &specs, |_, p| {
+        let radius = |q: &[f64; 3]| q[0].hypot(q[1]);
+        let angle = |q: &[f64; 3]| q[1].atan2(q[0]);
+        if p.iter().all(|q| q[2].abs() < 1e-12) || p.iter().all(|q| (q[2] - DEPTH).abs() < 1e-12) {
+            2
+        } else if p.iter().all(|q| (radius(q) - R1).abs() < 1e-9) {
+            0
+        } else if p.iter().all(|q| (radius(q) - R2).abs() < 1e-9) {
+            1
+        } else if p.iter().all(|q| angle(q).abs() < 1e-9) {
+            3
+        } else {
+            assert!(p.iter().all(|q| (angle(q) - end).abs() < 1e-9));
+            4
+        }
+    })
+    .unwrap();
+    let pair = PeriodicSpec {
+        name: "period".into(),
+        side_a: vec!["first".into()],
+        side_b: vec!["last".into()],
+        kind: PeriodicKind::Rotation { axis: [0.0, 0.0, 1.0], origin: [0.0; 3], angle: None },
+    };
+    couple(&mesh, &[pair]).unwrap().mesh
+}
+
+#[test]
+fn a_sector_closed_by_a_rotational_pair_has_the_factor_of_the_whole_ring() {
+    // the change of S along the flow is made of the two cells beside each face; beside the
+    // pair one of them is at the other side of the sector, where S has other components
+    let (n, nt, nr) = (16, 128, 12);
+    let (ring, part) = (FvMesh::new(annulus(nt, nr)), FvMesh::new(sector(n, nt, nr)));
+    for flow in [Couette::new(1.0, 0.0), Couette::new(0.0, 1.0)] {
+        for form in [Form::SpalartAllmaras, Form::Sst] {
+            for frame in [0.0, 0.7] {
+                let (want, got) = (discrete(&ring, flow, form, frame), discrete(&part, flow, form, frame));
+                let mut worst = 0.0_f64;
+                for j in 0..nr {
+                    for i in 0..n {
+                        worst = worst.max((got[i + n * j] - want[i + nt * j]).abs());
+                    }
+                }
+                assert!(worst < 1e-8, "{form:?}, frame {frame}: the factors differ by {worst}");
+            }
         }
     }
 }

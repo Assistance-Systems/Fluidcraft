@@ -157,6 +157,7 @@ fn main() {
                     let g = gpu::stats().since(before);
                     counts = gpu::GpuStats {
                         submits: counts.submits + g.submits,
+                        packets: counts.packets + g.packets,
                         readbacks: counts.readbacks + g.readbacks,
                         passes: counts.passes + g.passes,
                         dispatches: counts.dispatches + g.dispatches,

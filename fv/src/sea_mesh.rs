@@ -26,7 +26,7 @@ use fluidcraft_case::motion::{RigidBodyState, Transform};
 use fluidcraft_case::setup::{SeaMesh, SeaPose};
 use fluidcraft_mesh::octree::{FreeSurfaceBand, OctreeSpec, RefinementBox, RefinementSphere, Surface};
 use fluidcraft_mesh::search::Aabb;
-use fluidcraft_mesh::V3;
+use fluidcraft_mesh::{PolyMesh, V3};
 use fluidcraft_motion::setup::StartPose;
 
 /// Cells of each size before the size doubles, for a geometric growth factor per layer.
@@ -39,6 +39,14 @@ pub fn buffer_layers(growth: f64) -> usize {
 pub fn hull_in_pose(hull: &[[V3; 3]], drawn: &RigidBodyState, start: &RigidBodyState) -> Vec<[V3; 3]> {
     let t = Transform::between(drawn, start);
     hull.iter().map(|tri| tri.map(|p| t.apply(p))).collect()
+}
+
+/// `mesh`, made with the body in pose `drawn`, where it is with the body in pose `start`: every point goes with the body.
+pub fn mesh_in_pose(mesh: &mut PolyMesh, drawn: &RigidBodyState, start: &RigidBodyState) {
+    if (drawn.pos, drawn.quat) != (start.pos, start.quat) {
+        let t = Transform::between(drawn, start);
+        mesh.set_points(mesh.points().iter().map(|x| t.apply(*x)).collect());
+    }
 }
 
 /// The hull in the pose the plan draws the sea around (`sea.pose`): the hand-off pose (`start`,
