@@ -110,8 +110,15 @@ fn constant_density_fingerprints() -> [u64; 3] {
 /// reference machine's floating point, see `golden/mod.rs`; the linear solvers reduce in fixed
 /// chunks, so they do not depend on the thread count), except the third, the k-ω SST run: SST
 /// takes the cell mean of its ω sources next to walls since 2026-12-19, so it was taken again then
-/// (it was 4053424130721984935).
-const BEFORE: [u64; 3] = [3625333771318689590, 7101580702390367102, 6620717646235311423];
+/// (it was 4053424130721984935). All three were taken again on 2026-12-24, when the temperature, the
+/// gas shares and the other scalars were kept between what is round them (`ops::transport_bounded`):
+/// they were 3625333771318689590, 7101580702390367102 and 6620717646235311423.
+/// All three were taken again on 2026-12-25 (they were 1476453530241456058, 11031626750397356548 and
+/// 14004978269496199458). The second, in time, when the face fluxes took in what the iterations of a
+/// step hold back, and kept what they have over the interpolated velocity for a time that goes by
+/// the flow and not by the step: its speeds moved by up to 3 %. In the other two every field is the
+/// same within 2·10⁻¹⁴ of itself.
+const BEFORE: [u64; 3] = [13048861301014496636, 3727036287278185261, 11296706659029391538];
 
 #[test]
 fn constant_density_path_is_unchanged_bit_for_bit() {

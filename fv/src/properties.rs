@@ -40,7 +40,7 @@
 
 use crate::field::{Bc, ScalarField};
 use crate::grad;
-use crate::ops::{self, Convection, TimeScheme};
+use crate::ops::{self, TimeScheme};
 use crate::scalar::{LinearSource, ScalarKind};
 use crate::simple::Simple;
 use crate::turbulence::TurbBc;
@@ -389,7 +389,7 @@ impl Properties {
         field.cells.iter_mut().zip(&self.mu).for_each(|(v, mu)| *v = mu / self.rho_ref);
         field.boundary.copy_from_slice(&self.nu_face[ni..]);
         let gnu = grad::least_squares(m, &field);
-        let gu: Vec<Vec<crate::V3>> = (0..3).map(|j| grad::least_squares(m, &flow.u[j])).collect();
+        let gu = crate::periodic::velocity_gradients(m, &flow.u);
         for (i, t) in self.transpose.iter_mut().enumerate() {
             t.par_iter_mut().with_min_len(crate::par::MIN_LEN).enumerate().for_each(|(c, t)| *t = (0..3).map(|j| gu[j][c][i] * gnu[c][j]).sum());
         }
@@ -465,13 +465,21 @@ impl Properties {
         }
     }
 
-    /// The laminar diffusivity and the kinematic viscosity on boundary face `b` for scalar `i`
-    /// (the wall law's molecular Prandtl or Schmidt number is their ratio), when this model
-    /// gives them.
-    pub(crate) fn wall_laminar(&self, flow: &Simple, i: usize, b: usize) -> Option<(f64, f64)> {
-        let ni = flow.m.n_internal();
-        let d = self.laminar_faces(flow, i)?[ni + b];
-        Some((d, self.mu_b[b] / self.rho_ref))
+    /// The laminar diffusivity of scalar `i` on boundary face `b`, when this model gives it, and the
+    /// viscosity μ/ρ_ref there, m²/s (`nu` when it does not follow the temperature).
+    pub(crate) fn at_boundary(&self, flow: &Simple, i: usize, b: usize, nu: f64) -> (Option<f64>, f64) {
+        let f = flow.m.n_internal() + b;
+        (self.laminar_faces(flow, i).map(|d| d[f]), if self.viscosity { self.nu_face[f] } else { nu })
+    }
+
+    /// The same in cell `c`.
+    pub(crate) fn in_cell(&self, i: usize, c: usize, nu: f64) -> (Option<f64>, f64) {
+        let d = match &self.source {
+            _ if Some(i) == self.temperature => self.conductivity.then(|| self.lambda[c] / (self.rho_ref * self.c_ref)),
+            Source::Mixture { gases, .. } => gases.iter().position(|&g| g == i).map(|k| self.d_cells[k][c]),
+            Source::Laws(_) => None,
+        };
+        (d, if self.viscosity { self.mu[c] / self.rho_ref } else { nu })
     }
 
     /// The face diffusivity of scalar `i` with this model's laminar part, as
@@ -493,7 +501,7 @@ impl Properties {
                 // convection: the wall layer (D_w over the half cell) and the outside (h) in
                 // series, as the constant properties have it
                 for f in patch.faces() {
-                    let dw = if flow.kinds[k] == TurbBc::Wall { flow.wall_diffusivity(i, f - ni) } else { s.spec.diffusivity };
+                    let dw = flow.boundary_diffusivity(i, f);
                     let dn = flow.face_normal_distance(f);
                     g[f] = dn / (dn / dw.max(1e-300) + 1.0 / h);
                 }
@@ -509,7 +517,7 @@ impl Properties {
         }
         if let Some(vd) = &flow.density {
             for (f, gf) in g.iter_mut().enumerate() {
-                if f >= ni && (s.flux_in[m.face_patch[f - ni]].is_some() || s.robin[m.face_patch[f - ni]].is_some()) {
+                if flow.whole_at_boundary(i, f) {
                     continue;
                 }
                 let r = vd.faces[f];
@@ -636,20 +644,21 @@ impl Properties {
             bcs: tf.bcs.clone(),
             old: self.delta_cells(flow, ti, 1),
             old_old: self.delta_cells(flow, ti, 2),
+            shut: Vec::new(),
         };
         let g = grad::least_squares(m, &field);
         let gl = grad::cell_limited(m, &field, &g);
-        let mut a = ops::convection(m, flux, &field, Convection::LimitedLinear, Some(&gl));
         // turbulent diffusion only (conduction acts on the temperature itself)
+        let mut gamma = vec![0.0; m.mesh.n_faces()];
         if let Some(turb) = &flow.turbulence {
             let prt = s.spec.turbulent_number;
-            let mut gamma = ops::interpolate(m, &turb.nut().iter().map(|v| v / prt).collect::<Vec<f64>>());
+            gamma = ops::interpolate(m, &turb.nut().iter().map(|v| v / prt).collect::<Vec<f64>>());
             if let Some(d) = &flow.density {
                 gamma.iter_mut().zip(&d.faces).for_each(|(gf, r)| *gf *= r);
             }
             gamma[ni..].iter_mut().for_each(|v| *v = 0.0);
-            a.add(&ops::laplacian(m, &gamma, &field, Some(&g)));
         }
+        let mut a = ops::transport_bounded(m, flux, &gamma, &field, &g, &gl, false);
         let scheme = |t: &crate::simple::Transient| if s.first_order_time { TimeScheme::Euler } else { t.scheme };
         let time = flow.transient.as_ref().filter(|_| field.old.is_some()).map(|t| (t.dt, scheme(t)));
         if let Some((dt, sch)) = time {

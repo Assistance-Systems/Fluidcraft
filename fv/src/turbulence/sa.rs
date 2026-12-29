@@ -607,6 +607,14 @@ impl RansModel for SpalartAllmaras {
         self.des.as_ref().map(|d| d.output_fields()).unwrap_or_default()
     }
 
+    fn state(&self) -> Vec<(&'static str, &[f64])> {
+        self.des.as_ref().map(|d| d.state()).unwrap_or_default()
+    }
+
+    fn state_mut(&mut self) -> Vec<(&'static str, &mut Vec<f64>)> {
+        self.des.as_mut().map(|d| d.state_mut()).unwrap_or_default()
+    }
+
     fn convection_blend(&self) -> Option<&[f64]> {
         self.des.as_ref().map(|d| &d.blend[..])
     }

@@ -573,7 +573,9 @@ impl Checkpointable for FsiSolver {
             w.u64("steady_iterations", self.steady_iterations as u64);
             w.u64("exchanges", self.exchanges as u64);
             w.scope("structure", |w| self.structure.save(w));
-            w.scope("coupler", |w| self.coupler.save(w));
+            w.scope("coupler", |w| self.coupler.save(w, !self.transient));
+            // the fluxes the mesh had in the last step, which the next one's second-order time derivative needs
+            self.fv.flow.save_motion(w);
         });
     }
 
@@ -594,7 +596,8 @@ impl Checkpointable for FsiSolver {
             self.steady_iterations = r.u64("steady_iterations")? as usize;
             self.exchanges = r.u64("exchanges")? as usize;
             r.scope("structure", |r| self.structure.load(r))?;
-            r.scope("coupler", |r| self.coupler.load(r))
+            r.scope("coupler", |r| self.coupler.load(r))?;
+            self.fv.flow.load_motion(r)
         })?;
         if self.fc_start.len() != self.faces.len() {
             return Err(CheckpointError::Mismatch("the restart file couples other surfaces".into()));

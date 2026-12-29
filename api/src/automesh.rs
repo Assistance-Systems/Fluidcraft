@@ -128,8 +128,8 @@ fn wake_rows(p: &MeshPlan) -> Vec<PlanRow> {
     vec![onoff, dir, len, spread]
 }
 
-/// What the three meshers are good for, for the row's hover text.
-const MESHER_HELP: &str = "Trimmed hexahedra are the fastest per cell. Polyhedra (mostly 14 faces) come from the same octree with about 2.3 times the cells, each with 14 neighbours instead of 6, and cost more per cell. Tetrahedra are the most robust round difficult shapes, about 12 to every cube of the octree. Prism layers stand on all three (on tetrahedra and polyhedra they are extruded from the inflated surface, so they keep their whole thickness). The last two stop at fewer cells than the trimmed mesh's 20 million: about 19 million tetrahedra, 3.5 million polyhedra.";
+/// What the meshers are good for, for the row's hover text.
+const MESHER_HELP: &str = "Trimmed hexahedra are the fastest per cell. Polyhedra (mostly 14 faces) come from the same octree with about 2.3 times the cells, each with 14 neighbours instead of 6, and cost more per cell. Tetrahedra are the most robust round difficult shapes, about 12 to every cube of the octree. Advancing layers are for parts with sharp edges, as the advancing layer mesher of STAR-CCM+: the prism layers grow out from an even mesh of the surface, whole round every edge and into every corner, and polyhedra fill the rest. Prism layers stand on all of them (on tetrahedra and polyhedra they are extruded from the inflated surface, so they keep their whole thickness). The others stop at fewer cells than the trimmed mesh's 20 million: about 19 million tetrahedra, 3.5 million polyhedra.";
 
 /// The choice of mesher: trimmed unless you picked another.
 fn mesher_row(c: &AutoMeshControls) -> PlanRow {
@@ -271,6 +271,19 @@ fn min_volume_row(v: f64) -> QualityRow {
         ok: v > 0.0,
         limit: "above 0 m³",
         hint: "a cell with no volume or a negative one is broken and stops the solver",
+    }
+}
+
+/// The smallest cell of a mesh away from its walls, `h` m across: the one that limits the time step of most runs in time.
+pub fn free_cell_row(h: f64) -> QualityRow {
+    QualityRow {
+        field: "free_cell_size",
+        label: "Smallest cell away from walls",
+        value: h,
+        text: length(h),
+        ok: true,
+        limit: "",
+        hint: "the edge of the smallest cell that is farther from the walls than it is long: the flow crosses it, so its size and the speed of the flow set the time step of a run in time. The thinner cells along a wall do not count, since the flow goes along them",
     }
 }
 

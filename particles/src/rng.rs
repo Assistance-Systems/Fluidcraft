@@ -14,6 +14,8 @@ pub struct Rng {
     spare: Option<f64>,
 }
 
+crate::restart::stored!(Rng { state, spare });
+
 impl Rng {
     /// A stream for `seed` and `stream` (a parcel number, an injector index, a step).
     pub fn new(seed: u64, stream: u64) -> Rng {

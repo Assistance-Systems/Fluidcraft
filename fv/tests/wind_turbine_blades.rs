@@ -169,8 +169,8 @@ fn compared(tsr: f64, fine: f64, most: usize, limits: [f64; 2]) {
     }
 }
 
-/// A grid small enough to run with the other tests. The sector gives 0.392 and 0.759 on it once it is at rest, and all three blades on the
-/// same cells, without periodic sides, 0.372 and 0.740: 0.13.0 does not turn everything between those sides. The limits hold for both.
+/// A grid small enough to run with the other tests. The sector gives 0.372 and 0.734 on it once it is at rest, and all three blades on the
+/// same cells, without periodic sides, 0.371 and 0.734. In 0.13.0, which did not turn everything between those sides, the sector gave 0.392 and 0.759.
 #[test]
 fn a_coarse_turbine_gives_about_the_measured_power_and_thrust() {
     compared(6.0, 0.4, 200, [0.10, 0.10]);

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A block on the ground of a wind tunnel, meshed as the case would be: at the foot of its walls the
-//! mesh keeps the points of its own lines, so the walls slope over the lowest cells and the wall
+//! A block on the ground of a wind tunnel, meshed as the case would be: its walls lean, so the wall
 //! layers on them end on the ground at a slant.
 
 use fluidcraft_case::roughness::WallRoughness;
@@ -17,9 +16,13 @@ use serde_json::json;
 
 type V3 = [f64; 3];
 
-/// The surface of the box from `a` to `b`.
-fn block(a: V3, b: V3) -> Vec<[V3; 3]> {
-    let p = |i: usize| [0, 1, 2].map(|k| if i >> k & 1 == 1 { b[k] } else { a[k] });
+/// The surface of a block from `a` to `b` whose walls lean in: its top ends `lean` before its foot on every side.
+fn block(a: V3, b: V3, lean: f64) -> Vec<[V3; 3]> {
+    let p = |i: usize| {
+        let (x, y, up) = (i & 1, i >> 1 & 1, i >> 2);
+        let inwards = [lean, -lean].map(|v| up as f64 * v);
+        [[a[0], b[0]][x] + inwards[x], [a[1], b[1]][y] + inwards[y], [a[2], b[2]][up]]
+    };
     let sides = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
     sides.iter().flat_map(|q| [[p(q[0]), p(q[1]), p(q[2])], [p(q[0]), p(q[2]), p(q[3])]]).collect()
 }
@@ -40,8 +43,9 @@ fn askew(m: &PolyMesh) -> usize {
 
 #[test]
 fn the_ground_beside_a_block_sees_the_wind_of_its_own_cells() {
-    // 8 m deep, 12 m wide and 6 m high, on a field (roughness length 50 mm), in 8 m/s
-    let parts = vec![("Block/surface".to_string(), block([-4.0, -6.0, 0.0], [4.0, 6.0, 6.0]))];
+    // 8 m deep, 12 m wide and 6 m high, on a field (roughness length 50 mm), in 8 m/s. Its walls lean by 14°: those of
+    // an upright block used to do so by themselves over the lowest cells, before the mesh had their foot in its place
+    let parts = vec![("Block/surface".to_string(), block([-4.0, -6.0, 0.0], [4.0, 6.0, 6.0], 1.5))];
     let domain: Domain = serde_json::from_value(json!({
         "x_min": 22.0, "x_max": 40.0, "y_min": 21.0, "y_max": 21.0, "z_min": 0.0, "z_max": 18.0,
         "unit": "metres", "automatic": false

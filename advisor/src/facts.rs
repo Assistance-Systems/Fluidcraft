@@ -716,6 +716,9 @@ pub struct Lattice {
     /// `case.get` shows as `derived.les`, from `fluidcraft::preflight::Estimate`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub les_at_reynolds: Option<f64>,
+    /// Its walls take the friction of the law of the wall then (`derived.wall_law` of `case.get`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wall_law: bool,
 }
 
 /// Where a finite-volume mesh comes from.
@@ -723,7 +726,7 @@ pub struct Lattice {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum FvSource {
-    /// A structured block of hexahedra with no refinement or prism layers at the body.
+    /// A structured block of hexahedra: the box round the body, without the body.
     Block,
     /// A mesh file made elsewhere.
     File,

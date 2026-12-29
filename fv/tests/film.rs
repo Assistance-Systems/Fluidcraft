@@ -94,7 +94,13 @@ fn fingerprints_without_films() -> [u64; 3] {
 /// fbc96cb on the reference machine's floating point, see `golden/mod.rs`), except the third, the
 /// k-ω SST run: SST takes the cell mean of its ω sources next to walls since 2026-12-19, so it was
 /// taken again then (it was 12253404262651516849).
-const WITHOUT_FILMS: [u64; 3] = [9379349742044341369, 5731753959551455263, 6385780551229614551];
+/// All three were taken again on 2026-12-25 (they were 9379349742044341369, 5731753959551455263 and
+/// 6385780551229614551). The second, in time, when the face fluxes took in what the iterations of a
+/// step hold back, and kept what they have over the interpolated velocity for a time that goes by
+/// the flow and not by the step: its small speeds across the channel moved by up to 1.4 %,
+/// everything else by less than 10⁻⁴ of itself. In the other two every field is the same within
+/// 2·10⁻¹³ of itself.
+const WITHOUT_FILMS: [u64; 3] = [2328808895728703257, 17798271206050020069, 779702916449246029];
 
 /// Runs without a liquid film give the same results as before, bit for bit.
 #[test]

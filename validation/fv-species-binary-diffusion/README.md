@@ -46,10 +46,10 @@ Cells and time step halved together (`helium_air_interdiffusion_converges_at_sec
 
 | Cells | Δt | L2 error, mole fraction | order | L2 error, velocity | order |
 |---|---|---|---|---|---|
-| 50 | 0.08 s | 5.10e-4 | | 6.09e-5 m/s | |
-| 100 | 0.04 s | 1.33e-4 | 1.94 | 1.54e-5 m/s | 1.98 |
-| 200 | 0.02 s | 3.31e-5 | 2.00 | 3.85e-6 m/s | 2.00 |
-| 400 | 0.01 s | 8.28e-6 | 2.00 | 9.59e-7 m/s | 2.00 |
+| 50 | 0.08 s | 5.10e-4 | | 5.72e-5 m/s | |
+| 100 | 0.04 s | 1.33e-4 | 1.94 | 1.51e-5 m/s | 1.92 |
+| 200 | 0.02 s | 3.31e-5 | 2.00 | 3.82e-6 m/s | 1.98 |
+| 400 | 0.01 s | 8.28e-6 | 2.00 | 9.57e-7 m/s | 2.00 |
 
 Both go to the exact solution at the second order of the scheme, also the velocity, which only the
 change of density drives.

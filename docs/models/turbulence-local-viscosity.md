@@ -26,12 +26,30 @@ viscosity from the material's property method in each cell.
 | LES (WALE, Smagorinsky, dynamic) | van Driest damping y⁺ = y u_τ/ν from the nearest wall face's ν |
 | DES, DDES, IDDES (SST and SA bases) | f_d with ν + ν_t, the shielding r_d, the SA ψ(χ) |
 | Wall treatment | friction velocity u_τ, y⁺ and the wall flux's viscosity, from the wall face's ν; the rough-wall k_s⁺ |
+| Heat (and gases) through a wall | the thermal law of the wall, from the fluid between the wall and the cell: see below |
 | Curvature correction, QCR | no ν in their formulas; they follow the model they act on |
 
 The wall face's value is μ(T_wall)/ρ for a property law at a heated wall, the wall shear rate's
 viscosity for a non-Newtonian fluid. The momentum flux through a wall takes the wall treatment's
 value (ν where the sublayer is resolved, more with a wall function) on top of the wall face's
 ν, as before.
+
+## Heat through a wall
+
+Where a wall treatment is in charge, the heat goes from the wall to the first cell by Kader's (1981) thermal
+law of the wall, q = ρ_w c_p u_τ (T_w − T_P)/T⁺(y⁺, Pr), and never by less than the fluid's own conduction. The density,
+the friction velocity and the conduction are those of the fluid at the wall. The y⁺ and the Prandtl number inside T⁺ are
+those of the fluid at the mean of its state at the wall and in the cell, as the correlations of heat transfer
+take a fluid at its film temperature: water at 80 °C has a third of the Prandtl number of water at
+20 °C, and most of the difference in temperature lies in between, across the thin layer next to the wall. A viscosity
+that follows the shear keeps the value at the wall. The same law carries a gas of a mixture to a wall that takes it up or
+gives it off.
+
+Every way of heating a wall (a temperature, a heat flux, convection to the surroundings, a solid beside it) and
+every report of the heat take the law from the same place, so what a wall reports is what the fluid gets. The
+reported **Wall shear stress**, **Wall y+** and the friction force take the density and the viscosity of the
+gas at the wall in the same way. Until 2026-12-24 they did not; what that changed is in
+[VALIDATION.md](../../VALIDATION.md#heat-heated-plane-channel-gnielinski-dittusboelter).
 
 ## Where ν comes from
 
@@ -61,13 +79,15 @@ For Spalart–Allmaras the inlet's ν̃ follows from the inlet's own ν_t/ν.
 
 * A turbulent channel of water between walls at 80 °C, inlet at 20 °C, with k-ω SST and a wall
   law (`fv/tests/local_viscosity.rs`): the wall friction is 0.75 of the isothermal run's, as heating
-  a liquid lowers it. Over Dean's constant-property friction at the same bulk Reynolds number it is 0.744
-  (μ_b/μ_w 2.59, Re_b 21 800), against 0.690 of the nearest case (μ ratio 2.65, Re_b 14 000) of the open
-  DNS of water with a temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +7.9 %;
-  a run that gives the turbulence the reference viscosity has 0.792 (+14.7 %). The run is a developing
+  a liquid lowers it. Over Dean's constant-property friction at the same bulk Reynolds number it is 0.756
+  (μ_b/μ_w 2.50, Re_b 22 500), against 0.690 of the nearest case (μ ratio 2.65, Re_b 14 000) of the open
+  DNS of water with a temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +9.5 %;
+  a run that gives the turbulence the reference viscosity has 0.798 (+15.6 %). The run is a developing
   channel of a RANS model at a higher Reynolds number than the DNS case, the DNS table was read by an automated
   text extraction, and Petukhov's (1970) correction f/f_iso = (7 − μ_b/μ_w)/6, recalled, could not be
   confirmed from an open source (searched 2026-12-17): partial.
+* The heat that water and an oil take up from a hotter or a colder wall of a channel, in cells of y⁺ from 16 to 100
+  (`fv/tests/hot_walls.rs`): −12 to +9 % from Gnielinski's (1976) correlation.
 * A shear-thinning power-law fluid (n = 0.6, Re_MR = 2·10⁴) in a turbulent channel: Fanning
   friction 5.9·10⁻³ with the cells' viscosity, 1.5·10⁻³ with the reference viscosity, against
   4.5·10⁻³ from Dodge & Metzner's (1959) pipe correlation at the channel's hydraulic diameter.
@@ -139,6 +159,10 @@ Smagorinsky 44 % away from the card's.
 
 ## Sources
 
+* Kader, B.A. (1981), Temperature and concentration profiles in fully turbulent boundary layers,
+  *Int. J. Heat Mass Transfer* 24, 1541–1544; Kays, W.M. & Crawford, M.E., *Convective Heat and Mass
+  Transfer* (the film temperature); Gnielinski, V. (1976), New equations for heat and mass transfer in
+  turbulent pipe and channel flow, *Int. Chem. Eng.* 16, 359–368.
 * Sieder, E.N. & Tate, G.E. (1936), Heat transfer and pressure drop of liquids in tubes,
   *Ind. Eng. Chem.* 28, 1429–1435.
 * Petukhov, B.S. (1970), Heat transfer and friction in turbulent pipe flow with variable

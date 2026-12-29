@@ -68,6 +68,8 @@ pub struct Session {
     /// The case as it was when the latest run started: the advisor checks that run only while
     /// the setup is unchanged.
     pub case_at_run: Option<Case>,
+    /// The case's parts, where they stood, that [`Session::part`] was made from.
+    part_made_from: Vec<fluidcraft::parts::Part>,
     /// The advisor's facts of the latest run, by run number and progress sequence (they are
     /// read every frame in Studio).
     pub(crate) run_facts_cache: std::sync::Mutex<Option<RunFactsCache>>,
@@ -83,7 +85,7 @@ impl Session {
     /// `notify` is called from the solver thread whenever the run has news (Studio passes a
     /// repaint request).
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Session {
-        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, wind_comfort: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, run_facts_cache: Default::default() };
+        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, wind_comfort: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, notices: vec![], case_at_run: None, part_made_from: vec![], run_facts_cache: Default::default() };
         // start with the automatic values filled in, so undoing every command returns to this
         // state and a fresh session has no unsaved changes
         s.refresh_auto();
@@ -170,7 +172,9 @@ impl Session {
             let stl = self.case.tunnel.stl.clone();
             return self.import_stl(&stl, true).map(|_| ());
         }
-        let tris = fluidcraft::tunnel::read_part(&self.case.tunnel_opts())?;
+        let placed = self.case.in_lab();
+        let tris = fluidcraft::tunnel::read_part(&placed.tunnel_opts())?;
+        self.part_made_from = placed.tunnel.parts.clone();
         let n = tris.len();
         let (lo, hi) = TriMesh::new(tris).aabb();
         self.part = Some(Part { path: self.case_path.clone().unwrap_or_default(), triangles: n, size: [0, 1, 2].map(|a| hi[a] - lo[a]) });
@@ -302,11 +306,21 @@ impl Session {
         }
     }
 
+    /// Make the part again when a frame that one of the parts is placed in has moved.
+    fn follow_the_frames(&mut self) {
+        let framed = self.case.tunnel.parts.iter().any(|p| p.placement.frame.is_some());
+        if framed && self.part.is_some() && *self.case.parts_in_lab() != self.part_made_from[..] {
+            // (parts that cannot be made now say so where the part is asked for)
+            let _ = self.remake_part();
+        }
+    }
+
     /// Bring automatic values in step with the case: the collision model (from the part's
     /// Reynolds number), the finite-volume turbulence model (from the flow regime around the parts,
     /// or in the passages inside them) and the precision (from the solver). Commands call it before
     /// and after they run.
     pub fn refresh_auto(&mut self) {
+        self.follow_the_frames();
         let size = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         fluidcraft::preflight::refresh_collision(&mut self.case, size);
         match self.case.inside() {
@@ -353,7 +367,7 @@ impl Session {
         if !matches!(self.case.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }) {
             return None;
         }
-        let o = self.case.tunnel_opts();
+        let o = self.case.in_lab().tunnel_opts();
         Some(fluidcraft::preflight::estimate(&o, &self.case.stopping, part.size.map(|v| v * o.scale), self.case.gpu()))
     }
 
@@ -704,7 +718,7 @@ impl Session {
     /// The part's bounding box in metres (None without a part, or when it cannot be read).
     pub fn part_box(&self) -> Option<([f64; 3], [f64; 3])> {
         self.part.as_ref()?;
-        let tris = fluidcraft::tunnel::read_part(&self.case.tunnel_opts()).ok()?;
+        let tris = fluidcraft::tunnel::read_part(&self.case.in_lab().tunnel_opts()).ok()?;
         let s = self.case.tunnel.scale;
         let (lo, hi) = TriMesh::new(tris).aabb();
         Some((lo.map(|v| v * s), hi.map(|v| v * s)))
@@ -767,7 +781,7 @@ pub(crate) fn case_part_geometry(case: &Case) -> Option<Arc<fluidcraft::referenc
         return None;
     }
     let plain = case.plain_part();
-    fluidcraft::reference::part_geometry(&case.tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()
+    fluidcraft::reference::part_geometry(&case.in_lab().tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()
 }
 
 /// Whether the case's active mesh is a mesh file, which holds the geometry instead of the part.

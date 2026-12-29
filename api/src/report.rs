@@ -364,7 +364,7 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
     v.push(Setting::new(
         solver,
         if nb { "Turbulens" } else { "Turbulence" },
-        if tau < 0.51 {
+        if fluidcraft::tunnel::takes_les(tau) {
             "Smagorinsky LES"
         } else if nb {
             "ingen (laminær, oppløst)"
@@ -382,6 +382,32 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
             &[("τ", format!("{tau:.4}")), s("Re", re), ("cells", o.cells.to_string())],
         ),
     ));
+    if fluidcraft::tunnel::takes_les(tau) {
+        use fluidcraft_case::setup::WallTreatment;
+        v.push(Setting::new(
+            solver,
+            if nb { "Friksjon på vegger" } else { "Friction of the walls" },
+            match (fluidcraft::tunnel::takes_law(o.wall_treatment, tau, re), nb) {
+                (true, true) => "veggloven",
+                (true, false) => "law of the wall",
+                (false, true) => "fra rutene (veggen holder lufta fast)",
+                (false, false) => "from the cells (the wall holds the fluid)",
+            },
+            "",
+            match o.wall_treatment {
+                WallTreatment::AllYPlus => source::auto(
+                    "lbm.wall_law",
+                    if nb {
+                        "veggloven brukes når Re ≥ 500 000 (veggbehandling: alle y+)"
+                    } else {
+                        "the law of the wall is taken where Re ≥ 500 000 (wall treatment: all y+)"
+                    },
+                    &[s("Re", re)],
+                ),
+                _ => Source::User,
+            },
+        ));
+    }
     v.push(Setting::new(
         run,
         if nb { "Gjennomstrømningstid" } else { "Flow-through time" },
@@ -1320,6 +1346,29 @@ mod tests {
             uncertainty: vec![],
         });
         assert!(fluidcraft_report::html::render(&nb).contains("Innstillinger og hvor de kommer fra"));
+    }
+
+    /// The report says where the walls of a lattice run get their friction, and who chose it.
+    #[test]
+    fn the_report_says_whether_the_walls_of_a_lattice_take_the_law_of_the_wall() {
+        use fluidcraft_case::setup::WallTreatment;
+        let mut case = Case::default();
+        let friction = |case: &Case, nb: bool| {
+            let name = if nb { "Friksjon på vegger" } else { "Friction of the walls" };
+            settings(case, Some([3.0, 1.0, 1.0]), nb).into_iter().find(|s| s.name == name).map(|s| (s.value.value, s.value.source))
+        };
+        // a part one metre across in air: a Reynolds number of 1.3 million at 20 m/s, and of a tenth of that at 2 m/s
+        case.tunnel.speed = 20.0;
+        let (said, by) = friction(&case, false).unwrap();
+        assert!(said == "law of the wall" && matches!(by, Source::Auto { .. }), "{said}, {by:?}");
+        assert_eq!(friction(&case, true).unwrap().0, "veggloven");
+        case.tunnel.speed = 2.0;
+        assert_eq!(friction(&case, false).unwrap().0, "from the cells (the wall holds the fluid)");
+        case.setup.physics.0[0].wall_treatment = WallTreatment::WallFunctions;
+        assert_eq!(friction(&case, false), Some(("law of the wall".to_string(), Source::User)));
+        // where the cells see all of the flow, there is nothing to choose
+        case.tunnel.speed = 2e-4;
+        assert_eq!(friction(&case, false), None);
     }
 
     #[test]

@@ -271,6 +271,7 @@ struct Config {
 fn add(a: GpuStats, b: GpuStats) -> GpuStats {
     GpuStats {
         submits: a.submits + b.submits,
+        packets: a.packets + b.packets,
         readbacks: a.readbacks + b.readbacks,
         passes: a.passes + b.passes,
         dispatches: a.dispatches + b.dispatches,

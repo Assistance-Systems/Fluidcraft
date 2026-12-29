@@ -32,8 +32,10 @@ const INTERFACE_DAMPING_ON: &str = "The factor B scales the source: 1 is weak, 1
 fn why_not(c: &Continuum, applies: fn(Turbulence) -> bool, made_for: &str) -> Option<String> {
     if c.free_surface() && !fluidcraft_case::free_surface_turbulence::takes(c.turbulence) {
         Some(format!("the free-surface solver does not take {}", c.turbulence.label()))
+    } else if c.eulerian.is_some() {
+        Some("the two-fluid (Eulerian) solver does not apply it".into())
     } else if !c.equation_of_state.is_constant_density() {
-        Some("the density-based solver runs without a turbulence model".into())
+        Some("a run of a compressible gas does not apply it yet".into())
     } else if !applies(c.turbulence) {
         Some(format!("made for {made_for}, not {}", c.turbulence.label()))
     } else {

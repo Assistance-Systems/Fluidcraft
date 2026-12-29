@@ -9,6 +9,10 @@
 #   order of the ages and the mean area from 40 to 80 cells  above 0.9
 # and in the room, in shares of tau_n:
 #   area under the exhaust's decay curve against tau_n       within 1 %, on every mesh
-#   worst cell's area against its steady age                 below 5 % on 12 x 10 cells, 0.7 times
-#                                                            that on 24 x 20, below 1 % on 48 x 40
+#   worst cell's area against its steady age                 below 10 % on 12 x 10 cells, 0.7 times
+#                                                            that on 24 x 20, below 3 % on 48 x 40
+#                                                            (5 and 1 % in 0.13.0: a steady run's flow
+#                                                            and a run in time's are further apart since
+#                                                            the latter keeps its small eddies, README.md)
+#   the same, mean over the cells                            below 5 %, half of that, below 0.4 %
 #   worst cell's area against the age counted                below 2 %, on every mesh

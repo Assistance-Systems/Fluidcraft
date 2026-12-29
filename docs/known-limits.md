@@ -66,6 +66,20 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
+* The advancing layer mesher (the Mesher row of an automated mesh) keeps sharp edges and its layers whole
+  round them, but it needs a closed surface: a part with holes, or parts that touch only along a
+  line or at a point, go to the polyhedral mesher with a warning. It takes the ground under a wheel
+  as part of the wheel where the gap is under half a surface cell. Where two walls meet in a groove
+  of less than about 40°, the layers come down to nothing at its bottom, and a few cells are slanted
+  where it ends at another sharp edge, as when blocks run askew through each other: of 73 test shapes
+  of about 100 000 cells, 9 (six of them blocks askew through each other, the others a block with a
+  narrow groove, two boxes and a truck) had 1 to 12 faces more than 90° off orthogonal, and the others
+  none. The mesh's warnings count such cells. In a gap of a cell or less the first layer is thinner
+  than asked for on up to 13 % of the wall, and where walls stand close or meet inward the cells above
+  the last layer can be more than five times as high as it. The tip of a cone is cut off where it is
+  about half a surface cell wide, and a needle with a tip of less than about 12° often goes to the
+  polyhedral mesher. It does not mesh the inside of parts, and
+  like the polyhedral mesher it stops near 3.5 million cells.
 * The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
   default) make their prism layers the way STAR-CCM+ does: the part's surface is inflated by the
   thickness of the stack, the mesh is cut against the inflated surface, and the stack is
@@ -120,14 +134,13 @@ have to find them by trial. Each one is checked against the code or the docs of 
   jet that draws air in there can spin the room up in a long run: behind the fan FAN-01 that moved
   the fan's pressure rise by 16 Pa after 2700 iterations, with its power as it was. Look at the
   pressure beside such a jet, and end the run when the forces have come to rest.
-* Between rotational periodic sides 0.13.0 does not turn everything that has a direction with the
-  velocity: among others not the force of a rotating zone, which lets a small false flow through
-  those sides, the limiter of the velocity's slopes, the shear on walls beside the sides, and the
-  strain rate in the [curvature correction](models/curvature-correction.md). The error goes down
-  with the cells. One blade's sector of a wind turbine gives 5 % more power than all three blades on
-  the same cells when it has 19 288 of them, and 0.5 % more when it has 69 648
-  ([VALIDATION.md](../VALIDATION.md#rotating-parts)). A whole rotor without periodic sides has none
-  of it.
+* A sector between [rotational periodic sides](models/periodic-and-interfaces.md#limitations) gives what
+  the whole machine gives, but for a few models: the six stresses of the Reynolds stress model and the
+  directions of discrete ordinates are not turned from one side to the other, and particles, a liquid
+  film and radiation from surface to surface do not go across. Up to 0.13.0 more was not turned, the
+  force of a rotating zone among it, and one blade's sector of a wind turbine gave 5 % more power than
+  all three blades on the same cells when it had 19 288 of them, and 0.5 % more when it had 69 648
+  ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
 * The answer of a steady run at rest depends a little on the momentum relaxation in 0.13.0. The
   fan FAN-01 takes 350 W on 45 000 cells with the solver's own 0.6 and 339 W with 0.75, and 336
   and 332 W on 120 000. Keep the relaxation as it is when you compare runs.
@@ -135,7 +148,7 @@ have to find them by trial. Each one is checked against the code or the docs of 
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to
   3.8 kB for the density-based one, from steady k-ω SST runs: many species or scalars take more.
-  macOS does not tell how much is left, so there is no check there.
+  macOS has no page file of a fixed size: the free space of the startup disk counts there.
 * Boundary values that follow a [function](models/boundary-functions.md) of the position and time are
   for the pressure-based finite-volume solver. One that changes with time runs on the CPU, and so do
   total pressures and scalars. The other solvers take one value for each boundary, and the case check
@@ -152,6 +165,15 @@ have to find them by trial. Each one is checked against the code or the docs of 
   largest cells across the part its drag is about half a per cent off. Just inside a box a wind over rough
   ground is up to 40 % too strong in the lowest of the finer cells and 7 % too weak in the third and fourth, and
   right further in.
+* The [law of the wall](models/lattice-wall-law.md) on the lattice has the friction between walls and in pipes
+  right, and brings the drag of a car-like body from more than twice the measured one to 10 % below it. The parts
+  of that drag are not right, and its lift is 43 % too low on 32 cells. With a slant of 35° at its back the air
+  should leave it and take the lift away; on 32 cells it does not, and the lift coefficient is 0.33 where 0.004
+  is measured. On fewer than 32 cells the air stays on a round body too long: a sphere at a Reynolds number of
+  1 million has a third of its drag on 16.
+* In the streets round a tower, on cells of an eighth of the low houses' height, the lattice's mean wind at the
+  height of people is a quarter too weak beside the tower and a third behind it
+  ([validation](../validation/lbm-wind-tower/README.md)).
 * Beside sides with a given velocity, which `fluidcraft tunnel` has when it runs without a case, the lattice has
   a layer that damps sound, and that layer raises the drag of a part by 3 to 5 %. A new case has slip walls
   there and no such layer.

@@ -758,7 +758,7 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
         v.push(
             Issue::error(node.clone(), "reactions run at low Mach number with the density model of the gas mixture; this physics is an ideal gas, whose density follows pressure and temperature, and the two do not combine yet")
                 .rule("reactions.compressible")
-                .fix("Use the pressure-based solver", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
+                .fix("Set the density constant", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
         );
     }
     if matches!(c.density, DensityModel::Polynomial { .. }) {

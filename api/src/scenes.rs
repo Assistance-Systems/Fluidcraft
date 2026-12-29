@@ -102,7 +102,7 @@ pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
 /// and "Part" picks all of them unless one is called so; else there is the one part, named after
 /// the case's.
 pub fn part_geometry(case: &Case) -> Vec<Geometry> {
-    let o = case.tunnel_opts();
+    let o = case.in_lab().tunnel_opts();
     if o.stl.as_os_str().is_empty() && o.parts.is_empty() {
         return vec![];
     }

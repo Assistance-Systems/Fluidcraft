@@ -20,6 +20,14 @@ the case, runs it and reads the result, while the advisor checks every step.
 
 </div>
 
+## Try it in five minutes
+
+1. Download the package for your system from the [latest release](https://github.com/Assistance-Systems/Fluidcraft/releases/latest) (Windows installer or ZIP, Linux AppImage, macOS build) and start `fluidcraft-studio`.
+2. On the start page click **Wind past a ball**, then press **Run**. The **Before you run** window says how many cells, how much memory and about how long it takes on your machine.
+3. Read the drag coefficient in the box above the tree and the advisor's verdict. Treat it as a first look on a coarse grid: compare it with a textbook value for a sphere at the same Reynolds number and expect a difference. The [first-run tutorial](docs/tutorials/00-first-run.md) walks through it.
+
+Windows is the most tested platform. Linux and macOS packages are built on every release but have had much less testing, so tell us what breaks: [open an issue](https://github.com/Assistance-Systems/fluidcraft/issues/new/choose).
+
 ## What it is
 
 FluidCraft is a computational fluid dynamics (CFD) program for engineers who want numbers you
@@ -110,9 +118,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 242 cases. Of these, 77 are
-verified against exact or manufactured solutions, 22 are validated against published data,
-36 are partial matches and 107 await validation or miss their targets.
+**What has been checked.** The [catalogue](validation/README.md) lists 245 cases. Of these, 77 are
+verified against exact or manufactured solutions, 23 are validated against published data,
+38 are partial matches and 107 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -125,7 +133,8 @@ and turbulent heat transfer on plates and in channels are validated against publ
 benchmarks. The turbulence models are partly validated: on the flat plate they match NASA's
 results with the first cell at y⁺ ≈ 1 or in the log layer, but separated, transitional and
 buoyant turbulent flows still miss parts of the measurements. Turbulent lattice Boltzmann (LES)
-and ship resistance are not validated yet, and the free-fall drop only partly. The table below
+has the friction right between walls and in pipes, and the drag of a car-like body, but not its
+lift. Ship resistance is not validated yet, and the free-fall drop only partly. The table below
 and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much. The lattice
 Boltzmann solver and the pressure-based finite-volume solver with a constant density are
 incompressible: above about Mach 0.3 (100 m/s in air) their results leave out density changes
@@ -310,6 +319,10 @@ far more validated physics, decades of industrial use, cluster scale and support
 and several now connect to AI agents over MCP too. FluidCraft is a young alpha; what it adds is
 that it is free and open, that the advisor's rules are open and cite their sources, and that
 anyone can rerun its validation from source.
+
+**Measured against OpenFOAM.** On three classic 2D cases (lid cavity, backward step, DFG cylinder) FluidCraft
+gives about the same answers as OpenFOAM, but is still 1.05 to 1.8 times slower on one core, and OpenFOAM
+scales better over several processes. Numbers and caveats: [docs/openfoam-benchmark.md](docs/openfoam-benchmark.md).
 
 ## Documentation
 

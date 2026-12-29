@@ -26,11 +26,11 @@
 //!
 //! **The viscous stress at the interface.** The baseline (the solver's default) takes the viscous force as
 //! ∇·(μ ∇u) and leaves out ∇·(μ (∇u)ᵀ), which at the interface halves the normal viscous stress that
-//! damps the wave: its decay rate is 37 % too low at 32 cells per wavelength. With `Settings::full_viscous_stress`
+//! damps the wave: its decay rate is 36 % too low at 32 cells per wavelength. With `Settings::full_viscous_stress`
 //! on (the case's `full_viscous_stress`, `fv/src/vof/inter/stress.rs`) the wave is run against the exact
-//! values: −2.2 % in the decay rate and +0.17 % in the frequency at 32 cells (the quick test), −14.3 % and
-//! −3.2 % at 64 (workstation), +31 % and +4.7 % at 16. The case stays *partial*: the error does not converge
-//! from 16 to 64 cells: partly the solver's splitting of velocity and pressure, partly not understood; the agreement at 32 cells is helped by the
+//! values: −2.1 % in the decay rate and +0.38 % in the frequency at 32 cells (the quick test), −10.4 % and
+//! +0.56 % at 64 (workstation), −10.0 % and +0.43 % at 128, +30 % and +5.1 % at 16. The case stays *partial*: on fine
+//! meshes the decay rate settles 10 % too low, which is not understood, and the agreement at 32 cells is helped by the
 //! interface-capturing scheme's own damping (see the README of the case and `docs/models/free-surface-viscous-stress.md`).
 #![allow(clippy::needless_range_loop)]
 
@@ -634,24 +634,24 @@ fn with_full_stress(s: &mut Settings) {
 }
 
 /// The same with the coupling of velocity and pressure converged inside each step (the momentum predictor and three outer
-/// iterations), which the default PISO is not in a viscous liquid on a fine mesh (ν Δt/h² = 0.2 at 64 cells per wavelength and 5 ms).
+/// iterations). The default coupling comes within 1 % of it, since the friction of a thick liquid is finished within the step.
 fn with_full_stress_converged(s: &mut Settings) {
     s.full_viscous_stress = true;
     s.momentum_predictor = true;
     s.outer_iterations = 3;
 }
 
-/// Decay rate of the wave on 32 cells per wavelength, over the exact one: measured −2.2 % (the default off: −36.6 %).
+/// Decay rate of the wave on 32 cells per wavelength, over the exact one: measured −2.1 % (the default off: −36.4 %).
 const TOL_STRESS_DECAY_32: f64 = 0.05;
-/// Angular frequency on 32 cells per wavelength, over the exact one: measured +0.17 % (off: +1.0 %).
+/// Angular frequency on 32 cells per wavelength, over the exact one: measured +0.38 % (off: +1.2 %).
 const TOL_STRESS_FREQUENCY_32: f64 = 0.01;
-/// Decay rate on 64 cells per wavelength with the default coupling: measured −14.3 % (−9.2 % with the coupling converged; off: −47.1 %).
-/// The remaining error is partly the solver's (the splitting of velocity and pressure is not converged at ν Δt/h² = 0.2: −9.2 % converged, −9.9 % with
-/// the time step halved too) and partly not understood: the interface-capturing scheme damps a wave of this steepness by about 14 % of the viscous
-/// rate, so the stress alone would be about 23 % short (see the README of the case).
-const TOL_STRESS_DECAY_64: f64 = 0.20;
-/// Angular frequency on 64 cells per wavelength with the default coupling: measured −3.2 % (−0.10 % converged; off: −2.5 %).
-const TOL_STRESS_FREQUENCY_64: f64 = 0.05;
+/// Decay rate on 64 cells per wavelength: measured −10.4 % (−9.6 % with the coupling converged; off: −44.6 %). What is left is not
+/// understood: the interface-capturing scheme damps a wave of this steepness by about 14 % of the viscous rate, so the stress alone would be
+/// about 24 % short (see the README of the case). The solver gave −14.3 % and a frequency 3.2 % too low while the friction of a thick liquid came
+/// late in a step (`fluidcraft_fv::vof::inter`, friction), and these bounds were 20 % and 5 %.
+const TOL_STRESS_DECAY_64: f64 = 0.13;
+/// Angular frequency on 64 cells per wavelength: measured +0.56 % (+0.17 % with the coupling converged; off: +1.4 %).
+const TOL_STRESS_FREQUENCY_64: f64 = 0.015;
 
 /// The wave with the full viscous stress at the interface at three resolutions, the default coupling and the converged one, against the
 /// baseline of [`the_baseline_at_three_resolutions`] (a diagnostic: not asserted).
@@ -677,7 +677,7 @@ fn the_full_viscous_stress_at_three_resolutions() {
 }
 
 /// The quick run: with the full viscous stress at the interface the wave on 32 cells per wavelength decays at the exact rate and frequency to
-/// within a few per cent (without it: 37 % too slowly), the interface keeps its volume and the fit of the damped cosine is as good as the baseline's.
+/// within a few per cent (without it: 36 % too slowly), the interface keeps its volume and the fit of the damped cosine is as good as the baseline's.
 #[test]
 fn the_full_viscous_stress_gives_the_viscous_decay_of_the_wave_at_32_cells() {
     let r = run_with(32, None, T_END, 0.005, &with_full_stress);
@@ -743,15 +743,15 @@ fn variants() -> Vec<(&'static str, Option<(Model, ScaleSettings)>)> {
 
 /// The bounds of the runs with a model (`tolerances.toml` has the reasons). The flow is laminar (Reynolds number of a few), so a model
 /// must not change what the baseline does.
-/// Decay rate over the baseline's: measured at most 0.04 % (32 cells per wavelength).
+/// Decay rate over the baseline's: measured at most 0.13 % (32 cells per wavelength).
 const TOL_COUPLING_DECAY: f64 = 0.01;
-/// Frequency over the baseline's: measured at most 0.001 %.
+/// Frequency over the baseline's: measured at most 0.004 %.
 const TOL_COUPLING_FREQUENCY: f64 = 0.002;
 /// Mean of ν_t/ν over the liquid, over the run: measured at most 1.0e-3 (the free-stream value the k-ω models start from).
 const TOL_NUT_MEAN: f64 = 0.01;
-/// Largest cell value of ν_t/ν: measured at most 1.6e-3.
+/// Largest cell value of ν_t/ν: measured at most 1.5e-3.
 const TOL_NUT_CELL: f64 = 0.05;
-/// ν_t at the interface with the damping on, over without it: measured 3e-5.
+/// ν_t at the interface with the damping on, over without it: measured 2e-5.
 const TOL_DAMPING: f64 = 0.01;
 /// R.m.s. residual of the damped-cosine fit over the initial amplitude (the wave is a damped cosine): measured 3e-3 at 32 cells per wavelength, 1e-3 at 64.
 const TOL_FIT_RESIDUAL: f64 = 0.02;

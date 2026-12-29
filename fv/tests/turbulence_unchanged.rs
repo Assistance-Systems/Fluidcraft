@@ -121,20 +121,24 @@ fn cases() -> Vec<(Option<Model>, WallTreatment)> {
 /// 1105914270357433511): settled, it lowers the eddy viscosity in some cells over the leading edge, by a
 /// seventh at most, and the friction of this plate stays within 10⁻⁵ (0.6 to 0.8 % at x = 0.97 on the
 /// finer one of `turbulence_zoo.rs`).
+/// All were taken again on 2026-12-25, when a symmetry plane and a slip wall got a speed of exactly zero
+/// across them (the ones before: this file at 4410516). After these few iterations the speed across the
+/// stream, 0.015 m/s at most, is up to 29 % from what it was, the pressure and the speed along the stream
+/// less than 1 %.
 const BEFORE: [u64; 13] = [
-    1582699626617226232,
-    16062528363270395587,
-    13390349956806917172,
-    8284236404395105333,
-    3074520993275596376,
-    469971543309937464,
-    5085444992619926039,
-    16496068012731083939,
-    9603704193137117296,
-    9807006488699513033,
-    8824617809141126658,
-    6981560425617651350,
-    4529191327192353220,
+    16945254152499477414,
+    3897797328203220844,
+    15208474532947950792,
+    6269981546768891112,
+    9808631814436387730,
+    14071348387806504328,
+    5832450934371276041,
+    377887417833448520,
+    17019047861885247865,
+    10834569288692456,
+    17662034294995105537,
+    8503633031901774643,
+    6696743821552100331,
 ];
 
 #[test]

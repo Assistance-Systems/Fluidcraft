@@ -64,7 +64,9 @@ const STEP_TOLERANCE: f64 = 1e-5;
 /// between the upwind and the linearly interpolated one and runs both; a cell-wise
 /// Barth–Jespersen limit also runs, but closes the wake far too early (C_D 0.06 against 0.16 to
 /// 0.18). On the backward-facing step it moves reattachment by 0.25 %
-/// (validation/fv-backstep/README.md). Laminar runs keep linear upwind.
+/// (validation/fv-backstep/README.md). Laminar runs keep linear upwind, with the gradient limited in the
+/// cells beside a bend that would carry the change across a layer along it
+/// ([`FvMesh::overreaching`](crate::FvMesh::overreaching)).
 fn momentum_convection(turbulent: bool) -> crate::ops::Convection {
     if turbulent {
         crate::ops::Convection::LimitedLinear
@@ -136,6 +138,8 @@ pub struct FvSolver {
     time_scheme: crate::ops::TimeScheme,
     /// The solver's own numerics, as built: what a value you hand back returns to.
     own_numerics: Option<OwnNumerics>,
+    /// The cells that limit a time step ([`crate::scale_resolving::away_from_walls`]), once asked for.
+    limiting: std::sync::OnceLock<Vec<bool>>,
     /// The physics' fires, if it has any ([`crate::fire`]).
     fire: Option<crate::fire::FireRun>,
     /// The reactions of the gas mixture, if it has any ([`crate::combustion`]).
@@ -332,7 +336,7 @@ fn add_heat_and_scalars(
                 continue;
             }
             // a convection, or a temperature behind a thin wall: the resistances in series
-            let bc = match b.thermal {
+            let bc = match b.heat_condition() {
                 // a wall's temperature from a table of points over its surface, or in time
                 Some(ThermalBc::Temperature { .. }) if b.thin_wall.is_none() && b.tables.temperature_profile.is_some() => {
                     let p = b.tables.temperature_profile.as_ref().expect("checked");
@@ -1224,8 +1228,6 @@ impl FvSolver {
             convection: model
                 .and_then(crate::scale_resolving::convection)
                 .unwrap_or_else(|| momentum_convection(model.is_some())),
-            // openings cut through the cells, at any angle: see the setting
-            fresh_boundary: reg.domain.fluid == fluidcraft_case::setup::FluidSide::Inside,
             ..Default::default()
         };
         let mut flow =
@@ -1276,13 +1278,8 @@ impl FvSolver {
                 let f = fluidcraft_case::initial::StartField::new(velocity).map_err(|e| err(e, &start_node, fluidcraft_case::initial::HINT))?;
                 Box::new(move |x| f.at(x))
             }
-            Initial::CalmWater { .. } => {
-                return Err(err(
-                    "calm water needs a free surface",
-                    &start_node,
-                    "start from a uniform velocity",
-                ));
-            }
+            // one fluid has no level: it starts at rest, as the case check says (`physics.calm_water_single`)
+            Initial::CalmWater { .. } => Box::new(|_| [0.0; 3]),
         };
         let start_speed = flow
             .m
@@ -1449,10 +1446,6 @@ impl FvSolver {
         if !transient && !(5.0..=8.0).contains(&per_cell) {
             flow.settings.alpha_p = 0.7;
         }
-        // Prism layers crushed against the wall under core cells of ordinary size: the wall pressures
-        // follow every solve there. Left one behind, they made a stack of such layers on a car run
-        // away after 50 quiet iterations. Other meshes keep the steps they always took, to the bit.
-        flow.settings.fresh_boundary |= !flow.m.lopsided.is_empty();
         // Convection gradient: on a mesh of tetrahedra (4 faces to every cell) it stays limited
         // (Barth–Jespersen) for the whole run, steady or in time; on other meshes the limiter is
         // released after the robust start. Unlimited, a disturbance grew upstream of the Re 100
@@ -1563,6 +1556,7 @@ impl FvSolver {
             tetrahedral,
             time_scheme: crate::ops::TimeScheme::Bdf2,
             own_numerics: None,
+            limiting: Default::default(),
             fire,
             reactions,
             ventilation,
@@ -1792,11 +1786,11 @@ impl FvSolver {
                 tau[3 * b..3 * b + 3].copy_from_slice(&t.map(|v| v * rho));
                 let a = fluidcraft_mesh::geom::norm(sf[*f]);
                 let d = (fluidcraft_mesh::geom::dot(self.flow.m.delta[*f], sf[*f]) / a).abs();
-                let ut = fluidcraft_mesh::geom::norm(*t).sqrt();
                 // (a non-Newtonian fluid: the viscosity at the wall)
                 let nu = self.flow.laminar_viscosity.as_ref().map_or(nu, |v| v.nu_face[*f]);
-                // (a viscosity that varies: the wall face's)
-                let nu = local_nu.map_or(nu, |l| l.boundary[b]);
+                // (a viscosity that varies: the wall face's, μ/ρ of a gas, whose u_τ² is τ/ρ with that density too)
+                let (nu, r) = local_nu.map_or((nu, 1.0), |l| (l.boundary[b], self.flow.density.as_ref().map_or(1.0, |d| d.boundary[b])));
+                let ut = (fluidcraft_mesh::geom::norm(*t) / r).sqrt();
                 yplus[b] = d * ut / nu;
                 let c = own[*f];
                 for k in 0..3 {
@@ -2094,6 +2088,7 @@ impl Checkpointable for FvSolver {
             for (name, v) in t.model.state() {
                 w.f64s(name, v);
             }
+            t.save(w);
         }
         if let Some(v) = &self.flow.laminar_viscosity {
             w.f64s("viscosity", &v.nu);
@@ -2114,6 +2109,7 @@ impl Checkpointable for FvSolver {
             c.save(w);
         }
         w.f64s("flux", &self.flow.flux);
+        self.flow.outlets.save(w);
         if let Some(st) = &self.stats {
             st.save(w);
         }
@@ -2123,17 +2119,21 @@ impl Checkpointable for FvSolver {
         if let Some(r) = &self.flow.radiation {
             r.save(w);
         }
-        if let Some(g) = &self.gases {
-            g.save(&self.flow, w);
+        // a density that varies has its own levels before, and a mass flux (the mixture model writes them itself)
+        if let Some(d) = self.flow.density.as_ref().filter(|_| self.flow.mixture.is_none()) {
+            d.save(w, "density");
         }
         if let Some(p) = &self.flow.phase_change {
             p.save(w);
+        }
+        for (k, s) in self.flow.sources.iter().enumerate() {
+            s.save(w, &format!("source.{k}"));
         }
         if let Some(f) = &self.fire {
             f.save(w);
         }
         if let Some(rx) = &self.reactions {
-            rx.save(w);
+            rx.save(&self.flow, w);
         }
         crate::mixture::case::save(&self.flow, w);
         if let Some(t) = &self.flow.transient {
@@ -2212,6 +2212,7 @@ impl Checkpointable for FvSolver {
             c.load(r)?;
         }
         r.f64s_into("flux", &mut self.flow.flux)?;
+        self.flow.outlets.load(&self.flow.m, &mut self.flow.p, r)?;
         if let Some(st) = self.stats.as_mut() {
             st.load(r)?;
         }
@@ -2222,6 +2223,9 @@ impl Checkpointable for FvSolver {
             rad.load(&self.flow.m, r)?;
         }
         crate::phase_change::case::load(&mut self.flow, r)?;
+        for (k, s) in self.flow.sources.iter_mut().enumerate() {
+            s.load(r, &format!("source.{k}"))?;
+        }
         if r.has("time") {
             self.flow.start_transient(r.f64("dt")?, self.time_scheme);
             let t = self.flow.transient.as_mut().unwrap();
@@ -2241,8 +2245,8 @@ impl Checkpointable for FvSolver {
                 v.update(&self.flow.m, &self.flow.u, self.flow.wall_spin.as_deref());
             }
         }
-        if let Some(g) = &self.gases {
-            g.load(&mut self.flow, r)?;
+        if self.flow.mixture.is_none() {
+            self.flow.load_density(r)?;
         }
         if let Some(z) = self.sliding.as_mut() {
             z.after_load(&mut self.flow, r, &mut self.display, &mut self.wall_distance)?;
@@ -2251,20 +2255,18 @@ impl Checkpointable for FvSolver {
             f.load(r)?;
         }
         if let Some(rx) = self.reactions.as_mut() {
-            rx.load(r)?;
+            rx.load(&mut self.flow, r)?;
         }
         crate::mixture::case::load(&mut self.flow, r)?;
         if let Some(f) = &self.film {
             f.lock().load(r)?;
         }
-        // a compressible gas takes its density from the pressure and the temperature just read
-        self.flow.refresh_gas();
-        // the wall state is not in the checkpoint: rebuild it from the velocity, as the last
-        // iteration left it
+        // the wall state of an older checkpoint, which has none, comes from the velocity
         let nu = self.flow.settings.nu;
         self.flow.sync_turbulence_viscosity();
         if let Some(t) = self.flow.turbulence.as_mut() {
             t.refresh_wall(&self.flow.m, &self.flow.u, nu);
+            t.load(r)?;
         }
         self.sync_fields();
         Ok(())
@@ -2482,7 +2484,8 @@ impl Solver for FvSolver {
         // a steady run starts with the convection gradient limited, until the flow has
         // settled from its starting field: unlimited from the first iteration, the default
         // sphere's prism layers diverge within two iterations, while released after
-        // start_iterations (LIMITED_START unless set) it runs on to the unlimited (and more accurate) solution
+        // start_iterations (LIMITED_START unless set) it runs on to the more accurate solution with the full
+        // gradient in all cells but the few that overreach (grad::for_convection)
         // (with a turbulence model the face values are bounded per face as well, see
         // momentum_convection)
         self.flow.limit_convection = if self.transient { self.tetrahedral } else { self.steps < self.start_iterations };
@@ -2619,9 +2622,14 @@ impl Solver for FvSolver {
     fn courant(&self, dt: f64) -> Option<(f64, f64)> {
         self.transient.then(|| self.flow.courant_stats(dt))
     }
+    fn limiting_courant(&self, dt: f64) -> Option<fluidcraft_case::solver::LimitingCourant> {
+        let away = || self.limiting.get_or_init(|| crate::scale_resolving::away_from_walls(&self.flow.m.mesh, &self.flow.wall_faces()));
+        self.transient.then(|| crate::scale_resolving::limiting_courant(&self.flow.m, &self.flow.flux, dt, away())).flatten()
+    }
     fn courant_spot(&self, dt: f64) -> Option<fluidcraft_case::solver::CourantSpot> {
         let co = crate::scale_resolving::cell_courant(&self.flow.m, &self.flow.flux, dt);
-        self.transient.then(|| fluidcraft_case::solver::CourantSpot::of(&co, self.flow.m.mesh.cell_centres(), None)).flatten()
+        let spot = self.transient.then(|| fluidcraft_case::solver::CourantSpot::of(&co, self.flow.m.mesh.cell_centres(), None)).flatten()?;
+        Some(fluidcraft_case::solver::CourantSpot { limiting: self.limiting_courant(dt), ..spot })
     }
     fn set_numerics(&mut self, n: &fluidcraft_case::numerics::FvNumerics) {
         // the device's solver has the relaxation, the schemes and the linear controls as they were made

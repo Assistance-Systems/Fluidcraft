@@ -28,6 +28,7 @@
 //! modal amplitudes count like displacements.
 
 use crate::linalg::{dot, least_squares};
+use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 pub use fluidcraft_case::fsi::{Acceleration, CouplingScheme};
 
 /// IQN-ILS drops a difference column whose part outside the span of the newer columns is
@@ -271,21 +272,64 @@ impl Coupler {
         self.omega
     }
 
-    pub fn save(&self, w: &mut fluidcraft_case::checkpoint::Writer) {
+    /// Write what the coming iterations go on from for a restart file. `midway`: also the round of iterations that is
+    /// under way (a steady run is saved in the middle of one; a run in time between two).
+    pub fn save(&self, w: &mut Writer, midway: bool) {
         w.f64("omega", self.omega);
         w.u64("history", self.history.len() as u64);
         for (i, h) in self.history.iter().enumerate() {
             w.f64s(&format!("history.{i}"), h);
         }
+        w.u64("old", self.old.len() as u64);
+        for (k, (v, x)) in self.old.iter().enumerate() {
+            save_columns(w, &format!("old.{k}.v"), v);
+            save_columns(w, &format!("old.{k}.w"), x);
+        }
+        if midway {
+            w.u64("round.iteration", self.iteration as u64);
+            w.f64("round.residual", self.residual);
+            w.u64("round.converged", u64::from(self.converged));
+            w.f64s("round.x", &self.x);
+            for (name, x) in [("round.r", &self.r_prev), ("round.xt", &self.xt_prev)] {
+                if let Some(x) = x {
+                    w.f64s(name, x);
+                }
+            }
+            save_columns(w, "round.v", &self.v);
+            save_columns(w, "round.w", &self.w);
+        }
     }
 
-    pub fn load(&mut self, r: &mut fluidcraft_case::checkpoint::Reader) -> Result<(), fluidcraft_case::checkpoint::CheckpointError> {
+    /// Read what [`Coupler::save`] wrote. A file of version 0.13 or older has the history only: the
+    /// iterations start afresh from it.
+    pub fn load(&mut self, r: &mut Reader) -> Result<(), CheckpointError> {
         self.omega = r.f64("omega")?;
         let n = r.u64("history")? as usize;
         self.history = (0..n).map(|i| r.f64s(&format!("history.{i}"))).collect::<Result<_, _>>()?;
-        self.old.clear();
+        let old = if r.has("old") { r.u64("old")? as usize } else { 0 };
+        self.old = (0..old).map(|k| Ok((load_columns(r, &format!("old.{k}.v"))?, load_columns(r, &format!("old.{k}.w"))?))).collect::<Result<_, CheckpointError>>()?;
+        if r.has("round.x") {
+            self.iteration = r.u64("round.iteration")? as usize;
+            self.residual = r.f64("round.residual")?;
+            self.converged = r.u64("round.converged")? != 0;
+            self.x = r.f64s("round.x")?;
+            let optional = |name: &str| if r.has(name) { r.f64s(name).map(Some) } else { Ok(None) };
+            (self.r_prev, self.xt_prev) = (optional("round.r")?, optional("round.xt")?);
+            (self.v, self.w) = (load_columns(r, "round.v")?, load_columns(r, "round.w")?);
+        }
         Ok(())
     }
+}
+
+fn save_columns(w: &mut Writer, name: &str, columns: &[Vec<f64>]) {
+    w.u64(name, columns.len() as u64);
+    for (i, c) in columns.iter().enumerate() {
+        w.f64s(&format!("{name}.{i}"), c);
+    }
+}
+
+fn load_columns(r: &Reader, name: &str) -> Result<Vec<Vec<f64>>, CheckpointError> {
+    (0..r.u64(name)?).map(|i| r.f64s(&format!("{name}.{i}"))).collect()
 }
 
 #[cfg(test)]

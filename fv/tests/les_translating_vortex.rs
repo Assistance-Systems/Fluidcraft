@@ -22,11 +22,13 @@
 //! step for every speed (Courant number 0.15 at the largest), BDF2 with 3 outer iterations as in an
 //! LES run. The energy is that of the velocity relative to the frame.
 //!
-//! What the run also shows, for the record: the energy that even central differencing loses
-//! (3 % at this time step, 5 % at twice the step, 10 % at twice the step and a speed of 10 m/s) is
-//! the pressure–velocity coupling's, not the scheme's: it halves with the time step, the linear
-//! solvers' tolerances and the number of outer iterations do not touch it, and it grows with the
-//! momentum under-relaxation (see `sources_of_the_loss_of_central_differencing`).
+//! What the runs also show: the energy that even central differencing loses is the
+//! pressure–velocity coupling's, not the scheme's. What the flux of a face has over the
+//! interpolated velocity evens out the pressure of the cells, and takes energy from the eddies while it lasts. How long
+//! that is goes by the time the flow takes through a cell (`Simple::old_share`), so the loss is 2.5 % at
+//! rest at this time step and at half of it, 3.4 % at 0.02 s and 5.2 % at 0.05 s; and neither the relaxation of the
+//! momentum, the linear solvers' tolerances nor the number of outer iterations touch it
+//! (see `sources_of_the_loss_of_central_differencing`).
 #![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::periodic::PeriodicPair;
@@ -178,6 +180,21 @@ fn the_vortex_decays_as_the_exact_solution_whatever_uniform_velocity_is_added() 
     // Galilean invariance: the speed changes the decay by less than 2 % of the energy
     let spread = own.iter().cloned().fold(f64::MIN, f64::max) - own.iter().cloned().fold(f64::MAX, f64::min);
     assert!(spread < 0.02, "the decay depends on the speed of the frame by {spread:.4} of the energy: {own:?}");
+}
+
+/// What the coupling of pressure and velocity takes from the vortex at the longer steps an LES is run with. Up to
+/// 0.13.0 a tenth of what a face's flux has over the interpolated velocity went away in every step (four tenths when the momentum
+/// is relaxed by 0.6), and a vortex at rest lost 8 % of its energy in the steps of 0.02 s here and 13 % in those of 0.05 s. Now it
+/// lasts for a share of the time the flow takes through a cell, whatever the step and the relaxation.
+#[test]
+fn the_vortex_keeps_its_energy_at_longer_steps_whatever_the_relaxation() {
+    for (shift, dt) in [(0.0, 0.02), (0.0, 0.05), (1.0, 0.02), (1.0, 0.05)] {
+        let left = [0.9, 0.6].map(|alpha| over_exact(&run_with(shift, dt, None, Tweak { alpha_u: Some(alpha), outer: Some(8), ..Tweak::default() })));
+        println!("at {shift} m/s in steps of {dt} s: {left:.4?} of the exact energy, relaxed by 0.9 and 0.6");
+        let least = if dt < 0.03 { 0.96 } else { 0.935 };
+        assert!(left.iter().all(|x| (least..1.0).contains(x)), "at {shift} m/s in steps of {dt} s the vortex keeps {left:.4?} of the exact energy");
+        assert!((left[0] - left[1]).abs() < 0.005, "at {shift} m/s in steps of {dt} s what the vortex keeps depends on the relaxation: {left:.4?}");
+    }
 }
 
 /// The scheme an LES takes is plain central differencing (what the run above exercises), for both

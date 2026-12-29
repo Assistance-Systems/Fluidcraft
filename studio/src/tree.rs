@@ -602,7 +602,7 @@ fn new_mesh_menu(ui: &mut egui::Ui, case: &Case, out: &mut Vec<Command>) {
     ui.separator();
     ui.label(RichText::new("Finite volume").weak());
     add(ui, "Automated mesh (hex-dominant + prism layers)", MeshKind::Polyhedral { source: PolySource::automated() }, out);
-    add(ui, "Block mesh (structured hexahedra)", MeshKind::Polyhedral { source: PolySource::Block { cells: [64, 32, 32] } }, out);
+    add(ui, "Block mesh (an empty box, without the parts)", MeshKind::Polyhedral { source: PolySource::Block { cells: [64, 32, 32] } }, out);
     item(ui, "Import mesh file (Gmsh, OpenFOAM)…", Command::ImportMesh, out);
     item(ui, "NACA airfoil, 2D…", Command::NewAirfoil, out);
 }

@@ -156,3 +156,34 @@ fn a_ground_that_goes_along_takes_nothing_from_the_wind() {
     println!("{goes_along} of the wind that came in, {slips} without friction, {stands} over a ground that stands still");
     assert!((1.0..slips).contains(&goes_along) && (1.05..1.15).contains(&slips) && stands < 0.5, "{goes_along}, {slips}, {stands}");
 }
+
+/// The walls of a part move and are rough on the lattice whether or not a report asks for the force on them. A stream lifts a
+/// wheel whose top goes along with it, and not one that stands still.
+#[test]
+fn the_walls_of_a_part_move_and_are_rough_without_a_report_on_them() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-wheel-in-a-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    ok(&mut s, "parts.add", json!({"name": "Wheel", "source": {"type": "cylinder", "radius": 0.5, "length": 1.0, "axis": "y"}}));
+    ok(&mut s, "case.set", json!({"cells": 8, "device": "cpu", "speed": 5.0, "flow_throughs": 1.0, "out": dir.join("out")}));
+    ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 2.0, "x_max": 4.0, "y_min": 1.5, "y_max": 1.5, "z_min": 1.5, "z_max": 1.5}}));
+    let run = |s: &mut Session| {
+        ok(s, "run.start", json!({}));
+        let st = ok(s, "run.status", json!({"wait_s": 300, "until_end": true}));
+        assert_eq!(st["state"], "finished", "{st}");
+        (ok(s, "report.get", json!({}))["reports"]["Lift force"]["latest"].as_f64().unwrap(), st["notes"].to_string())
+    };
+    let (still, _) = run(&mut s);
+    ok(&mut s, "boundary.motion", json!({"region": "Tunnel", "name": "Part surface", "motion": {"type": "rotating", "rpm": 95.5, "origin": [0, 0, 0], "axis": [0, 1, 0]}}));
+    let (turning, notes) = run(&mut s);
+    println!("a stream lifts a wheel with {still:.3} N while it stands still, and with {turning:.3} N while it turns");
+    assert!(!notes.contains("stands still"), "{notes}");
+    assert!(turning > 1.0 && still.abs() < 0.2 * turning, "{still}, {turning}");
+
+    ok(&mut s, "boundary.roughness", json!({"region": "Tunnel", "name": "Part surface", "roughness": {"type": "sand_grain", "height": 0.005}}));
+    ok(&mut s, "physics.set", json!({"name": "Fluid", "wall_treatment": "wall_functions"}));
+    ok(&mut s, "stopping.add", json!({"criterion": {"name": "Steps", "type": "steps", "steps": 20}}));
+    let (_, notes) = run(&mut s);
+    assert!(!notes.contains("no surface of that name") && !notes.contains("run as smooth"), "{notes}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

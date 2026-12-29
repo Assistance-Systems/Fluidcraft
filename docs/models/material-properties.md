@@ -117,7 +117,8 @@ the latest composition):
 * **Momentum:** the viscosity μ(T) on every face, with the extra force (∇u)ᵀ·∇μ that a
   varying viscosity brings, and in the wall shear. The equations stay per unit reference
   density; the reference values are the properties at the energy's reference temperature.
-* **Energy:** the conductivity λ(T) on every face and in the wall laws; the specific heat c_p(T)
+* **Energy:** the conductivity λ(T) on every face and in the wall laws (which take the fluid between a wall and
+  the cell beside it, see [Heat through a wall](turbulence-local-viscosity.md#heat-through-a-wall)); the specific heat c_p(T)
   through a correction that makes the temperature equation conserve the enthalpy of the
   specific heat's law; the enthalpy flux of diffusing gases with mixture transport.
 * **Density:** a material's law of the density acts through the variable-density model in a
@@ -191,7 +192,11 @@ The case checks (`case.check`) say when a method does not act:
 * `properties.free_surface_density`: a free-surface run keeps each fluid's density constant (its
   laws of the viscosity, conductivity and specific heat act with heat); `properties.no_energy`
   also covers a free-surface physics without heat;
-* `properties.compressible`: the density-based solver takes only the viscosity's method;
+* `properties.compressible`: an ideal gas takes only the viscosity's method. Its density follows
+  the pressure and the temperature, its specific heat is constant and its conductivity follows
+  the viscosity (fix: drop the others);
+* `properties.two_fluid_unused`: two fluids mixed in each other (bubbles, drops or grains with a
+  flow of their own) keep constant properties (fix: drop the methods);
 * `properties.mixture_overrides`: mixture transport gives the viscosity, conductivity and
   specific heat from the gases;
 * `properties.no_energy`: without heat the properties stay at their reference values (fix:

@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# The mean speed over u_tau when the push holds the friction Reynolds number (of half the gap, and of the pipe's radius):
+#   between two walls, all eddies simulated: 43478 / 1994.8
+#   in a smooth pipe: sqrt(8 / lambda), 1/sqrt(lambda) = 1.930 log10(Re sqrt(lambda)) - 0.537, Re sqrt(lambda) = sqrt(32) Re_tau
+#   in a pipe with sand on its wall: sqrt(8 / lambda), 1/sqrt(lambda) = 1.74 + 2 log10(R/k_s)
+channel,mean_speed_over_u_tau,21.80,,,"Lee & Moser (2015), J. Fluid Mech. 774, 395-415, table 1: Re_b 43 478 at Re_tau 1994.8 (published numbers, typed in)"
+pipe,mean_speed_over_u_tau,20.61,,,"McKeon, Zagarola & Smits (2005), J. Fluid Mech. 538, 429-443: their fit to measurements, worked out at Re_tau 2000"
+rough_pipe,mean_speed_over_u_tau,14.98,,,"Nikuradse (1933), VDI-Forschungsheft 361: 1/sqrt(lambda) = 1.74 + 2 log10(R/k_s) for sand far higher than nu/u_tau, worked out at R/k_s = 60"
+stream,velocity_error,0,,,"Exact: an even stream stays even, but for the friction beside the wall"

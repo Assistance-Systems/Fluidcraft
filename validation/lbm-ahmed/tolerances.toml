@@ -1,0 +1,18 @@
+# runner = "cargo-test": the tests in tests/ahmed_body.rs assert these themselves.
+[[check]]
+grid = "shape"
+metric = "volume of the body, against that of the paper's sizes"
+max_abs_error_pct = 0.1
+[[check]]
+grid = "32-cells"
+metric = "drag coefficient with the law of the wall, against Meile et al. (2011)"
+max_abs_error_pct = 15.0
+note = "good simulations of this body lie up to that far apart; the lift, and the forces by surface, are printed and not judged"
+[[check]]
+grid = "32-cells-held"
+metric = "drag coefficient with walls that hold the air: more than 1.5 times the measured one, or the case tells nothing"
+min = 0.4485
+[[check]]
+grid = "64-cells"
+metric = "drag coefficient with the law of the wall, against Meile et al. (2011)"
+max_abs_error_pct = 15.0

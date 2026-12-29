@@ -187,6 +187,44 @@ fn a_cap_thins_the_inflation_round_its_centre_and_leaves_the_rest() {
     assert!(enclosed(&inf.inflated[0]) > enclosed(&tris));
 }
 
+/// A square bar 3 m long along x, `n` rings of triangles to its sides, on `lo` metres of the axis.
+fn bar(lo: f64, n: usize) -> Vec<[V3; 3]> {
+    let at = |i: usize, k: usize| [lo + 3.0 * i as f64 / n as f64, [-0.1, 0.1, 0.1, -0.1][k % 4], [-0.1, -0.1, 0.1, 0.1][k % 4]];
+    let mut t = vec![[at(0, 0), at(0, 3), at(0, 2)], [at(0, 0), at(0, 2), at(0, 1)], [at(n, 0), at(n, 1), at(n, 2)], [at(n, 0), at(n, 2), at(n, 3)]];
+    for i in 0..n {
+        for k in 0..4 {
+            t.push([at(i, k), at(i, k + 1), at(i + 1, k + 1)]);
+            t.push([at(i, k), at(i + 1, k + 1), at(i + 1, k)]);
+        }
+    }
+    t
+}
+
+#[test]
+fn a_fine_surface_is_inflated_the_same_every_time_and_from_either_end() {
+    // 1000 edges of 3 mm lie between the two ends, and the inflation needs 1.6 m to grow back from the cap to the
+    // whole metre: more edges than sweeps over them reached
+    let n = 1000;
+    let tris = bar(0.0, n);
+    let cap = Cap { centre: [0.0; 3], radius: 1.0, share: 0.05 };
+    // `x` metres from the thin end the cap lets it be this deep (the corners are 0.1 √2 m off the axis), and half a
+    // length more for each length along the bar from any other place
+    let capped = |x: f64| (cap.share + (1.0 - cap.share) * (x * x + 0.02).sqrt()).min(1.0);
+    let ring = |i: usize| 3.0 * i as f64 / n as f64;
+    let right: Vec<f64> = (0..=n).map(|i| (0..=n).map(|j| capped(ring(j)) + 0.5 * (ring(i) - ring(j)).abs()).fold(1.0, f64::min)).collect();
+    for end in [0.0, 3.0] {
+        let one = || inflate(std::slice::from_ref(&tris), &[vec![0]], &[], &[Cap { centre: [end, 0.0, 0.0], ..cap }], 1.0).unwrap();
+        let (a, b) = (one(), one());
+        assert!(a.inflated == b.inflated, "the same surface inflated twice, thin at x = {end}, came out different");
+        for (t0, t1) in a.original[0].iter().zip(&a.inflated[0]) {
+            for (p0, p1) in t0.iter().zip(t1) {
+                let (i, d) = (((p0[0] - end).abs() * n as f64 / 3.0).round() as usize, norm(sub(*p1, *p0)));
+                assert!((d - right[i]).abs() < 1e-9, "thin at x = {end}: {d:.4} m deep {:.3} m from there, not {:.4} m", ring(i), right[i]);
+            }
+        }
+    }
+}
+
 #[test]
 fn faces_asked_to_be_bare_stay_on_the_core_and_the_stacks_round_them_stand() {
     let (lo, hi) = ([-1.5, -1.5, -1.5], [1.5, 1.5, 1.5]);

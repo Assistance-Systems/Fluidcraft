@@ -12,8 +12,10 @@ use std::sync::mpsc;
 use wgpu::util::DeviceExt;
 
 mod gusts;
+mod wall_law;
 mod zones;
 use gusts::GustGpu;
+use wall_law::LawGpu;
 pub(crate) use zones::ZoneGpu;
 
 #[repr(C)]
@@ -57,6 +59,18 @@ pub(crate) fn entry(b: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry { binding: b, resource: buf.as_entire_binding() }
 }
 
+/// The cells that go through a step in one submission, over all its steps. A step reads and writes some 150 bytes of a
+/// cell (19 numbers of four bytes, each way), so a card that moves 500 GB a second is done in about 15 ms, and one built
+/// into the processor, at 50 GB a second, in about 150 ms. The desktop and the other programs on the machine get to the
+/// device between two submissions, and Windows starts a device anew that has been at one of them for two seconds.
+const CELLS_AT_A_TIME: usize = 50_000_000;
+
+/// The steps that go to the device in one submission, when each takes `cells` cells through a step: a
+/// submission costs the host some 50 microseconds, and 200 steps are enough for that not to be seen.
+pub(crate) fn steps_at_a_time(cells: usize) -> usize {
+    (CELLS_AT_A_TIME / cells.max(1)).clamp(1, 200)
+}
+
 /// How many chunks of steps may be queued on the GPU before the oldest one is read back.
 pub(crate) const RING: usize = 3;
 
@@ -81,6 +95,8 @@ struct Pending {
     index: wgpu::SubmissionIndex,
     slot: usize,
     steps: usize,
+    over: usize,
+    whole: bool,
     mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     pick: Option<PendingPick>,
     /// the chunk's read-back slot also holds the residual sums
@@ -96,19 +112,23 @@ pub(crate) struct PendingPick {
 
 /// The result of one chunk of steps.
 pub struct Chunk {
-    /// Force on the measured bodies summed over the chunk (lattice units).
+    /// Force on the measured bodies summed over the last `over` steps (lattice units).
     pub force: [f64; 3],
     /// Its moment about the solver's `moment_ref`, summed the same way (force times cells).
     pub torque: [f64; 3],
     pub steps: usize,
+    /// The steps the sums are over ([`crate::sim::Chunk::over`]).
+    pub over: usize,
+    /// Whether they start again after it ([`crate::sim::Sim::submit_picking`]).
+    pub whole: bool,
     /// Cells picked with [`GpuSolver::submit_picking`] and their populations at the end of the
     /// chunk (cell-major, Q per cell).
     pub picked: Option<(Vec<u32>, Vec<f32>)>,
     /// Change over the chunk's last step, when it was measured (see [`crate::sim::RESIDUAL_EVERY`]).
     pub residual: Option<Residuals>,
     /// Per named surface of the measured bodies, then one row for wall links on none: the gauge force and
-    /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]`, summed over the chunk like `force` and `torque`. Empty when the
-    /// bodies name no surfaces.
+    /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]`, summed like `force` and `torque`. Empty when the bodies name no
+    /// surfaces.
     pub surf: Vec<[f64; 6]>,
     /// What each zone does to the flow after the chunk's last step ([`Solver::zone_loads`]). Empty without zones.
     pub zones: Vec<ZoneLoad>,
@@ -212,6 +232,8 @@ pub struct GpuSolver {
     pub(crate) racc: wgpu::Buffer,
     /// steps since the last residual measurement
     pub(crate) since_res: usize,
+    /// steps the sums on the device are over, those queued included
+    over: usize,
     pub(crate) bg_main: [wgpu::BindGroup; 2],
     pub(crate) bg_pres: [wgpu::BindGroup; 2],
     pub(crate) bg_tick: wgpu::BindGroup,
@@ -247,6 +269,11 @@ pub struct GpuSolver {
     pub(crate) zones: Option<ZoneGpu>,
     /// the gusts at each face a wind comes in through
     gusts: Vec<GustGpu>,
+    /// the walls that take the friction of the law of the wall
+    law: Option<LawGpu>,
+    /// per cell its row in the table of the velocities at the boundaries, and that table
+    pub(crate) bnd_buf: wgpu::Buffer,
+    pub(crate) uv_buf: wgpu::Buffer,
 }
 
 pub(crate) fn storage(device: &wgpu::Device, label: &str, data: &[u8], extra: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -270,15 +297,17 @@ pub(crate) fn shader_source(cpu: &Solver, soa: bool) -> String {
     lattice_header(cpu, soa) + zones::step_source(!cpu.zones.of.is_empty()) + include_str!("cumulant.wgsl") + include_str!("lbm.wgsl")
 }
 
-/// The kernels that couple two levels of the same velocity set as `cpu`, `cpu` being one of them.
-pub(crate) fn coupling_source(cpu: &Solver, soa: bool) -> String {
-    lattice_header(cpu, soa) + zones::refine_source(!cpu.zones.of.is_empty()) + include_str!("cumulant.wgsl") + include_str!("refine.wgsl")
+/// The kernels that couple two levels of the same velocity set as `cpu`, `cpu` being one of them; `law`: sides of the domain
+/// take the friction of the law of the wall on a level of the run.
+pub(crate) fn coupling_source(cpu: &Solver, soa: bool, law: bool) -> String {
+    lattice_header(cpu, soa) + zones::refine_source(!cpu.zones.of.is_empty()) + wall_law::refine_source(law) + include_str!("cumulant.wgsl") + include_str!("refine.wgsl")
 }
 
-/// The kernel of the forces per named surface (`surface.wgsl`) for a run in single or double precision.
+/// The kernel of the forces per named surface (`surface.wgsl`) for a run in single or double precision; `changes`: walls have
+/// other velocities in every step, in a run with a start-up ramp of so many of them.
 #[doc(hidden)]
-pub fn surface_shader_source(double: bool) -> String {
-    format!("alias real = {};\n", if double { "f64" } else { "f32" }) + include_str!("surface.wgsl")
+pub fn surface_shader_source(double: bool, changes: Option<usize>) -> String {
+    format!("alias real = {};\n", if double { "f64" } else { "f32" }) + &wall_law::surface_source(changes) + include_str!("surface.wgsl")
 }
 
 /// The lattice tables of `cpu`'s velocity set as WGSL constants (Q, SOA, CUMULANT, CX, CY,
@@ -449,6 +478,7 @@ impl GpuSolver {
         let zones = ZoneGpu::new(&device, &limits, &module, cpu, &params_buf, &f, counted)?;
 
         let gusts = GustGpu::new(&device, cpu, &uv_buf);
+        let law = LawGpu::new(&device, cpu, soa, &f, &uv_buf, &clock);
         let bg_main = [0usize, 1].map(|c| {
             let mut entries = vec![
                 entry(0, &params_buf),
@@ -488,9 +518,11 @@ impl GpuSolver {
             let links = cpu.surf.links.clone();
             let nl = links.len() as u64;
             // 12 bytes per link in the table, 8 in the sums and in each read-back buffer
+            // (and 16 for the walls' part, where that changes from step to step)
             let cap = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
-            if 12 * nl > cap || (n as u64) * (q as u64) > u32::MAX as u64 {
-                return Err(format!("forces per surface need {} MB for {nl} wall links, adapter allows {} MB", (12 * nl) >> 20, cap >> 20));
+            let each = if law.is_some() { 16 } else { 12 };
+            if each * nl > cap || (n as u64) * (q as u64) > u32::MAX as u64 {
+                return Err(format!("forces per surface need {} MB for {nl} wall links, adapter allows {} MB", (each * nl) >> 20, cap >> 20));
             }
             // storage index of population i of a cell: at() of lbm.wgsl
             let at = |cell: u32, i: u8| if soa { i as u32 * n as u32 + cell } else { cell * q as u32 + i as u32 };
@@ -525,7 +557,7 @@ impl GpuSolver {
                 .collect();
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("surface.wgsl"),
-                source: wgpu::ShaderSource::Wgsl(surface_shader_source(double).into()),
+                source: wgpu::ShaderSource::Wgsl(surface_shader_source(double, law.is_some().then_some(cpu.ramp_steps)).into()),
             });
             let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("surface_links"),
@@ -535,14 +567,13 @@ impl GpuSolver {
                 compilation_options: Default::default(),
                 cache: None,
             });
+            let gains = law.is_some().then(|| storage(&device, "walls' part of the links", bytemuck::cast_slice(&wall_law::gains(cpu, &links)), none));
             let bg = [0usize, 1].map(|c| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("surface"),
-                    layout: &pipe.get_bind_group_layout(0),
-                    entries: &[entry(0, &f[c]), entry(1, &links_buf), entry(2, &lacc)],
-                })
+                let mut entries = vec![entry(0, &f[c]), entry(1, &links_buf), entry(2, &lacc)];
+                entries.extend(gains.iter().flat_map(|g| [entry(3, &uv_buf), entry(4, g), entry(5, &clock)]));
+                device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("surface"), layout: &pipe.get_bind_group_layout(0), entries: &entries })
             });
-            let push = if cpu.moving { links.iter().map(|l| cpu.wall_push(l)).collect() } else { vec![] };
+            let push = if cpu.moving && law.is_none() { links.iter().map(|l| cpu.wall_push(l)).collect() } else { vec![] };
             let mapped = (0..RING).map(|_| None).collect();
             Some(SurfGpu { pipe, bg, lacc, staging, mapped, ramps: [0.0; RING], n: nl as u32, links, push, groups: cpu.surf.groups(), grid: g, c: cpu.lat.c, mr })
         };
@@ -557,6 +588,7 @@ impl GpuSolver {
             bg_res,
             racc,
             since_res: RESIDUAL_EVERY,
+            over: 0,
             bg_main,
             bg_pres,
             bg_tick,
@@ -583,6 +615,9 @@ impl GpuSolver {
             surf,
             zones,
             gusts,
+            law,
+            bnd_buf,
+            uv_buf,
         })
     }
 
@@ -592,6 +627,9 @@ impl GpuSolver {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("step"), timestamp_writes: None });
                 for g in &self.gusts {
                     g.encode(&mut pass);
+                }
+                if let Some(l) = &self.law {
+                    l.encode(&mut pass, self.cur);
                 }
                 pass.set_pipeline(&self.main);
                 pass.set_bind_group(0, &self.bg_main[self.cur], &[]);
@@ -609,6 +647,9 @@ impl GpuSolver {
                     pass.set_bind_group(0, &self.bg_pres[self.cur], &[]);
                     pass.dispatch_workgroups(self.params.n_pres.div_ceil(64), 1, 1);
                 }
+                if let Some(l) = &self.law {
+                    l.give(&mut pass, self.cur);
+                }
                 // the ramp reads the step counter; after the ramp it is no longer needed
                 if self.time < self.ramp_steps {
                     pass.set_pipeline(&self.tick);
@@ -625,13 +666,14 @@ impl GpuSolver {
     /// later by [`GpuSolver::collect`]; at most [`RING`] chunks are in flight, so this waits
     /// for the oldest one only when the queue is full. The GPU never idles between chunks.
     pub fn submit(&mut self, k: usize) {
-        self.submit_picking(k, None);
+        self.submit_picking(k, None, true);
     }
 
     /// As [`GpuSolver::submit`], and copy the populations of `cells` at the end of the chunk
     /// (a picture plane, say). They come back with the chunk's [`Chunk`], so pictures are as
-    /// asynchronous as the forces and show exactly the chunk's last step.
-    pub fn submit_picking(&mut self, k: usize, cells: Option<&[u32]>) {
+    /// asynchronous as the forces and show exactly the chunk's last step. The sums of a chunk that
+    /// is not `whole` go on in the next one ([`crate::sim::Sim::submit_picking`]).
+    pub fn submit_picking(&mut self, k: usize, cells: Option<&[u32]>, whole: bool) {
         if k == 0 {
             return;
         }
@@ -642,8 +684,8 @@ impl GpuSolver {
         let ramps = self.ramps(k);
         let mut left = k;
         while left > 0 {
-            // one command buffer per 200 steps keeps each submission short
-            let batch = left.min(200);
+            // short submissions, so that others get to the device in between
+            let batch = left.min(steps_at_a_time(self.n));
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("steps") });
             self.encode_steps(&mut encoder, batch);
             left -= batch;
@@ -651,18 +693,22 @@ impl GpuSolver {
                 self.queue.submit(Some(encoder.finish()));
                 continue;
             }
-            // the chunk's force sum goes to a read-back slot; the accumulator starts again
+            // the force sum goes to a read-back slot; the accumulator starts again after a whole chunk
             let slot = self.next_slot;
             self.next_slot = (slot + 1) % RING;
             let bytes = self.n_groups as u64 * FACC as u64 * 4;
             encoder.copy_buffer_to_buffer(&self.facc, 0, &self.staging[slot], 0, bytes);
-            encoder.clear_buffer(&self.facc, 0, None);
-            self.encode_surface_copy(&mut encoder, slot);
+            if whole {
+                encoder.clear_buffer(&self.facc, 0, None);
+            }
+            self.encode_surface_copy(&mut encoder, slot, whole);
             if let Some(z) = &self.zones {
                 z.encode(&mut encoder, self.cur, slot);
             }
+            self.over += k;
+            let over = if whole { std::mem::take(&mut self.over) } else { self.over };
             self.since_res += k;
-            let residual = self.since_res >= RESIDUAL_EVERY;
+            let residual = whole && self.since_res >= RESIDUAL_EVERY;
             if residual {
                 self.since_res = 0;
                 {
@@ -690,7 +736,7 @@ impl GpuSolver {
                 });
                 PendingPick { cells, buf, mapped: rx }
             });
-            self.pending.push_back(Pending { index, slot, steps: k, mapped: rx, pick, residual });
+            self.pending.push_back(Pending { index, slot, steps: k, over, whole, mapped: rx, pick, residual });
         }
     }
 
@@ -736,7 +782,7 @@ impl GpuSolver {
         let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(p.index), timeout: None });
         p.mapped.recv().expect("map callback").expect("map failed");
         let buf = &self.staging[p.slot];
-        let (f, t);
+        let (mut f, mut t);
         let mut residual = None;
         {
             let view = buf.slice(..).get_mapped_range().expect("mapped range");
@@ -754,7 +800,7 @@ impl GpuSolver {
             }
         }
         buf.unmap();
-        let surf = self.read_surface(p.slot);
+        let surf = self.read_surface(p.slot, &mut f, &mut t);
         let zones = self.zones.as_mut().map_or_else(Vec::new, |z| z.read(p.slot));
         let picked = p.pick.map(|k| {
             k.mapped.recv().expect("map callback").expect("map failed");
@@ -762,7 +808,7 @@ impl GpuSolver {
             k.buf.unmap();
             (k.cells, v)
         });
-        Chunk { force: f, torque: t, steps: p.steps, picked, residual, surf, zones }
+        Chunk { force: f, torque: t, steps: p.steps, over: p.over, whole: p.whole, picked, residual, surf, zones }
     }
 
     /// Take over what `cpu`'s zones do after their disks' loads changed ([`crate::refine::Refined::set_disk_loads`]):
@@ -773,12 +819,17 @@ impl GpuSolver {
         }
     }
 
-    /// At the end of a chunk: copy the per-link sums to the read-back buffer of the chunk's `slot` and start
-    /// them again, as the force sums are. Nothing without named surfaces.
-    pub(crate) fn encode_surface_copy(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+    /// At the end of a chunk: copy the per-link sums to the read-back buffer of the chunk's `slot` and,
+    /// after a `whole` one, start them again, as the force sums are. Nothing without named surfaces.
+    pub(crate) fn encode_surface_copy(&self, encoder: &mut wgpu::CommandEncoder, slot: usize, whole: bool) {
         if let Some(s) = &self.surf {
             encoder.copy_buffer_to_buffer(&s.lacc, 0, &s.staging[slot], 0, 8 * s.n as u64);
-            encoder.clear_buffer(&s.lacc, 0, None);
+            if whole {
+                encoder.clear_buffer(&s.lacc, 0, None);
+            }
+        }
+        if let Some(l) = &self.law {
+            l.encode_copy(encoder, slot);
         }
     }
 
@@ -800,11 +851,28 @@ impl GpuSolver {
             });
             s.mapped[slot] = Some(rx);
         }
+        if let Some(l) = &mut self.law {
+            l.map(slot);
+        }
     }
 
     /// The rows of [`Chunk::surf`] of the chunk in `slot`, once its submission was waited for. Empty without
-    /// named surfaces.
-    pub(crate) fn read_surface(&mut self, slot: usize) -> Vec<[f64; 6]> {
+    /// named surfaces. What the walls take besides what goes through their links (the law of the wall) is added to these,
+    /// and to the force on the measured bodies and its moment.
+    pub(crate) fn read_surface(&mut self, slot: usize, force: &mut [f64; 3], torque: &mut [f64; 3]) -> Vec<[f64; 6]> {
+        let mut rows = self.read_links(slot);
+        if let Some(taken) = self.law.as_mut().and_then(|l| l.read(slot)) {
+            let (whole, each) = taken.split_last().expect("a row for the bodies");
+            for a in 0..3 {
+                force[a] += whole[a];
+                torque[a] += whole[3 + a];
+            }
+            rows.iter_mut().zip(each).for_each(|(row, more)| row.iter_mut().zip(more).for_each(|(r, m)| *r += m));
+        }
+        rows
+    }
+
+    fn read_links(&mut self, slot: usize) -> Vec<[f64; 6]> {
         let Some(s) = &mut self.surf else { return vec![] };
         let Some(rx) = s.mapped[slot].take() else { return vec![] };
         rx.recv().expect("map callback").expect("map failed");
@@ -893,6 +961,9 @@ impl GpuSolver {
                     dst.copy_from_slice(v);
                 }
             }
+        }
+        if let Some(law) = &self.law {
+            LawGpu::bring_back(bytemuck::cast_slice(&self.read(&law.now, law.now.size())), cpu);
         }
         cpu.time = self.time;
     }
@@ -1012,17 +1083,27 @@ mod tests {
         }
     }
 
+    /// A small grid goes to the device 200 steps at a time, a large one step by step.
+    #[test]
+    fn a_submission_is_as_short_as_the_grid_is_large() {
+        for (cells, steps) in [(0, 200), (10_000, 200), (250_000, 200), (1_000_000, 50), (20_000_000, 2), (50_000_000, 1), (400_000_000, 1)] {
+            assert_eq!(steps_at_a_time(cells), steps, "{cells} cells");
+        }
+    }
+
     /// `surface.wgsl` is valid WGSL in both precisions (a device compiles it only for a run that names
     /// surfaces).
     #[test]
     fn surface_shader_validates() {
         for double in [false, true] {
-            validates(&surface_shader_source(double), "surface_links", &format!("double {double}"));
+            for changes in [None, Some(0), Some(300)] {
+                validates(&surface_shader_source(double, changes), "surface_links", &format!("double {double}, walls that change {changes:?}"));
+            }
         }
     }
 
     /// The step and the coupling of grid levels are valid WGSL with and without something that acts on the
-    /// fluid, on both velocity sets and in both precisions.
+    /// fluid and walls that take the friction of the law of the wall, on both velocity sets and in both precisions.
     #[test]
     fn zone_shaders_validate() {
         use crate::case::Precision;
@@ -1053,7 +1134,12 @@ mod tests {
                     if zones {
                         validates(&step, "zone_sums", &what);
                     }
-                    validates(&coupling_source(&s, true), "restrict_down", &what);
+                    for law in [false, true] {
+                        validates(&coupling_source(&s, true, law), "restrict_down", &format!("{what}, walls with the law {law}"));
+                    }
+                    if !zones {
+                        wall_law::PASSES.iter().chain([&wall_law::GIVE]).for_each(|pass| validates(&wall_law::source(&s, true), pass, &what));
+                    }
                 }
             }
         }

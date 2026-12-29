@@ -717,9 +717,20 @@ pub struct Estimate {
     /// The grid is too coarse for the Reynolds number: the turbulence model (LES) is
     /// switched on and the result is indicative.
     pub under_resolved: bool,
+    /// The walls take the friction of the law of the wall then.
+    pub wall_law: bool,
 }
 
 impl Estimate {
+    /// The turbulence model that a grid too coarse for the flow switches on.
+    pub fn turbulence_model(&self) -> &'static str {
+        if self.wall_law {
+            "a turbulence model (LES) with the law of the wall"
+        } else {
+            "a turbulence model (LES)"
+        }
+    }
+
     /// "about 3 min on the GPU".
     pub fn time_text(&self) -> String {
         let where_ = if self.gpu.on_gpu() { "GPU" } else { "CPU" };
@@ -820,7 +831,8 @@ pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCrit
         seconds_per_pass,
         seconds,
         reynolds,
-        under_resolved: tau < 0.51,
+        under_resolved: crate::tunnel::takes_les(tau),
+        wall_law: crate::tunnel::takes_law(o.wall_treatment, tau, reynolds),
     }
 }
 

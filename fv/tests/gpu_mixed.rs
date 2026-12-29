@@ -534,6 +534,8 @@ fn the_special_cases_of_the_64_bit_solve() {
 #[test]
 fn the_host_cost_does_not_grow() {
     let Some(ctx) = device() else { return };
+    // a solve that leaves in more than one piece has a compute pass for each, and on a slow device that goes by the clock
+    ctx.set_longest_packet(f64::INFINITY);
     let c = controls();
     let m = mesh([14, 14, 14], [4.0, 4.0, 1.0], CellShape::Hex, 0.0);
     let a = pressure_jump(&m, 800.0, true);

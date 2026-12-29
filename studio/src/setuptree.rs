@@ -192,6 +192,9 @@ impl Model {
             Model::Phases => &[
                 "physics.material_unknown",
                 "physics.compressible_gas_inactive",
+                "physics.phases_order",
+                "physics.phases_not_run",
+                "physics.constant_density_not_run",
                 // surface tension sits with the free surface's fluids
                 "surface_tension.invalid",
                 "surface_tension.one_fluid",
@@ -203,7 +206,14 @@ impl Model {
                 "physics.full_viscous_stress_unused",
                 "bp.vof_viscous_damping.wave",
             ],
-            Model::Time => &["physics.needs_transient", "phase_change.needs_transient", "bp.phase_change.time_step", "bp.lee.time_step"],
+            Model::Time => &[
+                "physics.needs_transient",
+                "phase_change.needs_transient",
+                "bp.phase_change.time_step",
+                "bp.lee.time_step",
+                "physics.time_steps_left_out",
+                "physics.statistics_left_out",
+            ],
             Model::Turbulence => &[
                 "physics.scale_resolving",
                 "physics.free_surface_turbulence",
@@ -213,10 +223,21 @@ impl Model {
                 "physics.interface_damping_unused",
                 "physics.interface_damping_factor",
                 "physics.free_surface_turbulence_unused",
+                "physics.turbulence_left_out",
+                "physics.wall_treatment_left_out",
+                "physics.inviscid_not_run",
                 "bp.phase_change.turbulence",
             ],
-            Model::Gravity => &["physics.vof_gravity"],
-            Model::Initial => &["physics.calm_water_single", "initial.field", "initial.no_inlet"],
+            Model::Gravity => &["physics.vof_gravity", "physics.gravity_left_out", "physics.gravity_no_effect"],
+            Model::Initial => &[
+                "physics.calm_water_single",
+                "initial.field",
+                "initial.no_inlet",
+                "physics.starts_without_water",
+                "physics.start_left_out",
+                "physics.start_velocity_left_out",
+                "eulerian.calm_water",
+            ],
             Model::Waves => &["waves.no_free_surface", "waves.no_level", "waves.spectrum", "waves.depth"],
             Model::Heat => &[
                 "energy.material",
@@ -224,6 +245,8 @@ impl Model {
                 "energy.free_surface",
                 "energy.temperature",
                 "scalar.buoyancy_gravity",
+                "scalar.left_out",
+                "energy.turbulent_prandtl_left_out",
                 "bp.heat.ignored_by_lbm",
                 "bp.heat.boussinesq",
                 "bp.heat.buoyancy_off",
@@ -252,6 +275,7 @@ impl Model {
                 "particles.settings",
                 "particles.free_surface",
                 "particles.density_based",
+                "particles.left_out",
                 "particles.no_injector",
                 "particles.no_gravity",
                 "bp.particles.volume_fraction",
@@ -328,6 +352,7 @@ impl Model {
                 "species.mixture",
                 "species.polynomial_density",
                 "species.empty",
+                "species.left_out",
                 "bp.species.boussinesq_limit",
                 "bp.species.buoyancy_off",
                 "bp.species.gravity_off",
@@ -379,6 +404,7 @@ impl Model {
                 "ventilation.settings",
                 "ventilation.free_surface",
                 "ventilation.density_based",
+                "ventilation.left_out",
                 "ventilation.no_supply",
                 "ventilation.contaminant",
                 "ventilation.contaminant_unused",
@@ -396,6 +422,7 @@ impl Model {
                 "broadband.settings",
                 "broadband.free_surface",
                 "broadband.density_based",
+                "broadband.left_out",
                 "broadband.turbulence",
                 "broadband.scale_resolving",
                 "broadband.transient",
@@ -460,6 +487,9 @@ impl Model {
                 "eulerian.no_slip",
                 "eulerian.no_degassing",
                 "eulerian.no_way_out",
+                "eulerian.non_newtonian",
+                "eulerian.not_run",
+                "phase_change.left_out",
                 "bp.eulerian.solver",
                 "bp.eulerian.deformed_drag",
                 "bp.eulerian.lift_reversal",
@@ -1251,7 +1281,7 @@ fn part_box(case: &Case) -> Option<([f64; 3], [f64; 3])> {
         return None;
     }
     let plain = case.plain_part();
-    let g = fluidcraft::reference::part_geometry(&case.tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()?;
+    let g = fluidcraft::reference::part_geometry(&case.in_lab().tunnel_opts(), plain.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()))).ok()?;
     Some((g.lo, g.hi))
 }
 
@@ -1754,7 +1784,6 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
 fn no_zones(case: &Case) -> Option<&'static str> {
     use fluidcraft::case::SolverMethod as M;
     match case.solver.method {
-        M::Lbm { .. } => Some("The lattice Boltzmann solver leaves trees, fans, porous media and other physics zones out. Pick a finite-volume solver under Solvers first."),
         M::FvDensity { .. } => Some("The density-based solver leaves trees, fans, porous media and other physics zones out. Pick the pressure-based finite-volume solver under Solvers first."),
         _ => None,
     }
@@ -2423,6 +2452,20 @@ mod tests {
         let Some(Command::Exec(id, p)) = delete_command(&s.case.setup, &SetupNode::Fsi("Flag".into())) else { panic!() };
         fluidcraft_api::execute(&mut s, &id, p).unwrap();
         assert!(s.case.setup.fsi.find("Flag").is_none());
+    }
+
+    /// Trees, fans and porous media can be added wherever the solver takes them: in the finite volumes and on the lattice, whose
+    /// case check names those that it leaves out.
+    #[test]
+    fn zones_are_offered_where_the_solver_takes_them() {
+        use fluidcraft::case::SolverMethod as M;
+        let mut c = Case::default();
+        assert!(matches!(c.solver.method, M::Lbm { .. }));
+        assert_eq!(no_zones(&c), None);
+        c.solver.method = M::FvRans { time: Default::default(), turbulence: Default::default() };
+        assert_eq!(no_zones(&c), None);
+        c.solver.method = M::FvDensity { flux: Default::default(), time: Default::default() };
+        assert!(no_zones(&c).unwrap().contains("density-based"));
     }
 
     /// A wind tunnel's part can be coupled to a structure: the case then shows the setup tree,

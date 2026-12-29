@@ -55,16 +55,19 @@ The whole column against the theory (26 December 2026):
 
 | α₀ | Cells | Time step | Sand elsewhere | Order | Round the top | Order |
 |---|---|---|---|---|---|---|
-| 0.1 | 25 | 0.5 s | 14.73 % | | 2.87 % | |
-| | 50 | 0.25 s | 9.38 % | 0.65 | 1.57 % | 0.87 |
-| | 100 | 0.125 s | 5.46 % | 0.78 | 0.83 % | 0.92 |
-| | 200 | 0.0625 s | 2.98 % | 0.87 | 0.44 % | 0.92 |
-| | 400 | 0.03125 s | 1.52 % | 0.97 | 0.22 % | 0.98 |
-| 0.3 | 25 | 0.5 s | 7.72 % | | 1.06 % | |
-| | 50 | 0.25 s | 5.35 % | 0.53 | 0.57 % | 0.89 |
-| | 100 | 0.125 s | 3.60 % | 0.57 | 0.27 % | 1.08 |
-| | 200 | 0.0625 s | 2.36 % | 0.61 | 0.12 % | 1.17 |
-| | 400 | 0.03125 s | 1.54 % | 0.61 | 0.05 % | 1.35 |
+| 0.1 | 25 | 0.5 s | 10.40 % | | 2.86 % | |
+| | 50 | 0.25 s | 6.26 % | 0.73 | 1.56 % | 0.88 |
+| | 100 | 0.125 s | 3.47 % | 0.85 | 0.82 % | 0.92 |
+| | 200 | 0.0625 s | 1.85 % | 0.91 | 0.44 % | 0.92 |
+| | 400 | 0.03125 s | 0.93 % | 1.00 | 0.22 % | 0.98 |
+| 0.3 | 25 | 0.5 s | 6.38 % | | 0.60 % | |
+| | 50 | 0.25 s | 4.33 % | 0.56 | 0.28 % | 1.12 |
+| | 100 | 0.125 s | 2.87 % | 0.59 | 0.12 % | 1.20 |
+| | 200 | 0.0625 s | 1.86 % | 0.62 | 0.05 % | 1.39 |
+| | 400 | 0.03125 s | 1.21 % | 0.62 | 0.01 % | 1.69 |
+
+0.13.0 had 5.46 % and 3.60 % of the sand elsewhere on 100 cells and 1.52 % and 1.54 % on 400, with the same
+orders.
 
 The falling top comes to the theory at first order, the order of the Godunov flux at a jump. Most of
 what is left is at the rising bed: with 10 % of sand its top is a jump of 0.52 that stands inside one
@@ -73,7 +76,7 @@ cells. After 1000 s the sand lies in full cells at the packing limit to six digi
 holds the rest, and the beds are 16.129 and 48.387 mm high.
 
 Quick run (column of 50 cells, 20 s): u_t = 2.1745 mm/s, hindered settling velocity
-1.3322 mm/s; top of the suspension at 0.07333 m against Kynch's 0.07336 m (0.03 mm, 1.5 % of a
+1.3322 mm/s; top of the suspension at 0.07332 m against Kynch's 0.07336 m (0.04 mm, 2 % of a
 cell); solids conserved to round-off; the fraction stays between 0 and the packing limit; a bed
 forms at the floor.
 

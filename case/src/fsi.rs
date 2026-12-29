@@ -12,7 +12,7 @@
 use crate::issue::{Issue, NodePath};
 use crate::objects::named;
 use crate::provenance::Provenance;
-use crate::setup::{BoundaryKind, Phases, Provenanced, Setup};
+use crate::setup::{Body, BodyMotion, BoundaryKind, Phases, Provenanced, Setup};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -570,7 +570,7 @@ impl FsiCoupling {
 /// The set-up checks of the case's FSI couplings, at `fsi/<name>`.
 pub fn issues(s: &Setup) -> Vec<Issue> {
     let mut v = vec![];
-    let surfaces = s.surfaces();
+    let surfaces = s.named_surfaces();
     for (k, c) in s.fsi.iter().enumerate() {
         let node = NodePath::new(&["fsi", &c.name]);
         if k > 0 {
@@ -640,7 +640,12 @@ pub fn issues(s: &Setup) -> Vec<Issue> {
             );
         }
         if s.moving_bodies() {
-            v.push(Issue::error(node.clone(), "FSI and a body that moves freely in the same case are not supported yet: fix the body, or remove the FSI coupling").rule("fsi.with_free_body"));
+            let mut i = Issue::error(node.clone(), "FSI and a body that moves freely in the same case are not supported yet: fix the body, or remove the FSI coupling")
+                .rule("fsi.with_free_body");
+            if let Some(b) = s.bodies.iter().find(|b| matches!(b.motion, BodyMotion::Free { .. })) {
+                i = i.fix(format!("Hold {} still", b.name), "body.set", json!({"body": Body { motion: BodyMotion::Fixed, ..b.clone() }}));
+            }
+            v.push(i);
         }
         for r in s.regions.iter() {
             if let Some(p) = s.physics.by_name(&r.physics) {
@@ -650,11 +655,16 @@ pub fn issues(s: &Setup) -> Vec<Issue> {
                             node.clone(),
                             "FSI runs with single-phase flow for now, not with a free surface",
                         )
-                        .rule("fsi.free_surface"),
+                        .rule("fsi.free_surface")
+                        .fix("Remove the FSI coupling", "setup.delete", json!({"kind": "fsi", "name": c.name})),
                     );
                 }
                 if !p.equation_of_state.is_constant_density() {
-                    v.push(Issue::error(node.clone(), "FSI runs on the pressure-based solver (constant density) for now, not with a compressible gas").rule("fsi.compressible"));
+                    v.push(
+                        Issue::error(node.clone(), "FSI runs on the pressure-based solver (constant density) for now, not with a compressible gas")
+                            .rule("fsi.compressible")
+                            .fix("Set the density constant", "physics.set", json!({"name": p.name, "equation_of_state": {"type": "constant_density"}})),
+                    );
                 }
             }
             // both turn or bend the same mesh every time step
