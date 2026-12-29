@@ -147,10 +147,10 @@ validated). For supersonic flow, the density-based solver treats air as an ideal
 and captures shock waves. It runs steady or in time, and is inviscid, laminar or turbulent: laminar runs give friction
 and wall heat flux, and k-ω SST (wall-resolved, the first cell at y+ of about 1, no wall functions) gives turbulent
 boundary layers. Turbulent supersonic flat plates at Mach 2 and 5 (NASA TMR) are validated; other
-turbulent supersonic flow is not. In 0.13.0, a turbulence model gives wrong heat and friction at
+turbulent supersonic flow is not. Up to 0.13.0, a turbulence model gave wrong heat and friction at
 walls much hotter or colder than an ideal gas, or than a fluid whose viscosity follows the
-temperature (see the
-[known issues](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0)).
+temperature; 0.14.0 corrects it (see the
+[release notes](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.14.0)).
 
 **Not for safety-critical work.** Do not base safety, design-approval or certification decisions
 on FluidCraft results. The free-fall drop is not validated, so take its slamming pressures as a
