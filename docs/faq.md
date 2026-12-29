@@ -24,6 +24,10 @@ explains itself: it says what each setting means, checks your setup against publ
 and tells you what to do next. OpenFOAM and SU2 are capable, and they are what I would compare
 against; see [the comparison](comparison.md).
 
+On speed and accuracy I did compare: on three classic 2D cases the answers are about the same, and on
+one core FluidCraft is 1.05 to 1.8 times slower than OpenFOAM, which also scales better over several
+processes. See [the benchmark](openfoam-benchmark.md).
+
 ## Did the AI copy GPL code?
 
 The agents were instructed not to read or use the source code of OpenFOAM or any other CFD code,
