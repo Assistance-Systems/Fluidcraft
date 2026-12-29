@@ -9,6 +9,10 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Added
+
+- **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80, 50 and 30 mm cells (the 30 mm run, 974 000 cells, on the GPU with the new `--gpu` option) the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the lowest front sensor reaches 62 % (80 mm) and 97 % (50 mm) of the measured 9.9 kPa, the higher front sensors 40 to 65 % and the top sensors the measured 0.8 to 0.9 kPa (sensors read only from faces on their own side of the box; the 30 mm numbers in the case README predate that fix). Why the highest front sensor stays at about 40 % is not found. Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
+
 ## [0.14.0] – 2026-12-29
 
 From a part to an answer in fewer steps, on the finite-volume solver that Studio's new cases use.
@@ -438,7 +442,6 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   oscillating pressure correction remain research experiments outside this release.
 
 ### Added
-- **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80, 50 and 30 mm cells (the 30 mm run, 974 000 cells, on the GPU with the new `--gpu` option) the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the peak on the lowest front sensor is 77 % and 97 % of the measured 9.9 kPa; the lower front sensors converge to 110 % and 98 % of the measured peak on 30 mm cells, while the highest front sensor stays at 39 % and the top sensors read too high. Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
 - **Windows installer.** Releases now carry `fluidcraft-<version>-windows-x64-setup.exe` next to the zip: it installs FluidCraft for your user only (no administrator rights) with Start-menu entries and an uninstaller, and is signed like the programs. The zip stays as the portable version.
 - **Studio tells you when a newer version is out.** At start it asks GitHub for the latest release (a plain request for a public page, with no data about you or your cases) and shows a note with Download, Later and Skip this version. Settings > Appearance > Updates switches it off and has Check now; Ctrl+K has Check for updates. The request uses the system `curl`, so no HTTP library was added.
 - **The pressure-based solver can let a gas compress (all-Mach solver, step 1).** Set the physics' **Density** to *Ideal gas*
