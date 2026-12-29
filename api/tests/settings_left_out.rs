@@ -531,7 +531,7 @@ const HARMLESS: &[Reason] = &[
     ("first-order turbulence", Kind::smooth, "there is no turbulence model"),
     ("turbulence relaxation", Kind::smooth, "there is no turbulence model"),
     ("low y+ walls", Kind::smooth, "there is no turbulence model"),
-    ("wall functions", Kind::smooth, "there is no turbulence model"),
+    ("wall functions", |k| k.smooth() && k != Lattice, "there is no turbulence model"),
     ("low y+ walls", |k| k == DensityBasedSst, "it solves the flow down to the wall as it is"),
     ("model of the small eddies", |k| k != Eddies, "it belongs to a model that resolves the large ones"),
     ("eddies at the inlet", |k| k != Eddies, "they belong to a model that resolves eddies"),
