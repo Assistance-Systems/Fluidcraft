@@ -273,7 +273,7 @@ fn under_a_lid(rpm: f64, fine: f64, closure: Closure, iterations: usize) -> (Run
     });
     // the last quarter in five parts, to tell whether it has come to rest
     let part = iterations / 20;
-    let mut parts = vec![[0.0; 2]; 5];
+    let mut parts = [[0.0; 2]; 5];
     for i in 1..=iterations {
         step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap_or_else(|e| panic!("iteration {i}: {}", e.message));
         if i > iterations - 5 * part {
