@@ -54,8 +54,8 @@ Double-click the folder: the **Report values** tab shows each report's latest va
 the end of the run, and its mean, minimum and maximum over the last quarter of the run. The plot
 **Drag coefficient monitor** under **Plots** shows how the drag settled during the run.
 
-Read the number as a first look. This is a coarse grid, and turbulent lattice Boltzmann flow is
-not validated yet (see [VALIDATION.md](../../VALIDATION.md)); the advisor says so when it
+Read the number as a first look. This is a coarse grid, and turbulent lattice Boltzmann flow round
+a part is not validated yet (see [VALIDATION.md](../../VALIDATION.md)); the advisor says so when it
 applies. Compare it with a textbook value for a sphere at the same Reynolds number, and expect
 a difference.
 
