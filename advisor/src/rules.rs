@@ -3484,11 +3484,11 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if let Some(l) = &f.lattice {
         let node = NodePath::new(&["meshes", &l.mesh]);
         let fix = |i: Issue| i.rule("bp.mesh.lattice_resolution").fix("Use the Standard level (32 cells)", "case.level", json!({"level": "standard"}));
-        // (over a fire in still air nobody asks for the drag, and the cells that its plume needs have a rule of their own)
-        if f.still_air && f.fire.is_some() {
-        } else if l.cells_across < 16 {
+        // over a fire in still air nobody asks for the drag, and the cells that its plume needs have a rule of their own
+        let forces = !(f.still_air && f.fire.is_some());
+        if forces && l.cells_across < 16 {
             v.push(fix(Issue::warning(node, format!("{} cells across the body is too coarse for forces: drag can be off by 5–10 %", l.cells_across))));
-        } else if l.cells_across < 32 {
+        } else if forces && l.cells_across < 32 {
             v.push(fix(Issue::info(node, format!("{} cells across the body gives trends; use 32 or more for numbers", l.cells_across))));
         }
     }
