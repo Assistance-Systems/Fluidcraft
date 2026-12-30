@@ -1220,8 +1220,13 @@ mod tests {
 
     #[test]
     fn scenes_can_pick_the_turbulence_fields_before_a_finite_volume_run() {
+        use fluidcraft_case::setup::{ScaleResolving, Statistics};
         let mut case = Case::default();
+        // (the lattice has the flow with its mean over time, or the flow alone)
+        assert_eq!(names(&case)[..4], ["Velocity", "Pressure", "Mean velocity", "Mean pressure"]);
+        case.setup.physics.0[0].scale_resolving = Some(ScaleResolving { statistics: Statistics::Off, ..Default::default() });
         assert_eq!(names(&case), ["Velocity", "Pressure"]);
+        case.setup.physics.0[0].scale_resolving = None;
         case.apply(Edit::SetSolver { method: SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst } }).unwrap();
         let v = names(&case);
         for f in ["Velocity", "Pressure", "Turbulent kinetic energy", "Specific dissipation rate", "Turbulent viscosity ratio", "Wall y+"] {
