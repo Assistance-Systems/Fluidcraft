@@ -17,7 +17,7 @@ use fluidcraft_case::issue::NodePath;
 use fluidcraft_case::provenance::Provenance;
 use fluidcraft_case::setup::templates::{self, Lifeboat};
 use fluidcraft_case::rotation::WallMotion;
-use fluidcraft_case::setup::{Boundary, BoundaryKind, Domain, Initial, InletGiven, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
+use fluidcraft_case::setup::{Boundary, BoundaryKind, Choice, Continuum, Domain, Initial, InletGiven, Material, Part as SetupPart, Phases, Region, Setup, DOMAIN_SURFACES};
 use fluidcraft_case::units::Quantity;
 use serde::{Deserialize, Serialize};
 
@@ -512,13 +512,10 @@ fn ways(parts: &[crate::parts::Part], now: Option<&Setup>) -> Ways {
 
 /// The fluid inside `parts`, those placed in a frame of `setup` where it puts them.
 fn made_inside(parts: &[crate::parts::Part], setup: Option<&Setup>) -> Result<std::sync::Arc<crate::inside::Inside>, String> {
-    let mut placed = parts.to_vec();
-    for p in placed.iter_mut() {
-        let (Some(name), Some(s)) = (p.placement.frame.as_deref(), setup) else { continue };
-        if let Some(f) = s.frame_named(Some(name))? {
-            p.placement = p.placement.in_lab(f).ok_or_else(|| format!("part \"{}\": frame \"{name}\" has axes that are zero or along each other", p.name))?;
-        }
-    }
+    let placed = match setup {
+        Some(s) => parts.iter().map(|p| p.in_lab(s)).collect::<Result<Vec<_>, _>>()?,
+        None => parts.to_vec(),
+    };
     crate::inside::inside(&placed, std::path::Path::new("."))
 }
 
@@ -742,6 +739,22 @@ impl Case {
     /// (also renamed or changed), so its outer faces are the tunnel's.
     pub fn is_tunnel_region(&self) -> bool {
         self.setup.regions.get(0).is_some_and(|r| from_tunnel(&r.provenance))
+    }
+
+    /// Whether the lattice Boltzmann solver runs the physics `name`: it is the case's solver, and this is the wind
+    /// tunnel's physics.
+    pub fn lattice_runs(&self, name: &str) -> bool {
+        matches!(self.solver.method, SolverMethod::Lbm { .. }) && self.is_tunnel_region() && self.setup.regions.get(0).is_some_and(|r| r.physics == name)
+    }
+
+    /// Every option of the physics `c`, with whether the solver that runs it allows it now.
+    pub fn physics_choices(&self, c: &Continuum) -> Vec<Choice> {
+        let moving = self.setup.moving_bodies();
+        if self.lattice_runs(&c.name) {
+            c.choices_on_lattice(moving)
+        } else {
+            c.choices(moving)
+        }
     }
 
     /// Whether the first region's fluid is inside the parts ([`Domain::inside`]), not in a box

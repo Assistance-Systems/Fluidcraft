@@ -2,7 +2,7 @@
 //! Walls that move (`src/solver/walls.rs`) against exact solutions and tabulated ones: a belt over a floor, a cylinder that
 //! turns in another, the lid of a cavity; and the same where finer boxes stand on the wall that moves.
 use fluidcraft::case::Precision;
-use fluidcraft::geometry::{Cylinder, Grid, HalfSpace, Shape, Sphere, V3};
+use fluidcraft::geometry::{Cylinder, Grid, HalfSpace, Shape, Sphere, TriMesh, V3};
 use fluidcraft::refine::{Refined, Region};
 use fluidcraft::solver::{Collision, Face, Motion, MovingSurface, MovingWalls, Obstacle, Setup, Solver, FLUID};
 
@@ -255,6 +255,70 @@ fn a_ball_over_a_floor_is_pushed_as_hard_with_finer_cells_round_it() {
         });
         println!("a ball over a floor, {collision:?}: force {one:?} on one grid and {finer:?} with a box");
         assert!((0..3).all(|a| (finer[a] - one[a]).abs() < 0.06 * one[0]), "{collision:?}: {one:?} and {finer:?}");
+    }
+}
+
+/// A wheel along the y axis with the radius `r`, `half` to each side of `middle`.
+fn wheel(middle: V3, r: f64, half: f64) -> TriMesh {
+    let n = 60;
+    let at = |k: usize, side: f64| {
+        let (sin, cos) = (std::f64::consts::TAU * (k % n) as f64 / n as f64).sin_cos();
+        [middle[0] + r * cos, middle[1] + side * half, middle[2] + r * sin]
+    };
+    let hub = |side: f64| [middle[0], middle[1] + side * half, middle[2]];
+    let tris = (0..n).flat_map(|k| {
+        let [a, b, c, d] = [at(k, -1.0), at(k + 1, -1.0), at(k + 1, 1.0), at(k, 1.0)];
+        [[a, b, c], [a, c, d], [hub(-1.0), b, a], [hub(1.0), d, c]]
+    });
+    TriMesh::new(tris.collect())
+}
+
+/// Fluid that goes to and fro across a gap one cell wide comes to rest, with next to no viscosity too.
+#[test]
+fn fluid_in_a_gap_one_cell_wide_comes_to_rest() {
+    for collision in COLLISIONS {
+        let faces = [[Face::Periodic; 2], [Face::Periodic; 2], [Face::Wall; 2]];
+        let across = Setup { velocity: Box::new(|_| [0.0, 0.0, 0.02]), smagorinsky: Some(0.14), ..setup([4, 4, 3], faces, 1e-6, collision, vec![]) };
+        let mut s = Solver::new(across);
+        (0..40).for_each(|_| s.step());
+        let left = off(&s, |_| [0.0; 3]) / 0.02;
+        println!("across a gap one cell wide, {collision:?}: {left:.1e} of the speed left");
+        assert!(left < 1e-4, "{collision:?}: {left:e}");
+    }
+}
+
+/// A wheel that stands on the road, and one that rolls on it, in a fluid with next to no viscosity, with the law of the wall:
+/// in the wedge between the two the walls are less than a cell apart. The air goes round the wheel, a little faster than the
+/// stream, wherever the road cuts it.
+#[test]
+fn a_wheel_stands_and_rolls_on_the_road() {
+    let (r, u, dims) = (6.0, 0.05, [50, 24, 22]);
+    let run = |sinks: f64, rolls: bool, collision: Collision| {
+        let middle = [17.3, 12.0, 1.0 + r - sinks];
+        let mut walls = MovingWalls { law: true, ..Default::default() };
+        if rolls {
+            walls.sides[2][0] = Some(sliding([u, 0.0, 0.0]));
+            walls.surfaces.push(MovingSurface { obstacle: 0, surface: None, motion: Motion { slide: [0.0; 3], turn: [0.0, -u / r, 0.0], about: middle } });
+        }
+        let faces = [[Face::Velocity, Face::Pressure], [Face::Symmetry; 2], [Face::Wall, Face::Symmetry]];
+        let on = Obstacle { shape: Box::new(wheel(middle, r, 2.75)), measure: true };
+        let stream = Setup { velocity: Box::new(move |_| [u, 0.0, 0.0]), smagorinsky: Some(0.14), ..setup(dims, faces, 2.0 * r * u / 1e6, collision, vec![on]) };
+        let mut s = Solver::with_moving_walls(stream, &walls);
+        let mut most = 0.0f64;
+        for k in 1..=300 {
+            s.step();
+            if k % 20 == 0 {
+                let speed = |i: usize| s.moments64(i).1.iter().map(|v| v * v).sum::<f64>().sqrt();
+                // (not a number: not less than any)
+                most = (0..s.grid.n()).filter(|&i| s.flags[i] == FLUID).map(speed).fold(most, |m, v| if v < m { m } else { v });
+            }
+        }
+        most / u
+    };
+    for (sinks, rolls, collision) in [(0.0, true, Collision::Cumulant), (0.3, false, Collision::Cumulant), (0.7, true, Collision::Trt)] {
+        let most = run(sinks, rolls, collision);
+        println!("a wheel {sinks} cells into the road, rolls: {rolls}, {collision:?}: at most {most:.2} of the stream's speed");
+        assert!(most < 2.3, "{sinks} {rolls} {collision:?}: {most}");
     }
 }
 

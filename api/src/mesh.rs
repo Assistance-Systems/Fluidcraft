@@ -210,7 +210,7 @@ pub enum Recipe {
 
 /// The case's part box in metres, read from its part.
 pub fn part_box_of(case: &Case) -> Option<PartBox> {
-    let tris = fluidcraft::tunnel::read_part(&case.tunnel_opts()).ok()?;
+    let tris = fluidcraft::tunnel::read_part(&case.in_lab().tunnel_opts()).ok()?;
     let s = case.tunnel.scale;
     let (lo, hi) = fluidcraft::geometry::TriMesh::new(tris).aabb();
     Some((lo.map(|v| v * s), hi.map(|v| v * s)))

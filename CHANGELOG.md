@@ -9,6 +9,40 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Added
+
+- **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80, 50 and 30 mm cells (the 30 mm run, 974 000 cells, on the GPU with the new `--gpu` option) the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the lowest front sensor reaches 62 % (80 mm) and 97 % (50 mm) of the measured 9.9 kPa, the higher front sensors 40 to 65 % and the top sensors the measured 0.8 to 0.9 kPa (sensors read only from faces on their own side of the box; the 30 mm numbers in the case README predate that fix). Why the highest front sensor stays at about 40 % is not found. Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
+- **More parts that turn, against measurements.** A turbine of three blade rows joined by two mixing planes (`fv-utrc-turbine-stage`, measured for
+  NASA): at three flows, on 238 000 cells, the force round the axis on each row is within 5 % of the measurement, and the air behind the rows
+  within 4 % in speed and 1.5° in direction. The stirred tank (`fv-stirred-tank-rushton`) now also has a turbine that really turns past the
+  baffles, on a sliding mesh: on the finer grid its power is 2.5 % under the measurement. Every number of the rotors' tables is a test that
+  `cargo xtask validate` can run.
+- **The curvature correction runs with a free surface.** k-ω SST, Spalart–Allmaras and DES take it in the free-surface solver as they do for one
+  fluid, in the frames of rotating zones too: tick *Curvature correction* under the turbulence model, or `curvature_correction.set`. Before, the
+  run went without it and the check said so. The factor is a field of the run, and the advisor suggests it where something turns the water.
+- **One run of a validation case at a time.** `cargo xtask validate fv-fan-fan01:sector-four-grids` runs that run and no other, whatever its tier. GitHub's **Validation** workflow takes the same names, and its log now ends with what every run printed, so the numbers of a case that is a cargo test can be read there.
+
+### Fixed
+
+- **A frozen rotor takes the mesh that a sliding one takes.** When the rotor is meshed apart and joined to the rest with a mesh interface, a
+  steady run stopped at a seam of coarse facets ("side A covers it 1.002 times; the two sides of an interface must cover the same surface"),
+  while a sliding run took the same mesh. So the frozen rotor that a sliding run should start from could not be run. Both now cut the
+  two sides against each other along the seam's own round surface.
+- **Two blade rows that meet at a mixing plane get the same flow when their blades are twisted.** A mixing plane divides the flow of a passage by
+  the part of the circle that the passage covers. Where the sides between the passages lean or bend with the blades, that part came out too
+  large, so the rotor of a turbine that NASA has published measurements of got 7 % more air than the row ahead of it, and the run said that
+  nothing was lost. Now the part is the angle between the two sides on circles about the axis, however they lean, and every row gets the same
+  flow. Passages with straight sides are as before.
+- **Flow that comes back through a mixing plane no longer runs away.** Behind the tips of a rotor some of the flow may come back through the
+  plane to the next row. It met the pressure behind the plane there whatever its speed, so nothing held it back: in the same turbine, at its
+  largest flow, it grew from 2 % of the flow to 39 % in 35 iterations, and the run was lost. Now it has taken its speed from that pressure, and
+  comes in only as fast as a lower pressure inside draws it. Rows that nothing comes back into are as before.
+- **A momentum predictor in a free-surface run with a rotating zone has the whole force of the frame.** It had the centrifugal force without the
+  Coriolis force, so still water in a frame that turns ran at 3 % of the rim's speed, and a stirrer in long time steps took a quarter too much
+  power. Only programs that use the library and switch `Settings::momentum_predictor` on meet this: no case does.
+
+## [0.14.0] – 2026-12-29
+
 From a part to an answer in fewer steps, on the finite-volume solver that Studio's new cases use.
 
 ### Added
@@ -108,6 +142,24 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   cells. **Room round the part** says how far they reach round it: round a low, wide part, such as a town, less than the
   half part length that they always had spares many cells high over the roofs. A study of the wind comfort on a lattice has
   them where people walk. See [Finer cells round the part](docs/models/lattice-refinement.md).
+- **The law of the wall in the lattice Boltzmann solver: the right friction on large cells.** On a car, a ship or a building
+  the layer of slow air beside the wall is far thinner than a cell of the lattice, and walls that simply hold the air took
+  up to twice the friction they should. The air left the body too soon, and the drag came out at more than twice the
+  measured one. Now the walls take the friction that has been measured for such a layer. It is on by itself where the
+  lattice cannot resolve the flow and the Reynolds number is 500 000 or more, and **Wall treatment** in the physics decides
+  it otherwise. The mean speed between two walls is within 4 % on eight cells from the wall to the middle, where it was
+  21 to 28 % off, also when the walls lie at a slant to the cells, and in a pipe within 3 % (`lbm-wall-law`). The Ahmed body,
+  a simplified car, has a drag coefficient of 0.27 on 32 cells, where 0.30 is measured and 0.72 came out before. In the
+  streets round a tower among low blocks the mean wind is 19 % weaker than the measured one, where it was 27 %, and it
+  swings 22 % too little, where it was 41 %; beside the tower it is still a quarter too weak and behind it a third
+  (`lbm-wind-tower`). At a sharp edge the stream leaves the part along the side that it came by. On the processor and
+  the graphics card, with finer cells round the part and on walls that move. See
+  [The law of the wall](docs/models/lattice-wall-law.md).
+- **Rough walls in the lattice Boltzmann solver.** How rough a wall is was for the finite volumes only, but for the ground
+  under a gusty wind. Now the lattice's walls feel it where they take the friction of the law of the wall: a painted hull, a
+  worn surface, hills with the roughness length of their land. In a pipe with sand on its wall the mean speed is 2 to
+  4 % below Nikuradse's measurements. Where the walls hold the fluid the run says that they are as smooth, and the advisor
+  offers the law. On the processor and the graphics card. See [Wall roughness](docs/models/wall-roughness.md#in-the-lattice-boltzmann-solver).
 - **Walls that move in the lattice Boltzmann solver: the road under a car, its wheels, a belt, a drum.** **Wall moves** on
   a wall was for the finite volumes only, and a lattice run with it was refused. Now the lattice slides a wall and turns
   one about its own axis, on the processor and on the graphics card, also where finer cells stand on it, and the forces
@@ -144,10 +196,6 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   that settles, wind over land, where the sun stands, what a flat roof takes from it, the friction in a pipe, and a
   propeller disk in open flow.
 - **Parts that turn, against measurements.** Five validation cases with grids and tests of their own: a disk in a closed casing (Daily and Nece), a stirred tank with a Rushton turbine, the ship propeller DTMB P4119, the axial fan FAN-01 and NTNU's model wind turbine T1, all with a rotating zone (frozen rotor) or turning walls and k-ω SST. At the design points the propeller's thrust is 3 % under the measurement and its torque 0.4 % over, the wind turbine's power is on it and its thrust 3 % under, and the fan's pressure rise is −19 to +23 % and its power +1 to +8 % off over its curve (+7 % and +1 % at the design flow, and +9 % and +1 % on a grid three times as fine). The disk's torque is −1.3 to +7.2 % off at Re 1e6 to 1e7, and the stirred tank's power number +3 % to −15 % as its blades get thinner. The curvature correction, which the advisor suggests for what turns, is tried on all five as well: with it the fan's pressure rise at the design flow is 2 instead of 7 % over the measurement on 120 000 cells, and 1 instead of 9 % on 355 000, and the thin blades of the tank 13 instead of 15 % under, and the disk, the propeller and the turbine stay as they are. See [VALIDATION.md](VALIDATION.md#rotating-parts) and, for how many cells such a grid takes, [rotating frames](docs/models/rotating-frames.md#how-fine-a-rotors-grid-must-be).
-- **The curvature correction runs with a free surface.** k-ω SST, Spalart–Allmaras and DES take it in the free-surface solver as they do for one
-  fluid, in the frames of rotating zones too: tick *Curvature correction* under the turbulence model, or `curvature_correction.set`. Before, the
-  run went without it and the check said so. The factor is a field of the run, and the advisor suggests it where something turns the water.
-- **One run of a validation case at a time.** `cargo xtask validate fv-fan-fan01:sector-four-grids` runs that run and no other, whatever its tier. GitHub's **Validation** workflow takes the same names, and its log now ends with what every run printed, so the numbers of a case that is a cargo test can be read there.
 
 ### Changed
 - Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
@@ -163,6 +211,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A run that has ended by itself reads "iteration 250", not "250 / 500 (50 %)", and has the number of its result folder everywhere in Studio.
 - Text fields, lists and buttons have an edge in light mode, where a field was white on white.
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
+- **Forces from a lattice run at a Reynolds number of 500 000 or more change**, most of all the drag of round and
+  streamlined parts, since the walls take the friction of the law of the wall there. Set **Wall treatment** to *Low y+* for
+  the walls it had before.
 - **The sides of a lattice tunnel lie where the domain has them**, whatever the size of the cells. A wall or an open side
   lay half a cell inside it, and a mirror half a cell outside it. Forces change a little with that: a sphere with 16 cells
   across it has a drag coefficient of 1.279 where it had 1.276.
@@ -193,6 +244,17 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **What a run with local refinement costs is told as it is.** The time and the memory before **Run**, the cells in the
   report and Studio's mesh panel were those of a whole tunnel in the smallest cells: many times too many.
 - A part between two mirrors of a lattice tunnel, which goes from the one to the other, had a gap of one cell at one end.
+- **A part that stands on a mirror of a lattice tunnel**, such as a house on a ground without friction or half a car, has
+  round it the flow that the whole of it would have. At the foot some of its wall was taken to be half a cell off, wherever it
+  was. For half a cube, nine cells wide, the drag was 0.1 to 0.2 % off for that and the lift coefficient up to 0.04.
+- **A part placed in a frame is shown, measured and meshed where the frame puts it.** The 3D view, the scenes, the part's
+  size, the cells, the memory and the time before **Run**, and a mesh generated before the run left the frame out: with the
+  part 5 m away in its frame, all of these had it at the middle of the case. The run itself had it in its place, but for a
+  lattice run from the command line, which also turned an inlet's direction in a frame wrong. A frame can now be made before
+  the first part.
+- **Air in a gap one cell wide comes to rest in a lattice run.** Two walls a cell apart threw it to and fro at every step
+  and nothing slowed it down. Under a wheel that rolls on the road it could grow until the run broke. This is for runs with
+  the lattice's turbulence model, which all large Reynolds numbers have.
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - The *Mesh* scene of a new case shows the mesh its runs use, and after a run the one the run made, without **Generate mesh**. It showed the lattice, which only the other solver uses.
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
@@ -225,6 +287,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A mesh you delete takes its boundaries with it.** They stayed on surfaces that nothing had, and the case could not run until you had deleted them one by one. The error about such a surface now has a button.
 - **A wing section opens on the wing.** The mesh and the pictures of a body that is tiny in its domain, such as a section in the middle of a circle 200 chords across, showed a disc of one colour. They start at the body; **Fit** shows it all, and **Fit part** goes back.
 - The tutorial on the wing section follows Studio as it is, with the numbers its run gives. It compared them with 0.00828, which is NASA's for a variant of the turbulence model; for the one that runs it is 0.0081.
+- On Linux, Studio no longer crashes at start when the keyboard library `libxkbcommon-x11` is
+  missing. It names the library and the command that installs it.
 - **A failed save keeps the old case file in a folder that takes no new files too.** There FluidCraft writes into the file itself, and a full disk
   left half a case. What the file held is now put back when the write fails. If a lost network folder makes that impossible, the message says that
   the file is damaged.
@@ -273,22 +337,6 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   Spalart–Allmaras 49 %, and the coefficient of the dynamic subgrid model four times its largest value. Slice and ring agree to seven digits now,
   with every turbulence model but the Reynolds stress model, which the check warns of. Radiation between surfaces and along directions, films and
   particles do not follow such a pair rightly yet.
-- **A frozen rotor takes the mesh that a sliding one takes.** When the rotor is meshed apart and joined to the rest with a mesh interface, a
-  steady run stopped at a seam of coarse facets ("side A covers it 1.002 times; the two sides of an interface must cover the same surface"),
-  while a sliding run took the same mesh. So the frozen rotor that a sliding run should start from could not be run. Both now cut the
-  two sides against each other along the seam's own round surface.
-- **Two blade rows that meet at a mixing plane get the same flow when their blades are twisted.** A mixing plane divides the flow of a passage by
-  the part of the circle that the passage covers. Where the sides between the passages lean or bend with the blades, that part came out too
-  large, so the rotor of a turbine that NASA has published measurements of got 7 % more air than the row ahead of it, and the run said that
-  nothing was lost. Now the part is the angle between the two sides on circles about the axis, however they lean, and every row gets the same
-  flow. Passages with straight sides are as before.
-- **Flow that comes back through a mixing plane no longer runs away.** Behind the tips of a rotor some of the flow may come back through the
-  plane to the next row. It met the pressure behind the plane there whatever its speed, so nothing held it back: in the same turbine, at its
-  largest flow, it grew from 2 % of the flow to 39 % in 35 iterations, and the run was lost. Now it has taken its speed from that pressure, and
-  comes in only as fast as a lower pressure inside draws it. Rows that nothing comes back into are as before.
-- **A momentum predictor in a free-surface run with a rotating zone has the whole force of the frame.** It had the centrifugal force without the
-  Coriolis force, so still water in a frame that turns ran at 3 % of the rim's speed, and a stirrer in long time steps took a quarter too much
-  power. Only programs that use the library and switch `Settings::momentum_predictor` on meet this: no case does.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more

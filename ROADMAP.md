@@ -26,10 +26,10 @@ validation suite so anyone can check that the results are right.
 1. **Platform skeleton (done).** Workspace split into solver library, CLI and desktop app.
    FluidCraft Studio: import STL, set up a wind tunnel, run on GPU or CPU, live views and drag
    plot, save and open cases, export VTK and CSV. Release packages for all three OSes.
-2. **Turbulence (in progress).** Done: cumulant collision on D3Q27, and static and dynamic local
-   grid refinement. Open: a wall model, and turbulent validation on the square cylinder at
-   Re = 22 000, the Ahmed body and the NACA 0012 lift curve (the finite-volume solver runs both).
-   Turbulent LBM is not validated yet.
+2. **Turbulence (in progress).** Done: cumulant collision on D3Q27, static and dynamic local grid
+   refinement, and the law of the wall, validated on turbulent flow between walls and in a pipe.
+   Open: turbulent validation on bodies, the square cylinder at Re = 22 000, the Ahmed body and
+   the NACA 0012 lift curve (the finite-volume solver runs the last two).
 3. **Validation suite (done, growing).** Every benchmark as a documented, runnable case with
    reference data, set-up, grid study and tolerances (`validation/`, `cargo xtask validate`),
    reported in VALIDATION.md together with the cases that do not match yet. It runs locally,
@@ -77,8 +77,8 @@ validation suite so anyone can check that the results are right.
 
 ## Known limits today
 
-* Turbulent lattice Boltzmann (LES) is not validated: treat high-Reynolds-number LBM results as
-  indicative (VALIDATION.md, section 6).
+* Turbulent lattice Boltzmann (LES) is validated between walls and in a pipe only, not on bodies:
+  treat its forces at high Reynolds numbers as indicative (VALIDATION.md, section 6).
 * The RANS models are partly validated: separated, transitional and buoyant flows miss parts of
   the measurements, and with the first cell in the buffer layer (y⁺ 3–10) the wall friction can
   be off by up to 8 %.

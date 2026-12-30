@@ -20,6 +20,14 @@ the case, runs it and reads the result, while the advisor checks every step.
 
 </div>
 
+## Try it in five minutes
+
+1. Download the package for your system from the [latest release](https://github.com/Assistance-Systems/Fluidcraft/releases/latest) (Windows installer or ZIP, Linux AppImage, macOS build) and start `fluidcraft-studio`.
+2. On the start page click **Wind past a ball**, then press **Run**. The **Before you run** window says how many cells, how much memory and about how long it takes on your machine.
+3. Read the drag coefficient in the box above the tree and the advisor's verdict. Treat it as a first look on a coarse grid: compare it with a textbook value for a sphere at the same Reynolds number and expect a difference. The [first-run tutorial](docs/tutorials/00-first-run.md) walks through it.
+
+Windows is the most tested platform. Linux and macOS packages are built on every release but have had much less testing, so tell us what breaks: [open an issue](https://github.com/Assistance-Systems/fluidcraft/issues/new/choose).
+
 ## What it is
 
 FluidCraft is a computational fluid dynamics (CFD) program for engineers who want numbers you
@@ -82,27 +90,30 @@ Boltzmann and a finite-volume solver in one simulation is an aim, not built yet.
 **Where it is going.** More physics and validation first, then broader finite-volume GPU support,
 several GPUs in one machine, and clusters. See [ROADMAP.md](ROADMAP.md).
 
-## What's new in 0.13.0
+## What's new in 0.14.0
 
-* **Compressible air.** Set the physics' **Density** to *Ideal gas* and the finite-volume solver
-  runs air from Mach 0 to about 0.8, laminar or with k-ω SST
-  ([how it works](docs/models/compressible-pressure-based.md)). The density-based solver, for
-  shocks, now [runs k-ω SST](docs/models/compressible-sst.md) too.
-* **More on the GPU.** Compressible flow, Spalart–Allmaras, realizable k-ε and free-surface runs
-  with a fixed body can now use the graphics card. The output names the device and says why a
-  case stays on the CPU.
-* **Sturdier runs.** Cars, wings and buildings could diverge on the default automated mesh, the
-  turbulence equations could stop being solved without a warning, and the drag of a part on rough
-  ground could come out far too high. These are corrected, apart from the known issues in the
-  [release notes](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0).
-  **If you come from 0.12.0 or earlier, run finite-volume cases on automated meshes again.**
-* **Inspect the mesh in 3D.** Switch between **Model**, **Inspect** and **Focus**. In a mesh scene,
-  choose **Colour by → Volume change → Histogram and worst volume pair**, then **Inspect pair in 3D**.
-* **Windows installer.** It installs for your user only, without administrator rights. Studio says
-  when a newer version is out, and **Settings → Appearance → Updates** switches that off.
-* **Experimental, off by default:** [adaptive mesh quality](docs/adaptive-mesh-quality.md) for
-  trimmed automated meshes. Compare with the original mesh before you rely on it.
+* **Fidelity and the cost before Run.** Draft, Standard and Final set the cell sizes of an
+  automated finite-volume mesh and when a steady run stops. Before you press Run, Studio shows the
+  cells, memory, time and device. After the run, the answer stands above the simulation tree: the
+  drag, the force and whether they have settled, with a button to run again at the next fidelity.
+* **The flow inside your parts.** Pipes, ducts, valves, manifolds and tanks: set a region's
+  "Where the fluid is" to "Inside the parts", or use the new **Flow inside a part** card, which makes
+  a case that is ready to run with the pressure drop as its answer.
+* **More physics in the lattice solver.** Trees, hedges and forests, wind comfort round buildings,
+  gusts, and walls that take the friction of the law of the wall, rough or moving (the road under a
+  car, its wheels, a belt). Boundary values can be functions of position and time, and solids that
+  touch pass heat to each other.
+* **Advancing layers**, a mesher for parts with sharp edges, as a fourth choice in the automated
+  mesh's *Mesher* row. It is new: compare a result such as drag with the standard mesh.
+* **Sturdier runs.** Runs that were lost, or gave wrong answers without a word, in cases ordinary
+  use meets are corrected (see the release notes). **If you come from 0.13.0 or earlier, run
+  finite-volume cases again, and lattice cases above a Reynolds number of 500 000.**
+* **More validation against measurements:** a car, simple shapes, a building, a wing section, and
+  parts that turn (a disk, a stirred tank, a propeller, a fan and a turbine).
+* **On Linux,** Studio names a missing keyboard library and the command that installs it, instead of
+  crashing at start.
 
+The [release notes](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.14.0) list every correction.
 The [changelog](CHANGELOG.md) has the rest.
 
 ## Status
@@ -110,9 +121,9 @@ The [changelog](CHANGELOG.md) has the rest.
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The [catalogue](validation/README.md) lists 242 cases. Of these, 77 are
-verified against exact or manufactured solutions, 22 are validated against published data,
-37 are partial matches and 106 await validation or miss their targets.
+**What has been checked.** The [catalogue](validation/README.md) lists 246 cases. Of these, 77 are
+verified against exact or manufactured solutions, 23 are validated against published data,
+40 are partial matches and 106 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
@@ -125,7 +136,8 @@ and turbulent heat transfer on plates and in channels are validated against publ
 benchmarks. The turbulence models are partly validated: on the flat plate they match NASA's
 results with the first cell at y⁺ ≈ 1 or in the log layer, but separated, transitional and
 buoyant turbulent flows still miss parts of the measurements. Turbulent lattice Boltzmann (LES)
-and ship resistance are not validated yet, and the free-fall drop only partly. The table below
+has the friction right between walls and in pipes, and the drag of a car-like body, but not its
+lift. Ship resistance is not validated yet, and the free-fall drop only partly. The table below
 and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much. The lattice
 Boltzmann solver and the pressure-based finite-volume solver with a constant density are
 incompressible: above about Mach 0.3 (100 m/s in air) their results leave out density changes
@@ -135,10 +147,10 @@ validated). For supersonic flow, the density-based solver treats air as an ideal
 and captures shock waves. It runs steady or in time, and is inviscid, laminar or turbulent: laminar runs give friction
 and wall heat flux, and k-ω SST (wall-resolved, the first cell at y+ of about 1, no wall functions) gives turbulent
 boundary layers. Turbulent supersonic flat plates at Mach 2 and 5 (NASA TMR) are validated; other
-turbulent supersonic flow is not. In 0.13.0, a turbulence model gives wrong heat and friction at
+turbulent supersonic flow is not. Up to 0.13.0, a turbulence model gave wrong heat and friction at
 walls much hotter or colder than an ideal gas, or than a fluid whose viscosity follows the
-temperature (see the
-[known issues](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0)).
+temperature; 0.14.0 corrects it (see the
+[release notes](https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.14.0)).
 
 **Not for safety-critical work.** Do not base safety, design-approval or certification decisions
 on FluidCraft results. The free-fall drop is not validated, so take its slamming pressures as a
@@ -311,6 +323,10 @@ far more validated physics, decades of industrial use, cluster scale and support
 and several now connect to AI agents over MCP too. FluidCraft is a young alpha; what it adds is
 that it is free and open, that the advisor's rules are open and cite their sources, and that
 anyone can rerun its validation from source.
+
+**Measured against OpenFOAM.** On three classic 2D cases (lid cavity, backward step, DFG cylinder) FluidCraft
+gives about the same answers as OpenFOAM, but is still 1.05 to 1.8 times slower on one core, and OpenFOAM
+scales better over several processes. Numbers and caveats: [docs/openfoam-benchmark.md](docs/openfoam-benchmark.md).
 
 ## Documentation
 

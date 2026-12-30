@@ -36,11 +36,13 @@
 //! layers are closer to the ground than any cell of the parent: there the cells beyond the ground are the images of the
 //! parent's lowest ([`Local::image`]).
 
-use crate::geometry::{Grid, V3};
+use crate::geometry::{add, sub, Grid, V3};
 use crate::lattice::{Lat, C, Q};
+use crate::solver::wall_law::along_with;
 use crate::solver::zones::Law;
 use crate::solver::{cumulant_cell, is_solid, Face, ForceZone, Load, Motion, MovingWalls, Obstacle, Relax, Setup, Solver, VelocityFn, ZoneLoad, BODY, FLUID, WALL};
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 mod adapt;
 pub use adapt::{grid_bounds, Adapt, Bounds, Criterion, RegridReport};
@@ -324,9 +326,11 @@ impl Local {
                     self.du[a] = self.du[a].map(|v| turn * v);
                     self.du[a][b] = -self.du[a][b];
                 }
-                Beyond::Wall { u: w, du: dw } => {
+                Beyond::Wall { u: w, du: dw, slides } => {
                     let (u, g) = (self.u[a] - w[a], into * self.du[a][b]);
-                    self.du[a] = std::array::from_fn(|c| 2.0 * dw[a][c] - self.du[a][c]);
+                    // (what the wall has of the fluid's velocity it has of its changes too)
+                    let share = if a == b { 0.0 } else { *slides };
+                    self.du[a] = std::array::from_fn(|c| 2.0 * (1.0 - share) * dw[a][c] + (2.0 * share - 1.0) * self.du[a][c]);
                     (self.u[a], self.du[a][b]) = (w[a] + g - 3.0 * u, into * (8.0 * u - 3.0 * g));
                 }
             }
@@ -339,8 +343,22 @@ impl Local {
 #[derive(Clone, Copy, Debug)]
 enum Beyond {
     Mirror,
-    /// A wall with this velocity there, which changes along itself as `du[a][b] = ∂u_a/∂x_b` has it.
-    Wall { u: [f64; 3], du: [[f64; 3]; 3] },
+    /// A wall with this velocity there, which changes along itself as `du[a][b] = ∂u_a/∂x_b` has it, and with the fluid
+    /// beside it by the share `slides` of what that does (the law of the wall, solver/wall_law.rs).
+    Wall { u: [f64; 3], du: [[f64; 3]; 3], slides: f64 },
+}
+
+impl Beyond {
+    /// The same beside the image of the cell in mirrors, across the axes that `turn` has a −1 for.
+    fn seen(self, turn: [f64; 3]) -> Beyond {
+        match self {
+            Beyond::Mirror => self,
+            Beyond::Wall { u, du, slides } => {
+                let du = std::array::from_fn(|a| std::array::from_fn(|b| turn[a] * turn[b] * du[a][b]));
+                Beyond::Wall { u: std::array::from_fn(|a| turn[a] * u[a]), du, slides }
+            }
+        }
+    }
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -437,10 +455,15 @@ fn surround(t: [f64; 3], holds: bool, say: impl Fn(usize) -> Option<Local>, beyo
     let cells = std::array::from_fn(|k| {
         let of = (0..3).fold(k, |of, a| side[a].map_or(of, |s| (of & !(1 << a)) | (s << a)));
         let mut cell = say(of)?;
-        let mut turned = false;
+        let (mut turned, mut seen) = (false, [1.0; 3]);
         for a in 0..3 {
             if let Some(s) = side[a].filter(|&s| (k >> a) & 1 == s) {
-                cell = cell.image(a, s, &beyond(of, a, s));
+                // (a mirror shows the wall beside the cell too)
+                let side = beyond(of, a, s).seen(seen);
+                cell = cell.image(a, s, &side);
+                if let Beyond::Mirror = side {
+                    seen[a] = -1.0;
+                }
                 turned = true;
             }
         }
@@ -580,6 +603,8 @@ struct Field {
     /// The grid, and how each side of the domain moves now that is a wall and does.
     grid: Grid,
     moving: [[Option<Motion>; 2]; 3],
+    /// What they slide with besides, beside those of these cells where they take the friction of the law of the wall.
+    slides: HashMap<usize, V3>,
 }
 
 impl Field {
@@ -619,7 +644,14 @@ impl Field {
         let mirror = std::array::from_fn(|a| [lo[a] == 0 && faces[a][0] == Face::Symmetry, hi[a] == d[a] && faces[a][1] == Face::Symmetry]);
         let ramp = f64::from(s.ramp());
         let moving = s.walls.sides.map(|a| a.map(|m| m.map(|m| m.scaled(ramp))));
-        Field { lo, n, flow, flags, mirror, grid: g, moving }
+        let mut f = Field { lo, n, flow, flags, mirror, grid: g, moving, slides: HashMap::new() };
+        for (cell, slide) in s.sliding_sides() {
+            let c = g.coords3(cell);
+            if (0..3).all(|a| (lo[a]..hi[a]).contains(&c[a])) {
+                f.slides.insert(f.at(c), slide);
+            }
+        }
+        f
     }
 
     #[inline]
@@ -627,12 +659,21 @@ impl Field {
         (c[0] - self.lo[0]) + self.n[0] * ((c[1] - self.lo[1]) + self.n[1] * (c[2] - self.lo[2]))
     }
 
-    /// The velocity of the wall next to `c` along the axis `b`, on that side of it.
-    fn wall(&self, c: [usize; 3], b: usize, s: usize) -> [f64; 3] {
-        let Some(m) = self.moving[b][s] else { return [0.0; 3] };
+    /// The velocity of the wall next to `c` along the axis `b`, on that side of it: its own, and what it slides with besides
+    /// for the friction of the law of the wall.
+    fn own_and_slide(&self, c: [usize; 3], b: usize, s: usize) -> [V3; 2] {
+        let mut slide = if self.slides.is_empty() { [0.0; 3] } else { self.slides.get(&self.at(c)).copied().unwrap_or_default() };
+        slide[b] = 0.0;
+        let Some(m) = self.moving[b][s] else { return [[0.0; 3], slide] };
         let mut x = self.grid.center(c[0], c[1], c[2]);
         x[b] += [-0.5, 0.5][s] * self.grid.dx;
-        m.along(b, x)
+        [m.along(b, x), slide]
+    }
+
+    /// Both of them.
+    fn wall(&self, c: [usize; 3], b: usize, s: usize) -> V3 {
+        let [own, slide] = self.own_and_slide(c, b, s);
+        add(own, slide)
     }
 
     /// The side of the domain next to `c` along the axis `b`, on that side of it.
@@ -640,7 +681,10 @@ impl Field {
         if self.mirror[b][s] {
             return Beyond::Mirror;
         }
-        Beyond::Wall { u: self.wall(c, b, s), du: self.moving[b][s].map_or([[0.0; 3]; 3], |m| m.changes(b, self.grid.dx)) }
+        let [own, slide] = self.own_and_slide(c, b, s);
+        let mut over = sub(self.flow[self.at(c)].1, own);
+        over[b] = 0.0;
+        Beyond::Wall { u: add(own, slide), du: self.moving[b][s].map_or([[0.0; 3]; 3], |m| m.changes(b, self.grid.dx)), slides: along_with(slide, over) }
     }
 
     /// Density and velocity in the cell next to `c` along the axis `b`, on its − side (`s` 0) or its + side (1): None past the
@@ -1267,7 +1311,7 @@ mod tests {
         let (flow, flags) = (0..g.n()).map(|k| g.coords3(k)).map(|c| if wall(c) { ((1.0, [0.0; 3]), WALL) } else { (flow(c), FLUID) }).unzip();
         let mut mirror = [[false; 2]; 3];
         mirror[b][0] = side == Some(Face::Symmetry);
-        Field { lo: [0; 3], n: g.dims(), flow, flags, mirror, grid: *g, moving: Default::default() }
+        Field { lo: [0; 3], n: g.dims(), flow, flags, mirror, grid: *g, moving: Default::default(), slides: HashMap::new() }
     }
 
     /// A box in a level of 12 cells each way that has the domain's `side` at its start along the axis `b`: the level's grid,
@@ -1380,6 +1424,82 @@ mod tests {
                 let step = |a: usize, by: f64| flow(std::array::from_fn(|k| x[k] + if k == a { by } else { 0.0 }));
                 let s = strain(&std::array::from_fn(|u| std::array::from_fn(|a| step(a, 0.5)[u] - step(a, -0.5)[u])));
                 assert!((0..6).all(|j| (m.s[j] - s[j]).abs() < 1e-12), "axis {b}, {i:?}: {m:?}, not {s:?}");
+            }
+        }
+    }
+
+    /// Where a wall takes the friction of the law of the wall it goes along with the fluid beside it, by some of its speed or
+    /// by all of it: the finer cells beside it have the flow that has that speed at the wall.
+    #[test]
+    fn a_child_beside_a_wall_that_goes_along_has_the_flow_over_it() {
+        for (b, share) in (0..3).flat_map(|b| [0.35, 1.0].map(|s| (b, s))) {
+            let (pg, r, on, fg) = nested(b, Some(Face::Wall));
+            let (c, d) = ((b + 1) % 3, (b + 2) % 3);
+            let mut motion = Motion { slide: [0.03; 3], turn: [0.0; 3], about: [4.0, 5.0, 3.0] };
+            motion.turn[b] = 0.01;
+            let plane = r.lo[b] as f64;
+            // over the wall itself, in the middle of the first cells
+            let over = |x: V3| {
+                let mut u = [0.0; 3];
+                (u[c], u[d]) = (0.3 + 0.02 * x[c] - 0.01 * x[d], 0.1 - 0.03 * x[c]);
+                u
+            };
+            let flow = |x: V3| {
+                let mut on_it = x;
+                on_it[b] = plane;
+                add(motion.along(b, on_it), over(x).map(|u| u * (share + 2.0 * (1.0 - share) * (x[b] - plane))))
+            };
+            let mut parent = level(&pg, b, Some(Face::Wall), |i| (1.0, flow(pg.center(i[0], i[1], i[2]))));
+            parent.moving[b][0] = Some(motion);
+            for i in (0..pg.n()).map(|k| pg.coords3(k)).filter(|i| i[b] == 1) {
+                let slide = over(pg.center(i[0], i[1], i[2])).map(|u| share * u);
+                parent.slides.insert(parent.at(i), slide);
+            }
+            for i in (0..fg.n()).map(|k| fg.coords3(k)).filter(|i| i[b] >= 1) {
+                let x = fg.center(i[0], i[1], i[2]);
+                let (first, t) = around(&pg, &r, &on, x);
+                let (m, u) = (parent.among(first, t, None).0, flow(x));
+                assert!((0..3).all(|a| (m.u[a] - u[a]).abs() < 1e-12), "axis {b}, share {share}, {i:?}: {m:?}, not {u:?}");
+                let step = |a: usize, by: f64| flow(std::array::from_fn(|k| x[k] + if k == a { by } else { 0.0 }));
+                let s = strain(&std::array::from_fn(|u| std::array::from_fn(|a| step(a, 0.5)[u] - step(a, -0.5)[u])));
+                assert!((0..6).all(|j| (m.s[j] - s[j]).abs() < 1e-12), "axis {b}, share {share}, {i:?}: {m:?}, not {s:?}");
+            }
+        }
+    }
+
+    /// In the corner between such a wall and a mirror, too: the wall goes along with the fluid there as the mirror shows both.
+    #[test]
+    fn a_child_in_the_corner_of_such_a_wall_and_a_mirror_has_the_flow_over_it() {
+        let ways = (0..3).flat_map(|b| [(b, (b + 1) % 3, (b + 2) % 3), (b, (b + 2) % 3, (b + 1) % 3)]);
+        for ((b, c, d), share) in ways.flat_map(|w| [0.35, 1.0].map(|s| (w, s))) {
+            // the wall lies across b with its plane at 1, and the mirror across c at 0
+            let pg = Grid::new([12; 3], [0.5; 3], 1.0);
+            let mut of = [[None; 2]; 3];
+            (of[b][0], of[c][0]) = (Some(Face::Wall), Some(Face::Symmetry));
+            let mut r = Region { lo: [2; 3], hi: [10; 3] };
+            (r.lo[b], r.lo[c]) = (1, 0);
+            let on = stands_on(&r, pg.dims(), &of);
+            let fg = child_grid(&pg, &r, &on);
+            let over = |x: V3| {
+                let mut u = [0.0; 3];
+                (u[c], u[d]) = (0.04 * x[c], 0.3 + 0.02 * x[d]);
+                u
+            };
+            let flow = |x: V3| over(x).map(|u| u * (share + 2.0 * (1.0 - share) * (x[b] - 1.0)));
+            let mut parent = level(&pg, b, Some(Face::Wall), |i| (1.0, flow(pg.center(i[0], i[1], i[2]))));
+            parent.mirror[c][0] = true;
+            for i in (0..pg.n()).map(|k| pg.coords3(k)).filter(|i| i[b] == 1) {
+                let slide = over(pg.center(i[0], i[1], i[2])).map(|u| share * u);
+                parent.slides.insert(parent.at(i), slide);
+            }
+            for i in (0..fg.n()).map(|k| fg.coords3(k)).filter(|i| i[b] >= 1) {
+                let x = fg.center(i[0], i[1], i[2]);
+                let (first, t) = around(&pg, &r, &on, x);
+                let (m, u) = (parent.among(first, t, None).0, flow(x));
+                assert!((0..3).all(|a| (m.u[a] - u[a]).abs() < 1e-12), "axes {b} and {c}, share {share}, {i:?}: {m:?}, not {u:?}");
+                let step = |a: usize, by: f64| flow(std::array::from_fn(|k| x[k] + if k == a { by } else { 0.0 }));
+                let s = strain(&std::array::from_fn(|u| std::array::from_fn(|a| step(a, 0.5)[u] - step(a, -0.5)[u])));
+                assert!((0..6).all(|j| (m.s[j] - s[j]).abs() < 1e-12), "axes {b} and {c}, share {share}, {i:?}: {m:?}, not {s:?}");
             }
         }
     }

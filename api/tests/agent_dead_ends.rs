@@ -52,7 +52,7 @@ fn until_end(s: &mut Session) -> Value {
 fn a_finite_volume_case_has_no_lattice_numbers() {
     let dir = tmp("derived");
     let mut s = ball(&dir);
-    let lattice = ["grid", "cells", "cell_size_m", "levels", "cell_updates_per_step", "memory_gb", "les", "les_note", "flow_through_time_s", "time_step_s"];
+    let lattice = ["grid", "cells", "cell_size_m", "levels", "cell_updates_per_step", "memory_gb", "les", "wall_law", "les_note", "flow_through_time_s", "time_step_s"];
     let d = execute(&mut s, "case.get", json!({})).unwrap().json["derived"].clone();
     for k in lattice {
         assert!(!d[k].is_null(), "{k} of a lattice case: {d}");

@@ -2001,7 +2001,7 @@ impl Panel<'_> {
     fn physics(&mut self, ui: &mut egui::Ui, name: &str, only: Option<Model>) {
         let s = self.s;
         let Some(c) = s.physics.by_name(name) else { return };
-        let choices = c.choices(s.moving_bodies());
+        let choices = self.c.physics_choices(c);
         let opts = |field: &str| -> Vec<(String, String, Option<String>)> {
             choices.iter().filter(|x| x.field == field).map(|x| (x.value.clone(), choice_label(&x.value), x.why_not.clone())).collect()
         };
@@ -2016,11 +2016,13 @@ impl Panel<'_> {
         let vnode = SetupNode::Physics(name.into()).path();
         let users: Vec<(String, SetupNode)> = s.regions.iter().filter(|r| r.physics == name).map(|r| (r.name.clone(), SetupNode::Region(r.name.clone()))).collect();
         // the lattice Boltzmann solver takes this physics' fluid and its own models
-        let lattice = self.lattice_runs(name);
+        let lattice = self.c.lattice_runs(name);
         if lattice && only.is_none_or(|m| matches!(m, Model::Time | Model::Turbulence | Model::Gravity | Model::Heat)) {
             ui.weak(
                 "The lattice Boltzmann solver runs this physics with its material and the inlet's velocity: always in time, with its own \
-                 Smagorinsky LES where the grid is too coarse for the flow. The time model, turbulence, gravity and heat are the finite-volume solver's.",
+                 Smagorinsky LES where the grid is too coarse for the flow. There its walls take the friction of the law of the wall from a \
+                 Reynolds number of 500 000, or as the wall treatment says: at any one with wall functions, at none with low y+. The time \
+                 model, turbulence, gravity and heat are the finite-volume solver's.",
             );
             ui.add_space(4.0);
         }
@@ -2055,7 +2057,7 @@ impl Panel<'_> {
             }
             if want(Model::Turbulence) {
                 me.pick(ui, "turbulence", "Turbulence", &word_of(serde_json::to_value(c.turbulence).unwrap_or_default()), &opts("turbulence"));
-                if c.turbulence.uses_wall_treatment() {
+                if lattice || c.turbulence.uses_wall_treatment() {
                     me.pick(ui, "wall_treatment", "Wall treatment", c.wall_treatment.id(), &opts("wall_treatment"));
                 }
                 me.scale_resolving(ui, c);
@@ -2151,12 +2153,6 @@ impl Panel<'_> {
             ui.add_space(4.0);
             ui.weak("Each model is also a node under the physics in the tree.");
         }
-    }
-
-    /// Whether the lattice Boltzmann solver runs physics `name`: the case's solver is the lattice
-    /// Boltzmann method and this is the wind tunnel's physics.
-    fn lattice_runs(&self, name: &str) -> bool {
-        matches!(self.c.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }) && self.c.is_tunnel_region() && self.s.regions.get(0).is_some_and(|r| r.physics == name)
     }
 
     /// How the lattice Boltzmann solver starts the flow (`case.set` `init`): the free stream

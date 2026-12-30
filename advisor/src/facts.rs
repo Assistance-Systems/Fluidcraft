@@ -716,6 +716,9 @@ pub struct Lattice {
     /// `case.get` shows as `derived.les`, from `fluidcraft::preflight::Estimate`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub les_at_reynolds: Option<f64>,
+    /// Its walls take the friction of the law of the wall then (`derived.wall_law` of `case.get`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wall_law: bool,
 }
 
 /// Where a finite-volume mesh comes from.
