@@ -100,6 +100,20 @@ pub struct TunnelOpts {
     /// [`crate::case::Case::tunnel_opts`] fills it in for a lattice run).
     #[serde(skip)]
     pub carries: crate::carried::Carries,
+    /// From when on the run keeps the mean of the flow in every cell, and how it swings about it (a full case's
+    /// [`crate::case::Case::tunnel_opts`] fills it in for a lattice run). `None`: it keeps none.
+    #[serde(skip)]
+    pub means: Option<MeansFrom>,
+}
+
+/// From when on a run takes the mean of the flow.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum MeansFrom {
+    /// The run decides: when the wind has gone through the tunnel twice, and half-way at the latest.
+    #[default]
+    Settled,
+    /// This time, s.
+    Time(f64),
 }
 
 fn upwards() -> [f64; 3] {
@@ -338,6 +352,7 @@ impl Default for TunnelOpts {
             rough: Vec::new(),
             wall_treatment: WallTreatment::default(),
             carries: Default::default(),
+            means: None,
         }
     }
 }
@@ -793,12 +808,13 @@ pub(crate) fn most_across(across: usize, fits: impl Fn(usize) -> bool) -> usize 
 }
 
 /// The memory a run on `cells` cells takes, bytes ([`bytes_per_cell`], and what each cell keeps of
-/// the zones in the flow, of its eddies and of what the fluid carries).
+/// the zones in the flow, of its eddies, of the mean of the flow and of what the fluid carries).
 pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
     let zones = if crate::zones::any(o) { 4 } else { 0 };
     // (the mean of the strain, six numbers)
     let eddies = if eddies_over_the_mean(o) { 24 } else { 0 };
-    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + eddies + crate::carried::bytes_per_cell(o)) as u64)
+    let means = if o.means.is_some() { 4 * (crate::solver::means::OF_THE_FLOW + 2 * o.carries.things.len()) } else { 0 };
+    (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + eddies + means + crate::carried::bytes_per_cell(o)) as u64)
 }
 
 /// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
@@ -1261,6 +1277,18 @@ impl TunnelCase {
             solver.set_carried(&carried.what, &carried.sources, &carried.comes);
             warnings.extend(o.carries.placed(&carried.whose, &solver.sources_on(), dx)?);
         }
+        let total_steps = (o.flow_throughs * dims[0] as f64 / u) as usize;
+        // (nor does anybody ask for the mean of the simplified run)
+        if let Some(from) = o.means.filter(|_| re_cap.is_none()) {
+            let settled = if faces.still() { total_steps / 2 } else { ((SETTLED * dims[0] as f64 / u) as usize).min(total_steps / 2) };
+            let from = match from {
+                MeansFrom::Settled => settled,
+                MeansFrom::Time(t) => (t / dt).ceil().max(0.0) as usize,
+            };
+            // one for each cell that the fastest of it goes
+            let every = (1.0 / (to_lattice * o.speed.hypot(o.carries.peak))).round().clamp(1.0, 50.0) as usize;
+            solver.keep_means(crate::solver::Looks { from: from.max(1), every });
+        }
         let init_note = match seed {
             Some(mut pre) => {
                 let s = pre.sim.levels();
@@ -1304,7 +1332,7 @@ impl TunnelCase {
             les_name: les_name(o),
             wall_law,
             u_lat: u,
-            total_steps: (o.flow_throughs * dims[0] as f64 / u) as usize,
+            total_steps,
             step: 0,
             collected: 0,
             planes: Default::default(),
@@ -1429,6 +1457,12 @@ impl TunnelCase {
         if let Some(loads) = self.zones.ask(self.step, k) {
             self.sim.set_disk_loads(loads);
         }
+    }
+
+    /// The time from which on the run takes the mean of the flow, s ([`TunnelOpts::means`]). `None`: it takes none.
+    pub fn means_from(&self) -> Option<f64> {
+        let looks = self.sim.levels_cached().looks;
+        (looks.every > 0).then(|| looks.from as f64 * self.dt)
     }
 
     /// The physics zones in the flow, and what they have done to it.

@@ -154,6 +154,8 @@ use carried::Cargo;
 pub(crate) mod eddies;
 pub(crate) mod gusts;
 mod inlet;
+pub(crate) mod means;
+pub use means::{Looks, Mean};
 mod mirrors;
 pub use gusts::Gusts;
 pub(crate) mod surface;
@@ -408,6 +410,8 @@ pub struct Solver {
     pub(crate) nu_extra: Vec<f32>,
     /// what the strain has that is no eddy's ([`Solver::set_shear_improved`])
     pub(crate) steady: eddies::Steady,
+    /// the flow over time ([`Solver::keep_means`])
+    pub(crate) means: means::Means,
     mirror: [[u8; QMAX]; 8],
     /// Velocity set (D3Q19 for TRT, D3Q27 for the cumulant collision).
     pub lat: &'static Lat,
@@ -793,6 +797,7 @@ impl Solver {
             zones: ZoneTable::default(),
             cargo: Cargo::default(),
             steady: Default::default(),
+            means: Default::default(),
             calm: false,
         }
     }

@@ -87,12 +87,23 @@ pub fn lbm_snapshot(case: &mut TunnelCase, nu: f64) -> FieldSet {
     let zone = |l: fluidcraft::lbm::LevelFields| {
         let flow = [Field::new("Velocity", "m/s", FieldKind::Vector, l.velocity), Field::new("Pressure", "Pa", FieldKind::Scalar, l.pressure)];
         let carried = shown.iter().zip(l.carried).map(|((_, name, unit), v)| Field::new(name, *unit, FieldKind::Scalar, v));
+        // (as the finite volumes name them: fluidcraft_fv::stats)
+        let means = l.means.into_iter().flat_map(|m| {
+            [
+                Field::new("Mean velocity", "m/s", FieldKind::Vector, m.velocity),
+                Field::new("Mean pressure", "Pa", FieldKind::Scalar, m.pressure),
+                Field::new("Velocity RMS", "m/s", FieldKind::Vector, m.velocity_rms),
+                Field::new("Reynolds shear stresses (u'v', u'w', v'w')", "m²/s²", FieldKind::Vector, m.shear),
+                Field::new("Resolved turbulent kinetic energy", "m²/s²", FieldKind::Scalar, m.energy),
+                Field::new("Pressure RMS", "Pa", FieldKind::Scalar, m.pressure_rms),
+            ]
+        });
         Zone {
             name: l.name,
             mesh: ZoneMesh::Lattice { dims: l.dims, origin: l.origin, spacing: l.spacing },
             transform: Transform::default(),
             mask: Arc::new(l.mask),
-            fields: flow.into_iter().chain(carried).collect(),
+            fields: flow.into_iter().chain(carried).chain(means).collect(),
         }
     };
     let zones = fluidcraft::lbm::tunnel_fields(case).into_iter().map(zone).collect();

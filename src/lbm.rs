@@ -106,6 +106,12 @@ fn write_state(case: &TunnelCase, w: &mut Writer) {
     if st.carries() {
         w.f64s("carried", &st.all_amounts());
     }
+    // the mean of the flow so far
+    let (looks, means) = st.means_so_far();
+    if looks > 0 {
+        w.u64("mean_looks", looks);
+        w.bytes("means", &means.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+    }
     // the sample under way as far as it has come
     let s = case.sim.sums();
     if s.steps > 0 {
@@ -159,6 +165,7 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
     // (a state from before the fluid carried anything has none of it: it begins now)
     let carried = if r.has("carried") { Some(r.f64s("carried")?) } else { None };
     let steady = if r.has("steady_strain") { Some(r.f64s("steady_strain")?) } else { None };
+    let means = if r.has("means") { Some((r.u64("mean_looks")?, r.bytes("means")?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect::<Vec<_>>())) } else { None };
     let mut err = None;
     let put = |s: &mut crate::solver::Solver| {
         err = s.set_populations(&f, t).err();
@@ -169,6 +176,10 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
         // (nor has it the mean of the strain, which then follows from now on)
         if let Some(v) = steady.filter(|_| !s.steady.strain.is_empty()) {
             err = err.take().or(s.set_steady_strain(&v).err());
+        }
+        // (means of fewer things, from before the fluid carried another one, begin again)
+        if let Some((looks, v)) = means.filter(|m| s.keeps_means() && m.1.len() == s.means_so_far().1.len()) {
+            err = err.take().or(s.go_on_with_means(looks, v).err());
         }
     };
     case.sim.replace_state(put).map_err(CheckpointError::Mismatch)?;
@@ -212,10 +223,45 @@ pub struct LevelFields {
     pub pressure: Vec<f64>,
     /// What the fluid carries: the fields of [`crate::carried::Carries::shown`] of the tunnel ([`TunnelCase::carries`]).
     pub carried: Vec<Vec<f64>>,
+    /// The flow over time. `None`: the run keeps no means, or has not looked at the flow yet.
+    pub means: Option<MeanFields>,
     /// Solid cells, and [`CellType::Hole`] where another level holds the flow: coarse cells under
     /// a finer box and the fine cells along a box's edge (they overlap coarse cells that are
     /// solved), so every point of the tunnel is drawn from exactly one level.
     pub mask: Vec<CellType>,
+}
+
+/// The flow of a grid level over time, in physical units ([`TunnelCase::means_from`]).
+pub struct MeanFields {
+    /// m/s, x, y, z per cell.
+    pub velocity: Vec<f64>,
+    /// Pa, relative to the free stream.
+    pub pressure: Vec<f64>,
+    /// How far the velocity swings about its mean along x, y and z (root mean square), m/s.
+    pub velocity_rms: Vec<f64>,
+    /// How the swings along two axes go together: the mean of u'v', u'w' and v'w', m²/s².
+    pub shear: Vec<f64>,
+    /// The energy of the swings, ½ (u'u' + v'v' + w'w'), m²/s².
+    pub energy: Vec<f64>,
+    /// How far the pressure swings about its mean (root mean square), Pa.
+    pub pressure_rms: Vec<f64>,
+}
+
+impl MeanFields {
+    /// Those of the grid of `s`, whose velocities are in 1/`uscale` m/s, in a fluid of the density `rho`, kg/m³.
+    fn of(s: &crate::solver::Solver, uscale: f64, rho: f64) -> Option<MeanFields> {
+        s.mean(0)?;
+        let all: Vec<crate::solver::Mean> = (0..s.grid.n()).map(|cell| s.mean(cell).unwrap_or_default()).collect();
+        let (square, pressure) = (uscale * uscale, rho * uscale * uscale / 3.0);
+        Some(MeanFields {
+            velocity: all.iter().flat_map(|m| m.velocity.map(|u| u * uscale)).collect(),
+            pressure: all.iter().map(|m| (m.density - 1.0) * pressure).collect(),
+            velocity_rms: all.iter().flat_map(|m| [0, 1, 2].map(|k| m.swings[k].max(0.0).sqrt() * uscale)).collect(),
+            shear: all.iter().flat_map(|m| [3, 4, 5].map(|k| m.swings[k] * square)).collect(),
+            energy: all.iter().map(|m| 0.5 * (m.swings[0] + m.swings[1] + m.swings[2]) * square).collect(),
+            pressure_rms: all.iter().map(|m| m.density_swings.max(0.0).sqrt() * pressure).collect(),
+        })
+    }
 }
 
 /// Every grid level of `case` with its velocity and pressure in physical units (brings the
@@ -267,6 +313,7 @@ pub fn tunnel_fields(case: &mut TunnelCase) -> Vec<LevelFields> {
                 // p − p∞ = c_s² (ρ_lat − 1) ρ (dx/dt)², c_s² = 1/3
                 pressure: dens.iter().map(|&d| (d as f64 - 1.0) / 3.0 * rho * uscale * uscale).collect(),
                 carried: carries.fields(g.n(), |k, cell| s.amount(k, cell)),
+                means: MeanFields::of(s, uscale, rho),
                 mask,
             }
         })

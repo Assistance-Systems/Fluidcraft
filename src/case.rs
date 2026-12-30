@@ -3083,8 +3083,17 @@ impl Case {
         let mut o = self.tunnel_as_set();
         if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
             o.carries = crate::carried::of(self, &mut o);
+            o.means = self.means_from();
         }
         o
+    }
+
+    /// From when on a lattice run of the case keeps the mean of the flow: as the physics of its tunnel says of the time statistics. A run on
+    /// the lattice shows its eddies, so "auto" is on.
+    pub fn means_from(&self) -> Option<crate::tunnel::MeansFrom> {
+        let region = self.setup.regions.get(0).filter(|_| self.is_tunnel_region());
+        let set = region.and_then(|r| self.setup.physics.by_name(&r.physics)).and_then(|c| c.scale_resolving.clone()).unwrap_or_default();
+        set.statistics_on(true).then(|| set.statistics_start().map_or(Default::default(), crate::tunnel::MeansFrom::Time))
     }
 
     /// [`Case::tunnel_opts`] with the fluid as the case has it and nothing carried by it, which the setup is made from. A lattice run with

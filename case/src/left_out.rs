@@ -800,7 +800,7 @@ impl Run<'_> {
             );
         }
         let statistics = c.scale_resolving.as_ref().is_some_and(|s| s.statistics == Statistics::On);
-        if statistics && (!in_time || matches!(self.runner, Runner::Lattice | Runner::TwoFluid | Runner::DensityBased)) {
+        if statistics && (!in_time || matches!(self.runner, Runner::TwoFluid | Runner::DensityBased)) {
             let why = if in_time { format!("{name} takes none") } else { "a steady run has no time to take them over".into() };
             v.push(
                 Issue::warning(node.clone(), format!("time statistics (means and fluctuations) are on, and the run has none: {why}"))
@@ -946,7 +946,7 @@ mod tests {
             (&[Lattice, OneFluid, Gas, DensityBased], "body.motion_left_out", Warning, vec![("body.add", body.clone())]),
             (&[FreeSurface], "body.motion_left_out", Warning, vec![("body.add", still), ("body.add", body.clone())]),
             (&[FreeSurface], "periodic.not_run", Error, vec![("periodic.add", pair.clone())]),
-            (&[OneFluid, Lattice, TwoFluid, DensityBased], "physics.statistics_left_out", Warning, vec![("scale_resolving.set", of(json!({"statistics": "on"})))]),
+            (&[OneFluid, TwoFluid, DensityBased], "physics.statistics_left_out", Warning, vec![("scale_resolving.set", of(json!({"statistics": "on"})))]),
             (&[TwoFluid], "eulerian.zone", Error, vec![("zone.add", json!({"region": "Tunnel", "zone": disk}))]),
             (&[TwoFluid], "eulerian.periodic", Error, vec![("periodic.add", pair.clone())]),
             (&[TwoFluid], "eulerian.interface", Error, vec![("interface.add", join.clone())]),

@@ -910,9 +910,25 @@ pub fn planned_fields(case: &Case) -> Vec<(&'static str, &'static str, FieldKind
             }
             v
         }
-        _ => vec![("Velocity", "m/s", FieldKind::Vector), ("Pressure", "Pa", FieldKind::Scalar)],
+        _ => {
+            let mut v = vec![("Velocity", "m/s", FieldKind::Vector), ("Pressure", "Pa", FieldKind::Scalar)];
+            if matches!(case.solver.method, SolverMethod::Lbm { .. }) && case.means_from().is_some() {
+                v.extend(OVER_TIME);
+            }
+            v
+        }
     }
 }
+
+/// The time statistics of a run: the flow in the mean, and how it swings about that.
+const OVER_TIME: [(&str, &str, FieldKind); 6] = [
+    ("Mean velocity", "m/s", FieldKind::Vector),
+    ("Mean pressure", "Pa", FieldKind::Scalar),
+    ("Velocity RMS", "m/s", FieldKind::Vector),
+    ("Reynolds shear stresses (u'v', u'w', v'w')", "m²/s²", FieldKind::Vector),
+    ("Resolved turbulent kinetic energy", "m²/s²", FieldKind::Scalar),
+    ("Pressure RMS", "Pa", FieldKind::Scalar),
+];
 
 /// The six Reynolds stress fields of the Reynolds stress models, as the finite-volume solver
 /// names them (`fluidcraft_fv::turbulence::stress::STRESS_NAMES`).
@@ -1002,14 +1018,7 @@ fn scale_resolving_fields(p: &fluidcraft_case::setup::Continuum) -> Vec<(&'stati
         _ => vec![],
     };
     if p.time == Time::Transient && sr.statistics_on(p.turbulence.is_scale_resolving()) {
-        v.extend([
-            ("Mean velocity", "m/s", FieldKind::Vector),
-            ("Mean pressure", "Pa", s),
-            ("Velocity RMS", "m/s", FieldKind::Vector),
-            ("Reynolds shear stresses (u'v', u'w', v'w')", "m²/s²", FieldKind::Vector),
-            ("Resolved turbulent kinetic energy", "m²/s²", s),
-            ("Pressure RMS", "Pa", s),
-        ]);
+        v.extend(OVER_TIME);
     }
     v
 }
