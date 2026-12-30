@@ -1121,7 +1121,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "study.status",
                 true,
-                "Progress of the parameter study: the variant running, the time left, the results so far (each in the unit that `units` gives; still_changing names the values that had not settled), and for each goal the variants with the lowest and the highest value. `to_pick_one` says what to do before one of several designs is picked, where the cells are too large to tell the best of them. The latest study is kept with the case's file and is there when the case is opened again. With wait_s, waits for the next variant to finish.",
+                "Progress of the parameter study: the variant running, the time left, the results so far (each in the unit that `units` gives; still_changing names the values that had not settled), and for each goal the variants with the lowest and the highest value. `to_pick_one` says what to do before one of several designs is picked, where the cells are too large to tell the best of them, and `changed_since` what was changed in the case after its runs, whose values are of the case as it was then. The latest study is kept with the case's file and is there when the case is opened again. With wait_s, waits for the next variant to finish.",
                 study_status,
             ),
             cmd("study.stop", false, "Stop the parameter study after stopping the variant that is running. Results so far are kept.", study_stop),
@@ -6252,6 +6252,7 @@ fn study_status(s: &mut Session, p: StudyStatus) -> Result<Output, ApiError> {
         "outcomes": told,
         "envelope": fluidcraft_report::study::envelope(&pr.outcomes, &pr.spec.senses),
         "to_pick_one": pr.to_pick_one,
+        "changed_since": s.since_study(),
         "next": next,
     })
     .into())
@@ -6282,12 +6283,11 @@ fn study_report(s: &mut Session, p: StudyReportParams) -> Result<Output, ApiErro
     let case_text = s.case.to_toml().unwrap_or_default();
     study_of(s)?;
     let pr = s.study_to_read().ok_or_else(|| state("no study: call study.start"))?;
-    // the case by its file, or by its part before it has one; how fine the runs are, unless the
-    // study tries that itself
+    // the case by its file, or by its part before it has one; how fine the runs are
     let file = s.case_path.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().trim_end_matches(".toml").trim_end_matches(".fluidcraft").to_string());
     let part = || s.case.tunnel.parts.first().map(|p| p.name.clone()).or_else(|| s.case.tunnel.stl.file_stem().map(|n| n.to_string_lossy().to_string()));
-    let level = fluidcraft::preflight::level_of(&s.case).filter(|_| !pr.spec.parameters.iter().any(|p| p.key == crate::study::FIDELITY));
-    let of: Vec<String> = file.or_else(part).into_iter().chain(level.map(|l| l.label().to_string())).collect();
+    let of: Vec<String> = file.or_else(part).into_iter().chain(s.fidelity_of_study().map(|l| l.label().to_string())).collect();
+    let changed = s.since_study();
     let page = fluidcraft_report::study::render(&fluidcraft_report::study::StudyReport {
         title: pr.spec.name,
         of: of.join(", "),
@@ -6300,6 +6300,7 @@ fn study_report(s: &mut Session, p: StudyReportParams) -> Result<Output, ApiErro
         units: pr.units,
         senses: pr.spec.senses,
         unsure_which_is_best: pr.to_pick_one.is_some(),
+        changed_since: crate::changes::line(&changed, changed.len()),
         stamp: fluidcraft_report::Stamp::new(env!("CARGO_PKG_VERSION"), &case_text, None),
     });
     let path = to_write(s, p.path, "study.html");

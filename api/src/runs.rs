@@ -333,13 +333,13 @@ impl Files {
 /// The digests of what a run of `case` reads from files besides its part: its mesh, and the tables, the profiles and the
 /// modes that its set-up names. (The lattice solver reads none of them.)
 pub(crate) fn other_files(case: &Case) -> BTreeMap<String, String> {
-    let mut all = BTreeMap::new();
     if !case.solver.method.is_fv() {
-        return all;
+        return BTreeMap::new();
     }
+    let mut all: BTreeMap<String, BTreeMap<PathBuf, String>> = BTreeMap::new();
     let mut add = |what: &str, path: &Path, files: Vec<PathBuf>| {
         if let (Some(name), Some(d)) = (file_name(path), contents(files)) {
-            all.insert(format!("{what} \"{name}\""), d);
+            all.entry(format!("{what} \"{name}\"")).or_default().insert(path.into(), d);
         }
     };
     if let Some(MeshKind::Polyhedral { source: PolySource::File { path, .. } }) = case.active_mesh().map(|m| &m.kind) {
@@ -358,9 +358,10 @@ pub(crate) fn other_files(case: &Case) -> BTreeMap<String, String> {
         let mut d = Digest::default();
         d.json(&t.columns);
         t.rows.iter().flatten().for_each(|v| _ = d.f64(*v));
-        all.insert(format!("Table \"{}\"", t.name), d.tag());
+        all.entry(format!("Table \"{}\"", t.name)).or_default().insert(PathBuf::new(), d.tag());
     }
-    all
+    // (two files with one name, in two folders: a change of either of them counts)
+    all.into_iter().map(|(name, files)| (name, files.into_values().collect::<Vec<_>>().join("+"))).collect()
 }
 
 /// The digest of what is in `files`; none when there is none of them. Kept until one of them is written again: a mesh can be
@@ -498,7 +499,12 @@ impl CaseRun {
         let known = read.had(files);
         let watched = case.stopping.iter().filter(|c| c.enabled).filter_map(|c| c.kind.report());
         let reports: Vec<&str> = reports.iter().copied().chain(watched).collect();
-        known && changed((&self.case, &read), (case, files), &reports).iter().all(|c| c.bears == Bears::Length && self.ends_as_with(case))
+        known && self.changed_in(case, files, &reports).iter().all(|c| c.bears == Bears::Length && self.ends_as_with(case))
+    }
+
+    /// What was changed from the case as it ran to `case`, which has `files` ([`changed`]).
+    pub(crate) fn changed_in(&self, case: &Case, files: &Files, reports: &[&str]) -> Vec<Changed> {
+        changed((&self.case, &Files::of(&self.manifest)), (case, files), reports)
     }
 
     /// It has the answer that the criteria of `case` give too: they are the ones it had, but for limits that it did not
@@ -525,7 +531,7 @@ impl CaseRun {
         let mut now = s.case.clone();
         (now.derived_parts, now.field_functions) = (self.case.derived_parts.clone(), self.case.field_functions.clone());
         let names: Vec<&str> = s.case.reports.iter().map(|r| r.name.as_str()).collect();
-        changed((&self.case, &Files::of(&self.manifest)), (&now, &s.files()), &names).iter().all(|c| c.bears == Bears::Length)
+        self.changed_in(&now, &s.files(), &names).iter().all(|c| c.bears == Bears::Length)
     }
 
     /// This version of FluidCraft made it, so a new run of the same would find what it did.
@@ -704,7 +710,7 @@ pub fn find(s: &Session, run: u32) -> Option<Arc<CaseRun>> {
 
 /// What was changed since `run` was made of the case, as it is now.
 pub fn since(s: &Session, run: &CaseRun) -> Vec<Changed> {
-    changed((&run.case, &Files::of(&run.manifest)), (&s.case, &s.files()), &[])
+    run.changed_in(&s.case, &s.files(), &[])
 }
 
 /// The newest run of the case with the set-up the case has now, which gave an answer: what Run
@@ -835,6 +841,31 @@ mod tests {
         let other = read("a", "a finer mesh");
         assert!(other != first && first.had(&first) && !first.had(&other));
         assert!(!Files::default().had(&first), "nobody knows what it read");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two files with one name, in two folders, have one line. A change of either of them counts, and so does each in the
+    /// other's place.
+    #[test]
+    fn of_two_files_with_one_name_both_count() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-files-of-one-name-{}", std::process::id()));
+        let read = |low: &str, high: &str| {
+            let mut case = Case::starting(Default::default());
+            case.sync_setup();
+            for (side, (folder, holds)) in case.setup.regions.0[0].boundaries.0.iter_mut().zip([("low", low), ("high", high)]) {
+                let file = dir.join(folder).join("profile.csv");
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, holds).unwrap();
+                side.profile = Some(fluidcraft_case::profile::InletProfile { file, table: None, method: Default::default() });
+            }
+            other_files(&case)
+        };
+        let first = read("1", "22");
+        assert_eq!(first.keys().collect::<Vec<_>>(), ["Profile \"profile.csv\""]);
+        assert_eq!(read("1", "22"), first);
+        for (low, high) in [("333", "22"), ("1", "4444"), ("22", "1"), ("1", "1")] {
+            assert_ne!(read(low, high), first, "{low} and {high}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 

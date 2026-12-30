@@ -58,10 +58,11 @@ fn study(s: &mut Session, p: Value) -> Value {
     ended(s)
 }
 
-/// The status of the study once it has ended.
+/// The status of the study once it has ended. (Its values are of the case as it is: these tests change nothing while it runs.)
 fn ended(s: &mut Session) -> Value {
     for _ in 0..200 {
         let st = ok(s, "study.status", json!({"wait_s": 5}));
+        assert_eq!(st["changed_since"], json!([]), "{st}");
         if st["state"] != "running" {
             return st;
         }
@@ -400,6 +401,56 @@ fn files_that_hold_something_else_make_other_runs() {
     assert_eq!(already(&mut s), [None, None]);
     assert_eq!(runs(&study(&mut s, thick())), [7, 8]);
     assert_eq!(changed(&s, 7, 5), ["Table \"Ramp\": other contents than before, under the same name"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The values of a study are of the case as it was when it ran. One that was changed since says so, for as long as it is,
+/// but not for what the study varies itself.
+#[test]
+fn what_was_changed_since_a_study_is_told() {
+    let dir = tmp("since");
+    let (stl, file) = (dir.join("plate.stl"), dir.join("plate.fluidcraft.toml"));
+    write_box(&stl, [0.4, 2.0, 2.0]);
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    ok(&mut s, "case.save", json!({ "path": file }));
+    let since = |s: &mut Session| -> Vec<String> {
+        let st = ok(s, "study.status", json!({}));
+        st["changed_since"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect()
+    };
+    study(&mut s, json!({"parameters": [{"key": "speed", "values": [1, 2]}], "name": "Speeds"}));
+    // the speed is what it varies, and how long a run goes at most does not make another case of it
+    let turn = |s: &mut Session, by: f64| ok(s, "part.set", json!({"name": "Part", "placement": {"rotate": [0.0, by, 0.0]}}));
+    let most = |s: &mut Session, n: usize| ok(s, "object.patch", json!({"kind": "stop", "name": "Maximum steps", "path": "/steps", "value": n}));
+    ok(&mut s, "case.set", json!({"speed": 3.0}));
+    most(&mut s, 50);
+    assert_eq!(since(&mut s), [""; 0]);
+    most(&mut s, 5);
+    // the air, and how the part stands
+    ok(&mut s, "case.set", json!({"nu": 0.02}));
+    assert_eq!(since(&mut s), ["Viscosity of material \"Air\" 0.01225 → 0.0245 kg/m·s"]);
+    ok(&mut s, "case.set", json!({"nu": 0.01}));
+    turn(&mut s, 30.0);
+    assert_eq!(since(&mut s), ["Part \"Part\" turned about Y 0° → 30°"]);
+    // the case opened again has the same to say, and so does the page of the study
+    ok(&mut s, "case.save", json!({}));
+    let mut t = session(&dir);
+    ok(&mut t, "case.open", json!({ "path": file }));
+    assert_eq!(since(&mut t), ["Part \"Part\" turned about Y 0° → 30°"]);
+    let page = |s: &mut Session| std::fs::read_to_string(ok(s, "study.report", json!({}))["wrote"].as_str().unwrap()).unwrap();
+    assert!(page(&mut t).contains("Changed since: Part &quot;Part&quot; turned about Y 0° → 30°."), "{}", page(&mut t));
+    turn(&mut s, 0.0);
+    assert_eq!((since(&mut s), page(&mut s).contains("Changed since")), (vec![], false));
+
+    // a study of how the part stands, in a case where it stands otherwise than in any of them
+    let turns = json!({"parameters": [{"key": "Part/rotate.y", "values": [20, 40]}], "name": "Angles"});
+    study(&mut s, turns);
+    turn(&mut s, 10.0);
+    assert_eq!(since(&mut s), [""; 0]);
+    // its file was written again: what shape the part had then is not known without making it
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_box(&stl, [0.4, 1.0, 2.0]);
+    assert_eq!(since(&mut s), ["File \"plate.stl\" written again"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

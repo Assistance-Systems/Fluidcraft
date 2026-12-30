@@ -6,7 +6,7 @@
 //! every report of a run gives (the last one, or the mean of one that swings), read back from the
 //! run's folder, so a study, a report and `results.get` share one source.
 
-use crate::changes::shown;
+use crate::changes::{shown, Changed};
 use crate::commands::{execute, resolve, stl_part, stl_part_name_of, stl_part_placeable};
 use crate::guard::lock;
 use crate::labels::field_words;
@@ -775,7 +775,7 @@ pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<Cas
     let cannot = vs.missing_for_run().or_else(|| vs.case.check().into_iter().find(|i| i.error).map(|i| i.message));
     let is_the_case = same_case(&vs.case, &s.case);
     // (the shape of a part that has not been made is not known)
-    let made = vs.case.tunnel.parts == s.case.tunnel.parts && vs.case.tunnel.stl == s.case.tunnel.stl;
+    let made = has_its_part(vs, s);
     let run = if made { run_from_before(vs, before) } else { run_of_the_parts(vs, before) }.map(|r| r.run);
     let cost = match (vs.estimate(), vs.fv_estimate(None)) {
         (Some(e), _) => Cost { cells: Some(e.cells), seconds: e.seconds.map(|s| (s, s)) },
@@ -783,6 +783,11 @@ pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<Cas
         _ => Cost::default(),
     };
     Planned { cannot, is_the_case, run, made, cost, session }
+}
+
+/// Whether the part of `vs`, a variant of the case of `s` whose own part is not made ([`variant_session`]), is the one `s` has.
+fn has_its_part(vs: &Session, s: &Session) -> bool {
+    vs.case.tunnel.parts == s.case.tunnel.parts && vs.case.tunnel.stl == s.case.tunnel.stl
 }
 
 fn same_case(a: &Case, b: &Case) -> bool {
@@ -1343,6 +1348,59 @@ impl Session {
             self.made_runs.extend(old.made());
         }
         self.no_study = None;
+    }
+}
+
+impl Session {
+    /// The runs of the session's study that can be read, each with what the study has of it and its variant.
+    fn runs_of_study(&self) -> Vec<(Arc<CaseRun>, Outcome, Variant)> {
+        let Some((outcomes, variants)) = self.study.as_ref().map(|h| h.progress(|p| (p.outcomes.clone(), p.variants.clone()))) else { return vec![] };
+        let read = |o: Outcome| {
+            let v = variants.iter().find(|v| v.id == o.id)?.clone();
+            Some((runs::stored(self, o.run?, o.folder.as_deref()?).ok()?, o, v))
+        };
+        outcomes.into_iter().filter_map(read).collect()
+    }
+
+    /// What was changed in the case since the runs of its study were made, besides what the study varies: the values it
+    /// has are of the case as it was then. Empty where nothing was but how a run goes ([`Changed::how`]), as for the answer
+    /// of a single run.
+    pub fn since_study(&self) -> Vec<Changed> {
+        let Some(params) = self.study.as_ref().map(|h| h.progress(|p| p.spec.parameters.clone())) else { return vec![] };
+        // the runs were made of one case, so any of them tells: the one most like the case as it is, whose part the case
+        // is likely to have (nothing is known of the shape of one that would have to be made first)
+        let now: Vec<Option<Setting>> = params.iter().map(|p| input(&self.case, &p.key, None).ok().and_then(|i| i.now)).collect();
+        let unlike = |v: &Variant| v.values.iter().zip(&now).filter(|(v, now)| now.as_ref() != Some(*v)).count();
+        let Some((run, o, v)) = self.runs_of_study().into_iter().min_by_key(|(.., v)| unlike(v)) else { return vec![] };
+        let vs = match variant_session(self, &params, &v) {
+            Ok(vs) => vs,
+            // (what it varies is gone from the case, or a file of it)
+            Err(e) => return vec![Changed::said(e)],
+        };
+        let goals: Vec<&str> = o.goals.keys().map(String::as_str).filter(|g| self.case.reports.by_name(g).is_some()).collect();
+        let changed = if has_its_part(&vs, self) {
+            run.changed_in(&vs.case, &vs.files(), &goals)
+        } else {
+            let parts = parts_read(&vs.case);
+            let shape = run.manifest.shape.clone().filter(|_| parts == parts_read(&run.case));
+            let mut all = run.changed_in(&vs.case, &Files { shape, others: runs::other_files(&vs.case) }, &goals);
+            let began = std::time::UNIX_EPOCH + Duration::from_millis(run.manifest.started_ms);
+            let again = parts.iter().filter_map(|p| file_of(&p.source)).filter(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t > began));
+            all.extend(again.filter_map(|f| Some(Changed::said(format!("File \"{}\" written again", f.file_name()?.to_string_lossy())))));
+            all
+        };
+        if changed.iter().all(Changed::how) {
+            return vec![];
+        }
+        changed
+    }
+
+    /// How fine the runs of the session's study are, where they are alike in that; of a study without a run, how fine the
+    /// case is.
+    pub fn fidelity_of_study(&self) -> Option<Level> {
+        let mut levels = self.runs_of_study().into_iter().map(|(r, ..)| level_of(&r.case));
+        let first = levels.next().unwrap_or_else(|| level_of(&self.case));
+        first.filter(|_| levels.all(|l| l == first))
     }
 }
 

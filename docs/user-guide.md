@@ -203,7 +203,9 @@ divides its coefficient by another area. A study of several designs of a part fi
 not final: **Run it twice as long** under the table makes those runs again with twice the iterations
 and keeps the others. Each run of a study is one of the case's own: it is in the **Runs** tab with the
 others, with its flow and its set-up a click away, and **Stop** leaves what there is, to go on with
-later. **Write a report…** puts the table and the charts on a page that opens in any browser.
+later. The values are of the case as it was when the study ran. When you change something else in it
+afterwards, the tab says what, until you run the study again. **Write a report…** puts the table and
+the charts on a page that opens in any browser.
 
 ![The Study tab after a house was tried with the wind from five directions: what to vary and the values, the chart of the drag force, and the table of all the answers](images/studio-study-dark.png)
 

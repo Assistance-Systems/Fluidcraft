@@ -81,6 +81,10 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
             "To be sure which of them is best, run the study at Final: larger cells can turn two designs round.",
             "Kjør studien på Final for å være sikker på hvilken som er best. Med større celler kan to utforminger bytte plass.",
         ),
+        "study_changed_since" => (
+            "The case was changed after these runs, and the values are of the case as it was. Changed since:",
+            "Caset er endret etter disse kjøringene, og verdiene gjelder caset slik det var. Endret siden:",
+        ),
         "run_no" => ("run", "kjøring"),
         "still_changing" => (
             "The value was still on its way to another one when the run ended: let it run longer before you rely on it.",

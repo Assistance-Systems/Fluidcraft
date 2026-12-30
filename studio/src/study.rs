@@ -7,6 +7,7 @@
 use crate::preflight::{error_text, ok_text, warning_text};
 use crate::runs::{heading, row_clicked};
 use eframe::egui::{self, RichText};
+use fluidcraft_api::changes::{self, Changed};
 use fluidcraft_api::meshstudy::{self, MeshStudy};
 use fluidcraft_api::report_table::number;
 use fluidcraft_api::study::{self, Input, Longer, StudyProgress, WIND_FROM};
@@ -286,6 +287,8 @@ pub struct StudyTab {
     shown: Option<([u64; 3], StudyProgress)>,
     /// What gives its runs that had not settled more time.
     longer: Option<Longer>,
+    /// What was changed in the case since its runs were made.
+    since: Vec<Changed>,
     /// The report the chart is of, and the input along its axis.
     goal: Option<String>,
     along: usize,
@@ -538,6 +541,7 @@ impl StudyTab {
             }
             self.shown = s.study_to_read().map(|p| (key, p));
             self.longer = s.study_longer();
+            self.since = s.since_study();
             self.mesh = None;
         }
     }
@@ -581,6 +585,12 @@ impl StudyTab {
                 ui.colored_label(error_text(ui), format!("{}: {}", words_of(p, &o.id), o.error.as_deref().unwrap_or_default()));
             }
             return ask;
+        }
+        if !self.since.is_empty() {
+            let r = ui.colored_label(warning_text(ui), was_changed(&self.since, p.running().is_some()));
+            if self.since.len() > CHANGES {
+                r.on_hover_text(self.since.iter().map(Changed::text).collect::<Vec<_>>().join("\n"));
+            }
         }
         let goal = self.goal.clone().filter(|g| goals.contains(g)).unwrap_or_else(|| goals[0].clone());
         let along = axes(&p.spec.parameters, &p.variants);
@@ -834,6 +844,15 @@ fn words_of(p: &StudyProgress, id: &str) -> String {
     p.variants.iter().find(|v| v.id == id).map(|v| v.words(&p.spec.parameters)).unwrap_or_default()
 }
 
+/// How many changes the line about them has; all of them are in its hover text.
+const CHANGES: usize = 4;
+
+/// The case was changed since the study's runs: how, and what that means for their values.
+fn was_changed(changed: &[Changed], running: bool) -> String {
+    let next = if running { "The study goes on with the case as it was." } else { "The values are of the case as it was. Run the study for new ones." };
+    format!("Changed since these runs: {}. {next}", changes::line(changed, CHANGES))
+}
+
 /// The reports that came out, those the case is run for first.
 fn goals(p: &StudyProgress, outcomes: &[Outcome]) -> Vec<String> {
     let mut all: Vec<String> = p.first.iter().filter(|g| outcomes.iter().any(|o| o.goals.contains_key(*g))).cloned().collect();
@@ -1004,6 +1023,16 @@ mod tests {
         assert_eq!(heading("Changed since the run before"), "Changed since\nthe run before");
         assert_eq!(heading("Drag coefficient"), "Drag coefficient");
         assert_eq!(heading("Mitteltemperaturverteilung"), "Mitteltemperaturverteilung");
+    }
+
+    #[test]
+    fn a_case_that_was_changed_since_says_so() {
+        let turned = [Changed { what: "Part \"Wing\" turned about Y".into(), from: Some("0°".into()), to: Some("5°".into()), ..Changed::default() }];
+        assert_eq!(
+            was_changed(&turned, false),
+            "Changed since these runs: Part \"Wing\" turned about Y 0° → 5°. The values are of the case as it was. Run the study for new ones."
+        );
+        assert!(was_changed(&turned, true).ends_with("The study goes on with the case as it was."));
     }
 
     fn numbers(text: &str, unit: &str) -> Vec<f64> {
