@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**249 cases: 0 up to date, 246 stale, 3 never run.**
+**250 cases: 0 up to date, 246 stale, 4 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -261,7 +261,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 
-## Phenomena checked by more than one case (10 of 231)
+## Phenomena checked by more than one case (10 of 232)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 
