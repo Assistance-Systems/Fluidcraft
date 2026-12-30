@@ -160,7 +160,7 @@ fn becomes(b: &Boundary, stays: &[&str]) -> Option<Becomes> {
 }
 
 /// Whether nothing comes in through the sides that region `r` has around the parts, and no body moves in it.
-pub(crate) fn nothing_blows(case: &Case, r: &Region) -> bool {
+pub fn nothing_blows(case: &Case, r: &Region) -> bool {
     let sides = r.boundaries.iter().filter(|b| on_the_domain(b)).collect::<Vec<_>>();
     !(sides.is_empty() || r.domain.is_inside() || r.sea_mesh.is_some()) && case.setup.bodies.is_empty() && !sides.into_iter().any(let_wind_in)
 }

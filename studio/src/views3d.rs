@@ -167,15 +167,7 @@ impl Views3d {
                 self.geometry.set_overrides(&f.overrides(highlight, &names));
                 names = shown.names(case);
             }
-            None => {
-                let mut o = geometry_overrides(highlight, &names, weak);
-                if case.fluid_inside() {
-                    // it cannot be made yet: the parts alone
-                    o.retain(|(k, _)| *k >= SURFACES);
-                    o.extend([(EDGES, [0.0; 4]), (ARROW, [0.0; 4])]);
-                }
-                self.geometry.set_overrides(&o);
-            }
+            None => self.geometry.set_overrides(&around_overrides(case, highlight, &names, weak)),
         }
         let resp = self.geometry.show(ui, Some(&rs));
         self.sync_derived(case);
@@ -502,6 +494,25 @@ pub fn geometry_overrides(h: &Highlight, names: &[String], weak: egui::Color32) 
     o
 }
 
+/// The same for the parts of `case` with the fluid around them: no arrow where no wind comes in, and the parts alone as long as the fluid
+/// is inside them and cannot be made yet.
+fn around_overrides(case: &Case, h: &Highlight, names: &[String], weak: egui::Color32) -> Vec<(usize, [f32; 4])> {
+    let mut o = geometry_overrides(h, names, weak);
+    let hidden = [0.0; 4];
+    if case.fluid_inside() {
+        o.retain(|(k, _)| *k >= SURFACES);
+        o.extend([(EDGES, hidden), (ARROW, hidden)]);
+    } else if !wind(case) {
+        o.push((ARROW, hidden));
+    }
+    o
+}
+
+/// Whether anything comes into the domain around the parts. In still air there is nothing for an arrow to show.
+pub fn wind(case: &Case) -> bool {
+    !case.setup.regions.get(0).is_some_and(|r| fluidcraft_api::still_air::nothing_blows(case, r))
+}
+
 // ---------------------------------------------------------------------------------------------
 // The render test
 
@@ -726,6 +737,7 @@ fn first_hit(mut best: Option<(f32, Hit)>, shapes: &[(String, Outline)], o: V3, 
 mod tests {
     use super::*;
     use fluidcraft_case::scene::PartShape;
+    use serde_json::json;
 
     #[test]
     fn a_ray_meets_the_nearest_shape() {
@@ -772,6 +784,19 @@ mod tests {
         // an STL file read as one surface: one primitive for all of it
         let one = PartShown { tri_surface: Arc::new(vec![]), surfaces: Arc::new(vec![String::new()]), plain: true, ..cube() };
         assert_eq!(geometry_drawing(&one, tunnel_box(&Case::default(), part_bounds(&one.tris))).primitives.len(), SURFACES + 1);
+    }
+
+    /// The arrow shows the wind, so it goes when the air is let stand still, and comes back when that is undone.
+    #[test]
+    fn still_air_has_no_arrow() {
+        let mut s = fluidcraft_api::Session::default();
+        let arrow = |s: &fluidcraft_api::Session| !around_overrides(&s.case, &Highlight::default(), &["Bin".into()], egui::Color32::GRAY).contains(&(ARROW, [0.0; 4]));
+        s.execute("parts.add", json!({"name": "Bin", "source": {"type": "box", "size": [1.0, 1.0, 1.0]}})).unwrap();
+        assert!(arrow(&s) && wind(&s.case));
+        s.execute("case.still_air", json!({"ground": true})).unwrap();
+        assert!(!arrow(&s) && !wind(&s.case));
+        s.execute("case.undo", json!({})).unwrap();
+        assert!(arrow(&s) && wind(&s.case));
     }
 
     /// The outline is the domain the case has: its floor at the part when you ground it, the

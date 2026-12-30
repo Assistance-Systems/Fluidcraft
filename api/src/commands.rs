@@ -5296,7 +5296,7 @@ fn scene_render(s: &mut Session, p: Render) -> Result<Output, ApiError> {
     }
     let im = r.slice(plane, p.scale.unwrap_or(0)).map_err(state)?;
     let png = Png::encode(&im);
-    let umax = 1.6 * r.spec.opts.speed;
+    let umax = r.spec.opts.picture_top();
     Ok(Output {
         json: json!({"plane": plane, "width": png.width, "height": png.height, "colour_scale": {"quantity": "velocity magnitude", "unit": "m/s", "min": 0.0, "max": umax, "map": "viridis: dark purple = 0, yellow = max; dark grey = solid"}}),
         images: vec![png],
