@@ -112,7 +112,7 @@ fn set_up(name: &str, s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<St
 fn card_text(name: &str) -> (&'static str, &'static str) {
     match name {
         "sphere-wake" => {
-            ("Wind past a ball", "The vortices a ball sheds in a 10 m/s wind, with streamlines and the wake on a plane. Draft quality, a few minutes. It is made for the pictures: the advisor will mark the forces as not validated, and that is right.")
+            ("Wind past a ball", "The vortices a ball sheds in a 3 m/s wind, with streamlines and the wake on a plane. Draft quality, a few minutes. It is made for the pictures: the advisor will mark the forces as not validated, and that is right.")
         }
         "wing-vortices" => (
             "Wing tip vortices",
@@ -139,18 +139,19 @@ fn sphere_wake(s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<String> {
     let stl = dir.join("sphere.stl");
     fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 4)).unwrap();
     ok(execute(s, "geometry.import", json!({"path": stl, "unit": "m"})));
-    ok(execute(s, "case.set", json!({"speed": 10.0, "out": dir.join("results")})));
+    // (a ball of 1 m at more than about 7 m/s has a turbulent layer on it and a narrow wake)
+    ok(execute(s, "case.set", json!({"speed": 3.0, "out": dir.join("results")})));
     start_level(s, cells);
     ok(execute(s, "field_function.add", json!({"function": {"name": "Speed", "expression": "mag($Velocity)", "unit": "m/s"}})));
-    let speed = json!({"map": "plasma", "title": "Speed", "range": {"type": "fixed", "min": 0.0, "max": 14.0}});
+    let speed = json!({"map": "plasma", "title": "Speed", "range": {"type": "fixed", "min": 0.0, "max": 4.2}});
     let side = json!({"type": "custom", "eye": [3.0, -7.5, 2.4], "target": [1.6, 0.0, 0.0], "up": [0.0, 0.0, 1.0]});
     let ball = json!({"name": "Ball", "shape": {"type": "surfaces", "names": []}, "color": {"type": "solid", "rgb": [0.92, 0.92, 0.95]}});
     let mut scenes = [
         json!({"name": "Vortices behind the ball", "type": "field", "view": side, "outline": false, "displayers": [
             ball.clone(),
-            {"name": "Vortices", "shape": {"type": "isosurface", "field": {"name": "Q-criterion"}, "value": 25.0},
+            {"name": "Vortices", "shape": {"type": "isosurface", "field": {"name": "Q-criterion"}, "value": 4.5},
              "color": {"type": "field", "field": {"name": "Speed"}, "scale": speed.clone()}}
-        ], "annotations": [{"text": "A ball in a 10 m/s wind: the vortices it sheds (Q-criterion)"}]}),
+        ], "annotations": [{"text": "A ball in a 3 m/s wind: the vortices it sheds (Q-criterion)"}]}),
         json!({"name": "Wake on the mid plane", "type": "field", "view": {"type": "custom", "eye": [1.2, -8.0, 0.4], "target": [1.2, 0.0, 0.0], "up": [0.0, 0.0, 1.0]},
                "outline": false, "displayers": [
             ball.clone(),
@@ -187,7 +188,7 @@ fn wing_vortices(s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<String>
     let mut scenes = [
         json!({"name": "Tip vortices", "type": "field", "view": eye, "outline": false, "displayers": [
             skin.clone(),
-            {"name": "Vortices", "shape": {"type": "isosurface", "field": {"name": "Q-criterion"}, "value": 150.0},
+            {"name": "Vortices", "shape": {"type": "isosurface", "field": {"name": "Q-criterion"}, "value": 30.0},
              "color": {"type": "field", "field": {"name": "Speed"}, "scale": speed.clone()}}
         ], "annotations": [{"text": "A wing at 10°: the vortices that leave its tips"}]}),
         json!({"name": "Flow around the wing", "type": "field", "view": eye, "outline": false, "displayers": [

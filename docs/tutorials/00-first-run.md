@@ -4,7 +4,7 @@
 
 You will open a ready-made example, run it, look at the flow, read the drag and see what the
 advisor says. **You need:** FluidCraft Studio, and nothing else: no file of your own, no
-AI agent. The example is a ball in a 10 m/s wind.
+AI agent. The example is a ball in a 3 m/s wind.
 
 ## 1. Open the example
 
@@ -56,7 +56,7 @@ the end of the run, and its mean, minimum and maximum over the last quarter of t
 
 **Why the status turns amber.** After the run the status line may say *Against best practice*
 and ask you to run longer. That is the advisor being honest, not a fault in the run. At this speed
-the ball's flow is turbulent (Reynolds number about 7·10⁵), and the quick lattice solver cannot
+the ball's wake is turbulent (Reynolds number about 2·10⁵), and the quick lattice solver cannot
 resolve the turbulence on 16 cells across the ball, so the forces from it are indicative and the
 pictures are the point of this example. Press **Why?** on the status to read the reason and the
 published guidance behind it. For a drag number you can lean on, switch to the finite-volume solver
@@ -64,8 +64,8 @@ published guidance behind it. For a drag number you can lean on, switch to the f
 
 Read the number as a first look. This is a coarse grid, and turbulent lattice Boltzmann flow round
 a part is not validated yet (see [VALIDATION.md](../../VALIDATION.md)); the advisor says so when it
-applies. Compare it with a textbook value for a sphere at the same Reynolds number, and expect
-a difference.
+applies. Textbooks give a smooth ball a drag coefficient of about 0.5 at this Reynolds number, and
+this run gives about 0.6.
 
 ## 5. Change the fidelity and run again
 
