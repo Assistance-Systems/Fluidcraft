@@ -83,6 +83,19 @@ pub enum FlowBc {
 /// Under-relaxation of a total-pressure inlet's face pressure.
 pub const TOTAL_PRESSURE_RELAX: f64 = 0.3;
 
+/// How long the surplus of the face fluxes lasts in a run in time where the mesh is good, as a share of the time the
+/// flow takes through a cell (see [`Simple::old_share`]).
+const SURPLUS_LIFE: f64 = 0.05;
+
+/// The mismatch of a cell's pressure gradient and divergence ([`FvMesh::mismatch`]) from which on the surplus lasts for all of
+/// that time.
+const MISMATCHED: f64 = 0.3;
+
+/// The life of the surplus in every cell (see [`Simple::old_share`]).
+pub(crate) fn surplus_life(m: &FvMesh) -> Vec<f64> {
+    m.mismatch().iter().map(|x| (x / MISMATCHED).clamp(SURPLUS_LIFE, 1.0)).collect()
+}
+
 impl FlowBc {
     pub fn inlet(f: impl Fn(V3) -> V3 + Send + Sync + 'static) -> FlowBc {
         FlowBc::Inlet(std::sync::Arc::new(f))
@@ -104,23 +117,16 @@ pub struct Settings {
     /// pressure: over the 1 mm from an inlet to the cells behind it, or the 10 µm from a wall, that
     /// makes a gradient many times the real one. Where those cells are off orthogonal too, the
     /// passes then amplify the error instead of removing it (a pipe at 45° to the axes diverged,
-    /// faster with more passes). A converged run has the same values either way.
+    /// faster with more passes, and so did a time step of the air in the gap between two walls
+    /// beside a wing). A converged run has the same values either way.
     ///
-    /// Off, the solver takes the steps it always has, to the bit; a region whose fluid is inside
-    /// its parts turns it on.
+    /// On by default since 2026-12-25; off, the solver takes the steps it took before.
     pub fresh_boundary: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings {
-            nu: 1e-3,
-            alpha_u: 0.8,
-            alpha_p: 1.0,
-            non_orth_correctors: 1,
-            convection: Convection::LinearUpwind,
-            fresh_boundary: false,
-        }
+        Settings { nu: 1e-3, alpha_u: 0.8, alpha_p: 1.0, non_orth_correctors: 1, convection: Convection::LinearUpwind, fresh_boundary: true }
     }
 }
 
@@ -405,10 +411,8 @@ impl Simple {
                 }
                 FlowBc::Symmetry => {
                     // Segregated velocity components: exact for planes normal to a coordinate
-                    // axis (normal component zero, the others with zero gradient). A patch of
-                    // kind Symmetry keeps a zero-gradient normal component in the momentum
-                    // equations (so all components share one diagonal), and the plane is closed
-                    // to flow through its face fluxes instead.
+                    // axis (normal component zero, the others with zero gradient). The plane is
+                    // closed to flow through its face fluxes too.
                     for fi in patch.faces() {
                         no_flux[fi - ni] = true;
                     }
@@ -426,12 +430,13 @@ impl Simple {
                             )
                         })?;
                     for (i, c) in u.iter_mut().enumerate() {
+                        // (zero on the plane, not zero gradient: the fluid that comes up to the plane is
+                        // slowed by its own friction, 2 ν ∂u_n/∂n on the plane)
+                        c.bcs[k] = if i == axis { Bc::Fixed } else { Bc::ZeroGradient };
                         if i == axis {
                             for fi in patch.faces() {
                                 c.boundary[fi - ni] = 0.0;
                             }
-                        } else {
-                            c.bcs[k] = Bc::ZeroGradient;
                         }
                     }
                 }
@@ -1041,6 +1046,13 @@ impl Simple {
         // relation's (QCR), a Reynolds stress model's
         let qcr = self.turbulence.as_ref().and_then(|t| t.stress_force(m, &self.u, &self.kinds, self.density.as_ref().map(|d| d.cells.as_slice()), st.nu));
         let gp = self.pressure_gradient();
+        // The relaxation puts 1 − α_u of the latest velocity into HbyA. A run in time carries it on the faces with the
+        // latest fluxes, as it does the old velocities below (Majumdar 1988): this is what the fluxes have over
+        // the interpolated velocity.
+        let relaxed: Option<Vec<f64>> = (self.transient.is_some() && st.alpha_u < 1.0).then(|| {
+            let fu = self.face_flux(&[0, 1, 2].map(|i| self.u[i].cells.clone()));
+            (0..m.n_internal()).map(|f| (1.0 - st.alpha_u) * (self.flux[f] - fu[f])).collect()
+        });
         let conv_flux = self.convective_flux().into_owned();
         // variable density: momentum is carried by the mass flux, and its continuity error is
         // taken out (see crate::density)
@@ -1075,11 +1087,7 @@ impl Simple {
             }
             // the convected face values use a cell-limited gradient: no new extrema on skewed
             // or stretched cells (prism layers); diffusion keeps the full gradient
-            let gl = if self.limit_convection {
-                grad::barth_jespersen(m, &self.u[i], &gu)
-            } else {
-                grad::cell_limited(m, &self.u[i], &gu)
-            };
+            let gl = crate::periodic::convected_gradient(m, &self.u, i, &gu, st.convection, self.limit_convection);
             // detached-eddy simulation blends central and upwind with the model's weights
             let blend = self.turbulence.as_ref().and_then(|t| t.model.convection_blend()).filter(|_| st.convection == Convection::Hybrid);
             let mut a = match blend {
@@ -1145,7 +1153,7 @@ impl Simple {
             }
             a.relax(m, &self.u[i].cells, st.alpha_u);
             crate::periodic::turn_coupling(m, &self.u, i, &mut a);
-            crate::periodic::turn_explicit(m, &self.u, i, &mut a, &conv_flux, &nu_f, st.convection, self.limit_convection);
+            crate::periodic::turn_explicit(m, &self.u, i, &mut a, &conv_flux, &nu_f, st.convection, blend, self.limit_convection);
             if i < self.dims {
                 let mut b = a.clone();
                 for c in 0..n {
@@ -1172,10 +1180,15 @@ impl Simple {
             h1[own[f]] -= a0.upper[f];
             h1[nb[f]] -= a0.lower[f];
         }
-        let r_a: Vec<f64> = (0..n).map(|c| vol[c] / a0.diag[c]).collect();
-        let r_at: Vec<f64> = (0..n)
-            .map(|c| vol[c] / (a0.diag[c] - h1[c]).max(1e-30 * a0.diag[c]))
-            .collect();
+        // The pressure equation takes one coefficient for all components, and beside a symmetry
+        // plane or a slip wall their diagonals differ (only the component along the normal feels
+        // the plane's friction). The coefficient is made with the largest, and what the others
+        // have less of goes to the right-hand side with the latest velocity (as a porous medium
+        // splits its resistance, `crate::porous`), so that all of them end in their own equation.
+        // The SIMPLEC coefficient, how much a pressure moves the velocity, is made with the smallest.
+        let (most, least): (Vec<f64>, Vec<f64>) = (0..n).map(|c| mats[1..].iter().fold((a0.diag[c], a0.diag[c]), |(hi, lo), a| (hi.max(a.diag[c]), lo.min(a.diag[c])))).unzip();
+        let r_a: Vec<f64> = (0..n).map(|c| vol[c] / most[c]).collect();
+        let r_at: Vec<f64> = (0..n).map(|c| vol[c] / (least[c] - h1[c]).max(1e-30 * least[c])).collect();
         let mut hbya: Vec<Vec<f64>> = vec![vec![0.0; n]; 3];
         for i in 0..self.dims {
             let a = &mats[i];
@@ -1186,7 +1199,7 @@ impl Simple {
                 h[nb[f]] -= a.lower[f] * x[own[f]];
             }
             for c in 0..n {
-                hbya[i][c] = h[c] / a.diag[c] - (r_a[c] - r_at[c]) * gp[c][i];
+                hbya[i][c] = (h[c] + (most[c] - a.diag[c]) * x[c]) / most[c] - (r_a[c] - r_at[c]) * gp[c][i];
             }
         }
         // A balanced force (a rotating frame's) and a face force (the particles') reach the faces
@@ -1201,7 +1214,9 @@ impl Simple {
                         .map(|f| {
                             if f < ni {
                                 let w = m.weight[f];
-                                [0, 1, 2].map(|i| w * b[own[f]][i] + (1.0 - w) * b[nb[f]][i])
+                                // (turned into the owner's frame across a rotational period, as its velocity is)
+                                let bn = m.from_neighbour(f, b[nb[f]]);
+                                [0, 1, 2].map(|i| w * b[own[f]][i] + (1.0 - w) * bn[i])
                             } else {
                                 b[own[f]]
                             }
@@ -1232,7 +1247,9 @@ impl Simple {
             self.u[i].update_boundary(m, Some(g));
         }
         let mut flux_hbya = self.face_flux(&hbya);
-        carry_along_the_way(m, &r_at, &r_at_f, |c| through_faces.as_ref().map_or(gp[c], |(b, _)| [0, 1, 2].map(|i| gp[c][i] - b[c][i])), &mut flux_hbya);
+        if let Some(b) = &body {
+            body_along_the_way(m, &r_at, &r_at_f, b, &mut flux_hbya);
+        }
         if let Some((_, bf)) = &through_faces {
             let (sf, ni) = (m.mesh.face_areas(), m.n_internal());
             for f in 0..m.mesh.n_faces() {
@@ -1241,12 +1258,14 @@ impl Simple {
                 }
             }
         }
+        let r_old = self.old_share(&most);
         if let Some(t) = &self.transient {
             // Transient Rhie–Chow: the old-time part of HbyA, (V/Δt)/a · u_old, is carried on
-            // faces with the old (divergence-free) fluxes instead of interpolated old velocities.
-            // Without this the converged solution would depend on the time step.
+            // faces with the old (divergence-free) fluxes instead of interpolated old velocities, and
+            // so is the part the relaxation keeps of the latest. Without the first the converged
+            // solution would depend on the time step, without the second on the relaxation.
             let (_, c1, c2) = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
-            let coef = ops::interpolate(m, &r_a.iter().map(|r| r / t.dt).collect::<Vec<f64>>());
+            let coef = ops::interpolate(m, &r_old.iter().map(|r| r / t.dt).collect::<Vec<f64>>());
             let levels = [(c1, &t.flux_old, 0), (-c2, &t.flux_old_old, 1)];
             for (c, flux_level, l) in levels {
                 let Some(fl) = flux_level else { continue };
@@ -1269,26 +1288,30 @@ impl Simple {
                 }
             }
         }
-        self.variable_density_face_terms(&r_a, &r_at_f, &mut flux_hbya);
+        if let Some(r) = &relaxed {
+            flux_hbya.iter_mut().zip(r).for_each(|(f, r)| *f += r);
+        }
+        self.variable_density_face_terms(&r_old, &r_at_f, &mut flux_hbya);
         // flow-split outlets take their share of what comes in; outlets that prevent backflow
         // close the faces the flow would come in through
         self.split_outflows(&mut flux_hbya);
-        let closed_faces = self.close_backflow(&mut flux_hbya, &r_at_f);
-        let div_hbya = ops::divergence(m, &flux_hbya);
+        let mut closed_faces = self.close_backflow(&mut flux_hbya, &r_at_f);
         // variable density: continuity of mass, ∇·(r_f HbyA) + ∂r/∂t − S_m
-        let div_hbya = match &self.density {
-            Some(d) => d.pressure_source(m, &flux_hbya, time),
-            None => div_hbya,
+        let source = |flux: &[f64]| match &self.density {
+            Some(d) => d.pressure_source(m, flux, time),
+            None => ops::divergence(m, flux),
         };
+        let mut div_hbya = source(&flux_hbya);
+        if self.leave_a_way_out(&mut closed_faces, &mut flux_hbya, &div_hbya) {
+            div_hbya = source(&flux_hbya);
+        }
+        self.outlets.close(m, &mut self.p, &closed_faces);
 
         // 3. Pressure equation.
-        let mut r_at_f = match &self.density {
-            Some(d) => d.on_faces(&r_at_f),
+        let r_at_f = match &self.density {
+            Some(d) => d.pressure_coefficient(&r_at_f),
             None => r_at_f,
         };
-        for &f in &closed_faces {
-            r_at_f[f] = 0.0;
-        }
         let p_old = self.p.cells.clone();
         let mut res_p = 0.0;
         let mut corr_flux = vec![0.0; m.mesh.n_faces()];
@@ -1413,7 +1436,7 @@ impl Simple {
         if self.constraint.is_some() {
             self.refresh_constrained();
             for i in 0..self.dims {
-                let g = grad::least_squares(&self.m, &self.u[i]);
+                let g = crate::periodic::velocity_gradient(&self.m, &self.u, i);
                 self.u[i].update_boundary(&self.m, Some(&g));
             }
             let g = grad::least_squares(&self.m, &self.p);
@@ -1458,9 +1481,9 @@ impl Simple {
         }
         if let Some(t) = self.turbulence.as_mut().filter(|_| !self.freeze.turbulence) {
             let time = self.transient.as_ref().map(|tr| (tr.dt, tr.scheme));
-            for c in self.u.iter_mut() {
-                let g = grad::least_squares(&self.m, c);
-                c.update_boundary(&self.m, Some(&g));
+            let gu = crate::periodic::velocity_gradients(&self.m, &self.u);
+            for (u, g) in self.u.iter_mut().zip(&gu) {
+                u.update_boundary(&self.m, Some(g));
             }
             let vols = match &self.motion {
                 Some(mm) => (mm.vol_old.as_deref(), mm.vol_old_old.as_deref()),
@@ -1499,10 +1522,7 @@ impl Simple {
         let total: f64 = self.flux.iter().map(|f| f.abs()).sum::<f64>() * 0.5 + 1e-300;
         // variable density: the imbalance of mass, against the mass flux
         let (div, total) = match &self.density {
-            Some(d) => (
-                d.continuity_error(m, &d.mass_flux, self.transient.as_ref().map(|t| (t.dt, t.scheme)), true),
-                d.mass_flux.iter().map(|f| f.abs()).sum::<f64>() * 0.5 + 1e-300,
-            ),
+            Some(d) => d.imbalance(m, &self.flux, self.transient.as_ref().map(|t| (t.dt, t.scheme))),
             None => (div, total),
         };
         let imbalance: f64 = div
@@ -1611,7 +1631,7 @@ impl Simple {
                 // the static pressure at the face is what the speed there leaves of it
                 self.total_pressure_at[fi - ni] = v;
                 self.p.boundary[fi - ni] = v - self.dynamic_inflow(fi);
-            } else {
+            } else if !self.outlets.set_outside(fi, v) {
                 self.p.boundary[fi - ni] = v;
             }
         }
@@ -1969,26 +1989,60 @@ impl Simple {
         Ok(())
     }
 
+    /// How much of the old levels' part of HbyA the faces carry with the old fluxes in a run in time, as `V/a` in every cell:
+    /// `diag` is the diagonal of the relaxed momentum matrices (none in a steady run).
+    ///
+    /// The flux of a face has a surplus over the flux of the interpolated velocity: the pressure equation sees every difference
+    /// between two cells, the cells' gradients only every other, and the surplus is what makes the pressure of
+    /// neighbours one field (Rhie and Chow 1983). It also takes energy from eddies of a few cells, by as much as it is large.
+    /// With all of `V/a_P` here it lasts for the time the flow takes through a cell, `V/a_t` with `a_t` the diagonal without
+    /// the time term, as in a steady run: a vortex of 8 cells then loses 18 % of its energy in two turnovers.
+    ///
+    /// It must not go by the step either. Up to 0.13.0 the relaxation took a tenth of it away in every step, however short, and what
+    /// goes away in a step is a force: a wing that starts at once in steps of 0.35 µs (k-ω SST) had a drag of −376 to −41 N in its
+    /// first ten, where 16 N is right. The eddies lost less the shorter the step was, and more than they do now at ordinary ones:
+    /// turbulence in a box had at a quarter of the step what it has now at the whole one (`tests/les_decaying_isotropic.rs`).
+    ///
+    /// So the surplus has a life of its own, [`SURPLUS_LIFE`] of the time the flow takes through the cell, whatever the step and
+    /// the relaxation: `a_t` counts by one over it. In cells whose gradient does not answer their divergence
+    /// ([`FvMesh::mismatch`]) noise can feed on what goes away, and there it lasts up to the whole time.
+    fn old_share(&self, diag: &[f64]) -> Vec<f64> {
+        let Some(t) = &self.transient else { return vec![] };
+        let vol = self.m.mesh.cell_volumes();
+        let alpha = self.settings.alpha_u;
+        let coefficients = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
+        surplus_life(&self.m)
+            .iter()
+            .enumerate()
+            .map(|(c, life)| {
+                let inertia = coefficients.0 * self.density.as_ref().map_or(1.0, |d| d.time_densities(c, coefficients)[0]) * vol[c] / t.dt;
+                let through = (alpha * diag[c] - inertia).max(0.0);
+                alpha * vol[c] / (inertia + through / life)
+            })
+            .collect()
+    }
+
     /// Variable density's share of the face fluxes of HbyA: the buoyancy on the faces
     /// ([`crate::density::VariableDensity::add_buoyancy_flux`]), and in a transient run the
     /// old time levels' share of HbyA, carried on the faces with the old fluxes (the transient
     /// Rhie–Chow correction in [`Simple::iterate`]), which has the old density in it. The
-    /// correction there is for density one; this adds the rest, with (r_old − 1).
-    fn variable_density_face_terms(&self, r_a: &[f64], r_at_f: &[f64], flux_hbya: &mut [f64]) {
+    /// correction there is for density one; this adds the rest, with (old density − 1). `r_old`: [`Simple::old_share`].
+    fn variable_density_face_terms(&self, r_old: &[f64], r_at_f: &[f64], flux_hbya: &mut [f64]) {
         let Some(d) = &self.density else { return };
         d.add_buoyancy_flux(&self.m, r_at_f, &self.p, flux_hbya);
         let Some(t) = &self.transient else { return };
         let m = &self.m;
-        let (_, c1, c2) = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
+        let coefficients = ops::ddt_coefficients(t.scheme, self.u[0].old_old.is_some());
+        let (_, c1, c2) = coefficients;
         let levels = [(c1, &t.flux_old, d.old.as_ref(), 0), (-c2, &t.flux_old_old, d.old_old.as_ref(), 1)];
         for (c, flux_level, r_level, l) in levels {
-            let (Some(fl), Some(rl)) = (flux_level, r_level) else { continue };
+            let (Some(fl), Some(_)) = (flux_level, r_level) else { continue };
             if c == 0.0 {
                 continue;
             }
             let v: Option<Vec<Vec<f64>>> = (0..3).map(|i| if l == 0 { self.u[i].old.clone() } else { self.u[i].old_old.clone() }).collect();
             let Some(v) = v else { continue };
-            let coef = ops::interpolate(m, &r_a.iter().zip(rl).map(|(r, q)| r * (q - 1.0) / t.dt).collect::<Vec<f64>>());
+            let coef = ops::interpolate(m, &r_old.iter().enumerate().map(|(k, r)| r * (d.time_densities(k, coefficients)[l + 1] - 1.0) / t.dt).collect::<Vec<f64>>());
             let fu = self.face_flux(&v);
             for f in 0..m.n_internal() {
                 flux_hbya[f] += c * coef[f] * (fl[f] - fu[f]);
@@ -2012,15 +2066,14 @@ impl Simple {
 
     /// Force on each boundary face of `patches`, with the face centre (for moments), as in
     /// [`Simple::force`].
-    /// Wall shear stress over density (m²/s², the tangential viscous traction the fluid puts
-    /// on the wall) on every face of the no-slip wall patches, as (face, vector).
+    /// Wall shear stress over the (reference) density (m²/s², the tangential viscous traction the
+    /// fluid puts on the wall) on every face of the no-slip wall patches, as (face, vector).
     pub fn wall_shear(&self) -> Vec<(usize, V3)> {
         let m = &self.m;
         let ni = m.n_internal();
         let sf = m.mesh.face_areas();
         let own = m.mesh.owner();
-        let nu = self.settings.nu;
-        let gu: Vec<Vec<V3>> = (0..3).map(|i| grad::least_squares(m, &self.u[i])).collect();
+        let gu = crate::periodic::velocity_gradients(m, &self.u);
         let mut out = Vec::new();
         for (k, patch) in m.mesh.patches().iter().enumerate() {
             if self.kinds[k] != TurbBc::Wall {
@@ -2039,10 +2092,7 @@ impl Simple {
                 ];
                 let du: V3 = [0, 1, 2].map(|i| self.u[i].cells[c] + dot(gu[i][c], dt) - self.u[i].boundary[f - ni]);
                 let dun = dot(du, n);
-                let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(f - ni, nu));
-                let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
-                let nuw = self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw));
-                let nuw = self.gas_wall_nu(f, nu, nuw);
+                let nuw = self.wall_viscosity(f);
                 let turning = self.wall_spin.as_ref().map_or([0.0; 3], |w| fluidcraft_mesh::geom::cross(w[f - ni], n));
                 out.push((f, [0, 1, 2].map(|i| nuw * (du[i] - dun * n[i]) / dn + nuw * turning[i])));
             }
@@ -2050,13 +2100,21 @@ impl Simple {
         out
     }
 
-    /// The viscosity of the momentum flux through wall face `f` of a compressible gas: `nuw`, the value for the
-    /// reference viscosity `nu`, with ν replaced by the wall's own μ(T_w)/ρ_ref. (The low-Mach variable-density
-    /// runs keep the reference ν at the wall, as they did.)
-    fn gas_wall_nu(&self, f: usize, nu: f64, nuw: f64) -> f64 {
-        match self.density.as_ref().filter(|d| d.compressible.is_some()) {
-            Some(d) => nuw - nu + d.mu_boundary[f - self.m.n_internal()],
-            None => nuw,
+    /// The faces of the no-slip walls.
+    pub fn wall_faces(&self) -> Vec<usize> {
+        self.m.mesh.patches().iter().zip(&self.kinds).filter(|(_, k)| **k == TurbBc::Wall).flat_map(|(p, _)| p.faces()).collect()
+    }
+
+    /// The viscosity of the momentum flux through wall face `f`, over ρ_ref as the momentum equation has it: the wall
+    /// treatment's, with the wall's own viscosity where that varies and with the gas's density there
+    /// ([`crate::density::VariableDensity::momentum_gamma`]), so that the force a report has is the one the flow feels.
+    fn wall_viscosity(&self, f: usize) -> f64 {
+        let (nu, b) = (self.settings.nu, f - self.m.n_internal());
+        let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(b, nu));
+        let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
+        match &self.density {
+            Some(d) => d.boundary[b] * (nuw - nu) + d.mu_boundary[b],
+            None => self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw)),
         }
     }
 
@@ -2082,14 +2140,13 @@ impl Simple {
         let sf = m.mesh.face_areas();
         let fc = m.mesh.face_centres();
         let own = m.mesh.owner();
-        let nu = self.settings.nu;
         // Wall pressure for the force: extrapolated from the owner cell with the full gradient
         // (the boundary value used in the equations has zero normal gradient, which is only
         // first-order accurate on curved walls).
         let gp = grad::least_squares(m, &self.p);
         // Velocity gradients move the owner value to the point on the wall normal through the
         // face centre, so the shear is a true normal difference on skewed near-wall cells.
-        let gu: Vec<Vec<V3>> = (0..3).map(|i| grad::least_squares(m, &self.u[i])).collect();
+        let gu = crate::periodic::velocity_gradients(m, &self.u);
         let mut out = Vec::new();
         for patch in m.mesh.patches().iter().filter(|p| patches.contains(&p.name.as_str())) {
             let mut faces = Vec::with_capacity(patch.len);
@@ -2111,10 +2168,7 @@ impl Simple {
                 // (castellated) wall it carries the shear of the real, tilted wall: dropping it
                 // loses 25 % of the viscous drag of a castellated cylinder.
                 // with a wall law the shear comes from the friction velocity (ν_w = u_τ² d / u_t)
-                let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(f - ni, nu));
-                let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
-                let nuw = self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw));
-                let nuw = self.gas_wall_nu(f, nu, nuw);
+                let nuw = self.wall_viscosity(f);
                 let mut force = [0, 1, 2].map(|i| pb * s[i] + nuw * du[i] / dn * area);
                 // A wall that turns as a rigid body (Ω): the shear stress is ν ∂(u − Ω × r)/∂n
                 // (a rigid rotation has no strain), which adds ν A Ω × n to the difference with
@@ -2138,7 +2192,7 @@ impl Simple {
 /// hundred times the pressure to correct, the whole stack under it kept that pressure, and its
 /// gradient threw the core cell above to thousands of m/s. The two cells' shares of the way resist the
 /// flow one after the other (each `share/r_at`), which gives the coefficient there.
-fn pressure_coefficient(m: &FvMesh, r_at: &[f64]) -> Vec<f64> {
+pub(crate) fn pressure_coefficient(m: &FvMesh, r_at: &[f64]) -> Vec<f64> {
     let mut r_at_f = ops::interpolate(m, r_at);
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     for &f in &m.lopsided {
@@ -2148,18 +2202,21 @@ fn pressure_coefficient(m: &FvMesh, r_at: &[f64]) -> Vec<f64> {
     r_at_f
 }
 
-/// What HbyA holds of the pressure gradient, `r_at g` in the cells, goes into its flux `flux_hbya`
-/// at a [`ops::LOPSIDED`] face as the equation has it there: the coefficient `r_at_f` of the face
-/// ([`pressure_coefficient`]) and the gradient along the way between the centres, made of the
-/// cells' gradients `g` by their shares of it, in place of `r_at g` interpolated. The flux is then,
-/// as at any other face, that of the interpolated velocity and of the difference between the
-/// gradient in the cells and that across the face (Rhie & Chow 1983).
-fn carry_along_the_way(m: &FvMesh, r_at: &[f64], r_at_f: &[f64], g: impl Fn(usize) -> V3, flux_hbya: &mut [f64]) {
+/// What HbyA holds of a body force `b`, `r_at b` in the cells where the pressure stands against it, goes into its
+/// flux `flux_hbya` at a [`ops::LOPSIDED`] face as that pressure does: with the coefficient `r_at_f` of the face
+/// ([`pressure_coefficient`]) and the force along the way between the centres, made of the two cells' by their
+/// shares of it, in place of `r_at b` interpolated. A fluid at rest then sends nothing through the face.
+///
+/// (The pressure gradient in HbyA is not carried like that, though a uniform one would then pass the face
+/// exactly. Its flux and that of the velocity, which is interpolated by the distance to the face, no longer
+/// belong together, and what they leave feeds the flow: noise in a closed box round the rear corner of a wing
+/// tip grew by 28 % a step, and the force on the wing changed sign every step, 2026-12-25.)
+fn body_along_the_way(m: &FvMesh, r_at: &[f64], r_at_f: &[f64], b: &[V3], flux_hbya: &mut [f64]) {
     let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
     for &f in &m.lopsided {
         let (o, n, w, r) = (own[f], nb[f], m.weight[f], r_at_f[f]);
         let v = 1.0 - w;
-        flux_hbya[f] += (r * v - w * r_at[o]) * dot(g(o), sf[f]) + (r * w - v * r_at[n]) * dot(m.from_neighbour(f, g(n)), sf[f]);
+        flux_hbya[f] += (r * v - w * r_at[o]) * dot(b[o], sf[f]) + (r * w - v * r_at[n]) * dot(m.from_neighbour(f, b[n]), sf[f]);
     }
 }
 

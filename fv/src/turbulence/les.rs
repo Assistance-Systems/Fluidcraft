@@ -50,6 +50,7 @@ use super::{FlowState, Model, RansModel, ScaleResolvingSettings, WallState};
 use crate::field::ScalarField;
 use crate::{FvMesh, PatchKind, V3};
 use fluidcraft_mesh::geom::{dot, norm, sub};
+use fluidcraft_mesh::PolyMesh;
 use rayon::prelude::*;
 use std::borrow::Cow;
 
@@ -107,8 +108,15 @@ pub struct CellSizes {
 
 /// [`CellSizes`] of every cell of `m`.
 pub fn cell_sizes(m: &FvMesh) -> CellSizes {
-    let mesh = &m.mesh;
-    let ni = m.n_internal();
+    cell_sizes_of(&m.mesh)
+}
+
+/// [`cell_sizes`] of a mesh that no solver has taken yet.
+pub fn cell_sizes_of(mesh: &PolyMesh) -> CellSizes {
+    let mut front = vec![false; mesh.n_faces()];
+    for p in mesh.patches().iter().filter(|p| p.kind == PatchKind::Empty) {
+        front[p.faces()].fill(true);
+    }
     let (pts, fc, sf, cc, vol) = (
         mesh.points(),
         mesh.face_centres(),
@@ -116,8 +124,8 @@ pub fn cell_sizes(m: &FvMesh) -> CellSizes {
         mesh.cell_centres(),
         mesh.cell_volumes(),
     );
-    let empty = |f: usize| f >= ni && m.boundary_kind(f) == PatchKind::Empty;
-    let (cube_root, h_max): (Vec<f64>, Vec<f64>) = (0..m.n_cells())
+    let empty = |f: usize| front[f];
+    let (cube_root, h_max): (Vec<f64>, Vec<f64>) = (0..mesh.n_cells())
         .into_par_iter()
         .map(|c| {
             // the thickness and its direction, on a 2D mesh
@@ -158,11 +166,18 @@ pub fn cell_sizes(m: &FvMesh) -> CellSizes {
 }
 
 /// For every cell the wall face nearest to its centre (an index into `wall.faces`), or
-/// `usize::MAX` without walls. Grown outward from the wall cells through the face neighbours
-/// (Dijkstra's order, by the distance from each cell centre to the candidate face centre), so
-/// it is exact wherever the nearest face of a cell is also the nearest of the neighbour it was
-/// reached from, which holds away from concave corners.
+/// `usize::MAX` without walls; see [`nearest_faces`].
 pub fn nearest_wall_faces(m: &FvMesh, wall: &WallState) -> Vec<usize> {
+    nearest_faces(&m.mesh, &wall.faces.iter().map(|w| w.face).collect::<Vec<_>>()).0
+}
+
+/// For every cell the one of the boundary faces `faces` nearest to its centre (its place in the
+/// list) and how far off that face's centre is, or `usize::MAX` and infinity without faces. Grown
+/// outward from the cells of the faces through the face neighbours (Dijkstra's order, by the
+/// distance from each cell centre to the candidate face centre), so it is exact wherever the
+/// nearest face of a cell is also the nearest of the neighbour it was reached from, which holds
+/// away from concave corners.
+pub fn nearest_faces(mesh: &PolyMesh, faces: &[usize]) -> (Vec<usize>, Vec<f64>) {
     use std::cmp::Ordering;
     use std::collections::BinaryHeap;
     #[derive(PartialEq)]
@@ -179,27 +194,28 @@ pub fn nearest_wall_faces(m: &FvMesh, wall: &WallState) -> Vec<usize> {
             o.0.total_cmp(&self.0)
         }
     }
-    let n = m.n_cells();
+    let n = mesh.n_cells();
     let mut best = vec![usize::MAX; n];
     let mut dist = vec![f64::INFINITY; n];
-    let (cc, fc) = (m.mesh.cell_centres(), m.mesh.face_centres());
-    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    let ni = m.n_internal();
+    let (cc, fc) = (mesh.cell_centres(), mesh.face_centres());
+    let (own, nb) = (mesh.owner(), mesh.neighbour());
+    let ni = mesh.n_internal_faces();
     let mut heap = BinaryHeap::new();
-    for (i, w) in wall.faces.iter().enumerate() {
-        let d = norm(sub(cc[w.cell], fc[w.face]));
-        if d < dist[w.cell] {
-            dist[w.cell] = d;
-            best[w.cell] = i;
-            heap.push(Item(d, w.cell, i));
+    for (i, &f) in faces.iter().enumerate() {
+        let c = own[f];
+        let d = norm(sub(cc[c], fc[f]));
+        if d < dist[c] {
+            dist[c] = d;
+            best[c] = i;
+            heap.push(Item(d, c, i));
         }
     }
     while let Some(Item(d, c, i)) = heap.pop() {
         if d > dist[c] || best[c] != i {
             continue;
         }
-        let x = fc[wall.faces[i].face];
-        for &f in m.mesh.cell_faces(c) {
+        let x = fc[faces[i]];
+        for &f in mesh.cell_faces(c) {
             if f >= ni {
                 continue;
             }
@@ -212,7 +228,7 @@ pub fn nearest_wall_faces(m: &FvMesh, wall: &WallState) -> Vec<usize> {
             }
         }
     }
-    best
+    (best, dist)
 }
 
 /// The velocity gradient of one cell, g[i][j] = ∂u_i/∂x_j.
@@ -298,6 +314,41 @@ pub fn test_filter(m: &FvMesh, v: &[f64]) -> Vec<f64> {
         .collect()
 }
 
+/// [`test_filter`] of the `K` components of a vector or a tensor; `turned(f, o, v)` gives `v` of cell `o` as the cell on
+/// the other side of face `f` sees it (`v` itself, but across a rotational period).
+fn test_filter_turned<const K: usize>(m: &FvMesh, v: &[[f64; K]], turned: impl Fn(usize, usize, [f64; K]) -> [f64; K] + Sync) -> Vec<[f64; K]> {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let vol = m.mesh.cell_volumes();
+    let ni = m.n_internal();
+    (0..m.n_cells())
+        .into_par_iter()
+        .map(|c| {
+            let (mut s, mut w) = (v[c].map(|x| vol[c] * x), vol[c]);
+            for &f in m.mesh.cell_faces(c) {
+                if f < ni {
+                    let o = if own[f] == c { nb[f] } else { own[f] };
+                    for (s, x) in s.iter_mut().zip(turned(f, o, v[o])) {
+                        *s += vol[o] * x;
+                    }
+                    w += vol[o];
+                }
+            }
+            s.map(|s| s / w)
+        })
+        .collect()
+}
+
+/// The six components (xx, yy, zz, xy, xz, yz) `s` of a symmetric tensor in cell `o`, as the cell on the other side of face
+/// `f` sees them.
+fn turned6(m: &FvMesh, f: usize, o: usize, s: [f64; 6]) -> [f64; 6] {
+    if m.rotation(f).is_none() {
+        return s;
+    }
+    let full = [[s[0], s[3], s[4]], [s[3], s[1], s[5]], [s[4], s[5], s[2]]];
+    let t = if m.mesh.owner()[f] == o { m.tensor_from_owner(f, full) } else { m.tensor_from_neighbour(f, full) };
+    [t[0][0], t[1][1], t[2][2], t[0][1], t[0][2], t[1][2]]
+}
+
 /// The traceless strain-rate tensor of a velocity gradient, as its six components
 /// (xx, yy, zz, xy, xz, yz).
 fn strain6(g: &Gradient) -> [f64; 6] {
@@ -330,23 +381,14 @@ pub fn dynamic_coefficient(
     let s: Vec<[f64; 6]> = (0..n).map(|c| strain6(&gradient_of(grad_u, c))).collect();
     let mag: Vec<f64> = s.iter().map(|t| (2.0 * contract6(t, t)).sqrt()).collect();
     let pairs = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
-    let uh: Vec<Vec<f64>> = (0..3).map(|i| test_filter(m, &u[i].cells)).collect();
-    let mut l = vec![[0.0; 6]; n];
-    let mut sh = vec![[0.0; 6]; n];
-    let mut msh = vec![[0.0; 6]; n];
-    for (k, &(i, j)) in pairs.iter().enumerate() {
-        let uu: Vec<f64> = (0..n).map(|c| u[i].cells[c] * u[j].cells[c]).collect();
-        let uuh = test_filter(m, &uu);
-        let sk: Vec<f64> = s.iter().map(|t| t[k]).collect();
-        let skh = test_filter(m, &sk);
-        let msk: Vec<f64> = (0..n).map(|c| mag[c] * s[c][k]).collect();
-        let mskh = test_filter(m, &msk);
-        for c in 0..n {
-            l[c][k] = uuh[c] - uh[i][c] * uh[j][c];
-            sh[c][k] = skh[c];
-            msh[c][k] = mskh[c];
-        }
-    }
+    let own = m.mesh.owner();
+    let v: Vec<V3> = (0..n).map(|c| [u[0].cells[c], u[1].cells[c], u[2].cells[c]]).collect();
+    let uh = test_filter_turned(m, &v, |f, o, v| if own[f] == o { m.from_owner(f, v) } else { m.from_neighbour(f, v) });
+    let six = |t: &[[f64; 6]]| test_filter_turned(m, t, |f, o, t| turned6(m, f, o, t));
+    let uuh = six(&v.iter().map(|v| pairs.map(|(i, j)| v[i] * v[j])).collect::<Vec<_>>());
+    let sh = six(&s);
+    let msh = six(&s.iter().zip(&mag).map(|(s, mag)| s.map(|s| mag * s)).collect::<Vec<_>>());
+    let l: Vec<[f64; 6]> = uuh.iter().zip(&uh).map(|(uu, u)| std::array::from_fn(|k| uu[k] - u[pairs[k].0] * u[pairs[k].1])).collect();
     let a2 = TEST_FILTER_RATIO * TEST_FILTER_RATIO;
     let mut num = vec![0.0; n];
     let mut den = vec![0.0; n];

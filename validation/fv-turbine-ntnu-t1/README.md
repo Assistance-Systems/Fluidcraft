@@ -50,10 +50,10 @@ point the runs are −5 % in power and −9 % in thrust at the ratio 4.5, where 
 stall, −5 % and −4 % at 8, and −26 % and −5 % at 10. There the curve falls so steeply that the 0.051
 missing in C_P is 0.4 in the ratio.
 
-On the coarsest grid 5 % of the power comes from what 0.13.0 does not turn between the periodic
-sides ([known limits](../../docs/known-limits.md)): all three blades on the same cells, without such
-sides, give 0.372 and 0.740. With 69 648 cells a blade they give 0.428 and 0.759, and the sector 0.5
-and 0.3 % more.
+On the coarsest grid 5 % of the power comes from what 0.13.0 did not turn between the periodic
+sides: all three blades on the same cells, without such sides, give 0.372 and 0.740. With 69 648 cells
+a blade they give 0.428 and 0.759, and the sector 0.5 and 0.3 % more. That is corrected since: on the
+coarsest grid the sector now gives 0.372 and 0.734, and the three blades 0.371 and 0.734.
 
 [The write-up](../../VALIDATION.md#rotating-parts-a-model-wind-turbine-with-its-blades-in-the-grid-ntnu-t1)
 compares these with other programs' runs of the same test.

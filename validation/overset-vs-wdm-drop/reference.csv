@@ -1,3 +1,4 @@
 case,mesh,metric,reference,fluidcraft
-cylinder-drop,32 around (overset 4576 cells; whole domain 864),peak F_y,1.2852e2 N/m (whole-domain motion),1.2794e2 (-0.45 %); RMS difference 3.90 %; speed 2.17 % of V0; position 0.84 % of the fall
-cylinder-drop,64 around (overset 6673 cells; whole domain 2176),peak F_y,1.6230e2 N/m (whole-domain motion),1.7564e2 (+8.22 %); RMS difference 5.38 %; speed 1.75 % of V0; position 0.60 % of the fall
+cylinder-drop,32 around (overset 4576 cells; whole domain 864),peak F_y,1.2375e2 N/m (whole-domain motion),1.1733e2 (-5.18 %); RMS difference 1.63 %; speed 0.23 % of V0; position 0.15 % of the fall
+cylinder-drop,48 around (overset 5268 cells; whole domain 1488),peak F_y,1.5109e2 N/m (whole-domain motion),1.5509e2 (+2.64 %); RMS difference 1.03 %; speed 0.14 % of V0; position 0.06 % of the fall
+cylinder-drop,64 around (overset 6673 cells; whole domain 2176),peak F_y,1.6212e2 N/m (whole-domain motion),1.6238e2 (+0.16 %); RMS difference 1.36 %; speed 0.27 % of V0; position 0.04 % of the fall

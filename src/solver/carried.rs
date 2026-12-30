@@ -3,7 +3,9 @@
 //!
 //! The amount C of it in a unit of the fluid goes where the fluid goes, and spreads by itself and by the eddies:
 //!
+//! ```text
 //!     ∂(ρC)/∂t + ∇·(ρuC) = ∇·(ρ(D + ν_t/Sc_t) ∇C) + S.
+//! ```
 //!
 //! # On the links
 //!
@@ -11,11 +13,15 @@
 //! f(x, c) go to the cell x + c, and f(x + c, −c) come back. What the fluid carries goes with that. So this is a finite volume
 //! whose faces are the links:
 //!
+//! ```text
 //!     ρ'C' = ρC + Σ [ a C_a + 6 D w (C(x − c) − C) ] + S,    a = f(x − c, c) − f(x, −c),
+//! ```
 //!
 //! and with ρ' = ρ + Σ a
 //!
+//! ```text
 //!     C' = C + ( Σ [ a (C_a − C) + 6 D w (C(x − c) − C) ] + S ) / ρ'.
+//! ```
 //!
 //! What is the same everywhere stays the same in this to the last bit, whatever the flow does and however its walls lie, and
 //! what goes out of one cell comes into another. (Populations of their own for what is carried, which is how it is often done
@@ -26,7 +32,9 @@
 //! Along the link lie four cells, C₁ to C₄ in the direction of the stream, with the link in question from C₂ to C₃. With
 //! λ = |a|/6w, the way the fluid goes along it in a step, a curve of the third degree through them has the mean
 //!
+//! ```text
 //!     C_a = C₂ + ½ (1 − λ) δ₂ − ⅙ (1 − λ²) ½ [(1 + ½λ)(δ₂ − δ₁) + (1 − ½λ)(δ₃ − δ₂)],    δ_i = C_{i+1} − C_i,
+//! ```
 //!
 //! over what goes past the middle of the link in the step. That is held between C₂ and C₃, and no further from C₂ than 2 δ₁, and
 //! is C₂ itself where δ₁ and δ₂ have different signs. So no value comes out larger or smaller than those that were there (such
@@ -51,13 +59,17 @@
 //! Nothing goes through a wall. Beside one that takes the friction of the law of the wall, the fluid that goes through the
 //! openings from cell to cell takes along what it carries (wall_law.rs). A wall may be held at a value, and then gives or takes
 //!
+//! ```text
 //!     Σ 6 D w (C_wall − C)/q
+//! ```
 //!
 //! over the links that meet it at the part q of their length. Where the cells are too large to see how that changes across the
 //! layer beside the wall, it goes by a law of the wall too, that of Kader (1981), with the friction velocity u_τ and the
 //! distance y⁺ that the friction has:
 //!
+//! ```text
 //!     ρ u_τ (C_wall − C)/C⁺(y⁺)   over a unit of the wall,
+//! ```
 //!
 //! with C from where the speed is taken. One goes over into the other as for the friction.
 //!
@@ -75,11 +87,15 @@
 //! Something may also take away some of the fluid's density ([`Carried::lighter`]). Where the share 1/r of it is left, the fluid
 //! gets
 //!
+//! ```text
 //!     Du/Dt = r (b − ∇p/ρ₀)     and the lattice gives its own fluid     Du/Dt = b − ∇p/ρ₀,
+//! ```
 //!
 //! so the force at the end of the step is
 //!
+//! ```text
 //!     ρ (r (b + s) − (r − 1) ∇p/ρ₀).
+//! ```
 //!
 //! * ∇p is the slope of the pressure that the step has left, by the lattice's own weights and links. In light gas sound goes √r
 //!   times as fast, and by the six nearest cells alone, or by the pressure of the step before, it would grow from step to step.

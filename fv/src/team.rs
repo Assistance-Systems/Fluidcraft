@@ -7,8 +7,10 @@
 //! faster than 1 at 16 k cells and 8 threads 2.4 times slower on a 16-core PC).
 //!
 //! A team keeps `P` threads (the caller and `P − 1` helpers) for the life of the solving thread.
-//! Between loops the helpers spin on an epoch counter for a while before they park, so a loop
-//! that follows another one starts without a wake-up. Work is cut into parts that are given out
+//! Between loops the helpers watch an epoch counter for a while before they park, so a loop
+//! that follows another one starts without a wake-up. A thread that waits soon lets other threads
+//! have its core between two looks ([`watch`]): when something else runs on the computer, such as
+//! a second case, what it waits for may be a thread that needs that very core. Work is cut into parts that are given out
 //! statically (thread `t` takes a fixed contiguous range of parts), so a thread keeps the same cells
 //! from one loop to the next, and nothing is stolen. Each part is computed by the same code as
 //! before; sums add the parts' partial sums in part order. Results are therefore the same to the
@@ -23,12 +25,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-/// Spins of a waiting helper before it yields, and yields before it parks. A spin is a few
-/// nanoseconds: the helpers stay awake for some tens of microseconds after a loop, longer than
-/// the gap to the next loop of an iteration.
-const SPINS: usize = 1 << 14;
-const YIELDS: usize = 64;
+/// How long a waiting thread keeps its core to itself: about the gap to the next loop of an
+/// iteration. (It was 16,384 turns of a loop, some 0.5 ms on processors of late, and two runs at
+/// the same time each took 60 times as long over their short loops, not twice.)
+const ALONE: Duration = Duration::from_micros(5);
+/// How long a helper waits for the next loop before it parks.
+const AWAKE: Duration = Duration::from_micros(200);
 
 type Job = *const (dyn Fn(usize) + Sync);
 
@@ -108,15 +112,7 @@ impl Team {
             s.wake.notify_all();
         }
         let mine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(0)));
-        let mut spins = 0usize;
-        while s.done.load(Ordering::Acquire) < s.size - 1 {
-            spins += 1;
-            if spins < SPINS {
-                std::hint::spin_loop();
-            } else {
-                std::thread::yield_now();
-            }
-        }
+        watch(Duration::MAX, || s.done.load(Ordering::Acquire) == s.size - 1);
         // a panic goes on to whoever runs the loop, as it was, also one of a helper
         let theirs = if s.panicked.swap(false, Ordering::AcqRel) { s.fault.lock().unwrap_or_else(|e| e.into_inner()).take() } else { None };
         if let Some(p) = mine.err().or(theirs) {
@@ -140,33 +136,52 @@ impl Drop for Team {
     }
 }
 
+/// Wait until `ready`, for `long` at most; whether it is. The first microseconds the thread looks
+/// all the time, after that it offers its core to other threads between two looks, which costs next
+/// to nothing where there are none.
+fn watch(long: Duration, ready: impl Fn() -> bool) -> bool {
+    const LOOKS: usize = 32;
+    for _ in 0..LOOKS {
+        if ready() {
+            return true;
+        }
+        std::hint::spin_loop();
+    }
+    let start = Instant::now();
+    loop {
+        let waited = start.elapsed();
+        if waited > long {
+            return ready();
+        }
+        if waited > ALONE {
+            std::thread::yield_now();
+            if ready() {
+                return true;
+            }
+            continue;
+        }
+        for _ in 0..LOOKS {
+            if ready() {
+                return true;
+            }
+            std::hint::spin_loop();
+        }
+    }
+}
+
 fn helper(s: &Shared, t: usize) {
     INSIDE.with(|i| i.set(true));
     let mut seen = 0usize;
     loop {
-        let mut spins = 0usize;
-        loop {
-            let e = s.epoch.load(Ordering::Acquire);
-            if e != seen {
-                seen = e;
-                break;
+        if !watch(AWAKE, || s.epoch.load(Ordering::Acquire) != seen) {
+            let mut g = s.lock.lock().unwrap_or_else(|e| e.into_inner());
+            s.sleepers.fetch_add(1, Ordering::SeqCst);
+            while s.epoch.load(Ordering::SeqCst) == seen {
+                g = s.wake.wait(g).unwrap_or_else(|e| e.into_inner());
             }
-            spins += 1;
-            if spins < SPINS {
-                std::hint::spin_loop();
-            } else if spins < SPINS + YIELDS {
-                std::thread::yield_now();
-            } else {
-                let mut g = s.lock.lock().unwrap_or_else(|e| e.into_inner());
-                s.sleepers.fetch_add(1, Ordering::SeqCst);
-                while s.epoch.load(Ordering::SeqCst) == seen {
-                    g = s.wake.wait(g).unwrap_or_else(|e| e.into_inner());
-                }
-                s.sleepers.fetch_sub(1, Ordering::SeqCst);
-                drop(g);
-                spins = 0;
-            }
+            s.sleepers.fetch_sub(1, Ordering::SeqCst);
         }
+        seen = s.epoch.load(Ordering::Acquire);
         if s.stop.load(Ordering::Acquire) {
             return;
         }

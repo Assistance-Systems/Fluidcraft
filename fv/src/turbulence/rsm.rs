@@ -636,6 +636,14 @@ impl RansModel for Rsm {
         ))
     }
 
+    fn state(&self) -> Vec<(&'static str, &[f64])> {
+        vec![("k", &self.k)]
+    }
+
+    fn state_mut(&mut self) -> Vec<(&'static str, &mut Vec<f64>)> {
+        vec![("k", &mut self.k)]
+    }
+
     fn output_fields(&self) -> Vec<(&'static str, &'static str, Cow<'_, [f64]>)> {
         stress::STRESS_NAMES
             .iter()

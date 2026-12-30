@@ -14,11 +14,15 @@
 //! wall; and the rest. With what goes out along the link c in o(c), the weights w of the links and their mean b along the
 //! wall, those are
 //!
+//! ```text
 //!     P = Σ o / 3A,    X = Σ d o,    r = o − w (3 P + 6 d·M⁻¹X),        A = Σ w,    d = c − b,    M = Σ 6w d dᵀ,
+//! ```
 //!
 //! and along each link there comes back
 //!
+//! ```text
 //!     o(−c) = o(c) − 6 w (d·s + g) − 2 r.
+//! ```
 //!
 //! The rest is turned round, as by a wall that holds the fluid, so that a stream which changes along the wall comes back as
 //! it should. The pressure and the momentum come back as they went, but for the speed s with which the wall slides along
@@ -37,7 +41,9 @@
 //! wall takes into the steps of one cell comes out of those of others. It goes there through *openings* a between the cells
 //! near each other, with the speed s along the wall that the two have between them:
 //!
+//! ```text
 //!     6 A g = Σ' a·s,
+//! ```
 //!
 //! and as much as leaves the one comes to the other. The openings are found once, before the first step: together those of
 //! a cell shall take in what its links do of a stream that is the same everywhere, of one that changes evenly along the
@@ -47,7 +53,9 @@
 //! What pushes harder into the wall's side beside one cell than beside another drives the fluid there from the one to the
 //! other, as in a pipe. With the push q = P − g of each,
 //!
+//! ```text
 //!     2 X − M s + 6 Gᵀ A q = 0,    g = G s.
+//! ```
 //!
 //! The one G is the other turned round, so what the pressure does to the fluid beside the wall it gets back, and no more:
 //! beside a wall without friction Σ o²/w does not grow, and a stream along a wall at any slant goes on as if the cells made
@@ -59,7 +67,9 @@
 //! soon. Of an even stream the links of a cell take something else than what goes through its openings, by what the stream
 //! presses on them,
 //!
+//! ```text
 //!     ρ H v v = ρ (K v v − ½ v² Σ' a − (Σ' a·v) v),    K = 9 Σ w e e e,    e: c along the wall,
+//! ```
 //!
 //! but over a stretch of the wall that comes to nothing. So it goes from cell to cell too, as what leaks from where there is
 //! too much of it to where there is too little. All of this goes straight from the fluid of the one cell to that of the other,
@@ -69,8 +79,10 @@
 //!
 //! That s is what a set of equations for all the cells beside the walls at once gives. It is not solved: s follows it,
 //!
+//! ```text
 //!     q  = P − G s,    q̃ = q − σ L q,
 //!     s' = s + N⁻¹ (2 X − M s + 6 Gᵀ A q̃),    g = G s' + σ L q,
+//! ```
 //!
 //! where L levels out what differs in q from cell to cell. With N ≥ M + (1 + σ/2(1 − σ)) 6 GᵀAG what the fluid beside the
 //! walls and the speeds along them have between them, Σ o²/w + 3 sᵀ(N − M − 6 GᵀAG) s, does not grow without friction, so
@@ -80,7 +92,9 @@
 //!
 //! Reichardt's (1951), which holds from the wall itself up through the layers where the logarithm does:
 //!
+//! ```text
 //!     U/u_τ = ln(1 + κy⁺)/κ + 7.8 [1 − exp(−y⁺/11) − (y⁺/11) exp(−0.33y⁺)],    y⁺ = y u_τ/ν
+//! ```
 //!
 //! The speed U is that of a cell two cells further from the wall: the first ones see too few eddies to have the right speed
 //! themselves (Kawai & Larsson 2012). Where the cells are small enough to see the layer beside the wall, below some ten
@@ -90,7 +104,9 @@
 //! ν/u_τ (`fluidcraft_case::roughness`). It is as if a smooth wall lay further in, by the y₀ at which the speed beside that
 //! one is ΔB u_τ (Cebeci & Chang 1978); the walls of the finite volumes have the same law:
 //!
+//! ```text
 //!     U/u_τ = U⁺(y⁺ + y₀⁺) − U⁺(y₀⁺),    U⁺(y₀⁺) = ΔB
+//! ```
 //!
 //! # Edges
 //!

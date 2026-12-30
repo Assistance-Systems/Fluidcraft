@@ -1069,8 +1069,10 @@ fn safe_redistribution(mesh: &PolyMesh, spec: &LayerSpec, old_volumes: &[f64]) -
 
 /// Distances from the wall of the points of a stack thinned to `share` of its planned height.
 ///
-/// A thin cell whose thickness changes across it has its centre moved sideways by about a
-/// twelfth of the change times its size, and that must stay below the thickness of the cell.
+/// A thin cell whose thickness changes across it has the centre of its volume to the side by about a
+/// twelfth of the change times its size, and that must stay below the thickness of the cell. (The
+/// centre that the solvers use lies in the middle of a thin cell's faces since, and stays over
+/// the wall face: `geom::cell_centre_volume`.)
 /// With [`Profile::Alike`] every layer is scaled by the share, so the layers of neighbouring
 /// stacks stay level with each other but the layer on a warped wall face can get so thin that
 /// its centre ends up behind the face. With [`Profile::Graded`] every layer above the first is

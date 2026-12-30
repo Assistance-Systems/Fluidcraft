@@ -200,11 +200,13 @@ fn moist(mut s: Setup) -> Setup {
 /// Taken on main before the ventilation results went in (41b6370), on the reference machine's
 /// floating point (see `golden/mod.rs`), except the first, a k-ω SST run: SST takes the cell mean of its ω sources
 /// next to walls since 2026-12-19, so it was taken again then (it was 0x7c31_1f3e_2451_935e).
-const BEFORE: [u64; 3] = [
-    0x9e6e_d4b5_5527_2763,
-    0x80f6_182d_881f_afef,
-    0xa762_2833_4320_9cb0,
-];
+/// All three were taken again on 2026-12-25 (they were 0x9e6e_d4b5_5527_2763, 0x80f6_182d_881f_afef and
+/// 0xa762_2833_4320_9cb0). The second, in time, when the face fluxes took in what the iterations of a step hold
+/// back, and kept what they have over the interpolated velocity for a time that goes by the flow and not by the
+/// step: after its first steps from rest its speeds are up to 9 % from what they were, and its pressure, 0.02 Pa
+/// at most, up to 42 %. A run of such a room with cells and steps eight times finer is as far from the one as from
+/// the other. In the other two every field is the same within 5·10⁻¹² of itself.
+const BEFORE: [u64; 3] = [0xeb4d_03bd_6608_98cd, 0xee25_8a8e_3647_8b85, 0xc53c_81d7_0774_6ed3];
 
 #[test]
 fn runs_without_ventilation_results_are_unchanged() {
@@ -450,9 +452,9 @@ fn the_age_of_the_air_converges_with_the_cells_and_the_time_steps() {
 /// tracer and with the age counted from nought, for eight nominal time constants. What is left of the
 /// areas under the decay curves after that is the last steps' exponential. Returns, in shares of τn:
 /// the area under the exhaust's curve off τn, the largest difference of a cell's area from the age
-/// that the transient run counted, and from the steady age, and the steady age averaged over the
-/// room.
-fn step_down_in_a_room(k: usize) -> [f64; 4] {
+/// that the transient run counted, and from the steady age, the latter's mean over the cells, and the
+/// steady age averaged over the room.
+fn step_down_in_a_room(k: usize) -> [f64; 5] {
     let (speed, tau_n, dt) = (0.002, 15_000.0, 60.0 / k as f64);
     let solver = |time: &str| {
         let mut setup = serde_json::to_value(room(time, "laminar", speed)).unwrap();
@@ -504,32 +506,38 @@ fn step_down_in_a_room(k: usize) -> [f64; 4] {
         (area[n] + left[n]) / tau_n - 1.0,
         worst(&|i| area[i] - counted[i]),
         worst(&|i| area[i] + left[i] - age[i]),
+        (0..n).map(|i| (area[i] + left[i] - age[i]).abs()).sum::<f64>() / n as f64 / tau_n,
         age.iter().sum::<f64>() / n as f64 / tau_n,
     ]
 }
 
-/// The step-down on 12`k` × 10`k` cells, and how far the worst cell's area is from its steady age, in
-/// shares of τn. On all cells the air leaving is τn old, but for the half per cent of the tracer that
-/// spreads out through the supply against the clean air.
-fn areas_off_the_steady_age(k: usize) -> f64 {
-    let [exhaust, counted, steady, mean] = step_down_in_a_room(k);
-    println!("{} x {} cells, in shares of the time constant: area under the exhaust's curve {:.4}, the worst cell's area off the age counted {counted:.1e} and off the steady age {steady:.1e}, mean age {mean:.3}", 12 * k, 10 * k, 1.0 + exhaust);
+/// The step-down on 12`k` × 10`k` cells, and how far the areas are from the steady age, in shares of τn:
+/// the worst cell's and the mean over the cells. On all cells the air leaving is τn old, but for the half
+/// per cent of the tracer that spreads out through the supply against the clean air.
+fn areas_off_the_steady_age(k: usize) -> [f64; 2] {
+    let [exhaust, counted, steady, average, mean] = step_down_in_a_room(k);
+    println!("{} x {} cells, in shares of the time constant: area under the exhaust's curve {:.4}, the worst cell's area off the age counted {counted:.1e} and off the steady age {steady:.1e} (mean over the cells {average:.1e}), mean age {mean:.3}", 12 * k, 10 * k, 1.0 + exhaust);
     assert!(exhaust.abs() < 0.01, "the exhaust's area is {exhaust} off");
     assert!(counted < 0.02, "the areas are {counted} off the age counted");
-    steady
+    [steady, average]
 }
 
 #[test]
 fn the_decay_of_a_tracer_in_a_room_gives_the_age_everywhere() {
+    // 0.093 and 0.040, of the flow and not of the age: a steady run and one in time that has come to rest differ in how much the pressure
+    // smooths the flow, and since runs in time keep their small eddies they differ more (0.044 and 0.026 in 0.13.0, whose limit was 0.05)
     let (coarse, fine) = (areas_off_the_steady_age(1), areas_off_the_steady_age(2));
-    assert!(coarse < 0.05 && fine < 0.7 * coarse, "{coarse} and {fine}");
+    assert!(coarse[0] < 0.10 && fine[0] < 0.7 * coarse[0], "{coarse:?} and {fine:?}");
+    // (0.035 and 0.013)
+    assert!(coarse[1] < 0.05 && fine[1] < 0.5 * coarse[1], "mean over the cells: {coarse:?} and {fine:?}");
 }
 
 #[test]
 #[ignore = "8 minutes on 4 busy cores"]
 fn the_decay_of_a_tracer_in_a_room_on_fine_cells() {
+    // 0.022, for the same reason (0.0072 in 0.13.0, whose limit was 0.01)
     let e = areas_off_the_steady_age(4);
-    assert!(e < 0.01, "{e}");
+    assert!(e[0] < 0.03 && e[1] < 0.004, "{e:?}");
 }
 
 #[test]

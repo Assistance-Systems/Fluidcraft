@@ -315,7 +315,7 @@ impl TwoFluid {
         let nut: Vec<f64> = self.turbulence.as_ref().map_or_else(|| vec![0.0; n], |t| t.nut().to_vec());
         let rcp_c = pr.rho_c * hs.s.cp_c;
         let rcp_d: Vec<f64> = (0..n).map(|c| self.pair_at(c).rho_d * hs.s.cp_d).collect();
-        let coef: Vec<f64> = (0..nf).map(|f| if f < ni { dot(sf[f], sf[f]) / dot(m.delta[f], sf[f]) } else { dot(sf[f], sf[f]) / dot(m.delta[f], sf[f]).max(1e-300) }).collect();
+        let coef: Vec<f64> = (0..nf).map(|f| dot(sf[f], sf[f]) / crate::ops::diffusion_ds(m.delta[f], sf[f])).collect();
         let lerp = |f: usize, v: &[f64]| m.weight[f] * v[own[f]] + (1.0 - m.weight[f]) * v[nb[f]];
         for phase in 0..2 {
             let cont = phase == 0;

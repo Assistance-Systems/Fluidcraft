@@ -41,7 +41,7 @@ pub fn build(setup: &Setup, region: &str, mesh: PolyMesh, dir: &Path) -> Result<
     let reg = setup.regions.by_name(region).ok_or_else(|| SolverError::new(format!("there is no region called {region}")))?;
     let phys = setup.physics.by_name(&reg.physics).ok_or_else(|| SolverError::new(format!("region {region} uses physics {}, which does not exist", reg.physics)))?;
     let rho = match &phys.phases {
-        Phases::Single { material } => setup.materials.by_name(material).map(|m| m.density),
+        Phases::Single { material } => setup.material(material).map(|m| m.density),
         _ => None,
     }
     .ok_or_else(|| SolverError { node: Some(node.clone()), ..SolverError::new("FSI runs with a single fluid of known density") })?;

@@ -3,13 +3,17 @@
 //!
 //! Smagorinsky (1963) lets them mix the more the faster the fluid of one cell slides past that of the next,
 //!
+//! ```text
 //!     ν_t = (C Δ)² |S|,   |S| = √(2 S:S).
+//! ```
 //!
 //! That is so among eddies. But a stream slides too where it bends round a nose, is squeezed between two houses or thins out
 //! at a wall, and there are no eddies in it that would slow it down. The shear-improved model (Lévêque, Toschi, Shao &
 //! Bertoglio 2007) counts the strain only by how much more it is than its own mean in time in that place:
 //!
+//! ```text
 //!     ν_t = (C Δ)² max(|S| − |⟨S⟩|, 0),
+//! ```
 //!
 //! with the C = 0.18 of turbulence that is alike everywhere, and no other number to choose. The mean follows the flow,
 //! ⟨S⟩ ← ⟨S⟩ + c (S − ⟨S⟩) in every step, so that it has the slow swings of the whole flow in it and not those of its eddies
@@ -20,11 +24,15 @@
 //! The stress Π that comes into a cell says how large the strain is, |S| = 3 |Π| / (√2 ρ τ). τ = 3 (ν + ν_t) + ½ has the
 //! eddies in it, so
 //!
+//! ```text
 //!     τ = ½ (b + √(b² + K |Π|)),   b = τ₀ − 3 C² |⟨S⟩|,   K = 18 √2 C²/ρ,
+//! ```
 //!
 //! and no less than the τ₀ of the fluid itself. The collision leaves Π' = (1 − 1/τ) Π of the stress, and from that
 //!
+//! ```text
 //!     τ = ½ (1 + b − √((1 − b)² − K |Π'|)).
+//! ```
 //!
 //! Before the mean has any of the flow in it, this is Smagorinsky's model.
 //!

@@ -54,6 +54,14 @@ Double-click the folder: the **Report values** tab shows each report's latest va
 the end of the run, and its mean, minimum and maximum over the last quarter of the run. The plot
 **Drag coefficient monitor** under **Plots** shows how the drag settled during the run.
 
+**Why the status turns amber.** After the run the status line may say *Against best practice*
+and ask you to run longer. That is the advisor being honest, not a fault in the run. At this speed
+the ball's flow is turbulent (Reynolds number about 7·10⁵), and the quick lattice solver cannot
+resolve the turbulence on 16 cells across the ball, so the forces from it are indicative and the
+pictures are the point of this example. Press **Why?** on the status to read the reason and the
+published guidance behind it. For a drag number you can lean on, switch to the finite-volume solver
+(the *Before you run* window has a button for it) and compare with a reference.
+
 Read the number as a first look. This is a coarse grid, and turbulent lattice Boltzmann flow is
 not validated yet (see [VALIDATION.md](../../VALIDATION.md)); the advisor says so when it
 applies. Compare it with a textbook value for a sphere at the same Reynolds number, and expect

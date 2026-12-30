@@ -301,13 +301,10 @@ fn normal_second_derivative_squared(flow: &FlowState, grad_alpha: &[V3]) -> Vec<
                 .sum();
         }
     }
-    let gw: Vec<Vec<V3>> = w
-        .iter_mut()
-        .map(|f| {
-            f.update_boundary(m, None);
-            grad::least_squares(m, f)
-        })
-        .collect();
+    for f in w.iter_mut() {
+        f.update_boundary(m, None);
+    }
+    let gw = crate::periodic::velocity_gradients(m, &w);
     (0..n)
         .map(|c| (0..3).map(|i| dot(gw[i][c], normal[c]).powi(2)).sum())
         .collect()

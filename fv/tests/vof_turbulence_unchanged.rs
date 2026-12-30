@@ -144,7 +144,12 @@ fn single_phase_fingerprints() -> [u64; 2] {
 /// kept theirs. The standard k-ε run was taken again on 2026-12-23, when its ε equation took the k just solved (it was
 /// 18346296027929684980), and when its eddy viscosity got a bound where the strain is strong (12907208695134548847).
 const FREE_SURFACE: [u64; 4] = [8340304120269663875, 1900854215124468151, 14956452617115342197, 8414627380272684379];
-const SINGLE_PHASE: [u64; 2] = [14912676454829817282, 1405604731108888392];
+/// Both single-phase runs were taken again on 2026-12-25, when a symmetry plane and a slip wall got a speed of exactly zero across
+/// them (they were 14912676454829817282 and 1405604731108888392): they had let 0.1 m/s through the planes. The four free-surface
+/// runs kept theirs. They were taken again on 2026-12-26 (6532032028895837025 and 9007741303746021651), when the step that such a
+/// run picks went by the middle size of a cell and those round it: on this even mesh that is the same size but for the last of its
+/// sixteen digits, and every field is the same within 2e-13 of its largest value.
+const SINGLE_PHASE: [u64; 2] = [14121502210417282000, 2659573173935348134];
 
 #[test]
 fn free_surface_runs_without_scale_resolving_turbulence_are_unchanged_bit_for_bit() {

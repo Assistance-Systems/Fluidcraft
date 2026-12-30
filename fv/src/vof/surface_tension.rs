@@ -345,7 +345,7 @@ impl SurfaceTension {
             let w = m.weight[f];
             let k = w * kappa[o] + (1.0 - w) * kappa[n];
             let sv = sf[f];
-            let coef = dot(sv, sv) / dot(m.delta[f], sv);
+            let coef = dot(sv, sv) / crate::ops::diffusion_ds(m.delta[f], sv);
             phi[f] += self.sigma * k * jump * coef * r_auf[f];
         }
     }

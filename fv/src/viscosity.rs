@@ -169,7 +169,7 @@ impl LaminarViscosity {
         let n = mesh.n_cells();
         let ni = mesh.n_internal();
         let law = self.law;
-        let gu: Vec<Vec<V3>> = (0..3).map(|i| grad::least_squares(mesh, &u[i])).collect();
+        let gu = crate::periodic::velocity_gradients(mesh, u);
         let s2 = crate::turbulence::strain_rate_squared(&gu, n);
         self.nu.par_iter_mut().zip(self.shear_rate.par_iter_mut()).zip(s2.par_iter()).for_each(|((nu, g), s2)| {
             *g = s2.max(0.0).sqrt();
@@ -187,9 +187,11 @@ impl LaminarViscosity {
             }
             let e = [d[0] / l, d[1] / l, d[2] / l];
             let w = mesh.weight[f];
+            // (what the cell across a rotational period has, in the owner's frame)
+            let (uc, gc) = (mesh.from_neighbour(f, [0, 1, 2].map(|i| u[i].cells[c])), mesh.tensor_from_neighbour(f, [0, 1, 2].map(|i| gu[i][c])));
             let g: [V3; 3] = [0, 1, 2].map(|i| {
-                let gi: V3 = [0, 1, 2].map(|j| w * gu[i][o][j] + (1.0 - w) * gu[i][c][j]);
-                let corr = (u[i].cells[c] - u[i].cells[o]) / l - dot(gi, e);
+                let gi: V3 = [0, 1, 2].map(|j| w * gu[i][o][j] + (1.0 - w) * gc[i][j]);
+                let corr = (uc[i] - u[i].cells[o]) / l - dot(gi, e);
                 [0, 1, 2].map(|j| gi[j] + corr * e[j])
             });
             *nu = law.relax(*nu, law.nu(shear_rate(&g)));

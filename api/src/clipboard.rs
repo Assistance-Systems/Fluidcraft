@@ -149,7 +149,7 @@ pub(crate) fn prepare(case: &Case, item: &Item, region: Option<&str>, dropped: &
     let s = &case.setup;
     let mut j = item.object.clone();
     let name = j["name"].as_str().unwrap_or("object").to_string();
-    let surfaces = s.surfaces();
+    let surfaces = s.named_surfaces();
     let surface_ok = |x: &str| if surfaces.iter().any(|f| f == x) { Ok(()) } else { Err("this case has no such surface".into()) };
     let reports_ok = |x: &str| if case.reports.find(x).is_some() { Ok(()) } else { Err("this case has no such report".into()) };
     // where a boundary, zone, pair or interface goes: the region asked for, else its own, else the first

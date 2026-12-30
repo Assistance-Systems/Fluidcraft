@@ -5,7 +5,7 @@
 //! ghost layer filled before each and the parent restricted after), so a chunk of coarse
 //! steps is one queue submission and the GPU never waits for the CPU.
 
-use crate::gpu::{coupling_source, enough_buffers, entry, storage, GpuContext, GpuSolver, LevelsGpu, PendingPick, RING};
+use crate::gpu::{coupling_source, enough_buffers, entry, steps_at_a_time, storage, GpuContext, GpuSolver, LevelsGpu, PendingPick, RING};
 use crate::refine::{shares, Refined};
 use crate::sim::RESIDUAL_EVERY;
 use crate::solver::{Face, Residuals, Solver, ZoneLoad};
@@ -64,6 +64,7 @@ struct Pending {
     index: wgpu::SubmissionIndex,
     slot: usize,
     steps: usize,
+    over: usize,
     /// [`GpuSolver::squares`] of the finest level's
     squares: f64,
     force: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
@@ -73,12 +74,14 @@ struct Pending {
 
 /// One chunk of coarse steps on all levels.
 pub struct LevelChunk {
-    /// Force on the measured bodies (finest level, its lattice units), summed over the chunk's
-    /// coarse steps, each the mean over that step's finest-level steps.
+    /// Force on the measured bodies (finest level, its lattice units), summed over the last
+    /// `over` coarse steps, each the mean over that step's finest-level steps.
     pub force: [f64; 3],
     /// Its moment about the finest level's `moment_ref`, averaged the same way.
     pub torque: [f64; 3],
     pub steps: usize,
+    /// The coarse steps the sums are over ([`crate::sim::Chunk::over`]).
+    pub over: usize,
     /// Change of the coarsest level over its last step, every [`RESIDUAL_EVERY`] steps.
     pub residual: Option<Residuals>,
     /// Per level: the cells asked for and their populations at the chunk's end.
@@ -98,6 +101,8 @@ pub struct GpuRefined {
     ready: VecDeque<LevelChunk>,
     next_slot: usize,
     since_res: usize,
+    /// steps the sums on the device are over, those queued included
+    over: usize,
     pub adapter_name: String,
     ctx: GpuContext,
 }
@@ -179,7 +184,17 @@ impl GpuRefined {
             link.carried = both.map(|(p, c)| LevelsGpu::new(&ctx.device, parent, level, p, c));
             links.push(link);
         }
-        Ok(GpuRefined { levels, links, pending: Default::default(), ready: Default::default(), next_slot: 0, since_res: RESIDUAL_EVERY, adapter_name: ctx.adapter_name.clone(), ctx })
+        Ok(GpuRefined {
+            levels,
+            links,
+            pending: Default::default(),
+            ready: Default::default(),
+            next_slot: 0,
+            since_res: RESIDUAL_EVERY,
+            over: 0,
+            adapter_name: ctx.adapter_name.clone(),
+            ctx,
+        })
     }
 
     fn link(device: &wgpu::Device, module: &wgpu::ShaderModule, ps: &Solver, child: &crate::refine::Level, pg: &GpuSolver, cg: &GpuSolver, law: bool) -> Link {
@@ -334,8 +349,9 @@ impl GpuRefined {
     }
 
     /// Queue `k` coarse steps; `picks[l]` are cells of level l whose populations come back
-    /// with the chunk (empty or missing: none).
-    pub fn submit(&mut self, k: usize, picks: &[Vec<u32>]) {
+    /// with the chunk (empty or missing: none). The sums of a chunk that is not `whole` go on in the
+    /// next one ([`crate::sim::Sim::submit_picking`]).
+    pub fn submit(&mut self, k: usize, picks: &[Vec<u32>], whole: bool) {
         if k == 0 {
             return;
         }
@@ -344,9 +360,10 @@ impl GpuRefined {
             self.ready.push_back(r);
         }
         let nl = self.levels.len();
-        let (ramps, squares) = (self.levels[nl - 1].ramps(k << (nl - 1)), self.levels[nl - 1].squares(k << (nl - 1)));
-        // about 200 finest steps per command buffer
-        let per = (200usize >> (nl - 1)).max(1);
+        let ramps = self.levels[nl - 1].ramps(self.over << (nl - 1), k << (nl - 1));
+        let squares = self.levels[nl - 1].squares(self.over << (nl - 1), k << (nl - 1));
+        // short submissions, so that others get to the device in between: 200 of the finest steps at the most
+        let per = steps_at_a_time(self.levels.iter().enumerate().map(|(l, g)| g.n << l).sum()).min(200 >> (nl - 1)).max(1);
         let device = self.levels[0].device.clone();
         let queue = self.levels[0].queue.clone();
         let mut left = k;
@@ -366,16 +383,20 @@ impl GpuRefined {
             let fin = &self.levels[nl - 1];
             let fbytes = fin.n_groups as u64 * crate::gpu::FACC as u64 * 4;
             enc.copy_buffer_to_buffer(&fin.facc, 0, &fin.staging[slot], 0, fbytes);
-            enc.clear_buffer(&fin.facc, 0, None);
+            if whole {
+                enc.clear_buffer(&fin.facc, 0, None);
+            }
             // only the finest level has bodies, so only it has wall links
-            fin.encode_surface_copy(&mut enc, slot);
+            fin.encode_surface_copy(&mut enc, slot, whole);
             for g in &self.levels {
                 if let Some(z) = &g.zones {
                     z.encode(&mut enc, g.cur, slot);
                 }
             }
+            self.over += k;
+            let over = if whole { std::mem::take(&mut self.over) } else { self.over };
             self.since_res += k;
-            let residual = self.since_res >= RESIDUAL_EVERY;
+            let residual = whole && self.since_res >= RESIDUAL_EVERY;
             if residual {
                 self.since_res = 0;
                 let c = &self.levels[0];
@@ -411,7 +432,7 @@ impl GpuRefined {
                     })
                 })
                 .collect();
-            self.pending.push_back(Pending { index, slot, steps: k, squares, force, residual: res, picks });
+            self.pending.push_back(Pending { index, slot, steps: k, over, squares, force, residual: res, picks });
         }
     }
 
@@ -473,7 +494,7 @@ impl GpuRefined {
                 })
             })
             .collect();
-        LevelChunk { force: f, torque: t, steps: p.steps, residual, picked, surf, zones }
+        LevelChunk { force: f, torque: t, steps: p.steps, over: p.over, residual, picked, surf, zones }
     }
 
     /// Take over what `cpu`'s zones do after their disks' loads changed: steps submitted from now on read it.
@@ -514,7 +535,10 @@ impl GpuRefined {
         assert!(self.pending.is_empty() && self.ready.is_empty(), "rebuild with chunks in flight");
         self.links.clear();
         self.levels.clear();
+        let since_res = self.since_res;
         *self = Self::on(self.ctx.clone(), cpu)?;
+        // the next residual comes when it would have come on the old grids, as on the CPU
+        self.since_res = since_res;
         Ok(())
     }
 }

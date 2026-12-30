@@ -6,7 +6,9 @@
 //! A fire burns at the rate Q that its curve has. The share χ_r of it leaves as radiation, and the rest heats the gas. A gas at a
 //! constant pressure gets larger as it gets warmer. However warm it is already, that is by
 //!
+//! ```text
 //!     (1 − χ_r) Q / (ρ₀ c_p T₀)
+//! ```
 //!
 //! in m³/s. The fluid of the lattice keeps its volume, so the fire lets out as much of it, and what it lets out goes along as T₀
 //! of heat (see [`super`]): a cubic metre of it has the heat ρ₀ c_p T₀ and weighs nothing. Mixed with what is in the cell, that

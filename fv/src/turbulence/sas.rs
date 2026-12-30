@@ -55,7 +55,7 @@
 
 use super::les::cell_sizes;
 use super::{FlowState, BETA_STAR, KAPPA};
-use crate::{ops, FvMesh, V3};
+use crate::{FvMesh, V3};
 use fluidcraft_mesh::geom::dot;
 use std::borrow::Cow;
 
@@ -117,13 +117,10 @@ pub fn velocity_laplacian(
     u: &[crate::field::ScalarField; 3],
     grad_u: &[Vec<V3>],
 ) -> Vec<f64> {
-    let ones = ops::uniform_gamma(m, 1.0);
     let vol = m.mesh.cell_volumes();
     let mut sum = vec![0.0; m.n_cells()];
-    for i in 0..3 {
-        let flux = ops::laplacian_flux(m, &ones, &u[i], Some(&grad_u[i]));
-        // Σ_f ∇u_i·S_f over the cell's faces (S_f outward) = V ∇²u_i
-        let lap = ops::divergence(m, &flux);
+    // Σ_f ∇u_i·S_f over the cell's faces (S_f outward) = V ∇²u_i
+    for lap in crate::periodic::vector_laplacian(m, u, grad_u) {
         for c in 0..m.n_cells() {
             let l = lap[c] / vol[c];
             sum[c] += l * l;

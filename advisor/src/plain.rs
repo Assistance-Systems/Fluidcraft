@@ -157,7 +157,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.boundary.ground_roughness", "The inflow wind profile was made for a different ground roughness than the ground in your model. It will change along the way."),
     ("bp.mesh.lattice_resolution", "Too few cells across the body. Drag only becomes reliable with enough cells; add more."),
     ("bp.mesh.lattice_under_resolved", "Good for pictures and flow patterns. At this speed the quick lattice solver cannot resolve the turbulence, so the forces it gives are indicative, not validated. For forces, switch to the finite-volume solver, and compare any result with a reference."),
-    ("bp.mesh.block_for_body", "A plain block mesh has no fine cells at the body, so the flow near the surface is not captured. Add refinement around the body."),
+    ("bp.mesh.block_for_body", "A block mesh is an empty box: your part is not in it, so the flow does not feel it and its forces are zero. Use the automated mesh."),
     ("bp.mesh.invalid_geometry", "The mesh has a broken cell or face. Repair the geometry and check the mesh again before running."),
     ("bp.mesh.volume_change", "Two cells sharing a face differ in volume by at least a factor of 100. Find the jump in Check mesh and refine the coarse side locally."),
     ("bp.mesh.layer_transition", "The last layer of cells along the wall is much thinner than the next cell. Smooth that transition while keeping the first layer at its target thickness."),

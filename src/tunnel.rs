@@ -836,7 +836,7 @@ pub struct Sample {
     pub step: usize,
     /// Physical time, s.
     pub time: f64,
-    /// Force on the part averaged over the chunk, N.
+    /// Force on the part averaged over the sample's steps, N.
     pub force: [f64; 3],
     /// Its moment about the origin of the part's frame, averaged the same way, N m.
     pub moment: [f64; 3],
@@ -844,7 +844,7 @@ pub struct Sample {
     /// Point probes at the sample's last step: (`ProbeSpec::key`, value); key 0 = empty.
     pub probes: [(u64, f64); crate::case::MAX_PROBES],
     /// Reports on named surfaces: (`SurfaceLoadSpec::key`, value); key 0 = empty. The lattice gives them
-    /// averaged over the chunk like `force`, the finite-volume solver at the sample's last step. NaN for a
+    /// averaged over the sample like `force`, the finite-volume solver at the sample's last step. NaN for a
     /// report no surface matches.
     pub loads: [(u64, f64); crate::case::MAX_SURFACE_REPORTS],
     /// The largest and the mean flow Courant number of the cells at the sample's last step, from the
@@ -970,8 +970,8 @@ pub struct TunnelCase {
     adapt: Option<(crate::refine::Adapt, usize)>,
     /// Step of the last check.
     last_regrid: usize,
-    /// Chunks collected early so a regrid could run with nothing in flight.
-    early: std::collections::VecDeque<Collected>,
+    /// Steps each sample is over (see [`TunnelCase::sample_every`]); 0: every chunk is a sample.
+    sampling: usize,
     /// Point probes read at the end of every chunk (see [`TunnelCase::set_probes`]).
     probes: Vec<crate::case::ProbeSpec>,
     /// Fields read at a point then, each with its key (see [`TunnelCase::set_field_probes`]).
@@ -1311,7 +1311,7 @@ impl TunnelCase {
             cell_counts,
             adapt,
             last_regrid: 0,
-            early: Default::default(),
+            sampling: 0,
             probes: vec![],
             field_probes: vec![],
             surface_specs: vec![],
@@ -1451,12 +1451,46 @@ impl TunnelCase {
         }
     }
 
-    /// Start up to `k` steps (not past the end, nor [`TunnelCase::longest_chunk`]) without waiting;
-    /// returns how many. The result comes from [`TunnelCase::collect`], in order, with pictures of
-    /// `planes` at the chunk's last step. Keeping a chunk queued while looking at the previous one
-    /// keeps the GPU busy.
+    /// Take a sample every `steps` steps, at whole multiples of it, instead of one per chunk: a
+    /// chunk then never goes past the end of a sample, and gives the means over the sample as far as
+    /// it has come. How long the chunks are follows the speed of the computer; what they add up to
+    /// does not.
+    pub fn sample_every(&mut self, steps: usize) {
+        self.sampling = steps;
+    }
+
+    /// Whether a sample ends at `step`.
+    pub fn sample_ends(&self, step: usize) -> bool {
+        self.sampling == 0 || step.is_multiple_of(self.sampling)
+    }
+
+    /// The first step from `step` on at which a sample ends.
+    pub fn sample_end(&self, step: usize) -> usize {
+        step.next_multiple_of(self.sampling.max(1))
+    }
+
+    /// The step at which the refinement is checked next.
+    fn regrid_at(&self) -> Option<usize> {
+        self.adapt.as_ref().map(|(_, every)| self.sample_end(self.last_regrid + every))
+    }
+
+    /// Whether a chunk can start now: at a step at which the refinement is checked, only once
+    /// everything up to it is collected.
+    pub fn ready(&self) -> bool {
+        self.regrid_at().is_none_or(|at| self.step < at)
+    }
+
+    /// Start up to `k` steps without waiting, not past the end of the run or of a sample, nor
+    /// [`TunnelCase::longest_chunk`]; returns how many (0 when it is not [`TunnelCase::ready`]). The
+    /// result comes from [`TunnelCase::collect`], in order, with pictures of `planes` at the chunk's
+    /// last step. Keeping a chunk queued while looking at the previous one keeps the GPU busy.
     pub fn submit(&mut self, k: usize, planes: Planes) -> usize {
-        let k = k.min(self.total_steps.saturating_sub(self.step)).min(self.longest_chunk());
+        if !self.ready() {
+            return 0;
+        }
+        let end = if self.sampling == 0 { self.total_steps } else { self.total_steps.min(self.sample_end(self.step + 1)) };
+        let k = k.min(end.saturating_sub(self.step)).min(self.longest_chunk());
+        let whole = self.sample_ends(self.step + k);
         if k > 0 {
             self.ask_zones(k);
             let probing = !self.probes.is_empty() || !self.field_probes.is_empty() || self.wind.is_some();
@@ -1472,7 +1506,7 @@ impl TunnelCase {
                 // after the planes, so the pictures find their cells where they expect them
                 cells.extend(self.probe_cells().swap_remove(0));
                 cells.extend(self.wind.iter().flat_map(|w| &w.cells[0]));
-                self.sim.submit_picking(k, Some(&cells[..]));
+                self.sim.submit_picking(k, Some(&cells[..]), whole);
             } else if planes.any() || probing {
                 let mut picks = self.level_plane_cells(planes);
                 for (p, c) in picks.iter_mut().zip(self.probe_cells()) {
@@ -1481,9 +1515,9 @@ impl TunnelCase {
                 if let Some(w) = &self.wind {
                     picks.iter_mut().zip(&w.cells).for_each(|(p, c)| p.extend(c));
                 }
-                self.sim.submit_level_picks(k, picks);
+                self.sim.submit_level_picks(k, picks, whole);
             } else {
-                self.sim.submit(k);
+                self.sim.submit_picking(k, None, whole);
             }
             self.planes.push_back(planes);
             self.step += k;
@@ -1494,21 +1528,12 @@ impl TunnelCase {
     /// The oldest submitted chunk's sample and pictures (drawn `scale` pixels per cell),
     /// waiting for it; `None` when none is in flight.
     pub fn collect(&mut self, scale: usize) -> Option<Collected> {
-        if let Some(c) = self.early.pop_front() {
-            return Some(c);
+        let c = self.collect_one(scale)?;
+        if self.regrid_at().is_some_and(|at| self.collected >= at) && self.sim.in_flight() == 0 {
+            self.last_regrid = self.collected;
+            self.regrid();
         }
-        let first = self.collect_one(scale)?;
-        if let Some((_, every)) = &self.adapt {
-            if self.collected >= self.last_regrid + every {
-                // the regrid needs nothing in flight: collect the rest now, hand it out later
-                while let Some(c) = self.collect_one(scale) {
-                    self.early.push_back(c);
-                }
-                self.last_regrid = self.collected;
-                self.regrid();
-            }
-        }
-        Some(first)
+        Some(c)
     }
 
     /// Check the refinement criterion and move the boxes (dynamic refinement). An error
@@ -1539,9 +1564,9 @@ impl TunnelCase {
         let planes = self.planes.pop_front().unwrap_or_default();
         self.collected += c.steps;
         self.zones.answered(&c.zones);
-        let f = c.force.map(|v| v / c.steps.max(1) as f64 * self.force_scale);
+        let f = c.force.map(|v| v / c.over.max(1) as f64 * self.force_scale);
         // lever arms are in finest cells
-        let m = about_origin(self.moment_ref(), f, c.torque.map(|v| v / c.steps.max(1) as f64 * self.force_scale * self.sim.levels_cached().finest_dx()));
+        let m = about_origin(self.moment_ref(), f, c.torque.map(|v| v / c.over.max(1) as f64 * self.force_scale * self.sim.levels_cached().finest_dx()));
         let probes = self.probe_values();
         self.sum_wind(c.steps);
         let loads = self.surface_values(&c);
@@ -1585,7 +1610,7 @@ impl TunnelCase {
         if self.surface_specs.is_empty() || c.surf.is_empty() {
             return Default::default();
         }
-        let k = self.force_scale / c.steps.max(1) as f64;
+        let k = self.force_scale / c.over.max(1) as f64;
         let (dxf, mr) = (self.sim.levels_cached().finest_dx(), self.moment_ref());
         let vals: Vec<f64> = self
             .surface_specs
@@ -1609,7 +1634,6 @@ impl TunnelCase {
         Sample::load_slots(&self.surface_specs, &vals)
     }
 
-    /// Chunks submitted and not yet collected.
     /// Continue counting from `step` (restart from a saved state; nothing may be in flight).
     pub fn set_step(&mut self, step: usize) {
         self.step = step;
@@ -1617,8 +1641,9 @@ impl TunnelCase {
         self.last_regrid = step;
     }
 
+    /// Chunks submitted and not yet collected.
     pub fn in_flight(&self) -> usize {
-        self.sim.in_flight() + self.early.len()
+        self.sim.in_flight()
     }
 
     /// Steps whose results have been collected.
@@ -2634,6 +2659,189 @@ mod tests {
         assert!(s.force.iter().all(|v| v.is_finite()));
         let img = c.speed_slice_xy(1);
         assert_eq!((img.w, img.h), (c.dims[0], c.dims[1]));
+    }
+
+    /// Reports of the force on each half of the [`named_ball`], along the wind and up.
+    fn on_each_half() -> Vec<crate::case::SurfaceLoadSpec> {
+        let force = crate::case::LoadKind::Force { direction: [0.6, 0.0, 0.8] };
+        ["Part/Front", "Part/Back"].map(|s| crate::case::SurfaceLoadSpec { surfaces: vec![s.into()], load: force }).into()
+    }
+
+    /// Runs of the [`named_ball`] whose walls take the friction of the law of the wall, as its Reynolds number has it;
+    /// whose walls hold the fluid; and whose front turns too, while the wind comes up from rest.
+    fn balls() -> [TunnelOpts; 3] {
+        let law = TunnelOpts { cells: 8, ..Default::default() };
+        let holds = TunnelOpts { wall_treatment: WallTreatment::LowYPlus, ..law.clone() };
+        let motion = crate::solver::Motion { turn: [0.0, 10.0, 0.0], ..Default::default() };
+        let front = crate::moving::MovingWall { surface: "Part/Front".into(), motion, peak: 5.0 };
+        let turns = TunnelOpts { moving: vec![front], init: InitOpts { mode: InitMode::Rest, ..Default::default() }, ..holds.clone() };
+        [law, holds, turns]
+    }
+
+    /// How many steps a run submits at a time follows the speed of the computer: its samples, on the whole part and on
+    /// its surfaces, its residuals and the steps at which a refinement that follows the flow moves come out the same.
+    fn however_the_steps_are_cut_up(gpu: bool) {
+        let [law, holds, turns] = balls();
+        let fixed = RefineOpts { mode: RefineMode::Fixed, levels: 1, wake: 1.0, ..Default::default() };
+        let follows = RefineOpts { dynamic: true, threshold: 0.01, interval: 0.03, ..fixed.clone() };
+        let one = RefineOpts::default();
+        for (ball, refinement) in [(&law, &one), (&law, &fixed), (&law, &follows), (&holds, &fixed), (&turns, &one), (&turns, &fixed)] {
+            let run = |chunks: &[usize]| {
+                let o = TunnelOpts { refinement: refinement.clone(), ..ball.clone() };
+                let mut c = TunnelCase::new(named_ball(), &o, gpu).unwrap();
+                assert_eq!((c.sim.is_gpu(), c.wall_law), (gpu, std::ptr::eq(ball, &law)));
+                c.set_surface_reports(on_each_half());
+                c.total_steps = 100;
+                c.sample_every(12);
+                let mut chunks = chunks.iter().cycle();
+                let (mut samples, mut residuals) = (vec![], vec![]);
+                while !c.done() || c.in_flight() > 0 {
+                    while c.in_flight() < 2 && c.submit(*chunks.next().unwrap(), Planes::default()) > 0 {}
+                    let (s, _, r) = c.collect(1).unwrap();
+                    residuals.extend(r.map(|r| (s.step, r)));
+                    if c.sample_ends(s.step) {
+                        samples.push((s.step, s.force, s.moment, [s.loads[0].1, s.loads[1].1]));
+                    }
+                }
+                (samples, residuals, c.regrids.iter().map(|r| r.0).collect::<Vec<_>>())
+            };
+            let whole = run(&[usize::MAX]);
+            assert_eq!(whole.0.iter().map(|s| s.0).collect::<Vec<_>>(), [12, 24, 36, 48, 60, 72, 84, 96]);
+            assert_eq!(whole.1.iter().map(|r| r.0).collect::<Vec<_>>(), [12, 48, 84], "every 32 steps at least, at the end of a sample");
+            assert_eq!(whole.2.is_empty(), !refinement.dynamic, "{:?}", whole.2);
+            for chunks in [&[1][..], &[5, 2, 7], &[11, 13]] {
+                let cut = run(chunks);
+                let what = format!("{chunks:?}, {refinement:?}, {:?}, {:?}", ball.wall_treatment, ball.moving);
+                assert_eq!((&cut.1, &cut.2), (&whole.1, &whole.2), "{what}");
+                for (a, b) in cut.0.iter().zip(&whole.0) {
+                    // a graphics card adds the force up in single precision, and may do it in any order
+                    let tol = if gpu { 1e-5 * b.1[0].hypot(b.1[1]).hypot(b.1[2]) } else { 0.0 };
+                    let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tol);
+                    assert!(a.0 == b.0 && same(&a.1, &b.1) && (gpu || same(&a.2, &b.2)) && same(&a.3, &b.3), "{what}: {a:?} against {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn samples_are_the_same_however_the_steps_are_cut_up() {
+        however_the_steps_are_cut_up(false);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn samples_are_the_same_however_the_steps_are_cut_up_gpu() {
+        however_the_steps_are_cut_up(true);
+    }
+
+    /// The thrust of air that comes out of a part's surface while it comes up to speed is over the steps of its sample too,
+    /// however they are cut up.
+    fn what_blows_out_of_a_ball_is_cut_up(gpu: bool) {
+        let front = "Part/Front".to_string();
+        let mouth = crate::carried::Opens { name: front.clone(), surfaces: vec![(front, 0.5 * std::f64::consts::PI)], speed: 5.0, has: vec![] };
+        let carries = crate::carried::Carries { mouths: vec![mouth], ..Default::default() };
+        let still = InitOpts { mode: InitMode::Rest, ..Default::default() };
+        let one = TunnelOpts { cells: 8, carries, init: still, wall_treatment: WallTreatment::LowYPlus, ..Default::default() };
+        let finer = RefineOpts { mode: RefineMode::Fixed, levels: 1, wake: 1.0, ..Default::default() };
+        for o in [one.clone(), TunnelOpts { refinement: finer, ..one }] {
+            let run = |chunk: usize| {
+                let mut c = TunnelCase::new(named_ball(), &o, gpu).unwrap();
+                assert_eq!((c.sim.is_gpu(), c.wall_law), (gpu, false));
+                c.total_steps = 36;
+                c.sample_every(12);
+                c.set_surface_reports(on_each_half());
+                let mut samples = vec![];
+                while !c.done() || c.in_flight() > 0 {
+                    while c.in_flight() < 2 && c.submit(chunk, Planes::default()) > 0 {}
+                    let (s, ..) = c.collect(1).unwrap();
+                    if c.sample_ends(s.step) {
+                        samples.push([s.force[0], s.loads[0].1, s.loads[1].1]);
+                    }
+                }
+                samples
+            };
+            let whole = run(12);
+            assert_eq!(whole.len(), 3);
+            for chunk in [5, 1] {
+                for (a, b) in run(chunk).iter().zip(&whole) {
+                    // a graphics card adds the force up in single precision
+                    let near = if gpu { 2e-5 } else { 1e-12 } * b.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+                    assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() <= near), "{chunk} at a time: {a:?} against {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_blows_out_of_a_part_is_the_same_however_the_steps_are_cut_up() {
+        what_blows_out_of_a_ball_is_cut_up(false);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn what_blows_out_of_a_part_is_the_same_however_the_steps_are_cut_up_gpu() {
+        what_blows_out_of_a_ball_is_cut_up(true);
+    }
+
+    /// A run that stops in the middle of a sample and goes on from its saved state gives the samples of the run that
+    /// never stopped, on the whole part and on its surfaces: the steps before the stop count in the first one.
+    fn a_sample_goes_on_after_a_stop(gpu: bool) {
+        balls().iter().for_each(|ball| a_sample_of_a_ball_goes_on(ball, gpu));
+    }
+
+    fn a_sample_of_a_ball_goes_on(ball: &TunnelOpts, gpu: bool) {
+        let make = |part: TriMesh| {
+            let mut c = TunnelCase::new(part, ball, gpu).unwrap();
+            assert_eq!(c.sim.is_gpu(), gpu);
+            c.sample_every(12);
+            c.set_surface_reports(on_each_half());
+            c
+        };
+        let run = |c: &mut TunnelCase, end: usize| {
+            let mut samples = vec![];
+            c.total_steps = end;
+            while !c.done() || c.in_flight() > 0 {
+                while c.in_flight() < 2 && c.submit(5, Planes::default()) > 0 {}
+                let (s, ..) = c.collect(1).unwrap();
+                if c.sample_ends(s.step) {
+                    samples.push((s.step, s.force, s.moment, [s.loads[0].1, s.loads[1].1]));
+                }
+            }
+            samples
+        };
+        let unbroken = run(&mut make(named_ball()), 48);
+        assert_eq!(unbroken.iter().map(|s| s.0).collect::<Vec<_>>(), [12, 24, 36, 48]);
+        for stop in [17, 24, 35] {
+            let mut first = make(named_ball());
+            let mut samples = run(&mut first, stop);
+            let state = fluidcraft_case::Reader::new(crate::lbm::state_bytes(&mut first)).unwrap();
+            let mut second = make(named_ball());
+            crate::lbm::read_state(&mut second, &state).unwrap();
+            assert_eq!(second.sim.sums().steps, stop % 12);
+            samples.extend(run(&mut second, 48));
+            assert_eq!(samples.len(), unbroken.len());
+            for (a, b) in samples.iter().zip(&unbroken) {
+                // a graphics card adds the force up in single precision
+                let tol = if gpu { 1e-5 * b.1[0].hypot(b.1[1]).hypot(b.1[2]) } else { 0.0 };
+                let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tol);
+                assert!(a.0 == b.0 && same(&a.1, &b.1) && same(&a.2, &b.2) && same(&a.3, &b.3), "stopped after {stop}: {a:?} against {b:?}");
+            }
+            // sums of other surfaces are no use to it: the sample starts where the run goes on
+            let mut other = make(TriMesh::new(stl::icosphere([0.0; 3], 0.5, 2)));
+            crate::lbm::read_state(&mut other, &state).unwrap();
+            assert_eq!((other.step, other.sim.sums().steps), (stop, 0));
+        }
+    }
+
+    #[test]
+    fn a_sample_goes_on_after_a_stop_on_the_processor() {
+        a_sample_goes_on_after_a_stop(false);
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_sample_goes_on_after_a_stop_gpu() {
+        a_sample_goes_on_after_a_stop(true);
     }
 
     #[test]

@@ -66,6 +66,10 @@ fn a_fixed_time_step_that_gives_a_high_courant_number_has_a_fix() {
     assert!(i["message"].as_str().unwrap().contains("Courant number of about"), "{i}");
     assert_eq!(i["fix"]["command"], "value.set");
     assert!(issue(&execute(&mut s, "case.check", json!({})).unwrap().json, "dt.courant_high").is_some());
+    // the cells that count are those away from walls, as for the automatic time step
+    assert!(i["message"].as_str().unwrap().contains("away from walls"), "{i}");
+    let free = s.case.meshes.by_name("Block").unwrap().generated.as_ref().unwrap().quality.iter().find(|q| q.field == "free_cell_size").unwrap().value;
+    assert!((0.5..1.5).contains(&free), "{free} m");
     // the fix switches to adaptive time steps, and the warning goes
     execute(&mut s, i["fix"]["command"].as_str().unwrap(), i["fix"]["params"].clone()).unwrap();
     let c = execute(&mut s, "case.check", json!({})).unwrap().json;

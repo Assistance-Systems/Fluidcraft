@@ -664,6 +664,37 @@ fn random_fields_match_the_cpu() {
     }
 }
 
+/// Traces of the other fluid, by themselves in water or in air and on both sides of a level surface. The level of a column of
+/// cells counts by how clearly it is cut, so what is left here is the traces' own weight, a small part of the usual flux.
+#[test]
+fn traces_match_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let cases = [
+        ("skewed hexahedra", mesh3([10, 10, 10], [1.0, 1.0, 2.0], CellShape::Hex, 0.3)),
+        ("thin layers", mesh3([6, 20, 6], [1.0, 40.0, 1.0], CellShape::Hex, 0.2)),
+        ("skewed tetrahedra", mesh3([6, 6, 6], [1.0; 3], CellShape::Tet, 0.2)),
+        ("2D prisms", mesh2([20, 20], CellShape::Prism, 0.0)),
+    ];
+    for p in precisions(&ctx) {
+        for (name, m) in &cases {
+            let whole = |a: f64| vec![a; m.n_cells()];
+            for (what, pure) in [("in water", whole(1.0)), ("in air", whole(0.0)), ("beside a surface", flat(m, up_of(AXIS), 0.5173))] {
+                for trace in [1e-9, 1e-6, 1e-3, 0.03] {
+                    // more in some cells than in others, and none in every third
+                    let with = |(c, a): (usize, &f64)| a.clamp(trace * [0.0, 0.3, 1.0][c % 3], 1.0 - trace * [0.0, 0.3, 1.0][c % 3]);
+                    let alpha: Vec<f64> = pure.iter().enumerate().map(with).collect();
+                    let (d, nonzero, cut) = compare(&ctx, p, m, AXIS, &alpha);
+                    println!("{p:?} {name:<18} {trace:e} {what}: {cut} cut cells of {}, {nonzero} faces with flux, difference {d:.2e}", m.n_cells());
+                    // 32-bit numbers have the density of water to 3e-8 of itself, and a trace's weight is a small difference from it
+                    let digits = if p == Precision::F32 { 3e-8 / trace } else { 0.0 };
+                    assert!(cut > 0 || digits > 1.0, "{p:?} {name}: no traces");
+                    assert!(d <= tol(p) + digits, "{p:?} {name}, {trace:e} {what}: {d:e}");
+                }
+            }
+        }
+    }
+}
+
 /// With a device that allows few workgroups along a dimension the dispatches are grids (the meshes of over 16 million
 /// cells on a device with 65535 workgroups); the kernels' indexing must follow.
 #[test]

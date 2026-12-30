@@ -173,7 +173,7 @@ pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R], steady: &mut [
     let mut means: Vec<&mut [[f32; 6]]> = steady.chunks_mut(nx).collect();
     means.resize_with(ny * nz, Default::default);
 
-    let (force, torque) = dst
+    let rows: Vec<([f64; 3], [f64; 3])> = dst
         .par_chunks_mut(nx * L::Q)
         .zip(means)
         .enumerate()
@@ -214,10 +214,11 @@ pub(super) fn step<L: Lattice>(c: &Ctx, src: &[R], dst: &mut [R], steady: &mut [
             }
             (f, t)
         })
-        .reduce(|| ([0.0; 3], [0.0; 3]), |a, b| ([a.0[0] + b.0[0], a.0[1] + b.0[1], a.0[2] + b.0[2]], [a.1[0] + b.1[0], a.1[1] + b.1[1], a.1[2] + b.1[2]]));
+        .collect();
 
     pressure_faces::<L>(c, dst);
-    (force, torque)
+    // row by row: summed on the threads, the last digits followed which of them took what
+    rows.iter().fold(([0.0; 3], [0.0; 3]), |a, b| (std::array::from_fn(|k| a.0[k] + b.0[k]), std::array::from_fn(|k| a.1[k] + b.1[k])))
 }
 
 /// Pressure faces: ρ = 1, velocity and stress extrapolated from the interior partner.

@@ -4,10 +4,11 @@ See the [flow and scaling study](mesh-validation.md) for finished prism
 spacing, measured wall y+, drag histories, corner cases and two million cells.
 
 The 17.1 m/s SST sphere has **zero** cells at or below a neighbour volume
-ratio of 0.01 with adaptive quality enabled. The original 72 smaller cells
-all touched a coarse core cell across the ninth prism cap. Removing the
-coarse wall owners costs 2,136 extra cells in the finished mesh. The thinnest
-first layer is within 0.16% of the requested height on this geometry.
+ratio of 0.01 with adaptive quality enabled. The 48 smaller cells of the
+standard mesh all touch a coarse core cell across the ninth prism cap.
+Removing the coarse wall owners costs 2,136 extra cells in the finished
+mesh. The thinnest first layer is within 0.16% of the requested height on
+this geometry.
 
 ## Try it
 
@@ -112,32 +113,33 @@ the first candidate with a smoothing limit of 45.
 | Prism cells / covered wall faces | 23,832 / 2,648 | 25,128 / 2,792 |
 | Uncovered wall faces | 0 | 0 |
 | Invalid cells / internal faces / boundary faces | 0 / 0 / 0 | 0 / 0 / 0 |
-| Smaller cells at ratio ≤ 0.01 | 72 | 0 |
-| Minimum volume ratio | 0.00622244 | 0.02395307 |
-| Largest volume jump | 160.7 to 1 | 41.7 to 1 |
-| Maximum / mean internal angle | 54.968° / 4.914° | 54.280° / 4.741° |
-| Maximum boundary angle | 16.296° | 0.675° |
-| Maximum skewness | 0.498779 | 0.492042 |
-| Maximum aspect ratio | 140.74 | 105.36 |
+| Smaller cells at ratio ≤ 0.01 | 48 | 0 |
+| Minimum volume ratio | 0.00858076 | 0.02395273 |
+| Largest volume jump | 116.5 to 1 | 41.7 to 1 |
+| Maximum / mean internal angle | 55.438° / 4.918° | 54.665° / 4.754° |
+| Maximum boundary angle | 8.641° | 8.690° |
+| Maximum skewness | 0.498940 | 0.489992 |
+| Maximum aspect ratio | 122.53 | 103.52 |
 | Maximum reported snap gap | 0.25450 mm | 0.25450 mm |
-| Compressed stack points | 1,824 | 1,632 |
-| Normal first height range | 0.39834–0.60920 mm | 0.60874–0.60926 mm |
+| Compressed stack points | 432 | 288 |
+| Normal first height range | 0.59657–0.60922 mm | 0.60874–0.60926 mm |
 | Builder estimate of last layer to core height | 0.04556 | 0.10355 |
-| Minimum measured after core displacement | 0.02955 | 0.08334 |
+| Minimum measured after core displacement | 0.04276 | 0.08761 |
 
 | Adaptive checkpoint | Cells | Minimum volume ratio | Jump cells |
 | --- | ---: | ---: | ---: |
 | Octree | 36,484 | 0.125000 | 0 |
 | Snap | 36,484 | 0.025445 | 0 |
-| Merge | 36,484 | 0.026515 | 0 |
+| Merge | 36,484 | 0.026506 | 0 |
 | Layers | 61,612 | 0.023953 | 0 |
 
 The first height target along each extrusion edge was 0.609668 mm with
 growth 1.224015. The test projects the line from the wall face centre to
 the opposite cap centre onto the wall normal. On the **same refined wall**
-with uniform compression the minimum was 0.40158 mm. An earlier bounded
-blend achieved 0.44949 mm. The final backwards calculation raised the
-height on 1,896 faces relative to uniform compression. None lost height
+with uniform compression the minimum was 0.60051 mm. The final backwards
+calculation raised the height on 432 faces relative to uniform
+compression. (When more of the stacks were compressed, uniform compression
+gave 0.40158 mm and an earlier bounded blend 0.44949 mm.) None lost height
 beyond the test tolerance. The test compares every wall vertex and the
 volume bits of every core and outermost prism cell against that control.
 

@@ -41,6 +41,25 @@ fn num(v: &Value) -> f64 {
     v["value"].as_f64().unwrap_or_else(|| panic!("no value in {v}"))
 }
 
+/// The first cell at the walls is that of the fluid the physics has, also when it is one of the library that the case
+/// has no copy of.
+#[test]
+fn the_wall_layers_are_those_of_a_fluid_from_the_library() {
+    let dir = temp("mesh-library-fluid");
+    let mut s = ball(&dir);
+    let air = num(&value(&mut s, "first_layer"));
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "phases": {"type": "single", "material": "Water"}})).unwrap();
+    assert!(s.case.setup.materials.by_name("Water").is_none(), "the case has no copy of its own");
+    let water = fluidcraft_case::setup::material("Water").unwrap();
+    let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
+    assert_eq!(plan["flow"]["nu"], water.nu(), "{}", plan["flow"]);
+    let library = num(&value(&mut s, "first_layer"));
+    assert!(library < 0.1 * air, "water is 15 times as thin as air: {library} m, {air} m in air");
+    execute(&mut s, "material.set", json!({"material": {"name": "Water", "density": water.density, "viscosity": water.viscosity}})).unwrap();
+    assert_eq!(num(&value(&mut s, "first_layer")), library, "the case's own copy of the same water");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn an_automated_mesh_has_its_sizes_as_values() {
     let dir = temp("mesh-values");

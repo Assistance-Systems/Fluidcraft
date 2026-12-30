@@ -4,12 +4,14 @@
 //!    way the wall does there, and no two of them to the same point.
 //! 2. The move is spread into the fluid over a few point layers (a Laplace smoothing of the
 //!    displacement with zero at the outer layer), so the first cells are not squashed.
-//! 3. Cells that the move spoils (a tetrahedron of the cell's face-centre decomposition turns
+//! 3. Where a part stands on the ground or against a symmetry plane, the foot of its wall and the
+//!    ground's own points round it slide along that plane, onto the line where the surface meets it.
+//! 4. Cells that the move spoils (a tetrahedron of the cell's face-centre decomposition turns
 //!    inside out, or a face goes above 70° non-orthogonality) get their points' moves halved,
 //!    until every cell is valid. Points that cannot move without spoiling a cell keep their step
 //!    and are counted, so the caller can say where the surface is still stepped.
 
-use crate::features::FeatureLines;
+use crate::features::{closest_on_segment, FeatureLines};
 use crate::geom::{add, cell_geometry_at, cross, dot, norm, polygon, scale, sub};
 use crate::progress::{Progress, Stage};
 use crate::search::{Aabb, Bvh};
@@ -155,16 +157,36 @@ impl Nearest {
     }
 
     fn find_where(&self, p: V3, r: f64, wanted: impl Fn(&[V3; 3]) -> bool) -> Option<V3> {
+        self.nearest_of(p, r, |t| wanted(t).then(|| closest_on_triangle(p, t)))
+    }
+
+    /// The nearest point within `r` of `p` where the surface meets the plane through `p` with the unit
+    /// normal `n`: the foot of a wall on the ground. Only of triangles that rise from the plane at 45° or
+    /// more, since under a belly or beside a wheel's contact with the road the foot would run far in under
+    /// the part, and that lie within 60° of the wall there (`wall` as in [`Nearest::find_facing`], zero for
+    /// any). Within `tol` of the plane is on it.
+    fn find_foot(&self, p: V3, r: f64, n: V3, wall: V3, tol: f64) -> Option<V3> {
+        let along = |v: V3| sub(v, scale(n, dot(v, n)));
+        let wall = along(wall);
+        self.nearest_of(p, r, |t| {
+            let a = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            let side = along(a);
+            if norm(side) < std::f64::consts::FRAC_1_SQRT_2 * norm(a) || dot(side, wall).abs() < 0.5 * norm(side) * norm(wall) {
+                return None;
+            }
+            cut(t, p, n, tol).map(|[a, b]| closest_on_segment(p, a, b))
+        })
+    }
+
+    /// The nearest to `p`, within `r` of it, of the points `place` gives for the triangles near it.
+    fn nearest_of(&self, p: V3, r: f64, place: impl Fn(&[V3; 3]) -> Option<V3>) -> Option<V3> {
         let q = Aabb {
             lo: [p[0] - r, p[1] - r, p[2] - r],
             hi: [p[0] + r, p[1] + r, p[2] + r],
         };
         let mut best: Option<(f64, V3)> = None;
         self.bvh.query_box(&q, |i| {
-            if !wanted(&self.tris[i]) {
-                return;
-            }
-            let c = closest_on_triangle(p, &self.tris[i]);
+            let Some(c) = place(&self.tris[i]) else { return };
             let d = norm(sub(c, p));
             if d <= r && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, c));
@@ -173,6 +195,87 @@ impl Nearest {
         best.map(|(_, c)| c)
     }
 }
+
+/// The line in which triangle `t` meets the plane through `at` with the unit normal `n`; none when it
+/// misses it or lies in it. Corners within `tol` of the plane are on it.
+fn cut(t: &[V3; 3], at: V3, n: V3, tol: f64) -> Option<[V3; 2]> {
+    let height = t.map(|v| dot(sub(v, at), n));
+    let side = height.map(|h| if h.abs() <= tol { 0.0 } else { h });
+    let mut ends = Vec::with_capacity(3);
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        if side[i] == 0.0 {
+            ends.push(sub(t[i], scale(n, height[i])));
+        } else if side[i] * side[j] < 0.0 {
+            ends.push(add(t[i], scale(sub(t[j], t[i]), side[i] / (side[i] - side[j]))));
+        }
+    }
+    match ends[..] {
+        [a] => Some([a, a]),
+        [a, b] => Some([a, b]),
+        _ => None,
+    }
+}
+
+/// What the boundaries that are not snapped leave of the freedom of the points on them.
+struct Held {
+    /// The planes of these boundaries, by unit normal and distance from the origin.
+    planes: Vec<(V3, f64)>,
+    /// For each point 0 where none of them holds it, 1 where it stays as it is (two planes meet there),
+    /// and k + 2 where it may slide along plane k: the ground a part stands on.
+    by: Vec<u8>,
+}
+
+impl Held {
+    fn new(mesh: &PolyMesh, patches: &[(String, std::ops::Range<usize>)], snapped: &[&str]) -> Held {
+        let mut held = Held { planes: Vec::new(), by: vec![0; mesh.n_points()] };
+        for f in patches.iter().filter(|(name, _)| !snapped.contains(&name.as_str())).flat_map(|(_, faces)| faces.clone()) {
+            let (a, c) = (mesh.face_areas()[f], mesh.face_centres()[f]);
+            let area = norm(a);
+            let flat = area > 0.0;
+            let n = if flat { scale(a, 1.0 / area) } else { a };
+            let same = |&(m, d): &(V3, f64)| dot(m, n) > 1.0 - 1e-12 && (dot(m, c) - d).abs() < 1e-6 * area.sqrt();
+            let k = match held.planes.iter().position(same) {
+                Some(k) => k as u8 + 2,
+                // the sides of a domain are few; a curved boundary has many, and holds its points
+                None if flat && held.planes.len() < 64 => {
+                    held.planes.push((n, dot(n, c)));
+                    held.planes.len() as u8 + 1
+                }
+                None => 1,
+            };
+            for &p in mesh.face(f) {
+                held.by[p] = if held.by[p] == 0 || held.by[p] == k { k } else { 1 };
+            }
+        }
+        held
+    }
+
+    /// Is the place `x` on one of the planes, within `tol`? An edge the surface has there, such as the lower
+    /// edge of a box that stands on the ground, is for the feet of its walls ([`put_feet`]). Half way up a
+    /// coarse cell a wall point is within reach of it too, and would flatten the cell under it.
+    fn has(&self, x: V3, tol: f64) -> bool {
+        self.planes.iter().any(|&(n, d)| (dot(n, x) - d).abs() <= tol)
+    }
+
+    fn free(&self, p: usize) -> bool {
+        self.by[p] == 0
+    }
+
+    /// The unit normal of the one plane point `p` may slide along.
+    fn plane(&self, p: usize) -> Option<V3> {
+        (self.by[p] as usize).checked_sub(2).map(|k| self.planes[k].0)
+    }
+
+    /// The part of the move `d` of point `p` that keeps it on its plane.
+    fn along(&self, p: usize, d: V3) -> V3 {
+        self.plane(p).map_or(d, |n| sub(d, scale(n, dot(n, d))))
+    }
+}
+
+/// Within this share of a wall cell from the ground a corner of the surface is on it: parts are put
+/// on the ground to the last digit of their file, not of the computer.
+const ON_PLANE: f64 = 1e-3;
 
 /// Smallest distance of a cell centre from the plane of one of its boundary faces, relative to
 /// the square root of the face's area.
@@ -335,15 +438,19 @@ impl Motion {
 
 /// Jacobi sweeps: all reads use the previous sweep. The sum for each point
 /// follows its original edge order, independent of the Rayon worker count.
-fn diffuse(free: &[usize], nbrs: &[Vec<usize>], layers: usize, delta: &mut [V3], scratch: &mut Vec<V3>) {
+/// Points on the ground stay on it.
+fn diffuse(free: &[usize], nbrs: &[Vec<usize>], held: &Held, layers: usize, delta: &mut [V3], scratch: &mut Vec<V3>) {
     for _ in 0..4 * layers.max(1) {
-        free.par_iter().with_min_len(2048).map(|&p| {
-            let mut sum = [0.0; 3];
-            for &q in &nbrs[p] {
-                sum = add(sum, delta[q]);
-            }
-            scale(sum, 1.0 / nbrs[p].len() as f64)
-        }).collect_into_vec(scratch);
+        free.par_iter()
+            .with_min_len(2048)
+            .map(|&p| {
+                let mut sum = [0.0; 3];
+                for &q in &nbrs[p] {
+                    sum = add(sum, delta[q]);
+                }
+                held.along(p, scale(sum, 1.0 / nbrs[p].len() as f64))
+            })
+            .collect_into_vec(scratch);
         for (&p, &d) in free.iter().zip(scratch.iter()) {
             delta[p] = d;
         }
@@ -396,6 +503,7 @@ struct Relax<'a> {
     s: &'a [f64],
     layer: &'a [usize],
     nbrs: &'a [Vec<usize>],
+    held: &'a Held,
     checks: &'a [Check],
     layers: usize,
     cos_max: f64,
@@ -425,7 +533,8 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
     let mut movable: Vec<usize> = Vec::new();
     let ready = |p: usize| r.retry || r.s[p] >= 0.999;
     for p in 0..np {
-        if r.target[p].is_none() || !ready(p) || wall_nbrs[p].len() < 3 {
+        // (the foot on the ground stays on the line where the surface meets it)
+        if r.target[p].is_none() || !ready(p) || wall_nbrs[p].len() < 3 || !r.held.free(p) {
             continue;
         }
         let l = norm(normal[p]);
@@ -480,7 +589,7 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
         for &(p, corner) in &to_corner {
             delta[p] = sub(corner, cur[p]);
         }
-        diffuse(&free, r.nbrs, r.layers, &mut delta, &mut scratch);
+        diffuse(&free, r.nbrs, r.held, r.layers, &mut delta, &mut scratch);
         let mut ok = false;
         // a move that spoils a cell is shrunk on the points of that cell, to nothing after four
         // tries, so the round always ends with a valid mesh and only the stuck points stay put
@@ -530,6 +639,8 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
 /// first), unless a neighbour of it is on the same place already; the point nearest to each corner
 /// goes onto the corner. A wall face is never left with three points on one line, or two diagonal
 /// ones (the line would run across the face): the farthest of its points then stay off the edge.
+/// An edge or a corner in the plane of another boundary, where a box stands on the ground, gets none
+/// of them: it is for the feet of the walls ([`put_feet`]).
 ///
 /// The points between two named surfaces go before all others ([`BETWEEN_LOCK_DISTANCE`]), and all
 /// of them go: neighbours on the same place are moved apart after this ([`part_places`]), and a face
@@ -546,6 +657,7 @@ fn lock_features(
     patch_of: &[usize],
     reach: &[f64],
     wall: &Wall,
+    held: &Held,
     target: &mut [Option<V3>],
 ) -> (HashMap<usize, bool>, HashSet<usize>) {
     let np = target.len();
@@ -579,7 +691,8 @@ fn lock_features(
         }
         let h = 0.5 * reach[p];
         let turns = wall.turns(p);
-        let near = || nears[idx].features.nearest(t, if turns { CORNER_LOCK_DISTANCE } else { LOCK_DISTANCE } * h, MIN_CHAIN * h);
+        let within = if turns { CORNER_LOCK_DISTANCE } else { LOCK_DISTANCE } * h;
+        let near = || nears[idx].features.nearest_where(t, within, MIN_CHAIN * h, |c| !held.has(c, ON_PLANE * h));
         if let Some((first, c)) = between(p, t, h).map(|c| (0, c)).or_else(|| near().map(|c| (if turns { 1 } else { 2 }, c))) {
             near_edge.push((first, norm(sub(c, t)), p, c));
         }
@@ -606,7 +719,7 @@ fn lock_features(
         let pts: Vec<usize> = (0..np).filter(|&p| patch_of[p] == idx && target[p].is_some()).collect();
         let widest = pts.iter().map(|&p| 0.5 * reach[p]).fold(0.0f64, f64::max);
         let bvh = Bvh::new(pts.iter().map(|&p| Aabb::of_points([target[p].unwrap()].iter())).collect());
-        for &(c, chain) in &near.features.corners {
+        for &(c, chain) in near.features.corners.iter().filter(|(c, _)| !held.has(*c, ON_PLANE * widest)) {
             let r = CORNER_DISTANCE * widest;
             let q = Aabb { lo: [c[0] - r, c[1] - r, c[2] - r], hi: [c[0] + r, c[1] + r, c[2] + r] };
             let mut best: Option<(f64, usize)> = None;
@@ -660,6 +773,49 @@ fn lock_features(
     (cand.into_iter().map(put).collect(), rim)
 }
 
+/// Put the feet of the walls, the points they share with the ground a part stands on or with a symmetry
+/// plane, where the surface meets that plane, and the one nearest to each sharp corner of that line onto
+/// the corner, marked in `locked`. Returns how many got a place.
+///
+/// They used to stay on the steps of the mesh, up to half a cell off the surface: the outline of a building
+/// on the ground, and the whole profile of half a car or wing against a symmetry plane.
+#[allow(clippy::too_many_arguments)]
+fn put_feet(
+    mesh: &PolyMesh,
+    wall: &Wall,
+    held: &Held,
+    nears: &[Nearest],
+    patch_of: &[usize],
+    reach: &[f64],
+    locked: &mut HashMap<usize, bool>,
+    target: &mut [Option<V3>],
+) -> usize {
+    let x = mesh.points();
+    // by the surface and the plane they belong to
+    let mut feet: HashMap<(usize, u8), Vec<usize>> = HashMap::new();
+    for p in 0..x.len() {
+        let (Some(n), Some(near)) = (held.plane(p), nears.get(patch_of[p])) else { continue };
+        let tol = ON_PLANE * 0.5 * reach[p];
+        target[p] = near.find_foot(x[p], 0.375 * reach[p], n, wall.area[p], tol).or_else(|| near.find_foot(x[p], 0.5 * reach[p], n, [0.0; 3], tol));
+        if target[p].is_some() {
+            feet.entry((patch_of[p], held.by[p])).or_default().push(p);
+        }
+    }
+    for (&(idx, by), feet) in &feet {
+        let (n, d) = held.planes[by as usize - 2];
+        let finest = feet.iter().map(|&p| 0.5 * reach[p]).fold(f64::INFINITY, f64::min);
+        for (c, chain) in nears[idx].features.across(scale(n, d), n, ON_PLANE * finest) {
+            let off = |p: usize| norm(sub(target[p].unwrap_or(x[p]), c));
+            let fits = |p: usize| off(p) <= CORNER_DISTANCE * 0.5 * reach[p] && chain >= MIN_CHAIN * 0.5 * reach[p];
+            if let Some(p) = feet.iter().copied().filter(|&p| fits(p)).min_by(|&a, &b| off(a).total_cmp(&off(b))) {
+                target[p] = Some(add(x[p], held.along(p, sub(c, x[p]))));
+                locked.insert(p, true);
+            }
+        }
+    }
+    feet.values().map(Vec::len).sum()
+}
+
 /// Two ends of a wall edge whose places on the surface are nearer to each other than this share of
 /// the edge's length have fallen on one another.
 const PINCHED: f64 = 0.02;
@@ -683,6 +839,7 @@ const PINCHED_ON_EDGE: f64 = 0.5;
 fn part_places(
     mesh: &PolyMesh,
     wall: &Wall,
+    held: &Held,
     nears: &[Nearest],
     patch_of: &[usize],
     reach: &[f64],
@@ -709,7 +866,12 @@ fn part_places(
                 }
                 let middle = scale(round.iter().fold([0.0; 3], |s, &q| add(s, q)), 1.0 / round.len() as f64);
                 let to = add(here, scale(sub(middle, here), 0.7));
-                if on_edge { near.features.nearest(to, reach[p], MIN_CHAIN * 0.5 * reach[p]) } else { near.find(to, reach[p]) }.unwrap_or(here)
+                match held.plane(p) {
+                    Some(n) => near.find_foot(add(here, held.along(p, sub(to, here))), reach[p], n, [0.0; 3], ON_PLANE * 0.5 * reach[p]),
+                    None if on_edge => near.features.nearest(to, reach[p], MIN_CHAIN * 0.5 * reach[p]),
+                    None => near.find(to, reach[p]),
+                }
+                .unwrap_or(here)
             })
             .collect();
         let furthest = moving.iter().zip(&places).map(|(&p, &to)| norm(sub(to, target[p].unwrap())) / reach[p]).fold(0.0, f64::max);
@@ -875,7 +1037,6 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
     let x0 = mesh.points().to_vec();
     // which points sit on which snapped patch, and which are held by other boundaries
     let mut target: Vec<Option<V3>> = vec![None; np];
-    let mut fixed = vec![false; np];
     let mut wall = vec![false; np];
     let mut reach = vec![0.0f64; np];
     // the front and back of a 2D mesh do not hold points: the move stays in their plane
@@ -886,21 +1047,15 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         .map(|p| (p.name.clone(), p.faces()))
         .collect();
     let fa = mesh.face_areas();
-    for (name, faces) in &patches {
-        let snapped = surfaces.iter().any(|(s, _)| s == name);
-        for f in faces.clone() {
-            let h = norm(fa[f]).sqrt();
-            for &p in mesh.face(f) {
-                if snapped {
-                    wall[p] = true;
-                    reach[p] = reach[p].max(2.0 * h);
-                } else {
-                    fixed[p] = true;
-                }
-            }
+    let names: Vec<&str> = surfaces.iter().map(|(n, _)| *n).collect();
+    for f in patches.iter().filter(|(name, _)| names.contains(&name.as_str())).flat_map(|(_, faces)| faces.clone()) {
+        let h = norm(fa[f]).sqrt();
+        for &p in mesh.face(f) {
+            wall[p] = true;
+            reach[p] = reach[p].max(2.0 * h);
         }
     }
-    let names: Vec<&str> = surfaces.iter().map(|(n, _)| *n).collect();
+    let held = Held::new(mesh, &patches, &names);
     let the_wall = Wall::new(mesh, &patches, &names);
     // the sharp edges of each surface; round a part those between two named surfaces are among them, and the lines
     // between the surfaces of a volume are its seams, sharp or not
@@ -921,10 +1076,17 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
             for f in patch.faces() {
                 for &p in mesh.face(f) {
                     // the first of the surfaces of a volume that has the point keeps it: a seam sees to the others
-                    if fixed[p] || seen[p] == idx || (mode == Mode::Inside && target[p].is_some()) {
+                    if seen[p] == idx || (mode == Mode::Inside && target[p].is_some()) {
                         continue;
                     }
                     seen[p] = idx;
+                    if !held.free(p) {
+                        // (the foot of a wall: `put_feet` sees to it)
+                        if patch_of[p] == usize::MAX {
+                            patch_of[p] = idx;
+                        }
+                        continue;
+                    }
                     // beside the edge of a box the last point of one side can lie nearer to the other
                     // side; its own is half a cell away at most
                     let faces = near.find_facing(x0[p], 0.375 * reach[p], the_wall.area[p]).map(|t| (0, t));
@@ -940,7 +1102,8 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         nears.push(near);
     }
     // sharp edges of the surfaces: the wall points nearest to them go onto them
-    let (on_edges, rim) = lock_features(mesh, &patches, &names, &nears, &patch_of, &reach, &the_wall, &mut target);
+    let (mut on_edges, rim) = lock_features(mesh, &patches, &names, &nears, &patch_of, &reach, &the_wall, &held, &mut target);
+    let feet = put_feet(mesh, &the_wall, &held, &nears, &patch_of, &reach, &mut on_edges, &mut target);
     // the lines where the surfaces of a volume meet: the points both have go onto them
     let seams = match mode {
         Mode::Inside => FeatureLines::seams(&all),
@@ -948,12 +1111,12 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
     };
     let on_seams = lock_seams(mesh, &names, &seams, &x0, &reach, &mut target);
     // the points on those lines stay there, as the ones at a corner do: the others make room
-    let mut held = on_edges.clone();
-    held.extend(on_seams.keys().map(|&p| (p, true)));
-    let parted = part_places(mesh, &the_wall, &nears, &patch_of, &reach, &held, &rim, &mut target);
+    let mut stay = on_edges.clone();
+    stay.extend(on_seams.keys().map(|&p| (p, true)));
+    let parted = part_places(mesh, &the_wall, &held, &nears, &patch_of, &reach, &stay, &rim, &mut target);
     if std::env::var("FC_DBG_SNAP").is_ok() {
         let lines: usize = nears.iter().map(|n| n.features.len()).sum();
-        eprintln!("snap: {lines} sharp edges, {} wall points put on them, {parted} points moved apart", on_edges.len());
+        eprintln!("snap: {lines} sharp edges, {} wall points put on them, {feet} points of the walls' feet put on the surface, {parted} points moved apart", on_edges.len());
     }
     progress.check()?;
     progress.at(Stage::Snap, 0.2);
@@ -980,7 +1143,7 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         let mut next = Vec::new();
         for &p in &front {
             for &q in &nbrs[p] {
-                if layer[q] == usize::MAX && !fixed[q] && !wall[q] {
+                if layer[q] == usize::MAX && (held.free(q) || held.plane(q).is_some()) && !wall[q] {
                     layer[q] = l;
                     next.push(q);
                 }
@@ -989,7 +1152,7 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         front = next;
     }
     let free: Vec<usize> = (0..np).filter(|&p| layer[p] != usize::MAX && layer[p] > 0).collect();
-    diffuse(&free, &nbrs, layers, &mut d, &mut Vec::new());
+    diffuse(&free, &nbrs, &held, layers, &mut d, &mut Vec::new());
     progress.check()?;
     progress.at(Stage::Snap, 0.3);
     let moved = (0..np).filter(|&p| layer[p] != usize::MAX).collect();
@@ -1086,7 +1249,7 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
     if clean && relax > 0 {
         let settings = Relax {
             nears: &nears, patch_of: &patch_of, target: &target, reach: &reach, s: &s,
-            layer: &layer, nbrs: &nbrs, checks: &checks, layers, cos_max, patches: &patches,
+            layer: &layer, nbrs: &nbrs, held: &held, checks: &checks, layers, cos_max, patches: &patches,
             snapped: names, seams: &seams, on_seams: &on_seams, retry: mode == Mode::Inside,
         };
         if let Err(error) = relax_wall(mesh, &settings, &mut motion, relax, progress) {
@@ -1151,7 +1314,7 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         let _ = std::fs::write(path, csv);
     }
     let mut r = SnapReport::default();
-    for p in 0..np {
+    for p in (0..np).filter(|&p| held.free(p)) {
         if let Some(t) = target[p] {
             if s[p] >= 0.999 {
                 r.snapped += 1;

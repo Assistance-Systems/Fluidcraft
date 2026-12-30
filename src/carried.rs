@@ -14,12 +14,16 @@
 //!
 //! With the density of an ideal gas a cubic metre has less in it the warmer it is, so there they go along as
 //!
+//! ```text
 //!     H = T₀ (1 − T₀/T)   and   Z = X T₀/T.
+//! ```
 //!
 //! Such a cubic metre has the heat ρ c_p (T − T₀) = ρ₀ c_p H over the surroundings, and as much of the gas as Z would be at
 //! their temperature. Its density is
 //!
+//! ```text
 //!     ρ/ρ₀ = 1 − (M_c/M₀) H/T₀ + Σ (Z − Z₀) (M − M_c)/M₀
+//! ```
 //!
 //! where M is the molar mass of a gas, M_c that of the one that carries them and M₀ that of the surroundings. So the heat and
 //! the gas that are let out, and the lift that they have, are right however hot the gas is. (A gas is taken to hold as much
