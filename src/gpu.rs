@@ -15,10 +15,12 @@ use wgpu::util::DeviceExt;
 mod carried;
 mod eddies;
 mod gusts;
+mod means;
 mod wall_law;
 mod zones;
 pub(crate) use carried::{CarriedGpu, LevelsGpu};
 use gusts::GustGpu;
+use means::MeansGpu;
 use wall_law::LawGpu;
 pub(crate) use zones::ZoneGpu;
 
@@ -281,6 +283,8 @@ pub struct GpuSolver {
     pub(crate) eddies: wgpu::Buffer,
     /// what the fluid carries; `None` when it carries nothing
     pub(crate) carried: Option<CarriedGpu>,
+    /// the flow over time; `None` when the run keeps no means
+    means: Option<MeansGpu>,
     /// the mouths in walls that draw fluid in, and what the fluid that comes out of mouths brings of its own; the point moments
     /// are taken about, in cells
     drawn: Option<carried::Pass>,
@@ -523,6 +527,7 @@ impl GpuSolver {
             enough_buffers(&limits, carried::STEP_BUFFERS, "smoke, gas and heat that the fluid takes along")?;
         }
         let carried = CarriedGpu::new(&device, cpu, soa, of, zones.as_ref(), law.as_ref());
+        let means = MeansGpu::new(&device, &limits, cpu, soa, [&params_buf, &flags_buf], &f, zones.as_ref(), carried.as_ref().map(|c| &c.amounts), (gx, gy))?;
         let bg_main = [0usize, 1].map(|c| {
             let mut entries = vec![
                 entry(0, &params_buf),
@@ -662,6 +667,7 @@ impl GpuSolver {
             law,
             eddies,
             carried,
+            means,
             drawn,
             own: cpu.mouths.clone(),
             mr,
@@ -720,6 +726,18 @@ impl GpuSolver {
         }
     }
 
+    /// Whether the run looks at the flow after `step` steps, for its mean.
+    pub(crate) fn looks_after(&self, step: usize) -> bool {
+        self.means.as_ref().is_some_and(|m| m.when().after(step))
+    }
+
+    /// Do that, after the step `step` of the coarsest grid.
+    pub(crate) fn encode_look(&mut self, encoder: &mut wgpu::CommandEncoder, step: usize) {
+        if let Some(m) = &mut self.means {
+            m.encode(encoder, self.cur, step);
+        }
+    }
+
     /// Queue `k` time steps on the GPU without waiting for them. Their force sum is read back
     /// later by [`GpuSolver::collect`]; at most [`RING`] chunks are in flight, so this waits
     /// for the oldest one only when the queue is full. The GPU never idles between chunks.
@@ -746,7 +764,12 @@ impl GpuSolver {
             // short submissions, so that others get to the device in between
             let batch = left.min(steps_at_a_time(self.n));
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("steps") });
-            self.encode_steps(&mut encoder, batch);
+            for _ in 0..batch {
+                self.encode_steps(&mut encoder, 1);
+                if self.looks_after(self.time) {
+                    self.encode_look(&mut encoder, self.time);
+                }
+            }
             left -= batch;
             if left > 0 {
                 self.queue.submit(Some(encoder.finish()));
@@ -1037,6 +1060,9 @@ impl GpuSolver {
         }
         if let Some(law) = &self.law {
             LawGpu::bring_back(bytemuck::cast_slice(&self.read(&law.now, law.now.size())), cpu);
+        }
+        if let Some(m) = &self.means {
+            m.download(cpu, |buf, bytes| self.read(buf, bytes));
         }
         cpu.time = self.time;
     }

@@ -594,8 +594,6 @@ pub struct Refined {
     surf_acc: Vec<[f64; 6]>,
     /// Coarse steps taken.
     pub time: usize,
-    /// When all levels look at the flow for its means ([`Refined::keep_means`]).
-    pub(crate) looks: crate::solver::Looks,
 }
 
 /// Velocity and density of a cell, with solid cells at rest.
@@ -942,7 +940,7 @@ impl Refined {
             }
             levels.push(Level { solver: s, region: if l == 0 { None } else { Some(regions[l - 1]) }, on: on[l], near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default(), rim: Default::default() });
         }
-        let mut r = Refined { levels, force: [0.0; 3], torque: [0.0; 3], surf: vec![], surf_acc: vec![], time: 0, looks: Default::default() };
+        let mut r = Refined { levels, force: [0.0; 3], torque: [0.0; 3], surf: vec![], surf_acc: vec![], time: 0 };
         for l in 1..nlev {
             r.couple(l);
         }
@@ -1029,7 +1027,7 @@ impl Refined {
     /// One level only: the uniform grid of `s`.
     pub fn single(s: Solver) -> Refined {
         let on = sides(&s.faces);
-        Refined { levels: vec![Level { solver: s, region: None, on, near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default(), rim: Default::default() }], force: [0.0; 3], torque: [0.0; 3], surf: vec![], surf_acc: vec![], time: 0, looks: Default::default() }
+        Refined { levels: vec![Level { solver: s, region: None, on, near: vec![], ghosts: vec![], covered: vec![], old: vec![], new: vec![], held: Default::default(), rim: Default::default() }], force: [0.0; 3], torque: [0.0; 3], surf: vec![], surf_acc: vec![], time: 0 }
     }
 
     /// Start every level from the equilibrium of the density and velocity `f` gives at each

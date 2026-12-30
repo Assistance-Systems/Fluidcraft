@@ -372,6 +372,11 @@ impl GpuRefined {
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("refined steps") });
             for _ in 0..batch {
                 self.encode_level(&mut enc, 0);
+                // (all levels are at the same moment now)
+                let step = self.levels[0].time;
+                if self.levels[0].looks_after(step) {
+                    self.levels.iter_mut().for_each(|g| g.encode_look(&mut enc, step));
+                }
             }
             left -= batch;
             if left > 0 {

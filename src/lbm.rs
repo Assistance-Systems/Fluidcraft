@@ -107,10 +107,11 @@ fn write_state(case: &TunnelCase, w: &mut Writer) {
         w.f64s("carried", &st.all_amounts());
     }
     // the mean of the flow so far
-    let (looks, means) = st.means_so_far();
+    let (looks, since) = st.looks();
     if looks > 0 {
         w.u64("mean_looks", looks);
-        w.bytes("means", &means.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+        w.u64("mean_since", since as u64);
+        w.bytes("means", &st.means_so_far().iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
     }
     // the sample under way as far as it has come
     let s = case.sim.sums();
@@ -165,7 +166,12 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
     // (a state from before the fluid carried anything has none of it: it begins now)
     let carried = if r.has("carried") { Some(r.f64s("carried")?) } else { None };
     let steady = if r.has("steady_strain") { Some(r.f64s("steady_strain")?) } else { None };
-    let means = if r.has("means") { Some((r.u64("mean_looks")?, r.bytes("means")?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect::<Vec<_>>())) } else { None };
+    let means = if r.has("means") {
+        let sums = r.bytes("means")?.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect::<Vec<_>>();
+        Some(((r.u64("mean_looks")?, r.u64("mean_since")? as usize), sums))
+    } else {
+        None
+    };
     let mut err = None;
     let put = |s: &mut crate::solver::Solver| {
         err = s.set_populations(&f, t).err();
@@ -177,9 +183,8 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
         if let Some(v) = steady.filter(|_| !s.steady.strain.is_empty()) {
             err = err.take().or(s.set_steady_strain(&v).err());
         }
-        // (means of fewer things, from before the fluid carried another one, begin again)
-        if let Some((looks, v)) = means.filter(|m| s.keeps_means() && m.1.len() == s.means_so_far().1.len()) {
-            err = err.take().or(s.go_on_with_means(looks, v).err());
+        if let Some((looks, v)) = means {
+            s.go_on_with_means(looks, v);
         }
     };
     case.sim.replace_state(put).map_err(CheckpointError::Mismatch)?;

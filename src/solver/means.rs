@@ -51,8 +51,11 @@ impl Looks {
 /// The means in the cells of one grid.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Means {
-    /// How many looks are in them.
+    /// When there is a look at the flow. The steps are those of the coarsest grid of the run.
+    pub when: Looks,
+    /// How many looks are in them, and after which step the first of those was.
     pub looks: u64,
+    pub since: usize,
     /// How many numbers a cell has.
     pub each: usize,
     /// Those of one cell after the other. Empty: the grid keeps no means.
@@ -71,42 +74,42 @@ pub struct Mean {
 }
 
 impl Refined {
-    /// Keep the means of the flow on all levels, with a look at the steps `looks`.
-    pub fn keep_means(&mut self, looks: Looks) {
-        self.looks = looks;
-        self.levels.iter_mut().for_each(|l| l.solver.keep_means(looks.every > 0));
+    /// Keep the means of the flow on all levels, with a look at it `when` it is time to.
+    pub fn keep_means(&mut self, when: Looks) {
+        self.levels.iter_mut().for_each(|l| l.solver.keep_means(when));
     }
 
     /// After a step of the coarsest grid: look at the flow, if it is time to.
     pub(crate) fn look(&mut self) {
-        if self.looks.after(self.time) {
-            self.levels.iter_mut().for_each(|l| l.solver.look());
+        let (step, when) = (self.levels[0].solver.time, self.levels[0].solver.means.when);
+        if when.after(step) {
+            self.levels.iter_mut().for_each(|l| l.solver.look(step));
         }
     }
 }
 
 impl Solver {
-    /// Begin the means of the flow, or keep none.
-    pub fn keep_means(&mut self, on: bool) {
-        let each = if on { OF_THE_FLOW + 2 * self.cargo.what.len() } else { 0 };
-        self.means = Means { looks: 0, each, sums: vec![0.0; each * self.grid.n()] };
+    /// Begin the means of the flow, with a look at it `when` it is time to; none where that is never.
+    pub fn keep_means(&mut self, when: Looks) {
+        let each = if when.every > 0 { OF_THE_FLOW + 2 * self.cargo.what.len() } else { 0 };
+        self.means = Means { when, looks: 0, since: 0, each, sums: vec![0.0; each * self.grid.n()] };
     }
 
-    /// Whether the means of the flow are kept.
-    pub fn keeps_means(&self) -> bool {
-        !self.means.sums.is_empty()
+    /// When there is a look at the flow for its means. `None`: they are not kept.
+    pub fn looks_at(&self) -> Option<Looks> {
+        Some(self.means.when).filter(|when| when.every > 0)
     }
 
-    /// How many looks at the flow are in the means.
-    pub fn looks(&self) -> u64 {
-        self.means.looks
+    /// How many looks at the flow are in the means, and after which step the first of them was.
+    pub fn looks(&self) -> (u64, usize) {
+        (self.means.looks, self.means.since)
     }
 
-    /// Put the flow as it is into the means.
-    pub fn look(&mut self) {
+    /// Put the flow as it is after the step `step` into the means.
+    pub fn look(&mut self, step: usize) {
         let mut m = std::mem::take(&mut self.means);
         if !m.sums.is_empty() {
-            m.looks += 1;
+            m.counted(step);
             let share = 1.0 / m.looks as f64;
             let things = self.cargo.what.len();
             m.sums.par_chunks_mut(m.each).enumerate().filter(|(cell, _)| !is_solid(self.flags[*cell])).for_each(|(cell, sums)| {
@@ -149,7 +152,7 @@ impl Solver {
     /// Go on with the means of the `old` cells on a level that is made anew, `was` the number that a cell had there. One that is new has
     /// those of the cell of its `parent` that it is `within`.
     pub(crate) fn keep_old_means(&mut self, old: &Solver, parent: &Solver, was: impl Fn(usize) -> Option<usize> + Sync, within: impl Fn(usize) -> usize + Sync) {
-        let each = old.means.each;
+        let Means { when, looks, since, each, .. } = old.means;
         if old.means.sums.is_empty() {
             return;
         }
@@ -158,20 +161,30 @@ impl Solver {
             let (of, k) = was(i).map_or_else(|| (parent, within(i)), |k| (old, k));
             out.copy_from_slice(&of.means.sums[each * k..each * (k + 1)]);
         });
-        self.means = Means { looks: old.means.looks, each, sums };
+        self.means = Means { when, looks, since, each, sums };
     }
 
-    /// The means as they are, for a run that goes on from here: how many looks are in them, and the numbers of one cell after the other.
-    pub fn means_so_far(&self) -> (u64, &[f32]) {
-        (self.means.looks, &self.means.sums)
+    /// The numbers of the means, those of one cell after the other, for a run that goes on from here with [`Solver::looks`].
+    pub fn means_so_far(&self) -> &[f32] {
+        &self.means.sums
     }
 
-    /// Go on from what [`Solver::means_so_far`] gave.
-    pub fn go_on_with_means(&mut self, looks: u64, sums: Vec<f32>) -> Result<(), String> {
-        if sums.len() != self.means.sums.len() {
-            return Err(format!("the saved state has {} numbers of the mean flow, and this lattice {}", sums.len(), self.means.sums.len()));
+    /// Go on from what a run had after `looks` looks, the first of them `since` a step. Means that began before the time from which on this
+    /// run takes them begin again, and so do those of other things than its fluid carries.
+    pub fn go_on_with_means(&mut self, (looks, since): (u64, usize), sums: Vec<f32>) {
+        let m = &mut self.means;
+        if since >= m.when.from && sums.len() == m.sums.len() {
+            (m.looks, m.since, m.sums) = (looks, since, sums);
         }
-        (self.means.looks, self.means.sums) = (looks, sums);
-        Ok(())
+    }
+}
+
+impl Means {
+    /// There is one more look, after the step `step`.
+    pub fn counted(&mut self, step: usize) {
+        self.looks += 1;
+        if self.looks == 1 {
+            self.since = step;
+        }
     }
 }

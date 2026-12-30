@@ -13,7 +13,7 @@ use crate::refine::{self, Refined, Region};
 use crate::sim::Sim;
 use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
-use fluidcraft_case::setup::WallTreatment;
+use fluidcraft_case::setup::{ScaleResolving, WallTreatment};
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_mesh::memory::{self, Fit, Left};
 use rayon::prelude::*;
@@ -1278,15 +1278,15 @@ impl TunnelCase {
             warnings.extend(o.carries.placed(&carried.whose, &solver.sources_on(), dx)?);
         }
         let total_steps = (o.flow_throughs * dims[0] as f64 / u) as usize;
-        // (nor does anybody ask for the mean of the simplified run)
+        // (nobody asks for the mean of the simplified run)
         if let Some(from) = o.means.filter(|_| re_cap.is_none()) {
-            let settled = if faces.still() { total_steps / 2 } else { ((SETTLED * dims[0] as f64 / u) as usize).min(total_steps / 2) };
             let from = match from {
-                MeansFrom::Settled => settled,
-                MeansFrom::Time(t) => (t / dt).ceil().max(0.0) as usize,
+                MeansFrom::Settled if faces.still() => total_steps / 2,
+                MeansFrom::Settled => ((ScaleResolving::WASH_OUT_FLOW_THROUGHS * dims[0] as f64 / u) as usize).min(total_steps / 2),
+                MeansFrom::Time(t) => (t / dt).ceil() as usize,
             };
-            // one for each cell that the fastest of it goes
-            let every = (1.0 / (to_lattice * o.speed.hypot(o.carries.peak))).round().clamp(1.0, 50.0) as usize;
+            // a look for every other cell that the fastest of it goes: an eddy is larger than that
+            let every = (2.0 / (to_lattice * o.speed.hypot(o.carries.peak))).round().clamp(1.0, 50.0) as usize;
             solver.keep_means(crate::solver::Looks { from: from.max(1), every });
         }
         let init_note = match seed {
@@ -1461,8 +1461,7 @@ impl TunnelCase {
 
     /// The time from which on the run takes the mean of the flow, s ([`TunnelOpts::means`]). `None`: it takes none.
     pub fn means_from(&self) -> Option<f64> {
-        let looks = self.sim.levels_cached().looks;
-        (looks.every > 0).then(|| looks.from as f64 * self.dt)
+        self.sim.setup().looks_at().map(|when| when.from as f64 * self.dt)
     }
 
     /// The physics zones in the flow, and what they have done to it.
