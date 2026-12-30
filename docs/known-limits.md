@@ -142,6 +142,12 @@ have to find them by trial. Each one is checked against the code or the docs of 
   force of a rotating zone among it, and one blade's sector of a wind turbine gave 5 % more power than
   all three blades on the same cells when it had 19 288 of them, and 0.5 % more when it had 69 648
   ([VALIDATION.md](../VALIDATION.md#rotating-parts)). Run a sector from 0.13.0 again if its grid is coarse.
+* [Actuator lines](models/actuator-line.md) give a rotor too much power as long as the cells are
+  large beside its blades. The force is spread over two cells, and the tip vortices it leaves slow
+  the air at the tips too little: 18 % too much for a model wind turbine at its design point with 8
+  cells along the radius and 10 % with 16, and 39 and 23 % when it turns a third faster. There is no
+  correction for that yet. A [disk on its blade elements](models/propeller-disk.md#blade-elements)
+  is 5 and 6 % over there: take the power from the disk, and the lines for the wake as it turns.
 * A steady run smooths the pressure from cell to cell, the more the larger the cells are and the nearer
   the momentum relaxation is to 1, and more than a run in time does. On coarse grids that moves a
   rotor's numbers by some per cent. The turbine of a stirred tank, standing still in a rotating zone,

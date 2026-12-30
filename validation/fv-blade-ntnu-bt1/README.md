@@ -29,7 +29,32 @@ root is left out, and the first section goes on to the hub. Every section takes 
 Reynolds number. Prandtl's tip loss, k-ω SST, steady.
 
 ## Results
-The runs are on their way.
+Power and thrust coefficients on 180 810 cells, in brackets the distance from the measurement:
+
+| Tip speed ratio | C_P | measured | C_T | measured |
+|---|---|---|---|---|
+| 4.5 | 0.458 (+3 %) | 0.445 | 0.672 (−4 %) | 0.698 |
+| 6 | 0.484 (+5 %) | 0.462 | 0.819 (+1 %) | 0.811 |
+| 8 | 0.419 (+6 %) | 0.397 | 0.949 (+3 %) | 0.923 |
+| 10 | 0.247 (+27 %) | 0.195 | 1.087 (+13 %) | 0.963 |
+
+| Cells at tip speed ratio 6 | Along the radius | C_P | C_T |
+|---|---|---|---|
+| 31 668 | 6 | 0.489 | 0.822 |
+| 67 620 | 8 | 0.466 | 0.807 |
+| 257 600 | 14 | 0.474 | 0.812 |
+| 625 152 | 20 | 0.472 | 0.811 |
+| Measured | | 0.462 ± 3 % | 0.811 ± 2 % |
+
+In a tunnel four times as wide and as high (423 168 cells) C_P and C_T are 0.407 and 0.638 against 0.394 and 0.627 at the ratio 4.5, 0.410 and 0.761 against 0.393 and 0.746 at 6
+by the theory of rotors: blade elements in 200 rings that each take their momentum from the stream, with the
+same sections and tip loss. At 8 and above the outer rings of that theory stop more than 40 % of the stream, where it does
+not hold.
+
+Up to 0.14.0 a disk's force was multiplied by Prandtl's factor. The same runs then gave
+0.416 and 0.571 at the ratio 4.5, 0.497 and 0.747 at 6, 0.464 and 0.894 at 8, and 0.279 and 1.033 at 10. Now the
+blades near the tips meet more of what their lift induces, as Glauert meant the factor
+(docs/models/propeller-disk.md).
 
 ## Tolerances
 See tolerances.toml.
@@ -41,6 +66,8 @@ See tolerances.toml.
   carried outwards and stalls later, so a disk gives too little lift where the blade stalls.
 * The disk averages the blades over a turn: no tip vortices and nothing that passes with the
   blades.
+* Status: partial, for the ratio 10, where the blades would stop most of the stream and lift and drag nearly
+  cancel in the power.
 
 ## How to run
 `cargo xtask validate fv-blade-ntnu-bt1` (the coarse disk, half a minute), `--tier standard` (four

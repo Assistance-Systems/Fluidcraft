@@ -17,7 +17,17 @@ that take the tips on by one cell, three inner iterations. The coefficients are 
 of five to eight turns from a stream that knows nothing of the rotor.
 
 ## Results
-The runs are on their way.
+Power and thrust coefficients over the last turn, in brackets the distance from the measurement:
+
+| Tip speed ratio | Cells | Along the radius | Turns | C_P | measured | C_T | measured |
+|---|---|---|---|---|---|---|---|
+| 4.5 | 67 620 | 8 | 5 | 0.446 (0 %) | 0.445 | 0.588 (−16 %) | 0.698 |
+| 6 | 67 620 | 8 | 6 | 0.545 (+18 %) | 0.462 | 0.773 (−5 %) | 0.811 |
+| 8 | 67 620 | 8 | 7 | 0.553 (+39 %) | 0.397 | 0.934 (+1 %) | 0.923 |
+| 6 | 346 320 | 16 | 8 | 0.506 (+10 %) | 0.462 | 0.751 (−7 %) | 0.811 |
+| 8 | 346 320 | 16 | 8 | 0.488 (+23 %) | 0.397 | 0.903 (−2 %) | 0.923 |
+
+The power is too high, the more so the faster the turbine turns, and comes down as the cells get smaller.
 
 ## Tolerances
 See tolerances.toml.
@@ -28,7 +38,7 @@ See tolerances.toml.
 * The force is spread over two cells, which is several times the chord near the tips. The vortices
   that the lines leave behind them are as wide, so they slow the stream at the tips too little, and
   the power comes out too high (Martínez-Tossas, Churchfield and Meneveau 2017). FluidCraft has no
-  correction for the smearing (Meyer Forsting, Pirrung and Ramos-García 2019).
+  correction for the smearing (Meyer Forsting, Pirrung and Ramos-García 2019). Status: partial for that.
 
 ## How to run
 `cargo xtask validate fv-line-ntnu-bt1` (quick tier: a smoke test, seconds), `--tier standard` (the

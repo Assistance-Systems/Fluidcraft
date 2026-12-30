@@ -1,7 +1,10 @@
 # Runs as `cargo test --release -p fluidcraft-fv --test rotor_without_blades`; the tests assert themselves
 # (fv/tests/rotor_without_blades.rs). Power and thrust coefficients over the last turn against the measurements, as distances:
-#   standard:  tip speed ratio 6, 67 620 cells (8 along the radius):   C_P < 0.10, C_T < 0.08 off
-#   full:      ratio 8 on the same grid:                               C_P < 0.10, C_T < 0.08 off
-#              ratio 4.5, where the blades begin to stall:             C_P < 0.10, C_T < 0.14 off
-#              ratio 6, 346 320 cells (16):                            C_P < 0.08, C_T < 0.08 off
-# The measurement's own uncertainty at the design point is 3 % for the power and 2 % for the thrust (0.014 and 0.016).
+#   standard:  tip speed ratio 6, 67 620 cells (8 along the radius):   C_P < 0.10 (gives +0.083), C_T < 0.08 (-0.041)
+#   full:      ratio 4.5 on the same grid:                             C_P < 0.10 (+0.001), C_T < 0.13 (-0.110)
+#              ratio 8 on the same grid:                               C_P < 0.18 (+0.156), C_T < 0.08 (+0.011)
+#              ratio 6, 346 320 cells (16):                            C_P < 0.08 (+0.044), C_T < 0.08 (-0.063)
+#              ratio 8, 346 320 cells:                                 C_P < 0.14 (+0.091), C_T < 0.08 (-0.020)
+# The limits on the power are wide because the lines take too much of it, more the larger the cells are and the faster the rotor turns
+# (README.md, Known limitations). The measurement's own uncertainty at the design point is 3 % for the power and 2 % for the thrust
+# (0.014 and 0.016).

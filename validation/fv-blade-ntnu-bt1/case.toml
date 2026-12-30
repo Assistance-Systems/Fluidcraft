@@ -10,10 +10,10 @@ model = "a propeller disk on its blade elements (rotor type turbine) with Prandt
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "partial"
 work_package = "VAL-BLADE"
 tests = "Blade-element disk (generalized actuator disk, Virtual Blade Model) of a model wind turbine in its tunnel: power and thrust against the tip speed ratio, on three grids, and in the open against the theory of rotors"
-doc = ""
+doc = "VALIDATION.md#rotating-parts-the-same-wind-turbine-without-its-blades-in-the-grid"
 runner = "cargo-test"
 
 [[harness.run]]

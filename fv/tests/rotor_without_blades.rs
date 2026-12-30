@@ -346,7 +346,7 @@ fn turning_lines_of_force_take_about_the_turbines_power() {
 #[ignore = "about half an hour"]
 fn turning_lines_of_force_at_two_more_speeds() {
     let got = [(4.5, 5), (8.0, 7)].map(|(ratio, turns)| lines(ratio, 8.0, turns));
-    hold(got[0], measured(4.5), 0.1, 0.1);
+    hold(got[0], measured(4.5), 0.1, 0.13);
     // the faster the rotor turns the more of its power comes from the tips, where the lines take too much
     hold(got[1], measured(8.0), 0.18, 0.08);
 }

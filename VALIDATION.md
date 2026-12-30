@@ -3555,6 +3555,8 @@ the ordinary tests (the lines of force only a smoke test), and finer ones behind
 | The same on the finest grid | the same | 354 752 | 133 Pa, 332 W | 126 Pa, 333 W | +5, 0 % |
 | Its eight flows from 1.19 to 1.91 m³/s | the same | 119 884 | | | −19 to +21 %, +1 to +8 % |
 | Wind turbine NTNU T1, tip speed ratio 6 | power, thrust (C_P, C_T) | 155 756 | 0.464, 0.783 | 0.462, 0.811 | 0, −3 % |
+| The same turbine as a disk on its blade elements | the same | 180 810 | 0.484, 0.819 | 0.462, 0.811 | +5, +1 % |
+| The same as three turning lines of force | the same | 346 320 | 0.506, 0.751 | 0.462, 0.811 | +10, −7 % |
 | Turbine of three blade rows (UTRC), C_x/U_m 0.78 | force round the axis on each row | 237 636 | 1.90, 2.42, 2.09 | 1.98, 2.34, 2.05 | −4, +4, +2 % |
 
 The last column is the difference that is left after grid and model together. The sections below
@@ -3892,6 +3894,77 @@ blades begin to stall, −3 % and −3 % at 8, and −21 % and −4 % at 10. The
 steeply that the 0.041 missing in C_P is 0.3 in the ratio. Status: partial, for the ends of the
 curve.
 
+### Rotating parts: the same wind turbine without its blades in the grid
+
+The turbine T1 once more, now with no blade in the grid. The air is pushed with the force that the
+section's lift and drag give at the flow found where the blade is: round the whole turn at once, as
+a [disk](docs/models/propeller-disk.md#blade-elements) in a steady flow, or along three
+[lines](docs/models/actuator-line.md) that turn in time. Case files:
+[`validation/fv-blade-ntnu-bt1/`](validation/fv-blade-ntnu-bt1/) and
+[`validation/fv-line-ntnu-bt1/`](validation/fv-line-ntnu-bt1/), test
+`fv/tests/rotor_without_blades.rs`: the tunnel's own rectangle with walls that slide with the
+stream, cubes of a twelfth of the radius round the disk and of an eighth or a sixteenth round the
+lines. The section's lift and drag are measured as well ([Sarlak and others
+2018](https://doi.org/10.3390/en11061418), at chord Reynolds numbers from 40 000 to 400 000), so
+nothing is fitted to the rotor. k-ω SST, Prandtl's tip loss.
+
+| Tip speed ratio | C_P, disk | C_P, lines | C_P, blades in the grid | measured |
+|---|---|---|---|---|
+| 4.5 | 0.458 (+3 %) | 0.446 (0 %) | 0.422 (−5 %) | 0.445 |
+| 6 | 0.484 (+5 %) | 0.506 (+10 %) | 0.464 (0 %) | 0.462 |
+| 8 | 0.419 (+6 %) | 0.488 (+23 %) | 0.387 (−3 %) | 0.397 |
+| 10 | 0.247 (+27 %) |  | 0.154 (−21 %) | 0.195 |
+
+| Tip speed ratio | C_T, disk | C_T, lines | C_T, blades in the grid | measured |
+|---|---|---|---|---|
+| 4.5 | 0.672 (−4 %) | 0.588 (−16 %) | 0.633 (−9 %) | 0.698 |
+| 6 | 0.819 (+1 %) | 0.751 (−7 %) | 0.783 (−3 %) | 0.811 |
+| 8 | 0.949 (+3 %) | 0.903 (−2 %) | 0.894 (−3 %) | 0.923 |
+| 10 | 1.087 (+13 %) |  | 0.921 (−4 %) | 0.963 |
+
+The disk is on 180 810 cells, the lines on 346 320 at 6 and 8 and on 67 620 at 4.5, and the blades
+in the grid are those of the chapter above.
+
+**The disk** takes 5 % more than the measured power at the design point, with 1 % more thrust, where
+the measurement itself is uncertain by 3 and 2 %. At the ratios 4.5 and 8 it is 3 and 6 % over in
+power and within 4 % in thrust. At 10 the blades would stop most of the stream, and what lift gives
+and drag takes nearly cancel: there it takes 27 % too much, where the blades in the grid took 21 %
+too little. The grid matters less than that:
+
+| Cells at tip speed ratio 6 | Along the radius | C_P | C_T |
+|---|---|---|---|
+| 31 668 | 6 | 0.489 | 0.822 |
+| 67 620 | 8 | 0.466 | 0.807 |
+| 257 600 | 14 | 0.474 | 0.812 |
+| 625 152 | 20 | 0.472 | 0.811 |
+| Measured | | 0.462 ± 3 % | 0.811 ± 2 % |
+
+In a tunnel four times as wide and as high the disk agrees within 4 % with the theory of rotors:
+blade elements in 200 rings that each take their momentum from the stream, with the same sections
+and tip loss. C_P and C_T are 0.407 and 0.638 against 0.394 and 0.627 at the ratio 4.5, 0.410 and
+0.761 against 0.393 and 0.746 at 6. So the solver's part is right, and what is left against the
+measurement comes from the sections' lift and drag and from what a disk leaves out. The real
+tunnel's walls, round a rotor that fills 14 % of it, add 13 % to the power at 4.5 and 18 % at 6.
+
+**The tips.** Up to 0.14.0 a disk's force was multiplied by Prandtl's factor. That loses the drag at
+the tips and leaves the force in the direction of the disk's flow, and gave 8, 17 and 43 % too much
+power at 6, 8 and 10, and 8 % too little thrust at 6. Now a blade near its tip meets more of what
+its own lift induces, as Glauert meant the factor ([how it
+works](docs/models/propeller-disk.md#blade-elements)).
+
+**The lines** take too much: at the design point +18 % in power on 67 620 cells and +10 % on 346
+320, and at 8 +39 and +23 %. At 4.5 the power is right and the thrust 16 % low. Their force is
+spread over two cells, which is several times the chord near the tips, so the vortices that leave
+the lines are as wide and slow the air at the tips too little ([Martínez-Tossas and others
+2017](https://arxiv.org/pdf/1511.04117), [Meyer Forsting and others
+2019](https://wes.copernicus.org/articles/4/369/2019/)). FluidCraft has no correction for that yet.
+Use the lines for what turns behind a rotor, and the disk for its power.
+
+Three of the groups that predicted this test for the paper had no blades in their grids either (its
+table 3): lines of force in a large-eddy simulation on 29 million cells (UU-DTU) gave 0.428 and
+0.748, blade elements with momentum theory (Vrije) 0.457 and 0.856, and blade elements in a k-ε flow
+(CMR) 0.433 and 0.785. Status: partial, for the disk's upper end and the lines' power.
+
 ### Rotating parts: a turbine of three blade rows (UTRC)
 
 22 guide vanes, 28 blades and 28 vanes between a hub of 1.22 m and a casing of 1.52 m: the large-scale
@@ -4084,9 +4157,9 @@ since.
 | Gas mixtures | `fv-species-stefan-tube` | Exact (Bird, Stewart & Lightfoot 2002, §18.2) | Evaporation flux and profile through a stagnant gas | Not validated yet |
 | Gas mixtures | `fv-species-helium-plume` | O'Hern et al. (2005), J. Fluid Mech. 544 | Puffing frequency, velocity and helium concentration of a 1 m helium plume | Not validated yet: profiles to be digitised |
 | Gas mixtures | `fv-species-thorney-island` | McQuaid & Roebuck (1985), EUR 10029 EN (Thorney Island trial 8) | Heavy-gas cloud concentrations downwind of an instantaneous release | Not validated yet: data to be digitised |
-| Blade-element disk | `fv-blade-ntnu-bt1` | Krogstad & Eriksen (2013), Renewable Energy 50 (NTNU Blind test 1) | Power and thrust coefficients against tip speed ratio | Not validated yet: data to be digitised, polars to type in |
+| Blade-element disk | `fv-blade-ntnu-bt1` | Bartl & Sætran (2017), Wind Energ. Sci. 2 (the turbine of the NTNU Blind tests); the section by Sarlak et al. (2018), Energies 11(6) | Power and thrust coefficients against tip speed ratio | **Partial**: at the design point +5 % in power and +1 % in thrust, +27 and +13 % at a tip speed ratio of 10; within 4 % of rotor theory in the open |
 | Blade-element disk | `fv-blade-nrel-5mw` | Jonkman, Butterfield, Musial & Scott (2009), NREL/TP-500-38060 (code-to-code) | Power, thrust and spanwise loads of the NREL 5-MW rotor | Not validated yet: polars to type in |
-| Actuator line | `fv-line-ntnu-bt1` | Krogstad & Eriksen (2013), Renewable Energy 50 (NTNU Blind test 1) | Power and thrust coefficients, wake deficit | Not validated yet: data to be digitised, polars to type in |
+| Actuator line | `fv-line-ntnu-bt1` | as the disk above | Power and thrust coefficients at three tip speed ratios | **Partial**: at the design point +18 % in power on 8 cells along the radius and +10 % on 16, −7 % in thrust; no correction for the smearing of the force |
 | Solidification and melting | `fv-stefan-melting` | Exact (Neumann's solution of the Stefan problem; Carslaw & Jaeger 1959, §11.2) | Melt front against time at Ste = 0.1 | **Verified** (melted thickness within 1 % of the exact front at four times) |
 | Solidification and melting | `fv-gallium-melting-gau-viskanta` | Gau & Viskanta (1986), J. Heat Transfer 108 | Melt front positions in a side-heated gallium cavity | Not validated yet: fronts to be digitised |
 | Solidification and melting | `fv-tin-melting-bertrand` | Bertrand et al. (1999), Int. J. Therm. Sci. 38, case 2; Alexiades, Hannoun & Mai (2003) | Melt front and liquid fraction of tin in a side-heated cavity | Not validated yet: curves to be digitised |

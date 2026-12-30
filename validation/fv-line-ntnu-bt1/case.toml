@@ -11,10 +11,10 @@ model = "an actuator line (rotor type turbine), Gaussian width two cells, Prandt
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "partial"
 work_package = "VAL-BLADE"
 tests = "Actuator line of a model wind turbine in its tunnel: power and thrust at three tip speed ratios, and at the design point on two grids"
-doc = ""
+doc = "VALIDATION.md#rotating-parts-the-same-wind-turbine-without-its-blades-in-the-grid"
 runner = "cargo-test"
 
 [[harness.run]]

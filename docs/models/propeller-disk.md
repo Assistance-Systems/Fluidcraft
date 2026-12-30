@@ -173,9 +173,11 @@ hub, the rotation and Prandtl's tip loss of:
 * **NTNU Blind test 1** (`ntnu_blind_test_1`): the NTNU model turbine of the "Blind test"
   workshop (Krogstad, Eriksen & Melheim 2011, Table 3; Krogstad & Eriksen 2013), R = 0.447 m,
   NREL S826 aerofoil, design tip speed ratio 6 at 10 m/s (1282 rpm). Its S826 polar at the
-  rotor's Reynolds number (about 10⁵) and the root cylinder's drag are not tabulated there:
-  type them from a measurement or a computation at that Reynolds number (Somers 2005 gives the
-  S826 at full-scale Reynolds numbers).
+  rotor's Reynolds number (about 10⁵) and the root cylinder's drag are not tabulated there. The
+  S826's lift and drag measured at chord Reynolds numbers from 40 000 to 400 000 (Sarlak et al.
+  2018) are in the validation case, `validation/fv-blade-ntnu-bt1/s826-lift.csv` and
+  `s826-drag.csv`: type in the rows nearest the rotor's (Somers 2005 gives the S826 at full-scale
+  Reynolds numbers).
 
 **What the run shows.** The field "Propeller force"; in the output window the thrust, torque
 and power with J, KT, KQ and the open-water efficiency η₀ = J KT/(2π KQ) for a propeller, or
@@ -275,7 +277,8 @@ free-surface run as well. Porous zones and nets act in free-surface runs too
   beyond the mean slipstream (an [actuator line](actuator-line.md) has them). In
   blade-element mode the thrust and torque come from the sections, averaged over a revolution.
 * Blade elements: rigid, straight blades in the rotor plane (no sweep, cone, tilt or yaw
-  correction), polars without Reynolds-number dependence or rotational augmentation, no stall
+  correction), polars without Reynolds-number dependence (give the sections polars of their own
+  where the chord's Reynolds number changes much along the blade) or rotational augmentation, no stall
   model beyond the polars' rows, no dynamic stall. The published rotors' polars that their
   reports do not tabulate are left to type in.
 * The advance speed at the disk is an estimate (above). Run reports and monitors of the disk's
@@ -301,13 +304,22 @@ free-surface run as well. Porous zones and nets act in free-surface runs too
   disk under calm water pushes the water with its thrust, a disk cut by the surface gives the
   thrust of its part under water and warns.
 
-Blade elements: `fv-blade-ntnu-bt1` (the NTNU Blind test 1 turbine, Krogstad & Eriksen 2013, to
-be digitised) and `fv-blade-nrel-5mw` (code-to-code against published BEM results for the NREL
-5-MW); the smoke test `fv/tests/blade_element.rs` runs one in seconds.
+Blade elements:
+
+* `fv-blade-ntnu-bt1`: a model wind turbine (D 0.944 m) in NTNU's wind tunnel (Bartl & Sætran
+  2017), with the section's measured lift and drag (Sarlak et al. 2018). On 181 000 cells the power
+  is +5 % and the thrust +1 % off at the design point, +3 and −4 % at a tip speed ratio of 4.5,
+  +6 and +3 % at 8, and +27 and +13 % at 10; in the open it agrees within 4 % with the
+  theory of rotors ([VALIDATION.md](../../VALIDATION.md#rotating-parts-the-same-wind-turbine-without-its-blades-in-the-grid)).
+* `fv-blade-nrel-5mw`: code-to-code against published BEM results for the NREL 5-MW, not run yet.
+* The smoke test `fv/tests/blade_element.rs` runs one in seconds.
 
 ## References
 
 * Abbott, I. H. & von Doenhoff, A. E. (1959), Theory of Wing Sections, Dover.
+* Bartl, J. & Sætran, L. (2017), Blind test comparison of the performance and wake flow between two
+  in-line wind turbines exposed to different turbulent inflow conditions, Wind Energy Science 2,
+  55–76, doi:10.5194/wes-2-55-2017.
 * Burton, T., Jenkins, N., Sharpe, D. & Bossanyi, E. (2011), Wind Energy Handbook, 2nd ed.,
   Wiley, ch. 3.
 * Carlton, J. (2019), Marine Propellers and Propulsion, 4th ed., Butterworth-Heinemann.
@@ -346,6 +358,9 @@ be digitised) and `fv-blade-nrel-5mw` (code-to-code against published BEM result
 * Pirrung, G. R. & van der Laan, M. P. (2018), A simple improvement of a tip loss model for
   actuator disc and actuator line simulations, Wind Energy Science Discussions,
   doi:10.5194/wes-2018-59 (later in Wind Energy 23(4), 1154–1163, 2020).
+* Sarlak, H., Frère, A., Mikkelsen, R. & Sørensen, J. N. (2018), Experimental investigation of
+  static stall hysteresis and 3-dimensional flow structures for an NREL S826 wing section of finite
+  span, Energies 11(6), 1418, doi:10.3390/en11061418.
 * Shang, H., Zhan, C. & Liu, Z. (2021), Numerical simulation of ship maneuvers through
   self-propulsion, Journal of Marine Science and Engineering 9(9), 1017.
 * Shen, W. Z., Mikkelsen, R., Sørensen, J. N. & Bak, C. (2005), Tip loss corrections for wind

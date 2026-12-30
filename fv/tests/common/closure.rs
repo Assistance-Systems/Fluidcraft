@@ -3,6 +3,8 @@
 
 use serde_json::{json, Value};
 
+/// (Not every machine is run with all of them.)
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq)]
 pub enum Closure {
     /// k-ω SST as it is.

@@ -15,7 +15,9 @@ format or the command layer. The Windows package carries the newest version's no
 - **More parts that turn, against measurements.** A turbine of three blade rows joined by two mixing planes (`fv-utrc-turbine-stage`, measured for
   NASA): at three flows, on 238 000 cells, the force round the axis on each row is within 5 % of the measurement, and the air behind the rows
   within 4 % in speed and 1.5° in direction. The stirred tank (`fv-stirred-tank-rushton`) now also has a turbine that really turns past the
-  baffles, on a sliding mesh: on the finer grid its power is 2.5 % under the measurement. A tank without baffles (`vof-stirred-tank-vortex`,
+  baffles, on a sliding mesh: on the finer grid its power is 2.5 % under the measurement. NTNU's model wind turbine also runs without its
+  blades in the grid, with the section's measured lift and drag: as a disk on its blade elements (`fv-blade-ntnu-bt1`: power +5 % and thrust +1 %
+  at the design point) and as three turning lines of force (`fv-line-ntnu-bt1`: +10 and −7 %). A tank without baffles (`vof-stirred-tank-vortex`,
   measured in Palermo) takes up 4 to 11 % more power than measured at four speeds with the curvature correction; without it its turbine
   takes 2.4 times the measured power. The disk, the tank with baffles, the propeller, the fan and the wind turbine are run again with the
   solver of 0.14.0, and every number of the rotors' tables is a test that `cargo xtask validate` can run.
@@ -42,6 +44,10 @@ format or the command layer. The Windows package carries the newest version's no
 - **A momentum predictor in a free-surface run with a rotating zone has the whole force of the frame.** It had the centrifugal force without the
   Coriolis force, so still water in a frame that turns ran at 3 % of the rim's speed, and a stirrer in long time steps took a quarter too much
   power. Only programs that use the library and switch `Settings::momentum_predictor` on meet this: no case does.
+- **A propeller disk on its blade elements loses lift at the tips as Glauert meant it.** Prandtl's factor multiplied the whole force there. That
+  kept the direction of the disk's flow and lost the drag, so a wind turbine took too much power: NTNU's model turbine 8 % at its design point,
+  17 % at a third more speed and 43 % at two thirds more. Now the blades near the tips meet more of what their own lift induces, and it is
+  5, 6 and 27 %, with the thrust at the design point within 1 %. Disks without a tip loss, with Shen's, and actuator lines are as before.
 - **The turbulence keeps pace with the flow in runs with a free surface and with two fluids.** Both solvers solve the turbulence model's equations
   once in a time step, but kept the under-relaxation that a steady run repeats its way out of, so only 70 % of every step's change went in, and
   turbulence built up and died out 30 % too slowly. In still water it stood 9 % too high after four of its own turnover times; now it follows the
