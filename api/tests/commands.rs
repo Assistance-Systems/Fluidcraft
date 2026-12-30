@@ -260,8 +260,8 @@ fn precision_is_an_explained_auto_value() {
     assert_eq!((r["value"].as_str(), r["locked"].as_bool()), (Some("double"), Some(true)), "{r}");
     assert_eq!(s.case.solver.precision(), fluidcraft::case::Precision::Double);
     assert!(s.case.gpu());
-    if fluidcraft::preflight::gpu_has_f64() {
-        // this GPU runs double: no warning, the run uses it
+    if fluidcraft::preflight::runs_in_f64() {
+        // this GPU runs double, or there is only the CPU: no warning, the run uses it
         assert!(s.case.issues().iter().all(|i| i.rule != "solver.precision_unavailable"));
         assert_eq!(s.case.tunnel_opts().precision, fluidcraft::case::Precision::Double);
         execute(&mut s, "value.reset", json!({"node": "solvers/solver", "field": "precision"})).unwrap();

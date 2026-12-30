@@ -585,7 +585,7 @@ impl Session {
         };
         let spec = RunSpec {
             opts: run_case.tunnel_opts(),
-            gpu: self.case.gpu(),
+            gpu: fluidcraft::preflight::try_card(self.case.gpu()),
             stopping: self.case.stopping.clone(),
             reports: self.case.reports_with_parameters(),
             live_slices: self.tap.is_some() && fv.is_none(),

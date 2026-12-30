@@ -542,11 +542,10 @@ pub fn refresh_precision(case: &mut Case) {
 /// Apple's Metal). Where a precision is not available a run uses the solver's automatic one and
 /// the case shows a warning.
 pub fn precision_available(method: &SolverMethod, p: Precision) -> bool {
-    precision_available_on(method, p, gpu_has_f64())
+    precision_available_on(method, p, runs_in_f64())
 }
 
-/// True when the GPU this build would use computes in double precision; without a GPU the
-/// run goes to the CPU, which always does.
+/// True when the GPU this build finds computes in double precision, or there is none: the CPU always does.
 pub fn gpu_has_f64() -> bool {
     gpu_info().map(|g| g.f64).unwrap_or(true)
 }
@@ -591,6 +590,32 @@ pub fn gpu_info() -> Result<GpuInfo, String> {
         }
     })
     .clone()
+}
+
+/// The GPU that a lattice run goes to by itself, or why there is none. One that the driver only imitates on the CPU, as on
+/// a computer without a graphics card, does not count: the solver for the CPU is faster. `FLUIDCRAFT_SOFTWARE_GPU=1` lets
+/// it count, to try the GPU's code on such a computer.
+pub fn own_card() -> Result<GpuInfo, String> {
+    not_imitated(gpu_info()?, std::env::var_os("FLUIDCRAFT_SOFTWARE_GPU").is_some())
+}
+
+fn not_imitated(card: GpuInfo, unless: bool) -> Result<GpuInfo, String> {
+    if card.software && !unless {
+        return Err(format!("{} is only software, and slower than the CPU itself", card.name));
+    }
+    Ok(card)
+}
+
+/// Whether a lattice run that may go to a GPU is to try one: not where the only one is imitated ([`own_card`]). Where there
+/// is none at all the run finds that out for itself, and says so.
+pub fn try_card(may: bool) -> bool {
+    may && (own_card().is_ok() || gpu_info().is_err())
+}
+
+/// True when a lattice run that may go to a GPU can compute in double precision, on the GPU it goes to by itself or, where
+/// there is none, on the CPU.
+pub fn runs_in_f64() -> bool {
+    own_card().map_or(true, |g| g.f64)
 }
 
 /// Device class for throughput figures.
@@ -756,9 +781,9 @@ pub fn duration(s: f64) -> String {
 }
 
 /// Estimate a run of `o` with these stopping criteria around a part of `size` (metres),
-/// on the GPU when `want_gpu`.
+/// on the GPU when `want_gpu` and the computer has one of its own.
 pub fn estimate(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCriterion>, size: [f64; 3], want_gpu: bool) -> Estimate {
-    estimate_with(o, stopping, size, want_gpu.then(gpu_info))
+    estimate_with(o, stopping, size, want_gpu.then(own_card))
 }
 
 /// [`estimate`] with the GPU given (`None`: the case asks for the CPU), for tests.
@@ -1191,7 +1216,7 @@ mod tests {
         assert!(precision_available_on(&gpu, Precision::Double, true));
         assert!(!precision_available_on(&gpu, Precision::Double, false));
         c.solver.method = gpu;
-        if gpu_has_f64() {
+        if runs_in_f64() {
             assert_eq!(c.tunnel_opts().precision, Precision::Double);
             assert!(!c.issues().iter().any(|i| i.rule == "solver.precision_unavailable"));
         } else {
@@ -1200,6 +1225,18 @@ mod tests {
             assert!(i.message.contains("CPU"), "{}", i.message);
             assert_eq!(i.fix.expect("a fix").command, "solver.set", "the fix runs on the CPU");
         }
+    }
+
+    /// A computer without a graphics card runs on its CPU, though the driver offers a GPU made of software.
+    #[test]
+    fn a_gpu_of_software_does_not_count() {
+        let card = |software: bool| GpuInfo { name: "Test card".into(), max_buffer: 1 << 30, software, integrated: false, f64: true };
+        assert!(not_imitated(card(false), false).is_ok());
+        assert!(not_imitated(card(true), true).is_ok(), "asked for, to try the code");
+        let o = TunnelOpts { cells: 16, ..Default::default() };
+        let e = estimate_with(&o, &stops(2.0), [1.0; 3], Some(not_imitated(card(true), false)));
+        assert!(e.device.starts_with("CPU"), "{}", e.device);
+        assert_eq!(e.gpu.problem().unwrap(), "No usable GPU (Test card is only software, and slower than the CPU itself), so it runs on the CPU.");
     }
 
     #[test]

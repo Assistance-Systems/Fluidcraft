@@ -2019,7 +2019,7 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     // --gpu forces the GPU, and a GPU that cannot be used is then an error; a case saved with "run on GPU" uses
     // it when this build has one, and goes on on the CPU, with a warning, when it cannot be used
     let forced = crate::sim::USE_GPU.load(std::sync::atomic::Ordering::Relaxed);
-    let want_gpu = forced || (c.gpu() && cfg!(feature = "gpu"));
+    let want_gpu = forced || crate::preflight::try_card(c.gpu() && cfg!(feature = "gpu"));
     let specs = crate::case::surface_load_specs(&c.reports);
     let plain = c.plain_part();
     let part = read_for_run(o, !specs.is_empty(), plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))).map_err(io::Error::other)?;

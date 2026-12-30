@@ -1952,6 +1952,10 @@ as an unknown command or a value that is not a number, ends with exit code 2 and
 wrong; `fluidcraft --help` lists the commands, and `fluidcraft tunnel --help` (or `--help` after any
 other command) shows that command's options without running anything.
 
+On a computer without a graphics card the driver may offer one that it imitates on the CPU (llvmpipe,
+Microsoft Basic Render Driver). It is slower than the solver for the CPU, so a case goes to the CPU
+there, in Studio too, and FluidCraft says so before the run. Only `--gpu` takes it.
+
 `tunnel` options:
 
 | Option | Meaning | Default |
