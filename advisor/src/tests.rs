@@ -991,6 +991,9 @@ fn k_omega_sst_on_the_density_based_solver_has_no_wall_functions_and_needs_y_plu
     f.stream = None;
     f.run = Some(RunFacts { finished: true, steady: true, wall_y_plus: YPlus::of(&[5.0, 8.0, 12.0], WallTreatment::AllYPlus.y_plus_range()), ..Default::default() });
     assert!(wall(&f).is_none_or(|i| i.severity != Severity::Warning), "{:?}", wall(&f));
+    // first cells inside the viscous sublayer everywhere (water through a pipe): nothing to make thinner
+    f.run = Some(RunFacts { finished: true, steady: true, wall_y_plus: YPlus::of(&[0.12, 0.52, 1.33], WallTreatment::AllYPlus.y_plus_range()), ..Default::default() });
+    assert!(wall(&f).is_none(), "{:?}", wall(&f));
 }
 
 /// A transient LES or DES of the 1 m body at `speed` in air, one flow-through a second.
@@ -2575,6 +2578,46 @@ fn the_lattice_resolution_numbers_are_at_reynolds_100() {
     let why = rule("bp.mesh.lattice_resolution").unwrap().why;
     assert!(why.contains("At Re 100") && why.contains("5.8 % off at 12 cells and 2.9 % at 20"), "{why}");
     assert!(why.contains("higher Reynolds number needs more cells") && why.contains("bp.mesh.lattice_under_resolved"), "{why}");
+}
+
+/// The start page's ball: 16 diameters of a run in time, whose wake has swung two or three times
+#[test]
+fn a_mean_that_stays_is_the_answer_although_a_load_across_the_flow_still_drifts() {
+    let load = |report: &str, mean: f64, spread: f64, drift: f64, scale: Option<(&str, f64)>, of_largest: Option<f64>| Settling {
+        report: report.into(),
+        mean,
+        spread,
+        drift,
+        scale: scale.map(|(r, l)| (r.to_string(), l)),
+        of_largest,
+        change: None,
+        over: None,
+        rest: None,
+    };
+    let drag = |drift: f64| [load("Drag coefficient", 0.622, 0.12, drift, None, None), load("Drag force", 2.69, 0.12, drift, None, None)];
+    let across = [load("Lift force", -0.166, 0.86, 0.957, None, Some(0.062)), load("Side force", 0.0256, 0.14, 0.168, Some(("Drag force", 2.69)), None)];
+    let run = |drift: f64| {
+        let mut f = lattice(32, None);
+        f.run = Some(RunFacts { finished: true, steps: 5200, settled: drag(drift).into_iter().chain(across.clone()).collect(), ..Default::default() });
+        f
+    };
+    let told = |f: &Facts| advise(f).into_iter().filter(|i| i.rule == "bp.convergence.settled").collect::<Vec<_>>();
+    let f = run(0.0095);
+    let all = told(&f);
+    assert_eq!(all.iter().map(|i| (i.severity, i.node.0.as_str())).collect::<Vec<_>>(), [(Severity::Info, "reports/Lift force"), (Severity::Info, "reports/Side force")]);
+    let says = "the mean of Lift force still drifts by 95.7 % over the last fifth of the run, but that of the answer stays (Drag coefficient and Drag force)";
+    assert_eq!(all[0].message, says);
+    assert!(all.iter().all(|i| plain_for(i).unwrap().starts_with("The answer is a mean that stays")), "{all:?}");
+    assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
+    // with the drag on its way too, there is no answer yet
+    let warned = |f: &Facts| told(f).iter().filter(|i| i.severity == Severity::Warning).count();
+    let f = run(0.03);
+    assert_eq!(warned(&f), 4);
+    assert!(plain_for(&told(&f)[0]).unwrap().contains("not final yet"));
+    // nor where the run is made for the force that drifts
+    let mut f = run(0.0095);
+    f.stopping.watched = vec!["Lift force".into()];
+    assert_eq!(told(&f).iter().map(|i| i.severity).collect::<Vec<_>>(), [Severity::Warning, Severity::Info]);
 }
 
 fn drag_run(settled: Vec<Settling>, steady: bool) -> Facts {

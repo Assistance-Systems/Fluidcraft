@@ -71,6 +71,11 @@ const BY_MESSAGE: &[(&str, &str, &str)] = &[
         "What this run was made for has come to rest. This force keeps swinging: read its mean, or run in time if it is what you need.",
     ),
     ("bp.convergence.settled", "of the case's largest load", "This force still moves, but by next to nothing beside the largest one. The answer holds."),
+    (
+        "bp.convergence.settled",
+        "but that of the answer stays",
+        "The answer is a mean that stays where it is. The mean of this force does not yet: run longer if you need it too.",
+    ),
     ("bp.convergence.residuals", "but the answer has settled", "The error measure hasn't dropped as far as it might, but the answer has come to rest."),
     ("bp.convergence.residuals", "but the forces are flat", "The error measure hasn't dropped as far as it might, but the forces have come to rest."),
     (

@@ -696,7 +696,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.convergence.settled",
         category: Category::Convergence,
         title: "Reports settled at the end of the run",
-        why: "A force or a temperature still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
+        why: "A force or a temperature still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. In a run in time the largest force and the drag often have their mean long before a smaller force across the flow has: that is told, and holds the answer back only where a stopping criterion watches that force. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
         source: ERCOFTAC,
     },
     RuleInfo {
@@ -3509,6 +3509,8 @@ fn inlet(f: &Facts, v: &mut Vec<Issue>) {
 const ALL_Y_PLUS_TIP_MEDIAN: f64 = 100.0;
 /// Largest y+ of the wall, as a multiple of the log layer's end, for the same tip.
 const ALL_Y_PLUS_TIP_MAX_FACTOR: f64 = 1.5;
+/// The y+ where the viscous sublayer ends.
+const SUBLAYER: f64 = 5.0;
 
 fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if let Some(l) = &f.lattice {
@@ -3613,6 +3615,8 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
             mesh.as_str(),
             format!("{what}: for a hull in a free surface the ITTC guideline asks for y+ 30–100 on a wall law; {}", layer("make the first prism layer thinner")),
         )),
+        // first cells inside the viscous sublayer are a fine layer mesh: there is nothing to make thinner
+        _ if p.wall_treatment == WallTreatment::AllYPlus && y.median <= 1.0 && y.max <= SUBLAYER => None,
         // the all-y+ treatment blends into the log law, and VALIDATION.md's flat plate holds it
         // within a few per cent up to y+ 100: a median there with the top edge only a little
         // above the log layer's end (300) is a coarser wall mesh, not an error
@@ -3821,8 +3825,24 @@ fn autosave(f: &Facts, v: &mut Vec<Issue>) {
 /// larger one, moving by less than a hundredth of that, which no stopping criterion watches and
 /// which is not the value the run is made for.
 fn hardly_counts(f: &Facts, s: &crate::Settling) -> bool {
-    let wanted = f.stopping.watched.contains(&s.report) || f.stopping.suggest.as_ref().is_some_and(|x| x.0 == s.report);
-    !wanted && s.of_largest.is_some_and(|share| share * s.spread.max(s.drift) < 0.01)
+    !wanted(f, s) && s.of_largest.is_some_and(|share| share * s.spread.max(s.drift) < 0.01)
+}
+
+/// Whether the run is made for `s`: a stopping criterion watches it, or should.
+fn wanted(f: &Facts, s: &crate::Settling) -> bool {
+    f.stopping.watched.contains(&s.report) || f.stopping.suggest.as_ref().is_some_and(|x| x.0 == s.report)
+}
+
+/// What the run in time `r` has the mean of although the mean of `s`, a load beside it, still drifts:
+/// the largest load of the case and the drag, each judged by itself. The wake behind a ball swings a few
+/// times to either side in a short run, too few for a side force that is nothing in the long run, while
+/// the drag stands: its mean has in it already what the swings add. None where one of them is on its way
+/// too, or where the run is made for `s`.
+fn mean_stands(f: &Facts, r: &crate::RunFacts, s: &crate::Settling) -> Option<String> {
+    let beside = |x: &crate::Settling| x.scale.is_some() || x.of_largest.is_some();
+    let own: Vec<&crate::Settling> = r.settled.iter().filter(|x| !beside(x) && x.change.is_none()).collect();
+    let stands = beside(s) && !wanted(f, s) && !own.is_empty() && own.iter().all(|x| x.trend(false) != Trend::Changing);
+    stands.then(|| crate::properties::join(&own.iter().map(|x| x.report.clone()).collect::<Vec<_>>()))
 }
 
 /// A load across the flow that swings by less than this share of the case's largest load, from its
@@ -3982,10 +4002,13 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
             });
         } else if !r.steady && trend == Trend::Changing && s.change.is_none() {
             // (a temperature that rises through a run in time is most often what the run is for)
-            v.push(
-                Issue::warning(node, format!("the mean of {}{of} still drifts by {:.1} % over the last fifth of the run: run longer before averaging", s.report, 100.0 * s.drift))
-                    .rule("bp.convergence.settled"),
-            );
+            let text = format!("the mean of {}{of} still drifts by {:.1} % over the last fifth of the run", s.report, 100.0 * s.drift);
+            let issue = match mean_stands(f, r, s) {
+                Some(answer) => Issue::info(node, format!("{text}, but that of the answer stays ({answer})"))
+                    .hint("run longer if you need this load too: it takes more swings to find its mean"),
+                None => Issue::warning(node, format!("{text}: run longer before averaging")),
+            };
+            v.push(issue.rule("bp.convergence.settled"));
         }
     }
 }
