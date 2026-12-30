@@ -210,16 +210,17 @@ fn smoky(means: Option<MeansFrom>, boxes: RefineMode, gpu: bool) -> TunnelCase {
 /// a cell so is how far it swings. Before the first look there is none.
 fn at_points(gpu: bool) {
     for boxes in [RefineMode::Off, RefineMode::Fixed] {
+        // (from when the smoke has come past the ball)
         let dt = smoky(None, boxes, false).dt;
-        let mut c = smoky(Some(MeansFrom::Time(10.0 * dt)), boxes, gpu);
+        let mut c = smoky(Some(MeansFrom::Time(400.0 * dt)), boxes, gpu);
         assert_eq!((c.sim.is_gpu(), c.levels()), (gpu, if boxes == RefineMode::Off { 1 } else { 2 }));
         let middle = {
             let r = c.sim.levels_cached();
-            let g = r.levels[r.level_read_at([0.8, 0.2, 0.1])].solver.grid;
-            let at: [usize; 3] = std::array::from_fn(|a| (([0.8, 0.2, 0.1][a] - g.origin[a]) / g.dx).round() as usize);
+            let g = r.levels[r.level_read_at([0.8, 0.6, 0.1])].solver.grid;
+            let at: [usize; 3] = std::array::from_fn(|a| (([0.8, 0.6, 0.1][a] - g.origin[a]) / g.dx).round() as usize);
             g.center(at[0], at[1], at[2])
         };
-        // between the cells of the wake, beside the ball, in the middle of a cell and far behind
+        // between the cells of the wake, beside the ball, in the middle of a cell where the smoke has gone round it, and far behind
         let places = [[0.93, 0.13, -0.21], [0.02, 0.54, 0.03], middle, [2.4, -0.3, 0.2]];
         let part = |name: &str, c: Component| FieldRef::component(name, c);
         let now = [part("Velocity", Component::X), part("Velocity", Component::Y), part("Velocity", Component::Z), FieldRef::new("Pressure"), FieldRef::new("Smoke")];
