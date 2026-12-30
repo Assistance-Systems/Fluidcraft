@@ -837,7 +837,7 @@ mod tests {
     /// What is on by being there is told too, when every setting of its own is as standard.
     #[test]
     fn what_is_switched_on_is_told() {
-        let correction = json!({"on": true});
+        let correction = json!({"physics": "Fluid", "on": true});
         assert_eq!(after(&[("curvature_correction.set", correction)]), ["Curvature correction of physics \"Fluid\" switched on"]);
         let mut s = tunnel();
         let mut with = |gusts: Value| {

@@ -2549,6 +2549,26 @@ mod tests {
         [law, holds, turns]
     }
 
+    /// The step, the force and the moment of a sample, and the force on each half of the ball: together they are the
+    /// whole, but for the rounding of each link of its walls.
+    fn told(c: &TunnelCase, s: &Sample) -> (usize, [f64; 3], [f64; 3], [f64; 2]) {
+        let halves = [s.loads[0].1, s.loads[1].1];
+        let off = halves[0] + halves[1] - 0.6 * s.force[0] - 0.8 * s.force[2];
+        let tol = 1e-8 * c.unassigned_links().1 as f64 * c.force_scale;
+        assert!(off.abs() <= tol, "step {}: {halves:?} make up {:?} (within {tol:e})", s.step, s.force);
+        (s.step, s.force, s.moment, halves)
+    }
+
+    /// Whether samples tell the same. A graphics card adds up in single precision, and may do it in any order.
+    fn tell_the_same(a: &[(usize, [f64; 3], [f64; 3], [f64; 2])], b: &[(usize, [f64; 3], [f64; 3], [f64; 2])], gpu: bool, what: &str) {
+        assert_eq!(a.len(), b.len(), "{what}");
+        for (a, b) in a.iter().zip(b) {
+            let tol = if gpu { 1e-5 * b.1.iter().chain(&b.2).map(|v| v.abs()).sum::<f64>() } else { 0.0 };
+            let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tol);
+            assert!(a.0 == b.0 && same(&a.1, &b.1) && same(&a.2, &b.2) && same(&a.3, &b.3), "{what}: {a:?} against {b:?}");
+        }
+    }
+
     /// How many steps a run submits at a time follows the speed of the computer: its samples, on the whole part and on
     /// its surfaces, its residuals and the steps at which a refinement that follows the flow moves come out the same.
     fn however_the_steps_are_cut_up(gpu: bool) {
@@ -2571,7 +2591,7 @@ mod tests {
                     let (s, _, r) = c.collect(1).unwrap();
                     residuals.extend(r.map(|r| (s.step, r)));
                     if c.sample_ends(s.step) {
-                        samples.push((s.step, s.force, s.moment, [s.loads[0].1, s.loads[1].1]));
+                        samples.push(told(&c, &s));
                     }
                 }
                 (samples, residuals, c.regrids.iter().map(|r| r.0).collect::<Vec<_>>())
@@ -2584,12 +2604,7 @@ mod tests {
                 let cut = run(chunks);
                 let what = format!("{chunks:?}, {refinement:?}, {:?}, {:?}", ball.wall_treatment, ball.moving);
                 assert_eq!((&cut.1, &cut.2), (&whole.1, &whole.2), "{what}");
-                for (a, b) in cut.0.iter().zip(&whole.0) {
-                    // a graphics card adds the force up in single precision, and may do it in any order
-                    let tol = if gpu { 1e-5 * b.1[0].hypot(b.1[1]).hypot(b.1[2]) } else { 0.0 };
-                    let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tol);
-                    assert!(a.0 == b.0 && same(&a.1, &b.1) && (gpu || same(&a.2, &b.2)) && same(&a.3, &b.3), "{what}: {a:?} against {b:?}");
-                }
+                tell_the_same(&cut.0, &whole.0, gpu, &what);
             }
         }
     }
@@ -2626,7 +2641,7 @@ mod tests {
                 while c.in_flight() < 2 && c.submit(5, Planes::default()) > 0 {}
                 let (s, ..) = c.collect(1).unwrap();
                 if c.sample_ends(s.step) {
-                    samples.push((s.step, s.force, s.moment, [s.loads[0].1, s.loads[1].1]));
+                    samples.push(told(c, &s));
                 }
             }
             samples
@@ -2641,13 +2656,7 @@ mod tests {
             crate::lbm::read_state(&mut second, &state).unwrap();
             assert_eq!(second.sim.sums().steps, stop % 12);
             samples.extend(run(&mut second, 48));
-            assert_eq!(samples.len(), unbroken.len());
-            for (a, b) in samples.iter().zip(&unbroken) {
-                // a graphics card adds the force up in single precision
-                let tol = if gpu { 1e-5 * b.1[0].hypot(b.1[1]).hypot(b.1[2]) } else { 0.0 };
-                let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tol);
-                assert!(a.0 == b.0 && same(&a.1, &b.1) && same(&a.2, &b.2) && same(&a.3, &b.3), "stopped after {stop}: {a:?} against {b:?}");
-            }
+            tell_the_same(&samples, &unbroken, gpu, &format!("stopped after {stop}"));
             // sums of other surfaces are no use to it: the sample starts where the run goes on
             let mut other = make(TriMesh::new(stl::icosphere([0.0; 3], 0.5, 2)));
             crate::lbm::read_state(&mut other, &state).unwrap();
