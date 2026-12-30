@@ -9,6 +9,7 @@
 //! out, and so are the automatic values, which FluidCraft worked out from the rest. Numbers are in
 //! the units the person prefers. [`crate::recovery::diff`] is the whole list, as the case file has it.
 
+use crate::commands::{stl_part, stl_part_name_of};
 use crate::labels::{field_words, num, upper_first};
 use crate::recovery::case_value;
 use crate::site::bearing;
@@ -42,7 +43,7 @@ pub enum Bears {
 }
 
 /// One thing that was changed. (As JSON its [`Changed::text`].)
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changed {
     /// "Speed", "Turbulence intensity of boundary \"Inlet\"", "Solid \"Chip\" added".
     pub what: String,
@@ -207,7 +208,7 @@ impl Telling {
     /// The parts of a case made of parts, one by one. Where they have the shape they had, one from another file is
     /// the same part.
     fn parts(&mut self, shape: Shape) {
-        let (mut a, b) = (std::mem::take(&mut self.a.tunnel.parts), self.b.tunnel.parts.clone());
+        let (mut a, b) = (parts_beside(&self.a, &self.b), parts_beside(&self.b, &self.a));
         for p in a.iter_mut().filter(|_| shape == Shape::Same) {
             let now = b.iter().find(|q| q.name == p.name).map(|q| &q.source);
             if let (PartSource::Discrete { file, .. }, Some(PartSource::Discrete { file: now, .. })) = (&mut p.source, now) {
@@ -228,10 +229,13 @@ impl Telling {
 
     fn one_part(&mut self, p: &Part, q: &Part) {
         let told = self.out.len();
-        if let (PartSource::Discrete { file: x, .. }, PartSource::Discrete { file: y, .. }) = (&p.source, &q.source) {
+        if let (PartSource::Discrete { file: x, unit: u, .. }, PartSource::Discrete { file: y, unit: v, .. }) = (&p.source, &q.source) {
             if x != y {
                 let (from, to) = file_names(x, y);
                 self.tell(format!("Part \"{}\"", q.name), from, to);
+            }
+            if u != v {
+                self.tell(format!("Unit of part \"{}\"", q.name), u.label(), v.label());
             }
         }
         let was = p.variables();
@@ -426,6 +430,19 @@ impl Telling {
             _ => false,
         }
     }
+}
+
+/// The parts of `case`, to be told beside those of `other`. Its one STL file is a part as well: the one that it becomes
+/// when it is turned or moved, by the name that has where `other` has it.
+fn parts_beside(case: &Case, other: &Case) -> Vec<Part> {
+    let (parts, stl) = (&case.tunnel.parts, &case.tunnel.stl);
+    if !parts.is_empty() || stl.as_os_str().is_empty() {
+        return parts.clone();
+    }
+    let own = stl_part_name_of(case);
+    let there = |found: &dyn Fn(&Part) -> bool| other.tunnel.parts.iter().find(|p| found(p)).map(|p| p.name.clone());
+    let name = there(&|p| p.name == own).or_else(|| there(&|p| matches!(&p.source, PartSource::Discrete { file, .. } if file == stl)));
+    vec![stl_part(&name.unwrap_or(own), stl, case.tunnel.scale)]
 }
 
 /// The names of two files, with their folders when the names are the same.
@@ -830,6 +847,29 @@ mod tests {
         b.tunnel.stl = a.tunnel.stl.clone();
         b.tunnel.scale = 0.001;
         assert_eq!(told_of(&a, &b, Shape::Another), ["Unit of the part m → mm"]);
+    }
+
+    /// The case's one STL file becomes a part of its own when it is turned or moved. It is the part it was, turned or
+    /// moved, and not one more.
+    #[test]
+    fn the_one_part_of_a_case_is_told_by_what_was_done_to_it() {
+        let before = tunnel().case.clone();
+        let mut after = before.clone();
+        after.tunnel.parts = vec![stl_part(&stl_part_name_of(&before), &before.tunnel.stl, before.tunnel.scale)];
+        for shape in [Shape::Unknown, Shape::Same] {
+            assert_eq!((told_of(&before, &after, shape), told_of(&after, &before, shape)), (vec![], vec![]), "{shape:?}");
+        }
+        after.tunnel.parts[0].placement.rotate[2] = 30.0;
+        for shape in [Shape::Unknown, Shape::Another] {
+            assert_eq!(told_of(&before, &after, shape), ["Part \"Part\" turned about Z 0° → 30°"]);
+            assert_eq!(told_of(&after, &before, shape), ["Part \"Part\" turned about Z 30° → 0°"]);
+        }
+        // by the name it has got since, in another unit, and with one that is new beside it
+        after.tunnel.parts[0].name = "Bracket".into();
+        after.tunnel.parts[0].placement.rotate[2] = 0.0;
+        after.tunnel.parts[0].source = PartSource::Discrete { file: before.tunnel.stl.clone(), unit: LengthUnit::Mm, solid: None };
+        after.tunnel.parts.push(Part { name: "Ball".into(), source: PartSource::Sphere { radius: 0.5 }, ..after.tunnel.parts[0].clone() });
+        assert_eq!(told_of(&before, &after, Shape::Another), ["Unit of part \"Bracket\" m → mm", "Part \"Ball\" added"]);
     }
 
     #[test]
