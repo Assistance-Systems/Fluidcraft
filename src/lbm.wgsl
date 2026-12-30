@@ -428,11 +428,8 @@ fn place(cell: u32) -> vec3<i32> {
     return vec3<i32>(i32(cell % P.nx), i32(r % P.ny), i32(r / P.ny));
 }
 
-// how much more fluid than at rest there is at a pressure face with fluid at rest outside, the density in the flow of momentum there and
-// the velocity, by those of a cell inside (`way`: the way out)
-struct AtFace { less: real, re: real, u: vec3<real> }
-
-fn at_face(cell: u32, mask: u32, way: vec3<real>) -> AtFace {
+// the velocity of a cell, as mirrors show it
+fn velocity(cell: u32, mask: u32) -> vec3<real> {
     var drho: real = 0.0;
     var u = vec3<real>(0.0);
     for (var i = 0u; i < Q; i++) {
@@ -440,16 +437,32 @@ fn at_face(cell: u32, mask: u32, way: vec3<real>) -> AtFace {
         drho += f;
         u += vec3<real>(real(CX[i]), real(CY[i]), real(CZ[i])) * f;
     }
-    let inc = (P.misc & 2u) != 0u;
-    if (!inc) { u = u / (1.0 + drho); }
+    if ((P.misc & 2u) == 0u) { u = u / (1.0 + drho); }
     if ((mask & 1u) != 0u) { u.x = -u.x; }
     if ((mask & 2u) != 0u) { u.y = -u.y; }
     if ((mask & 4u) != 0u) { u.z = -u.z; }
-    let goes = dot(way, u);
-    if (goes > 0.0) { return AtFace(0.0, 1.0, u); }
-    u = way * (goes / dot(way, way));
-    let less = -1.5 * dot(u, u);
-    return AtFace(less, select(1.0 + less, 1.0, inc), u);
+    return u;
+}
+
+// The fluid at a pressure face with fluid at rest outside, where it has the velocity `u` and `way` is the way out: its equilibrium along
+// the link i (x) and along the link the other way (y). It leaves with the velocity it has, and comes straight in, with the pressure that is
+// left when it has got its speed.
+fn equilibrium(i: u32, u: vec3<real>, way: vec3<real>) -> vec2<real> {
+    var v = u;
+    var less: real = 0.0;
+    var re: real = 1.0;
+    if (dot(way, u) <= 0.0) {
+        v = across(u, way);
+        less = -1.5 * dot(v, v);
+        if ((P.misc & 2u) == 0u) { re = 1.0 + less; }
+    }
+    let vsq = dot(v, v);
+    return vec2<real>(geq(i, less, re, v, vsq), geq(opp(i), less, re, v, vsq));
+}
+
+// the part of a velocity that goes across the face
+fn across(u: vec3<real>, way: vec3<real>) -> vec3<real> {
+    return way * (dot(way, u) / dot(way, way));
 }
 
 // what the cell ob outside such a face holds: still_cell in solver/kernel.rs
@@ -457,6 +470,9 @@ fn still(ob: u32, inner: u32) {
     let p = place(ob);
     let to = p - place(inner);
     let way = vec3<real>(real(to.x), real(to.y), real(to.z));
+    let fluid = flags[inner] != WALL && flags[inner] != BODY;
+    var beside = vec3<real>(0.0);
+    if (fluid) { beside = velocity(inner, 0u); }
     var back: array<real, Q>;
     var asked: array<bool, Q>;
     var goes: real = 0.0;
@@ -464,20 +480,36 @@ fn still(ob: u32, inner: u32) {
         let there = resolve(p, i, 1);
         asked[i] = flags[there.x] == FLUID;
         if (asked[i]) {
-            let f = at_face(there.x, there.y, way);
-            let usq = dot(f.u, f.u);
-            let even = 0.5 * (geq(i, f.less, f.re, f.u, usq) + geq(opp(i), f.less, f.re, f.u, usq));
             let out = dst[at(there.x, mirror(opp(i), there.y))];
-            back[i] = 2.0 * even - out;
-            goes += 2.0 * (out - even);
+            let u = velocity(there.x, there.y);
+            var next = u;
+            if (fluid) { next = beside; }
+            let between = 0.5 * (u + next);
+            // (twice the even part of the equilibrium at the face, as what x and y sum up to)
+            let even = equilibrium(i, u, way) + 0.5 * (equilibrium(i, across(next, way), way) - equilibrium(i, across(u, way), way));
+            // (the share that does not come back of what is off the equilibrium)
+            let e = equilibrium(i, across(between, way), way);
+            let lost = max((e.y - e.x) / (WT[i] + e.y), 0.0);
+            back[i] = even.x + even.y - out + lost * (out - equilibrium(i, between, way).y);
+            goes += out - back[i];
         }
     }
-    var f = AtFace(0.0, 1.0, vec3<real>(0.0));
-    if (flags[inner] != WALL && flags[inner] != BODY) { f = at_face(inner, 0u, way); }
-    let u = f.u + way * ((goes - dot(way, f.u)) / dot(way, way));
+    // (the fluid at the face, with the velocity across it that all this takes through)
+    var u = vec3<real>(0.0);
+    var less: real = 0.0;
+    if (fluid) {
+        u = beside;
+        if (dot(way, u) <= 0.0) {
+            u = across(u, way);
+            less = -1.5 * dot(u, u);
+        }
+    }
+    var re: real = 1.0;
+    if ((P.misc & 2u) == 0u) { re = 1.0 + less; }
+    u += way * ((goes - dot(way, u)) / dot(way, way));
     let usq = dot(u, u);
     var own: array<real, Q>;
-    for (var i = 0u; i < Q; i++) { own[i] = geq(i, f.less, f.re, u, usq); }
+    for (var i = 0u; i < Q; i++) { own[i] = geq(i, less, re, u, usq); }
     for (var i = 1u; i < Q; i++) {
         if (asked[i]) {
             let more = back[i] - own[i];

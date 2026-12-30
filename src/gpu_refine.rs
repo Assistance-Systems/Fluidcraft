@@ -362,8 +362,9 @@ impl GpuRefined {
         let nl = self.levels.len();
         let ramps = self.levels[nl - 1].ramps(self.over << (nl - 1), k << (nl - 1));
         let squares = self.levels[nl - 1].squares(self.over << (nl - 1), k << (nl - 1));
-        // short submissions, so that others get to the device in between: 200 of the finest steps at the most
-        let per = steps_at_a_time(self.levels.iter().enumerate().map(|(l, g)| g.n << l).sum()).min(200 >> (nl - 1)).max(1);
+        // short submissions, so that others get to the device in between: 200 of the finest steps at the most, and fewer where each is more work
+        let effort = self.levels[0].effort();
+        let per = steps_at_a_time(self.levels.iter().enumerate().map(|(l, g)| g.n << l).sum(), effort).min((200 >> (nl - 1)) / effort).max(1);
         let device = self.levels[0].device.clone();
         let queue = self.levels[0].queue.clone();
         let mut left = k;
