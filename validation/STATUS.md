@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**246 cases: 0 up to date, 246 stale, 0 never run.**
+**246 cases: 57 up to date, 189 stale, 0 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -62,7 +62,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-backstep | backstep | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-bingham-channel | bingham-channel | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-blade-nrel-5mw | blade-nrel-5mw | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:05 | 81085e68+ | vm |
 | fv-boundary-functions | boundary-functions | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-buoyant-plume | buoyant-plume | finite volume | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 04:55:36 | d646085+ | desktop |
 | fv-cavity-re100 | cavity-re100 | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -78,11 +78,11 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-cylinder-2d2 | cylinder-2d2 | finite volume | validated | STALE | PASS | full | 0.13.0 | 2026-12-26 04:41:36 | d646085+ | desktop |
 | fv-ddes-backstep | ddes-backstep | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-des-channel-retau395 | des-channel-retau395 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-disk-channel | disk-channel | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-disk-momentum-theory | disk-momentum-theory | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-disk-channel | disk-channel | finite volume | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| fv-disk-momentum-theory | disk-momentum-theory | finite volume | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | fv-earsm-square-duct | earsm-square-duct | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-fan-fan01 | fan-fan01 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-fan-fan01 | fan-fan01 | finite volume | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:03 | 81085e68+ | vm |
 | fv-fire-heskestad-flame-height | fire-heskestad-flame-height | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-fire-mccaffrey-plume | fire-mccaffrey-plume | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-fire-sandia-methane-pool | fire-sandia-methane-pool | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -112,8 +112,8 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-les-channel-retau395 | les-channel-retau395 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-les-cylinder-re3900 | les-cylinder-re3900 | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-les-decaying-isotropic | les-decaying-isotropic | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-line-ntnu-bt1 | line-ntnu-bt1 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-mixing-plane-annulus | mixing-plane-annulus | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-line-ntnu-bt1 | line-ntnu-bt1 | finite volume | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:05 | 81085e68+ | vm |
+| fv-mixing-plane-annulus | mixing-plane-annulus | finite volume | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | fv-mixture-batch-settling | mixture-batch-settling | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-mixture-bubble-column | mixture-bubble-column | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-mixture-bubble-plume | mixture-bubble-plume | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -134,14 +134,14 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-power-law-cavity | power-law-cavity | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-power-law-channel | power-law-channel | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-premixed-flame-speed-methane | premixed-flame-speed-methane | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-propeller-p4119 | propeller-p4119 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-propeller-p4119 | propeller-p4119 | finite volume | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:02 | 81085e68+ | vm |
 | fv-psr-one-step | psr-one-step | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-qcr-square-duct | qcr-square-duct | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-radiation-cavity | radiation-cavity | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-radiation-cube | radiation-cube | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-radiation-slab | radiation-slab | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-rotating-channel | rotating-channel | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | validated | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:02 | 81085e68+ | vm |
 | fv-rough-channel | rough-channel | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-rough-flat-plate | rough-flat-plate | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-rsm-naca0012 | rsm-naca0012 | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -157,14 +157,14 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-species-stefan-tube | species-stefan-tube | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-species-thorney-island | species-thorney-island | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-stefan-melting | stefan-melting | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:02 | 81085e68+ | vm |
 | fv-t3a-gamma-retheta | t3a-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-t3b-gamma-retheta | t3b-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-tin-melting-bertrand | tin-melting-bertrand | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-transition-plate | transition-plate | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-turbine-ntnu-t1 | turbine-ntnu-t1 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-turbine-ntnu-t1 | turbine-ntnu-t1 | finite volume | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:03 | 81085e68+ | vm |
 | fv-u-bend | u-bend | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:04 | 81085e68+ | vm |
 | fv-vegetation-canopy | vegetation-canopy | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -191,21 +191,21 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | lbm-wind-tower | wind-tower | lattice Boltzmann | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | lbm-zones-disks | zones-disks | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | lbm-zones-media | zones-media | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| mooring-dynamic-deepcwind-decay | mooring-dynamic-deepcwind-decay | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| mooring-dynamic-oscillated-cable | mooring-dynamic-oscillated-cable | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| mooring-dynamic-static-catenary | mooring-dynamic-static-catenary | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| mooring-dynamic-string-frequency | mooring-dynamic-string-frequency | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| mooring-oc4-deepcwind-free-decay | mooring-oc4-deepcwind-free-decay | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| mooring-static-catenary | mooring-static-catenary | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| mooring-dynamic-deepcwind-decay | mooring-dynamic-deepcwind-decay | finite volume | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| mooring-dynamic-oscillated-cable | mooring-dynamic-oscillated-cable | finite volume | validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| mooring-dynamic-static-catenary | mooring-dynamic-static-catenary | finite volume | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| mooring-dynamic-string-frequency | mooring-dynamic-string-frequency | finite volume | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| mooring-oc4-deepcwind-free-decay | mooring-oc4-deepcwind-free-decay | finite volume | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| mooring-static-catenary | mooring-static-catenary | finite volume | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | ns-couette-heating | ns-couette-heating | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | ns-flat-plate-mach2 | compressible-flat-plate-boundary-layer | finite volume, density-based Navier-Stokes | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 04:52:58 | d646085+ | desktop |
 | ns-sst-case-coupling | ns-sst-case-coupling | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | ns-sst-decay-exact | ns-sst-decay-exact | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | ns-sst-flat-plate-2dzph | ns-sst-flat-plate-2dzph | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | ns-stagnation-heat-cylinder | ns-stagnation-heat-cylinder | finite volume | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 04:54:38 | d646085+ | desktop |
-| overset-2d | 2d | overset grids | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| overset-moving | moving | overset grids | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 04:44:05 | d646085+ | desktop |
-| overset-vs-wdm-drop | vs-wdm-drop | overset grids | verified | STALE | PASS | full | 0.13.0 | 2026-12-26 04:41:37 | d646085+ | desktop |
+| overset-2d | 2d | overset grids | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| overset-moving | moving | overset grids | verified | up to date | PASS | standard | 0.14.0 | 2026-12-30 21:48:05 | 81085e68+ | vm |
+| overset-vs-wdm-drop | vs-wdm-drop | overset grids | verified | up to date | PASS | standard | 0.14.0 | 2026-12-30 21:48:05 | 81085e68+ | vm |
 | particles-bend-deposition | particles-bend-deposition | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | particles-channel-two-way | particles-channel-two-way | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | particles-grid-dispersion | particles-grid-dispersion | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -219,42 +219,42 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | solid-cantilever-elastica | solid-cantilever-elastica | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | turbulent-pipe-heated-viscosity-correction | turbulent-pipe-heated-viscosity-correction | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | turbulent-pipe-shear-thinning-dodge-metzner | turbulent-pipe-shear-thinning-dodge-metzner | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| val-07-motion | val-07-motion | body motion | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| val-14-floating | val-14-floating | body motion | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| val-16-launch | val-16-launch | body motion | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-advection | advection | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-bubble-growth-superheated | vof-bubble-growth-superheated | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-capillary-rise | capillary-rise | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-cavitation-head-form | cavitation-head-form | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-cavitation-naca66 | cavitation-naca66 | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-cavitation-twist11 | cavitation-twist11 | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-dam-break | dam-break | finite volume, free surface (VOF) | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-dam-break-scale-resolving | dam-break-scale-resolving | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-des-hydraulic-jump | des-hydraulic-jump | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-des-surface-piercing-cylinder | des-surface-piercing-cylinder | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-film-condensation | vof-film-condensation | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-heat-stratified-conduction | vof-heat-stratified-conduction | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-hydrostatic | hydrostatic | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-interface-damping-stratified | interface-damping-stratified | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-kcs-self-propulsion-sliding | kcs-self-propulsion-sliding | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-kleefsman-dambreak | kleefsman-dambreak | finite volume, free surface (VOF) | partial | STALE | PASS | standard | 0.12.0 | 2026-12-20 12:49:47 | 5c84610 | vm |
-| vof-laplace-droplet | laplace-droplet | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-les-plunging-breaker | les-plunging-breaker | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-open-boundaries | open-boundaries | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-oscillating-droplet | oscillating-droplet | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-rising-bubble-hysing | rising-bubble-hysing | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-rotated | rotated | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-standing-wave-viscous-decay | standing-wave-viscous-decay | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-stefan-evaporation | vof-stefan-evaporation | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-sucking-interface | vof-sucking-interface | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-taltech-wedge | taltech-wedge | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-three-layer-column | three-layer-column | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-three-phase-dam-break | three-phase-dam-break | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-wave-tank | wave-tank | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-wedge | wedge | finite volume, free surface (VOF) | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| val-07-motion | val-07-motion | body motion | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| val-14-floating | val-14-floating | body motion | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| val-16-launch | val-16-launch | body motion | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-advection | advection | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-bubble-growth-superheated | vof-bubble-growth-superheated | finite volume | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-capillary-rise | capillary-rise | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-cavitation-head-form | cavitation-head-form | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-cavitation-naca66 | cavitation-naca66 | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-cavitation-twist11 | cavitation-twist11 | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-dam-break | dam-break | finite volume, free surface (VOF) | validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-dam-break-scale-resolving | dam-break-scale-resolving | finite volume, free surface (VOF) | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-des-hydraulic-jump | des-hydraulic-jump | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-des-surface-piercing-cylinder | des-surface-piercing-cylinder | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-film-condensation | vof-film-condensation | finite volume | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-heat-stratified-conduction | vof-heat-stratified-conduction | finite volume | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-hydrostatic | hydrostatic | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-interface-damping-stratified | interface-damping-stratified | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-kcs-self-propulsion-sliding | kcs-self-propulsion-sliding | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-kleefsman-dambreak | kleefsman-dambreak | finite volume, free surface (VOF) | partial | up to date | PASS | standard | 0.14.0 | 2026-12-30 21:48:05 | 81085e68+ | vm |
+| vof-laplace-droplet | laplace-droplet | finite volume, free surface (VOF) | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-les-plunging-breaker | les-plunging-breaker | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-open-boundaries | open-boundaries | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-oscillating-droplet | oscillating-droplet | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-rising-bubble-hysing | rising-bubble-hysing | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-rotated | rotated | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-standing-wave-viscous-decay | standing-wave-viscous-decay | finite volume, free surface (VOF) | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-stefan-evaporation | vof-stefan-evaporation | finite volume | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 21:48:04 | 81085e68+ | vm |
+| vof-sucking-interface | vof-sucking-interface | finite volume | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-taltech-wedge | taltech-wedge | finite volume, free surface (VOF) | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-three-layer-column | three-layer-column | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-three-phase-dam-break | three-phase-dam-break | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-wave-tank | wave-tank | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-wedge | wedge | finite volume, free surface (VOF) | validated | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
+| vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | up to date | PASS | quick | 0.14.0 | 2026-12-30 21:48:06 | 81085e68+ | vm |
 | waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 
 ## Phenomena checked by more than one case (8 of 230)

@@ -79,9 +79,12 @@ level at the wall, and the blades would be reached at 566 turns a minute.
 * **The power rises** because the free-surface solver has the half of the turbulent stress that the solver for one fluid leaves out (see
   above). Run on in time under the lid for as long, the solver for one fluid goes from 0.96 to 0.97 on the tank without that half and to
   1.02 with it, and the water stands 70 and 68 mm under the still level.
-* **The vortex flattens** for reasons that are known only in part. Some of it is an error of the free-surface solver, which loses a little
-  of the swirl where the surface is steep: a vortex without friction on the same grid, v = 2 V a r/(a² + r²) with V = 0.65 m/s and
-  a = 22 mm between walls that turn with it, should stand still, and goes from 60.1 to 57.5 mm in the same time.
+* **The vortex flattens** for the most part through an error of the free-surface solver. Between a cell full of water and an empty one it takes all of the way
+  between their centres for air. The pressure in the water is then that of a surface half a cell off, and a steep surface
+  sinks together. A vortex without friction on the same grid, v = 2 V a r/(a² + r²) with V = 0.65 m/s and
+  a = 22 mm between walls that turn with it, should stand still, and goes from 60.1 to 57.5 mm in the same time. In a trial where water and
+  air each count with their share of the way it stands at 59.7 mm, and the vortex of the whole tank at 66 mm after 0.45 s instead of 61,
+  with the power on the tank at 1.02. That rule moves every run with a free surface, so it comes in a change of its own.
 
 The swirl as a whole takes some fifteen seconds to change, so half a second does not show where it ends. Until then the depth from the
 pressure on the lid is the one to go by.
@@ -92,7 +95,7 @@ See tolerances.toml (the tests assert them).
 ## Known limitations
 * The blades' thickness is assumed.
 * The turbine's torque comes out about a fifth too high (see the results). Judge the power of such a tank by the torque on its wall.
-* With its surface free the vortex loses a little depth to the solver itself, where the surface is steep (see the results).
+* With its surface free the vortex loses some depth to the solver itself, where the surface is steep: 5 mm of 69 in half a second (see the results).
 * A steady flow in the turbine's frame has no waves on the surface and no vortex that wanders. When the vortex reaches the
   blades and air is drawn down, the frozen rotor no longer applies.
 

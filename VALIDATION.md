@@ -3754,8 +3754,10 @@ tank's power rises to 1.03 and the vortex flattens to 61 mm; the means over the 
 13 % over the measured power, and 63 mm, with which it would reach the blades at 566 turns a minute.
 The power rises because the free-surface solver has the half of the turbulent stress that the solver
 for one fluid leaves out: with that half put in, the solver for one fluid goes to 1.02 under the lid in
-the same time, and to 0.97 without it. What flattens the vortex is known only in part: a vortex without
-friction on the same grid, which should stand still, goes from 60.1 to 57.5 mm. The swirl as a whole takes
+the same time, and to 0.97 without it. The vortex flattens for the most part through an error of the free-surface
+solver, which takes all of the way between a full and an empty cell for air: a vortex without
+friction on the same grid, which should stand still, goes from 60.1 to 57.5 mm. In a trial where water and air each count with their share of the way it stands at 59.7 mm,
+and the whole tank's vortex at 66 mm after 0.45 s instead of 61. That rule comes in a change of its own. The swirl as a whole takes
 some fifteen seconds to change, so this run does not show where it ends.
 
 Once the water is at rest in the turbine's frame the two torques are equal, but the turbine gives
