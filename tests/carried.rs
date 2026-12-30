@@ -854,19 +854,27 @@ mod gpu {
         all
     }
 
-    /// How far apart the velocities of two runs are on their level `l` at the most, as a share of the stream, and where; and the amounts.
-    fn apart(a: &mut Sim, b: &mut Sim, l: usize) -> (f64, [usize; 3], [f64; 2]) {
+    /// How far apart the velocities of two runs are on their level `l`, as a share of the stream: over the cells of fluid, the root
+    /// of the mean square and the most at one cell, with the cell it is at; and how far apart what the fluid carries is.
+    fn apart(a: &mut Sim, b: &mut Sim, l: usize) -> ([f64; 2], [usize; 3], [f64; 2]) {
         let (a, b) = (&a.levels().levels[l].solver, &b.levels().levels[l].solver);
         let fluid = || (0..a.grid.n()).filter(|&i| a.flags[i] == FLUID);
         let far = |i: usize| (0..3).map(|k| size(a.moments64(i).1[k] - b.moments64(i).1[k]) / 0.06).fold(0.0, f64::max);
-        let (most, at) = fluid().map(|i| (far(i), i)).fold((0.0, 0), |m, v| if v.0 > m.0 { v } else { m });
-        (most, a.grid.coords3(at), [0, 1].map(|k| fluid().map(|i| size(a.amount(k, i) - b.amount(k, i))).fold(0.0, f64::max)))
+        let (sum, cells, most, at) = fluid().map(|i| (far(i), i)).fold((0.0f64, 0usize, 0.0f64, 0), |(s, n, m, j), (v, i)| {
+            (s + v * v, n + 1, m.max(v), if v > m { i } else { j })
+        });
+        let square = (sum / cells as f64).sqrt();
+        ([square, most], a.grid.coords3(at), [0, 1].map(|k| fluid().map(|i| size(a.amount(k, i) - b.amount(k, i))).fold(0.0, f64::max)))
     }
 
     /// Rounding alone moves the slow air behind the block more and more from step to step, where the law of the wall answers to
     /// little: the processor's single and double precision end up as far apart as the card and the processor. So that is what the
     /// card is held against there. Where there are two boxes they go further out before the last steps, while the ball still lets out
-    /// smoke.
+    /// smoke. A card's own compiler may add the sums of a collision in another order (Microsoft's does), and in a flow that swings
+    /// that tells at one cell long before it tells in the field. So the field is held to the mean over its cells, and one cell by
+    /// itself only to a wide bound: a kernel that is wrong is far out over the whole field, and in the forces above. Microsoft's own
+    /// driver in a machine without a card is twenty times further out than a card of software at that one cell, and no further out in
+    /// what the fluid carries, where a wrong kernel is out by more than a thousandth everywhere.
     #[test]
     fn the_graphics_card_carries_it_as_the_processor_does() {
         let boxes = [Region { lo: [9, 4, 1], hi: [27, 16, 10] }, Region { lo: [2, 2, 1], hi: [28, 20, 15] }];
@@ -888,7 +896,7 @@ mod gpu {
             };
             let mut cpu = both.map(|precision| run(precision, false));
             let [(single, _), (double, _)] = &mut cpu;
-            let rounding: Vec<f64> = (0..=boxes.len()).map(|l| apart(single, double, l).0).collect();
+            let rounding: Vec<[f64; 2]> = (0..=boxes.len()).map(|l| apart(single, double, l).0).collect();
             for (precision, (cpu, forces)) in both.into_iter().zip(&mut cpu).filter(|(p, _)| *p == Precision::Single || fluidcraft::preflight::gpu_has_f64()) {
                 let what = format!("{collision:?}, {precision:?}, {} levels, {lighter} lighter", 1 + boxes.len());
                 let (mut gpu, theirs) = run(precision, true);
@@ -897,10 +905,11 @@ mod gpu {
                     println!("{what}: the forces are {:.1e} apart", off / size);
                     assert!(off < 3e-5 * size, "{what}: {a:?} and {b:?}");
                 }
-                for (l, own) in rounding.iter().enumerate() {
-                    let (most, at, has) = apart(cpu, &mut gpu, l);
-                    println!("{what}: on level {l} the velocities are {most:.1e} of the stream apart, at {at:?} ({own:.1e} from rounding), and what the fluid has {:.1e} and {:.1e}", has[0], has[1]);
-                    assert!(most < 3e-5 + 4.0 * own && has.iter().all(|v| *v < 3e-5), "{what}, level {l}, at {at:?}: {most:e}, {has:?}");
+                for (l, [own, own_most]) in rounding.iter().enumerate() {
+                    let ([square, most], at, has) = apart(cpu, &mut gpu, l);
+                    let how = format!("{square:.1e} over the cells and {most:.1e} at one of them, of the stream, at {at:?}");
+                    println!("{what}: on level {l} the velocities are {how} (rounding alone {own:.1e} and {own_most:.1e}), and what the fluid has {:.1e} and {:.1e}", has[0], has[1]);
+                    assert!(square < 5e-6 + 6.0 * own && most < 3e-3 && has.iter().all(|v| *v < 3e-5), "{what}, level {l}: {how}, and the fluid {has:?}");
                 }
             }
         }
