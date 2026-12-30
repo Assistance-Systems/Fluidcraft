@@ -71,12 +71,35 @@ three quarters as much as was measured and not three fifths, and few points are 
 typical point by 18 %. Over four passes one run had 73 % of the points within 25 %, and another 41 to 64 %, by which four passes
 were counted. Over ten the luck is about 3 % for all points together and 6 % for one.
 
+**The mean fields of the run itself** (*Statistics* under **Scale-resolving**, the fields `Mean velocity` and `Velocity RMS`) hold
+what a steady run gives: the speed of the mean velocity, and not the mean of the speed that an anemometer and the study at the
+points read. Measured 2026-12-30 on the processor, with 8 cells along a cube and ten passes of the wind (2 h 36 min on four cores,
+and the two halves of the mean 9 % apart):
+
+| | Measured | From the mean fields |
+|---|---|---|
+| The speed of the mean velocity, all 105 points | 0.568 | 0.568 (−0.0 %) |
+| In front of the tower | 0.568 | 0.568 (−0.0 %) |
+| Beside it | 0.482 | 0.382 (−21 %) |
+| Behind it | 0.320 | 0.194 (−39 %) |
+| Points within a factor of two | | 89 % |
+| Correlation | | 0.77 |
+| The swings of the velocity, all points | 0.217 | 0.150 (−31 %) |
+
+From point to point the speed of the mean velocity follows the measurements better than the mean of the speed does, 0.77 against
+0.63, and over all points it is 0.84 of the measured one against 0.80. Beside the tower and in its wake it is too weak for the
+same reason, and by a little more. In that same run the study at the points gave 0.80 of the measured mean speed and a
+correlation of 0.63, as the run of 26 December did.
+
+Behind the tower the wind comes from all sides in turn, and there the two measures are 0.32 and 0.53 of the wind at the height H.
+So a run must be held against the one it computes, and a mean field may not be compared with a measured mean speed.
+
 ## Tolerances
 Nine in ten points within a factor of two, the mean over the 105 points within 25 %, the mean in each of the three places within
 40 %, and the correlation of the speed above 0.5. That is what cells of this size give, with room for the luck of a run, and less
 than a study should ask for: the guideline VDI 3783 part 9 wants two thirds of the points within 25 %, and the run does not have
 them. The finite volumes come closer to the mean and are held to 10 % over all points and 25 % in each place. The points within
-25 %, the standard deviation and the gust-equivalent mean are told and not judged.
+25 %, the standard deviation, the gust-equivalent mean and what the mean fields have are told and not judged.
 
 ## Known limitations
 * The wind is too weak beside the tower and behind it, by a quarter to a third. A place there may come out a class or two too
