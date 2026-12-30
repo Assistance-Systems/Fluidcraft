@@ -4,6 +4,7 @@ use fluidcraft::case::Precision;
 use fluidcraft::geometry::{Grid, V3};
 use fluidcraft::refine::{Adapt, Criterion, Refined, Region};
 use fluidcraft::solver::{Act, Action, Collision, Face, ForceZone, Looks, MovingWalls, Setup, Solver, FLUID};
+use fluidcraft::tunnel::{MeansFrom, TunnelCase, TunnelOpts};
 use fluidcraft_case::setup::ZoneShape;
 use std::collections::BTreeMap;
 
@@ -155,6 +156,41 @@ fn a_box_that_moves_takes_them_along() {
     let looks = r.levels[0].solver.looks();
     (0..14).for_each(|_| r.step());
     assert!(r.levels.iter().all(|l| l.solver.looks() == (looks.0 + 2, looks.1)));
+}
+
+/// A run that is saved and taken up again goes on with the mean that it had, to the last digit. Where the case now asks for a mean from a
+/// later time on it begins anew, and where it asks for none there is none.
+#[test]
+fn a_saved_run_goes_on_with_its_mean() {
+    let tunnel = |means| {
+        let ball = fluidcraft::geometry::TriMesh::new(fluidcraft::stl::icosphere([0.0; 3], 0.5, 1));
+        TunnelCase::new(ball, &TunnelOpts { cells: 8, nu: 1e-3, flow_throughs: 10.0, means, ..TunnelOpts::default() }, false).unwrap()
+    };
+    let means = |c: &mut TunnelCase| {
+        let s = &c.sim.levels().levels[0].solver;
+        (s.looks(), (0..s.grid.n()).map(|i| s.mean(i)).collect::<Vec<_>>())
+    };
+    let mut whole = tunnel(Some(MeansFrom::Time(0.0)));
+    whole.advance(90);
+    let saved = fluidcraft::lbm::state_bytes(&mut whole);
+    let (before, _) = means(&mut whole);
+    whole.advance(90);
+    let want = means(&mut whole);
+    assert!(before.0 >= 2 && want.0 .0 > before.0 && want.0 .1 == 1, "{before:?} and then {:?}", want.0);
+    let go_on = |from| {
+        let mut c = tunnel(from);
+        fluidcraft::lbm::read_state(&mut c, &fluidcraft_case::checkpoint::Reader::new(saved.clone()).unwrap()).unwrap();
+        c.advance(90);
+        means(&mut c)
+    };
+    for from in [MeansFrom::Time(0.0), MeansFrom::Settled] {
+        assert!(go_on(Some(from)) == want, "{from:?}");
+    }
+    let later = 120;
+    let ((looks, since), _) = go_on(Some(MeansFrom::Time((later as f64 - 0.5) * whole.dt)));
+    assert!(looks < want.0 .0 && since == later, "{looks} looks from step {since} on");
+    let none = go_on(None);
+    assert!(none.0 == (0, 0) && none.1.iter().all(|m| m.is_none()));
 }
 
 #[cfg(feature = "gpu")]
