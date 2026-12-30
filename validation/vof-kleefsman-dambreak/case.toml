@@ -7,7 +7,7 @@ model = "vof"
 # (0.161 m in x, 0.403 m across, 0.161 m high) standing on the floor. Measured at MARIN: the water
 # height at four vertical probes, the pressure at eight sensors on the box (P1-P4 on the front,
 # P5-P8 on the top) and the force on the box, 1 kHz.
-# The computation: the door is removed at t = 0 (the water is released at once), laminar, free-slip
+# The computation: the door is removed at t = 0 (the water is released at once), laminar, no-slip
 # tank walls, octree mesh with cells of h in the water's path and h/2 round the box
 # (fv/examples/dambreak_box.rs).
 tank = [3.22, 1.0, 1.0]
