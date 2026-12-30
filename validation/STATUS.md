@@ -247,7 +247,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | vof-standing-wave-viscous-decay | standing-wave-viscous-decay | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | vof-stefan-evaporation | vof-stefan-evaporation | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | vof-sucking-interface | vof-sucking-interface | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | vof-taltech-wedge | taltech-wedge | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | vof-three-layer-column | three-layer-column | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |

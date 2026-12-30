@@ -123,7 +123,7 @@ and changes to the case file format. Bug reports are very welcome.
 
 **What has been checked.** The [catalogue](validation/README.md) lists 246 cases. Of these, 77 are
 verified against exact or manufactured solutions, 23 are validated against published data,
-40 are partial matches and 106 await validation or miss their targets.
+41 are partial matches and 105 await validation or miss their targets.
 [VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one

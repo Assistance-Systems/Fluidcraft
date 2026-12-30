@@ -3632,6 +3632,27 @@ to rest: tank and baffles take up the turbine's torque within 2 to 6 %, and in r
 iterations the power number swings by up to 2 % about its mean. The velocities in the turbine's
 stream, the sliding mesh and the mixing plane are not compared yet. Status: partial.
 
+### Rotating parts: a tank without baffles
+
+Without baffles nothing stops the water from going round with the turbine. It turns almost as one body
+near the shaft and slower outside, the turbine takes a fifth of the power it takes in a baffled tank, and
+the surface sinks to a deep vortex in the middle. How deep, and how much power, is settled by the
+turbulence between the fast water and the slow. The water's angular momentum grows outwards there, which
+damps the eddies, and a turbulence model that does not feel curved streamlines passes on far too much.
+
+Scargiali and others in Palermo measured the torque on a tank of 190 mm with a Rushton turbine of 65 mm:
+N_P = 19.5 Re^−0.3 as long as the vortex does not reach the blades
+([quoted by Schembri et al. 2025](https://iris.unipa.it/retrieve/c7387aca-9e40-4c3b-91db-9214087171e0/Schembri_CES_2025.pdf)).
+They saw it reach them at about 550 rpm in water ([2013](https://www.aidic.it/cet/13/32/248.pdf)). Case
+files: [`validation/vof-stirred-tank-vortex/`](validation/vof-stirred-tank-vortex/), test
+`fv/tests/unbaffled_tank.rs`: a sixth of the tank between rotational periodic sides, a small rotating zone
+round the blades, and a flat lid without friction for the surface. The pressure on the lid says how high
+the water would stand. One run has the surface itself, by the free-surface solver on the whole tank.
+
+On its coarsest grid, 8 876 cells, the tank takes up 0.90 at 400 rpm, as measured, but the turbine gives
+off 1.55, and the vortex would reach the blades at 654 rpm. The runs on finer grids are on their way.
+Status: partial.
+
 ### Rotating parts: a ship propeller in open water (DTMB P4119)
 
 Three blades without skew or rake, D = 0.3048 m, the usual first test of a propeller calculation.
@@ -4067,7 +4088,7 @@ since.
 | Liquid film | `film-spray-impingement-plate` | Mundo, Sommerfeld & Tropea (1995), Int. J. Multiphase Flow 21 | Splash onset, the deposited share and the secondary droplets of droplets hitting a plate | Not validated yet: data to be digitised |
 | Liquid film | `film-edge-separation` | Friedrich et al. (2008), J. Fluids Eng. 130 | Share of a shear-driven film that separates at a sharp edge | Not validated yet: data to be digitised; the film has no separation model yet |
 | Free-surface rotating zones | `vof-rotating-tank-paraboloid` | Exact: the solid-body paraboloid h = h₀ + ω²r²/(2g) | Surface heights across a closed tank turning as a solid body | **Verified** (the worst ring off by 1.4 % of the rise with a frozen rotor and 2.5 % with a sliding mesh; no mesh study) |
-| Free-surface rotating zones | `vof-stirred-tank-vortex` | Rieger, Ditl & Novák (1979); Nagata (1975); set-up after Glover & Fitzpatrick (2007) | Depth of the central vortex of an unbaffled stirred tank | Not validated yet: data to be transcribed |
+| Free-surface rotating zones | `vof-stirred-tank-vortex` | Scargiali et al. (2013), Ind. Eng. Chem. Res. 52 and Chem. Eng. Trans. 32 | Power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades | **Partial**: on 8 876 cells the tank takes up the measured power at 400 rpm; finer grids are on their way |
 | Free-surface rotating zones | `vof-kcs-self-propulsion-sliding` | Hino et al. (eds., 2021), Tokyo 2015 workshop (case number to be checked) | KCS self-propulsion with a sliding-mesh KP505 propeller in calm water | Not validated yet: skeleton, data to be digitised |
 | γ-Re_θ transition | `fv-t3a-gamma-retheta` | ERCOFTAC T3A (Roach & Brierley 1992) | Start and end of transition against the cited values; skin friction against flat-plate laws | Not validated yet (fast test: onset Re_x −0.7 %, end +7.4 %) |
 | γ-Re_θ transition | `fv-t3b-gamma-retheta` | ERCOFTAC T3B (Roach & Brierley 1992) | Start and end of transition against the cited values; skin friction against flat-plate laws | Not validated yet (fast test: transition ahead of T3A) |
