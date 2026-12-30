@@ -12,8 +12,7 @@ use crate::commands::{bad, cmd, issues, ApiError, CommandSpec, Output};
 use crate::session::Session;
 use fluidcraft::case::{Case, RunKind, SolverMethod, StopCriterion, StopKind};
 use fluidcraft_case::fire::{characteristic_diameter_in_air, FireShape};
-use fluidcraft_case::setup::{part_length, surface_label, unit, Boundary, BoundaryKind, Change, Continuum, Domain, DomainUnit, Initial, Phases, Region, SetupEdit, DOMAIN_SURFACES};
-use fluidcraft_case::surface_matches;
+use fluidcraft_case::setup::{part_length, surface_label, surface_matches, unit, Boundary, BoundaryKind, Change, Continuum, Domain, DomainUnit, Initial, Phases, Region, SetupEdit, DOMAIN_SURFACES};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -513,7 +512,7 @@ mod tests {
         let r = ok(&mut s, "case.check", json!({}));
         let issue = r["issues"].as_array().unwrap().iter().find(|i| i["rule"] == "bp.fire.room").unwrap_or_else(|| panic!("{:#}", r["issues"]));
         let says = issue["message"].as_str().unwrap();
-        assert!(says.contains("2.6 m high") && says.contains("ends 1.5 m over"), "{says}");
+        assert!(says.contains("2.57 m high") && says.contains("ends 1.5 m over"), "{says}");
         ok(&mut s, issue["fix"]["command"].as_str().unwrap(), issue["fix"]["params"].clone());
         assert_eq!((found(&ok(&mut s, "case.check", json!({})), "bp.fire.room"), lengths(&s)), (0, [2.0, 5.0, 1.5, 1.5, 1.5, 8.0]));
 

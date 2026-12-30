@@ -296,7 +296,8 @@ the air between a warm and a cold wall, in a square room and in a cube,
 
 The tests of a fire (`src/carried/fires.rs`) hold what it gives to a cubic metre of air against the gas law and against the finite
 volumes' own model of the smoke: the temperature, the volume, the soot, the CO, the CO₂ and the oxygen are the same to nine
-digits, whatever the course of the fire. `api/tests/lattice_fire.rs` burns a bin in the wind through the commands.
+digits, whatever the course of the fire. `api/tests/lattice_fire.rs` burns a bin through the commands, in the wind and in still air,
+where the air has to come in from all four sides.
 
 ## References
 
