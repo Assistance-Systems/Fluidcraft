@@ -2586,8 +2586,8 @@ mod tests {
             // (one look, and then a longer run)
             c.run_until(Some(20));
             near(&c, 10.0);
-            let every = c.sim.setup().looks_at().unwrap().every;
-            c.advance(10 + every);
+            let when = c.sim.setup().looks_at().unwrap();
+            c.advance(when.from + when.every - 1);
             assert_eq!(c.sim.looks(), 1);
             c.run_until(None);
             near(&c, 10.0);
