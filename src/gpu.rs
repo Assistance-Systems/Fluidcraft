@@ -70,9 +70,10 @@ pub(crate) fn entry(b: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 const CELLS_AT_A_TIME: usize = 50_000_000;
 
 /// The steps that go to the device in one submission, when each takes `cells` cells through a step: a
-/// submission costs the host some 50 microseconds, and 200 steps are enough for that not to be seen.
-pub(crate) fn steps_at_a_time(cells: usize) -> usize {
-    (CELLS_AT_A_TIME / cells.max(1)).clamp(1, 200)
+/// submission costs the host some 50 microseconds, and 200 steps are enough for that not to be seen. A step that is
+/// `effort` times as much work as one of the fluid alone ([`GpuSolver::effort`]) counts as so many.
+pub(crate) fn steps_at_a_time(cells: usize, effort: usize) -> usize {
+    ((CELLS_AT_A_TIME / cells.max(1)).min(200) / effort).max(1)
 }
 
 /// How many chunks of steps may be queued on the GPU before the oldest one is read back.
@@ -720,6 +721,12 @@ impl GpuSolver {
         }
     }
 
+    /// How many times as much work a step is as one of the fluid alone. What the fluid carries goes along every link too: with
+    /// one thing a step takes 3.7 times as long, and with four 6.3 times.
+    pub(crate) fn effort(&self) -> usize {
+        self.carried.as_ref().map_or(1, |c| 3 + c.things())
+    }
+
     /// Queue `k` time steps on the GPU without waiting for them. Their force sum is read back
     /// later by [`GpuSolver::collect`]; at most [`RING`] chunks are in flight, so this waits
     /// for the oldest one only when the queue is full. The GPU never idles between chunks.
@@ -744,7 +751,7 @@ impl GpuSolver {
         let mut left = k;
         while left > 0 {
             // short submissions, so that others get to the device in between
-            let batch = left.min(steps_at_a_time(self.n));
+            let batch = left.min(steps_at_a_time(self.n, self.effort()));
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("steps") });
             self.encode_steps(&mut encoder, batch);
             left -= batch;
@@ -1181,11 +1188,14 @@ mod tests {
         }
     }
 
-    /// A small grid goes to the device 200 steps at a time, a large one step by step.
+    /// A small grid goes to the device 200 steps at a time, a large one step by step, and fewer steps where each is more work.
     #[test]
     fn a_submission_is_as_short_as_the_grid_is_large() {
         for (cells, steps) in [(0, 200), (10_000, 200), (250_000, 200), (1_000_000, 50), (20_000_000, 2), (50_000_000, 1), (400_000_000, 1)] {
-            assert_eq!(steps_at_a_time(cells), steps, "{cells} cells");
+            assert_eq!(steps_at_a_time(cells, 1), steps, "{cells} cells");
+        }
+        for (cells, effort, steps) in [(10_000, 4, 50), (10_000, 7, 28), (1_000_000, 4, 12), (20_000_000, 4, 1)] {
+            assert_eq!(steps_at_a_time(cells, effort), steps, "{cells} cells, {effort} times the work");
         }
     }
 
