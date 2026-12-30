@@ -33,8 +33,8 @@ format or the command layer. The Windows package carries the newest version's no
   also as quick as it is light, down to a quarter of the density of the air: a plume swings and breaks up, and a jet of light
   gas leaves its mouth with its real speed. Where a plume rises, the turbulence model counts only what the shear has over its
   own mean in time (the shear-improved Smagorinsky model), and so does not take the smooth edge of the plume for eddies. A plume
-  in still air draws in too little air yet: over a gas burner of 57.5 kW it is 11 to 41 % too warm and rises between 2 % too
-  slowly and 23 % too fast, 1 to 2.6 m up (`lbm-fire-mccaffrey-plume`). See [Fires on the
+  in still air draws in too little air yet: over a gas burner of 57.5 kW it is between 7 % too cold and 49 % too warm, and rises
+  between 18 % too slowly and 28 % too fast, 1 to 2.6 m up (`lbm-fire-mccaffrey-plume`). See [Fires on the
   lattice](docs/models/lattice-gas.md#fires).
 - **Still air in one step.** A fire in the open on a calm day, a warm machine, gas that leaks: they need no wind, but a new
   case is a wind tunnel, and an inlet at 0 m/s was an error with no way on. **Let the air stand still**, on the region's menu

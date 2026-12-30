@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**249 cases: 0 up to date, 246 stale, 3 never run.**
+**249 cases: 18 up to date, 231 stale, 0 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -174,26 +174,26 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | kcs-resistance | kcs-resistance | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | kcs-self-propulsion-body-force | kcs-self-propulsion-body-force | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | kcs-waves | kcs-waves | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-ahmed | ahmed | lattice Boltzmann | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-cylinder-2d1 | cylinder-2d1 | lattice Boltzmann | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-cylinder-2d2 | cylinder-2d2 | lattice Boltzmann | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-double-precision | double-precision | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-dynamic-refinement | dynamic-refinement | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-fire-mccaffrey-plume | fire-mccaffrey-plume | lattice Boltzmann | partial | never run |  |  |  |  |  |  |
+| lbm-ahmed | ahmed | lattice Boltzmann | partial | up to date | PASS | standard | 0.14.0 | 2026-12-30 22:43:07 | 08f8beb5+ | vm |
+| lbm-cylinder-2d1 | cylinder-2d1 | lattice Boltzmann | validated | up to date | PASS | standard | 0.14.0 | 2026-12-30 22:43:08 | 08f8beb5+ | vm |
+| lbm-cylinder-2d2 | cylinder-2d2 | lattice Boltzmann | validated | up to date | PASS | standard | 0.14.0 | 2026-12-30 22:43:08 | 08f8beb5+ | vm |
+| lbm-double-precision | double-precision | lattice Boltzmann | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 22:43:02 | 08f8beb5+ | vm |
+| lbm-dynamic-refinement | dynamic-refinement | lattice Boltzmann | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 22:43:02 | 08f8beb5+ | vm |
+| lbm-fire-mccaffrey-plume | fire-mccaffrey-plume | lattice Boltzmann | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 22:43:10 | 08f8beb5+ | vm |
 | lbm-gpu-parity | gpu-parity | lattice Boltzmann | verified | STALE | PASS | quick + GPU | 0.13.0 | 2026-12-26 05:19:58 | 1dad119e+ | vm |
-| lbm-heated-cavity | heated-cavity | lattice Boltzmann | verified | never run |  |  |  |  |  |  |
-| lbm-moving-walls | moving-walls | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-poiseuille | poiseuille | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-prairie-grass | prairie-grass | lattice Boltzmann | partial | never run |  |  |  |  |  |  |
-| lbm-refinement | refinement | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-sphere-re100 | sphere-re100 | lattice Boltzmann | validated | STALE | PASS | full | 0.13.0 | 2026-12-26 06:02:56 | 1dad119+ | desktop |
+| lbm-heated-cavity | heated-cavity | lattice Boltzmann | verified | up to date | PASS | full | 0.14.0 | 2026-12-30 22:43:10 | 08f8beb5+ | vm |
+| lbm-moving-walls | moving-walls | lattice Boltzmann | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 22:43:03 | 08f8beb5+ | vm |
+| lbm-poiseuille | poiseuille | lattice Boltzmann | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 22:43:04 | 08f8beb5+ | vm |
+| lbm-prairie-grass | prairie-grass | lattice Boltzmann | partial | up to date | PASS | full | 0.14.0 | 2026-12-30 22:43:09 | 08f8beb5+ | vm |
+| lbm-refinement | refinement | lattice Boltzmann | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 22:43:04 | 08f8beb5+ | vm |
+| lbm-sphere-re100 | sphere-re100 | lattice Boltzmann | validated | up to date | PASS | standard | 0.14.0 | 2026-12-30 22:43:08 | 08f8beb5+ | vm |
 | lbm-square-cylinder-re22000 | square-cylinder-re22000 | lattice Boltzmann | not validated | STALE | known gap | full | 0.13.0 | 2026-12-26 05:47:14 | 1dad119+ | desktop |
-| lbm-surface-forces | surface-forces | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-wall-law | wall-law | lattice Boltzmann | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-wind-over-land | wind-over-land | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-wind-tower | wind-tower | lattice Boltzmann | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-zones-disks | zones-disks | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| lbm-zones-media | zones-media | lattice Boltzmann | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| lbm-surface-forces | surface-forces | lattice Boltzmann | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 22:43:05 | 08f8beb5+ | vm |
+| lbm-wall-law | wall-law | lattice Boltzmann | validated | up to date | PASS | full | 0.14.0 | 2026-12-30 22:43:10 | 08f8beb5+ | vm |
+| lbm-wind-over-land | wind-over-land | lattice Boltzmann | verified | up to date | PASS | standard | 0.14.0 | 2026-12-30 22:43:09 | 08f8beb5+ | vm |
+| lbm-wind-tower | wind-tower | lattice Boltzmann | partial | up to date | PASS | standard | 0.14.0 | 2026-12-30 22:43:07 | 08f8beb5+ | vm |
+| lbm-zones-disks | zones-disks | lattice Boltzmann | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 22:43:06 | 08f8beb5+ | vm |
+| lbm-zones-media | zones-media | lattice Boltzmann | verified | up to date | PASS | quick | 0.14.0 | 2026-12-30 22:43:07 | 08f8beb5+ | vm |
 | mooring-dynamic-deepcwind-decay | mooring-dynamic-deepcwind-decay | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | mooring-dynamic-oscillated-cable | mooring-dynamic-oscillated-cable | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | mooring-dynamic-static-catenary | mooring-dynamic-static-catenary | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -270,11 +270,11 @@ The same physical problem validated with different solvers, models or set-ups. W
 | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, sst | fv-gas-flat-plate-sst | STALE | PASS | 0.13.0 |
 | compressible-flat-plate-boundary-layer | finite volume, density-based Navier-Stokes | ns-flat-plate-mach2 | STALE | PASS | 0.13.0 |
 | cylinder-2d1 | finite volume | fv-cylinder-2d1 | STALE | PASS | 0.13.0 |
-| cylinder-2d1 | lattice Boltzmann | lbm-cylinder-2d1 | STALE | PASS | 0.13.0 |
+| cylinder-2d1 | lattice Boltzmann | lbm-cylinder-2d1 | up to date | PASS | 0.14.0 |
 | cylinder-2d2 | finite volume | fv-cylinder-2d2 | STALE | PASS | 0.13.0 |
-| cylinder-2d2 | lattice Boltzmann | lbm-cylinder-2d2 | STALE | PASS | 0.13.0 |
+| cylinder-2d2 | lattice Boltzmann | lbm-cylinder-2d2 | up to date | PASS | 0.14.0 |
 | fire-mccaffrey-plume | finite volume | fv-fire-mccaffrey-plume | STALE | PASS | 0.13.0 |
-| fire-mccaffrey-plume | lattice Boltzmann | lbm-fire-mccaffrey-plume | never run |  |  |
+| fire-mccaffrey-plume | lattice Boltzmann | lbm-fire-mccaffrey-plume | up to date | PASS | 0.14.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model earsm | fv-flat-plate-earsm | STALE | PASS | 0.13.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model ebke | fv-flat-plate-ebke | STALE | PASS | 0.13.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model kw | fv-flat-plate-kw | STALE | PASS | 0.13.0 |
@@ -285,12 +285,12 @@ The same physical problem validated with different solvers, models or set-ups. W
 | flat-plate-boundary-layer | finite volume, turbulence model ske | fv-flat-plate-ske | STALE | PASS | 0.13.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model sst | fv-flat-plate-sst | STALE | PASS | 0.13.0 |
 | heated-cavity | finite volume | fv-heated-cavity | STALE | PASS | 0.13.0 |
-| heated-cavity | lattice Boltzmann | lbm-heated-cavity | never run |  |  |
+| heated-cavity | lattice Boltzmann | lbm-heated-cavity | up to date | PASS | 0.14.0 |
 | poiseuille | finite volume | fv-poiseuille | STALE | PASS | 0.13.0 |
-| poiseuille | lattice Boltzmann | lbm-poiseuille | STALE | PASS | 0.13.0 |
+| poiseuille | lattice Boltzmann | lbm-poiseuille | up to date | PASS | 0.14.0 |
 | sod-shock-tube | finite volume, density-based Euler (shock-tube) | euler-sod-shock-tube | STALE | PASS | 0.13.0 |
 | sod-shock-tube | finite volume, density-based Euler (transient-case) | euler-sod-transient-case | STALE | PASS | 0.13.0 |
 | square-cylinder-re22000 | finite volume, SAS | fv-sas-square-cylinder | STALE | PASS | 0.13.0 |
 | square-cylinder-re22000 | lattice Boltzmann | lbm-square-cylinder-re22000 | STALE | known gap | 0.13.0 |
 | wind-tower | finite volume | fv-wind-tower | STALE | PASS | 0.13.0 |
-| wind-tower | lattice Boltzmann | lbm-wind-tower | STALE | PASS | 0.13.0 |
+| wind-tower | lattice Boltzmann | lbm-wind-tower | up to date | PASS | 0.14.0 |

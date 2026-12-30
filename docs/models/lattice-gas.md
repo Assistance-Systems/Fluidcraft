@@ -108,14 +108,16 @@ the fire starts, and how the gusts throw it about.
   run and warms nothing. The radiation from a large fire can heat walls and people far from it: use the finite volumes with
   radiation for that (`bp.fire.radiation`).
 * **Cells.** As for the finite volumes, 4 to 16 of them across D*, the fire's characteristic diameter: 6 to 24 cm for 1 MW. The
-  run says how many it has when there are fewer than four.
+  run says how many it has when there are fewer than four. Four are few: over the burner below, the plume then swings from side
+  to side, and its middle is 36 % too cold 1 m up and less than half as warm as measured 2.2 m up. Take eight or more for numbers.
 * **Fires puff, but less than real ones.** Hot gas is as quick as it is light ([above](#light-and-heavy-gases)), so the plume
   over a fire in still air swells and shrinks by itself and draws in air by that. A real one does so from the flames on, about
   1.5/√D times a second over a burner D metres wide. On the lattice the heat comes evenly out of a box and not from thin flames.
-  The plume leaves the box with a smooth edge and starts to swell higher up: over a burner of 0.3 m about a metre up, one to two
-  times a second, where three times were seen.
+  The plume leaves the box with a smooth edge and starts to swell higher up: over a burner of 0.3 m about a metre up, about
+  once a second, where three times were seen.
 * **The smoke right over a fire in still air is too hot,** since it draws in too little air. Over that burner, with 57.5 kW and
-  eight cells to D*, the middle of the plume is 11 to 41 % too warm and rises between 2 % too slowly and 23 % too fast, 1 to 2.6
+  eight and ten cells to D*, the middle of the plume is between 7 % too cold and 49 % too warm, and rises between 18 % too
+  slowly and 28 % too fast, 1 to 2.6
   m up ([`lbm-fire-mccaffrey-plume`](../../validation/lbm-fire-mccaffrey-plume/README.md)). The smoke is thicker there by as
   much.
 * **Still air is not quite still.** With no wind at all the plume in the middle of a run would stay alike on all sides until the
