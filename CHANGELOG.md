@@ -195,7 +195,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   A wind that is sheared all the way up drew them out over the whole ground.
 
 ### Fixed
-- **A box keeps its edges in the finite-volume mesh, and each of its sides its own faces.** So does every part whose
+-- **Runs on a car with thin prism stacks (DrivAer, roof light) no longer diverge: the cap on the explicit non-orthogonal correction on poor meshes is 0.5 times the orthogonal part, not 1.0.** At a roof edge the layers were crushed (cells of 1e-9 m³ under 62 mm cells, faces 47–73° off orthogonal); with the correction as large as the implicit part the pressure swung there and the run diverged within 36–94 iterations (about 470 without the light). With 0.5 (CPU and GPU) the same cases run on; meshes without a face over 70° are not affected.
+ **A box keeps its edges in the finite-volume mesh, and each of its sides its own faces.** So does every part whose
   sides have names of their own: a box or a cylinder made in FluidCraft, a STEP or 3MF part with named faces, buildings
   from a map. The mesh followed the sharp edges inside one surface only and cut off those between two, by up to a cell,
   and a strip along an edge could count as the side round the corner: on a coarse mesh the area of a roof was up to 11 %
