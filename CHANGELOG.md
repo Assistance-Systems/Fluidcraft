@@ -113,6 +113,11 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **A setting that is only switched on is told as a change.** What was changed between two runs left out gusts and the correction for curvature when they were switched on as they come, so two runs with different answers looked like the same case.
 - On Windows a mesh, a saved flow and the copy of unsaved work wait for their place when a virus scanner or a backup program has the old file open. The new one was given up at once, with an error.
 - A STEP file on a computer without SolidCraft: the message says that the part can be saved as STL or 3MF in the CAD program instead. It only asked for SolidCraft.
+- The map of the wind comfort has the size its window has room for. On a small screen its lower part and the key to its colours were out of sight.
+- A force that is nothing beside the drag, as the lift of a ball in a symmetric flow, reads 0 N. It read -5.315e-7 N. Exported values are as the solver gave them.
+- A plot over an angle has its marks at parts of a turn, such as every 45° or 90°. They stood at 50°, 100° and 150°.
+- A line of text on a small picture stays off the colour bars.
+- *Clear* empties the Output window. The line of the latest run stayed in it.
 
 ## [0.14.0] – 2026-12-29
 

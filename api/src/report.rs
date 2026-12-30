@@ -747,7 +747,8 @@ pub fn build(i: Inputs) -> Report {
                 if let Some(over) = lead.first().filter(|f| f.report == rep.name).and_then(|_| crate::report_table::over(c, row)) {
                     standing.sentence = format!("{} {}.", standing.sentence, over.in_words(nb));
                 }
-                let stats = GoalStats { latest: row.latest, mean: row.mean, min: row.min, max: row.max, light, ..GoalStats::of(&at, &y, ConvergenceRule::default()) };
+                let [latest, mean, min, max] = [row.latest, row.mean, row.min, row.max].map(|v| v.map(|v| row.read(v)));
+                let stats = GoalStats { latest, mean, min, max, light, ..GoalStats::of(&at, &y, ConvergenceRule::default()) };
                 let definition = if detail { String::new() } else { definition(rep, ctx.section, nb) };
                 found.push((place, Goal { name: rep.name.clone(), unit: shown.unit, definition, stats, transient: false, detail, standing: Some(standing) }));
             }

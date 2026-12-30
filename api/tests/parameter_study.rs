@@ -249,6 +249,8 @@ fn a_study_makes_ordinary_runs_of_the_case() {
     assert_eq!((st["state"].as_str(), o.len()), (Some("finished"), 2), "{st}");
     assert_eq!(o.iter().map(|o| o["in_words"].as_str().unwrap()).collect::<Vec<_>>(), ["Part turned about Y 0°", "Part turned about Y 60°"]);
     assert!(drag(&o[1]) < 0.9 * drag(&o[0]), "a plate turned away from the wind has less drag: {st}");
+    // five iterations are too few to tell where the flow ends, so neither has settled
+    assert!(o.iter().all(|o| o["still_changing"].as_array().is_some_and(|v| v.contains(&json!("Drag force")))), "{st}");
     // each angle has a frontal area of its own: the force says more than the coefficient
     assert_eq!(st["goals"], json!(["Drag force", "Drag coefficient"]), "{st}");
     // the case is as it was, and the run of it as it was is its own

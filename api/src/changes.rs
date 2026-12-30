@@ -1027,7 +1027,7 @@ mod tests {
         }
         assert_eq!(after(&new_names), [""; 0], "all at once");
         let region = setup("region", "Tunnel", "Room");
-        assert_eq!(after(&[region.clone()]), [""; 0]);
+        assert_eq!(after(std::slice::from_ref(&region)), [""; 0]);
         // what was changed with it is told by the name it has now
         let speed = ("case.set", json!({"speed": 25.0}));
         assert_eq!(after(&[boundary("Inlet", "Wind"), region, speed]), ["Speed 20 → 25 m/s"]);

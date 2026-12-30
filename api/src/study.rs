@@ -10,7 +10,7 @@ use crate::changes::{shown, Changed};
 use crate::commands::{execute, resolve, stl_part, stl_part_name_of, stl_part_placeable};
 use crate::guard::lock;
 use crate::labels::field_words;
-use crate::report_table::{on_its_way, Row};
+use crate::report_table::{constant, on_its_way, Row};
 use crate::run::{RunState, RunWatch};
 use crate::runs::{self, CaseRun, Files};
 use crate::session::{Part, Session};
@@ -1235,6 +1235,9 @@ fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) ->
     // (the values of a wrong flow are none to compare: one of them would be the lowest or the highest)
     let wrong = m.energy_spot.as_ref().map(|e| crate::report_table::wrong_in_words(e, false));
     let sound = |_: &&Row| wrong.is_none();
+    // a run too short to tell has settled on nothing: its flow has only started
+    let short = !r.rows.iter().any(|x| x.trend.is_some());
+    let started = |x: &Row| short && x.samples > 0 && !constant(x) && reports.by_name(&x.name).is_some_and(|r| !r.of_the_run());
     let out = Outcome {
         id: v.id.clone(),
         state: m.state.clone(),
@@ -1242,7 +1245,7 @@ fn outcome(v: &Variant, r: &CaseRun, params: &[Parameter], from_before: bool) ->
         error: wrong.clone(),
         run: (r.run > 0).then_some(r.run),
         folder: (r.run > 0).then(|| crate::session::absolute(&r.folder)),
-        still_changing: r.rows.iter().filter(sound).filter(|x| on_its_way(x)).map(|x| x.name.clone()).collect(),
+        still_changing: r.rows.iter().filter(sound).filter(|x| on_its_way(x) || started(x)).map(|x| x.name.clone()).collect(),
         seconds: m.finished_ms.map(|t| t.saturating_sub(m.started_ms) as f64 / 1000.0),
         from_before,
     };

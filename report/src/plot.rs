@@ -59,7 +59,20 @@ pub fn ticks(lo: f64, hi: f64, n: usize) -> Vec<f64> {
     }
     let raw = (hi - lo) / n.max(1) as f64;
     let mag = 10f64.powf(raw.log10().floor());
-    let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
+    every([1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag), lo, hi)
+}
+
+/// `ticks` of an axis named `label`: one in degrees goes by parts of a turn, as a compass does (0, 45, 90, not 0, 50, 100).
+pub fn ticks_along(label: &str, lo: f64, hi: f64, n: usize) -> Vec<f64> {
+    let raw = (hi - lo) / n.max(1) as f64;
+    match [10.0, 15.0, 30.0, 45.0, 90.0, 180.0, 360.0].into_iter().find(|step| step * 1.1 >= raw) {
+        Some(step) if label.ends_with("[°]") && raw > 5.0 => every(step, lo, hi),
+        _ => ticks(lo, hi, n),
+    }
+}
+
+/// The whole numbers of `step` from `lo` to `hi`.
+fn every(step: f64, lo: f64, hi: f64) -> Vec<f64> {
     let mut t = (lo / step).ceil() * step;
     let mut v = vec![];
     while t <= hi + step * 1e-9 {
@@ -518,10 +531,10 @@ fn layout(p: &Plot, w: f64, h: f64, m: Metrics, parts: Parts) -> Figure {
     let tick_list = |lo: f64, hi: f64, a: &AxisStyle, n: usize| if a.log { log_ticks(lo, hi) } else { ticks(lo, hi, n) };
     let t1 = labelled(tick_list(r1.0, r1.1, &style1, 5), &style1);
     let t2 = second.map(|(lo, hi)| labelled(tick_list(lo, hi, &style2, 5), &style2)).unwrap_or_default();
-    let tx = labelled(tick_list(x0, x1, &sx, 7), &sx);
+    let labelx = axis_label(p, None);
+    let tx = labelled(if sx.log { log_ticks(x0, x1) } else { ticks_along(&labelx, x0, x1, 7) }, &sx);
     let label1 = axis_label(p, Some(if only_second { Axis::Second } else { Axis::First }));
     let label2 = if second.is_some() { axis_label(p, Some(Axis::Second)) } else { String::new() };
-    let labelx = axis_label(p, None);
     let wide = |t: &[(f64, String)]| t.iter().map(|(_, s)| s.chars().count()).max().unwrap_or(1) as f64 * m.cw;
     // the legend: rows of a sample line and the series' name
     let legend: Vec<(String, Paint, f64, bool)> = if shown.len() > 1 {
@@ -946,6 +959,18 @@ mod tests {
         let log = AxisStyle { log: true, ..Default::default() };
         let written = |at: &[f64], a: &AxisStyle| labelled(at.to_vec(), a).into_iter().map(|t| t.1).collect::<Vec<_>>();
         assert_eq!(written(&[2e-5, 1e-4, 0.01, 0.05, 1000.0, 20_000.0, 1e5], &log), ["2e-5", "1e-4", "0.01", "0.05", "1000", "20000", "1e5"]);
+    }
+
+    /// The wind of eight directions has its marks at them, and an angle of a few degrees the same as other axes.
+    #[test]
+    fn an_axis_in_degrees_goes_by_parts_of_a_turn() {
+        let eighths: Vec<f64> = (0..8).map(|i| 45.0 * f64::from(i)).collect();
+        assert_eq!(ticks_along("Wind from [°]", -6.3, 321.3, 7), eighths);
+        assert_eq!(ticks_along("Wind from [°]", 0.0, 360.0, 4), [0.0, 90.0, 180.0, 270.0, 360.0]);
+        assert_eq!(ticks_along("Angle of attack [°]", -30.0, 30.0, 5), [-30.0, -15.0, 0.0, 15.0, 30.0]);
+        for (label, lo, hi) in [("Angle of attack [°]", -5.0, 15.0), ("Speed [m/s]", 0.0, 315.0), ("Temperature [°C]", 0.0, 315.0)] {
+            assert_eq!(ticks_along(label, lo, hi, 7), ticks(lo, hi, 7), "{label}");
+        }
     }
 
     /// The numbers along an axis say where they stand, and are all written the same way.

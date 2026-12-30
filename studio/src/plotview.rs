@@ -9,7 +9,7 @@ use egui::{Color32, RichText};
 use egui_plot::{log_grid_spacer, AxisHints, GridInput, GridMark, HLine, HPlacement, Legend, Line, LineStyle, PlotBounds, PlotPoints, Points};
 use fluidcraft_case::plotstyle::{colour_hex, Axis, AxisStyle, NumberFormat, PlotStyle, SeriesStyle};
 use fluidcraft_report::model::Plot;
-use fluidcraft_report::plot::{axis_label, drawn, ranges, thin, tick_label, ticks};
+use fluidcraft_report::plot::{axis_label, drawn, ranges, thin, tick_label, ticks, ticks_along};
 use std::ops::RangeInclusive;
 
 /// Plot coordinates of a value on an axis: its logarithm on a log axis (None at or below zero).
@@ -70,20 +70,20 @@ pub fn empty<'a>(id: impl egui::AsIdSalt) -> egui_plot::Plot<'a> {
     let written = |m: GridMark, shown: &RangeInclusive<f64>| number(m, shown, &AxisStyle::default(), |v| v);
     egui_plot::Plot::new(id)
         .grid_spacing(GRID)
-        .x_grid_spacer(|i| round_values(i, BESIDE))
-        .y_grid_spacer(|i| round_values(i, STACKED))
+        .x_grid_spacer(|i| round_values(i, BESIDE, ""))
+        .y_grid_spacer(|i| round_values(i, STACKED, ""))
         .x_axis_formatter(written)
         .y_axis_formatter(written)
 }
 
-/// The lines across an axis, each with its number, at round values that are `apart` points from
-/// each other or more. (egui has them at whole powers of ten, or a tenth of one: an axis from 0.0091
+/// The lines across an axis named `label`, each with its number, at round values that are `apart` points
+/// from each other or more. (egui has them at whole powers of ten, or a tenth of one: an axis from 0.0091
 /// to 0.0100 then has a single number.)
-fn round_values(i: GridInput, apart: f64) -> Vec<GridMark> {
+fn round_values(i: GridInput, apart: f64, label: &str) -> Vec<GridMark> {
     let (lo, hi) = i.bounds;
     // (the step egui recommends is as long as the least of `GRID`)
     let length = (hi - lo) / i.base_step_size * f64::from(GRID.min);
-    let at = ticks(lo, hi, (length / apart) as usize);
+    let at = ticks_along(label, lo, hi, (length / apart) as usize);
     let step_size = at.windows(2).next().map_or(hi - lo, |w| w[1] - w[0]);
     at.into_iter().map(|value| GridMark { value, step_size }).collect()
 }
@@ -256,10 +256,9 @@ fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, 
     let y_key = egui::Id::unique(("plot y range", id));
     let y_state: YRange = ui.data(|d| d.get_temp(y_key)).unwrap_or_default();
     let mut plot_widget = empty(format!("monitor-{id}")).cursor_color(ui.visuals().weak_text_color()).allow_scroll(!in_a_page);
+    let along = axis_label(plot, None);
     // (the coordinate along a logarithmic axis is a power of ten)
-    if sx.log {
-        plot_widget = plot_widget.x_grid_spacer(log_grid_spacer(10));
-    }
+    plot_widget = if sx.log { plot_widget.x_grid_spacer(log_grid_spacer(10)) } else { plot_widget.x_grid_spacer(move |i| round_values(i, BESIDE, &along)) };
     if a1.log {
         plot_widget = plot_widget.y_grid_spacer(log_grid_spacer(10));
     }
@@ -542,7 +541,7 @@ mod tests {
     #[test]
     fn an_axis_has_round_numbers_all_along_it() {
         let at = |bounds: (f64, f64), points: f64, apart: f64| -> Vec<f64> {
-            let marks = round_values(GridInput { bounds, base_step_size: (bounds.1 - bounds.0) / points * f64::from(GRID.min) }, apart);
+            let marks = round_values(GridInput { bounds, base_step_size: (bounds.1 - bounds.0) / points * f64::from(GRID.min) }, apart, "");
             let room = |m: &GridMark| m.step_size * points / (bounds.1 - bounds.0);
             assert!(marks.iter().all(|m| room(m) > 0.999 * apart), "{marks:?}");
             marks.iter().map(|m| m.value).collect()
@@ -555,7 +554,7 @@ mod tests {
         assert_eq!(at((-3.0, 1200.0), 200.0, STACKED), [0.0, 250.0, 500.0, 750.0, 1000.0]);
         // an axis with next to no room, or of one value, breaks nothing
         for (bounds, points) in [((0.0, 7.0), 10.0), ((0.0, 7.0), 1.0), ((2.0, 2.0), 100.0)] {
-            assert!(round_values(GridInput { bounds, base_step_size: 8.0 * (bounds.1 - bounds.0) / points }, BESIDE).len() < 3);
+            assert!(round_values(GridInput { bounds, base_step_size: 8.0 * (bounds.1 - bounds.0) / points }, BESIDE, "").len() < 3);
         }
     }
 

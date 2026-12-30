@@ -53,7 +53,7 @@ pub fn set_work_area_top(ctx: &egui::Context, y: f32) {
 }
 
 /// The part of the window the windows may be in: all of it below the menu bar and the ribbon.
-fn work_area(ctx: &egui::Context) -> egui::Rect {
+pub fn work_area(ctx: &egui::Context) -> egui::Rect {
     let mut area = ctx.content_rect();
     let top: f32 = ctx.data(|d| d.get_temp(egui::Id::unique(WORK_AREA_TOP))).unwrap_or(0.0);
     area.min.y = area.min.y.max(top).min(area.max.y);

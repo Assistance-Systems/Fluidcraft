@@ -127,6 +127,34 @@ fn annotations_fit_across_the_view_and_read_over_dark_fields() {
 }
 
 #[test]
+fn a_line_of_text_stays_off_the_colour_bars() {
+    let text = |words: &str, x: f32| fluidcraft_case::scene::Annotation { x, ..fluidcraft_case::scene::Annotation::new(words) };
+    let opts = RenderOptions { colour_bars: true, ..plain(480, 300) };
+    let mut d = drawing(vec![]);
+    d.scales = vec![Scale { min: -20.0, max: 35.0, ..scale(8) }];
+    let end = overlay::layout(&d, &opts).scene[2];
+    assert!(end < 400, "the bar has a column of its own: {end}");
+    // which columns of the picture a line of text changes
+    let mut over = |a: fluidcraft_case::scene::Annotation| -> (u32, u32) {
+        let without = render(&d, &ortho(), &opts);
+        d.annotations = vec![a];
+        let with = render(&d, &ortho(), &opts);
+        d.annotations.clear();
+        let changed: Vec<u32> = (0..480).filter(|&x| (0..300).any(|y| with.pixel(x, y) != without.pixel(x, y))).collect();
+        (changed[0], *changed.last().unwrap())
+    };
+    // too long to stand beside the bar at its own size, or where it says
+    for (words, x) in [("The air stops at the nose: 635 C there", 0.5), ("The wake of the mirror", 0.7)] {
+        let (_, to) = over(text(words, x));
+        assert!(to < end, "{words}: to {to} of {end}");
+    }
+    // one that is clear of it stands where it says, and one that is placed there does too
+    let (from, to) = over(text("Wake", 0.3));
+    assert!((from + to).abs_diff(2 * 144) < 6, "{from}..{to}");
+    assert!(over(text("Pa", 0.95)).1 > end);
+}
+
+#[test]
 fn a_line_of_text_goes_below_the_title() {
     let opts = RenderOptions { title: Some("Speed: iteration 200".into()), ..plain(400, 200) };
     let text = |words: &str, y: f32| fluidcraft_case::scene::Annotation { y, ..fluidcraft_case::scene::Annotation::new(words) };

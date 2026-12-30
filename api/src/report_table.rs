@@ -64,6 +64,9 @@ pub struct Row {
     /// `moves` is a share of that one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about_zero_beside: Option<String>,
+    /// A value of it under this is what the arithmetic leaves of nothing beside that load ([`Row::read`]).
+    #[serde(skip)]
+    pub nothing: f64,
     /// The force stands still, but the rest of the force on the part is on its way: "the force along Z
     /// moved by 7.1 % of the whole force". It has not settled then ([`Settling::rest`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +81,21 @@ pub struct Row {
     /// or [`NEXT_RUN`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<&'static str>,
+}
+
+/// How small a force is beside the case's largest load when it is nothing: half of the last of the four
+/// digits that one is written with.
+const NOTHING: f64 = 5e-5;
+
+impl Row {
+    /// A value of the row as it is read: 0 for the lift of a ball that came out as -5.315e-7 N beside its drag.
+    pub fn read(&self, v: f64) -> f64 {
+        if v.abs() < self.nothing {
+            0.0
+        } else {
+            v
+        }
+    }
 }
 
 /// When a report added or changed while the run goes gets values: the run samples it from its next
@@ -136,6 +154,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                 moves: None,
                 moved: None,
                 about_zero_beside: None,
+                nothing: 0.0,
                 rest: None,
                 settling: None,
                 made_after: false,
@@ -174,6 +193,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                         moves: end.map(|s| s.spread),
                         moved: end.and_then(|s| Some(shown.of(s.spread * s.change?) - shown.of(0.0))),
                         about_zero_beside: end.and_then(|s| Some(s.scale.as_ref()?.0.clone())),
+                        nothing: end.and_then(|s| s.scale.as_ref()).map_or(0.0, |load| NOTHING * shown.of(load.1).abs()),
                         rest: end.filter(|s| s.own_trend(kind == RunKind::Steady) == Trend::Settled).and_then(Settling::rest_in_words),
                         settling: end.cloned(),
                         made_after: made_after(reports, &slots, i, samples, 0),
@@ -345,8 +365,9 @@ impl Waiting<'_> {
 /// small ("12.31", "0.002345", "1.234e-6").
 pub fn number(v: f64) -> String {
     let a = v.abs();
-    if v == 0.0 || !v.is_finite() {
-        return format!("{v}");
+    if a == 0.0 || !v.is_finite() {
+        // (and no "-0")
+        return format!("{}", v + 0.0);
     }
     if !(1e-3..1e6).contains(&a) {
         return format!("{v:.3e}");
@@ -359,7 +380,7 @@ pub fn number(v: f64) -> String {
 pub fn line(r: &Row) -> String {
     let unit = if r.unit.is_empty() { String::new() } else { format!(" {}", r.unit) };
     match (r.latest, r.step) {
-        (Some(v), Some(step)) => format!("{} = {}{unit} ({}, step {step})", r.name, number(v), r.source),
+        (Some(v), Some(step)) => format!("{} = {}{unit} ({}, step {step})", r.name, number(r.read(v)), r.source),
         (Some(v), None) => format!("{} = {}{unit} (from the {})", r.name, number(v), r.source),
         _ if r.source.is_empty() => format!("{}: no value yet (run the case)", r.name),
         _ => format!("{}: no value ({})", r.name, r.source),
@@ -412,13 +433,13 @@ pub(crate) fn moves_by(r: &Row) -> Option<String> {
 pub fn at_a_glance(r: &Row) -> Option<String> {
     let unit = if r.unit.is_empty() { String::new() } else { format!(" {}", r.unit) };
     match (r.trend, r.mean, r.min.zip(r.max)) {
-        (Some(Trend::Swings), Some(mean), Some((lo, hi))) => {
-            let (half, digits) = two_digits(0.5 * (hi - lo));
+        (Some(Trend::Swings), Some(mean), Some((lo, hi))) if r.read(mean) != 0.0 || r.read(0.5 * (hi - lo)) != 0.0 => {
+            let (mean, (half, digits)) = (r.read(mean), two_digits(0.5 * (hi - lo)));
             // the mean to the digit the swing is given to
             let mean = digits.filter(|_| mean.abs() < 1e6).map_or_else(|| number(mean), |d| format!("{mean:.d$}"));
             Some(format!("{mean} ± {half}{unit}"))
         }
-        _ => r.latest.map(|v| format!("{}{unit}", number(v))),
+        _ => r.latest.map(|v| format!("{}{unit}", number(r.read(v)))),
     }
 }
 
@@ -827,6 +848,26 @@ mod tests {
         assert_eq!((trend_words(&beside(0.013)), on_its_way(&beside(0.013))), ("about zero".into(), false));
         assert_eq!(in_words(&beside(0.013), false), "About zero: over the last fifth of the run it moved by 1.3 % of \"Drag force\".");
         assert_eq!((trend_words(&beside(0.3)), on_its_way(&beside(0.3))), ("still changing".into(), true));
+    }
+
+    /// The lift of a ball is 0 to read, not the -5.315e-7 N that the arithmetic leaves of it, and the values
+    /// themselves are kept as they are.
+    #[test]
+    fn what_the_arithmetic_leaves_of_nothing_is_read_as_0() {
+        let lift = |of: &dyn Fn(f64) -> f64| {
+            let samples: Vec<Sample> = (1..=300).map(|k| Sample { force: [10.0, 0.0, of(k as f64)], ..sample(k, 0.0) }).collect();
+            let reports = ObjectList(vec![Report::force("Drag force", [1.0, 0.0, 0.0]), Report::force("Lift force", [0.0, 0.0, 1.0])]);
+            rows(&reports, &samples, Some(&ReportContext::new(2.0, 1.0, 10.0, 1.0)), "run 1", RunKind::Transient).remove(1)
+        };
+        for of in [&(|k: f64| -5.3e-7 * (1.0 + 0.1 * k.sin())) as &dyn Fn(f64) -> f64, &|k| 1e-6 * k.sin()] {
+            let r = lift(of);
+            assert_eq!((at_a_glance(&r).as_deref(), line(&r).as_str()), (Some("0 N"), "Lift force = 0 N (run 1, step 300)"), "{r:?}");
+            assert_eq!((r.latest, r.about_zero_beside.as_deref()), (Some(of(300.0)), Some("Drag force")));
+        }
+        // a wake that swings to both sides alike, and a lift that is small but there
+        assert_eq!(at_a_glance(&lift(&|k| 0.5 * (std::f64::consts::TAU * k / 25.0).sin() - 1e-5)).unwrap(), "0.00 ± 0.50 N");
+        assert_eq!(at_a_glance(&lift(&|_| 0.0123)).unwrap(), "0.01230 N");
+        assert_eq!([number(-0.0), number(0.0), number(f64::NAN)], ["0", "0", "NaN"]);
     }
 
     /// A report whose values are of the last sample alone was made after the run; one that needs a

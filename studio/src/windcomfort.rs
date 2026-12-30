@@ -169,9 +169,9 @@ impl WindComfortWindow {
         }
         self.refresh(ctx, s);
         let mut open = self.open;
-        // tall enough for the whole map once there is one
+        // tall enough for a large map once there is one
         let judged = matches!(&self.found, Some((_, Ok(Study { ground: Ok(_), .. }))));
-        let tall = 640f32.min(ctx.content_rect().height() - 220.0).max(200.0);
+        let tall = if judged { 760f32 } else { 640.0 }.min(crate::modal::work_area(ctx).height() - 24.0).max(200.0);
         let least = if judged { tall } else { 0.0 };
         crate::modal::window(ctx, "Wind comfort").open(&mut open).default_size([760.0, tall]).min_height(least).show(ctx, |ui| self.ui(ui, s, &mut asked));
         self.open = open;
@@ -369,9 +369,11 @@ impl WindComfortWindow {
                     if self.picture.as_ref().is_none_or(|(d, _)| *d != dark) {
                         self.picture = Some((dark, ui.ctx().load_texture("wind comfort", picture(&k.known, g, dark), TextureOptions::NEAREST)));
                     }
+                    // the height the rest leaves for the map before anything is scrolled
+                    let left = ui.clip_rect().height() - (ui.cursor().top() - ui.min_rect().top()) - 8.0;
                     ui.horizontal_top(|ui| {
                         if let Some((_, t)) = &self.picture {
-                            map(ui, &k.known, g, t);
+                            map(ui, &k.known, g, t, left);
                         }
                         ui.vertical(|ui| key(ui, g));
                     });
@@ -582,13 +584,15 @@ fn picture(k: &Known, g: &Ground, dark: bool) -> egui::ColorImage {
     egui::ColorImage::new([nx * n, ny * n], from_south.chunks(nx * n).rev().flatten().copied().collect())
 }
 
-/// The map with the buildings and north; pointing at a place says what it is like there.
-fn map(ui: &mut egui::Ui, k: &Known, g: &Ground, picture: &TextureHandle) {
+/// The map with the buildings and north, as large as the window has room for beside the key and in `high`, so that all
+/// of it is in sight; pointing at a place says what it is like there.
+fn map(ui: &mut egui::Ui, k: &Known, g: &Ground, picture: &TextureHandle, high: f32) {
+    const LEAST: f32 = 220.0;
     let m = &k.plan.map;
     let [nx, ny] = m.count.map(|n| n as f32);
     // the key stands beside it
-    let side = (ui.available_width() - 280.0).clamp(220.0, 440.0);
-    let cell = (side / nx).min(side / ny);
+    let wide = (ui.available_width() - 280.0).max(LEAST);
+    let cell = (wide / nx).min(high.max(LEAST) / ny);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(nx * cell, ny * cell), egui::Sense::hover());
     let p = ui.painter_at(rect);
     p.image(picture.id(), rect, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -799,6 +803,41 @@ mod tests {
         assert!(seen.iter().any(|t| t == "Run the directions") && seen.len() + 5 < all.len(), "{seen:?} of {all:?}");
     }
 
+    /// Give the case hours of wind to judge the ground by.
+    fn read_weather(s: &mut Session, name: &str) {
+        let file = std::env::temp_dir().join(format!("fluidcraft-studio-{name}-{}.csv", std::process::id()));
+        let hours: String = (0..4000).map(|h| format!("2025-01-01T{h},{},{}\n", 1 + h * 7 % 13, h * 11 % 360)).collect();
+        std::fs::write(&file, format!("time,wind_speed_10m (m/s),wind_direction_10m (°)\n{hours}")).unwrap();
+        run(s, "wind_comfort.climate", json!({"path": file}));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// All of the map is in sight without scrolling, also on a low screen, and it uses the room of a large one.
+    #[test]
+    fn the_map_is_as_large_as_the_window_has_room_for() {
+        let mut s = house();
+        run(&mut s, "wind_comfort.prepare", json!({"level": "draft"}));
+        read_weather(&mut s, "map");
+        let mut w = all_run(&s, s.output_dir(), |_| (0.8, 0.2));
+        let mut side = |wide: f32, high: f32| {
+            let (ctx, mut at) = (egui::Context::default(), None);
+            // (the first frames lay out)
+            for _ in 0..3 {
+                let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(wide, high)));
+                w.picture = None;
+                let frame = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| w.ui(ui, &s, &mut vec![]));
+                let map = w.picture.as_ref().unwrap().1.id();
+                at = frame.shapes.iter().find(|c| c.shape.texture_id() == map).map(|c| (c.shape.visual_bounding_rect(), c.clip_rect));
+                frame.drop_without_applying_deltas();
+            }
+            let (map, seen) = at.unwrap();
+            assert!(seen.expand(0.5).contains_rect(map), "{wide} x {high}: {map:?} in {seen:?}");
+            map.height()
+        };
+        let [low, usual, large] = [side(740.0, 510.0), side(740.0, 720.0), side(1300.0, 1000.0)];
+        assert!(low >= 220.0 && usual > low + 100.0 && large > usual + 150.0, "{low} {usual} {large}");
+    }
+
     #[test]
     fn the_map_shows_the_classes_once_every_direction_is_run() {
         let (mut s, mut w) = (house(), WindComfortWindow::default());
@@ -814,11 +853,7 @@ mod tests {
         assert!(!w.all_run(&egui::Context::default(), &s));
 
         // the wind of the place, and each direction measured: calm to the west of the house, a gale to the east
-        let file = std::env::temp_dir().join(format!("fluidcraft-studio-wind-{}.csv", std::process::id()));
-        let hours: String = (0..4000).map(|h| format!("2025-01-01T{h},{},{}\n", 1 + h * 7 % 13, h * 11 % 360)).collect();
-        std::fs::write(&file, format!("time,wind_speed_10m (m/s),wind_direction_10m (°)\n{hours}")).unwrap();
-        run(&mut s, "wind_comfort.climate", json!({"path": file}));
-        std::fs::remove_file(&file).unwrap();
+        read_weather(&mut s, "wind");
         w.found = Some(((s.case.clone(), out.clone(), 0), Ok(find(&s))));
         let t = says(&mut w, &s);
         assert!(t.contains("is drawn when every direction has been run.") && !t.contains("wind_comfort."), "{t}");

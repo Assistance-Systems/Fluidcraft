@@ -645,11 +645,8 @@ pub fn were<'a>(rows: &[Row], then: &CaseRun, names: impl Iterator<Item = &'a st
 
 /// The value a run is judged by: the latest, or the mean of one that swings.
 pub(crate) fn value(r: &Row) -> Option<f64> {
-    if r.trend == Some(Trend::Swings) {
-        r.mean
-    } else {
-        r.latest
-    }
+    let v = if r.trend == Some(Trend::Swings) { r.mean } else { r.latest };
+    v.map(|v| r.read(v))
 }
 
 /// What the report of `now` was in an earlier run, `then`; none without a value in either, or in

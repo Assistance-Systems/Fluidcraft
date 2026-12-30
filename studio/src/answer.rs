@@ -139,7 +139,7 @@ fn value(r: &Row, going: bool, what: &str, wrong: Option<&str>) -> Option<Value>
     let Some(step) = r.step else {
         return Some(Value { text, tip: "From the part and the flow alone: it needs no run.".into(), unsettled: false });
     };
-    let mean = r.mean.filter(|_| !r.made_after).map(|m| format!("\nMean over the last quarter of the run: {}", report_table::number(m))).unwrap_or_default();
+    let mean = r.mean.filter(|_| !r.made_after).map(|m| format!("\nMean over the last quarter of the run: {}", report_table::number(r.read(m)))).unwrap_or_default();
     let stands = wrong.map_or_else(|| report_table::in_words(r, going), String::from);
     let tip = format!("From {} at {what} {step}. {stands}{mean}", r.source);
     Some(Value { text, tip, unsettled: wrong.is_some() || !going && r.trend == Some(Trend::Changing) })

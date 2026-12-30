@@ -4819,7 +4819,7 @@ impl Studio {
             return;
         };
         let row = self.report_row(self.session.case.reports.get(i).unwrap());
-        let value = row.as_ref().and_then(|x| Some((x.latest?, x.mean?)));
+        let value = row.as_ref().and_then(|x| Some((x.read(x.latest?), x.read(x.mean?))));
         let going = self.running();
         let settles = !self.session.case.reports.get(i).unwrap().of_the_run();
         let stands = row.as_ref().filter(|x| settles && x.step.is_some()).map(|x| fluidcraft_api::report_table::in_words(x, going));
@@ -6424,7 +6424,7 @@ impl Studio {
                     }
                     for v in [r.latest, r.mean, r.min, r.max] {
                         match v {
-                            Some(v) => ui.monospace(number(v)).on_hover_text(format!("{v}")),
+                            Some(v) => ui.monospace(number(r.read(v))).on_hover_text(format!("{v}")),
                             None => ui.weak("–"),
                         };
                     }
@@ -6551,7 +6551,7 @@ impl Studio {
             } else {
                 for r in m.reports.iter().filter_map(|r| self.session.case.reports.by_name(r)) {
                     let Some(row) = self.report_row(r) else { continue };
-                    let told = |v: f64| format!("{} {}", fluidcraft_api::report_table::number(v), row.unit).trim_end().to_string();
+                    let told = |v: f64| format!("{} {}", fluidcraft_api::report_table::number(row.read(v)), row.unit).trim_end().to_string();
                     match (row.latest, row.mean, row.pending) {
                         (Some(now), Some(mean), _) => ui.label(format!("{}: {}, mean of last quarter {}   ", r.name, told(now), told(mean))),
                         // added while the run goes: its curve starts later
@@ -6802,7 +6802,7 @@ impl Studio {
             }
             ui.separator();
             if ui.small_button("Clear").on_hover_text("Empty the window; nothing else changes").clicked() {
-                self.outlog.clear(&self.log);
+                self.outlog.clear(&self.log, self.run.as_ref().map(|r| (r.id, r.summary.as_str())));
             }
             if ui.small_button("Copy all").on_hover_text("Copy the lines shown, with their time stamps").clicked() {
                 ui.ctx().copy_text(self.outlog.copy_all(&self.log));
@@ -6811,7 +6811,7 @@ impl Studio {
         let mut pick = None;
         let mut fix = false;
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-            if let Some(r) = self.run.as_ref().filter(|_| self.outlog.filter == crate::outlog::Filter::All) {
+            if let Some(r) = self.run.as_ref().filter(|r| self.outlog.shows_head((r.id, &r.summary))) {
                 ui.monospace(&r.summary);
             }
             for (i, (err, m), meta) in self.outlog.visible(&self.log) {
