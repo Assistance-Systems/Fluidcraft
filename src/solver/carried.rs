@@ -723,24 +723,25 @@ impl Solver {
                 next.set_cell(cell * n + s, 1, &[gives / all]);
             }
         }
+        // and it lifts the fluid
+        let lifts: Vec<(V3, f64, f64)> = cargo.what.iter().map(|w| (w.lifts, w.level, w.lighter)).collect();
+        if lifts.iter().any(|l| l.0 != [0.0; 3] || l.2 != 0.0) {
+            let (grid, faces, flags, calm) = (self.grid, &self.faces, &self.flags[..], self.calm);
+            match (&mut self.dst, &*next, &*states, &*swung) {
+                (Pops::Single(d), Pops::Single(c), Pops::Single(s), Pops::Single(u)) => k32::lift::<L>(&k32::Round { grid, faces, flags, calm }, &lifts, c, d, s, u),
+                (Pops::Double(d), Pops::Double(c), Pops::Double(s), Pops::Double(u)) => k64::lift::<L>(&k64::Round { grid, faces, flags, calm }, &lifts, c, d, s, u),
+                _ => unreachable!("the populations and what the fluid carries share one precision"),
+            }
+            self.still_sides::<L>();
+        }
         // what goes out through a pressure side is as it is inside, and what comes in there as it is outside
         for (bc, open) in self.bcs.iter().zip(cargo.open.chunks_exact(n)) {
             let (inner, at) = (self.grid.coords3(bc.inner), self.grid.coords3(bc.idx));
-            let (_, u) = self.moments_in(&self.dst, bc.inner);
+            let (_, u) = self.moments_in(&self.dst, if self.calm { bc.idx } else { bc.inner });
             let out: f64 = (0..3).map(|a| (at[a] as f64 - inner[a] as f64) * u[a]).sum();
             for (s, open) in open.iter().enumerate() {
                 let v = if out > 0.0 { next.at(bc.inner * n + s) } else { *open };
                 next.set_cell(bc.idx * n + s, 1, &[v]);
-            }
-        }
-        // and it lifts the fluid
-        let lifts: Vec<(V3, f64, f64)> = cargo.what.iter().map(|w| (w.lifts, w.level, w.lighter)).collect();
-        if lifts.iter().any(|l| l.0 != [0.0; 3] || l.2 != 0.0) {
-            let (grid, faces, flags) = (self.grid, &self.faces, &self.flags[..]);
-            match (&mut self.dst, &*next, &*states, &*swung) {
-                (Pops::Single(d), Pops::Single(c), Pops::Single(s), Pops::Single(u)) => k32::lift::<L>(&k32::Round { grid, faces, flags }, &lifts, c, d, s, u),
-                (Pops::Double(d), Pops::Double(c), Pops::Double(s), Pops::Double(u)) => k64::lift::<L>(&k64::Round { grid, faces, flags }, &lifts, c, d, s, u),
-                _ => unreachable!("the populations and what the fluid carries share one precision"),
             }
         }
         std::mem::swap(&mut cargo.now, &mut cargo.next);
@@ -759,12 +760,12 @@ impl Solver {
             1.0 / (1.0 - thin).max(LIGHTEST)
         };
         let beside: Vec<(u32, f64)> = tolls[1].at.iter().map(|&cell| (cell, quick(cell as usize))).collect();
-        let (grid, faces, flags) = (self.grid, &self.faces, &self.flags[..]);
+        let (grid, faces, flags, calm) = (self.grid, &self.faces, &self.flags[..], self.calm);
         match (&mut self.src, states, self.lat.q) {
-            (Pops::Single(f), Pops::Single(s), Q19::Q) => k32::push_again::<Q19>(&k32::Round { grid, faces, flags }, &beside, f, s),
-            (Pops::Double(f), Pops::Double(s), Q19::Q) => k64::push_again::<Q19>(&k64::Round { grid, faces, flags }, &beside, f, s),
-            (Pops::Single(f), Pops::Single(s), _) => k32::push_again::<Q27>(&k32::Round { grid, faces, flags }, &beside, f, s),
-            (Pops::Double(f), Pops::Double(s), _) => k64::push_again::<Q27>(&k64::Round { grid, faces, flags }, &beside, f, s),
+            (Pops::Single(f), Pops::Single(s), Q19::Q) => k32::push_again::<Q19>(&k32::Round { grid, faces, flags, calm }, &beside, f, s),
+            (Pops::Double(f), Pops::Double(s), Q19::Q) => k64::push_again::<Q19>(&k64::Round { grid, faces, flags, calm }, &beside, f, s),
+            (Pops::Single(f), Pops::Single(s), _) => k32::push_again::<Q27>(&k32::Round { grid, faces, flags, calm }, &beside, f, s),
+            (Pops::Double(f), Pops::Double(s), _) => k64::push_again::<Q27>(&k64::Round { grid, faces, flags, calm }, &beside, f, s),
             _ => unreachable!("the populations and what the fluid carries share one precision"),
         }
     }

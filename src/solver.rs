@@ -99,6 +99,16 @@ pub(crate) struct Bc {
     pub(crate) inner: usize,
 }
 
+/// The pressure faces of a lattice with fluid at rest outside.
+struct Still<'a> {
+    grid: Grid,
+    faces: &'a [[Face; 2]; 3],
+    flags: &'a [u8],
+    mirror: &'a [[u8; QMAX]; 8],
+    inc: bool,
+    bcs: &'a [Bc],
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Relax {
     pub(crate) wp: f64,
@@ -378,6 +388,8 @@ pub struct Solver {
     pub(crate) bnd: Vec<u32>,
     pub(crate) qs: Vec<[f32; QMAX]>,
     pub(crate) bcs: Vec<Bc>,
+    /// whether the fluid outside the pressure faces is at rest ([`Solver::calm_outside`])
+    pub(crate) calm: bool,
     /// per boundary cell and incoming direction: the velocity of a link through a velocity face
     /// (inlet.rs; at the midpoint of the link where the flow through the face is even), and that of
     /// the wall a link meets (walls.rs)
@@ -781,6 +793,7 @@ impl Solver {
             zones: ZoneTable::default(),
             cargo: Cargo::default(),
             steady: Default::default(),
+            calm: false,
         }
     }
 
@@ -869,7 +882,7 @@ impl Solver {
             tight: self.carries(),
             nu_extra: &self.nu_extra,
             ramp,
-            bcs: &self.bcs,
+            bcs: if self.calm { &[] } else { &self.bcs },
             moment_ref: self.moment_ref_cells(),
             zones: &self.zones,
             follows: self.steady.follows,
@@ -893,6 +906,7 @@ impl Solver {
             };
         }
         walls::less_own(&self.mouths, ramp * ramp, self.moment_ref_cells(), &mut force, &mut torque, &mut self.surf_loads);
+        self.still_sides::<L>();
         self.carry::<L>(ramp);
         self.time += 1;
         std::mem::swap(&mut self.src, &mut self.dst);
@@ -913,11 +927,32 @@ impl Solver {
         6.0 * self.lat.w64[i] * cu * if l.q < 0.5 { 1.0 } else { 0.5 / f64::from(l.q) }
     }
 
+    /// Say that the fluid outside the pressure faces is at rest: what comes in through them then comes straight in, with the pressure that is
+    /// left when it has got its speed. It has the velocity of the cell beside it otherwise, as the wind along an open side of a tunnel must,
+    /// and the pressure of the surroundings.
+    ///
+    /// Without it nothing holds the air of a room that is open all round. It comes in with the draught that is there, and with a push of its
+    /// own for nothing: a draught that an eddy leaves behind grows until it blows the plume of a fire over.
+    pub fn calm_outside(&mut self) {
+        self.calm = true;
+    }
+
+    /// What the cells outside the pressure faces hold after the step that has not been taken yet, where the fluid there is at rest.
+    fn still_sides<L: Lattice>(&mut self) {
+        let s = Still { grid: self.grid, faces: &self.faces, flags: &self.flags, mirror: &self.mirror, inc: self.relax.inc, bcs: if self.calm { &self.bcs } else { &[] } };
+        match &mut self.dst {
+            Pops::Single(f) => k32::still_faces::<L>(&s, f),
+            Pops::Double(f) => k64::still_faces::<L>(&s, f),
+        }
+    }
+
     /// Lay the sponge out again as if the outer faces were `faces`: a face given as periodic
     /// there gets none.
     pub(crate) fn set_sponge(&mut self, faces: [[Face; 2]; 3], w: usize, numax: f64, coarser: usize) {
         let (g, dims) = (self.grid, self.grid.dims());
-        self.nu_extra = (0..g.n()).into_par_iter().map(|i| sponge_at(dims, &faces, g.coords3(i), w, numax, coarser) as f32).collect();
+        let any = faces.iter().flatten().any(|f| matches!(f, Face::Velocity | Face::Pressure));
+        let n = if any { g.n() } else { 0 };
+        self.nu_extra = (0..n).into_par_iter().map(|i| sponge_at(dims, &faces, g.coords3(i), w, numax, coarser) as f32).collect();
     }
 
     /// [`Solver::moment_ref`] in cell indices of this grid (cell centres sit at whole numbers).

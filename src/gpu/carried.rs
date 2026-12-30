@@ -237,19 +237,23 @@ impl CarriedGpu {
                 ]
             }));
         }
-        if !cpu.bcs.is_empty() {
-            then.push(Pass::new(device, &module, "open", over(cpu.bcs.len()), |c| {
-                let mut e = vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(9, &of.pres), entry(32, &amounts[1 - c]), entry(40, &outside)];
-                e.extend(zones.iter().flat_map(|z| z.tables(14)));
-                e
-            }));
-        }
         if weighed {
             then.push(Pass::new(device, &module, "lift_weighed", of.groups, |c| {
                 vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(3, &of.flags), entry(30, &things), entry(32, &amounts[1 - c]), entry(33, &stirs)]
             }));
         } else if cargo.what.iter().any(|w| w.lifts != [0.0; 3]) {
             then.push(Pass::new(device, &module, "lift", of.groups, |c| vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(3, &of.flags), entry(30, &things), entry(32, &amounts[1 - c])]));
+        }
+        // (what it lifts beside an open side with fluid at rest outside comes back from there with it)
+        if cpu.calm && weighed | cargo.what.iter().any(|w| w.lifts != [0.0; 3]) && !cpu.bcs.is_empty() {
+            then.push(Pass::new(device, &module, "pressure", over(cpu.bcs.len()), |c| vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(3, &of.flags), entry(9, &of.pres)]));
+        }
+        if !cpu.bcs.is_empty() {
+            then.push(Pass::new(device, &module, "open", over(cpu.bcs.len()), |c| {
+                let mut e = vec![entry(0, &of.params), entry(2, &of.f[1 - c]), entry(9, &of.pres), entry(32, &amounts[1 - c]), entry(40, &outside)];
+                e.extend(zones.iter().flat_map(|z| z.tables(14)));
+                e
+            }));
         }
         let tell = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("tell"),

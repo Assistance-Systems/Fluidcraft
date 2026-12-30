@@ -511,6 +511,8 @@ pub(super) struct Round<'a> {
     pub(super) grid: Grid,
     pub(super) faces: &'a [[Face; 2]; 3],
     pub(super) flags: &'a [u8],
+    /// whether the fluid outside its open sides is at rest
+    pub(super) calm: bool,
 }
 
 /// The slope of the pressure in the cell `idx`, ∇p, from how much more fluid than at rest there is in each cell (the last of the four of
@@ -566,27 +568,30 @@ fn further(at: &Round, p: [usize; 3], a: usize, way: i32) -> Option<(usize, bool
 /// How much of the speed in the cell `idx` turns from cell to cell, for that along each axis: all of it where the next cells along the
 /// axis have as much of it the other way, and (π/m)⁴ of it in a wave that is m cells long.
 ///
-/// A wall or a mirror shows the cells on this side of it, and what goes towards it comes from there. Where the second cell on one side
-/// tells nothing, past a side of the domain or the edge of a finer box, the other three tell as much.
+/// A wall or a mirror shows the cells on this side of it, and what goes towards it comes from there. An open side with fluid at rest outside
+/// shows them too, and what goes out through it goes on there: only so the filter takes from every wave. Where the second cell on one side
+/// tells nothing, past any other side of the domain or the edge of a finer box, the other three tell as much.
 #[inline(always)]
 fn turning(at: &Round, idx: usize, states: &[R]) -> [R; 3] {
     let p = at.grid.coords3(idx);
     let seen = |cell: usize| matches!(at.flags[cell], FLUID | PRES | GHOST);
+    let open = |cell: usize| at.calm && at.flags[cell] == PRES;
     std::array::from_fn(|a| {
         let u = |cell: usize| states[4 * cell + a];
         let own = u(idx);
         let side = |way: i32| -> [Option<R>; 2] {
             let Some((next, image)) = further(at, p, a, way) else { return [None; 2] };
-            if image || is_solid(at.flags[next]) {
+            if image || is_solid(at.flags[next]) || open(next) {
                 // (behind it there is this cell, and then the one on the other side of this one)
-                let back = further(at, p, a, -way).and_then(|(cell, image)| if image || is_solid(at.flags[cell]) { Some(own) } else { seen(cell).then(|| -u(cell)) });
-                return [Some(-own), back];
+                let turned = if open(next) { 1.0 } else { -1.0 };
+                let back = further(at, p, a, -way).and_then(|(cell, image)| if image || is_solid(at.flags[cell]) { Some(-own) } else if open(cell) { Some(own) } else { seen(cell).then(|| u(cell)) });
+                return [Some(turned * own), back.map(|u| turned * u)];
             }
             if !seen(next) {
                 return [None; 2];
             }
             let last = further(at, at.grid.coords3(next), a, way);
-            let last = last.and_then(|(cell, image)| if image || is_solid(at.flags[cell]) { Some(-u(next)) } else { seen(cell).then(|| u(cell)) });
+            let last = last.and_then(|(cell, image)| if image || is_solid(at.flags[cell]) { Some(-u(next)) } else if open(cell) { Some(u(next)) } else { seen(cell).then(|| u(cell)) });
             [Some(u(next)), last]
         };
         let ([before, first], [after, last]) = (side(-1), side(1));

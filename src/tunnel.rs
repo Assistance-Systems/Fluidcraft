@@ -537,9 +537,11 @@ impl TunnelFaces {
 
     /// The faces with a damping layer: a face a wind profile comes in through has none, as the
     /// layer's extra viscosity would smear the profile's shear on the way in (given here as
-    /// periodic, which takes none).
+    /// periodic, which takes none). In still air no face has one: the slow stream that a plume draws in through the open sides of a room
+    /// would have to be pulled through it.
     fn damped(&self) -> [[Face; 2]; 3] {
-        std::array::from_fn(|a| std::array::from_fn(|s| if self.kinds[a][s] == Face::Velocity && self.wind[a][s].is_some() { Face::Periodic } else { self.kinds[a][s] }))
+        let none = |a: usize, s: usize| self.still() || self.kinds[a][s] == Face::Velocity && self.wind[a][s].is_some();
+        std::array::from_fn(|a| std::array::from_fn(|s| if none(a, s) { Face::Periodic } else { self.kinds[a][s] }))
     }
 
     /// Whether the air stands still in the whole tunnel, but for what its parts and its zones do to it.
@@ -1229,10 +1231,13 @@ impl TunnelCase {
         warnings.extend(slow);
         // (the full case says it, not the simplified run before it)
         warnings.extend(told.into_iter().filter(|_| re_cap.is_none()));
-        // no damping layer where a wind profile comes in ([`TunnelFaces::damped`]), and on larger cells one that is as
-        // deep and as strong
+        // no damping layer where a wind profile comes in or the air stands still ([`TunnelFaces::damped`]), and on larger
+        // cells one that is as deep and as strong
         if faces.damped() != faces.kinds || levels > 0 {
             solver.levels[0].solver.set_sponge(faces.damped(), sponge_width(o.cells), SPONGE_VISCOSITY, 1 << levels);
+        }
+        if faces.still() {
+            solver.levels[0].solver.calm_outside();
         }
         // (the simplified run before the full case has a steady wind)
         let averaged = 0.5 * o.flow_throughs * dims[0] as f64 * dx;
@@ -2376,6 +2381,26 @@ mod tests {
         }
         let c = case(0.05, WallFunctions);
         assert!(!c.les && !c.wall_law && !c.summary().contains("law"), "{}", c.summary());
+    }
+
+    /// What comes in through the open sides of a room comes out of still air, and no layer holds it back, also where the part has
+    /// finer cells round it. In a wind it comes in with the wind, and every side has its damping layer.
+    #[test]
+    fn a_room_in_still_air_has_open_sides_of_its_own() {
+        let open = [[Face::Pressure; 2]; 3];
+        let still = TunnelFaces { kinds: open, free_stream: [0.0; 3], ..TunnelFaces::legacy(1.0) };
+        let shut = TunnelFaces { kinds: TUNNEL_FACES, velocity: [[[0.0; 3]; 2]; 3], free_stream: [0.0; 3], ..TunnelFaces::legacy(1.0) };
+        for (faces, calm) in [(still, true), (shut, true), (TunnelFaces::legacy(1.0), false), (TunnelFaces { kinds: open, ..TunnelFaces::legacy(1.0) }, false)] {
+            for (cells, mode) in [(8, RefineMode::default()), (16, RefineMode::Fixed)] {
+                let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+                let refinement = RefineOpts { mode, levels: 1, ..Default::default() };
+                let c = TunnelCase::new(ball, &TunnelOpts { cells, nu: 1e-3, faces: Some(faces.clone()), refinement, ..TunnelOpts::default() }, false).unwrap();
+                assert_eq!(c.levels(), cells / 8);
+                let s = &c.sim.levels_cached().levels[0].solver;
+                let strongest = s.nu_extra.iter().fold(0f32, |a, b| a.max(*b));
+                assert_eq!((s.calm, s.nu_extra.is_empty(), strongest > 0.05), (calm, calm, !calm), "{cells} cells, {:?}: {strongest}", faces.kinds);
+            }
+        }
     }
 
     /// Where a plume rises in still air, the turbulence model counts the strain by what it has over its mean in time, and the mean

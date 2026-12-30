@@ -429,7 +429,7 @@ impl GpuSolver {
             }
         }
         let r = cpu.relax;
-        let misc = (r.les as u32) | ((r.inc as u32) << 1) | ((!cpu.nu_extra.is_empty() as u32) << 2) | ((cpu.moving as u32) << 3) | ((cpu.carries() as u32) << 4);
+        let misc = (r.les as u32) | ((r.inc as u32) << 1) | ((!cpu.nu_extra.is_empty() as u32) << 2) | ((cpu.moving as u32) << 3) | ((cpu.carries() as u32) << 4) | ((cpu.calm as u32) << 5);
         let head = Params {
             nx: g.nx as u32,
             ny: g.ny as u32,

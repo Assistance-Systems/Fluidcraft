@@ -128,6 +128,20 @@ the fire starts, and how the gusts throw it about.
 
 The [dose](fire.md#fields) of a person who breathes the smoke is not on the lattice yet.
 
+## Still air and open sides
+
+The sides of a yard with a fire in it, or of the space round a warm machine, are outlets with still air beyond them. What the plume draws in
+comes in through them. In a run where no wind blows and the inlets of the tunnel stand still, the lattice lets the air through like this:
+
+* **The pressure at a side is that of the surroundings**, and as much air goes through as that takes.
+* **What comes in has been at rest.** It comes straight in, and its pressure falls by ρu²/2 as it gets its speed. What goes out leaves with
+  the speed it has.
+* **No layer damps sound there**, as one does [in a wind](lattice-refinement.md#the-sides-of-the-tunnel). The slow air that a plume draws
+  in would have to be pulled through it.
+
+So nothing but the plume pushes the air of the room, and nothing holds it. A draught that is left when the plume has swung to one side dies
+out by itself, and slowly: one of 10 cm/s through a room of 2 m has half its speed after 40 seconds.
+
 ## How small the cells must be
 
 A cloud must be some cells across for the lattice to spread it as the air does.
@@ -182,6 +196,12 @@ carries goes with that: a finite volume whose faces are the links of the lattice
   fluid. In a run that carries something the cell gives or gets it back in the same step.) A wall held at a value gives what goes
   across the half cell beside it. Where the walls take the friction of the [law of the wall](lattice-wall-law.md), they give heat
   and gas by the law that goes with it (Kader 1981).
+* **Open sides in still air.** What would go out of a cell along a link comes back along it, turned round and with the other sign, and twice
+  the even part of the equilibrium at the side with it (*anti-bounce-back*, Ginzburg, Verhaeghe & d'Humières 2008). The side then has the pressure
+  it is given, midway between two cells. In air at rest no unrest can grow, however open sides, walls and mirrors meet: neither the sides nor the
+  collision ever make Σ f²/w larger. A side in a wind has the velocity of the last cell outside it, and the pressure beside it is
+  wrong by ρ Δx²/Δt times what the stream along it takes in on its way. A wind does not mind. But smoke that rises along such a side in still
+  air is drawn to it as to a wall: on cells of 7.5 cm with as much force as lifts the smoke of a burner of 57.5 kW, and the plume was blown over.
 * **The quickness of an ideal gas.** Gas of 1/r of the density of the surroundings gets r times the speed from the same push. The
   lattice's own pressure gives it that once, so it gets r − 1 times the slope of the pressure besides, and r times its lift. The
   slope is taken with the lattice's own weights, and the push goes into the flow of momentum with the speed that the gas has
@@ -240,6 +260,15 @@ that in too.
 | Light gas at rest over heavy gas in a closed room, for 2000 steps | it moves with less than a thousandth of the speed of a fall |
 | Unrest in gas of a quarter of the density with next to no friction, also with a finer box in it, for 1000 steps | it dies out |
 | The shortest sound in light gas, between walls, mirrors and with no end | less than 1 % of it is left after 100 steps |
+
+`tests/open_sides.rs`, for the open sides in still air:
+
+| What | Off |
+|---|---|
+| A draught along a tube that is open at both ends dies out as u₀/(1 + u₀t/2L) | 0.5 % |
+| A stream that goes out and in along two open sides, in waves of 32 cells, lives as long as friction lets it | 1 % |
+| Unrest of every kind in a room where open sides, walls and mirrors meet in every way | weaker after every step |
+| The same in gas of a quarter of the density with next to no friction, for 2000 steps | it dies out |
 
 On the graphics card the same flow comes out as on the processor, as near as rounding lets them.
 Three cases of the [catalogue](../../validation/README.md) hold it against others: [`lbm-heated-cavity`](../../validation/lbm-heated-cavity/README.md),

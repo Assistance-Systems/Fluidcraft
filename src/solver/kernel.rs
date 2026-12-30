@@ -9,7 +9,7 @@ use super::eddies::relaxes;
 use super::{chimera, eq_state_f64, from_cumulants, Bc, Relax, BODY, FLUID, IDX27, MAGIC, VEL, WALL};
 use super::surface::{SurfLink, NO_SECOND};
 use super::zones::{Law, ZoneTable};
-use super::{is_solid, resolve, Face};
+use super::{is_solid, resolve, Face, Still};
 use crate::geometry::Grid;
 use crate::lattice::{Lattice, QMAX, W27_64, W64};
 use rayon::prelude::*;
@@ -264,6 +264,87 @@ fn pressure_faces<L: Lattice>(c: &Ctx, dst: &mut [R]) {
             dst[ob + i] = geq_t::<L>(i, 0.0, 1.0, un, usqn) + w::<L>(i) * 4.5 * qp;
         }
     }
+}
+
+/// Pressure faces with fluid at rest outside, link by link: what would go out along a link comes back along it, turned round and with the
+/// other sign, and with it twice the even part of the equilibrium at the face (Ginzburg, Verhaeghe & d'Humières, Commun. Comput. Phys. 3
+/// (2008) 427-478, "anti-bounce-back"). The face, midway between the cells, then has the pressure it is given, and as much goes through it as
+/// that takes. In a fluid at rest no unrest can grow so, whatever faces and walls meet at the edges: turning round and changing sign keep
+/// Σ f²/w as it is, and a collision makes it no larger.
+///
+/// * What goes out leaves with the velocity it has, at the pressure of the fluid outside.
+/// * What comes in comes straight in, and has the pressure that is left when it has got its speed: p + ρu²/2 is the same all the way from
+///   outside (McGrattan et al., Fire Dynamics Simulator Technical Reference Guide, NIST SP 1018, section 4.6.1).
+///
+/// (The velocity of the cell inside for the one outside, as in [`pressure_faces`], will not do here. The pressure beside the face is then wrong by
+/// ρ dx²/dt times what the stream along the face takes in or leaves. Smoke that rises there takes in air all the way up, and is drawn to the
+/// face as to a wall, where the cells are large with as much force as lifts it.)
+///
+/// The cells outside get populations that no link asks for besides, so that the sums of all of them are the density at the face and the
+/// velocity there: across it that with which the fluid goes through.
+pub(super) fn still_faces<L: Lattice>(s: &Still, f: &mut [R]) {
+    let inside: &[R] = f;
+    let outside: Vec<[R; QMAX]> = s.bcs.par_iter().with_min_len(128).map(|bc| still_cell::<L>(s, inside, bc)).collect();
+    for (bc, g) in s.bcs.iter().zip(&outside) {
+        f[bc.idx * L::Q..][..L::Q].copy_from_slice(&g[..L::Q]);
+    }
+}
+
+/// What a cell of [`still_faces`] holds.
+fn still_cell<L: Lattice>(s: &Still, f: &[R], bc: &Bc) -> [R; QMAX] {
+    let dims = s.grid.dims();
+    let (at, inner) = (s.grid.coords3(bc.idx), s.grid.coords3(bc.inner));
+    // (the way out: along one axis, or where faces meet along two or three)
+    let way: [R; 3] = std::array::from_fn(|a| at[a] as R - inner[a] as R);
+    let part = 1.0 / (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+    // the pressure and the velocity at the face by those of a cell: how much more fluid than at rest, the density in the flow of momentum, u
+    let face = |cell: usize, mirrored: usize| {
+        let (mut drho, mut j) = (0.0 as R, [0.0 as R; 3]);
+        for (i, f) in f[cell * L::Q..][..L::Q].iter().enumerate() {
+            drho += f;
+            for a in 0..3 {
+                j[a] += L::C[i][a] as R * f;
+            }
+        }
+        let (_, u) = eq_state(1.0 + drho, j, s.inc);
+        let u: [R; 3] = std::array::from_fn(|a| if mirrored >> a & 1 == 1 { -u[a] } else { u[a] });
+        let goes = way[0] * u[0] + way[1] * u[1] + way[2] * u[2];
+        if goes > 0.0 {
+            return (0.0, 1.0, u);
+        }
+        let u = way.map(|w| w * goes * part);
+        let less = -1.5 * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        (less, if s.inc { 1.0 } else { 1.0 + less }, u)
+    };
+    let (mut back, mut goes) = ([None; QMAX], 0.0 as R);
+    for i in 1..L::Q {
+        let (cell, mirrored) = resolve(dims, s.faces, at, L::C[i], 1);
+        if s.flags[cell] == FLUID {
+            let (less, re, u) = face(cell, mirrored);
+            let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+            let even = 0.5 * (geq_t::<L>(i, less, re, u, usq) + geq_t::<L>(L::OPP[i], less, re, u, usq));
+            let out = f[cell * L::Q + s.mirror[mirrored][L::OPP[i]] as usize];
+            back[i] = Some(2.0 * even - out);
+            goes += 2.0 * (out - even);
+        }
+    }
+    let mut own = [0.0 as R; QMAX];
+    let (less, re, u) = if is_solid(s.flags[bc.inner]) { (0.0, 1.0, [0.0; 3]) } else { face(bc.inner, 0) };
+    let across = part * (goes - (way[0] * u[0] + way[1] * u[1] + way[2] * u[2]));
+    let u: [R; 3] = std::array::from_fn(|a| u[a] + way[a] * across);
+    let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+    for i in 0..L::Q {
+        own[i] = geq_t::<L>(i, less, re, u, usq);
+    }
+    for i in 1..L::Q {
+        if let Some(back) = back[i] {
+            let more = back - own[i];
+            own[i] = back;
+            own[L::OPP[i]] += more;
+            own[0] -= 2.0 * more;
+        }
+    }
+    own
 }
 
 /// Density and velocity of one cell's populations, computed in `R`.

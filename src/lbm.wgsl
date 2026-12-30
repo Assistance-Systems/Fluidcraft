@@ -10,6 +10,7 @@ const FLUID: u32 = 0u;
 const WALL: u32 = 1u;
 const BODY: u32 = 2u;
 const VEL: u32 = 3u;
+const PRES: u32 = 4u;
 const NONE: u32 = 0xffffffffu;
 const MAGIC: real = 0.1875;
 
@@ -19,7 +20,7 @@ struct Params {
     sym: u32,       // bit 2a+side: symmetry face
     periodic: u32,  // bit a: periodic axis
     misc: u32,      // bit 0: LES, bit 1: incompressible, bit 2: sponge, bit 3: a wall moves,
-                    // bit 4: no wall may make or lose fluid
+                    // bit 4: no wall may make or lose fluid, bit 5: the fluid outside the pressure faces is at rest
     n_pres: u32, ramp_steps: u32, p1: u32, p2: u32,
     wp: real, wm: real, tau0: real, cs2: real,
     // how much of its way the mean of the strain goes in a step; 0: Smagorinsky's model, which has none
@@ -421,14 +422,85 @@ fn geq(i: u32, drho: real, re: real, u: vec3<real>, usq: real) -> real {
     return WT[i] * drho + WT[i] * re * (3.0 * cu + 4.5 * cu * cu - 1.5 * usq);
 }
 
-// pressure faces: ρ = 1, velocity and stress extrapolated (regularised) from the interior
+// where a cell is, in cells
+fn place(cell: u32) -> vec3<i32> {
+    let r = cell / P.nx;
+    return vec3<i32>(i32(cell % P.nx), i32(r % P.ny), i32(r / P.ny));
+}
+
+// how much more fluid than at rest there is at a pressure face with fluid at rest outside, the density in the flow of momentum there and
+// the velocity, by those of a cell inside (`way`: the way out)
+struct AtFace { less: real, re: real, u: vec3<real> }
+
+fn at_face(cell: u32, mask: u32, way: vec3<real>) -> AtFace {
+    var drho: real = 0.0;
+    var u = vec3<real>(0.0);
+    for (var i = 0u; i < Q; i++) {
+        let f = dst[at(cell, i)];
+        drho += f;
+        u += vec3<real>(real(CX[i]), real(CY[i]), real(CZ[i])) * f;
+    }
+    let inc = (P.misc & 2u) != 0u;
+    if (!inc) { u = u / (1.0 + drho); }
+    if ((mask & 1u) != 0u) { u.x = -u.x; }
+    if ((mask & 2u) != 0u) { u.y = -u.y; }
+    if ((mask & 4u) != 0u) { u.z = -u.z; }
+    let goes = dot(way, u);
+    if (goes > 0.0) { return AtFace(0.0, 1.0, u); }
+    u = way * (goes / dot(way, way));
+    let less = -1.5 * dot(u, u);
+    return AtFace(less, select(1.0 + less, 1.0, inc), u);
+}
+
+// what the cell ob outside such a face holds: still_cell in solver/kernel.rs
+fn still(ob: u32, inner: u32) {
+    let p = place(ob);
+    let to = p - place(inner);
+    let way = vec3<real>(real(to.x), real(to.y), real(to.z));
+    var back: array<real, Q>;
+    var asked: array<bool, Q>;
+    var goes: real = 0.0;
+    for (var i = 1u; i < Q; i++) {
+        let there = resolve(p, i, 1);
+        asked[i] = flags[there.x] == FLUID;
+        if (asked[i]) {
+            let f = at_face(there.x, there.y, way);
+            let usq = dot(f.u, f.u);
+            let even = 0.5 * (geq(i, f.less, f.re, f.u, usq) + geq(opp(i), f.less, f.re, f.u, usq));
+            let out = dst[at(there.x, mirror(opp(i), there.y))];
+            back[i] = 2.0 * even - out;
+            goes += 2.0 * (out - even);
+        }
+    }
+    var f = AtFace(0.0, 1.0, vec3<real>(0.0));
+    if (flags[inner] != WALL && flags[inner] != BODY) { f = at_face(inner, 0u, way); }
+    let u = f.u + way * ((goes - dot(way, f.u)) / dot(way, way));
+    let usq = dot(u, u);
+    var own: array<real, Q>;
+    for (var i = 0u; i < Q; i++) { own[i] = geq(i, f.less, f.re, u, usq); }
+    for (var i = 1u; i < Q; i++) {
+        if (asked[i]) {
+            let more = back[i] - own[i];
+            own[i] = back[i];
+            own[opp(i)] += more;
+            own[0] -= 2.0 * more;
+        }
+    }
+    for (var i = 0u; i < Q; i++) { dst[at(ob, i)] = own[i]; }
+}
+
+// pressure faces: ρ = 1, velocity and stress extrapolated (regularised) from the interior, or with fluid at rest outside link by link
 @compute @workgroup_size(64)
 fn pressure(@builtin(global_invocation_id) gid: vec3<u32>) {
     let k = gid.x;
     if (k >= P.n_pres) { return; }
     let ob = pres[2u * k];
     let inner = pres[2u * k + 1u];
-        let fi = flags[inner];
+    if ((P.misc & 32u) != 0u) {
+        still(ob, inner);
+        return;
+    }
+    let fi = flags[inner];
     if (fi == WALL || fi == BODY) {
         for (var i = 0u; i < Q; i++) { dst[at(ob, i)] = 0.0; }
         return;

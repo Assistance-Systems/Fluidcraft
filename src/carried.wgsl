@@ -6,7 +6,6 @@
 // numbers come before those of the walls' mouths; NU, the viscosity; TRACE, how much of the range of a thing is a trace of it;
 // WEIGHED, whether anything makes the fluid lighter or heavier; LIGHTEST and SIEVE, those of carried.rs.
 
-const PRES: u32 = 4u;
 const GHOST: u32 = 5u;
 
 // how fast a thing spreads in a fluid at rest, one over its Schmidt number, how much of it lifts nothing, the acceleration that one
@@ -73,11 +72,6 @@ fn speed(cell: u32) -> vec3<real> {
 
 fn surplus(cell: u32) -> real {
     return stirs[state_at(cell) + 1u].y;
-}
-
-fn place(cell: u32) -> vec3<i32> {
-    let r = cell / P.nx;
-    return vec3<i32>(i32(cell % P.nx), i32(r % P.ny), i32(r / P.ny));
 }
 
 fn solid(kind: u32) -> bool {
@@ -415,7 +409,9 @@ fn open(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ob = pres[2u * k];
     let inner = pres[2u * k + 1u];
     let way = place(ob) - place(inner);
-    let u = shown(inner, leaves(inner));
+    // (with fluid at rest outside the cell there tells how the fluid goes through the side)
+    let teller = select(inner, ob, (P.misc & 32u) != 0u);
+    let u = shown(teller, leaves(teller));
     let out = dot(vec3<real>(real(way.x), real(way.y), real(way.z)), u);
     for (var s = 0u; s < THINGS; s++) {
         var v = outside[k * THINGS + s];
@@ -470,7 +466,7 @@ fn slope_of(idx: u32, p: vec3<i32>, b: vec3<real>) -> vec3<real> {
 }
 
 // the next cell along an axis from the place p, and whether it tells what it has (1), or a wall or a mirror is there that shows this
-// side (2), or nothing (0): `further` in carry.rs
+// side (2), or an open side with fluid at rest outside, which shows it too (3), or nothing (0): `further` in carry.rs
 fn further(p: vec3<i32>, axis: u32, way: i32) -> vec2<u32> {
     let n = vec3<i32>(i32(P.nx), i32(P.ny), i32(P.nz));
     let w = wrap(p[axis] + way, n[axis], axis);
@@ -482,6 +478,7 @@ fn further(p: vec3<i32>, axis: u32, way: i32) -> vec2<u32> {
     if (w.x == p[axis] && (P.periodic & (1u << axis)) == 0u) { return vec2<u32>(cell, 0u); }
     let kind = flags[cell];
     if (solid(kind)) { return vec2<u32>(cell, 2u); }
+    if (kind == PRES && (P.misc & 32u) != 0u) { return vec2<u32>(cell, 3u); }
     return vec2<u32>(cell, u32(kind == FLUID || kind == PRES || kind == GHOST));
 }
 
@@ -491,17 +488,24 @@ struct Side { near: real, far: real, count: u32 }
 fn on_the_side(idx: u32, p: vec3<i32>, axis: u32, way: i32) -> Side {
     let one = further(p, axis, way);
     if (one.y == 0u) { return Side(0.0, 0.0, 0u); }
-    if (one.y == 2u) {
-        // (behind it there is this cell, and then the one on the other side of this one)
-        let own = speed(idx)[axis];
+    if (one.y > 1u) {
+        // (behind it there is this cell, and then the one on the other side of this one: turned round, but not behind an open side)
+        var own = speed(idx)[axis];
         let back = further(p, axis, -way);
-        if (back.y == 2u) { return Side(-own, own, 2u); }
-        if (back.y == 0u) { return Side(-own, 0.0, 1u); }
-        return Side(-own, -speed(back.x)[axis], 2u);
+        var last: real = 0.0;
+        if (back.y == 1u) { last = speed(back.x)[axis]; }
+        if (back.y == 2u) { last = -own; }
+        if (back.y == 3u) { last = own; }
+        if (one.y == 2u) {
+            own = -own;
+            last = -last;
+        }
+        return Side(own, last, select(2u, 1u, back.y == 0u));
     }
     let near = speed(one.x)[axis];
     let two = further(place(one.x), axis, way);
     if (two.y == 2u) { return Side(near, -near, 2u); }
+    if (two.y == 3u) { return Side(near, near, 2u); }
     if (two.y == 0u) { return Side(near, 0.0, 1u); }
     return Side(near, speed(two.x)[axis], 2u);
 }
