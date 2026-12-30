@@ -68,11 +68,8 @@ pub(crate) fn limited(correction: f64, orthogonal: f64, poor: bool) -> f64 {
 }
 
 /// Largest non-orthogonal correction relative to the orthogonal part of a face flux, on a
-/// poor mesh. 1.0 let the corrections at the faces between prism stacks of different thickness
-/// (cells 1e-9 m³ under 62 mm cells, 47-73° off orthogonal) as large as the implicit part: the
-/// pressure there oscillated and a car's roof edge diverged within 40-90 iterations
-/// (DrivAer, 2026-12-30); 0.5 and 0.3 run (cap 0.3 / 0.5 on the same mesh: 600 iterations).
-pub const NON_ORTH_LIMIT: f64 = 0.5;
+/// poor mesh.
+pub const NON_ORTH_LIMIT: f64 = 1.0;
 /// Non-orthogonality (degrees) above which a face makes its cells rough and its mesh poor.
 pub const LIMIT_ABOVE_DEG: f64 = 70.0;
 
@@ -670,9 +667,8 @@ mod tests {
     #[test]
     fn the_non_orthogonal_limit_caps_and_survives_nan() {
         assert_eq!(limited(5.0, 2.0, false), 5.0);
-        // at most half the orthogonal part (NON_ORTH_LIMIT)
-        assert_eq!(limited(5.0, -2.0, true), 1.0);
-        assert_eq!(limited(-5.0, 2.0, true), -1.0);
+        assert_eq!(limited(5.0, -2.0, true), 2.0);
+        assert_eq!(limited(-5.0, 2.0, true), -2.0);
         assert_eq!(limited(0.5, 2.0, true), 0.5);
         // a diverging run: NaN must pass through to the solver's finiteness check, not panic
         assert!(limited(f64::NAN, f64::NAN, true).is_nan());

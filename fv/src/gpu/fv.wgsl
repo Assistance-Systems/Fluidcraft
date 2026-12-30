@@ -82,7 +82,7 @@ fn way_weight(w: real) -> real {
 // the cap of the non-orthogonal correction on a poor mesh (ops::limited)
 fn limited(corr: real, orth: real, poor: bool) -> real {
     if (!poor) { return corr; }
-    let cap = real(0.5) * abs(orth); // ops::NON_ORTH_LIMIT
+    let cap = abs(orth);
     return min(max(corr, -cap), cap);
 }
 
