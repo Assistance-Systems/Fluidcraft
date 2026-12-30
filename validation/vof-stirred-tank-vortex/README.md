@@ -58,9 +58,10 @@ torque on the tank, which is what was measured:
 * **Vortex.** It would reach the blades at 501 to 541 turns a minute, where it was seen to at about 550. At a given speed that is a
   vortex up to a fifth too deep.
 * **The two torques** are equal once the water is at rest in the turbine's frame, but here the turbine gives off 17 to 23 % more
-  than the tank takes up. That is an error of the solver for one fluid: it leaves out the half of the turbulent stress that
+  than the tank takes up. Part of that is an error of the solver for one fluid: it leaves out the half of the turbulent stress that
   comes from the transposed velocity gradient, so water that turns with an uneven eddy viscosity feels a torque that is not
-  there. A trial with that half in had the two 7 to 11 % apart. A little of it is that the runs had not quite come to rest: over
+  there. A trial with that half in, on 26 392 cells, gives 1.14 on the turbine and 1.00 on the tank, 15 % apart instead of 23 %, and
+  a vortex as deep as without it. A little of it is that the runs had not quite come to rest: over
   the last quarter of their 2000 to 3000 iterations, which the numbers are means of, the turbine's power number fell by 3 to
   8 %, while the tank's moved by less than 2 %.
 * **Without the curvature correction** (26 392 cells) the turbine takes 2.17, 2.4 times the measured power, and the water at the
@@ -70,12 +71,20 @@ torque on the tank, which is what was measured:
 
 **With its surface free.** The whole tank with the cells of the 26 392 for each sixth, 187 920 with the air, started from the flow
 under the lid of the same grid and run for half a second, three turns and a third. It starts as the lid left it: after 0.05 s the
-turbine takes 1.15 and the tank 0.96, and the water stands 69 mm under the still level at the shaft, as the pressure on the lid had
-said. Then the power rises and the vortex flattens. At 0.45 s the turbine takes 1.27 and the tank 1.04, and the water stands 62 mm
-under the still level. The means over the last 0.2 s are 1.25 and 1.03, 63 mm at the shaft and 8 mm over the still level at the wall, and
-the blades would be reached at 566 turns a minute. On a grid of a third as many cells it hardly moves (a trial: in a quarter of a second
-the tank's power by 1 %, the vortex by half a millimetre). What moves it on the finer grid is not known. The swirl as a whole takes some
-fifteen seconds to change, so half a second does not show where it ends.
+tank takes up 0.96, and the water stands 69 mm under the still level at the shaft, as the pressure on the lid had said. Then the
+power rises and the vortex flattens. At 0.45 s the turbine takes 1.12 and the tank 1.03, and the water stands 61 mm under the still
+level. The means over the last 0.2 s are 1.10 and 1.02, which is 13 % over the measured power, 63 mm at the shaft and 8 mm over the still
+level at the wall, and the blades would be reached at 566 turns a minute.
+
+* **The power rises** because the free-surface solver has the half of the turbulent stress that the solver for one fluid leaves out (see
+  above). Run on in time under the lid for as long, the solver for one fluid goes from 0.96 to 0.97 on the tank without that half and to
+  1.02 with it, and the water stands 70 and 68 mm under the still level.
+* **The vortex flattens** for reasons that are known only in part. Some of it is an error of the free-surface solver, which loses a little
+  of the swirl where the surface is steep: a vortex without friction on the same grid, v = 2 V a r/(a² + r²) with V = 0.65 m/s and
+  a = 22 mm between walls that turn with it, should stand still, and goes from 60.1 to 57.5 mm in the same time.
+
+The swirl as a whole takes some fifteen seconds to change, so half a second does not show where it ends. Until then the depth from the
+pressure on the lid is the one to go by.
 
 ## Tolerances
 See tolerances.toml (the tests assert them).
@@ -83,6 +92,7 @@ See tolerances.toml (the tests assert them).
 ## Known limitations
 * The blades' thickness is assumed.
 * The turbine's torque comes out about a fifth too high (see the results). Judge the power of such a tank by the torque on its wall.
+* With its surface free the vortex loses a little depth to the solver itself, where the surface is steep (see the results).
 * A steady flow in the turbine's frame has no waves on the surface and no vortex that wanders. When the vortex reaches the
   blades and air is drawn down, the frozen rotor no longer applies.
 

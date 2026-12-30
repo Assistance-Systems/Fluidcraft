@@ -212,6 +212,9 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
   rotor; on a mesh twice as fine it is 2.5 % off with steps of 2.6° and 0.5 % with steps half as long.
   A liquid as thick as that one (2 Pa·s) also needs the option "Full viscous stress at the interface":
   without it its own surface drives it round 2 to 3 % too fast.
+* A steep vortex flattens a little on its own. One without friction, 60 mm deep at the shaft and with its surface
+  at up to 68°, should stand still. In 0.45 s it loses 2.6 mm on the grid of the stirred tank without baffles
+  (84 cells round) and 5 mm with 36 cells round.
 * Scenes of a free-surface run draw the mesh as glued, turned with the rotor.
 * Actuator lines are still refused in free-surface runs.
 

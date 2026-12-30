@@ -3750,16 +3750,22 @@ as it should, a little more slowly. The vortex would reach the blades at 501 to 
 where it was seen to at about 550, which is up to a fifth too deep at a given speed. With the
 surface free, on the whole tank, the flow starts as the lid left it, with 0.96 on the tank and the
 water 69 mm under the still level at the shaft. Within half a second, three turns and a third, the
-tank's power rises to 1.04 and the vortex flattens to 62 mm. What moves it is not known, and since
-the swirl as a whole takes some fifteen seconds to change, this run does not show where it ends.
+tank's power rises to 1.03 and the vortex flattens to 61 mm; the means over the last 0.2 s are 1.02,
+13 % over the measured power, and 63 mm, with which it would reach the blades at 566 turns a minute.
+The power rises because the free-surface solver has the half of the turbulent stress that the solver
+for one fluid leaves out: with that half put in, the solver for one fluid goes to 1.02 under the lid in
+the same time, and to 0.97 without it. What flattens the vortex is known only in part: a vortex without
+friction on the same grid, which should stand still, goes from 60.1 to 57.5 mm. The swirl as a whole takes
+some fifteen seconds to change, so this run does not show where it ends.
 
 Once the water is at rest in the turbine's frame the two torques are equal, but the turbine gives
 off 17 to 23 % more than the tank takes up. The solver for one fluid leaves out the half of the
 turbulent stress that comes from the transposed velocity gradient, so water that turns with an
-uneven eddy viscosity feels a torque that is not there. A trial with that half in had the two 7 to
-11 % apart. The runs had not quite come to rest either: over the last quarter of their iterations,
-which the numbers are means of, the turbine's power number fell by 3 to 8 % and the tank's moved by
-less than 2 %. Judge the power of such a tank by the torque on its wall.
+uneven eddy viscosity feels a torque that is not there. A trial with that half in, on 26 392 cells, had
+the two 15 % apart instead of 23 %, and the vortex as deep. The runs had not quite come to rest either:
+over the last quarter of their iterations, which the numbers are means of, the turbine's power number
+fell by 3 to 8 % and the tank's moved by less than 2 %. Judge the power of such a tank by the torque on
+its wall.
 
 The curvature correction is needed here. Without it the turbine takes 2.17 on 26 392 cells, 2.4 times the
 measured, and the water at the shaft stands 34 mm under the still level instead of 69. The EARSM and the
