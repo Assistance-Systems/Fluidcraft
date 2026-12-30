@@ -11,7 +11,7 @@
 
 use crate::app::field;
 use crate::expr_input::Fx;
-use crate::quantity::{in_unit, si_of, with_fx, Num, Range, Typed};
+use crate::quantity::{drag_parser, in_unit, kind_of, shown_unit, si_of, with_fx, Num, Range, Typed};
 use crate::tree::Command;
 use eframe::egui;
 use fluidcraft_case::scene::Repeat;
@@ -105,7 +105,7 @@ fn three(ui: &mut egui::Ui, v: &mut [f64; 3], unit: &str, dim: Dim, step: f64, b
                 _ => {}
             }
         }
-        crate::app::unit_after(ui, unit);
+        crate::app::unit_after(ui, shown_unit(unit, dim));
         // its X first; then each number has its own
         if let Some(f) = fx.filter(|_| (0..3).all(can)) {
             f.button(ui, &fields[0]);
@@ -147,6 +147,35 @@ pub fn number_in_unit(ui: &mut egui::Ui, v: &mut f64, unit: &str, step: f64, pre
         *v = in_unit(si, unit);
     }
     changed
+}
+
+/// A number kept in `unit`, shown and typed in the unit you prefer, that a picture follows while it
+/// is dragged by `step` a point ([`number`] hands its number over when the mouse is let go).
+pub fn dragged<'a>(v: &'a mut f64, unit: &str, step: f64) -> egui::DragValue<'a> {
+    let (unit, shown) = (unit.to_string(), shown_unit(unit, Dim::NONE).to_string());
+    let speed = step * (convert(1.0, &unit, &shown) - convert(0.0, &unit, &shown));
+    let (suffix, parser) = (if shown.is_empty() { String::new() } else { format!(" {shown}") }, drag_parser(&shown, Dim::NONE));
+    let value = egui::DragValue::from_get_set(move |new| {
+        if let Some(x) = new {
+            *v = convert(x, &shown, &unit);
+        }
+        convert(*v, &unit, &shown)
+    });
+    value.speed(speed).suffix(suffix).custom_parser(parser)
+}
+
+/// `v` in `from` as a number in `to`.
+fn convert(v: f64, from: &str, to: &str) -> f64 {
+    if from == to {
+        return v;
+    }
+    in_unit(si_of(v, from), to)
+}
+
+/// A length in metres in words, in the unit you prefer: "80 mm".
+pub fn length(v: f64) -> String {
+    let unit = shown_unit("m", Dim::LENGTH);
+    format!("{} {unit}", fmt(convert(v, "m", unit)))
 }
 
 /// A whole number from `lo` to `hi` (a count), typed; one outside is refused with the range in
@@ -274,7 +303,7 @@ const PLANES: Words = Words {
     list: "Planes at listed offsets",
     count: "Number of planes",
     offsets: "Offsets",
-    list_hover: "metres along the normal from the plane's position, separated by commas or spaces",
+    list_hover: "distances along the normal from the plane's position, separated by commas or spaces",
 };
 
 const ISOS: Words = Words {
@@ -316,6 +345,17 @@ fn repeat_rows(ui: &mut egui::Ui, r: &mut Repeat, step: f64, unit: &str, w: &Wor
     });
     ui.end_row();
     let max = Repeat::MAX as u32;
+    // (so many kelvin apart, whatever unit you prefer: in °C a temperature has another zero)
+    let kelvin = kind_of(unit, Dim::NONE) == Dim::TEMPERATURE;
+    let shown = if kelvin { unit } else { shown_unit(unit, Dim::NONE) };
+    let offset = |ui: &mut egui::Ui, v: &mut f64, prefix: Option<&str>| {
+        if kelvin {
+            let d = egui::DragValue::new(v).speed(step).suffix(format!(" {unit}")).custom_parser(drag_parser(unit, Dim::NONE));
+            ui.add(d.prefix(prefix.map_or_else(String::new, |p| format!("{p} "))));
+        } else {
+            number_in_unit(ui, v, unit, step, prefix);
+        }
+    };
     match r {
         Repeat::Single => return None,
         Repeat::Range { count: n, first, last } => {
@@ -324,8 +364,8 @@ fn repeat_rows(ui: &mut egui::Ui, r: &mut Repeat, step: f64, unit: &str, w: &Wor
             ui.end_row();
             field(ui, w.offsets);
             crate::app::in_row(ui, |ui| {
-                number_in_unit(ui, first, unit, step, Some("from"));
-                number_in_unit(ui, last, unit, step, Some("to"));
+                offset(ui, first, Some("from"));
+                offset(ui, last, Some("to"));
             });
             ui.end_row();
         }
@@ -334,28 +374,35 @@ fn repeat_rows(ui: &mut egui::Ui, r: &mut Repeat, step: f64, unit: &str, w: &Wor
             count(ui, n, 1, max, None);
             ui.end_row();
             field(ui, "First");
-            crate::app::in_row(ui, |ui| number_in_unit(ui, start, unit, step, None));
+            crate::app::in_row(ui, |ui| offset(ui, start, None));
             ui.end_row();
             field(ui, "Step");
-            crate::app::in_row(ui, |ui| number_in_unit(ui, d, unit, step, None));
+            crate::app::in_row(ui, |ui| offset(ui, d, None));
             ui.end_row();
         }
         Repeat::List { offsets } => {
             field(ui, w.offsets).on_hover_text(w.list_hover);
             let id = ui.make_persistent_id((w.id, "text"));
-            let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| offsets.iter().map(|x| fmt(*x)).collect::<Vec<_>>().join(", "));
-            let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(220.0).hint_text("0, 0.5, 1.2"));
-            if resp.changed() {
-                let parsed: Vec<f64> = text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
-                *offsets = parsed;
-                ui.data_mut(|d| d.insert_temp(id, text));
-            } else if !resp.has_focus() {
-                ui.data_mut(|d| d.remove::<String>(id));
-            }
+            let mut text = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| offsets.iter().map(|x| fmt(convert(*x, unit, shown))).collect::<Vec<_>>().join(", "));
+            crate::app::in_row(ui, |ui| {
+                let resp = ui.add(egui::TextEdit::singleline(&mut text).desired_width(180.0).hint_text("0, 0.5, 1.2"));
+                crate::app::unit_after(ui, shown);
+                if resp.changed() {
+                    *offsets = listed(&text).into_iter().map(|x| convert(x, shown, unit)).collect();
+                    ui.data_mut(|d| d.insert_temp(id, text));
+                } else if !resp.has_focus() {
+                    ui.data_mut(|d| d.remove::<String>(id));
+                }
+            });
             ui.end_row();
         }
     }
     Some(r.offsets())
+}
+
+/// The numbers of a list as typed ("0, 0.5, 1.2", "0,5 1,5"), without what is no number.
+fn listed(text: &str) -> Vec<f64> {
+    crate::study::split(text).iter().filter_map(|t| t.replace(',', ".").parse().ok()).collect()
 }
 
 /// Copies of a plane along its normal (STAR-CCM+ "Section mode"), as grid rows, with where the
@@ -363,13 +410,14 @@ fn repeat_rows(ui: &mut egui::Ui, r: &mut Repeat, step: f64, unit: &str, w: &Wor
 pub fn repeat(ui: &mut egui::Ui, r: &mut Repeat, origin: &[f64; 3], normal: &[f64; 3], step: f64) {
     let Some(offs) = repeat_rows(ui, r, step, "m", &PLANES) else { return };
     field(ui, "Planes at");
+    let unit = shown_unit("m", Dim::LENGTH);
+    let list = |at: &dyn Fn(f64) -> f64| shorten(&offs.iter().map(|d| fmt(convert(at(*d), "m", unit))).collect::<Vec<_>>());
     let text = match axis_of(normal) {
         Some(k) if len(normal) > 0.0 => {
             let sign = normal[k].signum();
-            let at: Vec<String> = offs.iter().map(|d| fmt(origin[k] + sign * d)).collect();
-            format!("{} = {} m", AXES[k], shorten(&at))
+            format!("{} = {} {unit}", AXES[k], list(&|d| origin[k] + sign * d))
         }
-        _ => format!("offsets {} m along the normal", shorten(&offs.iter().map(|d| fmt(*d)).collect::<Vec<_>>())),
+        _ => format!("offsets {} {unit} along the normal", list(&|d| d)),
     };
     ui.weak(format!("{text}  ({} plane{})", offs.len(), if offs.len() == 1 { "" } else { "s" }));
     ui.end_row();
@@ -379,8 +427,9 @@ pub fn repeat(ui: &mut egui::Ui, r: &mut Repeat, origin: &[f64; 3], normal: &[f6
 pub fn values(ui: &mut egui::Ui, r: &mut Repeat, value: f64, unit: &str, step: f64) {
     let Some(offs) = repeat_rows(ui, r, step, unit, &ISOS) else { return };
     field(ui, "Isosurfaces at");
-    let at: Vec<String> = offs.iter().map(|d| fmt(value + d)).collect();
-    ui.weak(format!("{} {unit}  ({} isosurface{})", shorten(&at), offs.len(), if offs.len() == 1 { "" } else { "s" }));
+    let shown = shown_unit(unit, Dim::NONE);
+    let at: Vec<String> = offs.iter().map(|d| fmt(convert(value + d, unit, shown))).collect();
+    ui.weak(format!("{} {shown}  ({} isosurface{})", shorten(&at), offs.len(), if offs.len() == 1 { "" } else { "s" }));
     ui.end_row();
 }
 
@@ -407,6 +456,71 @@ fn shorten(v: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 4 cm in a row whose numbers are in millimetres is "40 mm". (It was "40 m": the row wrote the
+    /// unit the number is kept in.)
+    #[test]
+    fn a_row_writes_the_unit_its_numbers_are_shown_in() {
+        use fluidcraft_case::units::{preferring, Preferred};
+        let row = || {
+            let t = crate::app::texts_on(300.0, |ui| {
+                point(ui, &mut [0.04, 0.0, 0.001], 0.01);
+                vector(ui, &mut [10.0, 0.0, 0.0], 0.1, "m/s");
+            });
+            t.into_iter().map(|t| t.0).filter(|t| !["X", "Y", "Z", "0"].contains(&t.as_str())).collect::<Vec<_>>()
+        };
+        assert_eq!(row(), ["0.04", "0.001", "m", "10", "m/s"]);
+        assert_eq!(preferring(Preferred::preset("SI (mm, km/h, °C, kN)").unwrap(), row), ["40", "1", "mm", "36", "km/h"]);
+    }
+
+    /// What the rows of `repeat` write, without the names of the rows.
+    fn rows_of(repeat: &Repeat, edit: impl Fn(&mut egui::Ui, &mut Repeat)) -> Vec<String> {
+        let mut r = repeat.clone();
+        let t = crate::app::texts_on(400.0, |ui| crate::app::grid(ui, &mut |ui| edit(ui, &mut r)));
+        assert_eq!(&r, repeat, "drawing changes nothing");
+        t.into_iter().map(|t| t.0).collect()
+    }
+
+    #[test]
+    fn rows_of_planes_and_isosurfaces_are_in_the_unit_you_prefer() {
+        use fluidcraft_case::units::{preferring, Preferred};
+        let metric = || Preferred::preset("SI (mm, km/h, °C, kN)").unwrap();
+        let has = |t: &[String], all: &[&str]| all.iter().for_each(|x| assert!(t.iter().any(|t| t == x), "{x} is not in {t:?}"));
+        let planes = |r: &Repeat| rows_of(r, |ui, r| repeat(ui, r, &[0.0, 0.0, 0.08], &[0.0, 0.0, 1.0], 0.01));
+        let (row, list) = (Repeat::Delta { count: 2, start: 0.0, step: 0.02 }, Repeat::List { offsets: vec![0.0, 0.5] });
+        has(&planes(&row), &["0.02", "m", "Z = 0.08, 0.1 m  (2 planes)"]);
+        has(&preferring(metric(), || planes(&row)), &["20", "mm", "Z = 80, 100 mm  (2 planes)"]);
+        has(&preferring(metric(), || planes(&list)), &["0, 500", "mm", "Z = 80, 580 mm  (2 planes)"]);
+        // the steps between two temperatures are as many kelvin, whatever they are shown in
+        let warm = |r: &Repeat| rows_of(r, |ui, r| values(ui, r, 300.0, "K", 0.1));
+        let row = Repeat::Range { count: 2, first: 0.0, last: 10.0 };
+        let from_to = |t: &[String]| assert!(t.concat().contains("from 0.0 Kto 10.0 K"), "{t:?}");
+        let (si, metric_too) = (warm(&row), preferring(metric(), || warm(&row)));
+        has(&si, &["300, 310 K  (2 isosurfaces)"]);
+        has(&metric_too, &["26.85, 36.85 °C  (2 isosurfaces)"]);
+        from_to(&si);
+        from_to(&metric_too);
+        has(&preferring(metric(), || warm(&list)), &["0, 0.5", "K"]);
+        assert_eq!(
+            (listed("0, 0.5, 1.2"), listed("0,5 1,5"), listed("5,10,20"), listed("1, two, 3")),
+            (vec![0.0, 0.5, 1.2], vec![0.5, 1.5], vec![5.0, 10.0, 20.0], vec![1.0, 3.0])
+        );
+    }
+
+    /// A length that a picture follows while it is dragged is dragged and kept as before, only shown
+    /// in another unit.
+    #[test]
+    fn a_dragged_length_is_in_the_unit_you_prefer() {
+        use fluidcraft_case::units::{preferring, Preferred};
+        let shown = |v: f64, unit: &str| -> String {
+            let mut v = v;
+            crate::app::texts_on(200.0, |ui| drop(ui.add(dragged(&mut v, unit, 0.01)))).into_iter().map(|t| t.0).collect()
+        };
+        let words = || [shown(0.08, "m"), shown(300.0, "K"), shown(0.5, ""), length(0.08)];
+        assert_eq!(words(), ["0.08 m", "300.00 K", "0.50", "0.08 m"]);
+        assert_eq!(preferring(Preferred::preset("SI (mm, km/h, °C, kN)").unwrap(), words), ["80 mm", "26.85 °C", "0.50", "80 mm"]);
+        assert!((convert(26.85, "°C", "K") - 300.0).abs() < 1e-9 && (convert(80.0, "mm", "m") - 0.08).abs() < 1e-12);
+    }
 
     #[test]
     fn axes_and_numbers() {

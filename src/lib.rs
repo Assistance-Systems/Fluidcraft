@@ -30,6 +30,7 @@ pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu_refine;
 mod gusts;
+pub mod inflow;
 pub mod inside;
 pub mod lattice;
 pub mod lbm;
@@ -47,6 +48,7 @@ pub mod process;
 pub mod reference;
 pub mod reports;
 pub mod sim;
+pub mod site;
 pub mod solidcraft;
 pub mod solver;
 pub mod stl;

@@ -43,7 +43,7 @@ GEN=(cargo run -q --release ${GEN_TARGET:+--target "$GEN_TARGET"} -p fluidcraft-
 # Santa (Mach 3.5), then the ball, the wing, the pipe bend, the house behind trees and the chip
 "${GEN[@]}" --example santa_case -- --out "$DEST/examples/santa" > /dev/null
 printf 'Santa, his sleigh and Rudolph at Mach 3.5 (density-based solver).\nOpen santa.fluidcraft.toml in Studio and press Run.\n' > "$DEST/examples/santa/README.txt"
-printf 'Supersonic: Santa and Rudolph at Mach 3.5\nShock waves around Santa, his sleigh and Rudolph, and why Rudolph'"'"'s nose glows red. About 380 000 cells on the CPU: the run takes a while.\n' > "$DEST/examples/santa/example.txt"
+printf 'Supersonic: Santa and Rudolph at Mach 3.5\nShock waves around Santa, his sleigh and Rudolph, and why Rudolph'"'"'s nose glows red. About 360 000 cells on the CPU: the run takes a while.\n' > "$DEST/examples/santa/example.txt"
 cp packaging/windows/example-previews/santa.png "$DEST/examples/santa/preview.png"
 "${GEN[@]}" --example start_examples -- --out "$DEST/examples" > /dev/null
 for e in sphere-wake wing-vortices pipe-bend house-and-trees chip-cooling; do cp "packaging/windows/example-previews/$e.png" "$DEST/examples/$e/preview.png"; done

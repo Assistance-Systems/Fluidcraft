@@ -140,6 +140,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-radiation-cavity | radiation-cavity | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-radiation-cube | radiation-cube | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-radiation-slab | radiation-slab | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-rectangular-wing | rectangular-wing | finite volume | partial | never run |  |  |  |  |  |  |
 | fv-rotating-channel | rotating-channel | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-rough-channel | rough-channel | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |

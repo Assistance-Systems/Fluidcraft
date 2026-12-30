@@ -37,7 +37,7 @@ fn main() {
     execute(&mut s, "report.add", json!({"report": {"name": "Cd", "type": "force_coefficient", "direction": [al.cos(), al.sin(), 0.0]}})).unwrap();
     execute(&mut s, "report.add", json!({"report": {"name": "Cl", "type": "force_coefficient", "direction": [-al.sin(), al.cos(), 0.0]}})).unwrap();
     if std::env::var("STATS").is_ok() {
-        for (n, st, f) in [("Umax", "maximum", "Velocity magnitude"), ("pmax", "maximum", "Pressure"), ("pmin", "minimum", "Pressure")] {
+        for (n, st, f) in [("Umax", "maximum", "Velocity"), ("pmax", "maximum", "Pressure"), ("pmin", "minimum", "Pressure")] {
             execute(&mut s, "report.add", json!({"report": {"name": n, "type": "volume", "statistic": st, "field": f, "parts": ["Tunnel"]}})).unwrap();
         }
     }

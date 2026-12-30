@@ -2622,6 +2622,9 @@ impl Solver for FvSolver {
     fn courant(&self, dt: f64) -> Option<(f64, f64)> {
         self.transient.then(|| self.flow.courant_stats(dt))
     }
+    fn energy_spot(&self) -> Option<fluidcraft_case::solver::EnergySpot> {
+        crate::sanity::excess(&self.flow).filter(|_| self.steps > 0)
+    }
     fn limiting_courant(&self, dt: f64) -> Option<fluidcraft_case::solver::LimitingCourant> {
         let away = || self.limiting.get_or_init(|| crate::scale_resolving::away_from_walls(&self.flow.m.mesh, &self.flow.wall_faces()));
         self.transient.then(|| crate::scale_resolving::limiting_courant(&self.flow.m, &self.flow.flux, dt, away())).flatten()
@@ -2816,9 +2819,7 @@ impl Solver for FvSolver {
             w.extend(f.lock().notes.iter().cloned());
         }
         // and a flow that cannot be, once there is one
-        if self.steps > 0 {
-            w.extend(crate::sanity::excess(&self.flow));
-        }
+        w.extend(self.energy_spot().map(|e| crate::sanity::note(&e)));
         w
     }
     fn report_lines(&self) -> Vec<String> {

@@ -33,8 +33,14 @@
 //!   `step,time [s]`, a column per equation as the solver scales it, then the same columns over
 //!   their largest of the run's first 5 measurements (`<equation> (first 5)`) and not normalised
 //!   (`<equation> (off)`). Read with [`read_residuals`].
+//! - `checks.json`: what the checks go by of a run that has ended (how far its residuals fell, how
+//!   much its reports still move, its y+), written by the session that ran it, so that a case
+//!   opened again is judged by its run and not as one that has not run.
 //!
 //! A run that is still going (or that crashed) has `finished_ms: null` and `state: "running"`.
+//!
+//! `<output>/runs/along.json` lists runs that go with a case file they were not started from, such
+//! as those made before the case was saved for the first time ([`Along`]).
 
 use crate::motion::RigidBodyState;
 use serde::{Deserialize, Serialize};
@@ -128,6 +134,18 @@ pub struct RunManifest {
     /// Pictures the scenes saved as the run went ("Save a picture every"), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<PictureEntry>,
+    /// The digest of the part as the run took it: runs with the same one had parts of the same
+    /// shape, whatever their files are called. None without a part, and for runs from before it
+    /// was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// What a parameter study gave this run in place of the case's own: "Inlet speed 12 m/s". None
+    /// for a run of the case as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    /// Where the flow the run ended with is wrong: it holds more energy there than it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_spot: Option<crate::solver::EnergySpot>,
 }
 
 /// A picture a scene saved during a run ([`RunManifest::pictures`]).
@@ -190,6 +208,9 @@ impl RunManifest {
             resumed_from: None,
             reference: None,
             pictures: vec![],
+            shape: None,
+            variant: None,
+            energy_spot: None,
         }
     }
 
@@ -352,17 +373,76 @@ pub fn runs_dir(output: &Path) -> PathBuf {
     output.join("runs")
 }
 
-/// The run folders in an output folder, by number.
+/// The run folders of an output folder, by number: those in it, and those somewhere else that go
+/// with a case that writes here ([`Along`]).
 pub fn list(output: &Path) -> Vec<(u32, PathBuf)> {
     let mut v: Vec<(u32, PathBuf)> = std::fs::read_dir(runs_dir(output))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| Some((e.file_name().to_str()?.parse::<u32>().ok()?, e.path())))
-        .filter(|(_, p)| p.join("run.json").exists())
         .collect();
+    for (n, dir) in along(output).into_iter().filter_map(|a| Some((a.run, a.folder?))) {
+        // (two cases can have the same one)
+        if v.iter().all(|(m, d)| *m != n && *d != dir) {
+            v.push((n, dir));
+        }
+    }
+    v.retain(|(_, p)| p.join("run.json").exists());
     v.sort_by_key(|(n, _)| *n);
     v
+}
+
+/// A run that goes with a case file it was not started from: made before the case was saved for
+/// the first time, or saved as this file. It stays where it was written, and the output folder of
+/// the case lists it (`runs/along.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Along {
+    /// Its number in this output folder.
+    pub run: u32,
+    /// Where it is; None when it is in this output folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
+    /// The name of the case file it goes with.
+    pub case: String,
+}
+
+const ALONG: &str = "along.json";
+
+/// The runs in `output` that go with a case file they were not started from.
+pub fn along(output: &Path) -> Vec<Along> {
+    std::fs::read_to_string(runs_dir(output).join(ALONG)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Have the runs in the folders `runs` go with the case file called `case`, which writes its
+/// results to `output`: that folder lists them from now on, under their own numbers where those are
+/// free. Nothing is moved or copied, so a run that still goes is not disturbed.
+pub fn go_along(output: &Path, case: &str, runs: &[PathBuf]) -> std::io::Result<()> {
+    let here = runs_dir(output);
+    let (mut all, mut listed) = (along(output), list(output));
+    let before = all.len();
+    for dir in runs {
+        let free = |n: &u32| listed.iter().all(|l| l.0 != *n);
+        let known = listed.iter().find(|l| l.1 == *dir).map(|l| l.0);
+        let own = || dir.file_name()?.to_str()?.parse::<u32>().ok().filter(free);
+        let run = known.or_else(own).unwrap_or_else(|| listed.iter().map(|l| l.0).max().unwrap_or(0) + 1);
+        let a = Along { run, folder: (dir.parent() != Some(here.as_path())).then(|| dir.clone()), case: case.into() };
+        if !all.contains(&a) {
+            all.push(a);
+        }
+        listed.push((run, dir.clone()));
+    }
+    if all.len() == before {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&here)?;
+    write_whole(&here.join(ALONG), &all)
+}
+
+/// Write `what` in the file `path`, whole or not at all for a reader that looks in while it is written. Studio reads such
+/// files many times a second, and Windows does not replace a file that somebody has open: it is tried again then.
+fn write_whole(path: &Path, what: &impl Serialize) -> std::io::Result<()> {
+    crate::restart::write_atomic(path, &serde_json::to_vec_pretty(what).unwrap_or_default())
 }
 
 pub fn read_manifest(dir: &Path) -> std::io::Result<RunManifest> {
@@ -371,9 +451,18 @@ pub fn read_manifest(dir: &Path) -> std::io::Result<RunManifest> {
 }
 
 fn write_manifest(dir: &Path, m: &RunManifest) -> std::io::Result<()> {
-    let tmp = dir.join("run.json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(m).unwrap_or_default())?;
-    std::fs::rename(tmp, dir.join("run.json"))
+    write_whole(&dir.join("run.json"), m)
+}
+
+/// The run in `dir`, a variant of a study, has the set-up its case was given since: it is an
+/// ordinary run of the case from now on.
+pub fn no_variant(dir: &Path) -> std::io::Result<()> {
+    let mut m = read_manifest(dir)?;
+    match m.variant.take() {
+        // (a run that goes writes its manifest again when it ends)
+        Some(_) if m.state != "running" => write_manifest(dir, &m),
+        _ => Ok(()),
+    }
 }
 
 /// The run in `dir` ended without its writer ([`RunWriter::finish`]), by a fault of the program: a
@@ -708,10 +797,7 @@ impl RunWriter {
     /// The case's hull pressure panels, once the run has laid them out: `panels.json` and the
     /// header of `panels.csv` (a comma in a name becomes a semicolon there).
     pub fn panel_layout(&mut self, panels: &[PanelLayout]) -> std::io::Result<()> {
-        // whole or not at all, for a reader that looks in while the run writes it
-        let tmp = self.dir.join("panels.json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&serde_json::json!({ "panels": panels })).unwrap_or_default())?;
-        std::fs::rename(tmp, self.dir.join("panels.json"))?;
+        write_whole(&self.dir.join("panels.json"), &serde_json::json!({ "panels": panels }))?;
         let mut f = std::io::BufWriter::new(std::fs::File::create(self.dir.join("panels.csv"))?);
         let name = |p: &PanelLayout| p.name.replace(',', ";");
         let head: Vec<String> = std::iter::once("time [s]".to_string())
@@ -948,6 +1034,76 @@ mod tests {
         assert_eq!(w.failed("samples.csv", &e), None);
         assert_eq!(w.lost(), Some(format!("run.json: {e}").as_str()));
         std::fs::remove_dir_all(&out).ok();
+    }
+
+    /// Studio reads a run's file many times a second while the run writes it, and Windows does not replace a file that
+    /// somebody has open. One write that got lost at the end would leave the run going for ever.
+    #[test]
+    fn a_runs_file_is_written_while_others_read_it() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let out = std::env::temp_dir().join(format!("fluidcraft-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut w = RunWriter::create(&out, RunManifest::new(0, "fv_rans"), "").unwrap();
+        let (dir, done) = (w.dir.clone(), AtomicBool::new(false));
+        // (what a reader gets is whole; at the moment the file is replaced it may get none)
+        let read = || {
+            while !done.load(Relaxed) {
+                assert!(!read_manifest(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidData));
+            }
+        };
+        let written = std::thread::scope(|t| {
+            let readers = [t.spawn(read), t.spawn(read), t.spawn(read)];
+            let written = (1..=100).try_for_each(|n| {
+                w.manifest.steps = n;
+                w.write_manifest()
+            });
+            done.store(true, Relaxed);
+            readers.into_iter().for_each(|r| r.join().expect("a whole file"));
+            written
+        });
+        written.unwrap();
+        assert_eq!(read_manifest(&dir).unwrap().steps, 100);
+        // and nothing is left beside it
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!files.iter().any(|f| f.ends_with(".partial") || f.ends_with(".tmp")), "{files:?}");
+        std::fs::remove_dir_all(&out).ok();
+    }
+
+    /// A run made before its case was saved is listed with the case, under its own number where
+    /// that is free, and new runs count on from there.
+    #[test]
+    fn a_run_from_before_the_case_was_saved_goes_with_it() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-along-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (unsaved, out) = (dir.join("Untitled").join("out"), dir.join("out"));
+        let run = |output: &Path| {
+            let mut w = RunWriter::create(output, RunManifest::new(0, "fv_rans"), "").unwrap();
+            w.finish("finished", None).unwrap();
+            w.dir.clone()
+        };
+        let made: Vec<PathBuf> = (0..3).map(|_| run(&unsaved)).collect();
+        assert!(list(&out).is_empty() && along(&out).is_empty());
+        go_along(&out, "a.fluidcraft.toml", &made[1..2]).unwrap();
+        assert_eq!(list(&out), [(2, made[1].clone())]);
+        // the case's next run counts on
+        let own = run(&out);
+        assert_eq!(list(&out), [(2, made[1].clone()), (3, own.clone())]);
+        // another case saved here: its run 3 meets the first one's, and it is told once
+        for _ in 0..2 {
+            go_along(&out, "b.fluidcraft.toml", &made[2..]).unwrap();
+        }
+        assert_eq!(list(&out), [(2, made[1].clone()), (3, own.clone()), (4, made[2].clone())]);
+        // the first case saved as another file: a run that is here already keeps its number
+        go_along(&out, "c.fluidcraft.toml", &[made[1].clone(), own]).unwrap();
+        let of = |case: &str| along(&out).iter().filter(|a| a.case == case).map(|a| (a.run, a.folder.is_some())).collect::<Vec<_>>();
+        assert_eq!(of("a.fluidcraft.toml"), [(2, true)]);
+        assert_eq!(of("b.fluidcraft.toml"), [(4, true)]);
+        assert_eq!(of("c.fluidcraft.toml"), [(2, true), (3, false)]);
+        assert_eq!(list(&out).len(), 3);
+        // a folder that is gone is not listed
+        std::fs::remove_dir_all(&made[1]).unwrap();
+        assert_eq!(list(&out).iter().map(|r| r.0).collect::<Vec<_>>(), [3, 4]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

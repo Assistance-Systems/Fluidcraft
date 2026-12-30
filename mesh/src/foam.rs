@@ -31,7 +31,41 @@ pub fn read(dir: &Path) -> Result<PolyMesh, MeshError> {
     PolyMesh::new(points, faces, owner, neighbour, patches)
 }
 
-/// Write the mesh as an OpenFOAM `polyMesh` directory.
+/// The entry of a patch that has the name FluidCraft calls it by, where that is no word. OpenFOAM passes over it.
+const NAME: &str = "fluidcraftName";
+
+/// `name` as one word: a blank, a slash, a bracket or a quote in it becomes `_`.
+fn word(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || "_-.:+".contains(c) { c } else { '_' }).collect()
+}
+
+/// The names that `names` get in an OpenFOAM file, where a name is one [`word`]: a number tells it from another that is
+/// the same then.
+pub fn words<'a>(names: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
+    // (a name that is a word already keeps it)
+    let mut taken: Vec<String> = names.clone().into_iter().filter(|n| word(n) == **n).map(str::to_string).collect();
+    names
+        .into_iter()
+        .map(|n| {
+            let w = word(n);
+            if w == n {
+                return w;
+            }
+            let free = (1..).map(|i| if i == 1 { w.clone() } else { format!("{w}_{i}") }).find(|x| !taken.contains(x)).unwrap();
+            taken.push(free.clone());
+            free
+        })
+        .collect()
+}
+
+/// Whether `w` is what [`words`] makes of `name`, and not a name somebody gave the patch in the file.
+fn is_word_of(w: &str, name: &str) -> bool {
+    let number = |rest: &str| rest.strip_prefix('_').is_some_and(|n| n.parse::<u32>().is_ok());
+    w.strip_prefix(word(name).as_str()).is_some_and(|rest| rest.is_empty() || number(rest))
+}
+
+/// Write the mesh as an OpenFOAM `polyMesh` directory, its patches by their [`words`]. [`read`] gives them the names they have
+/// here again.
 pub fn write(dir: &Path, m: &PolyMesh) -> Result<(), MeshError> {
     fs::create_dir_all(dir)?;
     let header = |class: &str, object: &str, note: Option<String>| {
@@ -76,14 +110,14 @@ pub fn write(dir: &Path, m: &PolyMesh) -> Result<(), MeshError> {
 
     let mut s = header("polyBoundaryMesh", "boundary", None);
     s += &format!("{}\n(\n", m.patches().len());
-    for p in m.patches() {
+    for (p, name) in m.patches().iter().zip(words(m.patches().iter().map(|p| p.name.as_str()))) {
         let in_groups = match p.kind {
             PatchKind::Wall => "        inGroups        List<word> 1(wall);\n",
             _ => "",
         };
+        let ours = if name == p.name || p.name.contains(['"', '\\', '\n']) { String::new() } else { format!("        {NAME}  \"{}\";\n", p.name) };
         s += &format!(
-            "    {}\n    {{\n        type            {};\n{}        nFaces          {};\n        startFace       {};\n    }}\n",
-            p.name,
+            "    {name}\n    {{\n        type            {};\n{}{ours}        nFaces          {};\n        startFace       {};\n    }}\n",
             p.kind.foam_name(),
             in_groups,
             p.len,
@@ -275,11 +309,12 @@ fn parse_labels(c: &mut Cursor, faces: usize) -> Result<Vec<usize>, MeshError> {
 fn parse_boundary(c: &mut Cursor) -> Result<Vec<Patch>, MeshError> {
     let n = c.list_len()?;
     c.expect(Tok::Open)?;
-    let mut patches = Vec::with_capacity(n);
+    let mut patches: Vec<Patch> = Vec::with_capacity(n);
+    let mut ours: Vec<Option<String>> = Vec::with_capacity(n);
     for _ in 0..n {
         let name = c.word()?.to_string();
         c.expect(Tok::OpenBrace)?;
-        let (mut kind, mut start, mut len) = (PatchKind::Patch, None, None);
+        let (mut kind, mut start, mut len, mut own) = (PatchKind::Patch, None, None, None);
         loop {
             match c.next()? {
                 Tok::CloseBrace => break,
@@ -301,6 +336,7 @@ fn parse_boundary(c: &mut Cursor) -> Result<Vec<Patch>, MeshError> {
                         "type" => kind = PatchKind::from_foam(first),
                         "nFaces" => len = first.parse().ok(),
                         "startFace" => start = first.parse().ok(),
+                        NAME if is_word_of(&name, first) => own = Some(first.to_string()),
                         _ => {}
                     }
                 }
@@ -311,6 +347,15 @@ fn parse_boundary(c: &mut Cursor) -> Result<Vec<Patch>, MeshError> {
             return Err(MeshError::Parse(format!("patch {name} lacks nFaces or startFace")));
         };
         patches.push(Patch { name, kind, start, len });
+        ours.push(own);
+    }
+    // (none where a patch was split in the file, and two have the name now)
+    let once = |n: &String| ours.iter().flatten().filter(|x| *x == n).count() == 1 && !patches.iter().any(|p| p.name == *n);
+    let named: Vec<Option<String>> = ours.iter().map(|n| n.clone().filter(once)).collect();
+    for (p, n) in patches.iter_mut().zip(named) {
+        if let Some(n) = n {
+            p.name = n;
+        }
     }
     Ok(patches)
 }

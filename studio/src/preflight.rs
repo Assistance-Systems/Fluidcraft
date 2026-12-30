@@ -196,11 +196,11 @@ fn level_tip(l: Level, fv: bool) -> String {
     let sets = if fv {
         let cells = match l {
             Level::Draft => "Cells twice the Standard size",
-            Level::Standard => "A base size of a quarter of the part's length",
+            Level::Standard => "A base size of a fifth of the part's length",
             Level::Final => "Cells half the Standard size",
         };
         format!(
-            "{cells}. A steady run stops when the drag stays within {} % over 100 iterations, after {} at most; one in time after {} flow-throughs.",
+            "{cells}. A steady run stops when the drag stays within {} % over 100 iterations and the rest of the force stands still too, after {} at most; one in time after {} flow-throughs.",
             l.settles_within() * 100.0,
             l.iterations(),
             l.flow_throughs()

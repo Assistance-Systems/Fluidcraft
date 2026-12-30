@@ -10,6 +10,7 @@
 //! surfaces of a [`Drawing`] and reads the value of the field drawn at the point met.
 
 use crate::prim::{Drawing, Primitive};
+use fluidcraft_case::units::{self, ShownAs};
 
 pub type V3 = [f32; 3];
 
@@ -280,6 +281,8 @@ pub struct Reading {
     /// The field the surface is coloured by, as its colour bar titles it, and its unit; None for
     /// a surface in one colour.
     pub field: Option<(String, String)>,
+    /// The unit the colour bar is read in, when that is another ([`crate::prim::Scale::shown`]).
+    pub shown: Option<ShownAs>,
     /// The field's value at the point as drawn: between the triangle's corners, or the cell's
     /// value where the displayer shows cell values. NaN where there is none.
     pub value: f64,
@@ -292,7 +295,8 @@ pub fn read(d: &Drawing, h: &DrawingHit) -> Reading {
         Some(Primitive::Triangles(t)) => Some(t),
         _ => None,
     };
-    let field = t.and_then(|t| t.scale).and_then(|s| d.scales.get(s)).map(|s| (s.title.clone(), s.unit.clone()));
+    let scale = t.and_then(|t| t.scale).and_then(|s| d.scales.get(s));
+    let field = scale.map(|s| (s.title.clone(), s.unit.clone()));
     let corners = t.and_then(|t| t.indices.get(3 * h.tri..3 * h.tri + 3));
     let value = match (source, corners) {
         (Some(s), Some(c)) if field.is_some() && !s.values.is_empty() => c
@@ -304,22 +308,32 @@ pub fn read(d: &Drawing, h: &DrawingHit) -> Reading {
             .sum(),
         _ => f64::NAN,
     };
-    Reading { point: h.point, surface: source.and_then(|s| s.surface(h.tri)).map(str::to_string), displayer: d.origins.get(h.prim).copied().flatten(), field, value }
+    Reading {
+        point: h.point,
+        surface: source.and_then(|s| s.surface(h.tri)).map(str::to_string),
+        displayer: d.origins.get(h.prim).copied().flatten(),
+        field,
+        shown: scale.and_then(|s| s.shown.clone()),
+        value,
+    }
 }
 
 impl Reading {
-    /// In words: "Pressure: −312.4 Pa at X 1.204, Y 0.000, Z 0.315 m (Hull/deck)", the position
-    /// with `decimals` places ([`decimals`]) and `on` (the surface, or the displayer where the
-    /// drawing names none) in brackets.
+    /// In words: "Pressure: −312.4 Pa at X 1.204, Y 0.000, Z 0.315 m (Hull/deck)", the value in the
+    /// unit the colour bar is read in, the position in the preferred unit of length with `decimals`
+    /// places ([`decimals`]) and `on` (the surface, or the displayer where the drawing names none) in
+    /// brackets.
     pub fn text(&self, on: Option<&str>, decimals: usize) -> String {
-        let p = self.point;
-        let at = format!("X {}, Y {}, Z {} m", coordinate(p[0], decimals), coordinate(p[1], decimals), coordinate(p[2], decimals));
+        let length = lengths();
+        let [x, y, z] = self.point.map(|c| coordinate(length.of(c.into()), decimals));
+        let at = format!("X {x}, Y {y}, Z {z} {}", length.unit);
         let mut s = match &self.field {
             // "Velocity: x" reads "Velocity x: 2.1 m/s"
             Some((title, unit)) => {
                 let title = title.replace(": ", " ");
-                if self.value.is_finite() {
-                    let v = number(self.value);
+                let (v, unit) = self.shown.as_ref().map_or((self.value, unit), |s| (s.of(self.value), &s.unit));
+                if v.is_finite() {
+                    let v = number(v);
                     if unit.trim().is_empty() {
                         format!("{title}: {v} at {at}")
                     } else {
@@ -361,8 +375,13 @@ pub fn number(v: f64) -> String {
     s.replace('-', "\u{2212}")
 }
 
+/// How lengths are read: in the preferred unit (Settings > Units).
+fn lengths() -> ShownAs {
+    units::in_unit("m", false, units::shown_in("m")).unwrap_or_else(|_| ShownAs::own("m"))
+}
+
 /// A coordinate with `decimals` places and a true minus sign ("−0.315"; never "−0.000").
-fn coordinate(x: f32, decimals: usize) -> String {
+fn coordinate(x: f64, decimals: usize) -> String {
     let s = format!("{x:.decimals$}");
     if s.starts_with('-') && s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') {
         s[1..].to_string()
@@ -371,15 +390,15 @@ fn coordinate(x: f32, decimals: usize) -> String {
     }
 }
 
-/// Places after the point that show positions in `d` to about a thousandth of its size: 3 for a
-/// drawing a metre or two across, 1 for one of a hundred metres.
+/// Places after the point that show positions in `d` to about a thousandth of its size, in the
+/// preferred unit of length: 3 for a drawing a metre or two across, 1 for one of a hundred metres.
 pub fn decimals(d: &Drawing) -> usize {
     let size = d.bounds.map_or(1.0, |(lo, hi)| (0..3).map(|k| hi[k] - lo[k]).fold(0.0f32, f32::max)) as f64;
     if size.is_nan() || size <= 0.0 || size.is_infinite() {
         return 3;
     }
     // (less a hair, so a size of 0.01 kept in f32 is not taken for a little less)
-    (-(size / 1000.0).log10() - 1e-6).ceil().clamp(0.0, 9.0) as usize
+    (-(lengths().of(size) / 1000.0).log10() - 1e-6).ceil().clamp(0.0, 9.0) as usize
 }
 
 #[cfg(test)]
@@ -542,6 +561,15 @@ mod tests {
         assert!((r.value - 60.0).abs() < 1e-3, "{r:?}");
         assert_eq!((r.surface.as_deref(), r.displayer), (Some("Hull/deck"), Some(1)));
         assert_eq!(r.text(r.surface.as_deref(), decimals(&d)), "Pressure: 60 Pa at X 0.600, Y 0.300, Z 0.000 m (Hull/deck)");
+        // in words it is in the unit the colour bar is read in, and by itself in the field's own
+        let mut bar = d.clone();
+        bar.scales[0].shown = units::in_unit("Pa", false, "kPa").ok();
+        let r = read(&bar, &p.hit(&bar, [0.6, 0.3, 1.0], [0.0, 0.0, -1.0]).unwrap());
+        assert!((r.value - 60.0).abs() < 1e-3 && r.field == Some(("Pressure".into(), "Pa".into())), "{r:?}");
+        assert_eq!(r.text(None, 1), "Pressure: 0.06 kPa at X 0.6, Y 0.3, Z 0.0 m");
+        // and where it is, in the unit of length you prefer, as finely as in metres
+        let mm = units::Preferred::preset("SI (mm, km/h, °C, kN)").unwrap();
+        assert_eq!(units::preferring(mm, || r.text(None, decimals(&bar))), "Pressure: 0.06 kPa at X 600, Y 300, Z 0 mm");
         // the second square: no value where a corner it leans on has none, a value where not
         let r = read(&d, &p.hit(&d, [1.6, 0.2, 1.0], [0.0, 0.0, -1.0]).unwrap());
         assert!(r.value.is_nan() && r.surface.as_deref() == Some("Hull/side"), "{r:?}");

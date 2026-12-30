@@ -1,5 +1,9 @@
 # Mesh validation on the sphere, sharp features and narrow gaps
 
+*The tables are from before the ordinary mesh halved its coarse wall cells as
+well. It has no volume jumps on this sphere now, and as many cells as the
+adaptive one: [the present numbers](adaptive-mesh-quality.md#sphere-results).*
+
 The opt-in trimmed generator eliminates all 48 flagged volume jumps on
 the reference sphere. A second, experimental operation improves spacing
 outside its prisms. Keep that operation out of automatic generation while

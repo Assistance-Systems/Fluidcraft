@@ -93,6 +93,7 @@ svg.plot{width:100%;height:auto;background:var(--card);border:1px solid var(--li
 svg .grid{stroke:var(--line);stroke-width:1}svg .frame{fill:none;stroke:var(--muted);stroke-width:1}svg .tick,svg .axis{fill:var(--muted);font-size:12px}
 svg .line{fill:none;stroke-width:1.6;stroke-linejoin:round}svg .pt{fill:var(--card);stroke-width:2}
 .legend{display:flex;flex-wrap:wrap;gap:14px;font-size:13px;margin:6px 0 0}.sw{display:inline-block;width:14px;height:3px;margin-right:6px;vertical-align:middle}
+.sw.da{-webkit-mask:repeating-linear-gradient(90deg,#000 0 5px,#0000 5px 9px);mask:repeating-linear-gradient(90deg,#000 0 5px,#0000 5px 9px)}
 figure{margin:12px 0}figure img{max-width:100%;border:1px solid var(--line);border-radius:6px}figcaption{font-size:13px;color:var(--muted)}
 nav.toc{font-size:14px;margin:16px 0}nav.toc a{margin-right:14px;text-decoration:none}
 tr.hl td{background:color-mix(in srgb,var(--red) 10%,transparent)}code{font-size:12px;word-break:break-all}
@@ -204,7 +205,9 @@ pub fn render(r: &Report) -> String {
     // how far to trust the results: nothing to say of a case that has none
     let badge = match r.fidelity {
         _ if r.goals.is_empty() => String::new(),
-        _ if r.run.state == "failed" => format!("<span class=\"badge b-failed\">{}</span> ", t(lang, "run_failed")),
+        _ if r.run.state == "failed" || r.run.wrong => {
+            format!("<span class=\"badge b-failed\">{}</span> ", t(lang, if r.run.wrong { "run_wrong" } else { "run_failed" }))
+        }
         f => {
             let class = match f {
                 Fidelity::Preview => "b-preview",
@@ -542,6 +545,7 @@ pub fn uncertainty_html(lang: Lang, v: &[crate::uncertainty::Estimate]) -> Strin
                 Convergence::Oscillatory => "oscillatory",
                 Convergence::Divergent => "divergent",
                 Convergence::Converged => "conv_same",
+                Convergence::TwoGrids => "two_grids",
             },
         );
         let col = match e.light {

@@ -136,9 +136,10 @@ fn a_sphere_at_re_100_runs_on_the_polyhedral_mesh() {
 #[test]
 fn a_sphere_at_re_100_runs_on_the_tetrahedral_mesh() {
     // The tetrahedra are twelve to a cube: a coarser root cell keeps the run short. They settle
-    // more slowly than the other meshes (their drag still falls by 0.3 % over the last 25 of 250
-    // iterations, steadily from above), so the bound on the change is looser.
-    let cd = run(Mesher::Tet, 1.0, 250, 5e-3);
+    // more slowly than the other meshes (their drag still falls by 0.6 % over the last 25 of 250
+    // iterations, steadily from above, and by 0.35 % over the last 25 of 325), so they get more
+    // iterations and the bound on the change is looser.
+    let cd = run(Mesher::Tet, 1.0, 325, 5e-3);
     assert!((cd - 1.087).abs() < 0.12 * 1.087, "C_D {cd}");
 }
 

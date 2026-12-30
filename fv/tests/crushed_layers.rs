@@ -10,7 +10,7 @@
 #[path = "common/crushed.rs"]
 mod crushed;
 
-use crushed::{fastest, Stack, CELLS};
+use crushed::{fastest, Stack, CELLS, LAYERS};
 use fluidcraft_case::species::{ideal_gas_density, library_gas};
 use fluidcraft_fv::density::{Gas, Law, Temperature, VariableDensity, ViscosityLaw};
 use fluidcraft_fv::ops::TimeScheme;
@@ -18,7 +18,7 @@ use fluidcraft_fv::scalar::{ScalarBc, ScalarSpec};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
 use fluidcraft_fv::solve::Controls;
 use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
-use fluidcraft_fv::{grad, ops, FvMesh};
+use fluidcraft_fv::{grad, ops, Bc, FvMesh, ScalarField};
 use fluidcraft_mesh::block::{BlockMesh, CellShape};
 
 /// The flow after 200 iterations: the force on the floor, with the largest residual of the last one.
@@ -83,6 +83,185 @@ fn a_leaning_stack_under_a_rough_core_settles_too() {
         rough += shape(Some(1e-6)).mesh().poor as usize;
     }
     assert!(rough > 0, "no mesh had faces far off orthogonal");
+}
+
+/// The cells of the stack, each with the wall under it and the faces it has in the stack. A stack that has room
+/// has none of these.
+#[test]
+fn the_cells_of_a_crushed_stack_are_found() {
+    let shape = |layer| Stack { layer: Some(layer), lean: 0.5, bump: 0.2, pushed: 0.0 };
+    let mut m = shape(1e-4).mesh();
+    let (own, ni) = (m.mesh.owner().to_vec(), m.n_internal());
+    let c = m.crushed();
+    assert_eq!(c.cells.len(), CELLS[0] * LAYERS);
+    let floor = m.mesh.patches().iter().find(|p| p.name == "floor").unwrap().faces();
+    for k in &c.cells {
+        let faces = m.mesh.cell_faces(k.cell);
+        assert!(faces.contains(&k.above) && faces.contains(&k.below) && floor.contains(&(k.under + ni)), "{k:?}");
+        // straight over the wall face, which is a stack's width from the next one
+        let (cell, wall) = (m.mesh.cell_centres()[k.cell], m.mesh.face_centres()[k.under + ni]);
+        assert!((cell[0] - wall[0]).abs() < 1e-3, "{k:?}: at {cell:?} over the wall at {wall:?}");
+        assert_eq!(own[k.under + ni] == k.cell, k.below == k.under + ni, "{k:?}: the lowest one is on the wall");
+    }
+    assert!(shape(0.02).mesh().crushed().cells.is_empty(), "layers of 2 cm have room");
+    // a mesh whose points move has them found again
+    let room = shape(0.02).mesh().mesh.points().to_vec();
+    m.set_points(room);
+    assert!(m.crushed().cells.is_empty());
+}
+
+/// A cell on the wall that is thin along it is in the stack that goes that way, on the side of a small step in
+/// the wall, and no layer on the wall under it. Taken for one, the faces between the layers of its own stack counted as
+/// the sides of a layer, and a wing with fine cells round its nose was lost with 570 m/s through them.
+#[test]
+fn a_cell_that_is_thin_along_the_wall_is_no_layer_on_it() {
+    // a column 0.1 mm wide between two of 1 m, over a lowest row 10 mm high under cells of 2 m
+    let mut m = FvMesh::new(BlockMesh::new_2d(3, 2, [0.0, 0.0], [3.0, 2.0], 0.1).build().unwrap());
+    let points = m.mesh.points().iter().map(|&[x, y, z]| {
+        let x = [0.0, 1.0, 1.0001, 2.0][x.round() as usize];
+        [x, if y == 1.0 { 0.01 } else { y }, z]
+    });
+    let points = points.collect();
+    m.set_points(points);
+    assert_eq!(m.crushed().cells.iter().map(|k| k.cell).collect::<Vec<_>>(), [0, 2]);
+}
+
+/// What a field does across the layers says nothing about its slope along the wall, where the wall folds
+/// too: there the centre of the next cell lies a hundred times a layer's height out of the layer's plane. A
+/// fold of 53 degrees gave the pressure a slope along the wall of a quarter of the one across the layers, which is
+/// 10⁶ m/s² in a strong wind.
+#[test]
+fn a_change_across_crushed_layers_is_no_slope_along_the_wall() {
+    let layer = 1e-4;
+    let m = Stack { layer: Some(layer), lean: 0.0, bump: 0.0, pushed: 0.0 }.over_a_ridge(0.25);
+    let (cells, ni) = (m.crushed().cells.clone(), m.n_internal());
+    assert_eq!(cells.len(), CELLS[0] * LAYERS);
+    let normal = |k: &fluidcraft_fv::CrushedCell| {
+        let s = m.mesh.face_areas()[k.under + ni].map(|x| -x);
+        s.map(|x| x / s.iter().map(|x| x * x).sum::<f64>().sqrt())
+    };
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    // the number of layers under a cell
+    let level = |c: usize| {
+        let mut k = cells.iter().find(|k| k.cell == c)?;
+        let mut under = 0.0;
+        while k.below < ni {
+            let next = m.mesh.owner()[k.below] + m.mesh.neighbour()[k.below] - k.cell;
+            (k, under) = (cells.iter().find(|k| k.cell == next)?, under + 1.0);
+        }
+        Some(under)
+    };
+    // 100 m²/s² more in every layer from half of that below the first one on, and what the uppermost has over them
+    let mut p = ScalarField::uniform(&m, "p", 300.0, Bc::ZeroGradient);
+    for c in 0..m.n_cells() {
+        p.cells[c] = level(c).map_or(300.0, |k| 100.0 * k);
+    }
+    p.update_boundary(&m, None);
+    cells.iter().for_each(|k| p.boundary[k.under] = -50.0);
+    let g = grad::least_squares(&m, &p);
+    for k in &cells {
+        let across = dot(g[k.cell], normal(k));
+        let along = [0, 1, 2].map(|i| g[k.cell][i] - across * normal(k)[i]);
+        let along = dot(along, along).sqrt();
+        assert!(across > 0.1 * 100.0 / layer, "{k:?}: {across} m/s² across the layer");
+        // (the way to the cell over the stack is not quite the one across it)
+        assert!(along < 0.02 * across, "{k:?}: {along} m/s² along the wall of a pressure that changes across the layers only ({across} m/s²)");
+    }
+
+    // and one that rises along the wall has the slope it has, at the folds as well
+    let rise = |x: f64| x + (1.25f64.sqrt() - 1.0) * (x - 1.0).clamp(0.0, 1.0);
+    for c in 0..m.n_cells() {
+        p.cells[c] = rise(m.mesh.cell_centres()[c][0]);
+    }
+    p.update_boundary(&m, None);
+    let g = grad::least_squares(&m, &p);
+    for k in &cells {
+        let x = m.mesh.cell_centres()[k.cell][0];
+        // (the zero gradient on the inlet and the outlet is felt in the cells beside them)
+        if (0.2..2.8).contains(&x) {
+            let along = (dot(g[k.cell], g[k.cell]) - dot(g[k.cell], normal(k)).powi(2)).sqrt();
+            assert!((along - 1.0).abs() < 0.1, "{k:?} at {x} m: a slope of {along} along the wall, 1 is right");
+        }
+    }
+}
+
+/// A wind over a ridge with crushed layers on it, stacks that lean and stacks that do not. The air beside the
+/// thin cells at the folds came through their sides at a hundred times its speed, and from there
+/// the run was lost within 60 iterations: a house that met the wind with a corner of its roof did the same.
+#[test]
+fn a_wind_over_a_ridge_with_crushed_layers_settles() {
+    let run = |layer, lean| {
+        let mut s = Stack { layer, lean, bump: 0.0, pushed: 0.0 }.in_the_wind(Model::KOmegaSst);
+        let (mut top, mut left) = (fastest(&s), 0.0);
+        for i in 1..=200 {
+            let r = s.iterate();
+            top = fastest(&s).max(top);
+            assert!(top < 20.0, "layers of {layer:?} m leaning {lean}: {top} m/s after {i} iterations in a wind of 10 m/s");
+            left = r.u[0].max(r.u[1]);
+        }
+        (s.force(&["floor"])[0], top, left)
+    };
+    let (without, ..) = run(None, 0.0);
+    for lean in [-0.5, 0.0, 0.5] {
+        let (drag, top, left) = run(Some(1e-4), lean);
+        println!("layers of 0.1 mm leaning {lean}: at most {top:.1} m/s, drag {drag:.3} ({without:.3} without them), residual {left:.1e}");
+        assert!(left < 1e-6, "leaning {lean}: residual {left}");
+        assert!((drag / without - 1.0).abs() < 0.15, "leaning {lean}: drag {drag}, {without} without the layers");
+    }
+}
+
+/// Water past the square edge of a 2.7 mm plate, in the 260 cells round it of a mesh the program made. The wall it
+/// snapped ends at the edge in a strip 0.17 mm high, with a crushed stack on it under one large cell whose centre lies far
+/// beside the strip. With least-squares slopes in the stack the low pressure on the strip drove the water of 0.6 m/s on to
+/// 2.7 m/s, and with the neighbours laid into the plane of the layers it fell by an eighth from one iteration to the
+/// next and the water went at hundreds of metres a second.
+#[test]
+fn water_past_the_square_edge_of_a_plate_keeps_its_speed() {
+    let edge = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/plate_edge");
+    let m = FvMesh::new(fluidcraft_mesh::foam::read(&edge).unwrap());
+    assert!(m.crushed().cells.len() > 20, "{} cells in crushed stacks", m.crushed().cells.len());
+    let (stream, nu) = ([0.6, 0.0, 0.0], 1e-6);
+    let bcs = [("plate", FlowBc::Wall([0.0; 3])), ("stream", FlowBc::inlet(move |_| stream)), ("outlet", FlowBc::Outlet(0.0))];
+    let mut s = Simple::new(m, &bcs, Settings { nu, alpha_u: 0.6, ..Settings::default() }).unwrap();
+    s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(0.6, 0.05, 10.0, nu), &[]).unwrap();
+    s.set_velocity(|_| stream);
+    s.potential_start();
+    let speeds = (0..60).map(|_| {
+        s.iterate();
+        fastest(&s)
+    });
+    let speeds: Vec<f64> = speeds.collect();
+    println!("{speeds:.2?} m/s");
+    assert!(speeds.iter().all(|u| *u < 2.6) && speeds[59] < 1.8, "{speeds:.2?} m/s in water of 0.6 m/s");
+}
+
+/// On a mesh with crushed layers the turbulence starts with eddies that have room beside the wall, in the
+/// quantities of every model; on any other it starts as it comes in.
+#[test]
+fn the_turbulence_starts_with_eddies_that_have_room_over_crushed_layers() {
+    let room = |y: f64, k: f64| 0.41 * y * 0.09f64.powf(0.25) * k.sqrt();
+    let models =
+        [Model::KOmegaSst, Model::KOmega, Model::SpalartAllmaras, Model::RealizableKEpsilon, Model::StandardKEpsilon { kato_launder: false }, Model::Earsm, Model::SsgLrrRsm];
+    for model in models {
+        let start = |layer| Stack { layer, lean: 0.0, bump: 0.0, pushed: 0.0 }.in_the_wind(model);
+        let s = start(Some(1e-4));
+        let t = s.turbulence.as_ref().unwrap();
+        let far = t.nut().iter().fold(0.0f64, |a, &v| a.max(v));
+        let mut small = 0;
+        for (c, (&nut, &y)) in t.nut().iter().zip(&t.y).enumerate() {
+            let k = t.k().map_or(1.0, |k| k[c]);
+            assert!(nut > 0.0 && nut <= room(y, k) * (1.0 + 1e-9), "{model:?}, cell {c}: an eddy viscosity of {nut} m²/s {y} m from the wall, there is room for {}", room(y, k));
+            // what the model solves goes with it
+            if let Some(omega) = t.omega() {
+                assert!((omega[c] * nut / k - omega[0] * t.nut()[0] / t.k().unwrap()[0]).abs() < 1e-6, "{model:?}, cell {c}: ω {}, k {k}, eddy viscosity {nut}", omega[c]);
+            }
+            small += (nut < 0.01 * far) as usize;
+        }
+        assert!(small >= CELLS[0] * LAYERS, "{model:?}: {small} cells with small eddies");
+        let s = start(None);
+        let nut = s.turbulence.as_ref().unwrap().nut();
+        assert!(nut.iter().all(|v| *v == nut[0]), "{model:?}: without crushed layers the start is what comes in");
+    }
 }
 
 /// What a pressure solve leaves goes out of every cell as it came in, at faces far off orthogonal too:

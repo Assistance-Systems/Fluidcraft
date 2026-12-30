@@ -60,9 +60,9 @@ pub struct ExportVtk {
     pub path: PathBuf,
     /// The run whose saved fields to write (its number in results.list). Without run, step or
     /// file the solution at hand is written: the saved state opened with results.open, else the
-    /// run in memory, else the latest saved state of the latest run.
+    /// run in memory, else the latest saved state of the case's newest run.
     pub run: Option<u32>,
-    /// The saved step of that run (of the latest run when run is left out): a time step number,
+    /// The saved step of that run (of the case's newest when run is left out): a time step number,
     /// "latest" (the default) or "all" (every saved step: a ParaView time series).
     pub step: Option<StepArg>,
     /// A saved state's file (from results.states) instead of run and step.
@@ -92,10 +92,13 @@ enum Source {
     Series(Vec<SavedState>),
 }
 
-/// The saved states of `folder` (the case's output folder when None).
+/// The saved states of `folder` (the case's when None).
 pub(crate) fn listing(s: &Session, folder: Option<&Path>) -> Result<states::Listing, ApiError> {
-    let dir = folder.map(|f| crate::commands::resolve(s, f)).unwrap_or_else(|| s.output_dir());
-    states::list(&dir).map_err(state)
+    match folder {
+        Some(f) => states::list(&crate::commands::resolve(s, f)),
+        None => s.saved_states(),
+    }
+    .map_err(state)
 }
 
 /// A saved state's fields, with the reference values of its run, and the case's where the run
@@ -104,10 +107,10 @@ pub(crate) fn load(st: &SavedState, case: &Case) -> Result<Arc<FieldSet>, ApiErr
     states::load(st, Some(case), &|m| eprintln!("fluidcraft: {m}")).map(Arc::new).map_err(io)
 }
 
-/// One state per saved step of `run` (the latest run when None), the one that opens fastest
+/// One state per saved step of `run` ([`states::Listing::run_of`] when None), the one that opens fastest
 /// where a step has several (fields before a .vtu, before a restart file), oldest first.
 pub(crate) fn series(l: &states::Listing, run: Option<u32>) -> Result<Vec<SavedState>, ApiError> {
-    let run = run.or_else(|| l.states.iter().filter_map(|s| s.run).max());
+    let run = l.run_of(run);
     let rank = |s: &SavedState| match s.kind {
         StateKind::Fields => 0,
         StateKind::Vtu => 1,
@@ -132,7 +135,7 @@ pub(crate) fn series(l: &states::Listing, run: Option<u32>) -> Result<Vec<SavedS
     Ok(v)
 }
 
-/// The fields of `run` at `step` (its latest when None; the latest run when `run` is None)
+/// The fields of `run` at `step` (its latest when None; the case's newest run when `run` is None)
 /// when either is given, else the solution at hand: the saved state opened, the run in memory,
 /// the latest saved state. With what it is, in words.
 pub(crate) fn solution(s: &Session, run: Option<u32>, step: Option<u64>) -> Result<(String, Arc<FieldSet>), ApiError> {
@@ -158,7 +161,7 @@ fn source(s: &Session, p: &ExportVtk) -> Result<Source, ApiError> {
         let l = listing(s, p.folder.as_deref())?;
         if p.step == Some(StepArg::Word(StepWord::All)) {
             if p.file.is_some() {
-                return Err(bad("step \"all\" writes every saved step of a run: give run (or nothing for the latest run), not file"));
+                return Err(bad("step \"all\" writes every saved step of a run: give run (or nothing for the case's newest), not file"));
             }
             return series(&l, p.run).map(Source::Series);
         }

@@ -304,7 +304,8 @@ mod gpu {
     }
 
     /// The flow and what the zones do to it are those of the processor to rounding, on one grid and on two and
-    /// three nested ones, for every collision and in both precisions, also after a disk's push has changed.
+    /// three nested ones, for every collision and in both precisions (a card without 64-bit numbers, such as a
+    /// Mac's, has the single one), also after a disk's push has changed.
     #[test]
     fn the_graphics_card_gives_the_processor_s_flow() {
         let near = |a: &ZoneLoad, b: &ZoneLoad, limit: f64| {
@@ -320,6 +321,9 @@ mod gpu {
         for levels in 1..=3 {
             for collision in COLLISIONS {
                 for precision in [Precision::Single, Precision::Double] {
+                    if precision == Precision::Double && fluidcraft::preflight::gpu_info().is_ok_and(|g| !g.f64) {
+                        continue;
+                    }
                     let mut run = [false, true].map(|gpu| Sim::with_levels(build(levels, collision, precision), gpu).expect("GPU"));
                     let mut zones = run.each_mut().map(|s| {
                         s.submit(25);
