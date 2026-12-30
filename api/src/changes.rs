@@ -544,8 +544,13 @@ fn differences(a: &Value, b: &Value, path: &mut Vec<String>, out: &mut Vec<Diffe
             let (x, y) = (a.as_object().or(nothing.as_object()), b.as_object().or(nothing.as_object()));
             let (Some(x), Some(y)) = (x, y) else { return };
             let keys = x.keys().chain(y.keys().filter(|k| !x.contains_key(*k)));
+            let before = out.len();
             for k in keys.filter(|k| !matches!(k.as_str(), "provenance" | "generated" | "group")) {
                 differences_in(k, x.get(k).unwrap_or(&Value::Null), y.get(k).unwrap_or(&Value::Null), path, out);
+            }
+            // what is on by being there (the gusts of a wind) says so when all its settings are as standard
+            if out.len() == before && a.is_null() != b.is_null() {
+                out.push(Differs { path: path.clone(), from: shown(a), to: shown(b) });
             }
         }
         (Value::Array(x), Value::Array(y)) if named(x) && named(y) => {
@@ -654,7 +659,11 @@ fn told(whose: &str, field: &[String], d: &Differs) -> Changed {
     };
     match (words(&d.from), words(&d.to)) {
         (Some(a), Some(b)) => Changed::new(what, a, b),
-        _ => Changed::said(format!("{what} changed")),
+        _ => Changed::said(match (&d.from, &d.to) {
+            (None, Some(Value::Object(_))) => format!("{what} switched on"),
+            (Some(Value::Object(_)), None) => format!("{what} switched off"),
+            _ => format!("{what} changed"),
+        }),
     }
 }
 
@@ -823,6 +832,22 @@ mod tests {
         assert_eq!(after(&[("stopping.enable", json!({"name": "Residual limit", "enabled": false}))]), ["Stopping criterion \"Residual limit\" switched off"]);
         let model = json!({"name": "Fluid", "turbulence": "spalart_allmaras"});
         assert_eq!(after(&[("physics.set", model)]), ["Turbulence model k-ω SST → Spalart–Allmaras"]);
+    }
+
+    /// What is on by being there is told too, when every setting of its own is as standard.
+    #[test]
+    fn what_is_switched_on_is_told() {
+        let correction = json!({"on": true});
+        assert_eq!(after(&[("curvature_correction.set", correction)]), ["Curvature correction of physics \"Fluid\" switched on"]);
+        let mut s = tunnel();
+        let mut with = |gusts: Value| {
+            let wind = json!({"reference_height": 10.0, "roughness_length": 0.03, "gusts": gusts});
+            ok(&mut s, "boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": wind}));
+            s.case.clone()
+        };
+        let (steady, gusty) = (with(Value::Null), with(json!({})));
+        assert_eq!(told_of(&steady, &gusty, Shape::Same), ["Wind gusts of boundary \"Inlet\" switched on"]);
+        assert_eq!(told_of(&gusty, &steady, Shape::Same), ["Wind gusts of boundary \"Inlet\" switched off"]);
     }
 
     /// Scenes, plots, new reports and the output folder do not explain an answer.
