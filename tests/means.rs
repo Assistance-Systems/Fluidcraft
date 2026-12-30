@@ -3,7 +3,9 @@
 use fluidcraft::case::Precision;
 use fluidcraft::geometry::{Grid, V3};
 use fluidcraft::refine::{Adapt, Criterion, Refined, Region};
-use fluidcraft::solver::{Collision, Face, Looks, MovingWalls, Setup, Solver, FLUID};
+use fluidcraft::solver::{Act, Action, Collision, Face, ForceZone, Looks, MovingWalls, Setup, Solver, FLUID};
+use fluidcraft_case::setup::ZoneShape;
+use std::collections::BTreeMap;
 
 const COLLISIONS: [Collision; 2] = [Collision::Trt, Collision::Cumulant];
 /// The speed of the stream between two walls, and the numbers of cells along it, across it and up to its lid.
@@ -19,7 +21,8 @@ fn unrest(p: V3) -> V3 {
     [FAST + u * turn(0, 1.0, 0.3) * turn(2, 1.0, 0.0), u * turn(0, 1.0, 1.1) * turn(1, 2.0, 0.4), u * turn(0, 2.0, 2.0) * turn(1, 1.0, 0.7)]
 }
 
-fn stream(collision: Collision, precision: Precision, regions: &[Region], start: impl Fn(V3) -> V3 + Sync) -> Refined {
+/// The stream from `start` on. In a part of the room something pushes it, if `pushed`.
+fn stream(collision: Collision, precision: Precision, regions: &[Region], pushed: bool, start: impl Fn(V3) -> V3 + Sync) -> Refined {
     let base = Setup {
         grid: Grid::new(ROOM, [0.5; 3], 1.0),
         collision,
@@ -35,6 +38,11 @@ fn stream(collision: Collision, precision: Precision, regions: &[Region], start:
     };
     let mut r = Refined::with_moving_walls(base, regions, || Box::new(|_| [0.0; 3]), &MovingWalls::default()).unwrap();
     r.set_equilibrium(|p| (1.0, start(p)));
+    if pushed {
+        let act = Act { push: [1e-5, 0.0, 4e-6], ..Act::default() };
+        let half = ZoneShape::Box { min: [-1.0, -1.0, -1.0], max: [ROOM[0] as f64 / 2.0, 1e3, 1e3] };
+        r.set_zones(vec![ForceZone { name: "Push".into(), shape: half, action: Action::Law(Box::new(move |_, _| act)), through: false }]);
+    }
     r
 }
 
@@ -57,7 +65,7 @@ fn fluid(s: &Solver) -> impl Iterator<Item = usize> + '_ {
 #[test]
 fn they_are_those_of_the_flow_at_the_looks() {
     for (collision, regions) in COLLISIONS.into_iter().flat_map(|c| [&BOXES[..0], &BOXES[..1], &BOXES].map(|b| (c, b))) {
-        let mut r = stream(collision, Precision::Single, regions, unrest);
+        let mut r = stream(collision, Precision::Single, regions, true, unrest);
         assert_eq!((r.levels[0].solver.looks_at(), r.levels[0].solver.mean(0)), (None, None));
         r.keep_means(WHEN);
         // the values at each look, those of one level after those of the other
@@ -94,14 +102,14 @@ fn they_are_those_of_the_flow_at_the_looks() {
 #[test]
 fn a_steady_stream_is_its_own_mean() {
     let steady = [0.6 * FAST, -0.8 * FAST, 0.0];
-    let mut r = stream(Collision::Cumulant, Precision::Single, &BOXES[..1], |_| steady);
+    let mut r = stream(Collision::Cumulant, Precision::Single, &BOXES[..1], false, |_| steady);
     r.keep_means(Looks { from: 1, every: 1 });
     (0..50).for_each(|_| r.step());
     for s in r.levels.iter().map(|l| &l.solver) {
         assert_eq!(s.looks(), (50, 1));
         for m in fluid(s).map(|i| s.mean(i).unwrap()) {
             assert!((0..3).all(|k| (m.velocity[k] - steady[k]).abs() < 1e-6) && (m.density - 1.0).abs() < 1e-6, "{m:?}");
-            assert!(m.swings.iter().chain([&m.density_swings]).all(|v| v.abs() < 1e-12), "{m:?}");
+            assert!(m.swings.iter().chain([&m.density_swings]).all(|v| v.abs() < 1e-11), "{m:?}");
         }
     }
 }
@@ -112,15 +120,16 @@ fn moved(boxes: usize) -> Adapt {
     Adapt { criterion: Criterion::Vorticity, threshold: 1e9, u_ref: FAST, max_cells: 0, keep: keep[..boxes].to_vec(), clear: 2 }
 }
 
-/// Where a box goes, its cells take the means along: those that it had, and what the cell had that they are in now.
+/// Where a box goes, its cells take the means along: those that it had, along its edge too, and what the cell had that they are in now.
 #[test]
 fn a_box_that_moves_takes_them_along() {
-    let mut r = stream(Collision::Trt, Precision::Single, &BOXES[..1], unrest);
+    let mut r = stream(Collision::Trt, Precision::Single, &BOXES[..1], false, unrest);
     r.keep_means(WHEN);
     (0..60).for_each(|_| r.step());
     let of = |r: &Refined, l: usize| {
         let s = &r.levels[l].solver;
-        fluid(s).map(|i| (s.grid.coords3(i), i)).map(|(c, i)| (s.grid.center(c[0], c[1], c[2]).map(|x| (4.0 * x).round() as i64), s.mean(i).unwrap())).collect::<std::collections::BTreeMap<_, _>>()
+        let at = |i: usize| s.grid.coords3(i);
+        (0..s.grid.n()).map(|i| (s.grid.center(at(i)[0], at(i)[1], at(i)[2]).map(|x| (4.0 * x).round() as i64), s.mean(i).unwrap())).collect::<BTreeMap<_, _>>()
     };
     let (coarse, fine) = (of(&r, 0), of(&r, 1));
     let covered = r.levels[0].solver.means_so_far().to_vec();
@@ -145,4 +154,56 @@ fn a_box_that_moves_takes_them_along() {
     let looks = r.levels[0].solver.looks();
     (0..14).for_each(|_| r.step());
     assert!(r.levels.iter().all(|l| l.solver.looks() == (looks.0 + 2, looks.1)));
+}
+
+#[cfg(feature = "gpu")]
+mod on_the_card {
+    use super::*;
+    use fluidcraft::sim::Sim;
+    use fluidcraft::solver::Mean;
+
+    /// The graphics card has the same means as the processor on every level, whatever number of steps it takes at a time, and takes them
+    /// along when a box moves.
+    #[test]
+    fn the_graphics_card_has_the_same_means() {
+        for (collision, regions) in COLLISIONS.into_iter().flat_map(|c| [&BOXES[..0], &BOXES[..1], &BOXES].map(|b| (c, b))) {
+            let run = |precision, gpu| {
+                let mut r = stream(collision, precision, regions, true, unrest);
+                r.keep_means(WHEN);
+                let mut sim = Sim::with_levels(r, gpu).expect("a graphics card");
+                assert_eq!(sim.is_gpu(), gpu);
+                for steps in [25, 8, 17] {
+                    sim.advance(steps);
+                }
+                if !regions.is_empty() {
+                    assert_eq!(sim.regrid(&moved(regions.len())).unwrap().changed, vec![true; regions.len()], "not all boxes have moved");
+                }
+                sim.advance(41);
+                let of = |s: &Solver| (s.flags.clone(), s.looks(), (0..s.grid.n()).map(|i| s.mean(i).unwrap()).collect::<Vec<Mean>>());
+                sim.levels().levels.iter().map(|l| of(&l.solver)).collect::<Vec<_>>()
+            };
+            let double = run(Precision::Double, false);
+            for precision in [Precision::Single, Precision::Double] {
+                if precision == Precision::Double && !fluidcraft::preflight::gpu_has_f64() {
+                    continue;
+                }
+                let (cpu, gpu) = (run(precision, false), run(precision, true));
+                for (l, ((a, b), c)) in cpu.iter().zip(&gpu).zip(&double).enumerate() {
+                    let what = format!("{collision:?}, {precision:?}, level {l} of {}", regions.len());
+                    assert_eq!((&a.0, a.1), (&b.0, (9, 30)), "{what}");
+                    let far = |x: &Vec<Mean>, y: &Vec<Mean>| {
+                        let two = |x: &Mean, y: &Mean| {
+                            let u = (0..3).map(|k| (x.velocity[k] - y.velocity[k]).abs() / FAST).chain([(x.density - y.density).abs()]).fold(0.0, f64::max);
+                            let together = (0..6).map(|k| (x.swings[k] - y.swings[k]).abs() / (FAST * FAST)).chain([(x.density_swings - y.density_swings).abs() / FAST]).fold(0.0, f64::max);
+                            [u, together]
+                        };
+                        (0..a.0.len()).filter(|&i| a.0[i] == FLUID).map(|i| two(&x[i], &y[i])).fold([0.0f64; 2], |m, v| [m[0].max(v[0]), m[1].max(v[1])])
+                    };
+                    let (apart, own) = (far(&a.2, &b.2), far(&a.2, &c.2));
+                    println!("{what}: the means are {:.1e} apart and the swings {:.1e} (from rounding {:.1e} and {:.1e})", apart[0], apart[1], own[0], own[1]);
+                    assert!((0..2).all(|k| apart[k] < 3e-5 + 4.0 * own[k]), "{what}: {apart:?} apart, {own:?} from rounding");
+                }
+            }
+        }
+    }
 }

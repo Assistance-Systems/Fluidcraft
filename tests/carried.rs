@@ -4,7 +4,7 @@
 use fluidcraft::case::Precision;
 use fluidcraft::geometry::{Cuboid, Grid, HalfSpace, Shape, Sphere, TriMesh, V3};
 use fluidcraft::refine::{Refined, Region};
-use fluidcraft::solver::{everywhere, Amount, Behind, Carried, Collision, Course, Face, Motion, Mouth, MovingSurface, MovingWalls, Obstacle, OfWall, Place, Setup, Solver, Source, FLUID};
+use fluidcraft::solver::{everywhere, Amount, Behind, Carried, Collision, Course, Face, Looks, Motion, Mouth, MovingSurface, MovingWalls, Obstacle, OfWall, Place, Setup, Solver, Source, FLUID};
 use std::sync::Arc;
 
 const COLLISIONS: [Collision; 2] = [Collision::Trt, Collision::Cumulant];
@@ -902,6 +902,42 @@ mod gpu {
                     println!("{what}: on level {l} the velocities are {most:.1e} of the stream apart, at {at:?} ({own:.1e} from rounding), and what the fluid has {:.1e} and {:.1e}", has[0], has[1]);
                     assert!(most < 3e-5 + 4.0 * own && has.iter().all(|v| *v < 3e-5), "{what}, level {l}, at {at:?}: {most:e}, {has:?}");
                 }
+            }
+        }
+    }
+
+    /// The means of all that are the same too, those of what the fluid carries with them.
+    #[test]
+    fn the_graphics_card_has_the_same_means_of_it() {
+        let boxes = [Region { lo: [9, 4, 1], hi: [27, 16, 10] }];
+        for (collision, lighter) in COLLISIONS.into_iter().zip([0.6, 0.0]) {
+            let run = |gpu| {
+                let mut all = everything(collision, Precision::Single, &boxes, lighter);
+                all.keep_means(Looks { from: 20, every: 6 });
+                let mut sim = Sim::with_levels(all, gpu).expect("a graphics card");
+                for steps in [15, 40, 9] {
+                    sim.advance(steps);
+                }
+                sim
+            };
+            let (mut cpu, mut gpu) = (run(false), run(true));
+            for l in 0..2 {
+                let (a, b) = (&cpu.levels().levels[l].solver, &gpu.levels().levels[l].solver);
+                assert_eq!((a.looks(), b.looks()), ((8, 20), (8, 20)));
+                let (mut off, mut most) = ([0.0f64; 4], [0.0f64; 4]);
+                for i in (0..a.grid.n()).filter(|&i| a.flags[i] == FLUID) {
+                    let of = |s: &Solver| {
+                        let (m, has) = (s.mean(i).unwrap(), [0, 1].map(|k| s.mean_amount(k, i).unwrap()));
+                        [m.velocity[0], m.swings[0].max(m.swings[1]).sqrt(), has[0][0], has[1][1].sqrt()]
+                    };
+                    let (x, y) = (of(a), of(b));
+                    for k in 0..4 {
+                        off[k] = off[k].max(size(x[k] - y[k]));
+                        most[k] = most[k].max(size(x[k]));
+                    }
+                }
+                println!("{collision:?}, level {l}: speed, swings, heat and the swings of the smoke are {off:.1e?} apart of {most:.1e?}");
+                assert!((0..4).all(|k| off[k] < 1e-3 * most[k] && most[k] > 0.0), "{collision:?}, level {l}: {off:?} of {most:?}");
             }
         }
     }

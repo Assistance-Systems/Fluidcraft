@@ -83,6 +83,16 @@ impl MeansGpu {
         self.so_far.when
     }
 
+    /// How many looks there have been when all that is queued is done.
+    pub fn looks(&self) -> u64 {
+        self.so_far.looks
+    }
+
+    /// The first look comes after the step `from`.
+    pub fn look_from(&mut self, from: usize) {
+        self.so_far.when.from = from;
+    }
+
     /// Look at the flow as it is after the step `step`, whose populations are in the buffer `cur`.
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, cur: usize, step: usize) {
         self.so_far.counted(step);

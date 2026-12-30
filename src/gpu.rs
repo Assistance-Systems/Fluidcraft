@@ -284,7 +284,7 @@ pub struct GpuSolver {
     /// what the fluid carries; `None` when it carries nothing
     pub(crate) carried: Option<CarriedGpu>,
     /// the flow over time; `None` when the run keeps no means
-    means: Option<MeansGpu>,
+    pub(crate) means: Option<MeansGpu>,
     /// the mouths in walls that draw fluid in, and what the fluid that comes out of mouths brings of its own; the point moments
     /// are taken about, in cells
     drawn: Option<carried::Pass>,
@@ -1271,6 +1271,26 @@ mod tests {
                     if !zones {
                         wall_law::PASSES.iter().chain([&wall_law::GIVE]).for_each(|pass| validates(&wall_law::source(&s, true), pass, &what));
                     }
+                }
+            }
+        }
+    }
+
+    /// So is the look at the flow for its means, with zones in it and without, and with things that the fluid carries.
+    #[test]
+    fn the_shaders_of_the_means_validate() {
+        use crate::case::Precision;
+        use crate::solver::{Act, Action, Carried, Collision, ForceZone};
+        for collision in [Collision::Trt, Collision::Cumulant] {
+            for (precision, soa) in [(Precision::Single, true), (Precision::Double, false)] {
+                for (zones, things) in [(false, 0), (true, 2)] {
+                    let mut s = tiny(collision, precision);
+                    s.set_carried(vec![Carried { still: 0.1, ..Default::default() }; things], vec![], vec![]);
+                    if zones {
+                        let shape = fluidcraft_case::setup::ZoneShape::Box { min: [0.0; 3], max: [2.0; 3] };
+                        s.set_zones(vec![ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(|_, _| Act::even(0.1, 1.0))), through: true }]);
+                    }
+                    ["count", "look"].iter().for_each(|pass| validates(&means::source(&s, soa), pass, &format!("{collision:?}, {precision:?}, zones {zones}, {things} things")));
                 }
             }
         }

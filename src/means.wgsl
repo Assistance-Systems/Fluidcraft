@@ -16,9 +16,9 @@ fn count() {
 
 // Take `now` into the mean number `k` of cell idx, for the share of this look. What it was off that comes back.
 fn into_mean(idx: u32, k: u32, now: real, share: real) -> real {
-    let of = k * P.n + idx;
-    let off = now - real(means[of]);
-    means[of] += f32(share * off);
+    let which = k * P.n + idx;
+    let off = now - real(means[which]);
+    means[which] += f32(share * off);
     return off;
 }
 
@@ -41,7 +41,7 @@ fn look(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
     if ((P.misc & 2u) == 0u) { u = u / (1.0 + more); }
     u = shown(idx, u);
     let share = real(1.0 / f32(looks[0]));
-    let rest = 1.0 - share;
+    let rest: real = 1.0 - share;
     let x = into_mean(idx, 0u, u.x, share);
     let y = into_mean(idx, 1u, u.y, share);
     let z = into_mean(idx, 2u, u.z, share);

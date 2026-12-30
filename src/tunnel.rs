@@ -109,7 +109,8 @@ pub struct TunnelOpts {
 /// From when on a run takes the mean of the flow.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum MeansFrom {
-    /// The run decides: when the wind has gone through the tunnel twice, and half-way at the latest.
+    /// The run decides: when the wind has gone through the tunnel twice, in still air when what rises could have gone its length ten times,
+    /// and half-way at the latest ([`TunnelCase::run_until`]).
     #[default]
     Settled,
     /// This time, s.
@@ -946,6 +947,8 @@ enum Reads {
 /// A wind tunnel that is set up and ready to run.
 pub struct TunnelCase {
     pub sim: Sim,
+    /// From when on it takes the mean of the flow, and after how many steps the flow should have settled. None: it takes none.
+    means: Option<(MeansFrom, usize)>,
     pub dims: [usize; 3],
     /// Part size, m.
     pub size: [f64; 3],
@@ -1279,16 +1282,13 @@ impl TunnelCase {
         }
         let total_steps = (o.flow_throughs * dims[0] as f64 / u) as usize;
         // (nobody asks for the mean of the simplified run)
-        if let Some(from) = o.means.filter(|_| re_cap.is_none()) {
-            let from = match from {
-                MeansFrom::Settled if faces.still() => total_steps / 2,
-                MeansFrom::Settled => ((ScaleResolving::WASH_OUT_FLOW_THROUGHS * dims[0] as f64 / u) as usize).min(total_steps / 2),
-                MeansFrom::Time(t) => (t / dt).ceil() as usize,
-            };
+        let means = o.means.filter(|_| re_cap.is_none()).map(|from| {
+            let fastest = to_lattice * o.speed.hypot(o.carries.peak);
+            let settled = if faces.still() { 10.0 * dims[0] as f64 / fastest } else { ScaleResolving::WASH_OUT_FLOW_THROUGHS * dims[0] as f64 / u } as usize;
             // a look for every other cell that the fastest of it goes: an eddy is larger than that
-            let every = (2.0 / (to_lattice * o.speed.hypot(o.carries.peak))).round().clamp(1.0, 50.0) as usize;
-            solver.keep_means(crate::solver::Looks { from: from.max(1), every });
-        }
+            solver.keep_means(crate::solver::Looks { from: 0, every: (2.0 / fastest).round().clamp(1.0, 50.0) as usize });
+            (from, settled)
+        });
         let init_note = match seed {
             Some(mut pre) => {
                 let s = pre.sim.levels();
@@ -1318,8 +1318,9 @@ impl TunnelCase {
         }
         // the one step that needs the device: when it fails on the GPU, the same case may still work on the CPU
         let sim = Sim::with_levels(solver, gpu).map_err(|e| if gpu { SetupError::Device(e) } else { SetupError::Case(e) })?;
-        Ok(TunnelCase {
+        let mut case = TunnelCase {
             sim,
+            means,
             dims,
             size,
             length: l,
@@ -1356,7 +1357,20 @@ impl TunnelCase {
             rho: o.rho,
             // forces are measured on the finest level, in its lattice units
             force_scale: o.rho * dx_fine * dx_fine * (o.speed / u).powi(2),
-        })
+        };
+        case.run_until(Some(total_steps));
+        Ok(case)
+    }
+
+    /// The criteria end the run after `end` steps at the latest. As long as it has not looked at the flow for its mean yet, that says from
+    /// when on it does.
+    pub fn run_until(&mut self, end: Option<usize>) {
+        let Some((from, settled)) = self.means.filter(|_| self.sim.looks() == 0) else { return };
+        let from = match from {
+            MeansFrom::Settled => settled.min(end.map_or(usize::MAX, |end| end / 2)),
+            MeansFrom::Time(t) => (t / self.dt).ceil() as usize,
+        };
+        self.sim.look_from(from.max(self.step + 1));
     }
 
     /// Cells of the coarsest level (the whole tunnel); its fields are what VTK files and
@@ -1457,6 +1471,11 @@ impl TunnelCase {
         if let Some(loads) = self.zones.ask(self.step, k) {
             self.sim.set_disk_loads(loads);
         }
+    }
+
+    /// The time from which on the case asks for the mean of the flow, s. `None`: the run decides, or takes none.
+    pub(crate) fn asked_means_from(&self) -> Option<f64> {
+        self.means.and_then(|(from, _)| if let MeansFrom::Time(t) = from { Some(t) } else { None })
     }
 
     /// The time from which on the run takes the mean of the flow, s ([`TunnelOpts::means`]). `None`: it takes none.
@@ -2252,7 +2271,9 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     }
     let (dt, pass) = (case.dt, case.pass_time());
     let ctx = case.report_context();
-    case.total_steps = step_limit(&c.stopping, dt, pass).unwrap_or(usize::MAX / 2);
+    let end = step_limit(&c.stopping, dt, pass);
+    case.run_until(end);
+    case.total_steps = end.unwrap_or(usize::MAX / 2);
     println!("{}", case.summary());
     if case.sim.is_gpu() {
         eprintln!("   running on {}", case.sim.device_name());

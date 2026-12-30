@@ -172,6 +172,7 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
     } else {
         None
     };
+    let (from, dt) = (case.asked_means_from().unwrap_or(0.0), case.dt);
     let mut err = None;
     let put = |s: &mut crate::solver::Solver| {
         err = s.set_populations(&f, t).err();
@@ -183,7 +184,8 @@ pub fn read_state(case: &mut TunnelCase, r: &Reader) -> Result<(), CheckpointErr
         if let Some(v) = steady.filter(|_| !s.steady.strain.is_empty()) {
             err = err.take().or(s.set_steady_strain(&v).err());
         }
-        if let Some((looks, v)) = means {
+        // (means that began before the time that the case asks for now begin again)
+        if let Some((looks, v)) = means.filter(|m| m.0 .1 as f64 * dt >= from) {
             s.go_on_with_means(looks, v);
         }
     };

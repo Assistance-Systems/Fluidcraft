@@ -100,6 +100,11 @@ impl Solver {
         Some(self.means.when).filter(|when| when.every > 0)
     }
 
+    /// The first look comes after the step `from`, in a run that has had none.
+    pub(crate) fn look_from(&mut self, from: usize) {
+        self.means.when.from = from;
+    }
+
     /// How many looks at the flow are in the means, and after which step the first of them was.
     pub fn looks(&self) -> (u64, usize) {
         (self.means.looks, self.means.since)
@@ -169,12 +174,12 @@ impl Solver {
         &self.means.sums
     }
 
-    /// Go on from what a run had after `looks` looks, the first of them `since` a step. Means that began before the time from which on this
-    /// run takes them begin again, and so do those of other things than its fluid carries.
+    /// Go on from what a run had after `looks` looks, the first of them `since` a step. Means of other things than the fluid carries now
+    /// begin again.
     pub fn go_on_with_means(&mut self, (looks, since): (u64, usize), sums: Vec<f32>) {
         let m = &mut self.means;
-        if since >= m.when.from && sums.len() == m.sums.len() {
-            (m.looks, m.since, m.sums) = (looks, since, sums);
+        if m.when.every > 0 && sums.len() == m.sums.len() {
+            (m.when.from, m.looks, m.since, m.sums) = (since, looks, since, sums);
         }
     }
 }

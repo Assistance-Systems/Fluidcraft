@@ -451,6 +451,26 @@ impl Sim {
         Ok(())
     }
 
+    /// How many looks at the flow there have been for its means ([`Solver::looks`]).
+    pub fn looks(&self) -> u64 {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_ref().or(self.gpu_levels.as_ref().map(|g| &g.levels[0])) {
+            return g.means.as_ref().map_or(0, |m| m.looks());
+        }
+        self.cpu.levels[0].solver.looks().0
+    }
+
+    /// The first of them comes after the step `from`.
+    pub(crate) fn look_from(&mut self, from: usize) {
+        self.cpu.levels.iter_mut().for_each(|l| l.solver.look_from(from));
+        #[cfg(feature = "gpu")]
+        for g in self.gpu.iter_mut().chain(self.gpu_levels.iter_mut().flat_map(|g| &mut g.levels)) {
+            if let Some(m) = &mut g.means {
+                m.look_from(from);
+            }
+        }
+    }
+
     /// The solver as set up (geometry, flags, parameters); its state may be stale on the GPU.
     pub fn setup(&self) -> &Solver {
         &self.cpu.levels[0].solver
