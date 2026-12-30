@@ -2646,7 +2646,7 @@ mod tests {
         let case = |faces: &TunnelFaces, means: Option<MeansFrom>| {
             let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
             let carries = crate::carried::Carries { peak: 2.0, ..Default::default() };
-            let o = TunnelOpts { cells: 8, nu: 1e-3, faces: Some(faces.clone()), carries, means, flow_throughs: 10.0, ..TunnelOpts::default() };
+            let o = TunnelOpts { cells: 8, speed: 1.0, nu: 1e-3, faces: Some(faces.clone()), carries, means, flow_throughs: 10.0, ..TunnelOpts::default() };
             TunnelCase::new(ball, &o, false).unwrap()
         };
         let from = |c: &TunnelCase| c.sim.setup().looks_at().map(|when| when.from);
