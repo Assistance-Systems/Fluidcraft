@@ -144,6 +144,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   that settles, wind over land, where the sun stands, what a flat roof takes from it, the friction in a pipe, and a
   propeller disk in open flow.
 - **Parts that turn, against measurements.** Five validation cases with grids and tests of their own: a disk in a closed casing (Daily and Nece), a stirred tank with a Rushton turbine, the ship propeller DTMB P4119, the axial fan FAN-01 and NTNU's model wind turbine T1, all with a rotating zone (frozen rotor) or turning walls and k-ω SST. At the design points the propeller's thrust is 3 % under the measurement and its torque 0.4 % over, the wind turbine's power is on it and its thrust 3 % under, and the fan's pressure rise is −19 to +23 % and its power +1 to +8 % off over its curve (+7 % and +1 % at the design flow, and +9 % and +1 % on a grid three times as fine). The disk's torque is −1.3 to +7.2 % off at Re 1e6 to 1e7, and the stirred tank's power number +3 % to −15 % as its blades get thinner. The curvature correction, which the advisor suggests for what turns, is tried on all five as well: with it the fan's pressure rise at the design flow is 2 instead of 7 % over the measurement on 120 000 cells, and 1 instead of 9 % on 355 000, and the thin blades of the tank 13 instead of 15 % under, and the disk, the propeller and the turbine stay as they are. See [VALIDATION.md](VALIDATION.md#rotating-parts) and, for how many cells such a grid takes, [rotating frames](docs/models/rotating-frames.md#how-fine-a-rotors-grid-must-be).
+- **The curvature correction runs with a free surface.** k-ω SST, Spalart–Allmaras and DES take it in the free-surface solver as they do for one
+  fluid, in the frames of rotating zones too: tick *Curvature correction* under the turbulence model, or `curvature_correction.set`. Before, the
+  run went without it and the check said so. The factor is a field of the run, and the advisor suggests it where something turns the water.
 - **One run of a validation case at a time.** `cargo xtask validate fv-fan-fan01:sector-four-grids` runs that run and no other, whatever its tier. GitHub's **Validation** workflow takes the same names, and its log now ends with what every run printed, so the numbers of a case that is a cargo test can be read there.
 
 ### Changed
@@ -283,6 +286,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   plane to the next row. It met the pressure behind the plane there whatever its speed, so nothing held it back: in the same turbine, at its
   largest flow, it grew from 2 % of the flow to 39 % in 35 iterations, and the run was lost. Now it has taken its speed from that pressure, and
   comes in only as fast as a lower pressure inside draws it. Rows that nothing comes back into are as before.
+- **A momentum predictor in a free-surface run with a rotating zone has the whole force of the frame.** It had the centrifugal force without the
+  Coriolis force, so still water in a frame that turns ran at 3 % of the rim's speed, and a stirrer in long time steps took a quarter too much
+  power. Only programs that use the library and switch `Settings::momentum_predictor` on meet this: no case does.
 - **Laminar runs in time no longer blow up on the default mesh of a part.** Round a car, a wing, a cube or a slanted plate they were lost
   in the first steps: beside a bend in the wall a thin cell carried the steep change across the wall layers along the wall to the next cell. A run
   with detached eddies round a slanted plate, and one with water over it, were lost in the same way. Such a cell now gives the next one no more

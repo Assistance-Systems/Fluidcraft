@@ -2684,7 +2684,15 @@ impl TwoPhase {
         // Where the cells slant: the net force of the last pressure, for what the lines between the centres
         // miss (`askew_force`). α does not change below, so how much a cell counts is made once.
         let alike = self.slanted().then(|| self.alike());
-        let mut net = alike.as_ref().map(|_| self.net_force(&phig, &r_auf, &seam));
+        // The forces the velocities start the step from: a predictor needs the Coriolis force of a frozen rotor's
+        // frame too, from the velocities as they stand, or it has the centrifugal force without what goes with it
+        // and throws still water outwards.
+        let coriolis = frame_terms.as_ref().filter(|_| st.momentum_predictor).and_then(|_| self.frame_coriolis_flux(&r_auf));
+        let started = match &coriolis {
+            Some(c) => Cow::Owned(par::map(nf, |f| phig[f] + c[f])),
+            None => Cow::Borrowed(&phig),
+        };
+        let mut net = alike.as_ref().map(|_| self.net_force(&started, &r_auf, &seam));
 
         // Momentum predictor: each velocity component from its own matrix, with the cell force
         // of the balanced face forces (gravity, the pressure of the last solve and the rest of
@@ -2698,7 +2706,7 @@ impl TwoPhase {
                 }
                 _ => {
                     let p_flux0 = ops::laplacian_flux(m, &r_auf, &self.p_rgh, None);
-                    self.reconstruct(&self.force_on_the_faces(&phig, &p_flux0, &r_auf, &seam))
+                    self.reconstruct(&self.force_on_the_faces(&started, &p_flux0, &r_auf, &seam))
                 }
             };
             let lambda = if last_outer { 1.0 } else { st.relax_u.clamp(1e-3, 1.0) };
@@ -2709,6 +2717,10 @@ impl TwoPhase {
                 par::update(&mut a.source, |c, x| {
                     x + vol[c] * fc[c][i] + (1.0 - lambda) / lambda * a.diag[c] * u0[c]
                 });
+                // the shift of the Coriolis force, from the same velocities as the force
+                if let (Some(r), Some(_), true) = (&self.rotation, &frame_terms, outer > 0) {
+                    r.shift_update(&self.u, &u_old, &self.rho, dt, i, &vol, &mut a.source);
+                }
                 par::update(&mut a.diag, |_, d| d / lambda);
                 let held_cells = frozen.as_ref();
                 // overset hole and fringe cells keep their prescribed values in the solve, so
@@ -2760,7 +2772,8 @@ impl TwoPhase {
                     h
                 });
                 // the Coriolis force's shift from the latest velocities, as the neighbours' terms
-                if let (Some(r), Some(_), true) = (&self.rotation, &frame_terms, corr > 0) {
+                let moved = corr > 0 || outer > 0 || st.momentum_predictor;
+                if let (Some(r), Some(_), true) = (&self.rotation, &frame_terms, moved) {
                     r.shift_update(&self.u, &u_old, &self.rho, dt, i, &vol, &mut h);
                 }
                 par::update(&mut h, |c, h| h / a.diag[c]);

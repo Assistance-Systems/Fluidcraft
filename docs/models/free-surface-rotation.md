@@ -89,7 +89,8 @@ and Street 2020; ANSYS Fluent 12.0 Theory Guide, ch. 2).
   for a velocity that varies linearly, so fluid at rest stays at rest in a frame without
   blades and fluid turning with the frame feels no Coriolis force. The force is explicit,
   updated every pressure corrector, with a shift Ω²Δt on the diagonal that cancels as the
-  correctors converge (Patankar 1980).
+  correctors converge (Patankar 1980). A momentum predictor (`Settings::momentum_predictor`, for
+  programs that use the library; no case switches it on) starts from both parts as well.
 * **Viscous stress.** While anything turns, the momentum equation takes the whole stress
   ∇·(μ(∇u + ∇uᵀ)): the transposed part, zero where μ is uniform, keeps a rigid rotation free of
   stress across a surface that is not level. Runs where nothing turns keep the solver's form,
@@ -161,6 +162,9 @@ with it, the sliding mesh's interface, revolutions and start) apply as for one f
 * `a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface`: its inner ring a sliding
   mesh, the surface crossing the interface: within 5 %;
 * `every_fluid_crosses_the_sliding_interface_without_loss_and_alpha_stays_bounded`;
+* `still_water_stays_still_in_a_frame_that_turns`: with and without the momentum predictor;
+* `the_curvature_correction_does_not_hang_on_the_frame`: the factor on the production of
+  turbulence in water that swirls is the same in a frozen rotor's frame and in one at rest;
 * `a_rotating_zone_at_rest_gives_the_run_without_it_bit_for_bit`;
 * `a_frozen_rotor_is_built_from_the_case_with_its_walls_and_reports`;
 * `rotating_frames_are_taken_and_warned_of_where_the_surface_crosses_them` (`vof_zones`).

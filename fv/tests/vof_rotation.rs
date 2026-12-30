@@ -10,7 +10,9 @@
 //!   mesh (the surface crossing the sliding interface), on a tiny mesh.
 //! * Through the sliding interface every fluid's volume is conserved to round-off and α stays
 //!   bounded.
+//! * Still water stays still in a frame that turns, with and without the momentum predictor.
 //! * A rotating zone at rest (0 rpm) gives bit for bit the run without it, built from the case.
+//! * The curvature correction of the turbulence is the same in a frame that turns and in one at rest.
 #![allow(clippy::needless_range_loop)]
 
 mod golden;
@@ -246,6 +248,31 @@ fn a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface() {
     assert!(((s.water_volume() - v0) / v0).abs() < 1e-12);
 }
 
+/// Still water in a tank at rest, with a frame that turns laid over all of it: the frame's centrifugal and
+/// Coriolis forces cancel, face by face, so nothing starts to move. The momentum predictor had the first of
+/// them alone, and the water ran at 3 % of the rim's speed.
+#[test]
+fn still_water_stays_still_in_a_frame_that_turns() {
+    for momentum_predictor in [false, true] {
+        for outer_iterations in [1, 2] {
+            let mesh = tank(&[(R1, R2, 4, 24)]);
+            let names: Vec<String> = mesh.patches().iter().map(|p| p.name.clone()).collect();
+            let bcs: Vec<(&str, FreeSurfaceBc)> = names.iter().map(|n| (n.as_str(), FreeSurfaceBc::Wall([0.0; 3]))).collect();
+            let st = Settings { momentum_predictor, outer_iterations, ..settings() };
+            let mut s = TwoPhase::new(FvMesh::new(mesh), &bcs, st).unwrap();
+            s.set_water(|x| x[2] < DEPTH);
+            let (n, nb) = (s.m.n_cells(), s.m.mesh.n_faces() - s.m.n_internal());
+            s.rotation = Some(VofRotation::frozen(&s.m, vec![("Tank".into(), spin(), (0..n).collect(), vec![false; nb])]));
+            let mut most = 0.0f64;
+            for _ in 0..20 {
+                most = most.max(s.step(5e-3).max_speed);
+            }
+            println!("predictor {momentum_predictor}, {outer_iterations} outer iterations: the fastest cell at {most:.1e} m/s of the rim's {:.2}", OMEGA * R2);
+            assert!(most < 1e-9 * OMEGA * R2, "predictor {momentum_predictor}, {outer_iterations} outer iterations: {most:.2e} m/s in still water");
+        }
+    }
+}
+
 /// The tank in two rings, the inner one a sliding mesh joined to the outer one at r = RM.
 fn sliding_tank() -> (TwoPhase, SlidingMesh, Vec<bool>) {
     let base = tank(&[(R1, RM, 2, 16), (RM, R2, 2, 20)]);
@@ -337,7 +364,12 @@ fn box_case(zones: serde_json::Value, floor: serde_json::Value) -> Setup {
 }
 
 fn box_mesh() -> PolyMesh {
-    BlockMesh::new([8, 6, 6], [0.0; 3], [0.2, 0.15, 0.15])
+    box_mesh_of([8, 6, 6])
+}
+
+/// [`box_mesh`] with `n` cells along x, y and z.
+fn box_mesh_of(n: [usize; 3]) -> PolyMesh {
+    BlockMesh::new(n, [0.0; 3], [0.2, 0.15, 0.15])
         .side(0, "walls", PatchKind::Wall)
         .side(1, "walls", PatchKind::Wall)
         .side(2, "walls", PatchKind::Wall)
@@ -372,6 +404,44 @@ fn a_rotating_zone_at_rest_gives_the_run_without_it_bit_for_bit() {
     let (with, some) = run(rotor(0.0));
     assert!(some, "the zone is built");
     assert_eq!(with, without, "{with:#018x} against {without:#018x}");
+}
+
+/// The curvature correction of the turbulence is the same whether the water is solved in a frame that turns or not: a frozen rotor laid
+/// over water that swirls round its axis moves the factor next to nothing, and far more if the correction is not told of the frame.
+#[test]
+fn the_curvature_correction_does_not_hang_on_the_frame() {
+    let factor = |rpm: f64, told: bool| {
+        let mut case = serde_json::to_value(box_case(rotor(rpm), serde_json::Value::Null)).unwrap();
+        case["physics"][0]["turbulence"] = json!("k_omega_sst");
+        // (weak enough to meet none of its limits, which hide what they cut off)
+        case["physics"][0]["curvature_correction"] = json!({"scale": 0.1});
+        let (mut r, _) = free_surface_run(&serde_json::from_value(case).unwrap(), "Tank", box_mesh_of([32, 24, 6])).unwrap();
+        if !told {
+            let c = r.solver.turbulence.as_mut().unwrap().curvature.as_mut().unwrap();
+            c.add_frame([0.0; 3], &(0..c.factor.len()).collect::<Vec<usize>>());
+        }
+        let off_axis = |x: [f64; 3]| [x[0] - 0.1, x[1] - 0.075];
+        r.solver.set_velocity(|x| {
+            let [a, b] = off_axis(x);
+            // (no motion at the walls, which would push back)
+            let turn = 10.0 * (1.0 - (a * a + b * b) / 0.07f64.powi(2)).max(0.0).powi(2);
+            [-turn * b, turn * a, 0.0]
+        });
+        r.solver.step(1e-5);
+        // two cells and more inside the zone
+        let cc = r.solver.m.mesh.cell_centres();
+        let inside = (0..cc.len()).filter(|&c| off_axis(cc[c])[0].hypot(off_axis(cc[c])[1]) < 0.03 && (cc[c][2] - 0.03).abs() < 0.01);
+        let f = &r.solver.turbulence.as_ref().unwrap().curvature.as_ref().unwrap().factor;
+        inside.map(|c| f[c]).collect::<Vec<f64>>()
+    };
+    let still = factor(0.0, true);
+    let moved = |f: Vec<f64>| still.iter().zip(&f).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    let (turning, untold) = (moved(factor(300.0, true)), moved(factor(300.0, false)));
+    let range = still.iter().fold([f64::MAX, f64::MIN], |r, f| [r[0].min(*f), r[1].max(*f)]);
+    println!("{} cells, the factor from {:.3} to {:.3}: a frame that turns moves it by {turning:.4} at most, and by {untold:.4} untold", still.len(), range[0], range[1]);
+    assert!(still.len() > 50 && range[1] < 0.9, "the swirl damps the turbulence: {range:?}");
+    assert!(turning < 0.006, "a frame that turns moves the factor by {turning}");
+    assert!(untold > 0.05, "or the test shows nothing: {untold}");
 }
 
 #[test]
