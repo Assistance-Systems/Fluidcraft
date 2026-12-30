@@ -196,6 +196,21 @@ impl Record {
     }
 }
 
+/// Why a run cannot go on from the restart file `path`, which does not fit it (`e`). A new version of FluidCraft can mesh the
+/// same case differently, so which one saved the file is said first, when it was another.
+pub(crate) fn cannot_continue(path: &std::path::Path, e: &fluidcraft_case::CheckpointError) -> String {
+    let own = env!("CARGO_PKG_VERSION");
+    // (<run>/restart/<file>)
+    let run = path.parent().and_then(|p| p.parent()).and_then(|run| fluidcraft_case::results::read_manifest(run).ok());
+    match run.map(|m| m.fluidcraft_version).filter(|v| !v.is_empty() && v != own) {
+        Some(other) => format!(
+            "FluidCraft {other} saved this run, and {own} cannot go on with it: the two may mesh the same case differently. Start a new run (cannot continue from {}: {e})",
+            path.display()
+        ),
+        None => format!("cannot continue from {}: {e}", path.display()),
+    }
+}
+
 /// Open the restart file a run continues from.
 pub(crate) fn open_resume(path: &std::path::Path) -> Result<(fluidcraft_case::restart::RestartInfo, fluidcraft_case::Reader), String> {
     fluidcraft_case::restart::open(path).map_err(|e| format!("cannot continue from {}: {e}", path.display()))
@@ -1239,7 +1254,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
             Err(fluidcraft_case::CheckpointError::Mismatch("the restart file is not of a lattice Boltzmann run".into()))
         };
         if let Err(e) = loaded {
-            return fail(&mut rec, sink, format!("cannot continue from {}: {e}", info.path.display()));
+            return fail(&mut rec, sink, cannot_continue(&info.path, &e));
         }
         if let Some(r) = rec.as_mut() {
             r.w.manifest.resumed_from = Some(info.path.display().to_string());
@@ -2009,6 +2024,24 @@ mod tests {
         assert_eq!(met_in("the stopping criterion \"Drag converged\" is met already: raise it"), Some("Drag converged"));
         assert_eq!(met_in("the stopping criteria \"Drag converged and Residual limit\" are met already"), Some("Drag converged and Residual limit"));
         assert_eq!(met_in("a run is going: stop it first"), None);
+    }
+
+    /// (`cause` of Studio's box takes what is said before the colon)
+    #[test]
+    fn a_run_of_another_version_that_cannot_go_on_says_whose_it_is() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-other-version-{}", std::process::id()));
+        let file = dir.join("restart").join("restart-0000000040.fcck");
+        let e = fluidcraft_case::CheckpointError::Mismatch("the checkpoint is for another mesh".into());
+        // no run is known there
+        assert!(cannot_continue(&file, &e).starts_with("cannot continue from "));
+        for (version, first) in [("0.1.0", "FluidCraft 0.1.0 saved this run, and "), (env!("CARGO_PKG_VERSION"), "cannot continue from ")] {
+            let m = fluidcraft_case::results::RunManifest { fluidcraft_version: version.into(), ..fluidcraft_case::results::RunManifest::new(1, "fv_rans") };
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("run.json"), serde_json::to_string(&m).unwrap()).unwrap();
+            let t = cannot_continue(&file, &e);
+            assert!(t.starts_with(first) && t.contains("another mesh") && t.contains("restart-0000000040.fcck"), "{t}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

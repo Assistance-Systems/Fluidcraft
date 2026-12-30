@@ -1101,7 +1101,7 @@ fn run_solver(
                 })
         };
         if let Err(e) = loaded {
-            return fail(&mut rec, format!("cannot continue from {}: {e}", path.display()));
+            return fail(&mut rec, crate::run::cannot_continue(path, &e));
         }
         steps = info.step as usize;
         if let Some(p) = panels.as_mut() {

@@ -102,6 +102,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - A boundary on an imported mesh, such as a wing section's, is offered the surfaces of that mesh. The list had the sides of the wind tunnel too, which are not on it.
 - A picture that names a boundary or a part as the tree does ("Part surface") shows it. It was empty unless it had the mesh's own names of the surfaces.
 - **Looking at a scene no longer changes the case.** A scene with a wall in a colour of its own had the last digit of that colour moved when it was opened, so a case that was only looked at had a step to undo and asked to be saved.
+- A run that an older FluidCraft saved, and that this one cannot go on with since it meshes the case differently, says so. It said only that the checkpoint was for another mesh.
 - **The time left of a run that goes on from an earlier one is right.** It was worked out from the iterations of both, and said 44 seconds with eight minutes to go.
 - **What lies behind a surface no longer shows through it as dots.** In saved pictures, reports and the pictures an agent asks for, small triangles were drawn nearer the eye than they are, by metres where the room around the part is wide. The lower part of a tree showed through a section above it, and the wind behind a house through its roof.
 - The filter over the tree is empty when you open or make another case. It kept the words from the case before, which hid most of the new one.
