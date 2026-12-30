@@ -1262,7 +1262,8 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     let has = case.carries().at_points(case.means_from().is_some());
     let on_faces: Vec<String> = crate::surface_reports::normalised(&reports).iter().filter(|r| r.needs_finite_volume(&has)).map(|r| format!("\"{}\"", r.name)).collect();
     if !on_faces.is_empty() {
-        sink(RunEvent::Note(format!("{} need the finite-volume solver: the lattice Boltzmann solver gives no values on boundary faces and derived parts, no volume statistics, no probes of other fields than the velocity, the pressure and what the fluid carries, and only the total force (not its pressure and shear shares or one per surface), so they have none in this run", on_faces.join(", "))));
+        let (need, they) = if on_faces.len() == 1 { ("needs", "it has") } else { ("need", "they have") };
+        sink(RunEvent::Note(format!("{} {need} the finite-volume solver: the lattice Boltzmann solver gives no values on boundary faces and derived parts, no volume statistics, no probes of other fields than the velocity, the pressure and what the fluid carries (now and in the mean over time), and only the total force (not its pressure and shear shares or one per surface), so {they} none in this run", on_faces.join(", "))));
     }
     read_at_points(&mut case, &reports);
     case.set_surface_reports(specs);

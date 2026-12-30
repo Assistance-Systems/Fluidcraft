@@ -5,6 +5,7 @@
 use fluidcraft_api::scenes::catalog;
 use fluidcraft_api::{execute, Session};
 use fluidcraft_case::scene::FieldRef;
+use fluidcraft_post::derived::Evaluator;
 use fluidcraft_post::interp::Sampler;
 use serde_json::{json, Value};
 
@@ -58,9 +59,9 @@ fn a_report_at_a_point_reads_the_mean_of_the_wind_and_the_smoke() {
         ok(&mut s, "report.add", probe(format!("{name}, since then"), field, Some(json!({"since_time": 1.5}))));
         ok(&mut s, "report.add", probe(format!("{name}, its mean"), mean, None));
     }
-    // the strongest suction of a gust, as a function of the mean and of how far it swings
+    // the strongest suction of a gust, a field of the pictures made from the mean and from how far the pressure swings
     ok(&mut s, "field_function.add", json!({"function": {"name": "Suction", "expression": "${Mean pressure} - 3.5 * ${Pressure RMS}"}}));
-    for (name, field) in [("Pressure", "Mean pressure"), ("Swings", "Pressure RMS"), ("Suction", "Suction")] {
+    for (name, field) in [("Pressure", "Mean pressure"), ("Swings", "Pressure RMS")] {
         ok(&mut s, "report.add", json!({"report": {"name": format!("{name} there"), "type": "probe", "at": at, "field": field}}));
     }
     ok(&mut s, "run.start", json!({}));
@@ -77,13 +78,15 @@ fn a_report_at_a_point_reads_the_mean_of_the_wind_and_the_smoke() {
         assert_eq!(reports[&format!("{name}, its mean")]["unit"], unit);
         assert!((mean / since - 1.0).abs() < 0.03, "{name}: {mean} for {since}");
     }
-    let [mean, swings, suction] = ["Pressure there", "Swings there", "Suction there"].map(last);
-    println!("pressure: {mean} Pa on the mean, swings of {swings} Pa, suction {suction} Pa");
-    assert!(swings > 0.05 && (suction - (mean - 3.5 * swings)).abs() < 0.05 * swings, "{suction} for {mean} - 3.5 * {swings}");
-    // the run's last fields have them too
+    // the run's last fields have them too, and what is made from them
     let fields = s.run.as_ref().unwrap().progress(|p| p.fields.clone()).expect("fields");
     let there: Vec<String> = catalog(&s.case, Some(&fields)).into_iter().map(|f| f.name).collect();
-    assert!(means.iter().all(|m| there.iter().any(|n| n == m)), "{there:?}");
+    assert!(means.iter().chain(&["Suction"]).all(|m| there.iter().any(|n| n == m)), "{there:?}");
+    let made = Evaluator::new(&fields, &s.case.field_functions.0);
+    let suction = Sampler::scalar(&fields, &made, &FieldRef::new("Suction")).unwrap().at(at).expect("the point lies in the wind")[0];
+    let [mean, swings] = ["Pressure there", "Swings there"].map(last);
+    println!("pressure: {mean} Pa on the mean, swings of {swings} Pa, suction {suction} Pa");
+    assert!(swings > 0.05 && (suction - (mean - 3.5 * swings)).abs() < 0.05 * swings, "{suction} for {mean} - 3.5 * {swings}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
