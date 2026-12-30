@@ -196,6 +196,22 @@ fn openfoam_round_trip() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// FluidCraft's own names of a part's surfaces have blanks and slashes, which no name has there: the mesh could not be read back.
+#[test]
+fn openfoam_names_are_words() {
+    let names = ["Part/Opening 1", "Part_Opening_1", "Part Opening 1", "Innløp", "x-min", "a \"b\" (c); {d}"];
+    assert_eq!(foam::words(names), ["Part_Opening_1_2", "Part_Opening_1", "Part_Opening_1_3", "Innløp", "x-min", "a__b___c____d_"]);
+    let m = BlockMesh::new([2, 2, 2], [0.0; 3], [1.0; 3]).side(0, "Part/Opening 1", PatchKind::Patch).side(2, "Part surface", PatchKind::Wall).build().unwrap();
+    let dir = std::env::temp_dir().join(format!("fluidcraft_foam_names_{}", std::process::id()));
+    foam::write(&dir, &m).unwrap();
+    let r = foam::read(&dir).unwrap();
+    let of = |m: &fluidcraft_mesh::PolyMesh| m.patches().iter().map(|p| (p.kind, p.start, p.len)).collect::<Vec<_>>();
+    assert_eq!(of(&r), of(&m));
+    assert_eq!(r.patch("Part_surface").unwrap().kind, PatchKind::Wall);
+    assert_eq!(r.patch("Part_Opening_1").unwrap().len, 4);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn openfoam_compact_lists_and_comments() {
     let dir = std::env::temp_dir().join(format!("fluidcraft_foam_compact_{}", std::process::id()));

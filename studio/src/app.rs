@@ -1462,7 +1462,12 @@ impl Studio {
         };
         let Some(path) = path else { return };
         match self.exec("mesh.export", serde_json::json!({ "mesh": name, "path": path, "format": if foam { "openfoam" } else { "vtu" } })) {
-            Ok(_) => self.info(format!("wrote {}", path.display())),
+            Ok(r) => {
+                // (a name in OpenFOAM is one word)
+                let named: Vec<String> = r["renamed"].as_object().into_iter().flatten().filter_map(|(n, w)| Some(format!("{n} is {} there", w.as_str()?))).collect();
+                let named = if named.is_empty() { String::new() } else { format!(". A name in OpenFOAM is one word: {}", named.join(", ")) };
+                self.info(format!("wrote {}{named}", path.display()));
+            }
             Err(e) => self.error(format!("export mesh: {e}")),
         }
     }

@@ -1509,7 +1509,8 @@ pub struct MeshExport {
     pub mesh: Option<String>,
     /// Where to write it: a `.vtu` file, or, for OpenFOAM, the folder the `polyMesh` files go in
     /// (conventionally `constant/polyMesh`). Relative paths are taken relative to the open case
-    /// file's folder.
+    /// file's folder. A name in OpenFOAM is one word, so "Part/Opening 1" is written as
+    /// `Part_Opening_1`: `renamed` in the answer has those.
     pub path: PathBuf,
     /// `vtu` (ParaView) or `openfoam` (a polyMesh folder); from the path when left out: a `.vtu`
     /// path is VTU, anything else OpenFOAM.
@@ -1523,7 +1524,15 @@ fn mesh_export(s: &mut Session, p: MeshExport) -> Result<Output, ApiError> {
     let (made, _, source) = crate::mesh::obtain(&s.case, s.case_path.as_deref(), false, &name, s.part_box()).map_err(state)?;
     let format = write_mesh(&made.mesh, &path, p.format.as_deref()).map_err(|e| io(format!("{}: {e}", path.display())))?;
     let m = &made.mesh;
-    Ok(json!({"mesh": name, "format": format, "wrote": path, "cells": m.n_cells(), "faces": m.n_faces(), "points": m.n_points(), "source": source}).into())
+    let mut r = json!({"mesh": name, "format": format, "wrote": path, "cells": m.n_cells(), "faces": m.n_faces(), "points": m.n_points(), "source": source});
+    if format == "openfoam" {
+        let names = || m.patches().iter().map(|p| p.name.as_str());
+        let renamed: serde_json::Map<_, _> = names().zip(fluidcraft_mesh::foam::words(names())).filter(|(n, w)| n != w).map(|(n, w)| (n.to_string(), json!(w))).collect();
+        if !renamed.is_empty() {
+            r["renamed"] = json!(renamed);
+        }
+    }
+    Ok(r.into())
 }
 
 #[derive(Deserialize, JsonSchema, Default)]

@@ -31,7 +31,27 @@ pub fn read(dir: &Path) -> Result<PolyMesh, MeshError> {
     PolyMesh::new(points, faces, owner, neighbour, patches)
 }
 
-/// Write the mesh as an OpenFOAM `polyMesh` directory.
+/// The names that `names` get in an OpenFOAM file, where a name is one word: a blank, a slash, a bracket or a
+/// quote in it becomes `_`, and a number tells it from another that is the same then.
+pub fn words<'a>(names: impl IntoIterator<Item = &'a str> + Clone) -> Vec<String> {
+    let word = |n: &str| n.chars().map(|c| if c.is_alphanumeric() || "_-.:+".contains(c) { c } else { '_' }).collect::<String>();
+    // (a name that is a word already keeps it)
+    let mut taken: Vec<String> = names.clone().into_iter().filter(|n| word(n) == **n).map(str::to_string).collect();
+    names
+        .into_iter()
+        .map(|n| {
+            let w = word(n);
+            if w == n {
+                return w;
+            }
+            let free = (1..).map(|i| if i == 1 { w.clone() } else { format!("{w}_{i}") }).find(|x| !taken.contains(x)).unwrap();
+            taken.push(free.clone());
+            free
+        })
+        .collect()
+}
+
+/// Write the mesh as an OpenFOAM `polyMesh` directory, its patches by their [`words`].
 pub fn write(dir: &Path, m: &PolyMesh) -> Result<(), MeshError> {
     fs::create_dir_all(dir)?;
     let header = |class: &str, object: &str, note: Option<String>| {
@@ -76,14 +96,13 @@ pub fn write(dir: &Path, m: &PolyMesh) -> Result<(), MeshError> {
 
     let mut s = header("polyBoundaryMesh", "boundary", None);
     s += &format!("{}\n(\n", m.patches().len());
-    for p in m.patches() {
+    for (p, name) in m.patches().iter().zip(words(m.patches().iter().map(|p| p.name.as_str()))) {
         let in_groups = match p.kind {
             PatchKind::Wall => "        inGroups        List<word> 1(wall);\n",
             _ => "",
         };
         s += &format!(
-            "    {}\n    {{\n        type            {};\n{}        nFaces          {};\n        startFace       {};\n    }}\n",
-            p.name,
+            "    {name}\n    {{\n        type            {};\n{}        nFaces          {};\n        startFace       {};\n    }}\n",
             p.kind.foam_name(),
             in_groups,
             p.len,

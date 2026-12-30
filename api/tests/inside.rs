@@ -353,6 +353,25 @@ fn a_mesher_that_only_works_around_the_parts_is_told_with_a_fix() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A name in OpenFOAM is one word, and FluidCraft calls a part's surfaces "Pipe/Opening 1": a mesh written with
+/// those names could not be read, not even here.
+#[test]
+fn a_mesh_written_for_openfoam_can_be_read_back() {
+    let (mut s, d) = water_pipe("foam");
+    let mesh = format!("meshes/{}", s.case.solver.mesh);
+    run(&mut s, "value.set", json!({"node": mesh, "field": "base_size", "value": "5 mm"}));
+    run(&mut s, "value.set", json!({"node": mesh, "field": "prism_layers", "value": 0}));
+    let to = d.join("polyMesh");
+    let wrote = run(&mut s, "mesh.export", json!({"path": to, "format": "openfoam"}));
+    assert_eq!((&wrote["renamed"]["Pipe/Opening 1"], &wrote["renamed"]["Pipe/Opening 2"]), (&json!("Pipe_Opening_1"), &json!("Pipe_Opening_2")), "{wrote}");
+    let read = run(&mut s, "mesh.import", json!({"path": to, "name": "Read back"}));
+    let names: Vec<&str> = read["patches"].as_array().unwrap().iter().filter_map(|x| x["name"].as_str()).collect();
+    assert!(names.contains(&"Pipe_Opening_1") && names.contains(&"Pipe_Opening_2"), "{read}");
+    // ParaView's file keeps the names as they are
+    assert!(run(&mut s, "mesh.export", json!({"path": d.join("pipe.vtu")})).get("renamed").is_none());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn the_heat_made_in_a_pipes_wall_leaves_with_the_water() {
     // 50 W in the wall and nothing through its outside: the water takes all of it, and warms by
