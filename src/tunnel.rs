@@ -231,8 +231,8 @@ pub struct InitOpts {
     /// How uneven the flow is when the run starts: a weak swirl across the wind, round the part, with this share of the
     /// wind's speed (0.02: 2 %; 0: none; 0.2 at most). It leaves with the wind in the first flow-through. A part that is the
     /// same on both sides, such as a ball, a mast or a box, lies evenly on the lattice, and without anything uneven its wake
-    /// takes some thirty of its lengths before it swings and sheds vortices. New cases have 2 %; a case file that says
-    /// nothing has none.
+    /// takes more than thirty of its lengths before it swings and sheds vortices. New cases have 2 %; a case file that
+    /// says nothing has none.
     pub disturbance: f64,
 }
 

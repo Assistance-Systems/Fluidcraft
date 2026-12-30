@@ -3059,8 +3059,8 @@ pub struct StartSet {
     pub precursor: Option<PrecursorOpts>,
     /// How uneven the flow is when the run starts: a weak swirl across the wind, round the part, with this share of the
     /// wind's speed (0.02, 2 %, in a new case; 0: none; 0.2 at most). It leaves with the wind in the first flow-through.
-    /// Without it the wake of a part that is the same on both sides, such as a ball, a mast or a box, stays even for some
-    /// thirty of its lengths before it swings and sheds vortices.
+    /// Without it the wake of a part that is the same on both sides, such as a ball, a mast or a box, stays even for more
+    /// than thirty of its lengths before it swings and sheds vortices.
     pub disturbance: Option<f64>,
 }
 
