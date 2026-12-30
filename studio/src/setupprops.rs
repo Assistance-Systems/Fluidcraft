@@ -2022,7 +2022,7 @@ impl Panel<'_> {
                 "The lattice Boltzmann solver runs this physics with its material, its gravity, its heat and gases and the inlet's velocity: \
                  always in time, with its own Smagorinsky LES where the grid is too coarse for the flow. There its walls take the friction of \
                  the law of the wall from a Reynolds number of 500 000, or as the wall treatment says: at any one with wall functions, at none \
-                 with low y+. The time model and the turbulence model are the finite-volume solver's.",
+                 with low y+. The time model and the turbulence model are the finite-volume solver's, but for the time statistics, which it keeps too.",
             );
             ui.add_space(4.0);
         }
@@ -2053,7 +2053,7 @@ impl Panel<'_> {
                 me.pick(ui, "time", "Time model", &word_of(serde_json::to_value(c.time).unwrap_or_default()), &opts("time"));
                 me.values(ui, &vnode, Some(&["time_step"]));
                 me.time_stepping(ui, &vnode, c);
-                me.statistics(ui, c);
+                me.statistics(ui, c, lattice);
             }
             if want(Model::Turbulence) {
                 me.pick(ui, "turbulence", "Turbulence", &word_of(serde_json::to_value(c.turbulence).unwrap_or_default()), &opts("turbulence"));
@@ -2299,21 +2299,23 @@ impl Panel<'_> {
     }
 
     /// Time statistics of a transient run: on, off or automatic (on for LES and DES), and when
-    /// the averaging starts (0: the solver waits two flow-through times).
-    fn statistics(&mut self, ui: &mut egui::Ui, c: &fluidcraft_case::setup::Continuum) {
+    /// the averaging starts (0: the solver waits two flow-through times). A run on the `lattice` is
+    /// always in time and resolves its eddies.
+    fn statistics(&mut self, ui: &mut egui::Ui, c: &fluidcraft_case::setup::Continuum, lattice: bool) {
         use fluidcraft_case::scale_resolving::Statistics;
-        if c.time != fluidcraft_case::setup::Time::Transient {
+        if c.time != fluidcraft_case::setup::Time::Transient && !lattice {
             return;
         }
         let sr = c.scale_resolving.clone().unwrap_or_default();
         let label = |s: Statistics| match s {
+            Statistics::Auto if lattice => "Automatic (on)",
             Statistics::Auto => "Automatic (LES, DES and SAS)",
             Statistics::On => "On",
             Statistics::Off => "Off",
         };
         let o: Vec<(String, String, Option<String>)> = Statistics::ALL.iter().map(|s| (s.id().to_string(), label(*s).to_string(), None)).collect();
         self.pick(ui, "scale_resolving.statistics", "Time statistics", sr.statistics.id(), &o);
-        if sr.statistics_on(c.turbulence.is_scale_resolving()) {
+        if sr.statistics_on(lattice || c.turbulence.is_scale_resolving()) {
             crate::app::field(ui, "Statistics start");
             crate::app::in_row(ui, |ui| {
                 let given = sr.statistics_start();

@@ -296,6 +296,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         fv_mesh,
         mesh_quality: None,
         still_air: region.is_some_and(|r| crate::still_air::nothing_blows(&c, r)),
+        lattice_mean: phys.filter(|_| solver == SolverKind::Lbm).and_then(|p| lattice_mean(&c, p, part)),
         domain,
         sea,
         inlet,
@@ -385,6 +386,14 @@ fn scale_resolving_facts(c: &Case, p: &fluidcraft_case::setup::Continuum, domain
         })
         .reduce(f64::min);
     Some(fluidcraft_advisor::ScaleResolvingFacts { physics: p.name.clone(), turbulence: p.turbulence, settings, flow_through, end_time, courant: None })
+}
+
+/// From when on a lattice run of physics `p` around a part of `part` m keeps the mean of the flow, where you say so, and when it ends.
+fn lattice_mean(c: &Case, p: &fluidcraft_case::setup::Continuum, part: Option<[f64; 3]>) -> Option<fluidcraft_advisor::LatticeMean> {
+    let start = p.scale_resolving.as_ref().filter(|s| s.statistics_on(true))?.statistics_start()?;
+    let (dt, pass) = crate::run::timing(c, part)?;
+    let steps = fluidcraft::case::step_limit(&c.stopping, dt, pass)?;
+    Some(fluidcraft_advisor::LatticeMean { physics: p.name.clone(), start, end: steps as f64 * dt })
 }
 
 /// When the stopping criteria end a run through time of physics `p`, s of simulated time: the

@@ -288,8 +288,8 @@ cells, which is every 20 to 40 steps, since eddies are larger than that. The aut
 passes of the wind through the tunnel, and half-way through the run at the latest. In still air no
 wind says how long a pass is, so there it is when what rises over a fire or a warm part could have
 gone the length of the domain ten times. The run says from when on its mean is. A `statistics_start`
-that you set stands. For a longer mean, run longer under **Stopping criteria**: a run that has ended
-goes on with the mean it has.
+that you set stands, and the advisor says so where the run would end before it. For a longer mean, run
+longer under **Stopping criteria**: a run that has ended goes on with the mean it has.
 
 What the air carries has a mean too: **Mean temperature**, **Mean … concentration** of each gas, the
 mean of each scalar, and **Mean visibility** in the smoke of a fire. Where the density follows the
@@ -298,8 +298,8 @@ than cold air of the same volume.
 
 Finer boxes that [move with the flow](lattice-refinement.md) take their means along; a cell that is
 divided hands its mean to the cells it becomes. The means are in the run's restart files. They take
-44 bytes of memory a cell and 8 more for each thing that the air carries. A graphics card without
-room for them runs without, and the run says so.
+44 bytes of memory a cell and 8 more for each thing that the air carries. Where the computer or its
+graphics card has no room for them the run goes without, and says so.
 
 ## Best practice (advisor)
 

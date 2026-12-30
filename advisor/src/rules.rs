@@ -2056,6 +2056,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     mesh(f, &mut v);
     time(f, &mut v);
     scale_resolving(f, &mut v);
+    lattice_mean(f, &mut v);
     autosave(f, &mut v);
     convergence(f, &mut v);
     run_outdated(f, &mut v);
@@ -3730,6 +3731,26 @@ fn scale_resolving(f: &Facts, v: &mut Vec<Issue>) {
                 .hint(format!("make the run longer under Stopping criteria (to {} flow-throughs or more)", n(start + AVERAGING_FLOW_THROUGHS))),
         );
     }
+}
+
+/// A run on the lattice whose mean of the flow would start after its end, or so late that little of the run is left for it. (By itself the
+/// mean starts half-way through the run at the latest.)
+fn lattice_mean(f: &Facts, v: &mut Vec<Issue>) {
+    let Some(m) = &f.lattice_mean else { return };
+    let (start, end) = (short(m.start), short(m.end));
+    let issue = if m.start >= m.end {
+        Issue::warning("stopping", format!("the run ends after {end} s, before the mean of the flow over time starts (at {start} s): it gives no mean flow"))
+    } else if m.end - m.start < 0.25 * m.end {
+        Issue::info("stopping", format!("the mean of the flow over time starts at {start} s, and the run ends at {end} s: that is a mean over less than a quarter of it"))
+    } else {
+        return;
+    };
+    v.push(
+        issue
+            .rule("bp.les.statistics_time")
+            .fix("Let FluidCraft choose the start", "value.reset", json!({"node": format!("physics/{}/scale_resolving", m.physics), "field": "statistics_start"}))
+            .hint("or make the run longer under Stopping criteria"),
+    );
 }
 
 /// A run long enough to lose real work if it dies: estimated at over an hour, or a transient

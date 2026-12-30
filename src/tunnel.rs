@@ -818,6 +818,12 @@ pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
     (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + eddies + means + crate::carried::bytes_per_cell(o)) as u64)
 }
 
+/// Whether there is room for the mean of the flow besides a grid of `cells` in all in what is `left` of the computer's memory. (A system that
+/// does not tell has room.)
+fn room_beside_the_grid(cells: usize, o: &TunnelOpts, left: Option<Left>) -> bool {
+    left.is_none_or(|left| left.fit(memory_of(cells, o)) == Fit::Ram)
+}
+
 /// Whether a run keeps the mean of its flow on a card that has `room` for some numbers of bytes and not for others. The grid takes `with`
 /// it, or `without` it. An error where there is no room for that either.
 #[cfg(any(feature = "gpu", test))]
@@ -834,8 +840,10 @@ fn room_for_means(with: u64, without: u64, room: impl Fn(u64) -> Result<bool, St
 /// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
 /// `left`, with the largest grid that fits, in words: that it cannot run ([`Fit::No`]), or only
 /// with the disk as memory ([`Fit::Swap`]). `None` when it fits, and for a grid that cannot be laid
-/// out ([`level_grids`] says why).
+/// out ([`level_grids`] says why). The mean of the flow over time is not counted: a run does without it where it has no room
+/// ([`room_beside_the_grid`]).
 pub fn memory_problem(size: [f64; 3], o: &TunnelOpts, left: Left) -> Option<(Fit, String)> {
+    let o = &TunnelOpts { means: None, ..o.clone() };
     let need = |cells: usize| level_grids(size, &TunnelOpts { cells, ..o.clone() }).ok().map(|g| memory_of(level_cells(&g).0, o));
     let takes = need(o.cells)?;
     let fit = left.fit(takes);
@@ -1295,8 +1303,14 @@ impl TunnelCase {
         }
         let total_steps = (o.flow_throughs * dims[0] as f64 / u) as usize;
         // (nobody asks for the mean of the simplified run)
+        let asked = o.means.filter(|_| re_cap.is_none());
+        let cells: usize = solver.levels.iter().map(|l| l.solver.grid.n()).sum();
+        let room = asked.is_none() || room_beside_the_grid(cells, o, Left::now());
+        if !room {
+            warnings.push("this computer's memory has no room for the mean of the flow over time, so the run goes without it. It has room with fewer cells".into());
+        }
         #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
-        let mut means = o.means.filter(|_| re_cap.is_none()).map(|from| {
+        let mut means = asked.filter(|_| room).map(|from| {
             let fastest = to_lattice * o.speed.hypot(o.carries.peak);
             let longest = dims[0].max(dims[1]).max(dims[2]) as f64;
             let settled = if faces.still() { 10.0 * longest / fastest } else { ScaleResolving::WASH_OUT_FLOW_THROUGHS * dims[0] as f64 / u } as usize;
@@ -1333,7 +1347,6 @@ impl TunnelCase {
         }
         #[cfg(feature = "gpu")]
         if gpu {
-            let cells: usize = solver.levels.iter().map(|l| l.solver.grid.n()).sum();
             let takes = |means| memory_of(cells, &TunnelOpts { means, ..o.clone() });
             if !room_for_means(takes(means.map(|m| m.0)), takes(None), crate::gpu::room_for).map_err(SetupError::Device)? {
                 solver.keep_means(crate::solver::Looks::default());
@@ -3295,6 +3308,11 @@ mod tests {
         let most: usize = words.split("up to ").nth(1).and_then(|w| w.split(' ').next()).unwrap().parse().unwrap();
         assert!(takes(most) <= left.ram && takes(most + 1) > left.ram, "{words}");
         assert_eq!(memory_problem(size, &TunnelOpts { cells: most, ..o.clone() }, left), None);
+        // (the mean of the flow would be too much for it, and the run goes without that)
+        let averages = TunnelOpts { cells: most, means: Some(MeansFrom::Settled), ..o.clone() };
+        assert_eq!(memory_problem(size, &averages, left), None);
+        let cells = cells_in(layout(size, most, None, None).0);
+        assert_eq!([Some(left), Some(Left { ram: 11_000_000_000, ..left }), None].map(|left| room_beside_the_grid(cells, &averages, left)), [false, true, true]);
         // a little more: only with the disk
         assert_eq!(memory_problem(size, &TunnelOpts { cells: most + 1, ..o.clone() }, left).unwrap().0, Fit::Swap);
         // refinement has the same cells across in far fewer
