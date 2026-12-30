@@ -303,6 +303,49 @@ fn a_study_makes_ordinary_runs_of_the_case() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A run that is there already is taken for a variant only when its values were worked out as the case works them out now:
+/// after a point that a report reads at was moved, the runs of a study are made again.
+#[test]
+fn values_from_before_a_point_was_moved_are_not_taken() {
+    let dir = tmp("moved-point");
+    let stl = dir.join("plate.stl");
+    write_box(&stl, [0.4, 2.0, 2.0]);
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    ok(&mut s, "derived_part.add", json!({"part": {"name": "Point", "shape": {"type": "point", "at": [-4.0, 0.0, 0.0]}}}));
+    ok(&mut s, "report.add", json!({"report": {"name": "Speed there", "type": "probe", "at_part": "Point", "quantity": "speed"}}));
+    let turns = || json!({"parameters": [{"key": "Part/rotate.y", "values": [0.0, 60.0]}], "name": "Angles"});
+    let runs_and_speeds = |st: &Value| -> Vec<(u64, f64)> {
+        let of = |o: &Value| (o["run"].as_u64().unwrap(), o["goals"]["Speed there"].as_f64().unwrap_or_else(|| panic!("no speed: {o}")));
+        st["outcomes"].as_array().unwrap().iter().map(of).collect()
+    };
+    let already = |s: &mut Session| -> Vec<Option<u64>> { ok(s, "study.plan", turns())["variants"].as_array().unwrap().iter().map(|v| v["already_run"].as_u64()).collect() };
+    let move_to = |s: &mut Session, x: f64| ok(s, "object.patch", json!({"kind": "derived_part", "name": "Point", "path": "/shape/at/0", "value": x}));
+
+    ok(&mut s, "case.save", json!({ "path": dir.join("plate.fluidcraft.toml") }));
+    let before = runs_and_speeds(&study(&mut s, turns()));
+    assert_eq!((before.iter().map(|r| r.0).collect::<Vec<_>>(), already(&mut s)), (vec![1, 2], vec![Some(1), Some(2)]));
+    // the checks of the run are of its flow, wherever the point is: also in the case opened again
+    let mut later = session(&dir);
+    ok(&mut later, "case.open", json!({ "path": dir.join("plate.fluidcraft.toml") }));
+    let checked = |s: &mut Session| ok(s, "advice.list", json!({}))["run_checked"].clone();
+    assert_eq!(checked(&mut later), true);
+    move_to(&mut later, 0.6);
+    assert_eq!(checked(&mut later), true);
+    // from in front of the plate to behind it, where the air is slow
+    move_to(&mut s, 0.6);
+    assert_eq!(already(&mut s), [None, None]);
+    // (the drag of the run is what it was: the case still has that answer)
+    assert_eq!(fluidcraft_api::runs::as_now(&s).map(|r| r.run), Some(1));
+    let after = runs_and_speeds(&study(&mut s, turns()));
+    assert_eq!(after.iter().map(|r| r.0).collect::<Vec<_>>(), [3, 4]);
+    assert!(after[0].1 < 0.7 * before[0].1, "{before:?}, then {after:?}");
+    // back where it was, the first runs have its values
+    move_to(&mut s, -4.0);
+    assert_eq!(already(&mut s), [Some(1), Some(2)]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A study of several designs of a part on cells larger than Final's says what tells the best of them: such cells can
 /// turn two designs round. One of the speed has none to pick.
 #[test]

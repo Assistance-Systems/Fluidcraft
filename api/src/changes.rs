@@ -12,13 +12,16 @@
 use crate::labels::{field_words, num, upper_first};
 use crate::recovery::case_value;
 use crate::site::bearing;
+use crate::surface_reports::{field_unit, worked_out_with};
 use fluidcraft::case::{Case, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::parts::{LengthUnit, Part, PartSource};
 use fluidcraft::preflight::{level_of, set_level};
+use fluidcraft_case::scene::DerivedPart;
 use fluidcraft_case::setup::Phases;
 use fluidcraft_case::units::{self, Dim};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::Path;
 
 /// What [`Changed::what`] calls a change of the fidelity.
@@ -99,8 +102,9 @@ pub enum Shape {
     Another,
 }
 
-/// What was changed from the case of one run, `before`, to that of a later one, `after`. Of the
-/// reports only the definitions of `reports` are looked at: those whose values are compared.
+/// What was changed from the case of one run, `before`, to that of a later one, `after`. Of the reports only the
+/// definitions of `reports`, whose values are compared, are looked at, with all that those are worked out with: a point
+/// that a probe reads at, the formula of a field, the report that a mean is taken of.
 pub fn between(before: &Case, after: &Case, shape: Shape, reports: &[&str]) -> Vec<Changed> {
     let mut t = Telling { a: before.clone(), b: after.clone(), out: vec![], new_part: false, new_length: false };
     t.a.sync_setup();
@@ -360,20 +364,21 @@ impl Telling {
         const EACH: usize = 3;
         let mut found = vec![];
         differences(&case_value(&self.a), &case_value(&self.b), &mut vec![], &mut found);
-        found.retain(|d| self.matters(d, reports));
+        let read = &worked_out_with(&self.a, reports) | &worked_out_with(&self.b, reports);
+        found.retain(|d| self.matters(d, &read));
         // the flow first, how long the run was last
-        let rank = |d: &Differs| ["setup", "meshes", "solver", "tunnel", "reports", "stopping"].iter().position(|r| d.path[0] == *r);
+        let rank = |d: &Differs| ["setup", "meshes", "solver", "tunnel", "reports", "derived_parts", "field_functions", "stopping"].iter().position(|r| d.path[0] == *r);
         found.sort_by_key(rank);
         let mut by_object: Vec<(String, Vec<Changed>)> = vec![];
         for d in &found {
             let (whose, field) = whose(&d.path);
             let bears = match (d.path[0].as_str(), field.first().map(String::as_str)) {
-                ("solver" | "reports", _) => Bears::Numerics,
+                ("solver" | "reports" | "derived_parts" | "field_functions", _) => Bears::Numerics,
                 ("stopping", _) => Bears::Length,
                 ("meshes", Some("base_size" | "cells")) => Bears::Cells,
                 _ => Bears::Solved,
             };
-            let changed = Changed { bears, ..told(&whose, field, d) };
+            let changed = Changed { bears, ..told(&whose, field, d, &self.unit(d)) };
             match by_object.iter_mut().find(|o| o.0 == whose) {
                 Some(o) => o.1.push(changed),
                 None => by_object.push((whose, vec![changed])),
@@ -390,8 +395,19 @@ impl Telling {
         }
     }
 
-    /// Whether a difference bears on the answer, and was not told or made by another.
-    fn matters(&self, d: &Differs, reports: &[&str]) -> bool {
+    /// The SI unit of the numbers of a difference, where its name or its field tells.
+    fn unit(&self, d: &Differs) -> String {
+        let name = setting(&d.path);
+        let made_from = d.path.get(1).filter(|_| d.path[0] == "derived_parts" && matches!(name, "value" | "min" | "max"));
+        match made_from.and_then(|n| self.b.derived_parts.by_name(n)).and_then(DerivedPart::field) {
+            Some(f) => field_unit(&self.b, &f.name, None),
+            None => unit_of(name),
+        }
+    }
+
+    /// Whether a difference bears on the answer, and was not told or made by another. `read` is what the values that are
+    /// compared are worked out with ([`worked_out_with`]).
+    fn matters(&self, d: &Differs, read: &HashSet<(&str, String)>) -> bool {
         let at = |i: usize| d.path.get(i).map(String::as_str).unwrap_or_default();
         let fv = self.b.solver.method.is_fv();
         match at(0) {
@@ -405,7 +421,7 @@ impl Telling {
             }
             // the lattice's own; the finite-volume solvers do not read them
             "tunnel" => !fv && matches!(at(1), "init" | "refinement"),
-            "reports" => reports.contains(&at(1)) && d.path.len() > 2,
+            "reports" | "derived_parts" | "field_functions" => d.path.len() > 2 && read.iter().any(|(list, name)| *list == at(0) && name == at(1)),
             "stopping" => !self.new_length,
             _ => false,
         }
@@ -588,10 +604,12 @@ fn named(list: &[Value]) -> bool {
 /// The object a setting belongs to, in words ("boundary \"Inlet\"", "the solver"), and the setting's
 /// path in it.
 fn whose(path: &[String]) -> (String, &[String]) {
-    const LISTS: [(&str, &str); 17] = [
+    const LISTS: [(&str, &str); 19] = [
         ("meshes", "mesh"),
         ("stopping", "stopping criterion"),
         ("reports", "report"),
+        ("derived_parts", "derived part"),
+        ("field_functions", "field function"),
         ("materials", "material"),
         ("physics", "physics"),
         ("regions", "region"),
@@ -628,8 +646,19 @@ fn whose(path: &[String]) -> (String, &[String]) {
 /// The settings kept as a share and told in per cent.
 const SHARES: [&str; 2] = ["intensity", "disturbance"];
 
-/// A difference in words, `field` of the object `whose`.
-fn told(whose: &str, field: &[String], d: &Differs) -> Changed {
+/// The settings that are a place, or the sides of something, where they are three numbers.
+const PLACES: [&str; 11] = ["at", "about", "origin", "centre", "min", "max", "from", "to", "size", "u", "v"];
+
+/// The settings that hold a text of the user's: a formula, and the names of what they made.
+const TEXTS: [&str; 5] = ["expression", "at_part", "of", "report", "name"];
+
+/// The name of the setting at `path`: a component of a vector goes by the vector's name.
+fn setting(path: &[String]) -> &str {
+    path.iter().rev().find(|k| k.parse::<usize>().is_err()).or(path.last()).map_or("", |k| k)
+}
+
+/// A difference in words, `field` of the object `whose`; its numbers are in `unit`.
+fn told(whose: &str, field: &[String], d: &Differs, unit: &str) -> Changed {
     let Some(last) = field.last() else {
         return Changed::said(match (&d.from, &d.to) {
             (None, _) => format!("{} added", upper_first(whose)),
@@ -642,15 +671,22 @@ fn told(whose: &str, field: &[String], d: &Differs) -> Changed {
         return Changed::said(format!("{} switched {}", upper_first(whose), if *on { "on" } else { "off" }));
     }
     // (the group of numbers a setting is kept in says nothing here)
-    let said: Vec<&str> = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls")).collect();
+    let said = field.iter().map(String::as_str).filter(|k| !matches!(*k, "numerics" | "controls" | "shape"));
+    let said: Vec<&str> = said
+        .map(|k| match k {
+            "at" => "place",
+            "at_part" => "derived part",
+            "of" => "source",
+            k => k,
+        })
+        .collect();
     let what = upper_first(&format!("{} of {whose}", field_words(&if said.is_empty() { field.join(".") } else { said.join(".") })));
-    // (a component of a vector goes by the vector's name)
-    let name = field.iter().rev().find(|k| k.parse::<usize>().is_err()).unwrap_or(last).as_str();
+    let name = setting(field);
     // the automatic cell size and number of layers of a mesh are written 0
     let automatic = |v: &Option<Value>| matches!(name, "base_size" | "prism_layers") && v.as_ref().and_then(Value::as_f64) == Some(0.0);
     let number = |v: &Option<Value>| v.as_ref().filter(|_| !automatic(v) && !SHARES.contains(&name)).and_then(Value::as_f64);
     if let (Some(x), Some(y)) = (number(&d.from), number(&d.to)) {
-        let (from, to) = numbers(x, y, &unit_of(name));
+        let (from, to) = numbers(x, y, unit);
         return Changed::new(what, from, to);
     }
     // what the file leaves out is as it is when nobody sets it
@@ -658,7 +694,7 @@ fn told(whose: &str, field: &[String], d: &Differs) -> Changed {
         None if field.iter().any(|k| k == "controls" || k == "numerics") => Some(AUTOMATIC.to_string()),
         None => Some("as standard".to_string()),
         Some(_) if automatic(v) => Some(AUTOMATIC.to_string()),
-        Some(v) => value_words(v, name),
+        Some(v) => value_words(v, name, unit),
     };
     match (words(&d.from), words(&d.to)) {
         (Some(a), Some(b)) => Changed::new(what, a, b),
@@ -673,7 +709,7 @@ fn told(whose: &str, field: &[String], d: &Differs) -> Changed {
 /// The SI unit of the settings called `name`, where the name tells.
 fn unit_of(name: &str) -> String {
     let dim = match name {
-        "base_size" | "surface_size" | "first_layer" | "roughness" => Some(Dim::LENGTH),
+        "base_size" | "surface_size" | "first_layer" | "roughness" | "radius" => Some(Dim::LENGTH),
         "velocity" => Some(Dim::VELOCITY),
         "pressure" | "initial_pressure" => Some(Dim::PRESSURE),
         "density" => Some(Dim::DENSITY),
@@ -686,19 +722,19 @@ fn unit_of(name: &str) -> String {
     dim.map(Dim::si_unit).unwrap_or_default()
 }
 
-/// A value to read in a line, when it is one: "0.5 m", "on", "k epsilon", "(0, 1, 0)".
-fn value_words(v: &Value, name: &str) -> Option<String> {
+/// A value of the setting `name`, in `unit`, to read in a line, when it is one: "0.5 m", "on", "k epsilon", "(0, 1, 0)".
+fn value_words(v: &Value, name: &str, unit: &str) -> Option<String> {
     if let Some(l) = mesh_length(v) {
         return Some(l);
     }
-    let si = unit_of(name);
-    let (value, unit) = (|v: f64| num(shown(v, &si).0), shown(0.0, &si).1);
+    let si = if v.is_array() && PLACES.contains(&name) { "m" } else { unit };
+    let (value, unit) = (|v: f64| num(shown(v, si).0), shown(0.0, si).1);
     let with_unit = |t: String| if unit.is_empty() { t } else { format!("{t} {unit}") };
     match v {
         Value::Number(n) if SHARES.contains(&name) => Some(format!("{} %", num(100.0 * n.as_f64()?))),
         Value::Number(n) => Some(with_unit(value(n.as_f64()?))),
         Value::Bool(on) => Some(if *on { "on" } else { "off" }.into()),
-        Value::String(t) if t.chars().count() <= 60 => Some(t.replace('_', " ")),
+        Value::String(t) if t.chars().count() <= 60 => Some(if TEXTS.contains(&name) { t.clone() } else { t.replace('_', " ") }),
         Value::Array(a) if (1..=3).contains(&a.len()) && a.iter().all(Value::is_number) => {
             Some(with_unit(format!("({})", a.iter().filter_map(Value::as_f64).map(value).collect::<Vec<_>>().join(", "))))
         }
@@ -770,7 +806,7 @@ mod tests {
         assert_eq!(two(293.15, 303.15, "K"), ("20".into(), "30 °C".into()));
         assert_eq!(two(20.0, 20.0004, "m/s"), ("72".into(), "72.00144 km/h".into()));
         assert_eq!((two(1.0, 2.0, "°"), two(1.0, 2.0, "")), (("1°".into(), "2°".into()), ("1".into(), "2".into())));
-        assert_eq!(preferring(metric(), || value_words(&json!([0.0, 10.0, 0.0]), "velocity")).as_deref(), Some("(0, 36, 0) km/h"));
+        assert_eq!(preferring(metric(), || value_words(&json!([0.0, 10.0, 0.0]), "velocity", "m/s")).as_deref(), Some("(0, 36, 0) km/h"));
     }
 
     /// Two numbers that read the same in four digits are told apart.
@@ -879,6 +915,56 @@ mod tests {
         // but how the compared report is worked out does
         let area = json!({"kind": "report", "name": "Drag coefficient", "path": "/direction", "value": [0.0, 1.0, 0.0]});
         assert_eq!(after(&[("object.patch", area)]), ["Direction of report \"Drag coefficient\" (1, 0, 0) → (0, 1, 0)"]);
+    }
+
+    /// What the values of a compared report are worked out with is told as its own definition is: the point it reads at,
+    /// the formula of its field, the reports it is made of. That of other reports is not.
+    #[test]
+    fn what_a_compared_report_is_worked_out_with_is_told() {
+        let mut s = tunnel();
+        for (id, p) in [
+            ("derived_part.add", json!({"part": {"name": "Door", "shape": {"type": "point", "at": [1.0, 0.0, 2.0]}}})),
+            ("derived_part.add", json!({"part": {"name": "Cut", "shape": {"type": "plane", "origin": [1.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}}})),
+            ("derived_part.add", json!({"part": {"name": "Cold", "shape": {"type": "threshold", "field": {"name": "Temperature"}, "min": 273.15, "max": 293.15}}})),
+            ("field_function.add", json!({"function": {"name": "Rise", "expression": "$Pressure / 100"}})),
+            ("field_function.add", json!({"function": {"name": "Twice_the_rise", "expression": "2 * $Rise"}})),
+            ("report.add", json!({"report": {"name": "At the door", "type": "probe", "at_part": "Door", "quantity": "speed"}})),
+            ("report.add", json!({"report": {"name": "Over the cut", "type": "surface", "statistic": "area_average", "field": "Twice_the_rise", "parts": ["Cut"]}})),
+            ("report.add", json!({"report": {"name": "Its mean", "type": "statistic", "of": "Over the cut", "statistic": "mean"}})),
+            ("report.add", json!({"report": {"name": "Share", "type": "expression", "expression": "${Its mean} / 2"}})),
+            ("report.add", json!({"report": {"name": "How much is cold", "type": "volume", "statistic": "volume", "parts": ["Cold"]}})),
+        ] {
+            ok(&mut s, id, p);
+        }
+        // what is told of `reports` after the change `then` of the case, which is taken back
+        let mut told = |id: &str, then: Value, reports: &[&str]| -> Vec<String> {
+            let before = s.case.clone();
+            ok(&mut s, id, then);
+            let now = std::mem::replace(&mut s.case, before);
+            let changed = between(&s.case, &now, Shape::Same, reports);
+            assert!(changed.iter().all(|c| c.bears == Bears::Numerics), "{changed:?}");
+            changed.iter().map(Changed::text).collect()
+        };
+        let patch = |kind: &str, name: &str, path: &str, value: Value| json!({"kind": kind, "name": name, "path": path, "value": value});
+        const ALL: [&str; 6] = ["Drag coefficient", "At the door", "Over the cut", "Its mean", "Share", "How much is cold"];
+        const OF_THE_CUT: [&str; 3] = ["Over the cut", "Its mean", "Share"];
+        // a change, how it is told, and the reports it bears on
+        let each: [(Value, &str, &[&str]); 7] = [
+            (patch("derived_part", "Door", "/shape/at", json!([1.0, 3.0, 2.0])), "Place of derived part \"Door\" (1, 0, 2) m → (1, 3, 2) m", &["At the door"]),
+            (patch("derived_part", "Cut", "/shape/origin", json!([4.0, 0.0, 0.0])), "Origin of derived part \"Cut\" (1, 0, 0) m → (4, 0, 0) m", &OF_THE_CUT),
+            (patch("derived_part", "Cold", "/shape/max", json!(283.15)), "Max of derived part \"Cold\" 293.1 → 283.1 K", &["How much is cold"]),
+            (patch("field_function", "Rise", "/expression", json!("$Pressure / 200")), "Expression of field function \"Rise\" $Pressure / 100 → $Pressure / 200", &OF_THE_CUT),
+            (patch("field_function", "Twice_the_rise", "/expression", json!("3 * $Rise")), "Expression of field function \"Twice_the_rise\" 2 * $Rise → 3 * $Rise", &OF_THE_CUT),
+            (patch("report", "Its mean", "/statistic", json!("maximum")), "Statistic of report \"Its mean\" mean → maximum", &["Its mean", "Share"]),
+            (patch("report", "Share", "/expression", json!("${Its mean} / 4")), "Expression of report \"Share\" ${Its mean} / 2 → ${Its mean} / 4", &["Share"]),
+        ];
+        for (then, words, on) in each {
+            for r in ALL {
+                let expected: &[&str] = if on.contains(&r) { &[words] } else { &[] };
+                assert_eq!(told("object.patch", then.clone(), &[r]), expected, "{r} after {then}");
+            }
+        }
+        assert_eq!(told("object.patch", patch("derived_part", "Door", "/shape/at", json!([0.0, 0.0, 2.0])), &[]), [""; 0]);
     }
 
     #[test]

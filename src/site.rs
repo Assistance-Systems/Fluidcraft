@@ -109,6 +109,11 @@ impl Turn {
     }
 }
 
+/// Whether [`Turn::derived_part`] turns a derived part of this shape: it is at a place on the site.
+fn turns(shape: &PartShape) -> bool {
+    !matches!(shape, PartShape::Plane { .. } | PartShape::Isosurface { .. } | PartShape::Threshold { .. } | PartShape::Stl { .. })
+}
+
 /// The first object in `v`, a part of the setup, that has a point of its own in the case: its name.
 fn placed<'a>(v: &'a Value, mut name: &'a str) -> Option<&'a str> {
     const POINTS: [&str; 9] = ["at", "from", "to", "centre", "origin", "position", "point", "min", "max"];
@@ -241,7 +246,7 @@ impl Case {
     }
 
     /// Take over from `other`, a case of the same site, how everything on the site stands: all that
-    /// [`Case::turn_to_wind_from`] changes and a run reads.
+    /// [`Case::turn_to_wind_from`] changes.
     pub fn stand_as_in(&mut self, other: &Case) {
         if self.tunnel.parts.is_empty() {
             // (its one file, placed by the other)
@@ -264,6 +269,11 @@ impl Case {
                 | (ReportKind::MomentCoefficient { about, .. }, Some(ReportKind::MomentCoefficient { about: b, .. })) => *about = *b,
                 (ReportKind::Probe { at, .. }, Some(ReportKind::Probe { at: b, .. })) => *at = *b,
                 _ => {}
+            }
+        }
+        for p in self.derived_parts.0.iter_mut().filter(|p| turns(&p.shape)) {
+            if let Some(q) = other.derived_parts.by_name(&p.name).filter(|q| turns(&q.shape)) {
+                p.shape = q.shape.clone();
             }
         }
         for r in &mut self.setup.regions.0 {
@@ -363,7 +373,7 @@ mod tests {
         // the same turn taken over from the case that has it
         let mut told = first.clone();
         told.stand_as_in(&c);
-        assert_eq!((&told.tunnel.parts, &told.reports), (&c.tunnel.parts, &c.reports));
+        assert_eq!((&told.tunnel.parts, &told.reports, &told.derived_parts), (&c.tunnel.parts, &c.reports, &c.derived_parts));
     }
 
     /// Trees, screens and the mesh's zones turn with the site, whatever the angle, and stand as plain
@@ -421,7 +431,7 @@ mod tests {
         // the same taken over from the case that has it
         let mut told = first.clone();
         told.stand_as_in(&c);
-        assert_eq!((&told.setup.regions.0[0].zones, &told.meshes), (&c.setup.regions.0[0].zones, &c.meshes));
+        assert_eq!((&told.setup.regions.0[0].zones, &told.meshes, &told.derived_parts), (&c.setup.regions.0[0].zones, &c.meshes, &c.derived_parts));
 
         // and home again, as it was given
         c.turn_to_wind_from(270.0, &centre).unwrap();

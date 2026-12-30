@@ -384,13 +384,20 @@ impl CaseRun {
         answer(&self.case, &self.rows, self.manifest.finished_ms.is_none(), self.manifest.energy_spot.as_ref())
     }
 
-    /// Whether it was made with the set-up of `case`, whose part has the digest `shape`; the numbers
-    /// the reports `reports` are worked out with count as a part of it.
+    /// The reports its answer is made of.
+    pub(crate) fn answered(&self) -> Vec<String> {
+        self.answer().into_iter().flat_map(|a| a.values).map(|f| f.report).collect()
+    }
+
+    /// Whether it was made with the set-up of `case`, whose part has the digest `shape`; what the values of `reports` are
+    /// worked out with counts as a part of it, and so does what those that end the run are.
     pub(crate) fn had(&self, case: &Case, shape: Option<&str>, reports: &[&str]) -> bool {
         let shapes = shape_of(self.manifest.shape.as_deref(), shape);
         // (the shape has to be known: a file may hold another part than when it ran)
         let known = shapes == Shape::Same || shape.is_none() && self.manifest.shape.is_none();
-        known && between(&self.case, case, shapes, reports).iter().all(|c| c.bears == Bears::Length && self.ends_as_with(case))
+        let watched = case.stopping.iter().filter(|c| c.enabled).filter_map(|c| c.kind.report());
+        let reports: Vec<&str> = reports.iter().copied().chain(watched).collect();
+        known && between(&self.case, case, shapes, &reports).iter().all(|c| c.bears == Bears::Length && self.ends_as_with(case))
     }
 
     /// It has the answer that the criteria of `case` give too: they are the ones it had, but for limits that it did not
@@ -411,11 +418,14 @@ impl CaseRun {
     }
 
     /// Whether what the checks found of it holds for the session's case: nothing but when it stops was
-    /// changed since. (The checks read the solver's settings and the reports too.)
+    /// changed since. (The checks read the solver's settings and the reports too. They look at the flow, so they stay when
+    /// a point or a plane that a report is taken on is moved, as those of the session's own run do.)
     pub(crate) fn checks_hold(&self, s: &Session) -> bool {
         let shapes = shape_of(self.manifest.shape.as_deref(), s.shape().as_deref());
+        let mut now = s.case.clone();
+        (now.derived_parts, now.field_functions) = (self.case.derived_parts.clone(), self.case.field_functions.clone());
         let names: Vec<&str> = s.case.reports.iter().map(|r| r.name.as_str()).collect();
-        between(&self.case, &s.case, shapes, &names).iter().all(|c| c.bears == Bears::Length)
+        between(&self.case, &now, shapes, &names).iter().all(|c| c.bears == Bears::Length)
     }
 
     /// The cells of its mesh, as it said when it started.
@@ -425,7 +435,7 @@ impl CaseRun {
 
     /// This run beside `then`, an earlier one: what was changed, and what its answer was.
     pub fn beside(&self, then: &CaseRun) -> Beside {
-        let found: Vec<String> = self.answer().into_iter().flat_map(|a| a.values).map(|f| f.report).collect();
+        let found = self.answered();
         let names: Vec<&str> = found.iter().map(String::as_str).collect();
         let shapes = shape_of(then.manifest.shape.as_deref(), self.manifest.shape.as_deref());
         let unsure = another_design(&then.case, &self.case, shapes) && (on_large_cells(&then.case) || on_large_cells(&self.case));
@@ -585,7 +595,11 @@ pub fn since(s: &Session, run: &CaseRun) -> Vec<Changed> {
 /// would find again.
 pub fn as_now(s: &Session) -> Option<Arc<CaseRun>> {
     let shape = s.shape();
-    s.runs_of_case().iter().rev().filter_map(|(n, d)| stored(s, *n, d).ok()).find(|r| r.counts() && r.had(&s.case, shape.as_deref(), &[]))
+    let found_so = |r: &Arc<CaseRun>| {
+        let answered = r.answered();
+        r.counts() && r.had(&s.case, shape.as_deref(), &answered.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    s.runs_of_case().iter().rev().filter_map(|(n, d)| stored(s, *n, d).ok()).find(found_so)
 }
 
 /// The session's run beside the one before it.

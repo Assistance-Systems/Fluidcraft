@@ -13,7 +13,7 @@
 //! cylinders). The statistics themselves are [`fluidcraft::reports::SurfaceStat`].
 
 use crate::fields::Snapshots;
-use fluidcraft::case::{Case, LoadKind, ObjectList, ProbeSpec, Report, ReportKind, SurfaceLoadSpec};
+use fluidcraft::case::{Case, LoadKind, ObjectList, ProbeSpec, RefArea, Report, ReportKind, SurfaceLoadSpec};
 use fluidcraft::reports::{FaceSample, ForcePart, SurfaceStat, VolumeStat};
 use fluidcraft::tunnel::Sample;
 use fluidcraft_case::solver::SurfaceLoad;
@@ -121,6 +121,30 @@ fn functions_in<'a>(name: &str, all: &'a [FieldFunction], found: &mut Vec<&'a Fi
     let Some(f) = all.iter().find(|f| f.name == name).filter(|f| !found.iter().any(|g| g.name == f.name)) else { return };
     found.push(f);
     all.iter().filter(|g| fluidcraft_post::expr::reads(f, g)).for_each(|g| functions_in(&g.name, all, found));
+}
+
+/// All that the values of the reports `names` of `case` are worked out with, each as its list in the case and its name:
+/// those reports and the ones they read, the derived parts they are taken on, and the field functions they read.
+pub(crate) fn worked_out_with(case: &Case, names: &[&str]) -> HashSet<(&'static str, String)> {
+    let mut left: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let mut reports: Vec<Report> = vec![];
+    while let Some(name) = left.pop() {
+        let Some(r) = case.reports.by_name(&name).filter(|r| reports.iter().all(|x| x.name != r.name)) else { continue };
+        left.extend(fluidcraft::reports::needs(r));
+        if let ReportKind::ForceCoefficient { reference_area: RefArea::Report { report }, .. } | ReportKind::MomentCoefficient { reference_area: RefArea::Report { report }, .. } =
+            &r.kind
+        {
+            left.push(report.clone());
+        }
+        reports.push(r.clone());
+    }
+    let mut found: HashSet<_> = reports.iter().map(|r| ("reports", r.name.clone())).collect();
+    for s in specs(case, &ObjectList(reports)) {
+        let of = s.what.of(&case.derived_parts.0, &case.field_functions.0);
+        found.extend(of.parts.into_iter().map(|p| ("derived_parts", p.name)));
+        found.extend(of.functions.into_iter().map(|f| ("field_functions", f.name)));
+    }
+    found
 }
 
 /// Where a run's sample keeps what the solver gives for a report, by the key it has there.
