@@ -59,11 +59,11 @@ impl Serialize for Changed {
 }
 
 impl Changed {
-    fn new(what: impl Into<String>, from: impl Into<String>, to: impl Into<String>) -> Changed {
+    pub(crate) fn new(what: impl Into<String>, from: impl Into<String>, to: impl Into<String>) -> Changed {
         Changed { what: what.into(), from: Some(from.into()), to: Some(to.into()), bears: Bears::Solved }
     }
 
-    fn said(what: impl Into<String>) -> Changed {
+    pub(crate) fn said(what: impl Into<String>) -> Changed {
         Changed { what: what.into(), from: None, to: None, bears: Bears::Solved }
     }
 

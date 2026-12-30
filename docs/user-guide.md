@@ -148,7 +148,8 @@ the same value there, or leave both to FluidCraft. Other runs are not compared w
 parameter study leaves its values out.
 
 **Beside the run before it.** After the next run the box also says how far each number is from the last
-one, and what you changed in between ("Speed 10 → 20 m/s"), so that you see what the change did. When
+one, and what you changed in between ("Speed 10 → 20 m/s"), so that you see what the change did. It
+names a newer version of FluidCraft too, since the same case can answer a little differently in it. When
 you change the set-up after a run, the box says what is different now, and whether an earlier run had
 just that set-up.
 

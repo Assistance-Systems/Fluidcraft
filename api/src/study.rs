@@ -12,7 +12,7 @@ use crate::guard::lock;
 use crate::labels::field_words;
 use crate::report_table::{on_its_way, Row};
 use crate::run::{RunState, RunWatch};
-use crate::runs::{self, CaseRun};
+use crate::runs::{self, CaseRun, Files};
 use crate::session::{Part, Session};
 use fluidcraft::case::{shown_as, values_in, Case, MeshKind, RefArea, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::PartSource;
@@ -801,14 +801,14 @@ pub fn finished(s: &Session) -> Vec<Arc<CaseRun>> {
     runs.iter()
         .rev()
         .filter_map(|(n, d)| runs::stored(s, *n, d).ok())
-        .filter(|r| r.manifest.state == "finished" && r.manifest.resumed_from.is_none() && r.manifest.fluidcraft_version == env!("CARGO_PKG_VERSION"))
+        .filter(|r| r.manifest.state == "finished" && r.manifest.resumed_from.is_none() && r.of_this_version())
         .collect()
 }
 
 /// The run among `before` that had the set-up `vs` has, with a value of each of its reports.
 fn run_from_before(vs: &Session, before: &[Arc<CaseRun>]) -> Option<Arc<CaseRun>> {
-    let shape = vs.shape();
-    before.iter().find(|r| answers(r, vs, shape.as_deref())).cloned()
+    let files = vs.files();
+    before.iter().find(|r| answers(r, vs, &files)).cloned()
 }
 
 /// [`run_from_before`] for a variant whose part has not been made: one with the same parts, made from
@@ -817,16 +817,17 @@ fn run_of_the_parts(vs: &Session, before: &[Arc<CaseRun>]) -> Option<Arc<CaseRun
     let parts = parts_read(&vs.case);
     let written = parts.iter().filter_map(|p| file_of(&p.source)).map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect::<Option<Vec<_>>>()?;
     let since = |r: &CaseRun| written.iter().any(|t| *t > std::time::UNIX_EPOCH + Duration::from_millis(r.manifest.started_ms));
-    before.iter().find(|r| parts_read(&r.case) == parts && !since(r) && answers(r, vs, r.manifest.shape.as_deref())).cloned()
+    let others = runs::other_files(&vs.case);
+    let files = |r: &CaseRun| Files { shape: r.manifest.shape.clone(), others: others.clone() };
+    before.iter().find(|r| parts_read(&r.case) == parts && !since(r) && answers(r, vs, &files(r))).cloned()
 }
 
-/// Whether run `r` had the set-up of `vs`, whose part has the digest `shape`, and has a value of each
-/// of its reports.
-fn answers(r: &CaseRun, vs: &Session, shape: Option<&str>) -> bool {
+/// Whether run `r` had the set-up of `vs`, which has `files`, and has a value of each of its reports.
+fn answers(r: &CaseRun, vs: &Session, files: &Files) -> bool {
     let reports = &vs.case.reports;
     let names: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
     let has_all = reports.iter().filter(|x| x.needs_run()).all(|x| r.rows.iter().any(|y| y.name == x.name && runs::value(y).is_some()));
-    has_all && r.had(&vs.case, shape, &names)
+    has_all && r.had(&vs.case, files, &names)
 }
 
 /// The case's parts, each with the full path of the file it is read from. The case's one STL file is a

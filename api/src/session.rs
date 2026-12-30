@@ -858,7 +858,8 @@ impl Session {
         let mut m = RunManifest::new(0, "lbm");
         m.fluidcraft_version = env!("CARGO_PKG_VERSION").into();
         m.case_file = self.runs_of.clone().or_else(|| self.case_path.clone());
-        m.shape = self.shape();
+        let read = self.files();
+        (m.shape, m.files) = (read.shape, read.others);
         m.variant = self.variant.clone();
         // the reference values the run's coefficients divide by, for reading the run back
         m.reference = self.report_context().map(|c| run_reference(&c, &self.case));

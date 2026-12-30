@@ -247,24 +247,25 @@ pub fn recipe(case: &Case, name: &str, part_box: Option<PartBox>) -> Result<Reci
     }
 }
 
+/// The files the mesh `path` is read from: the file itself, or those of an OpenFOAM `polyMesh` folder.
+pub(crate) fn files_of(path: &Path) -> Vec<PathBuf> {
+    if !path.is_dir() {
+        return vec![path.to_path_buf()];
+    }
+    let dir = if path.join("constant/polyMesh").is_dir() { path.join("constant/polyMesh") } else { path.to_path_buf() };
+    ["points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones"].map(|f| dir.join(f)).into()
+}
+
 /// The digest of a file, or of an OpenFOAM `polyMesh` folder's files: size and time of change.
 fn file_digest(path: &Path) -> Digest {
     let mut d = Digest::default();
-    let mut add = |p: &Path| {
+    for p in files_of(path) {
         d.text(&p.display().to_string());
         if let Ok(m) = std::fs::metadata(p) {
             d.word(m.len());
             let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos() as u64);
             d.word(t);
         }
-    };
-    if path.is_dir() {
-        let dir = if path.join("constant/polyMesh").is_dir() { path.join("constant/polyMesh") } else { path.to_path_buf() };
-        for f in ["points", "faces", "owner", "neighbour", "boundary", "cellZones", "faceZones"] {
-            add(&dir.join(f));
-        }
-    } else {
-        add(path);
     }
     d
 }

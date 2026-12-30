@@ -6,19 +6,22 @@
 
 use crate::changes::{between, Bears, Changed, Shape};
 use crate::commands::stl_part;
+use crate::mesh::Digest;
 use crate::report::StoredRun;
 use crate::report_table::{answer, number, on_its_way, rows, Answer, End, Row, Trend};
 use crate::session::Session;
 use crate::states::{Listing, Meant};
-use fluidcraft::case::{Case, ObjectList, RunKind, StopCriterion, StopKind};
+use fluidcraft::case::{Case, MeshKind, ObjectList, PolySource, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::{Part, PartSource};
 use fluidcraft::preflight::level_of;
 use fluidcraft::reference::PartGeometry;
+use fluidcraft_case::fsi::{ModalSpec, Structure};
 use fluidcraft_case::results::{self, RunManifest};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// A run read for comparing: a stored one as its folder has it, or the session's own as far as it
@@ -262,8 +265,13 @@ impl Session {
         *read.variants.entry(dir.to_path_buf()).or_insert_with(|| results::read_manifest(dir).is_ok_and(|m| m.variant.is_some()))
     }
 
+    /// What a run of the case as it is now would read from files.
+    pub(crate) fn files(&self) -> Files {
+        Files { shape: self.shape(), others: other_files(&self.case) }
+    }
+
     /// The digest of the case's part as it is now ([`RunManifest::shape`]); none without a part.
-    pub(crate) fn shape(&self) -> Option<String> {
+    fn shape(&self) -> Option<String> {
         let part = self.part_geometry()?;
         let mut read = self.runs_read.lock().ok()?;
         if let Some((_, d)) = read.shape.as_ref().filter(|(p, _)| p.upgrade().is_some_and(|p| Arc::ptr_eq(&p, &part))) {
@@ -297,6 +305,99 @@ impl Session {
 
 fn file_name(p: &Path) -> Option<String> {
     Some(p.file_name()?.to_string_lossy().into_owned())
+}
+
+// -------------------------------------------------------------------------- what a run reads
+
+/// The digests of what a run read from files. A file can hold something else later under the same name, and the same thing
+/// can go by another one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Files {
+    /// That of its part ([`RunManifest::shape`]).
+    pub(crate) shape: Option<String>,
+    /// Those of the others, by what they are to the case ([`RunManifest::files`]).
+    pub(crate) others: BTreeMap<String, String>,
+}
+
+impl Files {
+    fn of(m: &RunManifest) -> Files {
+        Files { shape: m.shape.clone(), others: m.files.clone() }
+    }
+
+    /// Whether a run that read `self` is known to have read all that is in `now`, as it is there.
+    fn had(&self, now: &Files) -> bool {
+        self.shape == now.shape && now.others.iter().all(|(name, d)| self.others.get(name) == Some(d))
+    }
+}
+
+/// The digests of what a run of `case` reads from files besides its part: its mesh, and the tables, the profiles and the
+/// modes that its set-up names. (The lattice solver reads none of them.)
+pub(crate) fn other_files(case: &Case) -> BTreeMap<String, String> {
+    let mut all = BTreeMap::new();
+    if !case.solver.method.is_fv() {
+        return all;
+    }
+    let mut add = |what: &str, path: &Path, files: Vec<PathBuf>| {
+        if let (Some(name), Some(d)) = (file_name(path), contents(files)) {
+            all.insert(format!("{what} \"{name}\""), d);
+        }
+    };
+    if let Some(MeshKind::Polyhedral { source: PolySource::File { path, .. } }) = case.active_mesh().map(|m| &m.kind) {
+        add("Mesh", path, crate::mesh::files_of(path));
+    }
+    let boundaries = || case.setup.regions.iter().flat_map(|r| r.boundaries.iter());
+    for p in boundaries().filter_map(|b| b.profile.as_ref()) {
+        add("Profile", &p.file, vec![p.file.clone()]);
+    }
+    for f in case.setup.fsi.iter() {
+        if let Structure::Modal(ModalSpec { file: Some(file), .. }) = &f.structure {
+            add("Modes", file, vec![file.clone()]);
+        }
+    }
+    for t in boundaries().flat_map(|b| b.table_names()).filter_map(|n| case.tables.by_name(n)) {
+        let mut d = Digest::default();
+        d.json(&t.columns);
+        t.rows.iter().flatten().for_each(|v| _ = d.f64(*v));
+        all.insert(format!("Table \"{}\"", t.name), d.tag());
+    }
+    all
+}
+
+/// The digest of what is in `files`; none when there is none of them. Kept until one of them is written again: a mesh can be
+/// some gigabytes.
+fn contents(files: Vec<PathBuf>) -> Option<String> {
+    /// The size and the time of each file.
+    type Written = Vec<Option<(u64, SystemTime)>>;
+    static KEPT: Mutex<BTreeMap<Vec<PathBuf>, (Written, String)>> = Mutex::new(BTreeMap::new());
+    let of = |f: &PathBuf| std::fs::metadata(f).ok().filter(|m| m.is_file()).map(|m| (m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+    let written: Written = files.iter().map(of).collect();
+    if written.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, d)) = kept.get(&files).filter(|(w, _)| *w == written) {
+        return Some(d.clone());
+    }
+    let (mut d, mut part) = (Digest::default(), vec![0; 1 << 20]);
+    for f in files.iter().zip(&written).filter_map(|(f, w)| w.is_some().then_some(f)) {
+        let mut f = std::fs::File::open(f).ok()?;
+        loop {
+            match f.read(&mut part).ok()? {
+                0 => break,
+                n => d.bytes(&part[..n]),
+            };
+        }
+        d.word(0);
+    }
+    kept.insert(files, (written, d.tag()));
+    Some(d.tag())
+}
+
+/// What was changed from one case to a later one, each with what it read from files ([`between`]).
+pub(crate) fn changed((before, had): (&Case, &Files), (after, has): (&Case, &Files), reports: &[&str]) -> Vec<Changed> {
+    let another = had.others.iter().filter(|(name, d)| has.others.get(*name).is_some_and(|now| now != *d));
+    let told = another.map(|(name, _)| Changed::said(format!("{name}: other contents than before, under the same name")));
+    told.chain(between(before, after, shape_of(had.shape.as_deref(), has.shape.as_deref()), reports)).collect()
 }
 
 /// Have the case of a stored run use the files the session's case has, when its folder has been moved or copied since
@@ -389,15 +490,15 @@ impl CaseRun {
         self.answer().into_iter().flat_map(|a| a.values).map(|f| f.report).collect()
     }
 
-    /// Whether it was made with the set-up of `case`, whose part has the digest `shape`; what the values of `reports` are
-    /// worked out with counts as a part of it, and so does what those that end the run are.
-    pub(crate) fn had(&self, case: &Case, shape: Option<&str>, reports: &[&str]) -> bool {
-        let shapes = shape_of(self.manifest.shape.as_deref(), shape);
-        // (the shape has to be known: a file may hold another part than when it ran)
-        let known = shapes == Shape::Same || shape.is_none() && self.manifest.shape.is_none();
+    /// Whether it was made with the set-up of `case`, which has `files`; what the values of `reports` are worked out with counts
+    /// as a part of it, and so does what those that end the run are.
+    pub(crate) fn had(&self, case: &Case, files: &Files, reports: &[&str]) -> bool {
+        // (what it read has to be known: a file may hold another part, or another mesh, than when it ran)
+        let read = Files::of(&self.manifest);
+        let known = read.had(files);
         let watched = case.stopping.iter().filter(|c| c.enabled).filter_map(|c| c.kind.report());
         let reports: Vec<&str> = reports.iter().copied().chain(watched).collect();
-        known && between(&self.case, case, shapes, &reports).iter().all(|c| c.bears == Bears::Length && self.ends_as_with(case))
+        known && changed((&self.case, &read), (case, files), &reports).iter().all(|c| c.bears == Bears::Length && self.ends_as_with(case))
     }
 
     /// It has the answer that the criteria of `case` give too: they are the ones it had, but for limits that it did not
@@ -421,16 +522,31 @@ impl CaseRun {
     /// changed since. (The checks read the solver's settings and the reports too. They look at the flow, so they stay when
     /// a point or a plane that a report is taken on is moved, as those of the session's own run do.)
     pub(crate) fn checks_hold(&self, s: &Session) -> bool {
-        let shapes = shape_of(self.manifest.shape.as_deref(), s.shape().as_deref());
         let mut now = s.case.clone();
         (now.derived_parts, now.field_functions) = (self.case.derived_parts.clone(), self.case.field_functions.clone());
         let names: Vec<&str> = s.case.reports.iter().map(|r| r.name.as_str()).collect();
-        between(&self.case, &now, shapes, &names).iter().all(|c| c.bears == Bears::Length)
+        changed((&self.case, &Files::of(&self.manifest)), (&now, &s.files()), &names).iter().all(|c| c.bears == Bears::Length)
+    }
+
+    /// This version of FluidCraft made it, so a new run of the same would find what it did.
+    pub(crate) fn of_this_version(&self) -> bool {
+        self.manifest.fluidcraft_version == env!("CARGO_PKG_VERSION")
     }
 
     /// The cells of its mesh, as it said when it started.
     pub fn cells(&self) -> Option<f64> {
         cells_said(&self.manifest.summary)
+    }
+
+    /// What was changed from the run `then` to this one ([`changed`]), another version of FluidCraft too: it may make another
+    /// mesh, or solve the flow in another way.
+    pub(crate) fn changed_since(&self, then: &CaseRun, reports: &[&str]) -> Vec<Changed> {
+        let mut all = changed((&then.case, &Files::of(&then.manifest)), (&self.case, &Files::of(&self.manifest)), reports);
+        let [was, is] = [then, self].map(|r| r.manifest.fluidcraft_version.as_str());
+        if was != is && !was.is_empty() && !is.is_empty() {
+            all.push(Changed::new("FluidCraft", was, is));
+        }
+        all
     }
 
     /// This run beside `then`, an earlier one: what was changed, and what its answer was.
@@ -441,7 +557,7 @@ impl CaseRun {
         let unsure = another_design(&then.case, &self.case, shapes) && (on_large_cells(&then.case) || on_large_cells(&self.case));
         Beside {
             before: then.run,
-            changed: between(&then.case, &self.case, shapes, &names),
+            changed: self.changed_since(then, &names),
             goes_on: self.manifest.resumed_from.is_some(),
             to_pick_one: (unsure && self.counts()).then_some(PICK_ONE),
             // (how far the values of a wrong flow are from another run's says nothing)
@@ -588,16 +704,16 @@ pub fn find(s: &Session, run: u32) -> Option<Arc<CaseRun>> {
 
 /// What was changed since `run` was made of the case, as it is now.
 pub fn since(s: &Session, run: &CaseRun) -> Vec<Changed> {
-    between(&run.case, &s.case, shape_of(run.manifest.shape.as_deref(), s.shape().as_deref()), &[])
+    changed((&run.case, &Files::of(&run.manifest)), (&s.case, &s.files()), &[])
 }
 
 /// The newest run of the case with the set-up the case has now, which gave an answer: what Run
 /// would find again.
 pub fn as_now(s: &Session) -> Option<Arc<CaseRun>> {
-    let shape = s.shape();
+    let files = s.files();
     let found_so = |r: &Arc<CaseRun>| {
         let answered = r.answered();
-        r.counts() && r.had(&s.case, shape.as_deref(), &answered.iter().map(String::as_str).collect::<Vec<_>>())
+        r.counts() && r.of_this_version() && r.had(&s.case, &files, &answered.iter().map(String::as_str).collect::<Vec<_>>())
     };
     s.runs_of_case().iter().rev().filter_map(|(n, d)| stored(s, *n, d).ok()).find(found_so)
 }
@@ -698,6 +814,44 @@ mod tests {
         c
     }
 
+    /// A file is known by what is in it: a copy of it in another folder is the same mesh, and so is one written again with the
+    /// same in it. A run from before that was kept is not known to have read it.
+    #[test]
+    fn a_file_that_a_run_read_is_known_by_what_is_in_it() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-files-read-{}", std::process::id()));
+        let read = |folder: &str, holds: &str| {
+            let file = dir.join(folder).join("wing.msh");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, holds).unwrap();
+            let mut s = Session::default();
+            crate::execute(&mut s, "mesh.add", serde_json::json!({"mesh": {"name": "Wing", "type": "polyhedral", "source": "file", "path": file}})).unwrap();
+            crate::execute(&mut s, "solver.set", serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}})).unwrap();
+            crate::execute(&mut s, "solver.use_mesh", serde_json::json!({"mesh": "Wing"})).unwrap();
+            s.files()
+        };
+        let first = read("a", "a mesh");
+        assert_eq!(first.others.keys().collect::<Vec<_>>(), ["Mesh \"wing.msh\""]);
+        assert_eq!((read("b", "a mesh"), read("a", "a mesh")), (first.clone(), first.clone()));
+        let other = read("a", "a finer mesh");
+        assert!(other != first && first.had(&first) && !first.had(&other));
+        assert!(!Files::default().had(&first), "nobody knows what it read");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The same case can answer otherwise in another version of FluidCraft, so that is told as a change.
+    #[test]
+    fn another_version_is_a_change() {
+        let by = |version: &str| {
+            let mut r = ended(500, 300, |_| 10.0);
+            r.manifest.fluidcraft_version = version.into();
+            r
+        };
+        let says = |r: &CaseRun, then: &CaseRun| r.beside(then).line(3);
+        assert_eq!(says(&by("0.14.0"), &by("0.14.0")), "Nothing was changed since run 1");
+        assert_eq!(says(&by("0.14.0"), &by("0.13.0")), "Changed since run 1: FluidCraft 0.13.0 → 0.14.0");
+        assert!(by(env!("CARGO_PKG_VERSION")).of_this_version() && !by("0.13.0").of_this_version());
+    }
+
     /// However still its values stand, a run whose flow is wrong somewhere has no answer to use, and none
     /// that another run is compared with.
     #[test]
@@ -759,7 +913,7 @@ mod tests {
     #[test]
     fn a_longer_limit_asks_for_a_new_run_only_where_it_changes_the_answer() {
         let (steady, drifts) = (|_: usize| 10.0, |k: usize| 10.0 + 0.01 * k as f64);
-        let had = |r: &CaseRun, most: usize| r.had(&with_limit(&r.case, most), None, &[]);
+        let had = |r: &CaseRun, most: usize| r.had(&with_limit(&r.case, most), &Files::default(), &[]);
         // ended by itself, before the limit
         let r = ended(500, 300, drifts);
         assert!(had(&r, 500) && had(&r, 1000) && had(&r, 301), "it would have ended there all the same");
@@ -772,6 +926,6 @@ mod tests {
         // another criterion is another run
         let mut other = with_limit(&r.case, 1000);
         other.stopping.0.push(StopCriterion::new(StopKind::Residual { equations: vec![], below: 1e-9 }));
-        assert!(!r.had(&other, None, &[]));
+        assert!(!r.had(&other, &Files::default(), &[]));
     }
 }

@@ -44,6 +44,7 @@
 
 use crate::motion::RigidBodyState;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -139,6 +140,11 @@ pub struct RunManifest {
     /// was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
+    /// The digests of what else the run read from files, each by what it is to the case ("Mesh \"wing.msh\"", "Table \"Ramp\""):
+    /// a file can hold something else later under the same name. Empty for a run that read none, and for runs from before it
+    /// was kept.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
     /// What a parameter study gave this run in place of the case's own: "Inlet speed 12 m/s". None
     /// for a run of the case as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,6 +215,7 @@ impl RunManifest {
             reference: None,
             pictures: vec![],
             shape: None,
+            files: BTreeMap::new(),
             variant: None,
             energy_spot: None,
         }

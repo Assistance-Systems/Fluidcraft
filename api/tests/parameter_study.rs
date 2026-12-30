@@ -346,6 +346,63 @@ fn values_from_before_a_point_was_moved_are_not_taken() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A mesh made elsewhere is written to the same file again, and a table that an inlet follows is read again with other numbers:
+/// the case names what it did, and holds something else. Runs from before are not taken then, and the next one says what is new.
+#[test]
+fn files_that_hold_something_else_make_other_runs() {
+    use fluidcraft_mesh::{block::BlockMesh, foam, PatchKind};
+    let dir = tmp("same-name");
+    let (mesh, ramp) = (dir.join("channel"), dir.join("ramp.csv"));
+    let make_mesh = |high: f64| {
+        let block = BlockMesh::new([8, 4, 4], [0.0; 3], [4.0, high, 1.0]);
+        let sides = fluidcraft_case::setup::DOMAIN_SURFACES.iter().enumerate();
+        foam::write(&mesh, &sides.fold(block, |b, (i, n)| b.side(i, n, PatchKind::Patch)).build().unwrap()).unwrap();
+    };
+    make_mesh(1.0);
+    let mut s = session(&dir);
+    ok(&mut s, "case.new", json!({}));
+    ok(&mut s, "mesh.add", json!({"mesh": {"name": "Channel", "type": "polyhedral", "source": "file", "path": mesh}}));
+    ok(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
+    ok(&mut s, "solver.use_mesh", json!({"mesh": "Channel"}));
+    ok(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"}));
+    ok(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Tunnel sides", "kind": {"type": "wall", "slip": false}}));
+    ok(&mut s, "object.set", json!({"kind": "stop", "name": "Maximum steps", "object": {"name": "Maximum steps", "type": "steps", "steps": 5}}));
+    ok(&mut s, "report.add", json!({"report": {"name": "Pressure drop", "type": "pressure_drop", "from": ["Inlet"], "to": ["Outlet"]}}));
+    ok(&mut s, "case.save", json!({ "path": dir.join("channel.fluidcraft.toml") }));
+
+    let thick = || json!({"parameters": [{"key": "nu", "values": [0.01, 0.02]}], "name": "Thicker"});
+    let already = |s: &mut Session| -> Vec<Option<u64>> { ok(s, "study.plan", thick())["variants"].as_array().unwrap().iter().map(|v| v["already_run"].as_u64()).collect() };
+    let runs = |st: &Value| -> Vec<u64> { st["outcomes"].as_array().unwrap().iter().map(|o| o["run"].as_u64().unwrap()).collect() };
+    // what was changed from run `with` to run `run`
+    let changed = |s: &Session, run: u32, with: u32| -> Vec<String> {
+        let (lines, _) = fluidcraft_api::runs::table(s, Some(with), None);
+        let line = lines.iter().find(|l| l.run == run).unwrap();
+        line.beside.as_ref().unwrap().changed.iter().map(|c| c.text()).collect()
+    };
+    assert_eq!((runs(&study(&mut s, thick())), already(&mut s)), (vec![1, 2], vec![Some(1), Some(2)]));
+    make_mesh(0.5);
+    assert_eq!(already(&mut s), [None, None]);
+    assert_eq!(runs(&study(&mut s, thick())), [3, 4]);
+    assert_eq!(changed(&s, 3, 1), ["Mesh \"channel\": other contents than before, under the same name"]);
+    // the mesh of before again
+    make_mesh(1.0);
+    assert_eq!(already(&mut s), [Some(1), Some(2)]);
+
+    let numbers = |u: f64| std::fs::write(&ramp, format!("t [s],U [m/s]\n0,{u}\n2,{u}\n")).unwrap();
+    numbers(3.0);
+    ok(&mut s, "table.import", json!({"path": ramp, "name": "Ramp"}));
+    ok(&mut s, "boundary.table", json!({"region": "Tunnel", "name": "Inlet", "quantity": "speed", "table": {"name": "Ramp", "time": "t", "value": "U"}}));
+    assert_eq!((runs(&study(&mut s, thick())), already(&mut s)), (vec![5, 6], vec![Some(5), Some(6)]));
+    numbers(4.0);
+    // (the case has the numbers it read, until it reads them again)
+    assert_eq!(already(&mut s), [Some(5), Some(6)]);
+    ok(&mut s, "table.reload", json!({"name": "Ramp"}));
+    assert_eq!(already(&mut s), [None, None]);
+    assert_eq!(runs(&study(&mut s, thick())), [7, 8]);
+    assert_eq!(changed(&s, 7, 5), ["Table \"Ramp\": other contents than before, under the same name"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A study of several designs of a part on cells larger than Final's says what tells the best of them: such cells can
 /// turn two designs round. One of the speed has none to pick.
 #[test]
