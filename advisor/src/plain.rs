@@ -66,6 +66,11 @@ const BY_MESSAGE: &[(&str, &str, &str)] = &[
         "The cells next to the wall are too thick for this solver, which has no wall functions. Make the first prism layer thinner.",
     ),
     (
+        "bp.convergence.energy",
+        "leaves with more energy than it came in with",
+        "The flow comes out with more energy than it went in with, which cannot be, so the answer cannot be used. Give the cells across it one size, or let FluidCraft pick the sizes.",
+    ),
+    (
         "bp.convergence.settled",
         "but the answer has settled",
         "What this run was made for has come to rest. This force keeps swinging: read its mean, or run in time if it is what you need.",

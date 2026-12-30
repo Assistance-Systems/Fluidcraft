@@ -5,7 +5,7 @@
 use fluidcraft_case::setup::{Energy, Setup, SetupEdit};
 use fluidcraft_case::solver::{step_coupled, Solver};
 use fluidcraft_fv::eulerian::case::eulerian_run;
-use fluidcraft_fv::sanity::{most_energy, LIMIT};
+use fluidcraft_fv::sanity::{most_energy, GAIN, LIMIT};
 use fluidcraft_fv::solver::FvSolver;
 use fluidcraft_fv::vof::inter::Settings;
 use fluidcraft_fv::vof::{FreeSurfaceBc, FreeSurfaceRun, TimeStepControl, TwoPhase};
@@ -151,9 +151,38 @@ fn a_steady_flow_with_more_energy_than_comes_in_is_told() {
     let spot = s.energy_spot().unwrap();
     assert_eq!((spot.at, spot.speed, spot.cells), (s.flow.m.mesh.cell_centres()[1000], e.speed, 1));
 
+    s.flow.u[1].cells[1000] = 0.0;
+    assert!(s.energy_spot().is_none());
+
     // where the rule does not hold nothing is said: a wall that drags a laminar flow along can add to it
     let walls = s.flow.m.mesh.patches().iter().position(|p| p.name == "walls").unwrap();
     let first = s.flow.m.mesh.patches()[walls].faces().start - s.flow.m.n_internal();
     s.flow.u[0].boundary[first] = 0.1;
     assert!(most_energy(&s.flow).is_none());
+}
+
+/// The channel's walls and its cylinder take energy from the water, so it leaves with less than it came in with. One whose pressure
+/// rises on the way cannot be, though none of its cells stands out.
+#[test]
+fn a_steady_flow_that_leaves_with_more_energy_than_it_came_in_with_is_told() {
+    let mut s = cylinder("laminar");
+    for _ in 0..150 {
+        step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+    }
+    let gained = |s: &FvSolver| most_energy(&s.flow).unwrap().gained;
+    let as_solved = gained(&s).unwrap();
+    println!("what it leaves with: {as_solved}");
+    assert!((-1.0..-0.1).contains(&as_solved) && s.energy_spot().is_none(), "{as_solved}");
+
+    // the pressure where it leaves raised by more than friction took on the way (over ρ, m²/s²)
+    let outlet = s.flow.m.mesh.patches().iter().find(|p| p.name == "outlet").unwrap().faces();
+    for f in outlet {
+        s.flow.p.boundary[f - s.flow.m.n_internal()] += 0.1;
+    }
+    let raised = gained(&s).unwrap();
+    assert!(raised > GAIN, "{raised}");
+    let spot = s.energy_spot().unwrap();
+    assert!(spot.cells == 0 && spot.gained == Some(raised), "{spot:?}");
+    let w = s.warnings();
+    assert!(w.len() == 1 && w[0].starts_with("the flow leaves with more energy than it came in with, by "), "{w:?}");
 }

@@ -477,8 +477,8 @@ pub struct Answer {
     pub trend: Option<Trend>,
     /// The same in a sentence, or that the flow is wrong.
     pub in_words: String,
-    /// The solver found that the flow behind the values is wrong somewhere ([`EnergySpot`]): they are
-    /// no answer to use, however still they stand.
+    /// The solver found that the flow behind the values cannot be ([`EnergySpot`]): they are no answer
+    /// to use, however still they stand.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wrong: bool,
 }
@@ -491,8 +491,16 @@ impl Answer {
 }
 
 /// What is wrong with a flow that holds more energy at `e` than it can: "the flow is wrong in 12 cells,
-/// which hold up to 246 times more energy than what drives it", in Norwegian with `nb`.
+/// which hold up to 246 times more energy than what drives it", or that it leaves with more than it came
+/// in with; in Norwegian with `nb`.
 pub fn wrong_in_words(e: &EnergySpot, nb: bool) -> String {
+    if let (0, Some(g)) = (e.cells, e.gained) {
+        let share = format!("{:.0} %", 100.0 * g);
+        return match nb {
+            false => format!("the flow leaves with more energy than it came in with, by {share} of what drives it"),
+            true => format!("strømmen går ut med mer energi enn den kom inn med, {share} av det som driver den"),
+        };
+    }
     let times = format!("{:.0}", e.times);
     match (e.cells, nb) {
         (0 | 1, false) => format!("the flow is wrong in one cell, which holds {times} times more energy than what drives it"),

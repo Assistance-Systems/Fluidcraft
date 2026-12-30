@@ -141,8 +141,11 @@ why, with a button for the change to try when there is one.
 most often in cells that are too coarse or too thin for it round a sharp edge. The solver finds that
 out where the flow holds far more energy than what drives it, which no steady flow can. The box then
 says **Do not use this answer** in red under the numbers, however still they stand, and the advice says
-where in the flow it is. The way out is a finer fidelity, or finer cells there. Other runs are not
-compared with such a run, and a parameter study leaves its values out.
+where in the flow it is. The way out is a finer fidelity, or finer cells there. It says so too when the
+flow as a whole leaves with more energy than it came in with, such as water that gains pressure in a pipe
+with no pump in it: cells of two sizes across a passage can do that, so give *Base size* and *Surface size*
+the same value there, or leave both to FluidCraft. Other runs are not compared with such a run, and a
+parameter study leaves its values out.
 
 **Beside the run before it.** After the next run the box also says how far each number is from the last
 one, and what you changed in between ("Speed 10 → 20 m/s"), so that you see what the change did. When
@@ -403,7 +406,7 @@ Agents read the same run, or any stored run with `run`, in `report_get`, `report
 `report_export`, `export_forces` and the plot commands; `from_run` in the answer says which.
 
 ![A field scene: vortices in the wake of a ball (a Q-criterion isosurface coloured by speed)](images/studio-vortices-dark.png)
-![A monitor plot of the drag coefficient, with the advisor's next step above the tree](images/studio-drag-plot-dark.png)
+![A monitor plot of the drag coefficient, with the answer above the tree](images/studio-drag-plot-dark.png)
 
 The finite-volume solver (steady or transient, on an automated mesh with prism layers, a block
 mesh or an imported one) runs from Studio and from agents, with k-ω SST, Spalart–Allmaras,

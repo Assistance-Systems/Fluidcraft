@@ -703,7 +703,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.convergence.energy",
         category: Category::Convergence,
         title: "More energy in a steady flow than what drives it",
-        why: "Friction only takes energy from a steady flow on its way, and nothing in it adds any. Cells that hold far more than what comes in are too coarse or too thin for the flow there: the solution is wrong, however low its residuals are and however still its reports stand.",
+        why: "Friction only takes energy from a steady flow on its way, and nothing in it adds any. Cells that hold far more than what comes in are too coarse or too thin for the flow there. Where the whole flow leaves with more than it came in with, the pressure has pushed it along inside, which it can do where cells of two sizes meet in a passage. Either way the solution is wrong, however low its residuals are and however still its reports stand.",
         source: "The maximum principle of the total pressure of a steady flow (Gilbarg and Weinberger 1974, Russ. Math. Surv. 29, 109–123)",
     },
     RuleInfo {
@@ -3917,17 +3917,26 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     }
     // the solver itself found that its solution cannot be: that comes before how still it stands
     if let Some(e) = &r.energy_spot {
-        let like = if e.cells > 1 { format!(" ({} cells like it)", e.cells) } else { String::new() };
-        let (near, speed) = (crate::courant::place(Some(e.at)), crate::courant::short(e.speed));
-        let text = format!(
-            "the flow is wrong{near}: it moves at {speed} m/s there and holds {:.0} times more energy than what drives it{like}. No steady flow gains energy on its way, so the answer cannot be used",
-            e.times
-        );
-        v.push(Issue::warning("solvers/solver", text).rule("bp.convergence.energy").hint(if r.draft {
-            "run at Standard: its cells are half the size"
-        } else {
-            "make the cells finer there (a refinement box), or run at a finer fidelity. If the answer still moves, let the run go on first"
-        }));
+        let (what, hint) = match (e.cells, e.gained) {
+            (0, Some(g)) => (
+                format!("the flow leaves with more energy than it came in with, by {:.0} % of what drives it", 100.0 * g),
+                "give the mesh one size of cells across the flow: the same Base size and Surface size, or both left to FluidCraft. If the answer still moves, let the run go on first",
+            ),
+            (n, _) => {
+                let like = if n > 1 { format!(" ({n} cells like it)") } else { String::new() };
+                let (near, speed) = (crate::courant::place(Some(e.at)), crate::courant::short(e.speed));
+                (
+                    format!("the flow is wrong{near}: it moves at {speed} m/s there and holds {:.0} times more energy than what drives it{like}", e.times),
+                    if r.draft {
+                        "run at Standard: its cells are half the size"
+                    } else {
+                        "make the cells finer there (a refinement box), or run at a finer fidelity. If the answer still moves, let the run go on first"
+                    },
+                )
+            }
+        };
+        let text = format!("{what}. No steady flow gains energy on its way, so the answer cannot be used");
+        v.push(Issue::warning("solvers/solver", text).rule("bp.convergence.energy").hint(hint));
     }
     let unsteady = v.iter().any(|i| i.rule == "bp.physics.unsteady_flow");
     let beside = |s: &crate::Settling| r.steady && beside_the_answer(f, r, s);

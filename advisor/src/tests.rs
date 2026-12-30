@@ -226,8 +226,8 @@ fn run_checks_residuals_settling_and_y_plus() {
 #[test]
 fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
     let mut f = fv(Turbulence::KOmegaSst, 100.0);
-    let spot = fluidcraft_case::solver::EnergySpot { at: [1.02, 0.03, 0.0], speed: 471.3, times: 246.2, cells: 12 };
-    let run = RunFacts { finished: true, steady: true, draft: true, steps: 500, energy_spot: Some(spot), ..Default::default() };
+    let spot = fluidcraft_case::solver::EnergySpot { at: [1.02, 0.03, 0.0], speed: 471.3, times: 246.2, cells: 12, gained: None };
+    let run = RunFacts { finished: true, steady: true, draft: true, steps: 500, energy_spot: Some(spot.clone()), ..Default::default() };
     let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.convergence.energy");
     f.run = Some(run.clone());
     let i = told(&f).unwrap();
@@ -239,6 +239,12 @@ fn a_flow_with_more_energy_than_drives_it_leaves_no_answer_to_use() {
     // from Standard on the way out is finer cells where it is wrong
     f.run = Some(RunFacts { draft: false, ..run.clone() });
     assert!(told(&f).unwrap().hint.unwrap().starts_with("make the cells finer there"));
+    // no cell alone, but the flow as a whole: water that gains pressure in a pipe that nothing drives it in
+    f.run = Some(RunFacts { energy_spot: Some(fluidcraft_case::solver::EnergySpot { times: 0.4, cells: 0, gained: Some(0.26), ..spot }), ..run.clone() });
+    let i = told(&f).unwrap();
+    assert!(i.severity == Severity::Warning && i.message.starts_with("the flow leaves with more energy than it came in with, by 26 % of what drives it."), "{}", i.message);
+    assert!(i.hint.as_ref().unwrap().contains("the same Base size and Surface size") && plain_for(&i).unwrap().starts_with("The flow comes out with more energy"), "{i:?}");
+    assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::AgainstBestPractice);
     // nothing before the run has ended
     f.run = Some(RunFacts { finished: false, ..run });
     assert!(told(&f).is_none());

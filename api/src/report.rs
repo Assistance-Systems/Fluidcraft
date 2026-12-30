@@ -1142,18 +1142,26 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
     RunDetails { groups }
 }
 
-/// The finding for a run that ended with more energy in its flow at `e` than it can have there.
+/// The finding for a run that ended with more energy in its flow at `e` than it can have.
 fn wrong_finding(e: &EnergySpot, nb: bool) -> Finding {
     let why = crate::report_table::wrong_in_words(e, nb);
     let why = why[..1].to_uppercase() + &why[1..];
     let [x, y, z] = e.at.map(|v| preferred(v, "m"));
     let speed = preferred(e.speed, "m/s");
-    let (message, fix) = match nb {
-        false => (
+    let (message, fix) = match (e.cells, nb) {
+        (0, false) => (
+            format!("{why}. No steady flow gains energy on its way."),
+            "Do not use the values of this run. Give the mesh one size of cells across the flow: the same Base size and Surface size, or both left to FluidCraft.",
+        ),
+        (0, true) => (
+            format!("{why}. Ingen stasjonær strøm får mer energi på veien."),
+            "Ikke bruk verdiene fra denne kjøringen. Gi nettet én cellestørrelse på tvers av strømmen: samme Base size og Surface size, eller la FluidCraft velge begge.",
+        ),
+        (_, false) => (
             format!("{why}. No steady flow gains energy on its way. It is worst at x = {x}, y = {y}, z = {z}, where the flow moves at {speed}."),
             "Do not use the values of this run. Run at a finer fidelity, or make the cells finer in that place.",
         ),
-        true => (
+        (_, true) => (
             format!("{why}. Ingen stasjonær strøm får mer energi på veien. Verst er det ved x = {x}, y = {y}, z = {z}, der strømmen går i {speed}."),
             "Ikke bruk verdiene fra denne kjøringen. Kjør med en finere fidelity, eller gjør cellene finere på det stedet.",
         ),
@@ -1919,7 +1927,7 @@ mod page_tests {
     fn a_wrong_flow_is_told_at_the_head_of_the_page() {
         let c = steady(Level::Standard);
         let samples = iterations(300, |_| [10.0, 0.0, 0.0]);
-        let spot = EnergySpot { at: [1.0, 0.0, 0.25], speed: 471.0, times: 246.4, cells: 12 };
+        let spot = EnergySpot { at: [1.0, 0.0, 0.25], speed: 471.0, times: 246.4, cells: 12, gained: None };
         let of = |lang| page(&c, Some(RunData { energy_spot: Some(&spot), ..run("finished", &samples) }), lang);
         let (r, html) = of(Lang::En);
         assert_eq!((r.fidelity, r.notices.len()), (Fidelity::Preview, 1));
@@ -1929,6 +1937,14 @@ mod page_tests {
         assert!(html.contains("The result cannot be used") && html.contains(">Not to be used</span>") && !html.contains(">Rough answer</span>"));
         let (r, _) = of(Lang::Nb);
         assert!(r.notices[0].starts_with("Resultatet kan ikke brukes: strømmen er feil i 12 celler"), "{:?}", r.notices);
+        // no cell alone, but the flow as a whole: the pressure rises through a pipe that nothing drives the water in
+        let through = EnergySpot { times: 0.4, cells: 0, gained: Some(0.26), ..spot.clone() };
+        let of = |lang| page(&c, Some(RunData { energy_spot: Some(&through), ..run("finished", &samples) }), lang).0;
+        let r = of(Lang::En);
+        assert_eq!(r.notices, ["The result cannot be used: the flow leaves with more energy than it came in with, by 26 % of what drives it."]);
+        let f = r.findings.iter().find(|f| f.severity == Severity::Error).unwrap();
+        assert!(!f.message.contains("worst at") && f.fix.as_ref().unwrap().contains("the same Base size and Surface size"), "{f:?}");
+        assert!(of(Lang::Nb).notices[0].contains("strømmen går ut med mer energi enn den kom inn med, 26 % av det som driver den"));
         // a run that goes on is not judged, nor is one with a sound flow told off
         let (r, _) = page(&c, Some(RunData { energy_spot: Some(&spot), ..run("running", &samples) }), Lang::En);
         assert!(r.findings.iter().all(|f| f.severity != Severity::Error));

@@ -76,8 +76,9 @@ pub struct LimitingCourant {
     pub above_one: f64,
 }
 
-/// Where a steady flow holds the most energy, when that is more than it can hold: its solution is
-/// wrong there, whatever its residuals and its reports say ([`Solver::energy_spot`]).
+/// Where a steady flow holds the most energy, when that is more than it can hold, or when the flow as a
+/// whole leaves with more than it came in with: its solution is wrong, whatever its residuals and its
+/// reports say ([`Solver::energy_spot`]).
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct EnergySpot {
@@ -86,8 +87,12 @@ pub struct EnergySpot {
     pub speed: f64,
     /// How far that is above all that comes in, over the energy that drives the flow.
     pub times: f64,
-    /// How many cells hold more than they can.
+    /// How many cells hold more than they can: none where it only leaves with too much.
     pub cells: usize,
+    /// How much more the flow leaves with than it came in with, as a share of the energy that drives
+    /// it, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gained: Option<f64>,
 }
 
 impl CourantSpot {

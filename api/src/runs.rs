@@ -691,7 +691,7 @@ mod tests {
         let sound = ended(500, 300, |_| 10.0);
         let mut wrong = sound.clone();
         wrong.manifest.finished_ms = Some(1);
-        wrong.manifest.energy_spot = Some(EnergySpot { at: [1.0, 0.0, 0.25], speed: 471.0, times: 246.0, cells: 12 });
+        wrong.manifest.energy_spot = Some(EnergySpot { at: [1.0, 0.0, 0.25], speed: 471.0, times: 246.0, cells: 12, gained: None });
         assert!(sound.counts() && !wrong.counts());
         let a = wrong.answer().unwrap();
         assert_eq!((a.wrong, a.trend, a.line().as_str()), (true, None, "Drag coefficient 1.000, Drag force 10.00 N"));
@@ -737,7 +737,7 @@ mod tests {
         // there is nothing to pick by before the run is done, or in a flow that is wrong
         let (mut going, mut wrong) = (of("b.stl", draft, "b"), of("b.stl", draft, "b"));
         going.manifest.state = "running".into();
-        wrong.manifest.energy_spot = Some(EnergySpot { at: [0.0; 3], speed: 471.0, times: 246.0, cells: 12 });
+        wrong.manifest.energy_spot = Some(EnergySpot { at: [0.0; 3], speed: 471.0, times: 246.0, cells: 12, gained: None });
         assert_eq!((going.beside(&a).to_pick_one, wrong.beside(&a).to_pick_one), (None, None));
     }
 
