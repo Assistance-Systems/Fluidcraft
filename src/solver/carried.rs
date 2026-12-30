@@ -102,7 +102,9 @@
 //! * s is for the momentum that the fluid takes along from cell to cell. The lattice lets all of it take along that of fluid of
 //!   the density ρ₀, and light gas has less:
 //!
+//!   ```text
 //!       s = Σ ½ (λ J − Λ) (u_n − u)
+//!   ```
 //!
 //!   over the links from the neighbours n, where the cell lacks the share λ = 1 − 1/r of the density after the step, J is the fluid
 //!   that comes and Λ how much of that lacks. What spreads along the link, and the friction along it, count too. What a cell gets by
@@ -110,7 +112,9 @@
 //!   after the fluid has gone on: friction by those before the step drives on any sound that turns at each step.
 //! * In light gas a step gives so much speed that the flow of momentum u F + F u of the force F counts too. The populations get
 //!
+//!   ```text
 //!       3 w ρ (c·F + 3 (c·u)(c·F) − u·F)
+//!   ```
 //!
 //!   with the speed u half-way through the push, which is what the equilibrium changes by when the fluid gets that much faster
 //!   (the exact differences of Kupershtokh, Medvedev & Karpov 2009).
@@ -120,7 +124,9 @@
 //!   this shortest of all sounds grows by 2 % in a step, until the speeds of neighbouring cells are several times that of the flames
 //!   apart. So the speed u along each axis gets
 //!
+//!   ```text
 //!       −κ (u₋₂ − 4 u₋₁ + 6 u₀ − 4 u₁ + u₂)/16
+//!   ```
 //!
 //!   from its neighbours along the axis: κ = [`SIEVE`] of that sound in a step, and κ (π/m)⁴ of a wave that is m cells long (a
 //!   selective filter as that of Ricot, Marié, Sagaut & Bailly 2009).
