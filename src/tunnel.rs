@@ -2532,16 +2532,36 @@ mod tests {
         }
     }
 
-    /// How many steps a run submits at a time follows the speed of the computer: its samples, its
-    /// residuals and the steps at which a refinement that follows the flow moves come out the same.
+    /// Reports of the force on each half of the [`named_ball`], along the wind and up.
+    fn on_each_half() -> Vec<crate::case::SurfaceLoadSpec> {
+        let force = crate::case::LoadKind::Force { direction: [0.6, 0.0, 0.8] };
+        ["Part/Front", "Part/Back"].map(|s| crate::case::SurfaceLoadSpec { surfaces: vec![s.into()], load: force }).into()
+    }
+
+    /// Runs of the [`named_ball`] whose walls take the friction of the law of the wall, as its Reynolds number has it;
+    /// whose walls hold the fluid; and whose front turns too, while the wind comes up from rest.
+    fn balls() -> [TunnelOpts; 3] {
+        let law = TunnelOpts { cells: 8, ..Default::default() };
+        let holds = TunnelOpts { wall_treatment: WallTreatment::LowYPlus, ..law.clone() };
+        let motion = crate::solver::Motion { turn: [0.0, 10.0, 0.0], ..Default::default() };
+        let front = crate::moving::MovingWall { surface: "Part/Front".into(), motion, peak: 5.0 };
+        let turns = TunnelOpts { moving: vec![front], init: InitOpts { mode: InitMode::Rest, ..Default::default() }, ..holds.clone() };
+        [law, holds, turns]
+    }
+
+    /// How many steps a run submits at a time follows the speed of the computer: its samples, on the whole part and on
+    /// its surfaces, its residuals and the steps at which a refinement that follows the flow moves come out the same.
     fn however_the_steps_are_cut_up(gpu: bool) {
-        let tris = stl::icosphere([0.0; 3], 0.5, 2);
+        let [law, holds, turns] = balls();
         let fixed = RefineOpts { mode: RefineMode::Fixed, levels: 1, wake: 1.0, ..Default::default() };
-        for refinement in [RefineOpts::default(), fixed.clone(), RefineOpts { dynamic: true, threshold: 0.01, interval: 0.03, ..fixed }] {
+        let follows = RefineOpts { dynamic: true, threshold: 0.01, interval: 0.03, ..fixed.clone() };
+        let one = RefineOpts::default();
+        for (ball, refinement) in [(&law, &one), (&law, &fixed), (&law, &follows), (&holds, &fixed), (&turns, &one), (&turns, &fixed)] {
             let run = |chunks: &[usize]| {
-                let o = TunnelOpts { cells: 8, refinement: refinement.clone(), ..Default::default() };
-                let mut c = TunnelCase::new(TriMesh::new(tris.clone()), &o, gpu).unwrap();
-                assert_eq!(c.sim.is_gpu(), gpu);
+                let o = TunnelOpts { refinement: refinement.clone(), ..ball.clone() };
+                let mut c = TunnelCase::new(named_ball(), &o, gpu).unwrap();
+                assert_eq!((c.sim.is_gpu(), c.wall_law), (gpu, std::ptr::eq(ball, &law)));
+                c.set_surface_reports(on_each_half());
                 c.total_steps = 100;
                 c.sample_every(12);
                 let mut chunks = chunks.iter().cycle();
@@ -2551,7 +2571,7 @@ mod tests {
                     let (s, _, r) = c.collect(1).unwrap();
                     residuals.extend(r.map(|r| (s.step, r)));
                     if c.sample_ends(s.step) {
-                        samples.push((s.step, s.force, s.moment));
+                        samples.push((s.step, s.force, s.moment, [s.loads[0].1, s.loads[1].1]));
                     }
                 }
                 (samples, residuals, c.regrids.iter().map(|r| r.0).collect::<Vec<_>>())
@@ -2562,11 +2582,13 @@ mod tests {
             assert_eq!(whole.2.is_empty(), !refinement.dynamic, "{:?}", whole.2);
             for chunks in [&[1][..], &[5, 2, 7], &[11, 13]] {
                 let cut = run(chunks);
-                assert_eq!((&cut.1, &cut.2), (&whole.1, &whole.2), "{chunks:?}, {refinement:?}");
-                // a graphics card adds the force up in single precision, and may do it in any order
-                let same = |a: &[f64; 3], b: &[f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() <= if gpu { 1e-5 * b[0].hypot(b[1]).hypot(b[2]) } else { 0.0 });
+                let what = format!("{chunks:?}, {refinement:?}, {:?}, {:?}", ball.wall_treatment, ball.moving);
+                assert_eq!((&cut.1, &cut.2), (&whole.1, &whole.2), "{what}");
                 for (a, b) in cut.0.iter().zip(&whole.0) {
-                    assert!(a.0 == b.0 && same(&a.1, &b.1) && (gpu || same(&a.2, &b.2)), "{chunks:?}, {refinement:?}: {a:?} against {b:?}");
+                    // a graphics card adds the force up in single precision, and may do it in any order
+                    let tol = if gpu { 1e-5 * b.1[0].hypot(b.1[1]).hypot(b.1[2]) } else { 0.0 };
+                    let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tol);
+                    assert!(a.0 == b.0 && same(&a.1, &b.1) && (gpu || same(&a.2, &b.2)) && same(&a.3, &b.3), "{what}: {a:?} against {b:?}");
                 }
             }
         }
@@ -2586,11 +2608,15 @@ mod tests {
     /// A run that stops in the middle of a sample and goes on from its saved state gives the samples of the run that
     /// never stopped, on the whole part and on its surfaces: the steps before the stop count in the first one.
     fn a_sample_goes_on_after_a_stop(gpu: bool) {
+        balls().iter().for_each(|ball| a_sample_of_a_ball_goes_on(ball, gpu));
+    }
+
+    fn a_sample_of_a_ball_goes_on(ball: &TunnelOpts, gpu: bool) {
         let make = |part: TriMesh| {
-            let mut c = TunnelCase::new(part, &TunnelOpts { cells: 8, ..Default::default() }, gpu).unwrap();
+            let mut c = TunnelCase::new(part, ball, gpu).unwrap();
             assert_eq!(c.sim.is_gpu(), gpu);
             c.sample_every(12);
-            c.set_surface_reports(vec![drag_on(&["Part/Front"]), drag_on(&["Part/Back"])]);
+            c.set_surface_reports(on_each_half());
             c
         };
         let run = |c: &mut TunnelCase, end: usize| {
@@ -2618,7 +2644,7 @@ mod tests {
             assert_eq!(samples.len(), unbroken.len());
             for (a, b) in samples.iter().zip(&unbroken) {
                 // a graphics card adds the force up in single precision
-                let tol = if gpu { 1e-5 * b.1[0].abs() } else { 0.0 };
+                let tol = if gpu { 1e-5 * b.1[0].hypot(b.1[1]).hypot(b.1[2]) } else { 0.0 };
                 let same = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= tol);
                 assert!(a.0 == b.0 && same(&a.1, &b.1) && same(&a.2, &b.2) && same(&a.3, &b.3), "stopped after {stop}: {a:?} against {b:?}");
             }

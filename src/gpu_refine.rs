@@ -315,7 +315,7 @@ impl GpuRefined {
             self.ready.push_back(r);
         }
         let nl = self.levels.len();
-        let ramps = self.levels[nl - 1].ramps(k << (nl - 1));
+        let ramps = self.levels[nl - 1].ramps(self.over << (nl - 1), k << (nl - 1));
         // short submissions, so that others get to the device in between: 200 of the finest steps at the most
         let per = steps_at_a_time(self.levels.iter().enumerate().map(|(l, g)| g.n << l).sum()).min(200 >> (nl - 1)).max(1);
         let device = self.levels[0].device.clone();
