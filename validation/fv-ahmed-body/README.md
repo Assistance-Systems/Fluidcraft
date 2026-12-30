@@ -37,7 +37,7 @@ Kind: experiment. For the spread between wind tunnels: Ahmed et al. measured dra
   quarter of the iterations, on the frontal area without the legs, 0.112 m².
 
 ## Results
-The code after 0.13.0 (26 December 2026), on a processor. The differences are from Meile et al.
+The code of the version after 0.14.0, run on 26 December 2026, on a processor. The differences are from Meile et al.
 
 | Slant | Cells on the body | Cells | Iterations | Drag coefficient | Lift coefficient |
 |---|---|---|---|---|---|

@@ -31,7 +31,7 @@ same figure has wind tunnels with −0.22 to −0.36 on the back, and later full
   country has a roughness length of 30 mm.
 
 ## Results
-The code after 0.13.0 (26 December 2026) with k-ω SST, on four cores. The coarse run has 44 084 cells (0.3 m on the cube) and
+The code of the version after 0.14.0, run on 26 December 2026 with k-ω SST, on four cores. The coarse run has 44 084 cells (0.3 m on the cube) and
 comes to rest after 348 iterations, in under a minute. The Standard run has 637 871 cells (75 mm), comes to rest after 571 and
 takes 21 minutes.
 

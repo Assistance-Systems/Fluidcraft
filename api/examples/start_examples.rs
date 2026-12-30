@@ -112,7 +112,7 @@ fn set_up(name: &str, s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<St
 fn card_text(name: &str) -> (&'static str, &'static str) {
     match name {
         "sphere-wake" => {
-            ("Wind past a ball", "The vortices a ball sheds in a 10 m/s wind, with streamlines and the wake on a plane. Draft quality, a few minutes: raise Fidelity for the picture shown.")
+            ("Wind past a ball", "The vortices a ball sheds in a 10 m/s wind, with streamlines and the wake on a plane. Draft quality, a few minutes. It is made for the pictures: the advisor will mark the forces as not validated, and that is right.")
         }
         "wing-vortices" => (
             "Wing tip vortices",

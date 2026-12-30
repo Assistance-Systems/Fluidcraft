@@ -2235,6 +2235,29 @@ pressure still rises with the grid (0.62 → 0.72 at P1). Status **partial**: th
 late measured peaks at the outer sensors (40–60 ms, wetted earlier in the computation) and a
 finer grid are open. Details in the case README.
 
+### 3D dam break against a box (MARIN, Kleefsman 2005)
+
+[`validation/vof-kleefsman-dambreak/`](validation/vof-kleefsman-dambreak/): the green-water dam
+break of MARIN (Kleefsman et al. 2005, J. Comput. Phys. 206, 363–393; SPHERIC test 2): 1.228 × 1 ×
+0.55 m of water released in a 3.22 × 1 × 1 m tank against a 0.161 × 0.403 × 0.161 m box, with the
+water height at four probes and the pressure at eight sensors on the box (1 kHz; data file of the
+SPHERIC test case). `fv/examples/dambreak_box.rs` runs it on an octree mesh with the box cut out
+(80 mm cells, 27 700 cells, 3 s; 50 mm, 89 500 cells, 1.23 s; 30 mm, 974 000 cells, 2.5 s, 3 h 20 min on the GPU of a 4070 Ti):
+
+| | measured | 80 mm | 50 mm | 30 mm |
+|---|---|---|---|---|
+| Water at H2 above 50 mm (s) | 0.406 | 0.408 | 0.397 | 0.398 |
+| Reservoir H4 below 0.40 m (s) | 0.585 | 0.583 | 0.599 | 0.607 |
+| P1 peak, front, 21 mm up (kPa) | 9.86 | 6.13 | 9.61 | 10.94 |
+| P3 peak, front, 101 mm up (kPa) | 6.32 | 4.02 | 4.29 | 4.26 |
+| P4 peak, front, 141 mm up (kPa) | 6.89 | 3.26 | 2.55 | 3.38 |
+
+![Dam break with a box](results/kleefsman-dambreak/kleefsman_dambreak.png)
+
+The release, the front and the reservoir level are right (the reservoir to 0.01 m), and the peak
+on the lowest front sensors converge with the grid (P1 62, 97, 111 % of the measurement on 80, 50, 30 mm; P2 66, 89, 99 %). P3 reaches 67 % and P4 stays at about half its measured peak (49 % at 30 mm); the sensors on the top of the box read 30 to 65 % too high on the finest grid after 1 s. The cause of these two is not found (door opening, air, laminar model are the candidates). The pressure sensors read only faces on their own side of the box. The mean pressure on the front sensors agrees to 0 to 7 % after 1.5 s on the 30 mm grid. Status **partial**; the quick check `vof_kleefsman` (standard tier) holds the 80 mm numbers. The data file is the SPHERIC one, the numbering of its probes H1 and H3
+is the reverse of the figure's (see the case's README).
+
 ### KCS in regular head waves (Tokyo 2015 Case 2.10)
 
 [`validation/kcs-waves/`](validation/kcs-waves/): the KCS towed in regular head waves, free in
@@ -2750,7 +2773,7 @@ section](validation/fv-naca0012-lift/README.md) (`fv-naca0012-lift`). The first 
 gets a speed, and the run starts. The section gets the mesh the program makes for it. Cell sizes, wall layers, room and numerics
 are the program's own (the building has 15 heights of room behind it). Only the turbulence model is picked by hand: k-ω SST, as
 tutorial 1 has it, where the template itself adds a model for transition. All runs are steady, and the numbers are means over the
-last quarter of the iterations with the code after 0.13.0 (26 December 2026). `python3 scripts/plot_bodies_in_the_wind.py` draws
+last quarter of the iterations on 26 December 2026 with the code of the version after 0.14.0. `python3 scripts/plot_bodies_in_the_wind.py` draws
 the figures from `results/bodies-in-the-wind/*.csv`.
 
 | Case | Mesh | Quantity | Computed | Measured | Difference |

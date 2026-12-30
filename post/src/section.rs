@@ -19,6 +19,7 @@ use crate::geom::{
     SNAP, V3,
 };
 use crate::interp;
+use fluidcraft_case::field::CellType;
 use crate::prim::{LineSet, TriSurface};
 use fluidcraft_mesh::PolyMesh;
 use rayon::prelude::*;
@@ -40,6 +41,14 @@ pub struct Section {
 /// vertices get NaN); no `colour` at all draws the cut in one colour. `edges` also collects the
 /// outlines of the cut cells.
 pub fn section(set: &FieldSet, origin: V3, normal: V3, colour: Option<&[Option<Vec<f64>>]>, edges: bool) -> Section {
+    section_with(set, origin, normal, colour, edges, false)
+}
+
+/// [`section`], and with `skin` the lattice cells of a solid that touch the flow are cut too, in the
+/// colour of the flow beside them. A lattice builds a body from cubes that reach past the smooth
+/// surface the part is drawn with, so without it the corners of the cubes show up as white specks
+/// round the body. A solid cell inside the solid, away from the flow, is still left out.
+pub fn section_with(set: &FieldSet, origin: V3, normal: V3, colour: Option<&[Option<Vec<f64>>]>, edges: bool, skin: bool) -> Section {
     let n = unit(normal);
     let mut out = Section::default();
     if n == [0.0; 3] {
@@ -50,10 +59,10 @@ pub fn section(set: &FieldSet, origin: V3, normal: V3, colour: Option<&[Option<V
         let frame = Frame::new(&zone.transform);
         let (o, nz) = (frame.to_zone(origin), frame.dir_to_zone(n));
         let cells = colour.and_then(|c| c.get(zi)).and_then(|v| v.as_deref()).filter(|v| v.len() == zone.n_cells());
-        let mut cut = cut_zone(zone, o, nz, nz, cells, edges);
+        let mut cut = cut_zone(zone, o, nz, nz, cells, edges, skin);
         if cut.0.idx.is_empty() {
             // on the domain's outer face: take the cells in front
-            cut = cut_zone(zone, o, scale(nz, -1.0), nz, cells, edges);
+            cut = cut_zone(zone, o, scale(nz, -1.0), nz, cells, edges, skin);
         }
         let (w, loops, n_cut) = cut;
         out.surface.append(Valued::from_welded(&w, &frame, false, colour.is_some()));
@@ -69,9 +78,9 @@ pub fn section(set: &FieldSet, origin: V3, normal: V3, colour: Option<&[Option<V
 
 /// Cut one zone (zone frame): the plane through `o` with signed distance along `level`; triangles
 /// face `orient`. Returns the welded cut, the cut cells' outlines and the number of cells cut.
-fn cut_zone(zone: &Zone, o: V3, level: V3, orient: V3, colour: Option<&[f64]>, edges: bool) -> (Welded, Vec<Vec<V3>>, usize) {
+fn cut_zone(zone: &Zone, o: V3, level: V3, orient: V3, colour: Option<&[f64]>, edges: bool, skin: bool) -> (Welded, Vec<Vec<V3>>, usize) {
     match &zone.mesh {
-        ZoneMesh::Lattice { dims, origin, spacing } => cut_lattice(zone, &Lattice { dims: *dims, origin: *origin, h: *spacing }, o, level, orient, colour, edges),
+        ZoneMesh::Lattice { dims, origin, spacing } => cut_lattice(zone, &Lattice { dims: *dims, origin: *origin, h: *spacing }, o, level, orient, colour, edges, skin),
         ZoneMesh::Poly(mesh) => cut_poly(zone, mesh, o, level, orient, colour, edges),
     }
 }
@@ -96,7 +105,8 @@ fn column_range(lat: &Lattice, o: V3, n: V3, a: usize, b: usize, c: usize, ib: u
     Some((i_lo.max(0) as usize, i_hi.min(top) as usize))
 }
 
-fn cut_lattice(zone: &Zone, lat: &Lattice, o: V3, level: V3, orient: V3, colour: Option<&[f64]>, edges: bool) -> (Welded, Vec<Vec<V3>>, usize) {
+#[allow(clippy::too_many_arguments)]
+fn cut_lattice(zone: &Zone, lat: &Lattice, o: V3, level: V3, orient: V3, colour: Option<&[f64]>, edges: bool, skin: bool) -> (Welded, Vec<Vec<V3>>, usize) {
     let d = lat.dims;
     if lat.n_cells() == 0 {
         return (Welded::default(), vec![], 0);
@@ -120,7 +130,8 @@ fn cut_lattice(zone: &Zone, lat: &Lattice, o: V3, level: V3, orient: V3, colour:
                     ijk[b] = ib;
                     ijk[c] = ic;
                     let cell = lat.cell(ijk[0], ijk[1], ijk[2]);
-                    if !zone.drawn(cell) {
+                    let solid_skin = skin && colour.is_some() && zone.mask.get(cell).copied() == Some(CellType::Solid);
+                    if !zone.drawn(cell) && !solid_skin {
                         continue;
                     }
                     let mut node = [0usize; 8];
@@ -145,6 +156,19 @@ fn cut_lattice(zone: &Zone, lat: &Lattice, o: V3, level: V3, orient: V3, colour:
                         }),
                         None => [f64::NAN; 8],
                     };
+                    let mut vals = vals;
+                    if solid_skin {
+                        // corners with no flow around them take the mean of the ones that have it;
+                        // a cell with none at all is inside the solid
+                        let known: Vec<f64> = vals.iter().copied().filter(|v| v.is_finite()).collect();
+                        if known.is_empty() {
+                            continue;
+                        }
+                        let mean = known.iter().sum::<f64>() / known.len() as f64;
+                        for v in vals.iter_mut().filter(|v| !v.is_finite()) {
+                            *v = mean;
+                        }
+                    }
                     // where the plane crosses the 12 edges (a corner on the plane is that corner)
                     let mut poly = [(0u64, [0.0; 3], 0.0); 12];
                     let mut np = 0;
@@ -396,6 +420,25 @@ mod tests {
         let s = section(&set, [0.5, 0.5, 0.1], [0.0, 0.0, 1.0], Some(&colour(&set)), false);
         assert!((s.surface.area() - 15.0 / 16.0).abs() < 1e-6);
         assert_eq!(s.cells, 15);
+    }
+
+    #[test]
+    fn the_skin_of_a_solid_is_cut_too_when_asked_but_not_its_inside() {
+        let mut set = lattice_set([6, 6, 1], [0.0; 3], 0.25, linear, |_| [0.0; 3]);
+        // a 4 by 4 block of solid cells in the middle of a 6 by 6 lattice
+        for j in 1..5 {
+            for i in 1..5 {
+                Arc::make_mut(&mut set.zones[0].mask)[i + 6 * j] = CellType::Solid;
+            }
+        }
+        let col = colour(&set);
+        let plain = section_with(&set, [0.75, 0.75, 0.1], [0.0, 0.0, 1.0], Some(&col), false, false);
+        assert_eq!(plain.cells, 20, "only the ring of flow cells");
+        let skin = section_with(&set, [0.75, 0.75, 0.1], [0.0, 0.0, 1.0], Some(&col), false, true);
+        // the ring of solid cells next to the flow is cut as well, the 2 by 2 inside is not
+        assert_eq!(skin.cells, 32);
+        // the numbers of the flow cells do not change
+        assert!(skin.surface.area() > plain.surface.area());
     }
 
     #[test]

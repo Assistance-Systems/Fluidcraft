@@ -34,7 +34,7 @@ A second yardstick is Prandtl's lifting line for this wing, with the section as 
   iterations. The values are the mean over the last quarter of the iterations, on the wing's area of 6 m².
 
 ## Results
-The code after 0.13.0 (26 December 2026), on four cores, six minutes a run.
+The code of the version after 0.14.0, run on 26 December 2026, on four cores, six minutes a run.
 
 | Angle | Lift | Measured | Difference | Drag | Measured | Difference |
 |---|---|---|---|---|---|---|

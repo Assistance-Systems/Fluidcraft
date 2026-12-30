@@ -31,7 +31,7 @@ at 15°.
   more than 0.002 over 500 iterations, and after 6000 iterations at the latest. The values are the mean over the last quarter.
 
 ## Results
-The code after 0.13.0 (26 December 2026), each angle on four threads of a processor.
+The code of the version after 0.14.0, run on 26 December 2026, each angle on four threads of a processor.
 
 | Angle | Lift | Measured | Difference | Drag | Measured | Difference |
 |---|---|---|---|---|---|---|

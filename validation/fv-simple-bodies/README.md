@@ -30,7 +30,7 @@ other collections differ from his by up to 5 % for the same shape. The two cubes
   over the last quarter of them, on the frontal area.
 
 ## Results
-The code after 0.13.0 (26 December 2026), on a processor.
+The code of the version after 0.14.0, run on 26 December 2026, on a processor.
 
 | Body | Cells | Iterations | Drag coefficient | Measured | Difference |
 |---|---|---|---|---|---|
@@ -55,8 +55,8 @@ at a Reynolds number of 2.1 million. Such a layer lets go later, and the drag is
 166 000, and with the model for transition that the template picks by itself, the drag is 0.383, 9 % under the measured one. So
 most of the difference is the kind of flow. With cells half the size (1 736 025 cells) the faster run has 0.328, 22 % under.
 
-**Room.** The air has to go faster past a body in a narrow tunnel, and the drag rises. The template of version 0.13.0 gave every
-body 2 lengths of room before, beside and over it. That would do this to the disc and the cube:
+**Room.** The air has to go faster past a body in a narrow tunnel, and the drag rises. Up to version 0.14.0 the template gave
+every body 2 lengths of room before, beside and over it. That would do this to the disc and the cube:
 
 | Body | Room before, beside and over it | How much of the tunnel it fills | Drag coefficient | With Maskell's correction |
 |---|---|---|---|---|
