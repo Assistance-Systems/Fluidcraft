@@ -1,28 +1,55 @@
 id = "fv-blade-ntnu-bt1"
-title = "NTNU Blind test 1 turbine on its blade elements (Krogstad & Eriksen 2013)"
+title = "Model wind turbine as a disk on its blade elements (NTNU T1, Bartl and Sætran 2017)"
 
-# Physical set-up of the experiment (Krogstad, Eriksen & Melheim 2011, the workshop's invitation;
-# Krogstad & Eriksen 2013, Renewable Energy 50, 325-333):
 [setup]
-rotor = "three-bladed model turbine, D = 0.894 m, NREL S826 section along the span, chord and twist from Table 3 of the invitation (FluidCraft's preset ntnu_blind_test_1); nacelle 90 mm across; rotor centre 0.817 m above the floor"
-facility = "NTNU closed-return wind tunnel: test section 2.71 m wide, 1.80 to 1.85 m high, 11.15 m long; rotor plane 3.66 m from its entrance; inflow turbulence intensity 0.3 %"
-flow = "air at U_ref = 10 m/s; design tip speed ratio 6 (1282 rpm), tip chord Reynolds number 1.036e5 there; C_P and C_T asked for from tip speed ratio 1 to 12; blade loads and wake at 3, 6 and 10"
-measured = "power and thrust coefficients against tip speed ratio; wake traverses at x/D = 1, 3 and 5"
-model = "a propeller disk on its blade elements (rotor type turbine), Prandtl's tip loss, the S826 polar at the rotor's Reynolds number typed in; k-omega SST, steady; tunnel walls as slip walls; tower and nacelle left out"
+rotor = "the rotor of the Blind test workshops (three blades of the NREL S826 section, preset ntnu_blind_test_1) on the larger hub of the turbine T1: D = 0.944 m, chord and twist 25 mm further out; the pin at the root is left out; hub 70 mm in radius"
+facility = "NTNU's closed-return wind tunnel in Trondheim: test section 2.71 m wide, 1.81 m high and 11.15 m long; hub 0.817 m over the floor; rotor two diameters from the entrance"
+flow = "air at 11.5 m/s with 0.23 % turbulence; tip speed ratio 4.5 to 10 (6 is the design point), tip chord Reynolds number about 1.2e5 at 6"
+measured = "power and thrust coefficients against the tip speed ratio (the curve is in ../fv-turbine-ntnu-t1/power-curve.csv)"
+model = "a propeller disk on its blade elements (rotor type turbine) with Prandtl's tip loss; the section's lift and drag measured at Re 4e4 to 4e5 (Sarlak and others 2018, s826-lift.csv and s826-drag.csv), each section at its own Reynolds number; k-ω SST, steady; the tunnel's walls slide with the stream; tower and nacelle left out"
 
 [harness]
 solver = "fv"
 status = "not-validated"
 work_package = "VAL-BLADE"
-tests = "Blade-element disk (generalized actuator disk, Virtual Blade Model) of a model wind turbine: C_P and C_T against tip speed ratio and its wake against wind-tunnel measurements; the quick tier is the blade-element disk smoke test"
+tests = "Blade-element disk (generalized actuator disk, Virtual Blade Model) of a model wind turbine in its tunnel: power and thrust against the tip speed ratio, on three grids, and in the open against the theory of rotors"
 doc = ""
 runner = "cargo-test"
 
-# The tunnel runs are not built yet (README.md): the quick tier runs the fast smoke test of the
-# blade-element disk through the case contract.
 [[harness.run]]
 grid = "box-smoke"
 tier = "quick"
 package = "fluidcraft-fv"
 test = "blade_element"
 filter = "a_blade_element_disk_in_the_case_pushes_reports_and_tabulates"
+
+[[harness.run]]
+grid = "disk-31668"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotor_without_blades"
+filter = "a_coarse_blade_element_disk_takes_about_the_turbines_power"
+
+[[harness.run]]
+grid = "disk-four-speeds"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "rotor_without_blades"
+filter = "a_blade_element_disk_follows_the_turbines_curve"
+ignored = true
+
+[[harness.run]]
+grid = "disk-three-grids"
+tier = "full"
+package = "fluidcraft-fv"
+test = "rotor_without_blades"
+filter = "a_blade_element_disk_on_three_grids"
+ignored = true
+
+[[harness.run]]
+grid = "disk-in-the-open"
+tier = "full"
+package = "fluidcraft-fv"
+test = "rotor_without_blades"
+filter = "a_blade_element_disk_in_the_open_agrees_with_rotor_theory"
+ignored = true

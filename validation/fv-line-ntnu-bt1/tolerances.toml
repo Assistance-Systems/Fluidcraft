@@ -1,9 +1,7 @@
-# Not run yet (README.md). Targets once the reference is digitised: C_P and C_T as for
-# fv-blade-ntnu-bt1, and the wake's mean axial velocity within 0.1 U_ref of the traverses at
-# x/D = 1 and 3 (the spread of the workshop's LES and actuator-line predictions there).
-[performance-target]
-cp_abs_max = 0.05
-ct_abs_max = 0.08
-
-[wake-target]
-velocity_abs_max_over_u = 0.1
+# Runs as `cargo test --release -p fluidcraft-fv --test rotor_without_blades`; the tests assert themselves
+# (fv/tests/rotor_without_blades.rs). Power and thrust coefficients over the last turn against the measurements, as distances:
+#   standard:  tip speed ratio 6, 67 620 cells (8 along the radius):   C_P < 0.10, C_T < 0.08 off
+#   full:      ratio 8 on the same grid:                               C_P < 0.10, C_T < 0.08 off
+#              ratio 4.5, where the blades begin to stall:             C_P < 0.10, C_T < 0.14 off
+#              ratio 6, 346 320 cells (16):                            C_P < 0.08, C_T < 0.08 off
+# The measurement's own uncertainty at the design point is 3 % for the power and 2 % for the thrust (0.014 and 0.016).

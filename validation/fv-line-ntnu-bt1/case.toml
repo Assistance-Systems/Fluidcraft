@@ -1,27 +1,49 @@
 id = "fv-line-ntnu-bt1"
-title = "NTNU Blind test 1 turbine as an actuator line (Krogstad & Eriksen 2013)"
+title = "Model wind turbine as three turning lines of force (NTNU T1, Bartl and Sætran 2017)"
 
-# Physical set-up: as fv-blade-ntnu-bt1 (Krogstad, Eriksen & Melheim 2011; Krogstad & Eriksen 2013).
+# The rotor, the tunnel and the measurements: as fv-blade-ntnu-bt1.
 [setup]
-rotor = "three-bladed model turbine, D = 0.894 m, NREL S826 section, chord and twist from Table 3 of the invitation (preset ntnu_blind_test_1)"
-facility = "NTNU closed-return wind tunnel, 2.71 m wide, 1.80 to 1.85 m high; inflow turbulence intensity 0.3 %"
-flow = "air at U_ref = 10 m/s; tip speed ratios 3, 6 (design, 1282 rpm) and 10"
-measured = "power and thrust coefficients against tip speed ratio; wake traverses at x/D = 1, 3 and 5"
-model = "an actuator line (rotor type turbine), Gaussian width two cells, about 30 cells along the radius, the time step that takes the tips one cell; LES or k-omega SST DES, transient, averaged over the last revolutions"
+rotor = "the rotor of the Blind test workshops (three blades of the NREL S826 section, preset ntnu_blind_test_1) on the larger hub of the turbine T1: D = 0.944 m, chord and twist 25 mm further out; hub 70 mm in radius"
+facility = "NTNU's closed-return wind tunnel in Trondheim: test section 2.71 m wide, 1.81 m high and 11.15 m long; hub 0.817 m over the floor; rotor two diameters from the entrance"
+flow = "air at 11.5 m/s with 0.23 % turbulence; tip speed ratios 4.5, 6 (the design point) and 8"
+measured = "power and thrust coefficients against the tip speed ratio (the curve is in ../fv-turbine-ntnu-t1/power-curve.csv)"
+model = "an actuator line (rotor type turbine), Gaussian width two cells, Prandtl's tip loss, the section's measured lift and drag as for the disk; in time, steps that take the tips on by one cell, k-ω SST; means over the last turn"
 
 [harness]
 solver = "fv"
 status = "not-validated"
 work_package = "VAL-BLADE"
-tests = "Actuator line of a model wind turbine: C_P, C_T and the wake's tip vortices against wind-tunnel measurements; the quick tier is the actuator line smoke test"
+tests = "Actuator line of a model wind turbine in its tunnel: power and thrust at three tip speed ratios, and at the design point on two grids"
 doc = ""
 runner = "cargo-test"
 
-# The tunnel runs are not built yet (README.md): the quick tier runs the fast smoke test of the
-# actuator line through the case contract.
 [[harness.run]]
 grid = "box-smoke"
 tier = "quick"
 package = "fluidcraft-fv"
 test = "blade_element"
 filter = "an_actuator_line_in_the_case_turns_reports_and_shows"
+
+[[harness.run]]
+grid = "lines-67620"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "rotor_without_blades"
+filter = "turning_lines_of_force_take_about_the_turbines_power"
+ignored = true
+
+[[harness.run]]
+grid = "lines-67620-two-more-speeds"
+tier = "full"
+package = "fluidcraft-fv"
+test = "rotor_without_blades"
+filter = "turning_lines_of_force_at_two_more_speeds"
+ignored = true
+
+[[harness.run]]
+grid = "lines-346320"
+tier = "full"
+package = "fluidcraft-fv"
+test = "rotor_without_blades"
+filter = "turning_lines_of_force_on_a_finer_grid"
+ignored = true
