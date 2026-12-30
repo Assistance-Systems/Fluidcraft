@@ -153,6 +153,10 @@ fn pressures(of: [usize; 2], passes: f64, gpu: bool) -> [[f64; 2]; 3] {
         let face = &mut faces[along as usize];
         *face = [face[0] + mean, face[1] + measured, face[2] + 1.0];
     }
+    // (the pressures are over that of the outlet; that of the wind round the cube is what a measurement holds them against)
+    for p in [[-4.0, 0.0, 1.0], [-4.0, 4.0, 1.0], [0.0, 4.0, 1.0], [0.0, -4.0, 1.0], [4.0, 4.0, 1.0]] {
+        println!("  in the wind at {p:?} sides: {:+.3}", mean.at(p.map(|v| v * SIDE)).expect("the point lies in the wind")[0] / q);
+    }
     let _ = std::fs::remove_dir_all(&dir);
     let faces = faces.map(|[mean, measured, n]| [mean / n, measured / n]);
     for (name, [mean, measured]) in ["front", "roof", "back"].iter().zip(faces) {
