@@ -211,15 +211,19 @@ fn by_wall(before: real, on: real, beyond: real, way: real, up: real, s: u32) ->
     return held(curve(before, on, beyond, way), on, 2.0 * max(room, 0.0));
 }
 
-// what comes in a step into a cell along a link: how much fluid, what that has of each thing, and how much spreads besides. And how
-// much less all that weighs than the lattice's own fluid, the cell it comes from, the axes that a mirror turns on the way, and
-// whether that cell has a speed
-struct Comes { fluid: real, has: array<real, THINGS>, spreads: array<real, THINGS>, lacks: real, nb: u32, turns: u32, goes: bool }
+// what comes in a step into a cell along a link: how much fluid, how much less than the lattice's own fluid all that weighs which comes,
+// the cell it comes from, the axes that a mirror turns on the way, and whether that cell has a speed
+struct Comes { fluid: real, lacks: real, nb: u32, turns: u32, goes: bool }
 
-// that of the link `i` into the cell `idx` at `p`: `along` in carry.rs
-fn along(idx: u32, p: vec3<i32>, i: u32) -> Comes {
+// that of the link `i` into the cell `idx` at `p`, and what the fluid that comes has of each thing and how much spreads besides: `along`
+// in carry.rs. (Those are arrays of their own: the compiler of DirectX 12 has a whole loop unrolled for a write into an array of a
+// struct, and gives up where it cannot tell how long the loop is.)
+fn along(idx: u32, p: vec3<i32>, i: u32, brought: ptr<function, array<real, THINGS>>, spread: ptr<function, array<real, THINGS>>) -> Comes {
     var c: Comes;
-    c.fluid = 0.0;
+    for (var s = 0u; s < THINGS; s++) {
+        (*brought)[s] = 0.0;
+        (*spread)[s] = 0.0;
+    }
     let there = resolve(p, i, -1);
     let nb = there.x;
     let kind = flags[nb];
@@ -228,7 +232,7 @@ fn along(idx: u32, p: vec3<i32>, i: u32) -> Comes {
     if (kind == VEL) {
         let comes: real = max(push(bnd[idx], i), 0.0);
         c.fluid = comes;
-        for (var s = 0u; s < THINGS; s++) { c.has[s] = now[has(nb, s)]; }
+        for (var s = 0u; s < THINGS; s++) { (*brought)[s] = now[has(nb, s)]; }
         return c;
     }
     let turned = mirror(i, there.y);
@@ -268,9 +272,9 @@ fn along(idx: u32, p: vec3<i32>, i: u32) -> Comes {
             if (sees) { further = now[has(after_it, s)] - (up + on); }
             if (at_edge) { brings = up + by_wall(before, on, further, far_along, up, s); } else { brings = up + ahead(before, on, further, far_along); }
         }
-        c.has[s] = brings;
+        (*brought)[s] = brings;
         let spreads: real = max(things[s].still + things[s].eddies * eddy - too_much, 0.0);
-        c.spreads[s] = 6.0 * w * spreads * (t - v);
+        (*spread)[s] = 6.0 * w * spreads * (t - v);
         if (WEIGHED) { c.lacks += things[s].lighter * (comes * (brings - things[s].level) + 6.0 * w * (spreads + (real(NU) + eddy)) * (t - v)); }
     }
     return c;
@@ -284,12 +288,14 @@ fn carry(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) 
     if (flags[idx] != FLUID) { return; }
     let p = place(idx);
     var gets: array<real, THINGS>;
+    var brought: array<real, THINGS>;
+    var spread: array<real, THINGS>;
     // what comes would do this to the speed if all of it were as heavy as the lattice's own fluid, and that is so much too much
     var all = vec3<real>(0.0);
     var lacking = vec3<real>(0.0);
     for (var i = 1u; i < Q; i++) {
-        let c = along(idx, p, i);
-        for (var s = 0u; s < THINGS; s++) { gets[s] += c.fluid * (c.has[s] - now[has(idx, s)]) + c.spreads[s]; }
+        let c = along(idx, p, i, &brought, &spread);
+        for (var s = 0u; s < THINGS; s++) { gets[s] += c.fluid * (brought[s] - now[has(idx, s)]) + spread[s]; }
         if (WEIGHED && c.goes) {
             let turned = select(vec3<real>(1.0), vec3<real>(-1.0), (vec3<u32>(c.turns) & vec3<u32>(1u, 2u, 4u)) != vec3<u32>(0u));
             let faster = 0.5 * (turned * speed(c.nb) - speed(idx));
@@ -470,8 +476,7 @@ fn slope_of(idx: u32, p: vec3<i32>, b: vec3<real>) -> vec3<real> {
 fn further(p: vec3<i32>, axis: u32, way: i32) -> vec2<u32> {
     let n = vec3<i32>(i32(P.nx), i32(P.ny), i32(P.nz));
     let w = wrap(p[axis] + way, n[axis], axis);
-    var q = p;
-    q[axis] = w.x;
+    let q = select(p, vec3<i32>(w.x), vec3<u32>(axis) == vec3<u32>(0u, 1u, 2u));
     let cell = u32(q.x + n.x * (q.y + n.y * q.z));
     if (w.y != 0) { return vec2<u32>(cell, 2u); }
     // (past any other side the last cell comes back)
@@ -517,13 +522,15 @@ fn turning(idx: u32, p: vec3<i32>) -> vec3<real> {
     for (var a = 0u; a < 3u; a++) {
         let l = on_the_side(idx, p, a, -1);
         let r = on_the_side(idx, p, a, 1);
+        var much: real = 0.0;
         if (l.count == 2u && r.count == 2u) {
-            turns[a] = (6.0 * own[a] - 4.0 * (l.near + r.near) + (l.far + r.far)) / 16.0;
+            much = (6.0 * own[a] - 4.0 * (l.near + r.near) + (l.far + r.far)) / 16.0;
         } else if (l.count == 1u && r.count == 2u) {
-            turns[a] = (3.0 * (own[a] - r.near) + (r.far - l.near)) / 8.0;
+            much = (3.0 * (own[a] - r.near) + (r.far - l.near)) / 8.0;
         } else if (l.count == 2u && r.count == 1u) {
-            turns[a] = (3.0 * (own[a] - l.near) + (l.far - r.near)) / 8.0;
+            much = (3.0 * (own[a] - l.near) + (l.far - r.near)) / 8.0;
         }
+        turns = select(turns, vec3<real>(much), vec3<u32>(a) == vec3<u32>(0u, 1u, 2u));
     }
     return turns;
 }
@@ -559,11 +566,13 @@ fn lift_weighed(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_
 // what comes along the links of the place k: the sum over them, less what the cell of the parent had
 fn comes_over(k: u32) -> array<real, THINGS> {
     var sum: array<real, THINGS>;
+    var brought: array<real, THINGS>;
+    var spread: array<real, THINGS>;
     for (var l = places[k].y; l < places[k + 1u].y; l++) {
         let way = ways[l];
-        let c = along(way.cell, place(way.cell), way.dir);
+        let c = along(way.cell, place(way.cell), way.dir, &brought, &spread);
         let part = real(way.part);
-        for (var s = 0u; s < THINGS; s++) { sum[s] += part * (c.fluid * (c.has[s] - tolls[k * THINGS + s].had) + c.spreads[s]); }
+        for (var s = 0u; s < THINGS; s++) { sum[s] += part * (c.fluid * (brought[s] - tolls[k * THINGS + s].had) + spread[s]); }
     }
     return sum;
 }
