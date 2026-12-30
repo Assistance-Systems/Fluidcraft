@@ -436,10 +436,13 @@ pub fn go_along(output: &Path, case: &str, runs: &[PathBuf]) -> std::io::Result<
         return Ok(());
     }
     std::fs::create_dir_all(&here)?;
-    // whole or not at all, for a reader that looks in while it is written
-    let tmp = here.join("along.json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&all).unwrap_or_default())?;
-    std::fs::rename(tmp, here.join(ALONG))
+    write_whole(&here.join(ALONG), &all)
+}
+
+/// Write `what` in the file `path`, whole or not at all for a reader that looks in while it is written. Studio reads such
+/// files many times a second, and Windows does not replace a file that somebody has open: it is tried again then.
+fn write_whole(path: &Path, what: &impl Serialize) -> std::io::Result<()> {
+    crate::restart::write_atomic(path, &serde_json::to_vec_pretty(what).unwrap_or_default())
 }
 
 pub fn read_manifest(dir: &Path) -> std::io::Result<RunManifest> {
@@ -448,9 +451,7 @@ pub fn read_manifest(dir: &Path) -> std::io::Result<RunManifest> {
 }
 
 fn write_manifest(dir: &Path, m: &RunManifest) -> std::io::Result<()> {
-    let tmp = dir.join("run.json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(m).unwrap_or_default())?;
-    std::fs::rename(tmp, dir.join("run.json"))
+    write_whole(&dir.join("run.json"), m)
 }
 
 /// The run in `dir`, a variant of a study, has the set-up its case was given since: it is an
@@ -796,10 +797,7 @@ impl RunWriter {
     /// The case's hull pressure panels, once the run has laid them out: `panels.json` and the
     /// header of `panels.csv` (a comma in a name becomes a semicolon there).
     pub fn panel_layout(&mut self, panels: &[PanelLayout]) -> std::io::Result<()> {
-        // whole or not at all, for a reader that looks in while the run writes it
-        let tmp = self.dir.join("panels.json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&serde_json::json!({ "panels": panels })).unwrap_or_default())?;
-        std::fs::rename(tmp, self.dir.join("panels.json"))?;
+        write_whole(&self.dir.join("panels.json"), &serde_json::json!({ "panels": panels }))?;
         let mut f = std::io::BufWriter::new(std::fs::File::create(self.dir.join("panels.csv"))?);
         let name = |p: &PanelLayout| p.name.replace(',', ";");
         let head: Vec<String> = std::iter::once("time [s]".to_string())
@@ -1035,6 +1033,39 @@ mod tests {
         assert!(told.contains("run.json") && told.contains(&w.dir.display().to_string()) && told.contains(&e.to_string()), "{told}");
         assert_eq!(w.failed("samples.csv", &e), None);
         assert_eq!(w.lost(), Some(format!("run.json: {e}").as_str()));
+        std::fs::remove_dir_all(&out).ok();
+    }
+
+    /// Studio reads a run's file many times a second while the run writes it, and Windows does not replace a file that
+    /// somebody has open. One write that got lost at the end would leave the run going for ever.
+    #[test]
+    fn a_runs_file_is_written_while_others_read_it() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let out = std::env::temp_dir().join(format!("fluidcraft-read-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut w = RunWriter::create(&out, RunManifest::new(0, "fv_rans"), "").unwrap();
+        let (dir, done) = (w.dir.clone(), AtomicBool::new(false));
+        // (what a reader gets is whole; at the moment the file is replaced it may get none)
+        let read = || {
+            while !done.load(Relaxed) {
+                assert!(!read_manifest(&dir).is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidData));
+            }
+        };
+        let written = std::thread::scope(|t| {
+            let readers = [t.spawn(read), t.spawn(read), t.spawn(read)];
+            let written = (1..=100).try_for_each(|n| {
+                w.manifest.steps = n;
+                w.write_manifest()
+            });
+            done.store(true, Relaxed);
+            readers.into_iter().for_each(|r| r.join().expect("a whole file"));
+            written
+        });
+        written.unwrap();
+        assert_eq!(read_manifest(&dir).unwrap().steps, 100);
+        // and nothing is left beside it
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+        assert!(!files.iter().any(|f| f.ends_with(".partial") || f.ends_with(".tmp")), "{files:?}");
         std::fs::remove_dir_all(&out).ok();
     }
 

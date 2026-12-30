@@ -17,6 +17,7 @@ use crate::session::{Part, Session};
 use fluidcraft::case::{shown_as, values_in, Case, MeshKind, RefArea, ReportKind, RunKind, StopCriterion, StopKind};
 use fluidcraft::parts::PartSource;
 use fluidcraft::preflight::{duration, flow_throughs_of, level_of, takes_level, Level};
+use fluidcraft_case::restart::write_atomic;
 use fluidcraft_case::setup::Continuum;
 use fluidcraft_case::units::{self, Quantity};
 use fluidcraft_case::wind::named_bearing;
@@ -1280,8 +1281,7 @@ fn write(file: &Path, p: &StudyProgress) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     // (whole or not at all: a study is written again after every variant)
-    let part = file.with_extension("json.part");
-    std::fs::write(&part, text).and_then(|()| std::fs::rename(&part, file)).map_err(|e| format!("{}: {e}", file.display()))
+    write_atomic(file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 impl Session {

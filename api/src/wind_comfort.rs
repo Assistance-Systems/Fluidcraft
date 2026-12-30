@@ -108,9 +108,7 @@ fn go_along(was: &Path, out: &Path) -> std::io::Result<()> {
     }
     std::fs::create_dir_all(&own)?;
     // whole or not at all, for a reader that looks in while it is written
-    let tmp = own.join("along.json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&others).unwrap_or_default())?;
-    std::fs::rename(tmp, own.join(ALONG))
+    fluidcraft_case::restart::write_atomic(&own.join(ALONG), &serde_json::to_vec_pretty(&others).unwrap_or_default())
 }
 
 impl Session {
