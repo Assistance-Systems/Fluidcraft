@@ -570,7 +570,7 @@ mod tests {
     #[test]
     fn a_fire_in_still_air_is_measured_right_over_it() {
         let names = |v: Vec<&Report>| v.into_iter().map(|r| r.name.clone()).collect::<Vec<_>>();
-        let first = |s: &Session| s.case.reports.iter().take(2).map(|r| (r.name.clone(), r.kind.clone(), r.average_over.clone())).collect::<Vec<_>>();
+        let first = |s: &Session| s.case.reports.iter().take(2).map(|r| (r.name.clone(), r.kind.clone(), r.average_over)).collect::<Vec<_>>();
         let probe = |at: [f64; 3], field: FieldRef, unit: &str| ReportKind::Probe { at, quantity: Default::default(), field: Some(field), at_part: None, field_unit: unit.into() };
         let over = |at: [f64; 3]| (probe(at, FieldRef::new("Temperature"), "K"), probe(at, FieldRef { name: "Velocity".into(), component: Component::Z }, "m/s"));
 
@@ -581,7 +581,7 @@ mod tests {
         ok(&mut s, "case.still_air", json!({"seconds": 20.0}));
         let (warm, fast) = over([0.0, 0.0, 2.3]);
         let last = Some(Window::LastTime(10.0));
-        assert_eq!(first(&s), [("Temperature over the fire".to_string(), warm, last.clone()), ("Upward speed over the fire".to_string(), fast, last)]);
+        assert_eq!(first(&s), [("Temperature over the fire".to_string(), warm, last), ("Upward speed over the fire".to_string(), fast, last)]);
         assert_eq!(names(measured(&s.case)), ["Temperature over the fire", "Upward speed over the fire"]);
         assert_eq!((s.case.monitors.0[0].name.as_str(), &s.case.monitors.0[0].reports), ("Over the fire", &names(measured(&s.case))));
         // in a wind the forces are what a run is for
