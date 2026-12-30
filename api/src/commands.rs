@@ -12,7 +12,7 @@ use fluidcraft::model::TemplateInputs;
 use fluidcraft_case::setup::SetupEdit;
 use fluidcraft::case::{Basis, Case, Edit, Kind, MeshKind, Monitor, MeshSpec, Report, RunKind, Scene, SolverMethod, StopCriterion, StopKind};
 use fluidcraft::solver::Collision;
-use fluidcraft::tunnel::{level_cells, level_grids, memory_of, InitMode, InitOpts, RefineOpts};
+use fluidcraft::tunnel::{level_cells, level_grids, memory_of, InitMode, PrecursorOpts, RefineOpts, MOST_DISTURBANCE};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -3049,6 +3049,21 @@ fn case_get(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
     Ok(whole_case(s).into())
 }
 
+/// How the lattice Boltzmann solver starts the flow field. What is not given stays as it is.
+#[derive(Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct StartSet {
+    /// The free stream everywhere (`freestream`), at rest (`rest`), or from a simplified run (`precursor`).
+    pub mode: Option<InitMode>,
+    /// The simplified run of `precursor`.
+    pub precursor: Option<PrecursorOpts>,
+    /// How uneven the flow is when the run starts: a weak swirl across the wind, round the part, with this share of the
+    /// wind's speed (0.02, 2 %, in a new case; 0: none; 0.2 at most). It leaves with the wind in the first flow-through.
+    /// Without it the wake of a part that is the same on both sides, such as a ball, a mast or a box, stays even for some
+    /// thirty of its lengths before it swings and sheds vortices.
+    pub disturbance: Option<f64>,
+}
+
 #[derive(Deserialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct CaseSet {
@@ -3082,7 +3097,7 @@ pub struct CaseSet {
     /// How the lattice Boltzmann solver starts the flow field: free stream, at rest, or from a
     /// simplified precursor run. A finite-volume solver starts from its physics' velocity
     /// (physics.set `initial`), and this is refused for it when it is not the free stream.
-    pub init: Option<InitOpts>,
+    pub init: Option<StartSet>,
     /// Output folder for export.results.
     pub out: Option<PathBuf>,
     /// Local grid refinement of the lattice: `mode` off, auto (levels from the cells across
@@ -3124,7 +3139,8 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     }
     // the finite-volume solvers start from their physics' velocity, not from the tunnel's init
     let lattice = matches!(s.case.solver.method, SolverMethod::Lbm { .. }) || p.collision.is_some();
-    if !lattice && p.init.as_ref().is_some_and(|i| i.mode != InitMode::Freestream) {
+    let (start, now) = (p.init.unwrap_or_default(), s.case.tunnel.init.disturbance);
+    if !lattice && (start.mode.is_some_and(|m| m != InitMode::Freestream) || start.disturbance.is_some_and(|d| d != now)) {
         let physics = s.case.setup.regions.get(0).map_or("Fluid", |r| r.physics.as_str()).to_string();
         return Err(bad(format!(
             "init is how the lattice Boltzmann solver starts the flow; this case runs a finite-volume solver, which starts from its physics' velocity: physics.set {{\"name\": \"{physics}\", \"initial\": {{\"type\": \"uniform\", \"velocity\": [0, 0, 0]}}}} starts it at rest (region.initial for one region)"
@@ -3143,6 +3159,7 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     within("nu", p.nu, 1e-12, 10.0)?;
     within("rho", p.rho, 1e-6, 1e5)?;
     within("flow_throughs", p.flow_throughs, 0.05, 1000.0)?;
+    within("init.disturbance", start.disturbance, 0.0, MOST_DISTURBANCE)?;
     if let Some(c) = p.cells {
         if !(8..=1024).contains(&c) {
             return Err(bad(format!("cells must be between 8 and 1024, got {c}")));
@@ -3171,8 +3188,14 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     if let Some(v) = p.rho {
         o.rho = v;
     }
-    if let Some(v) = p.init {
-        o.init = v;
+    if let Some(v) = start.mode {
+        o.init.mode = v;
+    }
+    if let Some(v) = start.precursor {
+        o.init.precursor = v;
+    }
+    if let Some(v) = start.disturbance {
+        o.init.disturbance = v;
     }
     if let Some(v) = p.out {
         o.out = v;

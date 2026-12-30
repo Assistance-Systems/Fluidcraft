@@ -4,7 +4,7 @@
 //! ([`run`]) and the desktop app drive the same code. [`TunnelOpts`] is also the on-disk case
 //! file (TOML, `*.fluidcraft.toml`).
 
-use crate::geometry::{Grid, Shape, TriMesh};
+use crate::geometry::{Grid, Shape, TriMesh, V3};
 use crate::lattice::{D3Q19, D3Q27};
 use crate::mean_wind::{MeanWind, WindMean};
 use crate::meshview::LatticeMesh;
@@ -228,11 +228,22 @@ pub struct InitOpts {
     pub mode: InitMode,
     /// The simplified run used by [`InitMode::Precursor`].
     pub precursor: PrecursorOpts,
+    /// How uneven the flow is when the run starts: a weak swirl across the wind, round the part, with this share of the
+    /// wind's speed (0.02: 2 %; 0: none; 0.2 at most). It leaves with the wind in the first flow-through. A part that is the
+    /// same on both sides, such as a ball, a mast or a box, lies evenly on the lattice, and without anything uneven its wake
+    /// takes some thirty of its lengths before it swings and sheds vortices. New cases have 2 %; a case file that says
+    /// nothing has none.
+    pub disturbance: f64,
 }
+
+/// The [`InitOpts::disturbance`] of a new case.
+pub const START_DISTURBANCE: f64 = 0.02;
+/// The largest [`InitOpts::disturbance`]: more is a wind from another side.
+pub const MOST_DISTURBANCE: f64 = 0.2;
 
 impl Default for InitOpts {
     fn default() -> Self {
-        InitOpts { mode: InitMode::Freestream, precursor: PrecursorOpts::default() }
+        InitOpts { mode: InitMode::Freestream, precursor: PrecursorOpts::default(), disturbance: 0.0 }
     }
 }
 
@@ -1048,6 +1059,25 @@ fn fits(size: [f64; 3], o: &TunnelOpts) -> Result<Option<String>, String> {
     }
 }
 
+/// Where the walls and mirrors at the sides of a tunnel lie, along Y and Z, whose fluid reaches from `lo` to `hi`; None at
+/// the other sides, which the flow may cross.
+fn closed_sides((lo, hi): (V3, V3), kinds: &[[Face; 2]; 3]) -> [[Option<f64>; 2]; 2] {
+    let closed = |side: Face| matches!(side, Face::Wall | Face::Symmetry);
+    [1, 2].map(|a| [closed(kinds[a][0]).then_some(lo[a]), closed(kinds[a][1]).then_some(hi[a])])
+}
+
+/// A weak swirl for a flow to start with, of the speed `by` across the wind: it turns once in four lengths `l` along the
+/// wind, fades a length away from the line through `middle`, and comes to rest at the sides `closed` to the flow.
+fn swirl(by: f64, middle: V3, l: f64, closed: [[Option<f64>; 2]; 2]) -> impl Fn(V3) -> V3 + Sync {
+    move |p| {
+        let d: V3 = std::array::from_fn(|a| (p[a] - middle[a]) / l);
+        let (sin, cos) = (0.25 * std::f64::consts::TAU * d[0]).sin_cos();
+        let fade = by * (-(d[1] * d[1] + d[2] * d[2])).exp();
+        let across = |a: usize| closed[a - 1].iter().flatten().fold(fade, |v, side| v * (2.0 * (p[a] - side).abs() / l).min(1.0));
+        [0.0, across(1) * sin, across(2) * cos]
+    }
+}
+
 impl TunnelCase {
     pub fn from_stl(o: &TunnelOpts, gpu: bool) -> Result<TunnelCase, String> {
         TunnelCase::new(read_part_whole(o)?.mesh(), o, gpu)
@@ -1183,6 +1213,11 @@ impl TunnelCase {
             }
         }
         solver.set_gusts(gusts.as_ref());
+        if o.init.disturbance > 0.0 && seed.is_none() {
+            let middle = std::array::from_fn(|a| 0.5 * (mesh_lo[a] + mesh_hi[a]));
+            let closed = closed_sides(solver.levels[0].solver.room(), &faces.kinds);
+            solver.stir(swirl(o.init.disturbance.min(MOST_DISTURBANCE) * u, middle, l, closed));
+        }
         let init_note = match seed {
             Some(mut pre) => {
                 let s = pre.sim.levels();
@@ -1196,10 +1231,16 @@ impl TunnelCase {
                 )
             }
             None if re_cap.is_some() => format!("simplified run: laminar, Re capped at {re:.0} (full case Re = {re_full:.0}), starting from the free stream"),
-            None => match o.init.mode {
-                InitMode::Rest => "initialised at rest, inlet speed ramped up".into(),
-                _ => "initialised with the free-stream velocity everywhere".into(),
-            },
+            None => {
+                let from = match o.init.mode {
+                    InitMode::Rest => "initialised at rest, inlet speed ramped up",
+                    _ => "initialised with the free-stream velocity everywhere",
+                };
+                match o.init.disturbance.min(MOST_DISTURBANCE) {
+                    d if d > 0.0 => format!("{from}, with a swirl of {} % of it round the part", (1e4 * d).round() / 100.0),
+                    _ => from.into(),
+                }
+            }
         };
         let cell_counts = solver.cells();
         if !zones.is_empty() {
@@ -2453,6 +2494,46 @@ mod tests {
         let mut fs = TunnelCase::new(TriMesh::new(tris.clone()), &o, false).unwrap();
         assert!(mean_ux(&mut fs) > 0.9 * U_LAT);
         assert!(fs.init_note.contains("free-stream"));
+    }
+
+    /// A flow may start with a weak swirl round the part, so that a part that is the same on both sides does not keep its
+    /// wake even: the force across the wind is there at once, and without the swirl it is only rounding.
+    #[test]
+    fn a_disturbed_start_is_uneven() {
+        let ball = || TriMesh::new(stl::icosphere([0.0; 3], 0.5, 2));
+        let fixed = RefineOpts { mode: RefineMode::Fixed, levels: 1, margin: 0.2, wake: 0.2, ..Default::default() };
+        for (collision, refinement) in [(Collision::Trt, RefineOpts::default()), (Collision::Cumulant, RefineOpts::default()), (Collision::Cumulant, fixed)] {
+            let start = |disturbance: f64| {
+                let init = InitOpts { disturbance, ..Default::default() };
+                TunnelCase::new(ball(), &TunnelOpts { cells: 16, flow_throughs: 1.0, collision, refinement: refinement.clone(), init, ..Default::default() }, false).unwrap()
+            };
+            let mut c = start(START_DISTURBANCE);
+            assert!(c.init_note.contains("a swirl of 2"), "{}", c.init_note);
+            let u = c.u_lat;
+            let mut at = |p: V3| c.sim.state().sample_moments(p).1.map(|v| v / u);
+            // ahead of the ball it goes one way, behind it the other way, and none of it reaches the sides
+            let ([a, b], side) = ([-1.0, 1.0].map(|x| at([x, 0.0, 0.0])), at([1.0, 1.9, 0.0]));
+            assert!((a[1] + 0.02).abs() < 1e-3 && (b[1] - 0.02).abs() < 1e-3 && a[2].abs() < 1e-3, "{collision:?}: {a:?}, {b:?}");
+            assert!((a[0] - 1.0).abs() < 1e-3 && side[1].abs() < 1e-3, "{collision:?}: {a:?}, {side:?}");
+            let across = |c: &mut TunnelCase| {
+                let s = c.advance(60);
+                s.force[1].hypot(s.force[2]) / s.force[0].abs()
+            };
+            let (with, without) = (across(&mut c), across(&mut start(0.0)));
+            assert!(with > 2e-3 && without < 1e-4, "{collision:?}: {with:.1e} with the swirl, {without:.1e} without");
+        }
+    }
+
+    /// The swirl a flow starts with does not go through a ground or a mirror.
+    #[test]
+    fn a_disturbed_start_keeps_to_its_side_of_a_wall() {
+        let mut kinds = TUNNEL_FACES;
+        kinds[2][0] = Face::Symmetry;
+        let v = swirl(1.0, [0.0; 3], 1.0, closed_sides(([-2.0, -2.0, -0.5], [2.0; 3]), &kinds));
+        assert_eq!(v([0.0, 0.0, -0.5]), [0.0; 3]);
+        assert_eq!(v([0.0, 0.0, 0.0]), [0.0, 0.0, 1.0]);
+        let (low, high) = (v([0.0, 0.0, -0.25])[2], v([0.0, 0.0, 0.25])[2]);
+        assert!((low - 0.5 * high).abs() < 1e-12, "{low} and {high}");
     }
 
     #[test]

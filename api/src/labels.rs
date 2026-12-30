@@ -206,6 +206,7 @@ pub(crate) fn field_words(field: &str) -> String {
             "y_plus" => "y+".to_string(),
             "nu" => "kinematic viscosity".to_string(),
             "rho" => "density".to_string(),
+            "init" => "start".to_string(),
             w => w.replace('_', " "),
         })
         .collect();

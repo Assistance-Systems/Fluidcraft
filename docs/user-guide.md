@@ -1903,9 +1903,17 @@ too:
 | `precursor` | A simplified run first: laminar (no turbulence model), TRT on D3Q19, Reynolds number capped (500 by default, lower if the grid needs it for stability), on a grid with half the cells across the part. Its velocity and pressure field is interpolated onto the full grid, and the full model starts from there |
 | `rest` | Fluid at rest, inlet speed ramped up over half a flow-through (the behaviour before 0.3) |
 
+Each of them starts with a weak swirl across the wind, round the part (*Start disturbance*, 2 % of the
+wind's speed in a new case). A real wind is never quite even. A ball, a mast or a box is the same on
+both sides, though, and lies evenly on the lattice, and without anything uneven its wake stays even
+for some thirty lengths of the part, longer than most runs: no vortices show, and the drag is lower
+than that of the developed flow. The swirl leaves with the wind in the first flow-through. 0 turns it
+off, and a case file from before this setting, which says nothing of it, has none.
+
 ```toml
 [tunnel.init]
 mode = "precursor"
+disturbance = 0.02    # share of the wind's speed, 0 for none
 
 [tunnel.init.precursor]
 collision = "trt"     # or "cumulant"

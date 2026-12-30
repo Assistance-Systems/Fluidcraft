@@ -303,6 +303,10 @@ pub fn settings(case: &Case, part_size: Option<[f64; 3]>, nb: bool) -> Vec<Setti
         InitMode::Precursor => "precursor",
     };
     v.push(Setting::new(run, if nb { "Startfelt" } else { "Initial field" }, init, "", src_of(o.init.mode, d.init.mode)));
+    if matches!(case.solver.method, SolverMethod::Lbm { .. }) && o.init.disturbance > 0.0 {
+        let (name, share) = (if nb { "Forstyrrelse ved start" } else { "Start disturbance" }, 100.0 * o.init.disturbance);
+        v.push(Setting::new(run, name, num(share), "%", src_of(o.init.disturbance, fluidcraft::tunnel::START_DISTURBANCE)));
+    }
     match &case.solver.method {
         SolverMethod::Lbm { collision, gpu } => {
             v.push(Setting::new(solver, if nb { "Metode" } else { "Method" }, format!("Lattice Boltzmann, {}", collision_name(*collision)), "", src_of(*collision, d.collision)));

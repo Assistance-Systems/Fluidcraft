@@ -228,12 +228,12 @@ fn units_of(scale: f64) -> String {
 }
 
 /// The lattice Boltzmann solver's start (`case.set` `init`) with `key` changed: `mode` (rest,
-/// freestream, precursor), or the simplified run's `precursor.collision`, `precursor.coarsen`,
-/// `precursor.max_reynolds` or `precursor.flow_throughs`.
+/// freestream, precursor), `disturbance`, or the simplified run's `precursor.collision`,
+/// `precursor.coarsen`, `precursor.max_reynolds` or `precursor.flow_throughs`.
 pub fn lbm_init_edit(init: &fluidcraft::tunnel::InitOpts, key: &str, new: Value) -> Option<Value> {
     let mut j = serde_json::to_value(init).ok()?;
     match key {
-        "mode" => j["mode"] = new,
+        "mode" | "disturbance" => j[key] = new,
         // a grid picked from the drop-down comes as text
         "precursor.coarsen" => j["precursor"]["coarsen"] = json!(new.as_u64().or_else(|| new.as_str()?.parse().ok())?),
         k => {
@@ -2217,6 +2217,7 @@ impl Panel<'_> {
             ("precursor", "Simplified run first: laminar, on a coarser grid"),
         ]);
         self.pick(ui, "lbm_init.mode", "Start of the lattice Boltzmann run", &mode, &modes);
+        self.num(ui, "lbm_init.disturbance", "Start disturbance", init.disturbance, "%", Dim::NONE);
         if init.mode != InitMode::Precursor {
             return;
         }
@@ -3811,6 +3812,17 @@ fn check_waves(p: &mut Panel<'_>, ui: &mut egui::Ui, c: &fluidcraft_case::setup:
 mod tests {
     use super::*;
     use crate::setuptree::outline;
+
+    /// The start of a lattice run is changed one thing at a time.
+    #[test]
+    fn one_thing_of_a_lattice_start_changes() {
+        let init = fluidcraft::tunnel::InitOpts { disturbance: 0.02, ..Default::default() };
+        let as_file = |key: &str, new: Value| lbm_init_edit(&init, key, new).map(|j| serde_json::from_value::<fluidcraft::tunnel::InitOpts>(j).unwrap());
+        assert_eq!(as_file("disturbance", json!(0.05)).unwrap(), fluidcraft::tunnel::InitOpts { disturbance: 0.05, ..init.clone() });
+        let coarse = as_file("precursor.coarsen", json!("4")).unwrap();
+        assert_eq!((coarse.precursor.coarsen, coarse.disturbance), (4, 0.02));
+        assert!(as_file("no.such.thing", json!(1.0)).is_none());
+    }
 
     /// The region's domain rows: a length typed makes all six yours, the unit converts them with
     /// the part's size, the ground check moves the floor, and a lattice Boltzmann run shows its

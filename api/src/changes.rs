@@ -625,6 +625,9 @@ fn whose(path: &[String]) -> (String, &[String]) {
     (found.0, &path[found.1.min(path.len())..])
 }
 
+/// The settings kept as a share and told in per cent.
+const SHARES: [&str; 2] = ["intensity", "disturbance"];
+
 /// A difference in words, `field` of the object `whose`.
 fn told(whose: &str, field: &[String], d: &Differs) -> Changed {
     let Some(last) = field.last() else {
@@ -645,7 +648,7 @@ fn told(whose: &str, field: &[String], d: &Differs) -> Changed {
     let name = field.iter().rev().find(|k| k.parse::<usize>().is_err()).unwrap_or(last).as_str();
     // the automatic cell size and number of layers of a mesh are written 0
     let automatic = |v: &Option<Value>| matches!(name, "base_size" | "prism_layers") && v.as_ref().and_then(Value::as_f64) == Some(0.0);
-    let number = |v: &Option<Value>| v.as_ref().filter(|_| !automatic(v) && name != "intensity").and_then(Value::as_f64);
+    let number = |v: &Option<Value>| v.as_ref().filter(|_| !automatic(v) && !SHARES.contains(&name)).and_then(Value::as_f64);
     if let (Some(x), Some(y)) = (number(&d.from), number(&d.to)) {
         let (from, to) = numbers(x, y, &unit_of(name));
         return Changed::new(what, from, to);
@@ -692,7 +695,7 @@ fn value_words(v: &Value, name: &str) -> Option<String> {
     let (value, unit) = (|v: f64| num(shown(v, &si).0), shown(0.0, &si).1);
     let with_unit = |t: String| if unit.is_empty() { t } else { format!("{t} {unit}") };
     match v {
-        Value::Number(n) if name == "intensity" => Some(format!("{} %", num(100.0 * n.as_f64()?))),
+        Value::Number(n) if SHARES.contains(&name) => Some(format!("{} %", num(100.0 * n.as_f64()?))),
         Value::Number(n) => Some(with_unit(value(n.as_f64()?))),
         Value::Bool(on) => Some(if *on { "on" } else { "off" }.into()),
         Value::String(t) if t.chars().count() <= 60 => Some(t.replace('_', " ")),
@@ -848,6 +851,20 @@ mod tests {
         let (steady, gusty) = (with(Value::Null), with(json!({})));
         assert_eq!(told_of(&steady, &gusty, Shape::Same), ["Wind gusts of boundary \"Inlet\" switched on"]);
         assert_eq!(told_of(&gusty, &steady, Shape::Same), ["Wind gusts of boundary \"Inlet\" switched off"]);
+    }
+
+    /// How the lattice Boltzmann solver starts is told where that solver runs, a share of the wind in per cent.
+    #[test]
+    fn the_start_of_a_lattice_run_is_told() {
+        let (lattice, start) = (json!({"method": {"method": "lbm", "collision": "trt", "gpu": false}}), json!({"init": {"mode": "rest", "disturbance": 0.05}}));
+        let mut s = tunnel();
+        ok(&mut s, "solver.set", lattice);
+        let before = s.case.clone();
+        ok(&mut s, "case.set", start);
+        let what = ["Start disturbance of the wind tunnel 2 % → 5 %", "Start mode of the wind tunnel freestream → rest"];
+        let mut told = told_of(&before, &s.case, Shape::Same);
+        told.sort();
+        assert_eq!(told, what);
     }
 
     /// Scenes, plots, new reports and the output folder do not explain an answer.

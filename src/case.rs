@@ -2828,8 +2828,15 @@ pub struct Case {
 
 impl Default for Case {
     fn default() -> Self {
-        Case::from_tunnel(TunnelOpts::default())
+        Case::from_tunnel(unevenly_started(TunnelOpts::default()))
     }
+}
+
+/// `o` with the weak swirl that the lattice Boltzmann runs of a new case start with
+/// ([`crate::tunnel::InitOpts::disturbance`]).
+fn unevenly_started(mut o: TunnelOpts) -> TunnelOpts {
+    o.init.disturbance = crate::tunnel::START_DISTURBANCE;
+    o
 }
 
 /// Kinds of object that are referred to by name.
@@ -2977,7 +2984,7 @@ impl Case {
     /// (the established engineering method) with its automated mesh. The lattice Boltzmann
     /// solver stays one pick away (Solver > Method), and [`Case::default`] stays on it.
     pub fn starting(o: TunnelOpts) -> Case {
-        let mut c = Case::from_tunnel(o);
+        let mut c = Case::from_tunnel(unevenly_started(o));
         let method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
         let _ = c.apply(Edit::SetSolver { method });
         c
