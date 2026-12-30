@@ -141,8 +141,7 @@ curvature_correction = {}                # on, automatic strength 1
   0.13.0, which took the strain rate across a rotational periodic pair as it stands in the other cell.
   DS/Dt and the factor were wrong in the row of cells beside each side. It is turned by the pair's
   angle now, and on those rotors that moved nothing by more than 0.5 %.
-* Free-surface and multiphase rotating machinery (pumps with cavitation, stirred tanks with a
-  free surface) are not covered.
+* Multiphase rotating machinery (pumps with cavitation) is not covered.
 
 ## Validation
 
@@ -167,6 +166,10 @@ curvature_correction = {}                # on, automatic strength 1
   up; the power number of a stirred tank's thin blades (`fv-stirred-tank-rushton`) comes from 15 to
   13 % under it. The torque of a disk in a casing, the thrust and torque of a ship propeller and the
   power and thrust of a wind turbine move by 1 % of the measurement or less.
+* A tank without baffles (`vof-stirred-tank-vortex`), whose water turns fast in the middle and slowly
+  outside: without the correction the turbine takes 2.4 times the measured power, with it the tank takes
+  up 4 to 11 % too much and the vortex in the middle is up to a fifth too deep
+  ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)).
 * Not validated yet (set-ups and references recorded): `fv-rotating-channel` (Kristoffersen &
   Andersson 1993; Johnston, Halleen & Lezius 1972), `fv-u-bend` (Monson, Seegmiller &
   McConnaughey 1990).

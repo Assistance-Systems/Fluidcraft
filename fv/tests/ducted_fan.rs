@@ -374,7 +374,7 @@ fn the_fan_at_its_design_flow() {
     }
 }
 
-/// The curvature correction that the advisor suggests for all that turns: the rise comes within 5 % (it is 7 % high without).
+/// The curvature correction that the advisor suggests for all that turns: the rise comes within 5 % (it is 8 % high without).
 #[test]
 #[ignore = "minutes: 120 000 cells, the curvature correction on (standard tier)"]
 fn the_curvature_correction_brings_the_rise_nearer() {

@@ -2,12 +2,12 @@
 
 # Rotating zones in free-surface runs
 
-Status: **implemented, not validated yet.** On the solver's own tests a closed tank turning as
-a solid body takes the paraboloid free surface within a few per cent, with a frozen rotor and
-with a sliding mesh; through a sliding interface every fluid's volume is conserved to round-off
-and the fraction stays bounded; a zone at rest and a run without zones are bit for bit what they
-were. Nothing has been compared with an experiment yet: the validation cases below are
-skeletons.
+Status: **partial.** A closed tank turning as a solid body takes the exact paraboloid free surface
+within a few per cent, with a frozen rotor and with a sliding mesh; through a sliding interface
+every fluid's volume is conserved to round-off and the fraction stays bounded; a zone at rest and a
+run without zones are bit for bit what they were. A tank without baffles, stirred by a Rushton
+turbine, is compared with its measured power and vortex, with a frozen rotor and mostly under a flat
+lid. A sliding mesh with a free surface has not been compared with an experiment yet.
 
 ## What it does
 
@@ -175,8 +175,8 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
 
 | Case | Reference | Status |
 |---|---|---|
-| `vof-rotating-tank-paraboloid` | the exact solid-body paraboloid | not validated |
-| `vof-stirred-tank-vortex` | vortex depth of an unbaffled stirred tank (Rieger, Ditl & Novák 1979; Nagata 1975) | not validated, data to digitise |
+| `vof-rotating-tank-paraboloid` | the exact solid-body paraboloid | verified: the worst ring off by 1.4 % of the rise with a frozen rotor, 2.5 % with a sliding mesh |
+| `vof-stirred-tank-vortex` | power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades (Scargiali et al. 2013) | partial: the power on the tank 14 % over the measurement with the surface free, 4 to 11 % under a flat lid ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)) |
 | `vof-kcs-self-propulsion-sliding` | KCS self-propulsion at the model point, SIMMAN 2014 / Tokyo 2015 Case 2.3a | skeleton |
 
 ## Limitations
@@ -187,9 +187,9 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
   solved in the rotor's frame, does not have this error.
 * The air has no viscosity worth the name, so air displaced across a frozen-rotor zone keeps
   a swirl the liquid would lose; judge a run by its liquid.
-* The free-surface solver runs laminar flow or k-ω SST, and the case builds k-ω SST from the
-  physics: k-ω SST with a rotating zone (the relative flux carries k and ω) is not validated
-  with this, so treat a turbulent rotating free-surface run as untested.
+* Of the turbulence models, only k-ω SST has been compared with measurements in a rotating zone
+  with a free surface. In a tank without baffles it needs the curvature correction: without it the
+  turbine takes 2.4 times the measured power ([the page of the correction](curvature-correction.md)).
 * The transposed viscous stress is added only while something turns, so runs without turning
   zones or walls stay bit for bit what they were. With the option "Full viscous stress at the
   interface" on ([the page of the option](free-surface-viscous-stress.md)) its face form takes the
@@ -231,6 +231,8 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
   modelling partially baffled stirred vessels: comparison of experimental data with numerical
   predictions, Chemical Engineering Science 62(22), 6246–6262, 2007 (sliding-mesh runs of a
   vessel with a free surface, started from a multiple-reference-frame solution).
-* F. Rieger, P. Ditl and V. Novák, Vortex depth in mixed unbaffled vessels, Chemical Engineering
-  Science 34(3), 397–403, 1979.
-* S. Nagata, Mixing: Principles and Applications, Kodansha and Wiley, 1975.
+* F. Scargiali, A. Busciglio, F. Grisafi, A. Tamburini, G. Micale and A. Brucato, Power consumption in
+  uncovered-unbaffled stirred tanks: influence of viscosity and flow regime, Industrial & Engineering
+  Chemistry Research 52(42), 14998–15005, 2013.
+* F. Scargiali, A. Busciglio, F. Grisafi and A. Brucato, Influence of viscosity on mass transfer
+  performance of unbaffled stirred vessels, Chemical Engineering Transactions 32, 2013.

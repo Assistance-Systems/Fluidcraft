@@ -51,7 +51,8 @@ steady run, then a quarter of a turn's time steps with the blades still standing
 turning does can be told from what the time steps do. From there the turbine turns five times. The
 powers are means over whole revolutions, and the speed of the stream is the mean over a revolution and
 round the axis. With a mesh of one's own the same is set up with `interface.add` and `run.resume` from
-the frozen rotor's run.
+the frozen rotor's run. FluidCraft 0.14.0 and older refuse the steady run at a seam as coarse as these
+have; the next version takes it.
 
 **Mixing-plane variant (a sensitivity study).** The turbine's surroundings meshed apart as for
 the sliding mesh, and the zone's cylinder between the blade tips and the baffles joined to the

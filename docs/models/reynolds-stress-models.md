@@ -212,7 +212,12 @@ The tests (`--profile fast`, seconds each):
 * Frozen-rotor zones: the stresses take the rotation of the flow from the velocity gradient,
   but not yet the rotation of the frame in which the flow is solved (the transport of the
   stress tensor's components in the turning frame, and the EARSM's correction of its rotation
-  rate); the check warns.
+  rate); the check warns. In a tank without baffles with a frozen rotor round the blades the EARSM gives
+  the turbine a power number of 2.6 and the Reynolds stress model 2.2, where 0.9 is measured and k-ω SST
+  with the curvature correction gives 1.2 (on 21 000 to 26 000 cells).
+* Start the EARSM from some turbulence. Where everything stands still at the start and nothing flows in, the
+  automatic start has next to none, and in such a tank the run is lost after three iterations. Give the start
+  a velocity of the size of the blade tips' speed: the turbulence follows from it.
 * The Reynolds stress model is experimental. Missing: the generalised gradient diffusion of
   the stresses (only the simple diffusion), the length-scale correction of SSG/LRR-RSM-w2019,
   calibrated wall functions, turning the stresses across rotational periodic pairs, and

@@ -35,18 +35,54 @@ could be read do not say from which level it counts, and by it the vortex would 
   from the flow under the lid with the surface where the pressure on the lid puts it.
 * A drum round the blades (42 mm in radius, 28 mm high) is the rotating zone, a frozen rotor. The shaft over it turns by
   itself. The zone is small on purpose: with the whole tank in the turbine's frame the slow water outside crosses the
-  cells fast, and on 9 000 cells it then loses half of its turning.
+  cells fast and loses its turning: on 7 000 cells the turbine then takes 2.5 instead of 1.4.
 * k-ω SST with the curvature correction, solved down to the walls. Water of 10⁻⁶ m²/s, Re = N D²/ν = 28 167 at 400 rpm.
 * Blades and disk are 2 mm thick. The measurements do not say how thick theirs are.
 
 ## Results
-The runs of the two longer tiers are on their way.
+Under the flat lid, with the solver for one fluid of 0.14.0. N_P from the torque on the turbine with its shaft, and from the
+torque on the tank, which is what was measured:
+
+| Turns a minute | Cells | N_P, turbine | N_P, tank | measured | | Water at the shaft, at the wall, mm | Blades reached at, turns a minute |
+|---|---|---|---|---|---|---|---|
+| 200 | 61 572 | 1.352 | 1.152 | 1.110 | +4 % | −18, +2 | 529 |
+| 300 | 61 572 | 1.224 | 1.038 | 0.983 | +6 % | −43, +5 | 514 |
+| 400 | 61 572 | 1.154 | 0.973 | 0.902 | +8 % | −79, +9 | 506 |
+| 500 | 61 572 | 1.105 | 0.931 | 0.843 | +10 % | −126, +14 | 501 |
+| 400 | 26 392 | 1.185 | 0.961 | 0.902 | +7 % | −69, +8 | 541 |
+| 400 | 189 243 | 1.235 | 1.006 | 0.902 | +11 % | −80, +9 | 505 |
+| measured | | | | | | | about 550 |
+
+* **Power.** The tank takes up 4 to 11 % more than the fit says, and the power number falls with the speed as it should, a little
+  more slowly.
+* **Vortex.** It would reach the blades at 501 to 541 turns a minute, where it was seen to at about 550. At a given speed that is a
+  vortex up to a fifth too deep.
+* **The two torques** are equal once the water is at rest in the turbine's frame, but here the turbine gives off 17 to 23 % more
+  than the tank takes up. That is an error of the solver for one fluid: it leaves out the half of the turbulent stress that
+  comes from the transposed velocity gradient, so water that turns with an uneven eddy viscosity feels a torque that is not
+  there. A trial with that half in had the two 7 to 11 % apart. A little of it is that the runs had not quite come to rest: over
+  the last quarter of their 2000 to 3000 iterations, which the numbers are means of, the turbine's power number fell by 3 to
+  8 %, while the tank's moved by less than 2 %.
+* **Without the curvature correction** (26 392 cells) the turbine takes 2.17, 2.4 times the measured power, and the water at the
+  shaft stands 34 mm under the still level instead of 69. The correction is needed for such a tank.
+* **The EARSM and the Reynolds stress model** do not make up for it: tried on 21 000 cells they give 2.6 and 2.2 on the turbine. They
+  do not take the turning of the zone's frame yet, and the case's check says so.
+
+**With its surface free.** The whole tank with the cells of the 26 392 for each sixth, 187 920 with the air, started from the flow
+under the lid of the same grid and run for half a second, three turns and a third. It starts as the lid left it: after 0.05 s the
+turbine takes 1.15 and the tank 0.96, and the water stands 69 mm under the still level at the shaft, as the pressure on the lid had
+said. Then the power rises and the vortex flattens. At 0.45 s the turbine takes 1.27 and the tank 1.04, and the water stands 62 mm
+under the still level. The means over the last 0.2 s are 1.25 and 1.03, 63 mm at the shaft and 8 mm over the still level at the wall, and
+the blades would be reached at 566 turns a minute. On a grid of a third as many cells it hardly moves (a trial: in a quarter of a second
+the tank's power by 1 %, the vortex by half a millimetre). What moves it on the finer grid is not known. The swirl as a whole takes some
+fifteen seconds to change, so half a second does not show where it ends.
 
 ## Tolerances
 See tolerances.toml (the tests assert them).
 
 ## Known limitations
 * The blades' thickness is assumed.
+* The turbine's torque comes out about a fifth too high (see the results). Judge the power of such a tank by the torque on its wall.
 * A steady flow in the turbine's frame has no waves on the surface and no vortex that wanders. When the vortex reaches the
   blades and air is drawn down, the frozen rotor no longer applies.
 

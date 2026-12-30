@@ -3532,20 +3532,24 @@ sources' private memory per cell on a card (12 kB a thread at 40 classes in 64-b
 
 ## Rotating parts
 
-Five cases with parts that turn, against measurements: a disk in a casing, a stirred tank, a ship
-propeller, an axial fan and a wind turbine. The parts stand in a rotating zone (frozen rotor: a
-steady flow in a frame that turns with them) or turn as walls, the tank's turbine also turns past the
-baffles on a sliding mesh, and all five are run with k-ω SST
-down to the wall on hexahedral grids of their own, one blade or half a tank between rotational
-periodic sides, so that what is tested is the solver and not the automated mesher. They were run
-with FluidCraft 0.14.0. Each has a coarse grid among the ordinary tests, and finer ones behind
-`--tier standard` and `--tier full`.
+Nine cases with parts that turn, against measurements: a disk in a casing, a stirred tank with
+baffles and one without, a ship propeller, an axial fan, a turbine of three blade rows, and a wind
+turbine with its blades in the grid, as a disk of force and as three lines of force. The parts stand in
+a rotating zone (frozen rotor: a steady flow in a frame that turns with them) or turn as walls, and one
+of the stirrers also turns past its baffles on a sliding mesh. All are run with k-ω SST on hexahedral
+grids of their own, down to the wall where there are walls, and mostly one blade or half a tank between
+rotational periodic sides, so that what is tested is the solver and not the automated mesher. They were
+run with FluidCraft 0.14.0; the three blade rows, the disk of force, the tank with its surface free and the
+frozen rotor that the turning stirrer starts from need what is corrected since. Each has a coarse grid among
+the ordinary tests (the lines of force only a smoke test), and finer ones behind `--tier standard` and
+`--tier full`.
 
 | Case | Quantity | Cells | FluidCraft | Measured | Difference |
 |---|---|---|---|---|---|
 | Enclosed disk, Re 1e6 to 1e7, four gaps | moment coefficient | 6784 to 8576 | | | −1.4 to +7.2 % |
 | Stirred tank, blades t/D 0.034, 0.020, 0.008 | power number | 84 170 to 91 670 | 4.67, 5.07, 5.08 | 4.53, 5.27, 5.95 | +3, −4, −15 % |
 | Its middle blades turning past the baffles (sliding mesh) | power number | 146 900 | 5.14 | 5.27 | −2 % |
+| Tank without baffles, 400 turns a minute | power number on the tank | 61 572 | 0.97 | 0.90 | +8 % |
 | Propeller P4119, J 0.833 | thrust, torque (K_T, 10 K_Q) | 217 152 | 0.142, 0.284 | 0.146, 0.280 | −2, +1 % |
 | Fan FAN-01, 1.40 m³/s | pressure rise, shaft power | 119 884 | 136 Pa, 337 W | 126 Pa, 333 W | +8, +1 % |
 | The same on the finest grid | the same | 354 752 | 133 Pa, 332 W | 126 Pa, 333 W | +5, 0 % |
@@ -3686,9 +3690,39 @@ files: [`validation/vof-stirred-tank-vortex/`](validation/vof-stirred-tank-vorte
 round the blades, and a flat lid without friction for the surface. The pressure on the lid says how high
 the water would stand. One run has the surface itself, by the free-surface solver on the whole tank.
 
-On its coarsest grid, 8 876 cells, the tank takes up 0.90 at 400 rpm, as measured, but the turbine gives
-off 1.55, and the vortex would reach the blades at 654 rpm. The runs on finer grids are on their way.
-Status: partial.
+k-ω SST with the curvature correction, the solver of 0.14.0. N_P from the torque on the turbine with its
+shaft, and from the torque on the tank, which is what was measured:
+
+| Turns a minute | Cells | N_P, turbine | N_P, tank | measured | | Water at the shaft, at the wall, mm | Blades reached at, turns a minute |
+|---|---|---|---|---|---|---|---|
+| 200 | 61 572 | 1.352 | 1.152 | 1.110 | +4 % | −18, +2 | 529 |
+| 300 | 61 572 | 1.224 | 1.038 | 0.983 | +6 % | −43, +5 | 514 |
+| 400 | 61 572 | 1.154 | 0.973 | 0.902 | +8 % | −79, +9 | 506 |
+| 500 | 61 572 | 1.105 | 0.931 | 0.843 | +10 % | −126, +14 | 501 |
+| 400 | 26 392 | 1.185 | 0.961 | 0.902 | +7 % | −69, +8 | 541 |
+| 400 | 189 243 | 1.235 | 1.006 | 0.902 | +11 % | −80, +9 | 505 |
+| measured | | | | | | | about 550 |
+
+The tank takes up 4 to 11 % more than the measured power, and the power number falls with the speed
+as it should, a little more slowly. The vortex would reach the blades at 501 to 541 turns a minute
+where it was seen to at about 550, which is up to a fifth too deep at a given speed. With the
+surface free, on the whole tank, the flow starts as the lid left it, with 0.96 on the tank and the
+water 69 mm under the still level at the shaft. Within half a second, three turns and a third, the
+tank's power rises to 1.04 and the vortex flattens to 62 mm. What moves it is not known, and since
+the swirl as a whole takes some fifteen seconds to change, this run does not show where it ends.
+
+Once the water is at rest in the turbine's frame the two torques are equal, but the turbine gives
+off 17 to 23 % more than the tank takes up. The solver for one fluid leaves out the half of the
+turbulent stress that comes from the transposed velocity gradient, so water that turns with an
+uneven eddy viscosity feels a torque that is not there. A trial with that half in had the two 7 to
+11 % apart. The runs had not quite come to rest either: over the last quarter of their iterations,
+which the numbers are means of, the turbine's power number fell by 3 to 8 % and the tank's moved by
+less than 2 %. Judge the power of such a tank by the torque on its wall.
+
+The curvature correction is needed here. Without it the turbine takes 2.17 on 26 392 cells, 2.4 times the
+measured, and the water at the shaft stands 34 mm under the still level instead of 69. The EARSM and the
+Reynolds stress model do not make up for it, since they do not take the turning of the zone's frame yet:
+tried on 21 000 cells they give 2.6 and 2.2. Status: partial.
 
 ### Rotating parts: a ship propeller in open water (DTMB P4119)
 
@@ -4118,7 +4152,7 @@ since.
 | Liquid film | `film-spray-impingement-plate` | Mundo, Sommerfeld & Tropea (1995), Int. J. Multiphase Flow 21 | Splash onset, the deposited share and the secondary droplets of droplets hitting a plate | Not validated yet: data to be digitised |
 | Liquid film | `film-edge-separation` | Friedrich et al. (2008), J. Fluids Eng. 130 | Share of a shear-driven film that separates at a sharp edge | Not validated yet: data to be digitised; the film has no separation model yet |
 | Free-surface rotating zones | `vof-rotating-tank-paraboloid` | Exact: the solid-body paraboloid h = h₀ + ω²r²/(2g) | Surface heights across a closed tank turning as a solid body | **Verified** (the worst ring off by 1.4 % of the rise with a frozen rotor and 2.5 % with a sliding mesh; no mesh study) |
-| Free-surface rotating zones | `vof-stirred-tank-vortex` | Scargiali et al. (2013), Ind. Eng. Chem. Res. 52 and Chem. Eng. Trans. 32 | Power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades | **Partial**: on 8 876 cells the tank takes up the measured power at 400 rpm; finer grids are on their way |
+| Free-surface rotating zones | `vof-stirred-tank-vortex` | Scargiali et al. (2013), Ind. Eng. Chem. Res. 52 and Chem. Eng. Trans. 32 | Power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades | **Partial**: the power on the tank 4 to 11 % over the measurement, the vortex up to a fifth too deep, mostly under a flat lid; the turbine's torque about a fifth higher than the tank's |
 | Free-surface rotating zones | `vof-kcs-self-propulsion-sliding` | Hino et al. (eds., 2021), Tokyo 2015 workshop (case number to be checked) | KCS self-propulsion with a sliding-mesh KP505 propeller in calm water | Not validated yet: skeleton, data to be digitised |
 | γ-Re_θ transition | `fv-t3a-gamma-retheta` | ERCOFTAC T3A (Roach & Brierley 1992) | Start and end of transition against the cited values; skin friction against flat-plate laws | Not validated yet (fast test: onset Re_x −0.7 %, end +7.4 %) |
 | γ-Re_θ transition | `fv-t3b-gamma-retheta` | ERCOFTAC T3B (Roach & Brierley 1992) | Start and end of transition against the cited values; skin friction against flat-plate laws | Not validated yet (fast test: transition ahead of T3A) |

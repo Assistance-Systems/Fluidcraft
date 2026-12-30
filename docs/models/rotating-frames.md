@@ -406,7 +406,16 @@ blade is thinner than about one and a half of its surface cells
   correction](curvature-correction.md) on, which is off by default and which the advisor suggests
   for what turns. The measured fan up to its design flow and the stirred tank come nearer to the
   measurement with it, and the disk, the propeller and the wind turbine stay as they are
-  ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)).
+  ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)). A tank without
+  baffles needs it: without it the turbine takes 2.4 times the measured power.
+* Where the fluid outside the rotor turns more slowly than the rotor, as in a tank without baffles,
+  let the zone close round the blades. In the turning frame the slow fluid crosses the cells fast,
+  and a coarse grid smears its rotation out: with the whole of such a tank in the zone 7000 cells
+  gave 2.5 for the turbine's power number, where the small zone gives 1.4 and 0.9 is measured.
+* Turbulent water that turns with an uneven eddy viscosity feels a torque that is not there, since
+  the solver for one fluid leaves out the half of the turbulent stress that comes from the
+  transposed velocity gradient. In a tank without baffles the turbine's torque comes out about a
+  fifth higher than the tank's: go by the tank's. The other measured rotors do not notice it.
 * 0.13.0 did not turn everything that has a direction between rotational periodic sides, the force
   of a rotating zone among others. That is corrected since. On grids as fine as those of the
   measured rotors in [VALIDATION.md](../../VALIDATION.md#rotating-parts) it moves little, but a
@@ -432,7 +441,8 @@ blade is thinner than about one and a half of its surface cells
 * Against measurements, with a frozen rotor or turning walls and k-ω SST
   ([VALIDATION.md, rotating parts](../../VALIDATION.md#rotating-parts)): `fv-rotating-disk-enclosed`
   (torque of a disk in a casing, Daily and Nece 1960), `fv-stirred-tank-rushton` (power of a Rushton
-  turbine, Rutherford et al. 1996), `fv-propeller-p4119` (thrust and torque of a ship propeller),
+  turbine, Rutherford et al. 1996), `vof-stirred-tank-vortex` (power and vortex of a tank without
+  baffles, Scargiali et al. 2013), `fv-propeller-p4119` (thrust and torque of a ship propeller),
   `fv-fan-fan01` (pressure rise, power and velocities of an axial fan) and `fv-turbine-ntnu-t1`
   (power and thrust of a model wind turbine).
 * A sliding mesh against measurements: `fv-stirred-tank-rushton` turns the turbine past the baffles

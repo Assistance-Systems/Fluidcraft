@@ -149,6 +149,11 @@ have to find them by trial. Each one is checked against the code or the docs of 
   4.99 and 5.09 on 147 000. In 0.13.0 the fan FAN-01 takes 350 W on 45 000 cells with the solver's own
   relaxation of 0.6 and 339 W with 0.75, and 336 and 332 W on 120 000. Keep the relaxation as it is when
   you compare runs, and compare a sliding mesh with a frozen rotor that is stepped in time too.
+* The turbine of a [tank without baffles](../VALIDATION.md#rotating-parts-a-tank-without-baffles) gives off about
+  a fifth more torque in a run than the tank takes up, where the two should be equal. The solver for one
+  fluid leaves out the half of the turbulent stress that comes from the transposed velocity gradient, and
+  water that turns with an uneven eddy viscosity then feels a torque that is not there. Go by the torque on
+  the tank's wall, which is 4 to 11 % over the measured one.
 * A grid that needs more memory than the computer has left, page file included, is refused before it
   is made, with the size that fits; one that fits only with the disk's help gets a warning, since it
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to
