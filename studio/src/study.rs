@@ -7,7 +7,7 @@
 use crate::preflight::{error_text, ok_text, warning_text};
 use crate::runs::{heading, row_clicked};
 use eframe::egui::{self, RichText};
-use fluidcraft_api::meshstudy;
+use fluidcraft_api::meshstudy::{self, MeshStudy};
 use fluidcraft_api::report_table::number;
 use fluidcraft_api::study::{self, Input, Longer, StudyProgress, WIND_FROM};
 use fluidcraft_api::{execute, runs, Session};
@@ -290,6 +290,8 @@ pub struct StudyTab {
     goal: Option<String>,
     along: usize,
     picked: Option<String>,
+    /// What the runs say of the mesh of the one picked, and its number.
+    mesh: Option<(u32, Option<MeshStudy>)>,
 }
 
 impl StudyTab {
@@ -536,6 +538,7 @@ impl StudyTab {
             }
             self.shown = s.study_to_read().map(|p| (key, p));
             self.longer = s.study_longer();
+            self.mesh = None;
         }
     }
 
@@ -627,7 +630,14 @@ impl StudyTab {
             }
         }
         match self.picked.as_ref().and_then(|id| outcomes.iter().find(|o| o.id == *id)) {
-            Some(o) => ask = details(ui, s, p, o).or(ask),
+            Some(o) => {
+                // how far a finer mesh may move it, where runs at other fidelities tell
+                if let Some(n) = o.run.filter(|n| self.mesh.as_ref().is_none_or(|m| m.0 != *n)) {
+                    self.mesh = Some((n, runs::find(s, n).and_then(|r| meshstudy::of_run(s, &r))));
+                }
+                let mesh = self.mesh.as_ref().filter(|m| Some(m.0) == o.run).and_then(|m| m.1.as_ref());
+                ask = details(ui, p, o, mesh).or(ask);
+            }
             None => {
                 ui.weak("Click a run to look at its flow, or to give the case its set-up.");
             }
@@ -924,8 +934,8 @@ fn stands(ui: &mut egui::Ui, o: Option<&Outcome>, first: &[String], running: boo
     };
 }
 
-/// What can be done with the run picked.
-fn details(ui: &mut egui::Ui, s: &Session, p: &StudyProgress, o: &Outcome) -> Option<Ask> {
+/// What can be done with the run picked, and what other runs say of its mesh.
+fn details(ui: &mut egui::Ui, p: &StudyProgress, o: &Outcome, mesh: Option<&MeshStudy>) -> Option<Ask> {
     let mut ask = None;
     ui.horizontal_wrapped(|ui| {
         ui.strong(words_of(p, &o.id));
@@ -943,10 +953,8 @@ fn details(ui: &mut egui::Ui, s: &Session, p: &StudyProgress, o: &Outcome) -> Op
             }
         }
     });
-    // how far a finer mesh may move it, where runs at other fidelities tell
-    let mesh = o.run.and_then(|n| meshstudy::of_run(s, &*runs::find(s, n)?));
     if let Some(m) = mesh {
-        ui.label(&m.in_words).on_hover_text(crate::answer::how_far(&m));
+        ui.label(&m.in_words).on_hover_text(crate::answer::how_far(m));
     }
     ask
 }
