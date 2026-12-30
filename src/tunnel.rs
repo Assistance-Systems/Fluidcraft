@@ -2630,9 +2630,11 @@ mod tests {
         [law, holds, turns]
     }
 
-    /// The step, the force and the moment of a sample, and the force on each half of the ball: together they are the
-    /// whole, but for the rounding of each link of its walls.
-    fn told(c: &TunnelCase, s: &Sample) -> (usize, [f64; 3], [f64; 3], [f64; 2]) {
+    /// The step, the force and the moment of a sample, and the force on each half of the ball.
+    type Told = (usize, [f64; 3], [f64; 3], [f64; 2]);
+
+    /// What a sample tells: the halves together are the whole, but for the rounding of each link of its walls.
+    fn told(c: &TunnelCase, s: &Sample) -> Told {
         let halves = [s.loads[0].1, s.loads[1].1];
         let off = halves[0] + halves[1] - 0.6 * s.force[0] - 0.8 * s.force[2];
         let tol = 1e-8 * c.unassigned_links().1 as f64 * c.force_scale;
@@ -2641,7 +2643,7 @@ mod tests {
     }
 
     /// Whether samples tell the same. A graphics card adds up in single precision, and may do it in any order.
-    fn tell_the_same(a: &[(usize, [f64; 3], [f64; 3], [f64; 2])], b: &[(usize, [f64; 3], [f64; 3], [f64; 2])], gpu: bool, what: &str) {
+    fn tell_the_same(a: &[Told], b: &[Told], gpu: bool, what: &str) {
         assert_eq!(a.len(), b.len(), "{what}");
         for (a, b) in a.iter().zip(b) {
             let tol = if gpu { 1e-5 * b.1.iter().chain(&b.2).map(|v| v.abs()).sum::<f64>() } else { 0.0 };
