@@ -12,14 +12,16 @@
 use crate::commands::{stl_part, stl_part_name_of};
 use crate::labels::{field_words, num, upper_first};
 use crate::recovery::case_value;
+use crate::setupedit::rename_in_case;
 use crate::site::bearing;
 use crate::surface_reports::{field_unit, worked_out_with};
 use fluidcraft::case::{Case, MeshKind, PolySource, RansModel, SolverMethod, TimeScheme};
 use fluidcraft::parts::{LengthUnit, Part, PartSource};
 use fluidcraft::preflight::{level_of, set_level};
 use fluidcraft_case::scene::DerivedPart;
-use fluidcraft_case::setup::Phases;
+use fluidcraft_case::setup::{Phases, SetupKind};
 use fluidcraft_case::units::{self, Dim};
+use fluidcraft_case::ObjectList;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -110,6 +112,7 @@ pub fn between(before: &Case, after: &Case, shape: Shape, reports: &[&str]) -> V
     let mut t = Telling { a: before.clone(), b: after.clone(), out: vec![], new_part: false, new_length: false };
     t.a.sync_setup();
     t.b.sync_setup();
+    t.names();
     t.mesh_files();
     let shape = t.wind(shape);
     t.angle();
@@ -137,6 +140,77 @@ struct Telling {
 impl Telling {
     fn tell(&mut self, what: impl Into<String>, from: impl Into<String>, to: impl Into<String>) {
         self.out.push(Changed::new(what, from, to));
+    }
+
+    /// What was only renamed gets the name it has now, with all that refers to it. It is the object it was: there is
+    /// nothing to tell, and a run from before is still one of this case. Two are left as they are. The values of a run are
+    /// kept by the names of its reports, and a mesh that is read from a file knows its surfaces by theirs.
+    fn names(&mut self) {
+        use fluidcraft::case::Kind;
+        use SetupKind::*;
+        let read = |c: &Case| matches!(c.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::File { .. }, .. }));
+        let surfaces_have_names = read(&self.a) || read(&self.b);
+        if !surfaces_have_names {
+            self.names_of_parts();
+        }
+        for kind in [Material, Physics, Body, Panels, Frame, Solid, Fsi, Injector] {
+            self.names_in_setup(kind, None);
+        }
+        if !surfaces_have_names {
+            self.names_in_setup(Region, None);
+            for region in self.b.setup.regions.iter().map(|r| r.name.clone()).collect::<Vec<_>>() {
+                for kind in [Boundary, Zone, Periodic, Interface] {
+                    self.names_in_setup(kind, Some(&region));
+                }
+            }
+        }
+        for kind in [Kind::Parameter, Kind::Table, Kind::FieldFunction, Kind::DerivedPart, Kind::Mesh, Kind::Stop] {
+            let list = |c: &Case| match kind {
+                Kind::Parameter => as_data(&c.parameters),
+                Kind::Table => as_data(&c.tables),
+                Kind::FieldFunction => as_data(&c.field_functions),
+                Kind::DerivedPart => as_data(&c.derived_parts),
+                Kind::Mesh => as_data(&c.meshes),
+                _ => as_data(&c.stopping),
+            };
+            let a = list(&self.a);
+            for (old, new) in renamed(&a, &list(&self.b), true) {
+                // (a rename keeps the order of the list)
+                if let Some(i) = a.iter().position(|v| v["name"] == old.as_str()) {
+                    let _ = self.a.rename(kind, i, &new);
+                }
+            }
+        }
+    }
+
+    /// [`Telling::names`] of the parts: one is known by its file, or by what it is made as.
+    fn names_of_parts(&mut self) {
+        let (a, mut b) = (parts_beside(&self.a, &self.b), parts_beside(&self.b, &self.a));
+        let gone: Vec<&Part> = a.iter().filter(|p| !b.iter().any(|q| q.name == p.name)).collect();
+        b.retain(|q| !a.iter().any(|p| p.name == q.name));
+        for p in gone {
+            if let Some(i) = b.iter().position(|q| q.source == p.source) {
+                let _ = rename_in_case(&mut self.a, SetupKind::Part, &p.name, None, &b.remove(i).name);
+            }
+        }
+        // the one file of a case, and the parts of a setup that is not the wind tunnel's
+        self.names_in_setup(SetupKind::Part, None);
+    }
+
+    fn names_in_setup(&mut self, kind: SetupKind, region: Option<&str>) {
+        let names = |c: &mut Case| crate::setupedit::names(&mut c.setup, kind, region);
+        if names(&mut self.a) == names(&mut self.b) {
+            return;
+        }
+        // (what a part that was made here is made as, the setup does not hold)
+        let known = |v: &Value| kind != SetupKind::Part || v["file"].as_str().is_some_and(|f| !f.is_empty());
+        let values = |c: &mut Case| crate::setupedit::values(&mut c.setup, kind, region).map(|l| l.into_iter().filter(known).collect::<Vec<_>>());
+        let (Ok(a), Ok(b)) = (values(&mut self.a), values(&mut self.b)) else { return };
+        // (another fluid is told by its name, and a part by its file)
+        let alone = !matches!(kind, SetupKind::Material | SetupKind::Part);
+        for (old, new) in renamed(&a, &b, alone) {
+            let _ = rename_in_case(&mut self.a, kind, &old, region, &new);
+        }
     }
 
     /// A mesh file FluidCraft made goes along when the case gets a file of its own: the same mesh.
@@ -445,6 +519,40 @@ fn parts_beside(case: &Case, other: &Case) -> Vec<Part> {
     vec![stl_part(&name.unwrap_or(own), stl, case.tunnel.scale)]
 }
 
+fn as_data<T: Serialize>(list: &ObjectList<T>) -> Vec<Value> {
+    list.0.iter().map(|x| serde_json::to_value(x).unwrap_or_default()).collect()
+}
+
+/// Which objects of the list `a` are in `b` under another name: (before, now). One is, that is the same in all but its
+/// name. With `alone` the only one that is gone is the only one that is new as well, when that has its type and its place.
+fn renamed(a: &[Value], b: &[Value], alone: bool) -> Vec<(String, String)> {
+    let has = |list: &[Value], v: &Value| list.iter().any(|w| w["name"] == v["name"]);
+    let not_in = |list: &[Value], other: &[Value]| -> Vec<(usize, Value)> { list.iter().cloned().enumerate().filter(|(_, v)| !has(other, v)).collect() };
+    let same = |u: &Value, v: &Value| {
+        let (mut u, mut found) = (u.clone(), vec![]);
+        u["name"] = v["name"].clone();
+        differences(&u, v, &mut vec![], &mut found);
+        found.is_empty()
+    };
+    let pair = |u: &Value, v: &Value| (u["name"].as_str().unwrap_or_default().to_string(), v["name"].as_str().unwrap_or_default().to_string());
+    let (mut gone, mut new) = (not_in(a, b), not_in(b, a));
+    let mut out = vec![];
+    gone.retain(|(_, u)| match new.iter().position(|(_, v)| same(u, v)) {
+        Some(i) => {
+            out.push(pair(u, &new.remove(i).1));
+            false
+        }
+        None => true,
+    });
+    if let ([(i, u)], [(j, v)]) = (&gone[..], &new[..]) {
+        let kind = |v: &Value| (v["type"].clone(), v["source"].as_str().map(str::to_string));
+        if alone && i == j && kind(u) == kind(v) {
+            out.push(pair(u, v));
+        }
+    }
+    out
+}
+
 /// The names of two files, with their folders when the names are the same.
 fn file_names(a: &Path, b: &Path) -> (String, String) {
     let name = |p: &Path| p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "none".into());
@@ -726,17 +834,19 @@ fn told(whose: &str, field: &[String], d: &Differs, unit: &str) -> Changed {
 /// The SI unit of the settings called `name`, where the name tells.
 fn unit_of(name: &str) -> String {
     let dim = match name {
-        "base_size" | "surface_size" | "first_layer" | "roughness" | "radius" => Some(Dim::LENGTH),
+        "base_size" | "surface_size" | "first_layer" | "roughness" | "roughness_length" | "reference_height" | "radius" => Some(Dim::LENGTH),
         "velocity" => Some(Dim::VELOCITY),
         "pressure" | "initial_pressure" => Some(Dim::PRESSURE),
         "density" => Some(Dim::DENSITY),
         "viscosity" => Some(Dim::DYNAMIC_VISCOSITY),
         "temperature" | "initial_temperature" => Some(Dim::TEMPERATURE),
+        "conductivity" => Some(Dim::CONDUCTIVITY),
+        "specific_heat" => Some(Dim::SPECIFIC_HEAT),
         // (kept in degrees)
         n if n.contains("angle") => None,
         n => crate::values::field_dim(n),
     };
-    dim.map(Dim::si_unit).unwrap_or_default()
+    dim.map(fluidcraft_case::params::unit_of).unwrap_or_default()
 }
 
 /// A value of the setting `name`, in `unit`, to read in a line, when it is one: "0.5 m", "on", "k epsilon", "(0, 1, 0)".
@@ -895,6 +1005,73 @@ mod tests {
         assert_eq!(told_of(&s.case, &b, Shape::Same), [""; 0]);
         b.tunnel.parts[0].placement.translate[0] = 4.0;
         assert_eq!(told_of(&s.case, &b, Shape::Same), ["Part \"Plate\" moved along X 3 → 4 m"]);
+    }
+
+    /// What only got another name is what it was, whatever refers to it.
+    #[test]
+    fn a_new_name_is_no_change() {
+        let setup = |kind: &str, name: &str, new: &str| ("setup.rename", json!({"kind": kind, "name": name, "new_name": new}));
+        let boundary = |name: &str, new: &str| ("setup.rename", json!({"kind": "boundary", "region": "Tunnel", "name": name, "new_name": new}));
+        let object = |kind: &str, name: &str, new: &str| ("object.rename", json!({"kind": kind, "name": name, "new_name": new}));
+        let new_names = [
+            setup("part", "Part", "Bracket"),
+            setup("material", "Air", "Cold air"),
+            setup("physics", "Fluid", "Flow"),
+            boundary("Inlet", "Wind"),
+            boundary("Part surface", "Bracket faces"),
+            object("mesh", "Automated mesh", "Fine mesh"),
+            object("stop", "Maximum steps", "At most"),
+        ];
+        for one in &new_names {
+            assert_eq!(after(std::slice::from_ref(one)), [""; 0], "{one:?}");
+        }
+        assert_eq!(after(&new_names), [""; 0], "all at once");
+        let region = setup("region", "Tunnel", "Room");
+        assert_eq!(after(&[region.clone()]), [""; 0]);
+        // what was changed with it is told by the name it has now
+        let speed = ("case.set", json!({"speed": 25.0}));
+        assert_eq!(after(&[boundary("Inlet", "Wind"), region, speed]), ["Speed 20 → 25 m/s"]);
+        let size = ("value.set", json!({"node": "meshes/Fine mesh", "field": "base_size", "value": 0.02}));
+        assert_eq!(after(&[object("mesh", "Automated mesh", "Fine mesh"), size]), ["Base size of mesh \"Fine mesh\" automatic → 0.02 m"]);
+        // the case's one part, that is turned as well
+        let (mut s, (rename, bracket)) = (tunnel(), setup("part", "Part", "Bracket"));
+        let before = s.case.clone();
+        ok(&mut s, rename, bracket);
+        s.case.tunnel.parts = vec![stl_part("Bracket", &before.tunnel.stl, before.tunnel.scale)];
+        assert_eq!(told_of(&before, &s.case, Shape::Unknown), [""; 0]);
+        s.case.tunnel.parts[0].placement.rotate[2] = 30.0;
+        assert_eq!(told_of(&before, &s.case, Shape::Another), ["Part \"Bracket\" turned about Z 0° → 30°"]);
+    }
+
+    /// One thing in the place of another is not the same thing under a new name.
+    #[test]
+    fn another_object_is_not_a_new_name() {
+        let mut s = Session::default();
+        let post = |name: &str, r: f64, x: f64| json!({"name": name, "source": {"type": "sphere", "radius": r}, "placement": {"translate": [x, 0.0, 0.0]}});
+        ok(&mut s, "parts.add", post("Ball", 0.5, 0.0));
+        ok(&mut s, "parts.add", post("Post", 0.1, 3.0));
+        let before = s.case.clone();
+        ok(&mut s, "parts.rename", json!({"name": "Post", "new_name": "Pole"}));
+        assert_eq!(told_of(&before, &s.case, Shape::Unknown), [""; 0]);
+        ok(&mut s, "parts.delete", json!({"name": "Pole"}));
+        ok(&mut s, "parts.add", post("Mast", 0.2, 3.0));
+        assert_eq!(told_of(&before, &s.case, Shape::Unknown), ["Part \"Mast\" added", "Part \"Post\" removed"]);
+        // a mesh that is read from a file knows its surfaces by their names
+        let mut s = tunnel();
+        for m in s.case.meshes.0.iter_mut().filter(|m| m.name == "Automated mesh") {
+            m.kind = MeshKind::Polyhedral { source: PolySource::File { path: "wing.msh".into(), unit: LengthUnit::M, thickness_2d: None, surfaces: vec![] } };
+        }
+        let before = s.case.clone();
+        ok(&mut s, "setup.rename", json!({"kind": "boundary", "region": "Tunnel", "name": "Inlet", "new_name": "Wind"}));
+        assert_eq!(told_of(&before, &s.case, Shape::Unknown), ["Boundary \"Wind\" added", "Boundary \"Inlet\" removed"]);
+        // another fluid is told, also when it is the only one
+        let list = |names: &[(&str, f64)]| names.iter().map(|(n, d)| json!({"name": n, "type": "x", "density": d})).collect::<Vec<_>>();
+        assert_eq!(renamed(&list(&[("Air", 1.2)]), &list(&[("Helium", 0.2)]), false), vec![]);
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(renamed(&list(&[("Air", 1.2)]), &list(&[("Helium", 0.2)]), true), vec![pair("Air", "Helium")]);
+        let (two, now) = (list(&[("A", 1.0), ("B", 2.0), ("C", 3.0)]), list(&[("C", 3.0), ("Q", 2.0), ("P", 1.0)]));
+        assert_eq!(renamed(&two, &now, true), vec![pair("A", "P"), pair("B", "Q")], "each by what it is, wherever it stands");
+        assert_eq!(renamed(&two, &list(&[("P", 5.0), ("Q", 6.0), ("C", 3.0)]), true), vec![], "two that are gone and two that are new");
     }
 
     /// Any other setting goes by its name and the object it belongs to.

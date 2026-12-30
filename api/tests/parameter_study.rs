@@ -428,7 +428,7 @@ fn what_was_changed_since_a_study_is_told() {
     most(&mut s, 5);
     // the air, and how the part stands
     ok(&mut s, "case.set", json!({"nu": 0.02}));
-    assert_eq!(since(&mut s), ["Viscosity of material \"Air\" 0.01225 → 0.0245 kg/m·s"]);
+    assert_eq!(since(&mut s), ["Viscosity of material \"Air\" 0.01225 → 0.0245 Pa·s"]);
     ok(&mut s, "case.set", json!({"nu": 0.01}));
     turn(&mut s, 30.0);
     assert_eq!(since(&mut s), ["Part \"Part\" turned about Y 0° → 30°"]);
