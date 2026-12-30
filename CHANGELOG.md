@@ -40,6 +40,11 @@ format or the command layer. The Windows package carries the newest version's no
 - **A momentum predictor in a free-surface run with a rotating zone has the whole force of the frame.** It had the centrifugal force without the
   Coriolis force, so still water in a frame that turns ran at 3 % of the rim's speed, and a stirrer in long time steps took a quarter too much
   power. Only programs that use the library and switch `Settings::momentum_predictor` on meet this: no case does.
+- **The turbulence keeps pace with the flow in runs with a free surface and with two fluids.** Both solvers solve the turbulence model's equations
+  once in a time step, but kept the under-relaxation that a steady run repeats its way out of, so only 70 % of every step's change went in, and
+  turbulence built up and died out 30 % too slowly. In still water it stood 9 % too high after four of its own turnover times; now it follows the
+  exact decay. A flow that comes to rest ends where it did. Flows that change in time move: waves that break, sloshing, plumes that rise. The
+  runs on a graphics card had the same fault and have the same correction.
 
 ## [0.14.0] – 2026-12-29
 

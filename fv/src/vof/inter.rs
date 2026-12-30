@@ -2145,6 +2145,9 @@ impl TwoPhase {
         let ph = self.settings.phases;
         let nu_w = ph.mu_water / ph.rho_water;
         let mut t = Turbulence::new(&self.m, model, treatment, &bcs, inflow, nu_w)?;
+        // the model's equations are solved once in a time step: an under-relaxation left in would let through
+        // a part of the step's change only, and the turbulence would live more slowly than the flow
+        t.model.set_relaxation(1.0);
         t.refresh_wall(&self.m, &self.u, nu_w);
         self.turbulence = Some(t);
         Ok(())
