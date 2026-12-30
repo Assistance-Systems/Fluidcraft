@@ -62,7 +62,9 @@ of the case's output, each with its case (`from_030-5f2c81d0.fluidcraft.toml`), 
 flow from…** in the window opens it on a picture of how the wind goes round the corners, at the height the wind is
 judged at and the way round the map is, and **Back to the study** in the box above the tree leads back. The end of the
 name stands for all that the flow is made from, so two cases that share an output folder do not write over each other's
-directions. A case that is saved for the first time, or in another file, keeps the directions that have been run.
+directions. A case that is saved for the first time, or in another file, keeps the directions that have been run. So it
+does when you update FluidCraft: the window and the page say which version ran them, since the cells and the solver change
+between versions, and **Run them again** runs those directions with the version you have.
 
 ## How it is reckoned
 

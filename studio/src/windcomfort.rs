@@ -415,6 +415,15 @@ impl WindComfortWindow {
                         ui.weak("looking again…");
                     }
                 });
+                if let Some(told) = k.known.other_versions(Lang::En) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(told);
+                        if ui.add_enabled(ready && !running && !s.running(), egui::Button::new("Run them again")).clicked() {
+                            let from: Vec<f64> = k.known.of_other_versions().map(|m| m.from).collect();
+                            run(asked, "wind_comfort.start", json!({"from": from, "again": true}));
+                        }
+                    });
+                }
             }
         }
         ui.horizontal_wrapped(|ui| {
