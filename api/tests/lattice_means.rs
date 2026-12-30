@@ -87,13 +87,13 @@ fn a_report_at_a_point_reads_the_mean_of_the_wind_and_the_smoke() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The side of the cube at Silsoe, m, the roughness length of the field that it stands on, and the wind 10 m over it, m/s.
+/// The side of the cube at Silsoe, m, the roughness length of the field that it stands on, and the wind at the height of the cube, m/s.
 const SIDE: f64 = 6.0;
 const ROUGH: f64 = 0.01;
 const WIND: f64 = 10.0;
 
 /// The cube at Silsoe in the wind, square on to a side, with `cells` along it in the innermost of its `boxes` of finer cells. The wind has
-/// gusts of 19 % that are 53 m long, as was measured there, and passes `passes` times. The means are over the last half of the run.
+/// gusts of 20 %, as was measured there, as long as over such land, and passes `passes` times. The means are over the last half of the run.
 fn cube(dir: &std::path::Path, [cells, boxes]: [usize; 2], passes: f64, gpu: bool) -> Session {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir).unwrap();
@@ -110,7 +110,7 @@ fn cube(dir: &std::path::Path, [cells, boxes]: [usize; 2], passes: f64, gpu: boo
     ok(&mut s, "boundary.roughness", json!({"region": "Tunnel", "name": ground, "roughness": {"type": "roughness_length", "length": ROUGH}}));
     let refinement = json!({"mode": if boxes == 0 { "off" } else { "fixed" }, "levels": boxes, "margin": 0.5, "wake": 1.0});
     ok(&mut s, "case.set", json!({"speed": WIND, "cells": cells, "flow_throughs": passes, "refinement": refinement}));
-    let wind = json!({"reference_height": 10.0, "roughness_length": ROUGH, "gusts": {"intensity": 0.19, "length": 53.0}});
+    let wind = json!({"reference_height": SIDE, "roughness_length": ROUGH, "gusts": {"intensity": 0.2}});
     ok(&mut s, "boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": wind}));
     let fluid = s.case.setup.physics.0[0].name.clone();
     ok(&mut s, "scale_resolving.set", json!({"physics": fluid, "statistics": "on", "statistics_start": 0.5 * passes * 16.0 * SIDE / WIND}));
@@ -134,8 +134,7 @@ fn pressures(of: [usize; 2], passes: f64, gpu: bool) -> [[f64; 2]; 3] {
     println!("{:?} cells, {passes} passes: {} steps; {:?}", of, st["step"], s.run.as_ref().unwrap().progress(|p| p.notes.clone()));
     let fields = s.run.as_ref().unwrap().progress(|p| p.fields.clone()).expect("fields");
     let [mean, swings] = ["Mean pressure", "Pressure RMS"].map(|f| Sampler::scalar(&fields, &*fields, &FieldRef::new(f)).unwrap());
-    let high = |z: f64| ((z + ROUGH) / ROUGH).ln();
-    let q = 0.5 * s.case.tunnel.rho * (WIND * high(SIDE) / high(10.0)).powi(2);
+    let q = 0.5 * s.case.tunnel.rho * WIND * WIND;
     // in the middle of the cells beside the wall
     let half = 0.5 * SIDE / of[0] as f64;
     let at = |along: f64| match along {
