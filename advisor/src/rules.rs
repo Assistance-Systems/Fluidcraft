@@ -1534,6 +1534,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Steckler, Quintiere & Rinkinen (1982), Flow induced by fire in a compartment, NBSIR 82-2520 (doorway flows and the neutral plane); McGrattan et al., Fire Dynamics Simulator User's Guide, NIST SP 1019 (open boundaries at ambient pressure, the domain extended beyond doors and windows)",
     },
     RuleInfo {
+        id: "bp.fire.still_air",
+        category: Category::Boundaries,
+        title: "A fire in still air, in a domain made for a wind",
+        why: "A wind tunnel has sides without friction that let nothing through, and a run that counts how many times the wind has gone through it. Without a wind a fire makes its own flow: its plume draws in many times the gas that the fire makes, from all around, and sends it out over it. Between closed sides the smoke gathers instead, and the fire gets it back. Sides that are open to the surroundings' pressure let the plume take what air it needs. How long to run follows from the plume: it has settled once its gas has gone the height of the domain a few times, and a mean needs ten times more or so.",
+        source: "Heskestad, Fire plumes, flame height, and air entrainment, SFPE Handbook of Fire Protection Engineering (5th ed., Springer, 2016); McCaffrey (1979), Purely Buoyant Diffusion Flames: Some Experimental Results, NBSIR 79-1910 (how fast a plume rises); McGrattan et al., Fire Dynamics Simulator User's Guide, NIST SP 1019 (open boundaries)",
+    },
+    RuleInfo {
         id: "bp.reactions.edm_needs_turbulence",
         category: Category::Physics,
         title: "Eddy dissipation in a flow without turbulent mixing",

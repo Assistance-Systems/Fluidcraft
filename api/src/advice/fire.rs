@@ -2,7 +2,7 @@
 //! What the advisor needs about the fires of a physics: each fire's peak, whether it grows,
 //! its characteristic diameter D* in the physics' surroundings and the cell size the mesh plan
 //! or the lattice gives at it; heat, density, gravity, radiation and the time of the physics; the
-//! region's openings.
+//! region's openings, and what is left of a wind tunnel when nothing blows.
 
 use fluidcraft::case::{Case, MeshKind, PolySource};
 use fluidcraft::preflight::Estimate;
@@ -82,5 +82,6 @@ pub(super) fn fire_facts(case: &Case, p: Option<&Continuum>, region: Option<&Reg
         // (the lattice Boltzmann method always runs in time)
         transient: lattice.is_some() || p.time == Time::Transient,
         openings,
+        still: region.and_then(|r| crate::still_air::left_of_a_wind(case, r, p, part)),
     })
 }

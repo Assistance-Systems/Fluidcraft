@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Advice on fires ([`fluidcraft_case::fire`]): the mesh against the fire's characteristic
 //! diameter D*, heat and an ideal-gas density, gravity, radiation for large fires, a transient
-//! run for a fire that grows, and openings at the surroundings' pressure. The lattice Boltzmann
+//! run for a fire that grows, openings at the surroundings' pressure, and what a fire in still
+//! air has left of a wind tunnel. The lattice Boltzmann
 //! method runs fires in time and without their radiation. The catalog entries are in `rules.rs`
 //! (`bp.fire.*`).
 
@@ -30,6 +31,20 @@ pub struct FireFacts {
     pub transient: bool,
     /// The region's openings (outlets): name and gauge pressure, Pa.
     pub openings: Vec<(String, f64)>,
+    /// What the case still has of a wind tunnel when nothing blows through its domain. `None`:
+    /// something does, or nothing is left of one.
+    pub still: Option<StillAir>,
+}
+
+/// A domain that nothing blows through, and that is still set up for a wind.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct StillAir {
+    pub region: String,
+    /// The boundaries on the domain's sides that are walls without friction, as a tunnel's are.
+    pub closed: Vec<String>,
+    /// How many passes of the wind the run counts, and how long they take (s) at the case's speed.
+    pub passes: Option<(f64, f64)>,
 }
 
 /// One fire.
@@ -202,6 +217,16 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
             );
         }
     }
+    if let Some(air) = &fs.still {
+        let node = NodePath::new(&["regions", &air.region]);
+        let found = if !air.closed.is_empty() {
+            let (names, are) = (air.closed.join(", "), if air.closed.len() == 1 { "is a wall" } else { "are walls" });
+            Some(Issue::warning(node, format!("nothing blows through the domain, and {names} {are} without friction: the smoke cannot leave there, and the fire draws in no fresh air")))
+        } else {
+            air.passes.map(|(n, t)| Issue::info(node, format!("the run ends after {} flow-throughs, {} s, but there is no wind to count them by: give it a time in seconds", short(n), short(t))))
+        };
+        v.extend(found.map(|i| i.rule("bp.fire.still_air").fix("Let the air stand still, with open sides", "case.still_air", json!({"region": air.region}))));
+    }
 }
 
 #[cfg(test)]
@@ -221,6 +246,7 @@ mod tests {
                 radiation: Some("discrete_ordinates".into()),
                 transient: true,
                 openings: vec![("Door".into(), 0.0)],
+                still: None,
             }),
             ..Default::default()
         }
@@ -268,6 +294,27 @@ mod tests {
         assert!(["bp.fire.heat", "bp.fire.gravity", "bp.fire.resolution"].iter().all(|id| wrong.iter().any(|r| r == id)), "{wrong:?}");
         // one that is no large heat flow
         assert!(fire_rules(&Facts { solver: SolverKind::Lbm, ..room(1e5, false, Some(0.05)) }).is_empty());
+    }
+
+    /// Without a wind the sides of a wind tunnel shut the smoke in, and passes of the wind tell nothing of how long to run. One
+    /// command puts both right.
+    #[test]
+    fn a_fire_in_still_air_wants_open_sides_and_a_time() {
+        for solver in [SolverKind::Lbm, SolverKind::Fv] {
+            let mut f = Facts { solver, ..room(1e5, false, Some(0.05)) };
+            let mut says = |still: StillAir| {
+                f.fire.as_mut().unwrap().still = Some(still);
+                let found: Vec<Issue> = advise(&f).into_iter().filter(|i| i.rule == "bp.fire.still_air").collect();
+                assert_eq!(found.len(), 1, "{found:?}");
+                assert_eq!(found[0].fix.as_ref().map(|x| (x.command.as_str(), x.params["region"].as_str())), Some(("case.still_air", Some("Tunnel"))));
+                (found[0].severity, found[0].message.clone())
+            };
+            let air = StillAir { region: "Tunnel".into(), closed: vec!["Tunnel sides".into()], passes: Some((2.0, 3.6)) };
+            let (severity, message) = says(air.clone());
+            assert!(severity == fluidcraft_case::Severity::Warning && message.contains("Tunnel sides is a wall"), "{message}");
+            let (severity, message) = says(StillAir { closed: vec![], ..air });
+            assert!(severity == fluidcraft_case::Severity::Info && message.contains("2 flow-throughs, 3.6 s"), "{message}");
+        }
     }
 
     #[test]

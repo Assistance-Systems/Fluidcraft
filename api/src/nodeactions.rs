@@ -1412,6 +1412,18 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
                     ])
                     .locked(busy),
             );
+            let why = if inside {
+                Some("The fluid is inside the parts: only their openings let anything in")
+            } else {
+                s.regions.get(0).and_then(|r| s.physics.by_name(&r.physics)).is_some_and(|p| !matches!(p.phases, Phases::Single { .. })).then_some("It is for one fluid, and this physics has two")
+            };
+            v.push(
+                NodeAction::kind("Let the air stand still")
+                    .run("case.still_air", json!({"region": name}))
+                    .hint("Without a wind, for a fire, a warm body or a gas that rises or sinks: the sides of the domain open, the fluid starts at rest and the run counts seconds")
+                    .unless(why.map(str::to_string))
+                    .locked(busy),
+            );
         }
         SetupKind::Material => v.push(save_to_library(name)),
         SetupKind::Solid => v.extend(report_temperature(case, name, busy)),

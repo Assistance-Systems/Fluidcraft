@@ -131,7 +131,22 @@ The [dose](fire.md#fields) of a person who breathes the smoke is not on the latt
 ## Still air and open sides
 
 The sides of a yard with a fire in it, or of the space round a warm machine, are outlets with still air beyond them. What the plume draws in
-comes in through them. In a run where no wind blows and the inlets of the tunnel stand still, the lattice lets the air through like this:
+comes in through them. A new case is a wind tunnel. `case.still_air`, or **Let the air stand still** on the region's menu in Studio,
+takes the wind out of it:
+
+```json
+{"command": "case.still_air"}
+```
+
+* The sides that the wind came in through or slid along become open. The one that the part stands on stays the ground, and walls with
+  friction and symmetry planes stay too.
+* The air starts at rest.
+* The run lasts a time, since there is no wind to count passes of: until a fire burns at its highest and what rises has gone the
+  height of the domain twenty times. Give `seconds` for another.
+* The speed of the case is for reference only, and becomes a quarter of the speed of what rises. The time steps are then as long as the
+  plume lets them be.
+
+Where no wind blows, the lattice lets the air through the open sides like this:
 
 * **The pressure at a side is that of the surroundings**, and as much air goes through as that takes.
 * **What comes in has been at rest.** It comes straight in, and its pressure falls by ρu²/2 as it gets its speed (McGrattan et al., NIST SP

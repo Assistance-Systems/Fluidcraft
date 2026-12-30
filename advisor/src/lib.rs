@@ -78,7 +78,7 @@ pub use evaporation::{EvaporationFacts, HeatedWall};
 pub use facts::*;
 pub use film::{FilmDroplets, FilmFacts, FilmWallRun, HeatedFilmWall};
 pub use phase_change::{PhaseChangeFacts, PhaseChangeWall};
-pub use fire::{FireFacts, OneFire};
+pub use fire::{FireFacts, OneFire, StillAir};
 pub use mesh_quality::MeshQualityFacts;
 pub use mixing::{parse_note as parse_mixing_note, MixingFacts, MixingPlaneFacts, MixingRunFacts};
 pub use mixture::{MixtureFacts, SingleParticle};

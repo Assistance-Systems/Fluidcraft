@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! A fire in a lattice Boltzmann run through the commands (what Studio and an agent do), on the CPU: what is in a bin burns in a
-//! light wind, and reports tell how hot it is over it, how far one sees in the smoke and how much CO there is.
+//! light wind, and reports tell how hot it is over it, how far one sees in the smoke and how much CO there is. The same bin burns
+//! on a day without a wind, in a room that one command opens all round.
 
 use fluidcraft_api::scenes::catalog;
 use fluidcraft_api::{execute, Session};
@@ -50,5 +51,49 @@ fn a_bin_burns_in_the_wind() {
     for (place, [t, sight, co, o2]) in [("flames", flames), ("smoke", smoke)] {
         assert!((outside + 50.0..outside + 300.0).contains(&t) && sight < 2.0 && co > 100.0 && o2 < 20.5, "{place}: {t}, {sight}, {co}, {o2} where the wind has {before:?}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without a wind: one command takes it out of the case, what burns rises straight up, and air comes in to it from all sides alike.
+#[test]
+fn a_bin_burns_in_still_air() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-lattice-still-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    ok(&mut s, "parts.add", json!({"name": "Bin", "source": {"type": "cylinder", "radius": 0.5, "length": 1.0, "axis": "z"}}));
+    ok(&mut s, "case.set", json!({"cells": 8, "device": "cpu", "out": dir.join("out")}));
+    ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 1.5, "x_max": 1.5, "y_min": 1.5, "y_max": 1.5, "z_min": 0.5, "z_max": 3.5}}));
+    ok(&mut s, "boundary.split", json!({"region": "Tunnel", "name": "Part surface"}));
+    let fire = json!({"name": "Bin", "shape": {"type": "burner", "boundary": "Part surface Top"}, "hrr": {"type": "constant", "hrr": 1e5}});
+    ok(&mut s, "fire.set", json!({"physics": "Fluid", "fire": fire}));
+    let still = ok(&mut s, "case.still_air", json!({"seconds": 2.0}));
+    assert!(still["issues"].as_array().unwrap().iter().all(|i| i["severity"] == "info"), "{:#}", still["issues"]);
+    // over the last half second: how warm it is and how fast it rises over the middle of the bin, and how fast the air comes in low down
+    // on each of its four sides
+    let probe = |name: &str, at: [f64; 3], field: Value| json!({"report": {"name": name, "type": "probe", "at": at, "field": field, "average_over": {"last_time": 0.5}}});
+    ok(&mut s, "report.add", probe("Warm", [0.0, 0.0, 2.0], json!({"name": "Temperature"})));
+    ok(&mut s, "report.add", probe("Rises", [0.0, 0.0, 2.0], json!({"name": "Velocity", "component": "z"})));
+    let sides = [("West", -1.4, 0.0, "x"), ("East", 1.4, 0.0, "x"), ("South", 0.0, -1.4, "y"), ("North", 0.0, 1.4, "y")];
+    for (name, x, y, component) in sides {
+        ok(&mut s, "report.add", probe(name, [x, y, 0.7], json!({"name": "Velocity", "component": component})));
+        ok(&mut s, "report.add", probe(&format!("{name}, warm"), [x, y, 0.7], json!({"name": "Temperature"})));
+    }
+    ok(&mut s, "run.start", json!({}));
+    let st = ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
+    assert_eq!(st["state"], "finished", "{st}");
+    let time = st["step"].as_f64().unwrap() * st["time_step_s"].as_f64().unwrap();
+    let reports = ok(&mut s, "report.get", json!({}))["reports"].clone();
+    let last = |name: &str| reports[name]["latest"].as_f64().unwrap_or_else(|| panic!("{name}: {reports}"));
+    let (warm, rises) = (last("Warm"), last("Rises"));
+    let inward = sides.map(|(name, x, y, _)| -last(name) * (x + y).signum());
+    let outside = last("West, warm");
+    println!("{} steps and {time:.2} s: over the bin {:.0} K warmer than outside and {rises:.2} m/s upward, in from the sides {inward:.3?} m/s", st["step"], warm - outside);
+    assert!((1.99..2.1).contains(&time), "{time} s, {st}");
+    // the flames stand half a metre high, and McCaffrey's plume (1979) is some 120 K warm and rises at 3 m/s that far over them
+    assert!((40.0..250.0).contains(&(warm - outside)) && (1.0..5.0).contains(&rises), "{warm}, {outside}, {rises}");
+    let mean = inward.iter().sum::<f64>() / 4.0;
+    assert!(mean > 0.02 && inward.iter().all(|v| (v / mean - 1.0).abs() < 0.2), "{inward:?}");
+    assert!(sides.iter().all(|(name, ..)| (last(&format!("{name}, warm")) - outside).abs() < 1.0), "{reports}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -398,6 +398,7 @@ impl Model {
                 "bp.fire.radiation",
                 "bp.fire.transient",
                 "bp.fire.opening_pressure",
+                "bp.fire.still_air",
             ],
             Model::Ventilation => &[
                 "ventilation.settings",

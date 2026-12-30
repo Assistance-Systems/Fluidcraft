@@ -745,6 +745,7 @@ pub fn registry() -> &'static [CommandSpec] {
         v.extend(crate::meshzones::commands());
         v.extend(crate::partsurf::commands());
         v.extend(crate::inside::commands());
+        v.extend(crate::still_air::commands());
         v.extend(crate::blades::commands());
         v.extend(crate::ventilation::commands());
         v.extend(crate::broadband::commands());
@@ -3051,6 +3052,9 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
         )));
     }
     within("scale", p.scale, 1e-9, 1e9)?;
+    if p.speed == Some(0.0) {
+        return Err(bad("speed must be above zero. For a case without a wind there is case.still_air: it opens the sides of the domain, lets the fluid start at rest and gives the run a length in seconds"));
+    }
     within("speed", p.speed, 1e-6, 1e4)?;
     within("nu", p.nu, 1e-12, 10.0)?;
     within("rho", p.rho, 1e-6, 1e5)?;
