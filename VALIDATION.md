@@ -148,7 +148,7 @@ redraws the charts.
 | Converging nozzle, Mach 0.3 to 0.8, pressure-based gas | The isentropic area–Mach relation with a viscous wall | Mach number within 1.75 % (40 × 16 cells) and 0.42 % (80 × 24) |
 | DFG cylinders at low Mach number, pressure-based gas | The gas against the incompressible solver and Schäfer & Turek | Drag and pressure difference equal to 10⁻⁶ at Mach 0.001, the vortex street to 10⁻⁴ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise by the compressibility, as the square of the Mach number (+1 % and +12 % in drag) |
 | Turbulent flat plate with k-ω SST and the gas, Mach 0.2 to 0.8 | Skin friction against the Turbulence Modeling Resource and van Driest II | −1.0 % of the Resource at Mach 0.2; −2.7, −2.8 and −3.1 % of van Driest II at Mach 0.2, 0.5 and 0.8. **Partial:** the two faster plates have no published value |
-| Parts that turn, finite-volume solver: a disk in a casing, a stirred tank, a ship propeller, an axial fan, a wind turbine | Rotating zone (frozen rotor) and turning walls with k-ω SST against measured torque, thrust, power and pressure rise | At the design points: propeller thrust −3 %, torque +0.4 %; wind turbine power 0 %, thrust −3 %; disk −1.3 to +7.2 % at Re 1e6 to 1e7; fan pressure rise −19 to +23 % and power +1 to +8 % over its curve. **Partial**: the stirred tank's power is +3 % to −15 % as its blades get thinner, and the propeller's thrust falls too fast above its design point (see [rotating parts](#rotating-parts)) |
+| Parts that turn, finite-volume solver: a disk in a casing, a stirred tank, a ship propeller, an axial fan, a wind turbine | Rotating zone (frozen rotor) and turning walls with k-ω SST against measured torque, thrust, power and pressure rise | At the design points: propeller thrust −2 %, torque +1 %; wind turbine power 0 %, thrust −3 %; disk −1.4 to +7.2 % at Re 1e6 to 1e7; fan pressure rise −19 to +21 % and power +1 to +8 % over its curve. **Partial**: the stirred tank's power is +3 % to −15 % as its blades get thinner, and the propeller's thrust falls too fast above its design point (see [rotating parts](#rotating-parts)) |
 | Turbine of three blade rows, finite-volume solver | Rotating zone (frozen rotor) and two mixing planes with k-ω SST against the pressures and the flow NASA has published | At the design flow, on 237 636 cells: force round the axis on the rows −4, +4 and +2 %. **Partial**: the pressures round the airfoils are 0.25 or less off on average, where they range over 5 to 7 (see [the turbine](#rotating-parts-a-turbine-of-three-blade-rows-utrc)) |
 | Initial conditions | Free stream and simplified-run initialisation | Same final C_D as starting from rest (within 1 %); the start-up transient drops from about 1 flow-through to about 0.15 with a simplified run costing about 1 % (section 7) |
 
@@ -3534,33 +3534,34 @@ sources' private memory per cell on a card (12 kB a thread at 40 classes in 64-b
 
 Five cases with parts that turn, against measurements: a disk in a casing, a stirred tank, a ship
 propeller, an axial fan and a wind turbine. The parts stand in a rotating zone (frozen rotor: a
-steady flow in a frame that turns with them) or turn as walls, and all five are run with k-ω SST
+steady flow in a frame that turns with them) or turn as walls, the tank's turbine also turns past the
+baffles on a sliding mesh, and all five are run with k-ω SST
 down to the wall on hexahedral grids of their own, one blade or half a tank between rotational
 periodic sides, so that what is tested is the solver and not the automated mesher. They were run
-with the solver of 0.13.0. Each has a coarse grid among the ordinary tests, and finer ones behind
+with FluidCraft 0.14.0. Each has a coarse grid among the ordinary tests, and finer ones behind
 `--tier standard` and `--tier full`.
 
 | Case | Quantity | Cells | FluidCraft | Measured | Difference |
 |---|---|---|---|---|---|
-| Enclosed disk, Re 1e6 to 1e7, four gaps | moment coefficient | 6784 to 8576 | | | −1.3 to +7.2 % |
-| Stirred tank, blades t/D 0.034, 0.020, 0.008 | power number | 84 170 to 91 670 | 4.67, 5.00, 5.08 | 4.53, 5.27, 5.95 | +3, −5, −15 % |
-| Propeller P4119, J 0.833 | thrust, torque (K_T, 10 K_Q) | 217 152 | 0.141, 0.281 | 0.146, 0.280 | −3, +0.4 % |
-| Fan FAN-01, 1.40 m³/s | pressure rise, shaft power | 119 884 | 136 Pa, 336 W | 126 Pa, 333 W | +7, +1 % |
-| The same on the finest grid | the same | 354 752 | 137 Pa, 336 W | 126 Pa, 333 W | +9, +1 % |
-| Its eight flows from 1.19 to 1.91 m³/s | the same | 119 884 | | | −19 to +23 %, +1 to +8 % |
-| Wind turbine NTNU T1, tip speed ratio 6 | power, thrust (C_P, C_T) | 155 756 | 0.463, 0.783 | 0.462, 0.811 | 0, −3 % |
+| Enclosed disk, Re 1e6 to 1e7, four gaps | moment coefficient | 6784 to 8576 | | | −1.4 to +7.2 % |
+| Stirred tank, blades t/D 0.034, 0.020, 0.008 | power number | 84 170 to 91 670 | 4.67, 5.07, 5.08 | 4.53, 5.27, 5.95 | +3, −4, −15 % |
+| Its middle blades turning past the baffles (sliding mesh) | power number | 146 900 | 5.14 | 5.27 | −2 % |
+| Propeller P4119, J 0.833 | thrust, torque (K_T, 10 K_Q) | 217 152 | 0.142, 0.284 | 0.146, 0.280 | −2, +1 % |
+| Fan FAN-01, 1.40 m³/s | pressure rise, shaft power | 119 884 | 136 Pa, 337 W | 126 Pa, 333 W | +8, +1 % |
+| The same on the finest grid | the same | 354 752 | 133 Pa, 332 W | 126 Pa, 333 W | +5, 0 % |
+| Its eight flows from 1.19 to 1.91 m³/s | the same | 119 884 | | | −19 to +21 %, +1 to +8 % |
+| Wind turbine NTNU T1, tip speed ratio 6 | power, thrust (C_P, C_T) | 155 756 | 0.464, 0.783 | 0.462, 0.811 | 0, −3 % |
 | Turbine of three blade rows (UTRC), C_x/U_m 0.78 | force round the axis on each row | 237 636 | 1.90, 2.42, 2.09 | 1.98, 2.34, 2.05 | −4, +4, +2 % |
 
 The last column is the difference that is left after grid and model together. The sections below
 take the two apart where runs on several grids allow it.
 
-The five carry a fault of 0.13.0 that is corrected since: between rotational periodic sides it did not
-turn everything that has a direction with the velocity, the force of a rotating zone among others, so a
-small false flow went through those sides. The numbers here are as 0.13.0 gives them. The solver as it
-is now lifts the fan's rise at the design flow by 2 % of the measurement and moves nothing else at the
-design points by more than 0.5 %, on grids of 69 648 to 119 884 cells (6784 for the disk). On a coarser
-grid it matters more, as for the
-[wind turbine](#rotating-parts-a-model-wind-turbine-with-its-blades-in-the-grid-ntnu-t1).
+0.13.0 does not turn everything that has a direction with the velocity between rotational periodic
+sides, the force of a rotating zone among others, so a small false flow goes through those sides. At
+the design points it gives the same as here within 1.5 %, on the grids of this table, but for the
+fan's rise on the finest grid: 137 Pa, from a shorter run. The wind turbine's C_P comes out 0.01
+lower with it at the ratios 8 and 10, and on a coarser grid it matters more ([wind
+turbine](#rotating-parts-a-model-wind-turbine-with-its-blades-in-the-grid-ntnu-t1)).
 
 ![Rotating parts, measured and computed](results/rotating.png)
 
@@ -3582,10 +3583,10 @@ Difference from the measured law in per cent, k-ω SST, first cells at y+ 1, 678
 
 | Gap s/a | Re 1e5 | 3e5 | 1e6 | 3e6 | 1e7 |
 |---|---|---|---|---|---|
-| 0.0255 | +10.8 | +1.6 | +1.4 | +5.2 | +7.2 |
+| 0.0255 | +10.8 | +1.6 | +1.4 | +5.3 | +7.2 |
 | 0.0637 | +9.1 | +8.8 | +2.2 | +1.2 | +2.6 |
-| 0.115 | +5.6 | +6.6 | +0.4 | −0.4 | +0.9 |
-| 0.217 | +3.2 | +5.6 | +0.3 \* | −1.3 | +0.3 |
+| 0.115 | +5.7 | +6.6 | +0.4 | −0.4 | +1.0 |
+| 0.217 | +3.2 | +5.3 | −0.4 | −1.4 | +0.1 |
 
 Laminar, 4400 cells:
 
@@ -3593,15 +3594,16 @@ Laminar, 4400 cells:
 |---|---|---|---|
 | 0.0255 | +2.9 | +12.8 | +4.6 |
 | 0.0637 | +15.7 | +1.1 | +5.2 |
-| 0.115 | −5.5 | +0.1 | +8.5 |
-| 0.217 | −2.1 | −0.5 | +5.0 |
+| 0.115 | −5.5 | +0.1 | +8.3 \* |
+| 0.217 | −2.1 | −0.5 | +4.6 \* |
 
-\* Not at rest after 8000 iterations: the casing takes up a torque 3 % from the disk's.
+\* Never at rest: the mean over the second half of the run, in which the disk's torque swings by ±2
+% (gap 0.115) and ±6 % (gap 0.217), and the casing takes up 4 and 7 % less than the disk gives.
 
-At Re 1e6 and above the torque is within −1.3 and +7.2 % for all four gaps. At Re 1e5 the measured
+At Re 1e6 and above the torque is within −1.4 and +7.2 % for all four gaps. At Re 1e5 the measured
 flow is still laminar and k-ω SST is not. The two largest laminar differences stand at the borders
 between two regimes, where the measurements' laws have a corner and the flow has not. At Re 1e6 and
-the gap 0.115 the torque moves by +0.8 % with half the cells each way (1696) and by −0.1 % with
+the gap 0.115 the torque moves by +0.4 % with half the cells each way (1696) and by −0.1 % with
 twice as many (27 136), where the casing takes up 97 % of the disk's torque after 12 000 iterations.
 The torque is the same to 0.02 % from a disk that turns as a wall and from one that stands in a
 rotating zone. Status: validated from Re 1e6 to 1e7 with k-ω SST, and in laminar flow away from the
@@ -3620,17 +3622,52 @@ hexahedra that follow the flat sides of the blades.
 
 | t/D | N_P, measured (the fit) | 84 000 to 92 000 cells | | 388 000 to 441 000 cells | |
 |---|---|---|---|---|---|
-| 0.0082 | 5.95 | 5.08 | −15 % | 5.55 | −7 % |
-| 0.0204 | 5.27 | 5.00 | −5 % | 5.03 | −5 % |
-| 0.0337 | 4.53 | 4.67 | +3 % | 4.66 | +3 % |
+| 0.0082 | 5.95 | 5.08 | −15 % | 5.51 | −7 % |
+| 0.0204 | 5.27 | 5.07 | −4 % | 4.97 | −6 % |
+| 0.0337 | 4.53 | 4.67 | +3 % | 4.64 | +2 % |
 
 The thinner the blades, the more power the turbine takes in the runs too, but by 9 % and 19 % on the
 two grids from the thickest to the thinnest where the fit has 31 %. The middle blades come out at
-5.00, next to the 4.99 that Gimbun and others interpolate between the measurements themselves. On
+5.07, next to the 4.99 that Gimbun and others interpolate between the measurements themselves. On
 the coarser grid a blade is two cells thick, and four on the finer one. The flow does not come quite
-to rest: tank and baffles take up the turbine's torque within 2 to 6 %, and in runs of 900
-iterations the power number swings by up to 2 % about its mean. The velocities in the turbine's
-stream, the sliding mesh and the mixing plane are not compared yet. Status: partial.
+to rest: tank and baffles take up the turbine's torque within 2 to 7 %, and in long runs the power
+number swings by up to 2 % about its mean. The numbers here are means over 200 iterations in which
+it stood still within half a per cent, after 450 to 2000 of them.
+
+Two runs turn the turbine past the baffles (a sliding mesh, 1° a step): the whole tank with the middle
+blades, for five revolutions from the flow of a frozen rotor:
+
+| Cells, the whole tank | N_P, frozen rotor, steady | | Frozen rotor, in time | Turning, the fifth revolution | |
+|---|---|---|---|---|---|
+| 51 128 | 4.38 | −17 % | 4.51 | 4.57 | −13 % |
+| 146 900 | 4.99 | −5 % | 5.09 | 5.14 | −2 % |
+
+The turning itself does little to the power: the turbine takes 1.2 % more on the coarser grid and
+1.1 % more on the finer one than the same rotor standing still, both stepped in time. The steps in
+time do more. A steady run of the frozen rotor takes 3 and 2 % less power than one in time, since it
+smooths the pressure from cell to cell more ([known limits](docs/known-limits.md)). With the turbine
+turning, the power is 13 % under the fit on 51 000 cells and 2 % under it on 147 000. From the
+second turn on it stands still within 0.2 %. In the fifth, tank and baffles take up 0.8 % and 2.8 %
+more torque than the turbine gives. The turbine pumps 0.66 and 0.73 N D³ out between the edges of
+its blades, where 0.69 to 0.79 have been measured.
+
+The largest mean radial speed of the stream that leaves the blades, over the speed of their tips,
+against laser-Doppler measurements beside such a turbine ([Kysela et al. 2014, table
+1](https://www.czasopisma.pan.pl//Content/84939/PDF/10-paper-Kysela.pdf)):
+
+| Radius over that of the tips | 51 128 cells | 146 900 cells | | Measured |
+|---|---|---|---|---|
+| 1.1 | 0.75 | 0.80 | −13 % | 0.91 |
+| 1.2 | 0.74 | 0.81 | −9 % | 0.90 |
+| 1.4 | 0.67 | 0.72 | −2 % | 0.74 |
+| 1.8 | 0.55 | 0.62 | +12 % | 0.56 |
+| 2.0 | 0.52 | 0.57 | +14 % | 0.50 |
+| 2.2 | 0.48 | 0.54 | +19 % | 0.45 |
+
+On the finer grid the stream leaves the blades 13 % slower than Kysela and others measured, but
+within the 0.69 to 0.87 that others did, and it loses less speed on its way out, so that it is 19 %
+too fast at 2.2 times the radius of the tips. That fits with the too weak turbulence that RANS
+models have in this stream. The mixing plane is not run yet. Status: partial.
 
 ### Rotating parts: a tank without baffles
 
@@ -3668,35 +3705,35 @@ k-ω SST, 217 152 cells:
 
 | J | K_T | measured | | 10 K_Q | measured | |
 |---|---|---|---|---|---|---|
-| 0.5 | 0.294 | 0.285 | +3 % | 0.479 | 0.479 | 0 % |
-| 0.833 | 0.141 | 0.146 | −3 % | 0.281 | 0.280 | 0 % |
-| 0.889 | 0.117 | 0.130 | −10 % | 0.246 | 0.266 | −8 % |
-| 1.1 | 0.024 | 0.031 | −23 % | 0.100 | 0.105 | −5 % |
+| 0.5 | 0.295 | 0.285 | +3 % | 0.480 | 0.479 | 0 % |
+| 0.833 | 0.142 | 0.146 | −2 % | 0.284 | 0.280 | +1 % |
+| 0.889 | 0.118 | 0.130 | −10 % | 0.248 | 0.266 | −7 % |
+| 1.1 | 0.024 | 0.031 | −23 % | 0.100 | 0.105 | −4 % |
 
-At the design point (J = 0.833) the thrust is 3 % under and the torque 0.4 % over the measurement
-made at the same Reynolds number. What is left there is the model and not the grid: a published
-study of the same propeller with the same model in the program ReFRESCO
-([Baltazar, Melo and Rijpkema 2019](https://www.slideshare.net/JoaoBaltazar2/analysis-of-the-blade-boundarylayer-flow-of-a-marine-propeller-with-ranse),
-slide 21) ends at the same numbers on 37.6 million cells, 0.2 % from FluidCraft's in thrust and
-1.2 % in torque.
+At the design point (J = 0.833) the thrust is 2 % under and the torque 1 % over the measurement made
+at the same Reynolds number. What is left there is the model and not the grid: a published study of
+the same propeller with the same model in the program ReFRESCO ([Baltazar, Melo and Rijpkema
+2019](https://www.slideshare.net/JoaoBaltazar2/analysis-of-the-blade-boundarylayer-flow-of-a-marine-propeller-with-ranse),
+slide 21) ends near the same numbers on 37.6 million cells, 0.6 % from FluidCraft's in thrust and
+2.1 % in torque.
 
 | J = 0.833, k-ω SST | Cells | K_T | 10 K_Q |
 |---|---|---|---|
-| FluidCraft | 15 608 | 0.1457 | 0.3013 |
-| | 74 324 | 0.1401 | 0.2821 |
-| | 217 152 | 0.1413 | 0.2811 |
+| FluidCraft | 15 608 | 0.1445 | 0.2980 |
+| | 74 324 | 0.1402 | 0.2820 |
+| | 217 152 | 0.1425 | 0.2836 |
 | ReFRESCO | 900 000 | 0.1430 | 0.2818 |
 | | 37 600 000 | 0.1416 | 0.2779 |
 | Measured, Re 7.7e5 | | 0.146 | 0.280 |
 | Measured, Re 5.6e5 | | 0.150 | 0.285 |
 
-With the transition equation (k-ω SST + γ) FluidCraft gives 0.147 and 0.272 on 74 324 cells, for
+With the transition equation (k-ω SST + γ) FluidCraft gives 0.148 and 0.274 on 74 324 cells, for
 0.140 and 0.282 without it, and ReFRESCO with its transition model 0.145 and 0.272, for 0.142 and
 0.278: the laminar part of the blade's boundary layer lifts the thrust and lowers the torque in
 both.
 
 The point at J = 0.889 lies above a curve through the other measured ones: the parabola through them
-has 0.122 and 0.244 there, and the run is 4.5 % under and 0.5 % over that. At J = 1.1 the blades
+has 0.122 and 0.244 there, and the run is 4 % under and 1 % over that. At J = 1.1 the blades
 carry a fifth of the design's thrust, and 23 % of that is 0.007 in K_T, or what 0.016 in J makes. An
 outer wall at eight radii in place of four moves the thrust by 0.3 % (28 128 and 31 824 cells).
 Status: partial, for the thrust above the design point.
@@ -3716,59 +3753,55 @@ k-ω SST, 119 884 cells, rise from the total pressure drawn in to the room's sta
 
 | Flow, m³/s | Rise, Pa | measured | | Power, W | measured | | Efficiency, % | measured |
 |---|---|---|---|---|---|---|---|---|
-| 1.19 | 170 | 138 | +23 % | 340 | 314 | +8 % | 59 | 52 |
-| 1.31 | 151 | 134 | +13 % | 338 | 328 | +3 % | 58 | 53 |
-| 1.36 | 141 | 130 | +9 % | 336 | 331 | +1 % | 57 | 53 |
-| 1.40 | 136 | 126 | +7 % | 336 | 333 | +1 % | 57 | 53 |
-| 1.45 | 132 | 121 | +9 % | 337 | 332 | +1 % | 57 | 53 |
-| 1.49 | 134 | 116 | +15 % | 345 | 331 | +4 % | 58 | 52 |
-| 1.70 | 96 | 86 | +12 % | 332 | 314 | +6 % | 49 | 47 |
-| 1.91 | 35 | 43 | −19 % | 284 | 273 | +4 % | 23 | 30 |
+| 1.19 | 166 | 138 | +21 % | 341 | 314 | +8 % | 58 | 52 |
+| 1.31 | 150 | 134 | +13 % | 340 | 328 | +4 % | 58 | 53 |
+| 1.36 | 142 | 130 | +9 % | 337 | 331 | +2 % | 57 | 53 |
+| 1.40 | 136 | 126 | +8 % | 337 | 333 | +1 % | 57 | 53 |
+| 1.45 | 132 | 121 | +10 % | 339 | 332 | +2 % | 57 | 53 |
+| 1.49 | 133 | 116 | +15 % | 346 | 331 | +4 % | 58 | 52 |
+| 1.70 | 95 | 86 | +11 % | 332 | 314 | +6 % | 49 | 47 |
+| 1.91 | 34 | 43 | −19 % | 283 | 273 | +4 % | 23 | 30 |
 
-From 1.19 to 1.70 m³/s the rise is 7 to 23 % too high, and at 1.91, near free delivery, 8 Pa (19 %)
+From 1.19 to 1.70 m³/s the rise is 8 to 21 % too high, and at 1.91, near free delivery, 8 Pa (19 %)
 too low. The power is 1 to 8 % too high throughout. At 1.36 and 1.45 m³/s the measured numbers are
-read off between two points. The smallest flow is the slowest to come to rest: after 800 iterations
-it stands at 160 Pa, and its numbers here are from 2300. At the design flow, 1.40 m³/s, the shaft
-takes 1 % more than measured and the pressure rises 7 % more, so the fan comes out 4 points too
-efficient (57 % for 53 %). In
-[a study of the same fan](https://acta-acustica.edpsciences.org/10.1051/aacus/2020021) with
-STAR-CCM+ (Schoder, Junger and Kaltenbacher 2020, 6.8 to 41.5 million cells) steady RANS ended 8.3 %
-under the measured efficiency and IDDES 3.4 % over it.
+read off between two points. Every run goes on until rise and power stand still within 0.5 % for 200
+iterations, which takes 700 of them near free delivery and 1100 at 1.45 m³/s. At the design flow,
+1.40 m³/s, the shaft takes 1 % more than measured and the pressure rises 8 % more, so the fan comes
+out 4 points too efficient (57 % for 53 %). In [a study of the same
+fan](https://acta-acustica.edpsciences.org/10.1051/aacus/2020021) with STAR-CCM+ (Schoder, Junger
+and Kaltenbacher 2020, 6.8 to 41.5 million cells) steady RANS ended 8.3 % under the measured
+efficiency and IDDES 3.4 % over it.
 
 | 1.40 m³/s | Cells | Rise, Pa | Power, W | Efficiency, % |
 |---|---|---|---|---|
-| k-ω SST | 25 624 | 138 | 346 | 56 |
-| | 45 264 | 147 | 350 | 59 |
-| | 119 884 | 136 | 336 | 57 |
-| | 354 752 | 137 | 336 | 57 |
-| k-ω SST + γ | 119 884 | 131 | 333 | 55 |
+| k-ω SST | 25 624 | 148 | 351 | 59 |
+| | 45 264 | 141 | 344 | 57 |
+| | 119 884 | 136 | 337 | 57 |
+| | 354 752 | 133 | 332 | 56 |
+| k-ω SST + γ | 119 884 | 132 | 335 | 55 |
 | Measured | | 126 | 333 | 53 |
 
-On the two finest grids the rise is the same within 1 Pa and the power within 1 W; the two coarser
-ones give up to 11 Pa and 14 W more. Part of that goes with the momentum relaxation
-([known limits](docs/known-limits.md)): with 0.75 in place of the solver's own 0.6 the shaft takes
-339 W on 45 264 cells and 332 W on 119 884. Every row is from a run at rest, which takes its time.
-The quick test ends the coarsest one after 150 iterations, at 148 Pa and 358 W, and the finest one
-still stood at 148 Pa after 1400 and fell, so it went on for 1000 more, and in the last 200 of them
-the rise moved by 0.3 % and the power by 0.5 %. The blades were designed for 150 Pa at this flow,
-and the benchmark's authors put what the measured fan lacks of it down to losses such as the flow
-over the tips ([Schoder and Czwielong 2022](https://arxiv.org/abs/2211.12014)). On the finest grid
-the shaft gives 336 W, of which 143 W do not become pressure; measured are 333 and 156 W. So the run
-loses too little. The blades' chord Reynolds number is about 1.3e5, so a good part of their boundary
-layer is laminar, and the transition equation (γ) brings rise and power nearer to the measurement.
+On the two finest grids the rise lies 3 Pa and the power 5 W apart; the two coarser ones give up to
+14 Pa and 19 W more than the finest. A steady run smooths the pressure from cell to cell, the more
+the larger the cells and the momentum relaxation ([known limits](docs/known-limits.md)). The finest
+one takes its time: after 1400 iterations it still stands at 148 Pa and 350 W, and its numbers here
+are from 3350. The blades were designed for 150 Pa at this flow, and the benchmark's authors put
+what the measured fan lacks of it down to losses such as the flow over the tips ([Schoder and
+Czwielong 2022](https://arxiv.org/abs/2211.12014)). On the finest grid the shaft gives 332 W, of
+which 145 W do not become pressure; measured are 333 and 156 W. So the run loses too little. The
+blades' chord Reynolds number is about 1.3e5, so a good part of their boundary layer is laminar, and
+the transition equation (γ) brings rise and power nearer to the measurement.
 
 The room behind the fan sets an end to how long a run can go on. Its open side lets air in with the
-velocity of the cell beside it, so nothing out there stops the air from turning, and its far end is
-closed to backflow, which in 0.13.0 still pushes on the air behind the closed faces. In the end the
-two wind up a vortex at the room's far end, after some 600 iterations on the coarsest grid and 2200
-on the finest. It pulls the room's pressure down, and the rise goes up with the power as it was: by
-16 Pa after 2700 iterations on the finest grid with the curvature correction. The numbers here are
-from before it, with the pressure beside the jet within 1.5 Pa of zero.
+velocity of the cell beside it, so nothing out there stops the air from turning. When it has begun
+to, the pressure beside the jet falls, and the rise goes up with the power as it was. On the two
+finest grids here the pressure on the room's wall beside the jet is within 0.4 Pa of zero, on the
+two coarser ones 0.5 and 3.3 Pa under it. Every run prints it.
 
-From 1.36 to 1.45 m³/s the run's rise lies 5 to 7 Pa under a smooth curve through the other flows,
+From 1.36 to 1.45 m³/s the run's rise lies 4 to 6 Pa under a smooth curve through the other flows,
 and so nearer to the measurement. There the air that leaks over the tips begins to come out in front
 of the blades: just in front of the tips 1 % of the flow runs back at 1.49 m³/s, 6 % at 1.40, 11 %
-at 1.31 and 16 % at 1.19. On the finest grid it is 4 % at 1.40 m³/s, and the rise 1 Pa higher, so
+at 1.31 and 16 % at 1.19. On the finest grid it is 4 % at 1.40 m³/s, and the rise 3 Pa lower, so
 the dip is not the coarser grid's doing.
 
 The leak through the gap at the tips is weaker than in the measurement. In front of the blades the
@@ -3791,10 +3824,10 @@ k-ω SST, 155 756 cells:
 
 | Tip speed ratio | C_P | measured | | C_T | measured | |
 |---|---|---|---|---|---|---|
-| 4.5 | 0.421 | 0.445 | −5 % | 0.634 | 0.698 | −9 % |
-| 6 | 0.463 | 0.462 | 0 % | 0.783 | 0.811 | −3 % |
-| 8 | 0.378 | 0.397 | −5 % | 0.890 | 0.923 | −4 % |
-| 10 | 0.144 | 0.195 | −26 % | 0.918 | 0.963 | −5 % |
+| 4.5 | 0.422 | 0.445 | −5 % | 0.633 | 0.698 | −9 % |
+| 6 | 0.464 | 0.462 | 0 % | 0.783 | 0.811 | −3 % |
+| 8 | 0.387 | 0.397 | −3 % | 0.894 | 0.923 | −3 % |
+| 10 | 0.154 | 0.195 | −21 % | 0.921 | 0.963 | −4 % |
 
 At the design point (6) the power is within 1 % of the measurement and the thrust 3 % under it,
 where the measurement itself is uncertain by 3 and 2 %. The five groups that predicted this test for
@@ -3805,24 +3838,24 @@ Technology) gave 0.468 and 0.766, and an unsteady IDDES in STAR-CCM+ on 25 milli
 
 | Cells at tip speed ratio 6 | C_P | C_T |
 |---|---|---|
-| 19 288 | 0.392 | 0.759 |
-| 69 648 | 0.430 | 0.762 |
-| 155 756 | 0.463 | 0.783 |
-| 304 896 | 0.466 | 0.783 |
+| 19 288 | 0.372 | 0.734 |
+| 69 648 | 0.433 | 0.760 |
+| 155 756 | 0.464 | 0.783 |
+| 304 896 | 0.467 | 0.782 |
 | Measured | 0.462 ± 3 % | 0.811 ± 2 % |
 
 The power is the small difference between what lift and drag do to the torque, so it asks for more
-cells than the thrust. From 155 756 to 304 896 cells it moves by 0.6 % and the thrust not at all, so
+cells than the thrust. From 155 756 to 304 896 cells it moves by 0.6 % and the thrust by 0.1 %, so
 what is left there is not the grid's.
 
-On the coarsest grid 5 % of the power comes from what 0.13.0 did not turn between the periodic sides:
-all three blades on the same cells, without such sides, give 0.372 and 0.740 there. With 69 648 cells a
-blade they give 0.428 and 0.759, and the sector 0.5 and 0.3 % more. That is corrected since: on the
-coarsest grid the sector now gives 0.372 and 0.734, and the three blades 0.371 and 0.734.
+0.13.0 gives 0.392 and 0.759 on the coarsest grid. 5 % of that power comes from what it does not
+turn between the periodic sides: all three blades on the same cells, without such sides, give 0.372
+and 0.740 with it. That is corrected since: the sector now gives 0.372 and 0.734, and the three
+blades 0.371 and 0.734. With 69 648 cells a blade it was 0.5 and 0.3 %.
 
 Away from the design point the runs are −5 % in power and −9 % in thrust at the ratio 4.5, where the
-blades begin to stall, −5 % and −4 % at 8, and −26 % and −5 % at 10. There the curve falls so
-steeply that the 0.051 missing in C_P is 0.4 in the ratio. Status: partial, for the ends of the
+blades begin to stall, −3 % and −3 % at 8, and −21 % and −4 % at 10. There the curve falls so
+steeply that the 0.041 missing in C_P is 0.3 in the ratio. Status: partial, for the ends of the
 curve.
 
 ### Rotating parts: a turbine of three blade rows (UTRC)
@@ -3908,39 +3941,36 @@ measurement:
 
 | | Cells | k-ω SST | With the correction |
 |---|---|---|---|
-| Fan, pressure rise and power at 1.19 m³/s | 119 884 | +23, +8 % | +11, +4 % |
-| Fan, pressure rise and power at 1.31 m³/s | 119 884 | +13, +3 % | +5, −0.7 % |
-| Fan, pressure rise and power at 1.36 m³/s | 119 884 | +9, +1 % | +1, −2 % |
-| Fan, pressure rise and power at 1.40 m³/s | 119 884 | +7, +0.8 % | +2, −2 % |
-| Fan, pressure rise and power at 1.45 m³/s | 119 884 | +9, +1 % | +4, −0.7 % |
+| Fan, pressure rise and power at 1.19 m³/s | 119 884 | +21, +8 % | +9, +4 % |
+| Fan, pressure rise and power at 1.31 m³/s | 119 884 | +13, +4 % | +6, −0.1 % |
+| Fan, pressure rise and power at 1.36 m³/s | 119 884 | +9, +2 % | +3, −1 % |
+| Fan, pressure rise and power at 1.40 m³/s | 119 884 | +8, +1 % | +3, −2 % |
+| Fan, pressure rise and power at 1.45 m³/s | 119 884 | +10, +2 % | +6, 0 % |
 | Fan, pressure rise and power at 1.49 m³/s | 119 884 | +15, +4 % | +15, +4 % |
-| Fan, pressure rise and power at 1.70 m³/s | 119 884 | +12, +6 % | +12, +6 % |
-| Fan, pressure rise and power at 1.91 m³/s | 119 884 | −19, +4 % | −22, +4 % |
-| The same at 1.40 m³/s on a finer grid | 354 752 | +9, +0.7 % | +1, −2 % |
-| Stirred tank, power number for blades 0.0337, 0.0204, 0.0082 t/D | 84 170 to 91 670 | +4, −5, −15 % | +4, −4, −13 % |
-| Propeller, thrust and torque at J 0.5 | 74 324 | +3, +0.2 % | +3, +0.3 % |
-| Propeller, thrust and torque at J 0.833 | 74 324 | −4, +0.8 % | −4, +0.8 % |
+| Fan, pressure rise and power at 1.70 m³/s | 119 884 | +11, +6 % | +9, +6 % |
+| Fan, pressure rise and power at 1.91 m³/s | 119 884 | −19, +4 % | −24, +4 % |
+| The same at 1.40 m³/s on a finer grid | 354 752 | +5, −0.5 % | −3, −4 % |
+| Stirred tank, power number for blades 0.0337, 0.0204, 0.0082 t/D | 84 170 to 91 670 | +3, −4, −15 % | +4, −4, −13 % |
+| Propeller, thrust and torque at J 0.5 | 74 324 | +2, −0.3 % | +3, −0.1 % |
+| Propeller, thrust and torque at J 0.833 | 74 324 | −4, +0.7 % | −4, +0.6 % |
 | Propeller, thrust and torque at J 0.889 | 74 324 | −11, −7 % | −11, −7 % |
 | Propeller, thrust and torque at J 1.1 | 74 324 | −29, −5 % | −28, −5 % |
-| Wind turbine, power and thrust at the ratio 4.5 | 155 756 | −5, −9 % | −6, −9 % |
-| Wind turbine, power and thrust at the ratio 6 | 155 756 | +0.2, −3 % | +0.4, −3 % |
-| Disk, torque at Re 1e6, gaps 0.0255, 0.0637, 0.115, 0.217 | 6784 | +1, +2, +0.4, +0.3 % | +2, +2, +0.9, −0.6 % |
+| Wind turbine, power and thrust at the ratio 4.5 | 155 756 | −5, −9 % | −6, −10 % |
+| Wind turbine, power and thrust at the ratio 6 | 155 756 | +0.4, −3 % | +0.6, −4 % |
+| Disk, torque at Re 1e6, gaps 0.0255, 0.0637, 0.115, 0.217 | 6784 | +1, +2, +0.4, −0.4 % | +2, +3, +0.7, +0.2 % |
 
-The tank's power number swings by up to 2 %, so here it is the mean from iteration 450 to 900.
+The tank's power number swings by up to 2 % in a run, and here it is the mean over 200 iterations in
+which it stood still within half a per cent.
 
-The fan gains the most. At the design flow its rise comes from 136 to 128 Pa, for 126 measured, and
-its efficiency from 57 to 55 %, for 53 % measured. It gains from 1.19 to 1.45 m³/s, where the leak
-over the tips comes out in front of the blades: the correction makes that leak stronger. From
-1.49 m³/s up, rise and power move by 2 Pa and 1 W at most. On the finest grid it does the same: the
-rise at the design flow comes from 137 to 128 Pa. The stirred tank's thin blades, whose power k-ω
-SST has too low, take 3 % more with it, and are still 13 % under the measurement; the middle and the
-thick ones take 1 % more. The disk, the propeller and the turbine move by 0.9 % of the measurement
-at most, so for them it neither helps nor harms.
-
-In 0.13.0 the correction did not turn the strain rate between rotational periodic sides, so its
-factor was wrong in the cells beside them. It does now. It matters little here: with that and the
-rotating zone's force turned, the five give the same at their design points within 0.5 % of the
-measurement, and the fan 129 Pa and 325 W.
+The fan gains the most. At the design flow its rise comes from 136 to 130 Pa, for 126 measured, and
+its efficiency from 57 to 56 %, for 53 % measured. It gains from 1.19 to 1.45 m³/s, where the leak
+over the tips comes out in front of the blades: the correction makes that leak stronger. From 1.49
+m³/s up, rise and power move by 2 Pa and 1 W at most. On the finest grid it does the same: the rise
+at the design flow comes from 133 to 123 Pa. The stirred tank's thin blades, whose power k-ω SST has
+too low, take 2 % more with it, and are still 13 % under the measurement; the middle and the thick
+ones move by 1 % at most, which is less than the power number swings in one run. The disk, the
+propeller and the turbine move by 0.6 % of the measurement at most, so for them it neither helps nor
+harms.
 
 ## New physics models: cases set up, not run yet
 
@@ -3985,8 +4015,8 @@ since.
 | Porous plate | `fv-porous-plate` | Steiros & Hultmark (2018), J. Fluid Mech. 853, R3 | Drag coefficient against the plate's resistance | Not validated yet |
 | Rotating zone and turning walls | `fv-mrf-solid-body` | Exact solid-body rotation, u = Ω × r | Velocity in a closed drum | **Verified** (32 × 8 cells: velocity within 2.5 % of the casing's speed with walls turning on their own, 0.23 % with the zone) |
 | Rotating zone and turning walls | `fv-couette-rotating` | Exact circular Couette flow and torque | Velocity profile and torque, rotating wall and rotating frame | **Verified** (velocity within 2.5 % of the wall's speed and torque within 1 % on 32 × 8 cells, 1.2 % and 0.4 % on 48 × 12) |
-| Turning walls | `fv-rotating-disk-enclosed` | Daily & Nece (1960), J. Basic Eng. 82 | Moment coefficient against Reynolds number and gap | **Validated** from Re 1e6 to 1e7 with k-ω SST (−1.3 to +7.2 %) and in laminar flow away from the regimes' borders; see [the disk](#rotating-parts-a-disk-in-a-closed-casing-daily--nece) |
-| Rotating zone (frozen rotor, sliding mesh) | `fv-stirred-tank-rushton` | Rutherford et al. (1996), Trans. IChemE 74 A; Wu & Patterson (1989), Chem. Eng. Sci. 44 | Power number against the blades' thickness; impeller stream velocities | **Partial**: power number +3 %, −5 % and −15 % for thick, middle and thin blades; the velocities and the sliding mesh are not compared yet; see [the tank](#rotating-parts-a-stirred-tank-rushton-turbine) |
+| Turning walls | `fv-rotating-disk-enclosed` | Daily & Nece (1960), J. Basic Eng. 82 | Moment coefficient against Reynolds number and gap | **Validated** from Re 1e6 to 1e7 with k-ω SST (−1.4 to +7.2 %) and in laminar flow away from the regimes' borders; see [the disk](#rotating-parts-a-disk-in-a-closed-casing-daily--nece) |
+| Rotating zone (frozen rotor, sliding mesh) | `fv-stirred-tank-rushton` | Rutherford et al. (1996), Trans. IChemE 74 A; Kysela et al. (2014), Chem. Process Eng. 35 | Power number against the blades' thickness; radial speed of the impeller's stream | **Partial**: power number +3 %, −4 % and −15 % for thick, middle and thin blades; −2 % with the middle blades turning past the baffles on a sliding mesh, and −13 to +19 % in the speed of the stream from them; see [the tank](#rotating-parts-a-stirred-tank-rushton-turbine) |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-centrifugal-pump` | Ubaldi, Zunino, Barigozzi & Cattanei (1996), J. Turbomach. 118 (ERCOFTAC) | Impeller outlet flow, head | Not validated yet: set-up skeleton, data to be typed in |
 | Conjugate heat transfer | `fv-cht-composite-wall` | Exact 1D conduction through a composite wall, Incropera & DeWitt (2007) §3.1.2 | Interface temperatures and heat flux | **Verified** (heat flow within 1e-6, interface temperature within 1e-5 K) |
 | Conjugate heat transfer between solids | `fv-cht-contact` | Exact resistances in series, flat and round, Incropera & DeWitt (2007) §3.1.4 and §3.3.1 | Heat flow and the step in temperature across a joint | **Verified** (flat: heat flow within 1e-6, the step within 1e-5 K; round: heat flow −0.08 %) |

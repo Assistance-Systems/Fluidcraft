@@ -24,17 +24,17 @@ first cells at y+ about 1, and is cut off at 99 % of the radius, where its chord
 the whole domain; the outer wall, 4 R out, slides along with the stream. k-ω SST.
 
 ## Results
-FluidCraft 0.13.0, k-ω SST, 217 152 cells:
+With FluidCraft 0.14.0, k-ω SST, 217 152 cells:
 
 | J | K_T | measured | | 10 K_Q | measured | |
 |---|---|---|---|---|---|---|
-| 0.5 | 0.294 | 0.285 | +3 % | 0.479 | 0.479 | 0 % |
-| 0.833 | 0.141 | 0.146 | −3 % | 0.281 | 0.280 | 0 % |
-| 0.889 | 0.117 | 0.130 | −10 % | 0.246 | 0.266 | −8 % |
-| 1.1 | 0.024 | 0.031 | −23 % | 0.100 | 0.105 | −5 % |
+| 0.5 | 0.295 | 0.285 | +3 % | 0.480 | 0.479 | 0 % |
+| 0.833 | 0.142 | 0.146 | −2 % | 0.284 | 0.280 | +1 % |
+| 0.889 | 0.118 | 0.130 | −10 % | 0.248 | 0.266 | −7 % |
+| 1.1 | 0.024 | 0.031 | −23 % | 0.100 | 0.105 | −4 % |
 
-At the design point (J = 0.833) the thrust is 3 % under and the torque 0.4 % over the measurement
-made at the same Reynolds number. Another program with the same model ends at the same numbers there
+At the design point (J = 0.833) the thrust is 2 % under and the torque 1 % over the measurement
+made at the same Reynolds number. Another program with the same model ends near the same numbers there
 on 37.6 million cells, so what is left is the model and not the grid
 ([The write-up](../../VALIDATION.md#rotating-parts-a-ship-propeller-in-open-water-dtmb-p4119) has
 both grid studies). Above the design point the thrust falls faster than measured. At J = 1.1 the

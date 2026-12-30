@@ -162,11 +162,11 @@ curvature_correction = {}                # on, automatic strength 1
   that is taken again gives the same).
 * Measured rotors, k-ω SST without and with it on the same grids
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)): an axial
-  fan's pressure rise (`fv-fan-fan01`) comes from 7 to 2 % over the measurement at its design flow
-  on 120 000 cells, and from 9 to 1 % on 355 000, and hardly moves from 1.49 m³/s up; the power
-  number of a stirred tank's thin blades (`fv-stirred-tank-rushton`) comes from 15 to 13 % under
-  it. The torque of a disk in a casing, the thrust and torque of a ship propeller and the power
-  and thrust of a wind turbine move by 1 % of the measurement or less.
+  fan's pressure rise (`fv-fan-fan01`) comes from 8 to 3 % over the measurement at its design flow
+  on 120 000 cells, and from 5 % over it to 3 % under it on 355 000, and hardly moves from 1.49 m³/s
+  up; the power number of a stirred tank's thin blades (`fv-stirred-tank-rushton`) comes from 15 to
+  13 % under it. The torque of a disk in a casing, the thrust and torque of a ship propeller and the
+  power and thrust of a wind turbine move by 1 % of the measurement or less.
 * Not validated yet (set-ups and references recorded): `fv-rotating-channel` (Kristoffersen &
   Andersson 1993; Johnston, Halleen & Lezius 1972), `fv-u-bend` (Monson, Seegmiller &
   McConnaughey 1990).

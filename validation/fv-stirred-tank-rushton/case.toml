@@ -6,7 +6,7 @@ title = "Baffled stirred tank with a Rushton turbine: power number (Rutherford e
 solver = "fv"
 status = "partial"
 work_package = "VAL-MRF"
-tests = "Frozen-rotor zone round a Rushton turbine in a baffled tank: the power number against the thickness of its blades, k-ω SST. The quick tier also checks the rotating frame and the sliding mesh on circular Couette flow. Not run yet: the impeller stream's velocities (Wu and Patterson 1989), the sliding mesh and the mixing plane in the tank"
+tests = "Frozen-rotor zone round a Rushton turbine in a baffled tank: the power number against the thickness of its blades, k-ω SST. In two longer runs the turbine turns past the baffles on a sliding mesh, and the speed of its stream is compared too (Kysela et al. 2014). The quick tier also checks the rotating frame and the sliding mesh on circular Couette flow. Not run yet: the mixing plane in the tank"
 doc = "VALIDATION.md#rotating-parts-a-stirred-tank-rushton-turbine"
 runner = "cargo-test"
 
@@ -89,4 +89,4 @@ walls = "tank, bottom and baffles at rest; the shaft outside the zone turns on i
 turbulence = "k-ω SST"
 reports = "torque on turbine and shaft, and on tank and baffles: N_P = 2π N M / (ρ N³ D⁵)"
 mixing_plane = "variant (sensitivity study): the turbine's surroundings meshed apart; the zone's cylinder between blade tips and baffles a mixing plane (axial bands, turbine side upstream, set by hand: a closed tank has no inlet), its end discs mixing planes with the tank side upstream; frozen rotor, steady; area averaging where bands turn back"
-sliding = "variant: the turbine's surroundings meshed apart (imported mesh), joined to the tank by a mesh interface on the zone's cylinder and end discs; rotor motion 'sliding_mesh', transient, automatic time step (1 degree per step); started from the converged frozen-rotor run (run.resume), at least 5 revolutions, then averages over whole revolutions"
+sliding = "the whole tank with t/D 0.0204, the turbine's surroundings (from the floor to the surface, out to halfway between blade tips and baffles) meshed apart and joined to the tank by a mesh interface; rotor motion 'sliding_mesh', transient, automatic time step (1 degree per step), 5 iterations a step; from a frozen rotor, steady and then 90 steps in time; 5 revolutions, means over whole ones"

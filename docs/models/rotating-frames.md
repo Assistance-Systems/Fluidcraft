@@ -176,6 +176,11 @@ or use a sliding mesh, which turns the rotor's cells past the stator every time 
 (Brucato et al. 1998; Gülich 2014). A transient run with a frozen rotor runs, but its blades
 stay where they stand.
 
+To see what the turning itself does, compare the sliding mesh with the frozen rotor stepped in time
+on the same mesh, not with the steady run. In a [stirred
+tank](../../VALIDATION.md#rotating-parts-a-stirred-tank-rushton-turbine) the steps in time move the
+power of the frozen rotor by 3 % on 51 000 cells and 2 % on 147 000, and the turning by +1 and +1 %.
+
 Between the two lies the **mixing plane** of turbomachinery: the rotor's row in a frozen-rotor
 zone, the stator's row at rest, meshed apart and joined by an interface that passes the flow
 averaged around the circumference in bands, so the result does not depend on where the blades
@@ -356,22 +361,21 @@ needed at their design points, with k-ω SST and the first cells at y+ about 1:
 
 | Rotor | Cells per blade | Off from the measurement |
 |---|---|---|
-| Ship propeller P4119: thrust, torque | 16 000 | 0, +8 % |
-| | 74 000 | −4, +1 % |
-| | 217 000 | −3, +0.4 % |
-| Wind turbine NTNU T1: power, thrust | 19 000 | −15, −6 % |
-| | 70 000 | −7, −6 % |
+| Ship propeller P4119: thrust, torque | 16 000 | −1, +6 % |
+| | 74 000 | −4, +0.7 % |
+| | 217 000 | −2, +1 % |
+| Wind turbine NTNU T1: power, thrust | 19 000 | −19, −9 % |
+| | 70 000 | −6, −6 % |
 | | 156 000 | 0, −3 % |
-| | 305 000 | +1, −3 % |
-| Axial fan FAN-01: pressure rise, power | 26 000 | +9, +4 % |
-| | 45 000 | +16, +5 % |
-| | 120 000 | +7, +1 % |
-| | 355 000 | +9, +1 % |
+| | 305 000 | +1, −4 % |
+| Axial fan FAN-01: pressure rise, power | 26 000 | +17, +5 % |
+| | 45 000 | +11, +3 % |
+| | 120 000 | +8, +1 % |
+| | 355 000 | +5, 0 % |
 
-The finer the grid, the longer it takes to come to rest: at its design flow the fan needs 500
-iterations on 26 000 cells, 800 on 45 000, 1150 on 120 000 and about 2000 on 355 000, and what it
-shows on the way there can be 10 % off. Away from the design flow it takes longer still: at 85 %
-of it the fan needs 2300 iterations on 120 000 cells.
+A fine grid takes long to come to rest: at its design flow the fan needs about 1000 iterations on 26
+000 to 120 000 cells and 3350 on 355 000, and what it shows on the way there can be 10 % off. At its
+other flows it needs 700 to 1100 on 120 000 cells.
 
 These grids follow the blade: 20 to 56 cells along each side of its section, close together at the
 nose and the trailing edge. The automatic mesh does not do that yet, and it has holes where a
@@ -403,10 +407,10 @@ blade is thinner than about one and a half of its surface cells
   for what turns. The measured fan up to its design flow and the stirred tank come nearer to the
   measurement with it, and the disk, the propeller and the wind turbine stay as they are
   ([VALIDATION.md](../../VALIDATION.md#rotating-parts-with-the-curvature-correction)).
-* The measured rotors in [VALIDATION.md](../../VALIDATION.md#rotating-parts) are runs with 0.13.0, which did
-  not turn everything that has a direction between rotational periodic sides, the force of a rotating
-  zone among others. That is corrected since. On grids as fine as theirs it moves little, but a coarse
-  sector was 5 % off: [known limits](../known-limits.md#solvers-and-packages).
+* 0.13.0 did not turn everything that has a direction between rotational periodic sides, the force
+  of a rotating zone among others. That is corrected since. On grids as fine as those of the
+  measured rotors in [VALIDATION.md](../../VALIDATION.md#rotating-parts) it moves little, but a
+  coarse sector was 5 % off: [known limits](../known-limits.md#solvers-and-packages).
 * In 2D the axis must point out of the plane.
 * Turning walls must be no-slip walls; a slip wall has no friction to pass motion on.
 
@@ -431,9 +435,11 @@ blade is thinner than about one and a half of its surface cells
   turbine, Rutherford et al. 1996), `fv-propeller-p4119` (thrust and torque of a ship propeller),
   `fv-fan-fan01` (pressure rise, power and velocities of an axial fan) and `fv-turbine-ntnu-t1`
   (power and thrust of a model wind turbine).
-* Not validated yet (set-ups and references recorded): the velocities, the sliding mesh and the
-  mixing plane in the stirred tank (Wu and Patterson 1989), and `fv-centrifugal-pump` (ERCOFTAC;
-  Ubaldi et al. 1996; frozen rotor and sliding mesh).
+* A sliding mesh against measurements: `fv-stirred-tank-rushton` turns the turbine past the baffles
+  for five revolutions, and compares its power and the stream that leaves its blades (Kysela et al.
+  2014).
+* Not validated yet (set-ups and references recorded): the mixing plane in the stirred tank, and
+  `fv-centrifugal-pump` (ERCOFTAC; Ubaldi et al. 1996; frozen rotor and sliding mesh).
 * Mixing planes: `fv-mixing-plane-annulus` (exact) and `fv-utrc-turbine-stage` (a turbine of three blade
   rows against measurements); see [Mixing planes between blade rows](mixing-plane.md#validation).
 
