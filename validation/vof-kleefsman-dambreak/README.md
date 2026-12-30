@@ -58,18 +58,18 @@ author's PC; its numbers are in the table, its history file (2 226 rows) is not 
 |---|---|---|---|---|
 | H1 above 50 mm (s) | 0.250 | 0.255 | 0.258 | 0.256 |
 | H2 above 50 mm (s) | 0.406 | 0.408 | 0.397 | 0.398 |
-| H3 above 50 mm (s) | 0.933 | 0.993 | 0.952 | 0.859 |
+| H3 above 50 mm (s) | 0.933 | 0.993 | 0.952 | 0.861 |
 | H4 below 0.40 m (s) | 0.585 | 0.583 | 0.599 | 0.607 |
-| P1 peak, 20 ms mean (kPa) | 9.86 | 6.13 | 9.61 | 10.89* |
-| P2 peak (kPa) | 7.62 | 5.01 | 6.78 | 7.50* |
-| P3 peak (kPa) | 6.32 | 4.02 | 4.29 | 4.24* |
-| P4 peak (kPa) | 6.89 | 3.26 | 2.55 | 2.70* |
+| P1 peak, 20 ms mean (kPa) | 9.86 | 6.13 | 9.61 | 10.94 |
+| P2 peak (kPa) | 7.62 | 5.01 | 6.78 | 7.52 |
+| P3 peak (kPa) | 6.32 | 4.02 | 4.29 | 4.26 |
+| P4 peak (kPa) | 6.89 | 3.26 | 2.55 | 3.38 |
 
 * **Sensor read-out fixed (2026-12-20).** The first runs averaged all box faces within 1.5 cells of
   a sensor, also faces on the other side of the box, so P4 (2 cm under the top edge) was pulled down
   by dry top faces and P5-P8 were pulled up by front faces. The example now uses only faces on the
   sensor's own side. 80 and 50 mm columns are re-run with this (80 mm: 20 ms mean, t < 1.4 s; 50 mm:
-  t < 0.74 s); the 30 mm column (*) has the old read-out and is to be re-run. The change alone
+  t < 0.74 s); the 30 mm column was re-run with it too (974 000 cells, 13 340 steps to 2.5 s, 3 h 20 min on the GPU). The change alone
   lifts P3 by 19 to 33 % and P4 by 80 to 105 %, but P4 is still 37 to 47 % of the measured peak, so
   it is not the whole explanation. On the top sensors the 80 mm peaks (t < 1.4 s) are now 0.85 to
   0.91 kPa against 0.79 to 0.88 measured.
@@ -85,16 +85,16 @@ author's PC; its numbers are in the table, its history file (2 226 rows) is not 
   computation with 5 cm cells smears it (Kleefsman used about 14 mm cells; 30 mm below). Later the front sensors agree (80 mm grid, ratio of the mean
   pressure, computed over measured): P1 and P2 1.13 and 1.01 at 0.8 to 1.2 s, 0.88 and 0.92 at
   1.5 to 2.5 s; P3 and P4 0.64 and 0.48 at 0.8 to 1.2 s, 0.91 and 0.95 at 1.5 to 2.5 s.
-* h = 30 mm (up to 2 s): P1 and P2 are now 110 % and 98 % of the measured peak, P3 and P4 67 % and
-  39 %. The mean pressure over 0.8 to 1.2 s is, as a ratio to measured, 1.24, 1.27, 0.92, 0.68 for
-  P1 to P4, and 0.94, 1.00, 0.93, 0.88 over 1.5 to 2.5 s. So P3 improves with the grid (3.0, 3.6,
-  4.2 kPa) but P4 stays far below the measured peak; the cause is not found (a short blow the
-  laminar sharp-interface solution still smears, or the missing door opening). H3 now arrives
-  0.07 s early (0.859 against 0.933 s), the reservoir level drops 0.02 s late, and the peak of H2
-  at 2 s is 0.305 m against 0.333 (80 mm: 0.376).
-* On the top of the box (P5–P8, to 2 s) the peaks are 8 to 28 % above the measurement on the
-  80 mm grid and 39 to 108 % above on the 30 mm grid (most of it after 1 s); this got worse with the
-  finer grid and is not understood.
+* h = 30 mm (up to 2 s): P1 and P2 are 111 % and 99 % of the measured peak, P3 and P4 67 % and
+  49 %. The mean pressure, as a ratio to measured, is 1.24, 1.27, 0.92, 0.81 for P1 to P4 over 0.8
+  to 1.2 s, and 0.95, 1.00, 0.94, 0.93 over 1.5 to 2.5 s. P3 improves with the grid (4.0, 4.3,
+  4.3 kPa) but P4 stays about half the measured peak (3.3, 2.6, 3.4 kPa); the cause is not found
+  (a short blow the laminar sharp-interface solution still smears, the missing door opening, or
+  air). H3 arrives 0.07 s early (0.861 against 0.933 s), the reservoir level drops 0.02 s late,
+  and the peak of H2 at 2 s is 0.303 m against 0.333 (80 mm: 0.376).
+* On the top of the box (P5–P8, to 2 s, 30 mm grid) the 20 ms mean peaks are 2.8, 2.5, 2.9 and
+  3.2 kPa against 1.9, 1.8, 1.8 and 1.95 measured (+30 to +65 %); they occur late (after 1 s),
+  while up to 1.4 s the 80 mm peaks agree with the measurement. Not understood.
 * The 80 mm water height at H2 follows the measured rise (mean level between 1.0 and 1.2 s: 0.185 m
   against 0.188, 50 mm 0.191) but the peak at 2 s is 0.376 m against 0.333 m measured.
 * The solver's volume monitor stays below 1e-13 over the run. The jet that rises in front of the box
