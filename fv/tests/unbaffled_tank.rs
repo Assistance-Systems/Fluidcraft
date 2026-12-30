@@ -454,7 +454,7 @@ fn the_power_and_the_vortex_on_a_coarser_and_a_finer_grid() {
 #[ignore]
 fn without_the_curvature_correction_it_takes_far_more_power() {
     let (run, ..) = under_a_lid(400.0, 0.5, Closure::Sst, 2500);
-    assert!(run.power[1] > 1.4 * measured(400.0 / 60.0), "{:?}", run.power);
+    assert!(run.power[0] > 1.8 * measured(400.0 / 60.0), "the turbine's power number is {:.2}", run.power[0]);
 }
 
 #[test]
