@@ -29,9 +29,10 @@ Kind: experiment.
 
 * The burner is a box of 0.30 × 0.30 × 0.15 m on a floor, with a fire of 57.5 kW of methane over its top. 26 % of the heat leaves as
   radiation, and the rest goes into the gas over the burner, evenly up to the height of the flames (Heskestad's, 0.84 m).
-* Still air of 20 °C. The domain goes 0.8 m out from the burner to each side and 3.2 m up, and is open there.
+* Still air of 20 °C. The domain goes 0.8 m out from the burner to each side and 3.2 m up, and is open there: what the plume draws in
+  comes in through the sides, [out of still air](../../docs/models/lattice-gas.md#still-air-and-open-sides).
 * Cells of 3.75 cm: eight across the burner, and as many to the length D* = 0.31 m that a plume is measured by. 0.25 million of
-  them. A second run has cells of 2.5 cm, 0.85 million.
+  them. A second run has cells of 3 cm, 0.51 million.
 * Large-eddy simulation with the shear-improved Smagorinsky model, which the lattice picks [where a plume
   rises](../../docs/models/lattice-gas.md#how-it-works), and the cumulant collision. An ideal gas, whose weight and inertia both
   follow from its temperature.
@@ -79,4 +80,4 @@ shows when a change moves it. It does not say that a plume that is half as warm 
 
 ## How to run
 `cargo xtask validate lbm-fire-mccaffrey-plume --tier quick` (seconds) checks the reference and the case file, and `--tier full` runs the
-fire on both sizes of cells (about three hours on four cores).
+fire on both sizes of cells (about four hours on four cores).

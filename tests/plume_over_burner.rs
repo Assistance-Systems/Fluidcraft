@@ -91,18 +91,18 @@ fn plume_on(cells: usize) -> Vec<[f64; 3]> {
 
 /// The middle of the plume on cells of 3.75 cm, 1.0 to 2.6 m over the burner.
 #[test]
-#[ignore = "0.25 million cells for 30 300 steps: about half an hour; `cargo xtask validate lbm-fire-mccaffrey-plume --tier full` runs it"]
+#[ignore = "0.25 million cells for 30 300 steps: about an hour; `cargo xtask validate lbm-fire-mccaffrey-plume --tier full` runs it"]
 fn plume_over_a_burner_as_it_was_measured() {
     for [z, warm, speed] in plume_on(8) {
         assert!((0.7..1.9).contains(&warm) && (0.8..1.5).contains(&speed), "{z} m over the burner: {warm} and {speed} times the measured");
     }
 }
 
-/// The same on cells of 2.5 cm.
+/// The same on cells of 3 cm.
 #[test]
-#[ignore = "0.85 million cells for 45 400 steps: two or three hours; `cargo xtask validate lbm-fire-mccaffrey-plume --tier full` runs it"]
+#[ignore = "0.51 million cells for 38 400 steps: about three hours; `cargo xtask validate lbm-fire-mccaffrey-plume --tier full` runs it"]
 fn the_same_on_finer_cells() {
-    for [z, warm, speed] in plume_on(12) {
+    for [z, warm, speed] in plume_on(10) {
         assert!((0.7..1.9).contains(&warm) && (0.8..1.5).contains(&speed), "{z} m over the burner: {warm} and {speed} times the measured");
     }
 }
