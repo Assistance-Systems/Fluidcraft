@@ -291,6 +291,9 @@ gone the length of the domain ten times. The run says from when on its mean is. 
 that you set stands, and the advisor says so where the run would end before it. For a longer mean, run
 longer under **Stopping criteria**: a run that has ended goes on with the mean it has.
 
+A **Point probe** report reads these fields too. With *Mean velocity* at a door it is the mean wind there so
+far, and its curve shows whether the mean has settled.
+
 What the air carries has a mean too: **Mean temperature**, **Mean … concentration** of each gas, the
 mean of each scalar, and **Mean visibility** in the smoke of a fire. Where the density follows the
 temperature these are means weighted with the density (Favre's), so hot, light gas counts for less
