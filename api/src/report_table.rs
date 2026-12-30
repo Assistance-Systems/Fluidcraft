@@ -780,14 +780,14 @@ mod tests {
         let rows = rows(&case.reports, &samples, Some(&ctx), "run 1", RunKind::Transient);
         let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
         assert_eq!((row("Temperature over the fire").mean_over.as_deref(), row("Drag force").mean_over.as_deref()), (Some("the last 10 s"), None));
-        let a = answer(case, &rows, false).unwrap();
+        let a = answer(case, &rows, false, None).unwrap();
         assert_eq!(a.line(), "Temperature over the fire 492.5 K, Upward speed over the fire 3.850 m/s");
         assert_eq!((a.trend, a.in_words.as_str()), (Some(Trend::Swings), "Its mean over the last 10 s moved by 2.5 K over the last fifth of the run."));
         assert_eq!(trend_words(row("Temperature over the fire")), "moves by 2.5 K");
         // the same reports in a wind
         let inlet = serde_json::json!({"region": "Tunnel", "name": "Inlet", "kind": {"type": "inlet", "speed": 2.0, "direction": [1.0, 0.0, 0.0]}});
         crate::execute(&mut s, "boundary.set", inlet).unwrap();
-        assert!(answer(&s.case, &rows, false).unwrap().line().starts_with("Drag coefficient "));
+        assert!(answer(&s.case, &rows, false, None).unwrap().line().starts_with("Drag coefficient "));
     }
 
     /// A chip in the wind: how hot it gets leads what the run found, and is told in kelvin; without
