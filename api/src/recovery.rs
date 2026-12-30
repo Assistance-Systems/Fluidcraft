@@ -11,11 +11,12 @@
 //! case as it is now can be compared field by field.
 
 use fluidcraft::case::Case;
+use fluidcraft_case::restart::move_into_place;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -119,7 +120,7 @@ impl Autosave {
 
     /// Take over a recovered file as this session's own (so it is cleaned up with it).
     pub fn adopt(&mut self, other: &str) {
-        let _ = std::fs::rename(case_file(&self.dir, other), self.case_file());
+        let _ = move_into_place(&case_file(&self.dir, other), &self.case_file(), BRIEFLY);
         let _ = std::fs::remove_file(info_file(&self.dir, other));
         self.last = None;
     }
@@ -133,10 +134,17 @@ fn info_file(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{id}.json"))
 }
 
+/// How long the copy of unsaved work waits for its place: the window stands still meanwhile, and the next change writes
+/// it again.
+const BRIEFLY: Duration = Duration::from_millis(200);
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let r = std::fs::write(&tmp, bytes).and_then(|()| move_into_place(&tmp, path, BRIEFLY));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// Whether a process with this id is running (on platforms where that cannot be told, a
@@ -421,12 +429,27 @@ pub fn diff_json(a: &Case, b: &Case) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Its place can be taken: by a folder of its name, or on Windows by a program that has the old copy open.
+    #[test]
+    fn a_copy_that_finds_no_place_leaves_nothing_beside_it() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-no-place-{}", std::process::id()));
+        let mut a = Autosave::new(dir.clone());
+        std::fs::create_dir_all(a.case_file().join("in the way")).unwrap();
+        assert!(a.write(&Case::default(), None, vec![], "case.set").is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>(), [a.case_file()]);
+        std::fs::remove_dir_all(a.case_file()).unwrap();
+        assert!(a.write(&Case::default(), None, vec![], "case.set").unwrap(), "the next change writes it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_process_ids_are_read_from_a_tasklist_listing() {
         let csv = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\"System\",\"4\",\"Services\",\"0\",\"59,672 K\"\r\n\"a, b.exe\",\"1234\",\"Console\",\"1\",\"12 345 K\"\r\n";
-        let mut pids: Vec<u32> = super::listed_pids(csv).into_iter().collect();
+        let mut pids: Vec<u32> = listed_pids(csv).into_iter().collect();
         pids.sort();
         assert_eq!(pids, [0, 4, 1234]);
-        assert!(super::listed_pids("INFO: No tasks are running which match the specified criteria.").is_empty());
+        assert!(listed_pids("INFO: No tasks are running which match the specified criteria.").is_empty());
     }
 }

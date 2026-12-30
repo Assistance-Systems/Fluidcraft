@@ -111,6 +111,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - **A case opened again is judged by its last run.** It stands on the validity ladder where the run left it, *Valid simulation* or *Verified* when its checks passed, the advice speaks of what the run showed, and a Draft offers the run at Standard. It read *Ready to run*, beside the answer of a run that had ended.
 - The examples open from a copy in your Documents folder on Linux in other languages too, where it has another name (*Dokumenter*). The copies went to the folder for temporary files, and the results of a case never saved to the folder Studio was started in. Without such a folder both go to your home folder.
 - **A setting that is only switched on is told as a change.** What was changed between two runs left out gusts and the correction for curvature when they were switched on as they come, so two runs with different answers looked like the same case.
+- On Windows a mesh, a saved flow and the copy of unsaved work wait for their place when a virus scanner or a backup program has the old file open. The new one was given up at once, with an error.
 
 ## [0.14.0] – 2026-12-29
 

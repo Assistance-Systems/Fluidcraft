@@ -6,6 +6,7 @@
 
 use super::{recall, remember, Digest, Made, Recipe};
 use fluidcraft::case::{Case, MeshKind, PolySource};
+use fluidcraft_case::restart::{move_into_place, PATIENCE};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ fn folder(case_file: Option<&Path>) -> PathBuf {
 fn put(file: &Path, make: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let part = file.with_extension(format!("tmp{}-{}", std::process::id(), MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let r = make(&part).and_then(|_| std::fs::rename(&part, file));
+    let r = make(&part).and_then(|_| move_into_place(&part, file, PATIENCE));
     if r.is_err() {
         let _ = std::fs::remove_file(&part);
     }

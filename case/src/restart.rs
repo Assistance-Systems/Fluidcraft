@@ -176,7 +176,7 @@ fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std:
     let whole = write(&mut f).and_then(|()| f.sync_all()).and_then(|()| {
         drop(f);
         old.map_or(Ok(()), |p| std::fs::set_permissions(&tmp, p))?;
-        replace(&tmp, path)
+        move_into_place(&tmp, path, PATIENCE)
     });
     if whole.is_err() {
         // half a file is of no use, and takes room on a disk that may be full
@@ -220,11 +220,15 @@ fn write_over(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Re
     })
 }
 
+/// How long a file waits for its place ([`move_into_place`]) where nobody sits and waits for it.
+pub const PATIENCE: Duration = Duration::from_secs(2);
+
 /// Rename `tmp` over `path`. Windows refuses that while somebody else has one of the two files: a virus
 /// scanner or a sync program (OneDrive) that looks at what was just written, or another save of the same
-/// file. There it is tried again and again, for about two seconds.
-fn replace(tmp: &Path, path: &Path) -> std::io::Result<()> {
-    let more = if cfg!(windows) && !path.is_dir() { 250 } else { 0 };
+/// file. There it is tried again and again, for about as long as `patience`.
+pub fn move_into_place(tmp: &Path, path: &Path, patience: Duration) -> std::io::Result<()> {
+    // (the wait between two tries is 8 ms in the mean)
+    let more = if cfg!(windows) && !path.is_dir() { (patience.as_millis() / 8) as u32 } else { 0 };
     patiently(|| std::fs::rename(tmp, path), more)
 }
 
