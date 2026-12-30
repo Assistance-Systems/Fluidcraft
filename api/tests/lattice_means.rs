@@ -4,6 +4,8 @@
 
 use fluidcraft_api::scenes::catalog;
 use fluidcraft_api::{execute, Session};
+use fluidcraft_case::scene::FieldRef;
+use fluidcraft_post::interp::Sampler;
 use serde_json::{json, Value};
 
 fn ok(s: &mut Session, id: &str, p: Value) -> Value {
@@ -83,4 +85,86 @@ fn a_report_at_a_point_reads_the_mean_of_the_wind_and_the_smoke() {
     let there: Vec<String> = catalog(&s.case, Some(&fields)).into_iter().map(|f| f.name).collect();
     assert!(means.iter().all(|m| there.iter().any(|n| n == m)), "{there:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The side of the cube at Silsoe, m, the roughness length of the field that it stands on, and the wind 10 m over it, m/s.
+const SIDE: f64 = 6.0;
+const ROUGH: f64 = 0.01;
+const WIND: f64 = 10.0;
+
+/// The cube at Silsoe in the wind, square on to a side, with `cells` along it in the innermost of its `boxes` of finer cells. The wind has
+/// gusts of 19 % that are 53 m long, as was measured there, and passes `passes` times. The means are over the last half of the run.
+fn cube(dir: &std::path::Path, [cells, boxes]: [usize; 2], passes: f64, gpu: bool) -> Session {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let mut s = Session::default();
+    s.case.tunnel.out = dir.join("out");
+    ok(&mut s, "parts.add", json!({"name": "Cube", "source": {"type": "box", "size": [SIDE, SIDE, SIDE]}, "placement": {"translate": [0.0, 0.0, 0.5 * SIDE]}}));
+    ok(&mut s, "solver.set", json!({"method": {"method": "lbm", "collision": "cumulant", "gpu": gpu}}));
+    // 5 sides of the cube before, beside and over it, and 10 behind
+    let room = json!({"unit": "metres", "x_min": 5.0 * SIDE, "x_max": 10.0 * SIDE, "y_min": 5.0 * SIDE, "y_max": 5.0 * SIDE, "z_min": 0.0, "z_max": 5.0 * SIDE});
+    ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": room}));
+    ok(&mut s, "boundary.split", json!({"region": "Tunnel", "name": "Tunnel sides"}));
+    let ground = "Tunnel sides \u{2212}Z";
+    ok(&mut s, "boundary.type", json!({"region": "Tunnel", "name": ground, "type": "wall"}));
+    ok(&mut s, "boundary.roughness", json!({"region": "Tunnel", "name": ground, "roughness": {"type": "roughness_length", "length": ROUGH}}));
+    let refinement = json!({"mode": if boxes == 0 { "off" } else { "fixed" }, "levels": boxes, "margin": 0.5, "wake": 1.0});
+    ok(&mut s, "case.set", json!({"speed": WIND, "cells": cells, "flow_throughs": passes, "refinement": refinement}));
+    let wind = json!({"reference_height": 10.0, "roughness_length": ROUGH, "gusts": {"intensity": 0.19, "length": 53.0}});
+    ok(&mut s, "boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": wind}));
+    let fluid = s.case.setup.physics.0[0].name.clone();
+    ok(&mut s, "scale_resolving.set", json!({"physics": fluid, "statistics": "on", "statistics_start": 0.5 * passes * 16.0 * SIDE / WIND}));
+    s
+}
+
+/// Runs it and prints the pressure along the line up the middle of the front (0 to 1), over the roof (1 to 2) and down the back (2 to 3),
+/// against `validation/fv-silsoe-cube/reference_taps.csv` (Richards, Hoxey & Short 2001): the mean and how far it swings, over the dynamic
+/// pressure of the wind at the height of the cube. Gives the means of the three faces, computed and measured.
+fn pressures(of: [usize; 2], passes: f64, gpu: bool) -> [[f64; 2]; 3] {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-lattice-cube-{}-{}-{}", of[0], of[1], std::process::id()));
+    let mut s = cube(&dir, of, passes, gpu);
+    ok(&mut s, "run.start", json!({}));
+    let st = loop {
+        let st = ok(&mut s, "run.status", json!({"wait_s": 60, "until_end": true}));
+        if st["state"] != "running" && st["state"] != "queued" && st["state"] != "preparing" {
+            break st;
+        }
+    };
+    assert_eq!(st["state"], "finished", "{st}");
+    println!("{:?} cells, {passes} passes: {} steps; {:?}", of, st["step"], s.run.as_ref().unwrap().progress(|p| p.notes.clone()));
+    let fields = s.run.as_ref().unwrap().progress(|p| p.fields.clone()).expect("fields");
+    let [mean, swings] = ["Mean pressure", "Pressure RMS"].map(|f| Sampler::scalar(&fields, &*fields, &FieldRef::new(f)).unwrap());
+    let high = |z: f64| ((z + ROUGH) / ROUGH).ln();
+    let q = 0.5 * s.case.tunnel.rho * (WIND * high(SIDE) / high(10.0)).powi(2);
+    // in the middle of the cells beside the wall
+    let half = 0.5 * SIDE / of[0] as f64;
+    let at = |along: f64| match along {
+        a if a < 1.0 => [-0.5 * SIDE - half, a * SIDE],
+        a if a < 2.0 => [(a - 1.5) * SIDE, SIDE + half],
+        a => [0.5 * SIDE + half, (3.0 - a) * SIDE],
+    };
+    let taps = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../validation/fv-silsoe-cube/reference_taps.csv")).unwrap();
+    let taps: Vec<[f64; 2]> = taps.lines().filter(|l| !l.starts_with('#')).skip(1).map(|l| l.split_once(',').unwrap()).map(|(a, b)| [a.parse().unwrap(), b.parse().unwrap()]).collect();
+    let mut faces = [[0.0; 3]; 3];
+    for [along, measured] in taps {
+        let [x, z] = at(along);
+        let here = |of: &Sampler<1>| [-1.0, 1.0].map(|side| of.at([x, side * half, z]).expect("the point lies in the wind")[0] / q).iter().sum::<f64>() / 2.0;
+        let (mean, swings) = (here(&mean), here(&swings));
+        println!("  {along:.3}: {mean:+.3} and swings of {swings:.3}, measured {measured:+.3}");
+        let face = &mut faces[along as usize];
+        *face = [face[0] + mean, face[1] + measured, face[2] + 1.0];
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let faces = faces.map(|[mean, measured, n]| [mean / n, measured / n]);
+    for (name, [mean, measured]) in ["front", "roof", "back"].iter().zip(faces) {
+        println!("the {name}: {mean:+.3}, measured {measured:+.3}");
+    }
+    faces
+}
+
+#[test]
+#[ignore = "a trial"]
+fn the_mean_pressures_on_a_cube_in_the_wind() {
+    let num = |name: &str, or: f64| std::env::var(name).map_or(or, |v| v.parse().unwrap());
+    pressures([num("CELLS", 16.0) as usize, num("BOXES", 1.0) as usize], num("PASSES", 20.0), false);
 }
