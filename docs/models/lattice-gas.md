@@ -151,6 +151,10 @@ takes the wind out of it:
   height of the domain twenty times. Give `seconds` for another.
 * The speed of the case is for reference only, and becomes a quarter of the speed of what rises. The time steps are then as long as the
   plume lets them be.
+* Over a fire the case gets two reports and a plot of them, unless it has reports of the flow already: how warm it is and how fast the
+  air rises over the middle of the largest fire, half as high over the tip of the flames as they are high (under a roof, halfway up to
+  it), each a mean over the last half of the time that the fire burns at its highest. What the run says when it is done starts with
+  the reports of the flow, and not with the force on the part.
 
 Where no wind blows, the lattice lets the air through the open sides like this:
 

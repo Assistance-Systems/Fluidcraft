@@ -6,12 +6,16 @@
 //! through or slid along are open to the air around them, the fluid starts at rest, and the run lasts a
 //! time in seconds. A domain that sizes itself for a wake gets lengths for a plume, as far to each side
 //! and with room for the flames above. A side that the part stands on, or reaches, stays what it is: the
-//! ground, and the middle plane of half a model.
+//! ground, and the middle plane of half a model. Over a fire it measures how warm it is and how fast the
+//! air rises, and the answer of the run starts with that: the force on the part says nothing there.
 
 use crate::commands::{bad, cmd, issues, ApiError, CommandSpec, Output};
 use crate::session::Session;
-use fluidcraft::case::{Case, RunKind, SolverMethod, StopCriterion, StopKind};
-use fluidcraft_case::fire::{characteristic_diameter_in_air, FireShape};
+use fluidcraft::case::{Case, Monitor, Report, ReportKind, RunKind, SolverMethod, StopCriterion, StopKind};
+use fluidcraft::reports::Window;
+use fluidcraft_case::fire::{characteristic_diameter_in_air, Fire, FireShape};
+use fluidcraft_case::scene::{Component, FieldRef};
+use fluidcraft_case::ObjectList;
 use fluidcraft_case::setup::{part_length, surface_label, surface_matches, unit, Boundary, BoundaryKind, Change, Continuum, Domain, DomainUnit, Initial, Phases, Region, SetupEdit, DOMAIN_SURFACES};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -35,6 +39,9 @@ const ASIDE: f64 = 2.5;
 /// How high the domain goes over the foot of the flames, in the height of the flames.
 pub(crate) const FLAMES: f64 = 2.5;
 
+/// How far over the tip of the flames the run measures what rises, in the height of the flames: the plume is no flame there any more.
+const OVER_THE_TIP: f64 = 0.5;
+
 /// The surface that the ground is.
 const GROUND: &str = DOMAIN_SURFACES[4];
 
@@ -42,7 +49,7 @@ pub fn commands() -> Vec<CommandSpec> {
     vec![cmd(
         "case.still_air",
         false,
-        "Take the wind out of the case, for what makes its own flow (a fire, a warm body, a gas that rises or sinks): the sides of the domain that the wind came in through or slid along become open to the surroundings (outlets at 0 Pa), the fluid starts at rest, and the run lasts a time in seconds in place of passes of the wind. A side that the part stands on or reaches stays, and so do walls with friction and symmetry planes. Returns what it changed and why.",
+        "Take the wind out of the case, for what makes its own flow (a fire, a warm body, a gas that rises or sinks): the sides of the domain that the wind came in through or slid along become open to the surroundings (outlets at 0 Pa), the fluid starts at rest, and the run lasts a time in seconds in place of passes of the wind. A side that the part stands on or reaches stays, and so do walls with friction and symmetry planes. Over a fire it adds two reports, how warm it is and how fast the air rises there, and a plot of them, when the case has no report of the flow yet: the answer of the run starts with them. Returns what it changed and why.",
         still_air,
     )]
 }
@@ -100,27 +107,89 @@ pub(crate) fn z_is_up(p: &Continuum) -> bool {
     p.gravity.and_then(unit).is_none_or(|g| g[2] < -0.9)
 }
 
-/// The flames of the fires of physics `p`, each with its foot and its tip as heights along Z, m: a volume that burns is as high as it is,
-/// and the flames over a surface of the part are as high as Heskestad's. A fire over anything else is left out.
-pub(crate) fn flames(case: &Case, r: &Region, p: &Continuum) -> Vec<(String, f64, f64)> {
+/// The flames of a fire: their middle seen from above, and their foot and their tip as heights along Z, m.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Flames {
+    pub fire: String,
+    pub middle: [f64; 2],
+    pub foot: f64,
+    pub tip: f64,
+}
+
+/// The flames of the fires of physics `p`: a volume that burns is as high as it is, and the flames over a surface of the part are as high as
+/// Heskestad's. A fire over anything else is left out.
+pub(crate) fn flames(case: &Case, r: &Region, p: &Continuum) -> Vec<Flames> {
     let part = crate::session::case_part_geometry(case);
+    // the area of a surface that burns, its middle and how high it lies
     let over = |boundary: &str| {
         let (part, b) = (part.as_ref()?, r.boundaries.by_name(boundary)?);
         let burns: Vec<bool> = part.groups.iter().map(|g| b.surfaces.iter().any(|s| surface_matches(s, g))).collect();
-        let (mut area, mut high) = (0.0, f64::NEG_INFINITY);
+        let (mut area, mut middle, mut high) = (0.0, [0.0; 2], f64::NEG_INFINITY);
         for (t, _) in part.tris.iter().zip(&part.tri_group).filter(|(_, g)| burns.get(**g as usize) == Some(&true)) {
             let [a, b] = [1, 2].map(|k| [0, 1, 2].map(|i| t[k][i] - t[0][i]));
             let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-            area += 0.5 * n.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let of_it = 0.5 * n.iter().map(|v| v * v).sum::<f64>().sqrt();
+            area += of_it;
+            middle = [0, 1].map(|i| middle[i] + of_it * (t[0][i] + t[1][i] + t[2][i]) / 3.0);
             high = t.iter().fold(high, |h, x| h.max(x[2]));
         }
-        (area > 0.0).then_some((area, high))
+        (area > 0.0).then_some((area, middle.map(|x| x / area), high))
     };
-    let of = |f: &fluidcraft_case::fire::Fire| match &f.shape {
-        FireShape::Burner { boundary, .. } => over(boundary).map(|(area, foot)| (f.name.clone(), foot, foot + f.flame_height(area))),
-        s => s.zone().map(|z| z.bounds()).map(|(lo, hi)| (f.name.clone(), lo[2], hi[2])),
+    let of = |f: &Fire| match &f.shape {
+        FireShape::Burner { boundary, .. } => over(boundary).map(|(area, middle, foot)| Flames { fire: f.name.clone(), middle, foot, tip: foot + f.flame_height(area) }),
+        s => s.zone().map(|z| z.bounds()).map(|(lo, hi)| Flames { fire: f.name.clone(), middle: [0, 1].map(|i| 0.5 * (lo[i] + hi[i])), foot: lo[2], tip: hi[2] }),
     };
     p.fires.iter().filter_map(of).collect()
+}
+
+/// Where the line that goes straight up through `at` crosses the triangle `t`, m. `None`: beside it.
+fn crosses(t: &[[f64; 3]; 3], at: [f64; 2]) -> Option<f64> {
+    let side = |a: [f64; 3], b: [f64; 3]| (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0]);
+    let (a, b, c) = (side(t[1], t[2]), side(t[2], t[0]), side(t[0], t[1]));
+    let all = a + b + c;
+    let in_it = (a >= 0.0 && b >= 0.0 && c >= 0.0) || (a <= 0.0 && b <= 0.0 && c <= 0.0);
+    (in_it && all != 0.0).then(|| (a * t[0][2] + b * t[1][2] + c * t[2][2]) / all)
+}
+
+/// Where to measure what rises from the largest fire of physics `p`, with that fire's name: over its middle, half as high over the tip of the
+/// flames as they are high, or halfway up to a roof over them or to the top of the domain (`top`, m) where that is nearer. `None`: the flames
+/// reach that far.
+fn over_the_fire(case: &Case, r: &Region, p: &Continuum, top: f64) -> Option<(String, [f64; 3])> {
+    let mut largest: Option<&Fire> = None;
+    for f in p.fires.iter() {
+        if largest.is_none_or(|l| f.hrr.peak() > l.hrr.peak()) {
+            largest = Some(f);
+        }
+    }
+    let f = flames(case, r, p).into_iter().find(|f| Some(&f.fire) == largest.map(|l| &l.name))?;
+    let part = crate::session::case_part_geometry(case);
+    let roof = part.iter().flat_map(|g| &g.tris).filter_map(|t| crosses(t, f.middle)).filter(|z| *z > f.tip).fold(top, f64::min);
+    let z = (f.tip + OVER_THE_TIP * (f.tip - f.foot)).min(0.5 * (f.tip + roof));
+    // to about a hundredth of the flames' height, so that it is easy to read
+    let fine = 10f64.powf((0.01 * (f.tip - f.foot)).log10().floor());
+    let read = |x: f64| ((x / fine).round() * fine * 1e9).round() / 1e9;
+    (z > f.tip && fine.is_finite()).then(|| (f.fire.clone(), [read(f.middle[0]), read(f.middle[1]), read(z)]))
+}
+
+/// Whether the report `r` is of the flow itself (how warm it is at a point, how much goes through a surface), or made from one that is: not a
+/// force, nothing of the grid's or the run's own.
+fn of_the_flow(reports: &ObjectList<Report>, r: &Report, depth: usize) -> bool {
+    match r.kind {
+        ReportKind::Probe { .. } | ReportKind::Surface { .. } | ReportKind::PressureDrop { .. } | ReportKind::Volume { .. } => true,
+        // (a loop of reports ends here too: the check of the case says what is wrong with it)
+        _ => depth < 8 && fluidcraft::reports::needs(r).iter().filter_map(|n| reports.by_name(n)).any(|o| of_the_flow(reports, o, depth + 1)),
+    }
+}
+
+/// What the run of a fire in still air is read by: the case's reports of the flow, in their order. The forces on the part are small there and
+/// never rest, and their coefficients have no wind to be measured by. Empty for every other case, and for one without such reports: there the
+/// forces are the answer.
+pub(crate) fn measured(case: &Case) -> Vec<&Report> {
+    let burns = |r: &&Region| case.setup.physics.by_name(&r.physics).is_some_and(|p| !p.fires.is_empty()) && nothing_blows(case, r);
+    if case.setup.regions.get(0).filter(burns).is_none() {
+        return vec![];
+    }
+    case.reports.iter().filter(|r| r.needs_run() && of_the_flow(&case.reports, r, 0)).collect()
 }
 
 /// The domain for what rises in still air from a part of `size` whose highest point is at `top`, in place of one that sizes itself for a
@@ -131,7 +200,7 @@ fn room(case: &Case, r: &Region, p: &Continuum, size: [f64; 3], top: f64, on_gro
     let own = if on_the_lattice(case, r) { 1.5 * size[1].max(size[2]) } else { 2.0 * part_length(size) };
     let burns: f64 = p.fires.iter().map(|f| f.hrr.peak()).sum();
     let aside = round_up(own.max(ASIDE * characteristic_diameter_in_air(burns)));
-    let tip = flames(case, r, p).into_iter().map(|(_, foot, tip)| foot + FLAMES * (tip - foot) - top).fold(0.0, f64::max);
+    let tip = flames(case, r, p).into_iter().map(|f| f.foot + FLAMES * (f.tip - f.foot) - top).fold(0.0, f64::max);
     let above = round_up(tip.max(2.0 * aside));
     let below = if on_ground { 0.0 } else { aside };
     Domain { unit: DomainUnit::Metres, ..Domain::part_lengths([aside, aside, aside, aside, below, above]) }
@@ -160,7 +229,7 @@ fn becomes(b: &Boundary, stays: &[&str]) -> Option<Becomes> {
 }
 
 /// Whether nothing comes in through the sides that region `r` has around the parts, and no body moves in it.
-pub(crate) fn nothing_blows(case: &Case, r: &Region) -> bool {
+pub fn nothing_blows(case: &Case, r: &Region) -> bool {
     let sides = r.boundaries.iter().filter(|b| on_the_domain(b)).collect::<Vec<_>>();
     !(sides.is_empty() || r.domain.is_inside() || r.sea_mesh.is_some()) && case.setup.bodies.is_empty() && !sides.into_iter().any(let_wind_in)
 }
@@ -375,6 +444,33 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
         change(format!("stopping criterion \"{}\"", c.name), "off".into(), "it counts passes of a wind that does not blow".into());
     }
 
+    // what it is read by: how warm it is over the fire and how fast the air rises there, where nothing in the case measures the flow yet
+    let lasts = s.case.stopping.iter().filter(|c| c.enabled).find_map(|c| if let StopKind::PhysicalTime { seconds } = c.kind { Some(seconds) } else { None });
+    let measures = s.case.reports.iter().any(|x| of_the_flow(&s.case.reports, x, 0));
+    let top = place.zip(size).filter(|_| z_is_up(&p)).map(|((_, hi), z)| {
+        let e = if on_the_lattice(&s.case, &r) || r.domain.automatic { fluidcraft::tunnel::extents(z, s.case.tunnel_domain().as_ref()) } else { r.domain.metres(z) };
+        hi[2] + e[2][1]
+    });
+    if let Some((fire, at)) = top.filter(|_| !measures).and_then(|top| over_the_fire(&s.case, &r, &p, top)) {
+        let over = if p.fires.len() > 1 { fire } else { "the fire".into() };
+        // the flames puff, so a value at one moment says little: means over half of the run once the fire is at its highest
+        let last = lasts.filter(|_| !steady).map(|t| two_digits((0.5 * (t - grown)).max(0.1 * t)));
+        let at_it = |name: String, field: FieldRef, unit: &str| Report {
+            average_over: last.map(Window::LastTime),
+            ..Report::new(&s.case.reports.unique_name(&name), ReportKind::Probe { at, quantity: Default::default(), field: Some(field), at_part: None, field_unit: unit.into() })
+        };
+        let new = [
+            at_it(format!("Temperature over {over}"), FieldRef::new("Temperature"), "K"),
+            at_it(format!("Upward speed over {over}"), FieldRef { name: "Velocity".into(), component: Component::Z }, "m/s"),
+        ];
+        let [warm, fast] = [0, 1].map(|k| new[k].name.clone());
+        let mean = last.map_or(String::new(), |t| format!(", each a mean over the last {t} s"));
+        change("the reports".into(), format!("\"{warm}\" and \"{fast}\" at ({}, {}, {}) m{mean}", at[0], at[1], at[2]), "what the run says starts with them: the force on the part tells nothing about a fire in still air".into());
+        let plot = Monitor::of(&s.case.monitors.unique_name(&format!("Over {over}")), &[warm.as_str(), fast.as_str()]);
+        s.case.reports.0.splice(0..0, new);
+        s.case.monitors.0.insert(0, plot);
+    }
+
     s.case.sync_setup();
     s.case.sync_solver_from_physics();
     s.push_criteria();
@@ -459,7 +555,7 @@ mod tests {
         assert_eq!((found(&r, "bp.fire.still_air"), found(&r, "boundary.inlet_speed")), (0, 0), "{:#}", r["issues"]);
         assert!(r["issues"].as_array().unwrap().iter().all(|i| i["error"] == false), "{:#}", r["issues"]);
         let told = r["changes"].as_array().unwrap();
-        assert!(told.len() == 5 && told.iter().all(|c| ["field", "value", "reason"].iter().all(|k| c[*k].as_str().is_some_and(|t| !t.is_empty()))), "{told:#?}");
+        assert!(told.len() == 6 && told.iter().all(|c| ["field", "value", "reason"].iter().all(|k| c[*k].as_str().is_some_and(|t| !t.is_empty()))), "{told:#?}");
         // again: there is nothing left to do
         let still = s.case.clone();
         let again = ok(&mut s, "case.still_air", json!({}));
@@ -467,6 +563,67 @@ mod tests {
         assert!(again["notes"][0].as_str().unwrap().contains("already"), "{}", again["notes"]);
         ok(&mut s, "case.undo", json!({}));
         assert_eq!(s.case, before);
+    }
+
+    /// What the run is read by: how warm it is and how fast the air rises, half as high over the tip of the flames as they are high. The
+    /// forces on the part, which come first in a wind, are no answer there.
+    #[test]
+    fn a_fire_in_still_air_is_measured_right_over_it() {
+        let names = |v: Vec<&Report>| v.into_iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        let first = |s: &Session| s.case.reports.iter().take(2).map(|r| (r.name.clone(), r.kind.clone(), r.average_over.clone())).collect::<Vec<_>>();
+        let probe = |at: [f64; 3], field: FieldRef, unit: &str| ReportKind::Probe { at, quantity: Default::default(), field: Some(field), at_part: None, field_unit: unit.into() };
+        let over = |at: [f64; 3]| (probe(at, FieldRef::new("Temperature"), "K"), probe(at, FieldRef { name: "Velocity".into(), component: Component::Z }, "m/s"));
+
+        // (the flames are 0.8 m high)
+        let mut s = tunnel(0.5);
+        burns(&mut s, json!({"type": "constant", "hrr": 1e5}));
+        assert!(measured(&s.case).is_empty());
+        ok(&mut s, "case.still_air", json!({"seconds": 20.0}));
+        let (warm, fast) = over([0.0, 0.0, 2.3]);
+        let last = Some(Window::LastTime(10.0));
+        assert_eq!(first(&s), [("Temperature over the fire".to_string(), warm, last.clone()), ("Upward speed over the fire".to_string(), fast, last)]);
+        assert_eq!(names(measured(&s.case)), ["Temperature over the fire", "Upward speed over the fire"]);
+        assert_eq!((s.case.monitors.0[0].name.as_str(), &s.case.monitors.0[0].reports), ("Over the fire", &names(measured(&s.case))));
+        // in a wind the forces are what a run is for
+        ok(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Inlet", "kind": {"type": "inlet", "speed": 2.0, "direction": [1.0, 0.0, 0.0]}}));
+        assert!(measured(&s.case).is_empty());
+
+        // a report of your own is what you want to know: no other is put before it
+        let mut s = tunnel(0.5);
+        burns(&mut s, json!({"type": "constant", "hrr": 1e5}));
+        ok(&mut s, "report.add", json!({"report": {"name": "At the door", "type": "probe", "at": [1.0, 0.0, 0.0], "field": {"name": "Temperature"}}}));
+        ok(&mut s, "report.add", json!({"report": {"name": "Drag, mean", "type": "statistic", "of": "Drag force", "statistic": "mean"}}));
+        ok(&mut s, "report.add", json!({"report": {"name": "Door, highest", "type": "statistic", "of": "At the door", "statistic": "maximum"}}));
+        let before = s.case.reports.clone();
+        ok(&mut s, "case.still_air", json!({}));
+        assert_eq!((&s.case.reports, names(measured(&s.case))), (&before, vec!["At the door".to_string(), "Door, highest".into()]));
+
+        // the larger of two fires, by its name, which stands under a roof: halfway up to that, and once it burns at its highest
+        let mut s = tunnel(0.5);
+        ok(&mut s, "parts.add", json!({"name": "Roof", "source": {"type": "box", "size": [1.0, 1.0, 0.2]}, "placement": {"translate": [0.0, 0.0, 2.2]}}));
+        burns(&mut s, json!({"type": "table", "points": [[0.0, 0.0], [10.0, 1e5]]}));
+        let small = json!({"type": "sphere", "centre": [1.2, 0.0, 0.0], "radius": 0.2});
+        ok(&mut s, "fire.set", json!({"physics": "Fluid", "fire": {"name": "Rag", "shape": small, "hrr": {"type": "constant", "hrr": 2e4}}}));
+        ok(&mut s, "case.still_air", json!({"seconds": 30.0}));
+        let (warm, _) = over([0.0, 0.0, 2.0]);
+        assert_eq!(first(&s)[0], ("Temperature over Bin".to_string(), warm, Some(Window::LastTime(10.0))));
+
+        // flames that reach the top of the domain leave no room over them
+        let mut s = tunnel(0.5);
+        let tall = json!({"type": "box", "min": [-0.3, -0.3, 1.1], "max": [0.3, 0.3, 4.5]});
+        ok(&mut s, "fire.set", json!({"physics": "Fluid", "fire": {"name": "Bin", "shape": tall, "hrr": {"type": "constant", "hrr": 1e5}}}));
+        let before = s.case.reports.clone();
+        ok(&mut s, "case.still_air", json!({}));
+        assert_eq!(s.case.reports, before);
+    }
+
+    /// The line that goes straight up through a point, against a triangle that leans.
+    #[test]
+    fn a_line_straight_up_meets_what_is_over_it() {
+        let t = [[0.0, 0.0, 1.0], [2.0, 0.0, 3.0], [0.0, 2.0, 1.0]];
+        assert_eq!(crosses(&t, [0.5, 0.5]), Some(1.5));
+        assert_eq!(crosses(&[t[1], t[0], t[2]], [0.5, 0.5]), Some(1.5), "whichever way it faces");
+        assert_eq!((crosses(&t, [1.5, 1.5]), crosses(&[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 5.0]], [1.0, 0.0])), (None, None));
     }
 
     /// The side that the part stands on stays what it is, and so does the middle plane of half a model and a wall with friction.

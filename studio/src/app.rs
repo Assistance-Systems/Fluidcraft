@@ -5802,7 +5802,8 @@ impl Studio {
     }
 
     fn colorbar(&self, ui: &mut egui::Ui) {
-        let umax = 1.6 * self.session.case.tunnel.speed;
+        // (a plume may be faster than the wind: the run knows by how much)
+        let umax = self.session.run.as_ref().map_or(1.6 * self.session.case.tunnel.speed, |r| r.spec.opts.picture_top());
         ui.horizontal(|ui| {
             ui.label("Velocity magnitude [m/s]");
             ui.label("0");
@@ -5847,7 +5848,8 @@ impl Studio {
                                     Some(g) => self.geometry_pick(ui, g),
                                     None => {
                                         let picked: Vec<bool> = shown.names(&self.session.case).iter().map(|n| hl.takes(n)).collect();
-                                        v.ui(ui, !self.session.case.fluid_inside(), hl.sides_only(), &picked, preview.as_ref());
+                                        let around = (!self.session.case.fluid_inside(), crate::views3d::wind(&self.session.case));
+                                        v.ui(ui, around, hl.sides_only(), &picked, preview.as_ref());
                                     }
                                 }
                             }
