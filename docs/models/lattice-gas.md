@@ -220,7 +220,9 @@ carries goes with that: a finite volume whose faces are the links of the lattice
 * **Open sides in still air.** What would go out of a cell along a link comes back along it, turned round and with the other sign, and twice
   the even part of the equilibrium at the side with it (*anti-bounce-back*, Ginzburg, Verhaeghe & d'Humières 2008). The side then has the pressure
   it is given, midway between two cells. In air at rest no unrest can grow, however open sides, walls and mirrors meet: neither the sides nor the
-  collision ever make Σ f²/w larger. A side in a wind has the velocity of the last cell outside it, and the pressure beside it is
+  collision ever make Σ f²/w larger. Where a stream goes out, less can come in along a link than goes out along it, and what is off the
+  equilibrium comes back in the same proportion. If all of it came back, small waves along the side would grow by up to 4 % a step, and the
+  smoke would leave in jets. A side in a wind has the velocity of the last cell outside it, and the pressure beside it is
   wrong by ρ Δx²/Δt times what the stream along it takes in on its way. A wind does not mind. But smoke that rises along such a side in still
   air is drawn to it as to a wall: on cells of 7.5 cm with as much force as lifts the smoke of a burner of 57.5 kW, and the plume was blown over.
 * **The quickness of an ideal gas.** Gas of 1/r of the density of the surroundings gets r times the speed from the same push. The
@@ -290,6 +292,8 @@ that in too.
 | A stream that goes out and in along two open sides, in waves of 32 cells, lives as long as friction lets it | 1 % |
 | Unrest of every kind in a room where open sides, walls and mirrors meet in every way | weaker after every step |
 | The same in gas of a quarter of the density with next to no friction, for 2000 steps | it dies out |
+| The same in a stream that goes out with a tenth of a cell a step and next to no friction | less than a hundredth of it is left after 400 steps |
+| A stream five cells wide goes out as it came: the pressure in the last cells, as a share of ½ρu², and what they push it aside | 3 % |
 
 On the graphics card the same flow comes out as on the processor, as near as rounding lets them.
 Three cases of the [catalogue](../../validation/README.md) hold it against others: [`lbm-heated-cavity`](../../validation/lbm-heated-cavity/README.md),

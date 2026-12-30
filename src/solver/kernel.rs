@@ -276,6 +276,14 @@ fn pressure_faces<L: Lattice>(c: &Ctx, dst: &mut [R]) {
 /// * What goes out leaves with the velocity it has, at the pressure of the fluid outside.
 /// * What comes in comes straight in, and has the pressure that is left when it has got its speed: p + ρu²/2 is the same all the way from
 ///   outside (McGrattan et al., Fire Dynamics Simulator Technical Reference Guide, NIST SP 1018, section 4.6.1).
+/// * What is off the equilibrium goes out with a stream. In a stream a collision makes Σ (f - e)²/e no larger, where e is the equilibrium that has
+///   its speed. As much off with the other sign is more of that in a link that comes back against the stream than in the one that goes out with
+///   it, and small waves along the face would grow, by 4 % a step where fluid goes out with 0.1. So only e(back)/e(out) of it comes back, for the
+///   speed across the face. That along it would make a force of what is sheared there.
+/// * A link that goes aslant crosses the face half-way between the cell that it leaves and the one inside of where it goes. The equilibrium
+///   there is that of the mean of both velocities, and the push of the stream across the face, 3wρu², the mean of both. (With those of the cell
+///   it leaves, the edge of a stream would be pushed towards its middle as it goes out. What goes along the face goes out with that cell's
+///   velocity all the same, as it must where it goes one way in one cell and the other way in the next.)
 ///
 /// (The velocity of the cell inside for the one outside, as in [`pressure_faces`], will not do here. The pressure beside the face is then wrong by
 /// ρ dx²/dt times what the stream along the face takes in or leaves. Smoke that rises there takes in air all the way up, and is drawn to the
@@ -298,8 +306,7 @@ fn still_cell<L: Lattice>(s: &Still, f: &[R], bc: &Bc) -> [R; QMAX] {
     // (the way out: along one axis, or where faces meet along two or three)
     let way: [R; 3] = std::array::from_fn(|a| at[a] as R - inner[a] as R);
     let part = 1.0 / (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
-    // the pressure and the velocity at the face by those of a cell: how much more fluid than at rest, the density in the flow of momentum, u
-    let face = |cell: usize, mirrored: usize| {
+    let velocity = |cell: usize, mirrored: usize| -> [R; 3] {
         let (mut drho, mut j) = (0.0 as R, [0.0 as R; 3]);
         for (i, f) in f[cell * L::Q..][..L::Q].iter().enumerate() {
             drho += f;
@@ -308,7 +315,11 @@ fn still_cell<L: Lattice>(s: &Still, f: &[R], bc: &Bc) -> [R; QMAX] {
             }
         }
         let (_, u) = eq_state(1.0 + drho, j, s.inc);
-        let u: [R; 3] = std::array::from_fn(|a| if mirrored >> a & 1 == 1 { -u[a] } else { u[a] });
+        std::array::from_fn(|a| if mirrored >> a & 1 == 1 { -u[a] } else { u[a] })
+    };
+    let beside = (!is_solid(s.flags[bc.inner])).then(|| velocity(bc.inner, 0));
+    // the fluid at the face where it has the velocity u: how much more of it than at rest, its density in the flow of momentum, u
+    let face = |u: [R; 3]| {
         let goes = way[0] * u[0] + way[1] * u[1] + way[2] * u[2];
         if goes > 0.0 {
             return (0.0, 1.0, u);
@@ -317,20 +328,40 @@ fn still_cell<L: Lattice>(s: &Still, f: &[R], bc: &Bc) -> [R; QMAX] {
         let less = -1.5 * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
         (less, if s.inc { 1.0 } else { 1.0 + less }, u)
     };
+    // its equilibrium along link i and along the link the other way, and the sum of both
+    let equilibrium = |i: usize, u: [R; 3]| {
+        let (less, re, u) = face(u);
+        let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+        (geq_t::<L>(i, less, re, u, usq), geq_t::<L>(L::OPP[i], less, re, u, usq))
+    };
+    let both = |i: usize, u: [R; 3]| {
+        let (one, other) = equilibrium(i, u);
+        one + other
+    };
+    let across = |u: [R; 3]| {
+        let goes = part * (way[0] * u[0] + way[1] * u[1] + way[2] * u[2]);
+        way.map(|w| w * goes)
+    };
     let (mut back, mut goes) = ([None; QMAX], 0.0 as R);
     for i in 1..L::Q {
         let (cell, mirrored) = resolve(dims, s.faces, at, L::C[i], 1);
         if s.flags[cell] == FLUID {
-            let (less, re, u) = face(cell, mirrored);
-            let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
-            let even = 0.5 * (geq_t::<L>(i, less, re, u, usq) + geq_t::<L>(L::OPP[i], less, re, u, usq));
             let out = f[cell * L::Q + s.mirror[mirrored][L::OPP[i]] as usize];
-            back[i] = Some(2.0 * even - out);
-            goes += 2.0 * (out - even);
+            let own = velocity(cell, mirrored);
+            let next = beside.unwrap_or(own);
+            let between: [R; 3] = std::array::from_fn(|a| 0.5 * (own[a] + next[a]));
+            // (twice the even part of the equilibrium at the face)
+            let even = both(i, own) + 0.5 * (both(i, across(next)) - both(i, across(own)));
+            // (the share that does not come back of what is off the equilibrium)
+            let (returned, sent) = equilibrium(i, across(between));
+            let lost = ((sent - returned) / (w::<L>(i) + sent)).max(0.0);
+            let comes = even - out + lost * (out - equilibrium(i, between).1);
+            back[i] = Some(comes);
+            goes += out - comes;
         }
     }
     let mut own = [0.0 as R; QMAX];
-    let (less, re, u) = if is_solid(s.flags[bc.inner]) { (0.0, 1.0, [0.0; 3]) } else { face(bc.inner, 0) };
+    let (less, re, u) = beside.map_or((0.0, 1.0, [0.0; 3]), face);
     let across = part * (goes - (way[0] * u[0] + way[1] * u[1] + way[2] * u[2]));
     let u: [R; 3] = std::array::from_fn(|a| u[a] + way[a] * across);
     let usq = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];

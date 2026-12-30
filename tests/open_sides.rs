@@ -135,6 +135,93 @@ fn a_stream_along_an_open_side_takes_in_what_it_needs() {
     }
 }
 
+/// How far a stream goes in a step that goes out, in cells: as far as a run lets anything go.
+const FAST: f64 = 0.1;
+
+/// An even stream that goes in at one side and out through the open one across from it, with a little unrest in it that is not the same in any
+/// two cells. The other sides are open to the next box like this one, so that nothing but the open side can feed it.
+fn restless(axis: usize, precision: Precision) -> Solver {
+    let mut faces = [[Face::Periodic; 2]; 3];
+    faces[axis] = [Face::Velocity, Face::Pressure];
+    let mut dims = [8; 3];
+    dims[axis] = 14;
+    let velocity = move |p: V3| {
+        let mut u: V3 = std::array::from_fn(|a| {
+            let any = (12.9898 * p[0] + 78.233 * p[1] + 37.719 * p[2] + 4.581 * a as f64).sin() * 43758.5453;
+            if p[axis] > 1.2 && p[axis] < 12.8 { 2e-4 * (any - any.floor() - 0.5) } else { 0.0 }
+        });
+        u[axis] += FAST;
+        u
+    };
+    Solver::new(setup(dims, faces, 1e-5, Collision::Cumulant, precision, velocity))
+}
+
+/// What goes out with a stream takes its unrest with it. All of it used to come back through the side with its sign turned, though less can
+/// come in than goes out, and small waves along the side grew by 4 % a step.
+#[test]
+fn unrest_goes_out_with_a_stream() {
+    for axis in 0..3 {
+        for precision in [Precision::Single, Precision::Double] {
+            let mut s = restless(axis, precision);
+            s.calm_outside();
+            // how fast it goes sideways beside the open side
+            let sideways = |s: &Solver| (0..s.grid.n()).filter(|&i| s.grid.coords3(i)[axis] == 12).map(|i| s.moments64(i).1).map(|u| (0..3).filter(|&a| a != axis).map(|a| u[a] * u[a]).sum::<f64>().sqrt()).fold(0.0, |a: f64, b| if b > a || b.is_nan() { b } else { a });
+            let start = sideways(&s);
+            let after: Vec<f64> = (0..4).map(|_| {
+                (0..100).for_each(|_| s.step());
+                sideways(&s) / start
+            }).collect();
+            println!("out along axis {axis}, {precision:?}: {start:.1e} sideways at the start, then {after:.3?} of it every 100 steps");
+            assert!(after[3] < 0.01, "axis {axis}, {precision:?}: {after:.3?}");
+        }
+    }
+}
+
+/// How wide a room is with a stream through the middle of it, and how far it is through the room, in cells.
+const ACROSS: usize = 18;
+const THROUGH: usize = 22;
+
+/// A stream five cells wide that goes at `FAST` along `axis` from one side of the room, which it comes in through, to the open one across
+/// from it. The other sides are open too. (The collision with two rates does not keep a stream this fast even with so little friction.)
+fn stream(axis: usize) -> Solver {
+    let mut faces = [[Face::Pressure; 2]; 3];
+    faces[axis][0] = Face::Velocity;
+    let mut dims = [ACROSS + 2; 3];
+    dims[axis] = THROUGH + 2;
+    let velocity = move |p: V3| {
+        let off: f64 = (0..3).filter(|&a| a != axis).map(|a| (p[a] - 1.0 - 0.5 * ACROSS as f64).powi(2)).sum::<f64>().sqrt();
+        let mut u = [0.0; 3];
+        u[axis] = if p[axis] < 1.6 { FAST * 0.5 * (1.0 - ((off - 2.5) / 0.7).tanh()) } else { 0.0 };
+        u
+    };
+    Solver::new(setup(dims, faces, 0.002, Collision::Cumulant, Precision::Single, velocity))
+}
+
+/// It goes out as it came. It gets a little wider and slower all the way through the room, and does so through the last cells too: with no
+/// pressure there, and with nothing that pushes it together or apart. What goes along its edge, where one cell has half the speed of the next,
+/// goes out along links aslant to the side.
+#[test]
+fn a_narrow_stream_goes_out_through_an_open_side_as_it_came() {
+    for axis in 0..3 {
+        let mut s = stream(axis);
+        s.calm_outside();
+        (0..1200).for_each(|_| s.step());
+        // the cell `under` the open side, `off` cells from the middle of the stream along the next axis: how fast it goes out and aside, as a
+        // share of the stream, and the pressure, as one of that which stops the stream
+        let look = |under: usize, off: usize| {
+            let mut at = [ACROSS / 2; 3];
+            (at[axis], at[(axis + 1) % 3]) = (THROUGH - under, ACROSS / 2 - off);
+            let (rho, u) = s.moments64(s.grid.idx(at[0], at[1], at[2]));
+            [u[axis] / FAST, u[(axis + 1) % 3] / FAST, (rho - 1.0) / 1.5 / (FAST * FAST)]
+        };
+        let rows: Vec<Vec<[f64; 3]>> = (0..5).rev().map(|under| (0..5).map(|off| look(under, off)).collect()).collect();
+        let what = format!("out along axis {axis}, the last five cells");
+        println!("{what}: speed {:.3?}, pressure {:.3?}", rows.iter().map(|r| r[0][0]).collect::<Vec<_>>(), rows.iter().map(|r| r[0][2]).collect::<Vec<_>>());
+        assert!(rows.iter().flatten().all(|[_, aside, pressure]| aside.abs() < 0.03 && pressure.abs() < 0.03), "{what}: {rows:.3?}");
+        assert!(rows.windows(2).all(|r| (0.975..1.005).contains(&(r[1][0][0] / r[0][0][0]))), "{what}: {rows:.3?}");
+    }
+}
+
 /// A room that is open all round but for its floor, with air that turns this way and that at the start.
 fn room(collision: Collision, precision: Precision) -> Solver {
     let mut faces = [[Face::Pressure; 2]; 3];
@@ -253,6 +340,11 @@ fn unrest_in_light_gas_dies_out_at_open_sides() {
 
 /// The graphics card holds the sides of a room as the processor does, also where warm air rises in it and goes out through them, with the
 /// inertia of cold air or its own.
+///
+/// Where air that goes along a side turns from going out to coming in, the side changes at once what it gives back, since what comes in
+/// comes straight in. By rounding alone the card can do so a step earlier or later (seen at a speed of 5·10⁻⁹ across the side), and that cell
+/// is up to 6·10⁻⁵ off for a while. So the mean over all cells tells whether the two have the same rule: that makes it 10⁻⁶, and each of
+/// the other rules that were tried 3·10⁻⁵ and more after ten steps.
 #[cfg(feature = "gpu")]
 #[test]
 fn the_graphics_card_has_the_same_sides() {
@@ -274,13 +366,18 @@ fn the_graphics_card_has_the_same_sides() {
             gpu.download(&mut there);
             let apart = |i: usize| {
                 let ((r, a), (q, b)) = (cpu.moments64(i), there.moments64(i));
-                (0..3).map(|c| (a[c] - b[c]).abs()).fold((r - q).abs(), f64::max)
+                ((r - q).powi(2) + (0..3).map(|c| (a[c] - b[c]).powi(2)).sum::<f64>()).sqrt()
             };
-            let warmer = |i: usize| if warm.is_some() && cpu.flags[i] == FLUID { (cpu.amount(0, i) - there.amount(0, i)).abs() } else { 0.0 };
-            let most = |far: &dyn Fn(usize) -> f64| (0..cpu.grid.n()).map(far).fold(0.0, |a: f64, b| if b <= a { a } else { b });
-            let (worst, warmth) = (most(&apart), most(&warmer));
-            println!("{collision:?}, {warm:?}, {n} steps on: {worst:.1e} apart at most, {warmth:.1e} in warmth");
-            assert!(worst < 2e-6 && warmth < 1e-4, "{collision:?}, {warm:?}: {worst}, {warmth} in warmth");
+            let warmer = |i: usize| if warm.is_some() { (cpu.amount(0, i) - there.amount(0, i)).abs() } else { 0.0 };
+            // (the root of the mean square, where also what is no number shows, and the most)
+            let over = |of: &dyn Fn(usize) -> f64| {
+                let all: Vec<f64> = (0..cpu.grid.n()).filter(|&i| cpu.flags[i] == FLUID).map(of).collect();
+                ((all.iter().map(|d| d * d).sum::<f64>() / all.len() as f64).sqrt(), all.iter().fold(0.0, |a: f64, b| a.max(*b)))
+            };
+            let ((mean, most), (warmth, warmest)) = (over(&apart), over(&warmer));
+            println!("{collision:?}, {warm:?}, {n} steps on: {mean:.1e} apart, {most:.1e} at most, and {warmth:.1e} in warmth, {warmest:.1e} at most");
+            assert!(mean < 4e-6 && most < 2e-4, "{collision:?}, {warm:?}: {mean} apart, {most} at most");
+            assert!(warmth < 1e-5 && warmest < 1e-4, "{collision:?}, {warm:?}: {warmth} apart in warmth, {warmest} at most");
         }
     }
 }
