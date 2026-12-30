@@ -818,6 +818,19 @@ pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
     (cells as u64).saturating_mul((bytes_per_cell(o.collision, o.precision) + zones + eddies + means + crate::carried::bytes_per_cell(o)) as u64)
 }
 
+/// Whether a run keeps the mean of its flow on a card that has `room` for some numbers of bytes and not for others. The grid takes `with`
+/// it, or `without` it. An error where there is no room for that either.
+#[cfg(any(feature = "gpu", test))]
+fn room_for_means(with: u64, without: u64, room: impl Fn(u64) -> Result<bool, String>) -> Result<bool, String> {
+    if room(with)? {
+        return Ok(true);
+    }
+    if with > without && room(without)? {
+        return Ok(false);
+    }
+    Err(format!("the graphics card has no room for the {} that the grid takes", memory::size(without)))
+}
+
 /// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
 /// `left`, with the largest grid that fits, in words: that it cannot run ([`Fit::No`]), or only
 /// with the disk as memory ([`Fit::Swap`]). `None` when it fits, and for a grid that cannot be laid
@@ -1282,9 +1295,11 @@ impl TunnelCase {
         }
         let total_steps = (o.flow_throughs * dims[0] as f64 / u) as usize;
         // (nobody asks for the mean of the simplified run)
-        let means = o.means.filter(|_| re_cap.is_none()).map(|from| {
+        #[cfg_attr(not(feature = "gpu"), allow(unused_mut))]
+        let mut means = o.means.filter(|_| re_cap.is_none()).map(|from| {
             let fastest = to_lattice * o.speed.hypot(o.carries.peak);
-            let settled = if faces.still() { 10.0 * dims[0] as f64 / fastest } else { ScaleResolving::WASH_OUT_FLOW_THROUGHS * dims[0] as f64 / u } as usize;
+            let longest = dims[0].max(dims[1]).max(dims[2]) as f64;
+            let settled = if faces.still() { 10.0 * longest / fastest } else { ScaleResolving::WASH_OUT_FLOW_THROUGHS * dims[0] as f64 / u } as usize;
             // a look for every other cell that the fastest of it goes: an eddy is larger than that
             solver.keep_means(crate::solver::Looks { from: 0, every: (2.0 / fastest).round().clamp(1.0, 50.0) as usize });
             (from, settled)
@@ -1315,6 +1330,16 @@ impl TunnelCase {
         if !zones.is_empty() {
             let loads = zones.start(&solver.zone_loads());
             solver.set_disk_loads(loads);
+        }
+        #[cfg(feature = "gpu")]
+        if gpu {
+            let cells: usize = solver.levels.iter().map(|l| l.solver.grid.n()).sum();
+            let takes = |means| memory_of(cells, &TunnelOpts { means, ..o.clone() });
+            if !room_for_means(takes(means.map(|m| m.0)), takes(None), crate::gpu::room_for).map_err(SetupError::Device)? {
+                solver.keep_means(crate::solver::Looks::default());
+                means = None;
+                warnings.push("the graphics card has no room for the mean of the flow over time, so the run goes without it. It has room with fewer cells".into());
+            }
         }
         // the one step that needs the device: when it fails on the GPU, the same case may still work on the CPU
         let sim = Sim::with_levels(solver, gpu).map_err(|e| if gpu { SetupError::Device(e) } else { SetupError::Case(e) })?;
@@ -2512,6 +2537,59 @@ mod tests {
                 assert_eq!((c.sim.levels_cached().finest().steady_strain().len(), memory - less), (0, 24_000));
             }
         }
+    }
+
+    /// The mean of the flow begins when the wind has gone through the tunnel twice, in still air when what rises could have gone its
+    /// length ten times, and half-way through the run at the latest. A time that the case gives stands. Once it has begun, it goes on
+    /// however long the run becomes.
+    #[test]
+    fn the_mean_of_the_flow_begins_when_the_flow_has_settled() {
+        let still = TunnelFaces { kinds: [[Face::Pressure; 2]; 3], free_stream: [0.0; 3], ..TunnelFaces::legacy(1.0) };
+        let case = |faces: &TunnelFaces, means: Option<MeansFrom>| {
+            let ball = crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+            let carries = crate::carried::Carries { peak: 2.0, ..Default::default() };
+            let o = TunnelOpts { cells: 8, nu: 1e-3, faces: Some(faces.clone()), carries, means, flow_throughs: 10.0, ..TunnelOpts::default() };
+            TunnelCase::new(ball, &o, false).unwrap()
+        };
+        let from = |c: &TunnelCase| c.sim.setup().looks_at().map(|when| when.from);
+        for (faces, passes) in [(TunnelFaces::legacy(1.0), 2.0), (still, 10.0 / 5f64.sqrt())] {
+            let mut c = case(&faces, Some(MeansFrom::Settled));
+            let settled = passes * c.dims[0] as f64 / c.u_lat;
+            let near = |c: &TunnelCase, steps: f64| assert!((from(c).unwrap() as f64 - steps).abs() <= 1.0, "{:?} and not {steps}", from(c));
+            near(&c, settled);
+            c.run_until(Some(settled as usize));
+            near(&c, 0.5 * settled);
+            c.run_until(None);
+            near(&c, settled);
+            // (one look, and then a longer run)
+            c.run_until(Some(20));
+            near(&c, 10.0);
+            let every = c.sim.setup().looks_at().unwrap().every;
+            c.advance(10 + every);
+            assert_eq!(c.sim.looks(), 1);
+            c.run_until(None);
+            near(&c, 10.0);
+            let mut c = case(&faces, Some(MeansFrom::Time(1.0)));
+            for end in [None, Some(20)] {
+                c.run_until(end);
+                near(&c, 1.0 / c.dt);
+                assert!((c.means_from().unwrap() - 1.0).abs() < 1.5 * c.dt);
+            }
+            assert_eq!(from(&case(&faces, None)), None);
+        }
+    }
+
+    /// A card with little room leaves the mean of the flow out rather than the run. One with no room for the grid says so, and one that
+    /// cannot be asked says why.
+    #[test]
+    fn a_full_card_leaves_the_mean_of_the_flow_out() {
+        let asks = |with, without, has: u64| room_for_means(with, without, |bytes| Ok(bytes <= has));
+        assert_eq!([asks(5 << 30, 4 << 30, 6 << 30), asks(5 << 30, 4 << 30, 9 << 29), asks(4 << 30, 4 << 30, 4 << 30)], [Ok(true), Ok(false), Ok(true)]);
+        for (with, without) in [(5 << 30, 4 << 30), (4 << 30, 4 << 30)] {
+            let said = asks(with, without, 3 << 30).unwrap_err();
+            assert!(said.contains(&memory::size(4 << 30)), "{said}");
+        }
+        assert_eq!(room_for_means(5, 4, |_| Err("no adapter".to_string())), Err("no adapter".to_string()));
     }
 
     /// What `with_cpu_fallback` did with an `attempt` that works on the devices in `works_on` and that fails on the GPU

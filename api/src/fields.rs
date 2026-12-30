@@ -83,12 +83,13 @@ pub fn lbm_reference(case: &TunnelCase, nu: f64) -> Reference {
 pub fn lbm_snapshot(case: &mut TunnelCase, nu: f64) -> FieldSet {
     let reference = lbm_reference(case, nu);
     let carries = case.carries().clone();
-    let shown = carries.shown();
+    let (shown, over_time) = (carries.shown(), carries.over_time());
     let zone = |l: fluidcraft::lbm::LevelFields| {
         let flow = [Field::new("Velocity", "m/s", FieldKind::Vector, l.velocity), Field::new("Pressure", "Pa", FieldKind::Scalar, l.pressure)];
         let carried = shown.iter().zip(l.carried).map(|((_, name, unit), v)| Field::new(name, *unit, FieldKind::Scalar, v));
         // (as the finite volumes name them: fluidcraft_fv::stats)
         let means = l.means.into_iter().flat_map(|m| {
+            let carried = over_time.iter().zip(m.carried).map(|((_, name, unit), v)| Field::new(name, *unit, FieldKind::Scalar, v));
             [
                 Field::new("Mean velocity", "m/s", FieldKind::Vector, m.velocity),
                 Field::new("Mean pressure", "Pa", FieldKind::Scalar, m.pressure),
@@ -97,6 +98,8 @@ pub fn lbm_snapshot(case: &mut TunnelCase, nu: f64) -> FieldSet {
                 Field::new("Resolved turbulent kinetic energy", "m²/s²", FieldKind::Scalar, m.energy),
                 Field::new("Pressure RMS", "Pa", FieldKind::Scalar, m.pressure_rms),
             ]
+            .into_iter()
+            .chain(carried)
         });
         Zone {
             name: l.name,

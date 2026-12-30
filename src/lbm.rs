@@ -252,11 +252,13 @@ pub struct MeanFields {
     pub energy: Vec<f64>,
     /// How far the pressure swings about its mean (root mean square), Pa.
     pub pressure_rms: Vec<f64>,
+    /// What the run carries ([`crate::carried::Carries::over_time`]): a value per cell of each field.
+    pub carried: Vec<Vec<f64>>,
 }
 
 impl MeanFields {
-    /// Those of the grid of `s`, whose velocities are in 1/`uscale` m/s, in a fluid of the density `rho`, kg/m³.
-    fn of(s: &crate::solver::Solver, uscale: f64, rho: f64) -> Option<MeanFields> {
+    /// Those of the grid of `s`, whose velocities are in 1/`uscale` m/s, in a fluid of the density `rho`, kg/m³, that `carries` something.
+    fn of(s: &crate::solver::Solver, uscale: f64, rho: f64, carries: &crate::carried::Carries) -> Option<MeanFields> {
         s.mean(0)?;
         let all: Vec<crate::solver::Mean> = (0..s.grid.n()).map(|cell| s.mean(cell).unwrap_or_default()).collect();
         let (square, pressure) = (uscale * uscale, rho * uscale * uscale / 3.0);
@@ -267,6 +269,7 @@ impl MeanFields {
             shear: all.iter().flat_map(|m| [3, 4, 5].map(|k| m.swings[k] * square)).collect(),
             energy: all.iter().map(|m| 0.5 * (m.swings[0] + m.swings[1] + m.swings[2]) * square).collect(),
             pressure_rms: all.iter().map(|m| m.density_swings.max(0.0).sqrt() * pressure).collect(),
+            carried: carries.fields_of(carries.over_time().into_iter().map(|f| f.0), all.len(), |k, cell| s.mean_amount(k, cell).map_or(f64::NAN, |a| a[0])),
         })
     }
 }
@@ -320,7 +323,7 @@ pub fn tunnel_fields(case: &mut TunnelCase) -> Vec<LevelFields> {
                 // p − p∞ = c_s² (ρ_lat − 1) ρ (dx/dt)², c_s² = 1/3
                 pressure: dens.iter().map(|&d| (d as f64 - 1.0) / 3.0 * rho * uscale * uscale).collect(),
                 carried: carries.fields(g.n(), |k, cell| s.amount(k, cell)),
-                means: MeanFields::of(s, uscale, rho),
+                means: MeanFields::of(s, uscale, rho, &carries),
                 mask,
             }
         })

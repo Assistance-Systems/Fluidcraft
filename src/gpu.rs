@@ -228,6 +228,23 @@ impl GpuContext {
     }
 }
 
+/// Whether the graphics card has room for `bytes` more, by taking them and giving them back: a card does not say how much of its memory other
+/// programs hold, and a run that finds out half-way through its set-up is lost.
+pub fn room_for(bytes: u64) -> Result<bool, String> {
+    let ctx = GpuContext::new()?;
+    let most = ctx.limits.max_buffer_size.min(ctx.limits.max_storage_buffer_binding_size) & !3;
+    let scope = ctx.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let (mut taken, mut left) = (vec![], bytes.next_multiple_of(4));
+    while left > 0 {
+        let size = left.min(most);
+        taken.push(ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some("room"), size, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false }));
+        left -= size;
+    }
+    let full = pollster::block_on(scope.pop());
+    taken.iter().for_each(|b| b.destroy());
+    Ok(full.is_none())
+}
+
 pub struct GpuSolver {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
