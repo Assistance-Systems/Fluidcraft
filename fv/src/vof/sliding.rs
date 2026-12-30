@@ -11,12 +11,13 @@
 //! 2. the solver takes the new mesh ([`TwoPhase::replace_mesh`]): the faces' swept volumes over
 //!    the step become the mesh flux (the space conservation law holds: a rigid turn changes no
 //!    cell's volume, Demirdžić and Perić 1988), the face fluxes follow their faces, the new
-//!    pieces get the interpolated velocity's flux, and both levels of fluxes are made divergence
+//!    pieces get the interpolated velocity's flux, and the flux that carries α is made divergence
 //!    free in every cell. The α step then carries the fraction through this step's pieces, with
 //!    the flux relative to the moving faces: each piece's flux leaves one cell and enters the
 //!    other in full, so every fluid's volume is conserved to round-off (Rai 1986), and the
 //!    relative flux conserves every cell's volume, so α stays bounded. The temperature, when
-//!    heat is on, and the turbulence are carried by the same relative flux;
+//!    heat is on, and the turbulence are carried by the same relative flux. The momentum
+//!    equations start from the fluxes as they are;
 //! 3. the walls that turn with the zone move with its cells; their normal velocity is their
 //!    faces' swept volume over the step, so nothing crosses them relative to their faces; walls
 //!    that turn on their own slide along themselves.
@@ -27,13 +28,12 @@
 //!
 //! **Accuracy.** Unlike a frozen rotor, where the centrifugal force is a potential the pressure
 //! holds face by face, here the flow is turned by the pressure gradient against the momentum the
-//! cells carry, as in any inertial frame. Next to a wall the pressure has no normal gradient of
-//! its own, so the cells along a curved wall (a tank's) take only part of the gradient that turns
-//! the flow there and their velocities lag behind it: on the coarse tank of the tests (20 cells
-//! round, 2 across) the liquid turning as a solid body settles with 4 % less angular momentum
-//! than it should, while its surface is the paraboloid within 3 % of its rise. Finer cells at
-//! the walls make it smaller. The momentum equation takes the whole viscous stress while a zone
-//! turns ([`TwoPhase::transpose_stress`]).
+//! cells carry, as in any inertial frame. In a full tank that turns as one body, with its inner ring
+//! of cells a sliding mesh, the pressure rises from ring to ring by ρΩ²r within 2 % and the water
+//! keeps its speed within 0.03 %; half full, the liquid takes the paraboloid within 3 % of its rise
+//! and has 99.6 % of a solid body's angular momentum (`fv/tests/vof_rotation.rs`, 24 cells round the
+//! inner ring). The momentum equation takes the whole viscous stress while a zone turns
+//! ([`TwoPhase::transpose_stress`]).
 //!
 //! # Time step and checks
 //!

@@ -3,11 +3,11 @@
 # Rotating zones in free-surface runs
 
 Status: **partial.** A closed tank turning as a solid body takes the exact paraboloid free surface
-within a few per cent, with a frozen rotor and with a sliding mesh; through a sliding interface
-every fluid's volume is conserved to round-off and the fraction stays bounded; a zone at rest and a
-run without zones are bit for bit what they were. A tank without baffles, stirred by a Rushton
-turbine, is compared with its measured power and vortex, with a frozen rotor and mostly under a flat
-lid. A sliding mesh with a free surface has not been compared with an experiment yet.
+within a few per cent, with a frozen rotor, with a sliding mesh and where the whole mesh turns;
+through a sliding interface every fluid's volume is conserved to round-off and the fraction stays
+bounded; a zone at rest is bit for bit the run without it. A tank without baffles, stirred by a
+Rushton turbine, is compared with its measured power and vortex, with a frozen rotor and mostly under
+a flat lid. A sliding mesh with a free surface has not been compared with an experiment yet.
 
 ## What it does
 
@@ -112,10 +112,11 @@ piece of the interface.
   temperature are carried by the flux relative to the moving faces.
 * **Flux on the new faces.** Each face flux keeps its part that is not the cell velocities' and
   forms that part again on the moved face; a new piece takes the interpolated velocities'
-  flux. The fluxes of the step and of the earlier time level (second-order time stepping) are
-  then made divergence free in every cell, so the fraction's step through the interface
-  conserves every cell's volume and stays bounded, and what leaves one cell through a piece
-  enters the other in full.
+  flux. The flux that carries the fraction is then made divergence free in every cell, so the
+  fraction's step through the interface conserves every cell's volume and stays bounded, and
+  what leaves one cell through a piece enters the other in full. The momentum starts from the
+  fluxes as they are: water goes straight on until something turns it, and what the turned
+  faces miss is what the pressure has to turn it for.
 
 ### Reports
 
@@ -160,7 +161,16 @@ with it, the sliding mesh's interface, revolutions and start) apply as for one f
   (radii 0.04 m to 0.1 m, 9 rad/s, half full) as one frozen rotor: the height of each ring of
   columns within 3 % of the paraboloid's rise, the liquid turning as a solid body;
 * `a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface`: its inner ring a sliding
-  mesh, the surface crossing the interface: within 5 %;
+  mesh, the surface crossing the interface: within 5 %, the liquid's angular momentum within
+  0.6 % of the solid body's;
+* `a_full_tank_with_a_sliding_inner_ring_turns_as_one_body`: the same tank full of water, from
+  the first step on: the pressure rises from ring to ring by ρ ω² r within 3 %, and the water
+  keeps its speed within 0.2 %;
+* `a_full_box_that_turns_with_its_whole_mesh_takes_the_water_with_it`: no zone, but a square box
+  full of water whose whole mesh turns by 57° in 40 steps: the water stays within 5 mm/s of the
+  box, whose corners move at 3.5 m/s;
+* `a_tank_that_turns_with_its_whole_mesh_takes_the_paraboloid_surface`: the half-full tank turned
+  the same way: within 4 % of the paraboloid's rise;
 * `every_fluid_crosses_the_sliding_interface_without_loss_and_alpha_stays_bounded`;
 * `still_water_stays_still_in_a_frame_that_turns`: with and without the momentum predictor;
 * `the_curvature_correction_does_not_hang_on_the_frame`: the factor on the production of
@@ -175,16 +185,12 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
 
 | Case | Reference | Status |
 |---|---|---|
-| `vof-rotating-tank-paraboloid` | the exact solid-body paraboloid | verified: the worst ring off by 1.4 % of the rise with a frozen rotor, 2.5 % with a sliding mesh |
+| `vof-rotating-tank-paraboloid` | the exact solid-body paraboloid | verified: the worst ring off by 1.5 % of the rise with a frozen rotor, 3.0 % with a sliding mesh, 2.4 % where the whole mesh turns |
 | `vof-stirred-tank-vortex` | power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades (Scargiali et al. 2013) | partial: the power on the tank 14 % over the measurement with the surface free, 4 to 11 % under a flat lid ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)) |
 | `vof-kcs-self-propulsion-sliding` | KCS self-propulsion at the model point, SIMMAN 2014 / Tokyo 2015 Case 2.3a | skeleton |
 
 ## Limitations
 
-* In a sliding mesh the walls take the solver's zero-gradient pressure, so the cells along a
-  curved wall miss part of the pressure gradient that holds the liquid on its circle: on the
-  coarse test tank the liquid's angular momentum comes out about 4 % low. The frozen rotor,
-  solved in the rotor's frame, does not have this error.
 * The air has no viscosity worth the name, so air displaced across a frozen-rotor zone keeps
   a swirl the liquid would lose; judge a run by its liquid.
 * Of the turbulence models, only k-ω SST has been compared with measurements in a rotating zone
@@ -199,6 +205,11 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
   free-surface case with a wall motion changes its result.
 * One sliding zone per region, not beside a frozen rotor; no rotating zone on a mesh that moves
   with a body, with periodic pairs or with a mixing plane; a steady rotation rate.
+* Where the whole mesh turns, with a body that rolls or whose motion is given, there is no frame whose
+  force holds the fluids in their turn: the pressure turns them from step to step, and beside a steep
+  surface it does so less exactly. The half-full tank's surface is then 2.4 % of its rise off with
+  steps of 2.6° and 3.8 % with steps half as long, against 1.5 % as a frozen rotor. A liquid as thick as that one (2 Pa·s) also needs the option "Full viscous
+  stress at the interface": without it its own surface drives it round 2 to 3 % too fast.
 * Scenes of a free-surface run draw the mesh as glued, turned with the rotor.
 * Actuator lines are still refused in free-surface runs.
 

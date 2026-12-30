@@ -28,26 +28,48 @@ of liquid. reference.csv holds the exact heights for the tank of case.toml; no u
 * Sliding mesh: the tank meshed in two rings joined at r = 0.07 m by a mesh interface; the
   inner ring is the rotating zone, rotor motion sliding mesh, transient. The surface crosses
   the interface on purpose: the worst case for it.
-* Quick tier: 4 x 24 x 8 cells (frozen rotor), 2 x 16 and 2 x 20 by 8 (sliding mesh).
+* The tank full of water (1000 kg/m3, 2 Pa s), its inner ring the same sliding mesh: the pressure must
+  rise outwards by rho w^2 r from the first step on, and nothing moves outwards.
+* No zone: the whole mesh turns with the tank (steps of 5 ms, 2.6 degrees), with the full viscous
+  stress at the interface (without it the surface of so thick a liquid drives it round). So does the mesh
+  of a square box of 1 m full of water without friction, at 5 rad/s: its walls push the water round, and
+  nothing may move in it.
+* Quick tier: 4 x 24 x 8 cells (frozen rotor, and the whole mesh), 3 x 24 and 3 x 30 by 12 (sliding
+  mesh), 4 x 32 and 4 x 40 by 16 (full), 16 x 16 (box).
 
 ## Results
-Quick tier on fbc96cb + this branch (fv/tests/vof_rotation.rs): frozen rotor, worst ring
-height 1.4 % of the rise off the paraboloid, liquid slip 0.003 m/s; sliding mesh, 2.5 % of the
-rise, the liquid's angular momentum 0.962 of the solid body's. No mesh study yet.
+Quick tier (fv/tests/vof_rotation.rs): frozen rotor, worst ring height 1.5 % of the rise off the
+paraboloid, liquid slip 0.003 m/s; sliding mesh, 3.0 % of the rise after 0.45 s, the liquid's
+angular momentum 0.996 of the solid body's. In the full tank the pressure rises from ring to ring by
+0.983 to 1.003 of the exact, and the water keeps its speed within 0.03 %. With the whole mesh turning the
+surface is 2.4 % of the rise off after 0.5 s, 3.8 % with steps half as long, and the angular momentum is
+1.001 of the solid body's. The water in the box is at most 0.0014 m/s off it after 57 degrees, where its
+corners move at 3.5 m/s.
+
+On coarser and finer rings (0.3 and 0.45 s, the worst ring height over the rise and the angular
+momentum): 2 x 16 and 2 x 20 by 8 cells 5.2 % and 0.998, 4 x 32 and 4 x 40 by 16 cells 1.6 % and
+0.997.
+
+Up to 0.14.0 a sliding mesh had the fluxes of the last step made divergence free on the turned mesh before
+the solver solved for the pressure, and that took away what the pressure had to do: in the full tank it rose by
+6 % of the exact near the axis in the first step, and by 60 to 140 % after 60 steps, and the water lost
+3 to 6 % of its speed. The cells beside the curved walls got about half of the force that turns them.
+And where the whole mesh turned, the flux of the step before the last stayed on the faces as they had been:
+the box's water was 1.1 m/s off it after 57 degrees, with a fraction up to 0.37 off 1. All three are
+corrected.
 
 ## Tolerances
-3 % (frozen rotor) and 5 % (sliding mesh) of the rise on the tiny quick meshes, which hold the
-rise in two or three cell heights; tolerances.toml says what each test asserts.
+3 % (frozen rotor), 5 % (sliding mesh) and 4 % (whole mesh) of the rise on the tiny quick meshes, which
+hold the rise in three to five cell heights; tolerances.toml says what each test asserts.
 
 ## Known limitations
-On a sliding mesh the walls take the solver's zero-gradient pressure, so cells along the curved
-walls of the fixed ring miss part of the centripetal pressure gradient: the liquid's angular
-momentum comes out about 4 % low on the quick mesh. The air, with almost no viscosity, keeps
-the swirl it gets as the surface moves; the checks are on the liquid.
+The air, with almost no viscosity, keeps the swirl it gets as the surface moves; the checks are on
+the liquid. Where the mesh turns, the pressure turns the fluids from step to step, and it does so less
+exactly beside a steep surface than the frame's own force: a frozen rotor gives the better surface.
 
 ## How to run
 `cargo xtask validate vof-rotating-tank-paraboloid` (quick tier, seconds), or
-`cargo test -p fluidcraft-fv --profile fast --test vof_rotation paraboloid`.
+`cargo test -p fluidcraft-fv --profile fast --test vof_rotation`.
 
 ## Sources (clean-room)
 * H. P. Greenspan, The Theory of Rotating Fluids, Cambridge University Press, 1968.

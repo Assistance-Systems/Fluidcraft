@@ -53,6 +53,18 @@ format or the command layer. The Windows package carries the newest version's no
   turbulence built up and died out 30 % too slowly. In still water it stood 9 % too high after four of its own turnover times; now it follows the
   exact decay. A flow that comes to rest ends where it did. Flows that change in time move: waves that break, sloshing, plumes that rise. The
   runs on a graphics card had the same fault and have the same correction.
+- **Water beside a curved wall keeps its speed in runs with a free surface.** A wall that turns the flow presses on the cells beside it, and
+  the solver gave them about half of that push. So the water beside a shaft, in a bend or round a hull drifted off the wall and took the speed
+  of its neighbours: in a whirl round a shaft that should stand still, the ring of cells at the shaft lost 30 % of its speed in a twentieth of a
+  second. Now the flow through a cell's faces says how fast it goes across the wall, and the whirl keeps its speed within about 1 %. Water in a
+  closed box that is pushed sideways stays at rest in it. Every run with a free surface moves a little, on the graphics card too.
+- **A sliding mesh turns the water in it, with a free surface.** Before each step the solver took away the pressure that has to turn the water
+  along with the mesh. In a full tank whose inner part slides, the pressure rose by 6 % of what it should in the first step, and the water in that
+  part lost 3 to 6 % of its speed. Now the pressure is within 2 % from the first step on. (Runs with one fluid never had this.)
+- **A mesh that rolls or pitches with a body takes its water along.** With a free surface, where the whole mesh or a body's own overset mesh turns
+  with the body, the flow of the step before the last stayed on the faces as they had been. Water in a full box that turned by 57° with its whole
+  mesh came 1.1 m/s out of step with the box, and cells held up to 37 % too much or too little of it. Now it stays within 1.4 mm/s. The faster a
+  body turned, the more it met; bodies that only rise and sink never did.
 
 ## [0.14.0] – 2026-12-29
 
