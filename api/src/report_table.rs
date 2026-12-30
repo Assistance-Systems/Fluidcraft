@@ -571,7 +571,7 @@ mod tests {
         let puff = |t: f64| 1.0 + (4.0 * std::f64::consts::PI * t).sin() / 3.0 - 0.0025 * t;
         let sample = |k: usize| {
             let t = 0.05 * k as f64;
-            Sample { step: k, time: t, force: [1e-3 * (7.0 * t).sin(), 0.0, 1e-4 * t], surface_stats: vec![(warm, 293.15 + 200.0 * puff(t)), (fast, 4.0 * puff(t))], ..EMPTY }
+            Sample { step: k, time: t, force: [1e-3 * (7.0 * t).sin(), 0.0, 1e-4 * t], surface_stats: vec![(warm, 300.0 + 200.0 * puff(t)), (fast, 4.0 * puff(t))], ..EMPTY }
         };
         let samples: Vec<Sample> = (1..=400).map(sample).collect();
         let ctx = ReportContext::new(1.2, 1.0, 1.0, 1.0).starting_at(Some(293.15));
@@ -579,9 +579,9 @@ mod tests {
         let row = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
         assert_eq!((row("Temperature over the fire").mean_over.as_deref(), row("Drag force").mean_over.as_deref()), (Some("the last 10 s"), None));
         let a = answer(case, &rows, false).unwrap();
-        assert_eq!(a.line(), "Temperature over the fire 485.6 K, Upward speed over the fire 3.85 m/s");
-        assert_eq!((a.trend, a.in_words.as_str()), (Some(Trend::Swings), "Its mean over the last 10 s moved by 2.4 K over the last fifth of the run."));
-        assert_eq!(trend_words(row("Temperature over the fire")), "moves by 2.4 K");
+        assert_eq!(a.line(), "Temperature over the fire 492.5 K, Upward speed over the fire 3.850 m/s");
+        assert_eq!((a.trend, a.in_words.as_str()), (Some(Trend::Swings), "Its mean over the last 10 s moved by 2.5 K over the last fifth of the run."));
+        assert_eq!(trend_words(row("Temperature over the fire")), "moves by 2.5 K");
         // the same reports in a wind
         let inlet = serde_json::json!({"region": "Tunnel", "name": "Inlet", "kind": {"type": "inlet", "speed": 2.0, "direction": [1.0, 0.0, 0.0]}});
         crate::execute(&mut s, "boundary.set", inlet).unwrap();
