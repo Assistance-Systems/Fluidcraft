@@ -47,3 +47,11 @@ package = "fluidcraft-fv"
 test = "rotor_without_blades"
 filter = "turning_lines_of_force_on_a_finer_grid"
 ignored = true
+
+[[harness.run]]
+grid = "lines-346320-high-speed"
+tier = "full"
+package = "fluidcraft-fv"
+test = "rotor_without_blades"
+filter = "turning_lines_of_force_at_a_high_speed_on_a_finer_grid"
+ignored = true
