@@ -936,7 +936,7 @@ mod gpu {
                         most[k] = most[k].max(size(x[k]));
                     }
                 }
-                println!("{collision:?}, level {l}: speed, swings, heat and the swings of the smoke are {off:.1e?} apart of {most:.1e?}");
+                println!("{collision:?}, level {l}: speed, swings, heat and the swings of the smoke are {off:?} apart of {most:?}");
                 assert!((0..4).all(|k| off[k] < 1e-3 * most[k] && most[k] > 0.0), "{collision:?}, level {l}: {off:?} of {most:?}");
             }
         }

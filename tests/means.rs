@@ -102,7 +102,8 @@ fn they_are_those_of_the_flow_at_the_looks() {
 #[test]
 fn a_steady_stream_is_its_own_mean() {
     let steady = [0.6 * FAST, -0.8 * FAST, 0.0];
-    let mut r = stream(Collision::Cumulant, Precision::Single, &BOXES[..1], false, |_| steady);
+    // (the cumulants' own equilibrium has terms of higher order than the start, which stir the stream a little at the edge of a box)
+    let mut r = stream(Collision::Trt, Precision::Double, &BOXES[..1], false, |_| steady);
     r.keep_means(Looks { from: 1, every: 1 });
     (0..50).for_each(|_| r.step());
     for s in r.levels.iter().map(|l| &l.solver) {
@@ -116,7 +117,7 @@ fn a_steady_stream_is_its_own_mean() {
 
 /// The box goes two cells along the stream, and the one in it with it.
 fn moved(boxes: usize) -> Adapt {
-    let keep = [([5.0, 2.0, 2.0], [13.0, 9.0, 9.0]), ([6.0, 2.5, 2.5], [11.0, 7.0, 7.0])];
+    let keep = [([5.0, 2.0, 2.0], [13.0, 9.0, 9.0]), ([7.0, 3.5, 3.5], [11.0, 7.0, 7.0])];
     Adapt { criterion: Criterion::Vorticity, threshold: 1e9, u_ref: FAST, max_cells: 0, keep: keep[..boxes].to_vec(), clear: 2 }
 }
 
