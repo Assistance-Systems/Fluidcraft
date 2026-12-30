@@ -1510,7 +1510,7 @@ pub struct MeshExport {
     /// Where to write it: a `.vtu` file, or, for OpenFOAM, the folder the `polyMesh` files go in
     /// (conventionally `constant/polyMesh`). Relative paths are taken relative to the open case
     /// file's folder. A name in OpenFOAM is one word, so "Part/Opening 1" is written as
-    /// `Part_Opening_1`: `renamed` in the answer has those.
+    /// `Part_Opening_1`: `renamed` in the answer has those. mesh.import gives them their names back.
     pub path: PathBuf,
     /// `vtu` (ParaView) or `openfoam` (a polyMesh folder); from the path when left out: a `.vtu`
     /// path is VTU, anything else OpenFOAM.

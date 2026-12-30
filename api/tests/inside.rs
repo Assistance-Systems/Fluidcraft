@@ -354,7 +354,7 @@ fn a_mesher_that_only_works_around_the_parts_is_told_with_a_fix() {
 }
 
 /// A name in OpenFOAM is one word, and FluidCraft calls a part's surfaces "Pipe/Opening 1": a mesh written with
-/// those names could not be read, not even here.
+/// those names could not be read, not even here. Read here again it has them, so each surface goes to its boundary.
 #[test]
 fn a_mesh_written_for_openfoam_can_be_read_back() {
     let (mut s, d) = water_pipe("foam");
@@ -366,7 +366,7 @@ fn a_mesh_written_for_openfoam_can_be_read_back() {
     assert_eq!((&wrote["renamed"]["Pipe/Opening 1"], &wrote["renamed"]["Pipe/Opening 2"]), (&json!("Pipe_Opening_1"), &json!("Pipe_Opening_2")), "{wrote}");
     let read = run(&mut s, "mesh.import", json!({"path": to, "name": "Read back"}));
     let names: Vec<&str> = read["patches"].as_array().unwrap().iter().filter_map(|x| x["name"].as_str()).collect();
-    assert!(names.contains(&"Pipe_Opening_1") && names.contains(&"Pipe_Opening_2"), "{read}");
+    assert!(names.contains(&"Pipe/Opening 1") && names.contains(&"Pipe/Opening 2"), "{read}");
     // ParaView's file keeps the names as they are
     assert!(run(&mut s, "mesh.export", json!({"path": d.join("pipe.vtu")})).get("renamed").is_none());
     let _ = std::fs::remove_dir_all(&d);
