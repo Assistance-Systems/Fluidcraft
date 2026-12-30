@@ -2538,6 +2538,11 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
     }
     if let Some(w) = &buildings {
         notes.extend(crate::wind_comfort::of_template(s, w, &mut not_read));
+    } else if s.case.solver.method.run_kind() == RunKind::Steady {
+        // a steady run ends when its answer stands still, as in a case that Studio makes, not after its most iterations
+        if let Some(level) = fluidcraft::preflight::level_of(&s.case) {
+            let _ = fluidcraft::preflight::set_level(&mut s.case, level);
+        }
     }
     let mut r = whole_case(s);
     if let Some(e) = not_read {

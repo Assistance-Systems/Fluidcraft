@@ -122,6 +122,8 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     // and it can run as it is
     let ready = run(&mut s, "run.preflight", json!({}));
     assert_eq!(ready["can_run"], true, "{ready}");
+    // until the pressure drop stands still, not for its most iterations
+    assert!(s.case.stopping.iter().any(|c| c.enabled && c.name == "Pressure drop converged"), "{:?}", names(&s.case.stopping));
     // a study leaves out what changes nothing here: where the pipe is, how it is turned while there is no gravity,
     // and when the water boils
     let varied = |s: &mut Session| -> Vec<String> {

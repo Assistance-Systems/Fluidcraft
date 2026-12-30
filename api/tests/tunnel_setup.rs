@@ -325,6 +325,8 @@ fn a_part_on_the_ground_has_the_floor_at_its_lowest_point() {
     let mut s = Session::default();
     ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": stl, "scale": 1.0}}));
     assert_eq!(domain(&s), Domain::automatic());
+    // the case of a command runs until its answer stands still, as one that Studio makes
+    assert!(s.case.stopping.iter().any(|c| c.enabled && c.name == "Drag coefficient converged"), "{:?}", s.case.stopping);
     // on: the domain stays automatic, each solver's own but for the floor, which is at the part
     let mut s = Session::default();
     let r = ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": stl, "scale": 1.0, "ground": true}}));
