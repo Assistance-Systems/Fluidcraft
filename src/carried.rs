@@ -1089,6 +1089,27 @@ mod tests {
         assert!(o.carries.is_empty() && lattice_speed(&o) == U_LAT);
     }
 
+    /// The run has the air as it is at the temperature that it starts at. The case keeps the material that it has, and one that you change
+    /// while the heat is on.
+    #[test]
+    fn heat_leaves_the_material_of_the_case_alone() {
+        let mut c = stack(BoundaryKind::Wall { slip: false });
+        gases(&mut c, &["co2"]);
+        let was = c.tunnel_material().unwrap();
+        let p = physics(&mut c);
+        (p.energy, p.density) = (Some(Energy::at(T0 + 50.0)), DensityModel::ideal_gas());
+        let warm = 101_325.0 * 0.028_965 / 8.314_463 / (T0 + 50.0);
+        for _ in 0..2 {
+            c.sync_setup();
+            assert_eq!(c.tunnel_material().unwrap(), was);
+            assert!(near(c.tunnel_opts().rho, warm, 1e-3) && was.density > 1.1 * warm, "{} from {}", c.tunnel_opts().rho, was.density);
+        }
+        c.setup.materials.0.iter_mut().find(|m| m.name == was.name).unwrap().viscosity *= 2.0;
+        c.sync_setup();
+        assert_eq!(c.tunnel_material().unwrap().viscosity, 2.0 * was.viscosity);
+        assert!(near(c.tunnel.nu, 2.0 * was.nu(), 1e-9), "{} from {}", c.tunnel.nu, was.nu());
+    }
+
     /// Heat, the gases and the scalars, in that order, each with what lifts it.
     #[test]
     fn heat_gases_and_smoke_come_from_the_physics() {
