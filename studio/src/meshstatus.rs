@@ -140,10 +140,11 @@ pub fn generated_rows(ui: &mut egui::Ui, g: Option<&MeshState>, s: Option<&MeshS
 }
 
 /// The quality checks of a generated mesh, each with its verdict, the limit it is judged by and
-/// what it means, and what the mesher warned about.
-pub fn quality(ui: &mut egui::Ui, g: &MeshState) {
+/// what it means, and what the mesher warned about. `fit`: nothing that fails hinders a run.
+pub fn quality(ui: &mut egui::Ui, g: &MeshState, fit: bool) {
     ui.add_space(6.0);
     ui.label(egui::RichText::new("Mesh quality").strong());
+    crate::meshcheck::fit_line(ui, &g.quality, fit);
     crate::meshcheck::grid(ui, "mesh_quality", &g.quality);
     for w in &g.warnings {
         ui.colored_label(WARN, w.replace('⁺', "+"));

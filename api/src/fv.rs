@@ -872,7 +872,10 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         Initial::Uniform { velocity } => Some(velocity.iter().map(|v| v * v).sum::<f64>().sqrt()),
         _ => None,
     });
-    let speed = inlet.or(initial).filter(|s| *s > 0.0).unwrap_or(1.0);
+    let stream = inlet.or(initial).filter(|s| *s > 0.0);
+    // the walls of a rotor go through the fluid as fast as its tips and the stream together
+    let tips = tip_speed(&case, region);
+    let speed = if tips > 0.0 { tips.hypot(stream.unwrap_or(0.0)) } else { stream.unwrap_or(1.0) };
     let material = phys.map(|p| match &p.phases {
         Phases::Single { material } => material.clone(),
         Phases::FreeSurface { liquid, .. } => liquid.clone(),
@@ -901,7 +904,7 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     if let Some(made) = case.inside() {
         let made = made?;
         let fluid = crate::inside::fluid(&case, region, &made);
-        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0);
+        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0.max(tips));
         return fluidcraft_fv::auto_mesh::inside::plan(&fluid, base_size, prism_layers, &controls, Flow { speed, ..flow }).map(settled);
     }
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
@@ -942,6 +945,33 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         return plan(&faces, &region.domain, base_size, prism_layers, flow);
     }
     plan(&[(name, tris)], &region.domain, base_size, prism_layers, flow)
+}
+
+/// How fast the tips of the rotors in region `r` go, m/s: the rate of a rotating zone times the farthest that the parts
+/// reach from its axis inside it, for the fastest of them. 0 without a rotor.
+fn tip_speed(case: &Case, r: &fluidcraft_case::setup::Region) -> f64 {
+    use fluidcraft_case::zones::ZoneModel;
+    let rotors: Vec<_> = r
+        .zones
+        .iter()
+        .filter_map(|z| match &z.model {
+            ZoneModel::Rotating(m) if m.rpm.is_finite() && m.rpm != 0.0 => Some((&z.shape, m.omega().abs(), m.axis_of(&z.shape)?)),
+            _ => None,
+        })
+        .collect();
+    if rotors.is_empty() {
+        return 0.0;
+    }
+    let Some(part) = crate::session::case_part_geometry(case) else { return 0.0 };
+    let tips = |(shape, rate, (o, a)): &(&fluidcraft_case::setup::ZoneShape, f64, ([f64; 3], [f64; 3]))| {
+        let from_the_axis = |p: &[f64; 3]| {
+            let d = [0, 1, 2].map(|k| p[k] - o[k]);
+            let along: f64 = (0..3).map(|k| d[k] * a[k]).sum();
+            (d.iter().map(|x| x * x).sum::<f64>() - along * along).max(0.0).sqrt()
+        };
+        rate * part.tris.iter().flatten().filter(|p| shape.contains(**p)).map(from_the_axis).fold(0.0, f64::max)
+    };
+    rotors.iter().map(tips).fold(0.0, f64::max)
 }
 
 /// The sea mesh of the first region when its boat moves on overset meshes
@@ -1237,7 +1267,7 @@ fn run_solver(
         .to_owned(),
     };
     let device = device.as_str();
-    sink(RunEvent::Ready { summary: summary.clone(), device: device.into(), total, ctx, precursor: false });
+    sink(RunEvent::Ready { summary: summary.clone(), device: device.into(), total, ctx, precursor: false, from });
     if let Some((w, _)) = rec.as_mut() {
         w.manifest.solver = if matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }) { "fv_density" } else { "fv_rans" }.into();
         w.manifest.summary = summary;
@@ -1319,7 +1349,7 @@ fn run_solver(
                             (specs, probes, surface_specs) = report_specs(&reports);
                             let changed = crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
                             if let Some((w, _)) = rec.as_mut().filter(|_| others || changed) {
-                                crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                                crate::surface_reports::rewrite_values(w, &reports, &columns, stats.as_ref(), &samples, sink);
                             }
                             total = limit(budget, from, &stopping);
                             sink(RunEvent::Limit(with_the_wind(total, budget, wind.as_ref())));
@@ -1495,7 +1525,7 @@ fn run_solver(
                 }
                 let r = w.sample(steps as u64, sample.time, &row);
                 written(w, "samples.csv", r, sink);
-                crate::surface_reports::write_values(w, &reports, &columns, &sample, sink);
+                crate::surface_reports::write_values(w, &reports, &columns, stats.as_ref(), &sample, sink);
                 // one snapshot of the fields for a saved state and the pictures due at this step
                 let save_now = saves.due(steps as u64, sample.time);
                 let draw_now = pictures.as_ref().is_some_and(|p| p.due(steps as u64, sample.time));
@@ -1586,6 +1616,14 @@ fn run_solver(
         if let Some(spot) = solver.courant_spot(last_dt).filter(|_| stepped && last_dt > 0.0) {
             sink(RunEvent::CourantSpot(spot));
         }
+        // where that flow is wrong, which its answer has to say
+        if stepped {
+            let spot = solver.energy_spot();
+            if let Some((w, _)) = rec.as_mut() {
+                w.manifest.energy_spot = spot.clone();
+            }
+            sink(RunEvent::EnergySpot(spot));
+        }
         let walls = if sea_mesh { WallMesh::Sea } else { WallMesh::of(case) };
         let y_note = if density { gas_wall_y_plus_note(solver.fields(), phys, walls) } else { wall_y_plus_note(solver.fields(), phys, walls) };
         if let Some(n) = y_note.filter(|_| stepped) {
@@ -1640,6 +1678,7 @@ fn run_solver(
             }
             sink(RunEvent::Note(note));
         }
+        rx.forget_stops();
         sink(RunEvent::Finished { stopped, reason });
         // keep the solution, answering requests, until the owner drops the run or asks it to go
         // on; a criterion that is met already keeps it where it is
@@ -1672,7 +1711,7 @@ fn run_solver(
                         s.clone()
                     });
                     if let Some((w, _)) = rec.as_mut().filter(|_| others || changed || completed.is_some()) {
-                        crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                        crate::surface_reports::rewrite_values(w, &reports, &columns, stats.as_ref(), &samples, sink);
                     }
                     sink(RunEvent::Reports(if changed { samples.clone() } else { completed.into_iter().collect() }));
                 }

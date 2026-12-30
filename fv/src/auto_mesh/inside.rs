@@ -166,6 +166,11 @@ impl Within {
         }
     }
 
+    /// The solids that stand in the fluid, not those round it.
+    pub(super) fn standing(&self) -> Vec<Vec<usize>> {
+        self.solids.iter().filter(|solid| !self.volumes.iter().flatten().any(|i| solid.contains(i))).cloned().collect()
+    }
+
     /// The sides of a plan with only those that bound the fluid: the others without triangles.
     pub(super) fn in_the_fluid<'a>(&self, parts: &'a [(String, Vec<[V3; 3]>)]) -> Cow<'a, [(String, Vec<[V3; 3]>)]> {
         if !self.bounds.contains(&Bound::Hidden) {

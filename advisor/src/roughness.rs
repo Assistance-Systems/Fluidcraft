@@ -7,8 +7,8 @@
 //! The rules:
 //!
 //! * `bp.physics.roughness_solver`: rough walls that are run as smooth ones (on the lattice
-//!   Boltzmann method where its walls hold the fluid, and on the density-based, the
-//!   free-surface and the two-fluid solvers).
+//!   Boltzmann method where its walls hold the fluid, and on the density-based, the free-surface
+//!   and the two-fluid solvers).
 //! * `bp.physics.roughness_low_y_plus`: rough walls where the physics resolves the viscous
 //!   sublayer: what works (the rough law of the wall at any y+) and what does not (a transition
 //!   model, which has no roughness-induced transition).
@@ -308,10 +308,10 @@ fn set_roughness(region: &str, boundary: &str, r: WallRoughness) -> serde_json::
 }
 
 /// Rough walls that are run as smooth ones: on the lattice Boltzmann method where its walls hold the
-/// fluid (fix: the friction of the law of the wall, or the finite-volume method), the density-based
-/// the free-surface and the two-fluid solvers. False there (the roughness is not
-/// applied), true where it is. The lattice solver takes no friction off a rough ground under a
-/// wind, which is said as it is instead.
+/// fluid (fix: the friction of the law of the wall, or the finite-volume method), the density-based,
+/// the free-surface and the two-fluid solvers. False there (the roughness is not applied), true
+/// where it is. The lattice solver takes no friction off a rough ground under a wind, which is said
+/// as it is instead.
 fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
     let density_based = f.stream.as_ref().is_some_and(|s| s.mach.is_some());
     let free_surface = f.physics.as_ref().is_some_and(|p| p.free_surface);
@@ -368,7 +368,7 @@ fn solver(f: &Facts, r: &RoughnessFacts, v: &mut Vec<Issue>) -> bool {
     )
     .rule("bp.physics.roughness_solver");
     v.push(if lbm {
-        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}))
+        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}}))
     } else {
         i.hint("for the friction of rough walls, run single-phase on the pressure-based finite-volume solver; otherwise remove the roughness, or add its effect to the results afterwards")
     });
@@ -652,7 +652,7 @@ mod tests {
 
     /// A lattice whose cells cannot resolve the Reynolds number `re`.
     fn coarse(re: f64, wall_law: bool) -> Lattice {
-        Lattice { mesh: "Mesh".into(), cells_across: 32, upstream: 3.0, downstream: 6.0, sides: 3.0, les_at_reynolds: Some(re), wall_law }
+        Lattice { mesh: "Mesh".into(), cells_across: 32, upstream: 3.0, downstream: 6.0, sides: 3.0, cross_section: 42.0, on_ground: false, les_at_reynolds: Some(re), wall_law }
     }
 
     /// The findings of the rough-wall rules, each checked to be in the catalog.

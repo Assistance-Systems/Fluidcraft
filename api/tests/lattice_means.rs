@@ -56,6 +56,11 @@ fn a_report_at_a_point_reads_the_mean_of_the_wind_and_the_smoke() {
         ok(&mut s, "report.add", probe(format!("{name}, since then"), field, Some(json!({"since_time": 1.5}))));
         ok(&mut s, "report.add", probe(format!("{name}, its mean"), mean, None));
     }
+    // the strongest suction of a gust, as a function of the mean and of how far it swings
+    ok(&mut s, "field_function.add", json!({"function": {"name": "Suction", "expression": "${Mean pressure} - 3.5 * ${Pressure RMS}"}}));
+    for (name, field) in [("Pressure", "Mean pressure"), ("Swings", "Pressure RMS"), ("Suction", "Suction")] {
+        ok(&mut s, "report.add", json!({"report": {"name": format!("{name} there"), "type": "probe", "at": at, "field": field}}));
+    }
     ok(&mut s, "run.start", json!({}));
     let st = ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
     assert_eq!(st["state"], "finished", "{st}");
@@ -70,6 +75,9 @@ fn a_report_at_a_point_reads_the_mean_of_the_wind_and_the_smoke() {
         assert_eq!(reports[&format!("{name}, its mean")]["unit"], unit);
         assert!((mean / since - 1.0).abs() < 0.03, "{name}: {mean} for {since}");
     }
+    let [mean, swings, suction] = ["Pressure there", "Swings there", "Suction there"].map(last);
+    println!("pressure: {mean} Pa on the mean, swings of {swings} Pa, suction {suction} Pa");
+    assert!(swings > 0.05 && (suction - (mean - 3.5 * swings)).abs() < 0.05 * swings, "{suction} for {mean} - 3.5 * {swings}");
     // the run's last fields have them too
     let fields = s.run.as_ref().unwrap().progress(|p| p.fields.clone()).expect("fields");
     let there: Vec<String> = catalog(&s.case, Some(&fields)).into_iter().map(|f| f.name).collect();

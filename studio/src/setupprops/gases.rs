@@ -265,7 +265,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, key, label, Some(d.value), "m²/s", Dim::KINEMATIC_VISCOSITY, 90.0, "") {
                 self.change(key, json!(v));
             }
-            ui.weak("m²/s");
             let explain = d.explain("diffusivity");
             if d.is_auto() && !d.locked {
                 ui.weak("Auto").on_hover_text(explain);
@@ -311,7 +310,6 @@ impl Panel<'_> {
                 if let Some(v) = self.num_box(ui, "mass_flow", label, b.mass_flow, "kg/s", MASS_FLOW, 90.0, "none: the speed above") {
                     self.change("mass_flow", json!(v));
                 }
-                ui.weak("kg/s");
                 if b.mass_flow.is_some() && ui.small_button("Use the speed").on_hover_text("The inlet brings the speed above again").clicked() {
                     self.change("mass_flow", Value::Null);
                 }
@@ -336,7 +334,6 @@ impl Panel<'_> {
                 if let Some(v) = self.num_box(ui, &key, &label, cond, "kg/kg", Dim::NONE, 90.0, &hint) {
                     self.change(&key, json!(v));
                 }
-                ui.weak("kg/kg");
                 if cond.is_some() && ui.small_button("Default").clicked() {
                     self.change(&key, Value::Null);
                 }

@@ -2184,6 +2184,34 @@ impl Boundary {
         }
     }
 
+    /// The unit direction that the flow coming in here is given along. `None` where it comes in normal to
+    /// the boundary, for a zero direction, and for what lets no flow in.
+    pub fn given_direction(&self) -> Option<[f64; 3]> {
+        match self.kind {
+            BoundaryKind::Inlet { given: InletGiven::Normal, .. } => None,
+            BoundaryKind::Inlet { direction, .. } | BoundaryKind::FreeStream { direction, .. } => unit(direction),
+            BoundaryKind::MassFlowInlet { direction, .. } | BoundaryKind::VolumeFlowInlet { direction, .. } | BoundaryKind::TotalPressureInlet { direction, .. } => {
+                unit(direction?)
+            }
+            _ => None,
+        }
+    }
+
+    /// Turn the flow coming in here into `to`, where it is given along a direction
+    /// ([`Boundary::given_direction`]).
+    pub fn turn_inflow(&mut self, to: [f64; 3]) {
+        if self.given_direction().is_none() {
+            return;
+        }
+        match &mut self.kind {
+            BoundaryKind::Inlet { direction, .. } | BoundaryKind::FreeStream { direction, .. } => *direction = to,
+            BoundaryKind::MassFlowInlet { direction, .. } | BoundaryKind::VolumeFlowInlet { direction, .. } | BoundaryKind::TotalPressureInlet { direction, .. } => {
+                *direction = Some(to)
+            }
+            _ => {}
+        }
+    }
+
     /// The boundary an imported mesh's surface gets, named after it, its type guessed from its
     /// name and the type the mesh file gives it (`file_kind`: "wall", "symmetry", "patch"): an
     /// inlet ("inlet", "inflow", "in"), where the flow comes in normal to it at `speed`; an
@@ -2255,10 +2283,10 @@ impl Boundary {
 /// ([`DomainUnit`]). `z_min` 0 puts the floor at the parts' lowest point.
 ///
 /// An automatic domain (`automatic`, as the wind tunnel template makes it) is the one each solver
-/// sizes for itself: the finite-volume mesh takes the lengths it keeps, 2 part lengths towards
-/// −X, 6 towards +X and 2 to the other sides ([`Domain::automatic`]); the lattice Boltzmann
-/// tunnel takes 2 frontal sizes (the larger of the parts' sizes along Y and Z) towards −X, 5
-/// towards +X and 1.5 to the other sides. Lengths you set are both solvers'. An automatic domain
+/// sizes for itself: the finite-volume mesh takes 6 part lengths towards +X and 2 to the other
+/// sides, or more to those where the parts are blunt ([`Domain::automatic`], [`Domain::around`]);
+/// the lattice Boltzmann tunnel takes 2 frontal sizes (the larger of the parts' sizes along Y and
+/// Z) towards −X, 5 towards +X and 1.5 to the other sides. Lengths you set are both solvers'. An automatic domain
 /// can have its floor at the parts' lowest point ([`Domain::automatic_on_ground`], `z_min` 0): a
 /// car on the road, a building; the other five sides stay each solver's own, so the case keeps
 /// its right size when the solver changes.
@@ -2354,7 +2382,7 @@ pub fn part_length(size: [f64; 3]) -> f64 {
 
 impl Domain {
     /// The domain each solver sizes for itself (see [`Domain`]), with the finite-volume mesh's
-    /// lengths: 2 part lengths towards −X, 6 towards +X and 2 to the other sides.
+    /// least lengths: 2 part lengths towards −X, 6 towards +X and 2 to the other sides.
     pub fn automatic() -> Domain {
         Domain { automatic: true, ..Domain::part_lengths([2.0, 6.0, 2.0, 2.0, 2.0, 2.0]) }
     }
@@ -2394,9 +2422,23 @@ impl Domain {
         Domain { x_min, x_max, y_min, y_max, z_min, z_max, unit: DomainUnit::PartLengths, automatic: false, fluid: FluidSide::Around }
     }
 
-    /// The six free lengths, towards −X, +X, −Y, +Y, −Z and +Z, in the domain's unit.
+    /// The six free lengths, towards −X, +X, −Y, +Y, −Z and +Z, in the domain's unit. Those of an
+    /// automatic domain are the least it has: [`Domain::around`] the parts it can have more.
     pub fn sides(&self) -> [f64; 6] {
         [self.x_min, self.x_max, self.y_min, self.y_max, self.z_min, self.z_max]
+    }
+
+    /// The domain with the lengths it has around parts whose box is `size` (m). An automatic one
+    /// has its inlet (−X) and its sides (±Y and ±Z) further out than its least lengths where a blunt
+    /// part needs that ([`crate::room::needed`]), to a tenth of a part length. One you set, and one
+    /// whose lengths are worked out already, stay as they are.
+    pub fn around(&self, size: [f64; 3]) -> Domain {
+        let l = part_length(size);
+        if !self.automatic || self.is_inside() || *self != self.automatic_like() || l.is_nan() || l <= 0.0 {
+            return self.clone();
+        }
+        let sides = crate::room::needed(size.map(|v| v / l), self.sides());
+        Domain { automatic: true, ..Domain::part_lengths(crate::room::in_tenths(sides)) }
     }
 
     /// The free length on each side of parts whose box is `size` (m), in metres:
@@ -2406,7 +2448,7 @@ impl Domain {
             DomainUnit::PartLengths => part_length(size),
             DomainUnit::Metres => 1.0,
         };
-        let s = self.sides().map(|v| v * k);
+        let s = self.around(size).sides().map(|v| v * k);
         [[s[0], s[1]], [s[2], s[3]], [s[4], s[5]]]
     }
 
@@ -2418,7 +2460,7 @@ impl Domain {
             (DomainUnit::PartLengths, DomainUnit::Metres) => l,
             _ => 1.0 / l,
         };
-        let s = self.sides().map(|v| v * k);
+        let s = self.around(size).sides().map(|v| v * k);
         Domain { unit, automatic: self.automatic, fluid: self.fluid, ..Domain::part_lengths(s) }
     }
 
@@ -2957,7 +2999,8 @@ pub struct AutoMeshControls {
     /// Experimental local wall refinement and quality checks for the trimmed mesher.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub adaptive_quality: bool,
-    /// Cell size on the parts' surfaces (automatic: the base size halved four times).
+    /// Cell size on the parts' surfaces (automatic: the base size halved four times, and more on parts that are thin for
+    /// their length, such as a long wing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_size: Option<MeshLength>,
     /// Cell size in the wake refinement behind the parts (automatic: the base size halved twice).
@@ -2991,14 +3034,16 @@ pub struct AutoMeshControls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_thickness: Option<MeshLength>,
     /// Curvature refinement: points per circle, so that a small radius gets surface cells of a
-    /// circle's circumference over this many (automatic: off). 4 to 200.
+    /// circle's circumference over this many (automatic: 12 on parts that are thin for their length, off on others).
+    /// 4 to 200, or 0 for off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curvature: Option<f64>,
-    /// Gap refinement: cells across a narrow gap between two surfaces (automatic: off). 1 to 50.
+    /// Gap refinement: cells across a narrow gap between two surfaces (automatic: off, but 8 for the fluid inside the
+    /// parts). 1 to 50, or 0 for off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proximity: Option<f64>,
     /// The finest surface cell curvature and gap refinement make (automatic: an eighth of the
-    /// surface cell size).
+    /// surface cell size, or a quarter of it where they are on by themselves for thin parts).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_surface_size: Option<MeshLength>,
     /// Surfaces of the parts with settings of their own.
@@ -3199,6 +3244,12 @@ impl SurfaceControl {
 }
 
 impl AutoMeshControls {
+    /// The cell size of its own that surface `surface` ("Part/Surface") has: that of the last surface control that covers
+    /// it and sets one.
+    pub fn size_on(&self, surface: &str) -> Option<MeshLength> {
+        self.surfaces.iter().rev().filter(|c| c.covers(surface)).find_map(|c| c.size)
+    }
+
     /// Everything automatic: what a case written before these settings has.
     pub fn is_auto(&self) -> bool {
         *self == AutoMeshControls::default()
@@ -3223,11 +3274,11 @@ impl AutoMeshControls {
         if out(self.prism_ratio, 1.0, 2.0) {
             return Some("prism layer stretching: it must be from 1 (layers of one thickness) to 2".into());
         }
-        if out(self.curvature, 4.0, 200.0) {
-            return Some("curvature refinement: points per circle must be from 4 to 200".into());
+        if self.curvature != Some(0.0) && out(self.curvature, 4.0, 200.0) {
+            return Some("curvature refinement: points per circle must be from 4 to 200, or 0 for off".into());
         }
-        if out(self.proximity, 1.0, 50.0) {
-            return Some("gap refinement: cells per gap must be from 1 to 50".into());
+        if self.proximity != Some(0.0) && out(self.proximity, 1.0, 50.0) {
+            return Some("gap refinement: cells per gap must be from 1 to 50, or 0 for off".into());
         }
         if self.y_plus.is_some_and(|v| !(v.is_finite() && v > 0.0)) {
             return Some("target y⁺: it must be above 0".into());
@@ -3273,6 +3324,12 @@ impl MeshLevel {
             MeshLevel::Standard => 1.0,
             MeshLevel::Final => 0.5,
         }
+    }
+
+    /// The base size an automated mesh takes in a flow round parts `length` long, m: a fifth of that at Standard. With whole
+    /// cells of it the drag of a car then lies 7 % from that of the next fidelity, and with a quarter 17 %.
+    pub fn base_size(self, length: f64) -> f64 {
+        length / 5.0 * self.cell_factor()
     }
 }
 
@@ -8111,6 +8168,37 @@ pub mod templates {
 mod tests {
     use super::templates::*;
     use super::*;
+
+    /// A blunt part gets more room before it, to its sides and over it than a long one. Its ground
+    /// stays where it is, and so do the outlet and every length you set.
+    #[test]
+    fn an_automatic_domain_has_room_for_a_blunt_part() {
+        // a car, a cube, a disc across the flow, a wall, a wing, a tower: before them, beside them
+        let on_ground = [
+            ([4.0, 1.8, 1.4], 2.9, 2.0),
+            ([1.0, 1.0, 1.0], 8.0, 4.3),
+            ([0.05, 1.0, 1.0], 8.5, 4.3),
+            ([0.2, 10.0, 3.0], 4.7, 2.4),
+            ([1.0, 6.0, 0.15], 2.0, 2.0),
+            ([20.0, 20.0, 100.0], 3.7, 2.0),
+        ];
+        for (size, before, beside) in on_ground {
+            assert_eq!(Domain::automatic_on_ground().around(size).sides(), [before, 6.0, beside, beside, 0.0, beside], "{size:?}");
+        }
+        for (size, before, beside) in [([4.0, 1.8, 1.4], 2.0, 2.0), ([1.0, 1.0, 1.0], 5.5, 3.1), ([0.05, 1.0, 1.0], 6.0, 3.1)] {
+            let d = Domain::automatic().around(size);
+            assert_eq!((d.sides(), d.automatic), ([before, 6.0, beside, beside, beside, beside], true), "{size:?}");
+            // worked out once, it stays; and in metres it is the same box
+            assert_eq!(d.around(size), d);
+            assert_eq!(Domain::automatic().metres(size), d.metres(size));
+            let (l, metres) = (part_length(size), Domain::automatic().in_unit(DomainUnit::Metres, size));
+            assert!(metres.sides().iter().zip(d.sides()).all(|(m, v)| (m - v * l).abs() < 1e-9 * l), "{metres:?}");
+        }
+        let mine = Domain::part_lengths([1.0, 2.0, 0.5, 0.5, 0.0, 0.5]);
+        assert_eq!(mine.around([1.0; 3]), mine);
+        assert_eq!(Domain::inside().around([1.0; 3]), Domain::inside());
+        assert_eq!(Domain::automatic().around([0.0; 3]), Domain::automatic());
+    }
 
     /// What comes in is as warm as its inlet says: by its heat condition, or by the temperature given with a total pressure.
     /// Where the inlet says nothing it is as warm as the start, and a wall lets nothing in.

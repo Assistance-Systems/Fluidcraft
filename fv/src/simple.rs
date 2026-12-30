@@ -826,7 +826,8 @@ impl Simple {
     /// velocity, as the bottom of the boundary layer they are in, and recompute the fluxes; the cells,
     /// each with the wall's boundary face. They are so thin that the part of the starting flow that
     /// points through a curved wall there, a hundredth of its speed, took 1000 m²/s² of pressure to stop
-    /// in the first iteration, and that threw the cells above to hundreds of m/s.
+    /// in the first iteration, and that threw the cells above to hundreds of m/s. The turbulence near the
+    /// walls starts as in a boundary layer then too ([`Turbulence::start_near_walls`]).
     pub fn rest_crushed_cells(&mut self) -> Vec<(usize, usize)> {
         let crushed = self.crushed_cells();
         if !crushed.is_empty() {
@@ -834,43 +835,18 @@ impl Simple {
                 self.u.iter_mut().for_each(|u| u.cells[c] = u.boundary[b]);
             }
             self.update_flux_from_u();
+            if let Some(t) = self.turbulence.as_mut() {
+                t.start_near_walls();
+            }
         }
         crushed
     }
 
-    /// The cells between a no-slip wall and a lopsided face, each with the boundary face (index face −
-    /// internal faces) of the wall under it. From the face the way goes through the thin cell to the
-    /// face opposite and on until the wall; one that turns, or comes out in a thicker cell, was not in
-    /// a stack.
+    /// The cells between a no-slip wall and a lopsided face ([`FvMesh::crushed`]), each with the boundary
+    /// face (index face − internal faces) of the wall under it.
     fn crushed_cells(&self) -> Vec<(usize, usize)> {
-        let m = &self.m;
-        let (own, nb, sf, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas(), m.n_internal());
-        let mut found = std::collections::BTreeMap::new();
-        for &top in &m.lopsided {
-            let mut cell = if m.weight[top] > 0.5 { own[top] } else { nb[top] };
-            let (mut above, mut stack) = (top, vec![]);
-            loop {
-                stack.push(cell);
-                // the cosine between the ways out of the cell through a face and through the one above
-                let out = |f: usize| if own[f] == cell { sf[f] } else { sf[f].map(|s| -s) };
-                let along = |f: usize| dot(out(f), out(above)) / (dot(sf[f], sf[f]) * dot(sf[above], sf[above])).sqrt();
-                let others = m.mesh.cell_faces(cell).iter().copied().filter(|&f| f != above);
-                let Some(below) = others.min_by(|&a, &b| along(a).total_cmp(&along(b))).filter(|&f| along(f) < -0.5) else { break };
-                if below >= ni {
-                    if self.kinds[m.face_patch[below - ni]] == TurbBc::Wall {
-                        found.extend(stack.iter().map(|&c| (c, below - ni)));
-                    }
-                    break;
-                }
-                // the next cell, and its share of the way between the two centres
-                let (next, share) = if own[below] == cell { (nb[below], m.weight[below]) } else { (own[below], 1.0 - m.weight[below]) };
-                if share > 2.0 / 3.0 || stack.contains(&next) {
-                    break;
-                }
-                (cell, above) = (next, below);
-            }
-        }
-        found.into_iter().collect()
+        let on_wall = |c: &&crate::CrushedCell| self.kinds[self.m.face_patch[c.under]] == TurbBc::Wall;
+        self.m.crushed().cells.iter().filter(on_wall).map(|c| (c.cell, c.under)).collect()
     }
 
     fn update_flux_from_u(&mut self) {

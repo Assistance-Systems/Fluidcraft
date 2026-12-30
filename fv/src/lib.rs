@@ -140,6 +140,8 @@ pub struct FvMesh {
     /// The internal faces between a crushed cell and a much larger one ([`ops::LOPSIDED`]):
     /// none on most meshes.
     pub lopsided: Vec<usize>,
+    /// The cells under them and the faces beside those (see [`FvMesh::crushed`]).
+    crushed: std::sync::OnceLock<Crushed>,
     /// The cells that overreach (see [`FvMesh::overreaching`]).
     overreaching: std::sync::OnceLock<Option<Vec<bool>>>,
     /// Per cell how badly its pressure gradient answers its divergence (see [`FvMesh::mismatch`]).
@@ -196,6 +198,75 @@ impl Neighbours {
     pub fn of(&self, c: usize) -> (&[u32], &[u32]) {
         let r = self.start[c] as usize..self.start[c + 1] as usize;
         (&self.face[r.clone()], &self.other[r])
+    }
+}
+
+/// The stacks of layers crushed against a boundary: those under an [`ops::LOPSIDED`] face. Most of them had no
+/// room and were thinned to a tenth of their height or less. A stack with all its height under a cell twenty
+/// times as thick as its last layer counts too, and loses nothing by it.
+///
+/// Their cells are a small part of their width high, and where the wall turns, or the next stack is
+/// thicker, the cells beside them lie many times that height out of their plane. What a field does
+/// across such a cell says nothing about it so far off: [`grad`] makes their gradients from what stands
+/// on their faces.
+#[derive(Debug, Default)]
+pub struct Crushed {
+    /// Their cells, in rising order.
+    pub cells: Vec<CrushedCell>,
+}
+
+/// A cell of a stack in [`Crushed`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrushedCell {
+    pub cell: usize,
+    /// The boundary face under the stack, counted from the first boundary face.
+    pub under: usize,
+    /// The cell's face toward the top of the stack, and the one toward the boundary.
+    pub above: usize,
+    pub below: usize,
+}
+
+impl Crushed {
+    /// From each lopsided face of `m` the way goes through the thin cell to the face opposite and on
+    /// until the boundary; one that turns, or comes out in a thicker cell, was not in a stack.
+    fn of(m: &FvMesh) -> Crushed {
+        let (own, nb, sf, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas(), m.n_internal());
+        let mut found = std::collections::BTreeMap::new();
+        for &top in &m.lopsided {
+            let mut cell = if m.weight[top] > 0.5 { own[top] } else { nb[top] };
+            let (mut above, mut stack) = (top, vec![]);
+            loop {
+                // the cosine between the ways out of the cell through a face and through the one above
+                let out = |f: usize| if own[f] == cell { sf[f] } else { sf[f].map(|s| -s) };
+                let along = |f: usize| dot(out(f), out(above)) / (dot(sf[f], sf[f]) * dot(sf[above], sf[above])).sqrt();
+                let others = m.mesh.cell_faces(cell).iter().copied().filter(|&f| f != above);
+                let Some(below) = others.min_by(|&a, &b| along(a).total_cmp(&along(b))).filter(|&f| along(f) < -0.5) else { break };
+                // a layer is widest across the stack: a cell with a larger side is thin another way, and in the stack
+                // that goes that way
+                let size = |f: usize| dot(sf[f], sf[f]);
+                let sides = m.mesh.cell_faces(cell).iter().filter(|&&f| f != above && f != below);
+                if sides.map(|&f| size(f)).fold(0.0, f64::max) > size(above).max(size(below)) {
+                    break;
+                }
+                stack.push((cell, above, below));
+                if below >= ni {
+                    found.extend(stack.iter().map(|&(cell, above, below_it)| (cell, CrushedCell { cell, under: below - ni, above, below: below_it })));
+                    break;
+                }
+                // the next cell, and its share of the way between the two centres
+                let (next, share) = if own[below] == cell { (nb[below], m.weight[below]) } else { (own[below], 1.0 - m.weight[below]) };
+                if share > 2.0 / 3.0 || stack.iter().any(|&(c, ..)| c == next) {
+                    break;
+                }
+                (cell, above) = (next, below);
+            }
+        }
+        Crushed { cells: found.into_values().collect() }
+    }
+
+    /// Whether `cell` is in one of the stacks.
+    pub(crate) fn holds(&self, cell: usize) -> bool {
+        self.cells.binary_search_by_key(&cell, |k| k.cell).is_ok()
     }
 }
 
@@ -259,6 +330,7 @@ impl FvMesh {
             rough,
             poor,
             lopsided,
+            crushed: Default::default(),
             overreaching: Default::default(),
             mismatch: Default::default(),
             lsq: Default::default(),
@@ -285,6 +357,7 @@ impl FvMesh {
             rough: vec![],
             poor: false,
             lopsided: vec![],
+            crushed: Default::default(),
             overreaching: Default::default(),
             mismatch: Default::default(),
             lsq: Default::default(),
@@ -306,8 +379,15 @@ impl FvMesh {
         self.delta = delta;
         self.lsq.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
         self.diffusion = Default::default();
+        self.crushed = Default::default();
         self.overreaching = Default::default();
         self.mismatch = Default::default();
+    }
+
+    /// The stacks of layers crushed against a boundary, kept for the life of the geometry: none on
+    /// most meshes.
+    pub fn crushed(&self) -> &Crushed {
+        self.crushed.get_or_init(|| Crushed::of(self))
     }
 
     /// The cells where a neighbour's value would count more than once over in the value that the cell's

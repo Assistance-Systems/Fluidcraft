@@ -15,11 +15,12 @@ use fluidcraft_fv::auto_mesh::inside::Within;
 use fluidcraft_fv::auto_mesh::{cells_per_cube, MeshPlan};
 use fluidcraft_mesh::octree::OctreeSpec;
 use fluidcraft_mesh::V3;
+use std::collections::{BTreeMap, HashSet};
 
-/// Wall faces of the finished mesh to a surface cell's face, about: a small cut cell joins its
-/// neighbour, and a flat side on a plane of the grid can have cells of twice the size. Measured
-/// 0.54 to 1.03 on a ball, a rod, a car, a house, a bracket and a turned box.
-const WALL_FACES: f64 = 0.8;
+/// Wall faces of the finished mesh for each surface cell's face that the parts' surface has room
+/// for, about. Measured 0.81 on a car, whose wheels stand partly in its body, 0.92 on a ball and a
+/// mirror housing, and 1.07 and 1.09 on a wing and a cube.
+const WALL_FACES: f64 = 0.95;
 
 /// The most times the base size is halved.
 const HALVINGS: i32 = 20;
@@ -101,9 +102,157 @@ fn reach(size: f64, m: i32, buffer: f64) -> f64 {
     size * (buffer * (2f64.powi(m + 1) - 2.0) + 2f64.powi(m))
 }
 
-fn area(t: &[V3; 3]) -> f64 {
+/// The triangle's normal, as long as its area.
+fn normal(t: &[V3; 3]) -> V3 {
     let edge = |k: usize| -> V3 { [0, 1, 2].map(|a| t[k][a] - t[0][a]) };
-    0.5 * fluidcraft_mesh::geom::norm(fluidcraft_mesh::geom::cross(edge(1), edge(2)))
+    fluidcraft_mesh::geom::cross(edge(1), edge(2)).map(|x| 0.5 * x)
+}
+
+fn area(t: &[V3; 3]) -> f64 {
+    fluidcraft_mesh::geom::norm(normal(t))
+}
+
+/// A cell of the mesher's grid, by its number along X, Y and Z among those of its size.
+type Cell = [i32; 3];
+
+/// What asks for finer cells than the rest of its part has: the triangles that curve tightly or lie
+/// close to others. They lie in strips, such as a wing's nose, or in patches all over, as on the
+/// blades of a propeller, and finer cells reach many times their own size past them. So the cells
+/// that are halved for them are found as the mesher finds them, and counted.
+struct Strips {
+    /// The corner of the fluid box, and the largest cells.
+    min: V3,
+    root: V3,
+    /// Of the cells of each size, from the largest, those that are halved.
+    halved: Vec<HashSet<Cell>>,
+}
+
+/// The most pieces of the triangles that are looked at to find their cells, a second or two of work.
+const PIECES: f64 = 2e6;
+/// The points on a part's surface that tell how much of it lies in those cells.
+const PROBES: f64 = 1e5;
+
+impl Strips {
+    /// Of the parts of `p`, whose triangles in `local` ask for finer cells. None where none do, or
+    /// where so many cells lie on them that their own area tells the number.
+    fn of(p: &MeshPlan, grid: &OctreeSpec, local: &[Vec<(f64, Vec<usize>)>], buffer: f64) -> Option<Strips> {
+        let base = p.base_size.value.max(1e-12);
+        let mut asks: BTreeMap<i32, Vec<[V3; 3]>> = BTreeMap::new();
+        for ((_, tris), finer) in p.parts.iter().zip(local) {
+            for (size, which) in finer {
+                asks.entry(halvings(base, *size)).or_default().extend(which.iter().map(|&t| tris[t]));
+            }
+        }
+        let longest = |t: &[V3; 3]| (0..3).map(|k| apart(t[k], t[(k + 1) % 3])).fold(0.0, f64::max);
+        let pieces: f64 = asks.iter().map(|(k, tris)| (base / 2f64.powi(*k), tris)).flat_map(|(h, tris)| tris.iter().map(move |t| 2.0 * area(t) / (h * h) + longest(t) / h)).sum();
+        let top = *asks.keys().next_back()?;
+        if pieces >= PIECES {
+            return None;
+        }
+        let root = grid.cell_size(2.0 * base);
+        let count = [0, 1, 2].map(|a| ((p.max[a] - p.min[a]) / root[a]).round() as i32);
+        let mut s = Strips { min: p.min, root, halved: vec![HashSet::new(); top.max(0) as usize] };
+        for (n, tris) in asks.into_iter().filter(|(n, _)| *n > 0) {
+            // the cells of twice the size that hold a piece of the triangles
+            let mut held: HashSet<Cell> = HashSet::new();
+            let mut pieces = tris;
+            while let Some(t) = pieces.pop() {
+                let k = (0..3).max_by(|&i, &j| apart(t[i], t[(i + 1) % 3]).total_cmp(&apart(t[j], t[(j + 1) % 3]))).unwrap_or(0);
+                let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
+                if apart(a, b) > base / 2f64.powi(n) {
+                    let mid = [0, 1, 2].map(|i| 0.5 * (a[i] + b[i]));
+                    pieces.extend([[a, mid, c], [mid, b, c]]);
+                } else {
+                    held.insert(s.cell(n - 1, [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0)));
+                }
+            }
+            for k in (0..n).rev() {
+                // the coarser ones are halved some way off as well
+                let far = (buffer * (1.0 - 0.5f64.powi(n - 1 - k))).round() as i32;
+                let most = count.map(|c| c << k);
+                s.halved[k as usize].extend((0..3).fold(held.clone(), |cells, a| {
+                    let beside = |c: Cell| (-far..=far).map(move |d| [0, 1, 2].map(|b| if a == b { c[b] + d } else { c[b] }));
+                    cells.into_iter().flat_map(beside).filter(|c| (0..most[a]).contains(&c[a])).collect()
+                }));
+                held = held.into_iter().map(|c| c.map(|x| x >> 1)).collect();
+            }
+        }
+        Some(s)
+    }
+
+    /// The cell with `x` in it, of the size that is halved `k` times.
+    fn cell(&self, k: i32, x: V3) -> Cell {
+        [0, 1, 2].map(|a| ((x[a] - self.min[a]) / self.root[a] * 2f64.powi(k)).floor() as i32)
+    }
+
+    /// Where the base size is halved `k` times or more for them.
+    fn region(&self, k: i32) -> Option<Region> {
+        let cells = self.halved.get(k as usize - 1).filter(|c| !c.is_empty())?;
+        let size = self.root.map(|r| r / 2f64.powi(k - 1));
+        let end = |a: usize, more: i32, pick: fn(i32, i32) -> i32| self.min[a] + size[a] * cells.iter().map(|c| c[a] + more).reduce(pick).unwrap_or(0) as f64;
+        let (lo, hi) = ([0, 1, 2].map(|a| end(a, 0, i32::min)), [0, 1, 2].map(|a| end(a, 1, i32::max)));
+        let v = cells.len() as f64 * volume(size);
+        Some(Region { lo, hi, fill: v / volume([0, 1, 2].map(|a| hi[a] - lo[a])).max(f64::MIN_POSITIVE), volume: v })
+    }
+
+    /// How much of a part's surface gets cells of which size: the base size halved so many times, or
+    /// 0 for the part's own, which has it halved `own` times.
+    fn walls(&self, tris: &[[V3; 3]], own: i32) -> Vec<(i32, f64)> {
+        let all: f64 = tris.iter().map(area).sum();
+        let mut on = vec![0usize; self.halved.len() + 1];
+        let (mut before, mut probes) = (0.0, 0usize);
+        for t in tris {
+            before += area(t);
+            while (probes as f64) < PROBES * before / all {
+                probes += 1;
+                // points spread evenly over the triangle
+                let (u, v) = ((probes as f64 * 0.754_877_666_246_693).fract(), (probes as f64 * 0.569_840_290_998_053_3).fract());
+                let (u, v) = if u + v > 1.0 { (1.0 - u, 1.0 - v) } else { (u, v) };
+                let x = [0, 1, 2].map(|a| t[0][a] + u * (t[1][a] - t[0][a]) + v * (t[2][a] - t[0][a]));
+                let k = (own..self.halved.len() as i32).rev().find(|&k| self.halved[k as usize].contains(&self.cell(k, x)));
+                on[k.map_or(0, |k| k as usize + 1)] += 1;
+            }
+        }
+        on.into_iter().enumerate().filter(|(_, n)| *n > 0).map(|(k, n)| (k as i32, n as f64 / probes as f64)).collect()
+    }
+}
+
+fn apart(a: V3, b: V3) -> f64 {
+    fluidcraft_mesh::geom::norm([0, 1, 2].map(|k| b[k] - a[k]))
+}
+
+/// Some triangles of a part's surface together.
+struct Patch {
+    lo: V3,
+    hi: V3,
+    area: f64,
+    /// What is seen of them along X, Y and Z, from both ends, m².
+    seen: V3,
+}
+
+impl Patch {
+    fn of<'a>(tris: impl Iterator<Item = &'a [V3; 3]>) -> Patch {
+        let mut p = Patch { lo: [f64::INFINITY; 3], hi: [f64::NEG_INFINITY; 3], area: 0.0, seen: [0.0; 3] };
+        for t in tris {
+            let n = normal(t);
+            p.area += fluidcraft_mesh::geom::norm(n);
+            for a in 0..3 {
+                p.seen[a] += n[a].abs();
+                p.lo[a] = t.iter().map(|q| q[a]).fold(p.lo[a], f64::min);
+                p.hi[a] = t.iter().map(|q| q[a]).fold(p.hi[a], f64::max);
+            }
+        }
+        p
+    }
+
+    fn sides(&self) -> f64 {
+        self.seen.iter().sum()
+    }
+
+    /// The faces that cells of the sizes `h` have on each m² that lies as it does.
+    fn faces(&self, h: V3) -> f64 {
+        (0..3).map(|a| self.seen[a] / (h[(a + 1) % 3] * h[(a + 2) % 3])).sum::<f64>() / self.sides().max(f64::MIN_POSITIVE)
+    }
 }
 
 /// [`estimate_cells`] of a mesh inside the parts, whose fluid is `w`. The finer cells of its narrow
@@ -145,53 +294,57 @@ fn inside(p: &MeshPlan, w: &Within) -> usize {
     (cells + (w.volume - finer).max(0.0) / cell + prisms).round() as usize
 }
 
-/// About how many cells the automated mesh of `p` will have, without meshing: within 30 % on the
-/// parts it was measured on. Around the parts, finer cells for the curvature of a surface or a
-/// narrow gap are not counted.
+/// About how many cells the automated mesh of `p` will have, without meshing: within a quarter on the
+/// parts it was measured on, also where curvature refinement makes most of the cells.
 pub fn estimate_cells(p: &MeshPlan) -> usize {
     if let Some(w) = &p.inside {
         return inside(p, w);
     }
     let base = p.base_size.value.max(1e-12);
-    let grid = OctreeSpec::new(p.min, p.max, base);
+    let grid = p.grid();
     let buffer = fluidcraft_fv::sea_mesh::buffer_layers(p.growth.value) as f64;
     // the advancing layer mesher lays even triangles of the size asked for, and cubes a little larger
     let own_wall = p.controls.mesher == fluidcraft::case::Mesher::AdvancingLayers;
     let longer = if own_wall { fluidcraft_mesh::advancing::longer(p.min, p.max, base) } else { 1.0 };
+    // each part's surface has its own cell size, less what curves or lies close to another and gets finer cells
+    let local = p.local_refinement();
+    let strips = if own_wall { None } else { Strips::of(p, &grid, &local, buffer) };
     let mut sources: Vec<Source> = vec![];
     let mut prisms = 0.0;
-    for (i, (_, tris)) in p.parts.iter().enumerate().filter(|(_, part)| !part.1.is_empty()) {
+    for (i, ((_, tris), finer)) in p.parts.iter().zip(&local).enumerate() {
         let own = p.surfaces.get(i);
-        let asked = own.map_or(p.surface_size.value, |o| o.size);
-        let size = longer * asked;
-        let (mut lo, mut hi, mut area, mut seen) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3], 0.0, [0.0; 3]);
-        for t in tris {
-            let edge = |k: usize| -> V3 { [0, 1, 2].map(|a| t[k][a] - t[0][a]) };
-            let n = fluidcraft_mesh::geom::cross(edge(1), edge(2)).map(|x| 0.5 * x);
-            area += fluidcraft_mesh::geom::norm(n);
-            for a in 0..3 {
-                seen[a] += n[a].abs();
-                lo[a] = t.iter().map(|q| q[a]).fold(lo[a], f64::min);
-                hi[a] = t.iter().map(|q| q[a]).fold(hi[a], f64::max);
-            }
+        let size = own.map_or(p.surface_size.value, |o| o.size);
+        let part = Patch::of(tris.iter());
+        if part.sides() <= 0.0 {
+            continue;
         }
-        let sides: f64 = seen.iter().sum();
-        if own.is_none_or(|o| o.layers) && sides > 0.0 {
-            let h = grid.cell_size(size);
-            let faces: f64 = (0..3).map(|a| seen[a] / (h[(a + 1) % 3] * h[(a + 2) % 3])).sum::<f64>() * area / sides;
+        let mut coarse = vec![true; tris.len()];
+        finer.iter().flat_map(|(_, which)| which).for_each(|&t| coarse[t] = false);
+        let mut patches = vec![(size, Patch::of(tris.iter().zip(coarse).filter(|(_, c)| *c).map(|(t, _)| t)))];
+        // how much of the wall gets cells of each size
+        let walls: Vec<(f64, f64)> = match &strips {
+            Some(strips) => strips.walls(tris, halvings(base, size)).into_iter().map(|(k, share)| (if k == 0 { size } else { base / 2f64.powi(k) }, share * part.area)).collect(),
+            None => {
+                patches.extend(finer.iter().map(|(size, which)| (*size, Patch::of(which.iter().map(|&t| &tris[t])))));
+                patches.iter().map(|(size, patch)| (*size, patch.area)).collect()
+            }
+        };
+        if own.is_none_or(|o| o.layers) {
             // a point of an even mesh of triangles has 0.87 of a square cell to itself
-            let walls = if own_wall { 1.15 * area / asked.powi(2) } else { WALL_FACES * faces };
-            prisms += walls * p.prism_layers.value as f64;
+            let faces = |(size, area): (f64, f64)| if own_wall { 1.15 * area / size.powi(2) } else { WALL_FACES * area * part.faces(grid.cell_size(size)) };
+            prisms += p.prism_layers.value as f64 * walls.into_iter().map(faces).sum::<f64>();
         }
-        // the surfaces of one size are one body, or stand close
-        match sources.iter_mut().find(|s| s.size == size) {
-            Some(s) => {
-                s.sides += sides;
-                for a in 0..3 {
-                    (s.lo[a], s.hi[a]) = (s.lo[a].min(lo[a]), s.hi[a].max(hi[a]));
+        for (size, patch) in patches.into_iter().map(|(size, patch)| (longer * size, patch)).filter(|(_, patch)| patch.area > 0.0) {
+            // the surfaces of one size are one body, or stand close
+            match sources.iter_mut().find(|s| s.size == size) {
+                Some(s) => {
+                    s.sides += patch.sides();
+                    for a in 0..3 {
+                        (s.lo[a], s.hi[a]) = (s.lo[a].min(patch.lo[a]), s.hi[a].max(patch.hi[a]));
+                    }
                 }
+                None => sources.push(Source { size, lo: patch.lo, hi: patch.hi, inside: 0.0, sides: patch.sides() }),
             }
-            None => sources.push(Source { size, lo, hi, inside: 0.0, sides }),
         }
     }
     sources.extend(p.wake_boxes().into_iter().map(|(lo, hi)| Source::filled(longer * p.wake_size.value, (lo, hi), volume([0, 1, 2].map(|a| hi[a] - lo[a])))));
@@ -199,12 +352,17 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     let whole = volume([0, 1, 2].map(|a| p.max[a] - p.min[a]));
     // from the finest size up, each takes what lies outside the sizes before it
     let (mut cubes, mut finer) = (0.0, 0.0);
-    for k in (1..=sources.iter().map(|s| s.halvings(base)).max().unwrap_or(0)).rev() {
+    let finest = strips.as_ref().map_or(0, |s| s.halved.len() as i32);
+    for k in (1..=sources.iter().map(|s| s.halvings(base)).fold(finest, i32::max)).rev() {
         let (mut regions, mut cells) = (vec![], 0.0);
         for s in sources.iter().filter(|s| s.halvings(base) >= k) {
             let m = s.halvings(base) - k;
             let r = s.within(p.min, p.max, m, buffer);
             cells += r.volume / volume(grid.cell_size(s.size * 2f64.powi(m)));
+            regions.push(r);
+        }
+        if let Some(r) = strips.as_ref().and_then(|s| s.region(k)) {
+            cells += r.volume / volume(grid.cell_size(base / 2f64.powi(k)));
             regions.push(r);
         }
         let sum: f64 = regions.iter().map(|r| r.volume).sum();

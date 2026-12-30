@@ -61,7 +61,8 @@ fn add_up(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         let strong = layers[cell.at.y * F.waves + i];
         u += w.a * (strong.x * c.x) + w.b * (strong.y * c.y);
     }
-    u[F.axis] -= bitcast<f32>(now[1]);
+    // (compared, not `u[F.axis] -=`: the compiler of DirectX 12 takes no component of a vector by a number read from a buffer)
+    u -= select(vec3<f32>(0.0), vec3<f32>(bitcast<f32>(now[1])), vec3<u32>(0u, 1u, 2u) == vec3<u32>(F.axis));
     gust[k] = vec4<f32>(u, 0.0);
 }
 

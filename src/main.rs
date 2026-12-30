@@ -350,6 +350,7 @@ fn main() {
                         flow_throughs: opt(&args, "--init-passes", 1.0),
                         ..Default::default()
                     },
+                    ..Default::default()
                 },
                 parts: Vec::new(),
                 refinement: tunnel::RefineOpts {

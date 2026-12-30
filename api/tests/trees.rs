@@ -65,6 +65,9 @@ fn number(text: &str, after: &str, unit: &str) -> f64 {
 #[test]
 fn a_shelter_belt_takes_the_wind_off_the_house_behind_it() {
     let (mut s, dir) = house("shelter");
+    // a tunnel with twice the length of the house in front of it and beside it
+    let room = json!({"automatic": false, "unit": "part_lengths", "x_min": 2.0, "x_max": 6.0, "y_min": 2.0, "y_max": 2.0, "z_min": 0.0, "z_max": 2.0});
+    run(&mut s, "region.set", json!({"name": "Tunnel", "domain": room}));
     let mesh = format!("meshes/{}", s.case.solver.mesh);
     for (field, value) in [("base_size", json!("4 m")), ("surface_size", json!("1 m")), ("prism_layers", json!(0))] {
         run(&mut s, "value.set", json!({"node": mesh, "field": field, "value": value}));

@@ -92,8 +92,16 @@ impl BlenderWindow {
         self.open = true;
     }
 
-    /// Show the window. `camera` gives the camera of a scene's 3D view, when it has been shown.
-    pub fn show(&mut self, ctx: &egui::Context, case: &Case, output: &Path, camera: &dyn Fn(&str) -> Option<fluidcraft_post::Camera>) -> Vec<(bool, String)> {
+    /// Show the window. `run` gives the run to draw ([`fluidcraft_api::blender::run_drawn`]), and
+    /// `camera` the camera of a scene's 3D view, when it has been shown.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        case: &Case,
+        output: &Path,
+        run: &dyn Fn() -> Option<u32>,
+        camera: &dyn Fn(&str) -> Option<fluidcraft_post::Camera>,
+    ) -> Vec<(bool, String)> {
         let mut log = vec![];
         self.poll(&mut log);
         if !self.open {
@@ -201,10 +209,10 @@ impl BlenderWindow {
                         let can = !self.scene.is_empty();
                         let r = ui.add_enabled(can && self.blender.is_some(), egui::Button::new(RichText::new("Render").strong()));
                         if r.on_hover_text("Write the Blender scene, render it and make the video or picture").clicked() {
-                            self.start(ctx, case, output, camera, true);
+                            self.start(ctx, case, output, run(), camera, true);
                         }
                         if ui.add_enabled(can, egui::Button::new("Write Blender scene only")).on_hover_text("Write the folder with the Blender scene and script, to render later or on another machine").clicked() {
-                            self.start(ctx, case, output, camera, false);
+                            self.start(ctx, case, output, run(), camera, false);
                         }
                     });
                 }
@@ -247,11 +255,11 @@ impl BlenderWindow {
         log
     }
 
-    fn start(&mut self, ctx: &egui::Context, case: &Case, output: &Path, camera: &dyn Fn(&str) -> Option<fluidcraft_post::Camera>, render_it: bool) {
+    fn start(&mut self, ctx: &egui::Context, case: &Case, output: &Path, run: Option<u32>, camera: &dyn Fn(&str) -> Option<fluidcraft_post::Camera>, render_it: bool) {
         let (w, h, _) = SIZES[self.size];
         let req = Request {
             scene: self.scene.clone(),
-            run: None,
+            run,
             steps: if self.video { Steps::Every(self.every.max(1)) } else { Steps::Last },
             width: w,
             height: h,

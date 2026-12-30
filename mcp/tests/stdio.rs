@@ -520,7 +520,7 @@ fn bad_nested_parameter_is_reported_for_the_agent_to_correct() {
             json!({"method": "fv_density"}),
             &["solver.set:", "internally tagged enum SolverMethod", "SolverMethod is an object whose `method` is one of `lbm`, `fv_rans`, `fv_density`"],
         ),
-        ("case_set", json!({"init": "freestream"}), &["case.set:", "expected struct InitOpts", "InitOpts is an object with the fields `mode`, `precursor`"]),
+        ("case_set", json!({"init": "freestream"}), &["case.set:", "expected struct StartSet", "StartSet is an object with the fields `disturbance`, `mode`, `precursor`"]),
         ("report_add", json!({"report": {"name": "Lift", "direction": [0, 0, 1]}}), &["report.add:", "missing field `type`", "`report` is an object whose `type` is one of `force`, `force_coefficient`"]),
     ];
     for (tool, args, words) in cases {
@@ -540,7 +540,7 @@ fn bad_nested_parameter_is_reported_for_the_agent_to_correct() {
     assert!(err, "{r}");
     let message = r["error"]["message"].as_str().unwrap();
     assert!(message.starts_with("step 1 of 1 (case.set) failed, so nothing changed: case.set: invalid type"), "{message}");
-    assert!(message.contains("InitOpts is an object with the fields `mode`, `precursor`"), "{message}");
+    assert!(message.contains("StartSet is an object with the fields `disturbance`, `mode`, `precursor`"), "{message}");
     assert!(message.ends_with("see tool_schema {tool: \"case_set\"} for the full schema"), "{message}");
     // an error that is not about the shape of the parameters does not point to the schema
     let (err, r, _) = c.tool("case_set", json!({"cells": 1}));

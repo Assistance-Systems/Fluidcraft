@@ -17,7 +17,7 @@ use fluidcraft_api::values::field_dim;
 use fluidcraft_case::rheology::{label_of, NonNewtonian, ViscosityLaw};
 use fluidcraft_case::fsi::{Acceleration, BeamSpec, CouplingScheme, Structure, Transport};
 use fluidcraft_case::setup::{part_length, BoundaryKind, Domain, DomainUnit, FluidSide, Initial, InletGiven, InletTurbulence, Phases, Setup, AXIS_SIDES, STANDARD_GRAVITY};
-use crate::quantity::{sig6, with_fx, Num, Out, Range, Typed};
+use crate::quantity::{shown_unit, sig6, with_fx, Num, Out, Range, Typed};
 use fluidcraft_case::units::{parse_unit, Dim};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -228,12 +228,12 @@ fn units_of(scale: f64) -> String {
 }
 
 /// The lattice Boltzmann solver's start (`case.set` `init`) with `key` changed: `mode` (rest,
-/// freestream, precursor), or the simplified run's `precursor.collision`, `precursor.coarsen`,
-/// `precursor.max_reynolds` or `precursor.flow_throughs`.
+/// freestream, precursor), `disturbance`, or the simplified run's `precursor.collision`,
+/// `precursor.coarsen`, `precursor.max_reynolds` or `precursor.flow_throughs`.
 pub fn lbm_init_edit(init: &fluidcraft::tunnel::InitOpts, key: &str, new: Value) -> Option<Value> {
     let mut j = serde_json::to_value(init).ok()?;
     match key {
-        "mode" => j["mode"] = new,
+        "mode" | "disturbance" => j[key] = new,
         // a grid picked from the drop-down comes as text
         "precursor.coarsen" => j["precursor"]["coarsen"] = json!(new.as_u64().or_else(|| new.as_str()?.parse().ok())?),
         k => {
@@ -528,6 +528,16 @@ pub fn edit_for(s: &Setup, node: &SetupNode, key: &str, new: Value) -> Option<(&
             }
             if key == "mass_flow" || key.starts_with("species.") {
                 return gases::boundary_edit(r, b, key, new);
+            }
+            if key == "wind.from" {
+                // the parts turn into it: the wind itself runs along +X
+                let degrees = (new.as_f64()?.to_degrees() * 1e9).round() / 1e9;
+                return Some(("case.set", json!({ "wind_from": degrees })));
+            }
+            if key == "angle_of_attack" {
+                // of the flow round a section, wherever it comes in
+                let degrees = (new.as_f64()?.to_degrees() * 1e9).round() / 1e9;
+                return Some(("case.set", json!({ "angle_of_attack": degrees })));
             }
             if key == "wind" || key.starts_with("wind.") {
                 let mut w = serde_json::to_value(bd.wind.unwrap_or_default()).ok()?;
@@ -1335,6 +1345,7 @@ fn viscosity_curve(ui: &mut egui::Ui, nn: &NonNewtonian, id: egui::Id) {
         .collect();
     let tick = |v: f64| format!("{:.0e}", 10f64.powf(v));
     Plot::new(id)
+        .grid_spacing(crate::plotview::GRID)
         .height(120.0)
         .width(230.0)
         .allow_scroll(false)
@@ -1435,6 +1446,14 @@ impl Panel<'_> {
     /// `None` shows `hint`.
     #[allow(clippy::too_many_arguments)]
     fn num_box(&mut self, ui: &mut egui::Ui, key: &str, what: &str, si: Option<f64>, unit: &str, dim: Dim, width: f32, hint: &str) -> Option<f64> {
+        let o = Num::new(self.id(key), si, unit, dim).width(width).hint(hint).show(ui);
+        self.typed(what, o)
+    }
+
+    /// [`Props::num_box`] without its unit, for a row or a table that writes it once for all its
+    /// numbers ([`shown_unit`]).
+    #[allow(clippy::too_many_arguments)]
+    fn bare_box(&mut self, ui: &mut egui::Ui, key: &str, what: &str, si: Option<f64>, unit: &str, dim: Dim, width: f32, hint: &str) -> Option<f64> {
         let o = Num::new(self.id(key), si, unit, dim).width(width).hint(hint).no_unit().show(ui);
         self.typed(what, o)
     }
@@ -1444,6 +1463,12 @@ impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn unit_box(&mut self, ui: &mut egui::Ui, key: &str, what: &str, si: Option<f64>, unit: &str, dim: Dim, width: f32, hint: &str) -> Option<f64> {
         let o = Num::new(self.id(key), si, unit, dim).width(width).hint(hint).drag(0.0).show(ui);
+        self.typed(what, o)
+    }
+
+    /// [`Self::unit_box`] with a number the case has, whose menu opens a parameter study of it ("Try several values…").
+    fn varied_box(&mut self, ui: &mut egui::Ui, key: &str, what: &str, si: f64, unit: &str, dim: Dim) -> Option<f64> {
+        let o = Num::new(self.id(key), Some(si), unit, dim).width(70.0).drag(0.0).vary(self.fx.node(), key).show(ui);
         self.typed(what, o)
     }
 
@@ -1567,6 +1592,27 @@ impl Panel<'_> {
         ui.end_row();
     }
 
+    /// Where the wind of the wind tunnel's inlet comes from, as the parts stand: a bearing to type
+    /// and the points of the compass to pick from.
+    fn wind_from(&mut self, ui: &mut egui::Ui, region: &str, b: &fluidcraft_case::setup::Boundary) {
+        let Some(from) = self.c.wind_from().filter(|_| self.c.tunnel_inlet() == Some((region, b.name.as_str()))) else { return };
+        crate::app::field(ui, "Wind from");
+        crate::app::in_row(ui, |ui| {
+            if let Some(why) = self.c.wind_stays() {
+                ui.label(fluidcraft_api::site::bearing(from)).on_hover_text(why);
+                return;
+            }
+            let typed = self.varied_box(ui, "wind.from", "Wind from", from.to_radians(), "°", Dim::ANGLE);
+            let points: Vec<(String, String, Option<String>)> = fluidcraft_api::site::COMPASS.iter().enumerate().map(|(i, p)| ((45 * i).to_string(), sentence(p), None)).collect();
+            let now = if from % 45.0 == 0.0 { from.to_string() } else { "between two".into() };
+            let picked = self.combo(ui, "wind.point", &now, &points, 100.0).and_then(|p| p.parse().ok()).map(f64::to_radians);
+            if let Some(v) = typed.or(picked) {
+                self.change("wind.from", json!(v));
+            }
+        });
+        ui.end_row();
+    }
+
     /// A row with three numbers (a point, a direction, three moments); a line for each of X, Y
     /// and Z when one follows an expression (ƒx).
     #[allow(clippy::too_many_arguments)]
@@ -1602,9 +1648,10 @@ impl Panel<'_> {
         crate::app::in_row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let font = egui::TextStyle::Body.resolve(ui.style());
+            let shown = shown_unit(unit, dim);
             for (i, p) in parts.iter().enumerate() {
                 // as wide as its number needs, so 100000 is never shown cut to 10000
-                let w = ui.fonts_mut(|f| f.layout_no_wrap(show_in(v[i], unit), font.clone(), egui::Color32::PLACEHOLDER).size().x);
+                let w = ui.fonts_mut(|f| f.layout_no_wrap(show_in(v[i], shown), font.clone(), egui::Color32::PLACEHOLDER).size().x);
                 // "${h}" typed in one of them makes that one follow it
                 let values = self.fx.can_bind(p).then(|| self.fx.values());
                 let o = Num::new(self.id(&format!("{key}.{i}")), Some(v[i]), unit, dim).width((w + 16.0).max(48.0)).no_unit().follows(values).show(ui);
@@ -1618,7 +1665,7 @@ impl Panel<'_> {
                     self.change(key, json!(n));
                 }
             }
-            crate::app::unit_after(ui, unit);
+            crate::app::unit_after(ui, shown);
             // its X first; then each component has its own
             if parts.iter().all(|p| self.fx.can_bind(p)) {
                 self.fx.button(ui, &parts[0]);
@@ -1796,10 +1843,13 @@ impl Panel<'_> {
     }
 
     /// Tick boxes for the surfaces an object covers. Surfaces it names that no part has are
-    /// listed too, in red; `taken` names the other object that has a surface.
+    /// listed too, in red; `taken` names the other object that has a surface. An imported mesh the
+    /// solver runs on has no sides of a region, so there they are not offered.
     fn surfaces(&mut self, ui: &mut egui::Ui, chosen: &[String], taken: &[(String, String)]) {
+        // with the surfaces of the imported meshes
         let known = self.s.named_surfaces();
-        let mut all = known.clone();
+        let offered = |x: &&String| !self.s.file_mesh || !x.starts_with("domain/") || chosen.contains(x);
+        let mut all: Vec<String> = known.iter().filter(offered).cloned().collect();
         all.extend(chosen.iter().filter(|c| !known.contains(c)).cloned());
         ui.add_space(4.0);
         let title = format!("Surfaces ({} of {})", chosen.len(), all.len());
@@ -1868,8 +1918,7 @@ impl Panel<'_> {
             }
             match loaded.filter(|(f, ..)| same(f)) {
                 Some((_, size, tris)) => {
-                    let m = size.map(|v| sig6(v * p.scale));
-                    text(ui, "Size", format!("{} × {} × {} m", m[0], m[1], m[2]));
+                    text(ui, "Size", crate::quantity::sides(size.map(|v| v * p.scale)));
                     text(ui, "Triangles", tris.to_string());
                 }
                 None => text(ui, "Size", RichText::new("not read: the file is not loaded").weak()),
@@ -1918,7 +1967,6 @@ impl Panel<'_> {
                     if let Some(v) = me.num_box(ui, "vapour_pressure", "Vapour pressure", m.vapour_pressure, "Pa", Dim::PRESSURE, 90.0, "not known") {
                         me.change("vapour_pressure", json!(v));
                     }
-                    ui.weak("Pa");
                 });
                 ui.end_row();
             }
@@ -2169,6 +2217,7 @@ impl Panel<'_> {
             ("precursor", "Simplified run first: laminar, on a coarser grid"),
         ]);
         self.pick(ui, "lbm_init.mode", "Start of the lattice Boltzmann run", &mode, &modes);
+        self.num(ui, "lbm_init.disturbance", "Start disturbance", init.disturbance, "%", Dim::NONE);
         if init.mode != InitMode::Precursor {
             return;
         }
@@ -2322,7 +2371,6 @@ impl Panel<'_> {
                 if let Some(v) = self.num_box(ui, "scale_resolving.statistics_start", "Statistics start", given, "s", Dim::TIME, 90.0, "chosen by the solver") {
                     self.change("scale_resolving.statistics_start", json!(v));
                 }
-                ui.weak("s");
             });
             ui.end_row();
         }
@@ -2667,7 +2715,7 @@ impl Panel<'_> {
         let own = if lattice_region(self.c, &r.name) {
             "the lattice Boltzmann tunnel's own: 2 frontal sizes towards −X, 5 towards +X, 1.5 towards ±Y and ±Z"
         } else {
-            "the finite-volume mesh's own: 2 part lengths towards −X, 6 towards +X, 2 towards ±Y and ±Z"
+            "the finite-volume mesh's own: 6 part lengths towards +X, and 2 to the other sides, or as much more as a blunt part needs for them to raise its drag by at most 6 %"
         };
         self.check(ui, "domain.automatic", "Automatic domain", d.automatic, None);
         if d.automatic {
@@ -2870,6 +2918,7 @@ impl Panel<'_> {
                 if let Some(w) = b.wind {
                     me.num(ui, "wind.reference_height", "Wind given at height", w.reference_height, "m", Dim::LENGTH);
                     me.num(ui, "wind.roughness_length", "Roughness length (sea 0.0002)", w.roughness_length, "m", Dim::LENGTH);
+                    me.wind_from(ui, region, b);
                     // for the solver that follows them; the finite volumes have them in their turbulence model
                     if w.gusts.is_some() || lattice_region(me.c, region) {
                         me.check(ui, "wind.gusts", "Gusts come in with the wind", w.gusts.is_some(), None);
@@ -2930,10 +2979,11 @@ impl Panel<'_> {
             InletGiven::SpeedAndDirection => {
                 self.num(ui, "kind.speed", "Velocity", speed, "m/s", Dim::VELOCITY);
                 self.vec3(ui, "kind.direction", "Direction", direction, "", Dim::NONE);
-                // along an axis at a click
+                // along an axis at a click (a 2D mesh has no flow along Z)
+                let flat = self.c.two_d().is_some();
                 ui.label("");
                 crate::app::in_row(ui, |ui| {
-                    for (k, a) in ["X", "Y", "Z"].iter().enumerate() {
+                    for (k, a) in ["X", "Y", "Z"].iter().enumerate().take(if flat { 2 } else { 3 }) {
                         for (sign, s) in [(1.0, "+"), (-1.0, "\u{2212}")] {
                             let mut u = [0.0; 3];
                             u[k] = sign;
@@ -2945,21 +2995,37 @@ impl Panel<'_> {
                     }
                 });
                 ui.end_row();
-                // the angles that write the direction
-                if let Some((alpha, beta)) = fluidcraft_case::setup::angles_of(direction) {
-                    for (i, label, hint, v) in [(0, "Angle of attack", "about Y, from +X towards +Z", alpha), (1, "Yaw angle", "about Z, from +X towards +Y", beta)] {
-                        crate::app::field(ui, label);
-                        crate::app::in_row(ui, |ui| {
-                            // in degrees, or in any unit of an angle ("0.1 rad"); the ° is its drag handle
-                            if let Some(x) = self.unit_box(ui, &format!("kind.angles.{i}"), label, Some(v), "°", Dim::ANGLE, 70.0, "") {
-                                let mut a = [alpha, beta];
-                                a[i] = x;
-                                self.change("kind.angles", json!(a));
+                // the angles that write the direction: one round a section, in the plane of its mesh
+                let of_the_case = self.c.angle_of_attack().is_some();
+                let Some((alpha, beta)) = fluidcraft_case::setup::angles_of(direction) else { return };
+                if flat {
+                    let angle = direction[1].atan2(direction[0]);
+                    crate::app::field(ui, "Angle of attack");
+                    crate::app::in_row(ui, |ui| {
+                        if of_the_case {
+                            if let Some(x) = self.varied_box(ui, "angle_of_attack", "Angle of attack", angle, "°", Dim::ANGLE) {
+                                self.change("angle_of_attack", json!(x));
                             }
-                            ui.weak(hint);
-                        });
-                        ui.end_row();
-                    }
+                        } else if let Some(x) = self.unit_box(ui, "kind.angles.1", "Angle of attack", Some(angle), "°", Dim::ANGLE, 70.0, "") {
+                            self.change("kind.direction", json!([x.cos(), x.sin(), 0.0]));
+                        }
+                        ui.weak("about Z, from +X towards +Y");
+                    });
+                    ui.end_row();
+                    return;
+                }
+                for (i, label, hint, v) in [(0, "Angle of attack", "about Y, from +X towards +Z", alpha), (1, "Yaw angle", "about Z, from +X towards +Y", beta)] {
+                    crate::app::field(ui, label);
+                    crate::app::in_row(ui, |ui| {
+                        // in degrees, or in any unit of an angle ("0.1 rad"); the ° is its drag handle
+                        if let Some(x) = self.unit_box(ui, &format!("kind.angles.{i}"), label, Some(v), "°", Dim::ANGLE, 70.0, "") {
+                            let mut a = [alpha, beta];
+                            a[i] = x;
+                            self.change("kind.angles", json!(a));
+                        }
+                        ui.weak(hint);
+                    });
+                    ui.end_row();
                 }
             }
         }
@@ -3098,7 +3164,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, "contact_angle", "Contact angle", given, "°", Dim::ANGLE, 70.0, "90 (square)") {
                 self.change("contact_angle", json!(v));
             }
-            ui.weak("°");
             if b.contact_angle.is_some() && ui.small_button("90°").on_hover_text("No wall adhesion: the free surface meets the wall square").clicked() {
                 self.change("contact_angle", Value::Null);
             }
@@ -3117,7 +3182,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, "water_level", "Inlet water level", b.water_level, "m", Dim::LENGTH, 90.0, "whole inlet") {
                 self.change("water_level", json!(v));
             }
-            ui.weak("m");
             if b.water_level.is_some() && ui.small_button("Whole inlet").on_hover_text("Water comes in over the whole height of the inlet").clicked() {
                 self.change("water_level", Value::Null);
             }
@@ -3136,7 +3200,7 @@ impl Panel<'_> {
                 Some(fluidcraft_case::setup::ThermalBc::Temperature { value }) => value,
                 _ => start,
             };
-            ("radiation.temperature", "Radiation temperature", r.temperature, "°C", Dim::TEMPERATURE, format!("{} °C", sig6(own - 273.15)))
+            ("radiation.temperature", "Radiation temperature", r.temperature, "°C", Dim::TEMPERATURE, show_in(own, shown_unit("°C", Dim::TEMPERATURE)))
         } else {
             return;
         };
@@ -3145,7 +3209,6 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, key, label, value, unit, dim, 90.0, &hint) {
                 self.change(key, json!(v));
             }
-            crate::app::unit_after(ui, unit);
         });
         ui.end_row();
     }
@@ -3207,12 +3270,11 @@ impl Panel<'_> {
                 let key = format!("scalar.{}", sc.name);
                 let hint = if inlet { format!("{} (start value)", sig6(sc.initial)) } else { "none".to_string() };
                 let (function, follows) = self.fx.function(&field);
-                let o = Num::new(self.id(&key), cond.map(|x| x.value), &sc.unit, Dim::NONE).width(90.0).hint(&hint).no_unit().function(function, follows).show(ui);
+                let o = Num::new(self.id(&key), cond.map(|x| x.value), &sc.unit, Dim::NONE).width(90.0).hint(&hint).function(function, follows).show(ui);
                 self.given(ui, &field, &o);
                 if let Some(v) = self.typed(&label, o) {
                     self.change(&key, json!(v));
                 }
-                ui.weak(&sc.unit);
                 if wall && cond.is_some() {
                     let mut f = cond.is_some_and(|x| x.flux);
                     if ui.checkbox(&mut f, "flux").changed() {
@@ -3405,7 +3467,6 @@ impl Panel<'_> {
                 if let Some(x) = me.num_box(ui, &k, what, Some(v), unit, dim, 60.0, "") {
                     me.change(&k, json!(x));
                 }
-                crate::app::unit_after(ui, unit);
             };
             match cur {
                 Some(SolidBc::Temperature { value }) => num(self, ui, "value", value, "°C", Dim::TEMPERATURE, "Temperature"),
@@ -3443,7 +3504,6 @@ impl Panel<'_> {
                 if let Some(x) = me.num_box(ui, &k, what, Some(v), unit, dim, 60.0, "") {
                     me.change(&k, json!(x));
                 }
-                ui.weak(unit);
             };
             match cur {
                 Some(Joint::Resistance { value }) => num(self, ui, "value", value, "m²·K/W", Dim::THERMAL_RESISTANCE, "Contact resistance"),
@@ -3539,7 +3599,8 @@ impl Panel<'_> {
             let hint = format!("{} (the physics')", show_in(physics, "°C"));
             me.optional_num(ui, "initial_temperature", "Starting temperature", x.initial_temperature, "°C", Dim::TEMPERATURE, &hint, "Start at the physics' temperature");
             if matches!(x.shape, SolidShape::Part { .. }) {
-                me.optional_num(ui, "cell_size", "Conduction cell size", x.cell_size, "mm", Dim::LENGTH, "automatic", "Let FluidCraft choose: twice the fluid's cells on the part, four across it");
+                let hint = "Let FluidCraft choose: twice the fluid's cells on the part, four across it, and small enough for its fins";
+                me.optional_num(ui, "cell_size", "Conduction cell size", x.cell_size, "mm", Dim::LENGTH, "automatic", hint);
             }
         });
         match &x.shape {
@@ -3720,7 +3781,6 @@ impl Panel<'_> {
                 if let Some(v) = me.num_box(ui, "morphing_radius", "Morphing radius", c.morphing.radius, "m", Dim::LENGTH, 90.0, "automatic") {
                     me.change("morphing_radius", json!(v));
                 }
-                ui.weak("m");
                 if c.morphing.radius.is_some() && ui.small_button("Auto").on_hover_text("Three times the size of the moving surfaces").clicked() {
                     me.change("morphing_radius", Value::Null);
                 }
@@ -3756,6 +3816,17 @@ fn check_waves(p: &mut Panel<'_>, ui: &mut egui::Ui, c: &fluidcraft_case::setup:
 mod tests {
     use super::*;
     use crate::setuptree::outline;
+
+    /// The start of a lattice run is changed one thing at a time.
+    #[test]
+    fn one_thing_of_a_lattice_start_changes() {
+        let init = fluidcraft::tunnel::InitOpts { disturbance: 0.02, ..Default::default() };
+        let as_file = |key: &str, new: Value| lbm_init_edit(&init, key, new).map(|j| serde_json::from_value::<fluidcraft::tunnel::InitOpts>(j).unwrap());
+        assert_eq!(as_file("disturbance", json!(0.05)).unwrap(), fluidcraft::tunnel::InitOpts { disturbance: 0.05, ..init.clone() });
+        let coarse = as_file("precursor.coarsen", json!("4")).unwrap();
+        assert_eq!((coarse.precursor.coarsen, coarse.disturbance), (4, 0.02));
+        assert!(as_file("no.such.thing", json!(1.0)).is_none());
+    }
 
     /// The region's domain rows: a length typed makes all six yours, the unit converts them with
     /// the part's size, the ground check moves the floor, and a lattice Boltzmann run shows its
@@ -4401,6 +4472,93 @@ mod tests {
         assert!(frame().commands.is_empty(), "nothing is handed over while typing");
         ctx.memory_mut(|m| m.surrender_focus(id));
         frame()
+    }
+
+    /// What the panel of node `n` says.
+    fn panel_text(c: &Case, n: &SetupNode) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 1200.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| drop(show(ui, c, None, n)));
+        let text = painted_text(&std::mem::take(&mut out.shapes));
+        out.drop_without_applying_deltas();
+        text
+    }
+
+    /// The flow round a wing section has one angle, in the plane of its mesh, and the number typed for it turns the flow
+    /// of the case. (Until 2026-12-25 the inlet had the two angles of a flow in space, and the first of them tilted the
+    /// flow out of that plane.)
+    #[test]
+    fn a_wing_section_has_one_angle_of_attack() {
+        let mut s = fluidcraft_api::Session::default();
+        fluidcraft_api::execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let inlet = s.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
+        let text = panel_text(&s.case, &inlet);
+        let says = |t: &str| text.iter().filter(|x| *x == t).count();
+        assert_eq!((says("Angle of attack"), says("about Z, from +X towards +Y"), says("Yaw angle"), says("+Y"), says("+Z")), (1, 1, 0, 1, 0), "{text:?}");
+        nothing_is_cut_off(&s.case);
+        let asked = typed_into(&s.case, &inlet, "angle_of_attack", "-4.5");
+        assert!(asked.errors.is_empty(), "{:?}", asked.errors);
+        let [Command::Exec(id, p)] = &asked.commands[..] else { panic!("one command, got {}", asked.commands.len()) };
+        assert_eq!((id.as_str(), p), ("case.set", &json!({"angle_of_attack": -4.5})));
+        fluidcraft_api::execute(&mut s, id, p.clone()).unwrap();
+        assert_eq!(s.case.angle_of_attack(), Some(-4.5));
+        nothing_is_cut_off(&s.case);
+        // in a wind tunnel the flow has both
+        let tunnel = fluidcraft_api::Session::default();
+        let inlet = tunnel.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
+        let text = panel_text(&tunnel.case, &inlet);
+        assert!(["Angle of attack", "Yaw angle", "+Z"].iter().all(|t| text.iter().any(|x| x == t)), "{text:?}");
+    }
+
+    /// The surfaces a boundary can take are those of the mesh the solver runs on: the sides of the region on one made
+    /// here, and not on an imported one.
+    #[test]
+    fn a_boundary_is_offered_the_surfaces_of_the_mesh_in_use() {
+        let mut s = fluidcraft_api::Session::default();
+        let of_the_inlet = |s: &fluidcraft_api::Session| {
+            let inlet = s.case.tunnel_inlet().map(|(r, b)| SetupNode::Boundary(r.to_string(), b.to_string())).unwrap();
+            let text = panel_text(&s.case, &inlet);
+            (text.iter().filter(|t| t.starts_with("Region side ")).count(), text)
+        };
+        let (sides, text) = of_the_inlet(&s);
+        assert!(sides == 6 && text.iter().any(|t| t.starts_with("Surfaces (1 of ")), "{text:?}");
+        fluidcraft_api::execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let (sides, text) = of_the_inlet(&s);
+        assert!(sides == 0 && ["inlet", "outlet", "wall_airfoil"].iter().all(|x| text.iter().any(|t| t == x)), "{text:?}");
+    }
+
+    /// Where a wind comes from is a bearing on the inlet of a case that has one, and a bearing typed
+    /// there turns the site.
+    #[test]
+    fn a_bearing_typed_on_the_inlet_turns_the_site() {
+        let mut s = fluidcraft_api::Session::default();
+        let mut run = |id: &str, p: Value| drop(fluidcraft_api::execute(&mut s, id, p).unwrap_or_else(|e| panic!("{id}: {}", e.message)));
+        run("parts.add", json!({"name": "House", "source": {"type": "box", "size": [12.0, 8.0, 6.0]}, "placement": {"translate": [0.0, 0.0, 3.0]}}));
+        let inlet = {
+            let (region, name) = s.case.tunnel_inlet().map(|(r, b)| (r.to_string(), b.to_string())).unwrap();
+            SetupNode::Boundary(region, name)
+        };
+        let told = |c: &Case| panel_text(c, &inlet);
+        assert!(!told(&s.case).iter().any(|t| t == "Wind from"), "a flow without a wind profile comes from nowhere on a map");
+        let (id, p) = edit_for(&s.case.setup, &inlet, "wind", json!(true)).unwrap();
+        fluidcraft_api::execute(&mut s, id, p).unwrap();
+        let text = told(&s.case);
+        for of in ["Wind from", "270", "West"] {
+            assert!(text.iter().any(|t| t == of), "{of}: {text:?}");
+        }
+        nothing_is_cut_off(&s.case);
+
+        let asked = typed_into(&s.case, &inlet, "wind.from", "210");
+        assert!(asked.errors.is_empty(), "{:?}", asked.errors);
+        let [Command::Exec(id, p)] = &asked.commands[..] else { panic!("one command, got {}", asked.commands.len()) };
+        assert_eq!((id.as_str(), p), ("case.set", &json!({"wind_from": 210.0})));
+        fluidcraft_api::execute(&mut s, id, p.clone()).unwrap();
+        assert_eq!(s.case.wind_from(), Some(210.0));
+        assert!(told(&s.case).iter().any(|t| t == "Between two"), "{:?}", told(&s.case));
+        nothing_is_cut_off(&s.case);
+        // a wind that cannot turn is told, not asked for: here a study runs it from every direction
+        fluidcraft_api::execute(&mut s, "wind_comfort.set", json!({})).unwrap();
+        assert!(s.case.wind_stays().is_some() && told(&s.case).iter().any(|t| t == "210°"), "{:?}", told(&s.case));
     }
 
     /// An expression of the parameters typed into a number makes it follow them (value.bind);

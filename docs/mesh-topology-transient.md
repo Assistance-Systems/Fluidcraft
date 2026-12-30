@@ -1,9 +1,13 @@
 # Adaptive wall topology, core spacing and transient sphere tests
 
-The standard generator is unchanged. Adaptive trimmed meshing now has
-one geometry-specific fallback after its usual three attempts. Core
-subdivision remains an explicit experiment. No CPU or GPU equation,
-solver tolerance, CQR rule, automatic recommendation or default changed.
+*The tables are from before the ordinary mesh halved its coarse wall cells as
+well: [what the sphere has now](adaptive-mesh-quality.md#sphere-results).*
+
+These tests left the standard generator as it was. Adaptive trimmed
+meshing got one geometry-specific fallback after its usual three
+attempts. Core subdivision remains an explicit experiment. No CPU or GPU
+equation, solver tolerance, CQR rule, automatic recommendation or default
+changed.
 
 ## Geometry
 

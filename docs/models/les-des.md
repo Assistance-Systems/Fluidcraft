@@ -294,6 +294,11 @@ longer under **Stopping criteria**: a run that has ended goes on with the mean i
 A **Point probe** report reads these fields too. With *Mean velocity* at a door it is the mean wind there so
 far, and its curve shows whether the mean has settled.
 
+A façade has to hold the strongest suction of a storm, not the mean of it. A
+[field function](../user-guide.md#parameters-and-expressions) gives an estimate in every cell:
+`${Mean pressure} - 3.5 * ${Pressure RMS}`, with the peak factor of 3.5 that Eurocode 1 (EN 1991-1-4)
+has behind its gusts. At the corners of roofs single peaks go further than that.
+
 What the air carries has a mean too: **Mean temperature**, **Mean … concentration** of each gas, the
 mean of each scalar, and **Mean visibility** in the smoke of a fire. Where the density follows the
 temperature these are means weighted with the density (Favre's), so hot, light gas counts for less

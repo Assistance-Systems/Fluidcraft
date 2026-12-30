@@ -18,10 +18,13 @@ canopy does, and whether a taller building makes the street beside it worse.
    press **Create**. The buildings are a [map file](../parts.md#buildings-from-map-data) or a model of them (STL,
    3MF or STEP) at full size, with z up and y to the north. Take in the two or three rows of buildings round
    the place too: they decide the wind at its feet as much as the building itself does.
-2. The **Wind comfort** window opens (later: **Tools > Wind comfort…**). It says how the tunnel was made ready
-   for the buildings, how many directions there are to run, and the most cells, memory and time they take.
-3. **Run the directions.** They run one after the other on copies of the case; the case itself is not changed.
-   **Stop** keeps those that are done, and the study goes on from there, also after Studio was closed.
+2. The **Wind comfort** window opens (later: **Wind comfort…** in the box above the tree, or **Tools > Wind
+   comfort…**). It says how the tunnel was made ready for the buildings, how many directions there are to run, and
+   the most cells, memory and time they take.
+3. **Run the directions**, and not **Run**, which is the wind from one side alone. They run one after the other on
+   copies of the case; the case itself is not changed. The window can be closed meanwhile: the box above the tree
+   says how far they have come. **Stop** keeps those that are done, and the study goes on from there, also after
+   Studio was closed.
 4. **Read weather file…** gives the study the wind of the place, before the runs or after them. Then the map shows
    the classes. Point at a place to read what it is like there and where the hard wind comes from.
 5. **Write report…** makes a page to hand over: one HTML file, which prints to PDF. It has the map, how much of the
@@ -55,8 +58,11 @@ round the parts that are there; **It is ready as it is** leaves a tunnel that yo
 ```
 
 The settings are in the case file (`[wind_comfort]`). The wind from each direction is in the folder `wind_comfort`
-of the case's output, each with its case (`from_030.fluidcraft.toml`), which opens as any other: **Open the flow
-from…** in the window shows how the wind goes round the corners.
+of the case's output, each with its case (`from_030-5f2c81d0.fluidcraft.toml`), which opens as any other. **Open the
+flow from…** in the window opens it on a picture of how the wind goes round the corners, at the height the wind is
+judged at and the way round the map is, and **Back to the study** in the box above the tree leads back. The end of the
+name stands for all that the flow is made from, so two cases that share an output folder do not write over each other's
+directions. A case that is saved for the first time, or in another file, keeps the directions that have been run.
 
 ## How it is reckoned
 
@@ -157,7 +163,7 @@ roughness length of 0.03 m and to measure at 10 m; say so when it does not (`rou
 | Elsewhere | twice that on the buildings, four times on the land round them, eight times or more far away |
 | Solver | the steady finite-volume solver with k-ω SST |
 
-| Land round the buildings | Roughness length |
+| Terrain | Roughness length |
 |---|---|
 | Open sea | 0.0002 m |
 | Open, flat land | 0.03 m |
@@ -165,7 +171,7 @@ roughness length of 0.03 m and to measure at 10 m; say so when it does not (`rou
 | Suburb, village or wood | 0.5 m |
 | Town centre | 1 m |
 
-The land is what the wind blows over on its way to the buildings of the model, not what is among them.
+The terrain is what the wind blows over on its way to the buildings of the model, not what is among them.
 
 For each direction the buildings are turned, and the tunnel round them stays. Zones and probes that stand among them
 turn with them: [trees and hedges](vegetation.md), [filters, screens and nets](porous-and-nets.md) and finer

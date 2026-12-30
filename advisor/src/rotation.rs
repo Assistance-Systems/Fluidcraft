@@ -227,7 +227,7 @@ fn not_turned(lbm: bool, rot: &RotationFacts, v: &mut Vec<Issue>) {
     let i = Issue::warning(node, format!("{solver}: it leaves {} at rest; the pressure-based finite-volume solver turns them", what.join(" and ")))
         .rule("bp.physics.rotation_solver");
     v.push(if lbm {
-        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}))
+        i.fix("Use the finite-volume method", "solver.set", json!({"method": {"method": "fv_rans", "time": "steady"}}))
     } else {
         i.hint("run the rotor single-phase on the pressure-based finite-volume solver, or leave the rotation out")
     });
@@ -786,7 +786,7 @@ mod tests {
         // steady, with the torque swinging by 20 % at the end
         let s = tank(cylinder(), rotor(json!({})), with_zone(), "steady");
         let mut f = facts(&s);
-        let swing = Settling { report: "Torque".into(), mean: 2.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None };
+        let swing = Settling { report: "Torque".into(), mean: 2.0, spread: 0.2, drift: 0.01, scale: None, of_largest: None, change: None, over: None, rest: None };
         f.run = Some(RunFacts { finished: true, steady: true, steps: 1000, settled: vec![swing], ..Default::default() });
         let v = mine(&f);
         assert_eq!((v[0].rule.as_str(), v[0].severity), ("bp.physics.frozen_rotor_unsteady", Severity::Warning));
@@ -887,7 +887,7 @@ mod tests {
     fn a_sliding_mesh_needs_a_mesh_with_a_seam_and_is_best_started_from_a_frozen_rotor() {
         // the automated mesh is made in one piece: use the frozen rotor, or import a mesh
         let (_, mut f) = sliding(None);
-        f.fv_mesh = Some(crate::FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None });
+        f.fv_mesh = Some(crate::FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: None, thin: None });
         let v = mine(&f);
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!((v[0].rule.as_str(), v[0].severity), ("bp.mesh.sliding_interface", Severity::Warning));

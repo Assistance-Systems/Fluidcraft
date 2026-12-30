@@ -137,7 +137,6 @@ impl Panel<'_> {
                 if let Some(v) = me.num_box(ui, "max_frequency", "Highest frequency of interest", a.max_frequency, "Hz", Dim::FREQUENCY, 90.0, "not set") {
                     me.change("max_frequency", json!(v));
                 }
-                ui.weak("Hz");
                 if a.max_frequency.is_some() && ui.small_button("Clear").on_hover_text("No highest frequency: nothing is checked against one").clicked() {
                     me.change("max_frequency", Value::Null);
                 }

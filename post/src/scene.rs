@@ -21,6 +21,7 @@ use crate::surface::BoundaryFace;
 use crate::{cellfill, glyph, iso, parts, section, stream, surface, surfstream, threshold, transform};
 use fluidcraft_case::motion::Transform;
 use fluidcraft_case::scene::{ClipPlane, ColorBy, ColorScaleSpec, DerivedPart, Displayer, FieldRef, FieldScene, Fill, Mirror, PartShape, RangeSpec, Seeds, Shape, VectorSites};
+use fluidcraft_case::units::{self, ShownAs};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -865,8 +866,11 @@ impl<'a> Builder<'a> {
         let first = self.d.scales.len();
         self.emit(disp, colour.map(|(f, s, _)| (f, s)), (vec![], vec![]), None, vec![(l, width(disp, 1.5))], None);
         // particle quantities are no fields: their unit comes from the list of them
-        if let (Some((_, _, Some(q))), Some(s)) = (colour, self.d.scales.get_mut(first)) {
-            s.unit = fluidcraft_case::particles::TRACK_QUANTITIES[q].1.into();
+        if let Some((f, spec, Some(q))) = colour.filter(|_| self.d.scales.len() > first) {
+            let unit = fluidcraft_case::particles::TRACK_QUANTITIES[q].1;
+            let shown = self.read_in(disp, spec, unit, f.is_temperature());
+            let s = &mut self.d.scales[first];
+            (s.unit, s.shown) = (unit.into(), shown);
         }
     }
 
@@ -946,6 +950,26 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The unit the bar of `spec` is read in, for values in `own`: the one asked for, else the
+    /// preferred one of its kind (Settings > Units); None for their own. A `temperature` counts from the
+    /// zero of its unit.
+    fn read_in(&mut self, disp: &Displayer, spec: &ColorScaleSpec, own: &str, temperature: bool) -> Option<ShownAs> {
+        let asked = Some(spec.unit.trim()).filter(|u| !u.is_empty());
+        let unit = asked.unwrap_or_else(|| units::shown_in(own));
+        if unit == own {
+            return None;
+        }
+        // (equal steps for each factor of ten are steps from absolute zero)
+        let shown = match units::in_unit(own, temperature, unit) {
+            Ok(s) if spec.log && s.is_shifted() => Err(format!("a log scale counts from absolute zero, and {unit} does not")),
+            shown => shown,
+        };
+        if let (Err(e), Some(_)) = (&shown, asked) {
+            self.note(format!("\"{}\": the colour bar is in {}: {e}", disp.name, if own.is_empty() { "plain numbers" } else { own }));
+        }
+        shown.ok()
+    }
+
     /// The colour scale of displayer `disp` for field `f`; `raw` are the values it draws.
     fn scale<'v>(&mut self, disp: &Displayer, f: &FieldRef, spec: &ColorScaleSpec, raw: impl Iterator<Item = &'v f64>) -> Scale {
         let (mut vlo, mut vhi, mut vpos) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY);
@@ -975,9 +999,11 @@ impl<'a> Builder<'a> {
             self.note(format!("\"{}\": values of {} below zero cannot go on a log scale and show grey", disp.name, f.label()));
         }
         let title = if spec.title.trim().is_empty() { f.label() } else { spec.title.trim().to_string() };
+        let unit = self.values.unit(&f.name);
         Scale {
             title,
-            unit: self.values.unit(&f.name),
+            shown: self.read_in(disp, spec, &unit, f.is_temperature()),
+            unit,
             map: spec.map.clone(),
             min,
             max,
@@ -1366,6 +1392,40 @@ mod tests {
         let d = draw(&tracks(by("f")), &set, &set, &[]);
         let Primitive::Lines(l) = &d.primitives[0] else { panic!() };
         assert!(l.values.len() == 3 && l.values[0] < l.values[2]);
+    }
+
+    #[test]
+    fn a_colour_bar_is_read_in_the_unit_its_scale_asks_for() {
+        let mut set = lattice_set([4, 4, 4], [0.0; 3], 0.25, |x| 300.0 + x[0], ux);
+        let drawn = |set: &FieldSet, field: &str, scale: ColorScaleSpec| {
+            let shape = Shape::Section { origin: [0.5; 3], normal: [0.0, 0.0, 1.0] };
+            let mut d = draw(&FieldScene::with(Displayer::new("Plane", shape, ColorBy::Field { field: FieldRef::new(field), scale })), set, set, &[]);
+            (d.scales.remove(0), d.notes)
+        };
+        let unit = |u: &str| ColorScaleSpec { unit: u.into(), ..Default::default() };
+        for z in &mut set.zones {
+            let f = z.fields.iter_mut().find(|f| f.name == "f").unwrap();
+            (f.name, f.unit) = ("Temperature".into(), "K".into());
+        }
+        let (own, notes) = drawn(&set, "Temperature", unit(""));
+        assert_eq!((own.heading().as_str(), notes), ("Temperature (K)", vec![]));
+        // the values and what the scale spans stay as they are
+        let (warm, notes) = drawn(&set, "Temperature", unit("°C"));
+        assert_eq!((warm.heading().as_str(), notes), ("Temperature (°C)", vec![]));
+        assert_eq!((warm.unit.as_str(), warm.min, warm.max), ("K", own.min, own.max));
+        assert!(warm.numbers(5).iter().all(|(at, said)| (at - 273.15 - said.parse::<f64>().unwrap()).abs() < 1e-9));
+        // what cannot be read in it says so, and keeps its own
+        for (field, scale, why) in [("Temperature", unit("m/s"), "m/s"), ("Temperature", ColorScaleSpec { log: true, ..unit("°C") }, "absolute zero")] {
+            let (s, notes) = drawn(&set, field, scale);
+            assert_eq!(s.heading(), "Temperature (K)");
+            assert!(notes.iter().any(|n| n.starts_with("\"Plane\": the colour bar is in K") && n.contains(why)), "{notes:?}");
+        }
+        // a field of yours in kelvin may be a difference, which is not 273 less in °C
+        for z in &mut set.zones {
+            z.fields.iter_mut().find(|f| f.name == "Temperature").unwrap().name = "Warming".into();
+        }
+        let (s, notes) = drawn(&set, "Warming", unit("°C"));
+        assert_eq!((s.heading().as_str(), notes.len()), ("Warming (K)", 1));
     }
 
     #[test]
