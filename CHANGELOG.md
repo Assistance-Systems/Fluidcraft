@@ -42,6 +42,13 @@ format or the command layer. The Windows package carries the newest version's no
   ground, lets the air start at rest and gives the run a time in seconds in place of passes of the wind. Agents:
   `case.still_air`. The advice on fires finds a domain that is still closed as a wind tunnel's is, and, in a wind too, one that
   is lower than the flames, with a button that makes it higher.
+- **The mean over time in lattice Boltzmann runs.** The lattice follows every gust and eddy, and its pictures showed one moment of
+  them. What a person on a square meets over minutes, what a façade has to hold and what a wind tunnel measures is the mean, and how
+  far the flow swings about it. A run now has both in every cell: the mean velocity and pressure, how much they swing, the
+  turbulence they carry and its stresses, under the same names as in the finite volumes, and the mean temperature, gas, smoke and
+  visibility. The mean begins when the flow has settled, or at the time that you set under **Time statistics**. It goes on when a run
+  is made longer or taken up again, and moves with the finer boxes that follow the flow. On the processor and the graphics card.
+  See [Time statistics](docs/models/les-des.md#in-a-lattice-boltzmann-run).
 
 ### Fixed
 
