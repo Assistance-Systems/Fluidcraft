@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The flow over time: its mean in every cell, and how it swings about that (`src/solver/means.rs`).
+use fluidcraft::carried::{Carries, Is, Release, Thing};
 use fluidcraft::case::Precision;
 use fluidcraft::geometry::{Grid, V3};
 use fluidcraft::refine::{Adapt, Criterion, Refined, Region};
 use fluidcraft::solver::{Act, Action, Collision, Face, ForceZone, Looks, MovingWalls, Setup, Solver, FLUID};
-use fluidcraft::tunnel::{MeansFrom, TunnelCase, TunnelOpts};
+use fluidcraft::tunnel::{FieldProbe, MeansFrom, Planes, RefineMode, RefineOpts, Sample, TunnelCase, TunnelOpts};
+use fluidcraft_case::scene::{Component, FieldRef};
 use fluidcraft_case::setup::ZoneShape;
 use std::collections::BTreeMap;
 
@@ -193,11 +195,104 @@ fn a_saved_run_goes_on_with_its_mean() {
     assert!(none.0 == (0, 0) && none.1.iter().all(|m| m.is_none()));
 }
 
+/// A tunnel with a ball in the wind and smoke that comes out before it, whose mean is `means`.
+fn smoky(means: Option<MeansFrom>, boxes: RefineMode, gpu: bool) -> TunnelCase {
+    let smoke = Thing { is: Is::Scalar { name: "Smoke".into(), unit: "g/m3".into() }, diffusivity: 1e-3, schmidt: 0.7, start: 0.0, lift: [0.0; 3], level: 0.0, lighter: 0.0, range: [0.0, 2.0] };
+    let shape = ZoneShape::Box { min: [-1.2, -0.4, -0.4], max: [-0.8, 0.4, 0.4] };
+    let nozzle = Release { name: "Nozzle".into(), shape, during: [0.0, f64::INFINITY], flow: 0.02, has: vec![Some(2.0)] };
+    let carries = Carries { things: vec![smoke], releases: vec![nozzle], ..Default::default() };
+    let refinement = RefineOpts { mode: boxes, levels: 1, ..Default::default() };
+    let ball = fluidcraft::geometry::TriMesh::new(fluidcraft::stl::icosphere([0.0; 3], 0.5, 1));
+    TunnelCase::new(ball, &TunnelOpts { cells: 8, nu: 1e-3, flow_throughs: 10.0, means, carries, refinement, ..TunnelOpts::default() }, gpu).unwrap()
+}
+
+/// What is read of the mean at a point is the mean of what is read of the flow there at the looks, close to a wall too, and in the middle of
+/// a cell so is how far it swings. Before the first look there is none.
+fn at_points(gpu: bool) {
+    for boxes in [RefineMode::Off, RefineMode::Fixed] {
+        let dt = smoky(None, boxes, false).dt;
+        let mut c = smoky(Some(MeansFrom::Time(10.0 * dt)), boxes, gpu);
+        assert_eq!((c.sim.is_gpu(), c.levels()), (gpu, if boxes == RefineMode::Off { 1 } else { 2 }));
+        let middle = {
+            let r = c.sim.levels_cached();
+            let g = r.levels[r.level_read_at([0.8, 0.2, 0.1])].solver.grid;
+            let at: [usize; 3] = std::array::from_fn(|a| (([0.8, 0.2, 0.1][a] - g.origin[a]) / g.dx).round() as usize);
+            g.center(at[0], at[1], at[2])
+        };
+        // between the cells of the wake, beside the ball, in the middle of a cell and far behind
+        let places = [[0.93, 0.13, -0.21], [0.02, 0.54, 0.03], middle, [2.4, -0.3, 0.2]];
+        let part = |name: &str, c: Component| FieldRef::component(name, c);
+        let now = [part("Velocity", Component::X), part("Velocity", Component::Y), part("Velocity", Component::Z), FieldRef::new("Pressure"), FieldRef::new("Smoke")];
+        let stresses = "Reynolds shear stresses (u'v', u'w', v'w')";
+        let mean = [
+            part("Mean velocity", Component::X),
+            part("Mean velocity", Component::Y),
+            part("Mean velocity", Component::Z),
+            FieldRef::new("Mean pressure"),
+            FieldRef::new("Mean Smoke"),
+            FieldRef::new("Mean velocity"),
+            part("Velocity RMS", Component::Y),
+            FieldRef::new("Pressure RMS"),
+            part(stresses, Component::X),
+            part(stresses, Component::Y),
+            part(stresses, Component::Z),
+            FieldRef::new("Resolved turbulent kinetic energy"),
+        ];
+        let fields: Vec<FieldRef> = now.iter().chain(&mean).cloned().collect();
+        let key = |place: usize, field: usize| (place * fields.len() + field) as u64;
+        let all = (0..places.len()).flat_map(|p| fields.iter().enumerate().map(move |(f, field)| (p, f, field.clone())));
+        c.set_field_probes(all.map(|(p, f, field)| FieldProbe { key: key(p, f), at: places[p], field }).collect());
+        let read = |s: &Sample| -> Vec<Vec<f64>> { (0..places.len()).map(|p| (0..fields.len()).map(|f| s.surface_stat(key(p, f))).collect()).collect() };
+        // (in chunks, as a run takes them)
+        let go = |c: &mut TunnelCase, steps: usize| {
+            assert_eq!(c.submit(steps, Planes::default()), steps);
+            c.collect(1).unwrap().0
+        };
+        let when = c.sim.setup().looks_at().unwrap();
+        let early = read(&go(&mut c, when.from - 1));
+        assert!(early.iter().all(|v| v[..5].iter().all(|v| v.is_finite()) && v[5..].iter().all(|v| v.is_nan())), "{early:?}");
+        // (a part of the run ends at each look)
+        let mut seen = vec![];
+        for look in 0..8 {
+            let steps = when.from + look * when.every - c.step;
+            seen.push(read(&go(&mut c, steps)));
+        }
+        assert_eq!((c.sim.looks(), c.step), (8, when.from + 7 * when.every));
+        let (last, speed) = (seen.last().unwrap(), TunnelOpts::default().speed);
+        for (p, place) in places.iter().enumerate() {
+            let mean = |f: usize| seen.iter().map(|s| s[p][f]).sum::<f64>() / seen.len() as f64;
+            let together = |a: usize, b: usize| seen.iter().map(|s| (s[p][a] - mean(a)) * (s[p][b] - mean(b))).sum::<f64>() / seen.len() as f64;
+            let same = |f: usize, want: f64, size: f64| assert!((last[p][f] - want).abs() < 1e-4 * size, "{boxes:?}, {:?} at {place:?}: {} and not {want}", fields[f], last[p][f]);
+            let pressure = 0.5 * 1.2 * speed * speed;
+            (0..5).for_each(|f| same(5 + f, mean(f), [speed, speed, speed, pressure, 2.0][f]));
+            same(10, (mean(0).powi(2) + mean(1).powi(2) + mean(2).powi(2)).sqrt(), speed);
+            if p == 2 {
+                let swings = [0, 1, 2, 3].map(|a| together(a, a).sqrt());
+                same(11, swings[1], speed);
+                same(12, swings[3], pressure);
+                [(0, 1), (0, 2), (1, 2)].into_iter().enumerate().for_each(|(k, (a, b))| same(13 + k, together(a, b), speed));
+                same(16, 0.5 * (swings[0].powi(2) + swings[1].powi(2) + swings[2].powi(2)), speed);
+                assert!(swings.iter().all(|s| *s > 1e-3) && mean(4) > 1e-3, "{swings:?} and {} g/m3 of smoke", mean(4));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_point_reads_the_mean_that_the_flow_has_there() {
+    at_points(false);
+}
+
 #[cfg(feature = "gpu")]
 mod on_the_card {
     use super::*;
     use fluidcraft::sim::Sim;
     use fluidcraft::solver::Mean;
+
+    #[test]
+    fn a_point_reads_the_mean_that_the_card_has_there() {
+        at_points(true);
+    }
 
     /// The graphics card has the same means as the processor on every level, whatever number of steps it takes at a time, and takes them
     /// along when a box moves.

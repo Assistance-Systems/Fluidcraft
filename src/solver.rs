@@ -155,7 +155,7 @@ pub(crate) mod eddies;
 pub(crate) mod gusts;
 mod inlet;
 pub(crate) mod means;
-pub use means::{Looks, Mean};
+pub use means::{Looks, Mean, OverTime};
 mod mirrors;
 pub use gusts::Gusts;
 pub(crate) mod surface;

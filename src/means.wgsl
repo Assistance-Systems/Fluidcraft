@@ -58,3 +58,15 @@ fn look(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) l
         into_sum(idx, 12u + 2u * k, rest * off * off);
     }
 }
+
+// What the cells `asked` for have: all EACH numbers of one after those of the other.
+@group(0) @binding(52) var<storage, read> asked: array<u32>;
+@group(0) @binding(53) var<storage, read_write> told: array<f32>;
+
+@compute @workgroup_size(64)
+fn tell(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let k = (wg.y * 65535u + wg.x) * 64u + li;
+    let each = 11u + 2u * THINGS;
+    if (k >= arrayLength(&asked) || (k + 1u) * each > arrayLength(&told)) { return; }
+    for (var s = 0u; s < each; s++) { told[k * each + s] = means[s * P.n + asked[k]]; }
+}

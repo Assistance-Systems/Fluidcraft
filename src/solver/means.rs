@@ -21,6 +21,7 @@
 //! * D. H. D. West (1979), Updating mean and variance estimates: an improved method. *Commun. ACM* 22, 532–535.
 
 use super::{is_solid, Solver};
+use crate::geometry::V3;
 use crate::refine::Refined;
 use rayon::prelude::*;
 
@@ -56,6 +57,8 @@ pub(crate) struct Means {
     /// How many looks are in them, and after which step the first of those was.
     pub looks: u64,
     pub since: usize,
+    /// Whether the cells that a chunk brings back from the graphics card have theirs with them ([`crate::sim::Sim::tell_means`]).
+    pub told: bool,
     /// How many numbers a cell has.
     pub each: usize,
     /// Those of one cell after the other. Empty: the grid keeps no means.
@@ -71,6 +74,56 @@ pub struct Mean {
     pub swings: [f64; 6],
     /// The mean square of what the density is off its mean.
     pub density_swings: f64,
+}
+
+/// A field of the flow over time: what the velocity and the pressure are in the mean, or how they swing about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverTime {
+    Velocity,
+    Pressure,
+    /// How far the velocity swings about its mean along x, y and z (root mean square).
+    VelocitySwing,
+    /// How the swings along two axes go together: the mean of u'v', u'w' and v'w'.
+    Stress,
+    /// The energy of the swings, ½ (u'u' + v'v' + w'w').
+    Energy,
+    /// How far the pressure swings about its mean (root mean square).
+    PressureSwing,
+}
+
+impl OverTime {
+    pub const ALL: [OverTime; 6] = [OverTime::Velocity, OverTime::Pressure, OverTime::VelocitySwing, OverTime::Stress, OverTime::Energy, OverTime::PressureSwing];
+
+    /// What it is called, as in the finite volumes (`fluidcraft_fv::stats`), and its unit.
+    pub fn name(self) -> (&'static str, &'static str) {
+        match self {
+            OverTime::Velocity => ("Mean velocity", "m/s"),
+            OverTime::Pressure => ("Mean pressure", "Pa"),
+            OverTime::VelocitySwing => ("Velocity RMS", "m/s"),
+            OverTime::Stress => ("Reynolds shear stresses (u'v', u'w', v'w')", "m²/s²"),
+            OverTime::Energy => ("Resolved turbulent kinetic energy", "m²/s²"),
+            OverTime::PressureSwing => ("Pressure RMS", "Pa"),
+        }
+    }
+
+    /// Whether it has a value for each axis. Otherwise it has one, the first of [`OverTime::of`].
+    pub fn is_vector(self) -> bool {
+        matches!(self, OverTime::Velocity | OverTime::VelocitySwing | OverTime::Stress)
+    }
+
+    /// That of a cell with the mean `m`, whose velocities are in 1/`to_speed` m/s, in a fluid of the density `rho`, kg/m³.
+    pub fn of(self, m: &Mean, to_speed: f64, rho: f64) -> [f64; 3] {
+        let (square, pressure) = (to_speed * to_speed, rho * to_speed * to_speed / 3.0);
+        let one = |v: f64| [v, 0.0, 0.0];
+        match self {
+            OverTime::Velocity => m.velocity.map(|u| u * to_speed),
+            OverTime::Pressure => one((m.density - 1.0) * pressure),
+            OverTime::VelocitySwing => [0, 1, 2].map(|k| m.swings[k].max(0.0).sqrt() * to_speed),
+            OverTime::Stress => [3, 4, 5].map(|k| m.swings[k] * square),
+            OverTime::Energy => one(0.5 * (m.swings[0] + m.swings[1] + m.swings[2]) * square),
+            OverTime::PressureSwing => one(m.density_swings.max(0.0).sqrt() * pressure),
+        }
+    }
 }
 
 impl Refined {
@@ -92,7 +145,7 @@ impl Solver {
     /// Begin the means of the flow, with a look at it `when` it is time to; none where that is never.
     pub fn keep_means(&mut self, when: Looks) {
         let each = if when.every > 0 { OF_THE_FLOW + 2 * self.cargo.what.len() } else { 0 };
-        self.means = Means { when, looks: 0, since: 0, each, sums: vec![0.0; each * self.grid.n()] };
+        self.means = Means { when, each, sums: vec![0.0; each * self.grid.n()], ..Means::default() };
     }
 
     /// When there is a look at the flow for its means. `None`: they are not kept.
@@ -157,7 +210,7 @@ impl Solver {
     /// Go on with the means of the `old` cells on a level that is made anew, `was` the number that a cell had there. One that is new has
     /// those of the cell of its `parent` that it is `within`.
     pub(crate) fn keep_old_means(&mut self, old: &Solver, parent: &Solver, was: impl Fn(usize) -> Option<usize> + Sync, within: impl Fn(usize) -> usize + Sync) {
-        let Means { when, looks, since, each, .. } = old.means;
+        let Means { when, looks, since, told, each, .. } = old.means;
         if old.means.sums.is_empty() {
             return;
         }
@@ -166,7 +219,31 @@ impl Solver {
             let (of, k) = was(i).map_or_else(|| (parent, within(i)), |k| (old, k));
             out.copy_from_slice(&of.means.sums[each * k..each * (k + 1)]);
         });
-        self.means = Means { when, looks, since, each, sums };
+        self.means = Means { when, looks, since, told, each, sums };
+    }
+
+    /// Take over what the graphics card tells of the means of `cells` after so many `looks`: the numbers of one after those of the other.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn told_means(&mut self, cells: &[u32], looks: u64, numbers: &[f32]) {
+        let m = &mut self.means;
+        m.looks = looks;
+        for (cell, of) in cells.iter().zip(numbers.chunks_exact(m.each.max(1))) {
+            m.sums[m.each * *cell as usize..][..m.each].copy_from_slice(of);
+        }
+    }
+
+    /// A field of the flow over time at the point `p`, as [`OverTime::of`] has it. None before the first look.
+    pub fn sample_mean(&self, field: OverTime, p: V3, to_speed: f64, rho: f64) -> Option<[f64; 3]> {
+        self.mean(0)?;
+        // (as in what is read of the flow itself, the wall's own cells stand still, and have no pressure)
+        let pressure = matches!(field, OverTime::Pressure | OverTime::PressureSwing);
+        self.sample(p, |cell| if is_solid(self.flags[cell]) { (!pressure).then_some([0.0; 3]) } else { self.mean(cell).map(|m| field.of(&m, to_speed, rho)) })
+    }
+
+    /// How much there is in the mean of the thing with the number `k` that the fluid carries at the point `p`. None before the first look.
+    pub fn sample_mean_amount(&self, k: usize, p: V3) -> Option<f64> {
+        let has = |cell: usize| self.mean_amount(k, cell).filter(|_| !is_solid(self.flags[cell]));
+        self.sample(p, |cell| has(cell).map(|m| [m[0]])).map(|v| v[0])
     }
 
     /// The numbers of the means, those of one cell after the other, for a run that goes on from here with [`Solver::looks`].

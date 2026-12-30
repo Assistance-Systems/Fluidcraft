@@ -5,6 +5,7 @@
 //! a scene looks the same everywhere.
 
 use fluidcraft::case::{Case, Scene, SceneKind};
+use fluidcraft::solver::OverTime;
 use fluidcraft_case::motion::Transform;
 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, DerivedPart, Displayer, FieldFunction, FieldRef, FieldScene, PartShape, RangeSpec, Shape, View};
 use fluidcraft_post::scene::{Geometry, Parts};
@@ -913,22 +914,18 @@ pub fn planned_fields(case: &Case) -> Vec<(&'static str, &'static str, FieldKind
         _ => {
             let mut v = vec![("Velocity", "m/s", FieldKind::Vector), ("Pressure", "Pa", FieldKind::Scalar)];
             if matches!(case.solver.method, SolverMethod::Lbm { .. }) && case.means_from().is_some() {
-                v.extend(OVER_TIME);
+                v.extend(OverTime::ALL.map(over_time));
             }
             v
         }
     }
 }
 
-/// The time statistics of a run: the flow in the mean, and how it swings about that.
-const OVER_TIME: [(&str, &str, FieldKind); 6] = [
-    ("Mean velocity", "m/s", FieldKind::Vector),
-    ("Mean pressure", "Pa", FieldKind::Scalar),
-    ("Velocity RMS", "m/s", FieldKind::Vector),
-    ("Reynolds shear stresses (u'v', u'w', v'w')", "m²/s²", FieldKind::Vector),
-    ("Resolved turbulent kinetic energy", "m²/s²", FieldKind::Scalar),
-    ("Pressure RMS", "Pa", FieldKind::Scalar),
-];
+/// One of the time statistics of a run ([`OverTime::ALL`]) as a field: what it is called, its unit, and whether it has a direction.
+pub(crate) fn over_time(field: OverTime) -> (&'static str, &'static str, FieldKind) {
+    let (name, unit) = field.name();
+    (name, unit, if field.is_vector() { FieldKind::Vector } else { FieldKind::Scalar })
+}
 
 /// The six Reynolds stress fields of the Reynolds stress models, as the finite-volume solver
 /// names them (`fluidcraft_fv::turbulence::stress::STRESS_NAMES`).
@@ -1018,7 +1015,7 @@ fn scale_resolving_fields(p: &fluidcraft_case::setup::Continuum) -> Vec<(&'stati
         _ => vec![],
     };
     if p.time == Time::Transient && sr.statistics_on(p.turbulence.is_scale_resolving()) {
-        v.extend(OVER_TIME);
+        v.extend(OverTime::ALL.map(over_time));
     }
     v
 }

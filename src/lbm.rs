@@ -8,7 +8,7 @@
 //! (it downloads from the GPU, so the run engine calls it only when a picture is wanted).
 
 use crate::sim::Sums;
-use crate::solver::Pops;
+use crate::solver::{OverTime, Pops};
 use crate::tunnel::{Sample, TunnelCase};
 use fluidcraft_case::checkpoint::{CheckpointError, Checkpointable, Reader, Writer};
 use fluidcraft_case::field::{CellType, FieldInfo, FieldSource, MeshView, ZoneInfo};
@@ -240,18 +240,8 @@ pub struct LevelFields {
 
 /// The flow of a grid level over time, in physical units ([`TunnelCase::means_from`]).
 pub struct MeanFields {
-    /// m/s, x, y, z per cell.
-    pub velocity: Vec<f64>,
-    /// Pa, relative to the free stream.
-    pub pressure: Vec<f64>,
-    /// How far the velocity swings about its mean along x, y and z (root mean square), m/s.
-    pub velocity_rms: Vec<f64>,
-    /// How the swings along two axes go together: the mean of u'v', u'w' and v'w', m²/s².
-    pub shear: Vec<f64>,
-    /// The energy of the swings, ½ (u'u' + v'v' + w'w'), m²/s².
-    pub energy: Vec<f64>,
-    /// How far the pressure swings about its mean (root mean square), Pa.
-    pub pressure_rms: Vec<f64>,
+    /// Each field of [`OverTime::ALL`]: a value per cell, or x, y, z per cell of one that is a vector.
+    pub flow: Vec<Vec<f64>>,
     /// What the run carries ([`crate::carried::Carries::over_time`]): a value per cell of each field.
     pub carried: Vec<Vec<f64>>,
 }
@@ -261,14 +251,9 @@ impl MeanFields {
     fn of(s: &crate::solver::Solver, uscale: f64, rho: f64, carries: &crate::carried::Carries) -> Option<MeanFields> {
         s.mean(0)?;
         let all: Vec<crate::solver::Mean> = (0..s.grid.n()).map(|cell| s.mean(cell).unwrap_or_default()).collect();
-        let (square, pressure) = (uscale * uscale, rho * uscale * uscale / 3.0);
+        let of = |field: OverTime| all.iter().flat_map(|m| field.of(m, uscale, rho).into_iter().take(if field.is_vector() { 3 } else { 1 })).collect();
         Some(MeanFields {
-            velocity: all.iter().flat_map(|m| m.velocity.map(|u| u * uscale)).collect(),
-            pressure: all.iter().map(|m| (m.density - 1.0) * pressure).collect(),
-            velocity_rms: all.iter().flat_map(|m| [0, 1, 2].map(|k| m.swings[k].max(0.0).sqrt() * uscale)).collect(),
-            shear: all.iter().flat_map(|m| [3, 4, 5].map(|k| m.swings[k] * square)).collect(),
-            energy: all.iter().map(|m| 0.5 * (m.swings[0] + m.swings[1] + m.swings[2]) * square).collect(),
-            pressure_rms: all.iter().map(|m| m.density_swings.max(0.0).sqrt() * pressure).collect(),
+            flow: OverTime::ALL.map(of).into(),
             carried: carries.fields_of(carries.over_time().into_iter().map(|f| f.0), all.len(), |k, cell| s.mean_amount(k, cell).map_or(f64::NAN, |a| a[0])),
         })
     }

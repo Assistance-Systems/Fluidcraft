@@ -2,7 +2,7 @@
 //! The flow over time ([`crate::solver::means`]) on the graphics card: at each look one pass over the cells of a grid, right after the step
 //! that it looks at (`means.wgsl`).
 
-use super::carried::Pass;
+use super::carried::{over, Pass};
 use super::zones::ZoneGpu;
 use super::{entry, enough_buffers, from_soa, shader_source, storage, to_soa};
 use crate::solver::means::Means;
@@ -17,6 +17,11 @@ pub(crate) struct MeansGpu {
     /// Adds the look to those there have been.
     count: Pass,
     look: Pass,
+    /// Copies what some cells have.
+    tell: wgpu::ComputePipeline,
+    params: Buffer,
+    /// How many looks there have been.
+    looks: Buffer,
     /// [`Means::sums`], one part of all cells after the other.
     sums: Buffer,
     /// How many looks there are when all that is queued is done, after which step the first was, and when there are more.
@@ -75,7 +80,16 @@ impl MeansGpu {
             e.extend(amounts.filter(|_| !cpu.cargo.what.is_empty()).map(|a| entry(31, &a[cur])));
             e
         });
-        Ok(Some(MeansGpu { count, look, sums, so_far: Means { sums: vec![], ..m.clone() } }))
+        let tell = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("tell of the mean"),
+            layout: None,
+            module: &module,
+            entry_point: Some("tell"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let so_far = Means { when: m.when, looks: m.looks, since: m.since, told: m.told, each: m.each, sums: vec![] };
+        Ok(Some(MeansGpu { count, look, tell, params: params.clone(), looks, sums, so_far }))
     }
 
     /// When there is a look at the flow.
@@ -91,6 +105,36 @@ impl MeansGpu {
     /// The first look comes after the step `from`.
     pub fn look_from(&mut self, from: usize) {
         self.so_far.when.from = from;
+    }
+
+    /// Whether the cells that a chunk brings back have theirs with them.
+    pub fn tell(&mut self, told: bool) {
+        self.so_far.told = told;
+    }
+
+    /// The bytes that [`MeansGpu::encode_tell`] takes for so many cells.
+    pub fn telling(&self, cells: usize) -> u64 {
+        if self.so_far.told { 4 * (cells * self.so_far.each + 1) as u64 } else { 0 }
+    }
+
+    /// Copy what `cells` have to `out` from `at` on, all numbers of one after the other, and then the bits of how many looks are in them.
+    pub fn encode_tell(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, cells: (&Buffer, usize), (out, at): (&Buffer, u64)) {
+        let Some(bytes) = self.telling(cells.1).checked_sub(4) else { return };
+        let told = device.create_buffer(&wgpu::BufferDescriptor { label: Some("told of the mean"), size: bytes, usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tell of the mean"),
+            layout: &self.tell.get_bind_group_layout(0),
+            entries: &[entry(0, &self.params), entry(50, &self.sums), entry(52, cells.0), entry(53, &told)],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("tell of the mean"), timestamp_writes: None });
+            pass.set_pipeline(&self.tell);
+            pass.set_bind_group(0, &bg, &[]);
+            let (x, y) = over(cells.1);
+            pass.dispatch_workgroups(x, y, 1);
+        }
+        encoder.copy_buffer_to_buffer(&told, 0, out, at, bytes);
+        encoder.copy_buffer_to_buffer(&self.looks, 0, out, at + bytes, 4);
     }
 
     /// Look at the flow as it is after the step `step`, whose populations are in the buffer `cur`.

@@ -3834,12 +3834,17 @@ impl Case {
         physics.map(|p| crate::carried::in_physics(p, fluid.as_ref())).unwrap_or_default()
     }
 
+    /// The fields that a lattice run of the case reads at a point.
+    pub fn lattice_reads_at_points(&self) -> Vec<String> {
+        self.carried_on_lattice().at_points(self.means_from().is_some())
+    }
+
     /// Surface statistics and pressure drops: they need the finite-volume solver, parts to be
     /// taken on and names of parts the case has.
     fn stat_report_issues(&self) -> Vec<CaseIssue> {
         let mut v = vec![];
         let lbm = matches!(self.solver.method, SolverMethod::Lbm { .. });
-        let on_lattice = if lbm { self.carried_on_lattice().at_points() } else { vec![] };
+        let on_lattice = if lbm { self.lattice_reads_at_points() } else { vec![] };
         let surfaces = self.report_surfaces();
         for r in self.reports.iter().filter(|r| r.solver_key().is_some()) {
             let node = node_path(Kind::Report, &r.name);

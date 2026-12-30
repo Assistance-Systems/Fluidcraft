@@ -66,7 +66,7 @@ use crate::geometry::{add, dot, Grid, TriMesh, V3};
 use crate::moving::side;
 use crate::reference::part_geometry;
 use crate::solver::carried::LIGHTEST;
-use crate::solver::{Behind, Carried, Face, OfWall, Place, Source};
+use crate::solver::{Behind, Carried, Face, OfWall, OverTime, Place, Source};
 use crate::tunnel::{TunnelFaces, TunnelOpts, U_LAT, WIND_PEAK_LAT};
 use fluidcraft_case::fire::with_products;
 use fluidcraft_case::setup::{Boundary, BoundaryKind, Continuum, InletGiven, Material, ThermalBc, ZoneShape};
@@ -898,9 +898,12 @@ impl Carries {
         }).collect()
     }
 
-    /// The fields that a run with all this can read at a point: the velocity, the pressure and these.
-    pub fn at_points(&self) -> Vec<String> {
-        ["Velocity", "Pressure"].map(String::from).into_iter().chain(self.shown().into_iter().map(|s| s.1)).collect()
+    /// The fields that a run with all this can read at a point: the velocity, the pressure and these, and what they are `over_time` in one
+    /// that keeps that.
+    pub fn at_points(&self, over_time: bool) -> Vec<String> {
+        let now = ["Velocity", "Pressure"].map(String::from).into_iter().chain(self.shown().into_iter().map(|s| s.1));
+        let mean = OverTime::ALL.map(|f| f.name().0.to_string()).into_iter().chain(self.over_time().into_iter().map(|s| s.1));
+        now.chain(mean.filter(|_| over_time)).collect()
     }
 
     /// The field called `name`.

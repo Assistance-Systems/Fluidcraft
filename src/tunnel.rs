@@ -11,8 +11,9 @@ use crate::meshview::LatticeMesh;
 use crate::output;
 use crate::refine::{self, Refined, Region};
 use crate::sim::Sim;
-use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
+use crate::solver::{Collision, Face, Obstacle, OverTime, Setup, Solver};
 use crate::stl;
+use fluidcraft_case::scene::Component;
 use fluidcraft_case::setup::{ScaleResolving, WallTreatment};
 use fluidcraft_case::wind::WindProfile;
 use fluidcraft_mesh::memory::{self, Fit, Left};
@@ -969,6 +970,10 @@ pub struct FieldProbe {
 enum Reads {
     Flow(crate::case::ProbeQuantity),
     Carried(crate::carried::Shown),
+    /// A part of a field of the flow over time.
+    OverTime(OverTime, Component),
+    /// What the fluid carries, in the mean over time.
+    CarriedOverTime(crate::carried::Shown),
 }
 
 /// A wind tunnel that is set up and ready to run.
@@ -1771,14 +1776,17 @@ impl TunnelCase {
         self.probes.truncate(crate::case::MAX_PROBES);
     }
 
-    /// Read `probes` too at the end of every chunk from now on, as many as they are: the velocity, the pressure and what
-    /// the fluid carries. Of a field that the run does not have there is no value.
+    /// Read `probes` too at the end of every chunk from now on, as many as they are: the velocity, the pressure, what the fluid
+    /// carries, and all that in the mean over time. Of a field that the run does not have there is no value.
     pub fn set_field_probes(&mut self, probes: Vec<FieldProbe>) {
         let reads = |p: &FieldProbe| {
             let flow = crate::case::ProbeQuantity::ALL.into_iter().find(|q| q.as_field() == p.field).map(Reads::Flow);
-            flow.or_else(|| self.carries.field(&p.field.name).map(Reads::Carried))
+            let over_time = || OverTime::ALL.into_iter().find(|f| f.name().0 == p.field.name).map(|f| Reads::OverTime(f, p.field.component));
+            let carried_over_time = || self.carries.over_time().into_iter().find(|f| f.1 == p.field.name).map(|f| Reads::CarriedOverTime(f.0));
+            flow.or_else(|| self.carries.field(&p.field.name).map(Reads::Carried)).or_else(over_time).or_else(carried_over_time)
         };
         self.field_probes = probes.iter().filter_map(|p| Some((p.key, p.at, reads(p)?))).collect();
+        self.sim.tell_means(self.field_probes.iter().any(|p| matches!(p.2, Reads::OverTime(..) | Reads::CarriedOverTime(_))));
     }
 
     /// Fill [`Sample::loads`] with the reports on named surfaces `specs` from now on (at most
@@ -1883,15 +1891,24 @@ impl TunnelCase {
 
     /// The values of the fields that are read at points, by their keys, from the last chunk.
     fn field_values(&self) -> Vec<(u64, f64)> {
-        let levels = self.sim.levels_cached();
-        let value = |&(key, at, reads): &(u64, [f64; 3], Reads)| match reads {
-            Reads::Flow(q) => (key, self.flow_at(q, at)),
-            Reads::Carried(shown) => {
-                let has: Vec<f64> = (0..self.carries.things.len()).map(|k| levels.sample_amount(k, at)).collect();
-                (key, self.carries.value(shown, &has))
+        let (levels, things) = (self.sim.levels_cached(), self.carries.things.len());
+        let value = |&(_, at, reads): &(u64, [f64; 3], Reads)| {
+            let finest = &levels.levels[levels.level_read_at(at)].solver;
+            match reads {
+                Reads::Flow(q) => self.flow_at(q, at),
+                Reads::Carried(shown) => self.carries.value(shown, &(0..things).map(|k| finest.sample_amount(k, at)).collect::<Vec<_>>()),
+                Reads::OverTime(field, part) => finest.sample_mean(field, at, self.speed / self.u_lat, self.rho).map_or(f64::NAN, |v| match part.vector_index() {
+                    Some(axis) => v[axis],
+                    None if field.is_vector() => crate::geometry::dot(v, v).sqrt(),
+                    None => v[0],
+                }),
+                Reads::CarriedOverTime(shown) => {
+                    let has = |k: usize| finest.sample_mean_amount(k, at).unwrap_or(f64::NAN);
+                    self.carries.value(shown, &(0..things).map(has).collect::<Vec<_>>())
+                }
             }
         };
-        self.field_probes.iter().map(value).collect()
+        self.field_probes.iter().map(|p| (p.0, value(p))).collect()
     }
 
     fn level_plane_cells(&self, planes: Planes) -> Vec<Vec<u32>> {

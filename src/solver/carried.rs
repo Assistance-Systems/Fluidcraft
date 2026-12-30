@@ -620,21 +620,25 @@ impl Solver {
 
     /// How much there is of it at the point `p`: between the middles of the cells of the fluid round it.
     pub fn sample_amount(&self, k: usize, p: V3) -> f64 {
+        self.sample(p, |cell| (!is_solid(self.flags[cell])).then(|| [self.amount(k, cell)])).map_or(0.0, |v| v[0])
+    }
+
+    /// The `value` of the cells at the point `p`: between the middles of those round it that have one. None where none of them has.
+    pub(crate) fn sample<const N: usize>(&self, p: V3, value: impl Fn(usize) -> Option<[f64; N]>) -> Option<[f64; N]> {
         let (g, dims) = (&self.grid, self.grid.dims());
         let at: V3 = std::array::from_fn(|a| ((p[a] - g.origin[a]) / g.dx).clamp(0.0, (dims[a] - 1) as f64));
         let first = at.map(|v| v.floor());
-        let (mut sum, mut all) = (0.0, 0.0);
+        let (mut sum, mut all) = ([0.0; N], 0.0);
         for corner in 0..8usize {
             let on: [usize; 3] = std::array::from_fn(|a| (corner >> a) & 1);
             let part: f64 = (0..3).map(|a| if on[a] == 1 { at[a] - first[a] } else { 1.0 - at[a] + first[a] }).product();
             let c: [usize; 3] = std::array::from_fn(|a| (first[a] as usize + on[a]).min(dims[a] - 1));
-            let cell = g.idx(c[0], c[1], c[2]);
-            if part > 0.0 && !is_solid(self.flags[cell]) {
-                sum += part * self.amount(k, cell);
+            if let Some(v) = Some(g.idx(c[0], c[1], c[2])).filter(|_| part > 0.0).and_then(&value) {
+                sum.iter_mut().zip(v).for_each(|(s, v)| *s += part * v);
                 all += part;
             }
         }
-        if all > 0.0 { sum / all } else { 0.0 }
+        (all > 0.0).then(|| sum.map(|s| s / all))
     }
 
     /// All there is of it in the fluid: Σ ρC.

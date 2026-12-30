@@ -844,10 +844,11 @@ impl GpuSolver {
         self.pending.len() + self.ready.len()
     }
 
-    /// Encode a copy of the current populations of `cells`, and of what their fluid carries, into a new read-back buffer.
+    /// Encode a copy of the current populations of `cells`, of what their fluid carries and, where it is asked for, of what they are in the
+    /// mean over time, into a new read-back buffer.
     pub(crate) fn encode_gather(&self, encoder: &mut wgpu::CommandEncoder, cells: &[u32]) -> wgpu::Buffer {
         let bytes = (cells.len() * self.q * 4) as u64;
-        let things = self.carried.as_ref().map_or(0, CarriedGpu::things);
+        let amounts = (cells.len() * self.carried.as_ref().map_or(0, CarriedGpu::things) * 4) as u64;
         let list = storage(&self.device, "cells", bytemuck::cast_slice(cells), wgpu::BufferUsages::empty());
         let picked = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picked"),
@@ -857,7 +858,7 @@ impl GpuSolver {
         });
         let out = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("picked read-back"),
-            size: bytes + (cells.len() * things * 4) as u64,
+            size: bytes + amounts + self.means.as_ref().map_or(0, |m| m.telling(cells.len())),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -876,6 +877,9 @@ impl GpuSolver {
         encoder.copy_buffer_to_buffer(&picked, 0, &out, 0, bytes);
         if let Some(c) = &self.carried {
             c.encode_tell(&self.device, encoder, (&list, cells.len()), self.cur, (&out, bytes));
+        }
+        if let Some(m) = &self.means {
+            m.encode_tell(&self.device, encoder, (&list, cells.len()), (&out, bytes + amounts));
         }
         out
     }
@@ -1105,11 +1109,16 @@ impl GpuSolver {
     }
 }
 
-/// Write picked cell populations (cell-major) into the CPU solver, and after them what the fluid carries there.
+/// Write picked cell populations (cell-major) into the CPU solver, after them what the fluid carries there, and after that what it is in the
+/// mean over time ([`MeansGpu::encode_tell`]).
 pub fn scatter(cpu: &mut Solver, cells: &[u32], v: &[f32]) {
-    let q = cpu.lat.q;
-    let (v, amounts) = v.split_at(cells.len() * q);
-    let things = cpu.cargo.what.len();
+    let (q, things) = (cpu.lat.q, cpu.cargo.what.len());
+    let (v, rest) = v.split_at(cells.len() * q);
+    // (a run that only lets fluid out has room for one thing on the card: CarriedGpu::things)
+    let (amounts, means) = rest.split_at(cells.len() * cpu.cargo.now.as_ref().map_or(0, |_| things.max(1)));
+    if let Some((looks, numbers)) = means.split_last() {
+        cpu.told_means(cells, looks.to_bits().into(), numbers);
+    }
     if let Some(now) = cpu.cargo.now.as_mut().filter(|_| things > 0) {
         for (cell, has) in cells.iter().zip(amounts.chunks_exact(things)) {
             now.set_cell(*cell as usize, things, &has.iter().map(|v| f64::from(*v)).collect::<Vec<f64>>());
@@ -1307,7 +1316,7 @@ mod tests {
                         let shape = fluidcraft_case::setup::ZoneShape::Box { min: [0.0; 3], max: [2.0; 3] };
                         s.set_zones(vec![ForceZone { name: "Zone".into(), shape, action: Action::Law(Box::new(|_, _| Act::even(0.1, 1.0))), through: true }]);
                     }
-                    ["count", "look"].iter().for_each(|pass| validates(&means::source(&s, soa), pass, &format!("{collision:?}, {precision:?}, zones {zones}, {things} things")));
+                    ["count", "look", "tell"].iter().for_each(|pass| validates(&means::source(&s, soa), pass, &format!("{collision:?}, {precision:?}, zones {zones}, {things} things")));
                 }
             }
         }
