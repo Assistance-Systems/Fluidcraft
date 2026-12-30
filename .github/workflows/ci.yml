@@ -53,6 +53,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # Naming fluidcraft beside a package that uses its `gpu` feature runs the graphics card's tests as well. The Mac
+      # has a card and Windows imitates one (DirectX 12); Linux needs a driver that does.
+      - name: A graphics card in software (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       - name: Tests of the packages asked for
         shell: bash
         env:
