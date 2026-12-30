@@ -44,6 +44,12 @@ format or the command layer. The Windows package carries the newest version's no
 - **A box in the middle of a lattice tunnel is alike on both sides in the cells too.** With the sides of the tunnel at some
   distances from it, its own sides lay right on a row of cells: the row was in the box on one side and not on the other, and
   the flow round it leaned to one. A part in the middle has whole cells on each side now.
+- **Air that stands still is not pushed by the open sides of a lattice run.** Where no wind blows, the air came in through an open
+  side as if it had blown along outside too, and the pressure beside the side was wrong where air streamed along it. Nothing else
+  holds the air of a room that is open all round: the smoke over a burner was drawn to one side and blown away after eleven
+  seconds. What comes in now comes out of still air, straight in, at the pressure that takes. A draught dies out as it should, and
+  no layer along the sides holds the slow air back. See [Still air and open
+  sides](docs/models/lattice-gas.md#still-air-and-open-sides).
 
 ## [0.14.0] – 2026-12-29
 

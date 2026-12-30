@@ -134,8 +134,8 @@ The sides of a yard with a fire in it, or of the space round a warm machine, are
 comes in through them. In a run where no wind blows and the inlets of the tunnel stand still, the lattice lets the air through like this:
 
 * **The pressure at a side is that of the surroundings**, and as much air goes through as that takes.
-* **What comes in has been at rest.** It comes straight in, and its pressure falls by ρu²/2 as it gets its speed. What goes out leaves with
-  the speed it has.
+* **What comes in has been at rest.** It comes straight in, and its pressure falls by ρu²/2 as it gets its speed (McGrattan et al., NIST SP
+  1018). What goes out leaves with the speed it has.
 * **No layer damps sound there**, as one does [in a wind](lattice-refinement.md#the-sides-of-the-tunnel). The slow air that a plume draws
   in would have to be pulled through it.
 
@@ -289,6 +289,9 @@ digits, whatever the course of the fire. `api/tests/lattice_fire.rs` burns a bin
 * Civil Aviation Authority (2026), *CAP 437: Standards for offshore helicopter landing areas*, edition 9, amendment 01/2026.
 * de Vahl Davis, G. (1983), Natural convection of air in a square cavity: a bench mark numerical solution, International
   Journal for Numerical Methods in Fluids 3, 249–264.
+* Ginzburg, I., Verhaeghe, F. & d'Humières, D. (2008), Two-relaxation-time lattice Boltzmann scheme: about parametrization, velocity,
+  pressure and mixed boundary conditions, [Communications in Computational Physics 3(2),
+  427–478](https://global-sci.com/article/81208/two-relaxation-time-lattice-boltzmann-scheme-about-parametrization-velocity-pressure-and-mixed-boundary-conditions).
 * Kader, B. A. (1981), Temperature and concentration profiles in fully turbulent boundary layers, International Journal of Heat
   and Mass Transfer 24, 1541–1544.
 * Kupershtokh, A. L., Medvedev, D. A. & Karpov, D. I. (2009), On equations of state in a lattice Boltzmann method, Computers &
@@ -297,6 +300,9 @@ digits, whatever the course of the fire. `api/tests/lattice_fire.rs` burns a bin
   Methods in Applied Mechanics and Engineering 88, 17–74.
 * Lévêque, E., Toschi, F., Shao, L. & Bertoglio, J.-P. (2007), Shear-improved Smagorinsky model for large-eddy simulation of
   wall-bounded turbulent flows, Journal of Fluid Mechanics 570, 491–502.
+* McGrattan, K. B., McDermott, R. J., Weinschenk, C. G. & Forney, G. P. (2013), *Fire Dynamics Simulator, Technical Reference Guide*,
+  6th ed., [NIST SP 1018](https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.1018e6.pdf), section 4.6.1: the pressure at an
+  open side where air comes in from rest.
 * Ricot, D., Marié, S., Sagaut, P. & Bailly, C. (2009), Lattice Boltzmann method with selective viscosity filter, Journal of
   Computational Physics 228(12), 4478–4490, [doi 10.1016/j.jcp.2009.03.030](https://doi.org/10.1016/j.jcp.2009.03.030).
 * Sweby, P. K. (1984), High resolution schemes using flux limiters for hyperbolic conservation laws, SIAM Journal on Numerical
