@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Advice on fires ([`fluidcraft_case::fire`]): the mesh against the fire's characteristic
 //! diameter D*, heat and an ideal-gas density, gravity, radiation for large fires, a transient
-//! run for a fire that grows, openings at the surroundings' pressure, and what a fire in still
-//! air has left of a wind tunnel. The lattice Boltzmann
+//! run for a fire that grows, openings at the surroundings' pressure, a domain that is higher than
+//! the flames, and what a fire in still air has left of a wind tunnel. The lattice Boltzmann
 //! method runs fires in time and without their radiation. The catalog entries are in `rules.rs`
 //! (`bp.fire.*`).
 
 use crate::{Facts, SolverKind};
+use fluidcraft_case::setup::Domain;
 use fluidcraft_case::species::DensityModel;
 use fluidcraft_case::{Issue, NodePath};
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,8 @@ pub struct FireFacts {
     /// What the case still has of a wind tunnel when nothing blows through its domain. `None`:
     /// something does, or nothing is left of one.
     pub still: Option<StillAir>,
+    /// The region whose domain ends among the flames of a fire, and a domain for it that has room for them.
+    pub taller: Option<(String, Domain)>,
 }
 
 /// A domain that nothing blows through, and that is still set up for a wind.
@@ -61,6 +64,8 @@ pub struct OneFire {
     /// The mesh's cell size at the fire, m, when the mesh plan says (an automated mesh with a
     /// given base size, a lattice).
     pub cell: Option<f64>,
+    /// How high its flames are, and how far over their foot the domain ends, m, for a fire in a domain around the parts.
+    pub flames: Option<(f64, f64)>,
 }
 
 /// D*/δx from 4 to 16 resolves a fire plume: the range of the fire tests that NUREG-1824
@@ -194,6 +199,22 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                 );
             }
         }
+        if let Some((high, room)) = x.flames.filter(|(high, room)| *high > 1.02 * room) {
+            let i = Issue::warning(
+                fnode.clone(),
+                format!(
+                    "fire \"{}\": its flames are {} m high, and the domain ends {} m over their foot, so all of its heat goes into the gas below that, which gets too hot",
+                    x.name,
+                    short(high),
+                    short(room.max(0.0))
+                ),
+            )
+            .rule("bp.fire.room");
+            v.push(match &fs.taller {
+                Some((region, domain)) => i.fix("Make the domain higher", "region.set", json!({"name": region, "domain": domain})),
+                None => i,
+            });
+        }
         if x.grows && !fs.transient {
             v.push(
                 Issue::warning(fnode, format!("fire \"{}\" grows in time, but the run is steady: it burns at its peak all the time, and the smoke filling cannot show", x.name))
@@ -239,7 +260,7 @@ mod tests {
             solver: SolverKind::Fv,
             fire: Some(FireFacts {
                 physics: "Air".into(),
-                fires: vec![OneFire { name: "Sofa".into(), peak, grows, d_star: fluidcraft_case::fire::characteristic_diameter_in_air(peak), cell }],
+                fires: vec![OneFire { name: "Sofa".into(), peak, grows, d_star: fluidcraft_case::fire::characteristic_diameter_in_air(peak), cell, flames: None }],
                 energy: true,
                 density: DensityModel::ideal_gas(),
                 g: Some(9.81),
@@ -247,6 +268,7 @@ mod tests {
                 transient: true,
                 openings: vec![("Door".into(), 0.0)],
                 still: None,
+                taller: None,
             }),
             ..Default::default()
         }
@@ -315,6 +337,25 @@ mod tests {
             let (severity, message) = says(StillAir { closed: vec![], ..air });
             assert!(severity == fluidcraft_case::Severity::Info && message.contains("2 flow-throughs, 3.6 s"), "{message}");
         }
+    }
+
+    /// Flames that reach out of the domain give their heat to the gas in it all the same. A domain that has room for them is the way out.
+    #[test]
+    fn flames_want_a_domain_that_is_higher_than_they_are() {
+        let mut f = room(1e6, false, Some(0.1));
+        let mut says = |flames: (f64, f64), taller: Option<(String, Domain)>| {
+            let fire = f.fire.as_mut().unwrap();
+            (fire.fires[0].flames, fire.taller) = (Some(flames), taller);
+            advise(&f).into_iter().filter(|i| i.rule == "bp.fire.room").collect::<Vec<Issue>>()
+        };
+        assert!(says((2.6, 6.5), None).is_empty() && says((2.6, 2.6), None).is_empty());
+        let higher = Domain { z_max: 6.5, ..Domain::part_lengths([2.0; 6]) };
+        let found = says((2.6, 1.5), Some(("Tunnel".into(), higher)));
+        assert!(found.len() == 1 && found[0].severity == fluidcraft_case::Severity::Warning, "{found:?}");
+        assert!(found[0].message.contains("2.6 m high") && found[0].message.contains("ends 1.5 m over"), "{}", found[0].message);
+        let fix = found[0].fix.as_ref().unwrap();
+        assert_eq!((fix.command.as_str(), fix.params["name"].as_str(), fix.params["domain"]["z_max"].as_f64()), ("region.set", Some("Tunnel"), Some(6.5)));
+        assert!(says((2.6, 1.5), None)[0].fix.is_none());
     }
 
     #[test]

@@ -1534,6 +1534,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Steckler, Quintiere & Rinkinen (1982), Flow induced by fire in a compartment, NBSIR 82-2520 (doorway flows and the neutral plane); McGrattan et al., Fire Dynamics Simulator User's Guide, NIST SP 1019 (open boundaries at ambient pressure, the domain extended beyond doors and windows)",
     },
     RuleInfo {
+        id: "bp.fire.room",
+        category: Category::Boundaries,
+        title: "The domain ends among the flames",
+        why: "A fire gives its heat to the gas in the volume of its flames, and that volume ends where the domain does. A domain that is lower than the flames gets the whole of the heat in less gas, which gets too hot and too light, and the plume that should draw in fresh air over the flames is not there at all. An automatic domain is made for the wind round a part and goes one and a half to two of its sizes above it, while the flames over a bin of 1 m that burns with 1 MW are 2.7 m high. Two to three times the height of the flames lets the plume start inside the domain.",
+        source: "Heskestad, Fire plumes, flame height, and air entrainment, SFPE Handbook of Fire Protection Engineering (5th ed., Springer, 2016): the mean height of the flames, L = 0.235 Q^(2/5) − 1.02 D (Q in kW); McGrattan et al., Fire Dynamics Simulator User's Guide, NIST SP 1019 (how far the domain goes beyond the fire)",
+    },
+    RuleInfo {
         id: "bp.fire.still_air",
         category: Category::Boundaries,
         title: "A fire in still air, in a domain made for a wind",
@@ -2542,8 +2549,9 @@ fn domain_json(sides: [f64; 6]) -> serde_json::Value {
 }
 
 fn domain(f: &Facts, v: &mut Vec<Issue>) {
-    // buildings need room by how tall they are, not by how far the town reaches: `wind_site` has that
-    if f.wind_study() {
+    // buildings need room by how tall they are, not by how far the town reaches: `wind_site` has that. In still air there is no
+    // wake to give room and nothing to block, and a fire has a rule of its own for its flames
+    if f.wind_study() || f.still_air {
         return;
     }
     if let (Some(d), Some(flow)) = (&f.domain, &f.flow) {
@@ -3476,9 +3484,11 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if let Some(l) = &f.lattice {
         let node = NodePath::new(&["meshes", &l.mesh]);
         let fix = |i: Issue| i.rule("bp.mesh.lattice_resolution").fix("Use the Standard level (32 cells)", "case.level", json!({"level": "standard"}));
-        if l.cells_across < 16 {
+        // over a fire in still air nobody asks for the drag, and the cells that its plume needs have a rule of their own
+        let forces = !(f.still_air && f.fire.is_some());
+        if forces && l.cells_across < 16 {
             v.push(fix(Issue::warning(node, format!("{} cells across the body is too coarse for forces: drag can be off by 5–10 %", l.cells_across))));
-        } else if l.cells_across < 32 {
+        } else if forces && l.cells_across < 32 {
             v.push(fix(Issue::info(node, format!("{} cells across the body gives trends; use 32 or more for numbers", l.cells_across))));
         }
     }

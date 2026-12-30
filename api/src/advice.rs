@@ -176,8 +176,9 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         .filter(|s| s.enabled)
         .filter_map(|s| s.kind.report().map(str::to_string))
         .collect();
-    // the drag coefficient (or the first coefficient, else the first force) to watch
-    let pick = c.headline_report().or_else(|| c.reports.get(0));
+    // the drag coefficient (or the first coefficient, else the first force) to watch, and of a fire in still air what is measured in the flow
+    let measured = crate::still_air::measured(&c);
+    let pick = measured.first().copied().or_else(|| c.headline_report()).or_else(|| c.reports.get(0));
     let suggest = pick.map(|r| {
         // the advice is for steady runs, which count iterations: the shared default
         let kind = converged_default(&r.name, RunKind::Steady, None);
@@ -295,6 +296,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         lattice,
         fv_mesh,
         mesh_quality: None,
+        still_air: region.is_some_and(|r| crate::still_air::nothing_blows(&c, r)),
         domain,
         sea,
         inlet,
@@ -1208,7 +1210,11 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             Some(ctx) => {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
-                settling::settling(&reports.0, &values, ctx.start)
+                let mut all = settling::settling(&reports.0, &values, ctx.start);
+                // over a fire in still air the forces on the part never rest, and they are not what the run is for
+                let measured = crate::still_air::measured(&s.case);
+                all.retain(|x| measured.is_empty() || measured.iter().any(|r| r.name == x.report));
+                all
             }
             None => vec![],
         };

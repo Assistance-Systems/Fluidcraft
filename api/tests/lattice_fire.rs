@@ -65,10 +65,14 @@ fn a_bin_burns_in_still_air() {
     ok(&mut s, "case.set", json!({"cells": 8, "device": "cpu", "out": dir.join("out")}));
     ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 1.5, "x_max": 1.5, "y_min": 1.5, "y_max": 1.5, "z_min": 0.5, "z_max": 3.5}}));
     ok(&mut s, "boundary.split", json!({"region": "Tunnel", "name": "Part surface"}));
-    let fire = json!({"name": "Bin", "shape": {"type": "burner", "boundary": "Part surface Top"}, "hrr": {"type": "constant", "hrr": 1e5}});
+    let fire = json!({"name": "Bin", "shape": {"type": "burner", "boundary": "Part surface Top"}, "hrr": {"type": "constant", "hrr": 3e5}});
     ok(&mut s, "fire.set", json!({"physics": "Fluid", "fire": fire}));
     let still = ok(&mut s, "case.still_air", json!({"seconds": 2.0}));
     assert!(still["issues"].as_array().unwrap().iter().all(|i| i["severity"] == "info"), "{:#}", still["issues"]);
+    // it says by itself how warm it is and how fast the air rises over the flames, which stand 1.28 m high
+    let over = ["Temperature over the fire", "Upward speed over the fire"];
+    let at = s.case.reports.iter().take(2).map(|r| (r.name.as_str(), serde_json::to_value(&r.kind).unwrap()["at"].clone())).collect::<Vec<_>>();
+    assert_eq!(at, over.map(|n| (n, json!([0.0, 0.0, 2.42]))), "{:#}", still["changes"]);
     // over the last half second: how warm it is and how fast it rises over the middle of the bin, and how fast the air comes in low down
     // on each of its four sides
     let probe = |name: &str, at: [f64; 3], field: Value| json!({"report": {"name": name, "type": "probe", "at": at, "field": field, "average_over": {"last_time": 0.5}}});
@@ -82,18 +86,26 @@ fn a_bin_burns_in_still_air() {
     ok(&mut s, "run.start", json!({}));
     let st = ok(&mut s, "run.status", json!({"wait_s": 300, "until_end": true}));
     assert_eq!(st["state"], "finished", "{st}");
-    let time = st["step"].as_f64().unwrap() * st["time_step_s"].as_f64().unwrap();
-    let reports = ok(&mut s, "report.get", json!({}))["reports"].clone();
+    let told = ok(&mut s, "report.get", json!({}));
+    let (time, reports) = (told["time_s"].as_f64().unwrap(), &told["reports"]);
     let last = |name: &str| reports[name]["latest"].as_f64().unwrap_or_else(|| panic!("{name}: {reports}"));
     let (warm, rises) = (last("Warm"), last("Rises"));
     let inward = sides.map(|(name, x, y, _)| -last(name) * (x + y).signum());
     let outside = last("West, warm");
     println!("{} steps and {time:.2} s: over the bin {:.0} K warmer than outside and {rises:.2} m/s upward, in from the sides {inward:.3?} m/s", st["step"], warm - outside);
     assert!((1.99..2.1).contains(&time), "{time} s, {st}");
-    // the flames stand half a metre high, and McCaffrey's plume (1979) is some 120 K warm and rises at 3 m/s that far over them
-    assert!((40.0..250.0).contains(&(warm - outside)) && (1.0..5.0).contains(&rises), "{warm}, {outside}, {rises}");
+    // the flames stand 1.3 m high, and right over them McCaffrey's plume (1979) is some 400 K warm and rises at 5 to 6 m/s
+    assert!((100.0..900.0).contains(&(warm - outside)) && (1.0..9.0).contains(&rises), "{warm}, {outside}, {rises}");
+    // (a draught through the room would come in on one side and go out on the other)
     let mean = inward.iter().sum::<f64>() / 4.0;
-    assert!(mean > 0.02 && inward.iter().all(|v| (v / mean - 1.0).abs() < 0.2), "{inward:?}");
+    assert!(mean > 0.02 && inward.iter().all(|v| (v / mean - 1.0).abs() < 0.4), "{inward:?}");
     assert!(sides.iter().all(|(name, ..)| (last(&format!("{name}, warm")) - outside).abs() < 1.0), "{reports}");
+    // the answer starts with those two, and nobody waits for the force on the bin to settle
+    let answer = &st["answer"];
+    assert_eq!([0, 1].map(|k| answer["values"][k]["report"].as_str().unwrap()), over, "{answer:#}");
+    assert!((350.0..1200.0).contains(&last(over[0])) && (1.0..9.0).contains(&last(over[1])), "{answer:#}");
+    let checked = ok(&mut s, "case.check", json!({}));
+    let forces = |i: &&Value| i["rule"] == "bp.convergence.settled" && ["Drag", "Lift", "Side"].iter().any(|f| i["node"].as_str().unwrap().contains(f));
+    assert_eq!(checked["issues"].as_array().unwrap().iter().filter(forces).count(), 0, "{:#}", checked["issues"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

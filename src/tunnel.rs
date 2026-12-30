@@ -360,6 +360,12 @@ struct CaseFile {
 }
 
 impl TunnelOpts {
+    /// The speed at the top of the colour scale of the quick pictures of the flow, m/s: 1.6 times that of the wind, or that of the fastest
+    /// plume or jet where that is more, as in still air.
+    pub fn picture_top(&self) -> f64 {
+        (1.6 * self.speed).max(self.carries.peak)
+    }
+
     /// Read a case file. Relative paths in it are taken relative to the file.
     pub fn load(path: &Path) -> io::Result<TunnelOpts> {
         let text = fs::read_to_string(path)?;
@@ -947,6 +953,8 @@ pub struct TunnelCase {
     pub wall_law: bool,
     /// Lattice inlet speed.
     pub u_lat: f64,
+    /// The colour scale of the quick pictures of the flow goes up to 1.6 times this, in lattice units ([`TunnelOpts::picture_top`]).
+    picture_speed: f32,
     pub total_steps: usize,
     pub step: usize,
     /// This is the simplified run that initialises another case.
@@ -1304,6 +1312,7 @@ impl TunnelCase {
             les_name: les_name(o),
             wall_law,
             u_lat: u,
+            picture_speed: u.max(o.picture_top() / 1.6 * to_lattice) as f32,
             total_steps: (o.flow_throughs * dims[0] as f64 / u) as usize,
             step: 0,
             collected: 0,
@@ -1574,7 +1583,7 @@ impl TunnelCase {
         if let Some((cells, pops)) = &c.picked {
             let [nx, ny, nz] = self.dims;
             let q = self.sim.setup().lat.q;
-            let u = self.u_lat as f32;
+            let u = self.picture_speed;
             let mut at = 0;
             if planes.xy {
                 let n = nx * ny;
@@ -1826,7 +1835,7 @@ impl TunnelCase {
     /// `scale`).
     fn composite(&mut self, xz: bool, scale: usize, sync: bool) -> output::Image {
         let [nx, ny, nz] = self.dims;
-        let u = self.u_lat as f32;
+        let u = self.picture_speed;
         let r = if sync { self.sim.levels() } else { self.sim.levels_cached() };
         let g = r.levels[0].solver.grid;
         let f = (1usize << (r.levels.len() - 1)).min((2048 / nx).max(1));
@@ -1851,7 +1860,7 @@ impl TunnelCase {
         if self.levels() > 1 {
             return self.composite(false, scale, true);
         }
-        let (u, k) = (self.u_lat as f32, self.dims[2] / 2);
+        let (u, k) = (self.picture_speed, self.dims[2] / 2);
         let cells: Vec<usize> = self.plane_xy().into_iter().map(|c| c as usize).collect();
         output::speed_xy(self.sim.state_of(&cells), k, u, scale)
     }
@@ -1862,7 +1871,7 @@ impl TunnelCase {
         if self.levels() > 1 {
             return self.composite(true, scale, true);
         }
-        let (u, j) = (self.u_lat as f32, self.dims[1] / 2);
+        let (u, j) = (self.picture_speed, self.dims[1] / 2);
         let cells: Vec<usize> = self.plane_xz().into_iter().map(|c| c as usize).collect();
         output::speed_xz(self.sim.state_of(&cells), j, u, false, scale)
     }
@@ -2457,6 +2466,22 @@ mod tests {
                 assert!(c.les && c.summary().contains("Smagorinsky LES switched on"), "{}", c.summary());
                 assert_eq!((c.sim.levels_cached().finest().steady_strain().len(), memory - less), (0, 24_000));
             }
+        }
+    }
+
+    /// The colours of the quick pictures end at 1.6 times the wind, and at the speed of the plume where that is more: in still air the wind
+    /// is there for reference only, and all of a plume would have the last colour.
+    #[test]
+    fn the_quick_pictures_show_how_fast_a_plume_rises() {
+        let ball = || crate::geometry::TriMesh::new(crate::stl::icosphere([0.0; 3], 0.5, 1));
+        for (speed, peak, top) in [(1.0, 0.0, 1.6), (1.0, 1.5, 1.6), (1.0, 5.0, 5.0), (0.1, 5.0, 5.0)] {
+            let o = TunnelOpts { cells: 8, speed, nu: 1e-3, carries: crate::carried::Carries { peak, ..Default::default() }, ..TunnelOpts::default() };
+            let mut c = TunnelCase::new(ball(), &o, false).unwrap();
+            let shown = 1.6 * c.picture_speed as f64 * speed / c.u_lat;
+            assert!(o.picture_top() == top && (shown / top - 1.0).abs() < 1e-6, "{speed} and {peak} m/s: {} and {shown}", o.picture_top());
+            // (the air starts with the speed of the wind, so that is the colour of the first cell)
+            let colour = output::sequential((speed / top) as f32);
+            assert_eq!(c.speed_slice_xz(1).rgb[..3], colour, "{speed} and {peak} m/s");
         }
     }
 

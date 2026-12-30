@@ -193,12 +193,17 @@ A fire in the open on a calm day needs a domain that is open all round. A new ca
 wind out of it:
 
 ```json
-{"command": "case.still_air"}
+{"command": "case.still_air", "ground": true}
 ```
 
 The sides of the domain open to the air around them, the air starts at rest, and the run lasts until the fire burns at its highest
-and its plume has gone the height of the domain twenty times (or the `seconds` you give). In Studio it is **Let the air stand
-still** on the region's menu, and the button beside the message that an inlet at 0 m/s gives. See [Still air and open
+and its plume has gone the height of the domain twenty times (or the `seconds` you give). `ground` puts a floor at the part's lowest
+point, for what stands on the ground; false leaves air under it. An automatic domain is a wind tunnel's, short before the part, long
+behind it and low over it, and gets lengths for a plume instead: as far to each side, and two and a half times as high as the
+flames. Two reports tell how warm it is and how fast the air rises over the largest fire, half as high over the tip of its flames as
+they are high, as means over the last half of the run, since flames puff. The answer of the run starts with them, and not with the
+force on the part, which says nothing about a fire in still air. In Studio it is **Let the air stand still** on the region's menu,
+and the button beside the message that an inlet at 0 m/s gives. See [Still air and open
 sides](lattice-gas.md#still-air-and-open-sides).
 
 In Studio, the physics' **Fires** node lists the fires with their curve (constant, t-squared with
@@ -230,6 +235,7 @@ The advisor adds:
 | `bp.fire.radiation` | a fire of 200 kW or more without P-1 or discrete-ordinates radiation (on the lattice, which has none, a note) | Drysdale (2011), ch. 2 and 9; Tewarson, SFPE Handbook |
 | `bp.fire.transient` | a fire that grows, in a steady run | NFPA 92 (2021); Karlsson & Quintiere (2000) |
 | `bp.fire.opening_pressure` | an opening held at a pressure other than the surroundings' | Steckler, Quintiere & Rinkinen (1982), NBSIR 82-2520; FDS User's Guide |
+| `bp.fire.room` | the flames (Heskestad's height over a burner, or the fire's own volume) reach out of the domain, whose gas gets all of their heat; the button beside it makes the domain two and a half times as high as they are | Heskestad, SFPE Handbook (flame height); FDS User's Guide |
 | `bp.fire.still_air` | nothing blows through the domain, and its sides are still walls without friction (warning) or the run counts passes of the wind (note) | Heskestad, SFPE Handbook (fire plumes); McCaffrey (1979), NBSIR 79-1910; FDS User's Guide |
 
 ## Good practice
