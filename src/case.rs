@@ -3080,6 +3080,16 @@ impl Case {
     /// Tunnel settings for the solver, with grid, collision model and run length taken from
     /// the active mesh, the solver and the stopping criteria.
     pub fn tunnel_opts(&self) -> TunnelOpts {
+        let mut o = self.tunnel_as_set();
+        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
+            o.carries = crate::carried::of(self, &mut o);
+        }
+        o
+    }
+
+    /// [`Case::tunnel_opts`] with the fluid as the case has it and nothing carried by it, which the setup is made from. A lattice run with
+    /// heat takes the fluid as it is at the temperature that it starts at.
+    pub(crate) fn tunnel_as_set(&self) -> TunnelOpts {
         let mut o = self.tunnel.clone();
         if let Some(c) = self.lattice_cells() {
             o.cells = c;
@@ -3119,9 +3129,6 @@ impl Case {
                 (o.nu, o.rho) = (m.nu(), m.density);
             }
             o.fluid = Some(m);
-        }
-        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
-            o.carries = crate::carried::of(self, &mut o);
         }
         o
     }

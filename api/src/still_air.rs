@@ -4,13 +4,16 @@
 //! a wall, its sides mirrors, and its run as long as so many passes of a wind that does not blow.
 //! `case.still_air` makes all of it over in one step: the sides of the domain that the wind came in
 //! through or slid along are open to the air around them, the fluid starts at rest, and the run lasts a
-//! time in seconds. A side that the part stands on, or reaches, stays what it is: the ground, and the
-//! middle plane of half a model.
+//! time in seconds. A domain that sizes itself for a wake gets lengths for a plume, as far to each side
+//! and with room for the flames above. A side that the part stands on, or reaches, stays what it is: the
+//! ground, and the middle plane of half a model.
 
 use crate::commands::{bad, cmd, issues, ApiError, CommandSpec, Output};
 use crate::session::Session;
 use fluidcraft::case::{Case, RunKind, SolverMethod, StopCriterion, StopKind};
-use fluidcraft_case::setup::{surface_label, unit, Boundary, BoundaryKind, Change, Continuum, Initial, Phases, Region, SetupEdit, DOMAIN_SURFACES};
+use fluidcraft_case::fire::{characteristic_diameter_in_air, FireShape};
+use fluidcraft_case::setup::{part_length, surface_label, unit, Boundary, BoundaryKind, Change, Continuum, Domain, DomainUnit, Initial, Phases, Region, SetupEdit, DOMAIN_SURFACES};
+use fluidcraft_case::surface_matches;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -25,6 +28,16 @@ const WITHOUT_A_PLUME: f64 = 10.0;
 /// The wind that stands for the plume in the numbers of a lattice run, as a share of how fast that rises. The plume alone decides how long a
 /// time step is from half of it down.
 const REFERENCE: f64 = 0.25;
+
+/// How far it is from a fire to an open side at the least, in the fire's characteristic diameters D*: the plume of McCaffrey's burner has as
+/// much in the validation case `lbm-fire-mccaffrey-plume`.
+const ASIDE: f64 = 2.5;
+
+/// How high the domain goes over the foot of the flames, in the height of the flames.
+pub(crate) const FLAMES: f64 = 2.5;
+
+/// The surface that the ground is.
+const GROUND: &str = DOMAIN_SURFACES[4];
 
 pub fn commands() -> Vec<CommandSpec> {
     vec![cmd(
@@ -41,6 +54,9 @@ struct StillAir {
     /// How long the run lasts, s. Left out: until the fires burn at their highest and what rises from them has gone the height of the domain
     /// twenty times.
     seconds: Option<f64>,
+    /// Whether the parts stand on the ground: true lets the domain end at their lowest point, with a floor there; false leaves air under
+    /// them. Left out: as the domain has it.
+    ground: Option<bool>,
     /// The region (the case's first when left out).
     region: Option<String>,
 }
@@ -80,8 +96,50 @@ fn reached(case: &Case, r: &Region, p: &Continuum, size: Option<[f64; 3]>) -> Ve
     (0..6).filter(|&i| touches(i)).map(|i| DOMAIN_SURFACES[i]).collect()
 }
 
+/// Whether up is along +Z in physics `p`, as it is where gravity is off.
+pub(crate) fn z_is_up(p: &Continuum) -> bool {
+    p.gravity.and_then(unit).is_none_or(|g| g[2] < -0.9)
+}
+
+/// The flames of the fires of physics `p`, each with its foot and its tip as heights along Z, m: a volume that burns is as high as it is,
+/// and the flames over a surface of the part are as high as Heskestad's. A fire over anything else is left out.
+pub(crate) fn flames(case: &Case, r: &Region, p: &Continuum) -> Vec<(String, f64, f64)> {
+    let part = crate::session::case_part_geometry(case);
+    let over = |boundary: &str| {
+        let (part, b) = (part.as_ref()?, r.boundaries.by_name(boundary)?);
+        let burns: Vec<bool> = part.groups.iter().map(|g| b.surfaces.iter().any(|s| surface_matches(s, g))).collect();
+        let (mut area, mut high) = (0.0, f64::NEG_INFINITY);
+        for (t, _) in part.tris.iter().zip(&part.tri_group).filter(|(_, g)| burns.get(**g as usize) == Some(&true)) {
+            let [a, b] = [1, 2].map(|k| [0, 1, 2].map(|i| t[k][i] - t[0][i]));
+            let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            area += 0.5 * n.iter().map(|v| v * v).sum::<f64>().sqrt();
+            high = t.iter().fold(high, |h, x| h.max(x[2]));
+        }
+        (area > 0.0).then_some((area, high))
+    };
+    let of = |f: &fluidcraft_case::fire::Fire| match &f.shape {
+        FireShape::Burner { boundary, .. } => over(boundary).map(|(area, foot)| (f.name.clone(), foot, foot + f.flame_height(area))),
+        s => s.zone().map(|z| z.bounds()).map(|(lo, hi)| (f.name.clone(), lo[2], hi[2])),
+    };
+    p.fires.iter().filter_map(of).collect()
+}
+
+/// The domain for what rises in still air from a part of `size` whose highest point is at `top`, in place of one that sizes itself for a
+/// wind (short before the part, long behind it and low over it): as far to each side as an automatic one has it across the wind, and as
+/// far from the fires as their plumes need, with twice that above the part and room for the flames. `on_ground`: it ends at the part's
+/// lowest point.
+fn room(case: &Case, r: &Region, p: &Continuum, size: [f64; 3], top: f64, on_ground: bool) -> Domain {
+    let own = if on_the_lattice(case, r) { 1.5 * size[1].max(size[2]) } else { 2.0 * part_length(size) };
+    let burns: f64 = p.fires.iter().map(|f| f.hrr.peak()).sum();
+    let aside = round_up(own.max(ASIDE * characteristic_diameter_in_air(burns)));
+    let tip = flames(case, r, p).into_iter().map(|(_, foot, tip)| foot + FLAMES * (tip - foot) - top).fold(0.0, f64::max);
+    let above = round_up(tip.max(2.0 * aside));
+    let below = if on_ground { 0.0 } else { aside };
+    Domain { unit: DomainUnit::Metres, ..Domain::part_lengths([aside, aside, aside, aside, below, above]) }
+}
+
 /// Whether the lattice Boltzmann solver runs region `r`.
-fn on_the_lattice(case: &Case, r: &Region) -> bool {
+pub(crate) fn on_the_lattice(case: &Case, r: &Region) -> bool {
     matches!(case.solver.method, SolverMethod::Lbm { .. }) && case.is_tunnel_region() && case.setup.regions.get(0).is_some_and(|x| x.name == r.name)
 }
 
@@ -102,11 +160,17 @@ fn becomes(b: &Boundary, stays: &[&str]) -> Option<Becomes> {
     }
 }
 
+/// Whether nothing comes in through the sides that region `r` has around the parts, and no body moves in it.
+pub(crate) fn nothing_blows(case: &Case, r: &Region) -> bool {
+    let sides = r.boundaries.iter().filter(|b| on_the_domain(b)).collect::<Vec<_>>();
+    !(sides.is_empty() || r.domain.is_inside() || r.sea_mesh.is_some()) && case.setup.bodies.is_empty() && !sides.into_iter().any(let_wind_in)
+}
+
 /// What a case that nothing blows through still has of a wind tunnel, for the advisor: the sides of `r` that are walls without friction, and
 /// the passes of the wind that its run counts. `None`: something blows, the fluid is inside the parts, or nothing is left of one. `size` is
 /// that of the part, m.
 pub(crate) fn left_of_a_wind(case: &Case, r: &Region, p: &Continuum, size: Option<[f64; 3]>) -> Option<fluidcraft_advisor::StillAir> {
-    if r.domain.is_inside() || r.sea_mesh.is_some() || !matches!(p.phases, Phases::Single { .. }) || r.boundaries.iter().any(let_wind_in) {
+    if !matches!(p.phases, Phases::Single { .. }) || !nothing_blows(case, r) {
         return None;
     }
     let stays = reached(case, r, p, size);
@@ -120,7 +184,7 @@ pub(crate) fn left_of_a_wind(case: &Case, r: &Region, p: &Continuum, size: Optio
 }
 
 /// `t` rounded up to a number that is easy to read.
-fn round_up(t: f64) -> f64 {
+pub(crate) fn round_up(t: f64) -> f64 {
     let ten = 10f64.powf(t.log10().floor());
     [1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0].into_iter().map(|k| k * ten).find(|x| *x >= t * (1.0 - 1e-9)).map_or(t, |x| (x * 1e6).round() / 1e6)
 }
@@ -148,7 +212,7 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
     if let Some(t) = q.seconds.filter(|t| !(t.is_finite() && *t > 0.0)) {
         return Err(bad(format!("seconds must be above zero, got {t}")));
     }
-    let r = match &q.region {
+    let mut r = match &q.region {
         Some(n) => s.case.setup.regions.by_name(n).cloned().ok_or_else(|| bad(format!("no region named \"{n}\"")))?,
         None => s.case.setup.regions.get(0).cloned().ok_or_else(|| bad("the case has no region: add one first (region.add)"))?,
     };
@@ -163,13 +227,41 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
     if steady && q.seconds.is_some() {
         return Err(bad(format!("physics \"{}\" runs steady, and a steady run ends by its iterations: make it run in time first (physics.set with time \"transient\"), or leave seconds out", p.name)));
     }
-    let size = s.part_box().map(|(lo, hi)| [0, 1, 2].map(|k| hi[k] - lo[k]));
+    if q.ground.is_some() && !z_is_up(&p) {
+        return Err(bad(format!("the ground is at −Z, and the gravity of physics \"{}\" does not point there: give the domain its lengths (region.set) and leave ground out", p.name)));
+    }
+    let place = s.part_box();
+    let size = place.map(|(lo, hi)| [0, 1, 2].map(|k| hi[k] - lo[k]));
     let mut changes: Vec<Change> = vec![];
     let mut change = |field: String, value: String, reason: String| changes.push(Change { field, value, reason });
     let mut notes: Vec<String> = vec![];
     let edit = |s: &mut Session, e: SetupEdit| s.case.setup.apply(e).map_err(bad);
 
-    // the sides of the domain
+    // the domain
+    let mut d = r.domain.clone();
+    let on_ground = q.ground.unwrap_or(d.z_min == 0.0);
+    if on_ground != (d.z_min == 0.0) {
+        d.z_min = if on_ground { 0.0 } else { d.z_max };
+    }
+    let own = place.zip(size).filter(|_| d.automatic).map(|((_, hi), size)| room(&s.case, &r, &p, size, hi[2], on_ground));
+    if let Some(own) = &own {
+        d = own.clone();
+    }
+    if d != r.domain {
+        let under = if on_ground { "the ground at the part's lowest point".to_string() } else { format!("{} below the part", length(&d, d.z_min)) };
+        let (value, reason) = match &own {
+            Some(d) => (
+                format!("{} to each side, {} above the part and {under}", length(d, d.x_min), length(d, d.z_max)),
+                "it was a wind tunnel's, short before the part, long behind it and low over it".to_string(),
+            ),
+            None => (under, format!("the part {}", if on_ground { "stands on the ground" } else { "hangs in the air" })),
+        };
+        edit(s, SetupEdit::SetRegion { name: r.name.clone(), physics: None, domain: Some(d.clone()) })?;
+        change(format!("the domain of region \"{}\"", r.name), value, reason);
+        r.domain = d;
+    }
+
+    // its sides
     let stays = reached(&s.case, &r, &p, size);
     let open = |name: &str| SetupEdit::SetBoundary { region: r.name.clone(), name: name.into(), kind: Some(BoundaryKind::Outlet { pressure: 0.0 }), surfaces: None, damping: None };
     let mut opened = vec![];
@@ -190,8 +282,26 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
             opened.push(name);
         }
     }
-    for side in stays.iter().filter(|x| r.boundaries.iter().any(|b| b.surfaces.iter().any(|y| y == *x) && !let_wind_in(b))) {
+    let of = |s: &Session, side: &str| {
+        let r = s.case.setup.regions.by_name(&r.name)?;
+        r.boundaries.iter().find(|b| b.surfaces.iter().any(|x| x == side)).cloned()
+    };
+    // (a floor that you ask for is one, whatever that side was)
+    let floor = of(s, GROUND).filter(|b| q.ground == Some(true) && on_the_domain(b) && b.kind != BoundaryKind::Wall { slip: false });
+    if let Some(mut b) = floor {
+        let was = with_article(b.kind.type_of().words());
+        if b.surfaces.len() > 1 {
+            edit(s, SetupEdit::SplitBoundary { region: r.name.clone(), name: b.name.clone() })?;
+            b = of(s, GROUND).unwrap_or(b);
+        }
+        edit(s, SetupEdit::SetBoundary { region: r.name.clone(), name: b.name.clone(), kind: Some(BoundaryKind::Wall { slip: false }), surfaces: None, damping: None })?;
+        change(format!("boundary \"{}\"", b.name), "a wall".into(), format!("it was {was}, and it is the ground that the part stands on"));
+    }
+    for side in stays.iter().filter(|x| !(q.ground == Some(true) && **x == GROUND) && of(s, x).is_some_and(|b| b.kind != BoundaryKind::Outlet { pressure: 0.0 })) {
         notes.push(format!("the {} side stays as it is: the part stands on it or reaches it", surface_label(side)));
+    }
+    if q.ground.is_none() && size.is_some() && z_is_up(&p) && of(s, GROUND).is_some_and(|b| opened.contains(&b.name)) {
+        notes.push("the part hangs in the air, and air comes in from below it too. If it stands on the ground: Let the air stand still > On the ground, on the region's menu (case.still_air with ground true)".into());
     }
 
     // the start
@@ -277,6 +387,11 @@ fn still_air(s: &mut Session, q: StillAir) -> Result<Output, ApiError> {
     let mut out = json!({"node": format!("regions/{}", r.name), "opened": opened, "changes": changes, "notes": notes});
     out["issues"] = issues(s);
     Ok(out.into())
+}
+
+/// `x`, a length of the domain `d`, with its unit.
+fn length(d: &Domain, x: f64) -> String {
+    format!("{x} {}", if d.unit == DomainUnit::Metres { "m" } else { "part lengths" })
 }
 
 /// "an inlet", "a wall without friction".
@@ -374,6 +489,52 @@ mod tests {
         ok(&mut half, "case.still_air", json!({"seconds": 3.0}));
         assert_eq!(shut(&half), [("domain/y-".to_string(), slides), ("domain/z-".to_string(), BoundaryKind::Wall { slip: false })]);
         assert_eq!(ends(&half), [StopKind::PhysicalTime { seconds: 3.0 }]);
+    }
+
+    /// The domain of a new case is a wind tunnel's, and too low for the flames of 1 MW on a box of 1 m, which the check says with a way out.
+    /// In still air it gets room for them by itself, as much on each side, and a floor when the box stands on the ground.
+    #[test]
+    fn a_domain_that_sizes_itself_gets_room_for_the_plume() {
+        let fresh = || {
+            let mut s = Session::default();
+            ok(&mut s, "parts.add", json!({"name": "Bin", "source": {"type": "box", "size": [1.0, 1.0, 1.0]}}));
+            ok(&mut s, "case.set", json!({"cells": 8, "speed": 2.0}));
+            ok(&mut s, "boundary.split", json!({"region": "Tunnel", "name": "Part surface"}));
+            let shape = json!({"type": "burner", "boundary": "Part surface ZMax"});
+            ok(&mut s, "fire.set", json!({"physics": "Fluid", "fire": {"name": "Bin", "shape": shape, "hrr": {"type": "constant", "hrr": 1e6}}}));
+            s
+        };
+        let lengths = |s: &Session| {
+            let d = &s.case.setup.regions.0[0].domain;
+            assert!(!d.automatic && d.unit == DomainUnit::Metres, "{d:?}");
+            d.sides()
+        };
+        let mut s = fresh();
+        let r = ok(&mut s, "case.check", json!({}));
+        let issue = r["issues"].as_array().unwrap().iter().find(|i| i["rule"] == "bp.fire.room").unwrap_or_else(|| panic!("{:#}", r["issues"]));
+        let says = issue["message"].as_str().unwrap();
+        assert!(says.contains("2.6 m high") && says.contains("ends 1.5 m over"), "{says}");
+        ok(&mut s, issue["fix"]["command"].as_str().unwrap(), issue["fix"]["params"].clone());
+        assert_eq!((found(&ok(&mut s, "case.check", json!({})), "bp.fire.room"), lengths(&s)), (0, [2.0, 5.0, 1.5, 1.5, 1.5, 8.0]));
+
+        let mut s = fresh();
+        let r = ok(&mut s, "case.still_air", json!({"ground": true}));
+        assert_eq!((found(&r, "bp.fire.room"), lengths(&s)), (0, [2.5, 2.5, 2.5, 2.5, 0.0, 8.0]), "{:#}", r["changes"]);
+        let shut = |s: &Session| kinds(s).into_iter().filter(|(_, k)| *k != OPEN).collect::<Vec<_>>();
+        assert_eq!((kinds(&s).len(), shut(&s)), (6, vec![("domain/z-".to_string(), BoundaryKind::Wall { slip: false })]));
+        let again = ok(&mut s, "case.still_air", json!({"ground": true}));
+        assert!(again["changes"].as_array().unwrap().is_empty(), "{:#}", again["changes"]);
+
+        // without a word on the ground the box hangs where it was, and a note says so. It can be put on the ground after that
+        let mut s = fresh();
+        let r = ok(&mut s, "case.still_air", json!({}));
+        assert_eq!((lengths(&s), shut(&s)), ([2.5, 2.5, 2.5, 2.5, 2.5, 8.0], vec![]));
+        assert!(r["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("hangs in the air")), "{}", r["notes"]);
+        ok(&mut s, "case.still_air", json!({"ground": true}));
+        assert_eq!((lengths(&s)[4], shut(&s)), (0.0, vec![("domain/z-".to_string(), BoundaryKind::Wall { slip: false })]));
+        ok(&mut s, "physics.set", json!({"name": "Fluid", "gravity": [0.0, 9.81, 0.0]}));
+        let e = execute(&mut s, "case.still_air", json!({"ground": true})).unwrap_err();
+        assert!(e.message.contains("gravity"), "{e}");
     }
 
     /// A wind of 0 m/s leads there: the message on it names the command, and the issue on an inlet without a speed has it as its fix.

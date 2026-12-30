@@ -65,7 +65,7 @@ fn a_bin_burns_in_still_air() {
     ok(&mut s, "case.set", json!({"cells": 8, "device": "cpu", "out": dir.join("out")}));
     ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"unit": "metres", "x_min": 1.5, "x_max": 1.5, "y_min": 1.5, "y_max": 1.5, "z_min": 0.5, "z_max": 3.5}}));
     ok(&mut s, "boundary.split", json!({"region": "Tunnel", "name": "Part surface"}));
-    let fire = json!({"name": "Bin", "shape": {"type": "burner", "boundary": "Part surface Top"}, "hrr": {"type": "constant", "hrr": 1e5}});
+    let fire = json!({"name": "Bin", "shape": {"type": "burner", "boundary": "Part surface Top"}, "hrr": {"type": "constant", "hrr": 3e5}});
     ok(&mut s, "fire.set", json!({"physics": "Fluid", "fire": fire}));
     let still = ok(&mut s, "case.still_air", json!({"seconds": 2.0}));
     assert!(still["issues"].as_array().unwrap().iter().all(|i| i["severity"] == "info"), "{:#}", still["issues"]);
@@ -90,8 +90,8 @@ fn a_bin_burns_in_still_air() {
     let outside = last("West, warm");
     println!("{} steps and {time:.2} s: over the bin {:.0} K warmer than outside and {rises:.2} m/s upward, in from the sides {inward:.3?} m/s", st["step"], warm - outside);
     assert!((1.99..2.1).contains(&time), "{time} s, {st}");
-    // the flames stand half a metre high, and McCaffrey's plume (1979) is some 120 K warm and rises at 3 m/s that far over them
-    assert!((40.0..250.0).contains(&(warm - outside)) && (1.0..5.0).contains(&rises), "{warm}, {outside}, {rises}");
+    // the flames stand 1.3 m high, and right over them McCaffrey's plume (1979) is some 400 K warm and rises at 5 to 6 m/s
+    assert!((100.0..900.0).contains(&(warm - outside)) && (1.0..9.0).contains(&rises), "{warm}, {outside}, {rises}");
     let mean = inward.iter().sum::<f64>() / 4.0;
     assert!(mean > 0.02 && inward.iter().all(|v| (v / mean - 1.0).abs() < 0.2), "{inward:?}");
     assert!(sides.iter().all(|(name, ..)| (last(&format!("{name}, warm")) - outside).abs() < 1.0), "{reports}");

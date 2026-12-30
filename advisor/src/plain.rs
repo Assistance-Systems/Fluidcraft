@@ -297,6 +297,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.fire.radiation", "Big fires lose much heat by radiation. Switch it on. The lattice solver leaves it out."),
     ("bp.fire.transient", "A fire grows with time. A steady run can't show it. Run time-dependent."),
     ("bp.fire.opening_pressure", "An opening held at the wrong pressure disturbs the fire's natural air flow. Let the opening float."),
+    ("bp.fire.room", "The flames are higher than the domain, so their heat is squeezed into too little air. Make the domain higher."),
     ("bp.fire.still_air", "No wind blows, but the domain is closed like a wind tunnel. Open its sides, so smoke gets out and air gets in."),
     ("bp.reactions.edm_needs_turbulence", "The burning-rate model depends on turbulence mixing. Without it there is no burning. Use a turbulence model."),
     ("bp.reactions.edm_ignition", "This burning model burns everything that mixes and can't light or put out a flame. Use another model if ignition matters."),

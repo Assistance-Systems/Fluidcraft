@@ -135,11 +135,13 @@ comes in through them. A new case is a wind tunnel. `case.still_air`, or **Let t
 takes the wind out of it:
 
 ```json
-{"command": "case.still_air"}
+{"command": "case.still_air", "ground": true}
 ```
 
-* The sides that the wind came in through or slid along become open. The one that the part stands on stays the ground, and walls with
-  friction and symmetry planes stay too.
+* The sides that the wind came in through or slid along become open. One that the part stands on or reaches stays what it is, and so do
+  walls with friction and symmetry planes. `ground` lets the domain end at the part's lowest point, with a floor there.
+* An automatic domain gets lengths for a plume in place of a wake: 1.5 frontal sizes of the part to each side or 2.5 times the size
+  D* of the fire, whichever is more, and above it twice that or 2.5 times the height of the flames.
 * The air starts at rest.
 * The run lasts a time, since there is no wind to count passes of: until a fire burns at its highest and what rises has gone the
   height of the domain twenty times. Give `seconds` for another.

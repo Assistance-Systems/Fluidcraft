@@ -295,6 +295,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         lattice,
         fv_mesh,
         mesh_quality: None,
+        still_air: region.is_some_and(|r| crate::still_air::nothing_blows(&c, r)),
         domain,
         sea,
         inlet,

@@ -1257,7 +1257,7 @@ impl Case {
     }
 
     fn follow_the_tunnel(&mut self, always: bool) -> Vec<String> {
-        let now = self.tunnel_opts();
+        let now = self.tunnel_as_set();
         // what the template makes, besides the parts and the surfaces their wall takes
         let same = |a: &TunnelOpts, b: &TunnelOpts| {
             a.stl == b.stl && a.scale == b.scale && a.speed == b.speed && a.nu == b.nu && a.rho == b.rho && is_inside(a) == is_inside(b) && template_fluid(a) == template_fluid(b)

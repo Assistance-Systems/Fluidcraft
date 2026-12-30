@@ -38,9 +38,10 @@ format or the command layer. The Windows package carries the newest version's no
   lattice](docs/models/lattice-gas.md#fires).
 - **Still air in one step.** A fire in the open on a calm day, a warm machine, gas that leaks: they need no wind, but a new case
   is a wind tunnel, and an inlet at 0 m/s was an error with no way on. **Let the air stand still**, on the region's menu and as the
-  button beside that error, opens the sides of the domain, lets the air start at rest and gives the run a time in seconds in
-  place of passes of the wind. What the part stands on stays the ground. The advice on fires finds a domain that is still
-  closed as a wind tunnel's is. Agents: `case.still_air`.
+  button beside that error, opens the sides of the domain, gives it room for the flames and a floor under what stands on the
+  ground, lets the air start at rest and gives the run a time in seconds in place of passes of the wind. Agents:
+  `case.still_air`. The advice on fires finds a domain that is still closed as a wind tunnel's is, and, in a wind too, one that
+  is lower than the flames, with a button that makes it higher.
 
 ### Fixed
 
