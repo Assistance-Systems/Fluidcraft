@@ -1048,7 +1048,8 @@ fn discrete(part: &str, file: &Path, unit: LengthUnit, solid: Option<&str>) -> R
         }
         "step" | "stp" => {
             // a CAD file: SolidCraft reads it and exports its bodies with their faces' names
-            solidcraft::cli().map_err(|e| format!("{}: a STEP file is read through SolidCraft, and {e}", file.display()))?;
+            let without = "FluidCraft reads STEP files through SolidCraft. Without it, save the part as STL or 3MF in your CAD program and import that file";
+            solidcraft::cli().map_err(|e| format!("{}: {without}. {e}", file.display()))?;
             for b in solidcraft::rebuild(file, &BTreeMap::new())? {
                 s.append(body_surface(part, &b.body, &b.face_names));
             }
@@ -1502,8 +1503,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Without SolidCraft a STEP part says that SolidCraft reads it, and why SolidCraft was not
-    /// found; a file of another kind says what FluidCraft reads. Needs no SolidCraft.
+    /// Without SolidCraft a STEP part says that SolidCraft reads it, what works without, and why SolidCraft
+    /// was not found; a file of another kind says what FluidCraft reads. Needs no SolidCraft.
     #[test]
     fn a_part_file_says_what_reads_it() {
         let _env = solidcraft::lock_cli_env();
@@ -1513,7 +1514,8 @@ mod tests {
         let part = |file: &str| Part { name: "P".into(), source: PartSource::Discrete { file: file.into(), unit: LengthUnit::M, solid: None }, placement: Placement::default(), surface_ops: vec![], feature_angle: auto_feature_angle() };
         for file in ["bracket.step", "BRACKET.STP"] {
             let e = part(file).surface(&base).unwrap_err();
-            assert!(e.contains("a STEP file is read through SolidCraft") && e.contains(solidcraft::CLI_ENV), "{e}");
+            assert!(e.contains("reads STEP files through SolidCraft") && e.contains(solidcraft::CLI_ENV), "{e}");
+            assert!(e.contains("save the part as STL or 3MF"), "what works without it: {e}");
         }
         let e = part("x.iges").surface(&base).unwrap_err();
         assert!(e.contains("FluidCraft reads STL, 3MF and STEP files, not .iges"), "{e}");

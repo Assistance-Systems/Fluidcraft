@@ -45,7 +45,7 @@ window) adds parts later. It takes one or more STL,
 3MF or STEP files at once: each starts in the unit FluidCraft guesses (mm for a part larger than
 20 of the file's units, else m), which you change per file (m, cm, mm, µm, in, ft) while the
 dialog shows the size it makes, and each becomes a part, or each solid of an STL file one with
-*One part per solid*. A 3MF or STEP file carries its own unit. One STL file takes the place of the case's part. The solver runs in the
+*One part per solid*. A 3MF or STEP file carries its own unit. STEP files are read through SolidCraft: without it on your computer, save the part as STL or 3MF in your CAD program. One STL file takes the place of the case's part. The solver runs in the
 background, and the flow field and the drag update live while it runs. Cases are
 saved as small TOML files (`*.fluidcraft.toml`). The command-line tool runs lattice Boltzmann
 cases from them (`fluidcraft run case.fluidcraft.toml`), so a case set up in the app can go to

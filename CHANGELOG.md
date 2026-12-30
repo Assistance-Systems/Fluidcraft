@@ -112,6 +112,7 @@ From one answer to a choice: runs side by side, studies of any number in the cas
 - The examples open from a copy in your Documents folder on Linux in other languages too, where it has another name (*Dokumenter*). The copies went to the folder for temporary files, and the results of a case never saved to the folder Studio was started in. Without such a folder both go to your home folder.
 - **A setting that is only switched on is told as a change.** What was changed between two runs left out gusts and the correction for curvature when they were switched on as they come, so two runs with different answers looked like the same case.
 - On Windows a mesh, a saved flow and the copy of unsaved work wait for their place when a virus scanner or a backup program has the old file open. The new one was given up at once, with an error.
+- A STEP file on a computer without SolidCraft: the message says that the part can be saved as STL or 3MF in the CAD program instead. It only asked for SolidCraft.
 
 ## [0.14.0] – 2026-12-29
 
