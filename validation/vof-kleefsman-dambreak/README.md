@@ -39,7 +39,7 @@ MARIN's), turned into CSV with the columns named as in the file: time (s), P1–
 ## What is run
 
 `fv/examples/dambreak_box.rs` (octree mesh with the box cut out, cells of h in the water's path and
-h/2 round the box, laminar, free-slip tank walls, open top, no door model):
+h/2 round the box, laminar, no-slip tank walls (`--slip` for free slip), open top, no door model):
 
 ```text
 cargo run --release -p fluidcraft-fv --example dambreak_box -- --h 0.05 --t-end 3 --out out
@@ -53,6 +53,15 @@ python3 scripts/plot_kleefsman_dambreak.py out/history_h50.0.csv
 author's PC; its numbers are in the table, its history file (2 226 rows) is not in the repository.
 
 ## Result (status: partial)
+
+**Walls.** The tables below are with free-slip tank walls. The example now defaults to no-slip walls
+(the tank walls have friction in the experiment; `--slip` gives the old setting), which raises the
+peaks on the box in the cases run: peaks in kPa, slip to no-slip, measured in brackets, 20 ms mean.
+80 mm (to 0.75 s): P1 6.1 to 6.8 (9.9), P2 5.0 to 5.7 (7.6), P3 4.0 to 5.0 (6.3), P4 3.3 to 4.5
+(6.9). 50 mm (to 0.73 s): P1 9.6 to **8.1**, P2 6.8 to 7.3, P3 4.3 to 5.2, P4 2.5 to 3.9. So P3 and
+P4 improve (P4 reaches 57 to 65 % of the measured peak) but P1 gets worse on the 50 mm grid
+(97 % to 82 % of the measurement), and the water reaches H2 0.011 s later on 80 mm (0.417 s against
+0.406). The 30 mm run below is with free-slip walls and has not been re-run with no-slip.
 
 | | measured | h = 80 mm | h = 50 mm | h = 30 mm |
 |---|---|---|---|---|

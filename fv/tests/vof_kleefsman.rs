@@ -71,7 +71,7 @@ fn kleefsman_dambreak_box_80mm() {
         h: 0.08,
         t_end: 0.7,
         out: out.clone(),
-        noslip: false,
+        noslip: true,
         mesh_only: false,
         gpu: false,
     };
@@ -103,7 +103,7 @@ fn kleefsman_dambreak_box_80mm() {
     }
     // status partial: these hold today's level on the 80 mm grid, they are not accuracy claims
     assert!(ratios[0] > 0.6 && ratios[0] < 1.0, "P1 peak ratio {}", ratios[0]);
-    assert!(ratios[2] > 0.3 && ratios[2] < 0.8, "P3 peak ratio {}", ratios[2]);
+    assert!(ratios[2] > 0.4 && ratios[2] < 0.95, "P3 peak ratio {}", ratios[2]);
     let mass = col(&sim, "mass_error").iter().fold(0.0f64, |m, v| m.max(v.abs()));
     assert!(mass < 1e-9, "water volume changed by {mass}");
 }

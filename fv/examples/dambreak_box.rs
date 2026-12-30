@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! cargo run --release -p fluidcraft-fv --example dambreak_box -- [--h 0.02] [--t-end 3]
-//!     [--out dambreak-out] [--noslip] [--mesh-only] [--gpu]
+//!     [--out dambreak-out] [--slip] [--mesh-only] [--gpu]
 //! ```
 //!
 //! `<out>/history_h<mm>.csv`: t, water height H1..H4 (m), pressure P1..P8 (kPa), the
@@ -105,7 +105,7 @@ pub fn args() -> Args {
         h: 0.02,
         t_end: 3.0,
         out: PathBuf::from("dambreak-out"),
-        noslip: false,
+        noslip: true,
         mesh_only: false,
         gpu: false,
     };
@@ -125,6 +125,7 @@ pub fn args() -> Args {
                 a.out = PathBuf::from(&v[i + 1]);
                 i += 1;
             }
+            "--slip" => a.noslip = false,
             "--noslip" => a.noslip = true,
             "--mesh-only" => a.mesh_only = true,
             "--gpu" => a.gpu = true,
