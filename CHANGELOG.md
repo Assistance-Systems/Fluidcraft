@@ -36,12 +36,13 @@ format or the command layer. The Windows package carries the newest version's no
   in still air draws in too little air yet: over a gas burner of 57.5 kW it is 11 to 41 % too warm and rises between 2 % too
   slowly and 23 % too fast, 1 to 2.6 m up (`lbm-fire-mccaffrey-plume`). See [Fires on the
   lattice](docs/models/lattice-gas.md#fires).
-- **Still air in one step.** A fire in the open on a calm day, a warm machine, gas that leaks: they need no wind, but a new case
-  is a wind tunnel, and an inlet at 0 m/s was an error with no way on. **Let the air stand still**, on the region's menu and as the
-  button beside that error, opens the sides of the domain, gives it room for the flames and a floor under what stands on the
-  ground, lets the air start at rest and gives the run a time in seconds in place of passes of the wind. Agents:
-  `case.still_air`. The advice on fires finds a domain that is still closed as a wind tunnel's is, and, in a wind too, one that
-  is lower than the flames, with a button that makes it higher.
+- **Still air in one step.** A fire in the open on a calm day, a warm machine, gas that leaks: they need no wind, but a new
+  case is a wind tunnel, and an inlet at 0 m/s was an error with no way on. **Let the air stand still**, on the region's menu
+  and as the button beside that error, opens the sides of the domain, gives it room for the flames and a floor under what
+  stands on the ground, lets the air start at rest and gives the run a time in seconds in place of passes of the wind. The
+  run then says how warm it is and how fast the air rises over the fire, and not the force on the part. Agents:
+  `case.still_air`. The advice on fires finds a domain that is still closed as a wind tunnel's is, and, in a wind too, one
+  that is lower than the flames, with a button that makes it higher.
 
 ### Fixed
 

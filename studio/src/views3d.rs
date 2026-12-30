@@ -791,11 +791,11 @@ mod tests {
     fn still_air_has_no_arrow() {
         let mut s = fluidcraft_api::Session::default();
         let arrow = |s: &fluidcraft_api::Session| !around_overrides(&s.case, &Highlight::default(), &["Bin".into()], egui::Color32::GRAY).contains(&(ARROW, [0.0; 4]));
-        s.execute("parts.add", json!({"name": "Bin", "source": {"type": "box", "size": [1.0, 1.0, 1.0]}})).unwrap();
+        fluidcraft_api::execute(&mut s, "parts.add", json!({"name": "Bin", "source": {"type": "box", "size": [1.0, 1.0, 1.0]}})).unwrap();
         assert!(arrow(&s) && wind(&s.case));
-        s.execute("case.still_air", json!({"ground": true})).unwrap();
+        fluidcraft_api::execute(&mut s, "case.still_air", json!({"ground": true})).unwrap();
         assert!(!arrow(&s) && !wind(&s.case));
-        s.execute("case.undo", json!({})).unwrap();
+        fluidcraft_api::execute(&mut s, "case.undo", json!({})).unwrap();
         assert!(arrow(&s) && wind(&s.case));
     }
 

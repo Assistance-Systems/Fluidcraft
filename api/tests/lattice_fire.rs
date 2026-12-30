@@ -69,6 +69,10 @@ fn a_bin_burns_in_still_air() {
     ok(&mut s, "fire.set", json!({"physics": "Fluid", "fire": fire}));
     let still = ok(&mut s, "case.still_air", json!({"seconds": 2.0}));
     assert!(still["issues"].as_array().unwrap().iter().all(|i| i["severity"] == "info"), "{:#}", still["issues"]);
+    // it says by itself how warm it is and how fast the air rises over the flames, which stand 1.28 m high
+    let over = ["Temperature over the fire", "Upward speed over the fire"];
+    let at = s.case.reports.iter().take(2).map(|r| (r.name.as_str(), serde_json::to_value(&r.kind).unwrap()["at"].clone())).collect::<Vec<_>>();
+    assert_eq!(at, over.map(|n| (n, json!([0.0, 0.0, 2.42]))), "{:#}", still["changes"]);
     // over the last half second: how warm it is and how fast it rises over the middle of the bin, and how fast the air comes in low down
     // on each of its four sides
     let probe = |name: &str, at: [f64; 3], field: Value| json!({"report": {"name": name, "type": "probe", "at": at, "field": field, "average_over": {"last_time": 0.5}}});
@@ -96,5 +100,12 @@ fn a_bin_burns_in_still_air() {
     let mean = inward.iter().sum::<f64>() / 4.0;
     assert!(mean > 0.02 && inward.iter().all(|v| (v / mean - 1.0).abs() < 0.4), "{inward:?}");
     assert!(sides.iter().all(|(name, ..)| (last(&format!("{name}, warm")) - outside).abs() < 1.0), "{reports}");
+    // the answer starts with those two, and nobody waits for the force on the bin to settle
+    let answer = &st["answer"];
+    assert_eq!([0, 1].map(|k| answer["values"][k]["report"].as_str().unwrap()), over, "{answer:#}");
+    assert!((350.0..1200.0).contains(&last(over[0])) && (1.0..9.0).contains(&last(over[1])), "{answer:#}");
+    let checked = ok(&mut s, "case.check", json!({}));
+    let forces = |i: &&Value| i["rule"] == "bp.convergence.settled" && ["Drag", "Lift", "Side"].iter().any(|f| i["node"].as_str().unwrap().contains(f));
+    assert_eq!(checked["issues"].as_array().unwrap().iter().filter(forces).count(), 0, "{:#}", checked["issues"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

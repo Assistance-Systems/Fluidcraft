@@ -108,9 +108,9 @@ fn flames_and_room(case: &Case, r: &Region, p: &Continuum) -> Option<FlamesAndRo
     let free = if lattice { fluidcraft::tunnel::extents(size, Some(&r.domain)) } else { r.domain.metres(size) };
     let top = part.hi[2] + free[2][1];
     let burning = flames(case, r, p);
-    let out = burning.iter().any(|(_, _, tip)| *tip > top);
-    let high = burning.iter().map(|(_, foot, tip)| foot + FLAMES * (tip - foot)).fold(top, f64::max);
+    let out = burning.iter().any(|f| f.tip > top);
+    let high = burning.iter().map(|f| f.foot + FLAMES * (f.tip - f.foot)).fold(top, f64::max);
     let [[x_min, x_max], [y_min, y_max], [z_min, _]] = free;
     let taller = Domain { unit: DomainUnit::Metres, ..Domain::part_lengths([x_min, x_max, y_min, y_max, z_min, round_up(high - part.hi[2])]) };
-    Some((burning.into_iter().map(|(name, foot, tip)| (name, (tip - foot, top - foot))).collect(), out.then(|| (r.name.clone(), taller))))
+    Some((burning.into_iter().map(|f| (f.fire, (f.tip - f.foot, top - f.foot))).collect(), out.then(|| (r.name.clone(), taller))))
 }

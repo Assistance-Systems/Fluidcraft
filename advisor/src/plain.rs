@@ -176,7 +176,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.time.run_length", "The run is too short for the start-up effects to die out. Run longer before averaging."),
     ("bp.convergence.criterion", "Only watching residuals doesn't tell you the answer has settled. Also watch the forces you report."),
     ("bp.convergence.residuals", "The error measure hasn't dropped enough. The run may not be finished yet."),
-    ("bp.convergence.settled", "The forces are still changing at the end. The answer is not final yet. Run longer."),
+    ("bp.convergence.settled", "The answer is still changing at the end, so it is not final yet. Run longer."),
     ("bp.convergence.run_outdated", "You changed the setup after this run, so its checks no longer apply. Run again."),
     ("bp.time.autosave", "Long runs should save restart files. Otherwise a crash means starting over."),
     ("bp.convergence.inner_iterations", "Each time step ends before it has settled. The error carries into the next step. Allow more iterations or use a shorter step."),
