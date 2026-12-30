@@ -128,7 +128,7 @@ bound against the exact values: it is the default, and its miss is what the opti
 
 * The default (option off) misses the exact decay rate (above). With the option on the decay rate is a few per cent at 32 cells per wavelength only; 30 % high at 16, 10 % low at 64 and 128
   (not understood, above). The turbulence models are still only coupling and regression checks.
-* The full viscous stress is explicit and not on the GPU; next to a very viscous liquid (1 Pa s dam break) the light gas cells beside the interface move up to twice as fast as the liquid, whose front stays within 2 % (see the option's page).
+* The full viscous stress is explicit and not on the GPU; next to a very viscous liquid (1 Pa s dam break) the light gas cells beside the interface move up to 1.5 times as fast as the liquid, whose front stays within 2 % (see the option's page).
 * The exact answer is the normal mode of the linear two-fluid problem; the initial-value problem of the same wave (Prosperetti 1981) has a small non-modal part
   that decays algebraically (the fit residual of the baseline is 0.3 % of the initial amplitude, most of it that and the nonlinearity of a k = 0.1).
 * A free-slip tank: the wall boundary layers of a no-slip tank (the usual experiment) are not tested. One amplitude, one liquid, one gas.

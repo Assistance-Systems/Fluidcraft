@@ -186,7 +186,7 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
 | Case | Reference | Status |
 |---|---|---|
 | `vof-rotating-tank-paraboloid` | the exact solid-body paraboloid | verified: the worst ring off by 1.5 % of the rise with a frozen rotor, 3.0 % with a sliding mesh, 2.4 % where the whole mesh turns |
-| `vof-stirred-tank-vortex` | power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades (Scargiali et al. 2013) | partial: the power on the tank 14 % over the measurement with the surface free, 4 to 11 % under a flat lid ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)) |
+| `vof-stirred-tank-vortex` | power of a Rushton turbine in a tank without baffles, and the speed at which the vortex reaches its blades (Scargiali et al. 2013) | partial: the power on the tank 13 % over the measurement with the surface free, 4 to 11 % under a flat lid ([VALIDATION.md](../../VALIDATION.md#rotating-parts-a-tank-without-baffles)) |
 | `vof-kcs-self-propulsion-sliding` | KCS self-propulsion at the model point, SIMMAN 2014 / Tokyo 2015 Case 2.3a | skeleton |
 
 ## Limitations
@@ -207,9 +207,11 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
   with a body, with periodic pairs or with a mixing plane; a steady rotation rate.
 * Where the whole mesh turns, with a body that rolls or whose motion is given, there is no frame whose
   force holds the fluids in their turn: the pressure turns them from step to step, and beside a steep
-  surface it does so less exactly. The half-full tank's surface is then 2.4 % of its rise off with
-  steps of 2.6° and 3.8 % with steps half as long, against 1.5 % as a frozen rotor. A liquid as thick as that one (2 Pa·s) also needs the option "Full viscous
-  stress at the interface": without it its own surface drives it round 2 to 3 % too fast.
+  surface it does so less exactly. On the quick mesh (4 cells across the tank) the half-full tank's
+  surface is then 2 to 5 % of its rise off, by the length of the steps, against 1.5 % as a frozen
+  rotor; on a mesh twice as fine it is 2.5 % off with steps of 2.6° and 0.5 % with steps half as long.
+  A liquid as thick as that one (2 Pa·s) also needs the option "Full viscous stress at the interface":
+  without it its own surface drives it round 2 to 3 % too fast.
 * Scenes of a free-surface run draw the mesh as glued, turned with the rotor.
 * Actuator lines are still refused in free-surface runs.
 

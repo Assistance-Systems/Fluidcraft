@@ -62,7 +62,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-backstep | backstep | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-bingham-channel | bingham-channel | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-blade-nrel-5mw | blade-nrel-5mw | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-boundary-functions | boundary-functions | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-buoyant-plume | buoyant-plume | finite volume | partial | STALE | PASS | full | 0.13.0 | 2026-12-26 04:55:36 | d646085+ | desktop |
 | fv-cavity-re100 | cavity-re100 | finite volume | validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
@@ -112,7 +112,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-les-channel-retau395 | les-channel-retau395 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-les-cylinder-re3900 | les-cylinder-re3900 | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-les-decaying-isotropic | les-decaying-isotropic | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
-| fv-line-ntnu-bt1 | line-ntnu-bt1 | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
+| fv-line-ntnu-bt1 | line-ntnu-bt1 | finite volume | partial | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-mixing-plane-annulus | mixing-plane-annulus | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-mixture-batch-settling | mixture-batch-settling | finite volume | verified | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |
 | fv-mixture-bubble-column | mixture-bubble-column | finite volume | not validated | STALE | PASS | quick | 0.13.0 | 2026-12-28 19:21:02 | f6965f9+ | vm |

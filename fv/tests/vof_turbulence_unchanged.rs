@@ -145,8 +145,12 @@ fn single_phase_fingerprints() -> [u64; 2] {
 /// 18346296027929684980), and when its eddy viscosity got a bound where the strain is strong (12907208695134548847). The three
 /// free-surface runs with a turbulence model were taken again on 2026-12-30, when their equations, which are solved once in a time
 /// step, lost the under-relaxation that let 0.7 of the step's change through (`turbulence_in_time.rs`; they were
-/// 1900854215124468151, 14956452617115342197 and 8414627380272684379). The laminar run kept its own.
-const FREE_SURFACE: [u64; 4] = [8340304120269663875, 4915598935251267098, 8699246205463775601, 1730400080189534113];
+/// 1900854215124468151, 14956452617115342197 and 8414627380272684379). The laminar run kept its own. All four were taken once
+/// more the same day, when a cell beside a wall took the part of its velocity that goes across the wall from the fluxes
+/// (`vof_walls.rs`; they were 8340304120269663875, 4915598935251267098, 8699246205463775601 and 1730400080189534113): the
+/// velocities moved by 2 % of themselves (1.8e-3 of 7.9e-2 m/s, root mean squares), all of it across the walls in the cells
+/// beside them, the fraction of water by 5e-7 at most and the eddy viscosity by 1 % of its largest.
+const FREE_SURFACE: [u64; 4] = [17334751584332523958, 13888585096050642412, 10623907805064509968, 10858439316747167251];
 /// Both single-phase runs were taken again on 2026-12-25, when a symmetry plane and a slip wall got a speed of exactly zero across
 /// them (they were 14912676454829817282 and 1405604731108888392): they had let 0.1 m/s through the planes. The four free-surface
 /// runs kept theirs. They were taken again on 2026-12-26 (6532032028895837025 and 9007741303746021651), when the step that such a

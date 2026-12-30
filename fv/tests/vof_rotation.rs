@@ -52,8 +52,11 @@ fn hash(values: &[&[f64]]) -> u64 {
 }
 
 /// The hash of the sloshing tank after 20 steps, taken before rotating zones existed, on the reference
-/// machine's floating point (see `golden/mod.rs`).
-const GOLDEN_SLOSH: u64 = 0x0ae2_f572_3e32_a237;
+/// machine's floating point (see `golden/mod.rs`). Taken again on 2026-12-30 (it was 0x0ae2_f572_3e32_a237),
+/// when a cell beside a wall took the part of its velocity that goes across the wall from the fluxes
+/// (`vof_walls.rs`): the velocities moved by 1 % of themselves (3.7e-4 of 3.6e-2 m/s, root mean squares), all
+/// of it across the walls in the cells beside them, and the fraction of water by 2e-6 at most.
+const GOLDEN_SLOSH: u64 = 0xed85_ab52_f0af_d550;
 
 /// The hash of the sloshing box tank after 20 steps.
 fn sloshing_tank() -> u64 {

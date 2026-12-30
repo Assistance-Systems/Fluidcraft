@@ -42,21 +42,21 @@ Quick tier (fv/tests/vof_rotation.rs): frozen rotor, worst ring height 1.5 % of 
 paraboloid, liquid slip 0.003 m/s; sliding mesh, 3.0 % of the rise after 0.45 s, the liquid's
 angular momentum 0.996 of the solid body's. In the full tank the pressure rises from ring to ring by
 0.983 to 1.003 of the exact, and the water keeps its speed within 0.03 %. With the whole mesh turning the
-surface is 2.4 % of the rise off after 0.5 s, 3.8 % with steps half as long, and the angular momentum is
-1.001 of the solid body's. The water in the box is at most 0.0014 m/s off it after 57 degrees, where its
-corners move at 3.5 m/s.
+surface is 2.4 % of the rise off after 0.5 s and the angular momentum is 1.001 of the solid body's. The water
+in the box is at most 0.0014 m/s off it after 57 degrees, where its corners move at 3.5 m/s.
 
 On coarser and finer rings (0.3 and 0.45 s, the worst ring height over the rise and the angular
 momentum): 2 x 16 and 2 x 20 by 8 cells 5.2 % and 0.998, 4 x 32 and 4 x 40 by 16 cells 1.6 % and
-0.997.
+0.997. With the whole mesh turning, steps of 10, 5, 2.5 and 1.25 ms leave the surface 3.5, 2.4, 3.8 and 4.7 %
+off on the quick mesh, and 5, 2.5 and 1.25 ms leave it 2.5, 0.5 and 0.7 % off on 8 x 48 x 16 cells.
 
 Up to 0.14.0 a sliding mesh had the fluxes of the last step made divergence free on the turned mesh before
 the solver solved for the pressure, and that took away what the pressure had to do: in the full tank it rose by
-6 % of the exact near the axis in the first step, and by 60 to 140 % after 60 steps, and the water lost
-3 to 6 % of its speed. The cells beside the curved walls got about half of the force that turns them.
-And where the whole mesh turned, the flux of the step before the last stayed on the faces as they had been:
-the box's water was 1.1 m/s off it after 57 degrees, with a fraction up to 0.37 off 1. All three are
-corrected.
+19 to 26 % of the exact near the axis in the first step, and by 77 to 128 % from ring to ring after 40 steps.
+The cells beside the curved walls got about half of the force that turns them. And where the whole mesh turned,
+the flux of the step before the last stayed on the faces as they had been: the box's water was 1.3 m/s off it
+after 57 degrees, with a fraction up to 0.38 off 1, and in the half-full tank the surface was off by 84 % of its
+rise. All three are corrected.
 
 ## Tolerances
 3 % (frozen rotor), 5 % (sliding mesh) and 4 % (whole mesh) of the rise on the tiny quick meshes, which

@@ -37,29 +37,31 @@ is doubled and multiplied by 0.2 m.
 
 | Cells along the wedge | Cells | Impact phase (1–10 ms), computed / measured | Peak, computed / measured | Peak time |
 |---|---|---|---|---|
-| 30 | 2 250 | 1.24 | 2.17 | −0.5 ms |
-| 45 | 5 040 | 1.29 | 2.06 | −0.5 ms |
-| 60 | 9 000 | 1.28 | 2.12 | −0.4 ms |
+| 30 | 2 250 | 1.14 | 1.83 | −0.4 ms |
+| 45 | 5 040 | 1.19 | 1.71 | −0.2 ms |
+| 60 | 9 000 | 1.21 | 1.76 | −0.3 ms |
 
 The force rises at the right time and with the right shape, the jet leaves the knuckle at about
-14 ms, and the force falls after that as in the test. Two gaps, both independent of the mesh:
+14 ms, and the force falls after that as in the test. Two gaps, which no mesh takes away:
 
-1. **Impact phase, 25 % high.** Before the flow reaches the knuckle the wedge is self-similar.
-   The constant-speed run (VAL-06, whose pressure peak is within 2 % of the similarity
-   solution) gives F/(ρV³t) = 15.6 for the whole wedge; the measured force corresponds to about
-   12.4 at 4 ms. The measurement is on a 3D model: water escapes past the ends of the 1 m long
+1. **Impact phase, 14 to 21 % high.** Before the flow reaches the knuckle the wedge is self-similar.
+   The similarity solution gives F/(ρV³t) = 14.1 for the whole wedge (VAL-06, whose own force
+   is 14.7 to 15.4); the measured force corresponds to about
+   12.4 at 4 ms, so the 2D theory is itself 14 % above it. The measurement is on a 3D model: water escapes past the ends of the 1 m long
    rig, and Zhao et al. attribute part of the difference to 3D effects. A 2D computation is
-   therefore expected to be high, but how much of the 25 % is 3D is not known from the data.
-2. **Peak, twice the measurement.** From about 10 ms (when the jet tip passes the knuckle; all grids show a short dip there), while the jet root runs up the last part
-   of the wedge, the computed force keeps rising (to about 10.5 kN at 14.5 ms, 0.25 ms mean) while the measured one
+   therefore expected to be high, but how much of the difference is 3D is not known from the data.
+2. **Peak, 1.7 to 1.8 times the measurement.** From about 10 ms (when the jet tip passes the knuckle; all grids show a short dip there), while the jet root runs up the last part
+   of the wedge, the computed force keeps rising (to about 8.9 kN at 15 ms, 0.25 ms mean) while the measured one
    levels off at 5 kN. Another 2D CFD study of the same test (Rahaman et al. 2013, Fluent)
    levels off at 5.7 kN. With the wedge line carried on as an open boundary instead of the
-   knuckle and vertical sides, the peak was 8.2 kN, so the result depends on how the flow is
+   knuckle and vertical sides, an older version's peak was 8.2 kN instead of 10.5, so the result depends on how the flow is
    allowed to leave the body. This is an open item for the lifeboat, whose hull has knuckles
    and spray rails: see VALIDATION.md.
 
-Status: **partial**. The gates hold today's level (impact phase 1.15–1.40 × the measurement,
-peak at most 2.3 ×, peak within 1.5 ms, water volume to 1e-9), so any change is noticed.
+Status: **partial**. The gates hold today's level (impact phase 1.05–1.30 × the measurement,
+peak at most 2.0 ×, peak within 1.5 ms, water volume to 1e-9), so any change is noticed. (The numbers
+here were 1.24 to 1.29 and 2.1 to 2.2 × until 2026-12-30. They came from a version before 0.13.0: 0.14.0 gives
+1.17 and 1.87 × on 30 cells.)
 
 ## Run
 
