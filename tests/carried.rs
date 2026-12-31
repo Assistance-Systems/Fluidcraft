@@ -873,8 +873,10 @@ mod gpu {
     /// smoke. A card's own compiler may add the sums of a collision in another order (Microsoft's does), and in a flow that swings
     /// that tells at one cell long before it tells in the field. So the field is held to the mean over its cells, and one cell by
     /// itself only to a wide bound: a kernel that is wrong is far out over the whole field, and in the forces above. Microsoft's own
-    /// driver in a machine without a card is twenty times further out than a card of software at that one cell, and no further out in
-    /// what the fluid carries, where a wrong kernel is out by more than a thousandth everywhere.
+    /// driver in a machine without a card is twenty times further out than a card of software at that one cell (5.7e-4 of the
+    /// stream) and twenty times the processor's own rounding over the field (8.5e-6 against 4.4e-7, on the finest of three levels),
+    /// and no further out in what the fluid carries, where a wrong kernel is out by more than a thousandth everywhere. So the two
+    /// bounds below are set by that driver, and a wrong kernel is still two orders of magnitude outside them.
     #[test]
     fn the_graphics_card_carries_it_as_the_processor_does() {
         let boxes = [Region { lo: [9, 4, 1], hi: [27, 16, 10] }, Region { lo: [2, 2, 1], hi: [28, 20, 15] }];
@@ -909,7 +911,7 @@ mod gpu {
                     let ([square, most], at, has) = apart(cpu, &mut gpu, l);
                     let how = format!("{square:.1e} over the cells and {most:.1e} at one of them, of the stream, at {at:?}");
                     println!("{what}: on level {l} the velocities are {how} (rounding alone {own:.1e} and {own_most:.1e}), and what the fluid has {:.1e} and {:.1e}", has[0], has[1]);
-                    assert!(square < 5e-6 + 6.0 * own && most < 3e-3 && has.iter().all(|v| *v < 3e-5), "{what}, level {l}: {how}, and the fluid {has:?}");
+                    assert!(square < 2e-5 + 6.0 * own && most < 3e-3 && has.iter().all(|v| *v < 3e-5), "{what}, level {l}: {how}, and the fluid {has:?}");
                 }
             }
         }
