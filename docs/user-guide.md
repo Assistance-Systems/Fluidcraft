@@ -198,8 +198,9 @@ the wind comes from, the angle of attack of a wing section, the angle or the siz
 boundary's number, a cell size, a fidelity, or several files of the same part. Pick what to vary and
 type the values: `5, 10, 20`, or `10..30 step 5` for one every 5 from 10 to 30 (`0..30 / 4` is four of
 them, evenly apart). They are in the unit that stands beside them, the one you
-[prefer](#preferred-units); `5, 10, 20 kn` gives another. The tab says how many runs that makes, how
-many of them the case has already, and what the rest take, before any of them starts.
+[prefer](#preferred-units); `5, 10, 20 kn` gives another. Before any of them starts the tab says how
+many runs that makes, how many of them the case has already, what the rest take, and which of them
+does not fit in the computer's memory.
 
 When a run is done its answer is in the table and on the chart, and the lowest and the highest value
 are named. A study that turns the part or changes its size shows the force first, since each run then

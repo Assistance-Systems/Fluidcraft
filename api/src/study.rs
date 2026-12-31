@@ -754,6 +754,8 @@ pub struct Planned {
     pub session: Result<Session, String>,
     /// Why it cannot run; none when it can.
     pub cannot: Option<String>,
+    /// It hardly fits in the computer's memory, in words.
+    pub tight: Option<String>,
     /// It has the set-up of the case as it is.
     pub is_the_case: bool,
     /// The run the case has of it already.
@@ -772,9 +774,9 @@ pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<Cas
     let session = variant_session(s, params, v);
     let vs = match &session {
         Ok(vs) => vs,
-        Err(e) => return Planned { cannot: Some(e.clone()), session, is_the_case: false, run: None, goes_on: None, made: false, cost: Cost::default() },
+        Err(e) => return Planned { cannot: Some(e.clone()), tight: None, session, is_the_case: false, run: None, goes_on: None, made: false, cost: Cost::default() },
     };
-    let cannot = vs.missing_for_run().or_else(|| vs.case.check().into_iter().find(|i| i.error).map(|i| i.message));
+    let mut cannot = vs.missing_for_run().or_else(|| vs.case.check().into_iter().find(|i| i.error).map(|i| i.message));
     let is_the_case = same_case(&vs.case, &s.case);
     // (the shape of a part that has not been made is not known)
     let made = has_its_part(vs, s);
@@ -783,15 +785,24 @@ pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<Cas
         Some(There::Begun(r, from)) => (None, Some((r.run, from.step))),
         None => (None, None),
     };
+    let mesh = vs.case.solver.method.is_fv().then(|| crate::mesh::status(&vs.case, vs.case_path.as_deref(), vs.part_box(), &vs.case.solver.mesh).ok()).flatten();
+    // a variant too large for the memory would stop the study when its turn has come, hours into it
+    let tight = match vs.run_memory_issue(mesh.as_ref()).filter(|_| cannot.is_none() && run.is_none()) {
+        Some(i) if i.is_error() => {
+            cannot = Some(i.message);
+            None
+        }
+        i => i.map(|i| i.message),
+    };
     // (the time of one step tells how much of it has been done)
-    let (cells, time, step) = match (vs.estimate(), vs.fv_estimate(None)) {
+    let (cells, time, step) = match (vs.estimate(), vs.fv_estimate(mesh.as_ref())) {
         (Some(e), _) => (Some(e.cells), e.seconds.map(|s| (s, s)), e.seconds.zip(e.steps).map(|(t, n)| t / n.max(1) as f64)),
         (_, Some(e)) => (Some(e.cells), e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most)), e.seconds_per_step),
         _ => (None, None, None),
     };
     let done = goes_on.zip(step).map_or(0.0, |((_, n), t)| n as f64 * t);
     let cost = Cost { cells, seconds: time.map(|(least, most)| ((least - done).max(0.0), (most - done).max(0.0))) };
-    Planned { cannot, is_the_case, run, goes_on, made, cost, session }
+    Planned { cannot, tight, is_the_case, run, goes_on, made, cost, session }
 }
 
 /// Whether the part of `vs`, a variant of the case of `s` whose own part is not made ([`variant_session`]), is the one `s` has.

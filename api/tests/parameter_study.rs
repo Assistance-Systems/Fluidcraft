@@ -311,6 +311,27 @@ fn a_plan_says_what_the_runs_take() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A value whose mesh does not fit in the computer's memory was found out when the study had come to it, after the runs
+/// before it.
+#[test]
+fn a_value_that_does_not_fit_in_the_memory_is_told_before_the_study() {
+    let dir = tmp("memory");
+    let stl = dir.join("plate.stl");
+    write_box(&stl, [0.1, 1.0, 1.0]);
+    let mut s = session(&dir);
+    set_up(&mut s, &stl);
+    let p = json!({"parameters": [{"key": "meshes/Auto/base_size", "values": [1.0, 0.004]}]});
+    let plan = ok(&mut s, "study.plan", p.clone());
+    let (large, small) = (&plan["variants"][0], &plan["variants"][1]);
+    assert!(large["cannot_run"].is_null() && large["warning"].is_null(), "{large}");
+    let why = small["cannot_run"].as_str().unwrap_or_else(|| panic!("{small}"));
+    assert!(why.starts_with("too little memory to run ") && why.contains("it takes about"), "{why}");
+    assert_eq!((&plan["invalid"], &plan["to_run"]), (&json!(1), &json!(1)));
+    let e = refused(&mut s, "study.start", p);
+    assert!(e.contains("cannot run: too little memory to run"), "{e}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The variants are runs of the case like any other: they stand among them with what the study gave
 /// them, none is made twice, the case takes the set-up of one, and the study is there again when the
 /// case is opened later.

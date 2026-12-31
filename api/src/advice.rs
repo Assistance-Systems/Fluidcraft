@@ -1500,6 +1500,11 @@ impl Session {
         crate::cost::memory_issue(&st.mesh, &e, || self.fv_levels(Some(st)), fluidcraft_mesh::memory::Left::now()?)
     }
 
+    /// What keeps a run of the case out of this computer's memory, on the lattice or on the mesh whose state is `st`.
+    pub(crate) fn run_memory_issue(&self, st: Option<&crate::mesh::MeshStatus>) -> Option<CaseIssue> {
+        self.memory_issue().or_else(|| self.mesh_memory_issue(st?))
+    }
+
     /// An error when the lattice's refinement boxes cannot be laid out around the part, such as
     /// for one that reaches to an inlet: the run would refuse to start with the same words.
     fn refinement_issue(&self) -> Option<CaseIssue> {

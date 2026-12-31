@@ -6143,6 +6143,9 @@ fn study_plan(s: &mut Session, mut p: StudyDef) -> Result<Output, ApiError> {
             if let Some(why) = &x.cannot {
                 r["cannot_run"] = json!(why);
             }
+            if let Some(tight) = &x.tight {
+                r["warning"] = json!(tight);
+            }
             if x.is_the_case {
                 r["is_the_case_as_it_is"] = json!(true);
             }

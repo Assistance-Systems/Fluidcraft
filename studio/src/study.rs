@@ -497,6 +497,10 @@ impl StudyTab {
         });
         if let Some(c) = cannot {
             ui.colored_label(error_text(ui), c);
+        } else if let Some(tight) =
+            plan.and_then(|p| p.as_ref().ok()).and_then(|p| p["variants"].as_array()?.iter().find_map(|v| Some(format!("{}: {}", v["in_words"].as_str()?, v["warning"].as_str()?))))
+        {
+            ui.colored_label(warning_text(ui), tight);
         }
         if let Some(Ok(p)) = plan.filter(|_| !running) {
             let all = p["variants"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -515,6 +519,8 @@ impl StudyTab {
                                 ui.colored_label(error_text(ui), why);
                             } else if let Some(n) = v["already_run"].as_u64() {
                                 ui.label(format!("run {n} has it already"));
+                            } else if let Some(tight) = v["warning"].as_str() {
+                                ui.colored_label(warning_text(ui), tight);
                             } else if let Some(n) = v["goes_on_from"]["run"].as_u64() {
                                 ui.label(format!("goes on from step {} of run {n}", v["goes_on_from"]["step"]));
                             } else if v["is_the_case_as_it_is"] == true {
