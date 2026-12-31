@@ -4955,6 +4955,7 @@ impl Case {
             if matches!(c.solver.method, SolverMethod::Lbm { .. }) {
                 c.material_follows_tunnel();
             }
+            c.setup.fill_in_turbulence();
         }
         // a fluid inside the parts: the setup was made from their openings, so the ones it names
         // are no news, and a boundary deleted since stays away

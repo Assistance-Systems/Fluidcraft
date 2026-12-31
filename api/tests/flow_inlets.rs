@@ -94,6 +94,42 @@ fn the_lattice_solver_says_it_has_no_flow_rate_or_total_pressure_inlet() {
     }
 }
 
+/// The turbulence of an inlet with a flow rate or a total pressure, or of a free stream, can be given,
+/// and stays: over the next change of the case, and in its file.
+#[test]
+fn an_inlet_without_a_speed_of_its_own_keeps_its_turbulence() {
+    let mut s = Session::default();
+    let node = "regions/Tunnel/Inlet/turbulence";
+    let value = |s: &mut Session, field: &str| ok(s, "value.explain", json!({"node": node, "field": field}));
+    for t in ["mass_flow_inlet", "volume_flow_inlet", "total_pressure_inlet", "free_stream"] {
+        ok(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Inlet", "type": t}));
+        for field in ["intensity", "length_scale"] {
+            ok(&mut s, "value.reset", json!({"node": node, "field": field}));
+        }
+        // FluidCraft's own: 1 % and ν_t/ν = 10; the size of its eddies is for the run to find
+        assert_eq!((value(&mut s, "intensity")["value"].as_f64(), value(&mut s, "viscosity_ratio")["value"].as_f64()), (Some(0.01), Some(10.0)), "{t}");
+        let size = value(&mut s, "length_scale");
+        assert!(size["value"].as_f64() == Some(0.0) && size["explain"].as_str().unwrap().contains("which the run finds"), "{t}: {size}");
+        // a file of an older version has none of it there, and is the same case: its runs and studies are of this one
+        let text = s.case.to_toml().unwrap();
+        let mut older: toml::Table = toml::from_str(&text).unwrap();
+        let inlet = older["setup"]["regions"][0]["boundaries"].as_array_mut().unwrap().iter_mut().find(|b| b["name"].as_str() == Some("Inlet")).unwrap();
+        assert!(inlet.as_table_mut().unwrap().remove("turbulence").is_some(), "{t}: {text}");
+        let mut older = fluidcraft::case::Case::from_toml(&toml::to_string(&older).unwrap()).unwrap();
+        older.sync_setup();
+        assert_eq!(older.setup.regions, s.case.setup.regions, "{t}");
+        // given: it stays, and nothing is wrong with it
+        ok(&mut s, "value.set", json!({"node": node, "field": "intensity", "value": 0.05}));
+        ok(&mut s, "value.set", json!({"node": node, "field": "length_scale", "value": "2 cm"}));
+        ok(&mut s, "case.set", json!({"flow_throughs": 3.0}));
+        assert_eq!((value(&mut s, "intensity")["value"].as_f64(), value(&mut s, "length_scale")["value"].as_f64()), (Some(0.05), Some(0.02)), "{t}");
+        assert!(issue(&s, "boundary.turbulence_intensity").is_none() && issue(&s, "boundary.turbulence_scale").is_none(), "{t}");
+        let mut back = fluidcraft::case::Case::from_toml(&s.case.to_toml().unwrap()).unwrap();
+        back.sync_setup();
+        assert_eq!(back.setup.regions, s.case.setup.regions, "{t}");
+    }
+}
+
 #[test]
 fn an_inlet_profile_is_checked_kept_relative_and_resolved_on_opening() {
     let d = dir("profile");

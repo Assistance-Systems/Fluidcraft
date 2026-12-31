@@ -1208,7 +1208,9 @@ impl FvSolver {
             };
             // an inlet's turbulence from a table of points, sized by the velocity at each face
             if let (Some(tp), FlowBc::Inlet(f)) = (&b.tables.turbulence_profile, &bc) {
-                turbulence_profiles.push((patch.name.clone(), tp.clone(), f.clone(), b.turbulence.as_ref().map_or(InletTurbulence::VISCOSITY_RATIO, |t| t.viscosity_ratio.value)));
+                // (0 where the inlet's length scale implies it at a speed nobody knows yet)
+                let ratio = b.turbulence.as_ref().map(|t| t.viscosity_ratio.value).filter(|r| *r > 0.0);
+                turbulence_profiles.push((patch.name.clone(), tp.clone(), f.clone(), ratio.unwrap_or(InletTurbulence::VISCOSITY_RATIO)));
             }
             bcs.push((patch.name.clone(), bc));
         }

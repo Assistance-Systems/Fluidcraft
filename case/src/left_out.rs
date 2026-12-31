@@ -1022,9 +1022,9 @@ mod tests {
                 if runner == OneFluid {
                     edit(&mut s, &fix.command, &fix.params);
                     assert_eq!(rules(&s, runner), [""; 0], "with eddies at the inlet");
-                    // they are made at a velocity inlet with one speed
+                    // they are made at a velocity inlet with one speed; the 8 % stay with an inlet that has a flow rate instead
                     edit(&mut s, "boundary.set", &on("Inlet", json!({"kind": {"type": "volume_flow_inlet", "volume_flow_rate": 5.0}})));
-                    assert_eq!(rules(&s, runner), ["boundary.eddies_left_out"]);
+                    assert_eq!(rules(&s, runner), ["boundary.eddies_left_out", "boundary.turbulence_left_out"]);
                 }
             }
             for (start, left_out) in [(FlowStart::UniformVelocity, false), (FlowStart::PotentialFlow, !matches!(runner, OneFluid | Gas))] {

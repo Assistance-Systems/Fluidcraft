@@ -1795,6 +1795,14 @@ impl Panel<'_> {
             let auto = r["auto"] == true && r["locked"] != true;
             let follows = r["value"].is_number() && fx.active(ui, &field);
             let explain = r["explain"].as_str().unwrap_or("").to_string();
+            // a value of 0 that is known once the case runs, and what its box says until then
+            let open = match field.as_str() {
+                _ if r["value"].as_f64() != Some(0.0) => None,
+                "time_step" => Some("chosen by the run"),
+                // at an inlet with a flow rate or a total pressure, or a free stream, whose speed the run finds
+                "viscosity_ratio" | "length_scale" if auto => Some("found by the run"),
+                _ => None,
+            };
             crate::app::field(ui, &label);
             crate::app::in_row(ui, |ui| {
                 let key = format!("{vnode}:{field}");
@@ -1804,12 +1812,15 @@ impl Panel<'_> {
                     Value::Number(x) => {
                         let v = x.as_f64().unwrap_or(0.0);
                         let dim = field_dim(&field).unwrap_or(Dim::NONE);
-                        // a time step of 0 is one the solver has not chosen yet
-                        let open = field == "time_step" && v == 0.0;
                         let id = self.id(&key);
-                        let hint = if open { "chosen by the run" } else { "" };
                         let o = with_fx(ui, Some(&fx), &field, &unit, &mut self.out.commands, |values| {
-                            Num::new(id, (!open).then_some(v), &unit, dim).width(80.0).hint(hint).drag(0.0).follows(values).source(auto)
+                            let n = Num::new(id, open.is_none().then_some(v), &unit, dim).width(80.0).hint(open.unwrap_or_default()).drag(0.0).follows(values);
+                            // (nothing to keep as yours yet)
+                            if open.is_some() {
+                                n
+                            } else {
+                                n.source(auto)
+                            }
                         });
                         match o {
                             Some(Out { typed: Some(t @ (Typed::Reset | Typed::Keep)), .. }) => {
@@ -1828,7 +1839,7 @@ impl Panel<'_> {
                 };
                 if !follows {
                     // the expression box says where it comes from when it follows one
-                    asked = crate::quantity::source(ui, auto, &explain).or(asked);
+                    asked = crate::quantity::source_with(ui, auto, &explain, open.is_none()).or(asked);
                 }
                 match (asked, new) {
                     (Some(Typed::Reset), _) => self.out.commands.push(Command::Exec("value.reset".into(), json!({"node": vnode, "field": field}))),

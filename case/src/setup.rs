@@ -1571,6 +1571,20 @@ impl BoundaryKind {
         BoundaryKind::Inlet { speed, direction, given: InletGiven::SpeedAndDirection }
     }
 
+    /// Whether what comes in here has a turbulence that can be given ([`Boundary::turbulence`]).
+    pub fn brings_turbulence(&self) -> bool {
+        use BoundaryKind::*;
+        matches!(self, Inlet { .. } | MassFlowInlet { .. } | VolumeFlowInlet { .. } | TotalPressureInlet { .. } | FreeStream { .. })
+    }
+
+    /// The speed (m/s) of a velocity inlet. What comes in elsewhere has one that the run finds.
+    fn inlet_speed(&self) -> Option<f64> {
+        match *self {
+            BoundaryKind::Inlet { speed, .. } => Some(speed),
+            _ => None,
+        }
+    }
+
     /// The type of boundary it is.
     pub fn type_of(&self) -> BoundaryType {
         match self {
@@ -1857,8 +1871,9 @@ impl InletTurbulence {
     pub const INTENSITY: f64 = 0.01;
     pub const VISCOSITY_RATIO: f64 = 10.0;
 
-    /// Automatic values for an inlet at `speed` (m/s) into a fluid of kinematic viscosity `nu`.
-    pub fn auto(speed: f64, nu: f64) -> InletTurbulence {
+    /// Automatic values for an inlet at `speed` (m/s, None: known once the run is under way) into a
+    /// fluid of kinematic viscosity `nu`.
+    pub fn auto(speed: impl Into<Option<f64>>, nu: f64) -> InletTurbulence {
         let mut t = InletTurbulence {
             specification: TurbulenceSpec::ViscosityRatio,
             intensity: Resolved::default(),
@@ -1876,8 +1891,10 @@ impl InletTurbulence {
     }
 
     /// Recompute the automatic values after the inlet speed, the fluid or a locked value
-    /// changed.
-    pub fn refresh(&mut self, speed: f64, nu: f64) {
+    /// changed. An inlet with a flow rate or a total pressure has no speed of its own, and a free
+    /// stream has a Mach number (`None`): what the other two numbers imply is 0 there, as the run
+    /// finds it.
+    pub fn refresh(&mut self, speed: impl Into<Option<f64>>, nu: f64) {
         match (self.viscosity_ratio.locked, self.length_scale.locked) {
             (true, false) => self.specification = TurbulenceSpec::ViscosityRatio,
             (false, true) => self.specification = TurbulenceSpec::LengthScale,
@@ -1885,6 +1902,28 @@ impl InletTurbulence {
         }
         let i = Self::INTENSITY;
         self.intensity.refresh(Resolved::auto(i, "inlet.intensity", "1 %: a quiet wind tunnel or towing tank", vec![]));
+        let Some(speed) = speed.into() else {
+            if !self.length_scale.locked {
+                self.specification = TurbulenceSpec::ViscosityRatio;
+            }
+            let given = self.specification == TurbulenceSpec::LengthScale;
+            self.viscosity_ratio.refresh(match given {
+                true => Resolved::auto(
+                    0.0,
+                    "inlet.viscosity_ratio",
+                    "implied by the length scale and the speed the flow comes in at, which the run finds: ν_t/ν = C_μ^¼ √k ℓ / ν, k = 3/2 (I U)²",
+                    vec![],
+                ),
+                false => Resolved::auto(Self::VISCOSITY_RATIO, "inlet.viscosity_ratio", "10: a common inflow value", vec![]),
+            });
+            self.length_scale.refresh(Resolved::auto(
+                0.0,
+                "inlet.length_scale",
+                "implied by the viscosity ratio and the speed the flow comes in at, which the run finds: ℓ = (ν_t/ν) ν / (C_μ^¼ √k), k = 3/2 (I U)²",
+                vec![],
+            ));
+            return;
+        };
         let k = self.k(speed);
         let sk = k.sqrt();
         let speed_in = Input::new("inlet speed U", format!("{speed} m/s"));
@@ -4616,15 +4655,13 @@ impl Setup {
             }
         }
         // inlet turbulence follows the inlet speed and the region's fluid
-        let nus: Vec<f64> = self.regions.0.iter().map(|r| self.region_nu(r).unwrap_or(1.5e-5)).collect();
-        for (r, nu) in self.regions.0.iter_mut().zip(nus) {
-            for b in r.boundaries.0.iter_mut() {
-                match b.kind {
-                    BoundaryKind::Inlet { speed, .. } => b.turbulence.get_or_insert_with(|| InletTurbulence::auto(speed, nu)).refresh(speed, nu),
-                    _ => b.turbulence = None,
-                }
+        self.each_with_nu(|b, nu| match b.kind.brings_turbulence() {
+            true => {
+                let speed = b.kind.inlet_speed();
+                b.turbulence.get_or_insert_with(|| InletTurbulence::auto(speed, nu)).refresh(speed, nu);
             }
-        }
+            false => b.turbulence = None,
+        });
         // cavitation: the liquid's vapour pressure and the fastest inlet of its regions
         type CavInputs = ((String, Option<f64>), Option<f64>);
         let cav: Vec<Option<CavInputs>> = self
@@ -4684,6 +4721,24 @@ impl Setup {
         crate::eulerian::refresh(self);
         crate::surface_tension::refresh(self);
         crate::evaporation::refresh(self);
+    }
+
+    /// Do `f` with each boundary and the kinematic viscosity (m²/s) of its region's fluid.
+    fn each_with_nu(&mut self, mut f: impl FnMut(&mut Boundary, f64)) {
+        let nus: Vec<f64> = self.regions.0.iter().map(|r| self.region_nu(r).unwrap_or(1.5e-5)).collect();
+        for (r, nu) in self.regions.0.iter_mut().zip(nus) {
+            r.boundaries.0.iter_mut().for_each(|b| f(b, nu));
+        }
+    }
+
+    /// Give what comes in the automatic turbulence where the case has none of it, which is what a run takes
+    /// there. For a case file that is read: an older version wrote it for velocity inlets alone.
+    pub fn fill_in_turbulence(&mut self) {
+        self.each_with_nu(|b, nu| {
+            if b.turbulence.is_none() && b.kind.brings_turbulence() {
+                b.turbulence = Some(InletTurbulence::auto(b.kind.inlet_speed(), nu));
+            }
+        });
     }
 
     /// Kinematic viscosity (m²/s) of the fluid in a region (the liquid of a free surface).
@@ -5068,8 +5123,11 @@ impl Setup {
                         );
                     }
                     let (ratio, len) = (t.viscosity_ratio.value, t.length_scale.value);
-                    if !(ratio > 0.0 && len > 0.0) {
-                        let field = if t.specification == TurbulenceSpec::LengthScale { "length_scale" } else { "viscosity_ratio" };
+                    let by_length = t.specification == TurbulenceSpec::LengthScale;
+                    // where the run finds the speed there is only the one it goes by
+                    let known = matches!(b.kind, BoundaryKind::Inlet { .. });
+                    if !((ratio > 0.0 || by_length && !known) && (len > 0.0 || !by_length && !known)) {
+                        let field = if by_length { "length_scale" } else { "viscosity_ratio" };
                         v.push(
                             Issue::error(bn.clone(), "the inlet's turbulent viscosity ratio and length scale must be above zero")
                                 .rule("boundary.turbulence_scale")
@@ -9166,6 +9224,51 @@ mod tests {
 mod turbulence_tests {
     use super::templates::wind_tunnel;
     use super::*;
+
+    /// An inlet with a flow rate or a total pressure, and a free stream, come in at a speed that the
+    /// run finds: their turbulence can still be given, and stays.
+    #[test]
+    fn an_inlet_without_a_speed_of_its_own_keeps_the_turbulence_given_to_it() {
+        let mut s = wind_tunnel("p.stl".into(), 1.0, 20.0, material("Air").unwrap());
+        let of = |s: &Setup| s.regions.0[0].boundaries.by_name("Inlet").unwrap().turbulence.clone();
+        let inlet = s.regions.0[0].boundaries.0.iter().position(|b| b.name == "Inlet").unwrap();
+        let wrong = |s: &Setup| s.issues().into_iter().filter(|i| i.rule.starts_with("boundary.turbulence")).count();
+        for kind in [
+            BoundaryKind::MassFlowInlet { mass_flow_rate: 5.0, direction: None },
+            BoundaryKind::VolumeFlowInlet { volume_flow_rate: 5.0, direction: None },
+            BoundaryKind::TotalPressureInlet { total_pressure: 50.0, direction: None, temperature: None },
+            BoundaryKind::free_stream(0.4, [1.0, 0.0, 0.0]),
+        ] {
+            let b = &mut s.regions.0[0].boundaries.0[inlet];
+            (b.kind, b.turbulence) = (kind, None);
+            s.refresh_auto();
+            let t = of(&s).expect("it can have a turbulence of its own");
+            assert_eq!((t.specification, t.intensity.value, t.viscosity_ratio.value, t.length_scale.value), (TurbulenceSpec::ViscosityRatio, 0.01, 10.0, 0.0));
+            assert_eq!(wrong(&s), 0, "a value the run finds is no mistake");
+            // a length scale goes instead of the viscosity ratio, and both stay
+            let given = s.regions.0[0].boundaries.0[inlet].turbulence.as_mut().unwrap();
+            given.intensity.set(0.05);
+            given.length_scale.set(0.02);
+            s.refresh_auto();
+            let t = of(&s).unwrap();
+            assert_eq!((t.specification, t.intensity.value, t.viscosity_ratio.value, t.length_scale.value), (TurbulenceSpec::LengthScale, 0.05, 0.0, 0.02));
+            assert_eq!(wrong(&s), 0);
+            // k = 1.5 (0.05 · 10)² and ω = √k / (C_μ^¼ ℓ) at the 10 m/s the run found
+            let (k, w) = t.k_omega(10.0, 1.5e-5);
+            assert!((k - 0.375).abs() < 1e-12 && (w - 0.375f64.sqrt() / (C_MU.powf(0.25) * 0.02)).abs() < 1e-9);
+            // (a mistake in what it goes by is still told)
+            s.regions.0[0].boundaries.0[inlet].turbulence.as_mut().unwrap().length_scale.set(0.0);
+            assert_eq!(wrong(&s), 1);
+            // handed back, the viscosity ratio counts again
+            s.regions.0[0].boundaries.0[inlet].turbulence.as_mut().unwrap().length_scale.reset_to_auto();
+            s.refresh_auto();
+            assert_eq!((of(&s).unwrap().specification, of(&s).unwrap().viscosity_ratio.value), (TurbulenceSpec::ViscosityRatio, 10.0));
+        }
+        // a velocity inlet again: what the numbers imply is known
+        s.regions.0[0].boundaries.0[inlet].kind = BoundaryKind::inlet(20.0, [1.0, 0.0, 0.0]);
+        s.refresh_auto();
+        assert!(of(&s).unwrap().length_scale.value > 0.0);
+    }
 
     #[test]
     fn inlet_turbulence_is_automatic_and_follows_locks() {

@@ -76,6 +76,46 @@ fn a_volume_flow_inlet_along_a_direction_carries_its_flow() {
     assert!((speed(&slanted) / speed(&straight) - 2f64.sqrt()).abs() < 1e-9);
 }
 
+/// The turbulence given to an inlet with a flow rate or a total pressure is what comes in there: k from
+/// its intensity and ω from its length scale or its viscosity ratio, at the speed the solver finds for it.
+#[test]
+fn an_inlet_without_a_speed_of_its_own_brings_in_the_turbulence_given_to_it() {
+    // 1 Pa·s over 1000 kg/m³
+    let nu = 1e-3;
+    for (inflow, speed) in [
+        (json!({"type": "mass_flow_inlet", "mass_flow_rate": 0.6}), None),
+        (json!({"type": "volume_flow_inlet", "volume_flow_rate": 0.001}), None),
+        // the speed of its Bernoulli equation, √(2 · 50 Pa / 1000 kg/m³), until the flow has found its own
+        (json!({"type": "total_pressure_inlet", "total_pressure": 50.0}), Some(0.1f64.sqrt())),
+    ] {
+        let mut given = setup(inflow.clone());
+        given.physics.0[0].turbulence = fluidcraft_case::setup::Turbulence::KOmegaSst;
+        given.refresh_auto();
+        // what comes in over the inlet: its speed, k and ω
+        let at_inlet = |c: &Setup| {
+            let s = FvSolver::new(c, "Channel", dfg()).unwrap_or_else(|e| panic!("{inflow}: {}", e.message));
+            let ni = s.flow.m.n_internal();
+            let f = s.flow.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces().next().unwrap() - ni;
+            let fields = s.flow.turbulence.as_ref().unwrap().model.fields();
+            let of = |name: &str| fields.iter().find(|v| v.name == name).unwrap().boundary[f];
+            (speed.unwrap_or(s.flow.u[0].boundary[f]), of("k"), of("omega"))
+        };
+        let near = |a: f64, b: f64| assert!((a / b - 1.0).abs() < 1e-9, "{inflow}: {a} against {b}");
+        // nothing given: 1 % and ν_t/ν = 10
+        let (u, k, w) = at_inlet(&given);
+        near(k, 1.5 * (0.01 * u).powi(2));
+        near(w, k / (10.0 * nu));
+        // 5 % and a length scale of 2 cm
+        let t = given.regions.0[0].boundaries.0[0].turbulence.as_mut().expect("it has a turbulence of its own");
+        t.intensity.set(0.05);
+        t.length_scale.set(0.02);
+        given.refresh_auto();
+        let (u, k, w) = at_inlet(&given);
+        near(k, 1.5 * (0.05 * u).powi(2));
+        near(w, k.sqrt() / (0.09f64.powf(0.25) * 0.02));
+    }
+}
+
 #[test]
 fn a_flow_inlet_pointing_out_of_the_domain_is_refused() {
     let e = FvSolver::new(&setup(json!({"type": "mass_flow_inlet", "mass_flow_rate": 0.6, "direction": [-1.0, 0.0, 0.0]})), "Channel", dfg()).err().expect("refused");
