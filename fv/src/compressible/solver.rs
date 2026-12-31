@@ -7,7 +7,8 @@
 //! enough. Transient runs: each step advances the flow by the run's time step in physical time,
 //! sub-cycled with the largest stable global time step of the explicit scheme (the time step
 //! you set can be longer than that), time-accurate (SSP-RK3). The first
-//! [`GasSolver::first_order`] iterations (steady) or Runge–Kutta steps (transient) run at first order and the
+//! [`GasSolver::first_order`] iterations (steady) or Runge–Kutta steps (transient) run at first order (a transient start at high Mach
+//! for [`first_order_start_time`] as well) and the
 //! limiter takes over after them, so a run can start from a uniform free stream with a body in
 //! it: the strongest transients come first and the first-order flux damps them.
 //!
@@ -55,11 +56,28 @@ pub const FIRST_ORDER_START: usize = 200;
 /// time-accurate, enough to damp the start from a uniform stream around a body.
 pub const FIRST_ORDER_START_TRANSIENT: usize = 10;
 
+/// Flow-throughs of the domain (its largest extent over the free-stream speed) that a transient start runs at first order at
+/// Mach 5 and above. Measured on a Mach 10 channel of 12 random shapes: 2 ms (about half a flow-through) held, 0.5 ms (an eighth)
+/// failed right after the switch to second order at the corners.
+pub const FIRST_ORDER_FLOW_THROUGHS: f64 = 0.5;
+
+/// Physical time, s, that a transient start runs at first order for a free stream at `mach` in a domain of largest extent `length`
+/// m at speed `speed` m/s: nothing up to Mach 2 (the ten steps are enough), the full [`FIRST_ORDER_FLOW_THROUGHS`] from Mach 5 and
+/// a straight line between. A uniform start at Mach 10 diverges after about 100 second-order steps, at any CFL.
+pub fn first_order_start_time(mach: f64, length: f64, speed: f64) -> f64 {
+    if !(mach.is_finite() && length.is_finite() && speed.is_finite()) || speed <= 0.0 || length <= 0.0 {
+        return 0.0;
+    }
+    FIRST_ORDER_FLOW_THROUGHS * ((mach - 2.0) / 3.0).clamp(0.0, 1.0) * length / speed
+}
+
 /// The density-based solver as a [`Solver`].
 pub struct GasSolver {
     pub euler: Euler,
     /// Iterations at first order before the limiter of `limiter` takes over.
     pub first_order: usize,
+    /// Physical time, s, that a transient run stays at first order at least (high Mach: see [`first_order_start_time`]); 0 for none.
+    pub first_order_time: f64,
     /// The limiter for the rest of the run.
     pub limiter: Limiter,
     /// Absolute pressure that the "Pressure" field and the forces are relative to, Pa.
@@ -154,6 +172,7 @@ impl GasSolver {
         let mut s = GasSolver {
             euler,
             first_order: FIRST_ORDER_START,
+            first_order_time: 0.0,
             limiter,
             reference_pressure: 0.0,
             region: region.into(),
@@ -441,6 +460,8 @@ impl GasSolver {
             })
             .collect();
         let refs: Vec<(&str, GasBc)> = bcs.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+        let (lo, hi) = mesh.bounds();
+        let length = (0..3).map(|k| hi[k] - lo[k]).fold(0.0f64, f64::max);
         let mut euler = Euler::new(FvMesh::new(mesh), gas, &refs, init)
             .map_err(|e| at(e.to_string(), &node, "check the mesh patches"))?;
         euler.settings.flux = flux;
@@ -465,6 +486,10 @@ impl GasSolver {
         if transient {
             s.transient = true;
             s.first_order = FIRST_ORDER_START_TRANSIENT;
+            // the start from a uniform stream at high Mach: first order for part of a flow-through, by itself
+            let speed = free.velocity.iter().map(|c| c * c).sum::<f64>().sqrt();
+            let mach = speed / (gas.gamma * free.pressure / free.density).sqrt();
+            s.first_order_time = first_order_start_time(mach, length, speed);
         }
         s.sync_from_host();
         Ok(s)
@@ -1097,7 +1122,7 @@ impl Solver for GasSolver {
             // advance by the run's time step in sub-steps of the stable time step
             let end = self.euler.time + self.dt;
             while self.euler.time < end * (1.0 - 1e-12) - 1e-300 {
-                self.euler.settings.limiter = if self.euler.steps < self.first_order { Limiter::FirstOrder } else { self.limiter };
+                self.euler.settings.limiter = if self.euler.steps < self.first_order || self.euler.time < self.first_order_time { Limiter::FirstOrder } else { self.limiter };
                 #[cfg(feature = "gpu")]
                 if self.gpu_step(end)? {
                     continue;
