@@ -49,8 +49,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
                 Issue::warning(
                     NodePath::new(&["physics", &p.name]),
                     format!(
-                        "the wall y+ was {:.1}–{:.1} (median {:.1}): the Reynolds stress model is made and calibrated with its first cells in the viscous sublayer, at y+ of about 1, and above it its wall treatment is a plain approximation of the log layer. Make the first prism layer thinner, or use the EARSM, whose k-ω wall treatment works at any y+",
-                        y.min, y.max, y.median
+                        "the wall y+ was {}: the Reynolds stress model is made and calibrated with its first cells in the viscous sublayer, at y+ of about 1, and above it its wall treatment is a plain approximation of the log layer. Make the first prism layer thinner, or use the EARSM, whose k-ω wall treatment works at any y+",
+                        y.in_words(1)
                     ),
                 )
                 .rule("bp.physics.rsm_wall_y_plus")

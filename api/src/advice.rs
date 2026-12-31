@@ -1155,22 +1155,23 @@ fn alpha_substeps(p: &fluidcraft_case::setup::Continuum) -> Option<u32> {
 /// holds what it was started with.
 const START_UP: (usize, usize) = (300, 100);
 
-/// The wall cells of `z` the advice goes by, each with its y+: those at the parts, where the
-/// mesher grows its layers. A wall on the sides of the region, such as the road under a car, has
-/// cells as large as the flow far away and no layer to change, so it counts only when there is no
-/// other wall. (A cell at both has the y+ of both in its own.)
-fn wall_cells(z: &fluidcraft_post::Zone) -> Vec<(usize, f64)> {
+/// The wall cells of `z` the advice goes by, each with its y+ and the area of its walls: those at
+/// the parts, where the mesher grows its layers. A wall on the sides of the region, such as the
+/// road under a car, has cells as large as the flow far away and no layer to change, so it counts
+/// only when there is no other wall. (A cell at both has the y+ of both in its own.)
+fn wall_cells(z: &fluidcraft_post::Zone) -> Vec<(usize, f64, f64)> {
     // the cell field holds each wall cell's y+, and nothing elsewhere
     let Some(y) = z.field("Wall y+") else { return vec![] };
     let walls: Vec<(usize, f64)> = y.values.iter().copied().enumerate().filter(|(_, y)| y.is_finite() && *y > 0.0).collect();
-    let fluidcraft_post::ZoneMesh::Poly(m) = &z.mesh else { return walls };
-    let (mut part, mut side) = (vec![false; m.n_cells()], vec![false; m.n_cells()]);
+    let fluidcraft_post::ZoneMesh::Poly(m) = &z.mesh else { return walls.into_iter().map(|(c, y)| (c, y, 1.0)).collect() };
+    let (mut part, mut side) = (vec![0.0; m.n_cells()], vec![0.0; m.n_cells()]);
     for p in m.patches() {
         let at = if p.name.starts_with("domain/") { &mut side } else { &mut part };
-        p.faces().for_each(|f| at[m.owner()[f]] = true);
+        p.faces().for_each(|f| at[m.owner()[f]] += fluidcraft_mesh::geom::norm(m.face_areas()[f]));
     }
-    let of = |keep: &dyn Fn(usize) -> bool| -> Vec<(usize, f64)> { walls.iter().copied().filter(|(c, _)| keep(*c)).collect() };
-    [of(&|c| part[c] && !side[c]), of(&|c| part[c])].into_iter().find(|v| !v.is_empty()).unwrap_or(walls)
+    let of = |on: &[f64], keep: &dyn Fn(usize) -> bool| -> Vec<(usize, f64, f64)> { walls.iter().filter(|(c, _)| keep(*c)).map(|(c, y)| (*c, *y, on[*c])).collect() };
+    let at_the_parts = [of(&part, &|c| part[c] > 0.0 && side[c] == 0.0), of(&part, &|c| part[c] > 0.0)];
+    at_the_parts.into_iter().find(|v| !v.is_empty()).unwrap_or_else(|| of(&side, &|_| true))
 }
 
 pub fn run_facts(s: &Session) -> Option<RunFacts> {
@@ -1246,21 +1247,20 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         let (finished, stopped_early) = (ended && judged, ended && !judged);
         // what the fields show on the walls counts once the flow has started
         let fields = p.fields.as_ref().filter(|_| finished || (p.state == RunState::Running && started));
-        let wall_y_plus = phys_wall.and_then(|range| {
-            let v: Vec<f64> = fields?.zones.iter().flat_map(|z| wall_cells(z).into_iter().map(|(_, y)| y)).collect();
-            YPlus::of(&v, range)
-        });
-        // laminar share of the wall cells in a transition run
+        let wall_y_plus = phys_wall.and_then(|range| YPlus::by_area(fields?.zones.iter().flat_map(|z| wall_cells(z).into_iter().map(|(_, y, area)| (y, area))), range));
+        // laminar share of the wall in a transition run
         let laminar_share = fields.and_then(|f| {
-            let (mut wall, mut laminar) = (0usize, 0usize);
+            let (mut wall, mut laminar) = (0.0, 0.0);
             for z in &f.zones {
                 let Some(g) = z.field("Intermittency") else { continue };
-                for g in wall_cells(z).into_iter().filter_map(|(c, _)| g.values.get(c)).filter(|g| g.is_finite()) {
-                    wall += 1;
-                    laminar += usize::from(*g < 0.5);
+                for (c, _, area) in wall_cells(z) {
+                    if let Some(g) = g.values.get(c).filter(|g| g.is_finite()) {
+                        wall += area;
+                        laminar += if *g < 0.5 { area } else { 0.0 };
+                    }
                 }
             }
-            (wall > 0).then(|| laminar as f64 / wall as f64)
+            (wall > 0.0).then(|| laminar / wall)
         });
         let (viscosity_at_bounds, unyielded_share) = match (law, fields) {
             (Some(nn), Some(f)) => rheology_shares(f, &nn),
@@ -1763,14 +1763,15 @@ mod tests {
             let y = Field::new("Wall y+", "", FieldKind::Scalar, y);
             Zone { name: "Fluid".into(), mesh: ZoneMesh::Poly(std::sync::Arc::new(b.build().unwrap())), transform: Default::default(), mask: Default::default(), fields: vec![y] }
         };
-        assert_eq!(wall_cells(&zone(2, "Car/Floor")), [(0, 50.0), (2, 70.0)]);
-        // cells that are at both when there are no others
-        assert_eq!(wall_cells(&zone(1, "Car/Floor")), [(0, 9e4), (1, 2e5)]);
+        // (a cell at the end of the row has four of the car's walls, a square metre each)
+        assert_eq!(wall_cells(&zone(2, "Car/Floor")), [(0, 50.0, 4.0), (2, 70.0, 4.0)]);
+        // cells that are at both when there are no others, by what they have of the car: they are twice as high here
+        assert_eq!(wall_cells(&zone(1, "Car/Floor")), [(0, 9e4, 7.0), (1, 2e5, 5.0)]);
         // and a channel has no other walls than its sides
         let mut channel = zone(2, "domain/z+");
         let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, 2], [0.0; 3], [3.0, 1.0, 2.0]);
         b.sides.iter_mut().for_each(|s| s.0 = format!("domain/{}", s.0));
         channel.mesh = ZoneMesh::Poly(std::sync::Arc::new(b.build().unwrap()));
-        assert_eq!(wall_cells(&channel), [(0, 50.0), (2, 70.0), (3, 9e4), (4, 2e5)]);
+        assert_eq!(wall_cells(&channel), [(0, 50.0, 4.0), (2, 70.0, 4.0), (3, 9e4, 4.0), (4, 2e5, 3.0)]);
     }
 }

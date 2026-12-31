@@ -584,6 +584,26 @@ fn settling_and_y_plus_statistics() {
     assert!((y.above - 0.5).abs() < 1e-12);
 }
 
+/// Where the layers of one wall end at another that has none, each has a strip of it with a y+ of thousands: as many as there are
+/// layers, and next to nothing of the wall.
+#[test]
+fn the_wall_y_plus_is_told_by_the_area_of_the_wall() {
+    let range = WallTreatment::AllYPlus.y_plus_range();
+    // nine tenths of the pieces have y+ 2 or 15, the others are strips
+    let wall = |strips: f64| (0..1000).map(move |i| if i % 10 == 0 { (4000.0, strips) } else { (if i % 2 == 0 { 2.0 } else { 15.0 }, 0.04) });
+    let y = YPlus::by_area(wall(0.0002), range).unwrap();
+    assert_eq!((y.min, y.max), (2.0, 15.0));
+    assert!(y.above < 0.001 && y.below == 0.0, "{y:?}");
+    assert_eq!(y.in_words(1), "2.0–15.0 over 98 % of the wall (median 15.0)");
+    let mut f = fv(Turbulence::KOmegaSst, 100.0);
+    f.run = Some(RunFacts { finished: true, wall_y_plus: Some(y), ..Default::default() });
+    let told = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").expect("a line on the wall y+");
+    assert!(told(&f).severity == Severity::Info && told(&f).message.contains("in the range the automatic wall treatment handles"), "{}", told(&f).message);
+    // as large as the others they are a tenth of the wall
+    f.run.as_mut().unwrap().wall_y_plus = YPlus::by_area(wall(0.05), range);
+    assert!(told(&f).severity == Severity::Warning && told(&f).message.contains("12 % of the wall is above y+ 300"), "{}", told(&f).message);
+}
+
 #[test]
 fn long_runs_need_restart_files() {
     use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};

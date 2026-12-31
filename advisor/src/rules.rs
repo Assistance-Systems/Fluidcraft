@@ -3643,7 +3643,7 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     };
     // the transition model resolves the laminar sublayer: first cells at y+ about 1, at most 2
     let (lo, hi) = if p.turbulence.resolves_transition() { (0.0, 2.0) } else { p.wall_treatment.y_plus_range() };
-    let what = format!("wall y+ was {:.2}–{:.2} (median {:.2})", y.min, y.max, y.median);
+    let what = format!("wall y+ was {}", y.in_words(2));
     let pct = |x: f64| format!("{:.0} %", 100.0 * x);
     // the density-based solver's k-ω SST has no wall functions, whatever the physics' wall treatment says
     if density_based(f) {

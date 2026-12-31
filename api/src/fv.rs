@@ -1861,7 +1861,7 @@ impl WallMesh {
 
 /// The wall y+ of the first cells at the end of a RANS run against the range its wall
 /// treatment is accurate in, as a line for the output window: what to change when more than a
-/// tenth of the wall faces fall outside it. `None` without a RANS model (or DES) or walls. The
+/// tenth of the wall falls outside it. `None` without a RANS model (or DES) or walls. The
 /// automated sea mesh of a ship or lifeboat case has no prism layers on the hull, so the advice
 /// there never asks for a thinner or thicker first layer: it says the mesh has none (the advisor's
 /// `bp.mesh.prism_layers` says so before the run) and what to read from the run.
@@ -1873,32 +1873,27 @@ fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, walls: W
     let smooth = |b: usize| !rough.as_ref().is_some_and(|r| r.get(b).is_some_and(|k| *k > 0.0));
     // a wall on the sides of the region (the road under a car) has no layer to change
     let region_sides = region_side_faces(fields);
-    let mut y: Vec<f64> = v.iter().enumerate().filter(|(b, x)| x.is_finite() && **x > 0.0 && smooth(*b) && !region_sides.contains(b)).map(|(_, x)| *x).collect();
-    if y.is_empty() {
-        return None;
-    }
-    y.sort_by(f64::total_cmp);
+    let area = boundary_areas(fields);
     // the transition model resolves the laminar layer: low-y+ range whatever the treatment
     let transition = p.turbulence.resolves_transition();
     let (lo, hi) = if transition { WallTreatment::LowYPlus.y_plus_range() } else { p.wall_treatment.y_plus_range() };
-    let share = |n: usize| 100.0 * n as f64 / y.len() as f64;
-    let above = share(y.iter().filter(|x| **x > hi).count());
-    let below = share(y.iter().filter(|x| **x < lo).count());
-    let median = y[y.len() / 2];
-    let what = format!("Wall y+ {:.2}–{:.2}, median {median:.2} ({})", y[0], y[y.len() - 1], p.wall_treatment.label());
+    let wall = v.iter().enumerate().filter(|(b, _)| smooth(*b) && !region_sides.contains(b)).map(|(b, y)| (*y, area(b)));
+    let y = fluidcraft_advisor::YPlus::by_area(wall, (lo, hi))?;
+    let (above, below, median) = (100.0 * y.above, 100.0 * y.below, y.median);
+    let what = format!("Wall y+ {} with {}", y.in_words(2), p.wall_treatment.label());
     // what the layer remedies of a mesh with prism layers become on a sea mesh without any
     let thinner = if walls == WallMesh::Sea { String::new() } else { format!(", or {}", walls.thinner()) };
     let advice = match p.wall_treatment {
-        _ if transition && above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}: the transition model needs the first cell at y+ of about 1 to follow the laminar boundary layer, so {}", walls.thinner()),
-        WallTreatment::LowYPlus if above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}, too coarse for low y+: choose the all-y+ wall treatment{thinner}"),
+        _ if transition && above > 10.0 => format!("{above:.0} % of the wall is above y+ {hi}: the transition model needs the first cell at y+ of about 1 to follow the laminar boundary layer, so {}", walls.thinner()),
+        WallTreatment::LowYPlus if above > 10.0 => format!("{above:.0} % of the wall is above y+ {hi}, too coarse for low y+: choose the all-y+ wall treatment{thinner}"),
         WallTreatment::WallFunctions if below > 10.0 => {
             let thicker = if walls == WallMesh::Layers { ", or make the first prism layer thicker" } else { "" };
-            format!("{below:.0} % of the wall faces are below y+ {lo}, in the buffer layer where wall functions are inaccurate: choose the all-y+ wall treatment{thicker}")
+            format!("{below:.0} % of the wall is below y+ {lo}, in the buffer layer where wall functions are inaccurate: choose the all-y+ wall treatment{thicker}")
         }
         _ if above > 10.0 && walls == WallMesh::Sea => format!(
-            "{above:.0} % of the wall faces are above y+ {hi}, beyond the log layer: the sea mesh puts no prism layers on the hull, so there is no first layer to make thinner; read pressure loads, motions and the wave pattern from this run, not friction"
+            "{above:.0} % of the wall is above y+ {hi}, beyond the log layer: the sea mesh puts no prism layers on the hull, so there is no first layer to make thinner; read pressure loads, motions and the wave pattern from this run, not friction"
         ),
-        _ if above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}, beyond the log layer: {}", walls.thinner()),
+        _ if above > 10.0 => format!("{above:.0} % of the wall is above y+ {hi}, beyond the log layer: {}", walls.thinner()),
         // Spalart–Allmaras' skin friction is 2–8 % high with the first cell at y+ 3–8 and 5 % at
         // y+ 10 (VALIDATION.md)
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&median) => {
@@ -1907,6 +1902,15 @@ fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, walls: W
         _ => "fits the wall treatment".into(),
     };
     Some(format!("{what}: {advice}"))
+}
+
+/// The area of each boundary face of zone 0, in m² (1 for a mesh that has no faces to tell it): what a share of the wall goes by.
+fn boundary_areas(fields: &dyn FieldSource) -> impl Fn(usize) -> f64 {
+    let areas: Vec<f64> = match (!fields.zones().is_empty()).then(|| fields.mesh_view(0)) {
+        Some(fluidcraft_case::field::MeshView::Poly { mesh, .. }) => mesh.face_areas()[mesh.n_internal_faces()..].iter().map(|s| fluidcraft_mesh::geom::norm(*s)).collect(),
+        _ => vec![],
+    };
+    move |b| areas.get(b).copied().unwrap_or(1.0)
 }
 
 /// The boundary faces of zone 0 on the sides of the region, when there are other walls with a y+.
@@ -1931,16 +1935,13 @@ fn region_side_faces(fields: &dyn FieldSource) -> std::collections::HashSet<usiz
 fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, walls: WallMesh) -> Option<String> {
     phys.filter(|p| p.turbulence == Turbulence::KOmegaSst)?;
     let region_sides = region_side_faces(fields);
-    let mut y: Vec<f64> =
-        fields.boundary_values(0, "Wall y+")?.iter().enumerate().filter(|(b, x)| x.is_finite() && **x > 0.0 && !region_sides.contains(b)).map(|(_, x)| *x).collect();
-    if y.is_empty() {
-        return None;
-    }
-    y.sort_by(f64::total_cmp);
-    let above = 100.0 * y.iter().filter(|x| **x > 2.0).count() as f64 / y.len() as f64;
-    let what = format!("Wall y+ {:.2}–{:.2}, median {:.2}", y[0], y[y.len() - 1], y[y.len() / 2]);
+    let area = boundary_areas(fields);
+    let y = fields.boundary_values(0, "Wall y+")?;
+    let y = fluidcraft_advisor::YPlus::by_area(y.iter().enumerate().filter(|(b, _)| !region_sides.contains(b)).map(|(b, y)| (*y, area(b))), (0.0, 2.0))?;
+    let above = 100.0 * y.above;
+    let what = format!("Wall y+ {}", y.in_words(2));
     Some(if above > 10.0 {
-        format!("{what}: {above:.0} % of the wall faces are above y+ 2, and the density-based solver's k-ω SST has no wall functions: {}", walls.thinner())
+        format!("{what}: {above:.0} % of the wall is above y+ 2, and the density-based solver's k-ω SST has no wall functions: {}", walls.thinner())
     } else {
         format!("{what}: fits the wall-resolved k-ω SST")
     })
@@ -1991,19 +1992,20 @@ fn roughness_note(fields: &dyn FieldSource) -> Option<String> {
     })
 }
 
-/// Share of the wall faces whose boundary layer a transition model left laminar (intermittency
-/// below ½ in the wall cell), 0 to 1. `None` without a transition model.
+/// Share of the wall whose boundary layer a transition model left laminar (intermittency below ½
+/// in the wall cell), 0 to 1. `None` without a transition model.
 pub fn laminar_wall_share(fields: &dyn FieldSource) -> Option<f64> {
-    let g = fields.boundary_values(0, "Intermittency")?;
-    let wall: Vec<f64> = g.iter().copied().filter(|x| x.is_finite()).collect();
-    (!wall.is_empty()).then(|| wall.iter().filter(|x| **x < 0.5).count() as f64 / wall.len() as f64)
+    let (g, area) = (fields.boundary_values(0, "Intermittency")?, boundary_areas(fields));
+    let on = |keep: &dyn Fn(f64) -> bool| g.iter().enumerate().filter(|(_, g)| g.is_finite() && keep(**g)).map(|(b, _)| area(b)).sum::<f64>();
+    let wall = on(&|_| true);
+    (wall > 0.0).then(|| on(&|g| g < 0.5) / wall)
 }
 
 /// How much of the wall a transition run found laminar, as a line for the output window, with
 /// a hint when nearly none was (the fully turbulent model gives the same, faster).
 fn laminar_wall_note(fields: &dyn FieldSource) -> Option<String> {
     let share = laminar_wall_share(fields)?;
-    let what = format!("Laminar boundary layer on {:.0} % of the wall faces (intermittency below 0.5)", 100.0 * share);
+    let what = format!("Laminar boundary layer on {:.0} % of the wall (intermittency below 0.5)", 100.0 * share);
     Some(if share < fluidcraft_case::regime::TURBULENT_BELOW_SHARE {
         format!("{what}: the boundary layers turn turbulent almost at once, so k-ω SST without the transition model gives the same result faster")
     } else {
@@ -2306,7 +2308,7 @@ mod tests {
             let bare = wall_y_plus_note(&y, phys, WallMesh::Bare).unwrap();
             assert!(bare.contains("above y+ 300") && bare.ends_with("give the mesh prism layers"), "{w:?}: {bare}");
             let sea = wall_y_plus_note(&y, phys, WallMesh::Sea).unwrap();
-            assert!(sea.starts_with("Wall y+ 120.00–4000.00") && sea.contains("88 % of the wall faces are above y+ 300"), "{w:?}: {sea}");
+            assert!(sea.starts_with("Wall y+ 120.00–4000.00") && sea.contains("88 % of the wall is above y+ 300"), "{w:?}: {sea}");
             assert!(sea.contains("no prism layers on the hull") && sea.contains("pressure loads") && !sea.contains("make the first prism layer"), "{w:?}: {sea}");
         }
         // the other remedies lose their prism-layer half on a sea mesh and keep the treatment's
@@ -2328,45 +2330,74 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_road_under_a_car_does_not_make_the_layers_on_the_car_too_thick() {
-        /// The "Wall y+" of the boundary faces of a mesh.
-        struct OnMesh(Vec<f64>, fluidcraft_mesh::PolyMesh);
+    /// A field on the boundary faces of a mesh.
+    struct OnMesh(&'static str, Vec<f64>, fluidcraft_mesh::PolyMesh);
 
-        impl FieldSource for OnMesh {
-            fn zones(&self) -> Vec<ZoneInfo> {
-                vec![ZoneInfo { name: "Fluid".into(), cells: self.1.n_cells() }]
-            }
-            fn names(&self, _zone: usize) -> Vec<FieldInfo> {
-                Vec::new()
-            }
-            fn cell_values(&self, _zone: usize, _name: &str) -> Option<Cow<'_, [f64]>> {
-                None
-            }
-            fn cell_mask(&self, _zone: usize) -> Cow<'_, [CellType]> {
-                Cow::Borrowed(&[])
-            }
-            fn mesh_view(&self, _zone: usize) -> MeshView<'_> {
-                MeshView::Poly { mesh: &self.1, transform: Default::default() }
-            }
-            fn boundary_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
-                (name == "Wall y+").then(|| Cow::Borrowed(&self.0[..]))
-            }
+    impl FieldSource for OnMesh {
+        fn zones(&self) -> Vec<ZoneInfo> {
+            vec![ZoneInfo { name: "Fluid".into(), cells: self.2.n_cells() }]
         }
+        fn names(&self, _zone: usize) -> Vec<FieldInfo> {
+            Vec::new()
+        }
+        fn cell_values(&self, _zone: usize, _name: &str) -> Option<Cow<'_, [f64]>> {
+            None
+        }
+        fn cell_mask(&self, _zone: usize) -> Cow<'_, [CellType]> {
+            Cow::Borrowed(&[])
+        }
+        fn mesh_view(&self, _zone: usize) -> MeshView<'_> {
+            MeshView::Poly { mesh: &self.2, transform: Default::default() }
+        }
+        fn boundary_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+            (name == self.0).then(|| Cow::Borrowed(&self.1[..]))
+        }
+    }
 
-        let case = case_with(WallTreatment::AllYPlus);
-        // y+ 60 on what lies below, and 100 000 on the road above it
-        let note = |below: &str| {
-            let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, 2], [0.0; 3], [3.0, 1.0, 2.0]);
-            for (side, name) in b.sides.iter_mut().zip(["domain/x-", "domain/x+", "domain/y-", "domain/y+", below, "domain/z-"]) {
+    impl OnMesh {
+        /// A block with its sides named, and the field's value on some of them.
+        fn block(cells: [usize; 3], size: [f64; 3], sides: [&str; 6], field: &'static str, on: &[(&str, f64)]) -> OnMesh {
+            let mut b = fluidcraft_mesh::block::BlockMesh::new(cells, [0.0; 3], size);
+            for (side, name) in b.sides.iter_mut().zip(sides) {
                 side.0 = name.into();
             }
             let mesh = b.build().unwrap();
-            let mut y = vec![f64::NAN; mesh.n_faces() - mesh.n_internal_faces()];
-            for (name, value) in [(below, 60.0), ("domain/z-", 1e5)] {
-                mesh.patch(name).unwrap().faces().for_each(|f| y[f - mesh.n_internal_faces()] = value);
+            let mut values = vec![f64::NAN; mesh.n_faces() - mesh.n_internal_faces()];
+            for (name, value) in on {
+                mesh.patch(name).unwrap().faces().for_each(|f| values[f - mesh.n_internal_faces()] = *value);
             }
-            let fields = OnMesh(y, mesh);
+            OnMesh(field, values, mesh)
+        }
+    }
+
+    /// Where the layers of a wall end at another that has none, each of them has a strip of it, as far from it as the cell is
+    /// wide: many, and next to nothing of the wall.
+    #[test]
+    fn strips_of_wall_count_for_their_area_and_not_for_their_number() {
+        let case = case_with(WallTreatment::AllYPlus);
+        let sides = ["Car/End", "domain/x+", "domain/y-", "domain/y+", "Car/Floor", "domain/z-"];
+        // ten layers, a centimetre in all, on three square metres of floor
+        let at = |field, end, floor| OnMesh::block([3, 1, 10], [3.0, 1.0, 0.01], sides, field, &[("Car/End", end), ("Car/Floor", floor)]);
+        let y = at("Wall y+", 4000.0, 30.0);
+        let (phys, walls) = (Some(&case.setup.physics.0[0]), WallMesh::of(&case));
+        let note = wall_y_plus_note(&y, phys, walls).unwrap();
+        assert!(note.starts_with("Wall y+ 30.00–30.00 over 98 % of the wall (median 30.00) with All y+") && note.ends_with("fits the wall treatment"), "{note}");
+        let gas = gas_wall_y_plus_note(&y, phys, walls).unwrap();
+        assert!(gas.contains("100 % of the wall is above y+ 2"), "{gas}");
+        // the other way round the floor is what counts
+        let coarse = wall_y_plus_note(&at("Wall y+", 30.0, 4000.0), phys, walls).unwrap();
+        assert!(coarse.contains("100 % of the wall is above y+ 300"), "{coarse}");
+        let laminar = laminar_wall_share(&at("Intermittency", 1.0, 0.1)).unwrap();
+        assert!((laminar - 3.0 / 3.01).abs() < 1e-9, "{laminar}");
+    }
+
+    #[test]
+    fn the_road_under_a_car_does_not_make_the_layers_on_the_car_too_thick() {
+        let case = case_with(WallTreatment::AllYPlus);
+        // y+ 60 on what lies below, and 100 000 on the road above it
+        let note = |below: &str| {
+            let sides = ["domain/x-", "domain/x+", "domain/y-", "domain/y+", below, "domain/z-"];
+            let fields = OnMesh::block([3, 1, 2], [3.0, 1.0, 2.0], sides, "Wall y+", &[(below, 60.0), ("domain/z-", 1e5)]);
             let (phys, walls) = (Some(&case.setup.physics.0[0]), WallMesh::of(&case));
             (wall_y_plus_note(&fields, phys, walls).unwrap(), gas_wall_y_plus_note(&fields, phys, walls).unwrap())
         };
@@ -2374,6 +2405,6 @@ mod tests {
         assert!(all_y_plus.contains("60.00–60.00") && all_y_plus.ends_with("fits the wall treatment"), "{all_y_plus}");
         assert!(gas.contains("60.00–60.00"), "{gas}");
         // a channel's own floor and roof are its walls
-        assert!(note("domain/z+").0.contains("50 % of the wall faces are above y+ 300"), "{}", note("domain/z+").0);
+        assert!(note("domain/z+").0.contains("50 % of the wall is above y+ 300"), "{}", note("domain/z+").0);
     }
 }

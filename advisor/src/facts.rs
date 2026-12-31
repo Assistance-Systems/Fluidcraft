@@ -1127,34 +1127,47 @@ pub fn temperature_change(at: f64, start: f64) -> f64 {
     (at - start).abs().max(LEAST_CHANGE)
 }
 
-/// Wall y+ of the first cells.
+/// Wall y+ of the first cells, by the area of the wall they stand on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct YPlus {
+    /// The lowest and the highest, but for the hundredth of the wall at either end.
     pub min: f64,
     pub median: f64,
     pub max: f64,
-    /// Share of wall faces above / below the wall treatment's range (0–1).
+    /// Share of the wall above / below the wall treatment's range (0–1).
     pub above: f64,
     pub below: f64,
 }
 
 impl YPlus {
-    /// Statistics of `values` against the y+ range `(lo, hi)`; None without finite values.
-    pub fn of(values: &[f64], (lo, hi): (f64, f64)) -> Option<YPlus> {
-        let mut y: Vec<f64> = values.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
-        if y.is_empty() {
-            return None;
-        }
-        y.sort_by(f64::total_cmp);
-        let n = y.len() as f64;
-        Some(YPlus {
-            min: y[0],
-            median: y[y.len() / 2],
-            max: y[y.len() - 1],
-            above: y.iter().filter(|x| **x > hi).count() as f64 / n,
-            below: y.iter().filter(|x| **x < lo).count() as f64 / n,
-        })
+    /// Statistics of `values` against the y+ range `(lo, hi)`, on pieces of wall as large as each other; None without finite values.
+    pub fn of(values: &[f64], range: (f64, f64)) -> Option<YPlus> {
+        YPlus::by_area(values.iter().map(|y| (*y, 1.0)), range)
+    }
+
+    /// Statistics of the y+ on pieces of wall, each with its area, against the range `(lo, hi)`. Where the layers of one wall
+    /// stop against another that has none, each of them has a strip of that wall, thin and with a y+ of thousands: on a lorry
+    /// they were 11 % of the pieces and 0.5 % of the wall.
+    pub fn by_area(wall: impl IntoIterator<Item = (f64, f64)>, (lo, hi): (f64, f64)) -> Option<YPlus> {
+        let mut wall: Vec<(f64, f64)> = wall.into_iter().filter(|(y, area)| y.is_finite() && *y > 0.0 && *area > 0.0).collect();
+        wall.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let area: f64 = wall.iter().map(|w| w.1).sum();
+        // the y+ where `share` of the wall has less
+        let at = |share: f64| {
+            let mut sum = 0.0;
+            wall.iter().find(|w| {
+                sum += w.1;
+                sum > share * area
+            })
+        };
+        let share = |of: &dyn Fn(f64) -> bool| wall.iter().filter(|w| of(w.0)).map(|w| w.1).sum::<f64>() / area;
+        Some(YPlus { min: at(0.01)?.0, median: at(0.5)?.0, max: at(0.99)?.0, above: share(&|y| y > hi), below: share(&|y| y < lo) })
+    }
+
+    /// "0.05–46.71 over 98 % of the wall (median 2.64)".
+    pub fn in_words(&self, digits: usize) -> String {
+        format!("{:.digits$}–{:.digits$} over 98 % of the wall (median {:.digits$})", self.min, self.max, self.median)
     }
 }
 
