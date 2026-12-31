@@ -13,16 +13,18 @@
 //!
 //! ```text
 //! cargo run --release -p fluidcraft-fv --example dambreak_box -- [--h 0.02] [--t-end 3]
-//!     [--out dambreak-out] [--slip] [--mesh-only] [--gpu]
+//!     [--out dambreak-out] [--slip] [--mesh-only] [--gpu] [--sst] [--layers 0.004]
 //! ```
 //!
 //! `<out>/history_h<mm>.csv`: t, water height H1..H4 (m), pressure P1..P8 (kPa), the
 //! force on the box Fx, Fz (N) and the water volume error (the solver's monitor, which counts what has left through the open top).
 
 use fluidcraft_fv::auto_mesh::summary;
+use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
 use fluidcraft_fv::vof::inter::Settings;
 use fluidcraft_fv::vof::{FreeSurfaceBc, FreeSurfaceRun, TimeStepControl, TwoPhase};
 use fluidcraft_fv::FvMesh;
+use fluidcraft_mesh::layers::{add_layers, LayerSpec};
 use fluidcraft_mesh::octree::{generate, OctreeSpec, RefinementBox, Surface};
 use fluidcraft_mesh::V3;
 use std::io::Write;
@@ -98,6 +100,10 @@ pub struct Args {
     pub mesh_only: bool,
     /// Run the steps on the GPU (cargo feature `gpu`), 64-bit numbers; the outputs are written every millisecond.
     pub gpu: bool,
+    /// Thin cells along the floor and the box, the first so thick (m).
+    pub layers: Option<f64>,
+    /// The k-ω SST turbulence model, with walls for every y+ (laminar without).
+    pub sst: bool,
 }
 
 pub fn args() -> Args {
@@ -108,6 +114,8 @@ pub fn args() -> Args {
         noslip: true,
         mesh_only: false,
         gpu: false,
+        layers: None,
+        sst: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -129,6 +137,11 @@ pub fn args() -> Args {
             "--noslip" => a.noslip = true,
             "--mesh-only" => a.mesh_only = true,
             "--gpu" => a.gpu = true,
+            "--sst" => a.sst = true,
+            "--layers" => {
+                a.layers = Some(v[i + 1].parse().expect("--layers"));
+                i += 1;
+            }
             o => panic!("unknown argument {o}"),
         }
         i += 1;
@@ -265,7 +278,17 @@ pub fn simulate(a: &Args) {
     }
     let snap = fluidcraft_mesh::snap::snap(&mut oct.mesh, &[("box", body.as_slice())], 3);
     println!("snap: {snap:?}");
-    let mesh = oct.mesh;
+    let mesh = match a.layers {
+        None => oct.mesh,
+        Some(first) => {
+            // each 1.4 times the one before it, up to half a cell beside the box
+            let count = (1.0 + (0.25 * h * 0.4 / first)).log(1.4).floor().max(1.0) as usize;
+            let spec = LayerSpec::new(vec!["box".into(), "domain/z-".into()], count, first, 1.4);
+            let (mesh, report) = add_layers(&oct.mesh, &spec).expect("layers");
+            println!("layers: {report:?}");
+            mesh
+        }
+    };
     println!(
         "mesh: {} cells, {:?}; patches {:?}; {:.1} s",
         mesh.n_cells(),
@@ -309,6 +332,11 @@ pub fn simulate(a: &Args) {
     };
     let mut run = FreeSurfaceRun::new(s, control);
     run.solver.set_water(|x| x[0] > COLUMN_X && x[2] < COLUMN_H);
+    if a.sst {
+        // the water starts at rest: next to nothing to begin with, and the flow feeds it
+        let still = Inflow::from_intensity(1.0, 0.01, 1.0, 1e-6);
+        run.solver.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, still, &[]).expect("turbulence");
+    }
     println!(
         "water volume {:.5} m³ (exact {:.5})",
         run.solver.water_volume(),

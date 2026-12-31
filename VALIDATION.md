@@ -2140,7 +2140,7 @@ Five things more belong to walls and sides:
 | A stream that goes 0.1 m/s along the side that it leaves through, where the side says 0: its speed along it in the last cell after 4 s | 0.52 m/s | 0.10 m/s | 0.10 m/s |
 | A jet of oil (1e-4 m²/s) of 1 m/s beside cells 10 µm thin that end on the wall it comes out of: the highest speed in 0.3 s | 5.2 m/s | 1.03 m/s | |
 | The same where those cells lean by 31° one way, and the other | lost | 1.04, 1.16 m/s | |
-| A plate across a stream at Re 100 000 (k-ω SST), four, eight and 16 cells in its height: its drag over ½ρU² and its height | 2.46, 2.44, 2.46 | 2.52, 2.45, 2.49 | 2.45 (the solver for one fluid, 32 cells) |
+| A plate across a stream at Re 100 000 (k-ω SST), four, eight and 16 cells in its height: its drag over ½ρU² and its height | 2.46, 2.44, 2.46 | 2.53, 2.48, 2.49 | 2.45 (the solver for one fluid, 32 cells) |
 | The same if the cells behind its edges are held to their fluxes | | 2.36, 2.39, 2.45 | 2.45 |
 | A full tank that turns as one body, its inner part a sliding mesh: the pressure's rise from ring to ring over the exact, in the first step | 0.19 to 1.07 | 0.98 to 1.00 | 1 |
 | The same after 40 steps | 0.77 to 1.28 | 0.98 to 1.01 | 1 |
@@ -2217,15 +2217,15 @@ over t = 0.02–0.04 s is compared with the similarity solution, Cp_max = 6.927 
 | 180 × 180 | 7.01 | **+1.3 %** | 0.38 | 6.4–7.7 | 14.3 | +1.3 % | 6e-16 |
 | 60 × 60, thin cells at the wedge | 6.43 | −7.2 % | 0.30 | 5.2–7.4 | 14.2 | +0.1 % | 2e-15 |
 | 90 × 90, thin cells at the wedge | 6.80 | −1.9 % | 0.38 | 5.9–7.5 | 14.2 | +0.4 % | 5e-15 |
-| 120 × 120, thin cells at the wedge | 6.71 | −3.1 % | 0.38 | 5.7–7.7 | 14.2 | +0.1 % | 3e-15 |
+| 120 × 120, thin cells at the wedge | 6.94 | +0.2 % | 0.38 | 6.3–7.7 | 14.3 | +1.1 % | 4e-15 |
 | Similarity solution | 6.927 | | 0.4243 | | 14.139 | | |
 
 The force is within 2 % of the similarity solution on every grid. Up to 0.14.0 it was 4 to 6 % over it, on all of
 them: the last cell of water got half of its push from the pressure, as if the surface lay half a cell farther out
 ("The face between water and air" above). The peak comes up to the right one as the cells get smaller. On 60 × 60 cells it is
 12 % low, more than the brief allows (up to 0.14.0 6 %), so the case's own grids are 90, 120 and 180. The three below them have
-cells at the wedge that grow tenfold away from it instead of threefold: the peak is up to 2 % higher there, and the force the
-same within 1 %. Shorter steps (an interface Courant number of 0.1 instead of 0.25) move neither by more than 1 % on 60 × 60 cells. The run starts from a potential-flow velocity field (weighted by 1/ρ) so the first
+cells at the wedge that grow tenfold away from it instead of threefold: the peak is 3 to 6 % higher there, within 2 % of the
+right one from 90 cells on, and the force the same within 1 %. Shorter steps (an interface Courant number of 0.1 instead of 0.25) move neither by more than 1 % on 60 × 60 cells. The run starts from a potential-flow velocity field (weighted by 1/ρ) so the first
 steps do not produce a pressure spike.
 
 The force is that of the averaged profile on the whole wedge, per unit length: ∫Cp dη / tan β. The similarity
@@ -2328,12 +2328,12 @@ along its length, dropped into calm water (TalTech, Data in Brief 56, 110818; da
 | Cells along the bottom | P1 (27°, 83 mm) | P2 (167 mm) | P5 (23.5°, 83 mm) | P6 (167 mm) |
 |---|---|---|---|---|
 | 40 | 0.71 | 1.01 | 0.81 | 1.15 |
-| 60 | 0.79 | 1.09 | 0.94 | 1.45 |
-| 80 | 0.94 | 1.17 | 0.95 | 1.49 |
+| 60 | 0.79 | 1.07 | 0.93 | 1.47 |
+| 80 | 0.91 | 1.15 | 0.97 | 1.44 |
 
 (computed peak over measured.) Next to the keel the section comes up to the measured slamming
-pressure as the cells get smaller, to within 6 % on 80 cells, and the wetted width grows at about the measured rate. Farther out it is 1.2 to 3.5 × too high,
-and the strip estimate of the total force is 2.3 × the m (a + g) from the drop's IMU.
+pressure as the cells get smaller, to within 9 % on 80 cells, and the wetted width grows at about the measured rate. Farther out it is 1.15 to 3.3 × too high,
+and the strip estimate of the total force is 2.4 × the m (a + g) from the drop's IMU.
 
 The whole wedge in 3D (`fv/examples/taltech_wedge.rs`, octree mesh with 12.5 mm cells, 365 000
 cells) moves along the measured speed or falls freely in heave. These runs are from a version before 0.13.0 and have not

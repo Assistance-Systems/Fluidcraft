@@ -17,7 +17,7 @@ error below 1e-9.
 
 Mesh: n × n graded cells (grading 3 along the wedge towards the apex, 0.3 across, so the cells
 next to the wedge are not much thinner than they are long). With thinner cells there (grading 0.1
-across, `GY=0.1`) the peak is up to 2 % higher on the same grid (−8.4, −6.4 and −3.1 % on 60, 90 and 120) and the
+across, `GY=0.1`) the peak is 3 to 6 % higher on the same grid (−7.2, −1.9 and +0.2 % on 60, 90 and 120) and the
 force the same within 1 %.
 
 The family starts at 90 × 90. On 60 × 60 cells the peak is 12 % low, and the force 1 % high like on the

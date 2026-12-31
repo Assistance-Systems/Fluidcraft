@@ -97,7 +97,9 @@ format or the command layer. The Windows package carries the newest version's no
   solver took the wall's own speed for the slope of the flow in the whole cell beside it. What left through the top of that cell got half as much speed again. Where
   water meets a wall head on, the cells along the wall were 22 % of the stream's speed off; now it is 0.2 %, as on a wall without friction. The front of
   a dam break follows the measured one more closely while it is deep (within 2.4 % instead of 3.5 on 16 cells across the dam), and runs 2 to 8 % ahead
-  of it later, where the film is too thin for the cells to see the floor's friction. Layers that the cells do resolve keep their slopes.
+  of it later, where the film is too thin for the cells to see the floor's friction. Layers that the cells do resolve keep their slopes. In front of
+  a box or a wall that a stream runs into, the pool of slow water now comes only when the mesh has room for the layer that the floor slows down:
+  a few thin cells along the floor, with a turbulence model. Coarse cells made one by the error.
 - **A filter, a net or plants under a free surface take their whole pressure drop.** They held back the water in the cells that they fill, and where
   they end half of that was lost. So a tight filter took 3 to 5 % too little of the pressure, and in a stream of 1 m/s the cells at its ends were 1.3 to 2.7 m/s
   off. Now they act on the faces between the cells, as the pressure does: the pressure drop is right on every shape of cell, the stream stays even, and

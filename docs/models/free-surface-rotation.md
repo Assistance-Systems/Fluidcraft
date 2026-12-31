@@ -214,7 +214,7 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
   without it its own surface drives it round 2 to 3 % too fast.
 * A steep vortex on a coarse grid flattens a little on its own. One without friction, its surface at up to 68°, should
   stand still. On the grid of the stirred tank without baffles (84 cells round) it keeps 59.8 of its 60.2 mm at the shaft for
-  0.45 s; with 36 cells round 38.2 of 39.0 mm for 0.3 s.
+  0.45 s; with 36 cells round 38.1 of 39.0 mm for 0.3 s.
 * Scenes of a free-surface run draw the mesh as glued, turned with the rotor.
 * Actuator lines are still refused in free-surface runs.
 
