@@ -106,7 +106,7 @@ pub struct RunManifest {
     pub fluidcraft_version: String,
     /// The case file the run was started from (None for a case never saved).
     pub case_file: Option<PathBuf>,
-    /// "lbm", "fv_rans", …
+    /// "lbm", "fv_rans" or "fv_density", as the case names its method.
     pub solver: String,
     pub device: String,
     /// Grid size, time step and the like, in one line.

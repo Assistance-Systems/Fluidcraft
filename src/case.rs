@@ -707,6 +707,15 @@ impl SolverMethod {
         matches!(self, SolverMethod::Lbm { .. } | SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. })
     }
 
+    /// The method as the case file names it, and the file of a run: "lbm", "fv_rans" or "fv_density".
+    pub fn name(&self) -> &'static str {
+        match self {
+            SolverMethod::Lbm { .. } => "lbm",
+            SolverMethod::FvRans { .. } => "fv_rans",
+            SolverMethod::FvDensity { .. } => "fv_density",
+        }
+    }
+
     /// A finite-volume method (pressure-based or density-based), on a polyhedral mesh.
     pub fn is_fv(&self) -> bool {
         matches!(self, SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. })

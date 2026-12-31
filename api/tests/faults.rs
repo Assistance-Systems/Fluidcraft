@@ -69,3 +69,16 @@ fn a_fault_in_a_finite_volume_run_costs_that_run() {
 fn a_fault_in_a_lattice_run_costs_that_run() {
     a_fault_costs_the_run_it_is_in("lbm", false);
 }
+
+/// One that ends before its first step is kept as a run of the solver it was for. (It was said to be the lattice's.)
+#[test]
+fn a_run_that_never_started_says_which_solver_it_was_for() {
+    let dir = temp("early");
+    let mut s = ball(&dir, true);
+    s.tap = Some(Arc::new(|_, e| assert!(!matches!(e, RunEvent::Ready { .. }), "before the first step")));
+    let st = finish(&mut s);
+    assert_eq!(st["state"], "failed", "{st}");
+    let m = fluidcraft_case::results::read_manifest(&dir.join("out/runs/001")).unwrap();
+    assert_eq!((m.solver.as_str(), m.state.as_str(), m.steps), ("fv_rans", "failed", 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}

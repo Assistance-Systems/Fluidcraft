@@ -870,7 +870,7 @@ impl Session {
 
     fn result_writer(&self) -> Result<fluidcraft_case::results::RunWriter, String> {
         use fluidcraft_case::results::{Column, RunManifest, RunWriter};
-        let mut m = RunManifest::new(0, "lbm");
+        let mut m = RunManifest::new(0, self.case.solver.method.name());
         m.fluidcraft_version = env!("CARGO_PKG_VERSION").into();
         m.case_file = self.runs_of.clone().or_else(|| self.case_path.clone());
         let read = self.files();
