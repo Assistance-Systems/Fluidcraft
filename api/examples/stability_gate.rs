@@ -62,18 +62,19 @@ fn cylinder_y(d: f64, len: f64, n: usize) -> Tris {
 }
 
 /// A NACA 0012 wing section, chord 1 along x, span `span` along y, sharp trailing edge, at angle of
-/// attack `aoa` degrees (nose at the origin).
-fn wing(span: f64, aoa: f64) -> Tris {
+/// attack `aoa` degrees (nose at the origin). `cut` is where the section ends: 1.0 gives the sharp
+/// trailing edge, less a blunt, flat one.
+fn wing(span: f64, aoa: f64, cut: f64) -> Tris {
     let n = 60;
     let thick = |x: f64| 5.0 * 0.12 * (0.2969 * x.sqrt() - 0.1260 * x - 0.3516 * x * x + 0.2843 * x.powi(3) - 0.1036 * x.powi(4));
     // closed outline: upper surface from the trailing edge to the nose, then the lower surface back
     let mut pts: Vec<[f64; 2]> = Vec::new();
     for i in 0..=n {
-        let x = 1.0 - (std::f64::consts::FRAC_PI_2 * i as f64 / n as f64).sin();
+        let x = cut * (1.0 - (std::f64::consts::FRAC_PI_2 * i as f64 / n as f64).sin());
         pts.push([x, thick(x)]);
     }
     for i in 1..=n {
-        let x = 1.0 - (std::f64::consts::FRAC_PI_2 * (n - i) as f64 / n as f64).sin();
+        let x = cut * (1.0 - (std::f64::consts::FRAC_PI_2 * (n - i) as f64 / n as f64).sin());
         pts.push([x, -thick(x)]);
     }
     let a = aoa.to_radians();
@@ -199,11 +200,13 @@ fn cases() -> Vec<Case> {
         c("plate-normal", Quick, "plate", 20.0, "k_omega_sst", 0, false, 0.5, 0.04, 200, 1.0, (0.2, 3.5), None),
         c("cylinder-layers", Quick, "cylinder", 20.0, "k_omega_sst", 5, false, 0.5, 0.1, 200, 2.0, (0.0, 2.5), None),
         c("wing-layers", Quick, "wing", 40.0, "k_omega_sst", 5, false, 0.5, 0.04, 200, 2.0, (-0.2, 1.0), None),
+        c("wing-blunt-layers", Quick, "wing-blunt", 40.0, "k_omega_sst", 5, false, 0.5, 0.04, 200, 2.0, (-0.2, 1.5), None),
         c("car-layers-coarse", Quick, "car", 30.0, "k_omega_sst", 5, true, 0.8, 0.125, 200, 2.0, (0.0, 1.5), None),
         c("car-nolayers-coarse", Quick, "car", 30.0, "k_omega_sst", 0, true, 0.8, 0.125, 200, 2.0, (0.0, 1.5), None),
         // standard: the mesh sizes people actually run (a few 100 000 cells), 300 steps
         c("car-layers-medium", Standard, "car", 30.0, "k_omega_sst", 5, true, 0.5, 0.0625, 300, 2.0, (0.0, 1.5), None),
         c("car-layers-fine", Standard, "car", 30.0, "k_omega_sst", 5, true, 0.45, 0.03, 300, 2.0, (0.0, 1.5), None),
+        c("wing-blunt-layers-medium", Standard, "wing-blunt", 40.0, "k_omega_sst", 5, false, 0.3, 0.025, 300, 2.0, (-0.2, 1.5), None),
         c("sphere-layers-medium", Standard, "sphere", 17.1, "k_omega_sst", 8, false, 0.25, 0.04, 300, 0.785, (-0.3, 1.5), None),
         c("wing-layers-medium", Standard, "wing", 40.0, "k_omega_sst", 5, false, 0.3, 0.025, 300, 2.0, (-0.2, 1.0), Some("found by the gate 2026-12-31: diverges at step 30 on 325 000 to 357 000 cells with 5 or 8 layers, also with PR 115; the 113 000-cell wing-layers passes")),
     ]
@@ -237,7 +240,8 @@ fn run_case(c: &Case, out_dir: &Path, steps_override: Option<usize>) -> Result<O
         "cube" => cuboid([-0.5, -0.5, -0.5], [1.0, 1.0, 1.0]),
         "plate" => cuboid([-0.025, -0.5, -0.5], [0.05, 1.0, 1.0]),
         "cylinder" => cylinder_y(1.0, 2.0, 96),
-        "wing" => wing(2.0, 4.0),
+        "wing" => wing(2.0, 4.0, 1.0),
+        "wing-blunt" => wing(2.0, 4.0, 0.8),
         "car" => car(4.4),
         other => return Err(format!("unknown shape {other}")),
     };
