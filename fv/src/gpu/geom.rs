@@ -91,6 +91,17 @@ pub(crate) fn planes(v: &[V3]) -> Vec<f64> {
     out
 }
 
+/// `v` as 3 planes that each start a multiple of `stride` numbers apart (`stride >= v.len()`, the padding is 0): a plane
+/// can be bound alone as a window of the buffer, which the device's alignment of window offsets allows when `stride`
+/// numbers are a multiple of it.
+pub(crate) fn planes_strided(v: &[V3], stride: usize) -> Vec<f64> {
+    let mut out = vec![0.0; 3 * stride];
+    for k in 0..3 {
+        out[k * stride..k * stride + v.len()].par_iter_mut().enumerate().for_each(|(i, o)| *o = v[i][k]);
+    }
+    out
+}
+
 /// Planes as vectors.
 pub(crate) fn from_planes(p: &[f64]) -> Vec<V3> {
     let n = p.len() / 3;
@@ -120,9 +131,13 @@ pub struct GpuGeom {
     pub vol: wgpu::Buffer,
     /// Cell centres (3 planes of `n_cells`).
     pub cc: wgpu::Buffer,
-    /// Face area vectors, owner to neighbour (3 planes of `n_faces`).
+    /// Numbers between the starts of the planes of the face vectors below (`sf`, `fc`, `fcn`, `dlt`): `n_faces` rounded up to
+    /// the device's alignment of binding offsets. A kernel binds each plane alone, as a window of `n_faces` numbers, so
+    /// that a mesh is limited by one plane fitting a binding and not by the three (see [`GpuGeom::plane_windows`]).
+    pub plane_stride: usize,
+    /// Face area vectors, owner to neighbour (3 planes of `n_faces`, `plane_stride` apart).
     pub sf: wgpu::Buffer,
-    /// Face centres (3 planes of `n_faces`).
+    /// Face centres (3 planes of `n_faces`, `plane_stride` apart).
     pub fc: wgpu::Buffer,
     /// The centre of every internal face as its neighbour sees it, across the period for a periodic
     /// face (3 planes of `n_faces`; the boundary faces' are their own); `None` on a mesh without coupled
@@ -171,17 +186,26 @@ impl GpuGeom {
                 Ok(())
             }
         };
-        fit("the face vectors", 3 * nf)?;
+        // a face vector is bound plane by plane (windows of `nf` numbers) in a buffer of three planes
+        let align = (ctx.limits.min_storage_buffer_offset_alignment as usize).max(4);
+        let stride = nf.div_ceil(align / rs as usize).max(1) * (align / rs as usize);
+        fit("a plane of the face vectors", nf)?;
+        // (the three planes together only have to fit a buffer, not a binding)
+        let total = 3 * stride as u64 * rs;
+        if total > ctx.limits.max_buffer_size {
+            return Err(format!("the face vectors of this mesh ({n} cells, {nf} faces) take {} on {}, more than a buffer of the device holds ({})", size(total), ctx.adapter_name, size(ctx.limits.max_buffer_size)));
+        }
         fit("the cell vectors", 3 * n)?;
         let up = |label: &str, data: &[f64]| ctx.storage_from(label, &pack(prec, data));
+        let upv = |label: &str, v: &[V3]| ctx.storage_from(label, &pack(prec, &planes_strided(v, stride)));
         let fpat: Vec<u32> = m.face_patch.iter().map(|&p| p as u32).collect();
         let fcn = if coupled > 0 {
-            fit("the face centres as the neighbours see them", 3 * nf)?;
+
             let mut seen = m.mesh.face_centres().to_vec();
             for cf in m.mesh.coupled().into_iter().flat_map(|c| c.faces()) {
                 seen[cf.face] = cf.centre;
             }
-            Some(up("face-centres-seen-by-neighbours", &planes(&seen)))
+            Some(upv("face-centres-seen-by-neighbours", &seen))
         } else {
             None
         };
@@ -202,14 +226,21 @@ impl GpuGeom {
             patches,
             vol: up("volumes", m.mesh.cell_volumes()),
             cc: up("cell-centres", &planes(m.mesh.cell_centres())),
-            sf: up("face-areas", &planes(m.mesh.face_areas())),
-            fc: up("face-centres", &planes(m.mesh.face_centres())),
+            plane_stride: stride,
+            sf: upv("face-areas", m.mesh.face_areas()),
+            fc: upv("face-centres", m.mesh.face_centres()),
             fcn,
             n_coupled: coupled,
-            dlt: up("deltas", &planes(&m.delta)),
+            dlt: upv("deltas", &m.delta),
             wt: up("weights", &m.weight),
             fpat: ctx.storage_from("face-patches", bytemuck::cast_slice(&fpat)),
         })
+    }
+
+    /// The window of plane `k` (0, 1, 2) of a face-vector buffer of this geometry: `n_faces` numbers.
+    pub fn plane_windows<'a>(&self, buf: &'a wgpu::Buffer) -> [wgpu::BufferBinding<'a>; 3] {
+        let rs = self.prec.bytes() as u64;
+        std::array::from_fn(|k| wgpu::BufferBinding { buffer: buf, offset: (k * self.plane_stride) as u64 * rs, size: wgpu::BufferSize::new((self.n_faces.max(1) as u64) * rs) })
     }
 
     /// The face centres as the neighbours see them ([`Role::Fcn`](super::Role::Fcn)): `fcn`, or the face centres
@@ -221,7 +252,7 @@ impl GpuGeom {
     /// Bytes of device memory the geometry takes.
     pub fn bytes(&self) -> usize {
         let rs = self.prec.bytes();
-        rs * (self.n_cells * (4 + self.overreaching.is_some() as usize) + self.n_faces * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal)
+        rs * (self.n_cells * (4 + self.overreaching.is_some() as usize) + self.plane_stride * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal)
             + 4 * (self.n_faces - self.n_internal)
     }
 }

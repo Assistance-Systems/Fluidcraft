@@ -168,7 +168,12 @@ impl GpuContext {
                 .map_err(|e| format!("no GPU adapter: {e}"))?,
         };
         let info = adapter.get_info();
-        let limits = adapter.limits();
+        let mut limits = adapter.limits();
+        // `FLUIDCRAFT_GPU_BINDING_CAP` (bytes) opens the device with a smaller storage-buffer binding, as a Direct3D 12 driver
+        // under WSL has (128 MiB): a test of the code that keeps big arrays in windows, on a machine that binds more
+        if let Some(cap) = std::env::var("FLUIDCRAFT_GPU_BINDING_CAP").ok().and_then(|v| v.parse::<u64>().ok()) {
+            limits.max_storage_buffer_binding_size = limits.max_storage_buffer_binding_size.min(cap);
+        }
         let f64 = adapter.features().contains(wgpu::Features::SHADER_F64);
         let base = if f64 { wgpu::Features::SHADER_F64 } else { wgpu::Features::empty() };
         let open = |features: wgpu::Features| {
