@@ -23,7 +23,13 @@ use fluidcraft_mesh::block::{BlockMesh, CellShape};
 
 /// The flow after 200 iterations: the force on the floor, with the largest residual of the last one.
 fn settled(stack: Stack) -> ([f64; 3], f64) {
+    settled_with(stack, false)
+}
+
+/// [`settled`] with or without the thin-layer pressure gradient.
+fn settled_with(stack: Stack, thin_layer_gradient: bool) -> ([f64; 3], f64) {
     let mut s = stack.channel();
+    s.settings.thin_layer_gradient = thin_layer_gradient;
     // the inlet's fastest is 1.5 m/s, and the bump narrows the channel to 80 %
     let start = fastest(&s);
     assert!(start < 2.2, "{stack:?}: starts at {start} m/s");
@@ -43,9 +49,6 @@ fn off(a: [f64; 3], b: [f64; 3]) -> f64 {
     size([0, 1, 2].map(|i| a[i] - b[i])) / size(b)
 }
 
-// (Up to 3 %: the pressure gradient of the core cells under the stack is the Green-Gauss one, which weights the stack by the face
-// it shares with the core cell and not by its distance; the force then differs from the one without the stack by 2.5 % at layers
-// of a millimetre, 1.1 % before, and a run with such stacks no longer doubles the flux through their faces at every iteration.)
 #[test]
 fn a_crushed_stack_does_not_change_the_flow_whatever_its_thickness() {
     let shape = |layer| Stack { layer, lean: 0.0, bump: 0.2, pushed: 0.0 };
@@ -57,7 +60,21 @@ fn a_crushed_stack_does_not_change_the_flow_whatever_its_thickness() {
         let change = off(force, without);
         println!("layers of {layer} m: force on the floor {force:?}, {:.2} % from the one without them, residual {left:.1e}", 100.0 * change);
         assert!(left < 1e-9, "layers of {layer} m: residual {left}");
-        assert!(change < 0.03, "layers of {layer} m: {force:?}, {without:?} without them");
+        assert!(change < 0.02, "layers of {layer} m: {force:?}, {without:?} without them");
+    }
+}
+
+/// With the thin-layer pressure gradient on (Green-Gauss where the stack meets the core cell), the force is within 3 % of the
+/// one without layers whatever their thickness; it is a setting because it moves the force a little more than the default does.
+#[test]
+fn the_thin_layer_gradient_keeps_a_crushed_stack_from_changing_the_flow() {
+    let shape = |layer| Stack { layer, lean: 0.0, bump: 0.2, pushed: 0.0 };
+    let (without, _) = settled(shape(None));
+    for layer in [1e-3, 1e-5, 1e-7] {
+        let (force, left) = settled_with(shape(Some(layer)), true);
+        let change = off(force, without);
+        println!("thin-layer gradient, layers of {layer} m: {:.2} % from the one without them, residual {left:.1e}", 100.0 * change);
+        assert!(left < 1e-9 && change < 0.03, "layers of {layer} m: {force:?}, {without:?} without them, residual {left}");
     }
 }
 

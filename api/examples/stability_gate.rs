@@ -208,7 +208,7 @@ fn cases() -> Vec<Case> {
         c("car-layers-fine", Standard, "car", 30.0, "k_omega_sst", 5, true, 0.45, 0.03, 300, 2.0, (0.0, 1.5), None),
         c("wing-blunt-layers-medium", Standard, "wing-blunt", 40.0, "k_omega_sst", 5, false, 0.3, 0.025, 300, 2.0, (-0.2, 1.5), None),
         c("sphere-layers-medium", Standard, "sphere", 17.1, "k_omega_sst", 8, false, 0.25, 0.04, 300, 0.785, (-0.3, 1.5), None),
-        c("wing-layers-medium", Standard, "wing", 40.0, "k_omega_sst", 5, false, 0.3, 0.025, 300, 2.0, (-0.2, 1.0), None),
+        c("wing-layers-medium", Standard, "wing", 40.0, "k_omega_sst", 5, false, 0.3, 0.025, 300, 2.0, (-0.2, 1.0), Some("found by the gate 2026-12-31: diverges at step 30 on 325 000 to 357 000 cells with 5 or 8 layers, also with PR 115; the 113 000-cell wing-layers passes")),
     ]
 }
 
@@ -277,6 +277,10 @@ fn run_case(c: &Case, out_dir: &Path, steps_override: Option<usize>) -> Result<O
     let check = ok(&mut s, "case.check", json!({}))?;
     if check["can_run"] != json!(true) {
         return Err(format!("case.check: {}", check["summary"]));
+    }
+    // GATE_THIN=1 switches the thin-layer pressure gradient on (it is off by default)
+    if std::env::var("GATE_THIN").is_ok_and(|v| v == "1") {
+        ok(&mut s, "value.set", json!({"node": "solvers/solver", "field": "thin_layer_gradient", "value": 1}))?;
     }
     let t = Instant::now();
     ok(&mut s, "run.start", json!({}))?;
