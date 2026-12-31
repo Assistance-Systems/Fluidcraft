@@ -88,6 +88,7 @@ const BY_MESSAGE: &[(&str, &str, &str)] = &[
         "a Draft stops as soon as",
         "A Draft stops once its answer has roughly settled, before the error measure has dropped far. That is as it should be.",
     ),
+    ("bp.convergence.residuals", "this Draft ended before", "This Draft ended before its answer had come to rest. It checks the set-up: run at Standard for a result to use."),
 ];
 
 const PLAIN: &[(&str, &str)] = &[

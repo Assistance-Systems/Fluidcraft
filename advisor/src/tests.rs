@@ -280,10 +280,17 @@ fn a_draft_that_ends_before_all_has_settled_is_sent_on_to_standard() {
     assert_eq!(convergence(&f), [("bp.convergence.residuals".to_string(), Severity::Warning), ("bp.convergence.settled".to_string(), Severity::Warning)]);
     // a Draft ends when its headline value has roughly settled: that the rest has not is told,
     // but the next step is Standard, not more iterations on the coarse mesh
-    f.run = Some(RunFacts { draft: true, ..run });
+    let drag = Settling { spread: 0.004, drift: 0.004, ..still("Drag coefficient") };
+    f.stopping.watched = vec![drag.report.clone()];
+    f.run = Some(RunFacts { draft: true, settled: vec![drag.clone(), still("Side force")], ..run });
     assert_eq!(convergence(&f), [("bp.convergence.residuals".to_string(), Severity::Info), ("bp.convergence.settled".to_string(), Severity::Info)]);
     let v = verdict(&advise(&f), f.run.as_ref(), &f.study);
     assert_eq!((v.stage, v.next.contains("run at Standard")), (Stage::ReadyToRun, true), "{v:?}");
+    let residuals = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.convergence.residuals").map(|i| i.message);
+    assert!(residuals(&f).unwrap().ends_with("a Draft stops as soon as its answer has roughly settled"));
+    // or when its iterations are up
+    f.run.as_mut().unwrap().settled[0].drift = 0.09;
+    assert!(residuals(&f).unwrap().ends_with("this Draft ended before its answer had settled"));
 }
 
 #[test]
@@ -315,6 +322,10 @@ fn a_small_load_that_hardly_counts_leaves_a_settled_result_valid() {
     assert!(severity == Severity::Info && text.contains("the forces are flat"), "{text}");
     let plainly = |rule: &str| plain_for(all.iter().find(|i| i.rule == rule).unwrap()).unwrap();
     assert!(plainly("bp.convergence.settled").contains("The answer holds") && plainly("bp.convergence.residuals").contains("have come to rest"));
+    // inside a pipe nobody asks for forces
+    let pipe = Facts { passage: Some(fluidcraft_case::regime::Passage { speed: 1.0, nu: 1e-6, diameter: 0.05 }), ..f.clone() };
+    let (_, text) = of(&advise(&pipe), "bp.convergence.residuals").unwrap();
+    assert!(text.contains("but the answer has settled"), "{text}");
     assert_eq!(verdict(&all, f.run.as_ref(), &f.study).stage, Stage::Valid);
     // swinging as little it says nothing about the flow, and moving by 1.4 % of the drag it counts
     f.run = Some(run(Settling { drift: 0.01, ..side(0.1) }));
@@ -369,12 +380,28 @@ fn an_answer_that_has_settled_stands_although_a_load_beside_it_swings() {
     let i = of(&f, "bp.convergence.residuals").unwrap();
     assert!(i.severity == Severity::Info && i.message.ends_with("but the answer has settled"), "{}", i.message);
     assert_eq!(verdict(&advise(&f), f.run.as_ref(), &f.study).stage, Stage::Valid);
+    // the lift of a drone, a thirtieth of its drag, swings by more than itself
+    f.run = run(warm(0.0034), Settling { of_largest: Some(0.033), ..lift(1.21) });
+    let i = of(&f, "bp.convergence.settled").unwrap();
+    assert!(i.message.starts_with("Lift force keeps swinging by 121 %, 4.0 % of the case's largest load, at the end of the steady run, but"), "{}", i.message);
     // one that sways by less than the flow of an unsteady run does leaves it standing too, but not one that keeps falling
     for (drift, severity, says) in [(0.01, Severity::Info, "Lift force keeps swinging by 4 %"), (0.03, Severity::Warning, "Lift force still moves by 4.0 %")] {
         f.run = run(warm(0.0034), Settling { drift, of_largest: Some(0.6), ..lift(0.04) });
         let i = of(&f, "bp.convergence.settled").unwrap();
         assert!(i.severity == severity && i.message.starts_with(says), "{i:?}");
     }
+    // the drag itself stands beside a temperature too, but not beside a load that the run is made for
+    let swings = Settling { spread: 0.07, drift: 0.01, ..drag.clone() };
+    let two = |of: Settling| Some(RunFacts { finished: true, steady: true, steps: 347, settled: vec![of, swings.clone()], ..Default::default() });
+    f.run = two(warm(0.008));
+    assert!(of(&f, "bp.physics.unsteady_flow").is_none(), "{:?}", advise(&f));
+    let i = of(&f, "bp.convergence.settled").unwrap();
+    assert_eq!(
+        (i.severity, i.message.as_str()),
+        (Severity::Info, "Drag force keeps swinging by 7 % at the end of the steady run, but the answer has settled (Highest temperature of Sink)")
+    );
+    f.run = two(Settling { change: None, ..warm(0.008) });
+    assert!(of(&f, "bp.physics.unsteady_flow").is_some(), "{:?}", advise(&f));
     // a lift about zero swings by a share of the drag itself
     let about_zero = |swings: f64| Settling { scale: Some(("Drag force".into(), 1.4e-3)), of_largest: None, ..lift(swings) };
     f.run = run(warm(0.0034), about_zero(0.12));

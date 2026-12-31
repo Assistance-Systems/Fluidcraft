@@ -3924,10 +3924,13 @@ pub const SWINGS_BESIDE_THE_ANSWER: f64 = 0.2;
 
 /// Whether the answer of the steady run `r` stands although `s` swings to its end: all that the
 /// stopping criteria watch has settled, `s` is a load that none of them watches, and it swings by
-/// little beside the largest one.
+/// little beside the largest one. A run made for temperatures alone has the largest load and the drag
+/// beside its answer too.
 fn beside_the_answer(f: &Facts, r: &crate::RunFacts, s: &crate::Settling) -> bool {
-    let of_load = if s.scale.is_some() { Some(s.spread) } else { s.of_largest.map(|share| share * s.spread) };
     let watched = |x: &crate::Settling| f.stopping.watched.contains(&x.report);
+    let for_temperatures = || s.change.is_none() && r.settled.iter().filter(|x| watched(x)).all(|x| x.change.is_some());
+    let share = if s.scale.is_some() { Some(1.0) } else { s.of_largest.or_else(|| for_temperatures().then_some(1.0)) };
+    let of_load = share.map(|share| share * s.spread);
     let swings = s.own_trend(true) != Trend::Settled && s.sways();
     swings && !watched(s) && of_load.is_some_and(|x| x < SWINGS_BESIDE_THE_ANSWER) && answer(f, r).is_some()
 }
@@ -4016,11 +4019,14 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
             if *orders < 3.0 && !unsteady {
                 let text = format!("the {eq} residual fell only {orders:.1} orders of magnitude (best practice: at least 3)");
                 v.push(if settled {
-                    let flat = if r.settled.iter().any(beside) { "the answer has settled" } else { "the forces are flat" };
+                    // (inside a pipe nobody asks for forces)
+                    let answer = f.passage.is_some() || r.settled.iter().any(beside);
+                    let flat = if answer { "the answer has settled" } else { "the forces are flat" };
                     Issue::info("plots", format!("{text}, but {flat}")).rule("bp.convergence.residuals")
                 } else if r.draft {
                     // more iterations on its coarse mesh make no result to use: Standard does
-                    Issue::info("plots", format!("{text}: a Draft stops as soon as its answer has roughly settled")).rule("bp.convergence.residuals")
+                    let why = if answer(f, r).is_some() { "a Draft stops as soon as its answer has roughly settled" } else { "this Draft ended before its answer had settled" };
+                    Issue::info("plots", format!("{text}: {why}")).rule("bp.convergence.residuals")
                 } else {
                     Issue::warning("plots", text).rule("bp.convergence.residuals").hint("run more iterations, or check the mesh quality where the residuals stay high")
                 });
@@ -4064,8 +4070,10 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
             }
         } else if beside(s) {
             let of_what = answer(f, r).unwrap_or_default();
+            // (the lift of what is much alike above and below is next to nothing, and swings by more than itself)
+            let small = s.of_largest.filter(|share| *share < 0.1).map_or(String::new(), |share| format!(", {:.1} % of the case's largest load,", 100.0 * share * s.spread));
             v.push(
-                Issue::info(node, format!("{} keeps swinging by {} at the end of the steady run, but the answer has settled ({of_what})", s.report, swings_by(s)))
+                Issue::info(node, format!("{} keeps swinging by {}{small} at the end of the steady run, but the answer has settled ({of_what})", s.report, swings_by(s)))
                     .rule("bp.convergence.settled")
                     .hint("if you need this load too, make the run transient and average it over several swings"),
             );
