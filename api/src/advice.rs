@@ -1036,9 +1036,26 @@ fn radiation_facts(
     })
 }
 
+/// The volume of `part` over its surface, m. A heat sink's fins have an eighth of what its box has, so its box will not do.
+/// None where its surface closes nothing.
+fn volume_over_surface(g: &fluidcraft::reference::PartGeometry, part: &str) -> Option<f64> {
+    use fluidcraft_mesh::geom::{cross, dot, norm, sub};
+    let own: Vec<bool> = g.groups.iter().map(|n| n.strip_prefix(part).is_some_and(|r| r.starts_with('/'))).collect();
+    let middle = [0, 1, 2].map(|a| 0.5 * (g.lo[a] + g.hi[a]));
+    let (mut volume, mut surface, mut sum) = (0.0, 0.0, [0.0; 3]);
+    for (t, _) in g.tris.iter().zip(&g.tri_group).filter(|(_, k)| own.get(**k as usize) == Some(&true)) {
+        let n = cross(sub(t[1], t[0]), sub(t[2], t[0])).map(|x| 0.5 * x);
+        volume += dot(sub(t[0], middle), n) / 3.0;
+        surface += norm(n);
+        (0..3).for_each(|a| sum[a] += n[a]);
+    }
+    // what closes a space faces as much one way as the other
+    (surface > 0.0 && norm(sum) < 1e-6 * surface).then(|| volume.abs() / surface)
+}
+
 /// What the advisor needs about the solids that conduct heat: their properties, a conduction
-/// length (a part's volume over its surface from its box, when it is the case's only part; a
-/// thin wall's thickness) and the heat transfer coefficient the forced flow gives the body, the
+/// length (a part's volume over its surface, or its box's where its surface does not close and it is the case's
+/// only part; a thin wall's thickness) and the heat transfer coefficient the forced flow gives the body, the
 /// mean over a flat plate of the body's length: Nu = 0.664 Re^½ Pr^⅓ for a laminar boundary
 /// layer, (0.037 Re^0.8 − 871) Pr^⅓ with transition at Re 5·10⁵ (Incropera & DeWitt,
 /// *Fundamentals of Heat and Mass Transfer*, Eqs. 7.30 and 7.38).
@@ -1062,14 +1079,15 @@ fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Op
     };
     let only_part = (s.parts.len() == 1).then(|| s.parts.get(0).map(|p| p.name.clone())).flatten();
     let temperatures = c.reports.iter().any(|r| fluidcraft::reports::gives_temperatures(&c.reports.0, r));
+    let geometry = crate::session::case_part_geometry(c);
     s.solids
         .iter()
         .map(|x| {
             let props = x.properties.value;
             let (thin_wall, length) = match &x.shape {
                 SolidShape::Part { part: name } => {
-                    let box_length = part.filter(|_| only_part.as_deref() == Some(name.as_str())).map(|[a, b, c]| a * b * c / (2.0 * (a * b + b * c + c * a)).max(1e-300));
-                    (false, box_length)
+                    let of_its_box = || part.filter(|_| only_part.as_deref() == Some(name.as_str())).map(|[a, b, c]| a * b * c / (2.0 * (a * b + b * c + c * a)).max(1e-300));
+                    (false, geometry.as_ref().and_then(|g| volume_over_surface(g, name)).or_else(of_its_box))
                 }
                 SolidShape::ThinWall { thickness, .. } => (true, Some(*thickness)),
             };

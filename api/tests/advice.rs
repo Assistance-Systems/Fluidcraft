@@ -468,6 +468,48 @@ fn a_conducting_ball_gets_its_biot_number_from_the_flow_around_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Five aluminium plates 2 mm thick and 10 mm apart, as the fins of a heat sink, follow the air in minutes: they have 1 mm of
+/// volume over their surface, where the box round them has 11 mm.
+#[test]
+fn thin_fins_are_not_taken_for_the_box_round_them() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-fins-{}", std::process::id()));
+    let mut s = ball(&dir, 5.0);
+    solid_of_boxes(&mut s, &dir, &fins(0.002));
+    let l = s.advice_facts().solids[0].length.unwrap();
+    assert!((l - 2e-5 / (2.0 * 0.01 + 4.0 * 2e-4)).abs() < 1e-8, "{l}");
+    let b = find(&advice(&mut s), "bp.cht.biot").expect("they stay at one temperature").clone();
+    assert!(b["message"].as_str().unwrap().contains("L = V/A ≈ 0.96 mm"), "{b}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Five plates `thick` metres thick, 100 mm long and high, 10 mm apart along Y: the corners of each.
+fn fins(thick: f64) -> Vec<[[f64; 3]; 2]> {
+    (0..5).map(|k| [[0.0, 0.01 * k as f64, 0.0], [0.1, 0.01 * k as f64 + thick, 0.1]]).collect()
+}
+
+/// `boxes` (the corners of each, m) in one file.
+fn boxes_in_a_file(dir: &std::path::Path, boxes: &[[[f64; 3]; 2]]) -> std::path::PathBuf {
+    let sides = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]];
+    let tris = |b: &[[f64; 3]; 2]| {
+        let corner = |c: usize| [0, 1, 2].map(|a| b[c >> a & 1][a]);
+        sides.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).map(|t| t.map(corner)).collect::<Vec<_>>()
+    };
+    let stl = dir.join("boxes.stl");
+    fluidcraft::stl::write_stl(&stl, &boxes.iter().flat_map(tris).collect::<Vec<_>>()).unwrap();
+    stl
+}
+
+/// Makes the case's part of `boxes` (the corners of each, m), a solid of aluminium in a flow of its own temperature.
+/// Returns the part's name.
+fn solid_of_boxes(s: &mut Session, dir: &std::path::Path, boxes: &[[[f64; 3]; 2]]) -> String {
+    let stl = boxes_in_a_file(dir, boxes);
+    execute(s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}})).unwrap();
+    let part = s.case.setup.parts.get(0).unwrap().name.clone();
+    execute(s, "solid.add", json!({"solid": {"name": "Sink", "shape": {"type": "part", "part": part}, "material": "Aluminium"}})).unwrap();
+    part
+}
+
 /// A solid that makes heat is there for its temperature: the advice asks for a report of it until
 /// there is one, its menu makes the same report, and the case knows what that is taken on.
 #[test]

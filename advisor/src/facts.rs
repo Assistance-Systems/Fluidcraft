@@ -564,8 +564,8 @@ pub struct SolidFacts {
     pub density: f64,
     pub specific_heat: f64,
     pub conductivity: f64,
-    /// Its conduction length, m: a part's volume over its surface area (from its bounding box),
-    /// a thin wall's thickness; None when not known.
+    /// Its conduction length, m: a part's volume over its surface area, a thin wall's thickness;
+    /// None when not known.
     pub length: Option<f64>,
     /// The heat transfer coefficient the flow gives its surface, W/(m²·K), estimated from the
     /// forced flow over the body (None without one).
