@@ -16,12 +16,15 @@ use crate::fields::Snapshots;
 use fluidcraft::case::{Case, LoadKind, ObjectList, ProbeSpec, RefArea, Report, ReportKind, SurfaceLoadSpec};
 use fluidcraft::reports::{FaceSample, ForcePart, SurfaceStat, VolumeStat};
 use fluidcraft::tunnel::Sample;
+use fluidcraft_case::boundary_values::BoundaryValues;
 use fluidcraft_case::solver::SurfaceLoad;
-use fluidcraft_case::field::{FieldSource, MeshView};
+use fluidcraft_case::field::{CellType, FieldInfo, FieldSource, MeshView, ZoneInfo};
 use fluidcraft_case::scene::{Component, DerivedPart, FieldFunction, FieldRef, PartShape};
 use fluidcraft_post::scene::{part_values, Built, Geometry, Parts};
-use fluidcraft_post::{Evaluator, FieldKind, FieldSet, Values};
+use fluidcraft_post::{Evaluator, FieldKind, FieldSet, Values, ZoneMesh};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
 
 /// What one distinct report computes.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,7 +73,8 @@ impl What {
     }
 
     /// Whether the fields of a run's cells give just what the run itself does: at points, in cells
-    /// and on derived parts. The values on the faces of a boundary are not saved with them.
+    /// and on derived parts. What is on the faces of a boundary is kept beside them, by the runs that
+    /// keep it ([`BoundaryValues`]).
     fn is_in_cells(&self, parts: &[DerivedPart]) -> bool {
         match self {
             What::Probe { .. } | What::Volume { .. } => true,
@@ -424,21 +428,25 @@ impl Recorder {
         changed
     }
 
-    /// What `reports` ask for that a stored run has no value of at its last sample `last`, and the
-    /// fields it saved can give; none when there is nothing.
-    pub fn lacking(&self, reports: &ObjectList<Report>, last: &Sample) -> Option<Lacking> {
+    /// What `reports` ask for that a stored run has no value of at its last sample `last`, and what
+    /// it saved can give: the fields of its cells, and those on its boundaries when it has the file
+    /// `boundaries` of them; none when there is nothing.
+    pub fn lacking(&self, reports: &ObjectList<Report>, last: &Sample, boundaries: Option<&PathBuf>) -> Option<Lacking> {
         let mut of: Vec<(Slot, Spec)> = vec![];
         for r in normalised(reports).iter() {
             let Some(slot) = Slot::of(r).filter(|s| s.held(last).is_none() && !of.iter().any(|x| x.0 == *s)) else { continue };
             let what = match &r.kind {
                 ReportKind::Probe { at, quantity, field: None, .. } => Some(What::Probe { field: quantity.as_field(), at: *at, part: None }),
-                _ => self.specs.iter().find(|s| s.key == slot.key()).map(|s| s.what.clone()),
+                _ => match r.surface_load() {
+                    Some(l) => Some(What::Load { load: l.load, surfaces: l.surfaces, part: ForcePart::Total }),
+                    None => self.specs.iter().find(|s| s.key == slot.key()).map(|s| s.what.clone()),
+                },
             };
-            if let Some(what) = what.filter(|w| w.is_in_cells(&self.parts)) {
+            if let Some(what) = what.filter(|w| boundaries.is_some() || w.is_in_cells(&self.parts)) {
                 of.push((slot, Spec { key: slot.key(), name: r.name.clone(), what }));
             }
         }
-        (!of.is_empty()).then(|| Lacking { rec: self.clone(), of })
+        (!of.is_empty()).then(|| Lacking { rec: self.clone(), of, boundaries: boundaries.cloned() })
     }
 
     /// Whether there is nothing to compute.
@@ -584,21 +592,63 @@ impl Recorder {
 pub struct Lacking {
     rec: Recorder,
     of: Vec<(Slot, Spec)>,
+    /// The file with what the flow had on its boundaries when the run ended.
+    boundaries: Option<PathBuf>,
 }
 
 impl Lacking {
     /// The values, from the fields the run saved with its last sample: NaN where they have none (a
-    /// point outside the mesh).
+    /// point outside the mesh, a boundary when the file of what was there cannot be read).
     pub fn from(mut self, saved: &FieldSet) -> Vec<(Slot, f64)> {
         self.rec.rho = saved.reference.density;
+        let in_cells: Vec<bool> = self.of.iter().map(|(_, s)| s.what.is_in_cells(&self.rec.parts)).collect();
+        let faces = saved.zones.first().map_or(0, |z| match &z.mesh {
+            ZoneMesh::Poly(m) => m.n_faces() - m.n_internal_faces(),
+            ZoneMesh::Lattice { .. } => 0,
+        });
+        let file = self.boundaries.filter(|_| in_cells.contains(&false));
+        let on = file.and_then(|f| BoundaryValues::read(&f).ok()).filter(|on| on.fits(faces));
+        let kept = on.is_some();
+        let flow = Ended { cells: crate::particles::SetSource(saved), on: on.unwrap_or_default() };
         let (slots, specs): (Vec<Slot>, Vec<Spec>) = self.of.into_iter().unzip();
-        let (values, _) = self.rec.values(&specs, &crate::particles::SetSource(saved), Some(saved), &[]);
-        slots.into_iter().zip(values).map(|(slot, (_, v))| (slot, v)).collect()
+        let (values, _) = self.rec.values(&specs, &flow, Some(saved), &flow.on.loads);
+        slots.into_iter().zip(values).zip(in_cells).map(|((slot, (_, v)), in_cells)| (slot, if kept || in_cells { v } else { f64::NAN })).collect()
     }
 
     /// Whether the value kept at `slot` is one of them.
     pub fn has(&self, slot: Slot) -> bool {
         self.of.iter().any(|x| x.0 == slot)
+    }
+}
+
+/// The flow a stored run ended with, read as a solver's fields: those of its cells, and what it kept
+/// of its boundaries.
+struct Ended<'a> {
+    cells: crate::particles::SetSource<'a>,
+    on: BoundaryValues,
+}
+
+impl FieldSource for Ended<'_> {
+    fn zones(&self) -> Vec<ZoneInfo> {
+        self.cells.zones()
+    }
+    fn names(&self, zone: usize) -> Vec<FieldInfo> {
+        self.cells.names(zone)
+    }
+    fn cell_values(&self, zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+        self.cells.cell_values(zone, name)
+    }
+    fn cell_mask(&self, zone: usize) -> Cow<'_, [CellType]> {
+        self.cells.cell_mask(zone)
+    }
+    fn mesh_view(&self, zone: usize) -> MeshView<'_> {
+        self.cells.mesh_view(zone)
+    }
+    fn boundary_names(&self, zone: usize) -> Vec<FieldInfo> {
+        self.on.fields.iter().filter(|_| zone == 0).map(|(i, _)| i.clone()).collect()
+    }
+    fn boundary_values(&self, zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+        self.on.fields.iter().find(|(i, _)| zone == 0 && i.name == name).map(|(_, v)| Cow::Borrowed(v.as_slice()))
     }
 }
 

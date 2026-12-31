@@ -292,9 +292,6 @@ fn a_case_opened_again_has_the_values_its_reports_ask_for_now() {
         ["Point speed", "Point pressure"].map(|n| value(s, n))
     });
     assert!(after[0].iter().zip(after[1]).all(|(a, b)| about(*a, b)), "{after:?}");
-    // the force on a surface takes the values on its faces, which are not saved
-    add(&mut t, json!({"name": "Force on the walls", "type": "force", "direction": [1.0, 0.0, 0.0], "surfaces": ["*"]}));
-    assert_eq!(pending(&mut t, "Force on the walls"), "gets a value from the next run");
 
     // moved after the run, saved, and opened again: also in a run folder from before what a value is
     // of was kept with it
@@ -310,6 +307,63 @@ fn a_case_opened_again_has_the_values_its_reports_ask_for_now() {
     defs.iter_mut().for_each(|d| drop(d.as_object_mut().unwrap().remove("of")));
     std::fs::write(&kept, serde_json::to_string(&defs).unwrap()).unwrap();
     assert!(about(value(&mut open(), "Plane speed"), there));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// So have the reports of what is on the faces of a boundary, which a run keeps beside the fields of its
+/// cells at its end: the values are those that the run itself gives after it.
+#[test]
+fn a_case_opened_again_has_the_values_on_its_boundaries() {
+    let (mut s, dir) = ball("boundaries", 10);
+    let path = dir.join("case.fluidcraft.toml");
+    execute(&mut s, "case.save", json!({ "path": path })).unwrap();
+    run(&mut s, "run.start", json!({}));
+    let named =
+        |kind: &str| s.case.setup.regions.0[0].boundaries.iter().find(|b| format!("{:?}", b.kind).starts_with(kind)).map(|b| b.name.clone()).unwrap_or_else(|| panic!("no {kind}"));
+    let (inlet, outlet) = (named("Inlet"), named("Outlet"));
+    let new = [
+        json!({"name": "Force on the walls", "type": "force", "direction": [1.0, 0.0, 0.0], "surfaces": ["*"]}),
+        json!({"name": "Force coefficient", "type": "force_coefficient", "direction": [1.0, 0.0, 0.0], "surfaces": ["*"]}),
+        json!({"name": "Moment on the walls", "type": "moment", "axis": [0.0, 0.0, 1.0], "about": [0.0, 1.0, 0.0], "surfaces": ["*"]}),
+        json!({"name": "Shear force", "type": "force", "direction": [1.0, 0.0, 0.0], "part": "shear"}),
+        json!({"name": "Mass flow out", "type": "surface", "statistic": "mass_flow", "parts": [outlet]}),
+        json!({"name": "Total pressure in", "type": "surface", "statistic": "mass_flow_average", "field": "Total pressure", "parts": [inlet]}),
+        json!({"name": "Pressure on the ball", "type": "surface", "statistic": "minimum", "field": "Pressure", "parts": ["Part surface"]}),
+        json!({"name": "Shear on the ball", "type": "surface", "statistic": "maximum", "field": "Wall shear stress", "parts": ["Part surface"]}),
+        json!({"name": "Pressure drop", "type": "pressure_drop", "from": [inlet], "to": [outlet]}),
+    ];
+    let names = new.each_ref().map(|r| r["name"].as_str().unwrap().to_string());
+    let open = || {
+        let mut t = Session::default();
+        execute(&mut t, "case.open", json!({ "path": path })).unwrap();
+        new.iter().for_each(|r| add(&mut t, r.clone()));
+        t
+    };
+    // (read before the run's own session has them, which keeps them with the run)
+    let mut t = open();
+    let stored: Vec<f64> = names.iter().map(|n| value(&mut t, n)).collect();
+
+    // the runs of older versions kept nothing of that; those reports wait for the next run then, while one
+    // in the cells has its value
+    let post = std::fs::read_dir(dir.join("out/runs")).unwrap().next().unwrap().unwrap().path().join("post");
+    let kept: Vec<_> = std::fs::read_dir(&post).unwrap().map(|f| f.unwrap().path()).filter(|f| f.to_string_lossy().ends_with(".boundaries.fcck")).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let whole = std::fs::read(&kept[0]).unwrap();
+    std::fs::remove_file(&kept[0]).unwrap();
+    let mut t = open();
+    add(&mut t, json!({"name": "Point pressure", "type": "probe", "at": [1.0, 0.2, 0.0], "field": "Pressure"}));
+    assert!(value(&mut t, "Point pressure").is_finite());
+    names.iter().for_each(|n| assert_eq!(pending(&mut t, n), "gets a value from the next run", "{n}"));
+    // a file that is cut short gives no value, and no other one
+    std::fs::write(&kept[0], &whole[..whole.len() / 2]).unwrap();
+    let got = execute(&mut open(), "report.get", json!({})).unwrap().json["reports"].clone();
+    names.iter().for_each(|n| assert!(got[n]["latest"].is_null(), "{n}: {}", got[n]));
+
+    new.iter().for_each(|r| add(&mut s, r.clone()));
+    for (n, v) in names.iter().zip(stored) {
+        let run = value(&mut s, n);
+        assert!(run.is_finite() && (run - v).abs() <= 1e-4 * run.abs().max(1e-12), "{n}: {run} after the run, {v} in the case opened again");
+    }
     std::fs::remove_dir_all(&dir).ok();
 }
 

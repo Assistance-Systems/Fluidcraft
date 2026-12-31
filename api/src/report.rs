@@ -13,6 +13,7 @@ use fluidcraft::case::{Case, Logic, RefArea, ReportContext, ReportKind, RunKind,
 use fluidcraft::preflight::{level_of, Level};
 use fluidcraft::reports::Window;
 use fluidcraft::tunnel::{bytes_per_cell, collision_name, grids_of, lattice_speed, layout, level_cells, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
+use fluidcraft_case::boundary_values::BoundaryValues;
 use fluidcraft_case::results::PanelRecord;
 use fluidcraft_case::solver::EnergySpot;
 use fluidcraft_case::units::{point, written, In};
@@ -72,6 +73,8 @@ pub struct StoredRun {
     pub residuals: Vec<crate::run::ResidualRow>,
     /// What its values of the reports on derived parts and of field functions are of.
     recorder: Recorder,
+    /// The file with what the flow it ended with had on its boundaries, when it kept that.
+    boundaries: Option<std::path::PathBuf>,
     /// How often its values have become others since it was read ([`StoredRun::follow`],
     /// [`StoredRun::give`]).
     pub given: usize,
@@ -150,7 +153,8 @@ impl StoredRun {
         let read = case.residual_normalisation();
         let residuals = fluidcraft_case::results::read_residuals(dir).map(|v| v.iter().map(|l| crate::run::ResidualRow::of_line(l, read)).collect()).unwrap_or_default();
         let recorder = Recorder::stored(&case, taken);
-        Ok(StoredRun { dir: dir.to_path_buf(), manifest, case, samples, ctx, panels: None, residuals, recorder, given: 0 })
+        let boundaries = manifest.post_file(None).map(|p| BoundaryValues::beside(&dir.join(&p.file))).filter(|f| f.is_file());
+        Ok(StoredRun { dir: dir.to_path_buf(), manifest, case, samples, ctx, panels: None, residuals, recorder, boundaries, given: 0 })
     }
 
     /// Read its values as the reports of `case` ask for them, the case it is a run of as that is
@@ -161,12 +165,13 @@ impl StoredRun {
         self.given += usize::from(self.recorder.take(&case, &case.reports_with_parameters(), &mut self.samples));
     }
 
-    /// What the reports of `case` ask for that the run has no value of at its end, where the fields it
-    /// saved then can give it, and the file of those.
+    /// What the reports of `case` ask for that the run has no value of at its end, where what it saved
+    /// then can give it, and the file of its fields.
     pub fn lacking(&self, case: &Case) -> Option<(Lacking, std::path::PathBuf)> {
         let last = self.samples.last()?;
         let saved = self.manifest.post_file(None).filter(|p| p.step >= last.step as u64)?;
-        Some((self.recorder.lacking(&case.as_run(&self.case).reports_with_parameters(), last)?, self.dir.join(&saved.file)))
+        let reports = case.as_run(&self.case).reports_with_parameters();
+        Some((self.recorder.lacking(&reports, last, self.boundaries.as_ref())?, self.dir.join(&saved.file)))
     }
 
     /// Give its last sample the values that were lacking.
@@ -2071,6 +2076,7 @@ mod page_tests {
             panels: None,
             residuals: vec![],
             recorder: Recorder::stored(&c, Default::default()),
+            boundaries: None,
             given: 0,
         };
         let means = stored.goal_means();

@@ -18,6 +18,7 @@ use fluidcraft::case::{
     MAX_INNER_ITERATIONS, STEADY_ITERATION_CAP,
 };
 use fluidcraft::tunnel::Sample;
+use fluidcraft_case::boundary_values::BoundaryValues;
 use fluidcraft_case::checkpoint::Writer;
 use fluidcraft_case::motion::MotionModel;
 use fluidcraft_case::results::{FieldSaves, RunWriter, SaveFieldsSettings};
@@ -1671,6 +1672,7 @@ fn run_solver(
             written(w, "the solver's state", r, sink);
             if let Some(f) = &last {
                 save_post(w, f, 0, sink);
+                crate::fields::save_boundaries(w, f.step, &BoundaryValues::of(solver.fields(), solver.surface_loads()), sink);
             }
             if let Some(p) = pictures.as_mut() {
                 p.flush(w, sink);

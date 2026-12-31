@@ -22,6 +22,8 @@
 //! - `post/<step>.fcpf`: every zone and field at the same moments, for looking at the flow
 //!   after the run (`fluidcraft_post::io` format, solver-neutral), with the polyhedral meshes
 //!   they share in `post/mesh-<hash>.fcpm`.
+//! - `post/<step>.boundaries.fcck`: what the flow a run ended with has on its boundaries
+//!   ([`crate::boundary_values`]), for the reports that are made after it.
 //! - `body.csv`: when the run moves a free body, its motion after every time step: time, then
 //!   the [`RigidBodyState`] ([`BODY_COLUMNS`], world frame).
 //! - `panels.json` and `panels.csv`: when the case has hull pressure panels, the panels (their
@@ -1001,8 +1003,10 @@ impl RunWriter {
         self.write_manifest()?;
         for h in gone {
             let file = self.dir.join(&h.file);
-            // the particles saved beside it go with it (DEM and tracked particles)
+            // what was saved beside it goes with it: the particles (DEM and tracked ones), and what a
+            // flow that a run ended with has on its boundaries
             let _ = std::fs::remove_file(file.with_extension("particles.json"));
+            let _ = std::fs::remove_file(crate::boundary_values::BoundaryValues::beside(&file));
             let _ = std::fs::remove_file(file);
         }
         Ok(())
@@ -1254,12 +1258,14 @@ mod tests {
             std::fs::write(w.dir.join(&f), b"x").unwrap();
             // the particles kept beside a saved state (DEM and tracked particles)
             std::fs::write(w.dir.join(&f).with_extension("particles.json"), b"x").unwrap();
+            std::fs::write(w.dir.join(&f).with_extension("boundaries.fcck"), b"x").unwrap();
             w.add_post_keeping(step, step as f64, f, 2).unwrap();
         }
         let m = read_manifest(&w.dir).unwrap();
         assert_eq!(m.post.iter().map(|h| h.step).collect::<Vec<_>>(), [3, 4]);
         assert!(!w.dir.join("post/000002.fcpf").exists() && w.dir.join("post/000003.fcpf").exists());
         assert!(!w.dir.join("post/000002.particles.json").exists() && w.dir.join("post/000003.particles.json").exists());
+        assert!(!w.dir.join("post/000002.boundaries.fcck").exists() && w.dir.join("post/000003.boundaries.fcck").exists());
         std::fs::remove_dir_all(&out).unwrap();
     }
 

@@ -8761,7 +8761,7 @@ fn headline(msg: &str) -> String {
 fn pending_hint(p: &str) -> &'static str {
     use fluidcraft_api::report_table::{ANOTHER_RUN, FROM_SOLUTION, NEXT_RUN};
     match p {
-        ANOTHER_RUN => "Added or changed after the run, and the case has been opened again since: the fields the run saved give values at points, in cells and on derived parts, but not on the faces of a surface",
+        ANOTHER_RUN => "Added or changed after the run, which has not kept what it takes: a run of an earlier version of FluidCraft kept nothing of what was on the faces of a boundary, and a lattice Boltzmann run has only the forces it was asked for",
         NEXT_RUN => "The running solver cannot take this report as it goes (a force on named surfaces in a lattice Boltzmann run that started without any): it gets values in the next run (Solution > Start over), or when a run resumes from a restart file",
         FROM_SOLUTION => "Added or changed after the run: it gets its value from the flow the run ended with, in a moment",
         _ => "Added or changed since the run started: the run samples it from its next sample on, and its curves in the plots start there",

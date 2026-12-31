@@ -8,6 +8,7 @@
 
 use fluidcraft::case::{Case, ObjectList, Scene, SolverMethod, UpdateUnit};
 use fluidcraft::tunnel::TunnelCase;
+use fluidcraft_case::boundary_values::BoundaryValues;
 use fluidcraft_case::field::{CellType, FieldInfo, FieldSource, MeshView, ZoneInfo};
 use fluidcraft_case::motion::Transform;
 use fluidcraft_case::results::RunWriter;
@@ -265,6 +266,14 @@ pub fn save_post(w: &mut RunWriter, set: &FieldSet, keep: usize, sink: &dyn Fn(c
         w.add_post_keeping(set.step, set.time, format!("post/{name}"), keep)
     });
     crate::run::written(w, &format!("the fields of step {}", set.step), r, sink);
+}
+
+/// Save what the flow a run ended with has on its boundaries beside the fields it saved then ([`save_post`] at step
+/// `step`), for the reports that are made after it.
+pub fn save_boundaries(w: &mut RunWriter, step: u64, on: &BoundaryValues, sink: &dyn Fn(crate::run::RunEvent)) {
+    let Some(post) = w.manifest.post_file(Some(step)).map(|p| w.dir.join(&p.file)).filter(|_| !on.is_empty()) else { return };
+    let r = on.save(&BoundaryValues::beside(&post));
+    crate::run::written(w, "the values on the boundaries", r, sink);
 }
 
 /// The folder of run `run` in the output folder `output`.
