@@ -30,14 +30,23 @@ impl Solids {
         if parts.iter().any(|(s, _)| leaves(s)) {
             return None;
         }
-        let made: f64 = parts.iter().map(|(s, b)| s.heat_source.map_or(0.0, |q| match q { HeatSource::Total { value } => value, HeatSource::PerVolume { value } => value * b.volume })).sum();
+        let made: f64 = parts
+            .iter()
+            .map(|(s, b)| {
+                s.heat_source.map_or(0.0, |q| match q {
+                    HeatSource::Total { value } => value,
+                    HeatSource::PerVolume { value } => value * b.volume,
+                })
+            })
+            .sum();
         let surface: f64 = parts.iter().map(|(_, b)| b.surface).sum();
         // what sees past a part is no more than the box round it, and past all of them no more than the box round all
         let round = |lo: [f64; 3], hi: [f64; 3]| {
             let [x, y, z] = [0, 1, 2].map(|a| hi[a] - lo[a]);
             2.0 * (x * y + y * z + z * x)
         };
-        let all = parts.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), (_, b)| ([0, 1, 2].map(|a| lo[a].min(b.lo[a])), [0, 1, 2].map(|a| hi[a].max(b.hi[a]))));
+        let all =
+            parts.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), (_, b)| ([0, 1, 2].map(|a| lo[a].min(b.lo[a])), [0, 1, 2].map(|a| hi[a].max(b.hi[a]))));
         let open = parts.iter().map(|(_, b)| b.surface.min(round(b.lo, b.hi))).sum::<f64>().min(round(all.0, all.1)) / surface;
         (made > 0.0 && gas > 0.0 && surface > 0.0).then_some(Solids { gas, flux: made / surface, open, alone: parts.len() == 1 })
     }

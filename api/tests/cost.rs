@@ -89,6 +89,13 @@ fn a_run_likely_takes_as_long_as_the_one_before_it() {
     let first = preflight(&mut s);
     let time = |p: &Value| p["time"].as_str().unwrap().to_string();
     assert!(time(&first).contains(" to ") && first["estimate"]["like"].is_null(), "{first}");
+    let study = |s: &mut Session| {
+        let p = execute(s, "study.plan", json!({"parameters": [{"key": "speed", "values": [31.0, 47.0]}]})).unwrap().json;
+        let each = p["variants"].as_array().unwrap().iter().map(|v| time(v)).collect::<Vec<_>>();
+        (time(&p), each)
+    };
+    let (in_all, each) = study(&mut s);
+    assert!(in_all.contains(" to ") && each.iter().all(|t| t.contains(" to ")), "{in_all} {each:?}");
     let cells = first["estimate"]["cells"].as_u64().unwrap();
     let drag = s.case.stopping.iter().find(|c| matches!(c.kind, StopKind::Asymptotic { .. })).unwrap().name.clone();
 
@@ -101,6 +108,9 @@ fn a_run_likely_takes_as_long_as_the_one_before_it() {
     assert!((seconds - 321.0 * e["seconds_per_step"].as_f64().unwrap()).abs() < 1e-9 * seconds, "{p}");
     assert_eq!(time(&p), format!("about {} on the CPU, like run 1", duration(seconds)));
     assert_eq!(e["steps"], first["estimate"]["steps"], "the most it can take is the same");
+    // and so it does for the runs of a study
+    let (in_all, each) = study(&mut s);
+    assert!(in_all.starts_with("about ") && each.len() == 2 && each.iter().all(|t| t.starts_with("about ")), "{in_all} {each:?}");
     // of the fidelities the one it had
     let levels: Vec<bool> = p["levels"].as_array().unwrap().iter().map(|l| time(l).ends_with(", like run 1")).collect();
     assert_eq!(levels, [false, true, false], "{p}");

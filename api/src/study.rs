@@ -812,7 +812,8 @@ pub fn plan(params: &mut [Parameter], d: Design, s: &Session) -> Result<Vec<Vari
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Cost {
     pub cells: Option<usize>,
-    /// Between the earliest it can end and the latest, s.
+    /// Between the earliest it can end and the latest, s. Both are what it likely takes, where a run of the case tells
+    /// ([`Session::settled_like`]).
     pub seconds: Option<(f64, f64)>,
 }
 
@@ -868,10 +869,18 @@ pub fn look_at(s: &Session, params: &[Parameter], v: &Variant, before: &[Arc<Cas
         }
         i => i.map(|i| i.message),
     };
+    let own = vs.fv_estimate_alone(mesh.as_ref()).map(|e| {
+        // (the runs are those of the case, not of a session that was made for one variant)
+        let like = s.settled_like(&vs.case, e.cells);
+        e.with_like(like)
+    });
     // (the time of one step tells how much of it has been done)
-    let (cells, time, step) = match (vs.estimate(), vs.fv_estimate_alone(mesh.as_ref())) {
+    let (cells, time, step) = match (vs.estimate(), own) {
         (Some(e), _) => (Some(e.cells), e.seconds.map(|s| (s, s)), e.seconds.zip(e.steps).map(|(t, n)| t / n.max(1) as f64)),
-        (_, Some(e)) => (Some(e.cells), e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most)), e.seconds_per_step),
+        (_, Some(e)) => {
+            let likely = e.like.as_ref().map(|l| (l.seconds, l.seconds));
+            (Some(e.cells), likely.or_else(|| e.seconds.map(|most| (e.seconds_at_least.unwrap_or(most), most))), e.seconds_per_step)
+        }
         _ => (None, None, None),
     };
     let done = goes_on.zip(step).map_or(0.0, |((_, n), t)| n as f64 * t);
